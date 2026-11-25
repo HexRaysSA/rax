@@ -8,5 +8,7 @@ mod epoll;
 mod events;
 mod inotify;
 mod splice;
+#[cfg(target_os = "linux")]
+mod tty;
 mod uring;
 mod vectored;
