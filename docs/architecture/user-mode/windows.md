@@ -74,6 +74,12 @@ so the guest can tear down locally. Explicit cancellation completes the request 
 The analysis guest uses `RAX-OFFLINE` as its `GameCore\SandboxId`.
 For loose titles with a configuration hive, the guest derives
 `GameCore\AppInfo\PackageIdentity` from the package fields in that hive.
+When the known x64 GDK 250405 Game Runtime loads a legacy GameConfigHelper
+that lacks the two newer config parser exports, the offline profile binds
+the runtime's config imports to a private adapter. It reads `TitleId` from
+the mounted guest hive and writes the runtime's verified optional DWORD field.
+Other fields keep their initialized defaults. Config override parsing and
+package-name derivation from the runtime's config object return `E_NOTIMPL`.
 Queue delivery, real console launch credentials, host service bindings, and
 raw disk access are outside the model.
 The D3D12 and XMem direct transport probes report `STATUS_NOT_SUPPORTED`.

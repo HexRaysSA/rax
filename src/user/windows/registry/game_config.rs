@@ -1,5 +1,8 @@
 //! Read-only REGF mount for a loose GameOS title's configuration.
 use super::{BasicChild, Key, KeyTree, Lookup, Registry, Value, invalid, tree};
+use crate::user::windows::nt::error::{
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_UNSUPPORTED_TYPE,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -94,6 +97,24 @@ impl Registry {
             (Some(root), Some(relative)) => root.relative(relative),
             _ => Lookup::Unselected,
         }
+    }
+
+    pub(crate) fn game_config_title_id(&self) -> Result<Option<[u8; 4]>, u32> {
+        let root = self.game_config.as_ref().ok_or(ERROR_FILE_NOT_FOUND)?;
+        let name: Vec<_> = "TitleId".encode_utf16().collect();
+        let Some(value) = root.value(&name) else {
+            return Ok(None);
+        };
+        if value.kind != 4 {
+            // REG_DWORD
+            return Err(ERROR_UNSUPPORTED_TYPE);
+        }
+        let id = value
+            .data
+            .as_slice()
+            .try_into()
+            .map_err(|_| ERROR_INVALID_DATA)?;
+        Ok(Some(id))
     }
 }
 
@@ -477,6 +498,59 @@ fn attach_children(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_missing_and_malformed_game_config_title_ids() {
+        assert_eq!(
+            Registry::default().game_config_title_id(),
+            Err(ERROR_FILE_NOT_FOUND)
+        );
+        let upcase = parse(&fixture()).unwrap().upcase.clone();
+        let id = 0x7952_987au32.to_le_bytes();
+        for (values, expected) in [
+            (vec![], Ok(None)),
+            (
+                vec![Value {
+                    name: "titleid".encode_utf16().collect(),
+                    kind: 4,
+                    data: id.to_vec(),
+                }],
+                Ok(Some(id)),
+            ),
+            (
+                vec![reg_sz("TitleId", "2035456122")],
+                Err(ERROR_UNSUPPORTED_TYPE),
+            ),
+            (
+                vec![Value {
+                    name: "TitleId".encode_utf16().collect(),
+                    kind: 4,
+                    data: vec![0; 3],
+                }],
+                Err(ERROR_INVALID_DATA),
+            ),
+        ] {
+            let registry = Registry {
+                game_config: Some(
+                    tree::build(
+                        upcase.clone(),
+                        ROOT.encode_utf16().collect(),
+                        KeyTree {
+                            values,
+                            children: Vec::new(),
+                        },
+                        0,
+                        &mut Default::default(),
+                        &mut Default::default(),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                ..Default::default()
+            };
+            assert_eq!(registry.game_config_title_id(), expected);
+        }
+    }
 
     #[test]
     fn analysis_com_catalog_absence_applies_only_to_the_observed_key() {

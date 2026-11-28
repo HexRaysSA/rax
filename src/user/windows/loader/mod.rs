@@ -36,6 +36,7 @@ pub(crate) mod apiset_schema;
 pub mod builtin;
 pub(crate) mod delay_import;
 mod dynamic;
+mod game_config;
 mod hybrid;
 mod image_copies;
 pub mod ldr;
@@ -1571,14 +1572,24 @@ fn bind_imports(p: &mut Proc, idx: usize, pe: &PeImage) -> Result<(), LoadError>
         let dep = load_dll_from(p, &dll_name, Some(&mname))
             .map_err(|error| error.in_import(&mname, &dll_name))?;
         dynamic::dependency(p, idx, dep);
+        let game_config = game_config::uses_legacy_helper(p, &mname, pe, &dll_name, dep);
         for t in thunks {
             let sym = match &t.symbol {
                 ImportRef::Name { hint, name } => SymRef::Name(name.clone(), Some(*hint)),
                 ImportRef::Ordinal(o) => SymRef::Ordinal(u32::from(*o)),
             };
-            let mut addr = match lookup_depth(p, dep, &sym, 0)
-                .map_err(|error| error.in_import(&mname, &format!("{dll_name}!{sym}")))?
-            {
+            let adapter = if game_config {
+                game_config::import(&sym)
+            } else {
+                None
+            };
+            let resolved = if let Some(api) = adapter {
+                ExportLookup::Address(game_config::bind(p, idx, api)?)
+            } else {
+                lookup_depth(p, dep, &sym, 0)
+                    .map_err(|error| error.in_import(&mname, &format!("{dll_name}!{sym}")))?
+            };
+            let mut addr = match resolved {
                 ExportLookup::Address(address) => address,
                 ExportLookup::Missing { .. }
                     if matches!(p.modules.list[dep].kind, ModuleKind::Builtin(_)) =>
