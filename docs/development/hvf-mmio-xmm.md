@@ -2279,8 +2279,17 @@ legacy alignment faults. The RAM witness qualifies register behavior under
 translation. The workflow also exercises 54 guest data-breakpoint cases.
 It watches the preceding byte, the following byte, and the last operand byte.
 Each configuration runs directly, after pending-input restore, and after
-restoring the post-retirement debug state. Execution of the workflow is required
-to qualify native HVF.
+restoring the post-retirement debug state.
+
+Hosted Intel macOS run 46199869367 at `36860ae571b60ea68986e48d7a976f29364b9511`
+passed all 98 cases. All 42 duplicate-move results match the independent
+RAM fingerprints. The two misaligned legacy reads raised guest `#GP` at the
+instruction. The 54 watch cases recorded 36 no-hit outcomes and 18 single
+guest `#DB` outcomes at the next RIP, with only DR6.B0 set among the breakpoint
+causes and the following instruction still unexecuted. Both archived source
+manifests, the signed x86-64 guest binary, and its hypervisor entitlement
+matched the pinned build. The native Intel process ran inside a hosted VM.
+[Hosted Intel execution](https://github.com/HexRaysSA/rax/actions/runs/46199869367)
 
 ## Guest data breakpoints for narrow unary vector reads
 
