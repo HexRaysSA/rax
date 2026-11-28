@@ -20,6 +20,8 @@ mod lifecycle;
 #[path = "fibers.rs"]
 mod fibers;
 
+mod gameos_exports;
+
 #[path = "crt.rs"]
 mod crt;
 

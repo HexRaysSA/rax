@@ -80,6 +80,14 @@ the runtime's config imports to a private adapter. It reads `TitleId` from
 the mounted guest hive and writes the runtime's verified optional DWORD field.
 Other fields keep their initialized defaults. Config override parsing and
 package-name derivation from the runtime's config object return `E_NOTIMPL`.
+The offline loader also supplies two named exports when the original x64
+vendor DLL lacks them. `chad.dll!XDspConnectWithMaximumStreamLimit` validates
+the buffer and channel arguments, clears the caller's handle, and reports
+`HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)` for a valid request because the
+guest has no DSP device. `xpal.dll!XpalGetTitleOsInformation` packs the low
+16 bits of the guest's major, minor, and build fields into return bits
+63:48, 47:32, and 31:16, respectively. The original DLLs supply their
+existing named and ordinal exports.
 Queue delivery, real console launch credentials, host service bindings, and
 raw disk access are outside the model.
 The D3D12 and XMem direct transport probes report `STATUS_NOT_SUPPORTED`.
@@ -95,6 +103,25 @@ sibling `microsoft_gameconfig.bin` as `HKLM\GAMECONFIG`. The mount reads a
 bounded clean REGF hive, including values, child order and child timestamps.
 It provides read-only guest keys. Hive recovery and segmented large values
 require additional support.
+
+Run the offline analysis profile from a host with the original GameOS
+system tree and local GDK and vendor DLL inputs.
+
+```sh
+tools/windows/run-gameos-analysis.sh \
+  "$GAMEOS/EmbeddedXvd" "$TITLE_EXE" "$GDK_RUNTIME" "$GDK_GRAPHICS_DIR" "$VENDOR_DLL_DIR" \
+  --dll-path "$GAMEOS/bins2" --dll-path "$GAMEOS/bins" --strace
+```
+
+The launcher uses `target/release/rax-user` by default. Set `RAX_USER` to
+select another build. It creates a temporary C: drive under `TMPDIR` and
+copies the selected GDK runtime to its System32 for restricted DLL lookup.
+It selects `d3d12_xs.dll` and `xgs12_pc_xs.dll` from the GDK graphics
+directory and `gameinput.dll` and `xg_xs.dll` from the vendor directory.
+The verified GameConfig adapter expects the x64 GDK 250405
+`GXDK/gameKit/symbols/xgameruntime.dll`, SHA-256
+`129685488c964908fb347000acc26ab4efddfec4a5038916b4d2623ef8cfa2ec`.
+
 The legacy Win32 processor topology query reports one core, node and package.
 The cooperative scheduler stores the process priority-boost setting and uses
 cooperative time slices for runnable threads. `GetStartupInfoW` reads the live

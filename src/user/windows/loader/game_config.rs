@@ -2,14 +2,10 @@
 
 use sha2::{Digest, Sha256};
 
-use super::{
-    ExportDirectory, GuestImage, LoadError, ModuleKind, PeImage, Proc, SlotKind, SymRef, WinArch,
-    dynamic, load_dll_from,
-};
+use super::{ExportDirectory, GuestImage, ModuleKind, PeImage, Proc, SymRef, WinArch};
 use crate::user::windows::{
     hle::{Api, ApiResult, Arg, Arg::*, Conv::Stdcall, Ctx, Flow},
     memory::{Mem, MemFault},
-    nt::status::STATUS_NO_MEMORY,
 };
 
 // The call sites and Config storage layout were verified against these exact
@@ -96,19 +92,6 @@ pub(super) fn import(symbol: &SymRef) -> Option<&'static Api> {
         b"GetPackageFullNameFromConfig" => Some(&FULL_NAME),
         _ => None,
     }
-}
-
-pub(super) fn bind(p: &mut Proc, importer: usize, api: &'static Api) -> Result<u64, LoadError> {
-    // These slots are private to the import adapter. The helper's export
-    // table and dynamic lookups retain their native behavior.
-    let host = load_dll_from(p, "kernelbase.dll", None)?;
-    dynamic::dependency(p, importer, host);
-    if let Some(address) = p.traps.address_of(api) {
-        return Ok(address);
-    }
-    p.traps
-        .append(p.modules.list[host].text, SlotKind::Api(api))
-        .ok_or_else(|| LoadError::new(STATUS_NO_MEMORY, "no free GameConfigHelper trap slot"))
 }
 
 fn unsupported(_: &mut Ctx) -> ApiResult {

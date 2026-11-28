@@ -37,6 +37,7 @@ pub mod builtin;
 pub(crate) mod delay_import;
 mod dynamic;
 mod game_config;
+mod gameos_exports;
 mod hybrid;
 mod image_copies;
 pub mod ldr;
@@ -1460,8 +1461,11 @@ fn lookup_depth(
             return Ok(missing());
         };
         let found = match sym {
-            SymRef::Name(n, hint) => d.by_name(&img, n, *hint).ok().flatten().map(|(_, t)| t),
-            SymRef::Ordinal(o) => d.by_ordinal(&img, *o).ok().flatten(),
+            SymRef::Name(n, hint) => d.by_name(&img, n, *hint).map(|found| found.map(|(_, t)| t)),
+            SymRef::Ordinal(o) => d.by_ordinal(&img, *o),
+        };
+        let Ok(found) = found else {
+            return Ok(missing());
         };
         if found.is_some()
             && p.cfg.gameos_analysis
@@ -1474,7 +1478,12 @@ fn lookup_depth(
         }
         match found {
             Some(t) => t,
-            None => return Ok(missing()),
+            None => {
+                if let Some(api) = gameos_exports::missing_export(p, idx, sym) {
+                    return gameos_exports::bind(p, idx, api).map(ExportLookup::Address);
+                }
+                return Ok(missing());
+            }
         }
     };
     match target {
@@ -1584,7 +1593,7 @@ fn bind_imports(p: &mut Proc, idx: usize, pe: &PeImage) -> Result<(), LoadError>
                 None
             };
             let resolved = if let Some(api) = adapter {
-                ExportLookup::Address(game_config::bind(p, idx, api)?)
+                ExportLookup::Address(gameos_exports::bind(p, idx, api)?)
             } else {
                 lookup_depth(p, dep, &sym, 0)
                     .map_err(|error| error.in_import(&mname, &format!("{dll_name}!{sym}")))?
