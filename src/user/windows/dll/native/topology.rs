@@ -1,10 +1,9 @@
 //! Extended system queries for processor topology and installed architectures.
 //!
-//! Class 107 and its six-argument signature are pinned in PHNT; the public
-//! group layout is SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX. Probe/conversion
-//! ordering is a Windows 10.0.29683.1000 observation, retained with native
-//! originals in `docs/specifications/windows/native-processor-groups/` and
-//! `docs/specifications/windows/native-numa-node/`.
+//! PHNT documents the class 73 USHORT group input and the class 107
+//! relationship input. Probe/conversion ordering comes from native runs.
+//! See `docs/specifications/windows/native-processor-groups/` and
+//! `docs/specifications/windows/native-numa-node/` for class 107.
 
 use super::process_query::process_query_target;
 use super::query::{guard_result, probe_write, return_length};
@@ -16,9 +15,13 @@ use crate::user::windows::nt::status::{
     STATUS_ACCESS_VIOLATION, STATUS_BUFFER_TOO_SMALL, STATUS_DATATYPE_MISALIGNMENT,
     STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_PARAMETER,
 };
+use crate::user::windows::process::processor::{
+    RELATION_NUMA_NODE, RELATION_PROCESSOR_CORE, RELATION_PROCESSOR_PACKAGE,
+    legacy_topology_records,
+};
 
+pub(super) const SYSTEM_LOGICAL_PROCESSOR_INFORMATION: u32 = 73;
 const SYSTEM_LOGICAL_PROCESSOR_AND_GROUP_INFORMATION: u32 = 107;
-const RELATION_NUMA_NODE: u32 = 1;
 const RELATION_GROUP: u32 = 4;
 const RELATION_NUMA_NODE_EX: u32 = 6;
 
@@ -64,7 +67,11 @@ fn query(c: &mut Ctx) -> ApiResult {
     if input == 0 || input_bytes == 0 {
         return Flow::ret(STATUS_INVALID_PARAMETER.into());
     }
-    let input_alignment = if supported_architectures { 8 } else { 4 };
+    let input_alignment = match class {
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION => 2,
+        SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES2 => 8,
+        _ => 4,
+    };
     if input % input_alignment != 0 {
         return Flow::ret(STATUS_DATATYPE_MISALIGNMENT.into());
     }
@@ -88,6 +95,17 @@ fn query(c: &mut Ctx) -> ApiResult {
         let handle = c.mem().u64(input)?;
         return query_supported_architectures(c, handle, output, output_bytes, returned);
     }
+    if class == SYSTEM_LOGICAL_PROCESSOR_INFORMATION {
+        // WoW64 supplies a private output buffer for the native call, but
+        // preserves a null caller output with a nonzero length.
+        if c.arch() == WinArch::X86 && output == 0 && output_bytes != 0 {
+            return Flow::ret(STATUS_ACCESS_VIOLATION.into());
+        }
+        if input_bytes < 2 || c.mem().u16(input)? != 0 {
+            return Flow::ret(STATUS_INVALID_PARAMETER.into());
+        }
+        return legacy_records(c, output, output_bytes, returned);
+    }
     if class != SYSTEM_LOGICAL_PROCESSOR_AND_GROUP_INFORMATION {
         return Err(c.unsupported(format!("NtQuerySystemInformationEx class {class}")));
     }
@@ -103,6 +121,43 @@ fn query(c: &mut Ctx) -> ApiResult {
             "NtQuerySystemInformationEx class {class} relationship {relationship}"
         ))),
     }
+}
+
+pub(super) fn legacy_records(c: &Ctx, output: u64, output_bytes: u32, returned: u64) -> ApiResult {
+    let relationships = [
+        RELATION_PROCESSOR_PACKAGE,
+        RELATION_PROCESSOR_CORE,
+        RELATION_NUMA_NODE,
+    ];
+    let (records, stride) = legacy_topology_records(c.arch(), relationships);
+    let required = (stride * relationships.len()) as u32;
+    let short = output_bytes < required;
+    // Native64 publishes as many complete records as fit. WoW64 converts a
+    // private native64 buffer and publishes records only on success.
+    if c.arch() == WinArch::X86 {
+        if !short {
+            // The converted affinity is visible first. A fault during the
+            // union store leaves the relationship DWORD untouched.
+            for (index, record) in records[..required as usize]
+                .chunks_exact(stride)
+                .enumerate()
+            {
+                let address = output + (index * stride) as u64;
+                c.mem().wr(address, &record[..4])?;
+                c.mem().wr(address + 8, &record[8..])?;
+                c.mem().wr(address + 4, &record[4..8])?;
+            }
+        }
+    } else {
+        let complete_bytes = (output_bytes.min(required) as usize / stride) * stride;
+        c.mem().wr(output, &records[..complete_bytes])?;
+    }
+    return_length(c, returned, required)?;
+    Flow::ret(if short {
+        STATUS_INFO_LENGTH_MISMATCH.into()
+    } else {
+        0
+    })
 }
 
 fn probe_extended_destinations(

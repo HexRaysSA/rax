@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "legacy_topology_tests.rs"]
+mod legacy_topology_tests;
+
 #[path = "numa_node_tests.rs"]
 mod numa_node_tests;
 
@@ -15,7 +18,16 @@ const SERVICE: u32 = 0x16E; // Synthetic table identity, not a host-build table.
 mod leaf_tests;
 
 fn group_fixture(arch: WinArch) -> (super::super::super::super::WindowsProcess, Thread, u64) {
-    let (mut process, t) = fixture(arch, "NtQuerySystemInformationEx", SERVICE);
+    let (mut process, t, scratch) = topology_fixture(arch, "NtQuerySystemInformationEx");
+    process.state_mut().space.w32(scratch, 4).unwrap();
+    (process, t, scratch)
+}
+
+fn topology_fixture(
+    arch: WinArch,
+    service: &str,
+) -> (super::super::super::super::WindowsProcess, Thread, u64) {
+    let (mut process, t) = fixture(arch, service, SERVICE);
     let p = process.state_mut();
     let scratch =
         p.vm.allocate(
@@ -29,7 +41,6 @@ fn group_fixture(arch: WinArch) -> (super::super::super::super::WindowsProcess, 
     p.space
         .wr(scratch, &vec![0xA5; (4 * PAGE_SIZE) as usize])
         .unwrap();
-    p.space.w32(scratch, 4).unwrap();
     (process, t, scratch)
 }
 

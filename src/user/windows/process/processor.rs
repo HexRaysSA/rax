@@ -22,6 +22,23 @@ pub(crate) fn native_arch(p: &Proc) -> Result<WinArch, u32> {
     })
 }
 
+pub(crate) const RELATION_PROCESSOR_CORE: u32 = 0;
+pub(crate) const RELATION_NUMA_NODE: u32 = 1;
+pub(crate) const RELATION_PROCESSOR_PACKAGE: u32 = 3;
+
+/// Encode the selected order of legacy topology records for one virtual CPU.
+pub(crate) fn legacy_topology_records(arch: WinArch, relationships: [u32; 3]) -> ([u8; 96], usize) {
+    let width = arch.ptr_size() as usize;
+    // SYSTEM_LOGICAL_PROCESSOR_INFORMATION's 16-byte union is 8-aligned.
+    let stride = (width + 4).next_multiple_of(8) + 16;
+    let mut records = [0; 96];
+    for (record, relationship) in records.chunks_mut(stride).zip(relationships) {
+        record[0] = 1;
+        record[width..width + 4].copy_from_slice(&relationship.to_le_bytes());
+    }
+    (records, stride)
+}
+
 pub(crate) fn x86_signature(value: u32) -> (u16, u16) {
     let family = (value >> 8) & 15;
     let level = family + if family == 15 { (value >> 20) & 255 } else { 0 };

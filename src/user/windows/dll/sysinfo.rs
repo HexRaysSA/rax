@@ -19,7 +19,10 @@ use super::super::nt::error::{
 use super::super::nt::status::{
     STATUS_INVALID_BUFFER_SIZE, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
 };
-use super::super::process::processor::{native_arch, x86_signature};
+use super::super::process::processor::{
+    RELATION_NUMA_NODE, RELATION_PROCESSOR_CORE, RELATION_PROCESSOR_PACKAGE,
+    legacy_topology_records, native_arch, x86_signature,
+};
 use crate::user::mm::PAGE_SIZE;
 
 /// Appended to KERNEL32 and KERNELBASE after the existing tables, so their
@@ -320,35 +323,24 @@ fn system_info(c: &mut Ctx, arch: WinArch) -> ApiResult {
 }
 
 fn get_logical_processor_information(c: &mut Ctx) -> ApiResult {
-    const RELATION_PROCESSOR_CORE: u32 = 0;
-    const RELATION_NUMA_NODE: u32 = 1;
-    const RELATION_PROCESSOR_PACKAGE: u32 = 3;
     let (output, length) = (c.ptr(0)?, c.ptr(1)?);
     if length == 0 {
         return c.fail(ERROR_INVALID_PARAMETER, 0);
     }
-    // The 16-byte union has 8-byte alignment. It starts at offset 8 in
-    // Win32 and 16 in Win64, making the records 24 and 32 bytes respectively.
-    let width = c.psize() as usize;
-    let stride = (width + 4).next_multiple_of(8) + 16;
-    let required = (stride * 3) as u32;
+    // Keep the HLE API's established relationship order.
+    let relationships = [
+        RELATION_PROCESSOR_CORE,
+        RELATION_NUMA_NODE,
+        RELATION_PROCESSOR_PACKAGE,
+    ];
+    let (records, stride) = legacy_topology_records(c.arch(), relationships);
+    let required = (stride * relationships.len()) as u32;
     if c.mem().u32(length)? < required {
         c.mem().w32(length, required)?;
         return c.fail(ERROR_INSUFFICIENT_BUFFER, 0);
     }
     if output == 0 || output % 4 != 0 {
         return c.fail(ERROR_NOACCESS, 0);
-    }
-    // Model the same single-vCPU topology as GetSystemInfo. No cache entries
-    // are reported for the virtual processor.
-    let mut records = [0u8; 3 * 32];
-    for (record, relation) in records.chunks_mut(stride).zip([
-        RELATION_PROCESSOR_CORE,
-        RELATION_NUMA_NODE,
-        RELATION_PROCESSOR_PACKAGE,
-    ]) {
-        record[0] = 1;
-        record[width..width + 4].copy_from_slice(&relation.to_le_bytes());
     }
     let bytes = &records[..required as usize];
     if let Err(fault) = c.mem().wr(output, bytes) {

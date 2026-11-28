@@ -7,6 +7,7 @@
 //! `src/user/windows/native-runtime.md`. Native responses use process-owned
 //! metadata captured independently of guest requests.
 
+use super::topology::{self, SYSTEM_LOGICAL_PROCESSOR_INFORMATION};
 use crate::error::MemoryAccessKind;
 use crate::user::mm::PAGE_SIZE;
 use crate::user::windows::arch::WinArch;
@@ -175,11 +176,14 @@ fn query(c: &mut Ctx) -> ApiResult {
     }
     if matches!(
         class,
-        SYSTEM_PROCESSOR_FEATURES_BITMAP_INFORMATION | SYSTEM_NATIVE_BASIC_INFORMATION
+        SYSTEM_PROCESSOR_FEATURES_BITMAP_INFORMATION
+            | SYSTEM_NATIVE_BASIC_INFORMATION
+            | SYSTEM_LOGICAL_PROCESSOR_INFORMATION
     ) && c.arch() == WinArch::X86
     {
         // The recorded WoW64 wrapper rejects this class before either probe;
-        // it has no native bitmap conversion, and leaves ReturnLength intact.
+        // it leaves ReturnLength intact. Legacy topology is available to
+        // WoW64 through the extended entry only.
         return Flow::ret(STATUS_INVALID_INFO_CLASS.into());
     }
     // Native 64-bit entry probes both destinations before class/length dispatch.
@@ -205,7 +209,9 @@ fn query(c: &mut Ctx) -> ApiResult {
             if c.arch() != WinArch::X86
                 && matches!(
                     class,
-                    SYSTEM_HYPERVISOR_SHARED_PAGE_INFORMATION | SYSTEM_NUMA_PROCESSOR_MAP
+                    SYSTEM_HYPERVISOR_SHARED_PAGE_INFORMATION
+                        | SYSTEM_NUMA_PROCESSOR_MAP
+                        | SYSTEM_LOGICAL_PROCESSOR_INFORMATION
                 )
                 && output
                     .checked_add(u64::from(length))
@@ -243,6 +249,9 @@ fn query(c: &mut Ctx) -> ApiResult {
         SYSTEM_RANGE_START_INFORMATION => range_start(c, output, length, returned),
         SYSTEM_CURRENT_TIME_ZONE_INFORMATION => current_time_zone(c, output, length, returned),
         SYSTEM_NUMA_PROCESSOR_MAP => numa_processor_map(c, output, length, returned),
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION => {
+            topology::legacy_records(c, output, length, returned)
+        }
         SYSTEM_NUMA_AVAILABLE_MEMORY if super::super::gameos::enabled(c) => {
             numa_available_memory(c, output, length, returned)
         }

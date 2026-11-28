@@ -4655,3 +4655,26 @@ snapshot. Selecting the DACL preserves the protection bit. Assignment
 clears the defaulted and automatic inheritance control bits on these
 unnamed events. Tests cover the observed Windows build 29708 descriptor
 forms, projection fields, object handle flags, and mask mapping.
+
+### Legacy logical processor topology
+
+`NtQuerySystemInformationEx` class 73 takes a two-byte aligned group ID.
+The closed guest exposes group 0 and returns logical CPU 0's package, core,
+and NUMA node, with affinity mask 1. The model includes no virtual cache
+records. `NtQuerySystemInformation` class 73 returns the same topology on
+the 64-bit paths. The WoW64 ordinary entry returns `STATUS_INVALID_INFO_CLASS`.
+
+The record stride is 32 bytes on ARM64 and x64 and 24 bytes on WoW64. Each
+record contains the guest-width mask, a 4-byte relationship, alignment
+padding, and a 16-byte union. The three modeled records require 96 or 72
+bytes. The installed counterpart on Windows 10.0.29708 reported additional
+hardware records, including cache relationships.
+
+On the 64-bit paths, a short buffer receives its complete prefix of records.
+WoW64 leaves a short buffer untouched. Both report the required length and
+`STATUS_INFO_LENGTH_MISMATCH`. WoW64 captures input before copying the
+converted records and writes the optional return length last. A fault
+during the WoW64 union store leaves the affinity and earlier records
+visible. The native output probe handles a guard before any record copy.
+Record construction and copy for the modeled topology use constant time
+and space. Native destination probes walk the declared range by page.
