@@ -250,6 +250,49 @@ continuation. Broader Hyp instruction and stage-2 translation semantics
 and physical AArch32 verification remain open.
 [Arm Architecture Reference Manual, Armv7-A and Armv7-R, sections A1.4, B3.15, B4.1.64, B4.1.73 and B4.1.94](../specifications/arm/aarch32-fp-profile/armv7ar-ddi0406cd.pdf)
 
+## Guest HVC and ERET around an HSTR trap
+
+The standalone AArch32 executor admits HVC from Non-secure privileged
+code when its hypervisor-call control is enabled. HVC retires once, saves
+CPSR and the next PC in the Hyp frame, and delivers its 16-bit argument
+through HSR. A call from below Hyp enters at `HVBAR + 0x14`. A call
+executed in Hyp enters at `HVBAR + 0x08`.
+
+ERET restores the saved status and aligns the preferred return address
+according to the restored instruction state. In Hyp it uses `ELR_hyp`.
+In other exception modes it uses LR. The canonical Thumb encoding also
+serves as `SUBS PC, LR, #0` on Thumb-2 profiles without EL2. Where an
+AArch64 PE owns the Hyp bank, its checked exception-return path supplies
+the return state. The configured standalone profiles reject direct CPS
+or MSR changes between Hyp and lower modes.
+
+| Assumption | Impact | Falsification probe |
+| --- | --- | --- |
+| HVC finishes the call instruction. | High | Enter Hyp from a guest HVC in both instruction states and compare HSR, SPSR, retirement, and the first PC after ERET. |
+| The HSTR fault leaves its CP15 transfer ready to retry. | High | Take another Hyp exception at the CPACR read, clear HSTR in the handler, and require ERET to retry the same transfer exactly once. |
+| A stopped HVC frame survives coordinated checkpoint restoration. | High | Save the VM in the handler before its first instruction, then compare completion after a live run, warm restore, and cold restore after removing the source kernel. |
+| Thumb exception return preserves the destination IT state. | Medium | Use the last instruction of an IT block to return into a different saved IT block, and require its flags, IT mask, and aligned PC to survive. |
+
+QEMU 11.1.2 ran eight cases across Cortex-A15 and max, with both lower and
+Hyp instruction states. The guest observed `HSR=0x4a00a529` for HVC,
+`HSR=0x0fe404e1` for the CPACR trap, and a zero CPACR read after retry.
+Four further cases entered HVC from Hyp in A32 and T32, read the saved
+mode and instruction state, and returned through the exact next PC.
+The baseline `fca98c2f4` entered Undefined at `0x4` and left the
+retirement count at five when the guest executed HVC at `0x50000160`.
+Five focused tests passed on macOS Arm64, covering both standalone
+platforms and the return bank owned by an enclosing AArch64 PE.
+The unfiltered library and seven owning integration targets passed
+61,542 tests with zero failures and 49 ignored cases.
+The S3C64xx public register projection reports zero for SPSR, so the guest
+writes and reads SPSR directly to verify the private frame. The S5L8900
+fixture names an absent NAND source to avoid host-local media.
+The oracle scripts, raw observations and baseline log are under
+`/Users/int/dev/rax-audit-work/four-findings-a32-guest-hyp-2026-11-27/`.
+The scope here is guest call and trap continuation. Stage-2 translation,
+physical AArch32, and the remaining exception return forms stay open.
+[Armv7-A HVC and ERET, sections B1.9.6 and B9.3.3–4](../specifications/arm/aarch32-fp-profile/armv7ar-ddi0406cd.pdf)
+
 ## Register-pair admission and data routing
 
 `VMOV_ss` encodes the first single register as `Vm:M`; odd starts S1 through

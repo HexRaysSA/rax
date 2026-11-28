@@ -143,6 +143,8 @@ struct NeonSingleLaneMem {
 pub enum ExceptionType {
     /// A Hyp trap or own-Hyp undefined entry with complete syndrome.
     HypervisorTrap { syndrome: u32, undefined: bool },
+    /// Completed HVC with the guest's immediate argument.
+    HypervisorCall(u16),
     /// Supervisor call (SVC/SWI).
     SupervisorCall(u32),
     /// Undefined instruction.
@@ -174,6 +176,7 @@ impl ExceptionType {
                     0x14
                 }
             }
+            ExceptionType::HypervisorCall(_) => 0x14,
             ExceptionType::Reset => 0x00,
             ExceptionType::UndefinedInstruction | ExceptionType::FloatingPoint(_) => 0x04,
             ExceptionType::SupervisorCall(_) => 0x08,
@@ -188,7 +191,9 @@ impl ExceptionType {
     /// Get the mode to enter for this exception.
     pub fn target_mode(&self) -> ProcessorMode {
         match self {
-            ExceptionType::HypervisorTrap { .. } => ProcessorMode::Hyp,
+            ExceptionType::HypervisorTrap { .. } | ExceptionType::HypervisorCall(_) => {
+                ProcessorMode::Hyp
+            }
             ExceptionType::Reset | ExceptionType::SupervisorCall(_) => ProcessorMode::Supervisor,
             ExceptionType::UndefinedInstruction | ExceptionType::FloatingPoint(_) => {
                 ProcessorMode::Undefined

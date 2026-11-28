@@ -125,6 +125,37 @@ fn pauth_eret_aarch32_handoff_executes_arm_and_thumb_in_every_legal_bank() {
     assert_eq!(cases, 384);
 }
 
+#[test]
+fn guest_hyp_eret_uses_the_enclosing_pe_return_bank() {
+    for (hyp_thumb, lower_thumb) in [(false, true), (true, false)] {
+        let mut cpu = prepare(
+            0xd69f_03e0,
+            0x1a,
+            hyp_thumb,
+            PauthAlgorithm::Qarma5,
+            PauthProfile::Base,
+        );
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+        assert_eq!(cpu.current_el, 2);
+        let raw = if hyp_thumb {
+            0x8f00_f3de_u32
+        } else {
+            0xe160_006e
+        };
+        cpu.memory.write(cpu.pc, &raw.to_le_bytes()).unwrap();
+        cpu.sysregs.el2.elr = 0x203;
+        let saved = 0x4000_01d3 | (u64::from(lower_thumb) << 5);
+        cpu.sysregs.el2.spsr = saved;
+        let cycles = cpu.cycle_count;
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+        assert_eq!(cpu.current_el, 1);
+        assert_eq!(cpu.pc, if lower_thumb { 0x202 } else { 0x200 });
+        assert_eq!(cpu.pstate_bits(), saved);
+        assert_eq!(cpu.insn_count, 2);
+        assert_eq!(cpu.cycle_count, cycles + 1);
+    }
+}
+
 #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
 #[test]
 fn pauth_eret_aarch32_actual_native_handoff_matches_direct_and_continues() {

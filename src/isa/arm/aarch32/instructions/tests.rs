@@ -37,6 +37,105 @@ fn srs_raw(mode: ProcessorMode, p: bool, u: bool, w: bool) -> u32 {
 }
 
 #[test]
+fn guest_hyp_hvc_checks_security_privilege_encoding_and_nested_vector() {
+    use crate::config::Aarch32Isa;
+    for thumb in [false, true] {
+        let raw = if thumb { 0xf7ea_8529 } else { 0xe14a_5279 };
+        let width = if thumb {
+            ExecutionState::Thumb2
+        } else {
+            ExecutionState::Arm
+        };
+        let hvc = DecodedInsn::new(Mnemonic::HVC, width, raw, 4);
+        for (mode, scr, nonsecure, isa) in [
+            (ProcessorMode::Supervisor, 1, true, Aarch32Isa::V7AVirt),
+            (ProcessorMode::Supervisor, 0x100, false, Aarch32Isa::V7AVirt),
+            (ProcessorMode::User, 0x101, true, Aarch32Isa::V7AVirt),
+            (ProcessorMode::Supervisor, 0x101, true, Aarch32Isa::V7A),
+        ] {
+            let mut cpu = make_cpu();
+            cpu.configure_fp_profile(isa);
+            cpu.change_mode(mode);
+            cpu.cp15.scr = scr;
+            cpu.set_nonsecure(nonsecure);
+            cpu.cpsr.t = thumb;
+            let mut mem = make_mem();
+            assert!(
+                matches!(
+                    Executor::new(&mut cpu, &mut mem).execute(&hvc),
+                    ExecResult::Exception(ExceptionType::UndefinedInstruction)
+                ),
+                "{mode:?} {scr:#x} {isa:?}"
+            );
+        }
+        let mut cpu = make_cpu();
+        cpu.configure_fp_profile(Aarch32Isa::V7AVirt);
+        cpu.change_mode(ProcessorMode::Hyp);
+        cpu.cp15.scr = 0x101;
+        cpu.cp15.hvbar = 0x800;
+        cpu.cpsr.t = thumb;
+        cpu.regs[15] = 0x2000;
+        let mut mem = make_mem();
+        let mut exec = Executor::new(&mut cpu, &mut mem);
+        let invalid = if thumb {
+            exec.cpu.cpsr.set_it_state(0, 8); // EQ fails, but HVC is unallocated in IT.
+            hvc.clone()
+        } else {
+            DecodedInsn::new(Mnemonic::HVC, width, raw & 0x0fff_ffff, 4).with_cond(Condition::EQ)
+        };
+        assert!(matches!(
+            exec.execute(&invalid),
+            ExecResult::Exception(ExceptionType::UndefinedInstruction)
+        ));
+        exec.cpu.cpsr.it_state = 0;
+        exec.exclusive_monitor.address = Some(0x100);
+        let ExecResult::Exception(exc @ ExceptionType::HypervisorCall(0xa529)) = exec.execute(&hvc)
+        else {
+            panic!("expected a completed HVC in Hyp");
+        };
+        let saved = exec.cpu.cpsr.to_u32();
+        exec.take_exception(exc);
+        assert_eq!(exec.cpu.regs[15], 0x808);
+        assert_eq!(exec.cpu.cp15.hsr, 0x4a00_a529);
+        assert_eq!(exec.cpu.cp15.elr_hyp, 0x2004);
+        assert_eq!(exec.cpu.spsr_hyp.to_u32(), saved);
+        assert_eq!(exec.exclusive_monitor.address, None);
+    }
+}
+
+#[test]
+fn guest_hyp_mode_cannot_be_entered_or_left_with_cps_or_msr() {
+    let mut cpu = make_cpu();
+    cpu.configure_fp_profile(crate::config::Aarch32Isa::V7AVirt);
+    cpu.cp15.scr = 0x101;
+    cpu.set_nonsecure(true);
+    let mut mem = make_mem();
+    let mut exec = Executor::new(&mut cpu, &mut mem);
+    for (source, target) in [
+        (ProcessorMode::Supervisor, ProcessorMode::Hyp),
+        (ProcessorMode::Hyp, ProcessorMode::Supervisor),
+    ] {
+        exec.cpu.change_mode(source);
+        exec.cpu.regs[3] = target as u32;
+        for insn in [
+            make_insn(Mnemonic::CPS, 0xf102_0000 | target as u32, false),
+            make_insn(Mnemonic::MSR, 0xe121_f003, false),
+            DecodedInsn::new(
+                Mnemonic::CPS,
+                ExecutionState::Thumb2,
+                0xf3af_8100 | target as u32,
+                4,
+            ),
+            DecodedInsn::new(Mnemonic::MSR, ExecutionState::Thumb2, 0xf383_8100, 4),
+        ] {
+            let before = exec.cpu.cpsr.to_u32();
+            assert!(matches!(exec.execute(&insn), ExecResult::Undefined));
+            assert_eq!(exec.cpu.cpsr.to_u32(), before);
+        }
+    }
+}
+
+#[test]
 fn test_add_immediate() {
     let mut cpu = make_cpu();
     let mut mem = make_mem();

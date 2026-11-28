@@ -216,6 +216,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
             // System
             Mnemonic::SVC | Mnemonic::SWI => self.exec_svc(insn),
+            Mnemonic::HVC => self.exec_hvc(insn),
+            Mnemonic::ERET => self.exec_eret(insn),
             Mnemonic::NOP
             | Mnemonic::YIELD
             | Mnemonic::SEV
@@ -617,17 +619,27 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         // against stale state after the handler has run.
         self.exclusive_monitor.clear();
 
-        if let ExceptionType::HypervisorTrap {
-            syndrome,
-            undefined,
-        } = exception
-        {
+        let hyp_entry = match exception {
+            ExceptionType::HypervisorTrap { syndrome, .. } => {
+                Some((syndrome, self.cpu.regs[15], exception.vector_offset()))
+            }
+            ExceptionType::HypervisorCall(immediate) => Some((
+                (0x12 << 26) | (1 << 25) | u32::from(immediate),
+                self.cpu.regs[15].wrapping_add(4),
+                if self.cpu.cpsr.mode == ProcessorMode::Hyp as u8 {
+                    8
+                } else {
+                    0x14
+                },
+            )),
+            _ => None,
+        };
+        if let Some((syndrome, return_pc, vector)) = hyp_entry {
             let saved = self.cpu.cpsr.clone();
-            let pc = self.cpu.regs[15];
             self.cpu.change_mode(ProcessorMode::Hyp);
             self.cpu.spsr_hyp = saved;
             self.cpu.cp15.hsr = syndrome;
-            self.cpu.cp15.elr_hyp = pc;
+            self.cpu.cp15.elr_hyp = return_pc;
             let scr = self.cpu.cp15.scr;
             if scr & (1 << 3) == 0 {
                 self.cpu.cpsr.a = true;
@@ -642,7 +654,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             self.cpu.cpsr.e = self.cpu.cp15.hsctlr.ee();
             self.cpu.cpsr.il = false;
             self.cpu.cpsr.it_state = 0;
-            self.cpu.regs[15] = self.cpu.cp15.hvbar | if undefined { 4 } else { 0x14 };
+            self.cpu.regs[15] = self.cpu.cp15.hvbar.wrapping_add(vector);
             return;
         }
 
@@ -666,7 +678,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             ExceptionType::Fiq => self.cpu.regs[15].wrapping_add(4),
             ExceptionType::Breakpoint(_) => self.cpu.regs[15].wrapping_add(4),
             ExceptionType::Reset => 0,
-            ExceptionType::HypervisorTrap { .. } => unreachable!("handled above"),
+            ExceptionType::HypervisorTrap { .. } | ExceptionType::HypervisorCall(_) => {
+                unreachable!("handled above")
+            }
         };
 
         // Switch mode

@@ -127,6 +127,86 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         ExecResult::Exception(ExceptionType::SupervisorCall(imm))
     }
 
+    pub(crate) fn exec_hvc(&mut self, insn: &DecodedInsn) -> ExecResult {
+        let context = self.cpu.fp_control_context();
+        let enabled = if context.have_el3 {
+            self.cpu.cp15.scr & (1 << 8) != 0
+        } else {
+            self.cpu.cp15.hcr & (1 << 29) == 0
+        };
+        if !context.el2_enabled || !matches!(context.current_el, 1 | 2) || !enabled {
+            return ExecResult::Exception(ExceptionType::UndefinedInstruction);
+        }
+        let immediate = if insn.state.is_thumb() {
+            ((insn.raw >> 4) & 0xf000) | (insn.raw & 0xfff)
+        } else {
+            ((insn.raw >> 4) & 0xfff0) | (insn.raw & 0xf)
+        };
+        ExecResult::Exception(ExceptionType::HypervisorCall(immediate as u16))
+    }
+
+    pub(crate) fn exec_eret(&mut self, insn: &DecodedInsn) -> ExecResult {
+        let undef = ExecResult::Exception(ExceptionType::UndefinedInstruction);
+        let context = self.cpu.fp_control_context();
+        let hyp = context.current_el == 2;
+        if insn.state.is_thumb() {
+            // SUBS PC, LR, #0 is also allocated in Thumb-2 without EL2.
+            if self.cpu.cpsr.in_it_block() && !self.cpu.cpsr.last_in_it_block()
+                || self.cpu.configured_fp_isa.is_some_and(|isa| {
+                    matches!(
+                        isa,
+                        crate::config::Aarch32Isa::V6 | crate::config::Aarch32Isa::V6K
+                    )
+                })
+            {
+                return undef;
+            }
+        } else if !context.have_el2 && self.cpu.fp_access_context.is_none() {
+            return undef;
+        }
+        let Some(mut saved) = self.cpu.get_current_spsr().cloned() else {
+            return undef;
+        };
+        let Some(mode) = ProcessorMode::from_bits(saved.mode) else {
+            return undef;
+        };
+        let monitor = self.cpu.cpsr.mode == ProcessorMode::Monitor as u8;
+        let ns = self.cpu.cp15.scr & 1 != 0;
+        if (!context.secure && mode == ProcessorMode::Monitor)
+            || (!context.secure
+                && mode == ProcessorMode::Fiq
+                && self.cpu.cp15.nsacr & (1 << 19) != 0)
+            || (mode == ProcessorMode::Hyp && (!context.have_el2 || !ns || !(hyp || monitor)))
+        {
+            return undef;
+        }
+        if self.cpu.fp_access_context.is_none() && !context.have_el2 {
+            if context.have_el3 && !context.secure {
+                if self.cpu.cp15.scr & (1 << 5) == 0 {
+                    saved.a = self.cpu.cpsr.a;
+                }
+                if self.cpu.cp15.scr & (1 << 4) == 0 {
+                    saved.f = self.cpu.cpsr.f;
+                }
+            }
+            if saved.f && self.cpu.cp15.sctlr.bits() & (1 << 27) != 0 {
+                saved.f = self.cpu.cpsr.f;
+            }
+        }
+        let target = if hyp {
+            self.cpu.cp15.elr_hyp
+        } else {
+            self.cpu.regs[14]
+        };
+        if monitor {
+            self.cpu.set_nonsecure(ns);
+        }
+        self.cpu.change_mode(mode);
+        let aligned = target & if saved.t { !1 } else { !3 };
+        self.cpu.cpsr = saved;
+        ExecResult::Branch(aligned)
+    }
+
     /// BKPT: A1's imm12:imm4 (bits 19:8 and 3:0), T1's imm8.
     pub(crate) fn exec_bkpt(&mut self, insn: &DecodedInsn) -> ExecResult {
         let imm = if insn.state.is_thumb() {
@@ -240,7 +320,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             ((raw >> 18) & 0x3, (raw >> 17) & 1, 6)
         };
         let mode_bits = (raw & 31) as u8;
-        if m != 0 && self.cpu.configured_hyp_unavailable(mode_bits) {
+        if m != 0 && self.cpu.configured_hyp_control_write_unavailable(mode_bits) {
             return ExecResult::Undefined;
         }
         let (a, i, f) = (

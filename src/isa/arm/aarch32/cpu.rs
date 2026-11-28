@@ -771,6 +771,16 @@ impl Armv7Cpu {
                 .is_some_and(|isa| !isa.has_virtualization())
     }
 
+    pub(crate) fn configured_hyp_control_write_unavailable(&self, mode: u8) -> bool {
+        let Some(isa) = self.configured_fp_isa else {
+            return false;
+        };
+        let hyp = ProcessorMode::Hyp as u8;
+        let target_hyp = mode == hyp;
+        (target_hyp != (self.cpsr.mode == hyp))
+            || (target_hyp && (!isa.has_virtualization() || self.cp15.scr & 1 == 0))
+    }
+
     pub(crate) fn validate_configured_mode(&self, mode: u8) -> crate::error::Result<()> {
         if self.configured_hyp_unavailable(mode) {
             return Err(Error::InvalidConfig(

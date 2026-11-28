@@ -14,6 +14,9 @@ const SVC: u32 = 0x13;
 const UNDEFINED: u32 = 0x1b;
 const FRAME: u64 = CODE + 0x100;
 
+#[path = "a32_guest_hyp_tests.rs"]
+mod guest_hyp;
+
 fn registers(vm: &Vmm) -> Aarch32Registers {
     let CpuState::Aarch32(state) = vm.vcpus[0].get_state().unwrap() else {
         panic!("expected AArch32 state");
@@ -222,6 +225,14 @@ fn s5l8900_hstr_trap_survives_warm_and_source_free_cold_restore() {
         check_hstr(&Fixture::new(), 0x1000);
         return;
     }
+    run_s5l_child(
+        "vm::runtime::backend_context_tests::el2_profile::s5l8900_hstr_trap_survives_warm_and_source_free_cold_restore",
+        CHILD,
+    );
+}
+
+fn run_s5l_child(test_name: &str, child: &str) {
+    let fixture = Fixture::new();
     let mut run = std::process::Command::new(std::env::current_exe().unwrap());
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("RAX_") {
@@ -229,14 +240,11 @@ fn s5l8900_hstr_trap_survives_warm_and_source_free_cold_restore() {
         }
     }
     let output = run
-        .args([
-            "--exact",
-            "vm::runtime::backend_context_tests::el2_profile::s5l8900_hstr_trap_survives_warm_and_source_free_cold_restore",
-            "--nocapture",
-        ])
+        .args(["--exact", test_name, "--nocapture"])
         .env("RAX_MACHINE", "s5l8900")
+        .env("RAX_S5L_NAND", fixture.kernel.with_extension("no-nand"))
         .env("RAX_S5L_NO_SECURITY_SEED", "1")
-        .env(CHILD, "1")
+        .env(child, "1")
         .output()
         .unwrap();
     assert!(

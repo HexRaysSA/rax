@@ -3,6 +3,16 @@ use super::*;
 impl<'a, M: ArmMemory> Executor<'a, M> {
     pub fn execute(&mut self, insn: &DecodedInsn) -> ExecResult {
         self.cpu.instruction_size = insn.size;
+        // HVC has an unconditional A1 encoding and is forbidden in Thumb IT.
+        if insn.mnemonic == Mnemonic::HVC
+            && if insn.state.is_thumb() {
+                self.cpu.cpsr.in_it_block()
+            } else {
+                insn.raw >> 28 != 14
+            }
+        {
+            return ExecResult::Exception(ExceptionType::UndefinedInstruction);
+        }
         if !self.condition_matches(insn) {
             return ExecResult::Continue;
         }

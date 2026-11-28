@@ -507,7 +507,7 @@ pub fn run_emulator<M: ArmMemory>(
             }
             ExecResult::Branch(target) => {
                 executor.cpu.regs[15] = target;
-                if advance_it {
+                if advance_it && insn.mnemonic != Mnemonic::ERET {
                     executor.cpu.cpsr.advance_it_state();
                 }
             }

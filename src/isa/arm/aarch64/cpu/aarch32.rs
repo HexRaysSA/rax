@@ -91,6 +91,23 @@ impl AArch64Cpu {
         if decoded.mnemonic == Mnemonic::HVC {
             return self.execute_aarch32_hvc(raw, pstate.t, in_it);
         }
+        if decoded.mnemonic == Mnemonic::ERET && self.current_el == 2 {
+            let executes = {
+                let mut memory = memory::Aarch32Memory::new(self);
+                Executor::new(&mut state, &mut memory).condition_matches(&decoded)
+            };
+            if executes {
+                if in_it && !state.cpsr.last_in_it_block() {
+                    return Err(ArmError::UndefinedInstruction(raw));
+                }
+                // ELR_EL2 and SPSR_EL2 belong to the enclosing PE. Its checked
+                // return also selects the destination execution width.
+                let exit = self.exception_return()?;
+                self.insn_count = self.insn_count.wrapping_add(1);
+                self.cycle_count = self.cycle_count.wrapping_add(1);
+                return Ok(exit);
+            }
+        }
         let mut monitor = std::mem::take(&mut self.aarch32_monitor);
         let (result, fault, status, executes) = {
             let mut memory = memory::Aarch32Memory::new(self);
@@ -208,7 +225,7 @@ impl AArch64Cpu {
                 )));
             }
         };
-        if in_it {
+        if in_it && (!executes || decoded.mnemonic != Mnemonic::ERET) {
             state.cpsr.advance_it_state();
         }
         let destination = super::super::aarch32_state::mode_el(state.cpsr.mode);

@@ -144,7 +144,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let new_mode = (value & 31) as u8;
         if mask & 1 != 0
             && self.cpu.is_privileged()
-            && self.cpu.configured_hyp_unavailable(new_mode)
+            && self.cpu.configured_hyp_control_write_unavailable(new_mode)
         {
             return ExecResult::Undefined;
         }
