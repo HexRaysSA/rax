@@ -110,6 +110,8 @@ mod scheduler_shared_tests;
 #[path = "services_tests/data_section_tests.rs"]
 mod data_section_tests;
 
+#[path = "services_tests/private_namespace_tests.rs"]
+mod private_namespace_tests;
 #[path = "services_tests/section_create_tests.rs"]
 mod section_create_tests;
 

@@ -86,7 +86,7 @@ pub(crate) fn sid_text(bytes: &[u8]) -> Option<String> {
 pub(crate) struct Mapping(pub(crate) [u32; 4]);
 
 impl Mapping {
-    fn apply(self, mut access: u32) -> u32 {
+    pub(crate) fn apply(self, mut access: u32) -> u32 {
         for (index, generic) in [0x8000_0000, 0x4000_0000, 0x2000_0000, 0x1000_0000]
             .into_iter()
             .enumerate()
@@ -96,6 +96,60 @@ impl Mapping {
             }
         }
         access
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum AccessError {
+    Status(u32),
+    Unavailable(&'static str),
+}
+
+pub(crate) struct ClassicDacl {
+    owner: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for ClassicDacl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClassicDacl").finish_non_exhaustive()
+    }
+}
+
+impl ClassicDacl {
+    pub(crate) fn new(owner: Vec<u8>, bytes: Vec<u8>) -> Option<Self> {
+        if sid(&owner)?.len() != owner.len() {
+            return None;
+        }
+        aces(&bytes)?;
+        Some(Self { owner, bytes })
+    }
+
+    pub(crate) fn grant(
+        &self,
+        subject: &Subject,
+        mapping: Mapping,
+        desired: u32,
+        rights: u32,
+    ) -> Result<u32, AccessError> {
+        if desired == 0 {
+            return Ok(0);
+        }
+        let evaluation = evaluate(
+            subject,
+            Descriptor {
+                owner: &self.owner,
+                dacl: Some(&self.bytes),
+            },
+            mapping,
+            desired,
+        )
+        .map_err(AccessError::Unavailable)?;
+        if evaluation.status == 0 {
+            Ok(evaluation.granted & rights)
+        } else {
+            Err(AccessError::Status(evaluation.status))
+        }
     }
 }
 

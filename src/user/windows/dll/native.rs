@@ -56,6 +56,7 @@ mod object_create;
 mod object_duplicate;
 mod object_query;
 mod object_security;
+mod private_namespace;
 #[cfg(test)]
 pub(crate) use object_query::object_name_replay;
 mod performance_counter;
@@ -249,6 +250,24 @@ pub(super) static EXPORTS: &[Export] = &[
         Stdcall,
         &[Ptr, I32, Ptr, Ptr, Ptr],
         section_query::query,
+    ),
+    Export::func(
+        "NtCreatePrivateNamespace",
+        Stdcall,
+        &[Ptr, I32, Ptr, Ptr],
+        private_namespace::create,
+    ),
+    Export::func(
+        "NtOpenPrivateNamespace",
+        Stdcall,
+        &[Ptr, I32, Ptr, Ptr],
+        private_namespace::open,
+    ),
+    Export::func(
+        "NtDeletePrivateNamespace",
+        Stdcall,
+        &[Ptr],
+        private_namespace::delete,
     ),
     Export::func(
         "NtOpenDirectoryObject",

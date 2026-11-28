@@ -4596,3 +4596,21 @@ selected guest subject. The section keeps its own copy of the ACL.
 In build 29708, ARM64, x86 and x64 controls checked 22 status and output
 fields per ABI. The cases exercised both descriptor forms, denied write
 after reopening, and retained the original ACL after the caller changed it.
+
+### Private object namespaces
+
+A Windows guest can create, reopen and remove a private object namespace.
+Its boundary identity and access checks use the captured guest principal.
+The directory accepts guest-owned relative section names. A classic DACL
+is captured at creation and evaluated on reopen. Removing the boundary
+registration prevents future opens by boundary. Existing directory handles
+still resolve the original sections.
+
+Windows build 29708 controls matched 31 return, copyback, and lifetime
+fields per ABI on ARM64, x86 and x64. The controls covered distinct
+boundaries, output handling for missing namespaces, access to relative
+sections and deletes with or without the required right.
+
+The ordinary-token control reopens a boundary across both settings of
+`CREATE_BOUNDARY_DESCRIPTOR_ADD_APPCONTAINER_SID`. Admission returns an
+explicit unsupported result for AppContainer and restricted tokens.

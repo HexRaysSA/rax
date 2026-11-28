@@ -659,8 +659,16 @@ fn open_file_mapping_checks_the_guest_sections_explicit_acl() {
                         },
                     )
                     .unwrap();
-            c.p.objects
-                .set_section_security(id, Access::new(owner, tests::dacl(4).to_vec()).unwrap());
+            c.p.objects.set_section_security(
+                id,
+                Access::new(
+                    crate::user::windows::security::ClassicDacl::new(
+                        owner,
+                        tests::dacl(4).to_vec(),
+                    )
+                    .unwrap(),
+                ),
+            );
             let original = c.p.objects.open_access(id, false, 2).unwrap();
             put_name(c, data, "SharedSection");
             assert_eq!(integer(c, "OpenFileMappingW", &[2, 0, data]), 0);

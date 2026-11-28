@@ -9,7 +9,7 @@
 //!
 //! Named objects share a process-local model of session/global namespaces.
 //! Names are case-sensitive; Local aliases the default session namespace,
-//! while Global is distinct. Cross-process/private namespaces are unsupported.
+//! while Global is distinct. Private namespaces use the guest process's object table.
 
 use crate::host::time::Instant;
 use std::collections::{BTreeMap, HashMap};
@@ -422,6 +422,8 @@ pub struct Objects {
     next: ObjId,
     handles: BTreeMap<u32, HandleEntry>,
     names: HashMap<String, ObjId>,
+    private_namespaces:
+        HashMap<std::sync::Arc<super::object_namespace::private_boundary::Boundary>, ObjId>,
     packets: wait_packets::PacketAssociations,
     /// One process-owned notification Event, independent of caller handles.
     wnf_event: Option<ObjId>,
@@ -518,6 +520,42 @@ impl Objects {
         );
         self.next = next;
         Some(next)
+    }
+
+    pub(crate) fn private_namespace(
+        &self,
+        boundary: &super::object_namespace::private_boundary::Boundary,
+    ) -> Option<ObjId> {
+        self.private_namespaces.get(boundary).copied()
+    }
+
+    pub(crate) fn create_private_namespace(
+        &mut self,
+        directory: std::sync::Arc<super::object_namespace::Directory>,
+    ) -> Option<ObjId> {
+        const MAX_NAMESPACES: usize = 1024;
+        if self.private_namespaces.len() >= MAX_NAMESPACES {
+            return None;
+        }
+        let boundary = directory.private.as_ref()?.boundary.clone();
+        debug_assert!(!self.private_namespaces.contains_key(&boundary));
+        let id = self.try_create(Object::Directory(directory))?;
+        self.private_namespaces.insert(boundary, id);
+        Some(id)
+    }
+
+    pub(crate) fn unlink_private_namespace(&mut self, id: ObjId) -> bool {
+        let Some(Object::Directory(directory)) = self.obj(id) else {
+            return false;
+        };
+        let Some(private) = &directory.private else {
+            return false;
+        };
+        let boundary = private.boundary.clone();
+        if self.private_namespace(&boundary) != Some(id) {
+            return false;
+        }
+        self.private_namespaces.remove(&boundary).is_some()
     }
 
     pub(crate) fn set_event_security(
@@ -703,6 +741,7 @@ impl Objects {
         if e.refs > 0 {
             return None;
         }
+        self.unlink_private_namespace(id);
         let mut e = self.objs.remove(&id)?;
         if let Some(n) = &e.name {
             self.names.remove(n);

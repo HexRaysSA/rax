@@ -8,12 +8,12 @@ use crate::user::windows::objects::Object;
 use crate::user::windows::security::{self, Descriptor, Mapping, Subject};
 use std::sync::Arc;
 
-pub(super) struct Captured {
+struct Captured {
     pub(super) owner: Option<Vec<u8>>,
     pub(super) dacl: Option<Vec<u8>>,
 }
 
-pub(super) enum Capture {
+enum Capture {
     Descriptor(Captured),
     Status(u32),
 }
@@ -106,9 +106,41 @@ fn capture(
     Ok(Capture::Descriptor(Captured { owner, dacl }))
 }
 
-pub(super) fn capture_section_descriptor(c: &Ctx, address: u64) -> Result<Capture, ApiErr> {
-    const MAX_SECTION_ACL_BYTES: usize = 4096;
-    capture(c, address, None, false, MAX_SECTION_ACL_BYTES)
+pub(super) fn capture_classic_owned_dacl(
+    c: &Ctx,
+    address: u64,
+    subject: &Subject,
+) -> super::named_object::Checked<security::ClassicDacl> {
+    use crate::user::windows::security::token::pointer_records::Class;
+
+    const MAX_ACL_BYTES: usize = 4096;
+    let captured = match capture(c, address, None, false, MAX_ACL_BYTES)? {
+        Capture::Descriptor(descriptor) => descriptor,
+        Capture::Status(code) => return super::named_object::status(code),
+    };
+    if subject.app_container || !subject.restricted.is_empty() {
+        return Err(c
+            .unsupported("restricted security descriptor subject")
+            .into());
+    }
+    let owner = subject
+        .token_pointer_records
+        .get(Class::Owner)
+        .ok_or_else(|| c.unsupported("guest default object owner unavailable"))?;
+    if captured
+        .owner
+        .as_deref()
+        .is_some_and(|supplied| supplied != owner)
+    {
+        return Err(c.unsupported("nondefault guest object owner").into());
+    }
+    let dacl = captured
+        .dacl
+        .ok_or_else(|| c.unsupported("guest object requires a classic DACL"))?;
+    security::ClassicDacl::new(owner.to_vec(), dacl).ok_or_else(|| {
+        c.unsupported("unsupported classic guest object DACL")
+            .into()
+    })
 }
 
 fn subject(c: &Ctx, token: u64) -> Result<Result<Arc<Subject>, u32>, ApiErr> {

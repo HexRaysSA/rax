@@ -1,12 +1,11 @@
 //! Temporary pagefile names share the isolated guest object namespace.
-use super::super::access_check::{Capture, capture_section_descriptor};
+use super::super::access_check::capture_classic_owned_dacl;
 use super::super::named_object::{self, Checked, Failure, status};
 use crate::user::windows::hle::{ApiResult, Ctx, Flow};
 use crate::user::windows::nt::status::*;
 use crate::user::windows::object_namespace::{Directory, NativeName};
 use crate::user::windows::objects::{ObjId, Object};
 use crate::user::windows::security::section::{self, Access, AccessError};
-use crate::user::windows::security::token::pointer_records::Class;
 use std::sync::Arc;
 
 const SE_CREATE_GLOBAL_PRIVILEGE: u64 = 30;
@@ -23,38 +22,10 @@ pub(super) fn existing(c: &Ctx, name: &NativeName) -> Checked<Option<ObjId>> {
 }
 
 pub(super) fn capture_security(c: &Ctx, address: u64) -> Checked<Access> {
-    let captured = match capture_section_descriptor(c, address)? {
-        Capture::Descriptor(descriptor) => descriptor,
-        Capture::Status(code) => return status(code),
-    };
     let subject = c.p.objects.primary_token_subject().ok_or_else(|| {
         c.unsupported("named section security requires the selected guest subject")
     })?;
-    if subject.app_container || !subject.restricted.is_empty() {
-        return Err(c
-            .unsupported("restricted named section security subject")
-            .into());
-    }
-    let owner = subject
-        .token_pointer_records
-        .get(Class::Owner)
-        .ok_or_else(|| {
-            c.unsupported("named section security requires the guest's default owner")
-        })?;
-    if captured
-        .owner
-        .as_deref()
-        .is_some_and(|supplied| supplied != owner)
-    {
-        return Err(c.unsupported("nondefault named section owner").into());
-    }
-    let dacl = captured
-        .dacl
-        .ok_or_else(|| c.unsupported("named section security requires a classic DACL"))?;
-    Access::new(owner.to_vec(), dacl).ok_or_else(|| {
-        c.unsupported("unsupported classic named section DACL")
-            .into()
-    })
+    capture_classic_owned_dacl(c, address, &subject).map(Access::new)
 }
 
 pub(super) fn open_access(c: &Ctx, id: ObjId, access: u32) -> Checked<u32> {
@@ -101,12 +72,28 @@ pub(in super::super) fn open(
     access: u32,
 ) -> Checked<Option<u32>> {
     // The installed section resolver owns paths outside the guest-created
-    // namespace. Preserve its errors and access checks if no guest name exists.
-    let Ok(name) = c.p.object_namespace.named(root, units, flags) else {
-        return Ok(None);
+    // namespace. A private directory has no installed section fallback.
+    let private = root
+        .as_ref()
+        .is_some_and(|directory| directory.private.is_some());
+    let name = match c.p.object_namespace.named(root, units, flags) {
+        Ok(name) => name,
+        Err(crate::user::windows::object_namespace::LookupError::Status(code)) if private => {
+            return status(code);
+        }
+        Err(crate::user::windows::object_namespace::LookupError::Unselected) if private => {
+            return Err(c
+                .unsupported("nested object paths inside private namespaces")
+                .into());
+        }
+        Err(_) => return Ok(None),
     };
     let Some(id) = existing(c, &name)? else {
-        return Ok(None);
+        return if name.is_private() {
+            status(STATUS_OBJECT_NAME_NOT_FOUND)
+        } else {
+            Ok(None)
+        };
     };
     if flags & 0x120 != 0 {
         return status(STATUS_INVALID_PARAMETER);

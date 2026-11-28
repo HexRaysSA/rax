@@ -17,6 +17,10 @@ impl Name {
             .eq(r"\BaseNamedObjects".encode_utf16())
     }
 
+    pub(crate) fn is_private(&self) -> bool {
+        self.directory.private.is_some()
+    }
+
     pub(crate) fn matches(&self, stored: &Self) -> bool {
         Arc::ptr_eq(&self.directory, &stored.directory)
             && self.leaf.len() == stored.leaf.len()
@@ -112,9 +116,10 @@ impl Namespace {
         }
         // Fixed selection admits only public and primary-token session roots.
         // Other captured directories retain their own immutable contracts.
-        if !directory
-            .path
-            .ends_with(&"\\BaseNamedObjects".encode_utf16().collect::<Vec<_>>())
+        if directory.private.is_none()
+            && !directory
+                .path
+                .ends_with(&"\\BaseNamedObjects".encode_utf16().collect::<Vec<_>>())
         {
             return Err(LookupError::Unselected);
         }

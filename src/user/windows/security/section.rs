@@ -1,6 +1,6 @@
 //! Access checks for immutable classic ACLs on guest-owned named sections.
-use super::{Descriptor, Mapping, Subject, aces, evaluate, sid};
-use crate::user::windows::nt::status::STATUS_SUCCESS;
+pub(crate) use super::AccessError;
+use super::{ClassicDacl, Mapping, Subject};
 
 pub(crate) const RIGHTS: u32 = 0x001F_001F;
 pub(crate) const ALL_ACCESS: u32 = 0x000F_001F;
@@ -12,50 +12,15 @@ pub(crate) fn map_open_access(access: u32) -> u32 {
 }
 
 #[derive(Debug)]
-pub(crate) enum AccessError {
-    Status(u32),
-    Unavailable(&'static str),
-}
-
-pub(crate) struct Access {
-    owner: Vec<u8>,
-    dacl: Vec<u8>,
-}
-
-impl std::fmt::Debug for Access {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SectionAccess").finish_non_exhaustive()
-    }
-}
+pub(crate) struct Access(ClassicDacl);
 
 impl Access {
-    pub(crate) fn new(owner: Vec<u8>, dacl: Vec<u8>) -> Option<Self> {
-        if sid(&owner)?.len() != owner.len() {
-            return None;
-        }
-        aces(&dacl)?;
-        Some(Self { owner, dacl })
+    pub(crate) fn new(acl: ClassicDacl) -> Self {
+        Self(acl)
     }
 
     pub(crate) fn grant(&self, subject: &Subject, desired: u32) -> Result<u32, AccessError> {
-        if desired == 0 {
-            return Ok(0);
-        }
-        let evaluation = evaluate(
-            subject,
-            Descriptor {
-                owner: &self.owner,
-                dacl: Some(&self.dacl),
-            },
-            GENERIC_MAPPING,
-            desired,
-        )
-        .map_err(AccessError::Unavailable)?;
-        if evaluation.status == STATUS_SUCCESS {
-            Ok(evaluation.granted & RIGHTS)
-        } else {
-            Err(AccessError::Status(evaluation.status))
-        }
+        self.0.grant(subject, GENERIC_MAPPING, desired, RIGHTS)
     }
 }
 

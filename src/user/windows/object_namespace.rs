@@ -130,6 +130,7 @@ pub use file_data::FileSection;
 mod image;
 mod named;
 pub(crate) mod policy_lookup;
+pub(crate) mod private_boundary;
 pub(crate) mod rpc_security;
 mod section;
 pub use data::DataSection;
@@ -220,6 +221,7 @@ pub struct Directory {
     force_case_insensitive: bool,
     entries_complete: bool,
     pub(crate) rpc_security: Option<RpcSecurity>,
+    pub(crate) private: Option<private_boundary::Registration>,
     upcase: Arc<[u16]>,
     entries: BTreeMap<Vec<u16>, Entry>,
 }
@@ -427,6 +429,7 @@ impl Namespace {
             let dir = Directory {
                 path: s.path,
                 rpc_security,
+                private: None,
                 maximum_access: s.maximum_access,
                 system_security_status: s.system_security_status,
                 force_case_insensitive: s.force_case_insensitive,
@@ -533,6 +536,27 @@ impl Namespace {
             a == b
         }
     }
+    pub(crate) fn make_private_directory(
+        &self,
+        boundary: private_boundary::Boundary,
+        security: Option<super::security::ClassicDacl>,
+    ) -> Option<Arc<Directory>> {
+        Some(Arc::new(Directory {
+            path: Vec::new(),
+            maximum_access: ALL_ACCESS,
+            system_security_status: STATUS_PRIVILEGE_NOT_HELD,
+            force_case_insensitive: false,
+            entries_complete: false,
+            rpc_security: None,
+            private: Some(private_boundary::Registration {
+                boundary: Arc::new(boundary),
+                security,
+            }),
+            upcase: self.root.as_ref()?.upcase.clone(),
+            entries: BTreeMap::new(),
+        }))
+    }
+
     pub(crate) fn lookup(
         &self,
         root: Option<Arc<Directory>>,
@@ -757,6 +781,36 @@ impl SymbolicLink {
     }
 }
 impl Directory {
+    pub(crate) fn grant_private(
+        &self,
+        subject: &super::security::Subject,
+        access: u32,
+    ) -> Result<u32, super::security::AccessError> {
+        use super::security::{AccessError, Mapping};
+
+        let grant = self.grant(access, false).map_err(AccessError::Status)?;
+        let Some(security) = self
+            .private
+            .as_ref()
+            .and_then(|private| private.security.as_ref())
+        else {
+            return Ok(grant);
+        };
+        const MAPPING: Mapping = Mapping([0x0002_0003, 0x0002_000C, 0x0002_0003, ALL_ACCESS]);
+        const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+        if grant & 0x0100_0000 != 0 {
+            return Err(AccessError::Unavailable(
+                "private namespace ACCESS_SYSTEM_SECURITY",
+            ));
+        }
+        security.grant(
+            subject,
+            MAPPING,
+            MAPPING.apply(access) & (ALL_ACCESS | MAXIMUM_ALLOWED),
+            ALL_ACCESS,
+        )
+    }
+
     pub(crate) fn is_rpc_control(&self) -> bool {
         is(&self.path, RPC_CONTROL_PATH)
     }
