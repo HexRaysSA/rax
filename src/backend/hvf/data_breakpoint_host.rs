@@ -2,7 +2,7 @@
 use super::bindings::{hv_vmx_vmcs_field_t as V, hv_x86_reg_t as R};
 use super::{HvfCore, data_breakpoints, read_register, vmcs_read, vmcs_write};
 use crate::backend::intel_hvf_context::{Context, Packet};
-use crate::backend::intel_hvf_io::mmio::{self, Action, Plan};
+use crate::backend::intel_hvf_io::mmio::Plan;
 use crate::error::{Error, Result};
 
 impl Context {
@@ -62,26 +62,7 @@ impl Context {
 
 impl HvfCore {
     pub(super) fn data_breakpoint_causes(&self, plan: &Plan) -> Result<u64> {
-        let (size, writing) = match &plan.action {
-            Action::Read(input) => (input.size, false),
-            Action::StringLoad(input) => (input.size, false),
-            Action::AluRead(input) => (input.size, false),
-            Action::Divide(input) => (input.size, false),
-            Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
-            Action::Rmw(input) => (input.size, true),
-            Action::XmmRead { input, .. } => (input.size, false),
-            Action::XmmWrite(input) => (input.size, true),
-            Action::XmmLaneRead { .. } => (mmio::xmm_lane::BYTES, false),
-            Action::XmmLaneWrite(_) => (mmio::xmm_lane::BYTES, true),
-            Action::VectorLogic { input, .. } | Action::VectorMaskBlend { input, .. } => {
-                (input.memory_size(), false)
-            }
-            Action::VectorBitTest { input, .. } => (input.encoding.size(), false),
-            Action::PackedString { .. } => (mmio::packed_string::BYTES, false),
-            Action::UnaryVector(input) => (input.encoding.size(), false),
-            Action::YmmRead(_) => (mmio::YMM_BYTES, false),
-            Action::YmmWrite(_) => (mmio::YMM_BYTES, true),
-        };
+        let (size, writing) = plan.action.data_access();
         let dr7 = vmcs_read(self.vcpu_id, V::VMCS_GUEST_DR7)?;
         let enabled = data_breakpoints::relevant(dr7, writing);
         if enabled == 0 {

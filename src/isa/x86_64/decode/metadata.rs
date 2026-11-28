@@ -764,6 +764,16 @@ fn packed_immediate_shuffle_mnemonics(
     })
 }
 
+fn packed_duplicate_move(prefix: u8, opcode: u8) -> Option<(&'static str, &'static str, u8)> {
+    // The source memory width for a 128-bit destination.
+    match (prefix, opcode) {
+        (3, 0x12) => Some(("movddup", "vmovddup", 8)),
+        (2, 0x12) => Some(("movsldup", "vmovsldup", 16)),
+        (2, 0x16) => Some(("movshdup", "vmovshdup", 16)),
+        _ => None,
+    }
+}
+
 fn packed_unary_shuffle_mnemonics(prefix: u8) -> Option<(&'static str, &'static str)> {
     Some(match prefix {
         1 => ("pshufd", "vpshufd"),

@@ -47,6 +47,7 @@ on:
           - vector-unsigned
           - vector-sign
           - vector-absolute
+          - vector-duplicate
           - vector-widening
           - vector-aes-rounds
           - vector-vaes-rounds

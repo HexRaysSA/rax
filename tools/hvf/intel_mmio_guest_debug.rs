@@ -387,6 +387,108 @@ fn scenario(code: &[u8], action: usize, case: DebugCase) -> ([u64; 7], u64) {
     (observed, guest_cr4)
 }
 
+pub(super) fn run_unary_vector_watch_cases(output: &Path, case: &mut usize) {
+    let instructions: [(&str, &[u8], u8); 6] = [
+        ("pmovsxbq", &[0x66, 0x44, 0x0f, 0x38, 0x22, 0x3f], 2),
+        ("vpmovsxbq-ymm", &[0xc4, 0x62, 0x7d, 0x22, 0x3f], 4),
+        ("movddup", &[0xf2, 0x44, 0x0f, 0x12, 0x3f], 8),
+        ("vmovddup-xmm", &[0xc5, 0x7b, 0x12, 0x3f], 8),
+        ("movsldup", &[0xf3, 0x44, 0x0f, 0x12, 0x3f], 16),
+        ("vmovsldup-ymm", &[0xc5, 0x7e, 0x12, 0x3f], 32),
+    ];
+    for (mnemonic, code, size) in instructions {
+        for (watch, inside, after) in [
+            ("before", false, false),
+            ("after", false, true),
+            ("inside-and-after", true, true),
+        ] {
+            for restore in 0..3 {
+                let observed = unary_vector_watch_case(code, size, inside, after, restore);
+                let mut file = OpenOptions::new().append(true).open(output).unwrap();
+                writeln!(
+                    file,
+                    "{{\"case\":{},\"name\":\"{mnemonic}-debug-{watch}-{restore}\",\"width\":{size},\"guest_debug\":{observed:?},\"passed\":true}}",
+                    *case,
+                )
+                .unwrap();
+                *case += 1;
+            }
+        }
+    }
+}
+
+fn unary_vector_watch_case(
+    code: &[u8],
+    size: u8,
+    inside: bool,
+    after: bool,
+    restore: usize,
+) -> [u64; 5] {
+    let memory = debug_memory(code, false);
+    let (mut vm, mut cpu) = machine(&memory);
+    xmm::enable_guest_avx(&memory, cpu.as_mut());
+    let mut input = state(cpu.as_ref());
+    input.regs.rip = CODE;
+    input.regs.rflags = 0x202;
+    input.sregs.idt.base = IDT;
+    input.sregs.idt.limit = 4095;
+    let end = MMIO + u64::from(size);
+    input.sregs.dr0 = end - 1;
+    input.sregs.dr1 = end;
+    input.sregs.dr2 = MMIO - 1;
+    input.sregs.dr3 = MMIO;
+    input.sregs.dr7 = 0x450
+        | u64::from(inside)
+        | (u64::from(after) << 2)
+        | (3 << 16)
+        | (3 << 20)
+        | (3 << 24)
+        | (1 << 28);
+    cpu.set_state(&CpuState::X86_64(input)).unwrap();
+    let pending = |cpu: &mut dyn VCpu| {
+        let exit = event(cpu);
+        assert!(
+            matches!(exit, VcpuExit::MmioRead { addr, size: width } if addr == MMIO && width == size),
+            "unexpected vector access {code:02x?}: {exit:?}",
+        );
+        assert_eq!(read_word(&memory, OBSERVATIONS), 0);
+        assert!(cpu.io_completion_result().is_err());
+    };
+    pending(cpu.as_mut());
+    if restore == 1 {
+        memory
+            .memory()
+            .write_slice(&[0x0f, 0x0b], GuestAddress(CODE))
+            .unwrap();
+        (vm, cpu) = restored_owner(vm, cpu, &memory, false);
+        pending(cpu.as_mut());
+    }
+    cpu.complete_io_in(&[0xa5; 32][..usize::from(size)]);
+    cpu.io_completion_result().unwrap();
+    if restore == 2 {
+        (vm, cpu) = restored_owner(vm, cpu, &memory, false);
+    }
+    let next = CODE + code.len() as u64;
+    assert_eq!(state(cpu.as_ref()).regs.rip, next);
+    assert!(matches!(event(cpu.as_mut()), VcpuExit::Hlt));
+    let observed: [u64; 5] =
+        std::array::from_fn(|i| read_word(&memory, OBSERVATIONS + i as u64 * 8));
+    assert_eq!(
+        observed[0],
+        u64::from(inside),
+        "{code:02x?} restore {restore}"
+    );
+    if inside {
+        assert_eq!(observed[1], next);
+        assert_eq!(observed[3], 0); // The next guest instruction has not run at #DB entry.
+        assert_eq!(observed[4] & 0x400f, 1);
+    }
+    assert_eq!(state(cpu.as_ref()).regs.r10, MARKER);
+    drop(cpu);
+    drop(vm);
+    observed
+}
+
 pub(super) fn run(output: &Path, case: &mut usize) {
     mmio_progress(*case, "guest-debug-priority");
     let encodings: &[&[u8]] = &[

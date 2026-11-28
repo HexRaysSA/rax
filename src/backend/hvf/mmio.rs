@@ -313,6 +313,32 @@ pub(crate) enum Action {
         progress: StringProgress,
     },
 }
+impl Action {
+    /// Byte width and write intent for guest data breakpoints on this device access.
+    pub(crate) fn data_access(&self) -> (u8, bool) {
+        match self {
+            Action::Read(input) => (input.size, false),
+            Action::StringLoad(input) => (input.size, false),
+            Action::AluRead(input) => (input.size, false),
+            Action::Divide(input) => (input.size, false),
+            Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
+            Action::Rmw(input) => (input.size, true),
+            Action::XmmRead { input, .. } => (input.size, false),
+            Action::XmmWrite(input) => (input.size, true),
+            Action::XmmLaneRead { .. } => (xmm_lane::BYTES, false),
+            Action::XmmLaneWrite(_) => (xmm_lane::BYTES, true),
+            Action::VectorLogic { input, .. } | Action::VectorMaskBlend { input, .. } => {
+                (input.memory_size(), false)
+            }
+            Action::VectorBitTest { input, .. } => (input.encoding.size(), false),
+            Action::PackedString { .. } => (packed_string::BYTES, false),
+            Action::UnaryVector(input) => (input.memory_size(), false),
+            Action::YmmRead(_) => (YMM_BYTES, false),
+            Action::YmmWrite(_) => (YMM_BYTES, true),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
     pub(crate) physical: u64,

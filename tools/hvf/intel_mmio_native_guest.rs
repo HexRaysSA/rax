@@ -40,6 +40,8 @@ mod crc32;
 mod divide;
 #[path = "intel_mmio_double_shift.rs"]
 mod double_shift;
+#[path = "intel_mmio_vector_duplicate.rs"]
+mod duplicate;
 #[path = "intel_mmio_guest_debug.rs"]
 mod guest_debug;
 #[path = "intel_irq_vectoring.rs"]
@@ -1564,6 +1566,12 @@ fn main() {
         let output =
             std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
         clmul::run(&output, profile == "--vector-vpclmul");
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vector-duplicate")) {
+        let output =
+            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
+        duplicate::run(&output);
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vector-widening")) {

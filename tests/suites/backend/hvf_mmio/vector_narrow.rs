@@ -118,6 +118,34 @@ fn packed_widening_uses_the_source_width_and_completes_once_after_restore() {
 }
 
 #[test]
+fn packed_widening_matches_data_breakpoints_only_within_its_memory_operand() {
+    // Three one-byte read/write watches and one write-only watch.
+    let dr7 = 0x400 | 0x55 | (3 << 16) | (3 << 20) | (3 << 24) | (1 << 28);
+    let mut mismatches = Vec::new();
+    for case in &packed_vectors::WIDENING_CASES {
+        for (code, form, width) in case.forms() {
+            let (context, mut memory, mut exit) = fixture(&code);
+            if form != "legacy" {
+                exit.linear += 3;
+                exit.physical += 3;
+            }
+            let size = case.reply_len(width) as u8;
+            let plan = prepare(&context, &mut memory, exit).unwrap();
+            let (matched_size, writing) = plan.action.data_access();
+            let end = plan.linear + u64::from(size);
+            let watches = [plan.linear - 1, end - 1, end, plan.linear];
+            let causes =
+                data_breakpoints::causes(dr7, &watches, plan.linear, matched_size, writing)
+                    .unwrap();
+            if (matched_size, writing, causes) != (size, false, 0x1002) {
+                mismatches.push((code, size, matched_size, writing, causes));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:02x?}");
+}
+
+#[test]
 fn packed_widening_only_accepts_allocated_legacy_and_vex_device_reads() {
     for opcode in (0x20..=0x25).chain(0x30..=0x35) {
         for code in [

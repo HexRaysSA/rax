@@ -15,6 +15,29 @@ enum Operation {
     PermuteLaneQuadwords,
     AesInverseMix,
     AesKeySchedule,
+    Duplicate(DuplicateLanes),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum DuplicateLanes {
+    LowQuadword,
+    EvenDoublewords,
+    OddDoublewords,
+}
+
+impl DuplicateLanes {
+    fn result<const N: usize>(self, data: &[u8]) -> [u8; N] {
+        std::array::from_fn(|index| {
+            let lane = index / 16 * 16;
+            let byte = index % 16;
+            let source = match self {
+                Self::LowQuadword => byte % 8,
+                Self::EvenDoublewords => byte / 8 * 8 + byte % 4,
+                Self::OddDoublewords => byte / 8 * 8 + 4 + byte % 4,
+            };
+            data[lane + source]
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -95,6 +118,7 @@ impl Operation {
                 let (from, to) = shape.widths();
                 encoding.size() / to * from
             }
+            Self::Duplicate(DuplicateLanes::LowQuadword) if encoding != Encoding::Vex256 => 8,
             _ => encoding.size(),
         }
     }
@@ -116,7 +140,10 @@ impl Input {
             || !(1..=15).contains(&self.length)
             || matches!(
                 self.operation,
-                Operation::Absolute(_) | Operation::Widen { .. } | Operation::AesInverseMix
+                Operation::Absolute(_)
+                    | Operation::Widen { .. }
+                    | Operation::AesInverseMix
+                    | Operation::Duplicate(_)
             ) && self.control != 0
         {
             return Err("invalid HVF MMIO unary vector descriptor".into());
@@ -152,6 +179,7 @@ impl Input {
             Operation::LowWords => (0, 2),
             Operation::Absolute(width) => return width.result(data),
             Operation::Widen { shape, signed } => return shape.result(data, signed),
+            Operation::Duplicate(lanes) => return lanes.result(data),
             Operation::AesInverseMix | Operation::AesKeySchedule => {
                 let (low, high) = data.split_at(8);
                 let low = read_element(low);
@@ -238,6 +266,9 @@ pub(super) fn prepare<M: PhysicalMemory>(
         "pabsd" => Operation::Absolute(AbsoluteWidth::Doubleword),
         "aesimc" => Operation::AesInverseMix,
         "aeskeygenassist" => Operation::AesKeySchedule,
+        "movddup" => Operation::Duplicate(DuplicateLanes::LowQuadword),
+        "movsldup" => Operation::Duplicate(DuplicateLanes::EvenDoublewords),
+        "movshdup" => Operation::Duplicate(DuplicateLanes::OddDoublewords),
         _ => {
             let (shape, signed) = if let Some(shape) = name.strip_prefix("pmovsx") {
                 (shape, true)
@@ -260,7 +291,10 @@ pub(super) fn prepare<M: PhysicalMemory>(
     };
     let (target, device, control) = match (operation, instruction.operands.as_slice()) {
         (
-            Operation::Absolute(_) | Operation::Widen { .. } | Operation::AesInverseMix,
+            Operation::Absolute(_)
+            | Operation::Widen { .. }
+            | Operation::AesInverseMix
+            | Operation::Duplicate(_),
             [target, device],
         ) => (target, device, 0),
         (
@@ -299,10 +333,7 @@ pub(super) fn prepare<M: PhysicalMemory>(
     }
     let index = register(target, u32::from(encoding.size()) * 8, false, true)
         .ok_or("invalid unary vector destination")?;
-    if encoding == Encoding::Legacy
-        && !matches!(operation, Operation::Widen { .. })
-        && record.linear & 15 != 0
-    {
+    if encoding == Encoding::Legacy && size == 16 && record.linear & 15 != 0 {
         return Err("misaligned legacy unary vector MMIO input".into());
     }
     validate_memory(context, memory, record, device, size)?;

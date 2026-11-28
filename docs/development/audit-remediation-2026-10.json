@@ -201294,6 +201294,14 @@
       "scope": "Guest HVC enters the configured standalone Hyp bank with a completed-call return address. ERET recovers the saved status and returns a faulting HSTR transfer to its exact retry PC. The VMM witnesses use live, warm and source-free cold execution on S3C64xx and S5L8900. QEMU supplied eight call and trap observations and four nested Hyp call observations. Stage-2 translations, remaining exception return forms and physical AArch32 remain open.",
       "qualification": "docs/development/a32-fp-controls.md#guest-hvc-and-eret-around-an-hstr-trap",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-mmio-duplicate-moves-and-narrow-guest-data-watchpoints-2026-11-28",
+      "findings": ["C-HVF", "C-STATE"],
+      "status": "locally_qualified_full_findings_open",
+      "scope": "Intel HVF plans legacy SSE3 and VEX duplicate moves with their exact device widths, retains the pending request across restore and publishes the correct XMM and upper YMM state. Guest data-breakpoint overlap uses the decoded memory operand width for every unary vector access. The prior planner rejected 21 duplicate-move encodings. The old breakpoint range matched the following byte in six narrow widening controls. The owning portable suites passed 197 MMIO and 102 ISA-oracle tests. The Intel SDK model passed all 107 owner, 28 debug and 16 Actions-contract tests, including a two-byte continuation restored to fresh VM, CPU and RAM owners. The 98-case native guest profile compiled for x86_64-apple-darwin. Hosted and bare-metal guest execution and the remaining MMIO, interrupt and checkpoint requirements are open.",
+      "qualification": "docs/development/hvf-mmio-xmm.md#guest-data-breakpoints-for-narrow-unary-vector-reads",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

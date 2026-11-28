@@ -71,6 +71,10 @@ pub(super) fn decode_xmm_transfer(
         out.flow = Flow::Next;
         return Some(());
     }
+    let duplicate = match map {
+        1 => packed_duplicate_move(flags & 3, opcode),
+        _ => None,
+    };
     let streaming_load = (map, flags & 3, opcode) == (2, 1, 0x2a);
     let uniform_shift = packed_uniform_shift_mnemonics(map, flags & 3, opcode);
     let immediate_shuffle = match (map, flags & 0x87, opcode) {
@@ -147,6 +151,7 @@ pub(super) fn decode_xmm_transfer(
             || absolute.is_some()
             || widening.is_some()
             || aes_transform.is_some()
+            || duplicate.is_some()
             || streaming_load =>
         {
             (true, 16, true)
@@ -171,7 +176,7 @@ pub(super) fn decode_xmm_transfer(
         }
     };
     let scalar_float = matches!(opcode, 0x10 | 0x11) && matches!(size, 4 | 8);
-    let lane_move = map == 1 && matches!(opcode, 0x12 | 0x13 | 0x16 | 0x17);
+    let lane_move = map == 1 && duplicate.is_none() && matches!(opcode, 0x12 | 0x13 | 0x16 | 0x17);
     let modrm_byte = ctx.peek_u8().ok()?;
     if scalar_float && modrm_byte >> 6 == 3 {
         // The three-register form uses vvvv and merges two sources.
@@ -200,6 +205,10 @@ pub(super) fn decode_xmm_transfer(
     // Uniform shifts always encode an XMM or m128 count, including VEX.256.
     let rm_size = if let Some((_, source_size)) = widening {
         source_size * (size / 16)
+    } else if let Some((_, _, source_size)) = duplicate
+        && size == 16
+    {
+        source_size
     } else if uniform_shift.is_some() {
         16
     } else {
@@ -269,6 +278,7 @@ pub(super) fn decode_xmm_transfer(
         _ if let Some(name) = unary_shuffle.or(absolute) => name,
         _ if let Some((name, _)) = widening => name,
         _ if let Some((name, _)) = aes_transform => name,
+        _ if let Some((_, name, _)) = duplicate => name,
         _ if streaming_load => "vmovntdqa",
         (0x10 | 0x11, 4, 2) => "vmovss",
         (0x10 | 0x11, 8, 3) => "vmovsd",

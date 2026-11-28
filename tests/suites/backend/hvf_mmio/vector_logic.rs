@@ -14,6 +14,8 @@ mod vector_aes;
 mod vector_aes_unary;
 #[path = "vector_clmul.rs"]
 mod vector_clmul;
+#[path = "vector_duplicate.rs"]
+mod vector_duplicate;
 #[path = "vector_immediate_blend.rs"]
 mod vector_immediate_blend;
 #[path = "vector_narrow.rs"]

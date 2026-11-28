@@ -2243,3 +2243,59 @@ under the same directory. Bare-metal Intel macOS qualification remains open.
 | The input is one contiguous 16 B read. | High | Check the unaligned exit address and width. Reject inconsistent direction, reserved VEX fields, and 15 B or 17 B completions. |
 | Saved inputs suffice to complete one retirement. | High | Round-trip the pending record, check destination and flag publication order, and attempt a second completion. The native profile also restores into fresh owners with `UD2` at the saved PC. |
 | The evaluator matches native RFLAGS, index or mask, and upper-lane behavior. | High | Compare the complete XMM and upper YMM arrays, RCX, RFLAGS, and both length registers against the native RAM reference across the profile. |
+
+## SSE3 and AVX duplicate moves
+
+Intel HVF plans one read for a legacy SSE3 or VEX duplicate move with a
+memory source. A pending read retains its operation, register index,
+encoding and instruction length. Its reply updates the physical XMM or
+YMM register and retires once. The operation copies raw bits and leaves
+MXCSR and RFLAGS unchanged.
+
+| Instruction | Legacy and VEX.128 read | VEX.256 read | Result in each 128-bit lane |
+| --- | --- | --- | --- |
+| MOVDDUP | 8 B | 32 B | Duplicate bits 63:0 into both 64-bit elements |
+| MOVSLDUP | 16 B | 32 B | Duplicate even 32-bit elements |
+| MOVSHDUP | 16 B | 32 B | Duplicate odd 32-bit elements |
+
+A legacy 16 B source must be 16-byte aligned. The 8 B form follows
+Type 5 alignment rules. The VEX forms reserve the encoded `vvvv` field
+and ignore `W`. A legacy write preserves the upper YMM half. VEX.128
+clears it, and VEX.256 writes both lanes. See Intel SDM revision 086,
+Vol. 2A Tables 2-21 and 2-22 and Vol. 2B pp. 4-55–4-57, 4-119–4-124.
+[Intel instruction reference](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+
+| Assumption | Stress test | Impact |
+| --- | --- | --- |
+| The width is an instruction property. | Put ordinary RAM immediately after an 8 B device operand and verify the request width. The independent RAM witness places every form immediately before a guard page. | High |
+| The saved request contains every input needed for completion. | Serialize each pending read, reject a short reply, and check that a valid reply followed by a duplicate produces one vector update and one retirement. | High |
+| Bit copies are independent of FP status. | Use signaling and quiet NaN bit patterns and preset the MXCSR precision flag. Compare the register contents, RFLAGS and MXCSR across the RAM instruction. | High |
+
+The Rosetta RAM witness produced 18 matching observations across the nine
+architectural forms. It covers ordinary offsets and guard-page boundaries.
+The Intel HVF workflow profile is `vector-duplicate`. Its matrix has 21
+direct completions, 21 completions after restoring a fresh owner, and two
+legacy alignment faults. The RAM witness qualifies register behavior under
+translation. The workflow also exercises 54 guest data-breakpoint cases.
+It watches the preceding byte, the following byte, and the last operand byte.
+Each configuration runs directly, after pending-input restore, and after
+restoring the post-retirement debug state. Execution of the workflow is required
+to qualify native HVF.
+
+## Guest data breakpoints for narrow unary vector reads
+
+Guest breakpoint matching uses the decoded device operand width. A 2 B
+`PMOVSXBQ` read can produce 16 B of register state. The earlier matcher used
+16 B for the watch and could set a deferred B0–B3 cause for an unaccessed byte.
+An extracted baseline branch paired with the production address matcher
+returned 0x1006 instead of 0x1002 in six narrow-width cases. Both full-width
+controls returned 0x1002.
+
+The corrected dispatch uses the same width as pending device completion.
+The portable test covers the 60 widening encodings with watches before, in,
+and after the operand, plus an in-range write-only watch. The SDK-owner
+regression transfers a pending 2 B read to fresh CPU, VM and RAM owners and
+checks both the result and the staged VMCS causes. Existing saved records
+carry their already-computed pending debug state. Those records lack the
+original linear address required to recalculate old causes. Timing and
+auxiliary storage for the watch calculation remain O(1).

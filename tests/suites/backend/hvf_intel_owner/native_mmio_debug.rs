@@ -218,6 +218,80 @@ fn ymm_mmio_watches_the_full_linear_operand_and_requires_guest_avx() {
 }
 
 #[test]
+fn narrow_vector_watch_uses_the_device_width_through_owner_restore() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    const ADDRESS: u64 = 0xfee0_0000;
+    // PMOVSXBQ xmm15,[rbx] inserts two sign-extended bytes into a 16 B XMM.
+    let code = [0x66, 0x44, 0x0f, 0x38, 0x22, 0x3b];
+    for (offset, causes) in [(1, 0x1001), (2, 0)] {
+        let (vm, memory, mut source) = seeded(&code, 0x181, false);
+        {
+            let mut sdk = SDK.lock().unwrap();
+            let native = sdk.cpus.values_mut().next().unwrap();
+            native.registers.insert(1, 0x202); // TF clear.
+            native.registers.insert(41, ADDRESS + offset);
+            native.vmcs.insert(0x681a, 0x3_0401); // One-byte read/write watch.
+        }
+        assert!(matches!(
+            source.run().unwrap(),
+            VcpuExit::MmioRead {
+                addr: ADDRESS,
+                size: 2
+            }
+        ));
+        assert!(source.io_completion_result().is_err());
+        let boundary = vm.checkpoint_boundary().unwrap();
+        let (public, private) = source.capture_checkpoint_record(&boundary, None).unwrap();
+        drop(boundary);
+        drop(source);
+        drop(vm);
+        drop(memory);
+
+        // The destination's fetched bytes are UD2. Only the retained device
+        // request can complete the saved instruction.
+        let (vm, memory, mut restored) = seeded(&[0x0f, 0x0b], 0x181, false);
+        restored
+            .restore_checkpoint_context(&public.state, &public.emulator, private.as_ref())
+            .unwrap();
+        let before_entries = entries();
+        assert!(matches!(
+            restored.run().unwrap(),
+            VcpuExit::MmioRead {
+                addr: ADDRESS,
+                size: 2
+            }
+        ));
+        restored.complete_io_in(&[0x81, 0x7e]);
+        restored.io_completion_result().unwrap();
+        assert_eq!(entries(), before_entries);
+        let CpuState::X86_64(state) = restored.get_state().unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(state.regs.rip, 0x100 + code.len() as u64);
+        assert_eq!(state.regs.xmm[15], [0xffff_ffff_ffff_ff81, 0x7e]);
+        assert_eq!(
+            SDK.lock()
+                .unwrap()
+                .cpus
+                .values()
+                .next()
+                .unwrap()
+                .vmcs
+                .get(&0x6822)
+                .copied()
+                .unwrap_or(0),
+            causes,
+            "watch byte {offset}",
+        );
+        drop(restored);
+        drop(vm);
+        drop(memory);
+    }
+}
+
+#[test]
 fn scalar_mmio_data_breakpoint_is_pending_after_device_completion() {
     let _serial = SERIAL
         .lock()
