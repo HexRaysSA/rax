@@ -9,7 +9,7 @@ const CLOSE_SOURCE: u32 = 1;
 const PROCESS_DUP_HANDLE: u32 = 0x40;
 const SAME_ACCESS: u32 = 2;
 const SAME_ATTRIBUTES: u32 = 4;
-const ALL_ACCESS: u32 = 0x001f_ffff;
+pub(super) const ALL_ACCESS: u32 = 0x001f_ffff;
 const ACCESS_SYSTEM_SECURITY: u32 = 0x0100_0000;
 const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
 

@@ -881,6 +881,18 @@ impl Objects {
             .find_map(|(&handle, entry)| (entry.obj == id).then_some(handle.into()))
     }
 
+    /// Counts references to a guest-owned object in this process.
+    pub(crate) fn object_basic_counts(&self, id: ObjId) -> Option<(u32, u32)> {
+        let entry = self.objs.get(&id)?;
+        // Handle keys are nonzero u32 multiples of four, so the count fits u32.
+        let handles = self
+            .handles
+            .values()
+            .filter(|handle| handle.obj == id)
+            .count() as u32;
+        Some((handles, entry.refs))
+    }
+
     /// The access mask granted to this particular handle.
     pub fn access(&self, handle: u64) -> Option<u32> {
         self.handles.get(&Self::key(handle)?).map(|e| e.access)

@@ -41,17 +41,55 @@ service implementation, and verifies that `LastError` remains unchanged.
 Registration appends a family after the existing NTDLL families, preserving
 their synthetic export positions.
 
-Classes 0–3 (basic information, name, type and all types) remain explicitly
-unimplemented. This change does not claim support for those variable object
-records or complete Windows process shutdown. Native observations describe the
-listed kernel and DLL profile; they are not a claim about every Windows build.
+## Public basic object information
+
+`NtQueryObject(ObjectBasicInformation = 0)` returns the Windows SDK
+`PUBLIC_OBJECT_BASIC_INFORMATION` layout. The supplied span must be exactly 56
+bytes. [The native probe](native-object-basic.c) exercised 29 cases per ABI on
+Windows 10.0.29708 using ARM64, x64, and WoW64 x86 callers.
+
+| Case | ARM64 and x64 | WoW64 x86 |
+|---|---|---|
+| Output alignment | Four-byte alignment required for nonempty spans | Byte alignment accepted |
+| Live handle and accessible 56-byte output | Writes the full record, then optional `ReturnLength = 56` | Same |
+| Live handle, accessible output, wrong size | `STATUS_INFO_LENGTH_MISMATCH` with output and length untouched | Same status, attempts to write `ReturnLength = 0` |
+| Invalid handle, accessible destinations | `STATUS_INVALID_HANDLE` with both destinations untouched | Same status, attempts to write `ReturnLength = 0` |
+| Unwritable return-length destination | `STATUS_ACCESS_VIOLATION` before copying the record | Preserves the operation status and any written record |
+
+[The guard probe](native-object-basic-guard.c) independently checked another
+20 cases per ABI. Its [recorded output](native-object-basic-guard-29708.txt)
+contains the status, reached output and length protections, the length word,
+and the first two record words. Native 64-bit callers probe the full declared
+span and optional length destination before checking the handle and size.
+WoW64 reaches a non-null output span only when it has a record to copy. A
+fault copying the WoW64 record interrupts length copyback. A nonzero span
+with null output returns an access violation and still attempts length
+copyback. A writable guard reached by the WoW64 copy is consumed, while a
+read-only guard is left in place.
+
+The length may be unaligned or alias the record. The length write follows the
+record and wins if they alias. A handle's low tag bits refer to the same handle.
+Inherited handles report `OBJ_INHERIT` (0x02) and protected handles report
+`OBJ_PROTECT_CLOSE` (0x01). A zero-access duplicate is queryable. Current process
+and current thread pseudo-handles report their full guest grants and the counts
+for those objects.
+
+RAX reads attributes, the access grant, the handle count, and the retained
+reference count from the guest object table. Handle and reference counts
+describe the modeled guest. The Windows kernel's internal reference caches
+produced changing values during consecutive queries. RAX clears the SDK's
+reserved fields. This query performs an O(H) scan for the count of handles to
+the selected object and uses a fixed 56-byte buffer.
+
+RAX also implements class 1 for the selected ARM64 file-name profile. Classes 2
+and 3 remain unimplemented.
 
 `references/ntobapi.h` is an unmodified, commit-pinned PHNT primary header for
 the API declaration, enumeration and two-byte record. Its source identity is in
 `references/provenance.json`. Runtime behavior comes from the independent
 executable probe, rather than from header comments.
 
-With H handles and P probed guest pages, the handle lookup costs O(log H) and
+For class 4, with H handles and P probed guest pages, the handle lookup costs O(log H) and
 validation makes P address translations. Query bookkeeping uses O(1) extra space.
 Existing memory translation can populate guest pages as a normal access would.
 The query creates no buffer sized by ObjectInformationLength.

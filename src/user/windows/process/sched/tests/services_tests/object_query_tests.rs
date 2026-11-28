@@ -289,3 +289,241 @@ fn object_handle_query_builtin_and_raw_service_share_one_abi_and_preserve_last_e
         assert!(t.frames.is_empty());
     }
 }
+
+#[test]
+fn object_basic_query_preserves_exact_size_probe_order_and_aliased_output() {
+    use crate::user::windows::nt::status::*;
+
+    for arch in WinArch::ALL {
+        let mut h = Harness::new(arch);
+        let out = h.base;
+        let returned = out + 61;
+        let (event, original, alias) = {
+            let objects = &mut h.process.state_mut().objects;
+            let event = objects.create(Object::Event {
+                manual: false,
+                signaled: 0,
+            });
+            let original = u64::from(objects.open_access(event, false, 0x001f0003).unwrap());
+            let alias = u64::from(objects.open_access(event, true, 0).unwrap());
+            assert!(objects.set_flags(alias, 2, 2));
+            objects.retain(event);
+            (event, original, alias)
+        };
+        let query = |h: &mut Harness, handle, address, length, length_at| {
+            h.process.state_mut().space.wr(out, &[0xa5; 72]).unwrap();
+            let status = h.invoke_api("NtQueryObject", &[handle, 0, address, length, length_at]);
+            let data = h.process.state_mut().space.bytes(out, 72).unwrap();
+            (status, data)
+        };
+
+        let wow = arch == WinArch::X86;
+        let cases = [
+            (original, out, 0, returned, STATUS_INFO_LENGTH_MISMATCH),
+            (original, out, 55, returned, STATUS_INFO_LENGTH_MISMATCH),
+            (original, out, 57, returned, STATUS_INFO_LENGTH_MISMATCH),
+            (original, out, 64, returned, STATUS_INFO_LENGTH_MISMATCH),
+            (original, out, 55, out, STATUS_INFO_LENGTH_MISMATCH),
+            (original, 0, 56, returned, STATUS_ACCESS_VIOLATION),
+            (original, 0, 55, returned, STATUS_ACCESS_VIOLATION),
+            (0x1234, out, 55, returned, STATUS_INVALID_HANDLE),
+            (0x1234, out, 56, returned, STATUS_INVALID_HANDLE),
+            (
+                0x1234,
+                out + 1,
+                56,
+                returned,
+                if wow {
+                    STATUS_INVALID_HANDLE
+                } else {
+                    STATUS_DATATYPE_MISALIGNMENT
+                },
+            ),
+            (
+                0x1234,
+                out,
+                56,
+                1,
+                if wow {
+                    STATUS_INVALID_HANDLE
+                } else {
+                    STATUS_ACCESS_VIOLATION
+                },
+            ),
+        ];
+        for (handle, address, length, length_at, wanted) in cases {
+            let (status, bytes) = query(&mut h, handle, address, length, length_at);
+            assert_eq!(status, wanted, "{arch} {handle:#x} {address:#x} {length}");
+            let mut expected = [0xa5; 72];
+            if wow && length_at >= out {
+                let offset = (length_at - out) as usize;
+                expected[offset..offset + 4].fill(0);
+            }
+            assert_eq!(bytes, expected);
+        }
+
+        let cases = [
+            (original | 3, out, returned, 0u32, 0x001f0003u32),
+            (alias, out, 0, 3, 0),
+            (original, out, out, 0, 0x001f0003),
+            (original, out, out + 4, 0, 0x001f0003),
+            (original, out, out + 1, 0, 0x001f0003),
+            (original, out + 1, returned, 0, 0x001f0003),
+            (original, out, 1, 0, 0x001f0003),
+        ];
+        for (handle, address, length_at, attributes, access) in cases {
+            let (status, bytes) = query(&mut h, handle, address, 56, length_at);
+            let wanted = if !wow && address == out + 1 {
+                STATUS_DATATYPE_MISALIGNMENT
+            } else if !wow && length_at == 1 {
+                STATUS_ACCESS_VIOLATION
+            } else {
+                STATUS_SUCCESS
+            };
+            assert_eq!(
+                status, wanted,
+                "{arch} {handle:#x} {address:#x} {length_at:#x}"
+            );
+            let mut expected = [0xa5; 72];
+            if status == STATUS_SUCCESS {
+                let start = (address - out) as usize;
+                expected[start..start + 56].fill(0);
+                for (field, value) in expected[start..start + 16]
+                    .chunks_exact_mut(4)
+                    .zip([attributes, access, 2, 3])
+                {
+                    field.copy_from_slice(&value.to_le_bytes());
+                }
+                if length_at >= out {
+                    let offset = (length_at - out) as usize;
+                    expected[offset..offset + 4].copy_from_slice(&56u32.to_le_bytes());
+                }
+            }
+            assert_eq!(bytes, expected);
+        }
+
+        for pseudo in [CURRENT_PROCESS, CURRENT_THREAD] {
+            let (status, bytes) = query(&mut h, arch.ptr(pseudo), out, 56, returned);
+            assert_eq!(status, STATUS_SUCCESS, "{arch} {pseudo:#x}");
+            assert_eq!(bytes[..8], [0, 0, 0, 0, 0xff, 0xff, 0x1f, 0x00]);
+        }
+
+        let objects = &mut h.process.state_mut().objects;
+        assert!(objects.set_flags(alias, 2, 0));
+        assert!(objects.close(alias).unwrap().is_none());
+        let (status, bytes) = query(&mut h, original, out, 56, returned);
+        assert_eq!(status, STATUS_SUCCESS);
+        assert_eq!(bytes[8..16], [1, 0, 0, 0, 2, 0, 0, 0]);
+        assert!(h.process.state_mut().objects.release(event).is_none());
+        assert!(matches!(
+            h.process.state_mut().objects.close(original).unwrap(),
+            Some(Object::Event { .. })
+        ));
+    }
+}
+
+#[test]
+fn object_basic_query_replays_60_native_guard_and_copyback_cases() {
+    use crate::user::mm::PAGE_SIZE;
+    const ROWS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/specifications/windows/native-object-handle-flags/native-object-basic-guard-29708.txt"
+    ));
+    // Modes: 0 = writable, 2 = writable guard, 3 = read-only guard,
+    // 4 = read-only, 5 = crosses into a no-access page.
+    let cases = [
+        (0, 2, 56, true),
+        (0, 2, 55, true),
+        (0, 2, 56, false),
+        (0, 3, 56, true),
+        (0, 3, 55, true),
+        (0, 3, 56, false),
+        (0, 4, 56, true),
+        (0, 4, 55, true),
+        (0, 4, 56, false),
+        (2, 2, 56, true),
+        (2, 2, 55, true),
+        (2, 2, 0, true),
+        (2, 2, 56, false),
+        (3, 2, 56, true),
+        (4, 2, 56, true),
+        (5, 0, 56, true),
+        (5, 0, 55, true),
+        (5, 0, 56, false),
+        (0, 5, 56, true),
+        (0, 5, 55, true),
+    ];
+    let prepare = |h: &mut Harness, base, mode, distance, byte| {
+        let p = h.process.state_mut();
+        p.vm.protect(base, 2 * PAGE_SIZE, prot::READWRITE).unwrap();
+        p.space
+            .wr(base, &vec![byte; 2 * PAGE_SIZE as usize])
+            .unwrap();
+        let (observe, address, protection) = match mode {
+            0 => (base, base, prot::READWRITE),
+            2 => (base, base, prot::READWRITE | prot::GUARD),
+            3 => (base, base, prot::READONLY | prot::GUARD),
+            4 => (base, base, prot::READONLY),
+            5 => (
+                base + PAGE_SIZE,
+                base + PAGE_SIZE - distance,
+                prot::NOACCESS,
+            ),
+            _ => unreachable!(),
+        };
+        p.vm.protect(observe, PAGE_SIZE, protection).unwrap();
+        (address, observe)
+    };
+    for arch in WinArch::ALL {
+        let mut h = Harness::new(arch);
+        let out_base = h.base;
+        let ret_base = out_base + 2 * PAGE_SIZE;
+        let objects = &mut h.process.state_mut().objects;
+        let event = objects.create(Object::Event {
+            manual: false,
+            signaled: 0,
+        });
+        let handle = u64::from(objects.open_access(event, false, 0x001f0003).unwrap());
+        let heading = match arch {
+            WinArch::Arm64 => "10.0.29708 arm64 ",
+            WinArch::X64 => "10.0.29708 x64 ",
+            WinArch::X86 => "10.0.29708 x86 ",
+        };
+        let mut rows = ROWS
+            .lines()
+            .skip_while(|row| !row.starts_with(heading))
+            .skip(1)
+            .take_while(|row| !row.starts_with("10.0.29708 "));
+        for (index, (out_mode, ret_mode, length, valid)) in cases.into_iter().enumerate() {
+            let words: Vec<_> = rows.next().unwrap().split_whitespace().collect();
+            assert_eq!(words.len(), 7);
+            assert_eq!(words[0].parse::<usize>().unwrap(), index);
+            let (output, out_page) = prepare(&mut h, out_base, out_mode, 16, 0xa5);
+            let (returned, ret_page) = prepare(&mut h, ret_base, ret_mode, 2, 0xbb);
+            let queried = if valid { handle } else { 0x1234 };
+            let status = h.invoke_api("NtQueryObject", &[queried, 0, output, length, returned]);
+            let p = h.process.state_mut();
+            let protections = [out_page, ret_page].map(|page| p.vm.query(page).unwrap().protect);
+            p.vm.protect(out_base, 4 * PAGE_SIZE, prot::READWRITE)
+                .unwrap();
+            let observed = [
+                status,
+                protections[0],
+                protections[1],
+                p.space.u32(returned).unwrap(),
+                p.space.u32(output).unwrap(),
+                p.space.u32(output + 4).unwrap(),
+            ];
+            let expected: Vec<_> = words[1..]
+                .iter()
+                .map(|word| u32::from_str_radix(word, 16).unwrap())
+                .collect();
+            assert_eq!(
+                observed,
+                expected.as_slice(),
+                "{arch} class 0 guard case {index}"
+            );
+        }
+        assert!(rows.next().is_none());
+    }
+}
