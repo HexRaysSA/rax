@@ -2344,5 +2344,17 @@ The Rosetta RAM witness returned 200 matching observations, using five
 immediates and both unaligned and guard-page placements. The owning MMIO
 and ISA-oracle binaries passed 199 and 102 tests. All 108 SDK-owner tests
 passed, including eight stopped element transactions with watches at the
-last operand byte or the byte after it. The 200-case `xmm-elements` guest
-profile compiled for Intel macOS. Hosted guest execution is pending.
+last operand byte or the byte after it.
+
+The signed `xmm-elements` guest completed all 200 cases at revision
+`1a6c62f9af1a74ca2fad2a359ed610446dd4fda8` on hosted Intel macOS
+15.7.9 (24G830). The run passed 100 direct transactions and 100 continuations
+restored into fresh owners. Every reported transfer width, 32 B vector
+state, and device operand matched the independent Rosetta RAM reference.
+The archive verifier matched 5,033 input file hashes to Git, checked both
+archive digests, and verified the x86-64 executable signature and hypervisor
+entitlement. The observation stream SHA-256 is
+`a9c4763a9b37db4094872b9b453f0a6de541e225d82cf3d6730801e700b40324`.
+Bare-metal Intel execution and the remaining MMIO, interrupt and
+checkpoint coverage are open.
+[Hosted Intel run 46201703481](https://github.com/HexRaysSA/rax/actions/runs/46201703481)
