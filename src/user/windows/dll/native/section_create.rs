@@ -9,6 +9,7 @@ use crate::user::windows::hle::{ApiErr, ApiResult, Ctx, Flow};
 use crate::user::windows::memory::{GameOsPhysicalSection, Mem};
 use crate::user::windows::nt::status::*;
 use crate::user::windows::objects::Object;
+use crate::user::windows::security::section;
 use std::sync::Arc;
 mod file;
 mod named;
@@ -193,11 +194,6 @@ fn capture_name(c: &Ctx, attrs: &Attributes) -> named_object::Checked<Option<Vec
         object_create::supported_attributes(c, attrs, KIND)?;
         return Ok(None);
     }
-    if attrs.security != 0 {
-        return Err(c
-            .unsupported("NT named pagefile section explicit security descriptor")
-            .into());
-    }
     if attrs.qos != 0 {
         return Err(c
             .unsupported("NT named pagefile section security quality of service")
@@ -313,13 +309,29 @@ fn construct(
         Ok(name) => name,
         Err(error) => return named::api_error(error),
     };
+    let security = if attrs.security == 0 {
+        None
+    } else {
+        if name.is_none() || attrs.flags & 0x400 != 0 {
+            return Err(c.unsupported(
+                "explicit section DACL requires a named section and normal creation",
+            ));
+        }
+        match named::capture_security(c, attrs.security) {
+            Ok(security) => Some(security),
+            Err(error) => return named::api_error(error),
+        }
+    };
     if let Some(name) = &name {
         match named::existing(c, name) {
             Ok(Some(id)) => {
                 if attrs.flags & 0x80 == 0 {
                     return Flow::ret(STATUS_OBJECT_NAME_COLLISION.into());
                 }
-                return named::publish(c, out, inherit, grant, id, true);
+                return match named::open_access(c, id, access) {
+                    Ok(granted) => named::publish(c, out, inherit, granted, id, true),
+                    Err(error) => named::api_error(error),
+                };
             }
             Ok(None) => {}
             Err(error) => return named::api_error(error),
@@ -352,6 +364,9 @@ fn construct(
         return Flow::ret(STATUS_INSUFFICIENT_RESOURCES.into());
     };
     debug_assert!(!exists);
+    if let Some(security) = security {
+        c.p.objects.set_section_security(id, security);
+    }
     named::publish(c, out, inherit, grant, id, false)
 }
 
@@ -359,17 +374,11 @@ fn grant(c: &Ctx, access: u32) -> Result<u32, ApiErr> {
     if access & 0x0100_0000 != 0 {
         return Err(c.unsupported("NT pagefile section ACCESS_SYSTEM_SECURITY privilege"));
     }
-    let mut grant = access & 0x001F_001F;
-    for (generic, specific) in [
-        (0x8000_0000, 0x0002_0005),
-        (0x4000_0000, 0x0002_0002),
-        (0x2000_0000, 0x0002_0008),
-        (0x1000_0000, SECTION_ALL_ACCESS),
-        (0x0200_0000, SECTION_ALL_ACCESS),
-    ] {
-        if access & generic != 0 {
-            grant |= specific;
-        }
-    }
+    let mapped = section::map_open_access(access);
+    let grant = if mapped & section::MAXIMUM_ALLOWED != 0 {
+        (mapped & !section::MAXIMUM_ALLOWED) | section::ALL_ACCESS
+    } else {
+        mapped
+    };
     Ok(grant)
 }

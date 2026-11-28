@@ -8,12 +8,12 @@ use crate::user::windows::objects::Object;
 use crate::user::windows::security::{self, Descriptor, Mapping, Subject};
 use std::sync::Arc;
 
-struct Captured {
-    owner: Vec<u8>,
-    dacl: Option<Vec<u8>>,
+pub(super) struct Captured {
+    pub(super) owner: Option<Vec<u8>>,
+    pub(super) dacl: Option<Vec<u8>>,
 }
 
-enum Capture {
+pub(super) enum Capture {
     Descriptor(Captured),
     Status(u32),
 }
@@ -26,16 +26,22 @@ fn sid(c: &Ctx, address: u64) -> Result<Vec<u8>, ApiErr> {
     Ok(c.mem().bytes(address, 8 + usize::from(header[1]) * 4)?)
 }
 
-fn acl(c: &Ctx, address: u64) -> Result<Vec<u8>, ApiErr> {
+fn acl(c: &Ctx, address: u64, maximum: usize) -> Result<Vec<u8>, ApiErr> {
     let header = c.mem().bytes(address, 8)?;
     let bytes = usize::from(u16::from_le_bytes([header[2], header[3]]));
-    if bytes < 8 {
-        return Err(c.unsupported("unmodeled malformed access-check ACL extent"));
+    if !(8..=maximum).contains(&bytes) {
+        return Err(c.unsupported("access-check ACL extent is outside the selected range"));
     }
     Ok(c.mem().bytes(address, bytes)?)
 }
 
-fn capture(c: &Ctx, address: u64, wow_header: Option<&[u8]>) -> Result<Capture, ApiErr> {
+fn capture(
+    c: &Ctx,
+    address: u64,
+    wow_header: Option<&[u8]>,
+    owner_and_group_required: bool,
+    maximum_acl: usize,
+) -> Result<Capture, ApiErr> {
     if address == 0 {
         return Ok(Capture::Status(STATUS_INVALID_SECURITY_DESCR));
     }
@@ -87,20 +93,22 @@ fn capture(c: &Ctx, address: u64, wow_header: Option<&[u8]>) -> Result<Capture, 
         None
     };
     let dacl = if control & 4 != 0 && pointers[3] != 0 {
-        Some(acl(c, pointers[3])?)
+        Some(acl(c, pointers[3], maximum_acl)?)
     } else {
         None
     };
-    if owner.is_none() || group.is_none() {
+    if owner_and_group_required && (owner.is_none() || group.is_none()) {
         return Ok(Capture::Status(STATUS_INVALID_SECURITY_DESCR));
     }
     if control & !0x800F != 0 || header[1] != 0 {
         return Err(c.unsupported("unmodeled access-check descriptor controls or SACL"));
     }
-    Ok(Capture::Descriptor(Captured {
-        owner: owner.unwrap(),
-        dacl,
-    }))
+    Ok(Capture::Descriptor(Captured { owner, dacl }))
+}
+
+pub(super) fn capture_section_descriptor(c: &Ctx, address: u64) -> Result<Capture, ApiErr> {
+    const MAX_SECTION_ACL_BYTES: usize = 4096;
+    capture(c, address, None, false, MAX_SECTION_ACL_BYTES)
 }
 
 fn subject(c: &Ctx, token: u64) -> Result<Result<Arc<Subject>, u32>, ApiErr> {
@@ -179,14 +187,23 @@ fn checked(c: &mut Ctx) -> ApiResult {
         Ok(subject) => subject,
         Err(status) => return Flow::ret(status.into()),
     };
-    let captured = match capture(c, descriptor, wow_header.as_deref())? {
+    let captured = match capture(
+        c,
+        descriptor,
+        wow_header.as_deref(),
+        true,
+        usize::from(u16::MAX),
+    )? {
         Capture::Descriptor(descriptor) => descriptor,
         Capture::Status(status) => return Flow::ret(status.into()),
     };
     let result = security::evaluate(
         &subject,
         Descriptor {
-            owner: &captured.owner,
+            owner: captured
+                .owner
+                .as_deref()
+                .expect("required descriptor owner"),
             dacl: captured.dacl.as_deref(),
         },
         Mapping(values),

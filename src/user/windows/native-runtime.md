@@ -4586,3 +4586,13 @@ global directory uses the guest token's captured session and privilege.
 Windows build 29708 controls covered creation, case-insensitive reopen,
 type collision, shared view contents and post-close lifetime. The 28
 recorded fields matched native output for ARM64, x86, and x64.
+
+A temporary named pagefile section can also carry a classic DACL supplied
+through an absolute or self-relative security descriptor. The creator
+receives the requested section rights. Later opens by name, including
+`OBJ_OPENIF` and `OpenFileMappingW`, evaluate the stored DACL against the
+selected guest subject. The section keeps its own copy of the ACL.
+
+In build 29708, ARM64, x86 and x64 controls checked 22 status and output
+fields per ABI. The cases exercised both descriptor forms, denied write
+after reopening, and retained the original ACL after the caller changed it.

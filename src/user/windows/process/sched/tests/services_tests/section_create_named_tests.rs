@@ -130,3 +130,79 @@ fn native_named_pagefile_section_preserves_alias_and_view_lifetime_all_abis() {
         p.objects.close(root).unwrap();
     }
 }
+
+#[test]
+fn native_named_pagefile_section_keeps_the_created_acl_all_abis() {
+    use crate::user::windows::security::section::tests::{dacl, subject};
+    use crate::user::windows::wnf::Catalog;
+
+    for arch in WinArch::ALL {
+        let (mut process, mut t, b) = setup(arch);
+        let p = process.state_mut();
+        p.object_namespace = reparse_tests::sample(42);
+        p.objects
+            .select_wnf_catalog(Catalog::selected(Vec::new(), subject()).unwrap());
+        let attrs = b + 256;
+        let maximum = b + 64;
+        let security = b + 1024;
+        let security_field = attrs + if arch.is64() { 32 } else { 16 };
+        p.space.w64(maximum, 4096).unwrap();
+
+        for (suffix, relative) in [("Absolute", false), ("Relative", true)] {
+            p.space.wr(security, &[0; 128]).unwrap();
+            p.space.wr(security, &[1, 0]).unwrap();
+            let acl = if relative {
+                p.space.w16(security + 2, 0x8004).unwrap();
+                p.space.w32(security + 16, 20).unwrap();
+                security + 20
+            } else {
+                p.space.w16(security + 2, 4).unwrap();
+                let acl = security + 64;
+                map::ptr(p, security + 4 * arch.ptr_size(), acl);
+                acl
+            };
+            p.space.wr(acl, &dacl(4)).unwrap();
+            let path = format!("\\Sessions\\42\\BaseNamedObjects\\ExplicitSection{suffix}");
+            named(p, attrs, 0, &path, 0x40);
+            map::ptr(p, security_field, security);
+            let create = [b, 2, attrs, maximum, 4, 0x0800_0000, 0];
+            assert_eq!(status(p, &mut t, "NtCreateSection", &create), 0);
+            let creator = handle(p, b);
+            let id = p.objects.id(creator).unwrap();
+            assert_eq!(p.objects.access(creator), Some(2));
+
+            p.space.wr(acl, &dacl(6)).unwrap();
+            map::ptr(p, security_field, 0);
+            assert_eq!(status(p, &mut t, "NtOpenSection", &[b, 4, attrs]), 0);
+            let reader = handle(p, b);
+            assert_eq!(p.objects.id(reader), Some(id));
+            assert_eq!(p.objects.access(reader), Some(4));
+            p.objects.close(reader).unwrap();
+            map::ptr(p, b, 0x1122_3344);
+            assert_eq!(
+                status(p, &mut t, "NtOpenSection", &[b, 2, attrs]),
+                STATUS_ACCESS_DENIED
+            );
+            assert_eq!(handle(p, b), 0);
+
+            named(p, attrs, 0, &path, 0xC0);
+            map::ptr(p, security_field, security);
+            let open_if_read = [b, 4, attrs, maximum, 4, 0x0800_0000, 0];
+            assert_eq!(
+                status(p, &mut t, "NtCreateSection", &open_if_read),
+                0x4000_0000
+            );
+            let alias = handle(p, b);
+            assert_eq!(p.objects.id(alias), Some(id));
+            assert_eq!(p.objects.access(alias), Some(4));
+            p.objects.close(alias).unwrap();
+            map::ptr(p, b, 0x1122_3344);
+            assert_eq!(
+                status(p, &mut t, "NtCreateSection", &create),
+                STATUS_ACCESS_DENIED
+            );
+            assert_eq!(handle(p, b), if arch.is64() { 0x1122_3344 } else { 0 });
+            p.objects.close(creator).unwrap();
+        }
+    }
+}

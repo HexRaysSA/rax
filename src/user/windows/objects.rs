@@ -386,6 +386,7 @@ impl Object {
 struct Entry {
     obj: Object,
     event_security: Option<Box<super::security::event::EventSecurity>>,
+    section_security: Option<Box<super::security::section::Access>>,
     /// Registry key-body tags survive duplicated handles, independently of
     /// immutable snapshot identity and the caller's low handle bits.
     registry_tags: Option<u32>,
@@ -501,6 +502,7 @@ impl Objects {
             Entry {
                 obj,
                 event_security: None,
+                section_security: None,
                 registry_tags,
                 registry_views: None,
                 runtime_library: false,
@@ -533,6 +535,32 @@ impl Objects {
         handle: u64,
     ) -> Option<&super::security::event::EventSecurity> {
         self.objs.get(&self.id(handle)?)?.event_security.as_deref()
+    }
+
+    pub(crate) fn set_section_security(
+        &mut self,
+        id: ObjId,
+        security: super::security::section::Access,
+    ) {
+        let entry = self.objs.get_mut(&id).expect("new named pagefile section");
+        assert!(matches!(entry.obj, Object::Mapping { .. }));
+        entry.section_security = Some(Box::new(security));
+    }
+
+    pub(crate) fn section_open_access(
+        &self,
+        id: ObjId,
+        desired: u32,
+    ) -> Option<Result<u32, super::security::section::AccessError>> {
+        use super::security::section::AccessError;
+        let security = self.objs.get(&id)?.section_security.as_deref()?;
+        Some(
+            self.primary_token_subject()
+                .ok_or(AccessError::Unavailable(
+                    "named section access requires the selected guest security subject",
+                ))
+                .and_then(|subject| security.grant(&subject, desired)),
+        )
     }
 
     pub(crate) fn set_thread_start(&mut self, id: ObjId, start: u64, flags: u32) {

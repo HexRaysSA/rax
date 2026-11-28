@@ -387,6 +387,19 @@ fn open(c: &mut Ctx, wide: bool, kind: Kind) -> ApiResult {
         Ok(access) => access,
         Err(error) => return failure(c, error, 0),
     };
+    let access = if matches!(kind, Kind::Section) {
+        use crate::user::windows::security::section::AccessError;
+        match c.p.objects.section_open_access(id, access) {
+            Some(Ok(granted)) => granted,
+            Some(Err(AccessError::Status(status))) => {
+                return c.fail(crate::user::windows::nt::status_to_error(status), 0);
+            }
+            Some(Err(AccessError::Unavailable(reason))) => return Err(c.unsupported(reason)),
+            None => access,
+        }
+    } else {
+        access
+    };
     match c.p.objects.open_access(id, inherit, access) {
         Some(handle) => Flow::ret(u64::from(handle)),
         None => c.fail(ERROR_NOT_ENOUGH_MEMORY, 0),

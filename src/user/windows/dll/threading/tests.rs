@@ -631,6 +631,50 @@ fn open_file_mapping_uses_guest_named_sections_all_abis() {
 }
 
 #[test]
+fn open_file_mapping_checks_the_guest_sections_explicit_acl() {
+    use crate::user::windows::security::section::{Access, tests};
+    use crate::user::windows::security::token::pointer_records::Class;
+    use crate::user::windows::wnf::Catalog;
+
+    for arch in WinArch::ALL {
+        with_context(arch, |c, data| {
+            let subject = tests::subject();
+            let owner = subject
+                .token_pointer_records
+                .get(Class::Owner)
+                .unwrap()
+                .to_vec();
+            c.p.objects
+                .select_wnf_catalog(Catalog::selected(Vec::new(), subject).unwrap());
+            let (id, _) =
+                c.p.objects
+                    .try_create_named(
+                        "SharedSection",
+                        Object::Mapping {
+                            file: None,
+                            size: 4096,
+                            protect: prot::READWRITE,
+                            attributes: 0x0800_0000,
+                            shared: None,
+                        },
+                    )
+                    .unwrap();
+            c.p.objects
+                .set_section_security(id, Access::new(owner, tests::dacl(4).to_vec()).unwrap());
+            let original = c.p.objects.open_access(id, false, 2).unwrap();
+            put_name(c, data, "SharedSection");
+            assert_eq!(integer(c, "OpenFileMappingW", &[2, 0, data]), 0);
+            assert_eq!(c.last_error().unwrap(), ERROR_ACCESS_DENIED);
+            let reader = integer(c, "OpenFileMappingW", &[4, 0, data]);
+            assert_eq!(c.p.objects.id(reader), Some(id));
+            assert_eq!(c.p.objects.access(reader), Some(4));
+            c.p.objects.close(reader).unwrap();
+            c.p.objects.close(u64::from(original)).unwrap();
+        });
+    }
+}
+
+#[test]
 fn object_names_security_and_string_faults_do_not_publish_handles() {
     for arch in WinArch::ALL {
         with_context(arch, |c, data| {
