@@ -2601,6 +2601,27 @@ Public ABI, defaults, dependency pins and package layouts are unchanged.
 [Contract and evidence](../../../docs/specifications/windows/native-mutant/README.md).
 
 
+## Native multi-object waits
+
+`NtWaitForMultipleObjects` accepts one to 64 guest object-table handles. The
+service validates count and wait type, captures the 64-bit timeout and the
+guest-width handle array in that order, then checks access to every handle
+before acquiring any dispatcher object. The array and timeout permit unaligned
+addresses. An accessed guard page is consumed and reported through NT status.
+The service preserves Win32 LastError.
+
+WaitAny selects the first ready entry. WaitAll rejects duplicate object
+identities, including distinct handles to the same object, and acquires the set
+atomically. For abandoned mutants, WaitAny adds the input index to
+`STATUS_ABANDONED_WAIT_0`. WaitAll returns the base status. The service uses the
+single-object wait scheduler for deadlines, alertable APCs, and saved native
+return contexts. A blocked call retains the captured objects even if the guest
+closes their handles or modifies the caller's array.
+
+The synthetic export is appended after existing NTDLL families, preserving
+their ordinals and trap RVAs. Installed NTDLL service dispatch uses the same
+implementation on ARM64, x64 and WOW64 x86.
+
 ## Native single-object waits and preserved synthetic ordinals (2026-10-19)
 
 NtWaitForSingleObject now uses private guest dispatcher objects, native saved

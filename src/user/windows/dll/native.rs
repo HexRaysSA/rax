@@ -540,6 +540,13 @@ pub(super) static WAIT_EXPORTS: &[Export] = &[Export::func(
     &[Ptr, I32, Ptr],
     wait::single,
 )];
+
+pub(super) static MULTIPLE_WAIT_EXPORTS: &[Export] = &[Export::func(
+    "NtWaitForMultipleObjects",
+    Stdcall,
+    &[I32, Ptr, I32, I32, Ptr],
+    wait::multiple,
+)];
 // Appended after the native wait table: existing ordinals and trap RVAs stay stable.
 pub(super) static SEMAPHORE_EXPORTS: &[Export] = &[
     Export::func(

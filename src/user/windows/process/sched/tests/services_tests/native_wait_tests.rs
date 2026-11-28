@@ -1,4 +1,7 @@
 //! Native wait entry, retained lifetime and kernel-return context regressions.
+#[path = "native_multiple_wait_tests.rs"]
+mod multiple;
+
 use super::event_tests::setup;
 use super::*;
 use crate::host::time::Instant;

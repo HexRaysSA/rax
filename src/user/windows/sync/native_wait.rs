@@ -107,16 +107,24 @@ pub(crate) fn wait_object(p: &Proc, t: &Thread, handle: u64) -> Result<ObjId, Wa
             })
             .ok_or(WaitTargetError::InvalidHandle)?
     } else {
-        let id = p.objects.id(handle).ok_or(WaitTargetError::InvalidHandle)?;
-        let access = p
-            .objects
-            .access(handle)
-            .ok_or(WaitTargetError::InvalidHandle)?;
-        if access & 0x0010_0000 == 0 {
-            return Err(WaitTargetError::AccessDenied);
-        }
-        id
+        return wait_handle(p, handle);
     };
+    dispatcher_target(p, id)
+}
+
+pub(crate) fn wait_handle(p: &Proc, handle: u64) -> Result<ObjId, WaitTargetError> {
+    let id = p.objects.id(handle).ok_or(WaitTargetError::InvalidHandle)?;
+    let access = p
+        .objects
+        .access(handle)
+        .ok_or(WaitTargetError::InvalidHandle)?;
+    if access & 0x0010_0000 == 0 {
+        return Err(WaitTargetError::AccessDenied);
+    }
+    dispatcher_target(p, id)
+}
+
+fn dispatcher_target(p: &Proc, id: ObjId) -> Result<ObjId, WaitTargetError> {
     match p.objects.obj(id) {
         Some(
             Object::Event { .. }

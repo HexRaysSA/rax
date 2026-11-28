@@ -34,7 +34,7 @@ mod wait_packets;
 pub(crate) use wait_packets::pump_wait_packets;
 mod native_wait;
 pub use native_wait::NativeDeadline;
-pub(crate) use native_wait::{WaitTargetError, wait_object};
+pub(crate) use native_wait::{WaitTargetError, wait_handle, wait_object};
 
 /// `WAIT_ABANDONED_0`.
 pub const WAIT_ABANDONED_0: u64 = 0x80;
