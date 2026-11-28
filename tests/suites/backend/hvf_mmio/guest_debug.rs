@@ -189,6 +189,7 @@ fn pending(action: Action) -> mmio::InputState {
         | Action::XmmWrite(_)
         | Action::XmmLaneRead { .. }
         | Action::XmmLaneWrite(_)
+        | Action::XmmElementWrite { .. }
         | Action::VectorLogic { .. }
         | Action::VectorMaskBlend { .. }
         | Action::VectorBitTest { .. }

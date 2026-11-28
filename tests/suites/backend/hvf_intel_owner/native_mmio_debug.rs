@@ -218,6 +218,97 @@ fn ymm_mmio_watches_the_full_linear_operand_and_requires_guest_avx() {
 }
 
 #[test]
+fn xmm_element_requests_preserve_merge_and_store_bytes_through_owner_restore() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    const ADDRESS: u64 = 0xfee0_0000;
+    let cases: [(&[u8], u8, bool, bool); 4] = [
+        (&[0x66, 0x44, 0x0f, 0x3a, 0x20, 0x3b, 0xff], 1, true, false), // PINSRB.
+        (&[0xc4, 0x63, 0x11, 0x21, 0x3b, 0xe3], 4, true, true),        // VINSERTPS.
+        (&[0x66, 0x44, 0x0f, 0x3a, 0x15, 0x3b, 0xff], 2, false, false), // PEXTRW.
+        (&[0xc4, 0x63, 0xf9, 0x16, 0x3b, 0xff], 8, false, true),       // VPEXTRQ.
+    ];
+    for (code, width, reading, vex) in cases {
+        for watch_after in [false, true] {
+            let qualification = if reading { 0x181 } else { 0x182 };
+            let (vm, memory, mut source) = seeded(code, qualification, false);
+            let width_usize = usize::from(width);
+            let original: [u8; 16] = std::array::from_fn(|index| 0x20 + index as u8);
+            let merger: [u8; 16] = std::array::from_fn(|index| 0x60 + index as u8);
+            let reply = [0x31, 0xca, 0x68, 0x5e];
+            let mut fp = {
+                let mut sdk = SDK.lock().unwrap();
+                let native = sdk.cpus.values_mut().next().unwrap();
+                native.registers.insert(1, 0x202);
+                let cr4 = 0x20 | (1 << 18);
+                native.registers.insert(40, cr4);
+                native.vmcs.insert(0x6804, cr4);
+                native.registers.insert(50, 7);
+                native
+                    .registers
+                    .insert(41, ADDRESS + u64::from(width) - u64::from(!watch_after));
+                native.vmcs.insert(0x681a, 0x3_0401);
+                native.fpstate[512] |= 6;
+                native.fpstate[368..384].copy_from_slice(&merger); // XMM13.
+                native.fpstate[400..416].copy_from_slice(&original); // XMM15.
+                native.fpstate[816..832].fill(0x75);
+                native.fpstate.clone()
+            };
+            let check_pending = |cpu: &mut dyn VCpu| {
+                match cpu.run().unwrap() {
+                    VcpuExit::MmioRead { addr, size } if reading => {
+                        assert_eq!((addr, size), (ADDRESS, width))
+                    }
+                    VcpuExit::MmioWrite { addr, data } if !reading => {
+                        assert_eq!(addr, ADDRESS);
+                        assert_eq!(data, original[16 - width_usize..]);
+                    }
+                    exit => panic!("unexpected XMM element exit {exit:?}"),
+                }
+                assert!(cpu.io_completion_result().is_err());
+            };
+            check_pending(source.as_mut());
+            let boundary = vm.checkpoint_boundary().unwrap();
+            let (saved, private) = source.capture_checkpoint_record(&boundary, None).unwrap();
+            drop(boundary);
+            drop(source);
+            drop(vm);
+            drop(memory);
+            let (_vm, _memory, mut target) = seeded(&[0x0f, 0x0b], qualification, false);
+            target
+                .restore_checkpoint_context(&saved.state, &saved.emulator, private.as_ref())
+                .unwrap();
+            let before = entries();
+            check_pending(target.as_mut());
+            if reading {
+                target.complete_io_in(&reply[..width_usize]);
+                if vex {
+                    fp[400..416].copy_from_slice(&merger);
+                    fp[400..408].fill(0);
+                    fp[408..412].copy_from_slice(&reply);
+                    fp[816..832].fill(0);
+                } else {
+                    fp[415] = reply[0];
+                }
+            } else {
+                target.complete_io_out().unwrap();
+            }
+            target.io_completion_result().unwrap();
+            assert_eq!(entries(), before);
+            assert_eq!(target.get_state().unwrap().pc(), 0x100 + code.len() as u64);
+            let sdk = SDK.lock().unwrap();
+            let native = sdk.cpus.values().next().unwrap();
+            assert_eq!(native.fpstate, fp);
+            assert_eq!(
+                native.vmcs.get(&0x6822).copied().unwrap_or(0),
+                if watch_after { 0 } else { 0x1001 }
+            );
+        }
+    }
+}
+
+#[test]
 fn narrow_vector_watch_uses_the_device_width_through_owner_restore() {
     let _serial = SERIAL
         .lock()

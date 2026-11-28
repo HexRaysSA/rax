@@ -691,6 +691,80 @@ mod legacy;
 mod vex;
 use legacy::{decode_0f, fixed_legacy};
 
+#[derive(Clone, Copy)]
+struct XmmElementMove {
+    legacy: &'static str,
+    vex: &'static str,
+    bytes: u8,
+    insert: bool,
+}
+
+impl XmmElementMove {
+    fn opcode(map: u8, opcode: u8, wide: bool) -> Option<Self> {
+        let (legacy, vex, bytes, insert) = match (map, opcode, wide) {
+            (1, 0xc4, _) => ("pinsrw", "vpinsrw", 2, true),
+            (3, 0x14, _) => ("pextrb", "vpextrb", 1, false),
+            (3, 0x15, _) => ("pextrw", "vpextrw", 2, false),
+            (3, 0x16, false) => ("pextrd", "vpextrd", 4, false),
+            (3, 0x16, true) => ("pextrq", "vpextrq", 8, false),
+            (3, 0x17, _) => ("extractps", "vextractps", 4, false),
+            (3, 0x20, _) => ("pinsrb", "vpinsrb", 1, true),
+            (3, 0x21, _) => ("insertps", "vinsertps", 4, true),
+            (3, 0x22, false) => ("pinsrd", "vpinsrd", 4, true),
+            (3, 0x22, true) => ("pinsrq", "vpinsrq", 8, true),
+            _ => return None,
+        };
+        Some(Self {
+            legacy,
+            vex,
+            bytes,
+            insert,
+        })
+    }
+
+    fn memory_operands(
+        self,
+        ctx: &mut InsnContext,
+        address_bits: u32,
+        long_mode: bool,
+        merge: Option<u8>,
+        out: &mut Instruction,
+        unsupported: &mut bool,
+    ) -> Option<()> {
+        let (group, _, mut operand) = modrm(ctx, address_bits, self.bytes, long_mode)?;
+        if operand.kind != OperandKind::Memory {
+            *unsupported = true;
+            return None;
+        }
+        let control = immediate(ctx, 1, false)?;
+        operand = read_write(operand, self.insert, !self.insert);
+        let vector = Operand {
+            kind: OperandKind::Register,
+            reg: format!("xmm{}", group | ctx.rex_r()),
+            width_bits: 128,
+            read: merge.is_none(),
+            write: self.insert,
+            ..Operand::default()
+        };
+        out.operands = if let Some(index) = merge {
+            let merge = Operand {
+                kind: OperandKind::Register,
+                reg: format!("xmm{index}"),
+                width_bits: 128,
+                read: true,
+                ..Operand::default()
+            };
+            vec![vector, merge, operand, control]
+        } else if self.insert {
+            vec![vector, operand, control]
+        } else {
+            vec![operand, vector, control]
+        };
+        out.flow = Flow::Next;
+        Some(())
+    }
+}
+
 fn packed_string_compare(
     ctx: &mut InsnContext,
     address_bits: u32,

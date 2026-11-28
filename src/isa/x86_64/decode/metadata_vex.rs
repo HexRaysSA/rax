@@ -75,6 +75,18 @@ pub(super) fn decode_xmm_transfer(
         1 => packed_duplicate_move(flags & 3, opcode),
         _ => None,
     };
+    if flags & 3 == 1
+        && let Some(transfer) = XmmElementMove::opcode(map, opcode, bits == 64 && flags & 0x80 != 0)
+    {
+        if flags & 4 != 0 || (!transfer.insert && flags & 0x78 != 0x78) {
+            return None;
+        }
+        ctx.rex = (bits == 64).then_some(0x40 | extensions);
+        let register_mask = if bits == 64 { 15 } else { 7 };
+        let merge = transfer.insert.then_some((!flags >> 3) & register_mask);
+        out.mnemonic = transfer.vex.into();
+        return transfer.memory_operands(ctx, address_bits, bits == 64, merge, out, unsupported);
+    }
     let streaming_load = (map, flags & 3, opcode) == (2, 1, 0x2a);
     let uniform_shift = packed_uniform_shift_mnemonics(map, flags & 3, opcode);
     let immediate_shuffle = match (map, flags & 0x87, opcode) {

@@ -28,7 +28,7 @@ CONSUMER_SOURCES = ("intel_mmio_native_guest.rs", "intel_mmio_double_shift.rs",
                     "intel_mmio_aes_unary.rs", "intel_mmio_clmul.rs", "intel_mmio_vector_duplicate.rs",
                     "intel_mmio_string.rs",
                     "intel_mmio_compat.rs",
-                    "intel_mmio_level_irq.rs", "intel_irq_vectoring.rs")
+                    "intel_mmio_xmm_elements.rs", "intel_mmio_level_irq.rs", "intel_irq_vectoring.rs")
 
 
 def sha(path):

@@ -758,14 +758,14 @@ fn vector_logic_rejects_misaligned_legacy_and_encodings_without_a_device_operand
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Write {
+pub(super) enum Write {
     Xmm(u8, [u8; 16], bool),
     Ymm(u8, [u8; 32]),
     Retire(u64),
 }
 
 #[derive(Default)]
-struct Host(Vec<Write>);
+pub(super) struct Host(pub(super) Vec<Write>);
 
 impl mmio::CompletionAccess for Host {
     type Error = &'static str;

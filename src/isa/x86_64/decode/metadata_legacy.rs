@@ -436,7 +436,7 @@ pub(super) fn decode_0f(
             out.operands.push(immediate(ctx, 1, false)?);
             name
         }
-        0xc6 | 0x3a if ctx.rep_prefix.is_none() && !ctx.has_rex2() => {
+        0xc4 | 0xc6 | 0x3a if ctx.rep_prefix.is_none() && !ctx.has_rex2() => {
             let (map, opcode) = if op == 0x3a {
                 (3, ctx.consume_u8().ok()?)
             } else {
@@ -453,6 +453,20 @@ pub(super) fn decode_0f(
                     wide_lengths,
                     false,
                     out,
+                );
+            }
+            if prefix == 1
+                && let Some(transfer) =
+                    XmmElementMove::opcode(map, opcode, *branch_bits == 64 && ctx.rex_w())
+            {
+                out.mnemonic = transfer.legacy.into();
+                return transfer.memory_operands(
+                    ctx,
+                    address_bits,
+                    *branch_bits == 64,
+                    None,
+                    out,
+                    unsupported,
                 );
             }
             let (name, destination_read) = if (map, prefix, opcode) == (3, 1, 0xdf) {

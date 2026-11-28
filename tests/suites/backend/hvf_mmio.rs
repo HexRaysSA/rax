@@ -53,6 +53,8 @@ mod vector_bit_test_tests;
 mod vector_logic_tests;
 #[path = "hvf_mmio/xlat.rs"]
 mod xlat_tests;
+#[path = "hvf_mmio/xmm_elements.rs"]
+mod xmm_element_tests;
 #[path = "hvf_mmio/xmm_lanes.rs"]
 mod xmm_lane_tests;
 #[derive(Default)]
@@ -890,6 +892,7 @@ fn compare_guest_records(cases: &[u8], raw: &[u8]) -> (usize, usize) {
             | Action::XmmWrite(_)
             | Action::XmmLaneRead { .. }
             | Action::XmmLaneWrite(_)
+            | Action::XmmElementWrite { .. }
             | Action::VectorLogic { .. }
             | Action::VectorMaskBlend { .. }
             | Action::VectorBitTest { .. }

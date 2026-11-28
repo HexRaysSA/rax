@@ -60,6 +60,8 @@ mod popcnt;
 mod string;
 #[path = "intel_mmio_xmm.rs"]
 mod xmm;
+#[path = "intel_mmio_xmm_elements.rs"]
+mod xmm_elements;
 
 fn word(memory: &GuestMemoryWrapper, address: u64, value: u64) {
     memory
@@ -1572,6 +1574,12 @@ fn main() {
         let output =
             std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
         duplicate::run(&output);
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--xmm-elements")) {
+        let output =
+            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
+        xmm_elements::run(&output);
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vector-widening")) {

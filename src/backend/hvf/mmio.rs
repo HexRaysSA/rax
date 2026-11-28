@@ -287,6 +287,12 @@ pub(crate) enum Action {
         zero_upper: bool,
     },
     XmmLaneWrite(xmm_lane::Transfer),
+    XmmElementWrite {
+        source: u8,
+        offset: u8,
+        size: u8,
+        vex: bool,
+    },
     VectorLogic {
         input: vector_logic::Input,
         source: u8,
@@ -327,6 +333,7 @@ impl Action {
             Action::XmmWrite(input) => (input.size, true),
             Action::XmmLaneRead { .. } => (xmm_lane::BYTES, false),
             Action::XmmLaneWrite(_) => (xmm_lane::BYTES, true),
+            Action::XmmElementWrite { size, .. } => (*size, true),
             Action::VectorLogic { input, .. } | Action::VectorMaskBlend { input, .. } => {
                 (input.memory_size(), false)
             }
@@ -710,6 +717,9 @@ pub(crate) fn prepare<M: PhysicalMemory>(
         return prepare_vector(context, memory, record, &instruction, read, operation);
     }
     if let Some(plan) = xmm_lane::prepare(context, memory, record, &instruction, read)? {
+        return Ok(plan);
+    }
+    if let Some(plan) = xmm_lane::prepare_extract(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
     if let Some(plan) = vector_logic::prepare(context, memory, record, &instruction, read)? {

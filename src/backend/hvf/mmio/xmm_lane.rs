@@ -134,3 +134,50 @@ pub(super) fn prepare<M: PhysicalMemory>(
         action,
     }))
 }
+
+pub(super) fn prepare_extract<M: PhysicalMemory>(
+    context: &Context,
+    memory: &mut M,
+    record: ExitRecord,
+    instruction: &Instruction,
+    read: bool,
+) -> Result<Option<Plan>, String> {
+    let name = instruction.mnemonic.as_str();
+    let vex = name.starts_with('v');
+    let size = match name.strip_prefix('v').unwrap_or(name) {
+        "pextrb" => 1,
+        "pextrw" => 2,
+        "pextrd" | "extractps" => 4,
+        "pextrq" => 8,
+        _ => return Ok(None),
+    };
+    let [operand, vector, control] = instruction.operands.as_slice() else {
+        return Err("wrong XMM element extraction operands".into());
+    };
+    if read
+        || !instruction.operands_complete
+        || instruction.flow != Flow::Next
+        || operand.kind != OperandKind::Memory
+        || operand.width_bits != 8 * u32::from(size)
+        || operand.read
+        || !operand.write
+        || operand.conditional
+    {
+        return Err("XMM element extraction requires a complete device write operand".into());
+    }
+    let source = register(vector, true, false)?;
+    let control = super::vector_logic::byte_control(control, "invalid XMM extraction control")?;
+    let offset = (control & (16 / size - 1)) * size;
+    validate_memory(context, memory, record, operand, size)?;
+    Ok(Some(Plan {
+        physical: record.physical,
+        linear: record.linear,
+        length: u64::from(instruction.size),
+        action: Action::XmmElementWrite {
+            source,
+            offset,
+            size,
+            vex,
+        },
+    }))
+}

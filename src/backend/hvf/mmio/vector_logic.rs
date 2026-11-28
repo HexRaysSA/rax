@@ -452,6 +452,8 @@ enum Operation {
     PermuteLanes(Element),
     AesRound(AesRound),
     CarrylessMultiply(u8),
+    InsertElement(Element, u8),
+    InsertSingle(u8),
 }
 
 impl Operation {
@@ -559,6 +561,8 @@ impl Operation {
     fn memory_size(self, encoding: Encoding) -> u8 {
         match self {
             Self::UniformShift(_) => 16,
+            Self::InsertElement(element, _) => element.bytes() as u8,
+            Self::InsertSingle(_) => 4,
             _ => encoding.size(),
         }
     }
@@ -592,6 +596,25 @@ impl Operation {
                     let first = read_element(&left[left_start..left_start + 8]);
                     let second = read_element(&right[right_start..right_start + 8]);
                     output.copy_from_slice(&clmul::qword(first, second));
+                }
+                result
+            }
+            Self::InsertElement(element, control) => {
+                let bytes = element.bytes();
+                let index = usize::from(control) & (16 / bytes - 1);
+                let start = index * bytes;
+                let mut result = std::array::from_fn(|byte| left[byte]);
+                result[start..start + bytes].copy_from_slice(right);
+                result
+            }
+            Self::InsertSingle(control) => {
+                let start = usize::from((control >> 4) & 3) * 4;
+                let mut result = std::array::from_fn(|byte| left[byte]);
+                result[start..start + 4].copy_from_slice(right);
+                for (lane, bytes) in result[..16].chunks_exact_mut(4).enumerate() {
+                    if control & (1 << lane) != 0 {
+                        bytes.fill(0);
+                    }
                 }
                 result
             }
@@ -803,6 +826,13 @@ impl Input {
         {
             return Err("invalid variable lane permutation descriptor".into());
         }
+        if matches!(
+            self.operation,
+            Operation::InsertElement(..) | Operation::InsertSingle(_)
+        ) && self.encoding == Encoding::Vex256
+        {
+            return Err("invalid 256-bit element insertion descriptor".into());
+        }
         if let Operation::MaskBlend(element, selection) = self.operation {
             let lanes = usize::from(self.encoding.size()) / element.bytes();
             if matches!(element, Element::Word)
@@ -880,9 +910,26 @@ pub(super) fn prepare<M: PhysicalMemory>(
         "blendvpd" | "vblendvpd" => Some(Element::Quadword),
         _ => None,
     };
+    let insert = match mnemonic {
+        "pinsrb" | "vpinsrb" => Some(Element::Byte),
+        "pinsrw" | "vpinsrw" => Some(Element::Word),
+        "pinsrd" | "vpinsrd" => Some(Element::Doubleword),
+        "pinsrq" | "vpinsrq" => Some(Element::Quadword),
+        _ => None,
+    };
+    let insert_single = matches!(mnemonic, "insertps" | "vinsertps");
     let (operation, operands, mask) = if let Some(element) = blend_element {
         let (mask, operands) = operands.split_last().ok_or("missing packed blend mask")?;
         (Operation::MaskBlend(element, 0), operands, Some(mask))
+    } else if insert.is_some() || insert_single {
+        let (control, operands) = operands
+            .split_last()
+            .ok_or("missing XMM element insertion control")?;
+        let control = byte_control(control, "invalid XMM element insertion control")?;
+        let operation = insert.map_or(Operation::InsertSingle(control), |element| {
+            Operation::InsertElement(element, control)
+        });
+        (operation, operands, None)
     } else if let Some(shuffle) = ImmediateShuffle::mnemonic(mnemonic) {
         let (control, operands) = operands
             .split_last()
@@ -959,7 +1006,7 @@ pub(super) fn prepare<M: PhysicalMemory>(
                 .ok_or("invalid vector blend mask")
         })
         .transpose()?;
-    if !vex && record.linear & 15 != 0 {
+    if !vex && memory_size == 16 && record.linear & 15 != 0 {
         return Err("misaligned legacy vector logic MMIO input".into());
     }
     validate_memory(context, memory, record, right, memory_size)?;

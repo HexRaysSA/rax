@@ -2308,3 +2308,41 @@ checks both the result and the staged VMCS causes. Existing saved records
 carry their already-computed pending debug state. Those records lack the
 original linear address required to recalculate old causes. Timing and
 auxiliary storage for the watch calculation remain O(1).
+
+## XMM element insertion and extraction with a device operand
+
+Intel HVF plans one scalar-width transfer for the legacy SSE or VEX.128
+XMM memory forms below. The immediate selects the element. `INSERTPS`
+selects its memory source directly, then applies the zero mask to the
+result. None of these scalar-width accesses requires 16 B alignment.
+
+| Read into XMM | Write from XMM | Width |
+| --- | --- | --- |
+| `PINSRB` | `PEXTRB` | 1 B |
+| `PINSRW` | `PEXTRW` | 2 B |
+| `PINSRD`, `INSERTPS` | `PEXTRD`, `EXTRACTPS` | 4 B |
+| `PINSRQ` | `PEXTRQ` | 8 B |
+
+The legacy read merges with the destination and preserves the upper YMM
+half. The VEX read merges with its explicit XMM source and clears the
+upper half. A pending read owns its saved merge input, immediate, XMM
+index and instruction length. A pending write owns the exact extracted
+bytes and retires only after acknowledgement. Guest data-watch matching
+uses the transfer width in both directions. See Intel SDM revision 086,
+Vol. 2A Table 2-22 and pp. 3-365 and 3-521, and Vol. 2B pp. 4-284,
+4-288, 4-303 and 4-307.
+[Intel instruction reference](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| Only the decoded operand reaches the device. | Check unaligned and page-end addresses, wrong exit direction, VEX.L, reserved extraction vvvv, and the adjacent watched byte. | High |
+| A saved transaction retains the inputs needed for one completion. | Restore fresh CPU, VM and RAM owners with `UD2` at the saved RIP. Check exactly one completion, the resulting XMM state or store payload, and the next RIP. | High |
+| Immediate handling is independent of the FP environment. | Vary the insertion lane, ignored source bits and zero mask on the RAM reference. Compare all 32 vector bytes, the memory operand, RFLAGS and MXCSR. | High |
+
+The pre-change planner rejected all 20 encodings before device dispatch.
+The Rosetta RAM witness returned 200 matching observations, using five
+immediates and both unaligned and guard-page placements. The owning MMIO
+and ISA-oracle binaries passed 199 and 102 tests. All 108 SDK-owner tests
+passed, including eight stopped element transactions with watches at the
+last operand byte or the byte after it. The 200-case `xmm-elements` guest
+profile compiled for Intel macOS. Hosted guest execution is pending.

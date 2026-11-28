@@ -1265,6 +1265,9 @@ impl run_loop::ExitHandler for HvfCore {
             {
                 Some("HVF vector logic MMIO requires enabled guest AVX state")
             }
+            mmio::Action::XmmElementWrite { vex: true, .. } => {
+                Some("HVF VEX element extraction requires enabled guest AVX state")
+            }
             mmio::Action::VectorBitTest { input, .. } if input.encoding.needs_avx() => {
                 Some("HVF packed bit-test MMIO requires enabled guest AVX state")
             }
@@ -1385,6 +1388,19 @@ impl run_loop::ExitHandler for HvfCore {
                     plan.length,
                     transfer.lane.bytes(&value).to_vec(),
                 )
+            }
+            mmio::Action::XmmElementWrite {
+                source,
+                offset,
+                size,
+                ..
+            } => {
+                let layout = &self.native_profile()?.xsave;
+                let image = intel_fp::read(self.vcpu_id, layout)?;
+                let value = layout.read_xmm(&image, source)?;
+                let start = usize::from(offset);
+                let data = value[start..start + usize::from(size)].to_vec();
+                self.begin_mmio_write(plan.physical, plan.length, data)
             }
             mmio::Action::VectorLogic { input, source } => {
                 let left = self.read_mmio_vector(source, input.encoding.size())?;
