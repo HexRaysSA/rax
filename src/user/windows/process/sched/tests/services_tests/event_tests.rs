@@ -754,3 +754,61 @@ fn native_event_interoperates_with_win32_waits_state_and_close_all_abis() {
         }
     }
 }
+
+#[test]
+fn native_event_query_validates_class_length_access_and_copy_order_all_abis() {
+    for arch in WinArch::ALL {
+        let (mut process, mut thread, out) = setup(arch);
+        let p = process.state_mut();
+        let object = p.objects.create(Object::Event {
+            manual: false,
+            signaled: 1,
+        });
+        let readable = u64::from(p.objects.open_access(object, false, 1).unwrap());
+        let denied = u64::from(p.objects.open_access(object, false, 2).unwrap());
+        let pseudo = arch.ptr(u64::MAX);
+        let returned = out + 17;
+        let untouched = [0xA5; 24];
+        for (args, expected) in [
+            ([denied, 1, 4, 8, returned], STATUS_INVALID_INFO_CLASS),
+            ([denied, 0, 4, 9, returned], STATUS_INFO_LENGTH_MISMATCH),
+            ([readable, 0, out, 7, 4], STATUS_INFO_LENGTH_MISMATCH),
+            (
+                [denied, 0, out + 1, 8, returned],
+                STATUS_DATATYPE_MISALIGNMENT,
+            ),
+            ([denied, 0, out, 8, 4], STATUS_ACCESS_VIOLATION),
+            ([denied, 0, out, 8, returned], STATUS_ACCESS_DENIED),
+            ([pseudo, 0, out, 8, returned], STATUS_OBJECT_TYPE_MISMATCH),
+            ([0x1234, 0, out, 8, returned], STATUS_INVALID_HANDLE),
+        ] {
+            assert_eq!(status(p, &mut thread, "NtQueryEvent", &args), expected);
+            assert_eq!(p.space.bytes(out, 24).unwrap(), untouched);
+        }
+        assert_eq!(
+            status(
+                p,
+                &mut thread,
+                "NtQueryEvent",
+                &[readable, 0, out, 8, returned]
+            ),
+            0
+        );
+        assert_eq!(p.space.u32(out).unwrap(), 1);
+        assert_eq!(p.space.u32(out + 4).unwrap(), 1);
+        assert_eq!(p.space.u32(returned).unwrap(), 8);
+        assert_eq!(p.space.u8(returned - 1).unwrap(), 0xA5);
+        assert_eq!(p.space.u8(returned + 4).unwrap(), 0xA5);
+        assert_eq!(
+            status(
+                p,
+                &mut thread,
+                "NtQueryEvent",
+                &[readable, 0, out, 8, out + 4]
+            ),
+            0
+        );
+        assert_eq!(p.space.u32(out).unwrap(), 1);
+        assert_eq!(p.space.u32(out + 4).unwrap(), 8);
+    }
+}

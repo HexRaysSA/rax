@@ -5,17 +5,18 @@ mod open;
 pub(super) use open::open;
 
 use super::object_create::{self, Attributes};
-use super::query::{guard_result, probe_write};
+use super::query::{guard_result, probe_destinations, probe_write, return_length};
 use crate::user::windows::arch::WinArch;
 use crate::user::windows::hle::{ApiErr, ApiResult, Ctx, Flow};
 use crate::user::windows::memory::Mem;
 use crate::user::windows::nt::status::*;
-use crate::user::windows::objects::Object;
+use crate::user::windows::objects::{ObjId, Object};
 use crate::user::windows::security::event::{
     DACL_AUTO_INHERIT_REQ, DACL_AUTO_INHERITED, DACL_DEFAULTED, DACL_PRESENT, DACL_PROTECTED,
     DESCRIPTOR_HEADER_SIZE, EventSecurity, SELF_RELATIVE,
 };
 
+const QUERY_STATE: u32 = 1;
 const MODIFY_STATE: u32 = 2;
 
 pub(super) fn create(c: &mut Ctx) -> ApiResult {
@@ -196,21 +197,11 @@ fn state_for_handle(c: &mut Ctx, handle: u64, previous: u64, value: i32) -> ApiR
     if previous != 0 {
         probe_write(c, previous, 4)?;
     }
-    // Object type is checked before the access grant. Pseudo process/thread
-    // handles are valid objects, but never events.
-    if handle == c.arch().ptr(u64::MAX) || handle == c.arch().ptr(u64::MAX - 1) {
-        return Flow::ret(STATUS_OBJECT_TYPE_MISMATCH.into());
-    }
-    let Some(object) = c.p.objects.get(handle) else {
-        return Flow::ret(STATUS_INVALID_HANDLE.into());
+    let id = match event_id(c, handle, MODIFY_STATE) {
+        Ok(id) => id,
+        Err(status) => return Flow::ret(status.into()),
     };
-    if !matches!(object, Object::Event { .. }) {
-        return Flow::ret(STATUS_OBJECT_TYPE_MISMATCH.into());
-    }
-    if c.p.objects.access(handle).unwrap_or(0) & MODIFY_STATE == 0 {
-        return Flow::ret(STATUS_ACCESS_DENIED.into());
-    }
-    let Some(Object::Event { signaled, .. }) = c.p.objects.get_mut(handle) else {
+    let Some(Object::Event { signaled, .. }) = c.p.objects.obj_mut(id) else {
         unreachable!("checked event type")
     };
     let old = *signaled;
@@ -219,4 +210,52 @@ fn state_for_handle(c: &mut Ctx, handle: u64, previous: u64, value: i32) -> ApiR
         c.mem().w32(previous, old as u32)?;
     }
     Flow::ret(0)
+}
+
+fn event_id(c: &Ctx, handle: u64, access: u32) -> Result<ObjId, u32> {
+    // Pseudo process and thread handles are valid objects of another type.
+    if handle == c.arch().ptr(u64::MAX) || handle == c.arch().ptr(u64::MAX - 1) {
+        return Err(STATUS_OBJECT_TYPE_MISMATCH);
+    }
+    let id = c.p.objects.id(handle).ok_or(STATUS_INVALID_HANDLE)?;
+    if !matches!(c.p.objects.obj(id), Some(Object::Event { .. })) {
+        return Err(STATUS_OBJECT_TYPE_MISMATCH);
+    }
+    if c.p.objects.access(handle).unwrap_or(0) & access == 0 {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    Ok(id)
+}
+
+pub(super) fn query(c: &mut Ctx) -> ApiResult {
+    let result = query_checked(c);
+    guard_result(c, result)
+}
+
+fn query_checked(c: &Ctx) -> ApiResult {
+    const EVENT_BASIC_INFORMATION_BYTES: u32 = 8;
+    let (handle, class, output, length, returned) =
+        (c.ptr(0)?, c.u32(1)?, c.ptr(2)?, c.u32(3)?, c.ptr(4)?);
+    if class != 0 {
+        return Flow::ret(STATUS_INVALID_INFO_CLASS.into());
+    }
+    if length != EVENT_BASIC_INFORMATION_BYTES {
+        return Flow::ret(STATUS_INFO_LENGTH_MISMATCH.into());
+    }
+    if let Some(status) = probe_destinations(c, output, length, returned)? {
+        return Flow::ret(status.into());
+    }
+    let id = match event_id(c, handle, QUERY_STATE) {
+        Ok(id) => id,
+        Err(status) => return Flow::ret(status.into()),
+    };
+    let Some(Object::Event { manual, signaled }) = c.p.objects.obj(id) else {
+        unreachable!("checked event type");
+    };
+    let mut record = [0; EVENT_BASIC_INFORMATION_BYTES as usize];
+    record[..4].copy_from_slice(&u32::from(!*manual).to_le_bytes());
+    record[4..].copy_from_slice(&signaled.to_le_bytes());
+    c.mem().wr(output, &record)?;
+    return_length(c, returned, EVENT_BASIC_INFORMATION_BYTES)?;
+    Flow::ret(STATUS_SUCCESS.into())
 }

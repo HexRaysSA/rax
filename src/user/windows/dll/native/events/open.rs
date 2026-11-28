@@ -87,9 +87,25 @@ fn open_object(
                 .into()),
         };
     }
-    let Some(name) = named_object::name(c, &attrs, true, "event")? else {
+    let Some(name) = named_object::event_name(c, &attrs)? else {
         return status(STATUS_OBJECT_PATH_SYNTAX_BAD);
     };
+    let inherit = attrs.flags & 2 != 0;
+    if let Some(condition) = name.memory_notification() {
+        let grant = event_access(c, desired)?;
+        let limit = c.p.vm.commit_limit();
+        return c
+            .p
+            .objects
+            .open_memory_notification(
+                condition,
+                limit.saturating_sub(c.p.vm.committed_bytes()),
+                limit,
+                inherit,
+                grant,
+            )
+            .ok_or(Failure::Status(STATUS_INSUFFICIENT_RESOURCES));
+    }
     let id =
         c.p.objects
             .by_native_name(&name)
@@ -97,6 +113,13 @@ fn open_object(
     if !matches!(c.p.objects.obj(id), Some(Object::Event { .. })) {
         return status(STATUS_OBJECT_TYPE_MISMATCH);
     }
+    let grant = event_access(c, desired)?;
+    c.p.objects
+        .open_access(id, inherit, grant)
+        .ok_or(Failure::Status(STATUS_INSUFFICIENT_RESOURCES))
+}
+
+fn event_access(c: &Ctx, desired: u32) -> Checked<u32> {
     let requested = desired & 0x0FFF_FFFF;
     // Object-manager illegal bits precede privilege checks. Other unsupported
     // object-specific bits are denied rather than silently removed by mapping.
@@ -107,7 +130,5 @@ fn open_object(
     if requested & !(ALL_ACCESS | MAXIMUM_ALLOWED | SYSTEM_SECURITY) != 0 || grant == 0 {
         return status(STATUS_ACCESS_DENIED);
     }
-    c.p.objects
-        .open_access(id, attrs.flags & 2 != 0, grant)
-        .ok_or(Failure::Status(STATUS_INSUFFICIENT_RESOURCES))
+    Ok(grant)
 }

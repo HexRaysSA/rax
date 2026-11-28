@@ -8,7 +8,8 @@ use std::io;
 use std::sync::Arc;
 pub(crate) const RPC_CONTROL_PATH: &str = r"\RPC Control";
 pub(crate) const LSA_AUTHENTICATION_EVENT: &str = r"\Security\LSA_AUTHENTICATION_INITIALIZED";
-pub(crate) const PATHS: [&str; 7] = [
+pub(crate) const KERNEL_OBJECTS_PATH: &str = r"\KernelObjects";
+pub(crate) const PATHS: [&str; 8] = [
     "\\",
     "\\KnownDlls",
     "\\KnownDlls32",
@@ -16,6 +17,7 @@ pub(crate) const PATHS: [&str; 7] = [
     "\\Windows",
     "\\BaseNamedObjects",
     RPC_CONTROL_PATH,
+    KERNEL_OBJECTS_PATH,
 ];
 /// Fixed installation roots plus the selected primary token's session roots.
 /// Object-manager names use NT separators independently of host filesystem paths.
@@ -137,6 +139,7 @@ pub use data::DataSection;
 pub(crate) use data::SelectedSection;
 pub(crate) use image::code_bitmap::{BITMAP_BYTES, CodeBitmapPlan};
 pub(crate) use image::{ExtensionQuery, ImageExtension, ImageRegion, ImageTemplate};
+pub(crate) use named::MemoryNotification;
 pub(crate) use named::Name as NativeName;
 pub(crate) use rpc_security::RpcSecurity;
 pub(crate) use section::CapturedSection;

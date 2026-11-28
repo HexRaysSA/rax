@@ -104,6 +104,7 @@ pub(crate) fn nt_service(
         .chain(native::PROCESS_OPEN_EXPORTS)
         .chain(native::INSTALLED_ONLY_SERVICES)
         .chain(native::MULTIPLE_WAIT_EXPORTS)
+        .chain(native::EVENT_QUERY_EXPORTS)
         .find_map(|export| {
             if export.name == name
                 && export.name.starts_with("Nt")
@@ -226,6 +227,7 @@ static NTDLL: BuiltinDll = BuiltinDll {
         native::IO_CANCEL_EXPORTS,
         native::OBJECT_COMPARE_EXPORTS,
         native::MULTIPLE_WAIT_EXPORTS,
+        native::EVENT_QUERY_EXPORTS,
     ],
 };
 static KERNEL32: BuiltinDll = BuiltinDll {

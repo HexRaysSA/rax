@@ -4678,3 +4678,30 @@ during the WoW64 union store leaves the affinity and earlier records
 visible. The native output probe handles a guard before any record copy.
 Record construction and copy for the modeled topology use constant time
 and space. Native destination probes walk the declared range by page.
+
+### Physical-memory notification events
+
+At process launch the installed runtime selects the two manual-reset events
+`\KernelObjects\LowMemoryCondition` and
+`\KernelObjects\HighMemoryCondition` by their fixed names. Guest
+`NtOpenEvent` may open an absolute name or a leaf relative to a selected
+KernelObjects directory handle. Case handling follows the guest attributes
+and the captured directory. Guest handles share each event's guest identity
+across opens, duplication, waits, and the last caller close. Other
+KernelObjects members stay outside this selection.
+
+The closed VM uses the bytes remaining in its backing budget as available
+memory. It asserts the low condition at or below 10% available and the
+high condition at or above 20% available. Neither condition is asserted
+between those bounds. These are guest model thresholds. A guest with
+`EVENT_MODIFY_STATE` can change its local event until the modeled
+condition next changes. Scheduler turns update the events before servicing
+waits. No guest operation observes or alters a host event.
+
+`NtQueryEvent` basic information requires an 8-byte output buffer aligned
+to 4 bytes and an event handle with `EVENT_QUERY_STATE`. It returns a
+32-bit event type and a signed 32-bit signal state. The optional 4-byte
+return length can be unaligned and is written after the record. Coverage
+includes ARM64, x64, and WoW64. See
+[Standard Event Objects](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/standard-event-objects)
+and [QueryMemoryResourceNotification](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-querymemoryresourcenotification).

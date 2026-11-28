@@ -69,6 +69,22 @@ pub(super) fn name(
     )
 }
 
+enum NamedOperation<'a> {
+    Guest(&'a str),
+    OpenEvent,
+}
+
+pub(super) fn event_name(c: &Ctx, attrs: &attributes::Attributes) -> Checked<Option<NativeName>> {
+    resolve(
+        c,
+        attrs.root,
+        attrs.name.as_deref(),
+        attrs.flags,
+        true,
+        NamedOperation::OpenEvent,
+    )
+}
+
 pub(super) fn resolve_name(
     c: &Ctx,
     root_handle: u64,
@@ -76,6 +92,24 @@ pub(super) fn resolve_name(
     flags: u32,
     opening: bool,
     kind: &str,
+) -> Checked<Option<NativeName>> {
+    resolve(
+        c,
+        root_handle,
+        units,
+        flags,
+        opening,
+        NamedOperation::Guest(kind),
+    )
+}
+
+fn resolve(
+    c: &Ctx,
+    root_handle: u64,
+    units: Option<&[u16]>,
+    flags: u32,
+    opening: bool,
+    operation: NamedOperation<'_>,
 ) -> Checked<Option<NativeName>> {
     let Some(units) = units else {
         return if root_handle != 0 {
@@ -113,15 +147,17 @@ pub(super) fn resolve_name(
             STATUS_OBJECT_PATH_SYNTAX_BAD
         });
     }
-    c.p.object_namespace
-        .named(root, units, flags)
-        .map(Some)
-        .map_err(|error| match error {
-            LookupError::Status(code) => Failure::Status(code),
-            LookupError::Unselected => c
-                .unsupported(format!(
-                    "NT {kind} name outside selected guest directory namespace"
-                ))
-                .into(),
-        })
+    let namespace = &c.p.object_namespace;
+    let (name, kind) = match operation {
+        NamedOperation::Guest(kind) => (namespace.named(root, units, flags), kind),
+        NamedOperation::OpenEvent => (namespace.named_event(root, units, flags), "event"),
+    };
+    name.map(Some).map_err(|error| match error {
+        LookupError::Status(code) => Failure::Status(code),
+        LookupError::Unselected => c
+            .unsupported(format!(
+                "NT {kind} name outside selected guest directory namespace"
+            ))
+            .into(),
+    })
 }

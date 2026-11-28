@@ -1490,3 +1490,10 @@ pub(super) static PROCESS_OPEN_EXPORTS: &[Export] = &[Export::func(
     &[Ptr, I32, Ptr, Ptr],
     process_open::open,
 )];
+
+pub(super) static EVENT_QUERY_EXPORTS: &[Export] = &[Export::func(
+    "NtQueryEvent",
+    Stdcall,
+    &[Ptr, I32, Ptr, I32, Ptr],
+    events::query,
+)];

@@ -209,3 +209,125 @@ fn native_open_event_preserves_prior_ntdll_ordinals_and_trap_addresses_all_abis(
         );
     }
 }
+
+#[test]
+fn native_memory_notifications_open_by_name_and_follow_guest_pressure_all_abis() {
+    use crate::user::windows::object_namespace::{
+        CapturedEntry, KERNEL_OBJECTS_PATH, MemoryNotification, Namespace, SelectedDirectory,
+        base_named_object_tests::{captures, table},
+    };
+    let units = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+    let entry = |name, kind| CapturedEntry {
+        name: units(name),
+        kind: units(kind),
+        target: None,
+        link_access: None,
+        section: None,
+    };
+    for arch in WinArch::ALL {
+        let (mut process, mut thread, out) = setup(arch);
+        let p = process.state_mut();
+        let mut directories = captures(0);
+        directories[0]
+            .entries
+            .push(entry("KernelObjects", "Directory"));
+        let kernel_path = units(KERNEL_OBJECTS_PATH);
+        directories.push(SelectedDirectory {
+            path: kernel_path.clone(),
+            maximum_access: 3,
+            system_security_status: STATUS_PRIVILEGE_NOT_HELD,
+            force_case_insensitive: false,
+            entries: MemoryNotification::ALL
+                .map(|condition| entry(condition.leaf(), "Event"))
+                .to_vec(),
+        });
+        p.object_namespace =
+            Namespace::selected_for_session_partial(table(), directories, Some(0), &[kernel_path])
+                .unwrap();
+        let attributes = out + 256;
+        let open = |p: &mut Proc, thread: &mut Thread, root, name, flags, access| {
+            named(p, attributes, root, name, flags);
+            status(p, thread, "NtOpenEvent", &[out, access, attributes])
+        };
+        let query = |p: &mut Proc, thread: &mut Thread, event| {
+            assert_eq!(
+                status(p, thread, "NtQueryEvent", &[event, 0, out, 8, 0]),
+                STATUS_SUCCESS
+            );
+            assert_eq!(p.space.u32(out).unwrap(), 0);
+            p.space.u32(out + 4).unwrap()
+        };
+        let low_name = r"\KernelObjects\LowMemoryCondition";
+        assert_eq!(
+            open(p, &mut thread, 0, low_name, 0, 0),
+            STATUS_ACCESS_DENIED
+        );
+        assert_eq!(open(p, &mut thread, 0, low_name, 0, 0x0010_0001), 0);
+        let low = handle(p, out);
+        let low_id = p.objects.id(low).unwrap();
+        assert_eq!(query(p, &mut thread, low), 0);
+        assert_eq!(
+            status(p, &mut thread, "NtSetEvent", &[low, 0]),
+            STATUS_ACCESS_DENIED
+        );
+        named(p, attributes, 0, KERNEL_OBJECTS_PATH, 0);
+        assert_eq!(
+            status(
+                p,
+                &mut thread,
+                "NtOpenDirectoryObject",
+                &[out, 1, attributes]
+            ),
+            0
+        );
+        let directory = handle(p, out);
+        assert_eq!(
+            open(p, &mut thread, directory, "lowmemorycondition", 0, 1),
+            STATUS_OBJECT_NAME_NOT_FOUND
+        );
+        assert_eq!(
+            open(p, &mut thread, directory, "lowmemorycondition", 0x42, 3),
+            0
+        );
+        let low_alias = handle(p, out);
+        assert_eq!(p.objects.id(low_alias), Some(low_id));
+        assert_eq!(p.objects.flags(low_alias), Some(1));
+        assert_eq!(
+            open(
+                p,
+                &mut thread,
+                directory,
+                "HighMemoryCondition",
+                0,
+                0x0010_0001
+            ),
+            0
+        );
+        let high = handle(p, out);
+        let high_id = p.objects.id(high).unwrap();
+        assert_eq!(query(p, &mut thread, high), 1);
+        assert_eq!(
+            sync::try_objects(p, thread.tid, &[high_id], false).unwrap(),
+            Some(0)
+        );
+
+        assert_eq!(status(p, &mut thread, "NtSetEvent", &[low_alias, 0]), 0);
+        p.objects.refresh_memory_notifications(100, 100);
+        assert_eq!(query(p, &mut thread, low), 1);
+        assert_eq!(status(p, &mut thread, "NtResetEvent", &[low_alias, 0]), 0);
+
+        for (available, low_state, high_state) in
+            [(20, 0, 1), (19, 0, 0), (10, 1, 0), (11, 0, 0), (20, 0, 1)]
+        {
+            p.objects.refresh_memory_notifications(available, 100);
+            assert_eq!(query(p, &mut thread, low), low_state);
+            assert_eq!(query(p, &mut thread, high), high_state);
+        }
+        p.objects.close(low).unwrap();
+        p.objects.close(low_alias).unwrap();
+        assert_eq!(open(p, &mut thread, 0, low_name, 0, 1), 0);
+        let reopened = handle(p, out);
+        assert_eq!(p.objects.id(reopened), Some(low_id));
+        assert_eq!(query(p, &mut thread, reopened), 0);
+    }
+}

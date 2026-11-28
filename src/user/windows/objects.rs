@@ -11,6 +11,7 @@
 //! Names are case-sensitive; Local aliases the default session namespace,
 //! while Global is distinct. Private namespaces use the guest process's object table.
 
+use super::object_namespace::MemoryNotification;
 use crate::host::time::Instant;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -431,6 +432,8 @@ pub struct Objects {
     etw_event: Option<ObjId>,
     /// A selected manual-reset event retained across the last caller close.
     lsa_authentication_event: Option<ObjId>,
+    /// Selected notifications and the last virtual memory-pressure state.
+    memory_notifications: [Option<(ObjId, bool)>; 2],
     /// The process owns its primary token independently of caller handles.
     primary_token: Option<ObjId>,
     primary_token_adjusted: Option<std::sync::Arc<super::security::Subject>>,
@@ -856,6 +859,48 @@ impl Objects {
         }
     }
 
+    pub(crate) fn open_memory_notification(
+        &mut self,
+        condition: MemoryNotification,
+        available: u64,
+        limit: u64,
+        inherit: bool,
+        access: u32,
+    ) -> Option<u32> {
+        let slot = condition as usize;
+        if let Some((id, _)) = self.memory_notifications[slot] {
+            return self.open_access(id, inherit, access);
+        }
+        let signaled = condition.is_signaled(available, limit);
+        let id = self.try_create(Object::Event {
+            manual: true,
+            signaled: i32::from(signaled),
+        })?;
+        let Some(handle) = self.open_access(id, inherit, access) else {
+            self.release(id);
+            return None;
+        };
+        self.retain(id);
+        self.memory_notifications[slot] = Some((id, signaled));
+        Some(handle)
+    }
+
+    pub(crate) fn refresh_memory_notifications(&mut self, available: u64, limit: u64) {
+        for condition in MemoryNotification::ALL {
+            let slot = condition as usize;
+            let Some((id, last)) = self.memory_notifications[slot] else {
+                continue;
+            };
+            let current = condition.is_signaled(available, limit);
+            if current != last {
+                if let Some(Object::Event { signaled, .. }) = self.obj_mut(id) {
+                    *signaled = i32::from(current);
+                }
+                self.memory_notifications[slot] = Some((id, current));
+            }
+        }
+    }
+
     pub(crate) fn is_lsa_authentication_event(&self, id: ObjId) -> bool {
         self.lsa_authentication_event == Some(id)
     }
@@ -1030,6 +1075,7 @@ impl Objects {
         self.wnf_event = None;
         self.etw_event = None;
         self.lsa_authentication_event = None;
+        self.memory_notifications = [None; 2];
         self.primary_token = None;
         self.primary_token_adjusted = None;
         self.token_modified_id = 0;

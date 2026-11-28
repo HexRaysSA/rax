@@ -117,6 +117,9 @@ impl Scheduler {
                 *remaining -= 1;
             }
 
+            let limit = p.vm.commit_limit();
+            p.objects
+                .refresh_memory_notifications(limit.saturating_sub(p.vm.committed_bytes()), limit);
             let now = Instant::now();
             if let Err(error) = tick_timers(p, now) {
                 p.fail(format!("timer expiration failed: {error}"));

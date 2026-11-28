@@ -341,7 +341,7 @@ pub(crate) fn snapshot(upcase: Arc<[u16]>, session: u32) -> io::Result<Namespace
     let mut incomplete = Vec::new();
     let mut rpc_security = None;
     // Retain the exact captured objects until any alias identity comparison.
-    // The fixed selection bounds this to at most eleven directory handles.
+    // The fixed selection bounds this to at most twelve directory handles.
     let mut handles = Vec::new();
     let session_parent: Vec<u16> = format!("\\Sessions\\{session}").encode_utf16().collect();
     let session_windows: Vec<u16> = format!("\\Sessions\\{session}\\Windows")
@@ -373,6 +373,11 @@ pub(crate) fn snapshot(upcase: Arc<[u16]>, session: u32) -> io::Result<Namespace
             {
                 continue;
             }
+            Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_ACCESS_DENIED)
+                if path == KERNEL_OBJECTS_PATH =>
+            {
+                continue;
+            }
             Err(s) => return Err(invalid(&format!("selected NT directory {path}: {s:#010x}"))),
         };
         let maximum_access = basic(&h)?;
@@ -395,6 +400,7 @@ pub(crate) fn snapshot(upcase: Arc<[u16]>, session: u32) -> io::Result<Namespace
             }
         };
         let rpc_control = path == RPC_CONTROL_PATH;
+        let memory_conditions = path == KERNEL_OBJECTS_PATH;
         let mut entries = if rpc_control {
             // RPCRT4 opens the directory before connecting to its server.
             // Capture only the directory grant and descriptor, without
@@ -403,6 +409,11 @@ pub(crate) fn snapshot(upcase: Arc<[u16]>, session: u32) -> io::Result<Namespace
             rpc_security = rpc_security::capture(&h, maximum_access).ok();
             incomplete.push(units.clone());
             Vec::new()
+        } else if memory_conditions {
+            // The installed directory contains unrelated kernel objects. Probe
+            // only the two public physical-memory notification names.
+            incomplete.push(units.clone());
+            event::capture_memory_notifications(&h)
         } else if units == session_parent && maximum_access & 1 == 0 {
             // The current session parent may grant traversal without query.
             // Its independently selected children remain observable through
@@ -436,8 +447,9 @@ pub(crate) fn snapshot(upcase: Arc<[u16]>, session: u32) -> io::Result<Namespace
                 }
             }
         };
-        // Child case policy is unused for the empty, incomplete RPC directory.
-        let force_case_insensitive = !rpc_control && forced_case(&units, &h, &entries)?;
+        // Child case policy is unused for these empty, incomplete directories.
+        let no_selected_child = rpc_control || memory_conditions && entries.is_empty();
+        let force_case_insensitive = !no_selected_child && forced_case(&units, &h, &entries)?;
         if image_directory(&units) {
             for entry in &mut entries {
                 if is(&entry.kind, "Section") {

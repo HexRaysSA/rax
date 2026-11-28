@@ -110,11 +110,13 @@ pub(crate) fn sample(session: u32) -> Namespace {
 
 #[test]
 fn native_base_named_object_selection_paths_are_canonical_and_bounded() {
-    assert_eq!(selection_paths(None).len(), 7);
+    assert_eq!(selection_paths(None).len(), 8);
     for session in [0, 1, 42, u32::MAX] {
         let paths = selection_paths(Some(session));
-        assert_eq!(paths.len(), if session == 0 { 10 } else { 11 });
+        assert_eq!(paths.len(), if session == 0 { 11 } else { 12 });
         assert!(paths.contains(&units(RPC_CONTROL_PATH)));
+        assert!(paths.contains(&units(KERNEL_OBJECTS_PATH)));
+        assert!(!image_directory(&units(KERNEL_OBJECTS_PATH)));
         assert_eq!(
             paths.last().unwrap(),
             &units(&format!("\\Sessions\\{session}\\Windows"))

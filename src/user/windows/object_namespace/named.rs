@@ -1,6 +1,33 @@
 //! Names for private guest synchronization objects in selected directories.
 use super::*;
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[repr(usize)]
+pub(crate) enum MemoryNotification {
+    Low,
+    High,
+}
+
+impl MemoryNotification {
+    pub(crate) const ALL: [Self; 2] = [Self::Low, Self::High];
+
+    pub(crate) fn leaf(self) -> &'static str {
+        match self {
+            Self::Low => "LowMemoryCondition",
+            Self::High => "HighMemoryCondition",
+        }
+    }
+
+    pub(crate) fn is_signaled(self, available: u64, limit: u64) -> bool {
+        // The closed process reserves no paging capacity outside its backing
+        // budget. Keep a gap in which neither notification is asserted.
+        match self {
+            Self::Low => available <= limit / 10,
+            Self::High => available >= limit.div_ceil(5),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Name {
     directory: Arc<Directory>,
@@ -9,6 +36,15 @@ pub(crate) struct Name {
 }
 
 impl Name {
+    pub(crate) fn memory_notification(&self) -> Option<MemoryNotification> {
+        if !is(&self.directory.path, KERNEL_OBJECTS_PATH) {
+            return None;
+        }
+        MemoryNotification::ALL
+            .into_iter()
+            .find(|condition| is(&self.leaf, condition.leaf()))
+    }
+
     pub(crate) fn is_global(&self) -> bool {
         self.directory
             .path
@@ -73,14 +109,33 @@ impl Namespace {
         self.lsa_authentication_initialized = installed::event::capture_lsa_authentication();
     }
 
-    /// Resolve only the parent using captured directory/link identities. Host
-    /// synchronization objects are never acquired, opened, or mutated. The leaf
-    /// belongs to the guest's independent object table, including exact UTF-16.
+    /// Resolve the parent through captured directory/link identities. At run
+    /// time the leaf belongs to the guest's independent object table, including
+    /// the two conditions selected at launch.
     pub(crate) fn named(
         &self,
         root: Option<Arc<Directory>>,
         name: &[u16],
         flags: u32,
+    ) -> Result<Name, LookupError> {
+        self.resolve_name(root, name, flags, false)
+    }
+
+    pub(crate) fn named_event(
+        &self,
+        root: Option<Arc<Directory>>,
+        name: &[u16],
+        flags: u32,
+    ) -> Result<Name, LookupError> {
+        self.resolve_name(root, name, flags, true)
+    }
+
+    fn resolve_name(
+        &self,
+        root: Option<Arc<Directory>>,
+        name: &[u16],
+        flags: u32,
+        admit_memory_notification: bool,
     ) -> Result<Name, LookupError> {
         if name.len() > MAX_UNITS {
             return Err(LookupError::Status(STATUS_OBJECT_NAME_INVALID));
@@ -114,6 +169,28 @@ impl Namespace {
         if leaf.is_empty() {
             return Err(LookupError::Status(STATUS_OBJECT_NAME_INVALID));
         }
+        let insensitive = directory.force_case_insensitive || flags & 0x40 != 0;
+        if admit_memory_notification && is(&directory.path, KERNEL_OBJECTS_PATH) {
+            let entry = directory
+                .entries
+                .get(&fold(&directory.upcase, leaf))
+                .filter(|entry| is(&entry.captured.kind, "Event"))
+                .filter(|entry| {
+                    MemoryNotification::ALL
+                        .into_iter()
+                        .any(|condition| is(&entry.captured.name, condition.leaf()))
+                })
+                .ok_or(LookupError::Unselected)?;
+            let canonical = entry.captured.name.clone();
+            if !insensitive && canonical != leaf {
+                return Err(LookupError::Status(STATUS_OBJECT_NAME_NOT_FOUND));
+            }
+            return Ok(Name {
+                directory,
+                leaf: canonical,
+                insensitive,
+            });
+        }
         // Fixed selection admits only public and primary-token session roots.
         // Other captured directories retain their own immutable contracts.
         if directory.private.is_none()
@@ -123,7 +200,6 @@ impl Namespace {
         {
             return Err(LookupError::Unselected);
         }
-        let insensitive = directory.force_case_insensitive || flags & 0x40 != 0;
         if let Some(entry) = directory
             .entries
             .get(&fold(&directory.upcase, leaf))
