@@ -164,6 +164,7 @@ struct Ace<'a> {
     inherit_only: bool,
     mask: u32,
     sid: &'a [u8],
+    bytes: &'a [u8],
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -211,6 +212,7 @@ fn aces(bytes: &[u8]) -> Option<Vec<Ace<'_>>> {
             inherit_only: flags & 8 != 0,
             mask: u32_at(ace, 4)?,
             sid: candidate,
+            bytes: ace,
         });
         at += size;
     }

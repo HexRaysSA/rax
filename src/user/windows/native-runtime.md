@@ -4614,3 +4614,23 @@ sections and deletes with or without the required right.
 The ordinary-token control reopens a boundary across both settings of
 `CREATE_BOUNDARY_DESCRIPTOR_ADD_APPCONTAINER_SID`. Admission returns an
 explicit unsupported result for AppContainer and restricted tokens.
+
+### Classic DACLs on unnamed events
+
+The closed guest captures a DACL-only descriptor supplied to
+`NtCreateEvent` on an unnamed event. It reads guest-width pointers in the
+absolute form and follows the checked DACL offset in the self-relative
+form. An explicit null DACL remains present with a zero offset. An empty
+DACL has an ACL header and a nonzero offset.
+
+Assignment keeps classic allow and deny entries in their original order.
+It preserves their SIDs, flags, and ACL revision. The event maps generic
+rights and filters each applicable entry through `EVENT_ALL_ACCESS`
+(0x001f0003). An inherit-only entry keeps its original mask. The assigned
+ACL includes the entries and omits spare capacity in the caller's input.
+
+`NtQuerySecurityObject` returns a self-relative descriptor from an immutable
+snapshot. Selecting the DACL preserves the protection bit. Assignment
+clears the defaulted and automatic inheritance control bits on these
+unnamed events. Tests cover the observed Windows build 29708 descriptor
+forms, projection fields, object handle flags, and mask mapping.

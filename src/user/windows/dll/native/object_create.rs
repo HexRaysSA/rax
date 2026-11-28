@@ -5,8 +5,7 @@ use crate::user::windows::hle::{ApiErr, ApiResult, Ctx, Flow};
 use crate::user::windows::memory::{Mem, MemFault};
 use crate::user::windows::nt::status::*;
 use crate::user::windows::objects::{ObjId, Object};
-
-const ALL_ACCESS: u32 = 0x001F_0003;
+use crate::user::windows::security::event::{EVENT_ACCESS_MAPPING, EVENT_ALL_ACCESS};
 
 #[derive(Default)]
 pub(super) struct Attributes {
@@ -96,19 +95,12 @@ pub(super) fn desired_access(c: &Ctx, access: u32, kind: &str) -> Result<u32, Ap
 }
 
 pub(super) fn map_access(access: u32) -> u32 {
-    let mut grant = access & ALL_ACCESS;
-    for (generic, specific) in [
-        (0x8000_0000, 0x0002_0001),
-        (0x4000_0000, 0x0002_0002),
-        (0x2000_0000, 0x0012_0000),
-        (0x1000_0000, ALL_ACCESS),
-        (0x0200_0000, ALL_ACCESS),
-    ] {
-        if access & generic != 0 {
-            grant |= specific;
-        }
+    const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+    if access & MAXIMUM_ALLOWED != 0 {
+        EVENT_ALL_ACCESS
+    } else {
+        EVENT_ACCESS_MAPPING.apply(access) & EVENT_ALL_ACCESS
     }
-    grant
 }
 
 /// Publish a real guest object and handle. Failure rolls back either resource.

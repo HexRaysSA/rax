@@ -11,7 +11,10 @@ use crate::user::windows::hle::{ApiErr, ApiResult, Ctx, Flow};
 use crate::user::windows::memory::Mem;
 use crate::user::windows::nt::status::*;
 use crate::user::windows::objects::Object;
-use crate::user::windows::security::event::{EventSecurity, HEADER, MAX_ACL_SIZE};
+use crate::user::windows::security::event::{
+    DACL_AUTO_INHERIT_REQ, DACL_AUTO_INHERITED, DACL_DEFAULTED, DACL_PRESENT, DACL_PROTECTED,
+    DESCRIPTOR_HEADER_SIZE, EventSecurity, SELF_RELATIVE,
+};
 
 const MODIFY_STATE: u32 = 2;
 
@@ -50,40 +53,88 @@ fn create_checked(c: &mut Ctx) -> ApiResult {
 }
 
 fn capture_security(c: &Ctx, attrs: &Attributes) -> Result<Option<EventSecurity>, ApiErr> {
+    const OBJ_INHERIT: u32 = 2;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+    const SUPPORTED_CONTROL: u16 = SELF_RELATIVE
+        | DACL_PRESENT
+        | DACL_DEFAULTED
+        | DACL_PROTECTED
+        | DACL_AUTO_INHERIT_REQ
+        | DACL_AUTO_INHERITED;
     if attrs.security == 0
         || attrs.root != 0
         || attrs.name != 0
         || attrs.qos != 0
-        || attrs.flags != 0
+        || attrs.flags & !(OBJ_INHERIT | OBJ_CASE_INSENSITIVE) != 0
     {
         object_create::supported_attributes(c, attrs, "event")?;
         return Ok(None);
     }
     let unsupported = || c.unsupported("NT event security descriptor");
-    attrs
-        .security
-        .checked_add((HEADER.len() + MAX_ACL_SIZE - 1) as u64)
-        .ok_or_else(unsupported)?;
-    let dacl_addr = attrs.security + HEADER.len() as u64;
-    let mut header = [0; HEADER.len()];
-    c.mem().rd(attrs.security, &mut header)?;
-    if header != HEADER {
+    let address = attrs.security;
+    let end = |start: u64, bytes: u64| {
+        start
+            .checked_add(bytes - 1)
+            .filter(|&last| c.arch().ptr(last) == last)
+            .ok_or_else(unsupported)
+    };
+    end(address, DESCRIPTOR_HEADER_SIZE as u64)?;
+    let mut header = [0; DESCRIPTOR_HEADER_SIZE];
+    c.mem().rd(address, &mut header)?;
+    let control = u16::from_le_bytes([header[2], header[3]]);
+    if header[..2] != [1, 0] || control & DACL_PRESENT == 0 || control & !SUPPORTED_CONTROL != 0 {
         return Err(unsupported());
     }
-    let mut acl = [0; MAX_ACL_SIZE];
-    c.mem().rd(dacl_addr, &mut acl[..8])?;
-    let size = usize::from(u16::from_le_bytes([acl[2], acl[3]]));
-    if !matches!(size, 28 | MAX_ACL_SIZE) {
-        return Err(unsupported());
-    }
-    c.mem().rd(dacl_addr + 8, &mut acl[8..size])?;
+    let dacl_addr = if control & SELF_RELATIVE != 0 {
+        if header[4..16] != [0; 12] {
+            return Err(unsupported());
+        }
+        let offset = u32::from_le_bytes(header[16..20].try_into().unwrap());
+        if offset == 0 {
+            0
+        } else {
+            if offset < DESCRIPTOR_HEADER_SIZE as u32 || offset % 4 != 0 {
+                return Err(unsupported());
+            }
+            address
+                .checked_add(u64::from(offset))
+                .ok_or_else(unsupported)?
+        }
+    } else {
+        let width = c.psize();
+        end(address, 5 * width)?;
+        let owner = address + width;
+        if c.read_ptr(owner)? != 0
+            || c.read_ptr(owner + width)? != 0
+            || c.read_ptr(owner + width * 2)? != 0
+        {
+            return Err(unsupported());
+        }
+        c.read_ptr(owner + width * 3)?
+    };
+    let acl = if dacl_addr == 0 {
+        None
+    } else {
+        end(dacl_addr, 8)?;
+        let mut bytes = c.mem().bytes(dacl_addr, 8)?;
+        let size = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+        if size < bytes.len() {
+            return Err(unsupported());
+        }
+        end(dacl_addr, size as u64)?;
+        if size > bytes.len() {
+            bytes.resize(size, 0);
+            c.mem().rd(dacl_addr + 8, &mut bytes[8..])?;
+        }
+        Some(bytes)
+    };
     // The guest has no thread-token attachment service. The installed
     // primary subject owns default owner/group selection for this event.
     let subject =
         c.p.objects
             .primary_token_subject()
             .ok_or_else(unsupported)?;
-    EventSecurity::capture(&subject, &acl[..size])
+    EventSecurity::capture(&subject, acl.as_deref(), control & DACL_PROTECTED != 0)
         .map(Some)
         .ok_or_else(unsupported)
 }
