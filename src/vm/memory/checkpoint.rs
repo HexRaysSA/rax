@@ -111,12 +111,14 @@ enum Activation {
     Memory {
         monitor: Monitor,
         reservation: Option<Reservation>,
+        event: Option<(Arc<AtomicBool>, bool)>,
         completed: Arc<AtomicBool>,
     },
     S3c {
         uart: Option<(usize, S3cUart)>,
         resume_epoch: Option<Arc<OnceLock<crate::vm::timing::ClockEpoch>>>,
         exclusive: Option<(Monitor, Option<Reservation>)>,
+        event: Option<(Arc<AtomicBool>, bool)>,
         completed: Arc<AtomicBool>,
     },
     Aarch64 {
@@ -157,6 +159,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
             activation: Activation::Memory {
                 monitor,
                 reservation,
+                event: None,
                 completed,
             },
         })
@@ -256,6 +259,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
                 uart,
                 resume_epoch: None,
                 exclusive: None,
+                event: None,
                 completed,
             },
         })
@@ -327,6 +331,21 @@ impl<'bindings> CheckpointPublication<'bindings> {
 }
 
 impl CpuPublication<'_, '_> {
+    pub(crate) fn with_aarch32_event(
+        mut self,
+        latch: Option<(Arc<AtomicBool>, bool)>,
+    ) -> Result<Self> {
+        match &mut self.activation {
+            Activation::Memory { event, .. } | Activation::S3c { event, .. } => *event = latch,
+            _ => {
+                return Err(Error::InvalidConfig(
+                    "AArch32 event latch requires an AArch32 publication".into(),
+                ));
+            }
+        }
+        Ok(self)
+    }
+
     /// Admit the physical reservation alongside an ARM11 board's UART and
     /// clock. Publication reinstates the right only after RAM is restored.
     pub(crate) fn with_arm11_reservation(
@@ -353,10 +372,14 @@ impl CpuPublication<'_, '_> {
             Activation::Memory {
                 monitor,
                 reservation,
+                event,
                 completed,
             } => {
                 if !completed.load(Ordering::Acquire) {
                     self.scope.memory.borrow().restore(&monitor, reservation);
+                    if let Some((latch, pending)) = event {
+                        latch.store(pending, Ordering::Release);
+                    }
                     completed.store(true, Ordering::Release);
                 }
             }
@@ -364,6 +387,7 @@ impl CpuPublication<'_, '_> {
                 uart,
                 resume_epoch,
                 exclusive,
+                event,
                 completed,
             } => {
                 if completed.load(Ordering::Acquire) {
@@ -390,6 +414,9 @@ impl CpuPublication<'_, '_> {
                 }
                 if let Some((monitor, rights)) = exclusive {
                     self.scope.memory.borrow().restore(&monitor, rights);
+                }
+                if let Some((latch, pending)) = event {
+                    latch.store(pending, Ordering::Release);
                 }
                 completed.store(true, Ordering::Release);
             }

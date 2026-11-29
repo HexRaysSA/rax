@@ -865,7 +865,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     }
 
     /// Align the return PC for the state restored from SPSR.
-    pub(crate) fn exception_return_branch(&self, target: u32) -> ExecResult {
+    pub(crate) fn exception_return_branch(&mut self, target: u32) -> ExecResult {
+        if self.cpu.supports_event_register() {
+            self.cpu.send_event(true);
+        }
         ExecResult::Branch(target & if self.cpu.cpsr.t { !1 } else { !3 })
     }
 

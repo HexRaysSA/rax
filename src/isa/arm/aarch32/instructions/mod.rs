@@ -70,6 +70,7 @@ mod registers;
 pub use registers::*;
 #[cfg(test)]
 mod tests;
+mod wait;
 
 /// Result of instruction execution.
 #[derive(Clone, Debug)]

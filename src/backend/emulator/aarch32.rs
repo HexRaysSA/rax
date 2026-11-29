@@ -380,8 +380,8 @@ impl Aarch32Vcpu {
     fn step_one(&mut self) -> Result<Option<VcpuExit>> {
         self.check_publication()?;
         self.checkpoint_publication = None;
-        if self.cpu.is_halted {
-            // WFI/WFE with no interrupt source: stay waiting until woken.
+        if self.cpu.poll_wait(false, false) {
+            // This embedder has no interrupt source.
             return Ok(Some(VcpuExit::Hlt));
         }
         if let Some(exception) = ExceptionType::for_illegal_aarch32_state(&self.cpu) {
@@ -474,7 +474,7 @@ impl Aarch32Vcpu {
                 if advance_it {
                     self.cpu.cpsr.advance_it_state();
                 }
-                self.cpu.is_halted = true;
+                self.cpu.halt(insn.mnemonic == Mnemonic::WFE);
                 Some(VcpuExit::Hlt)
             }
             ExecResult::Exception(
@@ -654,7 +654,7 @@ impl VCpu for Aarch32Vcpu {
     }
 
     fn wake(&mut self) {
-        self.cpu.is_halted = false;
+        self.cpu.wake();
     }
 
     fn translate_addr(&mut self, vaddr: u64, access: MemAccess) -> Result<u64> {
@@ -696,7 +696,7 @@ impl VCpu for Aarch32Vcpu {
     }
 
     fn set_emulator_state(&mut self, state: &crate::vm::snapshot::EmulatorState) -> Result<()> {
-        self.cpu.is_halted = state.halted;
+        self.cpu.restore_public_halt(state.halted);
         // The legacy projection cannot transfer exclusive reservations.
         self.excl = ExclusiveMonitor::default();
         self.bridge.exclusive.clear();

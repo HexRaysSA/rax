@@ -1596,6 +1596,89 @@ fn hints_barriers_and_udf_execute_as_the_architecture_defines() {
 }
 
 #[test]
+fn standalone_wfe_consumes_an_event_before_hcr_admission() {
+    for thumb in [false, true] {
+        let mut cpu = make_cpu();
+        cpu.configure_fp_profile(crate::config::Aarch32Isa::V7AVirt);
+        cpu.set_nonsecure(true);
+        cpu.cpsr.t = thumb;
+        cpu.cp15.hcr = 1 << 14;
+        let mut mem = make_mem();
+        let mut exec = Executor::new(&mut cpu, &mut mem);
+        let (sev, wfe, wfi) = if thumb {
+            (t32(0xf3af_8004), t32(0xf3af_8002), t32(0xf3af_8003))
+        } else {
+            (a32(0xe320_f004), a32(0xe320_f002), a32(0xe320_f003))
+        };
+
+        completes(exec.execute(&sev));
+        completes(exec.execute_with_interrupt_wakeup(&wfi, true, false));
+        completes(exec.execute(&wfe));
+        let expected = if thumb { 0x0600_0001 } else { 0x07e0_0001 };
+        assert!(matches!(
+            exec.execute(&wfe),
+            ExecResult::Exception(ExceptionType::HypervisorTrap {
+                syndrome,
+                undefined: false,
+            }) if syndrome == expected
+        ));
+    }
+}
+
+#[test]
+fn standalone_sevl_and_exception_return_signal_only_the_executing_pe() {
+    use crate::config::Aarch32Isa;
+    use crate::isa::arm::aarch32::events::EventGroup;
+    use std::sync::Arc;
+
+    let group = Arc::new(EventGroup::default());
+    let mut sender = make_cpu();
+    let mut peer = make_cpu();
+    for cpu in [&mut sender, &mut peer] {
+        cpu.configure_fp_profile(Aarch32Isa::V8A32);
+        cpu.join_event_group(&group);
+    }
+    let mut sender_mem = make_mem();
+    let mut peer_mem = make_mem();
+    let mut sender = Executor::new(&mut sender, &mut sender_mem);
+    let mut peer = Executor::new(&mut peer, &mut peer_mem);
+    let wfe = a32(0xe320_f002);
+
+    completes(sender.execute(&a32(0xe320_f005))); // SEVL.
+    assert!(matches!(peer.execute(&wfe), ExecResult::Halt));
+    completes(sender.execute(&wfe));
+    assert!(matches!(sender.execute(&wfe), ExecResult::Halt));
+
+    sender.cpu.regs[14] = 0x200;
+    sender.cpu.spsr_svc = sender.cpu.cpsr.clone();
+    assert!(matches!(
+        sender.execute(&a32(0xe1b0_f00e)), // MOVS PC, LR.
+        ExecResult::Branch(0x200)
+    ));
+    assert!(matches!(peer.execute(&wfe), ExecResult::Halt));
+    completes(sender.execute(&wfe));
+}
+
+#[test]
+fn standalone_armv6t2_event_hints_are_nops() {
+    for thumb in [false, true] {
+        let mut cpu = make_cpu();
+        cpu.configure_fp_profile(crate::config::Aarch32Isa::V6T2);
+        cpu.cpsr.t = thumb;
+        let mut mem = make_mem();
+        let mut exec = Executor::new(&mut cpu, &mut mem);
+        let (sev, wfe) = if thumb {
+            (t32(0xf3af_8004), t32(0xf3af_8002))
+        } else {
+            (a32(0xe320_f004), a32(0xe320_f002))
+        };
+        completes(exec.execute(&wfe));
+        completes(exec.execute(&sev));
+        assert!(!exec.cpu.take_event());
+    }
+}
+
+#[test]
 fn t32_stmia_and_ldmdb_of_sp_move_it_their_own_way() {
     let mut cpu = thumb_cpu(0x1000);
     cpu.regs[13] = 0x3000;

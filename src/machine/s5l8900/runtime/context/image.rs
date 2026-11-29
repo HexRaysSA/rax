@@ -5,12 +5,14 @@ use super::super::{
 };
 use super::*;
 use crate::devices::s5l8900;
+use crate::isa::arm::aarch32::events::EventState;
 use crate::isa::arm::instructions::ExclusiveMonitor;
 use serde::{Deserialize, Serialize};
 const IMAGE_TAG: &[u8; 8] = b"RAXSLI02";
 const LEGACY_TAG: &[u8; 8] = b"RAXSLI01";
 const HSTR_TAG: &[u8; 8] = b"RAXSLI03";
 const EXCLUSIVE_TAG: &[u8; 8] = b"RAXSLI04";
+const EVENT_TAG: &[u8; 8] = b"RAXSLI05";
 fn words<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u32>, D::Error> {
     crate::devices::checkpoint_serde::vector::<u32, D, { MAX_STATE / 4 }>(d)
 }
@@ -624,6 +626,18 @@ impl Image {
     pub(super) fn encode(&self) -> Result<Vec<u8>> {
         self.validate()?;
         let hstr = self.runtime.cpu.standalone_hstr.unwrap_or_default();
+        let event = self.runtime.cpu.event_state();
+        if event != EventState::default() {
+            let mut bytes = EVENT_TAG.to_vec();
+            bytes.extend_from_slice(
+                &crate::codec::serialize_limited(
+                    &(self, hstr, self.physical, event),
+                    MAX_STATE - 8,
+                )
+                .map_err(invalid)?,
+            );
+            return Ok(bytes);
+        }
         if let Some(physical) = self.physical {
             let mut bytes = EXCLUSIVE_TAG.to_vec();
             bytes.extend_from_slice(
@@ -655,6 +669,18 @@ impl Image {
             return Err(invalid("state tag/length differs"));
         }
         let (mut value, hstr): (Self, Option<u32>) = match &raw[..8] {
+            tag if tag == EVENT_TAG => {
+                let (mut value, hstr, physical, event): (
+                    Self,
+                    u32,
+                    Option<Reservation>,
+                    EventState,
+                ) = crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
+                    .map_err(invalid)?;
+                value.physical = physical;
+                value.runtime.cpu.decode_event_state(event);
+                (value, Some(hstr))
+            }
             tag if tag == EXCLUSIVE_TAG => {
                 let (mut value, hstr, physical): (Self, u32, Reservation) =
                     crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])

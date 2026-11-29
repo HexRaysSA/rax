@@ -23,6 +23,7 @@ use vm_memory::GuestMemoryMmap;
 
 use crate::config::{Aarch32Isa, ArchKind, Endianness, HexagonIsa};
 use crate::error::{Error, Result};
+use crate::isa::arm::aarch32::events::EventGroup;
 use crate::isa::hexagon::HexagonVcpu;
 use crate::isa::riscv::RiscVConfig;
 use crate::isa::x86_64::X86_64Vcpu;
@@ -112,6 +113,7 @@ pub struct EmulatorVm {
     aarch32_isa: Aarch32Isa,
     checkpoint_targets: bool,
     arm_cluster: OnceLock<Arc<aarch64::cluster::ArmCluster>>,
+    aarch32_events: OnceLock<Arc<EventGroup>>,
     riscv_platform: OnceLock<Arc<riscv::platform::Platform>>,
     created_cpus: std::sync::Mutex<Vec<u32>>,
     irq_pending: std::sync::Mutex<Vec<u32>>,
@@ -134,6 +136,7 @@ impl EmulatorVm {
             aarch32_isa: Aarch32Isa::default(),
             checkpoint_targets: false,
             arm_cluster: OnceLock::new(),
+            aarch32_events: OnceLock::new(),
             riscv_platform: OnceLock::new(),
             created_cpus: std::sync::Mutex::new(Vec::new()),
             irq_pending: std::sync::Mutex::new(Vec::new()),
@@ -319,6 +322,7 @@ impl Vm for EmulatorVm {
             },
             ArchKind::CortexM => Ok(Box::new(cortex_m::CortexMVcpu::new(id, mem))),
             ArchKind::Armv7a => {
+                let events = self.aarch32_events.get_or_init(Default::default);
                 if self.machine == MachineFamily::S5l8900 {
                     let mut cpu = if self.checkpoint_targets {
                         S5L8900Vcpu::new_checkpoint_target(id, mem)?
@@ -326,10 +330,12 @@ impl Vm for EmulatorVm {
                         S5L8900Vcpu::new(id, mem)
                     };
                     cpu.configure_fp_profile(self.aarch32_isa);
+                    cpu.join_event_group(events);
                     Ok(Box::new(cpu))
                 } else {
                     let mut cpu = Armv6Vcpu::new(id, mem);
                     cpu.configure_fp_profile(self.aarch32_isa);
+                    cpu.join_event_group(events);
                     Ok(Box::new(cpu))
                 }
             }

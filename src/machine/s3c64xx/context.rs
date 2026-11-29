@@ -4,6 +4,7 @@ use super::{Armv6Vcpu, LastFault, S3C_RAM_BASE, S3C_RAM_SIZE, public_state};
 use crate::devices::s3c64xx::{Pl192Vic, S3cPwmTimer, S3cSyscon, S3cUart};
 use crate::error::{Error, Result};
 use crate::isa::arm::Armv7Cpu;
+use crate::isa::arm::aarch32::events::EventState;
 use crate::isa::arm::instructions::ExclusiveMonitor;
 use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
 use crate::vm::memory::reservations::Reservation;
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+const EVENT_TAG: &[u8; 8] = b"RAXS3C10";
 const PUBLIC_TAG: &[u8; 8] = b"RAXS3C08";
 const PUBLIC_EXCLUSIVE_TAG: &[u8; 8] = b"RAXS3C09";
 const SPSR_TAG: &[u8; 8] = b"RAXS3C06";
@@ -27,6 +29,7 @@ const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 pub(super) struct PreparedPublication {
     uart: Option<(Arc<Mutex<S3cUart>>, S3cUart)>,
     exclusive: Option<Reservation>,
+    event: Option<(Arc<AtomicBool>, bool)>,
     completed: Arc<AtomicBool>,
 }
 
@@ -79,7 +82,15 @@ impl Context {
         if raw.len() > TAG.len() + MAX_PAYLOAD {
             return Err(invalid("context exceeds budget"));
         }
-        let (mut context, hstr): (Self, Option<u32>) = if let Some(payload) = raw
+        let (mut context, hstr): (Self, Option<u32>) = if let Some(payload) =
+            raw.strip_prefix(EVENT_TAG)
+        {
+            let (mut context, hstr, physical, event): (Self, u32, Option<Reservation>, EventState) =
+                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            context.physical = physical;
+            context.cpu.decode_event_state(event);
+            (context, Some(hstr))
+        } else if let Some(payload) = raw
             .strip_prefix(PUBLIC_EXCLUSIVE_TAG)
             .or_else(|| raw.strip_prefix(SPSR_EXCLUSIVE_TAG))
             .or_else(|| raw.strip_prefix(EXCLUSIVE_TAG))
@@ -200,7 +211,13 @@ impl Armv6Vcpu {
             uart,
         };
         let hstr = self.cpu.standalone_hstr.unwrap_or_default();
-        let (tag, payload) = if let Some(physical) = physical {
+        let event = self.cpu.event_state();
+        let (tag, payload) = if event != EventState::default() {
+            (
+                EVENT_TAG,
+                crate::codec::serialize_limited(&(&context, hstr, physical, event), MAX_PAYLOAD),
+            )
+        } else if let Some(physical) = physical {
             (
                 PUBLIC_EXCLUSIVE_TAG,
                 crate::codec::serialize_limited(&(&context, hstr, physical), MAX_PAYLOAD),
@@ -252,6 +269,7 @@ impl Armv6Vcpu {
             candidate.attach_s3c_uart(uart.clone());
         }
         candidate.cpu = context.cpu;
+        let event = candidate.cpu.bind_checkpoint_events(&self.cpu);
         candidate.excl = ExclusiveMonitor {
             address: context.exclusive_address,
             size: context.exclusive_size,
@@ -283,6 +301,7 @@ impl Armv6Vcpu {
         candidate.checkpoint_publication = Some(PreparedPublication {
             uart: self.uart.get().cloned().zip(context.uart),
             exclusive,
+            event,
             completed: Arc::new(AtomicBool::new(false)),
         });
         Ok(candidate)
@@ -306,7 +325,8 @@ impl Armv6Vcpu {
                         .transpose()?,
                     pending.completed.clone(),
                 )?
-                .with_arm11_reservation(self.bridge.exclusive.clone(), pending.exclusive),
+                .with_arm11_reservation(self.bridge.exclusive.clone(), pending.exclusive)?
+                .with_aarch32_event(pending.event.clone()),
             _ => Ok(scope.empty()),
         }
     }
@@ -322,6 +342,7 @@ impl Armv6Vcpu {
             decoded.cpu.is_halted,
             emulator.halted,
             [
+                EVENT_TAG,
                 PUBLIC_TAG,
                 PUBLIC_EXCLUSIVE_TAG,
                 SPSR_TAG,
@@ -342,7 +363,8 @@ impl Armv6Vcpu {
         let mut context = Context::decode(raw, self.id)?;
         self.cpu.rebind_checkpoint_fp_isa(&mut context.cpu)?;
         let mut expected = public_state(&context.cpu);
-        if !raw.starts_with(PUBLIC_TAG)
+        if !raw.starts_with(EVENT_TAG)
+            && !raw.starts_with(PUBLIC_TAG)
             && !raw.starts_with(PUBLIC_EXCLUSIVE_TAG)
             && let CpuState::Aarch32(state) = &mut expected
         {
@@ -372,8 +394,9 @@ impl Armv6Vcpu {
         state: &CpuState,
         raw: &BackendContext,
     ) -> Result<()> {
-        let context = self.admit_context_record(state, raw)?;
+        let mut context = self.admit_context_record(state, raw)?;
         let physical = context.physical_reservation()?;
+        let event = context.cpu.bind_checkpoint_events(&self.cpu);
         let mut uart = self
             .uart
             .get()
@@ -381,11 +404,13 @@ impl Armv6Vcpu {
             .transpose()?;
         let bindings = CheckpointBindings::new(&self.bridge.mem, vec![]);
         let scope = bindings.enter()?;
-        let permit = scope.prepare_memory(
-            self.bridge.exclusive.clone(),
-            physical,
-            Arc::new(AtomicBool::new(false)),
-        )?;
+        let permit = scope
+            .prepare_memory(
+                self.bridge.exclusive.clone(),
+                physical,
+                Arc::new(AtomicBool::new(false)),
+            )?
+            .with_aarch32_event(event)?;
         // Acquire every fallible model lock before changing this CPU or bridge.
         let mut inner = self.bridge.inner.borrow_mut();
         self.cpu = context.cpu;

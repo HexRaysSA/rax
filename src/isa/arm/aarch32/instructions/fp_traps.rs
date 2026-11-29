@@ -2,13 +2,14 @@
 use super::*;
 impl<'a, M: ArmMemory> Executor<'a, M> {
     pub fn execute(&mut self, insn: &DecodedInsn) -> ExecResult {
-        self.execute_with_wfi_wakeup(insn, false)
+        self.execute_with_interrupt_wakeup(insn, false, false)
     }
 
-    pub(crate) fn execute_with_wfi_wakeup(
+    pub(crate) fn execute_with_interrupt_wakeup(
         &mut self,
         insn: &DecodedInsn,
         interrupt_pending: bool,
+        interrupt_unmasked: bool,
     ) -> ExecResult {
         if let Some(exception) = ExceptionType::for_illegal_aarch32_state(self.cpu) {
             return ExecResult::Exception(exception);
@@ -45,24 +46,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 return ExecResult::Exception(ExceptionType::UndefinedInstruction);
             }
         }
-        if insn.mnemonic == Mnemonic::WFI && self.cpu.fp_access_context.is_none() {
-            // Arm DDI0406C.d, HCR.TWI. A pending wakeup completes WFI
-            // without entering a wait state or taking a trap.
-            if interrupt_pending {
-                return ExecResult::Continue;
-            }
-            if (self.cpu.cp15.id_pfr1 >> 12) & 15 != 0
-                && self.cpu.cp15.hcr & (1 << 13) != 0
-                && self.cpu.cpsr.mode != ProcessorMode::Hyp as u8
-                && !self.cpu.is_secure()
-            {
-                let condition = if insn.state.is_thumb() { 0 } else { 0x1e0_0000 };
-                let syndrome = (1 << 26) | (u32::from(insn.size == 4) << 25) | condition;
-                return ExecResult::Exception(ExceptionType::HypervisorTrap {
-                    syndrome,
-                    undefined: false,
-                });
-            }
+        if let Some(result) = self.standalone_wait_hint(insn, interrupt_pending, interrupt_unmasked)
+        {
+            return result;
         }
         if let Some(fault) = self.fp_access_fault(insn) {
             return fault;

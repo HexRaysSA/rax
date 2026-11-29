@@ -7,6 +7,7 @@ pub mod mmu_v6;
 pub mod vfp;
 
 pub(crate) mod checkpoint;
+pub(crate) mod events;
 pub(crate) mod fp_controls;
 
 pub(crate) mod fp_admission;

@@ -1,5 +1,6 @@
 //! Admission cancellation, retained UART ownership and detached entry controls.
 use super::*;
+use crate::isa::arm::aarch32::events::EventGroup;
 use crate::vm::memory::checkpoint::CheckpointBindings;
 use crate::vm::vcpu::RetirementStop;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -20,6 +21,9 @@ fn cancelled_publication_preserves_uart_and_repeated_commit_does_not_rewind_inpu
     live.lock().unwrap().queue_input(&[0x77]);
     let mut target = Armv6Vcpu::new(0, memory.clone());
     target.attach_s3c_uart(live.clone());
+    target.cpu.join_event_group(&Arc::new(EventGroup::default()));
+    target.cpu.send_event(true);
+    let pending_event = target.cpu.event_state();
     target.trace_log_budget = 7;
     target.bridge.inner.borrow_mut().watch_va = Some(0x1234);
     let mut prepared = target.prepare_context_replacement(&public, &raw).unwrap();
@@ -38,6 +42,7 @@ fn cancelled_publication_preserves_uart_and_repeated_commit_does_not_rewind_inpu
         let scope = bindings.enter().unwrap();
         drop(prepared.publication(&scope).unwrap());
         assert_eq!(scope.capture_s3c_uart(&live).unwrap().read(0x24), 0x77);
+        assert_eq!(target.cpu.event_state(), pending_event);
         assert!(prepared.step_insn().is_err());
     }
     assert_eq!(live.lock().unwrap().read(0x24), 0x77);
@@ -46,11 +51,14 @@ fn cancelled_publication_preserves_uart_and_repeated_commit_does_not_rewind_inpu
         prepared.publication(&scope).unwrap().commit();
     }
     assert_eq!(live.lock().unwrap().read(0x24), 0x39);
+    assert_eq!(target.cpu.event_state(), EventState::default());
+    prepared.cpu.send_event(true);
     live.lock().unwrap().queue_input(&[0x5b]);
     {
         let scope = bindings.enter().unwrap();
         prepared.publication(&scope).unwrap().commit();
     }
+    assert_eq!(target.cpu.event_state(), pending_event);
     let mut uart = live.lock().unwrap();
     assert_eq!(uart.read(0x24), 0xa6);
     assert_eq!(uart.read(0x24), 0x5b);

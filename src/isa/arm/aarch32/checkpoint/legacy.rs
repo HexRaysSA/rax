@@ -290,6 +290,7 @@ impl LegacyArmv7Cpu {
             fp_access_context: self.fp_access_context,
             configured_fp_isa: None,
             standalone_hstr: None,
+            events: Default::default(),
             instruction_size: self.instruction_size,
             regs: self.regs,
             cpsr: self.cpsr,

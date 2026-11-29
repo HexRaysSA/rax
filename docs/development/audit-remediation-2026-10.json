@@ -201810,6 +201810,16 @@
       "baseline_sha256": "5a19301dc6803ecebd1ad85f87d790bfe1971782eff544ecb20188f3a2f8fe37",
       "candidate_sha256": "557710b2bad7c229c3673a91d5cc03921d65acfbf3d3957e5edb8da79585cf60",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-standalone-event-waits-2026-11-29",
+      "findings": ["A32-FP", "C-STATE", "C-SMP"],
+      "status": "qualified_standalone_aarch32_event_scope_full_findings_open",
+      "scope": "Standalone AArch32 distinguishes WFE and WFI, admits HCR.TWE at the instruction boundary, and retains pending events and wait kind in private checkpoints. Live, warm and cold runs preserved event delivery between two prepared online guest CPUs on S3C64xx and S5L8900. The run passed 159 selected tests plus two mixed-width regressions. Physical Arm and secondary CPU firmware startup remain unverified.",
+      "qualification": "docs/development/a32-fp-controls.md#standalone-aarch32-event-waits",
+      "baseline_sha256": "7f548b6aa6c9dfc30b93b392f669fb6b2f1ee4540ee1ba2781be17c1f4a5e2d3",
+      "candidate_sha256": "d6e066010069692db2b03b6be72b377911beefe55e9e391b757d42c9ec2ec09d",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

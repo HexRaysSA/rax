@@ -148,7 +148,7 @@ impl VCpu for S5L8900Vcpu {
     }
 
     fn wake(&mut self) {
-        self.cpu.is_halted = false;
+        self.cpu.wake();
         self.shutdown = false;
     }
 
@@ -181,7 +181,7 @@ impl VCpu for S5L8900Vcpu {
     }
 
     fn set_emulator_state(&mut self, state: &crate::vm::snapshot::EmulatorState) -> Result<()> {
-        self.cpu.is_halted = state.halted;
+        self.cpu.restore_public_halt(state.halted);
         // The legacy projection cannot transfer exclusive reservations.
         self.excl = Default::default();
         self.bridge.exclusive.clear();

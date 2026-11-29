@@ -401,6 +401,13 @@ impl Armv6Vcpu {
         self.cpu.configure_fp_profile(isa);
     }
 
+    pub(crate) fn join_event_group(
+        &mut self,
+        group: &Arc<crate::isa::arm::aarch32::events::EventGroup>,
+    ) {
+        self.cpu.join_event_group(group);
+    }
+
     pub fn new(id: u32, mem: Arc<GuestMemoryMmap>) -> Self {
         let uart = Arc::new(OnceLock::new());
         let bridge = S3cBridge {
@@ -506,10 +513,9 @@ impl Armv6Vcpu {
         // set (the architectural WFI wake condition); it is only DELIVERED
         // once IRQs are unmasked.
         let irq_pending = self.sync_irqs();
-        if irq_pending {
-            self.cpu.is_halted = false;
-        }
-        if irq_pending && !self.cpu.cpsr.i {
+        let interrupt_unmasked = irq_pending && !self.cpu.cpsr.i;
+        self.cpu.poll_wait(irq_pending, interrupt_unmasked);
+        if interrupt_unmasked {
             let from = self.cpu.regs[15];
             self.take_exception(ExceptionType::Irq);
             if self.fault_log_budget > 0 {
@@ -524,8 +530,7 @@ impl Armv6Vcpu {
         }
 
         if self.cpu.is_halted {
-            // WFI: idle until an interrupt line rises. Let time advance
-            // faster while idle so timer deadlines arrive.
+            // Let time advance faster while idle so timer deadlines arrive.
             self.bridge.inner.borrow_mut().pwm.tick(256);
             return StepOutcome::Idle;
         }
@@ -624,7 +629,7 @@ impl Armv6Vcpu {
         // Exclusive monitor state must survive across instructions (the
         // executor is rebuilt per step).
         exec.exclusive_monitor = self.excl.clone();
-        let result = exec.execute_with_wfi_wakeup(&insn, irq_pending);
+        let result = exec.execute_with_interrupt_wakeup(&insn, irq_pending, interrupt_unmasked);
         self.excl = exec.exclusive_monitor.clone();
         // Decode/access/data faults enter an exception without retiring the
         // attempted instruction. The bounded coordinator observes that state
@@ -722,7 +727,7 @@ impl Armv6Vcpu {
                 if advance_it {
                     self.cpu.cpsr.advance_it_state();
                 }
-                self.cpu.is_halted = true;
+                self.cpu.halt(insn.mnemonic == Mnemonic::WFE);
                 StepOutcome::Idle
             }
             ExecResult::Undefined => {
@@ -981,7 +986,7 @@ impl VCpu for Armv6Vcpu {
     }
 
     fn wake(&mut self) {
-        self.cpu.is_halted = false;
+        self.cpu.wake();
         self.shutdown = false;
     }
 
@@ -1022,7 +1027,7 @@ impl VCpu for Armv6Vcpu {
     }
 
     fn set_emulator_state(&mut self, state: &crate::vm::snapshot::EmulatorState) -> Result<()> {
-        self.cpu.is_halted = state.halted;
+        self.cpu.restore_public_halt(state.halted);
         // The legacy projection cannot transfer exclusive reservations.
         self.excl = Default::default();
         self.bridge.exclusive.clear();

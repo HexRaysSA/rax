@@ -59,6 +59,34 @@ fn backend_context_trait_retains_controls_and_rejects_a_conflicting_projection()
 }
 
 #[test]
+fn embedder_context_preserves_and_validates_the_event_latch() {
+    let (mut source, memory) = fixture(&[0xe320_f004, 0xe320_f002, 0xe320_f002]);
+    assert!(source.step_insn().unwrap().is_none()); // SEV.
+    let raw = source.save_context().unwrap();
+    assert!(raw.starts_with(b"RAXA3206"));
+    let mut target = Aarch32Vcpu::new(0, memory);
+
+    let mut invalid = raw.clone();
+    // The final bool is the WFE wait flag, which requires a halted CPU.
+    *invalid.last_mut().unwrap() = 1;
+    let before = state(&target);
+    assert!(
+        target
+            .restore_context(&invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("event wait without a halted CPU")
+    );
+    assert_eq!(state(&target), before);
+
+    target.restore_context(&raw).unwrap();
+    assert!(target.step_insn().unwrap().is_none());
+    assert!(matches!(target.step_insn().unwrap(), Some(VcpuExit::Hlt)));
+    assert_eq!(target.current_pc(), u64::from(CODE) + 12);
+    assert_eq!(target.instruction_count(), 3);
+}
+
+#[test]
 fn standalone_wfi_predicate_selects_a_precise_hyp_trap() {
     for passes in [false, true] {
         let (mut cpu, memory) = fixture(&[0x0320_f003]); // WFIEQ

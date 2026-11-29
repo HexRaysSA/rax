@@ -16,6 +16,8 @@ const FRAME: u64 = CODE + 0x100;
 
 #[path = "a32_guest_hyp_tests.rs"]
 mod guest_hyp;
+#[path = "a32_wait_event_tests.rs"]
+mod wait_event;
 
 fn registers(vm: &Vmm) -> Aarch32Registers {
     let CpuState::Aarch32(state) = vm.vcpus[0].get_state().unwrap() else {

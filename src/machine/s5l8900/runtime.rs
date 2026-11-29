@@ -892,6 +892,13 @@ impl S5L8900Vcpu {
         self.cpu.configure_fp_profile(isa);
     }
 
+    pub(crate) fn join_event_group(
+        &mut self,
+        group: &Arc<crate::isa::arm::aarch32::events::EventGroup>,
+    ) {
+        self.cpu.join_event_group(group);
+    }
+
     pub fn new(id: u32, mem: Arc<GuestMemoryMmap>) -> Self {
         // The console UART is provided by the VMM via attach_s3c_uart() so that
         // host stdin feeds the same instance the bridge serves.

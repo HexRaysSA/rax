@@ -195,9 +195,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             self.cpu.set_nonsecure(ns);
         }
         self.cpu.change_mode(mode);
-        let aligned = target & if saved.t { !1 } else { !3 };
         self.cpu.cpsr = saved;
-        ExecResult::Branch(aligned)
+        self.exception_return_branch(target)
     }
 
     /// BKPT: A1's imm12:imm4 (bits 19:8 and 3:0), T1's imm8.

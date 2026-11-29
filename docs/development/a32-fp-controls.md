@@ -1865,3 +1865,52 @@ encodings and physical AArch32 remain open.
 | The trap records the attempted instruction boundary. | Compare ELR_hyp, HSR, SPSR_hyp, retired count and the fresh checkpoint target for A32 and Thumb. | High |
 
 [Arm DDI 0406C.d HCR and WFI](https://documentation-service.arm.com/static/5f8daeb7f86e16515cdb8c4e)
+
+### Standalone AArch32 event waits
+
+An executed WFE consumes a pending event before evaluating HCR.TWE. When
+no event or eligible interrupt is pending, HCR.TWE traps a non-secure PL0
+or PL1 WFE on profiles that implement virtualization. HSR uses EC
+`0x01`, with TI set for WFE. WFI retains its separate interrupt wake
+condition and leaves the event latch intact. A32 and Thumb exception
+returns set the local event latch. SEV signals every instantiated PE of the
+same VM. Armv8-A SEVL signals the executing PE. A PE released by an event
+while waiting in WFE consumes that event at the wake boundary.
+
+The event latch begins clear, a choice for an architectural UNKNOWN reset
+value. The backend's private image carries the latch and the WFE wait
+type. A waiting PE may have an event pending when captured. Legacy
+records use a clear latch and the historical interrupt-wait behavior
+when halted. A coordinated restore publishes the saved latch only after
+the complete restore passes admission. It retains the destination's VM
+event binding, so a new SEV can reach the restored PE.
+
+The latch read, consume, and local signal use constant time and storage.
+SEV visits the instantiated PEs in linear time and stores one latch per
+PE. Armv6T2 executes the WFE and SEV hints as NOPs. Physical asynchronous
+aborts, the architectural timer event stream, debug events, and physical
+Arm execution are outside this validation.
+[Arm DDI 0406C.d §§ A8.8.425, B1.8.13, B1.14.9 and B3.13.7](https://documentation-service.arm.com/static/5f8daeb7f86e16515cdb8c4e)
+[Arm DDI 0487B.a § G1.17](../specifications/arm/aarch32-fp-profile/armv8a-ddi0487ba.pdf)
+
+The parent returned `Halt` after SEV with HCR.TWE set. The independent
+QEMU 11.1.2 Cortex-A15 and AArch32 Cortex-A53 guests produced 24 cases.
+They matched the WFE trap class, instruction kind, instruction length,
+and predicate rejection for all three encodings. QEMU took the first
+admitted WFE trap immediately after ERET and chose CV=1 for Thumb.
+RAX follows the event-register ordering in the Arm manual and selects
+its permitted CV=0 Thumb representation. The observation SHA-256 is
+`3c098f311b5a3c7e1eb8e1b9c656124ddb5450908fcff2364c501c4e07ba7ce2`.
+
+On an Apple Silicon host, 159 selected interpreter, backend, machine and
+checkpoint tests passed. The S3C64xx and S5L8900 tests each ran two guest
+CPUs through the VMM scheduling loop and observed one wake in live, warm
+and cold runs. Two additional mixed-width AArch64 wait-hint tests passed.
+The two-CPU tests use prepared online CPUs and do not exercise firmware
+startup of a secondary CPU.
+
+| ID | Assumption | Dependent result | Falsification probe | Impact |
+| --- | --- | --- | --- | --- |
+| A1 | An already registered event is consumed before HCR.TWE is consulted. | A WFE after SEV completes, and the next empty WFE traps. | Execute both ARM and Thumb variants. Read the instruction-syndrome bits on the second WFE and repeat with a masked pending interrupt at WFI. | High |
+| A2 | The modeled WFE wake consumes one latched event. | The restored PE resumes the first wait and blocks at the second wait. | Stop two PEs with a pending SEV. Compare live, warm and cold file outcomes, then execute a new SEV on the restored peer. | High |
+| A3 | A WFI wake uses interrupt state. | An event broadcast leaves its sender parked at WFI. | Check the sender's unchanged retired count across an entire coordinator turn with a pending event. | High |

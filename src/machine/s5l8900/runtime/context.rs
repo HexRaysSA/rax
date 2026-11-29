@@ -23,6 +23,7 @@ fn invalid(message: impl std::fmt::Display) -> Error {
 pub(super) struct PreparedPublication {
     uart: Option<(Arc<Mutex<S3cUart>>, S3cUart)>,
     exclusive: Option<Reservation>,
+    event: Option<(Arc<AtomicBool>, bool)>,
     completed: Arc<AtomicBool>,
     epoch: Arc<OnceLock<crate::vm::timing::ClockEpoch>>,
 }
@@ -205,6 +206,7 @@ impl S5L8900Vcpu {
         let (mut candidate, saved_uart) =
             image.into_cpu(self.bridge.mem.clone(), nand, self.uart.clone())?;
         self.cpu.rebind_checkpoint_fp_isa(&mut candidate.cpu)?;
+        let event = candidate.cpu.bind_checkpoint_events(&self.cpu);
         {
             let target = self.bridge.inner.borrow();
             let mut prepared = candidate.bridge.inner.borrow_mut();
@@ -232,6 +234,7 @@ impl S5L8900Vcpu {
             epoch,
             uart: self.uart.get().cloned().zip(saved_uart),
             exclusive,
+            event,
             completed: Arc::new(AtomicBool::new(false)),
         });
         Ok(candidate)
@@ -258,7 +261,8 @@ impl S5L8900Vcpu {
                         pending.completed.clone(),
                         pending.epoch.clone(),
                     )?
-                    .with_arm11_reservation(self.bridge.exclusive.clone(), pending.exclusive)
+                    .with_arm11_reservation(self.bridge.exclusive.clone(), pending.exclusive)?
+                    .with_aarch32_event(pending.event.clone())
             }
             _ => Ok(scope.empty()),
         }

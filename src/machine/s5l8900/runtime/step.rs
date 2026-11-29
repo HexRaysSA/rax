@@ -43,9 +43,10 @@ impl S5L8900Vcpu {
         }
 
         let (irq_pending, fiq_pending) = self.sync_irqs();
-        if irq_pending || fiq_pending {
-            self.cpu.is_halted = false;
-        }
+        let interrupt_pending = irq_pending || fiq_pending;
+        let interrupt_unmasked =
+            (irq_pending && !self.cpu.cpsr.i) || (fiq_pending && !self.cpu.cpsr.f);
+        self.cpu.poll_wait(interrupt_pending, interrupt_unmasked);
         // Only deliver external exceptions once the guest has actually
         // installed its vectors at the active vector base. iBoot runs from
         // 0x18000000 and maps virtual 0 -> its in-place vector table only after
@@ -358,7 +359,8 @@ impl S5L8900Vcpu {
         let advance_it = is_thumb && self.cpu.cpsr.in_it_block();
         let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
         exec.exclusive_monitor = self.excl.clone();
-        let result = exec.execute_with_wfi_wakeup(&insn, irq_pending || fiq_pending);
+        let result =
+            exec.execute_with_interrupt_wakeup(&insn, interrupt_pending, interrupt_unmasked);
         self.excl = exec.exclusive_monitor.clone();
         if !matches!(
             result,
@@ -437,7 +439,7 @@ impl S5L8900Vcpu {
                 if advance_it {
                     self.cpu.cpsr.advance_it_state();
                 }
-                self.cpu.is_halted = true;
+                self.cpu.halt(insn.mnemonic == Mnemonic::WFE);
                 StepOutcome::Idle
             }
             ExecResult::Undefined => {

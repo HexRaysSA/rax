@@ -642,6 +642,8 @@ pub struct Armv7Cpu {
     /// Its private checkpoint envelope carries the versioned value.
     #[serde(skip)]
     pub(crate) standalone_hstr: Option<u32>,
+    #[serde(skip)]
+    pub(crate) events: super::events::Events,
     pub(crate) instruction_size: u8,
     /// Current register values R0-R15 (R15 = PC)
     pub regs: [u32; 16],
@@ -712,6 +714,7 @@ impl Armv7Cpu {
             fp_access_context: None,
             configured_fp_isa: None,
             standalone_hstr: None,
+            events: Default::default(),
             instruction_size: 4,
             regs: [0; 16],
             cpsr: Psr::default(),
