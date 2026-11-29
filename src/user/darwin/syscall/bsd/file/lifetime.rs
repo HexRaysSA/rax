@@ -424,7 +424,7 @@ pub(crate) fn progress(proc: &mut Proc) {
             if entered.workspace_lock.is_some() {
                 return t.woken.then_some((wait.seq, t.tid));
             }
-            if entered.file.pipe_end().is_some() {
+            if entered.file.queued_end(entered.read).is_some() {
                 return (t.woken && (entered.read || entered.write)).then_some((wait.seq, t.tid));
             }
             #[cfg(unix)]

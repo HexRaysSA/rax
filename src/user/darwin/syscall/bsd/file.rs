@@ -109,7 +109,7 @@ pub fn read(ctx: &mut Ctx<'_>, fd: i32, buf: u64, nbyte: u64, offset: Option<i64
     if nbyte > IO_MAX {
         return Err(Errno::EINVAL);
     }
-    if file.pipe_end().is_some() {
+    if file.queued_end(true).is_some() {
         return closed_pipe::transfer(ctx, fd, &file, vec![(buf, nbyte)], offset, true);
     }
     if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {
@@ -253,7 +253,7 @@ fn write_file(ctx: &mut Ctx<'_>, fd: i32, buf: u64, nbyte: u64, offset: Option<i
     if nbyte > IO_MAX {
         return Err(Errno::EINVAL);
     }
-    if file.pipe_end().is_some() {
+    if file.queued_end(false).is_some() {
         return closed_pipe::transfer(ctx, fd, &file, vec![(buf, nbyte)], offset, false);
     }
     if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {
@@ -351,7 +351,7 @@ fn vector_length(vectors: &[(u64, u64)]) -> Result<u64, Errno> {
 /// `readv(fd, iov, cnt)` and `preadv`.
 pub fn readv(ctx: &mut Ctx<'_>, fd: i32, iov: u64, cnt: i32, offset: Option<i64>) -> SysResult {
     let file = lifetime::read_file(ctx, fd)?;
-    if file.pipe_end().is_some() {
+    if file.queued_end(true).is_some() {
         let vectors = match ctx
             .thread
             .file_io
@@ -462,7 +462,7 @@ fn writev_file(
     offset: Option<i64>,
 ) -> SysResult {
     let file = lifetime::write_file(ctx, fd)?;
-    if file.pipe_end().is_some() {
+    if file.queued_end(false).is_some() {
         return closed_pipe::transfer(ctx, fd, &file, vectors, offset, false);
     }
     if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {

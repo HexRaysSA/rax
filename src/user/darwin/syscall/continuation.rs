@@ -74,7 +74,7 @@ pub(crate) fn ready_file_io(proc: &mut Proc, thread: &mut Thread) {
     if thread
         .file_io
         .as_ref()
-        .is_some_and(|entered| entered.file.pipe_end().is_some())
+        .is_some_and(|entered| entered.file.queued_end(entered.read).is_some())
     {
         thread.wait = None;
         thread.woken = false;

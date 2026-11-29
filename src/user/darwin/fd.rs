@@ -95,6 +95,13 @@ impl OpenFile {
         }
     }
 
+    pub(crate) fn queued_end(&self, read: bool) -> Option<&pipe::PipeEnd> {
+        match &self.kind {
+            FileKind::Embedded(EmbeddedFile::LocalStream(stream)) => Some(stream.end(read)),
+            _ => self.pipe_end(),
+        }
+    }
+
     /// The host descriptor, if this is a host file.
     pub fn host_fd(&self) -> Option<i32> {
         match &self.kind {

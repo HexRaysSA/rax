@@ -1,4 +1,4 @@
-//! Syscall transfers and readiness for anonymous pipes without host handles.
+//! Syscall transfers and readiness for guest pipes and local byte streams.
 
 use super::{Ctx, Errno, Rv, SysResult, lifetime};
 use crate::error::MemoryAccessKind;
@@ -19,7 +19,7 @@ pub(super) fn transfer(
     offset: Option<i64>,
     read: bool,
 ) -> SysResult {
-    let end = file.pipe_end().expect("guest pipe");
+    let end = file.queued_end(read).expect("guest queued descriptor");
     end.check(read, offset)?;
     let total = vectors.iter().map(|&(_, len)| len as usize).sum::<usize>();
     let entered = ctx.thread.file_io.as_ref();
@@ -36,10 +36,22 @@ pub(super) fn transfer(
             Err(error) => Err(error),
         }
     } else {
-        let atomic = total <= PIPE_BUF;
+        let pipe = file.pipe_end().is_some();
+        let atomic = pipe && total <= PIPE_BUF;
         let remaining = total - done;
-        let n = match end.write_with(remaining, atomic, !started, |count| {
-            copy_in(ctx, &vectors, done, count)
+        let n = match end.write_with(remaining, atomic, pipe && !started, |count, discard| {
+            if discard {
+                // A peer with SHUT_RD accepts the write and drops its bytes.
+                for span in spans(&vectors, done, count) {
+                    let (base, n) = span?;
+                    ctx.space()
+                        .probe(base, n, MemoryAccessKind::Read)
+                        .map_err(|_| Errno::EFAULT)?;
+                }
+                Ok(Vec::new())
+            } else {
+                copy_in(ctx, &vectors, done, count)
+            }
         }) {
             Ok(n) => n,
             Err(Errno::EAGAIN) if !nonblock => 0,
@@ -76,7 +88,11 @@ fn park(
     condition: PipeCondition,
     done: usize,
 ) -> SysResult {
-    let pipe = file.pipe_end().expect("guest pipe").wait(condition);
+    let read = condition == PipeCondition::Read;
+    let pipe = file
+        .queued_end(read)
+        .expect("guest queued descriptor")
+        .wait(condition);
     let result = syscall::sleep(
         ctx,
         Wait {
@@ -85,14 +101,7 @@ fn park(
         },
     );
     if ctx.thread.wait.is_some() {
-        lifetime::parked_pipe(
-            ctx,
-            fd,
-            file,
-            condition == PipeCondition::Read,
-            vectors,
-            done,
-        );
+        lifetime::parked_pipe(ctx, fd, file, read, vectors, done);
         return result;
     }
     if done != 0 {
@@ -172,6 +181,13 @@ pub(super) fn poll(ctx: &mut Ctx<'_>, fds: u64, nfds: u32, timeout: i32) -> SysR
                     let revents = end.poll(events);
                     if revents == 0 && timeout != 0 {
                         waits.push(end.wait(PipeCondition::Poll(events)));
+                    }
+                    revents
+                }
+                FileKind::Embedded(EmbeddedFile::LocalStream(stream)) => {
+                    let revents = stream.poll(events);
+                    if revents == 0 && timeout != 0 {
+                        waits.push(stream.poll_wait(events));
                     }
                     revents
                 }

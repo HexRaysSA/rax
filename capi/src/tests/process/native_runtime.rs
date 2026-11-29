@@ -2105,6 +2105,20 @@ fn installed_darwin_posix_shared_memory_matches_native_through_closed_c_abi() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires a locally built closed_darwin_socketpair.c fixture"]
+fn installed_darwin_socketpair_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_DARWIN_INSTALLED_SOCKETPAIR")
+        .expect("absolute path to the dynamically linked Darwin socketpair fixture");
+    compare_installed_workspace_fixture_with_turn_limit(
+        &binary,
+        "closed_darwin_socketpair",
+        Some(b"Darwin Unix stream socketpair passed\n"),
+        32_768,
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "requires a locally built closed_darwin_posix_semaphore.c fixture"]
 fn installed_darwin_posix_semaphores_match_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_DARWIN_INSTALLED_POSIX_SEMAPHORE")

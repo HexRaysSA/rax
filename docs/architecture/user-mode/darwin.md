@@ -44,6 +44,11 @@ forwarded to the host kernel. The user-lock wait calls also return the
 remaining number of waiters at the guest address when woken or when the
 compared value has changed.
 
+Closed `socketpair(AF_UNIX, SOCK_STREAM, 0, ...)` creates two private
+descriptors with bounded byte queues in both directions. Duplicates and
+forked processes share the open descriptors. Reads, writes, polling, and
+directional shutdown use the guest scheduler and require no host socket.
+
 ```text
 rax-user --arch arm64 /bin/echo hello
 rax-user --arch x86_64 ./program args...

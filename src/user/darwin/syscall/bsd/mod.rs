@@ -18,6 +18,7 @@ pub mod event;
 pub mod file;
 mod filesec;
 pub(crate) mod guarded;
+mod local_stream;
 pub mod mac;
 pub mod misc;
 pub(crate) mod msg;
@@ -182,6 +183,8 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
             nr::PSYNCH_RW_RDLOCK | nr::PSYNCH_RW_WRLOCK | nr::PSYNCH_RW_UNLOCK => {
                 psynch::check_private_flags(u(4))?;
             }
+            nr::SOCKETPAIR => return local_stream::pair(ctx, i(0), i(1), i(2), a[3]),
+            nr::SHUTDOWN => return local_stream::shutdown(ctx, i(0), i(1)),
             nr::GETGROUPS => return proc::closed_getgroups(ctx, i(0), a[1]),
             nr::GETRUSAGE => return misc::closed_getrusage(ctx, i(0), a[1]),
             nr::MAC_SYSCALL => return mac::closed_mac_syscall(ctx, a[0], i(1), a[2]),

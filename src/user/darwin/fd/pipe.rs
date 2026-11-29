@@ -1,5 +1,5 @@
-//! Guest-owned anonymous Darwin pipes. Descriptors share endpoints and
-//! scheduler waiters hold the queue without extending an endpoint's lifetime.
+//! Queues for guest-owned Darwin pipes and unnamed local stream sockets.
+//! Scheduler waiters hold the queue without extending an endpoint's lifetime.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,6 +11,8 @@ use crate::user::darwin::abi::types::Stat;
 pub(crate) const PIPE_BUF: usize = 512;
 const NORMAL_SIZE: usize = 16 * 1024;
 const MAX_SIZE: usize = 64 * 1024;
+const UNIX_STREAM_BUFFER: usize = 8192;
+const UNIX_STREAM_LOW_WATER: usize = 2048;
 const PIPE_SIZES: [usize; 7] = [PIPE_BUF, 1024, 2048, 4096, 8192, NORMAL_SIZE, MAX_SIZE];
 
 pub(crate) const POLLIN: i16 = 0x01;
@@ -32,6 +34,7 @@ struct State {
     capacity: usize,
     reader: bool,
     writer: bool,
+    discarding: bool,
 }
 
 impl State {
@@ -56,7 +59,7 @@ impl State {
     }
 }
 
-/// One open end of an anonymous pipe, shared by duplicated descriptors.
+/// One direction of a byte queue, shared by duplicated descriptors.
 #[derive(Debug)]
 pub struct PipeEnd {
     state: Arc<Mutex<State>>,
@@ -79,6 +82,7 @@ pub(crate) struct PipeWait {
     state: Arc<Mutex<State>>,
     read: bool,
     condition: PipeCondition,
+    send: Option<Arc<Mutex<State>>>,
 }
 
 impl PartialEq for PipeWait {
@@ -86,6 +90,11 @@ impl PartialEq for PipeWait {
         Arc::ptr_eq(&self.state, &other.state)
             && self.read == other.read
             && self.condition == other.condition
+            && match (&self.send, &other.send) {
+                (Some(first), Some(second)) => Arc::ptr_eq(first, second),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -93,11 +102,17 @@ impl Eq for PipeWait {}
 
 impl PipeWait {
     pub(crate) fn ready(&self) -> bool {
+        if let (Some(send), PipeCondition::Poll(events)) = (&self.send, self.condition) {
+            return stream_poll(&self.state, send, events) != 0;
+        }
         let state = self.state.lock().unwrap();
         match self.condition {
-            PipeCondition::Read => !state.writer || !state.bytes.is_empty(),
+            PipeCondition::Read => state.discarding || !state.writer || !state.bytes.is_empty(),
             PipeCondition::Write(space) => {
-                !state.reader || space <= state.capacity - state.bytes.len()
+                !state.reader
+                    || !state.writer
+                    || state.discarding
+                    || space <= state.capacity - state.bytes.len()
             }
             PipeCondition::Poll(events) => state.poll(self.read, events) != 0,
         }
@@ -106,12 +121,17 @@ impl PipeWait {
 
 impl PipeEnd {
     pub(crate) fn pair(uid: u32, gid: u32) -> (Self, Self) {
+        Self::with_capacity(uid, gid, 0)
+    }
+
+    fn with_capacity(uid: u32, gid: u32, capacity: usize) -> (Self, Self) {
         static NEXT_INODE: AtomicU64 = AtomicU64::new(1);
         let state = Arc::new(Mutex::new(State {
             bytes: VecDeque::new(),
-            capacity: 0,
+            capacity,
             reader: true,
             writer: true,
+            discarding: false,
         }));
         let end = |read| Self {
             state: Arc::clone(&state),
@@ -139,6 +159,7 @@ impl PipeEnd {
             state: Arc::clone(&self.state),
             read: self.read,
             condition,
+            send: None,
         }
     }
 
@@ -152,6 +173,9 @@ impl PipeEnd {
         copy: impl FnOnce(&[u8]) -> Result<(), Errno>,
     ) -> Result<usize, Errno> {
         let mut state = self.state.lock().unwrap();
+        if state.discarding {
+            return Ok(0);
+        }
         if count != 0 && state.bytes.is_empty() && state.writer {
             return Err(Errno::EAGAIN);
         }
@@ -169,14 +193,18 @@ impl PipeEnd {
         count: usize,
         atomic: bool,
         start: bool,
-        copy: impl FnOnce(usize) -> Result<Vec<u8>, Errno>,
+        copy: impl FnOnce(usize, bool) -> Result<Vec<u8>, Errno>,
     ) -> Result<usize, Errno> {
         let mut state = self.state.lock().unwrap();
-        if !state.reader {
+        if !state.reader || !state.writer {
             return Err(Errno::EPIPE);
         }
         if count == 0 {
             return Ok(0);
+        }
+        if state.discarding {
+            copy(count, true)?;
+            return Ok(count);
         }
         if start && count > state.capacity - state.bytes.len() {
             let target = state.bytes.len() + count;
@@ -190,7 +218,7 @@ impl PipeEnd {
             return Err(Errno::EAGAIN);
         }
         let n = count.min(free);
-        let bytes = copy(n)?;
+        let bytes = copy(n, false)?;
         debug_assert_eq!(bytes.len(), n);
         state.bytes.extend(bytes);
         Ok(n)
@@ -240,4 +268,94 @@ impl Drop for PipeEnd {
             state.writer = false;
         }
     }
+}
+
+/// One endpoint of a private, unnamed AF_UNIX byte stream. Each direction
+/// owns a queue, and a dup or fork shares this endpoint via the fileglob.
+#[derive(Debug)]
+pub struct LocalStream {
+    receive: PipeEnd,
+    send: PipeEnd,
+}
+
+impl LocalStream {
+    pub(crate) fn pair(uid: u32, gid: u32) -> (Self, Self) {
+        let (receive_a, send_b) = PipeEnd::with_capacity(uid, gid, UNIX_STREAM_BUFFER);
+        let (receive_b, send_a) = PipeEnd::with_capacity(uid, gid, UNIX_STREAM_BUFFER);
+        (
+            Self {
+                receive: receive_a,
+                send: send_a,
+            },
+            Self {
+                receive: receive_b,
+                send: send_b,
+            },
+        )
+    }
+
+    pub(crate) fn end(&self, read: bool) -> &PipeEnd {
+        if read { &self.receive } else { &self.send }
+    }
+
+    pub(crate) fn stat(&self) -> Stat {
+        Stat {
+            mode: 0o140666,
+            blksize: UNIX_STREAM_BUFFER as i32,
+            blocks: 0,
+            ..self.receive.stat()
+        }
+    }
+
+    pub(crate) fn shutdown(&self, how: i32) -> Result<(), Errno> {
+        if !(0..=2).contains(&how) {
+            return Err(Errno::EINVAL);
+        }
+        if how != 1 {
+            let mut receive = self.receive.state.lock().unwrap();
+            receive.discarding = true;
+            receive.bytes.clear();
+        }
+        if how != 0 {
+            self.send.state.lock().unwrap().writer = false;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn poll(&self, events: i16) -> i16 {
+        stream_poll(&self.receive.state, &self.send.state, events)
+    }
+
+    pub(crate) fn poll_wait(&self, events: i16) -> PipeWait {
+        PipeWait {
+            send: Some(self.send.state.clone()),
+            ..self.receive.wait(PipeCondition::Poll(events))
+        }
+    }
+}
+
+fn stream_poll(receive: &Mutex<State>, send: &Mutex<State>, events: i16) -> i16 {
+    // XNU dispatches requests containing POLLPRI to out-of-band readiness.
+    if events & POLLPRI != 0 {
+        return 0;
+    }
+    let mut ready = 0;
+    let reads = events & (POLLIN | POLLRDNORM);
+    if reads != 0 {
+        let receive = receive.lock().unwrap();
+        if receive.discarding || !receive.writer {
+            ready |= reads | POLLHUP;
+        } else if !receive.bytes.is_empty() {
+            ready |= reads;
+        }
+    }
+    if events & POLLOUT != 0 {
+        let send = send.lock().unwrap();
+        if !send.reader || !send.writer {
+            ready |= POLLHUP;
+        } else if !send.discarding && send.capacity - send.bytes.len() >= UNIX_STREAM_LOW_WATER {
+            ready |= POLLOUT;
+        }
+    }
+    ready
 }

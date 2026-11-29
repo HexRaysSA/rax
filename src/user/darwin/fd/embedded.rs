@@ -106,6 +106,7 @@ pub enum EmbeddedFile {
         cursor: Mutex<u64>,
     },
     Pipe(super::pipe::PipeEnd),
+    LocalStream(super::pipe::LocalStream),
     Input(CapturedConsole),
     Output(CapturedConsole, OutputStream),
 }
@@ -175,6 +176,7 @@ impl EmbeddedFile {
                 .saturating_sub(*cursor.lock().map_err(|_| Errno::EIO)?)),
             Self::Input(console) => Ok(console.pending()?.0 as u64),
             Self::Pipe(end) => Ok(end.available()),
+            Self::LocalStream(stream) => Ok(stream.end(true).available()),
             Self::Output(..) | Self::Null { .. } | Self::Zero { .. } => Ok(0),
         }
     }
@@ -230,6 +232,7 @@ impl EmbeddedFile {
             Self::Null { ino, .. } => return Ok(Self::device_stat(Device::Null, *ino)),
             Self::Zero { ino, .. } => return Ok(Self::device_stat(Device::Zero, *ino)),
             Self::Pipe(end) => return Ok(end.stat()),
+            Self::LocalStream(stream) => return Ok(stream.stat()),
         };
         let times = entry
             .and_then(Entry::workspace_timestamps)
@@ -350,6 +353,14 @@ impl EmbeddedFile {
                     .map_err(Errno::from)
             }
             Self::Output(..) => Err(Errno::EBADF),
+            Self::LocalStream(stream) => {
+                let end = stream.end(true);
+                end.check(true, offset)?;
+                end.read_with(out.len(), |bytes| {
+                    out[..bytes.len()].copy_from_slice(bytes);
+                    Ok(())
+                })
+            }
             Self::Pipe(end) => {
                 end.check(true, offset)?;
                 end.read_with(out.len(), |bytes| {
@@ -426,13 +437,24 @@ impl EmbeddedFile {
                 Err(Errno::EPERM)
             }
             Self::Input(_) | Self::Supplied { .. } => Err(Errno::EBADF),
+            Self::LocalStream(stream) => {
+                let end = stream.end(false);
+                end.check(false, offset)?;
+                end.write_with(bytes.len(), false, false, |n, discard| {
+                    Ok(if discard {
+                        Vec::new()
+                    } else {
+                        bytes[..n].to_vec()
+                    })
+                })
+            }
             Self::Pipe(end) => {
                 end.check(false, offset)?;
                 end.write_with(
                     bytes.len(),
                     bytes.len() <= super::pipe::PIPE_BUF,
                     true,
-                    |n| Ok(bytes[..n].to_vec()),
+                    |n, _| Ok(bytes[..n].to_vec()),
                 )
             }
             Self::Null { .. } | Self::Zero { .. } => self
