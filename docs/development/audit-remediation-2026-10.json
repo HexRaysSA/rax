@@ -3112,6 +3112,26 @@
       "area": "System runtime",
       "finding": "Creates multiple vCPUs, but the main execution loop runs only vCPU 0",
       "status": "partially_validated",
+      "original_finding_verification": {
+        "status": "verified",
+        "source": "63cbee139de5be03f9c07f6209b0e6a990541cc5",
+        "scope": "The coordinator executes guest code on secondary vCPUs. An AArch64 guest starts the selected secondary through PSCI and executes its marker after detached restore. RISC-V guests run software and timer handlers on every hart and repeat interrupt work after detached restore at one, two and four harts. The existing physical Apple Silicon HVF and hosted Intel HVF witnesses exercise native peer execution at two and four vCPUs.",
+        "local_test_result": {
+          "passed": 3,
+          "failed": 0,
+          "ignored": 0
+        },
+        "local_test_log_sha256": "bac2066603c7c5a660c0a1fa2503698e8989462e881f040c2bdbe298b2e01ce3",
+        "tests": [
+          "vm::runtime::aarch64_cluster_tests::retained_psci_requests_restore_and_run_the_right_secondaries",
+          "vm::runtime::riscv_clint_tests::actual_vmm_clint_software_and_timer_handlers_execute_on_every_hart",
+          "vm::runtime::riscv_clint_tests::pending_clint_file_resumes_new_interrupt_work_on_one_two_and_four_harts"
+        ],
+        "native_evidence": [
+          "docs/development/native-arm64-checkpoints/README.md",
+          "docs/development/hvf-native-scheduling/README.md"
+        ]
+      },
       "evidence": [
         "src/vm/vcpu/mod.rs",
         "src/vm/vcpu/budget.rs",
