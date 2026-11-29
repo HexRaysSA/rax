@@ -1,6 +1,6 @@
-//! Immutable security for process-local unnamed events.
+//! Immutable security for guest events.
 use super::token::pointer_records::Class;
-use super::{Mapping, Subject};
+use super::{AccessError, Descriptor, Mapping, Subject, evaluate};
 
 pub(crate) const DESCRIPTOR_HEADER_SIZE: usize = 20;
 pub(crate) const DACL_PRESENT: u16 = 0x0004;
@@ -30,6 +30,11 @@ impl std::fmt::Debug for EventSecurity {
 }
 
 impl EventSecurity {
+    pub(crate) fn from_default(subject: &Subject) -> Option<Self> {
+        let acl = subject.token_pointer_records.get(Class::DefaultDacl)?;
+        Self::capture(subject, (!acl.is_empty()).then_some(acl), false)
+    }
+
     pub(crate) fn capture(subject: &Subject, acl: Option<&[u8]>, protected: bool) -> Option<Self> {
         if subject.app_container || !subject.restricted.is_empty() {
             return None;
@@ -81,6 +86,24 @@ impl EventSecurity {
             }
         }
         Some(descriptor)
+    }
+
+    pub(crate) fn open_grant(&self, subject: &Subject, access: u32) -> Result<u32, AccessError> {
+        let result = evaluate(
+            subject,
+            Descriptor {
+                owner: &self.owner,
+                dacl: self.dacl.as_deref(),
+            },
+            EVENT_ACCESS_MAPPING,
+            EVENT_ACCESS_MAPPING.apply(access),
+        )
+        .map_err(AccessError::Unavailable)?;
+        if result.status == 0 {
+            Ok(result.granted & EVENT_ALL_ACCESS)
+        } else {
+            Err(AccessError::Status(result.status))
+        }
     }
 }
 

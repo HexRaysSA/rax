@@ -5,7 +5,8 @@ use super::super::query::probe_write;
 use crate::user::windows::arch::WinArch;
 use crate::user::windows::hle::{ApiResult, Ctx};
 use crate::user::windows::nt::status::*;
-use crate::user::windows::objects::Object;
+use crate::user::windows::objects::{ObjId, Object};
+use crate::user::windows::security::AccessError;
 
 const ALL_ACCESS: u32 = 0x001F_0003;
 const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
@@ -113,10 +114,20 @@ fn open_object(
     if !matches!(c.p.objects.obj(id), Some(Object::Event { .. })) {
         return status(STATUS_OBJECT_TYPE_MISMATCH);
     }
-    let grant = event_access(c, desired)?;
+    let grant = existing_access(c, id, desired)?;
     c.p.objects
         .open_access(id, inherit, grant)
         .ok_or(Failure::Status(STATUS_INSUFFICIENT_RESOURCES))
+}
+
+pub(super) fn existing_access(c: &Ctx, id: ObjId, desired: u32) -> Checked<u32> {
+    let default = event_access(c, desired)?;
+    match c.p.objects.event_open_access(id, desired) {
+        Some(Ok(grant)) => Ok(grant),
+        Some(Err(AccessError::Status(code))) => status(code),
+        Some(Err(AccessError::Unavailable(reason))) => Err(c.unsupported(reason).into()),
+        None => Ok(default),
+    }
 }
 
 fn event_access(c: &Ctx, desired: u32) -> Checked<u32> {

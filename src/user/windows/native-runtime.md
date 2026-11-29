@@ -4770,3 +4770,19 @@ ABIs. The x64 guest can query the captured information after opening a
 guest LSARPC policy handle with `POLICY_VIEW_LOCAL_INFORMATION`. The
 capture uses the same local, read-only queries as the ARM64 and WoW64
 paths. Each guest association continues to own its own policy handles.
+
+### Named events in the installed guest namespace
+
+`NtCreateEvent` accepts a counted name in the same guest object directories
+as `NtOpenEvent`. Absolute paths and paths relative to a directory handle
+share the same object identity. The selected directory links provide
+`Local` and `Global` routing. An open-if request returns the existing
+object and preserves its event type, state, and security descriptor.
+Name and type collisions use the shared guest object table. The name
+disappears when the event loses its last reference.
+
+The closed guest assigns a classic explicit DACL or the captured primary
+token's default DACL on creation. The creator receives its mapped grant.
+Later opens check the assigned DACL, including `MAXIMUM_ALLOWED`, before
+publishing an independent handle. This path uses the guest token and guest
+events for all lookups, access checks, and waits.

@@ -578,6 +578,21 @@ impl Objects {
         self.objs.get(&self.id(handle)?)?.event_security.as_deref()
     }
 
+    pub(crate) fn event_open_access(
+        &self,
+        id: ObjId,
+        desired: u32,
+    ) -> Option<Result<u32, super::security::AccessError>> {
+        let security = self.objs.get(&id)?.event_security.as_deref()?;
+        Some(
+            self.primary_token_subject()
+                .ok_or(super::security::AccessError::Unavailable(
+                    "named event access requires the selected guest security subject",
+                ))
+                .and_then(|subject| security.open_grant(&subject, desired)),
+        )
+    }
+
     pub(crate) fn set_section_security(
         &mut self,
         id: ObjId,

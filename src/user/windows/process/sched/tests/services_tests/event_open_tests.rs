@@ -3,8 +3,11 @@
 mod replay;
 
 use super::*;
+use crate::user::windows::nt::status::*;
 use crate::user::windows::object_namespace::{LSA_AUTHENTICATION_EVENT, reparse_tests};
+use crate::user::windows::security::token::pointer_records::Class;
 use crate::user::windows::sync;
+use crate::user::windows::wnf::Catalog;
 
 fn named(p: &mut Proc, address: u64, root: u64, name: &str, flags: u32) {
     let width = p.arch.ptr_size();
@@ -19,6 +22,182 @@ fn named(p: &mut Proc, address: u64, root: u64, name: &str, flags: u32) {
         .wptr(address + 64 + width, width, address + 128)
         .unwrap();
     p.space.put_wstr(address + 128, &text).unwrap();
+}
+
+#[test]
+fn native_create_event_reopens_the_global_object_and_preserves_its_state() {
+    for arch in WinArch::ALL {
+        let (mut process, mut thread, out) = setup(arch);
+        let p = process.state_mut();
+        p.object_namespace = reparse_tests::sample(42);
+        let mut subject = super::security::subject();
+        subject
+            .token_pointer_records
+            .insert(Class::DefaultDacl, Box::from([]));
+        p.objects
+            .select_wnf_catalog(Catalog::selected(vec![], subject).unwrap());
+        let directory = p
+            .object_namespace
+            .lookup(
+                None,
+                &"\\Sessions\\42\\BaseNamedObjects"
+                    .encode_utf16()
+                    .collect::<Vec<_>>(),
+                0,
+            )
+            .unwrap();
+        let root = u64::from(p.objects.open_directory(directory, false, 0xf).unwrap());
+        let attributes = out + 256;
+        named(p, attributes, root, "Global\\QualifiedEvent", 0x80);
+        assert_eq!(
+            status(
+                p,
+                &mut thread,
+                "NtCreateEvent",
+                &[out, 0x1f0003, attributes, 1, 0]
+            ),
+            STATUS_SUCCESS
+        );
+        let first = handle(p, out);
+        let id = p.objects.id(first).unwrap();
+
+        named(p, attributes, 0, "\\BaseNamedObjects\\QualifiedEvent", 0x82);
+        assert_eq!(
+            status(
+                p,
+                &mut thread,
+                "NtCreateEvent",
+                &[out, 0x100000, attributes, 0, 1]
+            ),
+            STATUS_OBJECT_NAME_EXISTS
+        );
+        let alias = handle(p, out);
+        assert_eq!(p.objects.id(alias), Some(id));
+        assert_eq!(p.objects.flags(alias), Some(1));
+        assert_eq!(p.objects.access(alias), Some(0x100000));
+        assert_eq!(
+            sync::try_objects(p, thread.tid, &[id], false).unwrap(),
+            None
+        );
+        assert_eq!(
+            status(p, &mut thread, "NtSetEvent", &[alias, 0]),
+            STATUS_ACCESS_DENIED
+        );
+        assert_eq!(
+            status(p, &mut thread, "NtSetEvent", &[first, 0]),
+            STATUS_SUCCESS
+        );
+        assert_eq!(
+            sync::try_objects(p, thread.tid, &[id], false).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            sync::try_objects(p, thread.tid, &[id], false).unwrap(),
+            None
+        );
+
+        named(p, attributes, 0, "\\BaseNamedObjects\\QualifiedEvent", 0);
+        assert_eq!(
+            status(
+                p,
+                &mut thread,
+                "NtCreateEvent",
+                &[out, 0x100000, attributes, 1, 0]
+            ),
+            STATUS_OBJECT_NAME_COLLISION
+        );
+        assert_eq!(
+            status(
+                p,
+                &mut thread,
+                "NtCreateMutant",
+                &[out, 0x100000, attributes, 0]
+            ),
+            STATUS_OBJECT_TYPE_MISMATCH
+        );
+        p.objects.close(first).unwrap();
+        assert!(p.objects.obj(id).is_some());
+        p.objects.close(alias).unwrap();
+        assert!(p.objects.obj(id).is_none());
+        assert_eq!(
+            status(p, &mut thread, "NtOpenEvent", &[out, 0x100000, attributes]),
+            STATUS_OBJECT_NAME_NOT_FOUND
+        );
+    }
+}
+
+#[test]
+fn native_named_event_creator_grant_and_dacl_for_reopens() {
+    for arch in WinArch::ALL {
+        let (mut process, mut thread, out) = setup(arch);
+        let p = process.state_mut();
+        p.object_namespace = reparse_tests::sample(0);
+        let subject = super::security::subject();
+        let mut acl = vec![2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+        acl.extend_from_slice(&subject.user);
+        let acl_bytes = acl.len() as u16;
+        acl[2..4].copy_from_slice(&acl_bytes.to_le_bytes());
+        acl[10..12].copy_from_slice(&(acl_bytes - 8).to_le_bytes());
+        p.objects
+            .select_wnf_catalog(Catalog::selected(vec![], subject).unwrap());
+        let attributes = out + 256;
+        let descriptor = out + 512;
+        named(
+            p,
+            attributes,
+            0,
+            "\\BaseNamedObjects\\RestrictedEvent",
+            0x80,
+        );
+        p.space
+            .wptr(
+                attributes + 4 * arch.ptr_size(),
+                arch.ptr_size(),
+                descriptor,
+            )
+            .unwrap();
+        let mut sd = [0; 20];
+        sd[..4].copy_from_slice(&[1, 0, 4, 0x80]);
+        sd[16] = 20;
+        p.space.wr(descriptor, &sd).unwrap();
+        p.space.wr(descriptor + 20, &acl).unwrap();
+        assert_eq!(
+            status(p, &mut thread, "NtCreateEvent", &[out, 2, attributes, 0, 0]),
+            STATUS_SUCCESS
+        );
+        let creator = handle(p, out);
+        assert_eq!(p.objects.access(creator), Some(2));
+        assert_eq!(
+            status(p, &mut thread, "NtCreateEvent", &[out, 2, attributes, 0, 0]),
+            STATUS_ACCESS_DENIED
+        );
+
+        named(p, attributes, 0, "\\BaseNamedObjects\\RestrictedEvent", 0);
+        assert_eq!(
+            status(p, &mut thread, "NtOpenEvent", &[out, 2, attributes]),
+            STATUS_ACCESS_DENIED
+        );
+        assert_eq!(
+            status(p, &mut thread, "NtOpenEvent", &[out, 1, attributes]),
+            STATUS_SUCCESS
+        );
+        let read = handle(p, out);
+        assert_eq!(p.objects.access(read), Some(1));
+        assert_eq!(
+            status(
+                p,
+                &mut thread,
+                "NtOpenEvent",
+                &[out, 0x0200_0000, attributes]
+            ),
+            STATUS_SUCCESS
+        );
+        let maximum = handle(p, out);
+        assert_eq!(p.objects.access(maximum), Some(0x0006_0001));
+        for handle in [creator, read, maximum] {
+            p.objects.close(handle).unwrap();
+        }
+    }
 }
 
 #[test]

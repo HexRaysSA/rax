@@ -13,7 +13,7 @@ const CREATOR_ACE: [u8; 20] = [
 ];
 const USERS_ACE: [u8; 20] = [0, 0, 20, 0, 2, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 5, 11, 0, 0, 0];
 
-fn subject() -> Subject {
+pub(super) fn subject() -> Subject {
     let mut subject = Subject {
         statistics: None,
         user_attributes: 0,

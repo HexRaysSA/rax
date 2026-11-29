@@ -1,6 +1,7 @@
 //! Events, recursive mutexes, and counting semaphores.
 
 use super::*;
+use crate::user::windows::security::AccessError;
 
 pub(super) const SYNCHRONIZE: u32 = 0x0010_0000;
 const EVENT_ALL_ACCESS: u32 = 0x001F_0003;
@@ -190,6 +191,14 @@ fn create(
     let inherit = match security(c, attrs, existing.is_some()) {
         Ok(value) => value,
         Err(error) => return failure(c, error, 0),
+    };
+    let access = match existing.and_then(|id| c.p.objects.event_open_access(id, access)) {
+        Some(Ok(grant)) => grant,
+        Some(Err(AccessError::Status(status))) => {
+            return c.fail(crate::user::windows::nt::status_to_error(status), 0);
+        }
+        Some(Err(AccessError::Unavailable(reason))) => return Err(c.unsupported(reason)),
+        None => access,
     };
     // LastError is an output too; validate before publishing any object/handle.
     writable(c, c.t.teb + offsets(c.arch()).teb_last_error, 4)?;
@@ -387,18 +396,18 @@ fn open(c: &mut Ctx, wide: bool, kind: Kind) -> ApiResult {
         Ok(access) => access,
         Err(error) => return failure(c, error, 0),
     };
-    let access = if matches!(kind, Kind::Section) {
-        use crate::user::windows::security::section::AccessError;
-        match c.p.objects.section_open_access(id, access) {
-            Some(Ok(granted)) => granted,
-            Some(Err(AccessError::Status(status))) => {
-                return c.fail(crate::user::windows::nt::status_to_error(status), 0);
-            }
-            Some(Err(AccessError::Unavailable(reason))) => return Err(c.unsupported(reason)),
-            None => access,
+    let selected = match kind {
+        Kind::Section => c.p.objects.section_open_access(id, access),
+        Kind::Event => c.p.objects.event_open_access(id, access),
+        _ => None,
+    };
+    let access = match selected {
+        Some(Ok(grant)) => grant,
+        Some(Err(AccessError::Status(status))) => {
+            return c.fail(crate::user::windows::nt::status_to_error(status), 0);
         }
-    } else {
-        access
+        Some(Err(AccessError::Unavailable(reason))) => return Err(c.unsupported(reason)),
+        None => access,
     };
     match c.p.objects.open_access(id, inherit, access) {
         Some(handle) => Flow::ret(u64::from(handle)),

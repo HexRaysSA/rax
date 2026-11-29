@@ -1,6 +1,7 @@
 //! Native events use the same reference-counted objects as Win32 waits.
 //! Kernel probe order and WoW64 conversion follow the recorded build29683
 //! profile in docs/specifications/windows/native-events, not a host NT call.
+mod named;
 mod open;
 pub(super) use open::open;
 
@@ -39,6 +40,12 @@ fn create_checked(c: &mut Ctx) -> ApiResult {
         Ok(attrs) => attrs,
         Err(status) => return Flow::ret(status.into()),
     };
+    if attrs.name != 0
+        && c.p.object_namespace.is_selected()
+        && !(c.p.cfg.gameos_analysis && attrs.root == 0 && c.mem().u16(attrs.name)? == 0)
+    {
+        return named::create(c, out, access, kind, initial, attrs);
+    }
     let security = if wow {
         let security = capture_security(c, &attrs)?;
         probe_write(c, out, 4)?;
@@ -56,12 +63,6 @@ fn create_checked(c: &mut Ctx) -> ApiResult {
 fn capture_security(c: &Ctx, attrs: &Attributes) -> Result<Option<EventSecurity>, ApiErr> {
     const OBJ_INHERIT: u32 = 2;
     const OBJ_CASE_INSENSITIVE: u32 = 0x40;
-    const SUPPORTED_CONTROL: u16 = SELF_RELATIVE
-        | DACL_PRESENT
-        | DACL_DEFAULTED
-        | DACL_PROTECTED
-        | DACL_AUTO_INHERIT_REQ
-        | DACL_AUTO_INHERITED;
     if attrs.security == 0
         || attrs.root != 0
         || attrs.name != 0
@@ -71,8 +72,17 @@ fn capture_security(c: &Ctx, attrs: &Attributes) -> Result<Option<EventSecurity>
         object_create::supported_attributes(c, attrs, "event")?;
         return Ok(None);
     }
+    capture_descriptor(c, attrs.security).map(Some)
+}
+
+fn capture_descriptor(c: &Ctx, address: u64) -> Result<EventSecurity, ApiErr> {
+    const SUPPORTED_CONTROL: u16 = SELF_RELATIVE
+        | DACL_PRESENT
+        | DACL_DEFAULTED
+        | DACL_PROTECTED
+        | DACL_AUTO_INHERIT_REQ
+        | DACL_AUTO_INHERITED;
     let unsupported = || c.unsupported("NT event security descriptor");
-    let address = attrs.security;
     let end = |start: u64, bytes: u64| {
         start
             .checked_add(bytes - 1)
@@ -136,7 +146,6 @@ fn capture_security(c: &Ctx, attrs: &Attributes) -> Result<Option<EventSecurity>
             .primary_token_subject()
             .ok_or_else(unsupported)?;
     EventSecurity::capture(&subject, acl.as_deref(), control & DACL_PROTECTED != 0)
-        .map(Some)
         .ok_or_else(unsupported)
 }
 
