@@ -79,6 +79,8 @@ impl Aarch32Decoder {
             0b0110 if ((raw >> 24) & 1) != 0 => Mnemonic::VQSHLU,
             0b0110 => Mnemonic::UNDEFINED,
             0b0111 => Mnemonic::VQSHL,
+            // Unallocated when L:imm6 selects a shift (DDI 0406C.d A7.4.4).
+            0b1011 => Mnemonic::UNDEFINED,
             _ => return None,
         };
 

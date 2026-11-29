@@ -69,10 +69,13 @@ fn arm32_long_runs_stop_at_the_guest_wait() {
 
 #[test]
 fn arm32_fp_admission_reaches_the_guest_undefined_vector() {
-    // VCMLA.F16 D0,D0,D0[0],#0 requires FEAT_FCMA, absent in this engine.
     for (mode, code) in [
+        // VCMLA.F16 D0,D0,D0[0],#0 requires FEAT_FCMA, absent in this engine.
         (RAX_MODE_ARM, [0x00, 0x08, 0x00, 0xfe]),
         (RAX_MODE_THUMB, [0x00, 0xfe, 0x00, 0x08]),
+        // Unallocated scalar FP size 0.
+        (RAX_MODE_ARM, [0x02, 0x08, 0x31, 0xee]),
+        (RAX_MODE_THUMB, [0x31, 0xee, 0x02, 0x08]),
     ] {
         let e = open(RaxArch::Arm, mode);
         unsafe {

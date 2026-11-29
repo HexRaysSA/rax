@@ -193,6 +193,7 @@ fn unallocated_fp_instructions_enter_the_guest_undefined_handler() {
 
     for thumb in [false, true] {
         for (opcode, disable_d32) in [
+            (0xee31_0802u32, false), // Unallocated scalar FP size 0.
             (0xee31_0902u32, false), // VADD.F16 S0,S2,S4 is absent on this profile.
             (0xeef5_2a10, false),    // VMRS R2,MVFR2 is unallocated on Armv7-A.
             (0xfe00_0800, false),    // VCMLA.F16 D0,D0,D0[0],#0 requires FEAT_FCMA.
@@ -249,12 +250,15 @@ fn fp_admission_preserves_predicate_and_hyp_trap_priority() {
 
     const HALF_ADD: u32 = 0xee31_0902;
     const SINGLE_ADD: u32 = 0xee31_0a02;
+    const UNALLOCATED_ADD: u32 = 0xee31_0802;
     const TGE: u32 = 1 << 27;
     const TCP10_AND_TCP11: u32 = 3 << 10;
     const HYP_VECTOR: u32 = 0x14;
 
     for thumb in [false, true] {
         for (opcode, skip, expected_hsr) in [
+            (UNALLOCATED_ADD, true, 0),
+            (UNALLOCATED_ADD, false, 0x0200_0000),
             (HALF_ADD, true, 0),
             (HALF_ADD, false, 0x0200_0000),
             (SINGLE_ADD, false, 0x1fe0_000a),

@@ -5,8 +5,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         self.execute_with_interrupt_wakeup(insn, false, false)
     }
 
-    /// Report decoded FP admission failures as guest exceptions. The public
-    /// instruction-level API exposes those failures as Undefined diagnostics.
+    /// Deliver decoder and FP admission rejections as guest exceptions. The
+    /// public instruction-level API exposes them as Undefined diagnostics.
     pub(crate) fn execute_for_vcpu(&mut self, insn: &DecodedInsn) -> ExecResult {
         self.execute_instruction(insn, false, false, true)
     }
@@ -25,7 +25,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         insn: &DecodedInsn,
         interrupt_pending: bool,
         interrupt_unmasked: bool,
-        deliver_fp_undefined: bool,
+        deliver_undefined: bool,
     ) -> ExecResult {
         if let Some(exception) = ExceptionType::for_illegal_aarch32_state(self.cpu) {
             return ExecResult::Exception(exception);
@@ -43,6 +43,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         if !self.condition_matches(insn) {
             return ExecResult::Continue;
+        }
+        if deliver_undefined && insn.mnemonic == Mnemonic::UNDEFINED {
+            return ExecResult::Exception(ExceptionType::UndefinedInstruction);
         }
         let legacy_undefined = if self.cpu.cpsr.mode == ProcessorMode::Hyp as u8 {
             Self::undefined_in_hyp(insn)
@@ -67,7 +70,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return result;
         }
         if let Some(fault) = self.fp_access_fault(insn) {
-            if deliver_fp_undefined && matches!(fault, ExecResult::Undefined) {
+            if deliver_undefined && matches!(fault, ExecResult::Undefined) {
                 return ExecResult::Exception(ExceptionType::UndefinedInstruction);
             }
             return fault;

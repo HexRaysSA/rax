@@ -201949,6 +201949,18 @@
       "build_archive_sha256": "c5903f4137d1af5bcf118e765dfe39e3594387dafcc388bc9546966c10b26b31",
       "execution_archive_sha256": "e7a79caf513ee9d3497c4fe0db1142079a5750c18cfc295d9512c1c0beddd5f6",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-standalone-decode-undefined-2026-11-29",
+      "findings": ["A32-FP"],
+      "status": "qualified_standalone_decode_undefined_full_finding_open",
+      "scope": "Standalone A32 and T32 deliver explicit undefined decode results after predicate evaluation and before architectural side effects or retirement. Reserved scalar FP enters the guest Undefined or Hyp handler. Unknown decodes and missing executor implementations retain host diagnostics. The owning integration targets passed 47,739 tests. QEMU produced 24 matching guest observations across normal and Hyp entry, predicate skips, and allocated controls. Physical AArch32 execution and broader profile controls remain open.",
+      "qualification": "docs/development/a32-fp-controls.md#undefined-results-from-the-decoder",
+      "baseline_log_sha256": "c9ea226f5321f54323669ed4087ec440fbc3209289f08db50df3adc4ed2f544c",
+      "candidate_source_patch_sha256": "a429494c9cfcef25c5badd4a3a09de90a9ccaa6ed9688adb083c6da6bf1a2028",
+      "qemu_guest_vector_sha256": "a09b6397f7e8f88081f2fd437c48bd44451cd5ad1762db34a8fd82530ba7e01b",
+      "qemu_hyp_vector_sha256": "7a3d8f3685117ed2e78c96934be35d13882a073e78113d90290a3b38f88feeb3",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

@@ -481,8 +481,16 @@ impl Aarch32Decoder {
             }
             // CDP2/MCR2/MRC2 use bits 27:24 = 1110. SVC is conditional.
             0b111 if raw & (1 << 24) == 0 => Self::decode_coprocessor_dp(raw),
-            _ => Ok(DecodedInsn::new(
+            0b110 | 0b111 => Ok(DecodedInsn::new(
                 Mnemonic::UNDEFINED,
+                ExecutionState::Aarch32,
+                raw,
+                4,
+            )),
+            // Unhandled miscellaneous and SIMD subspaces can contain valid
+            // instructions that the decoder does not implement (e.g. SETEND).
+            _ => Ok(DecodedInsn::new(
+                Mnemonic::UNKNOWN,
                 ExecutionState::Aarch32,
                 raw,
                 4,
@@ -500,7 +508,7 @@ impl Aarch32Decoder {
                 0b0100 => Mnemonic::DSB,
                 0b0101 => Mnemonic::DMB,
                 0b0110 => Mnemonic::ISB,
-                _ => Mnemonic::UNDEFINED,
+                _ => Mnemonic::UNKNOWN,
             };
 
             let option = BarrierOption::from_bits((raw & 0xF) as u8);
@@ -536,7 +544,7 @@ impl Aarch32Decoder {
         }
 
         Ok(DecodedInsn::new(
-            Mnemonic::UNDEFINED,
+            Mnemonic::UNKNOWN,
             ExecutionState::Aarch32,
             raw,
             4,

@@ -2038,9 +2038,10 @@ holds the attempted PC and HSR.EC is `0x00`. A valid FP instruction denied
 by HCPTR still takes its specific EC `0x07` trap.
 
 The direct instruction executor keeps its `ExecResult::Undefined`
-diagnostic for the same admission failures. The standalone conversion
-applies at the FP admission check. Decoder failures and unsupported
-execution still use their existing host diagnostic path.
+diagnostic for the same admission failures. Standalone conversion applies
+to explicit `UNDEFINED` decode results and to FP access admission. A
+decoder error, an `UNKNOWN` result, or a missing instruction implementation
+still reports a host diagnostic.
 
 Revision `2bb7b7bdc` reported a host `InvalidInstruction` when an Armv7-A
 guest attempted the Armv8-A half-precision VADD. An independent QEMU
@@ -2063,3 +2064,42 @@ in both instruction states. Physical A32 validation remains open.
 | A predicate skip or an allocated instruction follows its existing path. | Use a false A32 condition or Thumb IT condition with HCPTR armed. Enable the condition to observe the uncategorized Hyp entry, then substitute an allocated instruction and require EC `0x07`. | High |
 
 [Arm AArch32 Undefined Instruction entry](../specifications/arm/pauth/shared_pseudocode-2025-12.xml#L2518)
+
+#### Undefined results from the decoder
+
+The standalone vCPU enters the guest handler for an explicitly undefined
+decode such as the unallocated scalar FP size in `0xee310802`. It evaluates
+the predicate first and leaves the rejected instruction unretired. The
+unconditional A32 decoder marks unhandled miscellaneous encodings such as
+`SETEND BE` as `UNKNOWN`. An allocated instruction with no executor
+implementation, such as `CDP2 p0`, also retains the host diagnostic.
+The Advanced SIMD immediate-shift decoder explicitly classifies selector
+`0b1011` as undefined when `L:imm6` selects the shift encoding.
+
+The baseline returned `InvalidInstruction` for `0xee310802`. QEMU 11.1.2
+agreed with the guest vector, source state and LR in all four executing
+rejections across the Cortex-A15 and `max` models in A32 and T32. Four
+false-predicate controls, including a T32 `IT EQ` block, and four allocated
+`VADD.F32` controls completed. Armv7-A allows an implementation choice for
+data-independent undefined instructions with failed conditions. RAX skips
+those instructions. The QEMU receipt SHA-256 is
+`a09b6397f7e8f88081f2fd437c48bd44451cd5ad1762db34a8fd82530ba7e01b`.
+Twelve more QEMU probes enabled HCR.TGE and HCPTR with CPACR and FPEXC
+admitting FP access. Both instruction states reported EC `0x00` for
+the unallocated encoding and EC `0x07` for allocated `VADD.F32`. ELR_hyp
+held the address of the rejected instruction and all four false predicates
+skipped. The Hyp receipt SHA-256 is
+`7a3d8f3685117ed2e78c96934be35d13882a073e78113d90290a3b38f88feeb3`.
+
+All 47,739 tests passed across `arm`, `arm_vfp_a32`, `a32_fp_controls`,
+`a32_fp_pairs` and `isa_oracle`. The standalone backend and C API
+regressions entered the guest vector in both instruction states. Physical
+AArch32 execution remains unverified.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The undefined decode reaches the guest without publishing an operand or retirement. | Compare the integer and FP operands, saved CPSR and LR before running the vector in both instruction states. | High |
+| The predicate and Hyp routing retain their priority. | Arm HCR.TGE and HCPTR, then compare the false predicate, unallocated encoding and allocated FP instruction. Require a skip, EC `0x00` and EC `0x07` respectively. | High |
+| The unimplemented decode and executor paths retain their diagnostics. | Execute `SETEND BE` and `CDP2 p0` and verify the faulting PC and retirement count. | Medium |
+
+[Arm DDI 0406C.d §§ A5.1.2, A6.1.1, A7.4.4 and B1.9.2](../specifications/arm/aarch32-fp-profile/armv7ar-ddi0406cd.pdf)
