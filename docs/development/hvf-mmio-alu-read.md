@@ -444,3 +444,15 @@ verification for the 40-case `bmi2-bit-selection` profile.
 | The operand roles and widths match the encoding. | Check 4 B and 8 B reads with sparse, full, empty and high-bit masks, and reject invalid VEX.L or register-only input for the device exit. | High |
 | BZHI derives its defined flags from the masked result and low byte of the index. | Exercise zero and width-boundary indices, with seeded RFLAGS and high source bits, then compare defined flags against RAM execution. | High |
 | The pending read keeps the same retirement boundary after owner replacement. | Recreate both owners before replying and verify the device read, destination, RFLAGS, a single RIP advance, and the subsequent HLT. | High |
+
+Hosted run 46217632808 passed all 40 cases at `495b71e7ce18ed800eb68ffcde6edb4617132e82` through
+Hypervisor.framework on virtualized Intel macOS. It completed 20 direct
+reads and 20 pending reads restored onto fresh VM and vCPU owners. The
+x86-64 process ran without translation. All 40 result rows matched the
+expected case matrix. Both archive digests, strict executable signature,
+hypervisor entitlement, 5,001 engine files, and
+35 consumer and runner files matched the pinned
+inputs. The observation stream SHA-256 is
+`cc3e2cc0ae3853fd782f48ce54c673400e98209ae356d74b760aff12e9bcce95`.
+Bare-metal Intel macOS validation remains open.
+[Hosted Intel HVF BMI2 profile](https://github.com/HexRaysSA/rax/actions/runs/46217632808)

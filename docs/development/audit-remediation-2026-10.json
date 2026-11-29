@@ -201403,10 +201403,12 @@
         "C-HVF",
         "C-STATE"
       ],
-      "status": "locally_qualified_hosted_execution_pending",
-      "scope": "Intel HVF completes and restores single device reads for BZHI, PDEP and PEXT. The MMIO suite passed 206 tests and the direct x86 suite passed 28,561. Independent Rosetta RAM execution matched 24,576 cases. The signed 40-case nested Intel consumer cross-built. Hosted guest execution remains open.",
+      "status": "hosted_nested_intel_qualified_full_findings_open",
+      "scope": "Intel HVF completes and restores single device reads for BZHI, PDEP and PEXT. The MMIO suite passed 206 tests and the direct x86 suite passed 28,561. Independent Rosetta RAM execution matched 24,576 cases. The signed 40-case nested Intel consumer cross-built. The signed guest passed 20 direct and 20 fresh-owner cases through Hypervisor.framework in an untranslated x86-64 process on virtualized Intel macOS. Both artifact digests, the hypervisor entitlement, and the pinned source hashes matched. Bare-metal Intel macOS validation remains open.",
       "qualification": "docs/development/hvf-mmio-alu-read.md#bmi2-bit-selection-device-reads",
-      "full_goal_complete": false
+      "full_goal_complete": false,
+      "hosted_run": "https://github.com/HexRaysSA/rax/actions/runs/46217632808",
+      "hosted_commit": "495b71e7ce18ed800eb68ffcde6edb4617132e82"
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",
