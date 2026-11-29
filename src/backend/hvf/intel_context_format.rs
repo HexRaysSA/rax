@@ -627,7 +627,26 @@ impl Context {
             code,
             sregs.cr0 & 1 != 0,
         ) {
-            return Err(invalid("native scalar MMIO operation differs from its saved CPU boundary"));
+            return Err(invalid(
+                "native scalar MMIO operation differs from its saved CPU boundary",
+            ));
+        }
+        if self.port_input.failure().is_none()
+            && port.is_some_and(|input| input.original_rax != regs.rax)
+        {
+            return Err(invalid(
+                "native port input differs from its saved accumulator",
+            ));
+        }
+        if !self
+            .mmio_input
+            .vector_frontier_matches(&registers, regs.rflags, code, |index| {
+                self.profile.xsave.read_xmm(&self.fp, index)
+            })?
+        {
+            return Err(invalid(
+                "native vector MMIO input differs from its saved CPU boundary",
+            ));
         }
         if let Some(load) = self.mmio_input.string_load() {
             if !self.mmio_debug_complete

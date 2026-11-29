@@ -1,5 +1,6 @@
 //! Portable admission tests; these fixtures do not establish SDK execution.
 use super::*;
+use crate::backend::intel_hvf_io::guest_translation::{Paging, PhysicalMemory};
 use crate::backend::intel_hvf_xsave::{Component, Layout};
 
 #[test]
@@ -621,6 +622,7 @@ fn guest_xcr0_and_public_projection_are_admitted_together() {
 #[test]
 fn pending_input_and_retained_failure_require_the_exported_request() {
     let mut saved = context();
+    let rax = saved.public.regs.rax;
     saved
         .port_input
         .begin(port_io::PendingInput {
@@ -629,7 +631,7 @@ fn pending_input_and_retained_failure_require_the_exported_request() {
                 size: 1,
                 direction: port_io::Direction::In,
             },
-            original_rax: 0x1234,
+            original_rax: rax,
             length: 3,
         })
         .unwrap();
@@ -639,6 +641,14 @@ fn pending_input_and_retained_failure_require_the_exported_request() {
         size: 1,
     });
     saved.validate().unwrap();
+    let reg = saved
+        .registers
+        .iter_mut()
+        .find(|reg| reg.id == R::HV_X86_RAX as u32)
+        .unwrap();
+    reg.value ^= 1 << 32;
+    refresh(&mut saved);
+    let rejected_before_completion = saved.validate().is_err();
     saved
         .port_input
         .hold_failure(&[0xa5], "post-reply SDK failure".into());
@@ -656,6 +666,10 @@ fn pending_input_and_retained_failure_require_the_exported_request() {
         size: 1,
     });
     assert!(saved.validate().is_err());
+    assert!(
+        rejected_before_completion,
+        "port input must retain the stopped accumulator"
+    );
 }
 
 #[test]
@@ -1146,30 +1160,24 @@ fn pending_native_request_preserves_cmpxchg16b_and_rejects_wrong_widths() {
     }
 }
 
-#[test]
-fn pending_scalar_mmio_operations_require_original_cpu_boundary() {
-    use crate::backend::intel_hvf_io::guest_translation::{Paging, PhysicalMemory};
-
-    struct Code<'a>(&'a [u8]);
-    impl PhysicalMemory for Code<'_> {
-        fn contains_ram(&self, address: u64, length: usize) -> bool {
-            address < self.0.len() as u64 && length <= self.0.len() - address as usize
-        }
-
-        fn read_physical(
-            &mut self,
-            address: u64,
-            data: &mut [u8],
-        ) -> std::result::Result<(), String> {
-            if !self.contains_ram(address, data.len()) {
-                return Err("address is outside instruction RAM".into());
-            }
-            let start = address as usize;
-            data.copy_from_slice(&self.0[start..start + data.len()]);
-            Ok(())
-        }
+struct Code<'a>(&'a [u8]);
+impl PhysicalMemory for Code<'_> {
+    fn contains_ram(&self, address: u64, length: usize) -> bool {
+        address < self.0.len() as u64 && length <= self.0.len() - address as usize
     }
 
+    fn read_physical(&mut self, address: u64, data: &mut [u8]) -> std::result::Result<(), String> {
+        if !self.contains_ram(address, data.len()) {
+            return Err("address is outside instruction RAM".into());
+        }
+        let start = address as usize;
+        data.copy_from_slice(&self.0[start..start + data.len()]);
+        Ok(())
+    }
+}
+
+#[test]
+fn pending_scalar_mmio_operations_require_original_cpu_boundary() {
     const DEVICE: u64 = 0x8000;
     const FLAGS: u64 = 0x8d7;
     const RAX: u64 = 0x0044_3355_1122_8899;
@@ -1315,4 +1323,155 @@ fn pending_scalar_mmio_operations_require_original_cpu_boundary() {
         assert!(decoded.mmio_input.ready().is_err());
     }
     assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
+fn pending_vector_inputs_require_the_saved_cpu_boundary() {
+    const DEVICE: u64 = 0x8000;
+    const RAX: u64 = 0x0044_3355_1122_8899;
+    const RDX: u64 = 0x1234_5678_ffff_ffff;
+    const FLAGS: u64 = 0x8d7;
+    const XMM1: [u8; 16] = [0x7d; 16];
+    let planner = mmio::Context {
+        registers: [RAX, 0, RDX, 0, 0, 0, 0, DEVICE, 0, 0, 0, 0, 0, 0, 0, 0],
+        segments: [0; 6],
+        code_bits: 32,
+        rip: 0,
+        rflags: FLAGS,
+        paging: Paging {
+            cr0: 1,
+            cr3: 0,
+            cr4: 0,
+            efer: 0,
+            pdpte: [0; 4],
+            physical_bits: 48,
+        },
+        bit_count: mmio::BitCountDecoding::default(),
+    };
+    let exit = mmio::ExitRecord {
+        qualification: 0x181,
+        linear: DEVICE,
+        physical: DEVICE,
+        vectoring_information: 0,
+    };
+    let mut mismatches = Vec::new();
+    for (name, bytes, register, changed_vector) in [
+        ("MOVHPS", &[0x0f, 0x16, 0x0f][..], None, true),
+        ("PADDB", &[0x66, 0x0f, 0xfc, 0x0f][..], None, true),
+        (
+            "PTEST",
+            &[0x66, 0x0f, 0x38, 0x17, 0x0f][..],
+            Some(R::HV_X86_RFLAGS),
+            false,
+        ),
+        (
+            "PCMPESTRI",
+            &[0x66, 0x0f, 0x3a, 0x61, 0x0f, 0][..],
+            Some(R::HV_X86_RDX),
+            false,
+        ),
+        (
+            "PCMPISTRI",
+            &[0x66, 0x0f, 0x3a, 0x63, 0x0f, 0][..],
+            Some(R::HV_X86_RFLAGS),
+            false,
+        ),
+    ] {
+        let plan = mmio::prepare(&planner, &mut Code(bytes), exit).unwrap();
+        let mut saved = context();
+        saved.mmio_debug_complete = true;
+        saved.fp = saved
+            .profile
+            .xsave
+            .overlay_xmm(&saved.fp, 1, XMM1, false)
+            .unwrap();
+        for (id, value) in [
+            (V::VMCS_GUEST_CR0, 1),
+            (V::VMCS_GUEST_CS_ACCESS_RIGHTS, 0x409b),
+        ] {
+            saved
+                .vmcs
+                .iter_mut()
+                .find(|field| field.id == id as u32)
+                .unwrap()
+                .value = value;
+        }
+        for (id, value) in [
+            (R::HV_X86_RAX, RAX),
+            (R::HV_X86_RDX, RDX),
+            (R::HV_X86_RDI, DEVICE),
+            (R::HV_X86_RFLAGS, FLAGS),
+        ] {
+            saved
+                .registers
+                .iter_mut()
+                .find(|field| field.id == id as u32)
+                .unwrap()
+                .value = value;
+        }
+        let mut left = [0; 32];
+        left[..16].copy_from_slice(&XMM1);
+        match plan.action {
+            mmio::Action::XmmLaneRead {
+                transfer,
+                source: 1,
+                zero_upper: false,
+            } => saved
+                .mmio_input
+                .begin_xmm_lane(transfer, transfer.lane.preserved().bytes(&XMM1), false)
+                .unwrap(),
+            mmio::Action::VectorLogic { input, source: 1 } => {
+                saved.mmio_input.begin_vector_logic(input, left).unwrap();
+            }
+            mmio::Action::VectorBitTest { input, source: 1 } => {
+                saved.mmio_input.begin_vector_bit_test(input, left).unwrap();
+            }
+            mmio::Action::PackedString { input, source: 1 } => {
+                saved.mmio_input.begin_packed_string(input, XMM1).unwrap();
+            }
+            _ => panic!("{name}: expected native vector input"),
+        }
+        let (size, operation) = saved.mmio_input.descriptor().unwrap();
+        assert!(operation.is_none());
+        saved.request =
+            Some(Packet::from_exit(&VcpuExit::MmioRead { addr: DEVICE, size }).unwrap());
+        refresh(&mut saved);
+        let encoded = saved.encode().unwrap();
+        assert_eq!(
+            Context::decode(&encoded).unwrap().encode().unwrap(),
+            encoded
+        );
+        if changed_vector {
+            saved.fp = saved
+                .profile
+                .xsave
+                .overlay_xmm(&saved.fp, 1, [0x9a; 16], false)
+                .unwrap();
+        }
+        if let Some(id) = register {
+            saved
+                .registers
+                .iter_mut()
+                .find(|field| field.id == id as u32)
+                .unwrap()
+                .value ^= 1;
+        }
+        refresh(&mut saved);
+        if saved.validate().is_ok() {
+            mismatches.push(name);
+        }
+        // An SDK error during completion may follow an actual register write.
+        saved
+            .mmio_input
+            .hold_failure(&[0; 16][..usize::from(size)], "terminal completion".into());
+        let terminal = saved.encode().unwrap();
+        assert_eq!(
+            Context::decode(&terminal).unwrap().encode().unwrap(),
+            terminal
+        );
+    }
+    assert!(
+        mismatches.is_empty(),
+        "admitted mismatched inputs: {mismatches:?}"
+    );
 }

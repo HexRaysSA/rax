@@ -16,6 +16,14 @@ pub(crate) struct Input {
 }
 
 impl Input {
+    pub(super) fn matches_cpu(&self, rax: u64, rdx: u64, rflags: u64, code: u32) -> bool {
+        self.flags == rflags
+            && self.explicit_lengths.is_none_or(|lengths| {
+                lengths == [i64::from(rax as i32), i64::from(rdx as i32)]
+                    || (code == 64 && lengths == [rax as i64, rdx as i64])
+            })
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if !(6..=15).contains(&self.length) || self.encoding == Encoding::Vex256 {
             return Err("invalid HVF MMIO packed-string descriptor".into());

@@ -201544,6 +201544,17 @@
       "scope": "The enclosing PE checks WFI and WFE controls after the A32/T32 predicate and wakeup. A trap retains the preferred return PC, the instruction size and the saved Thumb IT state. Pure A32 board-level wait-control coverage remains open.",
       "qualification": "docs/development/a32-fp-controls.md#mixed-width-wfi-and-wfe-control-routing",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-stopped-vector-port-input-consistency-2026-11-29",
+      "findings": [
+        "C-HVF",
+        "C-STATE"
+      ],
+      "status": "qualified_portable_intel_context_scope_full_finding_open",
+      "scope": "Native Intel checkpoints validate the pending IN accumulator, the saved XMM merge portion for legacy lane loads and packed operations, and the saved flags and explicit lengths where the vector continuation consumes them. Partial completion with a terminal SDK error remains encodable and replay stays fenced. Physical Intel macOS coverage is open.",
+      "qualification": "docs/development/hvf-mmio-xmm.md#stopped-vector-and-port-input-consistency",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

@@ -1220,7 +1220,9 @@ impl InputState {
         }
         match &self.pending {
             Some(Pending::Read(input)) => {
-                input.destination.has_original(registers, code, input.original)
+                input
+                    .destination
+                    .has_original(registers, code, input.original)
             }
             Some(Pending::AluRead(input)) if !input.is_string_scan() => {
                 input.matches_scalar_frontier(registers, rflags, code, protected_mode)
@@ -1229,6 +1231,36 @@ impl InputState {
             Some(Pending::Rmw(input)) => input.matches_cpu(registers, rflags, code),
             _ => true,
         }
+    }
+
+    pub(crate) fn vector_frontier_matches<E>(
+        &self,
+        registers: &[u64; 16],
+        rflags: u64,
+        code: u32,
+        mut read_xmm: impl FnMut(u8) -> Result<[u8; 16], E>,
+    ) -> Result<bool, E> {
+        if self.failure.is_some() {
+            return Ok(true);
+        }
+        // Only legacy merge forms retain an unambiguous source index.
+        Ok(match &self.pending {
+            Some(Pending::XmmLane {
+                transfer,
+                preserved,
+                zero_upper: false,
+            }) => transfer.lane.preserved().bytes(&read_xmm(transfer.index)?) == *preserved,
+            Some(Pending::VectorLogic { input, left })
+                if input.encoding == vector_logic::Encoding::Legacy =>
+            {
+                left[..16] == read_xmm(input.index)?
+            }
+            Some(Pending::VectorBitTest { input, .. }) => input.flags == rflags,
+            Some(Pending::PackedString { input, .. }) => {
+                input.matches_cpu(registers[0], registers[2], rflags, code)
+            }
+            _ => true,
+        })
     }
 
     pub(crate) fn validate_checkpoint(&self) -> Result<(), String> {

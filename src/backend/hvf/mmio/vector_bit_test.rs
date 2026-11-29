@@ -15,7 +15,7 @@ pub(crate) struct Input {
     pub(crate) encoding: Encoding,
     pub(crate) length: u64,
     compared: ComparedBits,
-    flags: u64,
+    pub(super) flags: u64,
 }
 
 impl Input {

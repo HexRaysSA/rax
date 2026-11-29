@@ -2358,3 +2358,18 @@ entitlement. The observation stream SHA-256 is
 Bare-metal Intel execution and the remaining MMIO, interrupt and
 checkpoint coverage are open.
 [Hosted Intel run 46201703481](https://github.com/HexRaysSA/rax/actions/runs/46201703481)
+
+### Stopped vector and port input consistency
+
+The Intel owner now checks each saved scalar port input against RAX. It also
+checks the preserved lane for legacy XMM merge loads, the saved destination
+source for legacy packed operations, and the flags captured by PTEST and
+PCMPxSTRx. Explicit-length string comparisons verify the captured EAX/EDX or
+RAX/RDX length pair. A terminal SDK error may occur after a register update, so
+those records retain their failed transaction and suppress replay.
+
+The predecessor admitted inconsistent MOVHPS, PADDB, PTEST, PCMPESTRI and
+PCMPISTRI records. The portable Intel checkpoint and XSAVE test selectors passed
+46 tests. The matching controls restored byte for byte, and each
+terminal completion still retained its failure. Hosted and bare-metal
+qualification of this specific change remains open.
