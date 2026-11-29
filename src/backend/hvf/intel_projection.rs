@@ -15,6 +15,16 @@ fn vmcs_read(host: &impl Read, field: hv_vmx_vmcs_field_t) -> Result<u64> {
     host.vmcs(field as u32)
 }
 
+fn guest_control(
+    host: &impl Read,
+    backing: hv_vmx_vmcs_field_t,
+    mask: hv_vmx_vmcs_field_t,
+    shadow: hv_vmx_vmcs_field_t,
+) -> Result<u64> {
+    let mask = vmcs_read(host, mask)?;
+    Ok((vmcs_read(host, backing)? & !mask) | (vmcs_read(host, shadow)? & mask))
+}
+
 /// Read general-purpose registers from HVF vCPU.
 pub(crate) fn registers(host: &impl Read) -> Result<Registers> {
     use hv_x86_reg_t::*;
@@ -139,9 +149,19 @@ pub(crate) fn systems(host: &impl Read) -> Result<SystemRegisters> {
     };
 
     // Control registers
-    let cr0 = vmcs_read(host, VMCS_GUEST_CR0)?;
+    let cr0 = guest_control(
+        host,
+        VMCS_GUEST_CR0,
+        VMCS_CTRL_CR0_MASK,
+        VMCS_CTRL_CR0_SHADOW,
+    )?;
     let cr3 = vmcs_read(host, VMCS_GUEST_CR3)?;
-    let cr4 = vmcs_read(host, VMCS_GUEST_CR4)?;
+    let cr4 = guest_control(
+        host,
+        VMCS_GUEST_CR4,
+        VMCS_CTRL_CR4_MASK,
+        VMCS_CTRL_CR4_SHADOW,
+    )?;
     let cr2 = read_register(host, HV_X86_CR2)?;
 
     // EFER is accessible via VMCS

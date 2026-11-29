@@ -427,6 +427,9 @@ fn refresh(context: &mut Context) {
     context.emulator = emulator;
 }
 
+#[path = "intel_control_projection_tests.rs"]
+mod control_projection;
+
 #[test]
 fn bounded_cpu_codec_rejects_every_truncation_and_trailing_byte() {
     let saved = context();

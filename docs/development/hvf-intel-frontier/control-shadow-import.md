@@ -48,3 +48,32 @@ The later actual RAX run passes 118 native cases and then fails its first privat
 PAT checkpoint because the SDK has changed the producer's control-register
 masks. The [mask-policy record](control-mask-policy.md) retains that separate
 failure and the constructor correction. It does not qualify a full native run.
+
+## Guest-visible control-register readback
+
+The Intel SDM, combined revision 086, volume 3C, §26.6.6 specifies that
+guest CR0/CR4 reads take masked bits from the VMCS read shadow and unmasked
+bits from the backing register. RAX applies `(backing & !mask) | (shadow &
+mask)` in both the live state API and new public checkpoint projections.
+This costs constant time and space per vCPU. The private checkpoint continues
+to save and restore the full VMCS bank. Pending instruction admission uses
+the backing controls that governed execution at the exit.
+
+The wire layout is shared with prior producers. Admission reconstructs both
+complete public CR0/CR4 pairs from the saved VMCS bank and accepts an exact
+match to either the guest-visible pair or the historical backing pair. The
+rest of the public and emulator records must also match. A restored historical
+checkpoint reports guest-visible values on the next live read or capture.
+Older readers can reject new checkpoints when the two pairs differ.
+
+| Assumption | Dependent result | Falsification probe |
+|---|---|---|
+| The SDK exposes the read shadow and mask applied to guest reads | Live and saved CR0/CR4 | Compare both projected registers directly with guest `MOV` reads across a pending port output and fresh native restore. |
+| Raw VMCS controls govern the saved instruction boundary | Pending vector I/O admission | Set CR4.OSXSAVE on only one side of the mask in each direction. Require admission to follow the backing register. |
+| Earlier producers exported the full backing pair | Historical checkpoint compatibility | Reproduce the historical wire record, admit it against its exact public state, and reject a pair mixing distinctly different raw and guest-visible values. |
+
+The earlier hosted SDK probe observed guest CR0.NE clear with the backing bit
+set. The raw register bank still determines execution behavior. Emulation
+of guest writes to masked control bits and legacy x87 IRQ13 delivery remain
+high-impact limits. Physical Intel validation remains open.
+[SDK probe and raw observations](../hvf-intel-sdk/README.md)

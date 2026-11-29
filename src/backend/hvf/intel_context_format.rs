@@ -508,21 +508,22 @@ impl Context {
                 "invalid priority, APIC base or TSC auxiliary state",
             ));
         }
+        let cr0 = self.vmcs(V::VMCS_GUEST_CR0 as u32)?;
+        let cr4 = self.vmcs(V::VMCS_GUEST_CR4 as u32)?;
         let xcr0 = self.register(R::HV_X86_XCR0 as u32)?;
         if xcr0 & !7 != 0 || xcr0 & 1 == 0 || (xcr0 & 4 != 0 && xcr0 & 2 == 0) {
             return Err(invalid("XCR0 differs from the advertised guest profile"));
         }
         let ymm_io = matches!(self.request, Some(Packet::YmmRead { .. }))
             || matches!(self.output, Some((Packet::YmmWrite { .. }, _)));
-        if ymm_io && (!self.mmio_debug_complete || !mmio::ymm_enabled(self.public.sregs.cr4, xcr0))
-        {
+        if ymm_io && (!self.mmio_debug_complete || !mmio::ymm_enabled(cr4, xcr0)) {
             return Err(invalid(
                 "saved YMM access lacks AVX state or native MMIO provenance",
             ));
         }
         if let Some(encoding) = self.mmio_input.captured_vector_encoding()
             && (!self.mmio_debug_complete
-                || (encoding.needs_avx() && !mmio::ymm_enabled(self.public.sregs.cr4, xcr0)))
+                || (encoding.needs_avx() && !mmio::ymm_enabled(cr4, xcr0)))
         {
             return Err(invalid(
                 "saved vector input lacks native MMIO provenance or AVX state",
@@ -530,7 +531,7 @@ impl Context {
         }
         if self.mmio_input.pending_x87_control()
             && (!self.mmio_debug_complete
-                || !mmio::x87_enabled(self.vmcs(V::VMCS_GUEST_CR0 as u32)?)
+                || !mmio::x87_enabled(cr0)
                 || (self.mmio_input.failure().is_none()
                     && self.profile.xsave.read_x87_words(&self.fp)?.1 & 0x80 != 0))
         {
@@ -543,8 +544,8 @@ impl Context {
                 || mask != self.profile.xsave.mxcsr_mask
                 || !mmio::mxcsr_enabled(
                     vex,
-                    self.vmcs(V::VMCS_GUEST_CR0 as u32)?,
-                    self.vmcs(V::VMCS_GUEST_CR4 as u32)?,
+                    cr0,
+                    cr4,
                     xcr0,
                     self.register(R::HV_X86_RFLAGS as u32)?,
                 ))
@@ -625,7 +626,7 @@ impl Context {
             &registers,
             regs.rflags,
             code,
-            sregs.cr0 & 1 != 0,
+            cr0 & 1 != 0,
         ) {
             return Err(invalid(
                 "native scalar MMIO operation differs from its saved CPU boundary",
@@ -703,7 +704,12 @@ impl Context {
                 return Err(invalid("invalid native output continuation"));
             }
         }
-        let (public, emulator) = self.projection()?;
+        let (mut public, emulator) = self.projection()?;
+        if (self.public.sregs.cr0, self.public.sregs.cr4) == (cr0, cr4) {
+            // Historical checkpoints exported the complete backing pair.
+            public.sregs.cr0 = cr0;
+            public.sregs.cr4 = cr4;
+        }
         if encode_projection(&public, &emulator)?
             != encode_projection(&self.public, &self.emulator)?
         {

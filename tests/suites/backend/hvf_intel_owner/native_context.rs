@@ -73,6 +73,58 @@ fn capture(
     let boundary = vm.checkpoint_boundary().unwrap();
     cpu.capture_checkpoint_record(&boundary, None).unwrap()
 }
+
+#[test]
+fn control_register_shadows_project_through_fresh_native_owners() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (vm, memory) = fixture();
+    let cpu = vm
+        .create_vcpu(0, Arc::new(memory.memory().clone()))
+        .unwrap();
+    let bank = [
+        (0x6800, 0x8001_0033), // CR0 backing, NE set.
+        (0x6004, 0x8001_0013), // CR0 shadow, NE clear.
+        (0x6804, 0x2260),      // CR4 backing, MCE set.
+        (0x6006, 0x220),       // CR4 shadow, MCE clear.
+    ];
+    SDK.lock()
+        .unwrap()
+        .cpus
+        .get_mut(&0)
+        .unwrap()
+        .vmcs
+        .extend(bank);
+    let controls = |state: &CpuState| {
+        let CpuState::X86_64(state) = state else {
+            panic!("wrong architecture")
+        };
+        (state.sregs.cr0, state.sregs.cr4)
+    };
+    let expected = (0x8001_0013, 0x2220);
+    let live = controls(&cpu.get_state().unwrap());
+    let (saved, private) = capture(vm.as_ref(), cpu.as_ref());
+    assert_eq!((live, controls(&saved.state)), (expected, expected));
+    drop(cpu);
+    drop(vm);
+    drop(memory);
+
+    let (vm, memory) = fixture();
+    let mut cpu = vm
+        .create_vcpu(0, Arc::new(memory.memory().clone()))
+        .unwrap();
+    cpu.restore_checkpoint_context(&saved.state, &saved.emulator, private.as_ref())
+        .unwrap();
+    assert_eq!(controls(&cpu.get_state().unwrap()), expected);
+    let (recaptured, _) = capture(vm.as_ref(), cpu.as_ref());
+    assert_eq!(controls(&recaptured.state), expected);
+    let sdk = SDK.lock().unwrap();
+    for (field, expected) in bank {
+        assert_eq!(sdk.cpus[&0].vmcs[&field], expected, "VMCS field {field:#x}");
+    }
+}
+
 fn port_exit(read: bool) {
     let mut sdk = SDK.lock().unwrap();
     let native = sdk.cpus.values_mut().next().unwrap();

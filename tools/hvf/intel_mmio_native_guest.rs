@@ -32,6 +32,8 @@ mod broadcast;
 mod clmul;
 #[path = "intel_mmio_cmov.rs"]
 mod cmov;
+#[path = "intel_control_projection.rs"]
+mod control_projection;
 #[path = "intel_mmio_cmpxchg16b.rs"]
 mod cmpxchg16b;
 #[path = "intel_mmio_cmpxchg8b.rs"]
@@ -1604,6 +1606,12 @@ fn main() {
         let output =
             std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
         xmm_elements::run(&output);
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--control-projection")) {
+        let output =
+            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
+        control_projection::run(&output);
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vector-widening")) {
