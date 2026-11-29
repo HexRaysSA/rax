@@ -676,7 +676,7 @@ impl Context {
             let current = self.profile.xsave.read_mxcsr(&self.fp)?;
             if !self.mmio_debug_complete
                 || !mmio::mxcsr_enabled(
-                    input.target.encoding.needs_avx(),
+                    input.target.encoding().needs_avx(),
                     cr0,
                     cr4,
                     xcr0,

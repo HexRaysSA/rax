@@ -2664,3 +2664,36 @@ The shared F16C completion path also passed all 20 existing hosted cases
 at `cc377db35b8cc910293555471979a09fcc7efe15`. The observation stream
 matched the pre-refactor F16C run byte for byte.
 [Hosted Intel F16C run 46301716867](https://github.com/HexRaysSA/rax/actions/runs/46301716867)
+
+### Packed binary64 to signed dwords
+
+`CVTPD2DQ` and `CVTTPD2DQ` use the same deferred input and SIMD retirement
+path. The source width comes from the instruction encoding. The pending
+record keeps it independently of the destination width. The first three
+wire discriminants continue to decode historical packed binary32 records.
+
+| Encoding | Device transfer | Result in XMM | Upper YMM |
+| --- | --- | --- | --- |
+| SSE2 | 16 B, 16 B alignment | Two dwords in the low 8 B, high 8 B zeroed | Preserved |
+| VEX.128 | 16 B | Two dwords in the low 8 B, high 8 B zeroed | Zeroed |
+| VEX.256 | 32 B | Four dwords | Zeroed |
+
+The conversion rounds each finite source to an integer before checking the
+signed 32-bit range. For example, `2147483647.5` rounds to `2147483648`
+under round-to-nearest-even and raises invalid. Truncation yields
+`2147483647` and raises precision. Invalid lanes contribute the indefinite
+integer when masked. DAZ substitutes signed zero before conversion.
+Unmasked invalid suppresses the pack's precision stage. Completion takes
+O(n) time for n source lanes and uses a fixed 32 B result buffer.
+[Intel SDM Vol. 1 §§11.4.1.5, 11.5.3.2–3 and Vol. 2A CVTPD2DQ and CVTTPD2DQ](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+
+| Assumption | Impact | Falsification probe |
+| --- | --- | --- |
+| Source size and destination width are independent. | High | Issue both VEX lengths with upper-YMM and high-XMM sentinels. Require one exact-width device request and the expected 32 B register image. |
+| MXCSR controls both rounding and fault priority. | High | Mix NaN and fractional lanes, vary all rounding modes at both signed limits, and toggle DAZ with signed subnormal inputs. Compare status, exception vector, fault RIP and destination. |
+| Pending input carries the entire conversion boundary. | High | Replace the native CPU owner while the read is outstanding. Require the restored request with the same width before guest entry. Read back the original binary32 wire format as a compatibility check. |
+
+The predecessor rejected `F2 0F E6 07` before a device request. The
+`packed-double-i32` hosted profile exercises 134 RAM and MMIO comparisons,
+including 66 reconstructed-owner cases. EVEX and bare-metal Intel
+qualification remain open.

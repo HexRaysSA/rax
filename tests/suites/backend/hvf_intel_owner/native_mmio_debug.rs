@@ -315,7 +315,7 @@ fn packed_i32_pending_input_rebinds_xsave_and_precise_fault_delivery() {
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let input = [
+    let single_input = [
         0x3fc0_0000u32,
         0xbfc0_0000,
         0x7fc0_0000,
@@ -327,14 +327,28 @@ fn packed_i32_pending_input_rebinds_xsave_and_precise_fault_delivery() {
     ]
     .map(u32::to_le_bytes)
     .concat();
-    let result = [1i32, -2, i32::MIN, 0, 2_147_483_520, i32::MIN, i32::MIN, 3]
+    let single_result = [1i32, -2, i32::MIN, 0, 2_147_483_520, i32::MIN, i32::MIN, 3]
         .map(i32::to_le_bytes)
         .concat();
-    for (form, code, width) in [
-        (0, [0x66, 0x0f, 0x5b, 0x03], 16),
-        (1, [0xc5, 0xf9, 0x5b, 0x03], 16),
-        (2, [0xc5, 0xfd, 0x5b, 0x03], 32),
+    let double_input = [1.5f64, f64::NAN, 2_147_483_647.5, -2_147_483_648.5]
+        .map(f64::to_le_bytes)
+        .concat();
+    let double_result = [1i32, i32::MIN, i32::MAX, i32::MIN]
+        .map(i32::to_le_bytes)
+        .concat();
+    for (form, code, width, double) in [
+        (0, [0x66, 0x0f, 0x5b, 0x03], 16, false),
+        (1, [0xc5, 0xf9, 0x5b, 0x03], 16, false),
+        (2, [0xc5, 0xfd, 0x5b, 0x03], 32, false),
+        (0, [0xf2, 0x0f, 0xe6, 0x03], 16, true),
+        (1, [0xc5, 0xfb, 0xe6, 0x03], 16, true),
+        (1, [0xc5, 0xff, 0xe6, 0x03], 32, true),
     ] {
+        let (input, result) = if double {
+            (&double_input, &double_result)
+        } else {
+            (&single_input, &single_result)
+        };
         for (controls, fault, status) in [(0x3f80u32, 0u64, 0x21), (0x0f00, 19, 1)] {
             let (vm, _memory, mut cpu) = seeded(&code, 0x181, false);
             let mut expected = {
@@ -377,7 +391,9 @@ fn packed_i32_pending_input_rebinds_xsave_and_precise_fault_delivery() {
 
             expected[24..28].copy_from_slice(&(controls | status).to_le_bytes());
             if fault == 0 {
-                expected[160..176].copy_from_slice(&result[..16]);
+                let used = if double { usize::from(width) / 2 } else { 16 };
+                expected[160..176].fill(0);
+                expected[160..160 + used].copy_from_slice(&result[..used]);
                 match form {
                     1 => expected[576..592].fill(0),
                     2 => expected[576..592].copy_from_slice(&result[16..]),

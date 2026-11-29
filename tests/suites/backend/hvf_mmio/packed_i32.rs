@@ -19,6 +19,27 @@ const CVT: &[(Encoding, &[u8], &[u8])] = &[
     ),
 ];
 
+const CVT_DOUBLE: &[(Encoding, u8, &[u8], &[u8])] = &[
+    (
+        Encoding::Legacy,
+        16,
+        &[0xf2, 0x0f, 0xe6, 0x07],
+        &[0x66, 0x0f, 0xe6, 0x07],
+    ),
+    (
+        Encoding::Vex128,
+        16,
+        &[0xc5, 0xfb, 0xe6, 0x07],
+        &[0xc5, 0xf9, 0xe6, 0x07],
+    ),
+    (
+        Encoding::Vex128,
+        32,
+        &[0xc5, 0xff, 0xe6, 0x07],
+        &[0xc5, 0xfd, 0xe6, 0x07],
+    ),
+];
+
 #[test]
 fn planner_reads_the_packed_memory_operand() {
     for (bytes, size, offset) in [
@@ -28,6 +49,9 @@ fn planner_reads_the_packed_memory_operand() {
         (&[0xc5, 0xfa, 0x5b, 0x07], 16, 1),
         (&[0xc5, 0xfd, 0x5b, 0x07], 32, 1),
         (&[0xc4, 0xe1, 0xfe, 0x5b, 0x07], 32, 1), // VEX.W is ignored.
+        (&[0xf2, 0x44, 0x0f, 0xe6, 0x3f], 16, 0),
+        (&[0xc5, 0xfb, 0xe6, 0x07], 16, 1),
+        (&[0xc4, 0xe1, 0xfd, 0xe6, 0x07], 32, 1), // VEX.W is ignored.
     ] {
         let (mut context, mut ram, mut exit) = fixture(bytes);
         context.registers[7] += offset;
@@ -53,6 +77,10 @@ fn planner_rejects_wrong_access_forms() {
         &[0xc5, 0xf1, 0x5b, 0x07],             // Reserved VEX.vvvv.
         &[0x66, 0xc5, 0xf9, 0x5b, 0x07],       // Legacy prefix before VEX.
         &[0x62, 0xf1, 0x7d, 0x08, 0x5b, 0x07], // EVEX has a separate profile.
+        &[0xc5, 0xfd, 0xe6, 0xc7],             // Register source.
+        &[0xc5, 0xf7, 0xe6, 0x07],             // Reserved VEX.vvvv.
+        &[0xc5, 0xfe, 0xe6, 0x07],             // VCVTDQ2PD has different semantics.
+        &[0x62, 0xf1, 0xff, 0x28, 0xe6, 0x07], // EVEX has a separate profile.
     ] {
         let (context, mut ram, exit) = fixture(bytes);
         assert!(prepare(&context, &mut ram, exit).is_err(), "{bytes:02x?}");
@@ -63,6 +91,26 @@ fn planner_rejects_wrong_access_forms() {
     exit.physical += 1;
     let failure = prepare(&context, &mut ram, exit).unwrap_err();
     assert!(failure.contains("misaligned legacy"));
+}
+
+#[test]
+fn original_packed_single_target_wire_encoding_is_preserved() {
+    // The original target serialized as { index: u8, encoding: Encoding, truncate: bool }.
+    for &(encoding, cvt, truncate) in CVT {
+        for (code, truncates) in [(cvt, false), (truncate, true)] {
+            let (context, mut ram, exit) = fixture(code);
+            let Action::PackedI32(target) = prepare(&context, &mut ram, exit).unwrap().action
+            else {
+                panic!("wrong action")
+            };
+            let old = rax::codec::serialize(&(0u8, encoding, truncates)).unwrap();
+            assert_eq!(rax::codec::serialize(&target).unwrap(), old);
+            let historical: mmio::packed_i32::Target =
+                rax::codec::deserialize_strict(&old).unwrap();
+            assert_eq!(historical.memory_size(), encoding.size());
+            assert_eq!(historical.encoding(), encoding);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -206,6 +254,68 @@ fn resumed_conversions_observe_rounding_daz_boundaries_and_sticky_status() {
                     assert_eq!(csr, base | if size == 32 { 0x21 } else { 0x20 });
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn resumed_double_conversions_round_before_range_check_and_target_xmm() {
+    let limit = 2_147_483_648.0f64;
+    let near_limit = [limit - 0.5, -limit - 0.5, 3.5, -4.5];
+    let expected = [
+        [i32::MIN, i32::MIN, 4, -4],
+        [i32::MAX, i32::MIN, 3, -5],
+        [i32::MIN, i32::MIN, 4, -4],
+        [i32::MAX, i32::MIN, 3, -4],
+    ];
+    let bytes = near_limit.map(f64::to_le_bytes).concat();
+    for &(encoding, width, cvt, truncate) in CVT_DOUBLE {
+        for (code, truncates) in [(cvt, false), (truncate, true)] {
+            for round in 0..4 {
+                let controls = 0x1f84 | ((round as u32) << 13);
+                let mut state = restore(&pending(code, controls, true));
+                assert_eq!(state.descriptor(), Some((width, None)));
+                let mut host = Host::default();
+                state.complete(&mut host, &bytes[..usize::from(width)]);
+                state.ready().unwrap();
+                let mode = if truncates { 3 } else { round };
+                let (vector, csr) = host.update.unwrap();
+                let vector = vector.unwrap();
+                let lanes = usize::from(width) / 8;
+                let mut result = [0i32; 8];
+                result[..lanes].copy_from_slice(&expected[mode][..lanes]);
+                assert_eq!(
+                    vector.value.as_slice(),
+                    result.map(i32::to_le_bytes).concat()
+                );
+                assert_eq!(vector.encoding, encoding);
+                assert_eq!(vector.index, 0);
+                assert_eq!(csr, controls | if mode == 3 { 0x20 } else { 0x21 });
+                assert_eq!(host.retired, Some(code.len() as u64));
+                assert_eq!(host.breakpoint_causes, DEBUG_CAUSES);
+                assert_eq!(host.fault, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn tiny_double_lanes_obey_daz_without_raising_denormal_status() {
+    let bytes = [1u64, (1 << 63) | 1].map(u64::to_le_bytes).concat();
+    for (mode, expected) in [(1, [0i32, -1]), (2, [1, 0])] {
+        for daz in [false, true] {
+            let controls = 0x1f80 | (mode << 13) | (u32::from(daz) << 6);
+            let mut state = restore(&pending(CVT_DOUBLE[0].2, controls, true));
+            let mut host = Host::default();
+            state.complete(&mut host, &bytes);
+            state.ready().unwrap();
+            let (vector, csr) = host.update.unwrap();
+            let output = if daz { [0, 0] } else { expected };
+            assert_eq!(
+                &vector.unwrap().value[..8],
+                output.map(i32::to_le_bytes).concat()
+            );
+            assert_eq!(csr, controls | (u32::from(!daz) << 5));
         }
     }
 }

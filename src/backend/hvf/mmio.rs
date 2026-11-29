@@ -390,7 +390,7 @@ impl Action {
             Action::MxcsrWrite { .. } => (MXCSR_BYTES, true),
             Action::F16cRead(target) => (target.memory_size(), false),
             Action::F16cWrite(store) => (store.source.memory_size(), true),
-            Action::PackedI32(target) => (target.encoding.size(), false),
+            Action::PackedI32(target) => (target.memory_size(), false),
             Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
             Action::Rmw(input) => (input.size, true),
             Action::XmmRead { input, .. } => (input.size, false),
@@ -1258,7 +1258,7 @@ impl InputState {
             Pending::Mxcsr(_) => (MXCSR_BYTES, None),
             Pending::X87Control { .. } => (X87_WORD_BYTES, None),
             Pending::F16c(input) => (input.target.memory_size(), None),
-            Pending::PackedI32(input) => (input.target.encoding.size(), None),
+            Pending::PackedI32(input) => (input.target.memory_size(), None),
         })
     }
     pub(crate) fn scalar_frontier_matches(

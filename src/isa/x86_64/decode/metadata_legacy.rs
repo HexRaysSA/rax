@@ -337,6 +337,7 @@ pub(super) fn decode_0f(
         | 0x7e
         | 0x7f
         | 0xd6
+        | 0xe6
         | 0xe7
             if !ctx.has_rex2() =>
         {
@@ -352,7 +353,9 @@ pub(super) fn decode_0f(
                 (0x2b, _, None) | (0xe7, true, None) => (false, 16, true),
                 (0x10 | 0x11, false, Some(0xf3)) => (op == 0x10, 4, true),
                 (0x10 | 0x11, false, Some(0xf2)) => (op == 0x10, 8, true),
-                (0x5b, true, None) | (0x5b, false, Some(0xf3)) => (true, 16, true),
+                (0x5b | 0xe6, true, None)
+                | (0x5b, false, Some(0xf3))
+                | (0xe6, false, Some(0xf2)) => (true, 16, true),
                 (0x6e | 0x7e, true, None) => (op == 0x6e, if ctx.rex_w() { 8 } else { 4 }, false),
                 (0x7e, false, Some(0xf3)) => (true, 8, true),
                 (0xd6, true, None) => (false, 8, true),
@@ -413,6 +416,8 @@ pub(super) fn decode_0f(
                 (0x2b, 16, true) => "movntpd",
                 (0x5b, 16, true) => "cvtps2dq",
                 (0x5b, 16, false) => "cvttps2dq",
+                (0xe6, 16, false) => "cvtpd2dq",
+                (0xe6, 16, true) => "cvttpd2dq",
                 (0xe7, 16, true) => "movntdq",
                 (_, 16, true) => "movdqa",
                 (_, 16, false) => "movdqu",

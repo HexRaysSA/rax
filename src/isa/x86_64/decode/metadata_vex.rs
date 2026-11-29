@@ -316,6 +316,7 @@ pub(super) fn decode_xmm_transfer(
         (0 | 1, 0x12 | 0x13 | 0x16 | 0x17) => (opcode & 1 == 0, 8, true),
         (0 | 1, 0x2b) | (1, 0xe7) => (false, 16, true),
         (1 | 2, 0x5b) => (true, 16, true), // Packed binary32 to signed dwords, WIG.
+        (1 | 3, 0xe6) => (true, 16, true), // Packed binary64 to signed dwords, WIG.
         (2, 0x10 | 0x11) => (opcode == 0x10, 4, true),
         (3, 0x10 | 0x11) => (opcode == 0x10, 8, true),
         (1 | 2, 0x6f | 0x7f) => (opcode == 0x6f, 16, true),
@@ -388,10 +389,15 @@ pub(super) fn decode_xmm_transfer(
         rm.width_bits = rm_width;
         rm.reg = format!("{rm_bank}{}", raw_rm | ctx.any_rex_b());
     }
+    let (destination_bank, destination_width) = if map == 1 && opcode == 0xe6 {
+        ("xmm", 128)
+    } else {
+        (bank, register_width)
+    };
     let vector = Operand {
         kind: OperandKind::Register,
-        reg: format!("{bank}{}", group | ctx.any_rex_r()),
-        width_bits: register_width,
+        reg: format!("{destination_bank}{}", group | ctx.any_rex_r()),
+        width_bits: destination_width,
         read: !load || bit_test.is_some(),
         write: load && bit_test.is_none(),
         ..Operand::default()
@@ -450,6 +456,8 @@ pub(super) fn decode_xmm_transfer(
         (0xe7, 16 | 32, 1) => "vmovntdq",
         (0x5b, 16 | 32, 1) => "vcvtps2dq",
         (0x5b, 16 | 32, 2) => "vcvttps2dq",
+        (0xe6, 16 | 32, 3) => "vcvtpd2dq",
+        (0xe6, 16 | 32, 1) => "vcvttpd2dq",
         (_, 16 | 32, 1) => "vmovdqa",
         (_, 16 | 32, _) => "vmovdqu",
         (_, 8, _) => "vmovq",

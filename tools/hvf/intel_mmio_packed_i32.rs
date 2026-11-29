@@ -24,6 +24,7 @@ struct Observation {
 
 fn observe(
     transfer: &[u8],
+    bytes: &[u8],
     size: u8,
     offset: u64,
     profile: Profile,
@@ -32,20 +33,9 @@ fn observe(
 ) -> Observation {
     let code = [&[0x0f, 0xae, 0x16][..], transfer, &[0x0f, 0xae, 0x1e]].concat();
     let memory = guest_memory(&code);
-    let inputs = [
-        0x3fc0_0000u32,
-        0x7fc0_0001,
-        0xc020_0000,
-        0x0000_0001,
-        0x8000_0001,
-        0xcf00_0000,
-        0x4f00_0000,
-        0x4020_0000,
-    ];
-    let bytes = inputs.map(u32::to_le_bytes).concat();
     memory
         .memory()
-        .write_slice(&bytes, GuestAddress(DATA + offset))
+        .write_slice(bytes, GuestAddress(DATA + offset))
         .unwrap();
     word(
         &memory,
@@ -167,13 +157,13 @@ fn record(
     .unwrap();
 }
 
-pub(super) fn run(output: &Path) {
+pub(super) fn run(output: &Path, double: bool) {
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(output)
         .unwrap();
-    let forms = [
+    let single_forms = [
         (
             "legacy",
             16,
@@ -196,6 +186,56 @@ pub(super) fn run(output: &Path) {
             [0xc5, 0xfe, 0x5b, 0x07],
         ),
     ];
+    let double_forms = [
+        (
+            "legacy",
+            16,
+            0,
+            [0xf2, 0x0f, 0xe6, 0x07],
+            [0x66, 0x0f, 0xe6, 0x07],
+        ),
+        (
+            "vex128",
+            16,
+            3,
+            [0xc5, 0xfb, 0xe6, 0x07],
+            [0xc5, 0xf9, 0xe6, 0x07],
+        ),
+        (
+            "vex256",
+            32,
+            3,
+            [0xc5, 0xff, 0xe6, 0x07],
+            [0xc5, 0xfd, 0xe6, 0x07],
+        ),
+    ];
+    let forms = if double { double_forms } else { single_forms };
+    let bytes = if double {
+        [
+            1.5,
+            f64::NAN,
+            f64::from_bits(1),
+            f64::from_bits((1 << 63) | 1),
+        ]
+        .map(f64::to_le_bytes)
+        .concat()
+    } else {
+        [
+            0x3fc0_0000u32,
+            0x7fc0_0001,
+            0xc020_0000,
+            1,
+            0x8000_0001,
+            0xcf00_0000,
+            0x4f00_0000,
+            0x4020_0000,
+        ]
+        .map(u32::to_le_bytes)
+        .concat()
+    };
+    let limits = [2_147_483_647.5, -2_147_483_648.5, 3.5, -4.5]
+        .map(f64::to_le_bytes)
+        .concat();
     let profiles = [
         Profile {
             controls: 0x1f80,
@@ -229,10 +269,20 @@ pub(super) fn run(output: &Path) {
     let mut case = 0;
     for (form, size, offset, rounded, truncated) in forms {
         for (truncate, code) in [(false, rounded), (true, truncated)] {
-            for profile in profiles {
-                let reference = observe(&code, size, offset, profile, false, false);
+            let cases = profiles
+                .into_iter()
+                .map(|profile| (bytes.as_slice(), profile))
+                .chain(
+                    profiles[..4]
+                        .iter()
+                        .copied()
+                        .filter(|_| double)
+                        .map(|profile| (limits.as_slice(), profile)),
+                );
+            for (operand, profile) in cases {
+                let reference = observe(&code, operand, size, offset, profile, false, false);
                 for cold in [false, true] {
-                    let actual = observe(&code, size, offset, profile, true, cold);
+                    let actual = observe(&code, operand, size, offset, profile, true, cold);
                     let controls = profile.controls;
                     assert_eq!(
                         actual, reference,
@@ -249,12 +299,12 @@ pub(super) fn run(output: &Path) {
             controls: 0x1f80,
             fault: 13,
         };
-        let ram = observe(&code, 16, 3, profile, false, false);
-        let device = observe(&code, 16, 3, profile, true, false);
+        let ram = observe(&code, &bytes, 16, 3, profile, false, false);
+        let device = observe(&code, &bytes, 16, 3, profile, true, false);
         assert_eq!(device, ram, "legacy unaligned {truncate}");
         record(&mut file, case, "legacy", truncate, profile, false, &device);
         case += 1;
     }
-    assert_eq!(case, 86);
+    assert_eq!(case, if double { 134 } else { 86 });
     println!("{{\"cases\":{case},\"failed\":0,\"guest_execution_performed\":true}}");
 }

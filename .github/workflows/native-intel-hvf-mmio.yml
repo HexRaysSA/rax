@@ -81,6 +81,7 @@ on:
           - mxcsr
           - f16c
           - packed-i32
+          - packed-double-i32
           - x87-control
           - entry-irq
           - irq-window

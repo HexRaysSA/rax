@@ -1322,7 +1322,7 @@ impl run_loop::ExitHandler for HvfCore {
         let fp_encoding = match &plan.action {
             mmio::Action::MxcsrRead { vex } | mmio::Action::MxcsrWrite { vex } => Some(*vex),
             mmio::Action::F16cRead(_) | mmio::Action::F16cWrite(_) => Some(true),
-            mmio::Action::PackedI32(target) => Some(target.encoding.needs_avx()),
+            mmio::Action::PackedI32(target) => Some(target.encoding().needs_avx()),
             _ => None,
         };
         let osxmmexcpt = if let Some(vex) = fp_encoding {
@@ -1481,7 +1481,7 @@ impl run_loop::ExitHandler for HvfCore {
                     .map_err(Error::Emulator)?;
                 Ok(VcpuExit::MmioRead {
                     addr: plan.physical,
-                    size: target.encoding.size(),
+                    size: target.memory_size(),
                 })
             }
             mmio::Action::Write(data) => self.begin_mmio_write(plan.physical, plan.length, data),

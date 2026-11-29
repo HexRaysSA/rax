@@ -1,4 +1,4 @@
-//! SSE2 and AVX packed binary32-to-signed-dword device reads.
+//! SSE2 and AVX packed floating-point-to-signed-dword device reads.
 
 use super::vector_logic::{Encoding, register};
 use super::{
@@ -13,14 +13,53 @@ const DAZ: u32 = 1 << 6;
 const INVALID_MASK: u32 = 1 << 7;
 const INDEFINITE: u32 = 0x8000_0000;
 
+// The first three discriminants match the original serialized Encoding field.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum Format {
+    SingleLegacy,
+    SingleVex128,
+    SingleVex256,
+    DoubleLegacy,
+    DoubleVex128,
+    DoubleVex256,
+}
+
+impl Format {
+    fn encoding(self) -> Encoding {
+        match self {
+            Self::SingleLegacy | Self::DoubleLegacy => Encoding::Legacy,
+            Self::SingleVex256 => Encoding::Vex256,
+            Self::SingleVex128 | Self::DoubleVex128 | Self::DoubleVex256 => Encoding::Vex128,
+        }
+    }
+
+    fn lane_size(self) -> usize {
+        match self {
+            Self::SingleLegacy | Self::SingleVex128 | Self::SingleVex256 => 4,
+            Self::DoubleLegacy | Self::DoubleVex128 | Self::DoubleVex256 => 8,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Target {
     index: u8,
-    pub(crate) encoding: Encoding,
+    format: Format,
     truncate: bool,
 }
 
 impl Target {
+    pub(crate) fn encoding(self) -> Encoding {
+        self.format.encoding()
+    }
+
+    pub(crate) fn memory_size(self) -> u8 {
+        match self.format {
+            Format::SingleVex256 | Format::DoubleVex256 => 32,
+            _ => 16,
+        }
+    }
+
     fn valid(self, code: u32) -> bool {
         self.index < if code == 64 { 16 } else { 8 }
     }
@@ -60,7 +99,7 @@ impl Input {
     }
 
     fn convert(&self, data: &[u8]) -> Result<([u8; 32], u32), String> {
-        if data.len() != usize::from(self.target.encoding.size()) {
+        if data.len() != usize::from(self.target.memory_size()) {
             return Err("packed i32 MMIO reply has the wrong width".into());
         }
         let round = if self.target.truncate {
@@ -70,12 +109,27 @@ impl Input {
         };
         let mut value = [0; 32];
         let mut status = 0;
-        for (single, dword) in data.chunks_exact(4).zip(value.chunks_exact_mut(4)) {
-            let (bits, flags) = convert_lane(
-                u32::from_le_bytes(single.try_into().unwrap()),
-                round,
-                self.mxcsr,
-            );
+        for (lane, dword) in data
+            .chunks_exact(self.target.format.lane_size())
+            .zip(value.chunks_exact_mut(4))
+        {
+            let (bits, flags) = if let Ok(single) = <[u8; 4]>::try_from(lane) {
+                let bits = u32::from_le_bytes(single);
+                convert_lane::<23, 127>(
+                    bits >> 31 != 0,
+                    u64::from(bits & 0x7fff_ffff),
+                    round,
+                    self.mxcsr,
+                )
+            } else {
+                let bits = u64::from_le_bytes(lane.try_into().unwrap());
+                convert_lane::<52, 1023>(
+                    bits >> 63 != 0,
+                    bits & 0x7fff_ffff_ffff_ffff,
+                    round,
+                    self.mxcsr,
+                )
+            };
             dword.copy_from_slice(&bits.to_le_bytes());
             status |= flags;
         }
@@ -92,7 +146,7 @@ impl Input {
         Ok(Effect::SimdFp {
             vector: fault.is_none().then_some(SimdFpWrite {
                 index: self.target.index,
-                encoding: self.target.encoding,
+                encoding: self.target.encoding(),
                 value,
             }),
             mxcsr: self.mxcsr | status,
@@ -103,24 +157,28 @@ impl Input {
     }
 }
 
-fn convert_lane(bits: u32, round: u32, mxcsr: u32) -> (u32, u32) {
-    let negative = bits >> 31 != 0;
-    let absolute = bits & 0x7fff_ffff;
-    if absolute >= 0x4f00_0000 {
-        // Above this boundary the only signed dword representable in binary32 is -2^31 itself.
-        return (INDEFINITE, u32::from(bits != 0xcf00_0000) * INVALID);
+fn convert_lane<const FRACTION_BITS: u32, const EXPONENT_BIAS: u32>(
+    negative: bool,
+    absolute: u64,
+    round: u32,
+    mxcsr: u32,
+) -> (u32, u32) {
+    let exponent = (absolute >> FRACTION_BITS) as u32;
+    if exponent > EXPONENT_BIAS + 31 {
+        // Values of magnitude at least 2^32, infinity, and NaN are invalid in every mode.
+        return (INDEFINITE, INVALID);
     }
-    let exponent = absolute >> 23;
     if exponent == 0 && (absolute == 0 || mxcsr & DAZ != 0) {
         return (0, 0);
     }
-    let fraction = absolute & 0x007f_ffff;
-    let significand = fraction | (u32::from(exponent != 0) << 23);
-    let (magnitude, status) = if exponent >= 150 {
-        (significand << (exponent - 150), 0)
+    let fraction = absolute & ((1 << FRACTION_BITS) - 1);
+    let significand = fraction | (u64::from(exponent != 0) << FRACTION_BITS);
+    let integral_scale = EXPONENT_BIAS + FRACTION_BITS;
+    let (magnitude, status) = if exponent >= integral_scale {
+        (significand << (exponent - integral_scale), 0)
     } else {
-        // The 24-bit significand is strictly below half for shifts of 25 or more.
-        let shift = (150 - exponent).min(25);
+        // For larger shifts every nonzero significand is strictly between zero and half.
+        let shift = (integral_scale - exponent).min(FRACTION_BITS + 2);
         let base = significand >> shift;
         let remainder = significand & ((1 << shift) - 1);
         let half = 1 << (shift - 1);
@@ -132,10 +190,15 @@ fn convert_lane(bits: u32, round: u32, mxcsr: u32) -> (u32, u32) {
                 _ => false,
             };
         (
-            base + u32::from(increment),
+            base + u64::from(increment),
             u32::from(remainder != 0) * PRECISION,
         )
     };
+    // Close binary64 values can round back into range. Invalid lanes do not raise precision.
+    if magnitude > i32::MAX as u64 + u64::from(negative) {
+        return (INDEFINITE, INVALID);
+    }
+    let magnitude = magnitude as u32;
     let result = if negative {
         magnitude.wrapping_neg()
     } else {
@@ -151,30 +214,35 @@ pub(super) fn prepare<M: PhysicalMemory>(
     instruction: &Instruction,
     read: bool,
 ) -> Result<Option<Plan>, String> {
-    let (vex, truncate) = match instruction.mnemonic.as_str() {
-        "cvtps2dq" => (false, false),
-        "cvttps2dq" => (false, true),
-        "vcvtps2dq" => (true, false),
-        "vcvttps2dq" => (true, true),
+    let (double, vex, truncate) = match instruction.mnemonic.as_str() {
+        "cvtps2dq" => (false, false, false),
+        "cvttps2dq" => (false, false, true),
+        "vcvtps2dq" => (false, true, false),
+        "vcvttps2dq" => (false, true, true),
+        "cvtpd2dq" => (true, false, false),
+        "cvttpd2dq" => (true, false, true),
+        "vcvtpd2dq" => (true, true, false),
+        "vcvttpd2dq" => (true, true, true),
         _ => return Ok(None),
     };
     let [destination, source] = instruction.operands.as_slice() else {
         return Err("wrong operands for packed i32 MMIO".into());
     };
-    let encoding = if !vex {
-        Encoding::Legacy
-    } else if destination.width_bits == 256 {
-        Encoding::Vex256
-    } else {
-        Encoding::Vex128
+    let format = match (double, vex, source.width_bits) {
+        (false, false, 128) => Format::SingleLegacy,
+        (false, true, 128) => Format::SingleVex128,
+        (false, true, 256) => Format::SingleVex256,
+        (true, false, 128) => Format::DoubleLegacy,
+        (true, true, 128) => Format::DoubleVex128,
+        (true, true, 256) => Format::DoubleVex256,
+        _ => return Err("invalid packed i32 source width".into()),
     };
-    let size = encoding.size();
-    let width = u32::from(size) * 8;
+    let width = u32::from(format.encoding().size()) * 8;
     let index =
         register(destination, width, false, true).ok_or("invalid packed i32 destination")?;
     let target = Target {
         index,
-        encoding,
+        format,
         truncate,
     };
     if !read
@@ -182,7 +250,6 @@ pub(super) fn prepare<M: PhysicalMemory>(
         || !instruction.operands_complete
         || instruction.flow != Flow::Next
         || source.kind != OperandKind::Memory
-        || source.width_bits != width
         || !source.read
         || source.write
         || source.conditional
@@ -192,7 +259,7 @@ pub(super) fn prepare<M: PhysicalMemory>(
     if !vex && record.linear & 15 != 0 {
         return Err("misaligned legacy packed i32 MMIO input".into());
     }
-    validate_memory(context, memory, record, source, size)?;
+    validate_memory(context, memory, record, source, target.memory_size())?;
     Ok(Some(Plan {
         physical: record.physical,
         linear: record.linear,
