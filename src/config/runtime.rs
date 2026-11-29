@@ -415,6 +415,7 @@ impl VmConfig {
                 "checkpoint architecture does not match target machine".to_string(),
             ));
         }
+        base.config.validate_aarch32_isa(self.aarch32_isa)?;
         // validate_inner already checked overflow and the supported byte limit.
         let allocated =
             crate::vm::memory::align_up(self.memory.bytes(), crate::vm::memory::PAGE_SIZE);
@@ -631,6 +632,18 @@ pub struct CheckpointConfig {
     pub pci_devices: bool,
     #[serde(default)]
     pub storage: StorageConfig,
+}
+
+impl CheckpointConfig {
+    pub(crate) fn validate_aarch32_isa(&self, target: Aarch32Isa) -> Result<()> {
+        if self.arch == ArchKind::Armv7a && self.aarch32_isa != target {
+            return Err(Error::InvalidConfig(format!(
+                "checkpoint AArch32 ISA {:?} differs from target {:?}",
+                self.aarch32_isa, target
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn validate_clock_mode(backend: BackendKind, arch: ArchKind, mode: ClockMode) -> Result<()> {

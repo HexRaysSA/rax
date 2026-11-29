@@ -43,6 +43,9 @@ impl Vmm {
                 "checkpoint architecture does not match target machine".to_string(),
             ));
         }
+        snapshot
+            .config
+            .validate_aarch32_isa(self.checkpoint_config.aarch32_isa)?;
         if snapshot.memory_size != self.guest_mem.size() {
             return Err(Error::InvalidConfig(
                 "checkpoint RAM extent does not match target machine".to_string(),

@@ -34,6 +34,62 @@ const GUEST: [u32; 11] = [
     0xe320_f003,
 ];
 
+#[test]
+fn a32_checkpoint_rejects_a_different_isa_before_publication() {
+    use crate::config::Aarch32Isa;
+
+    let fixture = Fixture::new();
+    let mut config = fixture.config(1);
+    config.aarch32_isa = Aarch32Isa::V7A;
+    let source = Vmm::new_resume(config.clone()).unwrap();
+    let bundle = source.take_snapshot_bundle(0).unwrap();
+    drop(source);
+
+    let target_config = VmConfig::from_checkpoint_bundle(
+        &bundle,
+        CliConfig {
+            aarch32_isa: Some(Aarch32Isa::V8A32),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut target = Vmm::new_resume(target_config.clone()).unwrap();
+    let CpuState::Aarch32(mut sentinel) = target.vcpus[0].get_state().unwrap() else {
+        panic!("expected AArch32 CPU");
+    };
+    sentinel.regs.r[0] = 0x1234_5678;
+    target.vcpus[0]
+        .set_state(&CpuState::Aarch32(sentinel))
+        .unwrap();
+    target
+        .guest_mem
+        .memory()
+        .write_obj(5u8, GuestAddress(CODE))
+        .unwrap();
+    let before = contexts(&target);
+
+    let warm = target.restore_snapshot_bundle(&bundle);
+    let base = target.restore_snapshot(bundle.base());
+    let cold = Vmm::new_resume_bundle(target_config, &bundle).map(drop);
+    for (entry, result) in [("warm", warm), ("base", base), ("cold", cold)] {
+        assert!(
+            matches!(result, Err(Error::InvalidConfig(ref reason)) if reason.contains("AArch32 ISA")),
+            "{entry} restore returned {result:?}"
+        );
+    }
+    assert_eq!(contexts(&target), before);
+    assert_eq!(
+        target
+            .guest_mem
+            .memory()
+            .read_obj::<u8>(GuestAddress(CODE))
+            .unwrap(),
+        5
+    );
+    drop(target);
+    Vmm::new_resume_bundle(config, &bundle).unwrap();
+}
+
 struct Fixture {
     kernel: PathBuf,
     checkpoint: PathBuf,

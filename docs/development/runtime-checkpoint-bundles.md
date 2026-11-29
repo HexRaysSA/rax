@@ -34,6 +34,24 @@ Rejection preserves the pending write, RAM, hart state, UART and checkpoint
 counters. After ordinary VM execution dispatches the write, the same file can
 restore the legacy projection.
 
+### AArch32 ISA compatibility
+
+An AArch32 checkpoint retains the source ISA profile. Cold resume, warm
+bundle restore and base restore compare that profile with the target before
+publishing state. This keeps instruction admission and floating-point
+controls consistent after restoration. The check is constant time and uses
+the existing configuration field and checkpoint format.
+
+| Assumption | Impact | Falsification probe |
+| --- | --- | --- |
+| The target ISA profile governs admission after restore. | High | Restore an Armv7-A checkpoint into an Armv8-A AArch32 target by each public route. Require rejection, with the live CPU's private state and RAM sentinel intact. |
+| Matching profiles retain normal resume behavior. | High | Require cold construction and restore of the same checkpoint on an Armv7-A target to succeed. |
+
+The baseline at `66b5a4b0d` accepted the cross-profile warm restore.
+The corrected run passed the three-route regression and all 19 S3C64xx
+runtime tests on macOS Arm64. The separate multi-vCPU short-vector file
+test ended by SIGKILL before producing a result.
+
 ### RV64 hart participation with a shared CLINT
 
 The generic RV64 CLINT checkpoint requires at least one coordinator-online
