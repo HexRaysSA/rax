@@ -713,6 +713,7 @@ fn create_thread(proc: &mut Proc) -> Option<u64> {
         pending_unix: None,
         file_io: None,
         posix_sem_wait: None,
+        sysv_msg_wait: None,
         pending_spawn: None,
         pthread: 0,
         exited: false,

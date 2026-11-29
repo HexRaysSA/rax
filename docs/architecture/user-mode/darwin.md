@@ -1421,6 +1421,21 @@ Host-services mode forwards these operations to native named semaphores,
 with millisecond polling for waits so the emulator's thread can run
 other guest threads.
 
+The direct System V message calls share a queue namespace among members of
+a closed process family. Queue IDs encode an index and a generation. Forked
+and spawned children can open a queue by key, and removing a queue wakes its
+entered calls with `EIDRM`. Senders park when queue capacity or the family
+message pool is exhausted. Receivers wait for a matching 64-bit message type.
+A negative selector receives the first eligible message in queue order.
+Signal interruption of a parked send or receive returns `EINTR` regardless
+of `SA_RESTART`.
+
+The stock limits apply independently to each family: 40 queues, 40 message
+headers, 2048 payload segments of 8 bytes, and 2048 payload bytes per queue
+at creation. `IPC_STAT` and `IPC_SET` use the 116-byte Darwin LP64 layout.
+The scheduler tests queue state directly. All queue keys, identifiers, and
+messages remain inside the guest family.
+
 `mach_vm_remap` and `mach_vm_remap_new` (and their `vm_remap` forms) map
 the task's own memory a second time (`syscall::mach::remap`, after
 `vm_map_remap` and `vm_map_remap_extract`). A shared remap maps the memory

@@ -20,6 +20,7 @@ mod filesec;
 pub(crate) mod guarded;
 pub mod mac;
 pub mod misc;
+pub(crate) mod msg;
 pub mod path;
 #[cfg(target_os = "macos")]
 pub mod persona;
@@ -211,6 +212,8 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
             nr::GETATTRLISTBULK if ctx.proc.vfs.is_closed() => {
                 return file::getattrlistbulk(ctx, i(0), a[1], a[2], a[3], a[4]);
             }
+            nr::MSGCTL | nr::MSGGET | nr::MSGSND | nr::MSGRCV
+            | nr::MSGSND_NOCANCEL | nr::MSGRCV_NOCANCEL => {}
             nr::SHM_OPEN => return shm::closed_open(ctx, a[0], u(1), u(2)),
             nr::SHM_UNLINK => return shm::closed_unlink(ctx, a[0]),
             nr::SEM_OPEN | nr::SEM_UNLINK | nr::SEM_CLOSE | nr::SEM_POST | nr::SEM_TRYWAIT
@@ -341,6 +344,16 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
         nr::GETDIRENTRIES64 => file::getdirentries64(ctx, i(0), a[1], a[2], a[3]),
         nr::FSTATFS64 => file::fstatfs64(ctx, i(0), a[1]),
         nr::STATFS64 => path::statfs64(ctx, a[0], a[1]),
+        nr::MSGCTL
+        | nr::MSGGET
+        | nr::MSGSND
+        | nr::MSGRCV
+        | nr::MSGSND_NOCANCEL
+        | nr::MSGRCV_NOCANCEL
+            if !ctx.proc.config.host_services =>
+        {
+            msg::call(ctx, number, a)
+        }
         #[cfg(unix)]
         nr::SHM_OPEN => shm::shm_open(ctx, a[0], u(1), u(2)),
         nr::SEM_OPEN

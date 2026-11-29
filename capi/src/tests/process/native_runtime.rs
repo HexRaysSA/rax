@@ -2057,6 +2057,21 @@ fn installed_darwin_posix_semaphores_match_native_through_closed_c_abi() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires a locally built closed_darwin_sysv_messages.c fixture"]
+fn installed_darwin_sysv_messages_match_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_DARWIN_INSTALLED_SYSV_MESSAGES")
+        .expect("absolute path to the dynamically linked Darwin System V message fixture");
+    compare_installed_workspace_fixture_with_wait(
+        &binary,
+        "closed_darwin_sysv_messages",
+        Some(b"Darwin System V message queues passed\n"),
+        INSTALLED_POSIX_DEFAULT_TURNS,
+        Some(std::time::Duration::from_secs(15)),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "requires a locally built closed_darwin_workspace_open_locks.c fixture"]
 fn installed_darwin_workspace_open_locks_match_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_DARWIN_INSTALLED_OPEN_LOCK_CONTROL")

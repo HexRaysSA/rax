@@ -382,6 +382,8 @@ pub struct Thread {
     pub(crate) file_io: Option<syscall::bsd::file::lifetime::Use>,
     /// A parked POSIX semaphore wait retains its reserved permit.
     pub(crate) posix_sem_wait: Option<syscall::bsd::sem::PendingWait>,
+    /// Entered System V message operations can outlive the selected slice.
+    pub(crate) sysv_msg_wait: Option<syscall::bsd::msg::PendingWait>,
     /// The child's scratch process while a spawn file action waits for a lock.
     pub(super) pending_spawn: Option<Box<super::exec::spawn::Pending>>,
     /// The thread's `pthread_t` (its user stack's top), zero for the main
@@ -1215,6 +1217,9 @@ impl DarwinProcess {
                     || t.posix_sem_wait
                         .as_ref()
                         .is_some_and(syscall::bsd::sem::PendingWait::ready)
+                    || t.sysv_msg_wait
+                        .as_ref()
+                        .is_some_and(syscall::bsd::msg::PendingWait::ready)
                     || w.deadline.is_some_and(|d| d <= now)
                 {
                     t.woken = true;
@@ -1380,6 +1385,7 @@ pub(crate) fn start(
         pending_unix: None,
         file_io: None,
         posix_sem_wait: None,
+        sysv_msg_wait: None,
         pending_spawn: None,
         pthread: 0,
         exited: false,
