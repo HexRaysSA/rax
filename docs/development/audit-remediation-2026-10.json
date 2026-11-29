@@ -311,6 +311,14 @@
       "area": "A32 VFP",
       "finding": "Incorrect FPSCR behavior for infinity/NaN/division by zero, and incorrect rounding/FZ handling",
       "status": "partially_validated",
+      "original_finding_verification": {
+        "status": "verified_original_reproduction",
+        "source": "dacaae9ab251703aedeab104b6a5f3f332ebe770",
+        "scope": "The audit author’s unchanged ARM CPU harness passed the six original A32 scalar FP reproductions. The checks compared result bits and FPSCR, including rounding, subnormals, NaN and divide-by-zero. Broader profile, security, debug and physical AArch32 remain open.",
+        "harness_sha256": "d4d06f509b2df4d2c34dc8d723ca8aa80ffdead7e04ecada5a7b1bf0befa1285",
+        "replay_stdout_sha256": "fad241e33c6369474152d55111d72d2a2baab8baa7cb3d1a3f711526e99d9716",
+        "qualification": "docs/development/a32-fp-controls.md#original-arm-audit-replay"
+      },
       "evidence": [
         "tests/suites/isa/arm/aarch32/fp_contract.rs",
         "tests/suites/isa/arm/aarch32/fp_native.rs",
@@ -1300,6 +1308,26 @@
       "area": "Checkpoint",
       "finding": "Serialized/restored device set is limited to PIC/PIT/16550/LAPIC",
       "status": "partially_validated",
+      "original_finding_verification": {
+        "status": "verified_beyond_original_device_set",
+        "parent_source": "7ae5cccd5b197ed59ed448476771db32a8ab4fa2",
+        "scope": "Runtime bundle restore also covers the PCI bridge, typed controller/media records and private CPU state. Six Apple Silicon software controls exercised detached source-free media, prepublication rejection, controller ownership and exact live bundle publication. The tests used a candidate containing additional standalone wait-control changes and preceded a change to Darwin shared-memory sources. The tested bundle, PCI and media owners matched the parent revision. Complete native, backend and in-flight state remain open.",
+        "local_test_result": {
+          "passed": 6,
+          "failed": 0,
+          "ignored": 0
+        },
+        "local_test_log_sha256": "b07a301b5bbbe415b73fadf8e54f92a3316c59c83dfdbaeaa3095d81c751695f",
+        "tests": [
+          "vm::runtime::bundle_tests::image_media_restore_is_detached_and_does_not_reopen_or_write_missing_sources",
+          "vm::runtime::bundle_tests::poisoned_legacy_locks_preserve_cpu_private_ram_devices_and_pci",
+          "vm::runtime::bundle_tests::successful_bundle_publishes_exact_cpu_private_ram_legacy_and_pci",
+          "vm::runtime::pc_firmware_tests::ioapic_private_policy_cannot_restore_without_its_controller_image",
+          "vm::runtime::pci_state::checkpoint_commit_tests::caller_error_keeps_pci_old_and_success_publishes_exact_candidates",
+          "vm::runtime::pci_state::checkpoint_commit_tests::every_poisoned_pci_lock_prevents_callback_and_all_live_assignment"
+        ],
+        "qualification": "docs/development/runtime-checkpoint-bundles.md"
+      },
       "evidence": [
         "src/backend/hvf/convert.rs",
         "src/backend/hvf/cr8.rs",
@@ -3996,6 +4024,32 @@
       "area": "Intel Mac HVF",
       "finding": "MMIO write data is a four-byte zero placeholder; read width is fixed; some CR/XSETBV exits only advance RIP",
       "status": "partially_validated",
+      "original_finding_verification": {
+        "status": "verified_original_scalar_io_and_represented_control_paths",
+        "scope": "Hosted Intel HVF exercised scalar loads and stores of 1, 2, 4 and 8 B, including nonzero device write data. Local model tests show that a valid XSETBV commits XCR0, valid CR8 transfers use LAPIC.TPR, and selected guest faults preserve the instruction PC. An unhandled control-register exit returns an explicit error. General CR0/CR4 writes, remaining MMIO and interrupt profiles, and bare-metal Intel macOS remain open.",
+        "native_scalar_run": 42006230493,
+        "native_scalar_width_counts": {
+          "1": 12,
+          "2": 12,
+          "4": 12,
+          "8": 12
+        },
+        "native_scalar_observations_sha256": "6c00a877587836a326c85fc2d10adcc1678bfdb3bfe44d95aada5a3101c4fc17",
+        "native_scalar_qualification": "docs/development/hvf-intel-frontier/native-checkpoint-pass.md",
+        "portable_control_source": "6ceafa784ab080cf53c884078fc2da494039d7f3",
+        "portable_control_results": {
+          "hvf_xsetbv": {
+            "passed": 10,
+            "failed": 0,
+            "log_sha256": "d6f6db6bf503d023daec5fc865aabc2a3b110b72e21ba81e69f114cf64051ade"
+          },
+          "hvf_cr8": {
+            "passed": 13,
+            "failed": 0,
+            "log_sha256": "bc737638191a91cd91f3e51ea476466e1176d9facd9e749acd3f8d69bb169d0b"
+          }
+        }
+      },
       "evidence": [
         "src/backend/hvf/bindings.rs",
         "src/backend/hvf/mod.rs",
