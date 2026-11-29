@@ -40,3 +40,15 @@ queried live public state while MMIO completion was pending. The test now
 checks the unretired RIP through the stopped checkpoint record. The original
 run qualified zero cases.
 [Hosted run 46208811681](https://github.com/HexRaysSA/rax/actions/runs/46208811681)
+
+## Hosted Intel execution
+
+The signed guest on revision `a68a00258e4b713acfae9839795992710d6c8882` passed all
+14 cases through Hypervisor.framework in an Intel macOS runner with nested
+virtualization. Six ran directly and eight replaced the stopped owner before
+resuming. Legal legacy and VEX transfers matched the corresponding RAM
+instructions in eight cases. Six reserved-bit cases delivered `#GP(0)` at
+the original RIP, including restores with the invalid reply already queued.
+Artifact digests and all 4,999 engine and 33 consumer source files matched the
+run's pinned inputs. Bare-metal Intel macOS coverage is open.
+[Hosted run 46211063112](https://github.com/HexRaysSA/rax/actions/runs/46211063112)

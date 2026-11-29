@@ -201331,9 +201331,14 @@
     },
     {
       "id": "hvf-mmio-mxcsr-2026-11-29",
-      "findings": ["C-HVF", "C-STATE"],
-      "status": "locally_qualified_hosted_execution_pending",
-      "scope": "Intel HVF admits the legacy and VEX MXCSR load and store forms through four-byte MMIO. A valid load preserves the rest of XSAVE and publishes deferred data breakpoints at retirement. A reserved reply queues #GP(0) with the old PC and MXCSR and discards the instruction's data breakpoints. A restored input retains its originally admitted mask and encoding. The complete integration targets passed 375 tests, 51 Intel backend library tests passed, and the workflow contract and prepared runner passed 16 and 22. QEMU agrees on the four valid loads and stores but accepts both reserved-bit loads. The 14-case signed Intel guest cross-built. Hosted execution and bare-metal Intel remain open.",
+      "findings": [
+        "C-HVF",
+        "C-STATE"
+      ],
+      "status": "hosted_nested_intel_qualified_full_findings_open",
+      "scope": "Intel HVF admits legacy and VEX MXCSR transfers through four-byte MMIO. A valid load preserves unrelated XSAVE state and publishes deferred data breakpoints at retirement. A reserved reply queues #GP(0) with the old PC and MXCSR and discards those breakpoint causes. Restored input retains its original mask and encoding. The complete integration targets passed 375 tests, the Intel backend library passed 51 tests, and the workflow contract and prepared runner passed 16 and 22 tests. QEMU matched the four legal encodings and accepted the two reserved-bit loads. Hosted nested Intel execution passed all 14 cases through Hypervisor.framework, including eight detached restores and six reserved-bit faults. Bare-metal Intel remains open.",
+      "hosted_run": "https://github.com/HexRaysSA/rax/actions/runs/46211063112",
+      "hosted_commit": "a68a00258e4b713acfae9839795992710d6c8882",
       "qualification": "docs/development/hvf-mmio-mxcsr.md",
       "full_goal_complete": false
     }
