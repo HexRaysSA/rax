@@ -761,9 +761,13 @@ pub(super) fn run_nmi_return(output: &Path) {
     let stopped_rip = CODE + code.len() as u64 + 11;
     let phases = [
         "live",
+        "live-active",
+        "live-round-trip",
         "fresh-queued",
+        "fresh-queued-active",
         "primed-queued",
         "fresh-before-inject",
+        "fresh-before-inject-active",
     ];
     let mut failed = 0;
     for (case, phase) in phases.into_iter().enumerate() {
@@ -810,8 +814,11 @@ pub(super) fn run_nmi_return(output: &Path) {
             ),
             (1, 0)
         );
-        if phase == "fresh-before-inject" {
+        if matches!(phase, "fresh-before-inject" | "fresh-before-inject-active") {
             (vm, cpu) = restored_owner(vm, cpu, &memory, false);
+        }
+        if matches!(phase, "live-active" | "fresh-before-inject-active") {
+            cpu.wake();
         }
         let mut completed = 0;
         let mut entry_failure = None;
@@ -820,8 +827,28 @@ pub(super) fn run_nmi_return(output: &Path) {
                 cpu.inject_nmi().unwrap(),
                 "NMI blocked before visit {visits}"
             );
-            if visits == 1 && matches!(phase, "fresh-queued" | "primed-queued") {
-                (vm, cpu) = restore_queued_nmi(vm, cpu, &memory, phase == "primed-queued");
+            if visits == 1 {
+                match phase {
+                    "live-round-trip" => {
+                        let boundary = vm.checkpoint_boundary().unwrap();
+                        let (saved, private) =
+                            cpu.capture_checkpoint_record(&boundary, None).unwrap();
+                        drop(boundary);
+                        cpu.restore_checkpoint_context(
+                            &saved.state,
+                            &saved.emulator,
+                            private.as_ref(),
+                        )
+                        .unwrap();
+                    }
+                    "fresh-queued" | "fresh-queued-active" | "primed-queued" => {
+                        (vm, cpu) = restore_queued_nmi(vm, cpu, &memory, phase == "primed-queued");
+                        if phase == "fresh-queued-active" {
+                            cpu.wake();
+                        }
+                    }
+                    _ => {}
+                }
             }
             let exit = event(cpu.as_mut());
             if let VcpuExit::FailEntry { reason } = exit {
@@ -851,7 +878,10 @@ pub(super) fn run_nmi_return(output: &Path) {
         drop(vm);
     }
     assert_eq!(failed, 0, "{failed} halted NMI return cases failed");
-    println!("{{\"cases\":4,\"failed\":0,\"guest_execution_performed\":true}}");
+    println!(
+        "{{\"cases\":{},\"failed\":0,\"guest_execution_performed\":true}}",
+        phases.len()
+    );
 }
 
 fn invalid_port_reply(code: &[u8], access: PortAccess, received: usize) -> [u64; 4] {

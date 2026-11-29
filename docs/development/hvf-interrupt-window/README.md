@@ -312,8 +312,8 @@ Hosted Intel run `46229814867` at
 Both NMIs ran and returned to the guest, advancing RIP from `0x1000c` to
 `0x1000e` at the two subsequent HLTs. The fresh owner captured after
 queuing the first NMI restored successfully and then returned an
-unexpected exit before the first expected HLT. The original probe did
-not include the exit reason in its assertion.
+unexpected exit before the first expected HLT. The original assertion
+recorded only the failed HLT check.
 [Hosted Intel NMI return run](https://github.com/HexRaysSA/rax/actions/runs/46229814867)
 
 The expanded profile records the exit and visit count for each case. A
@@ -323,11 +323,27 @@ frontier. The final case restores the halted state before requesting the
 first injection, which tests event admission after private state
 publication.
 
+Hosted Intel run `46231413522` at
+`f9c00e8e63899736b8bf340daa6c450fbf91dc6e` confirmed both live returns
+and reported VM-entry failure `0x80000021` in each restored case. RIP
+remained `0x1000c`, and no restored case reached the NMI handler.
+The execution archive SHA-256 is
+`d2609f322a325398a32b8249085626c06b41d858f8a0bbdc778ef2a8987fbfff`.
+[Hosted Intel restore variants](https://github.com/HexRaysSA/rax/actions/runs/46231413522)
+
+The next probe also republishes a queued checkpoint on the original
+owner and exercises the explicit VMCS HLT-to-active transition on both
+live and restored owners. It applies that transition before injection
+when the snapshot has an empty slot and after restore when the snapshot
+already owns the NMI.
+
 | Assumption | Falsification probe | Impact |
 | --- | --- | --- |
 | A handler visit can return and release the guest's NMI blocking. | Require IRETQ to preserve RSP and RFLAGS and reach the next HLT, then require a second NMI to be accepted and delivered once. | High |
 | The pre-entry event slot survives stopped restore. | Save after injection and before re-entry. Reconstruct the CPU and require both visits and both sequential continuation PCs. | High |
 | Native entry before restore could affect delivery on the new owner. | Compare fresh and primed owners importing the same queued state, then compare restoring a halt before injection. | High |
+| VMCS activity state could account for the native entry failure. | Change activity to active without executing a guest instruction, then compare visits and continuation PCs. Repeat on the live owner. | High |
+| Reapplying the saved state could change how the SDK handles VM entry. | Restore the queued record on its original CPU owner and compare with the fresh-owner case. | High |
 
 ### SDK interrupted external interrupt control
 
