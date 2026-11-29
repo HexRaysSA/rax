@@ -309,6 +309,7 @@ pub(super) fn permits_workspace(s: Sysno) -> bool {
             | Sysno::Linkat
             | Sysno::Unlink
             | Sysno::Unlinkat
+            | Sysno::Rmdir
             | Sysno::Rename
             | Sysno::Renameat
             | Sysno::Renameat2
