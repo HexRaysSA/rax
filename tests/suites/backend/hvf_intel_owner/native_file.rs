@@ -83,6 +83,27 @@ fn architectural_bytes(bundle: &SnapshotBundle) -> Vec<u8> {
 }
 
 #[test]
+fn vm_clock_capture_uses_the_native_tsc_read_interval() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reset_model();
+    let paths = Paths::new();
+    let vm = Vmm::new_resume(paths.config(2)).unwrap();
+    let clock = vm.timing_context().clone();
+    clock.set_resume_base(0);
+    SDK.lock().unwrap().clock_sample_probe = Some(clock);
+
+    let saved = vm.take_snapshot_bundle(0).unwrap();
+    let wall = saved.clock().unwrap().elapsed_nanos;
+    let (before, after) = SDK.lock().unwrap().clock_sample_window.unwrap();
+    assert!(
+        (before..after).contains(&wall),
+        "saved VM clock {wall} ns outside native TSC call {before}..{after} ns"
+    );
+}
+
+#[test]
 fn actual_vmm_files_restore_one_two_four_native_cpu_records_and_ram() {
     let _serial = SERIAL
         .lock()

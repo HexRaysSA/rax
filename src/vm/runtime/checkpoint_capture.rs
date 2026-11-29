@@ -115,8 +115,9 @@ impl Vmm {
                     #[cfg(not(all(feature = "kvm", target_os = "linux", target_arch = "x86_64")))]
                     let sampled_at = None;
                     // Keep timer ages and the clock anchor in the same epoch.
-                    // Use the native clock sample when the KVM owner supplies it.
-                    let now = sampled_at.unwrap_or_else(crate::host::time::Instant::now);
+                    let now = sampled_at
+                        .or_else(|| boundary.host_clock_sample())
+                        .unwrap_or_else(crate::host::time::Instant::now);
                     let clock = self.timing_context.checkpoint_state_at(Some(now));
                     let pc = if self.vm.uses_native_x86_irqchip() {
                         pc

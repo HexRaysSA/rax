@@ -3,7 +3,7 @@ use super::{bindings::*, native_memory};
 use crate::backend::CheckpointBoundary;
 use crate::error::{Error, Result};
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
 
 #[derive(Default)]
@@ -14,7 +14,6 @@ pub(super) struct Lifetime {
     pub(super) cpus: Mutex<BTreeSet<u32>>,
     pub(super) configured: Mutex<Option<(u8, u64)>>,
     pub(super) legacy_topology: AtomicBool,
-    pub(super) capture_clock: AtomicU64,
     pub(super) resume_clock: Mutex<Option<u64>>,
     pub(super) pending_entries: AtomicUsize,
     failure: Mutex<Option<String>>,
@@ -51,9 +50,15 @@ impl Lifetime {
         self.ready()?;
         // A post can reserve an entry while holding a read lease after the first check.
         self.require_collected_entries()?;
-        self.capture_clock
-            .store(super::intel_clock::Api::load()?.now(), Ordering::Release);
-        Ok(CheckpointBoundary::held(self.identity(), guard))
+        let clock = super::intel_clock::Api::load()?;
+        Ok(CheckpointBoundary::held(self.identity(), guard).with_native_clock(|| clock.now()))
+    }
+
+    pub(super) fn capture_anchor(&self, boundary: &CheckpointBoundary<'_>) -> Result<u64> {
+        boundary.require_owner(self.identity())?;
+        boundary
+            .native_clock_sample()
+            .ok_or_else(|| Error::InvalidConfig("native Intel clock sample absent".into()))
     }
 
     fn require_collected_entries(&self) -> Result<()> {

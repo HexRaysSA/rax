@@ -154,6 +154,35 @@ a deterministic replay clock, or native SMP scheduling. The relative-clock APIs
 are resolved at runtime and require their macOS 11-or-later SDK availability;
 missing APIs cause explicit admission failure.
 
+### Paired Intel TSC and VMM checkpoint capture
+
+The stopped Intel lease now carries one `hv_tsc_clock()` result and its
+paired host-monotonic instant. The shared record and each vCPU record use
+the lease's TSC value. The VMM uses the paired instant to capture its wall
+clock and all LAPIC countdowns. Apple defines the SDK clock as a monotonic
+host-TSC-rate counter with an implementation-dependent offset.
+[Retained SDK declarations](../specifications/apple/hypervisor-sdk-27.2/hv.h)
+
+RAX brackets the SDK call with two host-monotonic samples and uses the
+midpoint. If the native observation lies in that interval, the alignment error
+is at most half the bracket duration, rounded up to the next nanosecond.
+The clocks remain in their original units and the wire record keeps its
+existing layout. Sampling the pair uses constant time and space.
+
+The SDK model held the clock call open for at least 150 ms. At the parent,
+the VMM saved 162,110,333 ns, 51,958 ns after the model's upper witness at
+162,058,375 ns. The regression requires the saved clock to lie within the
+interval observed inside the SDK call.
+
+| Assumption | Dependent result | Falsification probe |
+|---|---|---|
+| The SDK samples its counter during the call | The midpoint bounds host-time alignment error | Hold the SDK call open and check the saved wall time against both interval witnesses. |
+| The stopped lease covers all native CPU and shared records | Every record carries the same native anchor | Validate the native graph, then restore detached files with one, two and four vCPUs. |
+
+The first-entry TSC epoch and software clock publication remain separate on
+restore. A delay between publication and entry can separate those two
+clock domains. This high-impact restore case remains open.
+
 ## Evidence boundary
 
 `hvf_intel_owner` executes the production Intel backend and VMM through Rosetta

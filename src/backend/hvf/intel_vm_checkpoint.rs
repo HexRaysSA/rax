@@ -31,7 +31,7 @@ impl Lifetime {
         &self,
         boundary: &crate::backend::CheckpointBoundary<'_>,
     ) -> Result<BackendContext> {
-        boundary.require_owner(self.identity())?;
+        let anchor = self.capture_anchor(boundary)?;
         self.ready()?;
         let cpus = self.topology()?;
         let (ram_size, regions, fixed_holes) =
@@ -53,7 +53,7 @@ impl Lifetime {
                 .resume_clock
                 .lock()
                 .map_err(|_| Error::Emulator("native clock epoch lock poisoned".into()))?,
-            anchor: self.capture_clock.load(Ordering::Acquire),
+            anchor,
         };
         Ok(BackendContext {
             kind: HVF_INTEL_CONTEXT,

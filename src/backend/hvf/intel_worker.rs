@@ -398,8 +398,7 @@ impl VCpu for HvfVcpu {
         crate::vm::snapshot::CpuSnapshot,
         Option<crate::vm::snapshot::BackendContext>,
     )> {
-        boundary.require_owner(self.lifetime.identity())?;
-        let anchor = self.lifetime.capture_clock.load(Ordering::Acquire);
+        let anchor = self.lifetime.capture_anchor(boundary)?;
         self.request_stopped(move |core| core.capture_native_record(Some(anchor)))
     }
     fn restore_checkpoint_context(

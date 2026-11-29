@@ -125,6 +125,8 @@ struct Sdk {
     fail_msr_write: Option<u32>,
     msr_read_xor: u64,
     tsc: u64,
+    clock_sample_probe: Option<Arc<rax::vm::timing::TimingContext>>,
+    clock_sample_window: Option<(u64, u64)>,
     fault: Option<Fault>,
     next_fault: Option<Fault>,
     failure_clock_advance: u64,
@@ -151,6 +153,8 @@ impl Sdk {
             fail_msr_write: None,
             msr_read_xor: 0,
             tsc: 1_000_000,
+            clock_sample_probe: None,
+            clock_sample_window: None,
             fault: None,
             next_fault: None,
             failure_clock_advance: 0,
@@ -632,7 +636,19 @@ pub unsafe extern "C" fn hv_vcpu_write_fpstate(id: u32, buffer: *mut c_void, siz
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn hv_tsc_clock() -> u64 {
-    SDK.lock().map_or(0, |sdk| sdk.tsc)
+    let (tsc, probe) = match SDK.lock() {
+        Ok(mut sdk) => (sdk.tsc, sdk.clock_sample_probe.take()),
+        Err(_) => return 0,
+    };
+    if let Some(clock) = probe {
+        let before = clock.elapsed_nanos();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let after = clock.elapsed_nanos();
+        if let Ok(mut sdk) = SDK.lock() {
+            sdk.clock_sample_window = Some((before, after));
+        }
+    }
+    tsc
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn hv_vcpu_set_tsc_relative(id: u32, offset: i64) -> i32 {
