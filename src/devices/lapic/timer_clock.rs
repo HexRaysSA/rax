@@ -52,8 +52,23 @@ impl TimerClock {
     /// observation gaps must remain below one complete nanosecond-clock cycle.
     /// The VMM's finite retirement quanta provide this bound during execution.
     pub fn sample(&self, wall_origin: Instant, wall_now: Instant) -> TimerSample {
+        self.sample_with(wall_origin, wall_now, None)
+    }
+
+    /// Use the same stopped host instant as the VM clock record.
+    pub fn checkpoint_elapsed_at(&self, wall_origin: Instant, instant: Instant) -> u128 {
+        self.sample_with(wall_origin, instant, Some(instant))
+            .elapsed_nanos
+    }
+
+    fn sample_with(
+        &self,
+        wall_origin: Instant,
+        wall_now: Instant,
+        owner_at: Option<Instant>,
+    ) -> TimerSample {
         if let Some(clock) = &self.owner {
-            let now = clock.elapsed_nanos();
+            let now = clock.elapsed_nanos_at(owner_at);
             TimerSample {
                 elapsed_nanos: u128::from(now.wrapping_sub(self.origin_nanos)),
                 logical_now: Some(now),

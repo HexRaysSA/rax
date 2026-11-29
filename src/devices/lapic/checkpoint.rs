@@ -28,7 +28,7 @@ impl LocalApic {
     pub(crate) fn checkpoint_at(&self, now: Instant) -> LapicCheckpoint {
         let timer_age_nanos = self.timer_start.map(|start| {
             self.timer_elapsed_base_nanos
-                .saturating_add(self.timer_clock.sample(start, now).elapsed_nanos)
+                .saturating_add(self.timer_clock.checkpoint_elapsed_at(start, now))
         });
         LapicCheckpoint {
             registers: self.checkpoint_registers(),

@@ -14,6 +14,10 @@ impl Fixture {
     }
 
     fn with_memory(size: u64) -> Self {
+        Self::with_topology(size, 1)
+    }
+
+    fn with_topology(size: u64, cpus: u8) -> Self {
         let kernel = std::env::temp_dir().join(format!(
             "rax-admission-lock-{}-{}",
             std::process::id(),
@@ -24,6 +28,7 @@ impl Fixture {
             CliConfig {
                 arch: Some(ArchKind::X86_64),
                 backend: Some(BackendKind::Emulator),
+                vcpus: Some(cpus),
                 kernel: Some(kernel.clone()),
                 ..Default::default()
             },
@@ -44,6 +49,64 @@ impl Drop for Fixture {
             std::fs::remove_file(checkpoint).unwrap();
         }
         std::fs::remove_file(&self.kernel).unwrap();
+    }
+}
+
+#[test]
+fn checkpoint_samples_all_lapic_countdowns_at_the_saved_vm_clock() {
+    const TIMER_ORIGIN_NANOS: u64 = 10_000;
+    for cpus in [1, 2, 4] {
+        let fixture = Fixture::with_topology(128 << 20, cpus);
+        let vm = &fixture.vm;
+        let mut initial = vm.timing_context.checkpoint_state();
+        initial.elapsed_nanos = TIMER_ORIGIN_NANOS;
+        vm.timing_context
+            .prepare_stopped_checkpoint_state(&initial)
+            .unwrap()
+            .commit();
+        for timer in &vm.local_apics {
+            let mut apic = timer.lock().unwrap();
+            apic.write_register(0xf0, 0x1ff); // Enable the local APIC.
+            apic.write_register(0x3e0, 0xb); // Divide by one.
+            apic.write_register(0x320, 0x41); // Unmasked one-shot vector.
+            apic.write_register(0x380, u32::MAX);
+        }
+        let now = crate::host::time::Instant::now();
+        let start = now
+            .checked_sub(std::time::Duration::from_millis(100))
+            .unwrap_or(now);
+        assert!(vm.timing_context.resume_wall_at(start));
+
+        let expected_age = |elapsed: u64| {
+            let expected_age = u128::from(elapsed.wrapping_sub(TIMER_ORIGIN_NANOS));
+            assert!(expected_age >= now.duration_since(start).as_nanos());
+            Some(expected_age)
+        };
+        let assert_ages = |bundle: &SnapshotBundle| {
+            let age = expected_age(bundle.clock().unwrap().elapsed_nanos);
+            let timers = &bundle.execution().unwrap().local_apics;
+            assert_eq!(timers.len(), usize::from(cpus));
+            for (id, timer) in timers.iter().enumerate() {
+                assert_eq!(timer.timer_age_nanos, age, "CPU {id} of {cpus}");
+            }
+        };
+        let saved = vm.take_snapshot_bundle(0).unwrap();
+        assert_ages(&saved);
+        let path = fixture.kernel.with_extension("rxc");
+        saved.save(&path).unwrap();
+        drop(saved);
+        let detached = SnapshotBundle::load(&path).unwrap();
+        drop(fixture);
+        assert_ages(&detached);
+        let config = VmConfig::from_checkpoint_bundle(&detached, CliConfig::default()).unwrap();
+        let resumed = Vmm::new_resume_bundle(config, &detached).unwrap();
+        let resumed_at = crate::host::time::Instant::now();
+        let age = expected_age(resumed.timing_context.elapsed_nanos_at(Some(resumed_at)));
+        assert_eq!(resumed.local_apics.len(), usize::from(cpus));
+        for (id, timer) in resumed.local_apics.iter().enumerate() {
+            let sampled = timer.lock().unwrap().checkpoint_at(resumed_at);
+            assert_eq!(sampled.timer_age_nanos, age, "restored CPU {id} of {cpus}");
+        }
     }
 }
 

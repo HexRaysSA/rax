@@ -2922,7 +2922,8 @@
         "docs/development/hvf-mmio-movbe/native-movbe-verified.json",
         "docs/development/hvf-mmio-cmpxchg8b/native-cmpxchg8b-verified.json",
         "docs/development/hvf-interrupt-window/native-entry-irq-verified.json",
-        "docs/development/hvf-interrupt-window/native-irq-window-verified.json"
+        "docs/development/hvf-interrupt-window/native-irq-window-verified.json",
+        "docs/development/pc-machine-checkpoint/README.md#shared-capture-instant-for-lapic-countdowns"
       ],
       "remaining_validation": [
         "New bundles preserve complete represented timing-helper state;complete backend/private/platform/timer/scheduler state remains open.",

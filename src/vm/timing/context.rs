@@ -92,10 +92,13 @@ impl TimingContext {
         self.mode
     }
     pub fn elapsed_nanos(&self) -> u64 {
+        self.elapsed_nanos_at(None)
+    }
+    pub(crate) fn elapsed_nanos_at(&self, sample: Option<Instant>) -> u64 {
         self.clock
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .state()
+            .state_at(sample)
             .0
     }
     /// Counter ticks at a caller-supplied platform frequency in Hz.

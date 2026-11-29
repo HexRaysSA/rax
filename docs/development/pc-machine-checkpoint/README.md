@@ -774,3 +774,35 @@ The Mac Arm64 library run reproduced the existing Darwin codesign failure.
 `a5aca766f13a7fd20502bacf65f55419fbf16066c7368807bff2c54ba17d0c4b`.
 These measurements cover the software PC and the VMM's stopped I/O
 callback. A stopped native Intel HVF file needs its own guest-level check.
+
+## Shared capture instant for LAPIC countdowns
+
+The full VMM checkpoint uses one stopped host instant for its clock anchor
+and every per-CPU LAPIC countdown. A bound controller evaluates its own VM
+clock at that instant. An unbound controller uses the same instant in its
+host clock domain. The KVM owner supplies the instant when it has captured
+a paired native clock sample. Wall-clock timer aging during ordinary
+execution still follows the controller's live clock owner.
+
+The baseline at `248707aad` recorded an elapsed timer age of 111,989,083 ns
+on CPU 0 when the captured VM clock implied 111,838,250 ns. The difference
+was 150,833 ns. The regression arms all controllers at a known frozen VM
+time, resumes the wall clock, then compares the stored ages to the saved
+clock minus that origin. It checks the captured bundle, the serialized file,
+and the live controllers in a fresh restored VMM after the source is destroyed.
+The baseline log SHA-256 is
+`00da6395100d0c738d782b56ad65d2564ae7ec223b222f48ba769001770be2a6`.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The stopped capture instant is common to all countdowns. | Compare exact nanosecond ages of all timers armed at the same origin in one-, two-, and four-vCPU files. | High |
+| Restore anchors each saved relative age to the imported VM clock. | Destroy the source and sample the restored controllers. Require time since the saved clock to advance their ages by the same amount. | High |
+
+Capture takes linear time in the controller count and uses the existing
+timer-age field. The detached regression passed at one, two, and four vCPUs
+on macOS Arm64. Its log SHA-256 is
+`3e658696b7b4d2bb942b1eadfe25a762d186dc9d682867018c7e36ad213754b0`.
+All 123 tests passed across the eight clock, CPU, controller, admission,
+and VM checkpoint integration binaries. The Linux x86-64 build with KVM
+type-checked. Native KVM runtime validation for this paired sample remains
+open.
