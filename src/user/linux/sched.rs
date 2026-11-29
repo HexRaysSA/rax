@@ -345,11 +345,17 @@ impl LinuxProcess {
             let mode = super::ptrace::tracee::mode(&self.threads[idx]);
             let step = mode.step;
             let trap = step && (!mode.block || self.threads[idx].cpu.branch_ahead());
+            let cpu_start = self.state.cpu_stamp();
             let event = if step {
                 self.threads[idx].cpu.step()
             } else {
                 self.threads[idx].cpu.run(slice)
             };
+            self.state.charge_cpu(
+                &mut self.threads[idx],
+                cpu_start,
+                super::process::usage::CpuMode::User,
+            );
             let irq = !matches!(
                 event,
                 CpuEvent::Syscall { .. } | CpuEvent::CompatSyscall { .. }
@@ -486,14 +492,26 @@ impl LinuxProcess {
     /// Runs a system call of thread `idx` and applies its outcome.
     pub fn syscall(&mut self, idx: usize, call: Call) -> After {
         let (nr, args) = (call.nr, call.args);
-        let mut spawned = Vec::new();
-        let outcome = {
-            let (lo, rest) = self.threads.split_at_mut(idx);
-            let (t, hi) = rest.split_first_mut().expect("thread index is valid");
-            syscall::dispatch(&mut self.state, t, Peers { lo, hi }, &mut spawned, call)
-        };
-        self.threads.extend(spawned);
+        let outcome = self.dispatch_call(idx, call);
         self.apply(idx, nr, args, outcome)
+    }
+
+    fn dispatch_call(&mut self, idx: usize, call: Call) -> Outcome {
+        let start = self.state.cpu_stamp();
+        let mut spawned = Vec::new();
+        let (lo, rest) = self.threads.split_at_mut(idx);
+        let (thread, hi) = rest.split_first_mut().expect("thread index is valid");
+        let result = syscall::dispatch(
+            &mut self.state,
+            thread,
+            Peers { lo, hi },
+            &mut spawned,
+            call,
+        );
+        self.state
+            .charge_cpu(thread, start, super::process::usage::CpuMode::System);
+        self.threads.extend(spawned);
+        result
     }
 
     /// Applies a system call's outcome to thread `idx`, then the exit work
@@ -589,13 +607,7 @@ impl LinuxProcess {
     pub fn dispatch_to_completion(&mut self, idx: usize, nr: u64, args: [u64; 6]) -> Outcome {
         let mut call = Call::new(nr, args);
         loop {
-            let mut spawned = Vec::new();
-            let outcome = {
-                let (lo, rest) = self.threads.split_at_mut(idx);
-                let (t, hi) = rest.split_first_mut().expect("thread index is valid");
-                syscall::dispatch(&mut self.state, t, Peers { lo, hi }, &mut spawned, call)
-            };
-            self.threads.extend(spawned);
+            let outcome = self.dispatch_call(idx, call);
             let Outcome::Block(wait, resume) = outcome else {
                 return outcome;
             };

@@ -774,6 +774,14 @@ refreshes it. Shared-memory residency uses the segment's backing
 allocation. The guest reports zero swap bytes because it does not
 track backing swap residency.
 
+Closed Linux `getrusage`, `times`, and CPU clock queries measure CPU time
+spent executing that guest's threads and system calls. `getrusage` reports
+the guest's peak resident memory in KiB, including across `execve`.
+`wait4` and `waitid` report a child's usage including descendants it
+waited for. A wait with `WNOWAIT` leaves those totals with the child until
+it is reaped. Process and thread `/proc` stat files report those CPU totals
+in Linux clock ticks. Other resource counters remain zero.
+
 Closed Linux programs can reopen captured streams through `/proc/self/fd/N`,
 `/proc/thread-self/fd/N`, `/dev/fd/N`, and the standard `/dev/std*` aliases.
 The new descriptor shares the captured byte stream and has independent status

@@ -37,6 +37,7 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
         let mm = c.p.mm().fork_private(&space).map_err(|_| Errno(ENOMEM))?;
         (space, Arc::new(Mutex::new(mm)))
     };
+    space.track_residency();
     let mut cpu = c.t.cpu.clone_to_space(&space);
     cpu.set_syscall_result(0);
     if args.stack != 0 {
@@ -98,6 +99,8 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
         groups: p.groups.clone(),
         mm,
         rlimits: p.rlimits,
+        cpu_usage: Default::default(),
+        exec_peak_rss_kib: 0,
         umask,
         sigactions,
         shared_sigactions,

@@ -219,14 +219,28 @@ fn state(t: &Thread) -> (&'static str, &'static str) {
 /// `/proc/<pid>/stat` (`do_task_stat`), 52 fields, for thread `t` of a
 /// process with `threads` threads.
 pub fn stat(p: &ProcState, t: &Thread, threads: usize) -> Vec<u8> {
-    let comm = String::from_utf8_lossy(&t.comm);
+    stat_entry(p, t, threads, false)
+}
+
+fn stat_entry(p: &ProcState, t: &Thread, threads: usize, group: bool) -> Vec<u8> {
+    use super::process::usage::MICROS_PER_USER_TICK;
+    let closed = !p.config.host_services;
+    let group = closed && group;
+    let (pid, comm, cpu) = if group {
+        (p.pid, &p.comm, p.cpu_usage)
+    } else {
+        (t.tid, &t.comm, t.cpu_usage)
+    };
+    let comm = String::from_utf8_lossy(comm);
+    let (user, system) = if closed { cpu.micros() } else { (0, 0) };
+    let (child_user, child_system, _) = if closed { p.children.reaped } else { (0, 0, 0) };
     let mm = p.mm();
     let st = &mm.stack;
     let prog = &mm.program;
     let vsize: u64 = p.space.vma_snapshot().iter().map(|v| v.end - v.start).sum();
     let rss = p.space.resident_pages();
     let fields: Vec<String> = vec![
-        t.tid.to_string(),
+        pid.to_string(),
         format!("({comm})"),
         state(t).0.into(),
         p.ppid.to_string(),
@@ -239,10 +253,10 @@ pub fn stat(p: &ProcState, t: &Thread, threads: usize) -> Vec<u8> {
         "0".into(),
         "0".into(),
         "0".into(), // min/maj faults
-        "0".into(),
-        "0".into(),
-        "0".into(),
-        "0".into(), // utime stime cutime cstime
+        (user / MICROS_PER_USER_TICK).to_string(),
+        (system / MICROS_PER_USER_TICK).to_string(),
+        (child_user / MICROS_PER_USER_TICK).to_string(),
+        (child_system / MICROS_PER_USER_TICK).to_string(),
         t.sched.task_prio().to_string(),
         t.sched.nice().to_string(), // priority nice
         threads.to_string(),        // num_threads
@@ -631,6 +645,9 @@ fn process_entry(p: &ProcState, t: &Thread, threads: &[&Thread], rest: &str) -> 
         let id = id.parse::<i32>().ok()?;
         let th = threads.iter().copied().find(|t| t.tid == id)?;
         return thread_entry(p, th, threads, rest, false);
+    }
+    if rest == "stat" {
+        return Some(ProcEntry::File(stat_entry(p, t, threads.len(), true)));
     }
     // The process's comm is the leader's, kept after it exits.
     if rest == "comm" && t.tid != p.pid {

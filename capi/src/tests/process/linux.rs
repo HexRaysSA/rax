@@ -303,3 +303,21 @@ fn installed_linux_sysvipc_matches_native_through_closed_c_abi() {
         Some(expected.as_bytes()),
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a locally built closed_linux_resource_usage.c fixture"]
+fn installed_linux_resource_usage_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_LINUX_INSTALLED_RESOURCE_CONTROL")
+        .expect("absolute path to the dynamically linked resource-usage fixture");
+    let expected = concat!(
+        "process accounting includes worker CPU after thread exit\n",
+        "peak guest RSS survives unmapping\n",
+        "wait returns descendant usage and accounts for it once\n",
+    );
+    super::native_runtime::compare_installed_workspace_fixture(
+        &binary,
+        "closed_linux_resource_usage",
+        Some(expected.as_bytes()),
+    );
+}

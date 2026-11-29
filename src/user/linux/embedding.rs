@@ -210,6 +210,8 @@ pub fn permits(s: Sysno) -> bool {
             | S::Olduname
             | S::Oldolduname
             | S::Sysinfo
+            | S::Getrusage
+            | S::Times
             | S::Getrlimit
             | S::Ugetrlimit
             | S::Setrlimit

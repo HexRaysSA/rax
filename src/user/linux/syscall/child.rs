@@ -420,7 +420,7 @@ pub fn refresh(p: &mut ProcState, th: &mut Threads<'_>) {
                     sig = 0;
                 }
                 if autoreap {
-                    reap(p, pid);
+                    reap(p, pid, false);
                 }
                 if sig > 0 && sig <= 64 {
                     info.signo = sig;
@@ -459,8 +459,13 @@ pub fn refresh(p: &mut ProcState, th: &mut Threads<'_>) {
 
 /// `release_task` for a child: its record goes, and its pidfds see it gone
 /// with its wait status (`pidfs_exit`).
-fn reap(p: &mut ProcState, pid: i32) {
-    if let Some(ch) = p.children.reap(pid) {
+fn reap(p: &mut ProcState, pid: i32, collect: bool) {
+    let removed = if collect || p.config.host_services {
+        p.children.reap(pid)
+    } else {
+        p.children.discard(pid)
+    };
+    if let Some(ch) = removed {
         p.pidfds
             .task_ended(pid, pid, ch.zombie.map(|(status, _)| status));
     }
@@ -606,7 +611,7 @@ fn do_wait(c: &mut Ctx<'_>, sel: Select, flags: u32) -> Result<Option<Found>, Er
                     status: (sig << 8) | 0x7f,
                     cause: code::CLD_STOPPED,
                     si_status: sig,
-                    rusage: (0, 0, 0),
+                    rusage: ch.guest_usage(),
                     uid: ch.guest_uid.unwrap_or(parent_uid),
                 },
                 false,
@@ -623,7 +628,7 @@ fn do_wait(c: &mut Ctx<'_>, sel: Select, flags: u32) -> Result<Option<Found>, Er
                     status: 0xffff,
                     cause: code::CLD_CONTINUED,
                     si_status: SIGCONT,
-                    rusage: (0, 0, 0),
+                    rusage: ch.guest_usage(),
                     uid: ch.guest_uid.unwrap_or(parent_uid),
                 },
                 false,
@@ -668,7 +673,7 @@ fn do_wait(c: &mut Ctx<'_>, sel: Select, flags: u32) -> Result<Option<Found>, Er
     }
     if let Some((f, exited)) = found {
         if exited && flags & WNOWAIT == 0 {
-            reap(c.p, f.pid);
+            reap(c.p, f.pid, true);
         }
         return Ok(Some(f));
     }

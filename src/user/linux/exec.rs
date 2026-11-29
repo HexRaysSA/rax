@@ -346,6 +346,10 @@ impl LinuxProcess {
         p.persona = image.persona;
         p.abi = image.abi;
         // exit_mmap: release the old image's System V attaches.
+        if !p.config.host_services {
+            p.exec_peak_rss_kib = p.peak_rss_kib();
+            image.space.track_residency();
+        }
         super::syscall::ipc::exec_release(p);
         p.space = image.space;
         p.mm = std::sync::Arc::new(std::sync::Mutex::new(image.mm));

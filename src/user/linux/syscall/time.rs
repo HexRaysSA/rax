@@ -65,8 +65,50 @@ fn now(clock: HostClock) -> Timespec {
     Timespec { sec, nsec }
 }
 
+fn closed_cpu_clock(c: &Ctx<'_>, id: i32) -> Result<Option<Timespec>, Errno> {
+    let (usage, user_only) = match id {
+        clk::PROCESS_CPUTIME_ID => (c.p.cpu_usage, false),
+        clk::THREAD_CPUTIME_ID => (c.t.cpu_usage, false),
+        id if id < 0 => {
+            cpu_clock_found(c, id)?;
+            let pid = !(id >> 3);
+            let usage = if id & 4 == 0 {
+                c.p.cpu_usage
+            } else if pid == 0 || pid == c.t.tid {
+                c.t.cpu_usage
+            } else {
+                c.peers
+                    .lo
+                    .iter()
+                    .chain(c.peers.hi.iter())
+                    .find(|thread| thread.tid == pid)
+                    .ok_or(Errno(EINVAL))?
+                    .cpu_usage
+            };
+            // CPUCLOCK_VIRT (1) counts user execution alone.
+            (usage, id & 3 == 1)
+        }
+        _ => return Ok(None),
+    };
+    let ns = if user_only {
+        usage.user_ns
+    } else {
+        usage.user_ns.saturating_add(usage.system_ns)
+    };
+    Ok(Some(Timespec {
+        sec: (ns / 1_000_000_000) as i64,
+        nsec: (ns % 1_000_000_000) as i64,
+    }))
+}
+
 /// `clock_gettime`.
 pub fn clock_gettime(c: &mut Ctx<'_>, id: i32, tp: u64) -> SysResult {
+    if !c.p.config.host_services
+        && let Some(cpu) = closed_cpu_clock(c, id)?
+    {
+        c.put_timespec(tp, cpu)?;
+        return Ok(0);
+    }
     let (clock, coarse) = host_clock(c, id)?;
     let mut t = now(clock);
     if coarse {
@@ -78,7 +120,12 @@ pub fn clock_gettime(c: &mut Ctx<'_>, id: i32, tp: u64) -> SysResult {
 
 /// `clock_getres`.
 pub fn clock_getres(c: &mut Ctx<'_>, id: i32, res: u64) -> SysResult {
-    let (clock, coarse) = host_clock(c, id)?;
+    let coarse = if !c.p.config.host_services && id < 0 {
+        cpu_clock_found(c, id)?;
+        false
+    } else {
+        host_clock(c, id)?.1
+    };
     if res != 0 {
         let ns = if coarse {
             COARSE_RESOLUTION_NS

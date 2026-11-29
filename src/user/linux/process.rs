@@ -26,6 +26,7 @@ use super::wait::Blocked;
 use crate::user::mm::AddressSpace;
 
 pub(crate) mod mm;
+pub(super) mod usage;
 pub(crate) use mm::BrkPolicy;
 
 /// Instructions per scheduling slice for cores whose run budget RAX sets
@@ -399,6 +400,8 @@ pub struct ProcState {
     pub(super) mm: Arc<Mutex<MmState>>,
     /// Resource limits.
     pub rlimits: Rlimits,
+    pub(super) cpu_usage: usage::CpuUsage,
+    pub(super) exec_peak_rss_kib: u64,
     /// Private file-creation mask. Use [Self::file_creation_mask] to include
     /// a shared filesystem context.
     pub umask: u32,
@@ -514,6 +517,7 @@ pub struct Thread {
     pub(super) guest_tid: Option<super::children::GuestTid>,
     /// The CPU.
     pub cpu: GuestCpu,
+    pub(super) cpu_usage: usage::CpuUsage,
     /// `set_tid_address` pointer, cleared and woken at exit.
     pub clear_child_tid: u64,
     /// `set_robust_list` head and length.
@@ -588,6 +592,7 @@ impl Thread {
             tid,
             guest_tid: None,
             cpu,
+            cpu_usage: Default::default(),
             clear_child_tid: 0,
             robust_list: (0, 0),
             compat_robust_list: 0,
@@ -1061,6 +1066,9 @@ impl LinuxProcess {
             .ok(),
         };
         let host_services = config.host_services;
+        if !host_services {
+            img.space.track_residency();
+        }
         let state = ProcState {
             abi: img.abi,
             space: img.space,
@@ -1076,6 +1084,8 @@ impl LinuxProcess {
             groups,
             mm: Arc::new(Mutex::new(img.mm)),
             rlimits: default_rlimits(config.stack_limit),
+            cpu_usage: Default::default(),
+            exec_peak_rss_kib: 0,
             // A new process inherits its parent's umask.
             umask,
             sigactions: [SigAction::default(); 64],

@@ -334,17 +334,18 @@ impl Children {
         self.list.iter_mut().find(|c| c.pid == pid)
     }
 
-    /// Removes a child (it was reaped), adding its resource use to the
-    /// totals.
+    /// Removes a zombie and adds its usage to the explicitly waited totals.
     pub fn reap(&mut self, pid: i32) -> Option<Child> {
-        let i = self.list.iter().position(|c| c.pid == pid)?;
-        let c = self.list.remove(i);
-        if let Some((_, (u, s, rss))) = c.zombie {
-            self.reaped.0 += u;
-            self.reaped.1 += s;
-            self.reaped.2 = self.reaped.2.max(rss);
+        let child = self.discard(pid)?;
+        if let Some((_, usage)) = child.zombie {
+            self.reaped = super::process::usage::combined(self.reaped, usage);
         }
-        Some(c)
+        Some(child)
+    }
+
+    pub(super) fn discard(&mut self, pid: i32) -> Option<Child> {
+        let i = self.list.iter().position(|child| child.pid == pid)?;
+        Some(self.list.remove(i))
     }
 
     /// The status-pipe descriptors of children that have not ended, for a
@@ -416,6 +417,12 @@ impl Children {
 }
 
 impl Child {
+    pub(super) fn guest_usage(&self) -> ChildRusage {
+        self.guest
+            .as_ref()
+            .map_or((0, 0, 0), |guest| guest.state.usage_with_children())
+    }
+
     pub(super) fn finish_guest(&mut self, exit: ExitStatus) -> Children {
         let mut guest = self.guest.take().expect("running child");
         self.guest_uid = Some(guest.state.creds.0);
@@ -428,7 +435,7 @@ impl Child {
             }
         };
         guest.state.children.mark_guest_zombie(status);
-        self.zombie = Some((status, (0, 0, 0)));
+        self.zombie = Some((status, guest.state.usage_with_children()));
         self.released = true;
         let descendants = std::mem::take(&mut guest.state.children);
         drop(guest);

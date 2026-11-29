@@ -362,13 +362,16 @@ pub(super) fn do_prlimit(
     Ok(current)
 }
 
-/// `getrusage` (`struct rusage`, 144 bytes). The emulator's own usage
-/// stands for the guest's.
+/// `getrusage`: use the closed guest's counters or the hosted profile's
+/// existing process accounting.
 pub fn getrusage(c: &mut Ctx<'_>, who: i32, buf: u64) -> SysResult {
     const RUSAGE_SELF: i32 = 0;
     const RUSAGE_CHILDREN: i32 = -1;
     const RUSAGE_THREAD: i32 = 1;
     let usage = match who {
+        RUSAGE_SELF if !c.p.config.host_services => c.p.rusage(c.p.cpu_usage),
+        RUSAGE_THREAD if !c.p.config.host_services => c.p.rusage(c.t.cpu_usage),
+        RUSAGE_CHILDREN if !c.p.config.host_services => c.p.children.reaped,
         RUSAGE_SELF | RUSAGE_THREAD => host::rusage_self(),
         RUSAGE_CHILDREN => (0, 0, 0),
         _ => return Err(Errno(EINVAL)),
@@ -402,9 +405,16 @@ pub(super) fn rusage_bytes(c: &Ctx<'_>, (user, system, maxrss): (u64, u64, u64))
 pub fn times(c: &mut Ctx<'_>, buf: u64) -> SysResult {
     const HZ: u64 = 250;
     const USER_HZ: u64 = 100;
-    let (user_us, sys_us, _) = host::rusage_self();
     if buf != 0 {
-        let ticks = [user_us / 10_000, sys_us / 10_000, 0, 0];
+        let (own, children) = if c.p.config.host_services {
+            let (user, system, _) = host::rusage_self();
+            ((user, system), (0, 0))
+        } else {
+            let (user, system, _) = c.p.children.reaped;
+            (c.p.cpu_usage.micros(), (user, system))
+        };
+        let ticks = [own.0, own.1, children.0, children.1]
+            .map(|us| us / super::super::process::usage::MICROS_PER_USER_TICK);
         let mut e = Encoder::new();
         for t in ticks {
             if c.compat {
