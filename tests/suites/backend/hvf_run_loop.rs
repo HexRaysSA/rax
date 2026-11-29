@@ -73,9 +73,9 @@ impl ExitHandler for Host {
         self.call("io")?;
         Ok(30)
     }
-    fn mmio(&mut self) -> Result<u32, Self::Error> {
+    fn mmio(&mut self) -> Result<Option<u32>, Self::Error> {
         self.call("mmio")?;
-        Ok(48)
+        Ok(Some(48))
     }
     fn cpuid(&mut self) -> Result<(), Self::Error> {
         self.call("cpuid")

@@ -8,6 +8,7 @@ mod bmi2;
 pub mod control;
 mod crc32;
 pub(crate) mod crypto;
+pub(crate) mod f16c;
 pub(crate) use crc32::crc32c;
 pub mod data;
 pub mod fpu;

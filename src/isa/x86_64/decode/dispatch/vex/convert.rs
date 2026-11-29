@@ -4,16 +4,8 @@ use crate::error::Result;
 use crate::vm::vcpu::VcpuExit;
 
 use crate::isa::x86_64::cpu::{InsnContext, X86_64Vcpu};
-use crate::isa::x86_64::execute;
+use crate::isa::x86_64::execute::{self, f16c};
 
-const MXCSR_STATUS_MASK: u32 = 0x3F;
-const MXCSR_INVALID: u32 = 1 << 0;
-const MXCSR_DENORMAL: u32 = 1 << 1;
-const MXCSR_OVERFLOW: u32 = 1 << 3;
-const MXCSR_UNDERFLOW: u32 = 1 << 4;
-const MXCSR_PRECISION: u32 = 1 << 5;
-const MXCSR_DAZ: u32 = 1 << 6;
-const MXCSR_UNDERFLOW_MASK: u32 = 1 << 11;
 const CR4_OSXMMEXCPT: u64 = 1 << 10;
 
 impl X86_64Vcpu {
@@ -21,8 +13,7 @@ impl X86_64Vcpu {
     /// before the caller commits its architectural destination.
     fn commit_vex_fp_status(&mut self, status: u32, mxcsr_before: u32) -> Result<bool> {
         self.mxcsr |= status;
-        let masks = (mxcsr_before >> 7) & MXCSR_STATUS_MASK;
-        if status & !masks == 0 {
+        if !f16c::unmasked(status, mxcsr_before) {
             return Ok(false);
         }
         let vector = if self.sregs.cr4 & CR4_OSXMMEXCPT != 0 {
@@ -57,10 +48,9 @@ impl X86_64Vcpu {
             } else {
                 read_half_from_xmm(self.regs.xmm[rm as usize], lane)
             };
-            if f16_is_snan(half) {
-                status |= MXCSR_INVALID;
-            }
-            out[lane] = f16_to_f32_bits(half);
+            let (bits, faults) = f16c::widen(half);
+            out[lane] = bits;
+            status |= faults;
         }
 
         let mxcsr_before = self.mxcsr;
@@ -100,11 +90,7 @@ impl X86_64Vcpu {
 
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let imm = ctx.consume_u8()?;
-        let rounding = if (imm & 0x04) != 0 {
-            ((self.mxcsr >> 13) & 0x03) as u8
-        } else {
-            imm & 0x03
-        };
+        let rounding = f16c::rounding(imm, self.mxcsr);
         let xmm_src = reg as usize;
         let lanes = if vex_l == 0 { 4 } else { 8 };
         let mut halves = [0u16; 8];
@@ -134,7 +120,7 @@ impl X86_64Vcpu {
                     (qword >> 32) as u32
                 }
             };
-            let converted = f32_to_f16_bits(bits, rounding, mxcsr_before);
+            let converted = f16c::narrow(bits, rounding, mxcsr_before);
             halves[lane] = converted.bits;
             status |= converted.status;
         }
@@ -842,170 +828,4 @@ impl X86_64Vcpu {
 fn read_half_from_xmm(xmm: [u64; 2], lane: usize) -> u16 {
     let qword = xmm[lane / 4];
     ((qword >> ((lane % 4) * 16)) & 0xFFFF) as u16
-}
-
-#[inline]
-fn f16_is_snan(bits: u16) -> bool {
-    bits & 0x7C00 == 0x7C00 && bits & 0x03FF != 0 && bits & 0x0200 == 0
-}
-
-fn f16_to_f32_bits(bits: u16) -> u32 {
-    let sign = ((bits & 0x8000) as u32) << 16;
-    let exp = (bits >> 10) & 0x1f;
-    let frac = (bits & 0x03ff) as u32;
-
-    match exp {
-        0 => {
-            if frac == 0 {
-                sign
-            } else {
-                let mut mant = frac;
-                let mut unbiased_exp = -14i32;
-                while (mant & 0x0400) == 0 {
-                    mant <<= 1;
-                    unbiased_exp -= 1;
-                }
-                mant &= 0x03ff;
-                sign | (((unbiased_exp + 127) as u32) << 23) | (mant << 13)
-            }
-        }
-        0x1f => {
-            if frac == 0 {
-                sign | 0x7f80_0000
-            } else {
-                sign | 0x7f80_0000 | 0x0040_0000 | (frac << 13)
-            }
-        }
-        _ => sign | ((((exp as i32) - 15 + 127) as u32) << 23) | (frac << 13),
-    }
-}
-
-fn f16_round_increment(
-    negative: bool,
-    base: u32,
-    remainder: u32,
-    shift: u32,
-    rounding: u8,
-) -> bool {
-    if remainder == 0 {
-        return false;
-    }
-    match rounding & 0x03 {
-        0 => {
-            let half = 1u32 << (shift - 1);
-            remainder > half || (remainder == half && (base & 1) != 0)
-        }
-        1 => negative,
-        2 => !negative,
-        _ => false,
-    }
-}
-
-fn f16_overflow_bits(sign: u32, negative: bool, rounding: u8) -> u16 {
-    let round_to_infinity = match rounding & 0x03 {
-        0 => true,
-        1 => negative,
-        2 => !negative,
-        _ => false,
-    };
-    if round_to_infinity {
-        (sign | 0x7c00) as u16
-    } else {
-        (sign | 0x7bff) as u16
-    }
-}
-
-#[derive(Clone, Copy)]
-struct F16Conversion {
-    bits: u16,
-    status: u32,
-}
-
-fn f32_to_f16_bits(bits: u32, rounding: u8, mxcsr: u32) -> F16Conversion {
-    let sign = (bits >> 16) & 0x8000;
-    let negative = sign != 0;
-    let abs = bits & 0x7fff_ffff;
-    let exp = (abs >> 23) as i32;
-    let mant = abs & 0x007f_ffff;
-
-    if exp == 0xff {
-        if mant == 0 {
-            return F16Conversion {
-                bits: (sign | 0x7c00) as u16,
-                status: 0,
-            };
-        }
-        let payload = (mant >> 13) | 0x0200;
-        return F16Conversion {
-            bits: (sign | 0x7c00 | payload) as u16,
-            status: u32::from(mant & 0x0040_0000 == 0) * MXCSR_INVALID,
-        };
-    }
-
-    if exp == 0 && mant == 0 {
-        return F16Conversion {
-            bits: sign as u16,
-            status: 0,
-        };
-    }
-    if exp == 0 && mxcsr & MXCSR_DAZ != 0 {
-        return F16Conversion {
-            bits: sign as u16,
-            status: 0,
-        };
-    }
-
-    let mut status = if exp == 0 { MXCSR_DENORMAL } else { 0 };
-    if abs < 0x3300_0000 {
-        let increment =
-            matches!(rounding & 0x03, 1 if negative) || matches!(rounding & 0x03, 2 if !negative);
-        status |= MXCSR_UNDERFLOW | MXCSR_PRECISION;
-        return F16Conversion {
-            bits: (sign | u32::from(increment)) as u16,
-            status,
-        };
-    }
-
-    if abs < 0x3880_0000 {
-        let mant24 = mant | 0x0080_0000;
-        let shift = (126 - exp) as u32;
-        let mut half_mant = mant24 >> shift;
-        let remainder = mant24 & ((1u32 << shift) - 1);
-        if f16_round_increment(negative, half_mant, remainder, shift, rounding) {
-            half_mant += 1;
-        }
-        let inexact = remainder != 0;
-        if inexact {
-            status |= MXCSR_PRECISION;
-        }
-        let tiny = half_mant < 0x0400;
-        if tiny && (mxcsr & MXCSR_UNDERFLOW_MASK == 0 || inexact) {
-            status |= MXCSR_UNDERFLOW;
-        }
-        return F16Conversion {
-            bits: (sign | half_mant) as u16,
-            status,
-        };
-    }
-
-    let mut half = (abs - 0x3800_0000) >> 13;
-    let remainder = abs & 0x1fff;
-    if f16_round_increment(negative, half, remainder, 13, rounding) {
-        half += 1;
-    }
-
-    if half >= 0x7c00 {
-        F16Conversion {
-            bits: f16_overflow_bits(sign, negative, rounding),
-            status: status | MXCSR_OVERFLOW | MXCSR_PRECISION,
-        }
-    } else {
-        if remainder != 0 {
-            status |= MXCSR_PRECISION;
-        }
-        F16Conversion {
-            bits: (sign | half) as u16,
-            status,
-        }
-    }
 }

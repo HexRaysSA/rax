@@ -79,6 +79,7 @@ on:
           - implicit-multiply
           - implicit-divide
           - mxcsr
+          - f16c
           - x87-control
           - entry-irq
           - irq-window

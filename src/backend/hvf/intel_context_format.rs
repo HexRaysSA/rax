@@ -248,6 +248,12 @@ pub(crate) enum Packet {
         address: u64,
         data: [u8; 32],
     },
+    F16cWrite {
+        address: u64,
+        data: Vec<u8>,
+        store: mmio::f16c::Store,
+        status: u32,
+    },
 }
 impl Packet {
     pub fn from_exit(exit: &VcpuExit) -> Result<Self> {
@@ -309,12 +315,12 @@ impl Packet {
                 addr: *address,
                 size: *size,
             },
-            Self::Write { address, data } | Self::StringWrite { address, data, .. } => {
-                VcpuExit::MmioWrite {
-                    addr: *address,
-                    data: data.clone(),
-                }
-            }
+            Self::Write { address, data }
+            | Self::StringWrite { address, data, .. }
+            | Self::F16cWrite { address, data, .. } => VcpuExit::MmioWrite {
+                addr: *address,
+                data: data.clone(),
+            },
             Self::XmmRead { address } => VcpuExit::MmioRead {
                 addr: *address,
                 size: 16,
@@ -362,6 +368,17 @@ impl Packet {
                 progress.validate().map_err(invalid)?;
                 (Some(*address), data.len(), false)
             }
+            Self::F16cWrite {
+                address,
+                data,
+                store,
+                ..
+            } => {
+                if data.len() != usize::from(store.source.memory_size()) {
+                    return Err(invalid("invalid F16C output width"));
+                }
+                (Some(*address), data.len(), false)
+            }
             Self::Rmw {
                 address,
                 size,
@@ -378,6 +395,7 @@ impl Packet {
                 | Self::XmmWrite { .. }
                 | Self::YmmRead { .. }
                 | Self::YmmWrite { .. }
+                | Self::F16cWrite { .. }
         );
         if !(matches!(size, 1 | 2 | 4 | 8) || wide_rmw || vector)
             || (port && size == 8)
@@ -618,16 +636,30 @@ impl Context {
         let regs = &self.public.regs;
         let sregs = &self.public.sregs;
         let code = mmio::code_width(sregs.efer, sregs.cs.l, sregs.cs.db);
+        if let Some(input) = self.mmio_input.captured_f16c() {
+            let current = self.profile.xsave.read_mxcsr(&self.fp)?;
+            // A host error after writing the FP image may retain accrued IE.
+            let permitted_change = u32::from(self.mmio_input.failure().is_some());
+            if !self.mmio_debug_complete
+                || !input.target.valid(code)
+                || !mmio::mxcsr_enabled(true, cr0, cr4, xcr0, regs.rflags)
+                || input.osxmmexcpt != mmio::f16c::osxmmexcpt(cr4)
+                || (current ^ input.mxcsr) & !permitted_change != 0
+                || input.mxcsr & !current != 0
+            {
+                return Err(invalid(
+                    "native F16C input differs from its saved CPU boundary",
+                ));
+            }
+        }
         let registers = [
             regs.rax, regs.rcx, regs.rdx, regs.rbx, regs.rsp, regs.rbp, regs.rsi, regs.rdi,
             regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15,
         ];
-        if !self.mmio_input.scalar_frontier_matches(
-            &registers,
-            regs.rflags,
-            code,
-            cr0 & 1 != 0,
-        ) {
+        if !self
+            .mmio_input
+            .scalar_frontier_matches(&registers, regs.rflags, code, cr0 & 1 != 0)
+        {
             return Err(invalid(
                 "native scalar MMIO operation differs from its saved CPU boundary",
             ));
@@ -675,7 +707,9 @@ impl Context {
             if let Packet::PortWrite { data, .. } = packet
                 && data.as_slice() != &regs.rax.to_le_bytes()[..data.len()]
             {
-                return Err(invalid("native port output differs from its saved accumulator"));
+                return Err(invalid(
+                    "native port output differs from its saved accumulator",
+                ));
             }
             if let Packet::StringWrite { data, progress, .. } = packet {
                 if !self.mmio_debug_complete
@@ -691,6 +725,36 @@ impl Context {
             if matches!(packet, Packet::XmmWrite { .. }) && !self.mmio_debug_complete {
                 return Err(invalid("whole-XMM output lacks native MMIO provenance"));
             }
+            if let Packet::F16cWrite {
+                data,
+                store,
+                status,
+                ..
+            } = packet
+            {
+                if !self.mmio_debug_complete
+                    || !(6..=15).contains(length)
+                    || !store.source.valid(code)
+                    || !mmio::mxcsr_enabled(true, cr0, cr4, xcr0, regs.rflags)
+                {
+                    return Err(invalid("invalid native F16C output continuation"));
+                }
+                let layout = &self.profile.xsave;
+                let mxcsr = layout.read_mxcsr(&self.fp)?;
+                let vector = store.source.read(
+                    |i| layout.read_xmm(&self.fp, i),
+                    |i| layout.read_ymm(&self.fp, i),
+                )?;
+                let (expected, computed) = store.convert(&vector, mxcsr);
+                if data != &expected
+                    || *status != computed
+                    || mmio::f16c::exception(*status, mxcsr, mmio::f16c::osxmmexcpt(cr4)).is_some()
+                {
+                    return Err(invalid(
+                        "native F16C output differs from its saved CPU boundary",
+                    ));
+                }
+            }
             if !matches!(
                 packet,
                 Packet::PortWrite { .. }
@@ -698,6 +762,7 @@ impl Context {
                     | Packet::StringWrite { .. }
                     | Packet::XmmWrite { .. }
                     | Packet::YmmWrite { .. }
+                    | Packet::F16cWrite { .. }
             ) || !(1..=15).contains(length)
                 || self.request.is_some()
             {

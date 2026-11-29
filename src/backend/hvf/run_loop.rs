@@ -26,7 +26,7 @@ pub(crate) trait ExitHandler {
     fn prepare(&mut self) -> Result<Option<Self::Exit>, Self::Error>;
     fn halt(&mut self) -> Result<Self::Exit, Self::Error>;
     fn port_io(&mut self) -> Result<Self::Exit, Self::Error>;
-    fn mmio(&mut self) -> Result<Self::Exit, Self::Error>;
+    fn mmio(&mut self) -> Result<Option<Self::Exit>, Self::Error>;
     fn cpuid(&mut self) -> Result<(), Self::Error>;
     fn rdmsr(&mut self) -> Result<Option<Self::Exit>, Self::Error>;
     fn wrmsr(&mut self) -> Result<Option<Self::Exit>, Self::Error>;
@@ -69,7 +69,7 @@ fn dispatch<T: ExitHandler>(handler: &mut T, raw_reason: u32) -> Result<Option<T
     match raw_reason & 0xffff {
         VMX_EXIT_REASON_HLT => return handler.halt().map(Some),
         VMX_EXIT_REASON_IO => return handler.port_io().map(Some),
-        VMX_EXIT_REASON_EPT_VIOLATION => return handler.mmio().map(Some),
+        VMX_EXIT_REASON_EPT_VIOLATION => return handler.mmio(),
         VMX_EXIT_REASON_CPUID => handler.cpuid()?,
         VMX_EXIT_REASON_RDMSR => return handler.rdmsr(),
         VMX_EXIT_REASON_WRMSR => return handler.wrmsr(),

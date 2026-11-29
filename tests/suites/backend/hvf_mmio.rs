@@ -67,6 +67,39 @@ struct Ram {
 }
 
 #[test]
+fn f16c_plans_exact_packed_memory_reads_and_writes() {
+    for (code, size, write) in [
+        (&[0xc4, 0xe2, 0x79, 0x13, 0x07][..], 8, false),
+        (&[0xc4, 0xe2, 0x7d, 0x13, 0x07][..], 16, false),
+        (&[0xc4, 0xe3, 0x79, 0x1d, 0x07, 0x00][..], 8, true),
+        (&[0xc4, 0xe3, 0x7d, 0x1d, 0x07, 0x04][..], 16, true),
+    ] {
+        let (context, mut ram, mut record) = fixture(code);
+        record.qualification = if write { 0x182 } else { 0x181 };
+        let plan = prepare(&context, &mut ram, record)
+            .unwrap_or_else(|error| panic!("F16C {code:02x?}: {error}"));
+        assert_eq!(plan.action.data_access(), (size, write));
+        assert_eq!(plan.length, code.len() as u64);
+        assert_eq!(
+            (plan.linear, plan.physical),
+            (record.linear, record.physical)
+        );
+        record.qualification ^= 3;
+        assert!(prepare(&context, &mut ram, record).is_err());
+    }
+    for code in [
+        &[0xc4, 0xe2, 0xf9, 0x13, 0x07][..],   // VEX.W is reserved.
+        &[0xc4, 0xe2, 0x71, 0x13, 0x07],       // Encoded VEX.vvvv is reserved.
+        &[0xc4, 0xe2, 0x78, 0x13, 0x07],       // Mandatory 66 is absent.
+        &[0xc4, 0xe2, 0x79, 0x13, 0xc7],       // Register operand.
+        &[0x66, 0xc4, 0xe2, 0x79, 0x13, 0x07], // Legacy operand-size prefix.
+    ] {
+        let (context, mut ram, record) = fixture(code);
+        assert!(prepare(&context, &mut ram, record).is_err(), "{code:02x?}");
+    }
+}
+
+#[test]
 fn mxcsr_mmio_plans_only_one_translated_four_byte_operand() {
     for (code, store) in [
         (&[0x0f, 0xae, 0x17][..], false),
@@ -933,6 +966,8 @@ fn compare_guest_records(cases: &[u8], raw: &[u8]) -> (usize, usize) {
             | Action::XmmLaneRead { .. }
             | Action::XmmLaneWrite(_)
             | Action::XmmElementWrite { .. }
+            | Action::F16cRead(_)
+            | Action::F16cWrite(_)
             | Action::VectorLogic { .. }
             | Action::VectorMaskBlend { .. }
             | Action::VectorBitTest { .. }

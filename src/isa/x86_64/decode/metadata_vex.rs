@@ -49,9 +49,51 @@ pub(super) fn decode_xmm_transfer(
         return packed_string_compare(ctx, address_bits, bits, opcode, wide_lengths, true, out);
     }
     let pp = flags & 3;
-    if matches!((map, opcode, pp),
-        (2, 0xf2 | 0xf3, 0) | (2, 0xf5, 0 | 2 | 3) | (2, 0xf6, 3) | (2, 0xf7, _) | (3, 0xf0, 3))
-    {
+    if matches!((map, opcode), (2, 0x13) | (3, 0x1d)) {
+        // Intel SDM: VEX.W0, 66 and encoded vvvv=1111b. L selects
+        // four or eight lanes. The half operand is m64/m128 or XMM.
+        if flags & !4 != 0x79 {
+            return None;
+        }
+        let widen = map == 2;
+        let wide = flags & 4 != 0;
+        ctx.rex = (bits == 64).then_some(0x40 | extensions);
+        let raw_rm = ctx.peek_u8().ok()? & 7;
+        let (group, _, mut half) = modrm(ctx, address_bits, if wide { 16 } else { 8 }, bits == 64)?;
+        if half.kind == OperandKind::Register {
+            half.reg = format!("xmm{}", raw_rm | ctx.any_rex_b());
+            half.width_bits = 128;
+        }
+        let vector = Operand {
+            kind: OperandKind::Register,
+            reg: format!(
+                "{}{}",
+                if wide { "ymm" } else { "xmm" },
+                group | ctx.any_rex_r()
+            ),
+            width_bits: if wide { 256 } else { 128 },
+            read: !widen,
+            write: widen,
+            ..Operand::default()
+        };
+        if widen {
+            out.mnemonic = "vcvtph2ps".into();
+            out.operands = vec![vector, half];
+        } else {
+            out.mnemonic = "vcvtps2ph".into();
+            out.operands = vec![
+                read_write(half, false, true),
+                vector,
+                immediate(ctx, 1, false)?,
+            ];
+        }
+        out.flow = Flow::Next;
+        return Some(());
+    }
+    if matches!(
+        (map, opcode, pp),
+        (2, 0xf2 | 0xf3, 0) | (2, 0xf5, 0 | 2 | 3) | (2, 0xf6, 3) | (2, 0xf7, _) | (3, 0xf0, 3)
+    ) {
         if flags & 4 != 0 || (opcode == 0xf0 && flags & 0x78 != 0x78) {
             return None;
         }
@@ -71,13 +113,20 @@ pub(super) fn decode_xmm_transfer(
             (0xf7, 1) => ("shlx", vec![read_write(reg, false, true), rm, operand]),
             (0xf7, 2) => ("sarx", vec![read_write(reg, false, true), rm, operand]),
             (0xf7, 3) => ("shrx", vec![read_write(reg, false, true), rm, operand]),
-            (0xf0, 3) => ("rorx", vec![read_write(reg, false, true), rm, immediate(ctx, 1, false)?]),
+            (0xf0, 3) => (
+                "rorx",
+                vec![read_write(reg, false, true), rm, immediate(ctx, 1, false)?],
+            ),
             (0xf5, 0) => ("bzhi", vec![read_write(reg, false, true), rm, operand]),
             (0xf5, 2) => ("pext", vec![read_write(reg, false, true), operand, rm]),
             (0xf5, 3) => ("pdep", vec![read_write(reg, false, true), operand, rm]),
             (0xf6, 3) => (
                 "mulx",
-                vec![read_write(reg, false, true), read_write(operand, false, true), rm],
+                vec![
+                    read_write(reg, false, true),
+                    read_write(operand, false, true),
+                    rm,
+                ],
             ),
             _ => {
                 let mnemonic = match group {

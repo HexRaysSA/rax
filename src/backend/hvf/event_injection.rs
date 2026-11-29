@@ -12,10 +12,17 @@ const NMI_BLOCKING: u64 = 1 << 3;
 /// so maskable interrupt conditions do not govern it, but the slot must
 /// still be free.
 pub(crate) fn inject_divide_error<T: Access>(host: &mut T) -> Result<bool, T::Error> {
+    inject_fault_without_error(host, 0)
+}
+
+pub(crate) fn inject_fault_without_error<T: Access>(
+    host: &mut T,
+    vector: u8,
+) -> Result<bool, T::Error> {
     if host.entry_information()? & VALID != 0 {
         return Ok(false);
     }
-    host.write_entry_information(VALID | (3 << 8))?;
+    host.write_entry_information(VALID | (3 << 8) | u64::from(vector))?;
     Ok(true)
 }
 

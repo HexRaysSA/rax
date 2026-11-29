@@ -45,6 +45,8 @@ pub(crate) use alu_read::AluReadInput;
 #[path = "mmio/divide.rs"]
 mod divide;
 use divide::DivideInput;
+#[path = "mmio/f16c.rs"]
+pub(crate) mod f16c;
 #[path = "mmio/string.rs"]
 mod string;
 pub(crate) use string::{Load as StringLoad, Progress as StringProgress};
@@ -315,6 +317,8 @@ pub(crate) enum Action {
     MxcsrWrite {
         vex: bool,
     },
+    F16cRead(f16c::Vector),
+    F16cWrite(f16c::Store),
     XmmRead {
         input: XmmTransfer,
         zero_upper: bool,
@@ -373,6 +377,8 @@ impl Action {
             Action::X87Word(operation) => (X87_WORD_BYTES, *operation != X87Word::LoadControl),
             Action::MxcsrRead { .. } => (MXCSR_BYTES, false),
             Action::MxcsrWrite { .. } => (MXCSR_BYTES, true),
+            Action::F16cRead(target) => (target.memory_size(), false),
+            Action::F16cWrite(store) => (store.source.memory_size(), true),
             Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
             Action::Rmw(input) => (input.size, true),
             Action::XmmRead { input, .. } => (input.size, false),
@@ -827,6 +833,9 @@ pub(crate) fn prepare<M: PhysicalMemory>(
     if let Some(operation) = VectorMove::for_mnemonic(&instruction.mnemonic) {
         return prepare_vector(context, memory, record, &instruction, read, operation);
     }
+    if let Some(plan) = f16c::prepare(context, memory, record, &instruction, read)? {
+        return Ok(plan);
+    }
     if let Some(plan) = xmm_lane::prepare(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
@@ -1054,6 +1063,16 @@ pub(crate) trait CompletionAccess {
     fn write_mxcsr(&mut self, _value: u32) -> Result<(), String> {
         Err("MMIO host cannot write MXCSR".into())
     }
+    fn write_f16c(
+        &mut self,
+        _vector: Option<(f16c::Vector, [u8; 32])>,
+        _mxcsr: u32,
+    ) -> Result<(), String> {
+        Err("MMIO host cannot write F16C state".into())
+    }
+    fn inject_f16c_fault(&mut self, _vector: u8) -> Result<(), String> {
+        Err("MMIO host cannot deliver an F16C fault".into())
+    }
     fn inject_general_protection(&mut self) -> Result<(), String> {
         Err("MMIO host cannot deliver a general-protection fault".into())
     }
@@ -1097,6 +1116,13 @@ enum Effect {
         data_causes: u64,
     },
     GeneralProtection,
+    F16c {
+        vector: Option<(f16c::Vector, [u8; 32])>,
+        mxcsr: u32,
+        fault: Option<u8>,
+        length: u64,
+        data_causes: u64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1172,6 +1198,7 @@ enum Pending {
     X87Control {
         length: u64,
     },
+    F16c(f16c::Input),
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct InputState {
@@ -1211,6 +1238,7 @@ impl InputState {
             Pending::PackedString { .. } => (packed_string::BYTES, None),
             Pending::Mxcsr(_) => (MXCSR_BYTES, None),
             Pending::X87Control { .. } => (X87_WORD_BYTES, None),
+            Pending::F16c(input) => (input.target.memory_size(), None),
         })
     }
     pub(crate) fn scalar_frontier_matches(
@@ -1294,6 +1322,7 @@ impl InputState {
             }
             Some(Pending::Mxcsr(input)) => input.validate()?,
             Some(Pending::X87Control { length }) => Self::default().begin_x87_control(*length)?,
+            Some(Pending::F16c(input)) => input.validate()?,
             None => (),
         }
         if let Some(reply) = &self.reply {
@@ -1322,6 +1351,12 @@ impl InputState {
     pub(crate) fn captured_mxcsr(&self) -> Option<(bool, u32)> {
         match self.pending.as_ref() {
             Some(Pending::Mxcsr(input)) => Some((input.vex, input.mask)),
+            _ => None,
+        }
+    }
+    pub(crate) fn captured_f16c(&self) -> Option<&f16c::Input> {
+        match self.pending.as_ref() {
+            Some(Pending::F16c(input)) => Some(input),
             _ => None,
         }
     }
@@ -1476,6 +1511,13 @@ impl InputState {
         Ok(())
     }
 
+    pub(crate) fn begin_f16c(&mut self, input: f16c::Input) -> Result<(), String> {
+        self.ready().map_err(str::to_owned)?;
+        input.validate()?;
+        self.pending = Some(Pending::F16c(input));
+        Ok(())
+    }
+
     pub(crate) fn complete<T: CompletionAccess>(&mut self, host: &mut T, data: &[u8]) {
         if self.failure.is_some() {
             return;
@@ -1507,6 +1549,7 @@ impl InputState {
                 .completion(data)
                 .map(|value| value.map_or(Effect::DivideError, Effect::Scalar)),
             Pending::Mxcsr(input) => input.effect(data),
+            Pending::F16c(input) => input.effect(data),
             Pending::X87Control { length } => data
                 .try_into()
                 .map(|bytes| Effect::X87Control {
@@ -1572,6 +1615,24 @@ impl InputState {
                 Effect::PartialString(registers) => (registers, None, None),
                 Effect::DivideError => return host.inject_divide_error(),
                 Effect::GeneralProtection => return host.inject_general_protection(),
+                Effect::F16c {
+                    vector,
+                    mxcsr,
+                    fault,
+                    length,
+                    data_causes,
+                } => {
+                    host.write_f16c(vector, mxcsr)?;
+                    if let Some(fault) = fault {
+                        return host.inject_f16c_fault(fault);
+                    }
+                    if data_causes != 0 {
+                        host.publish_data_breakpoints(data_causes)?;
+                    }
+                    return host
+                        .finish_instruction(length)
+                        .map_err(|error| error.to_string());
+                }
                 Effect::X87Control { value, length } => {
                     host.write_x87_control(value)?;
                     ([None; 2], None, Some(length))

@@ -182,6 +182,195 @@ fn mxcsr_mmio_reads_writes_and_faults_preserve_the_stopped_owner_boundary() {
 }
 
 #[test]
+fn f16c_pending_io_restores_and_retires_with_the_saved_fp_state() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let half = [0x7c01u16, 0x3c01, 0x8000, 1, 0x7c00, 0xfc00, 0x4000, 0];
+    let single = [
+        0x7fc0_2000u32,
+        0x3f80_2000,
+        0x8000_0000,
+        0x3380_0000,
+        0x7f80_0000,
+        0xff80_0000,
+        0x4000_0000,
+        0,
+    ];
+    let mut stored_half = half;
+    stored_half[0] = 0x7e01;
+    let mut source = single;
+    source[0] = 0x7f80_2000;
+    source[1] = 0x3f80_1000;
+    for wide in [false, true] {
+        let l = if wide { 0x7d } else { 0x79 };
+        let lanes = if wide { 8 } else { 4 };
+        let input: Vec<u8> = half[..lanes]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let output: Vec<u8> = stored_half[..lanes]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        for store in [false, true] {
+            let code: &[u8] = if store {
+                &[0xc4, 0xe3, l, 0x1d, 0x03, 0x04]
+            } else {
+                &[0xc4, 0xe2, l, 0x13, 0x03]
+            };
+            let qualification = if store { 0x182 } else { 0x181 };
+            let (vm, _memory, mut cpu) = seeded(code, qualification, false);
+            let initial = {
+                let mut sdk = SDK.lock().unwrap();
+                let native = sdk.cpus.values_mut().next().unwrap();
+                let cr4 = 0x20 | (1 << 10) | (1 << 18);
+                native.registers.insert(40, cr4);
+                native.vmcs.insert(0x6804, cr4);
+                native.registers.insert(50, 7);
+                native.fpstate[512] |= 7;
+                native.fpstate[24..28].copy_from_slice(&0x5f80u32.to_le_bytes());
+                for (word, bytes) in source[..4]
+                    .iter()
+                    .zip(native.fpstate[160..176].chunks_exact_mut(4))
+                {
+                    bytes.copy_from_slice(&word.to_le_bytes());
+                }
+                for (word, bytes) in source[4..]
+                    .iter()
+                    .zip(native.fpstate[576..592].chunks_exact_mut(4))
+                {
+                    bytes.copy_from_slice(&word.to_le_bytes());
+                }
+                native.fpstate.clone()
+            };
+            let check_exit = |exit| match exit {
+                VcpuExit::MmioRead {
+                    addr: 0xfee0_0000,
+                    size,
+                } if !store => {
+                    assert_eq!(usize::from(size), input.len());
+                }
+                VcpuExit::MmioWrite {
+                    addr: 0xfee0_0000,
+                    data,
+                } if store => assert_eq!(data, output),
+                other => panic!("unexpected {other:?}"),
+            };
+            check_exit(cpu.run().unwrap());
+            let boundary = vm.checkpoint_boundary().unwrap();
+            let (saved, private) = cpu.capture_checkpoint_record(&boundary, None).unwrap();
+            assert_eq!(saved.state.pc(), 0x100);
+            drop(boundary);
+            drop(cpu);
+            drop(vm);
+
+            let (_vm, _memory, mut cpu) = seeded(&[0xf4], qualification, false);
+            cpu.restore_checkpoint_context(&saved.state, &saved.emulator, private.as_ref())
+                .unwrap();
+            let before = entries();
+            check_exit(cpu.run().unwrap());
+            assert_eq!(entries(), before);
+            assert_eq!(
+                SDK.lock().unwrap().cpus.values().next().unwrap().fpstate,
+                initial
+            );
+            if store {
+                cpu.complete_io_out().unwrap();
+            } else {
+                cpu.complete_io_in(&input);
+            }
+            cpu.io_completion_result().unwrap();
+            let mut expected = initial;
+            let mxcsr: u32 = if store { 0x5fa1 } else { 0x5f81 };
+            expected[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+            if !store {
+                for (word, bytes) in single[..4]
+                    .iter()
+                    .zip(expected[160..176].chunks_exact_mut(4))
+                {
+                    bytes.copy_from_slice(&word.to_le_bytes());
+                }
+                if wide {
+                    for (word, bytes) in single[4..]
+                        .iter()
+                        .zip(expected[576..592].chunks_exact_mut(4))
+                    {
+                        bytes.copy_from_slice(&word.to_le_bytes());
+                    }
+                } else {
+                    expected[576..592].fill(0);
+                }
+            }
+            let sdk = SDK.lock().unwrap();
+            let native = sdk.cpus.values().next().unwrap();
+            assert_eq!(native.fpstate, expected);
+            assert_eq!(native.registers[&0], 0x100 + code.len() as u64);
+        }
+    }
+}
+
+#[test]
+fn f16c_fault_does_not_publish_device_output_or_retire() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (osxmmexcpt, event) in [(false, 6), (true, 19)] {
+        for store in [false, true] {
+            let code: &[u8] = if store {
+                &[0xc4, 0xe3, 0x79, 0x1d, 0x03, 0]
+            } else {
+                &[0xc4, 0xe2, 0x79, 0x13, 0x03]
+            };
+            let (vm, _memory, mut cpu) = seeded(code, if store { 0x182 } else { 0x181 }, false);
+            let mut expected = {
+                let mut sdk = SDK.lock().unwrap();
+                let native = sdk.cpus.values_mut().next().unwrap();
+                let cr4 = 0x20 | (u64::from(osxmmexcpt) << 10) | (1 << 18);
+                native.registers.insert(40, cr4);
+                native.vmcs.insert(0x6804, cr4);
+                native.registers.insert(50, 7);
+                native.fpstate[512] |= 7;
+                native.fpstate[24..28].copy_from_slice(&0x1f00u32.to_le_bytes());
+                native.fpstate[160..164].copy_from_slice(&0x7f80_0001u32.to_le_bytes());
+                if store {
+                    // Let run return on a subsequent host exit after queuing the fault.
+                    native.vmcs.insert(0x4404, 0x8000_030d);
+                    native.exits.push_back(0);
+                }
+                native.fpstate.clone()
+            };
+            if store {
+                let before = entries();
+                assert!(matches!(cpu.run().unwrap(), VcpuExit::Exception(13)));
+                assert_eq!(entries(), before + 2);
+            } else {
+                assert!(matches!(
+                    cpu.run().unwrap(),
+                    VcpuExit::MmioRead { size: 8, .. }
+                ));
+                cpu.complete_io_in(&[1, 0x7c, 0, 0, 0, 0, 0, 0]);
+                cpu.io_completion_result().unwrap();
+            }
+            expected[24..28].copy_from_slice(&0x1f01u32.to_le_bytes());
+            let sdk = SDK.lock().unwrap();
+            let native = sdk.cpus.values().next().unwrap();
+            assert_eq!(native.fpstate, expected);
+            assert_eq!(native.registers[&0], 0x100);
+            let valid = if store { 0 } else { 1 << 31 };
+            assert_eq!(native.vmcs[&0x4016], valid | 0x300 | event);
+            assert_eq!(native.vmcs.get(&0x6822).copied().unwrap_or(0), 0);
+            drop(sdk);
+            if !store {
+                let boundary = vm.checkpoint_boundary().unwrap();
+                let (saved, _) = cpu.capture_checkpoint_record(&boundary, None).unwrap();
+                assert_eq!(saved.state.pc(), 0x100);
+            }
+        }
+    }
+}
+
+#[test]
 fn scalar_xmm_mmio_resumes_without_reentering_and_preserves_the_other_simd_lanes() {
     let _serial = SERIAL
         .lock()
