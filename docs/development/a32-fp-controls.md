@@ -1732,6 +1732,38 @@ Physical VFP11 deferred exception handling remains open.
 | A tiny result still traps when underflow is enabled. | Round the same midpoint to the largest subnormal and require the underflow cause and an unchanged destination. | High |
 | FZ applies the pre-rounding ARM1176 rule. | Enable FZ and UFE together and require positive zero and UFC in every midpoint case. | Medium |
 
+### Reset FP capabilities of configured Armv7-A guests
+
+The standalone `v7_a`, `v7_a_virt` and `v7_a_lpae` settings start with
+the modeled D32 VFPv4 and Advanced SIMD profile. MVFR1 reports
+`0x11111111`, including half-precision conversion and fused multiply-add.
+The Armv8 FP and Advanced SIMD additions use MVFR2 and ID_ISAR6 capability
+fields. The Armv7-A reset profile clears those fields. Its FPSCR view
+reads FZ16 as zero, and execution rejects the Armv8 allocations before
+permitting FP state changes. The configured `v8_a32` profile retains the
+extended capability view. Complete files preserve their recorded FP
+capability words, including files made before this reset correction.
+Register-only files use the configured target profile.
+
+The baseline `ebdd3152e` exposed MVFR1 `0x13211111` on a configured
+Armv7-A guest. The corrected macOS Arm64 build passed all 10 configured
+AArch32 EL2 tests and all 19 S3C64xx runtime tests, including separate
+checks of the reset profile and older capability replay.
+
+| Assumption | Dependent result | Falsification probe | Impact |
+| --- | --- | --- | --- |
+| The configured Armv7-A variants expose VFPv4 with half conversion. | Guest MVFR1 and instruction admission. | Read MVFR1, MVFR2 and ID_ISAR6. Exercise VADD.F32, VCVTB.F32.F16 and VFMA.F32 in A32 and T32 on each configured variant. | High |
+| Armv8-only FP operations and FZ16 depend on the selected capabilities. | Nonretiring Undefined on the Armv7-A variants. | Compare VADD.F16, VSELGE.F32 and VFMAL.F16 with `v8_a32`. Check preserved FP registers and status on rejection and test FZ16 readback after a guest write. | High |
+| The complete record contains the prior CPU's FP capabilities. | Compatibility with earlier Armv7-A checkpoint producers. | Reapply an Armv7-A record that retained the older extended capabilities. Require its prior MVFR1 value and successful half arithmetic. | High |
+
+QEMU 11.1.2 executed 36 system-guest observations across Cortex-A15 and
+`max` in A32 and T32. Cortex-A15 reported MVFR1 `0x11111111`, rejected
+VMRS MVFR2, and read ID_ISAR6 as zero. Both models executed FP32 add,
+half conversion and FP32 fused multiply-add. The three Armv8 instructions
+executed on `max` and took Undefined on Cortex-A15. The receipt SHA-256 is
+`b8c95e43aa7aa0c3d700ef969e4f8b877a390b979b91fe47e9ad12e4384e8a91`.
+[Arm DDI0406C.d, § B1.11 and Table B1-24](https://documentation-service.arm.com/static/5f8daeb7f86e16515cdb8c4e)
+
 ### Mixed-width WFI and WFE control routing
 
 An AArch32 wait hint executing under the mixed-width PE observes the effective

@@ -65,6 +65,83 @@ fn step_at(vm: &mut Vmm, address: u64, raw: u32, thumb: bool, retired: bool) -> 
 }
 
 #[test]
+fn configured_armv7_fp_profile_exposes_conversion_and_vfpv4() {
+    let fixture = Fixture::new();
+    for isa in [
+        Aarch32Isa::V7A,
+        Aarch32Isa::V7AVirt,
+        Aarch32Isa::V7ALpae,
+        Aarch32Isa::V8A32,
+    ] {
+        let mut config = fixture.config(1);
+        config.aarch32_isa = isa;
+        let mut vm = Vmm::new_resume(config).unwrap();
+        let armv8 = isa == Aarch32Isa::V8A32;
+        for thumb in [false, true] {
+            set_mode(&mut vm, SVC).unwrap();
+            assert_eq!(
+                step(&mut vm, 0xeef6_2a10, thumb, true).r[2],
+                if armv8 { 0x1321_1111 } else { 0x1111_1111 },
+                "{isa:?}, Thumb={thumb}"
+            ); // VMRS R2,MVFR1
+            assert_eq!(
+                step(&mut vm, 0xee10_2ff2, thumb, true).r[2],
+                if armv8 { 1 << 8 } else { 0 },
+            ); // MRC R2,ID_ISAR6
+            let mvfr2 = step(&mut vm, 0xeef5_2a10, thumb, armv8);
+            assert_eq!(mvfr2.r[2], if armv8 { 0x43 } else { u32::MAX });
+            assert_eq!(mvfr2.cpsr & 0x1f, if armv8 { SVC } else { UNDEFINED });
+            for (raw, accepted) in [
+                (0xee31_0a02, true),  // VADD.F32 S0,S2,S4
+                (0xeeb2_0a41, true),  // VCVTB.F32.F16 S0,S2
+                (0xeea1_0a02, true),  // VFMA.F32 S0,S2,S4
+                (0xee31_0902, armv8), // VADD.F16 S0,S2,S4
+                (0xfe21_0a02, armv8), // VSELGE.F32 S0,S2,S4
+                (0xfc22_0854, armv8), // VFMAL.F16 Q0,D2,D4
+            ] {
+                set_mode(&mut vm, SVC).unwrap();
+                let before = registers(&vm);
+                let after = step(&mut vm, raw, thumb, accepted);
+                assert_eq!(after.cpsr & 0x1f, if accepted { SVC } else { UNDEFINED });
+                if !accepted {
+                    assert_eq!(
+                        (after.s, after.d_high, after.fpscr),
+                        (before.s, before.d_high, before.fpscr)
+                    );
+                }
+            }
+            set_mode(&mut vm, SVC).unwrap();
+            step(&mut vm, 0xeee1_2a10, thumb, true); // VMSR FPSCR,R2 (all ones)
+            let fpscr = step(&mut vm, 0xeef1_2a10, thumb, true).r[2];
+            assert_eq!(fpscr & (1 << 19), u32::from(armv8) << 19);
+        }
+    }
+}
+
+#[test]
+fn armv7_private_context_retains_its_saved_fp_capabilities() {
+    let fixture = Fixture::new();
+    let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();
+    let cpu = &mut vm.vcpus[0];
+    let public = cpu.get_state().unwrap();
+    let emulator = cpu.get_emulator_state().unwrap_or_default();
+    let mut private = cpu.capture_backend_context().unwrap().unwrap();
+    let (id, mut saved, end) = profile_cpu(&private);
+    // Pre-profile owners saved the full synthetic FP capabilities even
+    // when the outer VM reported Armv7-A.
+    saved.vfp.mvfr1 = 0x1321_1111;
+    saved.vfp.mvfr2 = 0x43;
+    saved.cp15.id_isar6 = 1 << 8;
+    private
+        .data
+        .splice(8..end, crate::codec::serialize(&(id, &saved)).unwrap());
+    cpu.restore_checkpoint_context(&public, &emulator, Some(&private))
+        .unwrap();
+    assert_eq!(step(&mut vm, 0xeef6_2a10, false, true).r[2], 0x1321_1111);
+    step(&mut vm, 0xee31_0902, true, true); // VADD.F16 S0,S2,S4
+}
+
+#[test]
 fn configured_armv7_a_disables_el2_fp_controls_and_hyp_admission() {
     let fixture = Fixture::new();
     let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();

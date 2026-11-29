@@ -758,6 +758,16 @@ impl Armv7Cpu {
             // DDI0406C.d B4.1.93 assigns ID_PFR0.State1=3 to Thumb-2.
             self.cp15.id_pfr0 = 0x131;
         }
+        if matches!(
+            isa,
+            Aarch32Isa::V7A | Aarch32Isa::V7AVirt | Aarch32Isa::V7ALpae
+        ) {
+            // Armv7-A has FP16 conversion, without FP16 arithmetic or the
+            // Armv8 FP/Advanced SIMD miscellaneous encodings.
+            self.vfp.mvfr1 = 0x1111_1111;
+            self.vfp.mvfr2 = 0;
+            self.cp15.id_isar6 = 0;
+        }
         // ID_PFR1.Virtualization identifies the presence of the FP trap bank.
         if !isa.has_virtualization() {
             self.cp15.id_pfr1 &= !(15 << 12);
