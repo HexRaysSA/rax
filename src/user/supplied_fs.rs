@@ -17,17 +17,24 @@ pub(super) mod timezone;
 mod workspace;
 use roots::Roots;
 pub(super) use workspace::Capacity as WorkspaceCapacity;
-use workspace::RenamedDirectories;
 use workspace::{Attributes, Node, Workspace};
 pub(in crate::user) use workspace::{
-    DARWIN_GUEST_OWNER, MAX_XATTR_VALUE, RESOURCE_FORK, SetTime as WorkspaceSetTime, SetXattr,
-    TimeUpdate as WorkspaceTimeUpdate, Timestamp as WorkspaceTimestamp,
-    Timestamps as WorkspaceTimestamps, Xattrs,
+    DARWIN_GUEST_OWNER, EntryKind as WorkspaceEntryKind, MAX_XATTR_VALUE, RESOURCE_FORK,
+    SetTime as WorkspaceSetTime, SetXattr, TimeUpdate as WorkspaceTimeUpdate,
+    Timestamp as WorkspaceTimestamp, Timestamps as WorkspaceTimestamps, Xattrs,
 };
 pub use workspace::{Directory as WorkspaceDirectory, WorkspaceFile};
 pub(super) use workspace::{Rename as WorkspaceRename, WorkspaceFlavor};
 
 const TEMP_DIRECTORY: &str = "/tmp";
+
+/// Canonical paths and types changed by a committed rename.
+pub(super) struct WorkspaceRenameResult {
+    pub old_path: String,
+    pub new_path: String,
+    pub source: WorkspaceEntryKind,
+    pub target: Option<WorkspaceEntryKind>,
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum MissingLast {
@@ -1105,7 +1112,7 @@ impl Files {
         mode: u32,
         ids: (u32, u32),
         groups: &[u32],
-    ) -> Result<(), Error> {
+    ) -> Result<(String, u64), Error> {
         validate(path)?;
         let name_path = path.trim_end_matches('/');
         if name_path.is_empty() {
@@ -1135,7 +1142,13 @@ impl Files {
             WorkspaceFlavor::Linux => (mode & 0o1777) | (directory.attributes.mode() & 0o2000),
             WorkspaceFlavor::Darwin => mode & 0o777,
         };
-        workspace.create_directory(workspace_name(&path).to_owned(), mode, owner, &directory)
+        let ino = workspace.create_directory(
+            workspace_name(&path).to_owned(),
+            mode,
+            owner,
+            &directory,
+        )?;
+        Ok((path, ino))
     }
 
     pub(super) fn create_workspace_symlink(
@@ -1145,7 +1158,7 @@ impl Files {
         umask: u32,
         ids: (u32, u32),
         groups: &[u32],
-    ) -> Result<(), Error> {
+    ) -> Result<String, Error> {
         let flavor = self.workspace.as_ref().ok_or(Error::ReadOnly)?.flavor;
         if target.is_empty() && flavor == WorkspaceFlavor::Linux {
             return Err(Error::NotFound);
@@ -1177,7 +1190,8 @@ impl Files {
             mode,
             owner,
             &directory,
-        )
+        )?;
+        Ok(name)
     }
 
     pub(crate) fn unlink_workspace_file(
@@ -1185,7 +1199,7 @@ impl Files {
         path: &str,
         ids: (u32, u32),
         groups: &[u32],
-    ) -> Result<(), Error> {
+    ) -> Result<(String, WorkspaceEntryKind), Error> {
         validate(path)?;
         let trailing_slash = path.ends_with('/');
         let name = path.trim_end_matches('/');
@@ -1213,7 +1227,8 @@ impl Files {
             return Err(Error::ReadOnly);
         }
         let (workspace, path, directory) = self.workspace_destination(&path, ids, groups)?;
-        workspace.unlink(workspace_name(&path), ids.0, &directory)
+        let kind = workspace.unlink(workspace_name(&path), ids.0, &directory)?;
+        Ok((path, kind))
     }
 
     pub(super) fn clone_workspace_leaf(
@@ -1306,7 +1321,7 @@ impl Files {
         path: &str,
         ids: (u32, u32),
         groups: &[u32],
-    ) -> Result<u64, Error> {
+    ) -> Result<(String, u64), Error> {
         validate(path)?;
         let trimmed = path.trim_end_matches('/');
         if trimmed.is_empty() {
@@ -1342,7 +1357,8 @@ impl Files {
             return Err(Error::ReadOnly);
         }
         let (workspace, path, directory) = self.workspace_destination(&path, ids, groups)?;
-        workspace.remove_directory(workspace_name(&path), ids.0, &directory)
+        let ino = workspace.remove_directory(workspace_name(&path), ids.0, &directory)?;
+        Ok((path, ino))
     }
 
     /// Rename workspace entries atomically, retaining open inode identities.
@@ -1353,7 +1369,7 @@ impl Files {
         ids: (u32, u32),
         groups: &[u32],
         how: WorkspaceRename,
-    ) -> Result<RenamedDirectories, Error> {
+    ) -> Result<Option<WorkspaceRenameResult>, Error> {
         validate(from)?;
         validate(to)?;
         let old = from.trim_end_matches('/');
@@ -1412,12 +1428,18 @@ impl Files {
                 Error::ReadOnly
             });
         }
-        workspace.rename(
+        let renamed = workspace.rename(
             (&old_parent, workspace_name(&old_path)),
             (&new_parent, name),
             ids.0,
             how,
-        )
+        )?;
+        Ok(renamed.map(|(source, target)| WorkspaceRenameResult {
+            old_path,
+            new_path,
+            source,
+            target,
+        }))
     }
 
     fn entry(&self, path: &str, follow: bool) -> Result<Entry, Error> {

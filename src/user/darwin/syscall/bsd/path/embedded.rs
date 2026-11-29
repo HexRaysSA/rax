@@ -11,11 +11,12 @@ use crate::user::darwin::{
     io::*,
     kevent::filters::{NOTE_DELETE, NOTE_RENAME, post_vnode},
     syscall::bsd::file::lifetime,
+    syscall::mach::fsevents::{self, Event},
     workspace_locks,
 };
 use crate::user::supplied_fs::{
-    Entry, LinkPolicy, WorkspaceCloneDestination, WorkspaceDirectory, WorkspaceRename,
-    relative_workspace_path,
+    Entry, LinkPolicy, WorkspaceCloneDestination, WorkspaceDirectory, WorkspaceEntryKind,
+    WorkspaceRename, relative_workspace_path,
 };
 use std::sync::{Arc, Mutex};
 
@@ -493,19 +494,21 @@ pub(super) fn unlinkat(ctx: &mut Ctx<'_>, dirfd: i32, path: u64, flags: u32) -> 
     if retained.is_some() {
         return Err(Errno::ENOENT);
     }
-    if flags == AT_REMOVEDIR {
-        let ino = files.remove_workspace_directory(&absolute, ids, &[])?;
+    let (path, kind) = if flags == AT_REMOVEDIR {
+        let (path, ino) = files.remove_workspace_directory(&absolute, ids, &[])?;
         post_vnode(ctx.proc, ino, NOTE_DELETE);
+        (path, WorkspaceEntryKind::Directory(ino))
     } else {
         match files.unlink_workspace_file(&absolute, ids, &[]) {
             Err(crate::user::supplied_fs::Error::IsDirectory) => return Err(Errno::EPERM),
             result => result?,
         }
-    }
+    };
+    fsevents::publish(ctx.proc, &[Event::removed(&path, kind)]);
     Ok(Rv::one(0))
 }
 
-pub(super) fn mkdirat(ctx: &Ctx<'_>, dirfd: i32, path: u64, mode: u32) -> SysResult {
+pub(super) fn mkdirat(ctx: &mut Ctx<'_>, dirfd: i32, path: u64, mode: u32) -> SysResult {
     let files = ctx.proc.vfs.files().ok_or(Errno::EROFS)?;
     let (path, (base, directory)) = path_and_base(ctx, dirfd, path)?;
     let ids = (ctx.proc.creds.1, ctx.proc.creds.3);
@@ -513,11 +516,16 @@ pub(super) fn mkdirat(ctx: &Ctx<'_>, dirfd: i32, path: u64, mode: u32) -> SysRes
     if retained.is_some() {
         return Err(Errno::ENOENT);
     }
-    files.create_workspace_directory(&absolute, mode & !ctx.proc.umask, ids, &[])?;
+    let (path, ino) =
+        files.create_workspace_directory(&absolute, mode & !ctx.proc.umask, ids, &[])?;
+    fsevents::publish(
+        ctx.proc,
+        &[Event::created(&path, WorkspaceEntryKind::Directory(ino))],
+    );
     Ok(Rv::one(0))
 }
 
-pub(super) fn symlinkat(ctx: &Ctx<'_>, target: u64, dirfd: i32, path: u64) -> SysResult {
+pub(super) fn symlinkat(ctx: &mut Ctx<'_>, target: u64, dirfd: i32, path: u64) -> SysResult {
     let target = ctx.path(target)?;
     let files = ctx.proc.vfs.files().ok_or(Errno::EROFS)?;
     let (path, (base, directory)) = path_and_base(ctx, dirfd, path)?;
@@ -526,7 +534,11 @@ pub(super) fn symlinkat(ctx: &Ctx<'_>, target: u64, dirfd: i32, path: u64) -> Sy
     if retained.is_some() {
         return Err(Errno::ENOENT);
     }
-    files.create_workspace_symlink(&absolute, target, ctx.proc.umask, ids, &[])?;
+    let path = files.create_workspace_symlink(&absolute, target, ctx.proc.umask, ids, &[])?;
+    fsevents::publish(
+        ctx.proc,
+        &[Event::created(&path, WorkspaceEntryKind::Symlink)],
+    );
     Ok(Rv::one(0))
 }
 
@@ -693,13 +705,25 @@ pub(super) fn renameat(
     };
     let from = read_path(fromfd, from)?;
     let to = read_path(tofd, to)?;
-    let changed = files.rename_workspace_entry(&from, &to, ids, &[], how)?;
-    if let Some(ino) = changed.source {
-        post_vnode(ctx.proc, ino, NOTE_RENAME);
-    }
-    if let Some(ino) = changed.target {
-        // APFS marks the destination with NOTE_DELETE, including RENAME_SWAP.
-        post_vnode(ctx.proc, ino, NOTE_DELETE);
+    if let Some(changed) = files.rename_workspace_entry(&from, &to, ids, &[], how)? {
+        if let WorkspaceEntryKind::Directory(ino) = changed.source {
+            post_vnode(ctx.proc, ino, NOTE_RENAME);
+        }
+        if let Some(WorkspaceEntryKind::Directory(ino)) = changed.target {
+            // APFS marks the destination with NOTE_DELETE, including RENAME_SWAP.
+            post_vnode(ctx.proc, ino, NOTE_DELETE);
+        }
+        let from = &changed.old_path;
+        let to = &changed.new_path;
+        let source = changed.source;
+        let mut events = vec![Event::renamed(from, source), Event::renamed(to, source)];
+        if how == WorkspaceRename::Exchange {
+            let target = changed
+                .target
+                .expect("committed exchange has a destination");
+            events.extend([Event::renamed(to, target), Event::renamed(from, target)]);
+        }
+        fsevents::publish(ctx.proc, &events);
     }
     Ok(Rv::one(0))
 }
@@ -784,7 +808,7 @@ pub(in crate::user::darwin) fn resolve_open_file(
             .as_deref()
             .and_then(|path| std::str::from_utf8(path).ok())
     {
-        crate::user::darwin::syscall::mach::fsevents::created(ctx.proc, path);
+        fsevents::publish(ctx.proc, &[Event::created(path, WorkspaceEntryKind::File)]);
     }
     Ok(file)
 }

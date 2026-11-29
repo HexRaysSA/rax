@@ -1,4 +1,4 @@
-//! File creation notifications for installed FSEvents streams in a closed guest.
+//! Workspace namespace notifications for installed FSEvents streams in a closed guest.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use crate::user::darwin::mach::kr::{self, KernReturn};
 use crate::user::darwin::mach::msg::{Item, Message, NDR_RECORD, Sender, bits, desc};
 use crate::user::darwin::process::Proc;
 use crate::user::darwin::syscall::Ctx;
+use crate::user::supplied_fs::WorkspaceEntryKind;
 
 use super::{bootstrap, kmsg};
 
@@ -23,7 +24,14 @@ const IGNORE_SELF: u32 = 0x08;
 const FILE_EVENTS: u32 = 0x10;
 // With WatchRoot, the installed framework registers its own vnode knotes.
 const CREATE_FLAGS: u32 = USE_CF_TYPES | NO_DEFER | WATCH_ROOT | IGNORE_SELF | FILE_EVENTS;
-const FILE_CREATED: u32 = 0x0080_0001;
+// Daemon message 67000 encodes these flags separately from the public callback flags.
+const CREATE: u32 = 0x0000_0001;
+const CREATE_DIRECTORY: u32 = 0x0000_0080;
+const REMOVE: u32 = 0x0000_0002;
+const RENAME: u32 = 0x0000_0008;
+const IS_SYMLINK: u32 = 0x0040_0000;
+const IS_FILE: u32 = 0x0080_0000;
+const IS_DIRECTORY: u32 = 0x0100_0000;
 const MAX_PATHS: usize = 256;
 const MAX_PATH_BYTES: usize = 256 << 10;
 const MAX_STREAMS: usize = 256;
@@ -41,6 +49,42 @@ struct Stream {
     notify: Arc<Port>,
     paths: Vec<String>,
     flags: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::user::darwin) struct Event<'a> {
+    path: &'a str,
+    flags: u32,
+}
+
+impl<'a> Event<'a> {
+    fn new(path: &'a str, kind: WorkspaceEntryKind, change: u32) -> Self {
+        let item = match kind {
+            WorkspaceEntryKind::File => IS_FILE,
+            WorkspaceEntryKind::Symlink => IS_SYMLINK,
+            WorkspaceEntryKind::Directory(_) => IS_DIRECTORY,
+        };
+        Self {
+            path,
+            flags: item | change,
+        }
+    }
+
+    pub(in crate::user::darwin) fn created(path: &'a str, kind: WorkspaceEntryKind) -> Self {
+        let change = match kind {
+            WorkspaceEntryKind::Directory(_) => CREATE_DIRECTORY,
+            _ => CREATE,
+        };
+        Self::new(path, kind, change)
+    }
+
+    pub(in crate::user::darwin) fn removed(path: &'a str, kind: WorkspaceEntryKind) -> Self {
+        Self::new(path, kind, REMOVE)
+    }
+
+    pub(in crate::user::darwin) fn renamed(path: &'a str, kind: WorkspaceEntryKind) -> Self {
+        Self::new(path, kind, RENAME)
+    }
 }
 
 impl Service {
@@ -99,17 +143,46 @@ impl Service {
         Ok(Right::Send(port))
     }
 
-    fn notifications(&mut self, pid: i32, path: &str) -> Vec<Message> {
-        self.last_event = self.last_event.saturating_add(1);
+    fn notifications(&mut self, pid: i32, events: &[Event<'_>]) -> Vec<Message> {
+        let first = self.last_event.saturating_add(1);
+        self.last_event = self.last_event.saturating_add(events.len() as u64);
         self.streams
             .values()
             .filter_map(|stream| {
-                if stream.owner == pid && stream.flags & IGNORE_SELF != 0
-                    || !stream
-                        .paths
-                        .iter()
-                        .any(|directory| watches(directory, path))
-                {
+                if stream.owner == pid && stream.flags & IGNORE_SELF != 0 {
+                    return None;
+                }
+                let mut watched = Vec::new();
+                for (index, &event) in events.iter().enumerate() {
+                    let id = first.saturating_add(index as u64);
+                    if stream.flags & FILE_EVENTS != 0 {
+                        if stream
+                            .paths
+                            .iter()
+                            .any(|directory| watches(directory, event.path))
+                        {
+                            watched.push((id, event));
+                        }
+                    } else {
+                        let (parent, _) = event.path.rsplit_once('/').expect("absolute event path");
+                        let parent = if parent.is_empty() { "/" } else { parent };
+                        if stream
+                            .paths
+                            .iter()
+                            .any(|directory| watches(directory, parent))
+                            && !watched.iter().any(|(_, queued)| queued.path == parent)
+                        {
+                            watched.push((
+                                id,
+                                Event {
+                                    path: parent,
+                                    flags: 0,
+                                },
+                            ));
+                        }
+                    }
+                }
+                if watched.is_empty() {
                     return None;
                 }
                 {
@@ -120,7 +193,7 @@ impl Service {
                     }
                     state.srights += 1;
                 }
-                Some(notification(stream, self.last_event, path))
+                Some(notification(stream, &watched))
             })
             .collect()
     }
@@ -217,23 +290,22 @@ fn registration(message: &Message) -> Option<Stream> {
     })
 }
 
-fn notification(stream: &Stream, id: u64, path: &str) -> Message {
-    let (mut path, flags) = if stream.flags & FILE_EVENTS != 0 {
-        (path.as_bytes().to_vec(), FILE_CREATED)
-    } else {
-        let (parent, _) = path.rsplit_once('/').expect("absolute event path");
-        let mut parent = parent.as_bytes().to_vec();
-        parent.push(b'/');
-        (parent, 0)
-    };
-    path.push(0);
-    let length = path.len() as u32;
-    let payload = [
-        0u32.to_le_bytes().to_vec(),
-        flags.to_le_bytes().to_vec(),
-        id.to_le_bytes().to_vec(),
-        path,
-    ];
+fn notification(stream: &Stream, events: &[(u64, Event<'_>)]) -> Message {
+    let [mut offsets, mut flags, mut ids, mut paths] =
+        [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let directory_only = stream.flags & FILE_EVENTS == 0;
+    for &(id, event) in events {
+        offsets.extend_from_slice(&(paths.len() as u32).to_le_bytes());
+        flags.extend_from_slice(&event.flags.to_le_bytes());
+        ids.extend_from_slice(&id.to_le_bytes());
+        paths.extend_from_slice(event.path.as_bytes());
+        if directory_only && event.path != "/" {
+            paths.push(b'/');
+        }
+        paths.push(0);
+    }
+    let length = paths.len() as u32;
+    let payload = [offsets, flags, ids, paths];
     let mut body = (payload.len() as u32).to_le_bytes().to_vec();
     let mut items = Vec::with_capacity(payload.len());
     for data in payload {
@@ -250,7 +322,8 @@ fn notification(stream: &Stream, id: u64, path: &str) -> Message {
         ));
     }
     body.extend_from_slice(&NDR_RECORD);
-    for value in [1u32, 1, 1, 1, length] {
+    let count = events.len() as u32;
+    for value in [count, count, count, count, length] {
         body.extend_from_slice(&value.to_le_bytes());
     }
     response(Right::Send(stream.notify.clone()), EVENT, body, items)
@@ -343,10 +416,10 @@ pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Port, mut message: Message) {
     kmsg::enqueue(proc, response(dest, id, body, items));
 }
 
-pub(in crate::user::darwin) fn created(proc: &mut Proc, path: &str) {
+pub(in crate::user::darwin) fn publish(proc: &mut Proc, events: &[Event<'_>]) {
     if let Some(family) = &proc.family {
         let messages = family.bootstrap(|namespace: &mut bootstrap::Namespace| {
-            namespace.fsevents.notifications(proc.pid, path)
+            namespace.fsevents.notifications(proc.pid, events)
         });
         for message in messages {
             kmsg::enqueue(proc, message);
@@ -403,26 +476,39 @@ mod tests {
     }
 
     #[test]
-    fn creation_notifications_encode_file_and_directory_events() {
-        let mut stream = Stream {
+    fn notifications_encode_multiple_paths_and_coalesce_coarse_events() {
+        let mut service = Service::default();
+        let stream = Stream {
             owner: 1000,
             notify: Port::new(KObject::None),
             paths: vec!["/one".into()],
             flags: FILE_EVENTS,
         };
-        let file = notification(&stream, 9, "/one/file");
+        service.streams.insert(1, stream);
+        let events = [
+            Event::renamed("/one/old", WorkspaceEntryKind::File),
+            Event::renamed("/one/new", WorkspaceEntryKind::File),
+        ];
+        let file = service.notifications(1000, &events).pop().unwrap();
         assert_eq!(file.id, EVENT);
         assert_eq!(file.body.len(), 96);
+        let event_count = 4 + 4 * desc::size(desc::OOL) + NDR_RECORD.len();
+        assert_eq!(file.body[event_count..event_count + 4], 2u32.to_le_bytes());
         for (offset, item) in &file.items {
             assert_eq!(file.body[offset + 11], desc::OOL);
             assert!(matches!(item, Item::Ool { .. }));
         }
         assert!(
-            matches!(&file.items[1].1, Item::Ool { data, .. } if *data == FILE_CREATED.to_le_bytes())
+            matches!(&file.items[0].1, Item::Ool { data, .. } if *data == [0, 0, 0, 0, 9, 0, 0, 0])
         );
-        assert!(matches!(&file.items[3].1, Item::Ool { data, .. } if *data == b"/one/file\0"));
-        stream.flags = 0;
-        let directory = notification(&stream, 10, "/one/file");
+        assert!(
+            matches!(&file.items[1].1, Item::Ool { data, .. } if *data == [8, 0, 128, 0, 8, 0, 128, 0])
+        );
+        assert!(
+            matches!(&file.items[3].1, Item::Ool { data, .. } if *data == b"/one/old\0/one/new\0")
+        );
+        service.streams.get_mut(&1).unwrap().flags = 0;
+        let directory = service.notifications(1000, &events).pop().unwrap();
         assert!(matches!(&directory.items[1].1, Item::Ool { data, .. } if *data == [0; 4]));
         assert!(matches!(&directory.items[3].1, Item::Ool { data, .. } if *data == b"/one/\0"));
     }

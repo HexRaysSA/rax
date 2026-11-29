@@ -172,11 +172,22 @@ pub(in crate::user) enum Rename {
     Exchange,
 }
 
-/// Directory inodes whose names changed in a committed rename.
-#[derive(Default)]
-pub(in crate::user) struct RenamedDirectories {
-    pub(crate) source: Option<u64>,
-    pub(crate) target: Option<u64>,
+/// Entry types returned by a committed workspace mutation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::user) enum EntryKind {
+    File,
+    Symlink,
+    Directory(u64),
+}
+
+impl Node {
+    fn entry_kind(&self) -> EntryKind {
+        match self {
+            Self::File(_) => EntryKind::File,
+            Self::Symlink(_) => EntryKind::Symlink,
+            Self::Directory(directory) => EntryKind::Directory(directory.ino),
+        }
+    }
 }
 
 /// Identity and permissions of a guest-created directory.
@@ -645,7 +656,7 @@ impl Workspace {
         mode: u32,
         owner: (u32, u32),
         parent: &Arc<Directory>,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let mut namespace = self.namespace.lock().map_err(|_| Error::Io)?;
         if namespace.directory(parent)?.contains_key(&name) {
             return Err(Error::Exists);
@@ -671,7 +682,7 @@ impl Workspace {
             .directory_mut(parent)
             .insert(name, Node::Directory(directory));
         parent.links.fetch_add(1, Ordering::Relaxed);
-        Ok(())
+        Ok(ino)
     }
 
     /// Atomically resolves an existing name or publishes a newly created inode.
@@ -970,7 +981,12 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn unlink(&self, name: &str, uid: u32, parent: &Directory) -> Result<(), Error> {
+    pub(super) fn unlink(
+        &self,
+        name: &str,
+        uid: u32,
+        parent: &Directory,
+    ) -> Result<EntryKind, Error> {
         let mut namespace = self.namespace.lock().map_err(|_| Error::Io)?;
         let node = namespace
             .directory(parent)?
@@ -980,8 +996,9 @@ impl Workspace {
             return Err(Error::IsDirectory);
         }
         parent.check_sticky(uid, node.uid())?;
+        let kind = node.entry_kind();
         namespace.detach(parent, name, self.flavor);
-        Ok(())
+        Ok(kind)
     }
 
     pub(super) fn remove_directory(
@@ -1013,7 +1030,7 @@ impl Workspace {
         to: (&Arc<Directory>, &str),
         uid: u32,
         how: Rename,
-    ) -> Result<RenamedDirectories, Error> {
+    ) -> Result<Option<(EntryKind, Option<EntryKind>)>, Error> {
         let (old_parent, old_name) = from;
         let (new_parent, new_name) = to;
         if old_parent.device() != new_parent.device() {
@@ -1036,22 +1053,15 @@ impl Workspace {
             return Err(Error::Exists);
         }
         if same {
-            return Ok(RenamedDirectories::default());
+            return Ok(None);
         }
         if target.is_some_and(|target| source.same_inode(target))
             && (how == Rename::Replace
                 || (how == Rename::Exchange && self.flavor == WorkspaceFlavor::Linux))
         {
-            return Ok(RenamedDirectories::default());
+            return Ok(None);
         }
-        let directory_ino = |node: &Node| match node {
-            Node::Directory(directory) => Some(directory.ino),
-            _ => None,
-        };
-        let renamed = RenamedDirectories {
-            source: directory_ino(source),
-            target: target.and_then(directory_ino),
-        };
+        let renamed = (source.entry_kind(), target.map(Node::entry_kind));
         old_parent.check_sticky(uid, source.uid())?;
         source.reject_ancestor(new_parent)?;
         if let Some(target) = target {
@@ -1090,7 +1100,7 @@ impl Workspace {
         namespace
             .directory_mut(new_parent)
             .insert(new_name.into(), source);
-        Ok(renamed)
+        Ok(Some(renamed))
     }
 
     pub(super) fn children(&self, directory: &Directory) -> Result<Vec<String>, Error> {

@@ -1876,10 +1876,12 @@ fn installed_libc_workspace_xattr_values_match_native_through_closed_c_abi() {
 fn installed_darwin_fsevents_matches_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_DARWIN_INSTALLED_FSEVENTS_CONTROL")
         .expect("absolute path to the dynamically linked closed_fsevents fixture");
-    compare_installed_workspace_fixture(
+    compare_installed_workspace_fixture_with_wait(
         &binary,
         "closed_fsevents",
         Some(b"FSEvents file and directory creation delivered\n"),
+        INSTALLED_POSIX_DEFAULT_TURNS,
+        Some(std::time::Duration::from_secs(7)),
     );
 }
 
