@@ -221,14 +221,14 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             // Load/Store Exclusive
             // The acquire/release exclusives order accesses no differently
             // for one thread.
-            Mnemonic::LDXR | Mnemonic::LDAXR => self.exec_ldrex(insn),
-            Mnemonic::STXR | Mnemonic::STLXR => self.exec_strex(insn),
-            Mnemonic::LDXRB | Mnemonic::LDAXRB => self.exec_ldrexb(insn),
-            Mnemonic::STXRB | Mnemonic::STLXRB => self.exec_strexb(insn),
-            Mnemonic::LDXRH | Mnemonic::LDAXRH => self.exec_ldrexh(insn),
-            Mnemonic::STXRH | Mnemonic::STLXRH => self.exec_strexh(insn),
-            Mnemonic::LDXP | Mnemonic::LDAXP => self.exec_ldrexd(insn),
-            Mnemonic::STXP | Mnemonic::STLXP => self.exec_strexd(insn),
+            Mnemonic::LDXR | Mnemonic::LDAXR => self.exec_load_exclusive(insn, 4),
+            Mnemonic::STXR | Mnemonic::STLXR => self.exec_store_exclusive(insn, 4),
+            Mnemonic::LDXRB | Mnemonic::LDAXRB => self.exec_load_exclusive(insn, 1),
+            Mnemonic::STXRB | Mnemonic::STLXRB => self.exec_store_exclusive(insn, 1),
+            Mnemonic::LDXRH | Mnemonic::LDAXRH => self.exec_load_exclusive(insn, 2),
+            Mnemonic::STXRH | Mnemonic::STLXRH => self.exec_store_exclusive(insn, 2),
+            Mnemonic::LDXP | Mnemonic::LDAXP => self.exec_load_exclusive(insn, 8),
+            Mnemonic::STXP | Mnemonic::STLXP => self.exec_store_exclusive(insn, 8),
             Mnemonic::LDAR => self.exec_lda(insn, 4),
             Mnemonic::LDARB => self.exec_lda(insn, 1),
             Mnemonic::LDARH => self.exec_lda(insn, 2),
@@ -653,6 +653,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         // a LDREX/STREX pair interrupted by IRQ/FIQ can incorrectly complete
         // against stale state after the handler has run.
         self.exclusive_monitor.clear();
+        self.mem.clear_exclusive();
 
         let hyp_entry = match exception {
             ExceptionType::HypervisorTrap { syndrome, .. } => {

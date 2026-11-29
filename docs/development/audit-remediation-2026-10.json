@@ -201446,6 +201446,14 @@
       "scope": "Pending scalar integer ALU input agrees with the saved CPU before restore. Nine baseline disagreements reproduced. The portable native format suite passed 23 tests. The x86-64 SDK model and MMIO suites passed 110 and 210 tests.",
       "qualification": "docs/development/hvf-mmio-alu-read.md#cpu-state-for-pending-integer-alu-reads",
       "full_goal_complete": false
+    },
+    {
+      "id": "aarch32-shared-exclusive-reservations-2026-11-29",
+      "findings": ["C-STATE", "C-SMP"],
+      "status": "locally_qualified_full_findings_open",
+      "scope": "Standalone AArch32, S3C64xx and S5L8900 apply the shared physical reservation monitor to their RAM. Peer writes, identical writes and aliased stores invalidate overlapping reservations, while a successful STREX updates RAM and removes the competing rights atomically. Complete checkpoint capture preserves a live physical right under the RAM boundary and detached restore publishes it with the installed backing. The C API preserves rights only across compatible remaps of the retained backing. The complete engine, Arm and C API targets passed 13780 engine, 46850 arm, 291 capi tests. The tests cover selected modeled mappings and tracked writers. Full coordinated state and SMP remain open.",
+      "qualification": "docs/development/runtime-checkpoint-bundles.md#aarch32-physical-reservation-transfer",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

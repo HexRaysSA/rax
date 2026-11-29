@@ -72,6 +72,7 @@ struct LastFault {
 /// addresses, RAM through the VMM's guest memory.
 struct S3cBridge {
     mem: Arc<GuestMemoryMmap>,
+    exclusive: crate::vm::memory::reservations::Monitor,
     inner: std::cell::RefCell<BridgeInner>,
 }
 
@@ -232,7 +233,7 @@ impl BridgeInner {
                 return Ok(());
             }
         }
-        mem.write_slice(data, GuestAddress(pa as u64))
+        crate::vm::memory::reservations::write(mem, u64::from(pa), data)
             .map_err(|_| MemoryError::BusError(pa))
     }
 }
@@ -246,8 +247,36 @@ impl S3cBridge {
         out: Option<&mut [u8]>,
     ) -> std::result::Result<(), MemoryError> {
         let mut inner = self.inner.borrow_mut();
+        let pa = self.translate_watched(&mut inner, addr, access)?;
+        if let Some(buf) = out {
+            inner.read_pa(&self.mem, pa, buf)
+        } else if let Some(d) = data {
+            inner.write_pa(&self.mem, pa, d)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn exclusive_address(
+        &self,
+        va: u32,
+        access: V6Access,
+    ) -> std::result::Result<u32, MemoryError> {
+        let pa = self.translate_watched(&mut self.inner.borrow_mut(), va, access)?;
+        if !(S3C_RAM_BASE..S3C_RAM_BASE + S3C_RAM_SIZE).contains(&pa) {
+            return Err(MemoryError::BusError(pa));
+        }
+        Ok(pa)
+    }
+
+    fn translate_watched(
+        &self,
+        inner: &mut BridgeInner,
+        addr: u32,
+        access: V6Access,
+    ) -> std::result::Result<u32, MemoryError> {
         let watched = inner.watch_va.is_some_and(|w| addr & !3 == w);
-        let pa = Self::translate(&self.mem, &mut inner, addr, access)?;
+        let pa = Self::translate(&self.mem, inner, addr, access)?;
         if watched {
             inner.watch_hit = true;
             inner.watch_pa = pa;
@@ -257,17 +286,61 @@ impl S3cBridge {
                 V6Access::Execute => 2,
             } | if inner.privileged { 4 } else { 0 };
         }
-        if let Some(buf) = out {
-            inner.read_pa(&self.mem, pa, buf)
-        } else if let Some(d) = data {
-            inner.write_pa(&self.mem, pa, d)
-        } else {
-            Ok(())
-        }
+        Ok(pa)
     }
 }
 
 impl ArmMemory for S3cBridge {
+    fn load_exclusive(
+        &mut self,
+        addr: u32,
+        size: u8,
+    ) -> Option<std::result::Result<u64, MemoryError>> {
+        let result = self.exclusive_address(addr, V6Access::Read).and_then(|pa| {
+            crate::backend::emulator::aarch32::exclusive::load(
+                &self.exclusive,
+                &self.mem,
+                pa,
+                size,
+                false,
+            )
+            .map_err(|_| MemoryError::BusError(pa))
+        });
+        if result.is_err() {
+            self.exclusive.clear();
+        }
+        Some(result)
+    }
+
+    fn store_exclusive(
+        &mut self,
+        addr: u32,
+        size: u8,
+        value: u64,
+    ) -> Option<std::result::Result<bool, MemoryError>> {
+        let result = self
+            .exclusive_address(addr, V6Access::Write)
+            .and_then(|pa| {
+                crate::backend::emulator::aarch32::exclusive::store(
+                    &self.exclusive,
+                    &self.mem,
+                    pa,
+                    size,
+                    value,
+                    false,
+                )
+                .map_err(|_| MemoryError::BusError(pa))
+            });
+        if result.is_err() {
+            self.exclusive.clear();
+        }
+        Some(result)
+    }
+
+    fn clear_exclusive(&mut self) {
+        self.exclusive.clear();
+    }
+
     fn read_word(&self, addr: u32) -> std::result::Result<u32, MemoryError> {
         let mut b = [0u8; 4];
         self.access(addr, V6Access::Read, None, Some(&mut b))?;
@@ -327,6 +400,7 @@ impl Armv6Vcpu {
     pub fn new(id: u32, mem: Arc<GuestMemoryMmap>) -> Self {
         let uart = Arc::new(OnceLock::new());
         let bridge = S3cBridge {
+            exclusive: crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register(),
             mem,
             inner: std::cell::RefCell::new(BridgeInner {
                 mmu: V6MmuConfig::default(),
@@ -945,6 +1019,7 @@ impl VCpu for Armv6Vcpu {
         self.cpu.is_halted = state.halted;
         // The legacy projection cannot transfer exclusive reservations.
         self.excl = Default::default();
+        self.bridge.exclusive.clear();
         Ok(())
     }
 

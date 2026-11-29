@@ -184,6 +184,7 @@ impl VCpu for S5L8900Vcpu {
         self.cpu.is_halted = state.halted;
         // The legacy projection cannot transfer exclusive reservations.
         self.excl = Default::default();
+        self.bridge.exclusive.clear();
         Ok(())
     }
 

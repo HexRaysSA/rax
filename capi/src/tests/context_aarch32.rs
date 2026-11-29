@@ -157,6 +157,76 @@ fn aarch32_c_context_and_mapping_rebuild_preserve_exclusive_state() {
 }
 
 #[test]
+fn aarch32_c_remap_and_restore_keep_only_live_physical_reservations() {
+    const DATA: u64 = 0x800;
+    const INITIAL: u32 = 0x1122_3344;
+    const UPDATED: u32 = 0x5566_7788;
+    const INSTRUCTIONS: [u8; 8] = [0x9f, 0x1f, 0x92, 0xe1, 0x91, 0x3f, 0x82, 0xe1];
+
+    for overwrite in [Some(DATA), Some(DATA + 64), None] {
+        let source = open();
+        let restored = open();
+        unsafe {
+            // LDREX r1,[r2]; STREX r3,r1,[r2].
+            write(source, CODE, &INSTRUCTIONS);
+            write(source, DATA, &INITIAL.to_le_bytes());
+            assert_eq!(rax_reg_write_u64(source, 0x0102, DATA), RaxStatus::Ok);
+            assert_eq!(
+                rax_emu_start(source, CODE, RAX_NO_ADDR, 0, 1),
+                RaxStatus::Ok
+            );
+            assert_eq!(
+                rax_reg_write_u64(source, 0x0101, u64::from(UPDATED)),
+                RaxStatus::Ok
+            );
+            assert_eq!(
+                rax_mem_map(source, 0x8000, 0x1000, RAX_PROT_ALL),
+                RaxStatus::Ok
+            );
+            match overwrite {
+                Some(address) => write(source, address, &INITIAL.to_le_bytes()),
+                None => {
+                    assert_eq!(rax_mem_unmap(source, 0, 0x1000), RaxStatus::Ok);
+                    assert_eq!(rax_mem_map(source, 0, 0x1000, RAX_PROT_ALL), RaxStatus::Ok);
+                    write(source, CODE, &INSTRUCTIONS);
+                    write(source, DATA, &INITIAL.to_le_bytes());
+                }
+            }
+            let context = save(source);
+            let expected_live = overwrite == Some(DATA + 64);
+            let tag = if expected_live {
+                b"RAXA3205"
+            } else {
+                b"RAXA3204"
+            };
+            let backend = backend_offset(&context) + 12;
+            assert_eq!(&context[backend..backend + tag.len()], tag);
+            assert_eq!(
+                rax_context_restore(restored, context.as_ptr(), context.len()),
+                RaxStatus::Ok
+            );
+            for engine in [source, restored] {
+                let mut executed = 0;
+                assert_eq!(rax_emu_step(engine, 1, &mut executed), RaxStatus::Ok);
+                assert_eq!(executed, 1);
+                assert_eq!(rd_u64(engine, 0x0103), u64::from(!expected_live));
+                let mut bytes = [0; 4];
+                assert_eq!(
+                    rax_mem_read(engine, DATA, bytes.as_mut_ptr(), bytes.len()),
+                    RaxStatus::Ok
+                );
+                assert_eq!(
+                    u32::from_le_bytes(bytes),
+                    if expected_live { UPDATED } else { INITIAL }
+                );
+            }
+        }
+        rax_engine_close(source);
+        rax_engine_close(restored);
+    }
+}
+
+#[test]
 fn aarch32_c_context_still_reads_legacy_projection_formats() {
     let source = open();
     assert_eq!(

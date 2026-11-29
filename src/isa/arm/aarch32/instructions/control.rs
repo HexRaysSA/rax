@@ -110,6 +110,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn exec_clrex(&mut self, _insn: &DecodedInsn) -> ExecResult {
         self.exclusive_monitor.clear();
+        self.mem.clear_exclusive();
         ExecResult::Continue
     }
 

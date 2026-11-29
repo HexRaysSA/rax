@@ -594,7 +594,7 @@ impl BridgeInner {
                 return Ok(());
             }
         }
-        mem.write_slice(data, GuestAddress(pa as u64))
+        crate::vm::memory::reservations::write(mem, u64::from(pa), data)
             .map_err(|_| MemoryError::BusError(pa))
     }
 
@@ -785,6 +785,26 @@ impl BridgeInner {
 }
 
 impl S5lBridge {
+    fn access_exclusive<T>(
+        &self,
+        addr: u32,
+        access: V6Access,
+        size: u8,
+        operation: impl FnOnce(u32) -> std::result::Result<T, vm_memory::GuestMemoryError>,
+    ) -> std::result::Result<T, MemoryError> {
+        let mut inner = self.inner.borrow_mut();
+        let result = Self::translate(&self.mem, &mut inner, addr, access).and_then(|pa| {
+            if !is_memory(pa) || is_nor_range(pa, usize::from(size)) {
+                return Err(MemoryError::BusError(pa));
+            }
+            operation(pa).map_err(|_| MemoryError::BusError(pa))
+        });
+        if result.is_err() {
+            self.exclusive.clear();
+        }
+        result
+    }
+
     pub(super) fn access(
         &self,
         addr: u32,
@@ -826,6 +846,44 @@ impl S5lBridge {
 }
 
 impl ArmMemory for S5lBridge {
+    fn load_exclusive(
+        &mut self,
+        addr: u32,
+        size: u8,
+    ) -> Option<std::result::Result<u64, MemoryError>> {
+        Some(self.access_exclusive(addr, V6Access::Read, size, |pa| {
+            crate::backend::emulator::aarch32::exclusive::load(
+                &self.exclusive,
+                &self.mem,
+                pa,
+                size,
+                false,
+            )
+        }))
+    }
+
+    fn store_exclusive(
+        &mut self,
+        addr: u32,
+        size: u8,
+        value: u64,
+    ) -> Option<std::result::Result<bool, MemoryError>> {
+        Some(self.access_exclusive(addr, V6Access::Write, size, |pa| {
+            crate::backend::emulator::aarch32::exclusive::store(
+                &self.exclusive,
+                &self.mem,
+                pa,
+                size,
+                value,
+                false,
+            )
+        }))
+    }
+
+    fn clear_exclusive(&mut self) {
+        self.exclusive.clear();
+    }
+
     fn read_word(&self, addr: u32) -> std::result::Result<u32, MemoryError> {
         let mut b = [0u8; 4];
         self.access(addr, V6Access::Read, None, Some(&mut b))?;

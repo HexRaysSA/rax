@@ -190,6 +190,10 @@ fn complete_private_image_roundtrips_banked_fp_mmu_devices_and_pending_work() {
     source.insn_count = 123456;
     source.excl.address = Some(IBOOT_BASE + 0x100);
     source.excl.size = 4;
+    source
+        .bridge
+        .exclusive
+        .mark(u64::from(IBOOT_BASE + 0x100), 4);
     source.pc_ring[511] = 0xabcdef;
     source.pc_ring_idx = 511;
     source.zero_slide = 47;

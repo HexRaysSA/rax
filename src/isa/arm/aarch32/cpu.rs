@@ -1105,6 +1105,28 @@ pub trait ArmMemory {
     /// Write a byte to address.
     fn write_byte(&mut self, addr: u32, value: u8) -> Result<(), MemoryError>;
 
+    /// Load and reserve an address through a memory-owned exclusive monitor.
+    /// Widths are 1, 2, 4, or 8 bytes. A pair packs the first register in the
+    /// low 32 bits, independently of the guest byte order. Returning `None`
+    /// leaves the access to the executor's local monitor.
+    fn load_exclusive(&mut self, _addr: u32, _size: u8) -> Option<Result<u64, MemoryError>> {
+        None
+    }
+
+    /// Conditionally store through a memory-owned monitor, with the same
+    /// value layout as `load_exclusive`. `false` means no store occurred.
+    fn store_exclusive(
+        &mut self,
+        _addr: u32,
+        _size: u8,
+        _value: u64,
+    ) -> Option<Result<bool, MemoryError>> {
+        None
+    }
+
+    /// Discard any memory-owned reservation for this processor.
+    fn clear_exclusive(&mut self) {}
+
     /// Check if unaligned access is allowed.
     fn allows_unaligned(&self) -> bool {
         true

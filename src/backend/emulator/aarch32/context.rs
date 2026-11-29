@@ -4,8 +4,12 @@ use super::{Aarch32Vcpu, BridgeState};
 use crate::error::{Error, Result};
 use crate::isa::arm::instructions::ExclusiveMonitor;
 use crate::isa::arm::{Armv7Cpu, ProcessorMode};
+use crate::vm::memory::checkpoint::CheckpointBindings;
+use crate::vm::memory::reservations::Reservation;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, atomic::AtomicBool};
 
+const EXCLUSIVE_TAG: &[u8; 8] = b"RAXA3205";
 const CHECKPOINT_TAG: &[u8; 8] = b"RAXA3204";
 const HSTR_TAG: &[u8; 8] = b"RAXA3203";
 const TAG: &[u8; 8] = b"RAXA3202";
@@ -19,6 +23,11 @@ struct Context<C = Armv7Cpu> {
     exclusive_address: Option<u32>,
     exclusive_size: u8,
     instruction_count: u64,
+}
+
+pub(super) struct PreparedExclusive {
+    pub(super) physical: Option<Reservation>,
+    pub(super) completed: Arc<AtomicBool>,
 }
 
 impl Context<crate::isa::arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> {
@@ -72,29 +81,53 @@ pub(crate) fn validate_cpu(cpu: &Armv7Cpu) -> Result<()> {
 }
 
 impl Context {
-    fn decode(raw: &[u8]) -> Result<Self> {
+    fn decode(raw: &[u8]) -> Result<(Self, Option<Reservation>)> {
         if raw.len() > TAG.len() + MAX_PAYLOAD {
             return Err(invalid("context exceeds budget"));
         }
-        let (mut context, hstr): (Self, u32) = if let Some(payload) = raw
+        let ((mut context, hstr), physical): ((Self, u32), Option<Reservation>) =
+            if let Some(payload) = raw.strip_prefix(EXCLUSIVE_TAG) {
+                let (context, hstr, physical) =
+                    crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                        .map_err(invalid)?;
+                ((context, hstr), Some(physical))
+            } else {
+                (Self::decode_legacy(raw)?, None)
+            };
+        context.cpu.standalone_hstr = Some(hstr);
+        if let Some(physical) = physical {
+            let address = context
+                .exclusive_address
+                .ok_or_else(|| invalid("physical reservation has no local tag"))?;
+            if !physical.valid()
+                || physical.address > u64::from(u32::MAX)
+                || physical.size != context.exclusive_size
+                || physical.address & 0xfff != u64::from(address & 0xfff)
+            {
+                return Err(invalid("physical reservation disagrees with local tag"));
+            }
+        }
+        Ok((context, physical))
+    }
+
+    fn decode_legacy(raw: &[u8]) -> Result<(Self, u32)> {
+        if let Some(payload) = raw
             .strip_prefix(CHECKPOINT_TAG)
             .or_else(|| raw.strip_prefix(HSTR_TAG))
         {
-            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)
         } else if let Some(payload) = raw.strip_prefix(TAG) {
-            (
+            Ok((
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?,
                 0,
-            )
+            ))
         } else if let Some(payload) = raw.strip_prefix(LEGACY_TAG) {
             let old: Context<crate::isa::arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> =
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
-            (old.into_current(), 0)
+            Ok((old.into_current(), 0))
         } else {
-            return Err(invalid("invalid context tag"));
-        };
-        context.cpu.standalone_hstr = Some(hstr);
-        Ok(context)
+            Err(invalid("invalid context tag"))
+        }
     }
 
     fn validate(&self, id: u32) -> Result<()> {
@@ -102,7 +135,10 @@ impl Context {
             return Err(invalid("vCPU identity differs from target"));
         }
         validate_cpu(&self.cpu)?;
-        if self.exclusive_address.is_some() && !matches!(self.exclusive_size, 1 | 2 | 4 | 8) {
+        if let Some(address) = self.exclusive_address
+            && (!matches!(self.exclusive_size, 1 | 2 | 4 | 8)
+                || address % u32::from(self.exclusive_size) != 0)
+        {
             return Err(invalid("invalid exclusive reservation width"));
         }
         Ok(())
@@ -128,12 +164,12 @@ impl Aarch32Vcpu {
         raw: &[u8],
         emulator: &crate::vm::snapshot::EmulatorState,
     ) -> Result<()> {
-        let context = Context::decode(raw)?;
+        let (context, _) = Context::decode(raw)?;
         context.validate(self.id)?;
         validate_checkpoint_halt(
             context.cpu.is_halted,
             emulator.halted,
-            raw.starts_with(CHECKPOINT_TAG),
+            raw.starts_with(CHECKPOINT_TAG) || raw.starts_with(EXCLUSIVE_TAG),
         )?;
         if crate::codec::serialize(&super::public_state(&context.cpu)).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
@@ -149,21 +185,42 @@ impl Aarch32Vcpu {
     /// instruction boundary. The opaque versioned format is separate from the
     /// public register projection returned by `VCpu::get_state`.
     pub fn save_context(&self) -> Result<Vec<u8>> {
-        self.encode_context(false)
+        self.encode_context(false, self.bridge.exclusive.get())
     }
 
-    pub(super) fn encode_context(&self, checkpoint: bool) -> Result<Vec<u8>> {
+    pub(super) fn backend_context(
+        &self,
+        physical: Option<Reservation>,
+    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+        Ok(Some(crate::vm::snapshot::BackendContext {
+            kind: crate::vm::snapshot::AARCH32_CONTEXT,
+            data: self.encode_context(true, physical)?,
+        }))
+    }
+
+    fn encode_context(&self, checkpoint: bool, physical: Option<Reservation>) -> Result<Vec<u8>> {
+        self.check_publication()?;
+        if let Some(reservation) = physical
+            && (self.excl.address.is_none() || self.excl.size != reservation.size)
+        {
+            return Err(invalid("physical reservation lacks matching local state"));
+        }
         let context = Context {
             id: self.id,
             cpu: self.cpu.clone(),
-            exclusive_address: self.excl.address,
-            exclusive_size: self.excl.size,
+            exclusive_address: physical.and(self.excl.address),
+            exclusive_size: physical.map_or(0, |reservation| reservation.size),
             instruction_count: self.insn_count,
         };
         context.validate(self.id)?;
         let hstr = self.cpu.standalone_hstr.unwrap_or_default();
         // Keep the existing byte format when no live control needs a new field.
-        let (tag, payload) = if checkpoint {
+        let (tag, payload) = if let Some(physical) = physical {
+            (
+                EXCLUSIVE_TAG,
+                crate::codec::serialize_limited(&(&context, hstr, physical), MAX_PAYLOAD),
+            )
+        } else if checkpoint {
             (
                 CHECKPOINT_TAG,
                 crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
@@ -187,8 +244,68 @@ impl Aarch32Vcpu {
     /// finish before any live state changes; rejected inputs preserve the target.
     /// Cached MMU/fault information is derived again before the next access.
     pub fn restore_context(&mut self, raw: &[u8]) -> Result<()> {
-        let context = Context::decode(raw)?;
+        self.check_publication()?;
+        let (context, physical) = Context::decode(raw)?;
         context.validate(self.id)?;
+        let physical = self.resolve_context_reservation(&context, physical, false)?;
+        let bindings = CheckpointBindings::new(&self.bridge.mem, vec![]);
+        let scope = bindings.enter()?;
+        let permit = scope.prepare_memory(
+            self.bridge.exclusive.clone(),
+            physical,
+            Arc::new(AtomicBool::new(false)),
+        )?;
+        self.apply_context(context);
+        permit.commit();
+        Ok(())
+    }
+
+    pub(super) fn stage_context(&mut self, raw: &[u8]) -> Result<()> {
+        let (context, physical) = Context::decode(raw)?;
+        context.validate(self.id)?;
+        let physical = self.resolve_context_reservation(&context, physical, true)?;
+        self.apply_context(context);
+        self.checkpoint_publication = Some(PreparedExclusive {
+            physical,
+            completed: Arc::new(AtomicBool::new(false)),
+        });
+        Ok(())
+    }
+
+    fn resolve_context_reservation(
+        &self,
+        context: &Context,
+        physical: Option<Reservation>,
+        detached: bool,
+    ) -> Result<Option<Reservation>> {
+        if physical.is_some() {
+            return Ok(physical);
+        }
+        let Some(address) = context.exclusive_address else {
+            return Ok(None);
+        };
+        let state = BridgeState::for_cpu(&context.cpu);
+        if detached && state.mmu.enabled {
+            return Err(invalid(
+                "legacy translated reservation requires restored RAM",
+            ));
+        }
+        let pa = self
+            .bridge
+            .translate_with(
+                state.mmu,
+                state.privileged,
+                address,
+                crate::error::MemoryAccessKind::Read,
+            )
+            .map_err(|error| invalid(format!("legacy reservation translation: {error:?}")))?;
+        Ok(Some(Reservation {
+            address: u64::from(pa),
+            size: context.exclusive_size,
+        }))
+    }
+
+    fn apply_context(&mut self, context: Context) {
         self.cpu = context.cpu;
         self.excl = ExclusiveMonitor {
             address: context.exclusive_address,
@@ -196,7 +313,6 @@ impl Aarch32Vcpu {
         };
         self.insn_count = context.instruction_count;
         *self.bridge.state.borrow_mut() = BridgeState::default();
-        Ok(())
     }
 }
 

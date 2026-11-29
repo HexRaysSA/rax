@@ -1,17 +1,19 @@
 //! ARM1176 state and the platform models owned by its memory bridge.
 
-use super::{Armv6Vcpu, LastFault, public_state};
+use super::{Armv6Vcpu, LastFault, S3C_RAM_BASE, S3C_RAM_SIZE, public_state};
 use crate::devices::s3c64xx::{Pl192Vic, S3cPwmTimer, S3cSyscon, S3cUart};
 use crate::error::{Error, Result};
 use crate::isa::arm::Armv7Cpu;
 use crate::isa::arm::instructions::ExclusiveMonitor;
-use crate::vm::memory::checkpoint::{CheckpointPublication, CpuPublication};
+use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
+use crate::vm::memory::reservations::Reservation;
 use crate::vm::snapshot::{BackendContext, EmulatorState, S3C64XX_CONTEXT};
 use crate::vm::vcpu::{CpuState, VCpu};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+const EXCLUSIVE_TAG: &[u8; 8] = b"RAXS3C05";
 const CHECKPOINT_TAG: &[u8; 8] = b"RAXS3C04";
 const HSTR_TAG: &[u8; 8] = b"RAXS3C03";
 const TAG: &[u8; 8] = b"RAXS3C02";
@@ -20,6 +22,7 @@ const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 
 pub(super) struct PreparedPublication {
     uart: Option<(Arc<Mutex<S3cUart>>, S3cUart)>,
+    exclusive: Option<Reservation>,
     completed: Arc<AtomicBool>,
 }
 
@@ -29,6 +32,8 @@ struct Context<C = Armv7Cpu> {
     cpu: C,
     exclusive_address: Option<u32>,
     exclusive_size: u8,
+    #[serde(skip)]
+    physical: Option<Reservation>,
     instruction_count: u64,
     shutdown: bool,
     last_fault: LastFault,
@@ -47,6 +52,7 @@ impl Context<crate::isa::arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> {
             cpu: self.cpu.into_current(),
             exclusive_address: self.exclusive_address,
             exclusive_size: self.exclusive_size,
+            physical: None,
             instruction_count: self.instruction_count,
             shutdown: self.shutdown,
             last_fault: self.last_fault,
@@ -69,7 +75,14 @@ impl Context {
         if raw.len() > TAG.len() + MAX_PAYLOAD {
             return Err(invalid("context exceeds budget"));
         }
-        let (mut context, hstr): (Self, Option<u32>) = if let Some(payload) = raw
+        let (mut context, hstr): (Self, Option<u32>) = if let Some(payload) =
+            raw.strip_prefix(EXCLUSIVE_TAG)
+        {
+            let (mut context, hstr, physical): (Self, u32, Reservation) =
+                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            context.physical = Some(physical);
+            (context, Some(hstr))
+        } else if let Some(payload) = raw
             .strip_prefix(CHECKPOINT_TAG)
             .or_else(|| raw.strip_prefix(HSTR_TAG))
         {
@@ -93,11 +106,46 @@ impl Context {
             return Err(invalid("vCPU identity differs from target"));
         }
         crate::backend::emulator::aarch32::context::validate_cpu(&context.cpu)?;
-        if context.exclusive_address.is_some() && !matches!(context.exclusive_size, 1 | 2 | 4 | 8) {
-            return Err(invalid("invalid exclusive reservation width"));
+        if let Some(address) = context.exclusive_address
+            && (!matches!(context.exclusive_size, 1 | 2 | 4 | 8)
+                || address % u32::from(context.exclusive_size) != 0)
+        {
+            return Err(invalid("invalid local exclusive reservation"));
+        }
+        if let Some(physical) = context.physical {
+            let address = context
+                .exclusive_address
+                .ok_or_else(|| invalid("physical reservation has no local tag"))?;
+            let ram = u64::from(S3C_RAM_BASE)..u64::from(S3C_RAM_BASE + S3C_RAM_SIZE);
+            if !physical.valid()
+                || physical.size != context.exclusive_size
+                || physical.address & 0xfff != u64::from(address & 0xfff)
+                || !ram.contains(&physical.address)
+            {
+                return Err(invalid("physical reservation disagrees with local tag"));
+            }
         }
         context.syscon.validate_checkpoint()?;
         Ok(context)
+    }
+
+    fn physical_reservation(&self) -> Result<Option<Reservation>> {
+        if self.physical.is_some() {
+            return Ok(self.physical);
+        }
+        let Some(address) = self.exclusive_address else {
+            return Ok(None);
+        };
+        if self.cpu.cp15.sctlr.m() {
+            return Err(invalid("legacy translated reservation has no physical tag"));
+        }
+        if !(S3C_RAM_BASE..S3C_RAM_BASE + S3C_RAM_SIZE).contains(&address) {
+            return Err(invalid("legacy reservation is outside RAM"));
+        }
+        Ok(Some(Reservation {
+            address: u64::from(address),
+            size: self.exclusive_size,
+        }))
     }
 }
 
@@ -123,11 +171,16 @@ impl Armv6Vcpu {
             })
             .transpose()?;
         let inner = self.bridge.inner.borrow();
+        let physical = match scope {
+            Some(scope) => scope.capture_reservation(&self.bridge.exclusive)?,
+            None => self.bridge.exclusive.get(),
+        };
         let context = Context {
             id: self.id,
             cpu: self.cpu.clone(),
-            exclusive_address: self.excl.address,
-            exclusive_size: self.excl.size,
+            exclusive_address: physical.and(self.excl.address),
+            exclusive_size: physical.map_or(0, |reservation| reservation.size),
+            physical,
             instruction_count: self.insn_count,
             shutdown: self.shutdown,
             last_fault: inner.last_fault,
@@ -139,10 +192,20 @@ impl Armv6Vcpu {
             uart,
         };
         let hstr = self.cpu.standalone_hstr.unwrap_or_default();
-        let payload =
-            crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD).map_err(invalid)?;
-        let mut data = Vec::with_capacity(CHECKPOINT_TAG.len() + payload.len());
-        data.extend_from_slice(CHECKPOINT_TAG);
+        let (tag, payload) = if let Some(physical) = physical {
+            (
+                EXCLUSIVE_TAG,
+                crate::codec::serialize_limited(&(&context, hstr, physical), MAX_PAYLOAD),
+            )
+        } else {
+            (
+                CHECKPOINT_TAG,
+                crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
+            )
+        };
+        let payload = payload.map_err(invalid)?;
+        let mut data = Vec::with_capacity(tag.len() + payload.len());
+        data.extend_from_slice(tag);
         data.extend_from_slice(&payload);
         // The producer must satisfy the same invariant as an imported record.
         Context::decode(&data, self.id)?;
@@ -175,6 +238,7 @@ impl Armv6Vcpu {
         raw: &BackendContext,
     ) -> Result<Self> {
         let context = self.admit_context_record(state, raw)?;
+        let exclusive = context.physical_reservation()?;
         let mut candidate = Self::new(self.id, self.bridge.mem.clone());
         if let Some(uart) = self.uart.get() {
             candidate.attach_s3c_uart(uart.clone());
@@ -210,6 +274,7 @@ impl Armv6Vcpu {
         candidate.last_heartbeat = self.last_heartbeat;
         candidate.checkpoint_publication = Some(PreparedPublication {
             uart: self.uart.get().cloned().zip(context.uart),
+            exclusive,
             completed: Arc::new(AtomicBool::new(false)),
         });
         Ok(candidate)
@@ -220,18 +285,20 @@ impl Armv6Vcpu {
         scope: &'scope CheckpointPublication<'bindings>,
     ) -> Result<CpuPublication<'scope, 'bindings>> {
         match &self.checkpoint_publication {
-            Some(pending) if !pending.completed.load(Ordering::Acquire) => scope.prepare_s3c(
-                pending
-                    .uart
-                    .as_ref()
-                    .map(|(handle, state)| {
-                        state
-                            .checkpoint_clone()
-                            .map(|state| (handle.clone(), state))
-                    })
-                    .transpose()?,
-                pending.completed.clone(),
-            ),
+            Some(pending) if !pending.completed.load(Ordering::Acquire) => scope
+                .prepare_s3c(
+                    pending
+                        .uart
+                        .as_ref()
+                        .map(|(handle, state)| {
+                            state
+                                .checkpoint_clone()
+                                .map(|state| (handle.clone(), state))
+                        })
+                        .transpose()?,
+                    pending.completed.clone(),
+                )?
+                .with_arm11_reservation(self.bridge.exclusive.clone(), pending.exclusive),
             _ => Ok(scope.empty()),
         }
     }
@@ -246,7 +313,7 @@ impl Armv6Vcpu {
         crate::backend::emulator::aarch32::context::validate_checkpoint_halt(
             decoded.cpu.is_halted,
             emulator.halted,
-            context.data.starts_with(CHECKPOINT_TAG),
+            context.data.starts_with(CHECKPOINT_TAG) || context.data.starts_with(EXCLUSIVE_TAG),
         )
     }
 
@@ -276,11 +343,19 @@ impl Armv6Vcpu {
         raw: &BackendContext,
     ) -> Result<()> {
         let context = self.admit_context_record(state, raw)?;
+        let physical = context.physical_reservation()?;
         let mut uart = self
             .uart
             .get()
             .map(|uart| uart.lock().map_err(|_| invalid("UART lock poisoned")))
             .transpose()?;
+        let bindings = CheckpointBindings::new(&self.bridge.mem, vec![]);
+        let scope = bindings.enter()?;
+        let permit = scope.prepare_memory(
+            self.bridge.exclusive.clone(),
+            physical,
+            Arc::new(AtomicBool::new(false)),
+        )?;
         // Acquire every fallible model lock before changing this CPU or bridge.
         let mut inner = self.bridge.inner.borrow_mut();
         self.cpu = context.cpu;
@@ -300,6 +375,7 @@ impl Armv6Vcpu {
             **target = source;
         }
         self.checkpoint_publication = None;
+        permit.commit();
         // Translation/privilege are derived at the next instruction boundary;
         // decoder and host tracing caches do not contain guest-owned state.
         Ok(())

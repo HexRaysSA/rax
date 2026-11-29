@@ -744,6 +744,7 @@ impl VicTraceSnapshot {
 /// backs RAM, iBoot, VROM, LLB and NOR).
 struct S5lBridge {
     mem: Arc<GuestMemoryMmap>,
+    exclusive: crate::vm::memory::reservations::Monitor,
     inner: RefCell<BridgeInner>,
 }
 
@@ -896,6 +897,7 @@ impl S5L8900Vcpu {
         // host stdin feeds the same instance the bridge serves.
         let uart = Arc::new(OnceLock::new());
         let bridge = S5lBridge {
+            exclusive: crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register(),
             mem,
             inner: RefCell::new(BridgeInner {
                 mmu: V6MmuConfig::default(),

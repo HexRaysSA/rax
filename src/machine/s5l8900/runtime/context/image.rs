@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 const IMAGE_TAG: &[u8; 8] = b"RAXSLI02";
 const LEGACY_TAG: &[u8; 8] = b"RAXSLI01";
 const HSTR_TAG: &[u8; 8] = b"RAXSLI03";
+const EXCLUSIVE_TAG: &[u8; 8] = b"RAXSLI04";
 fn words<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u32>, D::Error> {
     crate::devices::checkpoint_serde::vector::<u32, D, { MAX_STATE / 4 }>(d)
 }
@@ -216,6 +217,8 @@ struct BridgeImage {
 pub(super) struct Image {
     #[serde(skip)]
     legacy_calendar: bool,
+    #[serde(skip)]
+    physical: Option<Reservation>,
     runtime: RuntimeImage,
     bridge: BridgeImage,
     uart: Option<S3cUart>,
@@ -227,6 +230,10 @@ impl Image {
         scope: Option<&CheckpointPublication<'_>>,
     ) -> Result<Self> {
         source.check_publication()?;
+        let physical = match scope {
+            Some(scope) => scope.capture_reservation(&source.bridge.exclusive)?,
+            None => source.bridge.exclusive.get(),
+        };
         let now = scope.map_or_else(
             || source.boot_clock.capture_time(),
             |scope| scope.capture_time(),
@@ -375,8 +382,8 @@ impl Image {
             cpu: cpu.clone(),
             insn_count: insn_count.clone(),
             excl: ExclusiveImage {
-                address: excl.address,
-                size: excl.size,
+                address: physical.and(excl.address),
+                size: physical.map_or(0, |reservation| reservation.size),
             },
             pc_ring: pc_ring.clone(),
             pc_ring_idx: pc_ring_idx.clone(),
@@ -519,6 +526,7 @@ impl Image {
             .transpose()?;
         let image = Self {
             legacy_calendar: false,
+            physical,
             runtime,
             bridge,
             uart,
@@ -546,11 +554,28 @@ impl Image {
         if r.cpu.cp15.midr != 0x410f_b767
             || r.cpu.cp15.ctr != 0x1d15_2152
             || r.pc_ring_idx >= 512
-            || (r.excl.address.is_some() && !matches!(r.excl.size, 1 | 2 | 4 | 8))
+            || r.excl.address.is_some_and(|address| {
+                !matches!(r.excl.size, 1 | 2 | 4 | 8) || address % u32::from(r.excl.size) != 0
+            })
             || self.bridge.mmu.ttbcr_n > 7
             || self.bridge.nor.unlock_step > 2
         {
             return Err(invalid("core/profile/cursor shape differs"));
+        }
+        if let Some(physical) = self.physical {
+            let address = r
+                .excl
+                .address
+                .ok_or_else(|| invalid("physical reservation has no local tag"))?;
+            let pa = u32::try_from(physical.address).map_err(invalid)?;
+            if !physical.valid()
+                || physical.size != r.excl.size
+                || pa & 0xfff != address & 0xfff
+                || !is_memory(pa)
+                || is_nor_range(pa, usize::from(physical.size))
+            {
+                return Err(invalid("physical reservation disagrees with local tag"));
+            }
         }
         r.guest_profile.validate()?;
         ElapsedClock::suspended(r.boot_clock)?;
@@ -575,9 +600,38 @@ impl Image {
     pub(super) fn halted(&self) -> bool {
         self.runtime.cpu.is_halted
     }
+
+    pub(super) fn physical_reservation(&self) -> Result<Option<Reservation>> {
+        if self.physical.is_some() {
+            return Ok(self.physical);
+        }
+        let local = &self.runtime.excl;
+        let Some(address) = local.address else {
+            return Ok(None);
+        };
+        if self.runtime.cpu.cp15.sctlr.m() {
+            return Err(invalid("legacy translated reservation has no physical tag"));
+        }
+        if !is_memory(address) || is_nor_range(address, usize::from(local.size)) {
+            return Err(invalid("legacy reservation is outside RAM"));
+        }
+        Ok(Some(Reservation {
+            address: u64::from(address),
+            size: local.size,
+        }))
+    }
+
     pub(super) fn encode(&self) -> Result<Vec<u8>> {
         self.validate()?;
         let hstr = self.runtime.cpu.standalone_hstr.unwrap_or_default();
+        if let Some(physical) = self.physical {
+            let mut bytes = EXCLUSIVE_TAG.to_vec();
+            bytes.extend_from_slice(
+                &crate::codec::serialize_limited(&(self, hstr, physical), MAX_STATE - 8)
+                    .map_err(invalid)?,
+            );
+            return Ok(bytes);
+        }
         if hstr != 0 {
             let mut bytes = HSTR_TAG.to_vec();
             bytes.extend_from_slice(
@@ -601,6 +655,13 @@ impl Image {
             return Err(invalid("state tag/length differs"));
         }
         let (mut value, hstr): (Self, Option<u32>) = match &raw[..8] {
+            tag if tag == EXCLUSIVE_TAG => {
+                let (mut value, hstr, physical): (Self, u32, Reservation) =
+                    crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
+                        .map_err(invalid)?;
+                value.physical = Some(physical);
+                (value, Some(hstr))
+            }
             tag if tag == HSTR_TAG => {
                 let (value, hstr) =
                     crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
@@ -634,6 +695,7 @@ impl Image {
         self.validate()?;
         let Self {
             legacy_calendar: _,
+            physical: _,
             runtime,
             bridge,
             uart: saved_uart,
@@ -769,6 +831,7 @@ impl Image {
             vic_trace_adm,
         } = bridge;
         let bridge = S5lBridge {
+            exclusive: crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register(),
             mem,
             inner: RefCell::new(BridgeInner {
                 mmu: mmu.into_config(),
@@ -919,6 +982,7 @@ impl Image {
         cpu.cp15.ctr = 0x1d15_2152;
         Ok(Self {
             legacy_calendar: false,
+            physical: None,
             runtime: RuntimeImage {
                 id: id,
                 cpu: cpu,

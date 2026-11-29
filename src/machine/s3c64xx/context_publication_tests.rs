@@ -88,3 +88,74 @@ fn unattached_cpu_requires_publication_and_foreign_uart_binding_rejects() {
     assert!(prepared.publication(&scope).is_err());
     assert!(prepared.step_insn().is_err());
 }
+
+#[test]
+fn s3c_publication_installs_only_the_reservation_surviving_a_peer_store() {
+    let code = S3C_RAM_BASE + 0x100;
+    let data = S3C_RAM_BASE + 0x200;
+    let program: Vec<u8> = [0xe192_1f9fu32, 0xe182_3f91, 0xe582_1000]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let memory = || {
+        Arc::new(
+            GuestMemoryMmap::from_ranges(&[(GuestAddress(u64::from(S3C_RAM_BASE)), 4096)]).unwrap(),
+        )
+    };
+    for peer_store in [false, true] {
+        let source_ram = memory();
+        source_ram
+            .write_slice(&program, GuestAddress(u64::from(code)))
+            .unwrap();
+        let mut source = Armv6Vcpu::new(0, source_ram.clone());
+        source.cpu.regs[15] = code;
+        source.cpu.regs[2] = data;
+        assert!(source.step_insn().unwrap().is_none());
+        assert_eq!(source.current_pc(), u64::from(code + 4));
+        assert_eq!(source.instruction_count(), 1);
+        if peer_store {
+            let mut peer = Armv6Vcpu::new(1, source_ram.clone());
+            peer.cpu.regs[15] = code + 8;
+            peer.cpu.regs[1] = 0x1234_5678;
+            peer.cpu.regs[2] = data;
+            assert!(peer.step_insn().unwrap().is_none());
+            assert_eq!(peer.instruction_count(), 1);
+        }
+        let source_binding = CheckpointBindings::new(&source_ram, vec![]);
+        let source_scope = source_binding.enter().unwrap();
+        let raw = source
+            .capture_context_in_scope(Some(&source_scope))
+            .unwrap();
+        assert_eq!(raw.data.starts_with(b"RAXS3C05"), !peer_store);
+        drop(source_scope);
+
+        let target_ram = memory();
+        let target = Armv6Vcpu::new(0, target_ram.clone());
+        let public = source.get_state().unwrap();
+        let mut prepared = target.prepare_context_replacement(&public, &raw).unwrap();
+        assert!(prepared.step_insn().is_err());
+        let saved_data = source_ram
+            .read_obj::<u32>(GuestAddress(u64::from(data)))
+            .unwrap();
+        let binding = CheckpointBindings::new(&target_ram, vec![]);
+        let scope = binding.enter().unwrap();
+        let permit = prepared.publication(&scope).unwrap();
+        scope.write(u64::from(code), &program).unwrap();
+        scope
+            .write(u64::from(data), &saved_data.to_ne_bytes())
+            .unwrap();
+        permit.commit();
+        drop(scope);
+
+        assert!(prepared.step_insn().unwrap().is_none());
+        assert_eq!(prepared.current_pc(), u64::from(code + 8));
+        assert_eq!(prepared.instruction_count(), 2);
+        assert_eq!(prepared.cpu.regs[3], u32::from(peer_store));
+        assert_eq!(
+            target_ram
+                .read_obj::<u32>(GuestAddress(u64::from(data)))
+                .unwrap(),
+            saved_data
+        );
+    }
+}

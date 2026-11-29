@@ -116,6 +116,7 @@ enum Activation {
     S3c {
         uart: Option<(usize, S3cUart)>,
         resume_epoch: Option<Arc<OnceLock<crate::vm::timing::ClockEpoch>>>,
+        exclusive: Option<(Monitor, Option<Reservation>)>,
         completed: Arc<AtomicBool>,
     },
     Aarch64 {
@@ -150,12 +151,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
         reservation: Option<Reservation>,
         completed: Arc<AtomicBool>,
     ) -> Result<CpuPublication<'_, 'bindings>> {
-        let memory = self.memory.borrow();
-        if !memory.owns(&monitor) || reservation.is_some_and(|value| !memory.admits(value)) {
-            return Err(Error::InvalidConfig(
-                "checkpoint reservation binding or range differs".into(),
-            ));
-        }
+        self.validate_reservation(&monitor, reservation)?;
         Ok(CpuPublication {
             scope: self,
             activation: Activation::Memory {
@@ -164,6 +160,20 @@ impl<'bindings> CheckpointPublication<'bindings> {
                 completed,
             },
         })
+    }
+
+    fn validate_reservation(
+        &self,
+        monitor: &Monitor,
+        reservation: Option<Reservation>,
+    ) -> Result<()> {
+        let memory = self.memory.borrow();
+        if !memory.owns(monitor) || reservation.is_some_and(|value| !memory.admits(value)) {
+            return Err(Error::InvalidConfig(
+                "checkpoint reservation binding or range differs".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// CPU-owned state needs no shared controller setter, but entry must wait
@@ -245,6 +255,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
             activation: Activation::S3c {
                 uart,
                 resume_epoch: None,
+                exclusive: None,
                 completed,
             },
         })
@@ -286,12 +297,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
         event: (Arc<AtomicBool>, bool),
         completed: Arc<AtomicBool>,
     ) -> Result<CpuPublication<'_, 'bindings>> {
-        let memory = self.memory.borrow();
-        if !memory.owns(&monitor) || reservation.is_some_and(|value| !memory.admits(value)) {
-            return Err(Error::InvalidConfig(
-                "checkpoint reservation binding or range differs".into(),
-            ));
-        }
+        self.validate_reservation(&monitor, reservation)?;
         let gic = owned_gic
             .map(|(handle, state)| {
                 let index = self.gic_index(&handle)?;
@@ -321,6 +327,23 @@ impl<'bindings> CheckpointPublication<'bindings> {
 }
 
 impl CpuPublication<'_, '_> {
+    /// Admit the physical reservation alongside an ARM11 board's UART and
+    /// clock. Publication reinstates the right only after RAM is restored.
+    pub(crate) fn with_arm11_reservation(
+        mut self,
+        monitor: Monitor,
+        reservation: Option<Reservation>,
+    ) -> Result<Self> {
+        let Activation::S3c { exclusive, .. } = &mut self.activation else {
+            return Err(Error::InvalidConfig(
+                "ARM11 reservation requires a board publication".into(),
+            ));
+        };
+        self.scope.validate_reservation(&monitor, reservation)?;
+        *exclusive = Some((monitor, reservation));
+        Ok(self)
+    }
+
     /// All mapping/controller admission happened before RAM or live CPU state
     /// changed. No callback, allocation, lock acquisition or native setter runs.
     pub fn commit(self) {
@@ -340,6 +363,7 @@ impl CpuPublication<'_, '_> {
             Activation::S3c {
                 uart,
                 resume_epoch,
+                exclusive,
                 completed,
             } => {
                 if completed.load(Ordering::Acquire) {
@@ -363,6 +387,9 @@ impl CpuPublication<'_, '_> {
                         })
                         .clone();
                     let _ = epoch.set(now);
+                }
+                if let Some((monitor, rights)) = exclusive {
+                    self.scope.memory.borrow().restore(&monitor, rights);
                 }
                 completed.store(true, Ordering::Release);
             }

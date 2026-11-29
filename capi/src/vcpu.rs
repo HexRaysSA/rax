@@ -79,9 +79,12 @@ impl Vcpu {
         match self {
             Self::X86User(core) => core.restore_context_with_resources(&context.data, resources),
             Self::System(core) => {
+                // The embedding owns an offside CPU over the complete memory map.
+                // These backends restore directly and publish their memory rights here.
                 if matches!(
                     context.kind,
-                    rax_engine::snapshot::AARCH64_CONTEXT
+                    rax_engine::snapshot::AARCH32_CONTEXT
+                        | rax_engine::snapshot::AARCH64_CONTEXT
                         | rax_engine::snapshot::CORTEX_M_CONTEXT
                         | rax_engine::snapshot::HEXAGON_CONTEXT
                         | rax_engine::snapshot::RISCV_CONTEXT

@@ -335,6 +335,42 @@ and DMA bounds suites passed 16 and 10 tests. With the AArch32 shared-reservatio
 changes applied, the S5L runtime and standalone AArch32 suites passed 52 and
 37 tests.
 
+### AArch32 physical reservation transfer
+
+The standalone AArch32 engine and the S3C64xx and S5L8900 adapters
+associate a live exclusive reservation with both the local virtual tag
+and the physical RAM backing. A tracked writer invalidates reservations
+in the affected 64 B granule even if the bytes are unchanged. A second
+LDREX can observe the same granule without invalidating the first PE's
+reservation. A successful STREX consumes its reservation, updates memory,
+and invalidates overlapping peer reservations under the memory-domain lock.
+
+A complete checkpoint carries the physical address and access width only
+while the reservation is live. Scoped capture observes the reservation
+while RAM is frozen. Scoped restore installs the RAM first, publishes
+the reservation alongside the detached CPU, then admits guest entry.
+A C API mapping rebuild preserves the reservation when it still owns the
+same backing and an intervening write has left the source right intact.
+A legacy virtual-only reservation with translation enabled is ambiguous
+for detached restore. The standalone raw import can resolve a historical
+virtual tag using the RAM supplied by its caller.
+
+| Assumption | Impact | Falsification probe |
+| --- | --- | --- |
+| Different guest aliases resolve to the same shareable Normal RAM. | High | Seed the same physical word through two short-descriptor mappings. Compare same-byte writes, writes through the peer alias, competing exclusive stores and a write one granule away. |
+| A saved reservation reflects RAM at the captured instruction boundary. | High | Restore intact and invalidated reservations on independent RAM. Attempt entry before publication and check both STREX status and the resulting bytes after publication. |
+| A C API mapping change preserves only rights on retained backing. | High | Rebuild the map with an unrelated range. Compare a same-value host write, a write one granule away, and replacement of the reserved mapping. Restore each resulting context on a new engine. |
+
+The architectural reference is Arm DDI 0406C.d, section A3.4.2. The
+short-descriptor adapters apply the shared monitor to modeled RAM. The
+validation uses shareable Normal memory. An embedder with raw RAM aliases
+must route concurrent writes through the tracked guest-memory API.
+
+The complete targets passed 13780 engine, 46850 arm, 291 capi tests with zero failures. The engine
+catalog ran in separate processes to bound test memory. The C API
+restores into the CPU it built over the restored RAM so the synchronous
+restore path publishes the reservation before the CPU can run.
+
 ### AArch32 guest waits and reservations in legacy projections
 
 The standalone AArch32 engine and the S3C64xx and S5L8900 adapters use the

@@ -1,6 +1,7 @@
 //! Complete S5L producer, source-bound media preparation and UART/RAM publication.
 use super::*;
 use crate::vm::memory::checkpoint::{CheckpointPublication, CpuPublication};
+use crate::vm::memory::reservations::Reservation;
 use crate::vm::snapshot::{
     BackendContext, CheckpointResource, EmulatorState, MAX_S5L_STATE_BYTES, PreparedResources,
     ResourceKey, S5L_NAND_RESOURCE, S5L_STATE_RESOURCE, S5L8900_CONTEXT,
@@ -21,6 +22,7 @@ fn invalid(message: impl std::fmt::Display) -> Error {
 
 pub(super) struct PreparedPublication {
     uart: Option<(Arc<Mutex<S3cUart>>, S3cUart)>,
+    exclusive: Option<Reservation>,
     completed: Arc<AtomicBool>,
     epoch: Arc<OnceLock<crate::vm::timing::ClockEpoch>>,
 }
@@ -197,6 +199,7 @@ impl S5L8900Vcpu {
         if image.id() != self.id {
             return Err(invalid("resource CPU identity differs"));
         }
+        let exclusive = image.physical_reservation()?;
         let nand_bytes = resources.resolve(d.nand)?;
         let nand = S5lNand::from_checkpoint(nand_bytes.as_slice(), nand_bytes.len())?;
         let (mut candidate, saved_uart) =
@@ -228,6 +231,7 @@ impl S5L8900Vcpu {
         candidate.checkpoint_publication = Some(PreparedPublication {
             epoch,
             uart: self.uart.get().cloned().zip(saved_uart),
+            exclusive,
             completed: Arc::new(AtomicBool::new(false)),
         });
         Ok(candidate)
@@ -241,18 +245,20 @@ impl S5L8900Vcpu {
                 let now = scope.capture_time();
                 self.boot_clock.validate_domain(&now)?;
                 self.heartbeat_clock.validate_domain(&now)?;
-                scope.prepare_s3c_clock(
-                    &self.bridge.mem,
-                    pending
-                        .uart
-                        .as_ref()
-                        .map(|(owner, state)| {
-                            state.checkpoint_clone().map(|state| (owner.clone(), state))
-                        })
-                        .transpose()?,
-                    pending.completed.clone(),
-                    pending.epoch.clone(),
-                )
+                scope
+                    .prepare_s3c_clock(
+                        &self.bridge.mem,
+                        pending
+                            .uart
+                            .as_ref()
+                            .map(|(owner, state)| {
+                                state.checkpoint_clone().map(|state| (owner.clone(), state))
+                            })
+                            .transpose()?,
+                        pending.completed.clone(),
+                        pending.epoch.clone(),
+                    )?
+                    .with_arm11_reservation(self.bridge.exclusive.clone(), pending.exclusive)
             }
             _ => Ok(scope.empty()),
         }

@@ -431,166 +431,102 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
     }
 
-    pub(crate) fn exec_ldrex(&mut self, insn: &DecodedInsn) -> ExecResult {
-        let SyncRegs { t, n, imm32, .. } = Self::sync_regs(insn);
-        let address = self.reg(n).wrapping_add(imm32);
-        if address % 4 != 0 {
-            return ExecResult::MemoryFault(MemoryError::Unaligned(address));
-        }
-
-        self.exclusive_monitor.mark_exclusive(address, 4);
-
-        match self.mem.read_word(address) {
-            Ok(data) => {
-                self.cpu.regs[t] = data;
-                ExecResult::Continue
-            }
-            Err(e) => ExecResult::MemoryFault(e),
-        }
-    }
-
-    pub(crate) fn exec_strex(&mut self, insn: &DecodedInsn) -> ExecResult {
-        let SyncRegs { d, t, n, imm32, .. } = Self::sync_regs(insn);
-        let address = self.reg(n).wrapping_add(imm32);
-        if address % 4 != 0 {
-            return ExecResult::MemoryFault(MemoryError::Unaligned(address));
-        }
-
-        if self.exclusive_monitor.check_and_clear(address, 4) {
-            match self.mem.write_word(address, self.reg(t)) {
-                Ok(()) => {
-                    self.cpu.regs[d] = 0; // Success
-                    ExecResult::Continue
-                }
-                Err(e) => ExecResult::MemoryFault(e),
-            }
-        } else {
-            self.cpu.regs[d] = 1; // Failure
-            ExecResult::Continue
-        }
-    }
-
-    /// LDREXD: doubleword exclusive load into Rt (the low word) and Rt2.
-    pub(crate) fn exec_ldrexd(&mut self, insn: &DecodedInsn) -> ExecResult {
+    pub(super) fn exec_load_exclusive(&mut self, insn: &DecodedInsn, size: u8) -> ExecResult {
         let r = Self::sync_regs(insn);
-        if Self::bad_pair(insn, &r) {
+        if size == 8 && Self::bad_pair(insn, &r) {
             return ExecResult::Undefined;
         }
-        let address = self.reg(r.n);
-        if address % 8 != 0 {
+        let address = self.reg(r.n).wrapping_add(r.imm32);
+        if address % u32::from(size) != 0 {
             return ExecResult::MemoryFault(MemoryError::Unaligned(address));
         }
 
-        self.exclusive_monitor.mark_exclusive(address, 8);
-
-        let lo = match self.mem.read_word(address) {
-            Ok(d) => d,
-            Err(e) => return ExecResult::MemoryFault(e),
+        let value = if let Some(result) = self.mem.load_exclusive(address, size) {
+            if result.is_ok() {
+                self.exclusive_monitor.mark_exclusive(address, size);
+            } else {
+                self.exclusive_monitor.clear();
+            }
+            result
+        } else {
+            self.exclusive_monitor.mark_exclusive(address, size);
+            self.load_exclusive_local(address, size)
         };
-        let hi = match self.mem.read_word(address.wrapping_add(4)) {
-            Ok(d) => d,
-            Err(e) => return ExecResult::MemoryFault(e),
-        };
-        self.cpu.regs[r.t] = lo;
-        self.cpu.regs[r.t2] = hi;
-        ExecResult::Continue
+        match value {
+            Ok(value) => {
+                self.cpu.regs[r.t] = value as u32;
+                if size == 8 {
+                    self.cpu.regs[r.t2] = (value >> 32) as u32;
+                }
+                ExecResult::Continue
+            }
+            Err(error) => ExecResult::MemoryFault(error),
+        }
     }
 
-    /// STREXD: doubleword exclusive store of Rt (the low word) and Rt2.
-    pub(crate) fn exec_strexd(&mut self, insn: &DecodedInsn) -> ExecResult {
+    fn load_exclusive_local(&self, address: u32, size: u8) -> Result<u64, MemoryError> {
+        match size {
+            1 => self.mem.read_byte(address).map(u64::from),
+            2 => self.mem.read_halfword(address).map(u64::from),
+            4 => self.mem.read_word(address).map(u64::from),
+            8 => {
+                let first = self.mem.read_word(address)?;
+                let second = self.mem.read_word(address.wrapping_add(4))?;
+                Ok(u64::from(first) | (u64::from(second) << 32))
+            }
+            _ => unreachable!("invalid exclusive load width"),
+        }
+    }
+
+    pub(super) fn exec_store_exclusive(&mut self, insn: &DecodedInsn, size: u8) -> ExecResult {
         let r = Self::sync_regs(insn);
-        if Self::bad_pair(insn, &r) {
+        if size == 8 && Self::bad_pair(insn, &r) {
             return ExecResult::Undefined;
         }
-        let address = self.reg(r.n);
-        if address % 8 != 0 {
+        let address = self.reg(r.n).wrapping_add(r.imm32);
+        if address % u32::from(size) != 0 {
             return ExecResult::MemoryFault(MemoryError::Unaligned(address));
         }
-
-        if self.exclusive_monitor.check_and_clear(address, 8) {
-            if let Err(e) = self.mem.write_word(address, self.reg(r.t)) {
-                return ExecResult::MemoryFault(e);
-            }
-            if let Err(e) = self.mem.write_word(address.wrapping_add(4), self.reg(r.t2)) {
-                return ExecResult::MemoryFault(e);
-            }
-            self.cpu.regs[r.d] = 0; // Success
-        } else {
-            self.cpu.regs[r.d] = 1; // Failure
+        if !self.exclusive_monitor.check_and_clear(address, size) {
+            self.mem.clear_exclusive();
+            self.cpu.regs[r.d] = 1;
+            return ExecResult::Continue;
         }
-        ExecResult::Continue
-    }
 
-    pub(crate) fn exec_ldrexb(&mut self, insn: &DecodedInsn) -> ExecResult {
-        let SyncRegs { t, n, .. } = Self::sync_regs(insn);
-        let address = self.reg(n);
-
-        self.exclusive_monitor.mark_exclusive(address, 1);
-
-        match self.mem.read_byte(address) {
-            Ok(data) => {
-                self.cpu.regs[t] = data as u32;
+        let first = self.reg(r.t);
+        let second = if size == 8 { self.reg(r.t2) } else { 0 };
+        let value = u64::from(first) | (u64::from(second) << 32);
+        let stored = self
+            .mem
+            .store_exclusive(address, size, value)
+            .unwrap_or_else(|| self.store_exclusive_local(address, size, first, second));
+        match stored {
+            Ok(success) => {
+                self.cpu.regs[r.d] = u32::from(!success);
                 ExecResult::Continue
             }
-            Err(e) => ExecResult::MemoryFault(e),
+            Err(error) => ExecResult::MemoryFault(error),
         }
     }
 
-    pub(crate) fn exec_strexb(&mut self, insn: &DecodedInsn) -> ExecResult {
-        let SyncRegs { d, t, n, .. } = Self::sync_regs(insn);
-        let address = self.reg(n);
-
-        if self.exclusive_monitor.check_and_clear(address, 1) {
-            match self.mem.write_byte(address, self.reg(t) as u8) {
-                Ok(()) => {
-                    self.cpu.regs[d] = 0;
-                    ExecResult::Continue
-                }
-                Err(e) => ExecResult::MemoryFault(e),
+    fn store_exclusive_local(
+        &mut self,
+        address: u32,
+        size: u8,
+        first: u32,
+        second: u32,
+    ) -> Result<bool, MemoryError> {
+        match size {
+            1 => self.mem.write_byte(address, first as u8)?,
+            2 => self.mem.write_halfword(address, first as u16)?,
+            4 => self.mem.write_word(address, first)?,
+            8 => {
+                self.mem.write_word(address, first)?;
+                self.mem.write_word(address.wrapping_add(4), second)?;
             }
-        } else {
-            self.cpu.regs[d] = 1;
-            ExecResult::Continue
+            _ => unreachable!("invalid exclusive store width"),
         }
-    }
-
-    pub(crate) fn exec_ldrexh(&mut self, insn: &DecodedInsn) -> ExecResult {
-        let SyncRegs { t, n, .. } = Self::sync_regs(insn);
-        let address = self.reg(n);
-        if address % 2 != 0 {
-            return ExecResult::MemoryFault(MemoryError::Unaligned(address));
-        }
-
-        self.exclusive_monitor.mark_exclusive(address, 2);
-
-        match self.mem.read_halfword(address) {
-            Ok(data) => {
-                self.cpu.regs[t] = data as u32;
-                ExecResult::Continue
-            }
-            Err(e) => ExecResult::MemoryFault(e),
-        }
-    }
-
-    pub(crate) fn exec_strexh(&mut self, insn: &DecodedInsn) -> ExecResult {
-        let SyncRegs { d, t, n, .. } = Self::sync_regs(insn);
-        let address = self.reg(n);
-        if address % 2 != 0 {
-            return ExecResult::MemoryFault(MemoryError::Unaligned(address));
-        }
-
-        if self.exclusive_monitor.check_and_clear(address, 2) {
-            match self.mem.write_halfword(address, self.reg(t) as u16) {
-                Ok(()) => {
-                    self.cpu.regs[d] = 0;
-                    ExecResult::Continue
-                }
-                Err(e) => ExecResult::MemoryFault(e),
-            }
-        } else {
-            self.cpu.regs[d] = 1;
-            ExecResult::Continue
-        }
+        Ok(true)
     }
 
     // =========================================================================

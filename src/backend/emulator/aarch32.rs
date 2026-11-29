@@ -15,8 +15,11 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
+use vm_memory::GuestMemoryMmap;
+#[cfg(test)]
+use vm_memory::{Bytes, GuestAddress};
 
 use crate::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use crate::isa::arm::execution::{ArmMemory, MemoryError};
@@ -27,11 +30,19 @@ use crate::isa::arm::{
     Armv7Cpu, Decoder, ExceptionType, ExecResult, ExecutionState, Executor, Mnemonic,
     ProcessorMode, Psr,
 };
+use crate::vm::memory::MappingReservation;
+use crate::vm::memory::checkpoint::{CheckpointPublication, CpuPublication};
+use crate::vm::memory::reservations::{self, MemoryDomain, Monitor};
 use crate::vm::vcpu::{
     Aarch32CpuState, Aarch32Registers, Aarch32SystemRegisters, CpuState, MemAccess, VCpu, VcpuExit,
 };
 
 pub(crate) mod context;
+pub(crate) mod exclusive;
+
+#[cfg(test)]
+#[path = "aarch32/exclusive_tests.rs"]
+mod exclusive_tests;
 
 #[cfg(test)]
 #[path = "aarch32/fp_modes_tests.rs"]
@@ -50,6 +61,7 @@ fn is_permission_fsr(fsr: u32) -> bool {
 /// first inaccessible physical byte.
 struct EmbedBridge {
     mem: Arc<GuestMemoryMmap>,
+    exclusive: Monitor,
     state: RefCell<BridgeState>,
 }
 
@@ -60,6 +72,25 @@ struct BridgeState {
     big_endian_data: bool,
     /// The fault that made the last failing access fail.
     fault: Option<GuestMemoryFault>,
+}
+
+impl BridgeState {
+    fn for_cpu(cpu: &Armv7Cpu) -> Self {
+        let cp = &cpu.cp15;
+        Self {
+            mmu: V6MmuConfig {
+                enabled: cp.sctlr.m(),
+                ttbr0: cp.ttbr0 as u32,
+                ttbr1: cp.ttbr1 as u32,
+                ttbcr_n: cp.ttbcr & 0x7,
+                dacr: cp.dacr,
+                afe: false,
+            },
+            privileged: cpu.cpsr.mode != ProcessorMode::User as u8,
+            big_endian_data: cpu.cpsr.e,
+            fault: None,
+        }
+    }
 }
 
 impl EmbedBridge {
@@ -78,6 +109,17 @@ impl EmbedBridge {
             let state = self.state.borrow();
             (state.mmu, state.privileged)
         };
+        self.translate_with(mmu, privileged, va, access)
+            .map_err(|fault| self.fail(fault))
+    }
+
+    fn translate_with(
+        &self,
+        mmu: V6MmuConfig,
+        privileged: bool,
+        va: u32,
+        access: MemoryAccessKind,
+    ) -> std::result::Result<u32, GuestMemoryFault> {
         if !mmu.enabled {
             return Ok(va);
         }
@@ -88,8 +130,8 @@ impl EmbedBridge {
         };
         let walk = |pa: u32| -> Option<u32> {
             let mut buf = [0u8; 4];
-            self.mem
-                .read_slice(&mut buf, GuestAddress(u64::from(pa)))
+            self.exclusive
+                .read_protected(&self.mem, u64::from(pa), &mut buf)
                 .ok()?;
             Some(u32::from_le_bytes(buf))
         };
@@ -97,7 +139,7 @@ impl EmbedBridge {
             .map(|t| t.pa)
             .map_err(|V6Fault { fsr, .. }| {
                 // A guest translation fault is not missing host backing.
-                self.fail(GuestMemoryFault {
+                GuestMemoryFault {
                     address: u64::from(va),
                     size: 0,
                     access,
@@ -106,7 +148,7 @@ impl EmbedBridge {
                     } else {
                         MemoryFaultKind::Other
                     },
-                })
+                }
             })
     }
 
@@ -118,44 +160,16 @@ impl EmbedBridge {
     ) -> std::result::Result<(), MemoryError> {
         let pa = self.translate(va, access)?;
         let len = buf.len();
-        self.mem
-            .read_slice(buf, GuestAddress(u64::from(pa)))
+        self.exclusive
+            .read_protected(&self.mem, u64::from(pa), buf)
             .map_err(|error| self.fail(physical_fault(pa, len, access, error)))
     }
 
     fn write(&self, va: u32, data: &[u8]) -> std::result::Result<(), MemoryError> {
-        let pa = self.translate(va, MemoryAccessKind::Write)?;
-        // Check the whole physical range first so a failing store publishes
-        // nothing.
-        if !self
-            .mem
-            .check_range(GuestAddress(u64::from(pa)), data.len())
-        {
-            let mut probe = vec![0u8; data.len()];
-            let error = self
-                .mem
-                .read_slice(&mut probe, GuestAddress(u64::from(pa)))
-                .err()
-                .unwrap_or(vm_memory::GuestMemoryError::InvalidGuestAddress(
-                    GuestAddress(u64::from(pa)),
-                ));
-            return Err(self.fail(physical_fault(
-                pa,
-                data.len(),
-                MemoryAccessKind::Write,
-                error,
-            )));
-        }
-        self.mem
-            .write_slice(data, GuestAddress(u64::from(pa)))
-            .map_err(|error| {
-                self.fail(physical_fault(
-                    pa,
-                    data.len(),
-                    MemoryAccessKind::Write,
-                    error,
-                ))
-            })
+        let access = MemoryAccessKind::Write;
+        let pa = self.translate(va, access)?;
+        reservations::write(&self.mem, u64::from(pa), data)
+            .map_err(|error| self.fail(physical_fault(pa, data.len(), access, error)))
     }
 
     fn fetch_halfword(&self, va: u32) -> std::result::Result<u16, MemoryError> {
@@ -190,6 +204,45 @@ fn physical_fault(
 }
 
 impl ArmMemory for EmbedBridge {
+    fn load_exclusive(
+        &mut self,
+        addr: u32,
+        size: u8,
+    ) -> Option<std::result::Result<u64, MemoryError>> {
+        let access = MemoryAccessKind::Read;
+        let result = self.translate(addr, access).and_then(|pa| {
+            let big_endian = self.state.borrow().big_endian_data;
+            exclusive::load(&self.exclusive, &self.mem, pa, size, big_endian)
+                .map_err(|error| self.fail(physical_fault(pa, usize::from(size), access, error)))
+        });
+        if result.is_err() {
+            self.exclusive.clear();
+        }
+        Some(result)
+    }
+
+    fn store_exclusive(
+        &mut self,
+        addr: u32,
+        size: u8,
+        value: u64,
+    ) -> Option<std::result::Result<bool, MemoryError>> {
+        let access = MemoryAccessKind::Write;
+        let result = self.translate(addr, access).and_then(|pa| {
+            let big_endian = self.state.borrow().big_endian_data;
+            exclusive::store(&self.exclusive, &self.mem, pa, size, value, big_endian)
+                .map_err(|error| self.fail(physical_fault(pa, usize::from(size), access, error)))
+        });
+        if result.is_err() {
+            self.exclusive.clear();
+        }
+        Some(result)
+    }
+
+    fn clear_exclusive(&mut self) {
+        self.exclusive.clear();
+    }
+
     fn read_word(&self, addr: u32) -> std::result::Result<u32, MemoryError> {
         let mut b = [0u8; 4];
         self.read(addr, &mut b, MemoryAccessKind::Read)?;
@@ -247,6 +300,7 @@ pub struct Aarch32Vcpu {
     decoder: Decoder,
     excl: ExclusiveMonitor,
     insn_count: u64,
+    checkpoint_publication: Option<context::PreparedExclusive>,
 }
 
 impl Aarch32Vcpu {
@@ -259,30 +313,33 @@ impl Aarch32Vcpu {
             id,
             cpu,
             bridge: EmbedBridge {
+                exclusive: MemoryDomain::for_memory(&mem).register(),
                 mem,
                 state: RefCell::new(BridgeState::default()),
             },
             decoder: Decoder::new_aarch32(),
             excl: ExclusiveMonitor::default(),
             insn_count: 0,
+            checkpoint_publication: None,
         }
     }
 
     /// Refreshes the bridge's MMU and data-access state before the instruction.
     fn sync_mmu(&mut self) {
-        let cp = &self.cpu.cp15;
-        let mut state = self.bridge.state.borrow_mut();
-        state.mmu = V6MmuConfig {
-            enabled: cp.sctlr.m(),
-            ttbr0: cp.ttbr0 as u32,
-            ttbr1: cp.ttbr1 as u32,
-            ttbcr_n: cp.ttbcr & 0x7,
-            dacr: cp.dacr,
-            afe: false,
-        };
-        state.privileged = self.cpu.cpsr.mode != ProcessorMode::User as u8;
-        state.big_endian_data = self.cpu.cpsr.e;
-        state.fault = None;
+        *self.bridge.state.borrow_mut() = BridgeState::for_cpu(&self.cpu);
+    }
+
+    fn check_publication(&self) -> Result<()> {
+        if self
+            .checkpoint_publication
+            .as_ref()
+            .is_some_and(|pending| !pending.completed.load(Ordering::Acquire))
+        {
+            return Err(Error::InvalidConfig(
+                "AArch32 checkpoint CPU has not been published".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The fault the bridge recorded for a failed access, or a generic one
@@ -321,6 +378,8 @@ impl Aarch32Vcpu {
 
     /// Executes one instruction.
     fn step_one(&mut self) -> Result<Option<VcpuExit>> {
+        self.check_publication()?;
+        self.checkpoint_publication = None;
         if self.cpu.is_halted {
             // WFI/WFE with no interrupt source: stay waiting until woken.
             return Ok(Some(VcpuExit::Hlt));
@@ -472,10 +531,67 @@ impl VCpu for Aarch32Vcpu {
     }
 
     fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
-        Ok(Some(crate::vm::snapshot::BackendContext {
-            kind: crate::vm::snapshot::AARCH32_CONTEXT,
-            data: self.encode_context(true)?,
-        }))
+        self.backend_context(self.bridge.exclusive.get())
+    }
+
+    fn capture_backend_context_for_mapping(
+        &self,
+        memory: &GuestMemoryMmap,
+    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+        self.backend_context(
+            self.bridge
+                .exclusive
+                .get()
+                .filter(|&right| self.bridge.exclusive.same_backing(memory, right)),
+        )
+    }
+
+    fn mapping_reservation(&self) -> Option<MappingReservation> {
+        Some(self.bridge.exclusive.mapping_witness())
+    }
+
+    fn reconcile_mapping_reservation(&mut self, source: &MappingReservation) -> Result<()> {
+        if !self.bridge.exclusive.retain_from(source) {
+            self.excl.clear();
+        }
+        Ok(())
+    }
+
+    fn capture_backend_context_in_scope(
+        &self,
+        scope: &CheckpointPublication<'_>,
+    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+        self.backend_context(scope.capture_reservation(&self.bridge.exclusive)?)
+    }
+
+    fn prepare_checkpoint_replacement(
+        &self,
+        state: &CpuState,
+        emulator: &crate::vm::snapshot::EmulatorState,
+        context: Option<&crate::vm::snapshot::BackendContext>,
+        _resources: &crate::vm::snapshot::PreparedResources,
+    ) -> Result<Option<Box<dyn VCpu>>> {
+        self.validate_checkpoint_context(state, emulator, context)?;
+        let Some(context) = context else {
+            return Ok(None);
+        };
+        let mut candidate = Self::new(self.id, Arc::clone(&self.bridge.mem));
+        candidate.stage_context(&context.data)?;
+        Ok(Some(Box::new(candidate)))
+    }
+
+    fn prepare_checkpoint_publication<'scope, 'bindings>(
+        &mut self,
+        scope: &'scope CheckpointPublication<'bindings>,
+    ) -> Result<CpuPublication<'scope, 'bindings>> {
+        match &self.checkpoint_publication {
+            Some(pending) if !pending.completed.load(Ordering::Acquire) => scope.prepare_memory(
+                self.bridge.exclusive.clone(),
+                pending.physical,
+                pending.completed.clone(),
+            ),
+            _ => Ok(scope.empty()),
+        }
     }
 
     fn validate_checkpoint_context(
@@ -581,6 +697,7 @@ impl VCpu for Aarch32Vcpu {
         self.cpu.is_halted = state.halted;
         // The legacy projection cannot transfer exclusive reservations.
         self.excl = ExclusiveMonitor::default();
+        self.bridge.exclusive.clear();
         Ok(())
     }
 
