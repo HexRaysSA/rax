@@ -8,7 +8,7 @@ use super::{DarwinProcess, ExitStatus, Proc, RunStatus, usage::Usage, wait};
 use crate::user::darwin::abi::Errno;
 use crate::user::darwin::kevent::filters::deliver_vnode;
 use crate::user::darwin::signal::{self, frame::code};
-use crate::user::darwin::syscall::bsd::{msg, sem, shm};
+use crate::user::darwin::syscall::bsd::{msg, sem, shm, sysv_shm};
 use crate::user::darwin::syscall::mach::kmsg::PortWake;
 use crate::user::darwin::workspace_locks::Locks;
 
@@ -47,6 +47,7 @@ struct Registry {
     shared_memory: shm::Namespace,
     semaphores: sem::Namespace,
     message_queues: Arc<Mutex<msg::Namespace>>,
+    sysv_segments: Arc<Mutex<sysv_shm::Namespace>>,
     bootstrap: crate::user::darwin::syscall::mach::bootstrap::Namespace,
 }
 
@@ -202,6 +203,7 @@ impl Member {
                 shared_memory: shm::Namespace::default(),
                 semaphores: sem::Namespace::default(),
                 message_queues: Arc::default(),
+                sysv_segments: Arc::default(),
                 bootstrap: Default::default(),
             })),
             pid: ROOT_PID,
@@ -230,6 +232,10 @@ impl Member {
 
     pub(in crate::user::darwin) fn message_queues(&self) -> Arc<Mutex<msg::Namespace>> {
         Arc::clone(&self.registry.lock().unwrap().message_queues)
+    }
+
+    pub(in crate::user::darwin) fn sysv_segments(&self) -> Arc<Mutex<sysv_shm::Namespace>> {
+        Arc::clone(&self.registry.lock().unwrap().sysv_segments)
     }
 
     pub(in crate::user::darwin) fn bootstrap<T>(

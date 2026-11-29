@@ -142,6 +142,7 @@ pub(super) fn fork(ctx: &mut Ctx<'_>) -> SysResult {
         wq: Default::default(),
         children: Default::default(),
         family: Some(child_member),
+        sysv_attachments: parent.sysv_attachments.forked(),
         spawned: Vec::new(),
         hidden: Default::default(),
         machine: parent.machine,

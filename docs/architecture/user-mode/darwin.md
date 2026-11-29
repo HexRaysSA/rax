@@ -1436,6 +1436,23 @@ at creation. `IPC_STAT` and `IPC_SET` use the 116-byte Darwin LP64 layout.
 The scheduler tests queue state directly. All queue keys, identifiers, and
 messages remain inside the guest family.
 
+The direct System V shared memory calls manage segments in a separate
+namespace for each closed family. `shmget` creates or looks up a segment
+with the requested byte length. `shmat` maps the object with shared
+inheritance and attachment-specific protection. A fixed address must be
+free, and `SHM_RND` aligns it to the guest map's page size. A fork shares
+the backing and gains a separate attachment, and exec and exit release
+the process's attachments. `IPC_RMID` retires the key and ID immediately.
+Existing mappings keep the backing until their last detach. A new segment
+with the same key has its own zero-filled backing.
+
+`IPC_STAT` and `IPC_SET` use the 76-byte Darwin LP64 `shmid_ds`. The
+namespace accounts for 32 segment slots, eight attachments per process,
+a 4 MiB maximum segment size, and 1024 BSD accounting pages of 4 KiB.
+Allocations are rounded to the creating guest map's page size before
+charging the pool. Each attachment maps the original size rounded for
+its own address space. The segment's bytes reside in anonymous shared backing.
+
 `mach_vm_remap` and `mach_vm_remap_new` (and their `vm_remap` forms) map
 the task's own memory a second time (`syscall::mach::remap`, after
 `vm_map_remap` and `vm_map_remap_extract`). A shared remap maps the memory

@@ -506,6 +506,7 @@ pub struct Proc {
     /// Children not yet reaped, by pid (host processes).
     pub children: std::collections::BTreeSet<i32>,
     pub(crate) family: Option<family::Member>,
+    pub(crate) sysv_attachments: syscall::bsd::sysv_shm::Attachments,
     pub(crate) spawned: Vec<Proc>,
     /// Children the kernel reaped itself (a spawn that failed in the
     /// child): the host's `SIGCHLD` for them is not the guest's.
@@ -620,6 +621,7 @@ impl Proc {
     pub fn exit_with(&mut self, status: ExitStatus) {
         if self.exit.is_none() {
             self.exit = Some(status);
+            self.sysv_attachments.exit(&self.space);
             syscall::mach::bootstrap::remove_owner(self);
             #[cfg(target_os = "macos")]
             syscall::bsd::file::lifetime::cancel_reads(self);
@@ -1447,6 +1449,7 @@ pub(crate) fn start(
             wq: Default::default(),
             children: c.children,
             family: c.family,
+            sysv_attachments: Default::default(),
             spawned: Vec::new(),
             hidden: Default::default(),
             machine,
@@ -1579,6 +1582,7 @@ pub(crate) fn start(
                 wq: Default::default(),
                 children: Default::default(),
                 family,
+                sysv_attachments: Default::default(),
                 spawned: Vec::new(),
                 hidden: Default::default(),
                 machine,

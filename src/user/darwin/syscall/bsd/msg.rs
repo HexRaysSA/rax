@@ -3,18 +3,16 @@
 mod queue;
 
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
 
 use super::super::{Ctx, sleep_no_restart};
 use crate::user::darwin::abi::{Errno, tables::nr};
 use crate::user::darwin::arch::{Rv, SysResult};
 use crate::user::darwin::wait::Wait;
 pub(crate) use queue::Namespace;
-use queue::{Caller, IPC_NOWAIT, Message};
+use queue::{IPC_NOWAIT, Message};
 
-const IPC_RMID: i32 = 0;
-const IPC_SET: i32 = 1;
-const IPC_STAT: i32 = 2;
+use super::sysv_ipc::{Caller, IPC_RMID, IPC_SET, IPC_STAT, timestamp};
+
 const MSG_NOERROR: i32 = 0o10000;
 const STAT_BYTES: usize = 116;
 
@@ -52,13 +50,6 @@ impl Drop for PendingWait {
             self.namespace.lock().unwrap().drop_sender(self.id, ticket);
         }
     }
-}
-
-fn timestamp() -> u64 {
-    crate::host::time::system_now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 fn control(
