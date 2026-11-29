@@ -1557,6 +1557,13 @@ before live delivery. Each family retains up to 1,024 workspace events and
 registration. The journal lasts for the guest family and records its
 workspace changes without consulting the host event log.
 
+[The flush comparison](../../../tests/fixtures/user/darwin/src/closed_fsevents_flush.c)
+uses the installed CoreServices run-loop client. Its flush request returns
+the most recent workspace event ID queued for that stream, or zero for
+a stream without events. The installed framework uses the returned cursor
+to wait for callback delivery in `FSEventStreamFlushSync`. Workspace events
+are queued immediately in the closed guest.
+
 ## Sockets
 
 | Area | Module | Counterpart |

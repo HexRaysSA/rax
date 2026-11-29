@@ -42,3 +42,17 @@ fn installed_darwin_fsevents_history_matches_native_through_closed_c_abi() {
         Some(std::time::Duration::from_secs(8)),
     );
 }
+
+#[test]
+#[ignore = "run with a locally built closed_fsevents_flush.c fixture linked to CoreServices"]
+fn installed_darwin_fsevents_flush_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_DARWIN_INSTALLED_FSEVENTS_FLUSH_CONTROL")
+        .expect("absolute path to the dynamically linked closed_fsevents_flush fixture");
+    compare_installed_workspace_fixture_with_wait(
+        &binary,
+        "closed_fsevents_flush",
+        Some(b"FSEvents flush returned the stream cursor and delivered pending callbacks\n"),
+        INSTALLED_POSIX_DEFAULT_TURNS,
+        Some(std::time::Duration::from_secs(8)),
+    );
+}

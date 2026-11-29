@@ -14,6 +14,7 @@ use super::kmsg;
 
 pub(super) const NAME: &str = "com.apple.FSEvents";
 const REGISTER: i32 = 66000;
+const FLUSH: i32 = 66001;
 const UNREGISTER: i32 = 66006;
 const EVENT: i32 = 67000;
 
@@ -65,6 +66,7 @@ struct Stream {
     notify: Arc<Port>,
     paths: Vec<String>,
     flags: u32,
+    last_queued: u64,
 }
 
 impl Stream {
@@ -168,7 +170,7 @@ impl Service {
             *path = resolved;
         }
         stream.owner = proc.pid;
-        let replay = self.replay(&stream, since)?;
+        let replay = self.replay(&mut stream, since)?;
         {
             let mut state = stream.notify.state.lock().unwrap();
             if state.dead || state.host.is_some() {
@@ -185,7 +187,7 @@ impl Service {
         Ok((Right::Send(port), replay))
     }
 
-    fn replay(&self, stream: &Stream, since: u64) -> Result<Vec<Message>, KernReturn> {
+    fn replay(&self, stream: &mut Stream, since: u64) -> Result<Vec<Message>, KernReturn> {
         if since == SINCE_NOW {
             return Ok(Vec::new());
         }
@@ -207,7 +209,8 @@ impl Service {
             })
             .collect();
         let mut messages = Vec::with_capacity(2);
-        if !watched.is_empty() {
+        if let Some(&(last, _)) = watched.last() {
+            stream.last_queued = last;
             messages.push(notification(stream, &watched));
         }
         let last = watched.last().map_or(since, |(id, _)| *id);
@@ -217,6 +220,14 @@ impl Service {
         };
         messages.push(notification(stream, &[(last, done)]));
         Ok(messages)
+    }
+
+    fn flush(&self, port: u64, pid: i32) -> Result<u64, KernReturn> {
+        self.streams
+            .get(&port)
+            .filter(|stream| stream.owner == pid)
+            .map(|stream| stream.last_queued)
+            .ok_or(kr::KERN_INVALID_RIGHT)
     }
 
     fn record(&mut self, id: u64, event: Event<'_>) {
@@ -245,7 +256,7 @@ impl Service {
             self.record(first.saturating_add(index as u64), event);
         }
         self.streams
-            .values()
+            .values_mut()
             .filter_map(|stream| {
                 if stream.owner == pid && stream.flags & IGNORE_SELF != 0 {
                     return None;
@@ -264,9 +275,7 @@ impl Service {
                     }
                     watched.push((first.saturating_add(index as u64), selected));
                 }
-                if watched.is_empty() {
-                    return None;
-                }
+                let &(last, _) = watched.last()?;
                 {
                     let mut state = stream.notify.state.lock().unwrap();
                     if state.dead || state.host.is_some() || state.queue.len() >= MAX_QUEUED_EVENTS
@@ -275,6 +284,7 @@ impl Service {
                     }
                     state.srights += 1;
                 }
+                stream.last_queued = last;
                 Some(notification(stream, &watched))
             })
             .collect()
@@ -369,6 +379,7 @@ fn registration(message: &Message) -> Option<(Stream, u64)> {
             notify: notify.clone(),
             paths: names,
             flags,
+            last_queued: 0,
         },
         since,
     ))
@@ -438,6 +449,12 @@ fn response(dest: Right, id: i32, body: Vec<u8>, items: Vec<(usize, Item)>) -> M
     }
 }
 
+enum Reply {
+    Registered(Right),
+    Flushed(u64),
+    Unregistered,
+}
+
 pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Port, mut message: Message) {
     let proc = &mut *ctx.proc;
     if !matches!(&message.reply, Some(Right::SendOnce(reply)) if reply.kobject == KObject::None && !reply.is_dead())
@@ -453,8 +470,20 @@ pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Port, mut message: Message) {
             .bootstrap(|namespace| namespace.fsevents.register(proc, &message))
             .map(|(right, messages)| {
                 replay = messages;
-                Some(right)
+                Reply::Registered(right)
             }),
+        (Some(family), KObject::FsEventsStream, FLUSH) => {
+            if message.bits & bits::COMPLEX != 0
+                || !message.body.is_empty()
+                || !message.items.is_empty()
+            {
+                Err(kr::MIG_BAD_ARGUMENTS)
+            } else {
+                family
+                    .bootstrap(|namespace| namespace.fsevents.flush(port.id, proc.pid))
+                    .map(Reply::Flushed)
+            }
+        }
         (Some(family), KObject::FsEventsStream, UNREGISTER)
             if message.body.is_empty() && message.items.is_empty() =>
         {
@@ -471,7 +500,7 @@ pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Port, mut message: Message) {
             });
             if let Some(stream) = removed {
                 kmsg::release(proc, [Right::Send(stream.notify)]);
-                Ok(None)
+                Ok(Reply::Unregistered)
             } else {
                 Err(kr::KERN_INVALID_RIGHT)
             }
@@ -480,7 +509,7 @@ pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Port, mut message: Message) {
     };
     kmsg::destroy(proc, message);
     let (body, items) = match result {
-        Ok(Some(right)) => {
+        Ok(Reply::Registered(right)) => {
             let mut body = vec![0; 4 + desc::size(desc::PORT)];
             body[..4].copy_from_slice(&1u32.to_le_bytes());
             (
@@ -493,6 +522,13 @@ pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Port, mut message: Message) {
                     },
                 )],
             )
+        }
+        Ok(Reply::Flushed(through)) => {
+            // CoreServices uses this cursor to wait for the corresponding callback.
+            let mut body = NDR_RECORD.to_vec();
+            body.extend_from_slice(&kr::KERN_SUCCESS.to_le_bytes());
+            body.extend_from_slice(&through.to_le_bytes());
+            (body, Vec::new())
         }
         status => {
             let error = status.err().unwrap_or(kr::KERN_SUCCESS);
@@ -630,6 +666,7 @@ mod tests {
             notify: Port::new(KObject::None),
             paths: vec!["/one".into()],
             flags: FILE_EVENTS,
+            last_queued: 0,
         };
         service.streams.insert(1, stream);
         let events = [
@@ -663,11 +700,12 @@ mod tests {
     #[test]
     fn replay_filters_paths_after_the_cursor_and_finishes_before_live_events() {
         let mut service = Service::default();
-        let stream = Stream {
+        let mut stream = Stream {
             owner: 1000,
             notify: Port::new(KObject::None),
             paths: vec!["/one".into()],
             flags: FILE_EVENTS | IGNORE_SELF,
+            last_queued: 0,
         };
         let events = [
             Event::created("/one/anchor", WorkspaceEntryKind::File),
@@ -676,8 +714,8 @@ mod tests {
             Event::created("/two/outside", WorkspaceEntryKind::File),
         ];
         assert!(service.notifications(stream.owner, &events).is_empty());
-        assert!(service.replay(&stream, SINCE_NOW).unwrap().is_empty());
-        let history = service.replay(&stream, 1).unwrap();
+        assert!(service.replay(&mut stream, SINCE_NOW).unwrap().is_empty());
+        let history = service.replay(&mut stream, 1).unwrap();
         let [restored, done] = history.as_slice() else {
             panic!("expected the retained event and HistoryDone");
         };
@@ -692,28 +730,34 @@ mod tests {
         );
         assert!(matches!(&done.items[2].1, Item::Ool { data, .. } if *data == 3u64.to_le_bytes()));
         assert!(matches!(&done.items[3].1, Item::Ool { data, .. } if *data == b"/one\0"));
-        let empty = service.replay(&stream, 4).unwrap();
+        assert_eq!(stream.last_queued, 3);
+        let empty = service.replay(&mut stream, 4).unwrap();
         assert_eq!(empty.len(), 1);
         assert!(
             matches!(&empty[0].items[2].1, Item::Ool { data, .. } if *data == 4u64.to_le_bytes())
         );
         service.streams.insert(1, stream);
+        assert_eq!(service.flush(1, 1000), Ok(3));
         let live = Event::created("/one/live", WorkspaceEntryKind::File);
         assert!(service.notifications(1000, &[live]).is_empty());
+        assert_eq!(service.flush(1, 1000), Ok(3));
         let delivered = service.notifications(2000, &[live]).pop().unwrap();
         assert!(
             matches!(&delivered.items[2].1, Item::Ool { data, .. } if *data == 6u64.to_le_bytes())
         );
+        assert_eq!(service.flush(1, 1000), Ok(6));
+        assert_eq!(service.flush(1, 2000), Err(kr::KERN_INVALID_RIGHT));
     }
 
     #[test]
     fn replay_rejects_cursors_before_evicted_history() {
         let mut service = Service::default();
-        let stream = Stream {
+        let mut stream = Stream {
             owner: 1000,
             notify: Port::new(KObject::None),
             paths: vec!["/one".into()],
             flags: FILE_EVENTS,
+            last_queued: 0,
         };
         let long_path = "/one/".to_owned() + &"x".repeat(1019);
         let event = Event::created(&long_path, WorkspaceEntryKind::File);
@@ -724,10 +768,10 @@ mod tests {
         assert_eq!(service.history.len(), entries_that_fit);
         assert_eq!(service.discarded_through, 1);
         assert!(matches!(
-            service.replay(&stream, 0),
+            service.replay(&mut stream, 0),
             Err(kr::KERN_INVALID_ARGUMENT)
         ));
-        assert!(service.replay(&stream, 1).is_ok());
+        assert!(service.replay(&mut stream, 1).is_ok());
 
         let event = Event::created("/one/short", WorkspaceEntryKind::File);
         for _ in 0..=MAX_HISTORY_EVENTS {
@@ -735,6 +779,10 @@ mod tests {
         }
         assert_eq!(service.history.len(), MAX_HISTORY_EVENTS);
         assert_eq!(service.discarded_through, (entries_that_fit + 2) as u64);
-        assert!(service.replay(&stream, service.discarded_through).is_ok());
+        assert!(
+            service
+                .replay(&mut stream, service.discarded_through)
+                .is_ok()
+        );
     }
 }
