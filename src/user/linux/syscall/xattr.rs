@@ -236,7 +236,7 @@ fn file_node(file: Arc<OpenFile>, by_fd: bool) -> Result<Node, Errno> {
         FileObject::Synthetic(_) | FileObject::Supplied(_) if file.ftype == FileType::Directory => {
             pseudo(Pseudo::Proc, mode::S_IFDIR | 0o555)
         }
-        FileObject::Synthetic(_) | FileObject::Supplied(_) => {
+        FileObject::Synthetic(_) | FileObject::Sysvipc(_) | FileObject::Supplied(_) => {
             pseudo(Pseudo::Proc, mode::S_IFREG | 0o444)
         }
     }

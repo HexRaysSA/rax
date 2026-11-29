@@ -208,6 +208,14 @@ impl Segment {
         self.segsz.div_ceil(PAGE_SIZE)
     }
 
+    /// Resident bytes of the closed segment's guest backing.
+    pub(super) fn closed_resident_bytes(&self) -> u64 {
+        self.anonymous
+            .as_ref()
+            .and_then(|backing| allocated_bytes(&backing.0).ok())
+            .map_or(0, |bytes| bytes.div_ceil(PAGE_SIZE) * PAGE_SIZE)
+    }
+
     /// Its status (`shmctl_stat`).
     pub fn ds(&self) -> ShmDs {
         ShmDs {
@@ -630,8 +638,8 @@ pub fn shm_info(ns: &Namespace) -> Result<(ShmInfo, i32), Errno> {
             .segs
             .iter()
             .filter_map(|s| {
-                if let Some(backing) = &s.anonymous {
-                    allocated_bytes(&backing.0).ok()
+                if s.anonymous.is_some() {
+                    Some(s.closed_resident_bytes())
                 } else {
                     let file = File::open(ns.host_dir().ok()?.join(&s.file)).ok()?;
                     allocated_bytes(&file).ok()

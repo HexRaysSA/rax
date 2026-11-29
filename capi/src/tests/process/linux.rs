@@ -286,3 +286,20 @@ fn elf_stdout_is_captured_and_posix_namespace_rejects_noncanonical_keys() {
         assert!(handle.is_null());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a locally built closed_linux_sysvipc.c fixture"]
+fn installed_linux_sysvipc_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_LINUX_INSTALLED_SYSVIPC_CONTROL")
+        .expect("absolute path to the dynamically linked System V procfs fixture");
+    let expected = concat!(
+        "procfs described live queues, semaphore sets and resident shared memory\n",
+        "rewind saw removal and retained shared memory only until last detach\n",
+    );
+    super::native_runtime::compare_installed_workspace_fixture(
+        &binary,
+        "closed_linux_sysvipc",
+        Some(expected.as_bytes()),
+    );
+}

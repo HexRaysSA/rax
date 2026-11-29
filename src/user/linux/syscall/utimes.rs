@@ -114,6 +114,7 @@ fn file_times(c: &Ctx<'_>, file: &OpenFile, t: [SetTime; 2]) -> SysResult {
         | FileObject::PipeWrite(_)
         | FileObject::GuestPipe(_)
         | FileObject::Synthetic(_)
+        | FileObject::Sysvipc(_)
         | FileObject::Supplied(_) => {}
     }
     Ok(0)

@@ -24,6 +24,8 @@ pub use ids::ThreadIds;
 pub enum ProcEntry {
     /// A regular file with this content.
     File(Vec<u8>),
+    /// A System V IPC namespace sequence file.
+    Sysvipc(super::ipc::SysvipcFile),
     /// A thread's `comm` file: its name and a newline, writable by the
     /// process's threads (`comm_write`).
     Comm {
@@ -86,30 +88,50 @@ impl DescriptorDirectory {
 }
 
 /// Well-known inode numbers for synthesized entries (stable, nonzero).
-const PROC_INO: u64 = 0x5241_5800;
+pub(super) const PROC_INO: u64 = 0x5241_5800;
+const SYSVIPC_INO: u64 = PROC_INO + 0x3000;
+const SYSVIPC_FILES: [&str; 3] = ["msg", "sem", "shm"];
+
+pub(super) fn sysvipc_inode(path: &str) -> Option<u64> {
+    let path = path.trim_end_matches('/');
+    if path == "/proc/sysvipc" {
+        return Some(SYSVIPC_INO);
+    }
+    let name = path.strip_prefix("/proc/sysvipc/")?;
+    let index = SYSVIPC_FILES.iter().position(|file| *file == name)?;
+    Some(SYSVIPC_INO + 1 + index as u64)
+}
 
 fn dir(names: &[&str]) -> ProcEntry {
+    directory(PROC_INO, names)
+}
+
+fn directory(ino: u64, names: &[&str]) -> ProcEntry {
     let mut v = vec![
         DirEntry {
-            ino: PROC_INO,
-            dtype: super::fs::fd::dt::DT_DIR,
+            ino,
+            dtype: dt::DT_DIR,
             name: b".".to_vec(),
         },
         DirEntry {
             ino: PROC_INO,
-            dtype: super::fs::fd::dt::DT_DIR,
+            dtype: dt::DT_DIR,
             name: b"..".to_vec(),
         },
     ];
     use super::fs::fd::dt::{DT_DIR, DT_LNK, DT_REG};
     for (i, n) in names.iter().enumerate() {
         let dtype = match *n {
-            "fd" | "fdinfo" | "task" | "self" | "thread-self" => DT_DIR,
+            "fd" | "fdinfo" | "task" | "self" | "thread-self" | "sysvipc" => DT_DIR,
             "exe" | "cwd" | "root" => DT_LNK,
             _ => DT_REG,
         };
         v.push(DirEntry {
-            ino: PROC_INO + 1 + i as u64,
+            ino: if *n == "sysvipc" {
+                SYSVIPC_INO
+            } else {
+                ino + 1 + i as u64
+            },
             dtype,
             name: n.as_bytes().to_vec(),
         });
@@ -469,14 +491,21 @@ pub fn lookup(p: &ProcState, cur: &Thread, threads: &[&Thread], guest: &str) -> 
         }
     }
     match path {
-        "/proc" => Some(dir(&[
-            "self",
-            "thread-self",
-            "cpuinfo",
-            "meminfo",
-            "uptime",
-            "version",
-        ])),
+        "/proc" => {
+            let mut names = vec![
+                "self",
+                "thread-self",
+                "cpuinfo",
+                "meminfo",
+                "uptime",
+                "version",
+            ];
+            if p.ipc.ns.is_closed() {
+                names.push("sysvipc");
+            }
+            Some(dir(&names))
+        }
+        "/proc/sysvipc" if p.ipc.ns.is_closed() => Some(directory(SYSVIPC_INO, &SYSVIPC_FILES)),
         "/proc/cpuinfo" => Some(ProcEntry::File(cpuinfo(p.abi))),
         "/proc/version" => Some(ProcEntry::File(
             format!(
@@ -534,7 +563,11 @@ pub fn lookup(p: &ProcState, cur: &Thread, threads: &[&Thread], guest: &str) -> 
         "/sys/devices/system/cpu/online"
         | "/sys/devices/system/cpu/possible"
         | "/sys/devices/system/cpu/present" => Some(ProcEntry::File(b"0\n".to_vec())),
-        _ => None,
+        _ => p
+            .ipc
+            .ns
+            .sysvipc(path.strip_prefix("/proc/sysvipc/")?)
+            .map(ProcEntry::Sysvipc),
     }
 }
 

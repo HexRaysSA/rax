@@ -1453,7 +1453,10 @@ pub fn readahead(c: &mut Ctx<'_>, fd: i32) -> SysResult {
     }
     let cached = matches!(
         file.object,
-        FileObject::Host(_) | FileObject::Synthetic(_) | FileObject::Supplied(_)
+        FileObject::Host(_)
+            | FileObject::Synthetic(_)
+            | FileObject::Sysvipc(_)
+            | FileObject::Supplied(_)
     ) && matches!(file.ftype, FileType::Regular | FileType::BlockDevice);
     if !cached {
         return Err(Errno(EINVAL));
@@ -1499,7 +1502,10 @@ pub(super) fn sync_file_range_file(
     // is a regular file to the VFS; /proc's are regular files and
     // directories).
     let data = match &file.object {
-        FileObject::Host(_) | FileObject::Synthetic(_) | FileObject::Supplied(_) => matches!(
+        FileObject::Host(_)
+        | FileObject::Synthetic(_)
+        | FileObject::Sysvipc(_)
+        | FileObject::Supplied(_) => matches!(
             file.ftype,
             FileType::Regular | FileType::BlockDevice | FileType::Directory | FileType::Symlink
         ),

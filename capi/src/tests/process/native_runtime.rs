@@ -2188,7 +2188,7 @@ fn installed_libc_empty_entitlements_match_native_through_closed_c_abi() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn compare_installed_workspace_fixture(
+pub(super) fn compare_installed_workspace_fixture(
     binary: &str,
     fixture: &str,
     expected_stdout: Option<&[u8]>,

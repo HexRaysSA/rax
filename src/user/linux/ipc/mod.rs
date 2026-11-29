@@ -28,6 +28,9 @@ pub mod mqueue;
 pub mod msg;
 pub mod sem;
 pub mod shm;
+mod sysvipc;
+
+pub use sysvipc::SysvipcFile;
 
 use std::collections::BTreeMap;
 use std::fs::File;

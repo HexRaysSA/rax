@@ -160,6 +160,7 @@ pub(super) fn set_host_nonblocking(file: &OpenFile, on: bool) -> Result<(), Errn
         FileObject::Socket(_) => Ok(()),
         FileObject::Console { .. }
         | FileObject::Synthetic(_)
+        | FileObject::Sysvipc(_)
         | FileObject::Supplied(_)
         | FileObject::PathOnly
         | FileObject::Anon(_)

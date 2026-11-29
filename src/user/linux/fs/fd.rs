@@ -70,6 +70,8 @@ pub enum FileObject {
     GuestPipe(PipeEnd),
     /// Synthesized read-only content (`/proc` files and directories).
     Synthetic(Arc<[u8]>),
+    /// A live IPC namespace's read-only procfs sequence.
+    Sysvipc(super::super::ipc::SysvipcFile),
     /// Guest namespace entry, including demand-read selected backing and the
     /// synthetic null device. No ordinary guest descriptor exposes a host handle.
     Supplied(crate::user::supplied_fs::Entry),
@@ -380,6 +382,12 @@ impl OpenFile {
                 st.synth_pos += n as u64;
                 Ok(n)
             }
+            FileObject::Sysvipc(node) => {
+                let mut state = self.state.lock().unwrap();
+                let read = node.read_at(buf, state.synth_pos)?;
+                state.synth_pos += read as u64;
+                Ok(read)
+            }
             FileObject::Mqueue(h) => {
                 let pos = self.state.lock().unwrap().synth_pos;
                 let n = self.mq_status(h, buf, pos)?;
@@ -475,7 +483,9 @@ impl OpenFile {
                 state.synth_pos = file.write(offset, &data[..len])?;
                 Ok(len)
             }
-            FileObject::Synthetic(_) | FileObject::Supplied(_) => Err(Errno(EACCES)),
+            FileObject::Synthetic(_) | FileObject::Sysvipc(_) | FileObject::Supplied(_) => {
+                Err(Errno(EACCES))
+            }
             FileObject::Anon(_) => Err(Errno(EINVAL)),
             #[cfg(unix)]
             FileObject::Socket(s) => Ok((&s.file).write(data)?),
@@ -512,6 +522,7 @@ impl OpenFile {
                 buf[..n].copy_from_slice(&data[pos..pos + n]);
                 Ok(n)
             }
+            FileObject::Sysvipc(node) => node.read_at(buf, offset),
             FileObject::Mqueue(h) => self.mq_status(h, buf, offset),
             FileObject::PathOnly => Err(Errno(EBADF)),
             _ => Err(Errno(ESPIPE)),
@@ -550,7 +561,9 @@ impl OpenFile {
                 file.write(offset, &data[..len])?;
                 Ok(len)
             }
-            FileObject::Synthetic(_) | FileObject::Supplied(_) => Err(Errno(EACCES)),
+            FileObject::Synthetic(_) | FileObject::Sysvipc(_) | FileObject::Supplied(_) => {
+                Err(Errno(EACCES))
+            }
             FileObject::Mqueue(_) if !self.fmode().1 => Err(Errno(EBADF)),
             FileObject::Mqueue(_) => Err(Errno(EINVAL)),
             FileObject::PathOnly => Err(Errno(EBADF)),
@@ -675,6 +688,20 @@ impl OpenFile {
                     .ok_or(Errno(EINVAL))?;
                 st.synth_pos = target as u64;
                 Ok(st.synth_pos)
+            }
+            FileObject::Sysvipc(_) => {
+                let mut state = self.state.lock().unwrap();
+                let base = match whence {
+                    SEEK_SET => 0,
+                    SEEK_CUR => state.synth_pos as i64,
+                    _ => return Err(Errno(EINVAL)),
+                };
+                let target = base
+                    .checked_add(offset)
+                    .filter(|target| *target >= 0)
+                    .ok_or(Errno(EINVAL))?;
+                state.synth_pos = target as u64;
+                Ok(state.synth_pos)
             }
             FileObject::Synthetic(data) => {
                 let mut st = self.state.lock().unwrap();

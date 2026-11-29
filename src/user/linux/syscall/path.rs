@@ -158,7 +158,9 @@ fn resolve_str_as(
     };
     let threads = c.thread_refs();
     if let Some(entry) = procfs::lookup(c.p, c.t, &threads, &guest) {
-        if guest.ends_with('/') && matches!(entry, ProcEntry::Descriptor { .. }) {
+        if guest.ends_with('/')
+            && matches!(entry, ProcEntry::Descriptor { .. } | ProcEntry::Sysvipc(_))
+        {
             return Err(Errno(ENOTDIR));
         }
         return Ok(Target::Proc(entry, guest));
@@ -215,9 +217,12 @@ fn resolve_as(
 
 /// Metadata of a synthesized entry, owned by `ids` (effective UID and
 /// GID).
-fn proc_stat(ids: (u32, u32), e: &ProcEntry) -> Stat {
+fn proc_stat(ids: (u32, u32), e: &ProcEntry, path: &str) -> Stat {
+    let sysvipc_inode = procfs::sysvipc_inode(path);
+    let ids = sysvipc_inode.map_or(ids, |_| (0, 0));
     let (m, size) = match e {
         ProcEntry::File(d) => (mode::S_IFREG | 0o444, d.len() as i64),
+        ProcEntry::Sysvipc(_) => (mode::S_IFREG | 0o444, 0),
         ProcEntry::Comm { .. } => (mode::S_IFREG | 0o644, 0),
         ProcEntry::Link(t) => (mode::S_IFLNK | 0o777, t.len() as i64),
         ProcEntry::Descriptor { target, .. } => (mode::S_IFLNK | 0o777, target.len() as i64),
@@ -229,7 +234,7 @@ fn proc_stat(ids: (u32, u32), e: &ProcEntry) -> Stat {
     Stat {
         dev_major: 0,
         dev_minor: 0x16,
-        ino: 0x5241_5800,
+        ino: sysvipc_inode.unwrap_or(procfs::PROC_INO),
         mode: m,
         nlink: 1,
         uid: ids.0,
@@ -411,6 +416,11 @@ pub fn stat_open(file: &OpenFile, ids: (u32, u32)) -> Result<Stat, Errno> {
             ..Default::default()
         }),
         FileObject::Supplied(entry) => Ok(supplied_stat(entry)),
+        FileObject::Sysvipc(node) => Ok(proc_stat(
+            ids,
+            &ProcEntry::Sysvipc(node.clone()),
+            &file.path,
+        )),
         FileObject::Synthetic(d) => Ok(proc_stat(
             ids,
             &if file.ftype == FileType::Directory {
@@ -418,6 +428,7 @@ pub fn stat_open(file: &OpenFile, ids: (u32, u32)) -> Result<Stat, Errno> {
             } else {
                 ProcEntry::File(d.to_vec())
             },
+            &file.path,
         )),
     }
 }
@@ -432,7 +443,7 @@ pub(super) fn stat_target(c: &Ctx<'_>, t: &Target, follow: bool) -> Result<Stat,
             let target = resolve_str(c, AT_FDCWD, link, true)?;
             stat_target(c, &target, true)
         }
-        Target::Proc(e, _) => Ok(proc_stat((c.p.creds.1, c.p.creds.3), e)),
+        Target::Proc(e, path) => Ok(proc_stat((c.p.creds.1, c.p.creds.3), e, path)),
         #[cfg(not(unix))]
         Target::Host { .. } => Err(Errno(EPERM)),
         #[cfg(unix)]
@@ -618,6 +629,24 @@ pub(super) fn open_target(
             }
             Ok(OpenFile::new(
                 FileObject::Synthetic(data.into()),
+                FileType::Regular,
+                guest,
+                None,
+                status,
+            ))
+        }
+        Target::Proc(ProcEntry::Sysvipc(node), guest) => {
+            if flags & layout.directory != 0 {
+                return Err(Errno(ENOTDIR));
+            }
+            if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
+                return Err(Errno(EEXIST));
+            }
+            if accmode != O_RDONLY || flags & O_TRUNC != 0 {
+                return Err(Errno(EACCES));
+            }
+            Ok(OpenFile::new(
+                FileObject::Sysvipc(node),
                 FileType::Regular,
                 guest,
                 None,

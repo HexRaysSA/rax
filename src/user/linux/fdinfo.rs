@@ -47,7 +47,7 @@ fn mount_id(file: &OpenFile) -> i32 {
     match &file.object {
         FileObject::Host(_) if file.memfd.is_some() => mnt::SHM,
         FileObject::Host(_) | FileObject::PathOnly | FileObject::Console { .. } => mnt::ROOT,
-        FileObject::Synthetic(_) | FileObject::Supplied(_) => mnt::PROC,
+        FileObject::Synthetic(_) | FileObject::Supplied(_) | FileObject::Sysvipc(_) => mnt::PROC,
         FileObject::PipeRead(_) | FileObject::PipeWrite(_) | FileObject::GuestPipe(_) => {
             mnt::PIPEFS
         }
@@ -67,9 +67,10 @@ fn position(file: &OpenFile) -> i64 {
             let state = file.state.lock().unwrap();
             state.dir.as_ref().map_or(state.synth_pos, |d| d.1 as u64) as i64
         }
-        FileObject::Synthetic(_) | FileObject::Supplied(_) | FileObject::Mqueue(_) => {
-            file.state.lock().unwrap().synth_pos as i64
-        }
+        FileObject::Synthetic(_)
+        | FileObject::Supplied(_)
+        | FileObject::Sysvipc(_)
+        | FileObject::Mqueue(_) => file.state.lock().unwrap().synth_pos as i64,
         FileObject::Host(_) if matches!(file.ftype, FileType::Regular | FileType::BlockDevice) => {
             file.seek(0, 1).map_or(0, |p| p as i64)
         }

@@ -767,6 +767,12 @@ shared-memory storage is bounded by its configured address-space budget.
 Forked address spaces inherit shared-memory attachments. Processes created with `CLONE_VM` share
 their attachment accounting. A semaphore undo list shared with
 `CLONE_SYSVSEM` applies its adjustments when its last holder leaves.
+`/proc/sysvipc/{msg,sem,shm}` exposes live records for that namespace.
+A read from the beginning of a file captures the current records, and
+reading sequentially continues through the same snapshot. Rewinding
+refreshes it. Shared-memory residency uses the segment's backing
+allocation. The guest reports zero swap bytes because it does not
+track backing swap residency.
 
 Closed Linux programs can reopen captured streams through `/proc/self/fd/N`,
 `/proc/thread-self/fd/N`, `/dev/fd/N`, and the standard `/dev/std*` aliases.

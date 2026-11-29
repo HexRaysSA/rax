@@ -79,6 +79,7 @@ fn can_poll(file: &OpenFile) -> bool {
     match &file.object {
         FileObject::Host(_) => !matches!(file.ftype, FileType::Regular | FileType::Directory),
         FileObject::Synthetic(_)
+        | FileObject::Sysvipc(_)
         | FileObject::Supplied(_)
         | FileObject::PathOnly
         | FileObject::Console { .. } => false,

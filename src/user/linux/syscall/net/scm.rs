@@ -158,6 +158,7 @@ fn host_fd(f: &OpenFile) -> Option<RawFd> {
         FileObject::Console { .. }
         | FileObject::GuestPipe(_)
         | FileObject::Synthetic(_)
+        | FileObject::Sysvipc(_)
         | FileObject::Supplied(_)
         | FileObject::PathOnly
         | FileObject::Anon(_)
