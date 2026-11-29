@@ -34,3 +34,9 @@ Intel behavior and the SDK-model assertions govern those cases. The hosted
 profile compares MMIO with the corresponding RAM instruction through the
 actual Intel guest, including restoration of pending transfers and a queued
 fault.
+
+The first hosted run reached the first device read and stopped when the test
+queried live public state while MMIO completion was pending. The test now
+checks the unretired RIP through the stopped checkpoint record. The original
+run qualified zero cases.
+[Hosted run 46208811681](https://github.com/HexRaysSA/rax/actions/runs/46208811681)

@@ -96,7 +96,7 @@ fn observe(
 
     let mut written = None;
     if device {
-        let transfer_exit = |cpu: &mut dyn VCpu| {
+        let transfer_exit = |vm: &dyn Vm, cpu: &mut dyn VCpu| {
             let exit = event(cpu);
             if store {
                 assert!(
@@ -116,12 +116,15 @@ fn observe(
                     "{exit:?}"
                 );
             }
-            assert_eq!(state(cpu).regs.rip, TRANSFER);
+            // Live public-state reads are fenced while the transfer is pending.
+            let boundary = vm.checkpoint_boundary().unwrap();
+            let (saved, _) = cpu.capture_checkpoint_record(&boundary, None).unwrap();
+            assert_eq!(saved.state.pc(), TRANSFER);
         };
-        transfer_exit(cpu.as_mut());
+        transfer_exit(vm.as_ref(), cpu.as_mut());
         if matches!(restore, Restore::TransferPending) {
             (vm, cpu) = recreate(&memory, vm, cpu);
-            transfer_exit(cpu.as_mut());
+            transfer_exit(vm.as_ref(), cpu.as_mut());
         }
         if store {
             written = Some(INITIAL);
