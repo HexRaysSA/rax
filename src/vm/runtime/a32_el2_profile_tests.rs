@@ -243,6 +243,59 @@ fn aarch32_tid1_and_tid2_route_through_the_vmm_hyp_boundary() {
 }
 
 #[test]
+fn aarch32_tidcp_remains_active_across_checkpoint_restore() {
+    const TIDCP: u32 = 1 << 20;
+    const MOV_TIDCP: u32 = 0xe3a0_1601; // MOV R1,#TIDCP.
+    const WRITE_HCR: u32 = 0xee81_1f11; // MCR HCR,R1.
+    const READ_C9: u32 = 0xee19_2f10; // MRC p15,0,R2,c9,c0,0.
+    let fixture = Fixture::new();
+    let mut config = fixture.config(1);
+    config.aarch32_isa = Aarch32Isa::V7AVirt;
+    let mut vm = Vmm::new_resume(config).unwrap();
+    set_mode(&mut vm, HYP).unwrap();
+    assert_eq!(step(&mut vm, MOV_TIDCP, false, true).r[1], TIDCP);
+    step(&mut vm, WRITE_HCR, false, true);
+    set_mode(&mut vm, SVC).unwrap();
+    let saved = vm.take_snapshot_bundle(0).unwrap();
+    saved.save(&fixture.checkpoint).unwrap();
+
+    let check = |vm: &mut Vmm| {
+        let skipped = step(vm, READ_C9 & 0x0fff_ffff, false, true);
+        assert_eq!((skipped.pc, skipped.cpsr & 31), (CODE as u32 + 4, SVC));
+        for thumb in [false, true] {
+            set_mode(vm, SVC).unwrap();
+            let trap = step(vm, READ_C9, thumb, false);
+            assert_eq!((trap.pc, trap.cpsr & 31, trap.r[2]), (0x14, HYP, u32::MAX));
+            let record = contexts(vm).remove(0).unwrap();
+            assert_eq!(profile_cpu(&record).1.cp15.elr_hyp, CODE as u32);
+            assert_eq!(step(vm, HSR_READ, false, true).r[2], 0x0fe0_2441);
+
+            set_mode(vm, 0x10).unwrap();
+            let fault = step(vm, READ_C9, thumb, false);
+            assert_eq!(
+                (fault.pc, fault.cpsr & 31, fault.r[2]),
+                (4, UNDEFINED, u32::MAX)
+            );
+        }
+    };
+    check(&mut vm);
+
+    set_mode(&mut vm, HYP).unwrap();
+    step(&mut vm, 0xe3a0_1000, false, true); // MOV R1,#0.
+    step(&mut vm, WRITE_HCR, false, true);
+    vm.restore_snapshot_bundle(&saved).unwrap();
+    check(&mut vm);
+    drop(vm);
+    drop(saved);
+
+    std::fs::remove_file(&fixture.kernel).unwrap();
+    let saved = SnapshotBundle::load(&fixture.checkpoint).unwrap();
+    let config = VmConfig::from_checkpoint_bundle(&saved, CliConfig::default()).unwrap();
+    let mut fresh = Vmm::new_resume_bundle(config, &saved).unwrap();
+    check(&mut fresh);
+}
+
+#[test]
 fn configured_armv7_a_disables_el2_fp_controls_and_hyp_admission() {
     let fixture = Fixture::new();
     let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();

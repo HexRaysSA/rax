@@ -69,7 +69,8 @@ impl AArch64Cpu {
                         let enc = Cp15Encoding::new(crn as u8, opc1 as u8, crm as u8, opc2 as u8);
                         let read = insn.mnemonic == Mnemonic::MRC;
                         context.traps_cp15_id(enc, read, true)
-                            || context.rejects_unprivileged_cp15_id(enc, read)
+                            || context.traps_cp15_tidcp(enc)
+                            || context.rejects_unprivileged_cp15(enc, read)
                     }
             };
             if !(fp_system

@@ -71,14 +71,14 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let standalone_hstr = k == HSTR && self.cpu.standalone_hstr.is_some();
         if !self.cpu.is_privileged() && !self.pl0_cp15(insn, read, enc) {
             return Some(
-                if standalone_hstr || context.rejects_unprivileged_cp15_id(enc, read) {
+                if standalone_hstr || context.rejects_unprivileged_cp15(enc, read) {
                     ExecResult::Exception(ExceptionType::UndefinedInstruction)
                 } else {
                     ExecResult::Undefined
                 },
             );
         }
-        if context.traps_cp15(enc.crn) {
+        if context.traps_cp15(enc.crn) || context.traps_cp15_tidcp(enc) {
             // The scalar transfer already passed its predicate and EL0
             // privilege checks. The selector precedes register-specific traps.
             return Some(self.fp_cp15_trap(insn, 2, context.el2_aarch64));

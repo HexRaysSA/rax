@@ -201831,6 +201831,17 @@
       "candidate_sha256": "4cf9d6bc2fa44b4e43b2ea9924bb78b31fb99ca79ad9c515184777376a9adff9",
       "runtime_sha256": "b5874c416da0748372ae2a4307b88e106f9047040b8b707f2c1ea229ba69cadd",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-implementation-defined-cp15-traps-2026-11-29",
+      "findings": ["A32-FP", "C-STATE"],
+      "status": "qualified_aarch32_tidcp_scope_full_findings_open",
+      "scope": "Standalone and mixed-width AArch32 take HCR.TIDCP traps for scalar implementation-defined CP15 encodings. The modeled EL0 choice is Undefined Instruction. The VMM preserves guest-written TIDCP across warm and source-free cold restore. All 787 owning integration tests and 15 VMM EL2 profile tests passed. QEMU matched 416 AArch32 Hyp and 84 AArch64 EL2 observations. Physical Arm execution remains unverified.",
+      "qualification": "docs/development/a32-fp-controls.md#aarch32-implementation-defined-cp15-traps",
+      "baseline_sha256": "35acabb20bb1e236d18cf940c65f0890d7c045d61033f78f62982f2cec470706",
+      "candidate_sha256": "ede0080facf3a944e882db010c24da545ca271b2fdba6b7732fbc9716eef871c",
+      "runtime_sha256": "d1d6fc2db5cf749c5244dfbc74497cfda8f9498c896b7a0773b7fd1ef0544fa3",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

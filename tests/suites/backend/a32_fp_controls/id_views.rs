@@ -385,9 +385,98 @@ fn aarch32_tid1_and_tid2_select_their_own_cp15_accesses() {
 }
 
 #[test]
-fn mixed_width_id_group_one_and_two_are_undefined_at_el0() {
+fn aarch32_tidcp_traps_only_the_scalar_cp15_implementation_defined_ranges() {
+    use rax::isa::arm::decoder::ThumbDecoder;
+
+    const TIDCP: u32 = 1 << 20;
+    const CANARY: u32 = 0xface_1234;
+    // Independent masks from DDI 0406C.d B1.14.3, indexed by CRm.
+    let masks = [(9, 0x01e7), (10, 0x0113), (11, 0x81ff)];
     for thumb in [false, true] {
-        for (raw, hcr) in [(0xee10_2f50, 1 << 16), (0xee40_2f10, 1 << 17)] {
+        for (crn, mask) in masks {
+            for crm in 0..=15 {
+                let selected = mask & (1 << crm) != 0;
+                for read in [false, true] {
+                    let op1 = (crm + 3) & 7;
+                    let op2 = (crm + 5) & 7;
+                    let raw = 0xee00_2f10
+                        | (op1 << 21)
+                        | (u32::from(read) << 20)
+                        | (crn << 16)
+                        | (op2 << 5)
+                        | crm;
+                    let insn = if thumb {
+                        ThumbDecoder::decode_32bit(raw)
+                    } else {
+                        Aarch32Decoder::decode(raw)
+                    }
+                    .unwrap();
+                    let iss = (0x1e << 20)
+                        | (op2 << 17)
+                        | (op1 << 14)
+                        | (crn << 10)
+                        | (2 << 5)
+                        | (crm << 1)
+                        | u32::from(read);
+
+                    for hcr in [0, TIDCP] {
+                        let should_trap = selected && hcr != 0;
+                        let mut standalone = Armv7Cpu::new();
+                        standalone.cp15.id_pfr1 = 1 << 12;
+                        standalone.cp15.hcr = hcr;
+                        standalone.cpsr.mode = ProcessorMode::Supervisor as u8;
+                        standalone.cpsr.t = thumb;
+                        standalone.regs[2] = CANARY;
+                        let mut memory = Memory32::new(4096, 0);
+                        let result = Executor::new(&mut standalone, &mut memory).execute(&insn);
+                        if should_trap {
+                            assert!(
+                                matches!(result, ExecResult::FpAccessTrap { target_el: 2, syndrome, undefined: false }
+                                    if syndrome == (3 << 26) | (1 << 25) | iss),
+                                "standalone Thumb={thumb} HCR={hcr:#x} insn={raw:#x}: {result:?}"
+                            );
+                            assert_eq!(standalone.regs[2], CANARY);
+                        } else {
+                            assert!(matches!(result, ExecResult::Continue), "{result:?}");
+                        }
+
+                        let mut mixed = mixed(raw, thumb, 0, false, false);
+                        let mut state = mixed.export_sregs();
+                        state.execution.as_mut().unwrap().sysregs.hcr_el2 = u64::from(hcr);
+                        mixed.import_sregs(&state).unwrap();
+                        mixed.set_x(2, u64::from(CANARY));
+                        let result = mixed.step();
+                        if should_trap {
+                            assert!(
+                                matches!(result, Err(ArmError::ArchitecturalException { ec: 3, iss: saved, target_el: Some(2) }) if saved == iss),
+                                "mixed Thumb={thumb} HCR={hcr:#x} insn={raw:#x}: {result:?}"
+                            );
+                        } else {
+                            assert!(matches!(
+                                result,
+                                Err(ArmError::UnsupportedExecutionState(_))
+                            ));
+                        }
+                        assert_eq!(
+                            (mixed.get_x(2), mixed.get_pc(), mixed.instruction_count()),
+                            (u64::from(CANARY), 0x100, 0)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_width_privileged_cp15_controls_are_undefined_at_el0() {
+    for thumb in [false, true] {
+        for (raw, hcr) in [
+            (0xee10_2f50, 1 << 16),
+            (0xee40_2f10, 1 << 17),
+            (0xee19_2f10, 0),
+            (0xee19_2f10, 1 << 20),
+        ] {
             let mut cpu = mixed(raw, thumb, 0, false, false);
             let mut state = cpu.export_sregs();
             state.execution.as_mut().unwrap().sysregs.hcr_el2 = hcr;
@@ -404,6 +493,39 @@ fn mixed_width_id_group_one_and_two_are_undefined_at_el0() {
                 (cpu.get_x(2), cpu.get_pc(), cpu.instruction_count()),
                 (0xface_1234, 0x100, 0)
             );
+        }
+    }
+}
+
+#[test]
+fn aarch32_tidcp_leaves_paired_cp15_transfers_outside_the_trap() {
+    use rax::isa::arm::decoder::ThumbDecoder;
+
+    for thumb in [false, true] {
+        for raw in [0xec43_2f09, 0xec53_2f09] {
+            let insn = if thumb {
+                ThumbDecoder::decode_32bit(raw)
+            } else {
+                Aarch32Decoder::decode(raw)
+            }
+            .unwrap();
+            let mut standalone = Armv7Cpu::new();
+            standalone.cp15.hcr = 1 << 20;
+            standalone.cp15.id_pfr1 = 1 << 12;
+            standalone.cpsr.mode = ProcessorMode::Supervisor as u8;
+            standalone.cpsr.t = thumb;
+            let mut memory = Memory32::new(4096, 0);
+            let result = Executor::new(&mut standalone, &mut memory).execute(&insn);
+            assert!(matches!(result, ExecResult::Undefined), "{result:?}");
+
+            let mut mixed = mixed(raw, thumb, 0, false, false);
+            let mut state = mixed.export_sregs();
+            state.execution.as_mut().unwrap().sysregs.hcr_el2 = 1 << 20;
+            mixed.import_sregs(&state).unwrap();
+            assert!(matches!(
+                mixed.step(),
+                Err(ArmError::UnsupportedExecutionState(_))
+            ));
         }
     }
 }

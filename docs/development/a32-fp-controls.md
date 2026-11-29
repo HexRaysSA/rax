@@ -1959,3 +1959,45 @@ the diagnostic exception and the preserved instruction boundary.
 | The represented REVIDR encoding can be intercepted independently of MIDR. | Arm TID1 and compare both selector outcomes. With TID1 clear, compare the value of both registers when the reference model differs. | Medium |
 | TID2 is direction-sensitive for cache-identification writes. | Toggle TID2 for equivalent MCR and MRC transfers. Require a write trap for CSSELR and no TID2 trap for CTR writes. | High |
 | An enabled identification trap supplies a precise restart boundary. | Compare the destination register, retirement count, exception syndrome, and saved PC after an A32 or T32 transfer. | High |
+
+### AArch32 implementation-defined CP15 traps
+
+HCR.TIDCP (bit 20) intercepts scalar MCR and MRC from AArch32 EL1 when
+EL2 is enabled. Both A32 and T32 use the same selector. Opcode fields
+`opc1` and `opc2` are independent of the selector.
+
+| CRn | CRm selected by HCR.TIDCP |
+| --- | --- |
+| c9 | c0-c2, c5-c8 |
+| c10 | c0, c1, c4, c8 |
+| c11 | c0-c8, c15 |
+
+The trap reports EC `0x03` and the encoded fields in HSR or ESR_EL2.
+The transfer leaves its source and destination registers and retirement
+count intact. The modeled EL0 choice is Undefined Instruction. The
+selector does constant work and requires constant auxiliary space.
+Paired CP15 transfers remain under the separate HSTR rule.
+
+Parent `919c45385` continued the armed A32 write `0xee692fb0`. QEMU 11.1.2
+matched all 416 Hyp trap and control observations across Cortex-A15 and
+AArch32 Cortex-A53. A second Cortex-A53 run matched all 84 selected
+syndromes at AArch64 EL2. All 180 trapped transfers reported condition field
+`0x1e`, including the implementation-defined Thumb condition field.
+The observation SHA-256 values are
+`d632ca6e5698ba0316cb877351732228a405d151caeb07ecbbd9236d4c49c0d8` and
+`4eacea2c87f15825fff1d6f2e53aeb10fb0fb9e239a43745c5e994483e3e44f6`,
+respectively. Physical AArch32 and AArch64 execution remain unverified.
+
+On Apple Silicon, all 787 tests in `a32_fp_controls`, `a32_fp_pairs`, and
+`arm_vfp_a32` passed. All 15 tests in the VMM EL2 profile suite passed.
+The new VMM regression writes HCR from the guest and checks HSR, saved PC,
+retirement, and EL0 Undefined entry after live execution, warm restore,
+and cold file restore after removal of the original kernel file.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| Each CRn/CRm pair determines selection for either scalar transfer direction. | Toggle HCR.TIDCP over all 48 pairs for both states and check direction, opcode and register fields. Exercise paired transfers with the same control armed. | High |
+| The VMM resumes the same HCR owner after complete file restore. | Write HCR in Hyp and compare the saved PC, syndrome and retirement on live, warm and source-free cold execution. Clear the live HCR before warm restore. | High |
+
+[Arm DDI 0406C.d § B1.14.3](../specifications/arm/aarch32-fp-profile/armv7ar-ddi0406cd.pdf)
+[Arm AArch32 and AArch64 coarse trap pseudocode](../specifications/arm/pauth/shared_pseudocode-2025-12.xml#L2890)

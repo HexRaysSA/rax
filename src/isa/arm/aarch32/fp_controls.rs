@@ -53,6 +53,7 @@ pub(crate) struct FpAccessContext {
 const TID1: u64 = 1 << 16;
 const TID2: u64 = 1 << 17;
 const TID3: u64 = 1 << 18;
+const TIDCP: u64 = 1 << 20;
 
 fn cp15_id_group(enc: Cp15Encoding, read: bool, armv8: bool) -> u64 {
     match (enc.crn, enc.op1, enc.crm, enc.op2) {
@@ -70,13 +71,31 @@ fn cp15_id_group(enc: Cp15Encoding, read: bool, armv8: bool) -> u64 {
     }
 }
 
+fn cp15_tidcp_encoding(enc: Cp15Encoding) -> bool {
+    // DDI 0406C.d B1.14.3 leaves opc1 and opc2 unconstrained.
+    matches!(
+        (enc.crn, enc.crm),
+        (9, 0..=2 | 5..=8) | (10, 0 | 1 | 4 | 8) | (11, 0..=8 | 15)
+    )
+}
+
 impl FpAccessContext {
-    pub(in crate::isa::arm) fn rejects_unprivileged_cp15_id(
+    pub(in crate::isa::arm) fn rejects_unprivileged_cp15(
         self,
         enc: Cp15Encoding,
         read: bool,
     ) -> bool {
-        self.current_el == 0 && matches!(cp15_id_group(enc, read, false), TID1 | TID2)
+        // Select the architecturally permitted Undefined outcome for EL0
+        // accesses to the implementation-defined CP15 space.
+        self.current_el == 0
+            && (matches!(cp15_id_group(enc, read, false), TID1 | TID2) || cp15_tidcp_encoding(enc))
+    }
+
+    pub(in crate::isa::arm) fn traps_cp15_tidcp(self, enc: Cp15Encoding) -> bool {
+        self.current_el == 1
+            && self.el2_enabled
+            && self.hcr & TIDCP != 0
+            && cp15_tidcp_encoding(enc)
     }
 
     /// HCR identification traps apply to privileged CP15 transfers from EL1.
