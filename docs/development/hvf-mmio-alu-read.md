@@ -583,3 +583,17 @@ suites under Rosetta passed 110 and 210 tests respectively.
 | The saved operation belongs to the stopped CPU state. | Re-encode disagreeing register banks with matching public projections. Require both capture and file decode to reject them. | High |
 | Byte division depends on AX, while wider division also depends on the high half of the dividend. | Change RDX alone. Accept the byte record and reject the wider record. | High |
 | An SDK completion can fail after applying a register write. | Repeat the mismatches with a retained reply and terminal failure. Require the saved failure to survive. | High |
+
+Three independently pinned hosted runs passed on `a072503bcdb6bd1deda575a0cf8785c05e823737`.
+The signed consumers ran untranslated through Hypervisor.framework on
+virtualized Intel macOS. All observation groups, ZIP digests, source
+digests, and executable entitlements matched their receipts. Bare-metal
+Intel macOS validation remains open.
+
+| Profile | Direct | Fresh owner | Observation SHA-256 |
+| --- | --- | --- | --- |
+| [implicit-divide](https://github.com/HexRaysSA/rax/actions/runs/46224273000) | 32 | 48 | `d349307280b5187dd6854e0c19eabaf50d0a25eafcd98d478aff74eea645190b` |
+| [cmpxchg8b](https://github.com/HexRaysSA/rax/actions/runs/46224279761) | 6 | 6 | `b022e4d28f4582984c452ecf7ff296d7c5545493c2fc40262ada7422f12b64a8` |
+| [cmpxchg16b](https://github.com/HexRaysSA/rax/actions/runs/46224286108) | 8 | 8 | `1e69e36deb24076adf9ec2d134ab5dcae105e7d7378d0a311ca3f89e8639b700` |
+
+The 48 fresh-owner divide cases included 32 pending device reads and 16 already queued divide faults.

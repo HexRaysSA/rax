@@ -201484,10 +201484,16 @@
         "C-HVF",
         "C-STATE"
       ],
-      "status": "qualified_model_pending_intel_runtime_recheck",
-      "scope": "Pending scalar MOV, DIV, IDIV and register exchanges agree with the saved CPU. Eleven baseline disagreements reproduced. The portable native format suite passed 23 tests. The x86-64 SDK model and MMIO suites passed 110 and 210 tests.",
+      "status": "hosted_nested_intel_qualified_full_findings_open",
+      "scope": "Pending scalar MOV, DIV, IDIV and register exchanges agree with the saved CPU. Eleven baseline disagreements reproduced. The portable native format suite passed 23 tests. The x86-64 SDK model and MMIO suites passed 110 and 210 tests. Untranslated Intel processes passed 108 hosted cases, including 62 fresh-owner continuations. Bare-metal Intel macOS validation remains open.",
       "qualification": "docs/development/hvf-mmio-alu-read.md#cpu-state-for-pending-scalar-loads-divides-and-exchanges",
-      "full_goal_complete": false
+      "full_goal_complete": false,
+      "hosted_commit": "a072503bcdb6bd1deda575a0cf8785c05e823737",
+      "hosted_runs": {
+        "implicit-divide": "https://github.com/HexRaysSA/rax/actions/runs/46224273000",
+        "cmpxchg8b": "https://github.com/HexRaysSA/rax/actions/runs/46224279761",
+        "cmpxchg16b": "https://github.com/HexRaysSA/rax/actions/runs/46224286108"
+      }
     },
     {
       "id": "a32-legacy-return-status-2026-11-29",
