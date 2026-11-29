@@ -154,33 +154,12 @@ impl AArch64Cpu {
                     }
                     0b00001 => {
                         // SHA1SU1 Vd.4S, Vn.4S
-                        let op1 = self.v[rd];
-                        let op2 = self.v[rn];
-                        let t = op1 ^ (op2 >> 32);
-                        let t0 = sha_elem(t, 0).rotate_left(1);
-                        let t1 = sha_elem(t, 1).rotate_left(1);
-                        let t2 = sha_elem(t, 2).rotate_left(1);
-                        let t3 = sha_elem(t, 3).rotate_left(1) ^ sha_elem(t, 0).rotate_left(2);
-                        let mut r = 0u128;
-                        sha_set_elem(&mut r, 0, t0);
-                        sha_set_elem(&mut r, 1, t1);
-                        sha_set_elem(&mut r, 2, t2);
-                        sha_set_elem(&mut r, 3, t3);
-                        self.v[rd] = r;
+                        self.v[rd] = sha1_schedule_1(self.v[rd], self.v[rn]);
                         return Ok(CpuExit::Continue);
                     }
                     0b00010 => {
                         // SHA256SU0 Vd.4S, Vn.4S
-                        let x = self.v[rd];
-                        let y = self.v[rn];
-                        let t = (y << 96) | (x >> 32); // Y<31:0> : X<127:32>
-                        let mut r = 0u128;
-                        for e in 0..4 {
-                            let elt = sha_elem(t, e);
-                            let s = elt.rotate_right(7) ^ elt.rotate_right(18) ^ (elt >> 3);
-                            sha_set_elem(&mut r, e, s.wrapping_add(sha_elem(x, e)));
-                        }
-                        self.v[rd] = r;
+                        self.v[rd] = sha256_schedule_0(self.v[rd], self.v[rn]);
                         return Ok(CpuExit::Continue);
                     }
                     _ => {}
@@ -209,12 +188,7 @@ impl AArch64Cpu {
                     }
                     0b011 => {
                         // SHA1SU0 Vd.4S, Vn.4S, Vm.4S
-                        let op1 = self.v[rd];
-                        let op2 = self.v[rn];
-                        let op3 = self.v[rm];
-                        // result = (Vn<63:0> : Vd<127:64>) EOR Vd EOR Vm
-                        let r = ((op2 << 64) | (op1 >> 64)) ^ op1 ^ op3;
-                        self.v[rd] = r;
+                        self.v[rd] = sha1_schedule_0(self.v[rd], self.v[rn], self.v[rm]);
                         return Ok(CpuExit::Continue);
                     }
                     0b100 => {
@@ -229,26 +203,7 @@ impl AArch64Cpu {
                     }
                     0b110 => {
                         // SHA256SU1 Vd.4S, Vn.4S, Vm.4S
-                        let x = self.v[rd];
-                        let y = self.v[rn];
-                        let z = self.v[rm];
-                        let t0 = (z << 96) | (y >> 32); // Z<31:0> : Y<127:32>
-                        let mut r = 0u128;
-                        // e = 0,1 use T1 = Z<127:64>
-                        for e in 0..2 {
-                            let elt = sha_elem(z >> 64, e); // Z<127:64> element e
-                            let s = elt.rotate_right(17) ^ elt.rotate_right(19) ^ (elt >> 10);
-                            let v = s.wrapping_add(sha_elem(x, e)).wrapping_add(sha_elem(t0, e));
-                            sha_set_elem(&mut r, e, v);
-                        }
-                        // e = 2,3 use T1 = result<63:0>
-                        for e in 2..4 {
-                            let elt = sha_elem(r, e - 2); // result<63:0> element (e-2)
-                            let s = elt.rotate_right(17) ^ elt.rotate_right(19) ^ (elt >> 10);
-                            let v = s.wrapping_add(sha_elem(x, e)).wrapping_add(sha_elem(t0, e));
-                            sha_set_elem(&mut r, e, v);
-                        }
-                        self.v[rd] = r;
+                        self.v[rd] = sha256_schedule_1(self.v[rd], self.v[rn], self.v[rm]);
                         return Ok(CpuExit::Continue);
                     }
                     _ => {}

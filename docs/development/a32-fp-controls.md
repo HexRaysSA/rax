@@ -1003,11 +1003,15 @@ The seven unfiltered integration targets passed 47,762 tests on macOS arm64,
 including ARM and Thumb SMIR JIT, with zero ignored cases. The mixed-width
 regression passed eight reserved transfer probes with CPTR_EL2.TFP enabled.
 
-## AArch32 crypto capability readback
+## AArch32 crypto capability readback before instruction support
 
-The AArch32 ID_ISAR5 projection clears the AES, SHA1 and SHA2 fields.
+The earlier AArch32 ID_ISAR5 projection cleared the AES, SHA1 and SHA2 fields.
+The current profile admits those fields with the corresponding interpreter
+support and feature selection.
+[AArch32 Advanced SIMD crypto](a32-crypto/README.md)
+
 The AES field also governs the 64-bit polynomial multiply form. The
-software AArch32 decoder has no execution support for these encodings.
+software AArch32 decoder had no execution support for these encodings.
 The projection preserves other represented AArch32 capabilities and
 the raw checkpoint fields. AArch64 ID_AA64ISAR0 crypto reporting uses
 its own feature view. The mask takes constant time and storage.

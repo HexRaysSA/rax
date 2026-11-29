@@ -5,7 +5,10 @@
 
 use std::collections::HashMap;
 
-use crate::isa::arm::aarch32::cp15::{ID_ISAR5_RDM, ID_ISAR5_VCMA, ID_ISAR6_BF16, ID_ISAR6_I8MM};
+use crate::isa::arm::aarch32::cp15::{
+    ID_ISAR5_AES, ID_ISAR5_CRYPTO, ID_ISAR5_RDM, ID_ISAR5_SHA1, ID_ISAR5_SHA2, ID_ISAR5_VCMA,
+    ID_ISAR6_BF16, ID_ISAR6_I8MM, sanitize_id_isar5_crypto,
+};
 use crate::isa::arm::aarch32::fp_admission::{effective_id_isar5, effective_id_isar6};
 use crate::isa::arm::common::sysreg::{Aarch64SysReg, Aarch64SysRegEncoding};
 
@@ -581,9 +584,27 @@ impl SystemRegisters {
         let other_fields = self.impl_defined.get(&encoding).copied().unwrap_or(0) as u32;
         let rdm = (((self.id_aa64isar0_el1 >> 28) & 15) as u32) << 24;
         let vcma = (((self.id_aa64isar1_el1 >> 16) & 15) as u32) << 28;
+        let mut crypto = 0;
+        if self.id_aa64pfr0_el1 & 15 == 2 {
+            // AArch32 crypto is opt-in. The A64 fields bound the A32 view.
+            // A64 SHA2=2 adds SHA-512 and still provides SHA-256.
+            let selected = sanitize_id_isar5_crypto(other_fields);
+            let a64 = self.id_aa64isar0_el1 as u32;
+            let aes = sanitize_id_isar5_crypto(a64) & ID_ISAR5_AES;
+            crypto |= (selected & ID_ISAR5_AES).min(aes);
+            if a64 & ID_ISAR5_SHA1 == 1 << 8 {
+                crypto |= selected & ID_ISAR5_SHA1;
+            }
+            if matches!((a64 & ID_ISAR5_SHA2) >> 12, 1 | 2) {
+                crypto |= selected & ID_ISAR5_SHA2;
+            }
+        }
         let [mvfr0, mvfr1, _] = self.aarch32_fp_ids();
         effective_id_isar5(
-            (other_fields & !(ID_ISAR5_VCMA | ID_ISAR5_RDM)) | rdm | vcma,
+            (other_fields & !(ID_ISAR5_VCMA | ID_ISAR5_RDM | ID_ISAR5_CRYPTO))
+                | rdm
+                | vcma
+                | crypto,
             mvfr0,
             mvfr1,
         )

@@ -1244,6 +1244,21 @@ pub enum Mnemonic {
     VSMMLA,
     VUMMLA,
     VUSMMLA,
+    AESE,
+    AESD,
+    AESMC,
+    AESIMC,
+    SHA1C,
+    SHA1P,
+    SHA1M,
+    SHA1H,
+    SHA1SU0,
+    SHA1SU1,
+    SHA256H,
+    SHA256H2,
+    SHA256SU0,
+    SHA256SU1,
+    VMULL_P64,
 }
 
 mod mnemonic_names;

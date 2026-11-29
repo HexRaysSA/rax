@@ -118,10 +118,10 @@ fn id_isar6_exposes_only_implemented_fhm_and_remains_read_only() {
 }
 
 #[test]
-fn standalone_id_reads_hide_unsupported_advsimd_fields_after_state_roundtrip() {
+fn standalone_id_reads_preserve_implemented_fields_after_state_roundtrip() {
     let mut memory = FlatMemory::new(4096, 0);
-    // Request unsupported AES/PMULL, SHA1 and SHA256 alongside a reserved VCMA
-    // value. Keep nearby implemented RDM, FHM and JSCVT set.
+    // Select AES/PMULL, SHA1 and SHA256 alongside a reserved VCMA value.
+    // Keep nearby implemented RDM, FHM and JSCVT set.
     let raw_isar5 = 0xf100_1120;
     let raw_isar6 = 0x0ff0_01f1;
     for thumb in [false, true] {
@@ -131,7 +131,7 @@ fn standalone_id_reads_hide_unsupported_advsimd_fields_after_state_roundtrip() {
         cpu.cp15.id_isar6 = raw_isar6;
         cpu.cp15 = serde_json::from_slice(&serde_json::to_vec(&cpu.cp15).unwrap()).unwrap();
 
-        for (op2, mrc, expected) in [(5, 0xee10_0fb2, 0x0100_0000), (7, 0xee10_0ff2, 0x101)] {
+        for (op2, mrc, expected) in [(5, 0xee10_0fb2, 0x0100_1120), (7, 0xee10_0ff2, 0x101)] {
             assert_eq!(
                 cpu.cp15.read(Cp15Encoding::new(0, 0, 2, op2)),
                 Some(expected)

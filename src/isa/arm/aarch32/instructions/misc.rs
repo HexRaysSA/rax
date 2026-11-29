@@ -424,6 +424,21 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             | Mnemonic::VMMLA_BF16
             | Mnemonic::VFMAB_BF16
             | Mnemonic::VFMAT_BF16 => self.exec_bfloat(insn),
+            Mnemonic::AESE
+            | Mnemonic::AESD
+            | Mnemonic::AESMC
+            | Mnemonic::AESIMC
+            | Mnemonic::SHA1C
+            | Mnemonic::SHA1P
+            | Mnemonic::SHA1M
+            | Mnemonic::SHA1H
+            | Mnemonic::SHA1SU0
+            | Mnemonic::SHA1SU1
+            | Mnemonic::SHA256H
+            | Mnemonic::SHA256H2
+            | Mnemonic::SHA256SU0
+            | Mnemonic::SHA256SU1
+            | Mnemonic::VMULL_P64 => self.exec_aarch32_crypto(insn),
             Mnemonic::VFMA
             | Mnemonic::VFMS
             | Mnemonic::VNMLA

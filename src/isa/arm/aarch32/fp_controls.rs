@@ -541,7 +541,7 @@ pub(crate) fn fp_access_kind(insn: &DecodedInsn) -> Option<FpAccessKind> {
             | Mnemonic::VMOVX_F16
             | Mnemonic::VINS_F16
     );
-    if !fp_instruction && !fp_coprocessor {
+    if !fp_instruction && !fp_coprocessor && insn.mnemonic.aarch32_crypto_feature().is_none() {
         return None;
     }
     let raw = if insn.state.is_thumb() && insn.size == 4 {

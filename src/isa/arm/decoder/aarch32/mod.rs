@@ -9,6 +9,8 @@ use crate::isa::arm::ExecutionState;
 mod bfloat;
 pub(crate) use bfloat::BfloatFields;
 mod complex;
+mod crypto;
+pub(crate) use crypto::CryptoFeature;
 mod dot_product;
 pub(crate) use dot_product::ProductShape;
 mod neon;
@@ -176,6 +178,10 @@ impl Aarch32Decoder {
     // =========================================================================
 
     fn decode_unconditional(raw: u32) -> Result<DecodedInsn, DecodeError> {
+        if let Some(fields) = Self::crypto_fields(raw) {
+            let mnemonic = fields.map_or(Mnemonic::UNDEFINED, |fields| fields.mnemonic);
+            return Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch32, raw, 4));
+        }
         if let Some(fields) = Self::bfloat_fields(raw) {
             let mnemonic = fields.map_or(Mnemonic::UNDEFINED, |fields| fields.mnemonic());
             return Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch32, raw, 4));

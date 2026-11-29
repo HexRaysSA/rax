@@ -85,6 +85,49 @@ pub(crate) fn sha1_hash(x_in: u128, y_in: u32, w: u128, f: fn(u32, u32, u32) -> 
     }
     x
 }
+
+pub(crate) fn sha1_schedule_0(x: u128, y: u128, z: u128) -> u128 {
+    ((y << 64) | (x >> 64)) ^ x ^ z
+}
+
+pub(crate) fn sha1_schedule_1(x: u128, y: u128) -> u128 {
+    let t = x ^ (y >> 32);
+    let mut result = 0;
+    for lane in 0..4 {
+        sha_set_elem(&mut result, lane, sha_elem(t, lane).rotate_left(1));
+    }
+    result ^ (u128::from(sha_elem(t, 0).rotate_left(2)) << 96)
+}
+
+pub(crate) fn sha256_schedule_0(x: u128, y: u128) -> u128 {
+    let t = (y << 96) | (x >> 32);
+    let mut result = 0;
+    for lane in 0..4 {
+        let word = sha_elem(t, lane);
+        let sigma = word.rotate_right(7) ^ word.rotate_right(18) ^ (word >> 3);
+        sha_set_elem(&mut result, lane, sigma.wrapping_add(sha_elem(x, lane)));
+    }
+    result
+}
+
+pub(crate) fn sha256_schedule_1(x: u128, y: u128, z: u128) -> u128 {
+    let t = (z << 96) | (y >> 32);
+    let mut result = 0;
+    for lane in 0..4 {
+        let word = if lane < 2 {
+            sha_elem(z, lane + 2)
+        } else {
+            sha_elem(result, lane - 2)
+        };
+        let sigma = word.rotate_right(17) ^ word.rotate_right(19) ^ (word >> 10);
+        let sum = sigma
+            .wrapping_add(sha_elem(x, lane))
+            .wrapping_add(sha_elem(t, lane));
+        sha_set_elem(&mut result, lane, sum);
+    }
+    result
+}
+
 /// Apply the SM4 S-box to each of the four bytes of a 32-bit word.
 pub(crate) fn sm4_sub(x: u32) -> u32 {
     let b = x.to_le_bytes();

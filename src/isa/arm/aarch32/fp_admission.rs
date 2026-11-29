@@ -4,12 +4,14 @@
 //! archived Arm ASL guards and feature-admission reference provenance.
 use super::{
     cp15::{
-        ID_ISAR5_CRYPTO, ID_ISAR5_RDM, ID_ISAR5_VCMA, ID_ISAR6_BF16, ID_ISAR6_DP, ID_ISAR6_I8MM,
-        ID_ISAR6_JSCVT,
+        ID_ISAR5_AES, ID_ISAR5_CRYPTO, ID_ISAR5_RDM, ID_ISAR5_SHA1, ID_ISAR5_SHA2, ID_ISAR5_VCMA,
+        ID_ISAR6_BF16, ID_ISAR6_DP, ID_ISAR6_I8MM, ID_ISAR6_JSCVT, sanitize_id_isar5_crypto,
     },
     vfp::VfpState,
 };
-use crate::isa::arm::decoder::{Aarch32Decoder, DecodedInsn, Mnemonic, ThumbDecoder};
+use crate::isa::arm::decoder::{
+    Aarch32Decoder, DecodedInsn, Mnemonic, ThumbDecoder, aarch32::CryptoFeature,
+};
 
 #[path = "fp_modes.rs"]
 mod modes;
@@ -32,6 +34,19 @@ pub(crate) fn instruction_supported(
     id_isar5: u32,
     id_isar6: u32,
 ) -> bool {
+    if let Some(feature) = insn.mnemonic.aarch32_crypto_feature() {
+        let isar5 = effective_id_isar5(id_isar5, state.mvfr0, state.mvfr1);
+        let implemented = match feature {
+            CryptoFeature::Aes => isar5 & ID_ISAR5_AES != 0,
+            CryptoFeature::Pmull => isar5 & ID_ISAR5_AES == 2 << 4,
+            CryptoFeature::Sha1 => isar5 & ID_ISAR5_SHA1 != 0,
+            CryptoFeature::Sha256 => isar5 & ID_ISAR5_SHA2 != 0,
+        };
+        return advsimd
+            && implemented
+            && Aarch32Decoder::crypto_fields(a32_word(insn))
+                .is_some_and(|fields| fields.is_ok_and(|fields| fields.mnemonic == insn.mnemonic));
+    }
     if matches!(insn.mnemonic, Mnemonic::VCADD | Mnemonic::VCMLA) {
         return advsimd
             && effective_id_isar5(id_isar5, state.mvfr0, state.mvfr1) & ID_ISAR5_VCMA != 0
@@ -230,36 +245,38 @@ pub(crate) fn predicate_supported(insn: &DecodedInsn, advsimd: bool, in_it: bool
             || !matches!(kind(insn, false), HalfKind::ScalarData);
     }
     let mnemonic = insn.mnemonic;
-    if matches!(
-        mnemonic,
-        Mnemonic::VSELEQ
-            | Mnemonic::VSELGE
-            | Mnemonic::VSELGT
-            | Mnemonic::VSELVS
-            | Mnemonic::VMAXNM_F16
-            | Mnemonic::VMAXNM_F32
-            | Mnemonic::VMAXNM_F64
-            | Mnemonic::VMINNM_F16
-            | Mnemonic::VMINNM_F32
-            | Mnemonic::VMINNM_F64
-            | Mnemonic::VFMAL
-            | Mnemonic::VFMLS
-            | Mnemonic::VQRDMLAH
-            | Mnemonic::VQRDMLSH
-            | Mnemonic::VCADD
-            | Mnemonic::VCMLA
-            | Mnemonic::VSDOT
-            | Mnemonic::VUDOT
-            | Mnemonic::VUSDOT
-            | Mnemonic::VSUDOT
-            | Mnemonic::VSMMLA
-            | Mnemonic::VUMMLA
-            | Mnemonic::VUSMMLA
-            | Mnemonic::VDOT_BF16
-            | Mnemonic::VMMLA_BF16
-            | Mnemonic::VFMAB_BF16
-            | Mnemonic::VFMAT_BF16
-    ) {
+    if mnemonic.aarch32_crypto_feature().is_some()
+        || matches!(
+            mnemonic,
+            Mnemonic::VSELEQ
+                | Mnemonic::VSELGE
+                | Mnemonic::VSELGT
+                | Mnemonic::VSELVS
+                | Mnemonic::VMAXNM_F16
+                | Mnemonic::VMAXNM_F32
+                | Mnemonic::VMAXNM_F64
+                | Mnemonic::VMINNM_F16
+                | Mnemonic::VMINNM_F32
+                | Mnemonic::VMINNM_F64
+                | Mnemonic::VFMAL
+                | Mnemonic::VFMLS
+                | Mnemonic::VQRDMLAH
+                | Mnemonic::VQRDMLSH
+                | Mnemonic::VCADD
+                | Mnemonic::VCMLA
+                | Mnemonic::VSDOT
+                | Mnemonic::VUDOT
+                | Mnemonic::VUSDOT
+                | Mnemonic::VSUDOT
+                | Mnemonic::VSMMLA
+                | Mnemonic::VUMMLA
+                | Mnemonic::VUSMMLA
+                | Mnemonic::VDOT_BF16
+                | Mnemonic::VMMLA_BF16
+                | Mnemonic::VFMAB_BF16
+                | Mnemonic::VFMAT_BF16
+        )
+    {
         return false;
     }
     let raw = a32_word(insn);
@@ -429,7 +446,11 @@ pub(crate) fn effective_id_isar5(mut id_isar5: u32, mvfr0: u32, mvfr1: u32) -> u
     if !(has_integer_simd && has_simd_single) || id_isar5 & ID_ISAR5_VCMA != 1 << 28 {
         id_isar5 &= !ID_ISAR5_VCMA;
     }
-    id_isar5 & !ID_ISAR5_CRYPTO
+    if has_integer_simd {
+        sanitize_id_isar5_crypto(id_isar5)
+    } else {
+        id_isar5 & !ID_ISAR5_CRYPTO
+    }
 }
 
 /// Project the optional SIMD and FP fields through the active AArch32 profile.

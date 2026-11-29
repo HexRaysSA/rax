@@ -37,8 +37,10 @@
 use crate::isa::arm::common::sysreg::Cp15Encoding;
 use std::fmt;
 
-// AES (including PMULL.P64), SHA1, SHA2 are absent in the A32 executor.
-pub(crate) const ID_ISAR5_CRYPTO: u32 = 0x0000_fff0;
+pub(crate) const ID_ISAR5_AES: u32 = 15 << 4;
+pub(crate) const ID_ISAR5_SHA1: u32 = 15 << 8;
+pub(crate) const ID_ISAR5_SHA2: u32 = 15 << 12;
+pub(crate) const ID_ISAR5_CRYPTO: u32 = ID_ISAR5_AES | ID_ISAR5_SHA1 | ID_ISAR5_SHA2;
 pub(crate) const ID_ISAR5_VCMA: u32 = 15 << 28;
 pub(crate) const ID_ISAR5_RDM: u32 = 15 << 24;
 pub(crate) const ID_ISAR6_JSCVT: u32 = 15;
@@ -46,6 +48,19 @@ pub(crate) const ID_ISAR6_DP: u32 = 15 << 4;
 
 pub(crate) const ID_ISAR6_I8MM: u32 = 0x0f00_0000;
 pub(crate) const ID_ISAR6_BF16: u32 = 0x00f0_0000;
+
+pub(crate) fn sanitize_id_isar5_crypto(mut value: u32) -> u32 {
+    if value & ID_ISAR5_AES > 2 << 4 {
+        value &= !ID_ISAR5_AES;
+    }
+    if value & ID_ISAR5_SHA1 > 1 << 8 {
+        value &= !ID_ISAR5_SHA1;
+    }
+    if value & ID_ISAR5_SHA2 > 1 << 12 {
+        value &= !ID_ISAR5_SHA2;
+    }
+    value
+}
 
 /// CP15 coprocessor state.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -328,7 +343,7 @@ impl Cp15State {
             (0, 0, 2, 3) => Some(self.id_isar[3]),
             (0, 0, 2, 4) => Some(self.id_isar[4]),
             (0, 0, 2, 5) => {
-                let mut value = self.id_isar[5] & !ID_ISAR5_CRYPTO;
+                let mut value = sanitize_id_isar5_crypto(self.id_isar[5]);
                 if value & ID_ISAR5_VCMA > 1 << 28 {
                     value &= !ID_ISAR5_VCMA;
                 }

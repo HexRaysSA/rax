@@ -47,6 +47,7 @@ mod reciprocal;
 
 mod bfloat;
 mod complex;
+mod crypto;
 mod dot_product;
 mod fused_long;
 
