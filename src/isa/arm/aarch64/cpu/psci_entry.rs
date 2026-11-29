@@ -1,4 +1,4 @@
-//! PSCI entry resets the PE while retaining target-owned platform bindings.
+//! CPU entry and retention for the software PSCI conduit.
 use super::{AArch64Cpu, Aarch64SystemRegisters};
 use crate::isa::arm::cpu_trait::{ArmCpu, ArmError};
 
@@ -13,6 +13,13 @@ fn set_psci_controls(scr: &mut u64, hcr: &mut u64, pstate: u64) {
 }
 
 impl AArch64Cpu {
+    pub(crate) fn enter_psci_standby(&mut self) {
+        // Firmware's standby wait is independent of guest instruction traps.
+        // The architectural WFI path already handles pending interrupts and
+        // timer wakeup, and its wait latch is included in the private record.
+        self.wfi = true;
+    }
+
     pub(crate) fn configure_nonsecure_reset(&mut self) {
         self.nonsecure_reset = true;
         self.sysregs.scr_el3 |= 1 | (1 << 8);

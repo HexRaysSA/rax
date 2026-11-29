@@ -282,6 +282,55 @@ fn masked_wfi_wakes_on_its_own_pending_irq_without_taking_an_exception() {
 }
 
 #[test]
+fn psci_standby_keeps_the_secondary_online_and_resumes_at_the_call_site() {
+    for (count, function) in [(2, 0x8400_0001), (4, 0xc400_0001)] {
+        let mut f = Fixture::new(count);
+        let id = usize::from(count - 1);
+        f.start(id, 0);
+        let redist = 0x080a_0000 + id as u64 * 0x2_0000;
+        f.write(0, 0x0800_0000, 3);
+        f.write(0, redist + 0x14, 0);
+        f.write(0, redist + 0x10100, 1 << 7);
+        f.instruction(id, 0xd518_cce0, 1, 0); // MSR ICC_IGRPEN1_EL1, X0
+        assert_eq!(f.psci(0, 0x8400_000a, [u64::from(function), 0, 0]), 0);
+        for invalid in [1, 1 << 16, 1 << 17, 1 << 24, 1 << 31] {
+            assert_eq!(f.psci(id, function, [invalid, 0, 0]), -2);
+        }
+        f.mem
+            .write_slice(&0x9100_0463u32.to_le_bytes(), GuestAddress(CODE + 4)) // ADD X3, X3, #1
+            .unwrap();
+        assert_eq!(f.psci(id, function, [0, u64::MAX, u64::MAX - 7]), 0);
+        assert_eq!(f.cpus[id].current_pc(), CODE + 4);
+        assert_eq!(f.psci(0, 0xc400_0004, [id as u64, 0, 0]), 0);
+        assert_eq!(f.psci(0, 0xc400_0003, [id as u64, CODE, 0]), -4);
+        assert!(f.vm.take_cpu_power_requests().unwrap().is_empty());
+        f.instruction(0, 0xd503_209f, 0, 0); // SEV is not an interrupt.
+        let result = f.cpus[id].run_retirement_budget(1).unwrap();
+        assert_eq!(result.retired, 0);
+        assert!(matches!(
+            result.stop,
+            RetirementStop::Exit(rax::vm::vcpu::VcpuExit::Hlt)
+        ));
+        let state = f.cpus[id].get_state().unwrap();
+        let private = f.cpus[id].capture_backend_context().unwrap().unwrap();
+        assert!(f.cpus[id].validate_legacy_checkpoint_frontier().is_err());
+        f.cpus[id]
+            .restore_checkpoint_context(&state, &Default::default(), Some(&private))
+            .unwrap();
+        assert_eq!(f.cpus[id].run_retirement_budget(1).unwrap().retired, 0);
+        f.instruction(0, 0xd518_cba0, (7 << 24) | 1 << id, 0); // ICC_SGI1R_EL1
+        assert_eq!(f.cpus[id].run_retirement_budget(1).unwrap().retired, 1);
+        let CpuState::Aarch64(after) = f.cpus[id].get_state().unwrap() else {
+            panic!()
+        };
+        assert_eq!(after.regs.pc, CODE + 8);
+        assert_eq!(after.regs.x[0], 0);
+        assert_eq!(after.regs.x[3], u64::MAX - 6);
+        assert_eq!(after.regs.pstate, 0x3c5);
+    }
+}
+
+#[test]
 fn physical_timer_pending_bit_is_private_to_the_timer_owner() {
     let mut f = Fixture::new(2);
     f.start(1, 0);
@@ -592,7 +641,7 @@ fn machine_dtb_enumerates_all_affinities_and_exact_redistributor_regions() {
 #[test]
 fn aarch32_callers_cannot_use_any_smc64_psci_function() {
     for thumb in [false, true] {
-        for function in [0xc400_0003, 0xc400_0004] {
+        for function in [0xc400_0001, 0xc400_0003, 0xc400_0004] {
             let mut f = Fixture::new(2);
             let CpuState::Aarch64(mut state) = f.cpus[0].get_state().unwrap() else {
                 panic!()

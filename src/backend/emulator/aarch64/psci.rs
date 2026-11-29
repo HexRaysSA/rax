@@ -1,4 +1,4 @@
-//! PSCI1.1 calls use an asynchronous VM-owned power-state machine.
+//! PSCI 1.1 calls for the software AArch64 virtual platform.
 use super::Aarch64Vcpu;
 use crate::error::Result;
 use crate::isa::arm::cpu_trait::ArmCpu;
@@ -12,6 +12,11 @@ impl Aarch64Vcpu {
             ))));
         }
         const VERSION: u32 = 0x8400_0000;
+        const CPU_SUSPEND32: u32 = 0x8400_0001;
+        const CPU_SUSPEND64: u32 = 0xc400_0001;
+        // Original power-state format (DEN0022D 5.4.2.1): level 0,
+        // standby type, and the platform's only implemented StateID (0).
+        const CORE_STANDBY: u32 = 0;
         const CPU_OFF: u32 = 0x8400_0002;
         const CPU_ON32: u32 = 0x8400_0003;
         const CPU_ON64: u32 = 0xc400_0003;
@@ -47,12 +52,22 @@ impl Aarch64Vcpu {
                 let queried = argument(1) as u32;
                 match queried {
                     VERSION | MIGRATE_TYPE | SYSTEM_OFF | SYSTEM_RESET | FEATURES => 0,
-                    CPU_OFF | CPU_ON32 | CPU_ON64 | AFFINITY32 | AFFINITY64
+                    CPU_SUSPEND32 | CPU_SUSPEND64 | CPU_OFF | CPU_ON32 | CPU_ON64 | AFFINITY32
+                    | AFFINITY64
                         if self.cluster.is_some() =>
                     {
                         0
                     }
                     _ => -1,
+                }
+            }
+            CPU_SUSPEND32 | CPU_SUSPEND64 if self.cluster.is_some() => {
+                if argument(1) as u32 != CORE_STANDBY {
+                    -2
+                } else {
+                    self.cpu.set_gpr(0, 0);
+                    self.cpu.enter_psci_standby();
+                    return Ok(Some(VcpuExit::Hlt));
                 }
             }
             CPU_ON32 | CPU_ON64 => {

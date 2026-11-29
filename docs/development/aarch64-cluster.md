@@ -7,6 +7,16 @@ entry point, context ID and return execution state; the target remains
 calling PE. `AFFINITY_INFO` observes the same state machine, including aggregate
 levels. These paths do not turn a secondary power-off into machine shutdown.
 
+Software PSCI `CPU_SUSPEND` implements core-local retention with power state
+`0` in the original format. `PSCI_FEATURES` returns `0` for both function IDs.
+An interrupt resumes the caller at the instruction after the call. The PE stays
+online and retains its architectural and interrupt-controller state. Standby
+ignores the entry point and context ID. Other power-state encodings return
+`INVALID_PARAMETERS`. Guest idle-state discovery continues to use the implicit
+WFI state. Full checkpoints preserve the wait in the CPU's private context.
+See [Arm DEN0022D](../specifications/arm/psci-den0022.pdf) sections 5.1.2,
+5.4.2.1, 5.4.9, 5.7 and 6.9.
+
 The flat topology retains the existing MPIDR affinity values `0..count-1`.
 The device tree lists every configured CPU, its affinity and `enable-method =
 "psci"`. Each PE binds its own ICC registers, IRQ mirror and timer PPIs. Shared
