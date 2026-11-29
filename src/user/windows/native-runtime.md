@@ -4283,9 +4283,13 @@ pointers require 8-byte alignment. A 72-byte bind returns a 112-byte
 reply without the converted-message type bit. Native sizing checks the
 supplied total length.
 
-A bound NDR64 connection accepts the local calls from the installed policy
-client. `LsarOpenPolicy3` creates a context for `POLICY_LOOKUP_NAMES` at
-revision 1. The context belongs to the virtual ALPC association, including
+A bound NDR32 or NDR64 connection accepts local calls from the installed policy
+client. `LsarOpenPolicy3` creates a revision-1 context with the requested
+`POLICY_LOOKUP_NAMES` and, for a null QoS attribute, `POLICY_VIEW_LOCAL_INFORMATION`
+grants. `LsarQueryInformationPolicy` and `LsarQueryInformationPolicy2` use the
+latter grant to read account or DNS domain information from the installed
+policy snapshot.
+The context belongs to the virtual ALPC association, including
 its duplicate handles. Each context uses an association-specific identifier
 and generation. Closing the last port handle drops its contexts. A short
 open reply publishes the required length and creates no live context. A

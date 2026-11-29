@@ -1,7 +1,7 @@
 //! Policy context calls on the local LSA Policy Lookup interface.
 
 use super::exchange::{Response, put_word};
-use super::policy::{self, Change, POLICY_LOOKUP_NAMES};
+use super::policy::{self, Change, POLICY_LOOKUP_NAMES, POLICY_VIEW_LOCAL_INFORMATION};
 use super::translate;
 use crate::user::windows::hle::Ctx;
 use crate::user::windows::nt::status::*;
@@ -14,7 +14,6 @@ const TRANSLATE_SIDS: u32 = 2;
 const QUERY_INFORMATION: u32 = 5;
 const ACCOUNT_DOMAIN_INFORMATION: u16 = 5;
 const DNS_DOMAIN_INFORMATION: u16 = 12;
-const POLICY_VIEW_LOCAL_INFORMATION: u32 = 0x1;
 const OPEN_WITHOUT_QOS_BYTES: usize = 124;
 const OPEN_REQUEST_BYTES: usize = 136;
 const OPEN_REPLY_BYTES: usize = 92;
@@ -90,7 +89,7 @@ fn translate_sid(c: &Ctx, payload: &[u8], contexts: &LsarpcPolicies) -> Option<R
     Some(response)
 }
 
-fn query_policy(
+pub(super) fn query_policy(
     c: &Ctx,
     payload: &[u8],
     contexts: &LsarpcPolicies,

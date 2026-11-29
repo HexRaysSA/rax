@@ -1,6 +1,8 @@
 //! Connection-local LSA policy context handles and privilege lookup (MS-LSAD).
 
 use super::exchange::{Response, put_word, word};
+use super::policy_lookup;
+use crate::user::windows::hle::Ctx;
 use crate::user::windows::nt::status::*;
 use crate::user::windows::objects::{LsarpcPolicies, LsarpcPolicyContext, ObjId};
 use crate::user::windows::security::privilege_names::{self, DisplayCatalog, DisplayName};
@@ -10,9 +12,11 @@ pub(super) const NDR32_CALL_CONTEXT: u32 = 0;
 pub(super) const NDR64_CALL_CONTEXT: u32 = 1;
 
 const CLOSE: u32 = 0;
+const QUERY_INFORMATION: u32 = 7;
 const LOOKUP_PRIVILEGE_VALUE: u32 = 31;
 const LOOKUP_PRIVILEGE_NAME: u32 = 32;
 const LOOKUP_PRIVILEGE_DISPLAY_NAME: u32 = 33;
+const QUERY_INFORMATION2: u32 = 46;
 const OPEN: u32 = 130;
 const REPLY: u32 = 3;
 const RPC_HEADER_BYTES: usize = 24;
@@ -24,10 +28,14 @@ const CLOSE_NDR32_REPLY_BYTES: usize = 48;
 const CLOSE_REPLY_BYTES: usize = 92;
 const LOOKUP_NDR32_REPLY_BYTES: usize = 36;
 const LOOKUP_REPLY_BYTES: usize = 80;
-const OPEN_NDR32_BYTES: usize = 120;
+const OPEN_NDR32_WITHOUT_QOS_BYTES: usize = 112;
+const OPEN_NDR32_WITH_QOS_BYTES: usize = 120;
 const OPEN_NDR32_REPLY_BYTES: usize = 64;
-const OPEN_BYTES: usize = 152;
+const OPEN_WITHOUT_QOS_BYTES: usize = 140;
+const OPEN_WITH_QOS_BYTES: usize = 152;
 const OPEN_REPLY_BYTES: usize = 136;
+const OPEN_REVISION_BYTES: usize = 16;
+pub(super) const POLICY_VIEW_LOCAL_INFORMATION: u32 = 0x1;
 pub(super) const POLICY_LOOKUP_NAMES: u32 = 0x800;
 const REVISION_V1: u32 = 1;
 const STATUS_NO_SUCH_PRIVILEGE: u32 = 0xc000_0060;
@@ -51,17 +59,20 @@ impl Change {
 }
 
 pub(super) fn response(
+    c: &Ctx,
     payload: &[u8],
     request_type: u16,
     association: ObjId,
     contexts: &LsarpcPolicies,
-    display_names: Option<&DisplayCatalog>,
 ) -> Option<Response> {
     let mut response = match operation(payload, request_type, NDR64_CALL_CONTEXT)? {
         OPEN => open(payload, association, contexts)?,
         LOOKUP_PRIVILEGE_VALUE => lookup_value(payload, contexts)?,
         LOOKUP_PRIVILEGE_NAME => lookup_name(payload, contexts)?,
-        LOOKUP_PRIVILEGE_DISPLAY_NAME => lookup_display_name(payload, contexts, display_names)?,
+        LOOKUP_PRIVILEGE_DISPLAY_NAME => lookup_display_name(payload, contexts, display_names(c))?,
+        QUERY_INFORMATION | QUERY_INFORMATION2 => {
+            policy_lookup::query_policy(c, payload, contexts, false)?
+        }
         CLOSE => close(payload, contexts)?,
         _ => return None,
     };
@@ -70,18 +81,21 @@ pub(super) fn response(
 }
 
 pub(super) fn response_ndr32(
+    c: &Ctx,
     payload: &[u8],
     request_type: u16,
     association: ObjId,
     contexts: &LsarpcPolicies,
-    display_names: Option<&DisplayCatalog>,
 ) -> Option<Response> {
     let mut response = match operation(payload, request_type, NDR32_CALL_CONTEXT)? {
         OPEN => open_ndr32(payload, association, contexts)?,
         LOOKUP_PRIVILEGE_VALUE => lookup_value_ndr32(payload, contexts)?,
         LOOKUP_PRIVILEGE_NAME => lookup_name_ndr32(payload, contexts)?,
         LOOKUP_PRIVILEGE_DISPLAY_NAME => {
-            lookup_display_name_ndr32(payload, contexts, display_names)?
+            lookup_display_name_ndr32(payload, contexts, display_names(c))?
+        }
+        QUERY_INFORMATION | QUERY_INFORMATION2 => {
+            policy_lookup::query_policy(c, payload, contexts, true)?
         }
         CLOSE => close_ndr32(payload, contexts)?,
         _ => return None,
@@ -90,19 +104,34 @@ pub(super) fn response_ndr32(
     Some(response)
 }
 
+fn display_names<'a>(c: &'a Ctx) -> Option<&'a DisplayCatalog> {
+    c.p.native
+        .as_ref()
+        .and_then(|runtime| runtime.object_namespace.privilege_display_names.as_deref())
+}
+
 fn open_ndr32(payload: &[u8], association: ObjId, contexts: &LsarpcPolicies) -> Option<Response> {
-    if payload.len() != OPEN_NDR32_BYTES || word(payload, 104) != word(payload, 108) {
+    if !matches!(
+        payload.len(),
+        OPEN_NDR32_WITHOUT_QOS_BYTES | OPEN_NDR32_WITH_QOS_BYTES
+    ) {
         return None;
     }
-    let desired = open_access_ndr32(payload)?;
+    let revision_offset = payload.len() - OPEN_REVISION_BYTES;
+    let desired = open_access_ndr32(&payload[..revision_offset])?;
+    let version = word(payload, revision_offset);
+    if version != word(payload, revision_offset + 4) {
+        return None;
+    }
     // The reply's scalar outputs and 20-byte context have the same offsets
     // as in the NDR64 stub, without its trailing transport padding.
     Some(open_reply(
         OPEN_NDR32_REPLY_BYTES,
         association,
         contexts,
-        word(payload, 104),
+        version,
         desired,
+        payload.len() == OPEN_NDR32_WITHOUT_QOS_BYTES,
     ))
 }
 
@@ -146,16 +175,22 @@ pub(super) fn echo_call_id(response: &mut Response, request: &[u8]) {
 }
 
 fn open(payload: &[u8], association: ObjId, contexts: &LsarpcPolicies) -> Option<Response> {
-    if payload.len() != OPEN_BYTES || word(payload, 136) != word(payload, 140) {
+    if !matches!(payload.len(), OPEN_WITHOUT_QOS_BYTES | OPEN_WITH_QOS_BYTES) {
         return None;
     }
-    let desired = open_access(payload)?;
+    let revision_offset = payload.len() - OPEN_REVISION_BYTES;
+    let desired = open_access(&payload[..revision_offset])?;
+    let version = word(payload, revision_offset);
+    if version != word(payload, revision_offset + 4) {
+        return None;
+    }
     Some(open_reply(
         OPEN_REPLY_BYTES,
         association,
         contexts,
-        word(payload, 136),
+        version,
         desired,
+        payload.len() == OPEN_WITHOUT_QOS_BYTES,
     ))
 }
 
@@ -165,11 +200,17 @@ fn open_reply(
     contexts: &LsarpcPolicies,
     version: u32,
     desired: u32,
+    without_qos: bool,
 ) -> Response {
+    let allowed = if without_qos {
+        POLICY_LOOKUP_NAMES | POLICY_VIEW_LOCAL_INFORMATION
+    } else {
+        POLICY_LOOKUP_NAMES
+    };
     let context = match (version, desired) {
         (version, _) if version != REVISION_V1 => Err(STATUS_NOT_SUPPORTED),
         (_, 0) => Err(STATUS_INVALID_PARAMETER),
-        (_, POLICY_LOOKUP_NAMES) => contexts
+        (_, access) if access & !allowed == 0 => contexts
             .reserve(association)
             .ok_or(STATUS_INSUFFICIENT_RESOURCES),
         _ => Err(STATUS_ACCESS_DENIED),

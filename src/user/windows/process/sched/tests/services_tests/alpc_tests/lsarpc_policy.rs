@@ -1,10 +1,12 @@
 use super::*;
 use crate::user::windows::nt::status::*;
+use crate::user::windows::object_namespace::policy_lookup::{Name, StandalonePolicy};
 use crate::user::windows::objects::LsarpcInterface;
 use crate::user::windows::security::privilege_names::{DisplayCatalog, DisplayName};
 use std::sync::Arc;
 
 const POLICY_LOOKUP_NAMES: u32 = 0x800;
+const POLICY_VIEW_LOCAL_INFORMATION: u32 = 0x1;
 const CONTEXT: u32 = 0x2000_0000;
 
 fn write_word(bytes: &mut [u8], offset: usize, value: u32) {
@@ -319,6 +321,109 @@ fn native_lsarpc_policy_open_accepts_the_classic_transfer_syntax() {
         open_ndr32(7, POLICY_LOOKUP_NAMES, 1)[..119].to_vec(),
     ] {
         let (outcome, _, _) = exchange(p, &mut thread, [base, port, 0, 4096], &invalid);
+        assert!(matches!(outcome, Outcome::Fail(message) if message.contains("operation 130")));
+    }
+}
+
+#[test]
+fn native_lsarpc_open_local_policy_without_qos_uses_the_selected_encoding() {
+    for arch in WinArch::ALL {
+        let (mut process, mut thread) = fixture(arch, "NtAlpcSendWaitReceivePort", SERVICE);
+        let p = process.state_mut();
+        super::super::native_profile::kernel_profile(p, 29708, 0xaa64);
+        p.native.as_mut().unwrap().object_namespace.domain_policy =
+            Some(Arc::new(StandalonePolicy {
+                dns_name: Name {
+                    units: "TESTGROUP".encode_utf16().collect(),
+                    maximum_units: 10,
+                },
+                account_domain: None,
+            }));
+        let base =
+            p.vm.allocate(None, PAGE_SIZE, mem::RESERVE | mem::COMMIT, prot::READWRITE)
+                .unwrap()
+                .0;
+        let port = new_port(p);
+        let (variant, extent, attributes, attributes_bytes, desired, reply_size) = if arch.is64() {
+            (2, 140, 72, 48, 120, 136)
+        } else {
+            (1, 112, 68, 24, 92, 64)
+        };
+        let mut bind = bind();
+        write_word(&mut bind, 32, variant);
+        let (outcome, status, reply) = exchange(p, &mut thread, [base, port, 0, 4096], &bind);
+        assert_eq!((outcome, status), (Outcome::Continue, STATUS_SUCCESS));
+        assert_eq!(word(&reply, 32), variant);
+
+        let mut request = into_call(extent, 2, 130);
+        write_word(&mut request, 16, variant - 1);
+        write_word(&mut request, attributes, attributes_bytes);
+        write_word(&mut request, desired + 12, 1);
+        let cases = [
+            (POLICY_VIEW_LOCAL_INFORMATION, 1, STATUS_SUCCESS),
+            (POLICY_LOOKUP_NAMES, 1, STATUS_SUCCESS),
+            (
+                POLICY_LOOKUP_NAMES | POLICY_VIEW_LOCAL_INFORMATION,
+                1,
+                STATUS_SUCCESS,
+            ),
+            (4, 1, STATUS_ACCESS_DENIED),
+            (0, 1, STATUS_INVALID_PARAMETER),
+            (POLICY_VIEW_LOCAL_INFORMATION, 2, STATUS_NOT_SUPPORTED),
+        ];
+        for (access, version, expected) in cases {
+            write_word(&mut request, desired, access);
+            write_word(&mut request, desired + 4, version);
+            write_word(&mut request, desired + 8, version);
+            let (outcome, status, reply) =
+                exchange(p, &mut thread, [base, port, 0, 4096], &request);
+            assert_eq!((outcome, status), (Outcome::Continue, STATUS_SUCCESS));
+            assert_eq!(reply.len(), reply_size);
+            assert_eq!(word(&reply, 12), 2);
+            assert_eq!(word(&reply, 60), expected);
+            let context = reply[40..60].try_into().unwrap();
+            let Some(Object::LpcPort(endpoint)) = p.objects.get(port) else {
+                panic!("fixture port");
+            };
+            let policies = &endpoint.lsarpc_peer().unwrap().policies;
+            assert_eq!(policies.contains(&context), expected == STATUS_SUCCESS);
+            if expected == STATUS_SUCCESS {
+                assert!(policies.grants(&context, access));
+                assert_eq!(
+                    policies.grants(
+                        &context,
+                        POLICY_LOOKUP_NAMES | POLICY_VIEW_LOCAL_INFORMATION
+                    ),
+                    access == (POLICY_LOOKUP_NAMES | POLICY_VIEW_LOCAL_INFORMATION)
+                );
+
+                let (query_extent, result_offset) = if arch.is64() { (88, 32) } else { (86, 28) };
+                let mut query = into_call(88, 3, 7);
+                write_word(&mut query, 16, variant - 1);
+                query[64..84].copy_from_slice(&context);
+                write_word(&mut query, 84, 12);
+                for operation in [7, 46] {
+                    write_word(&mut query, 20, operation);
+                    let (outcome, status, reply) = exchange(
+                        p,
+                        &mut thread,
+                        [base, port, 0, 4096],
+                        &query[..query_extent],
+                    );
+                    assert_eq!((outcome, status), (Outcome::Continue, STATUS_SUCCESS));
+                    if access & POLICY_VIEW_LOCAL_INFORMATION != 0 {
+                        assert_ne!(word(&reply, 24), 0);
+                        assert_eq!(word(&reply, result_offset), 12);
+                        assert_eq!(word(&reply, reply.len() - 4), STATUS_SUCCESS);
+                    } else {
+                        assert_eq!(word(&reply, 24), 0);
+                        assert_eq!(word(&reply, result_offset), STATUS_ACCESS_DENIED);
+                    }
+                }
+            }
+        }
+        write_word(&mut request, desired + 8, 1);
+        let (outcome, _, _) = exchange(p, &mut thread, [base, port, 0, 4096], &request);
         assert!(matches!(outcome, Outcome::Fail(message) if message.contains("operation 130")));
     }
 }
