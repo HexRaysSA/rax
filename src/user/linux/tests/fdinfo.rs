@@ -65,13 +65,16 @@ fn fdinfo(h: &mut Harness, fd: u64) -> String {
 #[test]
 fn closed_linux_mount_tables_describe_the_guest_namespace() {
     use crate::user::linux::fs::fd::dt::{DT_LNK, DT_REG};
-    use crate::user::supplied_fs::{Files, WorkspaceFlavor};
+    use crate::user::supplied_fs::{Device, Files, WorkspaceFlavor};
 
     for abi in LinuxAbi::ALL
         .into_iter()
         .chain([LinuxAbi::I386, LinuxAbi::Arm])
     {
-        let files = Files::default().with_temp_workspace(WorkspaceFlavor::Linux);
+        let files = Files::default()
+            .with_device(Device::Null)
+            .unwrap()
+            .with_temp_workspace(WorkspaceFlavor::Linux);
         let mut h = Harness::embedded_with_supplied(abi, files);
         let table = read(&mut h, "/proc/self/mountinfo").unwrap();
         let mounts = read(&mut h, "/proc/self/mounts").unwrap();
