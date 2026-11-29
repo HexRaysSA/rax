@@ -478,3 +478,24 @@ with seeded RFLAGS. The signed Intel macOS guest cross-built for the 32-case
 | Count masking and signed right shifts match the instruction encoding. | Execute both widths with zero, width, width plus one, and maximum counts, then compare with independent x86-64 RAM execution. | High |
 | Device completion preserves RFLAGS and advances RIP once. | Seed RFLAGS, check the exact device read size and result, and stop at the following HLT. | High |
 | The recorded count and read width survive a vCPU owner change. | Replace both owners before replying and compare with direct completion. | High |
+
+### MULX device reads
+
+The Intel HVF path completes a 32- or 64-bit memory MULX with one 4 B or 8 B
+device read. It multiplies the device value by the EDX or RDX value recorded
+at the exit. It writes both product halves, zero-extends 32-bit destinations,
+and preserves RFLAGS. The high half wins if both destinations name the same
+register. The pending read stores the factor and both destination indices.
+[Intel SDM, Volume 2B, MULX](https://cdrdv2-public.intel.com/868141/253667-089-sdm-vol-2b.pdf)
+
+The baseline rejected all 36 valid portable cases. The fixed path passed
+210 portable MMIO tests and 28,561 direct x86 tests. Independent x86-64
+RAM execution through Rosetta matched all 12,288 operand, alias, and
+RFLAGS comparisons. The signed Intel macOS guest cross-built for the
+24-case `mulx` profile.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The factor and device address are read before writing either result. | Alias each destination with RDX and the high destination with the address base. Check the original read address and both values. | High |
+| When the two destinations alias, the high half wins. | Use a product with unequal halves, seed the destination, and verify the final register and preserved flags. | High |
+| A restored request completes at the same instruction boundary. | Replace both native owners before replying, then check the 4 B or 8 B read, destination values, RFLAGS, RIP and following HLT. | High |

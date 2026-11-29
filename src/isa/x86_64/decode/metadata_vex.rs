@@ -50,7 +50,7 @@ pub(super) fn decode_xmm_transfer(
     }
     let pp = flags & 3;
     if matches!((map, opcode, pp),
-        (2, 0xf2 | 0xf3, 0) | (2, 0xf5, 0 | 2 | 3) | (2, 0xf7, _) | (3, 0xf0, 3))
+        (2, 0xf2 | 0xf3, 0) | (2, 0xf5, 0 | 2 | 3) | (2, 0xf6, 3) | (2, 0xf7, _) | (3, 0xf0, 3))
     {
         if flags & 4 != 0 || (opcode == 0xf0 && flags & 0x78 != 0x78) {
             return None;
@@ -75,6 +75,10 @@ pub(super) fn decode_xmm_transfer(
             (0xf5, 0) => ("bzhi", vec![read_write(reg, false, true), rm, operand]),
             (0xf5, 2) => ("pext", vec![read_write(reg, false, true), operand, rm]),
             (0xf5, 3) => ("pdep", vec![read_write(reg, false, true), operand, rm]),
+            (0xf6, 3) => (
+                "mulx",
+                vec![read_write(reg, false, true), read_write(operand, false, true), rm],
+            ),
             _ => {
                 let mnemonic = match group {
                     1 => "blsr",

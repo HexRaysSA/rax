@@ -94,32 +94,13 @@ pub fn bzhi(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Op
 
 /// MULX - Unsigned Multiply Without Affecting Flags (VEX.LZ.F2.0F38 F6 /r)
 pub fn mulx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
-    let mask = if ctx.op_size == 8 {
-        !0u64
-    } else {
-        0xFFFF_FFFFu64
-    };
-    let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let src1 = if ctx.op_size == 8 {
-        vcpu.regs.rdx
-    } else {
-        vcpu.regs.rdx & mask
-    };
-    let src2 = if is_memory {
-        vcpu.read_mem(addr, ctx.op_size)? & mask
-    } else {
-        vcpu.get_reg(rm, ctx.op_size) & mask
-    };
-    let (hi, lo) = if ctx.op_size == 8 {
-        let prod = (src1 as u128) * (src2 as u128);
-        ((prod >> 64) as u64, prod as u64)
-    } else {
-        let prod = (src1 as u64) * (src2 as u64);
-        ((prod >> 32) as u64 & mask, prod as u64 & mask)
-    };
-    // Write low first, then high (so high wins if both destinations are the same)
-    vcpu.set_reg(vvvv, lo, ctx.op_size);
-    vcpu.set_reg(reg, hi, ctx.op_size);
+    let (high, rm, memory, address, _) = vcpu.decode_modrm(ctx)?;
+    let source = bmi_source(vcpu, ctx, rm, memory, address)?;
+    let (low_value, high_value) =
+        super::bmi2::multiply_halves(u32::from(ctx.op_size) * 8, vcpu.regs.rdx, source);
+    // The high half wins when the destinations alias.
+    vcpu.set_reg(vvvv, low_value, ctx.op_size);
+    vcpu.set_reg(high, high_value, ctx.op_size);
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }

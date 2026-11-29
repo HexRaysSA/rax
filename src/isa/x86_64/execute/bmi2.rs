@@ -44,6 +44,13 @@ impl Operation {
     }
 }
 
+/// Return the low and high halves of the unsigned BMI2 product.
+pub(crate) fn multiply_halves(width: u32, left: u64, right: u64) -> (u64, u64) {
+    let mask = u64::MAX >> (64 - width);
+    let product = u128::from(left & mask) * u128::from(right & mask);
+    ((product as u64) & mask, (product >> width) as u64)
+}
+
 fn zero_high(width: u32, source: u64, index: u8, flags: u64) -> (u64, u64) {
     let index = u32::from(index);
     let carry = index >= width;

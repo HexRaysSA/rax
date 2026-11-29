@@ -21,6 +21,7 @@ on:
           - bmi1-compat
           - bmi2-bit-selection
           - bmi2-shifts
+          - mulx
           - crc32
           - cmov
           - popcnt

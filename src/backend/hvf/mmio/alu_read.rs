@@ -44,6 +44,7 @@ enum Operation {
     RepeatStringScan { count: u64, while_equal: bool },
     Bmi1(bmi1::Operation),
     Bmi2(bmi2::Operation),
+    Mulx { low_destination: u8 },
 }
 
 impl Operation {
@@ -202,6 +203,15 @@ impl AluReadInput {
                 return Err("invalid MMIO BMI2 operands".into());
             }
         }
+
+        if let Operation::Mulx { low_destination } = self.operation
+            && (!matches!(self.size, 4 | 8)
+                || self.length < 5
+                || low_destination >= 16
+                || (self.size == 4 && self.other > u64::from(u32::MAX)))
+        {
+            return Err("invalid MMIO MULX operands".into());
+        }
         if let Some((part, original)) = self.destination {
             if !part.valid() {
                 return Err("invalid MMIO ALU register part".into());
@@ -284,6 +294,13 @@ impl AluReadInput {
                 let (value, flags) = operation.apply(width_bits, memory, other, updated);
                 updated = flags;
                 value
+            }
+            Operation::Mulx { low_destination } => {
+                let (high, _) = self.destination.ok_or("missing MMIO MULX high destination")?;
+                let (low_value, high_value) = bmi2::multiply_halves(width_bits, self.other, memory);
+                let low_destination = usize::from(low_destination);
+                let low = (low_destination != high.index).then_some((low_destination, low_value));
+                return Ok(([low, Some((high.index, high_value))], None, self.length));
             }
             Operation::Bmi2(operation) => {
                 let (value, flags) = operation.apply(width_bits, memory, other, updated);
@@ -484,6 +501,9 @@ pub(super) fn prepare<M: PhysicalMemory>(
     if let Some(operation) = bmi {
         return prepare_bmi(context, memory, record, instruction, operation).map(Some);
     }
+    if instruction.mnemonic == "mulx" {
+        return prepare_mulx(context, memory, record, instruction).map(Some);
+    }
     if matches!(instruction.mnemonic.as_str(), "mul" | "imul")
         && let [operand] = instruction.operands.as_slice()
     {
@@ -623,6 +643,61 @@ pub(super) fn prepare<M: PhysicalMemory>(
         length: u64::from(instruction.size),
         action: super::Action::AluRead(input),
     }))
+}
+
+fn prepare_mulx<M: PhysicalMemory>(
+    context: &Context,
+    memory: &mut M,
+    record: ExitRecord,
+    instruction: &Instruction,
+) -> Result<Plan, String> {
+    let [high, low, source] = instruction.operands.as_slice() else {
+        return Err("unsupported MMIO MULX operands".into());
+    };
+    let width = source.width_bits;
+    if !instruction.operands_complete
+        || instruction.flow != Flow::Next
+        || instruction.operands.iter().any(|operand| operand.conditional)
+        || record.qualification & 3 != 1
+        || source.kind != OperandKind::Memory
+        || !source.read
+        || source.write
+        || !matches!(width, 32 | 64)
+    {
+        return Err("MMIO MULX effects disagree with the EPT read".into());
+    }
+    let destination = |operand: &Operand| {
+        RegisterPart::parse(&operand.reg)
+            .filter(|part| {
+                operand.kind == OperandKind::Register
+                    && operand.width_bits == width
+                    && part.bits == width
+                    && !operand.read
+                    && operand.write
+            })
+            .ok_or("invalid MMIO MULX destination")
+    };
+    let high = destination(high)?;
+    let low = destination(low)?;
+    let size = (width / 8) as u8;
+    super::validate_memory(context, memory, record, source, size)?;
+    let length = u64::from(instruction.size);
+    let input = AluReadInput {
+        size,
+        length,
+        operation: Operation::Mulx { low_destination: low.index as u8 },
+        other: context.registers[2] & high.mask(),
+        memory_left: false,
+        flags_before: context.rflags,
+        destination: Some((high, context.registers[high.index])),
+    };
+    input.validate()?;
+    Ok(Plan {
+        physical: record.physical,
+        linear: record.linear,
+        length,
+        action: super::Action::AluRead(input),
+    })
 }
 
 fn prepare_bmi<M: PhysicalMemory>(
