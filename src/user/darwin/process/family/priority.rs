@@ -55,6 +55,18 @@ fn effective_uid(caller: &Proc, pid: i32, entry: &ProcessEntry) -> u32 {
 }
 
 impl Member {
+    pub(crate) fn current_nice(&self) -> i32 {
+        let registry = self.registry.lock().unwrap();
+        if self.pid == ROOT_PID {
+            registry.root.nice
+        } else {
+            registry
+                .live_child(self.pid)
+                .expect("current guest task")
+                .nice
+        }
+    }
+
     pub(crate) fn nice(&self, caller: &Proc, which: i32, who: u32) -> Result<i32, Errno> {
         let registry = self.registry.lock().unwrap();
         let target = Target::resolve(&registry, caller, which, who)?;
@@ -126,6 +138,22 @@ impl ProcessEntry {
 mod tests {
     use super::*;
     use crate::user::darwin::{abi::DarwinAbi, process::bounded_tests::process_with_profile};
+
+    #[test]
+    fn closed_bootstrap_service_starts_at_default_nice() {
+        for abi in [DarwinAbi::Arm64, DarwinAbi::X86_64] {
+            let root = process_with_profile(abi, true);
+            let member = root.proc.family.as_ref().unwrap();
+            member.set_nice(&root.proc, 0, 0, 6).unwrap();
+            let (pid, service_member) = member.prepare_child(1, 3, None, true).unwrap();
+            let mut service = process_with_profile(abi, true);
+            service.proc.pid = pid;
+            service.proc.ppid = 1;
+            service_member.publish(&service.proc);
+            assert_eq!(service_member.current_nice(), 0);
+            assert_eq!(member.current_nice(), 6);
+        }
+    }
 
     #[test]
     fn closed_nice_user_selection_and_mutation_use_guest_credentials() {

@@ -700,6 +700,7 @@ fn create_thread(proc: &mut Proc) -> Option<u64> {
     let cpu = proc.new_thread_cpu();
     let thread = Thread {
         tid,
+        uses_task_priority: false,
         port: 0,
         kport,
         cpu,

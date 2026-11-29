@@ -17,6 +17,8 @@ mod fdinfo;
 mod pidinfo;
 mod selfctl;
 
+pub(super) use pidinfo::{allowed_closed_own, own as own_pidinfo};
+
 use crate::user::darwin::abi::Errno;
 use crate::user::darwin::arch::{Rv, SysResult};
 use crate::user::darwin::syscall::Ctx;

@@ -177,6 +177,7 @@ fn add_peer(process: &mut DarwinProcess, peer: Peer) -> u64 {
         sysv_sem_wait: None,
         pending_spawn: None,
         pthread: 0,
+        uses_task_priority: false,
         exited: false,
         woken: false,
         wake_event: false,

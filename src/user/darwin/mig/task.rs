@@ -27,9 +27,9 @@ mod flavor {
     pub const BASIC_INFO_64: i32 = 5;
     pub const BASIC2_INFO_32: i32 = 6;
     pub const KERNELMEMORY_INFO: i32 = 7;
-    pub const SCHED_FIFO_INFO: i32 = 10;
+    pub const SCHED_TIMESHARE_INFO: i32 = 10;
     pub const SCHED_RR_INFO: i32 = 11;
-    pub const SCHED_TIMESHARE_INFO: i32 = 12;
+    pub const SCHED_FIFO_INFO: i32 = 12;
     pub const SECURITY_TOKEN: i32 = 13;
     pub const SCHED_INFO: i32 = 14;
     pub const AUDIT_TOKEN: i32 = 15;
@@ -47,8 +47,18 @@ mod flavor {
 
 /// `POLICY_TIMESHARE`.
 const POLICY_TIMESHARE: u32 = 1;
-/// `KERN_INVALID_POLICY`.
-const KERN_INVALID_POLICY: KernReturn = 16;
+
+/// BSD `resetpriority` sets the task importance to the negated nice value.
+/// XNU applies that offset before the task's inherited priority ceiling.
+pub(crate) fn base_priority(proc: &Proc, ceiling: u32) -> u32 {
+    let nice = proc
+        .family
+        .as_ref()
+        .map_or(0, |member| member.current_nice());
+    let requested = (super::thread::BASEPRI_DEFAULT as i32 - nice) as u32;
+    requested.min(ceiling)
+}
+
 /// `KERN_DENIED`.
 const KERN_DENIED: KernReturn = kr::KERN_DENIED;
 
@@ -804,15 +814,15 @@ fn task_info(ctx: &Ctx<'_>, f: i32, count: u32) -> Result<Vec<u32>, KernReturn> 
         }
         flavor::SCHED_FIFO_INFO => {
             need(1)?;
-            return Err(KERN_INVALID_POLICY);
+            return Err(kr::KERN_INVALID_POLICY);
         }
         flavor::SCHED_RR_INFO => {
             need(2)?;
-            return Err(KERN_INVALID_POLICY);
+            return Err(kr::KERN_INVALID_POLICY);
         }
         flavor::SCHED_TIMESHARE_INFO => {
             need(1)?;
-            w.push(super::thread::base_priority());
+            w.push(base_priority(ctx.proc, super::thread::priority_ceiling()));
         }
         flavor::SECURITY_TOKEN => {
             need(2)?;

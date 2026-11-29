@@ -3,7 +3,7 @@
 use super::{Args, Out, canonical, host_self, pif, vnode_info};
 use crate::user::darwin::abi::{DarwinAbi, Errno};
 use crate::user::darwin::arch::{Rv, SysResult};
-use crate::user::darwin::process::Thread;
+use crate::user::darwin::process::{Proc, Thread};
 use crate::user::darwin::syscall::Ctx;
 use crate::user::darwin::vm::VmFlags;
 use crate::user::mm::{Backing, Vma};
@@ -43,6 +43,14 @@ mod f {
     pub const IPCTABLEINFO: i32 = 32;
     pub const THREADSCHEDINFO: i32 = 33;
     pub const THREADCOUNTS: i32 = 34;
+}
+
+/// These projections use the guest's task and threads without querying host PIDs.
+pub(in crate::user::darwin::syscall::bsd) fn allowed_closed_own(flavor: i32) -> bool {
+    matches!(
+        flavor,
+        f::TASKINFO | f::THREADINFO | f::THREADID64INFO | f::LISTTHREADS | f::LISTTHREADIDS
+    )
 }
 
 /// Process flags (`bsd/sys/proc_info.h`).
@@ -197,10 +205,10 @@ pub fn own(ctx: &mut Ctx<'_>, a: &Args) -> SysResult {
         f::TASKINFO => copyout(ctx, a, &taskinfo(ctx).0),
         f::THREADINFO | f::THREADID64INFO => {
             let by_id = a.flavor == f::THREADID64INFO;
-            let o = with_thread(ctx, a.arg, by_id, |t, abi, running| {
+            let o = with_thread(ctx, a.arg, by_id, |t, _, running| {
                 threadinfo(
                     t,
-                    abi,
+                    ctx.proc,
                     running,
                     ctx.proc.task.suspension.is_stopped(),
                     super::super::ptrace::signal_waiting(&ctx.proc.tracing, t.tid),
@@ -257,10 +265,10 @@ pub fn own(ctx: &mut Ctx<'_>, a: &Args) -> SysResult {
             copyout(ctx, a, &o.0)
         }
         f::THREADPATHINFO => {
-            let t = with_thread(ctx, a.arg, false, |t, abi, running| {
+            let t = with_thread(ctx, a.arg, false, |t, _, running| {
                 threadinfo(
                     t,
-                    abi,
+                    ctx.proc,
                     running,
                     ctx.proc.task.suspension.is_stopped(),
                     super::super::ptrace::signal_waiting(&ctx.proc.tracing, t.tid),
@@ -466,6 +474,9 @@ fn shortbsdinfo(ctx: &Ctx<'_>) -> Result<Out, Errno> {
 
 /// The host's unique identifier of this process.
 fn uniqueid(ctx: &Ctx<'_>) -> u64 {
+    if !ctx.proc.config.host_services {
+        return super::super::proc::closed_unique_id(ctx.proc.pid, ctx.proc.audit[7]);
+    }
     host_self(ctx.proc.pid, f::UNIQIDENTIFIERINFO, 56)
         .map(|b| u64::from_le_bytes(b[16..24].try_into().expect("8 bytes")))
         .unwrap_or(0)
@@ -547,7 +558,13 @@ fn taskinfo(ctx: &Ctx<'_>) -> Out {
         .u32(80, clamp(csw))
         .u32(84, live.len() as u32)
         .u32(88, running as u32)
-        .u32(92, crate::user::darwin::mig::thread::base_priority());
+        .u32(
+            92,
+            crate::user::darwin::mig::task::base_priority(
+                ctx.proc,
+                crate::user::darwin::mig::thread::priority_ceiling(),
+            ),
+        );
     o
 }
 
@@ -576,13 +593,15 @@ fn with_thread<R>(
 /// name.
 fn threadinfo(
     t: &Thread,
-    _: DarwinAbi,
+    proc: &Proc,
     running: bool,
     task_stopped: bool,
     signal_waiting: bool,
 ) -> Out {
     use crate::user::darwin::mig::thread as mt;
     let b = mt::basic_info(t, running, task_stopped, signal_waiting);
+    let (task_base, ceiling) = mt::scheduling_priority(proc);
+    let base = mt::base_priority(t, task_base, ceiling);
     let time = |w: usize| u64::from(b[w]) * 1_000_000_000 + u64::from(b[w + 1]) * 1000;
     let mut o = Out::new(112);
     o.u64(0, time(0))
@@ -592,9 +611,9 @@ fn threadinfo(
         .u32(24, b[6])
         .u32(28, b[7])
         .u32(32, b[9])
-        .u32(36, mt::base_priority())
-        .u32(40, mt::base_priority())
-        .u32(44, mt::priority_ceiling())
+        .u32(36, base)
+        .u32(40, base)
+        .u32(44, ceiling)
         .str(48, 64, &t.name);
     o
 }

@@ -58,6 +58,7 @@ fn second_thread(parent: &mut DarwinProcess, first: u64) -> u64 {
             sysv_sem_wait: None,
             pending_spawn: None,
             pthread: 0,
+            uses_task_priority: false,
             exited: false,
             woken: false,
             wake_event: false,

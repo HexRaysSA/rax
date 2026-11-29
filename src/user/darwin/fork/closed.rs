@@ -73,6 +73,7 @@ pub(super) fn fork(ctx: &mut Ctx<'_>) -> SysResult {
         .expect("a fresh space has room");
     let thread = Thread {
         tid,
+        uses_task_priority: true,
         port: thread_port,
         kport,
         cpu,

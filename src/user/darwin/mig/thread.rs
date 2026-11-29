@@ -7,7 +7,7 @@ use crate::user::darwin::mach::exception::EXC_MASK_VALID;
 use crate::user::darwin::mach::ipc::{KObject, Right, disp};
 use crate::user::darwin::mach::kr::{self, KernReturn};
 use crate::user::darwin::mach::task::{EXC_TYPES_COUNT, ExcAction};
-use crate::user::darwin::process::Thread;
+use crate::user::darwin::process::{Proc, Thread};
 use crate::user::darwin::thread_status;
 
 /// `THREAD_STATE_MAX`: the most words of state a message carries.
@@ -73,14 +73,21 @@ pub(crate) fn priority_ceiling() -> u32 {
     MAXPRI_USER
 }
 
-/// A thread's (and the task's) base priority: `BASEPRI_DEFAULT` under the
-/// [`priority_ceiling`].
-pub(crate) fn base_priority() -> u32 {
-    BASEPRI_DEFAULT.min(priority_ceiling())
+/// Task base priority and ceiling, shared by all threads of the task.
+pub(crate) fn scheduling_priority(proc: &Proc) -> (u32, u32) {
+    let ceiling = priority_ceiling();
+    (super::task::base_priority(proc, ceiling), ceiling)
 }
 
-/// `KERN_INVALID_POLICY`.
-const KERN_INVALID_POLICY: KernReturn = 16;
+/// The fork-surviving thread follows task importance. Newly started threads
+/// have their own default QoS.
+pub(crate) fn base_priority(thread: &Thread, task_base: u32, ceiling: u32) -> u32 {
+    if thread.uses_task_priority {
+        task_base
+    } else {
+        BASEPRI_DEFAULT.min(ceiling)
+    }
+}
 
 /// Runs `f` on the thread `req`'s port names (`convert_port_to_thread`).
 fn with_thread<R>(
@@ -157,6 +164,8 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
             req.simple(40)?;
             let fl = req.i32(32);
             let count = req.u32(36).min(32);
+            let priorities = matches!(fl, flavor::EXTENDED_INFO | flavor::SCHED_TIMESHARE_INFO)
+                .then(|| scheduling_priority(ctx.proc));
             let dispatch_offset = ctx.proc.pthread_dispatch_offset();
             let task_stopped = ctx.proc.task.suspension.is_stopped();
             #[cfg(unix)]
@@ -201,21 +210,14 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
                         // policy, run_state, flags, sleep_time, curpri,
                         // priority, maxpriority, pth_name[64].
                         need(28)?;
+                        let (task_base, ceiling) = priorities.expect("scheduling info");
+                        let base = base_priority(th, task_base, ceiling);
                         let b = basic_info(th, running, task_stopped, signal_waiting);
                         let mut v = Vec::with_capacity(28);
                         for x in [th.mach.user_ns, th.mach.system_ns] {
                             v.extend_from_slice(&[x as u32, (x >> 32) as u32]);
                         }
-                        v.extend_from_slice(&[
-                            b[4],
-                            b[5],
-                            b[6],
-                            b[7],
-                            b[9],
-                            base_priority(),
-                            base_priority(),
-                            priority_ceiling(),
-                        ]);
+                        v.extend_from_slice(&[b[4], b[5], b[6], b[7], b[9], base, base, ceiling]);
                         let mut name = [0u8; 64];
                         let n = th.name.len().min(63);
                         name[..n].copy_from_slice(&th.name[..n]);
@@ -228,21 +230,17 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
                         // policy_timeshare_info: max_priority, base_priority,
                         // cur_priority, depressed, depress_priority.
                         need(5)?;
-                        vec![
-                            priority_ceiling(),
-                            base_priority(),
-                            base_priority(),
-                            0,
-                            u32::MAX,
-                        ]
+                        let (task_base, ceiling) = priorities.expect("scheduling info");
+                        let base = base_priority(th, task_base, ceiling);
+                        vec![ceiling, base, base, 0, u32::MAX]
                     }
                     flavor::SCHED_RR_INFO => {
                         need(5)?;
-                        return Err(KERN_INVALID_POLICY);
+                        return Err(kr::KERN_INVALID_POLICY);
                     }
                     flavor::SCHED_FIFO_INFO => {
                         need(4)?;
-                        return Err(KERN_INVALID_POLICY);
+                        return Err(kr::KERN_INVALID_POLICY);
                     }
                     flavor::DEBUG_INFO_INTERNAL => return Err(kr::KERN_NOT_SUPPORTED),
                     _ => return Err(kr::KERN_INVALID_ARGUMENT),

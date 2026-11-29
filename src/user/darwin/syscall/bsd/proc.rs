@@ -17,7 +17,7 @@ pub fn exit(ctx: &mut Ctx<'_>, rval: i32) -> SysResult {
 }
 
 /// Process queries backed by the closed guest's own namespace.
-pub(super) fn closed_info(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysResult {
+pub(super) fn closed_info(ctx: &mut Ctx<'_>, a: &[u64; 8], extended: bool) -> SysResult {
     const LISTPIDS: i32 = 1;
     const PIDINFO: i32 = 2;
     const PIDPATHINFO: i32 = 11;
@@ -33,9 +33,15 @@ pub(super) fn closed_info(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysRes
     let pid = a[1] as i32;
     let flavor = a[2] as i32;
     let executable_path = call == PIDINFO && flavor == PIDPATHINFO;
+    let own_pidinfo = call == PIDINFO && pid == ctx.proc.pid;
+    #[cfg(target_os = "macos")]
+    let task_or_thread = own_pidinfo && super::procinfo::allowed_closed_own(flavor);
+    #[cfg(not(target_os = "macos"))]
+    let task_or_thread = false;
     if call != LISTPIDS
         && !executable_path
-        && (call != PIDINFO || pid != ctx.proc.pid || flavor != UNIQIDENTIFIERINFO)
+        && !task_or_thread
+        && !(own_pidinfo && flavor == UNIQIDENTIFIERINFO)
     {
         return Err(Errno::EPERM);
     }
@@ -47,6 +53,23 @@ pub(super) fn closed_info(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysRes
     }
     if executable_path {
         return closed_pidpath(ctx, pid, flags, ext_id, buffer, size as usize);
+    }
+    #[cfg(target_os = "macos")]
+    if task_or_thread {
+        return super::procinfo::own_pidinfo(
+            ctx,
+            &super::procinfo::Args {
+                callnum: call,
+                pid,
+                flavor,
+                flags,
+                ext_id,
+                extended,
+                arg: a[if extended { 5 } else { 3 }],
+                buffer,
+                size,
+            },
+        );
     }
     // libdispatch asks for the caller's unique identifier during firehose init.
     if size < SIZE as u32 {
@@ -64,8 +87,7 @@ pub(super) fn closed_info(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysRes
 }
 
 fn check_process_id(pid: i32, version: u32, flags: u32, ext_id: u64) -> Result<u64, Errno> {
-    // PID and generation identify the process within its private namespace.
-    let unique_id = (u64::from(version) << 32) | u64::from(pid as u32);
+    let unique_id = closed_unique_id(pid, version);
     if (flags & COMPARE_IDVERSION != 0 && ext_id != u64::from(version))
         || (flags & COMPARE_UNIQUEID != 0 && ext_id != unique_id)
     {
@@ -73,6 +95,11 @@ fn check_process_id(pid: i32, version: u32, flags: u32, ext_id: u64) -> Result<u
     } else {
         Ok(unique_id)
     }
+}
+
+/// PID and generation identify the process within its private namespace.
+pub(super) fn closed_unique_id(pid: i32, version: u32) -> u64 {
+    (u64::from(version) << 32) | u64::from(pid as u32)
 }
 
 fn closed_pidpath(

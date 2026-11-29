@@ -563,10 +563,10 @@ impl Member {
         };
         let mut entry = ProcessEntry::new(proc, self.initial, executable);
         let mut registry = self.registry.lock().unwrap();
-        entry.nice = if proc.ppid == ROOT_PID {
-            registry.root.nice
-        } else {
-            registry.live_child(proc.ppid).expect("live parent").nice
+        entry.nice = match proc.ppid {
+            1 => 0, // A bootstrap service has no emulated parent to inherit from.
+            ROOT_PID => registry.root.nice,
+            pid => registry.live_child(pid).expect("live parent").nice,
         };
         entry.group_joined = registry.record_group_join();
         let previous = registry.children.insert(self.pid, entry);

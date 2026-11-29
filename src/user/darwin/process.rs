@@ -363,6 +363,8 @@ pub const RLIM_INFINITY: u64 = 0x7fff_ffff_ffff_ffff;
 pub struct Thread {
     /// The 64-bit thread ID (`thread_selfid`).
     pub tid: u64,
+    /// The fork-surviving thread uses its task's base priority until exec.
+    pub(crate) uses_task_priority: bool,
     /// The thread's control port name in the task's space.
     pub port: PortName,
     /// The thread's control port.
@@ -1399,6 +1401,7 @@ pub(crate) fn start(
     };
     let main = Thread {
         tid,
+        uses_task_priority: false,
         port: thread_port,
         kport,
         cpu,

@@ -40,8 +40,13 @@ no controlling terminal.
 Closed `getpriority` and `setpriority` resolve process, group, and effective
 UID selectors within the guest family. They apply Darwin's nice-value range
 and guest credential checks. Fork and spawn inherit the value, and exec
-preserves it. These values are observable through the BSD priority calls.
-The guest scheduler still uses its fixed execution slices.
+preserves it. Mach task timeshare information and the calling process's
+libproc task information report the resulting task base priority. The
+thread that survives fork follows that task priority. New threads and the
+initial thread after exec use default QoS. Own-thread queries and lists
+use guest state. A service started by guest bootstrap PID 1 starts with
+nice zero.
+The guest scheduler uses fixed execution slices.
 
 Closed guests use the emulated process's `psynch` queues for private pthread
 mutexes, condition variables, and read-write locks. Requests for process-shared

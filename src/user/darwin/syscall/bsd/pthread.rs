@@ -130,6 +130,7 @@ pub fn bsdthread_create(
     let mask = ctx.thread.sig.oldmask.unwrap_or(ctx.thread.sig.mask);
     let thread = Thread {
         tid,
+        uses_task_priority: false,
         port,
         kport,
         cpu,
