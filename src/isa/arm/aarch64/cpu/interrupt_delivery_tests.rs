@@ -104,11 +104,14 @@ fn hcr_virtual_interrupts_wake_wfi_even_when_masked() {
         assert_eq!(cpu.step_system().unwrap(), CpuExit::Wfi);
         assert!(cpu.wfi);
         assert!(matches!(
-            cpu.clock_idle().unwrap(),
+            cpu.clock_idle(false).unwrap(),
             ClockIdle::Waiting { .. }
         ));
         cpu.sysregs.hcr_el2 |= (1 << enable) | (1 << level);
-        assert!(matches!(cpu.clock_idle().unwrap(), ClockIdle::Runnable));
+        assert!(matches!(
+            cpu.clock_idle(false).unwrap(),
+            ClockIdle::Runnable
+        ));
         assert_eq!(cpu.step_system().unwrap(), CpuExit::Continue);
         assert_eq!((cpu.pc, cpu.insn_count, cpu.wfi), (8, 2, false));
     }
@@ -274,12 +277,15 @@ fn hcr_virtual_serror_wakes_wfi_while_masked_and_vectors_after_unmasking() {
         );
         if !pending_before_wfi {
             assert!(matches!(
-                cpu.clock_idle().unwrap(),
+                cpu.clock_idle(false).unwrap(),
                 ClockIdle::Waiting { .. }
             ));
         }
         cpu.sysregs.hcr_el2 |= hcr::AMO | hcr::VSE;
-        assert!(matches!(cpu.clock_idle().unwrap(), ClockIdle::Runnable));
+        assert!(matches!(
+            cpu.clock_idle(false).unwrap(),
+            ClockIdle::Runnable
+        ));
         assert_eq!(cpu.step_system().unwrap(), CpuExit::Continue);
         assert_eq!((cpu.pc, cpu.insn_count, cpu.wfi), (8, 2, false));
         assert_ne!(cpu.sysregs.hcr_el2 & hcr::VSE, 0);

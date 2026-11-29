@@ -293,7 +293,7 @@ fn psci_standby_keeps_the_secondary_online_and_resumes_at_the_call_site() {
         f.write(0, redist + 0x10100, 1 << 7);
         f.instruction(id, 0xd518_cce0, 1, 0); // MSR ICC_IGRPEN1_EL1, X0
         assert_eq!(f.psci(0, 0x8400_000a, [u64::from(function), 0, 0]), 0);
-        for invalid in [1, 1 << 16, 1 << 17, 1 << 24, 1 << 31] {
+        for invalid in [1, (1 << 16) | 1, 1 << 17, 1 << 24, 1 << 31] {
             assert_eq!(f.psci(id, function, [invalid, 0, 0]), -2);
         }
         f.mem
@@ -328,6 +328,88 @@ fn psci_standby_keeps_the_secondary_online_and_resumes_at_the_call_site() {
         assert_eq!(after.regs.x[3], u64::MAX - 6);
         assert_eq!(after.regs.pstate, 0x3c5);
     }
+}
+
+#[test]
+fn psci_powerdown_wakes_at_the_reset_entry_and_keeps_the_retirement_count() {
+    const RESUME: u64 = CODE + 0x80;
+    const CONTEXT: u64 = 0x8877_6655_4433_2211;
+    for (count, function, expected_context) in [
+        (2, 0x8400_0001, u64::from(CONTEXT as u32)),
+        (4, 0xc400_0001, CONTEXT),
+    ] {
+        let mut f = Fixture::new(count);
+        let id = usize::from(count - 1);
+        f.start(id, 0);
+        let redist = 0x080a_0000 + id as u64 * 0x2_0000;
+        f.write(0, 0x0800_0000, 3);
+        f.write(0, redist + 0x14, 0);
+        f.write(0, redist + 0x10100, 1 << 7);
+        f.instruction(id, 0xd518_cce0, 1, 0); // ICC_IGRPEN1_EL1
+        assert_eq!(f.psci(id, function, [1 << 16, CODE + 2, CONTEXT]), -9);
+        f.mem
+            .write_slice(&0x9100_0404u32.to_le_bytes(), GuestAddress(RESUME)) // ADD X4, X0, #1
+            .unwrap();
+        let before = f.cpus[id].instruction_count();
+        f.psci(id, function, [1 << 16, RESUME, CONTEXT]);
+        assert_eq!(f.cpus[id].current_pc(), CODE + 4);
+        assert_eq!(f.psci(0, 0xc400_0004, [id as u64, 0, 0]), 0);
+        assert_eq!(f.psci(0, 0xc400_0003, [id as u64, CODE, 0]), -4);
+        f.instruction(0, 0xd503_209f, 0, 0); // SEV
+        f.cpus[id].wake();
+        assert_eq!(f.cpus[id].run_retirement_budget(1).unwrap().retired, 0);
+        assert_eq!(f.cpus[id].current_pc(), CODE + 4);
+        f.instruction(0, 0xd518_cba0, (7 << 24) | 1 << id, 0); // ICC_SGI1R_EL1
+        assert_eq!(f.cpus[id].run_retirement_budget(1).unwrap().retired, 1);
+        let CpuState::Aarch64(after) = f.cpus[id].get_state().unwrap() else {
+            panic!()
+        };
+        assert_eq!(after.regs.pc, RESUME + 4);
+        assert_eq!(after.regs.x[0], expected_context);
+        assert_eq!(after.regs.x[3], 0);
+        assert_eq!(after.regs.x[4], expected_context + 1);
+        assert_eq!(after.regs.pstate, 0x3c5);
+        assert_eq!(f.cpus[id].instruction_count(), before + 2);
+    }
+}
+
+#[test]
+fn aarch32_psci_powerdown_resumes_thumb_with_the_callers_endianness() {
+    const RESUME: u64 = CODE + 0x82;
+    let mut f = Fixture::new(2);
+    f.start(1, 0);
+    f.write(0, 0x0800_0000, 3);
+    f.write(0, 0x080c_0014, 0);
+    f.write(0, 0x080d_0100, 1 << 7);
+    f.instruction(1, 0xd518_cce0, 1, 0); // ICC_IGRPEN1_EL1
+    let CpuState::Aarch64(mut caller) = f.cpus[1].get_state().unwrap() else {
+        panic!("expected an AArch32-capable secondary");
+    };
+    caller.regs.pc = CODE;
+    caller.regs.pstate = 0x3d3; // SVC, A/I/F masked, CPSR.E set.
+    caller.regs.x[..4].copy_from_slice(&[0x8400_0001, 1 << 16, RESUME | 1, 0x89ab_cdef]);
+    caller.sregs.execution.as_mut().unwrap().sysregs.hcr_el2 &= !(1 << 31);
+    f.cpus[1].update_state(&CpuState::Aarch64(caller)).unwrap();
+    f.mem
+        .write_slice(&HVC_ARM.to_le_bytes(), GuestAddress(CODE))
+        .unwrap();
+    f.mem
+        .write_slice(&0x2407u16.to_le_bytes(), GuestAddress(RESUME))
+        .unwrap(); // MOVS R4,#7
+    let parked = f.cpus[1].run_retirement_budget(1).unwrap();
+    assert_eq!(parked.retired, 1);
+    assert!(matches!(
+        parked.stop,
+        RetirementStop::Exit(rax::vm::vcpu::VcpuExit::Hlt)
+    ));
+    f.instruction(0, 0xd518_cba0, (7 << 24) | 2, 0); // ICC_SGI1R_EL1
+    assert_eq!(f.cpus[1].run_retirement_budget(1).unwrap().retired, 1);
+    let state = f.cpus[1].get_state().unwrap();
+    let state = state.as_aarch64().unwrap();
+    assert_eq!(state.regs.pc, RESUME + 2);
+    assert_eq!(state.regs.x[0], 0x89ab_cdef);
+    assert_eq!(state.regs.x[4], 7);
+    assert_eq!(state.regs.pstate & 0x3ff, 0x3f3);
 }
 
 #[test]

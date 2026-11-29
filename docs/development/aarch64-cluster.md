@@ -7,15 +7,46 @@ entry point, context ID and return execution state; the target remains
 calling PE. `AFFINITY_INFO` observes the same state machine, including aggregate
 levels. These paths do not turn a secondary power-off into machine shutdown.
 
-Software PSCI `CPU_SUSPEND` implements core-local retention with power state
-`0` in the original format. `PSCI_FEATURES` returns `0` for both function IDs.
-An interrupt resumes the caller at the instruction after the call. The PE stays
-online and retains its architectural and interrupt-controller state. Standby
-ignores the entry point and context ID. Other power-state encodings return
-`INVALID_PARAMETERS`. Guest idle-state discovery continues to use the implicit
-WFI state. Full checkpoints preserve the wait in the CPU's private context.
+Software PSCI `CPU_SUSPEND` implements two original-format core-local states.
+`PSCI_FEATURES` returns `0` for both function IDs.
+
+| Power state | Wake and guest entry | Checkpoint owner |
+| --- | --- | --- |
+| `0x00000000` | An interrupt resumes at the next instruction. The PE retains its architectural state and ignores the entry and context arguments. | Per-CPU WFI latch. |
+| `0x00010000` | A physical interrupt routed to the PE wakes it. The PE resets its architectural state, preserves the caller's return endianness, and starts at the physical entry with the supplied context in R0 or X0. | Shared PSCI phase, resume address, context and return state. The existing CPU and GIC records retain the timer and interrupt frontier. |
+
+The coordinator keeps a suspended PE online. `AFFINITY_INFO` reports ON and
+`CPU_ON` returns `ALREADY_ON`. Powerdown keeps the shared interrupt controller,
+system counter and retirement totals. The reset entry starts with address
+translation disabled and asynchronous exceptions masked. An already pending
+physical interrupt takes the same reset entry. SEV, debugger wake, and a
+virtual exception alone cannot complete powerdown. AArch32 callers use the
+32-bit function ID and can select a Thumb entry.
+
+Other state encodings return `INVALID_PARAMETERS`. A powerdown entry must be
+aligned and backed by guest instruction RAM. Admission checks the same
+constraint when restoring the shared record, before publishing restored
+execution. Powerdown records use execution tags `RAXEXE17` and `RAXEXE18`
+without and with PL011, respectively. Checkpoints with no suspended CPU use
+`RAXEXE15` and `RAXEXE16`. Generated device trees advertise implicit WFI.
+Software-backend guests can request powerdown explicitly.
+
 See [Arm DEN0022D](../specifications/arm/psci-den0022.pdf) sections 5.1.2,
-5.4.2.1, 5.4.9, 5.7 and 6.9.
+5.4.2.1, 5.4.3–5, 5.4.9, 5.7, 6.4 and 6.9.
+
+| Assumption | Falsification probe |
+| --- | --- |
+| An interrupt-routed wake is distinct from an event or a host wake. | Send SEV and call host wake before routing an SGI. Check that the PE retires zero instructions while parked and that the SGI survives reset for guest acknowledgement. |
+| CPU-local reset preserves the platform clock and resume ABI. | Compare the source and restored VMM at the timer deadline, including the physical counter, endianness, context argument, return PC and retirement count. |
+| Pre-powerdown records have no pending powerdown entry. | Change the execution tag in both directions and require both inconsistent records to fail decoding. |
+| An ordinary CPU step does not need the PSCI control lock. | Poison the control lock and verify the existing HVC, SMC and SEV error paths. HVC and SMC retain retirement up to the failed firmware call. SEV fails before altering the event latches. |
+
+Freestanding two- and four-PE software guests exercised SGI wakeup. The CLI
+restored four files with their original kernel paths absent, including a
+capture for each secondary in the four-PE guest. Changing the saved entry to
+the PL011 window caused restore to fail before guest output. A separate VMM
+test replayed physical timer wakeup in both topologies through the shared
+retired-with-idle clock.
 
 The flat topology retains the existing MPIDR affinity values `0..count-1`.
 The device tree lists every configured CPU, its affinity and `enable-method =

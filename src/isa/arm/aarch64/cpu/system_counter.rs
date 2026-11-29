@@ -31,18 +31,15 @@ impl SystemCounterBinding {
 }
 
 impl AArch64Cpu {
-    pub(crate) fn clock_idle(&self) -> Result<ClockIdle, ArmError> {
+    pub(crate) fn clock_idle(&self, psci_powerdown: bool) -> Result<ClockIdle, ArmError> {
         let Some(counter) = &self.system_counter else {
             return Ok(ClockIdle::Runnable);
         };
         // A deferred synchronous exit, a runnable instruction or a pending
         // interrupt can all make progress at the current clock value.
-        if self.halted
-            || !self.wfi
-            || self.wfe
-            || self.execution.native_fault.is_some()
-            || self.pending_interrupts(true)?.any()
-        {
+        let waiting = psci_powerdown
+            || (self.wfi && !self.halted && !self.wfe && self.execution.native_fault.is_none());
+        if !waiting || self.pending_interrupts(!psci_powerdown)?.any() {
             return Ok(ClockIdle::Runnable);
         }
         let regs = &self.sysregs;

@@ -156,6 +156,120 @@ fn source_free_checkpoint_resumes_the_same_idle_wakes() {
 }
 
 #[test]
+fn psci_powerdown_replays_a_timer_wake_from_a_source_free_bundle() {
+    const RESUME: u64 = CODE + 0x1000;
+    const CONTEXT: u64 = 0xa123_4567_89ab_cdef;
+    const SCTLR_EE: u64 = 1 << 25;
+    for count in [2, 4] {
+        let mut source = machine(count, &[WFI], IDLE_CLOCK);
+        let target = usize::from(count) - 1;
+        let mut state = match source.vcpus[target].get_state().unwrap() {
+            CpuState::Aarch64(state) => state,
+            _ => panic!("expected an AArch64 secondary"),
+        };
+        let write_program = |pc, program: &[u32]| {
+            source
+                .guest_mem
+                .memory()
+                .write_slice(
+                    &program
+                        .iter()
+                        .flat_map(|word| word.to_le_bytes())
+                        .collect::<Vec<_>>(),
+                    GuestAddress(pc),
+                )
+                .unwrap();
+        };
+        let program = [
+            0xb900_014b, // STR W11,[X10]: distributor control.
+            0xb900_01ac, // STR W12,[X13]: private interrupt group.
+            0xb900_01cc, // STR W12,[X14]: private interrupt enable.
+            0xd518_460f, // MSR ICC_PMR_EL1,X15.
+            0xd518_ccf0, // MSR ICC_IGRPEN1_EL1,X16.
+            0xd51b_e246, // MSR CNTP_CVAL_EL0,X6.
+            0xd51b_e227, // MSR CNTP_CTL_EL0,X7.
+            0xd518_1011, // MSR SCTLR_EL1,X17.
+            0xd400_0002, // HVC #0.
+        ];
+        write_program(state.regs.pc, &program);
+        write_program(RESUME, &[0x9100_0404, 0xd53b_e029, WFI]); // ADD X4,X0,#1; MRS X9,CNTPCT_EL0.
+        state.regs.x[..4].copy_from_slice(&[0xc400_0001, 1 << 16, RESUME, CONTEXT]);
+        state.regs.x[6] = FIRST_COMPARE;
+        state.regs.x[7] = 1;
+        state.regs.x[10] = 0x0800_0000;
+        state.regs.x[11] = 2;
+        state.regs.x[12] = 1 << 30;
+        state.regs.x[13] = 0x080a_0000 + target as u64 * 0x20000 + 0x10080;
+        state.regs.x[14] = 0x080a_0000 + target as u64 * 0x20000 + 0x10100;
+        state.regs.x[15] = 0xff;
+        state.regs.x[16] = 1;
+        state.regs.x[17] = state.sregs.sctlr_el1 | SCTLR_EE;
+        source.vcpus[target]
+            .update_state(&CpuState::Aarch64(state))
+            .unwrap();
+        for id in 0..=target {
+            let turn = source.execute_turn().unwrap().unwrap();
+            assert_eq!(turn.cpu_index, id);
+            assert!(matches!(turn.exit, VcpuExit::Hlt));
+        }
+
+        let parked_pc = CODE + target as u64 * 0x100 + program.len() as u64 * 4;
+        assert_eq!(source.vcpus[target].current_pc(), parked_pc);
+        assert_eq!(expected(&source), 0);
+        assert!(
+            source.vcpus[target]
+                .validate_legacy_checkpoint_frontier()
+                .is_err()
+        );
+        let path = std::env::temp_dir().join(format!(
+            "rax-psci-powerdown-{}-{count}.rxc",
+            std::process::id()
+        ));
+        source
+            .take_snapshot_bundle(source.coordinator.retired)
+            .unwrap()
+            .save(&path)
+            .unwrap();
+        assert!(!source.checkpoint_config.kernel.exists());
+        let bundle = SnapshotBundle::load(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let config = VmConfig::from_checkpoint_bundle(&bundle, CliConfig::default()).unwrap();
+        let mut restored = Vmm::new_resume_bundle(config, &bundle).unwrap();
+        assert_eq!(restored.vcpus[target].current_pc(), parked_pc);
+
+        for vm in [&mut source, &mut restored] {
+            let retired = vm.coordinator.retired;
+            for id in 0..=target {
+                let turn = vm.execute_turn().unwrap().unwrap();
+                assert_eq!(turn.cpu_index, id);
+                assert!(matches!(turn.exit, VcpuExit::Hlt));
+                assert_eq!(
+                    vm.coordinator.retired,
+                    retired + if id == target { 3 } else { 0 }
+                );
+            }
+            let state = vm.vcpus[target].get_state().unwrap();
+            let state = state.as_aarch64().unwrap();
+            assert_eq!(state.regs.pc, RESUME + 12);
+            assert_eq!(state.regs.x[0], CONTEXT);
+            assert_eq!(state.regs.x[4], CONTEXT + 1);
+            assert_eq!(state.regs.x[9], FIRST_COMPARE);
+            assert_eq!(state.sregs.sctlr_el1 & (SCTLR_EE | 0x1005), SCTLR_EE);
+            assert_eq!(state.sregs.cntp_ctl_el0, 0);
+            assert_eq!(
+                vm.vcpus[target].instruction_count(),
+                program.len() as u64 + 3
+            );
+        }
+        assert_eq!(
+            source.timing_context.checkpoint_state(),
+            restored.timing_context.checkpoint_state()
+        );
+        assert_eq!(cpu_image(&source), cpu_image(&restored));
+    }
+}
+
+#[test]
 fn masked_timers_and_legacy_retirement_keep_the_clock_frozen() {
     for (mode, masked) in [(ClockMode::Retired, false), (IDLE_CLOCK, true)] {
         let mut vm = prepare(2, mode, masked);

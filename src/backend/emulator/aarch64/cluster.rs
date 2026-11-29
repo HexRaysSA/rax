@@ -26,6 +26,40 @@ enum PowerState {
     On,
     Off,
     OnPending,
+    Suspended(PsciResume),
+}
+
+impl PowerState {
+    fn online(self) -> bool {
+        matches!(self, Self::On | Self::Suspended(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct PsciResume {
+    pub entry: u64,
+    pub context: u64,
+    pub pstate: u64,
+    pub big_endian: bool,
+}
+
+impl PsciResume {
+    fn validate(self) -> Result<()> {
+        let valid_pstate = if self.pstate & 16 != 0 {
+            matches!(self.pstate & !((1 << 9) | (1 << 5)), 0x1d3 | 0x1da)
+                && self.context <= u64::from(u32::MAX)
+                && !self.big_endian
+        } else {
+            matches!(self.pstate, 0x3c5 | 0x3c9 | 0x3cd)
+        };
+        if !valid_pstate {
+            return Err(invalid("invalid PSCI powerdown resume state"));
+        }
+        if self.entry & (start_width(self.pstate) as u64 - 1) != 0 {
+            return Err(invalid("unaligned saved resume entry"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -62,6 +96,7 @@ impl<GicState> LegacyCluster<GicState> {
         self,
         migrate_gic: impl FnOnce(GicState) -> Result<GicCheckpoint>,
     ) -> Result<ArmClusterCheckpoint> {
+        self.control.validate_before_suspend()?;
         Ok(ArmClusterCheckpoint {
             control: self.control,
             gic: migrate_gic(self.gic)?,
@@ -71,11 +106,27 @@ impl<GicState> LegacyCluster<GicState> {
     }
 }
 
+impl Control {
+    fn has_suspended_cpu(&self) -> bool {
+        self.states
+            .iter()
+            .any(|state| matches!(state, PowerState::Suspended(_)))
+    }
+
+    fn validate_before_suspend(&self) -> Result<()> {
+        if self.has_suspended_cpu() {
+            return Err(invalid("legacy PSCI record includes a powerdown resume"));
+        }
+        Ok(())
+    }
+}
+
 pub struct ArmCluster {
     pub(super) gic: Arc<Mutex<Gic>>,
     control: Mutex<Control>,
-    // Writers hold control, while the execution gate reads this without a lock.
+    // Writers hold control. Readers can bypass it for an ordinary PE step.
     shutdown: AtomicBool,
+    suspended: Vec<AtomicBool>,
     events: Vec<Arc<AtomicBool>>,
     count: u8,
     pub(super) high_redist_base: u64,
@@ -121,6 +172,7 @@ impl ArmCluster {
                 requests: VecDeque::new(),
             }),
             shutdown: AtomicBool::new(false),
+            suspended: (0..count).map(|_| AtomicBool::new(false)).collect(),
             count,
             events: (0..count)
                 .map(|_| Arc::new(AtomicBool::new(false)))
@@ -192,7 +244,7 @@ impl ArmCluster {
             .lock()
             .map_err(|_| invalid("control lock poisoned"))?;
         match control.states[target] {
-            PowerState::On => return Ok(ALREADY_ON),
+            PowerState::On | PowerState::Suspended(_) => return Ok(ALREADY_ON),
             PowerState::OnPending => return Ok(ON_PENDING),
             PowerState::Off => {}
         }
@@ -230,6 +282,60 @@ impl ArmCluster {
         Ok(())
     }
 
+    pub(super) fn suspend_cpu(&self, id: u32, resume: PsciResume) -> Result<()> {
+        resume.validate()?;
+        let mut control = self
+            .control
+            .lock()
+            .map_err(|_| invalid("control lock poisoned"))?;
+        self.require_running()?;
+        let state = control
+            .states
+            .get_mut(id as usize)
+            .ok_or_else(|| invalid("unknown CPU"))?;
+        if *state != PowerState::On {
+            return Err(invalid("CPU_SUSPEND from a non-running CPU"));
+        }
+        *state = PowerState::Suspended(resume);
+        self.suspended[id as usize].store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub(super) fn cpu_suspended(&self, id: u32) -> bool {
+        self.suspended
+            .get(id as usize)
+            .is_some_and(|suspended| suspended.load(Ordering::Acquire))
+    }
+
+    /// Serialize reset entry with shared power-state publication and shutdown.
+    pub(super) fn resume_cpu_if_ready(
+        &self,
+        id: u32,
+        resume_if_ready: impl FnOnce(PsciResume) -> Result<bool>,
+    ) -> Result<bool> {
+        if !self.cpu_suspended(id) {
+            return Ok(true);
+        }
+        let mut control = self
+            .control
+            .lock()
+            .map_err(|_| invalid("control lock poisoned"))?;
+        let state = control
+            .states
+            .get_mut(id as usize)
+            .ok_or_else(|| invalid("unknown CPU"))?;
+        let PowerState::Suspended(resume) = *state else {
+            return Ok(true);
+        };
+        self.require_running()?;
+        if resume_if_ready(resume)? {
+            *state = PowerState::On;
+            self.suspended[id as usize].store(false, Ordering::Release);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn affinity_info(&self, affinity: u64, level: u32) -> Result<i32> {
         if level > 3 {
             return Ok(INVALID_PARAMETERS);
@@ -259,7 +365,7 @@ impl ArmCluster {
         };
         let mut result = *first;
         for (_, state) in selected {
-            if *state == PowerState::On {
+            if state.online() {
                 result = PowerState::On;
                 break;
             }
@@ -268,7 +374,7 @@ impl ArmCluster {
             }
         }
         // DEN 0022D 6.6: an unacknowledged stop is still ON to firmware.
-        if result != PowerState::On
+        if !result.online()
             && control.requests.iter().any(|request| {
                 matches!(request, CpuPowerRequest::Off { cpu_id }
                     if u64::from(*cpu_id) & mask == affinity & mask)
@@ -277,7 +383,7 @@ impl ArmCluster {
             result = PowerState::On;
         }
         Ok(match result {
-            PowerState::On => 0,
+            PowerState::On | PowerState::Suspended(_) => 0,
             PowerState::Off => 1,
             PowerState::OnPending => 2,
         })
@@ -297,7 +403,10 @@ impl ArmCluster {
     }
 
     fn validate_legacy_power(control: &Control) -> Result<()> {
-        if control.states.first() != Some(&PowerState::On) || !control.requests.is_empty() {
+        if control.states.first() != Some(&PowerState::On)
+            || !control.requests.is_empty()
+            || control.has_suspended_cpu()
+        {
             return Err(invalid("PSCI power state requires a complete checkpoint"));
         }
         Ok(())
@@ -474,6 +583,9 @@ impl ArmCluster {
         let result = commit()?;
         gic.restore_checkpoint(state.gic);
         *control = state.control;
+        for (suspended, power) in self.suspended.iter().zip(&control.states) {
+            suspended.store(matches!(power, PowerState::Suspended(_)), Ordering::Release);
+        }
         self.shutdown.store(state.shutdown, Ordering::Release);
         Ok(result)
     }
@@ -487,6 +599,10 @@ impl ArmCluster {
 }
 
 impl ArmClusterCheckpoint {
+    pub(crate) fn has_suspended_cpu(&self) -> bool {
+        self.control.has_suspended_cpu()
+    }
+
     #[cfg(test)]
     pub(crate) fn legacy_bytes_for_test(&self) -> Vec<u8> {
         use crate::isa::arm::aarch64::gic::checkpoint::LegacyGicCheckpoint;
@@ -523,6 +639,7 @@ impl ArmClusterCheckpoint {
         let previous: ArmClusterCheckpoint<PreAprGicCheckpoint> =
             crate::codec::deserialize_limited::<_, { 64 * 1024 * 1024 }>(raw)
                 .map_err(|error| invalid(&error.to_string()))?;
+        previous.control.validate_before_suspend()?;
         Ok(Self {
             control: previous.control,
             gic: previous.gic.upgrade()?,
@@ -567,8 +684,7 @@ impl ArmClusterCheckpoint {
 
     pub(crate) fn validate_cpu_power(&self, id: usize, powered_off: bool) -> Result<()> {
         let expected = match self.control.states.get(id) {
-            Some(PowerState::On) => false,
-            Some(PowerState::Off | PowerState::OnPending) => true,
+            Some(state) => !state.online(),
             None => return Err(invalid("missing CPU power state")),
         };
         if expected != powered_off {
@@ -584,17 +700,32 @@ impl ArmClusterCheckpoint {
         memory: &GuestMemoryMmap,
         system: impl Fn(usize) -> Option<&'a Aarch64SystemRegisters>,
     ) -> Result<()> {
+        let starts = self
+            .control
+            .requests
+            .iter()
+            .filter_map(|request| match *request {
+                CpuPowerRequest::Start {
+                    cpu_id,
+                    entry,
+                    pstate,
+                    ..
+                } => Some((cpu_id as usize, entry, pstate, "startup")),
+                CpuPowerRequest::Off { .. } => None,
+            });
+        let resumes =
+            self.control
+                .states
+                .iter()
+                .enumerate()
+                .filter_map(|(id, state)| match state {
+                    PowerState::Suspended(resume) => {
+                        Some((id, resume.entry, resume.pstate, "resume"))
+                    }
+                    _ => None,
+                });
         // The execution graph has already validated the count and every target ID.
-        for request in &self.control.requests {
-            let CpuPowerRequest::Start {
-                cpu_id,
-                entry,
-                pstate,
-                ..
-            } = *request
-            else {
-                continue;
-            };
+        for (id, entry, pstate, operation) in starts.chain(resumes) {
             if !valid_start_address(
                 memory,
                 self.control.states.len() as u8,
@@ -602,14 +733,14 @@ impl ArmClusterCheckpoint {
                 entry,
                 pstate,
             ) {
-                return Err(invalid(
-                    "saved startup entry is outside guest instruction RAM",
-                ));
+                return Err(invalid(&format!(
+                    "saved {operation} entry is outside guest instruction RAM"
+                )));
             }
-            let registers = system(cpu_id as usize)
-                .ok_or_else(|| invalid("missing startup target CPU state"))?;
+            let registers = system(id)
+                .ok_or_else(|| invalid(&format!("missing {operation} target CPU state")))?;
             AArch64Cpu::validate_psci_pstate(pstate, registers)
-                .map_err(|error| invalid(&format!("saved startup target PSTATE: {error}")))?;
+                .map_err(|error| invalid(&format!("saved {operation} target PSTATE: {error}")))?;
         }
         Ok(())
     }
@@ -660,9 +791,11 @@ impl ArmClusterCheckpoint {
             expected[id] = false;
         }
         for (id, state) in self.control.states.iter().enumerate() {
-            let runnable = *state == PowerState::On;
-            if runnable != expected[id] || (*state == PowerState::OnPending && !seen[id]) {
+            if state.online() != expected[id] || (*state == PowerState::OnPending && !seen[id]) {
                 return Err(invalid("power state disagrees with coordinator"));
+            }
+            if let PowerState::Suspended(resume) = state {
+                resume.validate()?;
             }
         }
         self.gic.validate_shape(online.len())

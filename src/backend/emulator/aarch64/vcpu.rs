@@ -28,6 +28,33 @@ impl Aarch64Vcpu {
         Ok(())
     }
 
+    fn psci_suspended(&self) -> bool {
+        self.cluster
+            .as_ref()
+            .is_some_and(|cluster| cluster.cpu_suspended(self.id))
+    }
+
+    pub(in crate::backend::emulator) fn resume_psci_if_ready(&mut self) -> Result<bool> {
+        let Some(cluster) = &self.cluster else {
+            return Ok(true);
+        };
+        let cpu = &mut self.cpu;
+        cluster.resume_cpu_if_ready(self.id, |resume| {
+            let emulation = |error: ArmError| Error::Emulator(error.to_string());
+            if !cpu.poll_psci_powerdown_wakeup().map_err(emulation)? {
+                return Ok(false);
+            }
+            cpu.resume_psci_powerdown(
+                resume.entry,
+                resume.context,
+                resume.pstate,
+                resume.big_endian,
+            )
+            .map_err(emulation)?;
+            Ok(true)
+        })
+    }
+
     fn install_psci_entry(
         &mut self,
         entry: u64,
@@ -74,7 +101,7 @@ impl VCpu for Aarch64Vcpu {
             return Ok(crate::vm::vcpu::ClockIdle::Runnable);
         }
         self.cpu
-            .clock_idle()
+            .clock_idle(self.psci_suspended())
             .map_err(|error| Error::Emulator(error.to_string()))
     }
 
@@ -83,7 +110,7 @@ impl VCpu for Aarch64Vcpu {
     }
 
     fn validate_legacy_checkpoint_frontier(&self) -> Result<()> {
-        if self.cpu.has_wait_or_event_state() {
+        if self.cpu.has_wait_or_event_state() || self.psci_suspended() {
             return Err(Error::InvalidConfig(format!(
                 "AArch64 wait or event state on vCPU {} requires a complete checkpoint",
                 self.id
@@ -222,6 +249,10 @@ impl VCpu for Aarch64Vcpu {
 
         // Pick up console input the VMM queued since the last batch.
         self.sync_uart_irq();
+        if !self.resume_psci_if_ready()? {
+            self.heartbeat();
+            return Ok(VcpuExit::Hlt);
+        }
 
         for _ in 0..BATCH {
             if let Some(exit) = self.stopped_exit() {

@@ -17,6 +17,8 @@ const PRE_APR_POWER_TAG: &[u8; 8] = b"RAXEXE13";
 const PRE_APR_POWER_UART_TAG: &[u8; 8] = b"RAXEXE14";
 const ARM_POWER_TAG: &[u8; 8] = b"RAXEXE15";
 const ARM_POWER_UART_TAG: &[u8; 8] = b"RAXEXE16";
+const ARM_SUSPEND_TAG: &[u8; 8] = b"RAXEXE17";
+const ARM_SUSPEND_UART_TAG: &[u8; 8] = b"RAXEXE18";
 const SNAPSHOT_SCHEDULE_TAG: &[u8; 8] = b"RAXSCH01";
 pub(super) const MAX_SECTION: u64 = 64 * 1024 * 1024;
 const MAX_CONTROL: usize = 4096;
@@ -325,6 +327,38 @@ mod tests {
     }
 
     #[test]
+    fn arm_suspend_frames_require_a_suspended_cpu_and_preserve_legacy_tags() {
+        for (tag, suspended_tag, uart) in [
+            (ARM_POWER_TAG, ARM_SUSPEND_TAG, false),
+            (ARM_POWER_UART_TAG, ARM_SUSPEND_UART_TAG, true),
+        ] {
+            let mut state = ExecutionSnapshot::decode(&fixture(), 1).unwrap();
+            let cluster =
+                crate::backend::emulator::aarch64::cluster::ArmCluster::new(1, 0x8000).unwrap();
+            state.arm_cluster = Some(cluster.checkpoint().unwrap());
+            if uart {
+                state.pl011 = Some(crate::devices::pl011::Pl011::new().checkpoint().unwrap());
+            }
+            let mut normal = state.encoded().unwrap();
+            assert_eq!(&normal[..8], tag);
+            normal[..8].copy_from_slice(suspended_tag);
+            assert!(ExecutionSnapshot::decode(&normal, 1).is_err());
+
+            let mut power = serde_json::to_value(state.arm_cluster.as_ref().unwrap()).unwrap();
+            power["control"]["states"][0] = serde_json::json!({
+                "Suspended": { "entry": 0x1234, "context": 42, "pstate": 0x3c5, "big_endian": false }
+            });
+            state.arm_cluster = Some(serde_json::from_value(power).unwrap());
+            let mut suspended = state.encoded().unwrap();
+            assert_eq!(&suspended[..8], suspended_tag);
+            let round_trip = ExecutionSnapshot::decode(&suspended, 1).unwrap();
+            assert_eq!(round_trip.encoded().unwrap(), suspended);
+            suspended[..8].copy_from_slice(tag);
+            assert!(ExecutionSnapshot::decode(&suspended, 1).is_err());
+        }
+    }
+
+    #[test]
     fn malformed_counts_flags_lengths_and_enum_tags_are_rejected() {
         let raw = fixture();
         let control_len = u32::from_le_bytes(raw[42..46].try_into().unwrap()) as usize;
@@ -497,14 +531,15 @@ impl ExecutionSnapshot {
             RISCV_TAG
         } else if self.pc.is_some() {
             PC_TAG
-        } else if self.pl011.is_some() {
-            if self.arm_cluster.is_some() {
-                ARM_POWER_UART_TAG
-            } else {
-                UART_TAG
+        } else if let Some(cluster) = &self.arm_cluster {
+            match (cluster.has_suspended_cpu(), self.pl011.is_some()) {
+                (true, true) => ARM_SUSPEND_UART_TAG,
+                (true, false) => ARM_SUSPEND_TAG,
+                (false, true) => ARM_POWER_UART_TAG,
+                (false, false) => ARM_POWER_TAG,
             }
-        } else if self.arm_cluster.is_some() {
-            ARM_POWER_TAG
+        } else if self.pl011.is_some() {
+            UART_TAG
         } else {
             TAG
         });
@@ -640,6 +675,8 @@ impl ExecutionSnapshot {
             PRE_APR_POWER_UART_TAG,
             ARM_POWER_TAG,
             ARM_POWER_UART_TAG,
+            ARM_SUSPEND_TAG,
+            ARM_SUSPEND_UART_TAG,
         ]
         .contains(&tag.try_into().unwrap())
         {
@@ -702,6 +739,8 @@ impl ExecutionSnapshot {
             || tag == PRE_APR_POWER_UART_TAG
             || tag == ARM_POWER_TAG
             || tag == ARM_POWER_UART_TAG
+            || tag == ARM_SUSPEND_TAG
+            || tag == ARM_SUSPEND_UART_TAG
         {
             let length = reader.u32()? as usize;
             if length > MAX_SECTION as usize || (length == 0 && tag != UART_TAG) {
@@ -725,6 +764,12 @@ impl ExecutionSnapshot {
                         )
                         .map_err(invalid)?
                     };
+                let suspend_frame = tag == ARM_SUSPEND_TAG || tag == ARM_SUSPEND_UART_TAG;
+                if suspend_frame != cluster.has_suspended_cpu() {
+                    return Err(invalid(
+                        "execution frame disagrees with PSCI powerdown state",
+                    ));
+                }
                 cluster.validate(&online)?;
                 Some(cluster)
             }
@@ -736,6 +781,7 @@ impl ExecutionSnapshot {
             || tag == PREVIOUS_SOURCE_UART_TAG
             || tag == PRE_APR_POWER_UART_TAG
             || tag == ARM_POWER_UART_TAG
+            || tag == ARM_SUSPEND_UART_TAG
         {
             let length = reader.u32()? as usize;
             if length == 0 || length > MAX_SECTION as usize {

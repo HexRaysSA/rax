@@ -1,8 +1,19 @@
 //! PSCI 1.1 calls for the software AArch64 virtual platform.
 use super::Aarch64Vcpu;
+use super::cluster::PsciResume;
 use crate::error::Result;
 use crate::isa::arm::cpu_trait::ArmCpu;
 use crate::vm::vcpu::VcpuExit;
+
+fn entry_state(caller: u64, raw_entry: u64) -> (u64, u64) {
+    if caller & 16 != 0 {
+        let mode = if caller & 31 == 0x1a { 0x1a } else { 0x13 };
+        let pstate = 0x1c0 | mode | (caller & (1 << 9)) | ((raw_entry & 1) << 5);
+        (raw_entry & !1, pstate)
+    } else {
+        (raw_entry, 0x3c1 | (caller & 0xc))
+    }
+}
 
 impl Aarch64Vcpu {
     pub(super) fn handle_psci(&mut self, immediate: u16) -> Result<Option<VcpuExit>> {
@@ -14,9 +25,9 @@ impl Aarch64Vcpu {
         const VERSION: u32 = 0x8400_0000;
         const CPU_SUSPEND32: u32 = 0x8400_0001;
         const CPU_SUSPEND64: u32 = 0xc400_0001;
-        // Original power-state format (DEN0022D 5.4.2.1): level 0,
-        // standby type, and the platform's only implemented StateID (0).
+        // Original format (DEN0022D 5.4.2.1), power level 0 and StateID 0.
         const CORE_STANDBY: u32 = 0;
+        const CORE_POWERDOWN: u32 = 1 << 16;
         const CPU_OFF: u32 = 0x8400_0002;
         const CPU_ON32: u32 = 0x8400_0003;
         const CPU_ON64: u32 = 0xc400_0003;
@@ -61,29 +72,40 @@ impl Aarch64Vcpu {
                     _ => -1,
                 }
             }
-            CPU_SUSPEND32 | CPU_SUSPEND64 if self.cluster.is_some() => {
-                if argument(1) as u32 != CORE_STANDBY {
-                    -2
+            CPU_SUSPEND32 | CPU_SUSPEND64 => {
+                if let Some(cluster) = &self.cluster {
+                    match argument(1) as u32 {
+                        CORE_STANDBY => {
+                            self.cpu.set_gpr(0, 0);
+                            self.cpu.enter_psci_standby();
+                            return Ok(Some(VcpuExit::Hlt));
+                        }
+                        CORE_POWERDOWN => {
+                            let (entry, pstate) = entry_state(self.cpu.pstate_bits(), argument(2));
+                            if !cluster.valid_start_address(&self.physical_memory, entry, pstate) {
+                                -9
+                            } else {
+                                cluster.suspend_cpu(
+                                    self.id,
+                                    PsciResume {
+                                        entry,
+                                        pstate,
+                                        context: argument(3),
+                                        big_endian: self.cpu.psci_a64_big_endian(),
+                                    },
+                                )?;
+                                return Ok(Some(VcpuExit::Hlt));
+                            }
+                        }
+                        _ => -2,
+                    }
                 } else {
-                    self.cpu.set_gpr(0, 0);
-                    self.cpu.enter_psci_standby();
-                    return Ok(Some(VcpuExit::Hlt));
+                    -1
                 }
             }
             CPU_ON32 | CPU_ON64 => {
                 if let Some(cluster) = &self.cluster {
-                    let caller = self.cpu.pstate_bits();
-                    let aarch32 = caller & 16 != 0;
-                    let raw_entry = argument(2);
-                    let pstate = if aarch32 {
-                        0x1c0
-                            | (if caller & 31 == 0x1a { 0x1a } else { 0x13 })
-                            | (caller & (1 << 9)) // Preserve CPSR.E across CPU_ON.
-                            | ((raw_entry & 1) << 5)
-                    } else {
-                        0x3c1 | (caller & 0xc)
-                    };
-                    let entry = if aarch32 { raw_entry & !1 } else { raw_entry };
+                    let (entry, pstate) = entry_state(self.cpu.pstate_bits(), argument(2));
                     if !cluster.valid_start_address(&self.physical_memory, entry, pstate) {
                         -9
                     } else {

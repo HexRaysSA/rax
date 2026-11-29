@@ -41,6 +41,9 @@ impl Aarch64Vcpu {
 
     pub(super) fn step_micro(&mut self) -> Result<Option<VcpuExit>> {
         self.sync_uart_irq();
+        if !self.resume_psci_if_ready()? {
+            return Ok(Some(VcpuExit::Hlt));
+        }
         let step = self.step_system_cpu(true);
         let result = match step {
             Ok(CpuExit::Continue) => Ok(None),
@@ -103,6 +106,9 @@ impl Aarch64Vcpu {
         }
         // Pick up console input the VMM queued (mirrors one run() iteration).
         self.sync_uart_irq();
+        if !self.resume_psci_if_ready()? {
+            return Ok(Some(VcpuExit::Hlt));
+        }
         let step = self.step_system_cpu(false);
         let r = match step {
             Ok(CpuExit::Continue) => Ok(None),
