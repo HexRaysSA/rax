@@ -142,6 +142,52 @@ fn armv7_private_context_retains_its_saved_fp_capabilities() {
 }
 
 #[test]
+fn configured_armv8_tid3_intercepts_extended_id_reads() {
+    const TID3: u32 = 1 << 18;
+    let fixture = Fixture::new();
+    let encodings = [(1, 0), (2, 6)] // ID_PFR0 and ID_MMFR4.
+        .into_iter()
+        .chain((3..=7).flat_map(|crm| [(crm, 0), (crm, 1)]))
+        .chain([(3, 2), (5, 4), (5, 5)])
+        .chain([(0, 0)]); // MIDR is outside the identification group.
+
+    for isa in [Aarch32Isa::V7AVirt, Aarch32Isa::V8A32] {
+        let mut config = fixture.config(1);
+        config.aarch32_isa = isa;
+        let mut vm = Vmm::new_resume(config).unwrap();
+        for tid3 in [false, true] {
+            set_mode(&mut vm, HYP).unwrap();
+            let mov = if tid3 { 0xe3a0_1701 } else { 0xe3a0_1000 }; // MOV r1,#TID3 or #0.
+            assert_eq!(
+                step(&mut vm, mov, false, true).r[1],
+                if tid3 { TID3 } else { 0 }
+            );
+            step(&mut vm, 0xee81_1f11, false, true); // MCR HCR,r1.
+            for (crm, op2) in encodings.clone() {
+                let raw = 0xee10_2f10 | (op2 << 5) | crm;
+                for thumb in [false, true] {
+                    set_mode(&mut vm, SVC).unwrap();
+                    let trap = tid3 && crm != 0 && (crm == 1 || isa == Aarch32Isa::V8A32);
+                    let observed = step(&mut vm, raw, thumb, !trap);
+                    if trap {
+                        assert_eq!(
+                            (observed.pc, observed.cpsr & 31, observed.r[2]),
+                            (0x14, HYP, u32::MAX)
+                        );
+                        let record = contexts(&vm).remove(0).unwrap();
+                        assert_eq!(profile_cpu(&record).1.cp15.elr_hyp, CODE as u32);
+                        let expected_hsr = 0x0fe0_0041 | (op2 << 17) | (crm << 1);
+                        assert_eq!(step(&mut vm, HSR_READ, false, true).r[2], expected_hsr);
+                    } else {
+                        assert_eq!((observed.pc, observed.cpsr & 31), (CODE as u32 + 4, SVC));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn configured_armv7_a_disables_el2_fp_controls_and_hyp_admission() {
     let fixture = Fixture::new();
     let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();

@@ -1,5 +1,6 @@
 //! CP15 access policy for the represented FP/security/virtualization controls.
 use super::*;
+use crate::config::Aarch32Isa;
 use crate::isa::arm::aarch32::fp_admission::{effective_id_isar5, effective_id_isar6};
 use crate::isa::arm::aarch64::aarch32_state::system_trap_rt;
 use crate::isa::arm::common::sysreg::Cp15Encoding;
@@ -123,7 +124,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 return Some(ExecResult::Undefined);
             }
         }
-        if read && context.traps_cp15_id_group3(enc, self.cpu.fp_access_context.is_some()) {
+        let armv8 = self.cpu.fp_access_context.is_some()
+            || self.cpu.configured_fp_isa == Some(Aarch32Isa::V8A32);
+        if read && context.traps_cp15_id_group3(enc, armv8) {
             return Some(self.fp_cp15_trap(insn, 2, context.el2_aarch64));
         }
         if k == CPACR && context.current_el == 1 && context.el2_enabled {

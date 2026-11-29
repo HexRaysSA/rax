@@ -715,6 +715,19 @@ qualification remains open.
 The guest program and raw results are in
 `/Users/int/dev/rax-audit-work/four-findings-a32-secure-tid3-2026-11-26/`.
 
+The configured standalone Armv8-A AArch32 profile applies the extended
+CP15 identification group when HCR.TID3 is set. It selects the permitted
+trap for its read-as-zero ID_MMFR4. The regression varies the configured
+ISA, instruction state, and HCR.TID3 while checking the destination
+register, saved PC, syndrome, and retirement. MIDR reads serve as
+controls. Revision `48b8c9e45` retired the first selected Armv8-A
+ID_MMFR4 read with HCR.TID3 set. The corrected build passed all 123
+selected executor, standalone backend, and S3C64xx tests. A QEMU 11.1.2 rerun
+reproduced all 256 archived observations byte for byte. The extended group
+accounted for 112 observations, including 28 traps on the Cortex-A53 model
+with AArch32 EL2. The Cortex-A15 model retired all 56 extended-group reads.
+[Arm DDI 0487B.a, HCR.TID3 and ID_MMFR4](../specifications/arm/aarch32-fp-profile/armv8a-ddi0487ba.pdf)
+
 ### VMRS ID trap priority
 
 For normal AArch32 EL1 execution, `VMRS FPSID` and `VMRS MVFR0–2`
