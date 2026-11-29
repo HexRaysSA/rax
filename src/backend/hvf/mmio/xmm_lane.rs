@@ -1,4 +1,4 @@
-//! Eight-byte SSE/SSE2 and AVX transfers retain the other XMM lane.
+//! Partial vector transfers from and to a device memory operand.
 use super::{Action, Context, ExitRecord, Flow, Instruction, Operand, OperandKind, Plan};
 use super::{PhysicalMemory, validate_memory};
 use serde::{Deserialize, Serialize};
@@ -144,12 +144,15 @@ pub(super) fn prepare_extract<M: PhysicalMemory>(
 ) -> Result<Option<Plan>, String> {
     let name = instruction.mnemonic.as_str();
     let vex = name.starts_with('v');
-    let size = match name.strip_prefix('v').unwrap_or(name) {
-        "pextrb" => 1,
-        "pextrw" => 2,
-        "pextrd" | "extractps" => 4,
-        "pextrq" => 8,
-        _ => return Ok(None),
+    let size = match name {
+        "vextractf128" | "vextracti128" => 16,
+        _ => match name.strip_prefix('v').unwrap_or(name) {
+            "pextrb" => 1,
+            "pextrw" => 2,
+            "pextrd" | "extractps" => 4,
+            "pextrq" => 8,
+            _ => return Ok(None),
+        },
     };
     let [operand, vector, control] = instruction.operands.as_slice() else {
         return Err("wrong XMM element extraction operands".into());
@@ -163,21 +166,29 @@ pub(super) fn prepare_extract<M: PhysicalMemory>(
         || !operand.write
         || operand.conditional
     {
-        return Err("XMM element extraction requires a complete device write operand".into());
+        return Err("vector extraction requires a complete device write operand".into());
     }
-    let source = register(vector, true, false)?;
-    let control = super::vector_logic::byte_control(control, "invalid XMM extraction control")?;
-    let offset = (control & (16 / size - 1)) * size;
+    let control = super::vector_logic::byte_control(control, "invalid vector extraction control")?;
+    let action = if size == 16 {
+        let source = super::vector_logic::register(vector, 256, true, false)
+            .ok_or("invalid YMM extraction source")?;
+        Action::YmmLaneWrite {
+            source,
+            high: control & 1 != 0,
+        }
+    } else {
+        Action::XmmElementWrite {
+            source: register(vector, true, false)?,
+            offset: (control & (16 / size - 1)) * size,
+            size,
+            vex,
+        }
+    };
     validate_memory(context, memory, record, operand, size)?;
     Ok(Some(Plan {
         physical: record.physical,
         linear: record.linear,
         length: u64::from(instruction.size),
-        action: Action::XmmElementWrite {
-            source,
-            offset,
-            size,
-            vex,
-        },
+        action,
     }))
 }

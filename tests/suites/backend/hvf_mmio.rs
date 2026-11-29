@@ -939,6 +939,7 @@ fn compare_guest_records(cases: &[u8], raw: &[u8]) -> (usize, usize) {
             | Action::PackedString { .. }
             | Action::UnaryVector(_)
             | Action::YmmRead(_)
+            | Action::YmmLaneWrite { .. }
             | Action::YmmWrite(_) => panic!("unexpected vector plan for GPR MOV"),
             Action::StringLoad(_) | Action::StringStore { .. } => {
                 panic!("unexpected string plan for GPR MOV")

@@ -454,6 +454,7 @@ enum Operation {
     CarrylessMultiply(u8),
     InsertElement(Element, u8),
     InsertSingle(u8),
+    InsertLane(bool),
 }
 
 impl Operation {
@@ -561,6 +562,7 @@ impl Operation {
     fn memory_size(self, encoding: Encoding) -> u8 {
         match self {
             Self::UniformShift(_) => 16,
+            Self::InsertLane(_) => 16,
             Self::InsertElement(element, _) => element.bytes() as u8,
             Self::InsertSingle(_) => 4,
             _ => encoding.size(),
@@ -616,6 +618,12 @@ impl Operation {
                         bytes.fill(0);
                     }
                 }
+                result
+            }
+            Self::InsertLane(high) => {
+                let start = usize::from(high) * 16;
+                let mut result = std::array::from_fn(|byte| left[byte]);
+                result[start..start + 16].copy_from_slice(right);
                 result
             }
             Self::PermuteDoublewords => std::array::from_fn(|byte| {
@@ -833,6 +841,9 @@ impl Input {
         {
             return Err("invalid 256-bit element insertion descriptor".into());
         }
+        if matches!(self.operation, Operation::InsertLane(_)) && self.encoding != Encoding::Vex256 {
+            return Err("invalid YMM lane insertion descriptor".into());
+        }
         if let Operation::MaskBlend(element, selection) = self.operation {
             let lanes = usize::from(self.encoding.size()) / element.bytes();
             if matches!(element, Element::Word)
@@ -930,6 +941,12 @@ pub(super) fn prepare<M: PhysicalMemory>(
             Operation::InsertElement(element, control)
         });
         (operation, operands, None)
+    } else if matches!(mnemonic, "vinsertf128" | "vinserti128") {
+        let (control, operands) = operands
+            .split_last()
+            .ok_or("missing YMM lane insertion control")?;
+        let control = byte_control(control, "invalid YMM lane insertion control")?;
+        (Operation::InsertLane(control & 1 != 0), operands, None)
     } else if let Some(shuffle) = ImmediateShuffle::mnemonic(mnemonic) {
         let (control, operands) = operands
             .split_last()

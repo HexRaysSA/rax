@@ -127,6 +127,52 @@ pub(super) fn decode_xmm_transfer(
         out.mnemonic = transfer.vex.into();
         return transfer.memory_operands(ctx, address_bits, bits == 64, merge, out, unsupported);
     }
+    let lane_transfer = match (map, opcode) {
+        (3, 0x18) => Some(("vinsertf128", true)),
+        (3, 0x38) => Some(("vinserti128", true)),
+        (3, 0x19) => Some(("vextractf128", false)),
+        (3, 0x39) => Some(("vextracti128", false)),
+        _ => None,
+    };
+    if let Some((mnemonic, insert)) = lane_transfer {
+        // Intel SDM Vol. 2C: VEX.256.66.0F3A.W0, reserved vvvv on extraction.
+        if flags & 0x87 != 5 || (!insert && flags & 0x78 != 0x78) {
+            return None;
+        }
+        ctx.rex = (bits == 64).then_some(0x40 | extensions);
+        let raw_rm = ctx.peek_u8().ok()? & 7;
+        let (group, _, mut rm) = modrm(ctx, address_bits, 16, bits == 64)?;
+        if rm.kind == OperandKind::Register {
+            rm.reg = format!("xmm{}", raw_rm | ctx.any_rex_b());
+            rm.width_bits = 128;
+        }
+        let vector = Operand {
+            kind: OperandKind::Register,
+            reg: format!("ymm{}", group | ctx.any_rex_r()),
+            width_bits: 256,
+            read: !insert,
+            write: insert,
+            ..Operand::default()
+        };
+        let control = immediate(ctx, 1, false)?;
+        out.mnemonic = mnemonic.into();
+        out.operands = if insert {
+            // Outside 64-bit mode, the high register-select bit is ignored for 3-byte VEX.
+            let register_mask = if bits == 64 { 15 } else { 7 };
+            let vvvv = (!flags >> 3) & register_mask;
+            let merge = Operand {
+                reg: format!("ymm{vvvv}"),
+                read: true,
+                write: false,
+                ..vector.clone()
+            };
+            vec![vector, merge, rm, control]
+        } else {
+            vec![read_write(rm, false, true), vector, control]
+        };
+        out.flow = Flow::Next;
+        return Some(());
+    }
     let streaming_load = (map, flags & 3, opcode) == (2, 1, 0x2a);
     let uniform_shift = packed_uniform_shift_mnemonics(map, flags & 3, opcode);
     let immediate_shuffle = match (map, flags & 0x87, opcode) {

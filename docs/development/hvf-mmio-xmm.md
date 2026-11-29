@@ -2467,3 +2467,34 @@ Intel macOS validation remains open.
 Verification matched both archive digests, the prepared executable hash,
 the strict Mach-O signature, and the hypervisor entitlement. Source hashes
 matched 5,018 engine inputs and 38 consumer inputs read from Git.
+
+### VEX YMM lane transfers
+
+| Memory form | Device transfer | Register effect |
+| --- | --- | --- |
+| `VINSERTF128`, `VINSERTI128` | Read 16 B | Replace one destination lane with device data and copy the other lane from the first source. |
+| `VEXTRACTF128`, `VEXTRACTI128` | Write 16 B | Copy the selected source lane to the device. |
+
+Bit 0 of the immediate selects the 128-bit lane. Insertion retains the
+first source as part of the pending read. Extraction materializes the
+selected bytes in the existing 16 B output packet before publishing the
+device request. Each operation preserves flags and retires once after
+successful completion. The time and memory bounds are constant per
+transaction.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| Only the decoded 16 B operand reaches the device. | Use an unaligned operand with RAM immediately after it. Reverse the exit direction and try the register-only encodings. | High |
+| Lane selection and encoding admission follow the VEX forms. | Exercise both lanes with upper immediate bits set, change VEX.L, VEX.W or pp, and change reserved extraction vvvv. Check register aliasing and the compatibility-mode source selector separately. | High |
+| The stalled transaction retains everything needed for one completion. | Supply a short reply and then a duplicate reply in the portable test. The hosted profile also restores pending transactions into fresh owners with `UD2` at the saved RIP. | High |
+
+The predecessor rejected `VINSERTF128` in metadata before device
+dispatch. The portable HVF MMIO suite passed all 215 cases. An independent
+x86-64 RAM probe under Rosetta matched 40
+observations across the four forms, five immediates and two placements.
+The `xmm-elements` native profile includes 20 direct and 20 restored YMM
+lane transactions. The x86-64 macOS library and guest consumer built, and
+the signed consumer passed strict signature verification.
+
+Encoding and exception rules follow Intel SDM Vol. 2A §2.3.5 and the four instruction entries in Vol. 2C.
+[Archived combined volumes](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf) [Intel SDM Vol. 2C](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf)

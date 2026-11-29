@@ -1256,7 +1256,9 @@ impl run_loop::ExitHandler for HvfCore {
         self.io_ready()?;
         let plan = self.prepare_mmio()?;
         let avx_error = match &plan.action {
-            mmio::Action::YmmRead(_) | mmio::Action::YmmWrite(_) => {
+            mmio::Action::YmmRead(_)
+            | mmio::Action::YmmWrite(_)
+            | mmio::Action::YmmLaneWrite { .. } => {
                 Some("HVF YMM MMIO requires enabled guest AVX state")
             }
             mmio::Action::VectorLogic { input, .. }
@@ -1542,6 +1544,17 @@ impl run_loop::ExitHandler for HvfCore {
                     Packet::YmmWrite {
                         address: plan.physical,
                         data: layout.read_ymm(&image, input.index)?,
+                    },
+                    plan.length,
+                )
+            }
+            mmio::Action::YmmLaneWrite { source, high } => {
+                let value = self.read_mmio_vector(source, mmio::YMM_BYTES)?;
+                let start = usize::from(high) * 16;
+                self.begin_output(
+                    Packet::XmmWrite {
+                        address: plan.physical,
+                        data: value[start..start + 16].try_into().unwrap(),
                     },
                     plan.length,
                 )

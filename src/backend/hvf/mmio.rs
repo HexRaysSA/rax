@@ -352,6 +352,10 @@ pub(crate) enum Action {
     },
     YmmRead(YmmTransfer),
     YmmWrite(YmmTransfer),
+    YmmLaneWrite {
+        source: u8,
+        high: bool,
+    },
     StringLoad(StringLoad),
     StringStore {
         data: Vec<u8>,
@@ -384,6 +388,7 @@ impl Action {
             Action::UnaryVector(input) => (input.memory_size(), false),
             Action::YmmRead(_) => (YMM_BYTES, false),
             Action::YmmWrite(_) => (YMM_BYTES, true),
+            Action::YmmLaneWrite { .. } => (16, true),
         }
     }
 }

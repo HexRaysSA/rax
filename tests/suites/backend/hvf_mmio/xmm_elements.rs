@@ -215,3 +215,128 @@ fn xmm_element_device_forms_reject_registers_and_invalid_vex_fields() {
         }
     }
 }
+
+#[test]
+fn vex_ymm_lane_memory_forms_use_exact_width_and_only_control_bit_zero() {
+    let left = std::array::from_fn(|byte| 0x20 + byte as u8);
+    let reply: [u8; 16] = std::array::from_fn(|byte| 0x90 + byte as u8);
+    for (opcode, mnemonic, read) in [
+        (0x18, "vinsertf128", true),
+        (0x38, "vinserti128", true),
+        (0x19, "vextractf128", false),
+        (0x39, "vextracti128", false),
+    ] {
+        for control in [0xfe, 0xff] {
+            let flags = if read { 0x15 } else { 0x7d };
+            let code = [0xc4, 0x63, flags, opcode, 0x7f, 3, control];
+            let (context, mut ram, mut exit) = fixture(&code);
+            exit.linear += 3;
+            exit.physical += 3;
+            exit.qualification = if read { 0x181 } else { 0x182 };
+            ram.bytes(exit.physical + 16, &[0x55]);
+            let meta = instruction_metadata::decode(64, context.rip, &code)
+                .unwrap_or_else(|error| panic!("{mnemonic}: {error:?}"));
+            assert_eq!(meta.mnemonic, mnemonic);
+            let memory = if read {
+                &meta.operands[2]
+            } else {
+                &meta.operands[0]
+            };
+            assert_eq!(memory.kind, OperandKind::Memory);
+            assert_eq!(
+                (memory.width_bits, memory.read, memory.write),
+                (128, read, !read)
+            );
+            let plan = prepare(&context, &mut ram, exit)
+                .unwrap_or_else(|error| panic!("{mnemonic}: {error}"));
+            assert_eq!(plan.action.data_access(), (16, !read));
+            assert_eq!(plan.length, code.len() as u64);
+            if let Action::VectorLogic { input, source } = plan.action {
+                assert!(read);
+                assert_eq!(
+                    (input.index, input.encoding, source),
+                    (15, Encoding::Vex256, 13)
+                );
+                let mut pending = mmio::InputState::default();
+                pending.begin_vector_logic(input, left).unwrap();
+                let saved = rax::codec::serialize(&pending).unwrap();
+                let mut restored: mmio::InputState =
+                    rax::codec::deserialize_strict(&saved).unwrap();
+                restored.validate_checkpoint().unwrap();
+                assert_eq!(restored.descriptor(), Some((16, None)));
+                let mut host = Host::default();
+                pending.complete(&mut host, &reply[..15]);
+                assert!(host.0.is_empty());
+                restored.complete(&mut host, &reply);
+                restored.complete(&mut host, &reply);
+                let mut result = left;
+                let start = usize::from(control & 1) * 16;
+                result[start..start + 16].copy_from_slice(&reply);
+                assert_eq!(host.0, [Write::Ymm(15, result), Write::Retire(7)]);
+            } else {
+                assert!(
+                    !read
+                        && matches!(plan.action, Action::YmmLaneWrite { source: 15, high } if high == (control & 1 != 0)),
+                    "{plan:?}"
+                );
+            }
+            exit.qualification ^= 3;
+            assert!(prepare(&context, &mut ram, exit).is_err(), "{mnemonic}");
+            for mask in [1, 4, 0x80] {
+                let mut malformed = code;
+                malformed[2] ^= mask;
+                assert!(instruction_metadata::decode(64, context.rip, &malformed).is_err());
+            }
+            if !read {
+                let mut malformed = code;
+                malformed[2] ^= 8;
+                assert!(instruction_metadata::decode(64, context.rip, &malformed).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn vex_ymm_lane_register_forms_keep_the_xmm_operand_and_never_route_to_mmio() {
+    for (opcode, read) in [(0x18, true), (0x38, true), (0x19, false), (0x39, false)] {
+        // B extends the r/m operand to XMM14. On insert, vvvv selects the destination
+        // as the first source as well, so the two YMM operand effects must stay distinct.
+        let flags = if read { 0x05 } else { 0x7d };
+        let code = [0xc4, 0x43, flags, opcode, 0xfe, 0xff];
+        let metadata = instruction_metadata::decode(64, 0x1000, &code).unwrap();
+        let xmm = &metadata.operands[if read { 2 } else { 0 }];
+        assert_eq!(xmm.kind, OperandKind::Register);
+        assert_eq!(
+            (xmm.reg.as_str(), xmm.width_bits, xmm.read, xmm.write),
+            ("xmm14", 128, read, !read)
+        );
+        if read {
+            let dest = &metadata.operands[0];
+            let merge = &metadata.operands[1];
+            assert_eq!(
+                (dest.reg.as_str(), dest.read, dest.write),
+                ("ymm15", false, true)
+            );
+            assert_eq!(
+                (merge.reg.as_str(), merge.read, merge.write),
+                ("ymm15", true, false)
+            );
+        }
+        let (context, mut ram, mut exit) = fixture(&code);
+        exit.qualification = if read { 0x181 } else { 0x182 };
+        assert!(prepare(&context, &mut ram, exit).is_err(), "{code:02x?}");
+    }
+}
+
+#[test]
+fn vex_ymm_lane_compatibility_insert_ignores_the_high_source_select_bit() {
+    for bits in [16, 32] {
+        // With 3-byte VEX, the high bit of a used vvvv field and VEX.B are ignored
+        // outside long mode. The same register fields select YMM15 and XMM14 in long mode.
+        let code = [0xc4, 0xc3, 0x05, 0x18, 0xfe, 0];
+        let metadata = instruction_metadata::decode(bits, 0x1000, &code).unwrap();
+        assert_eq!(metadata.operands[0].reg, "ymm7");
+        assert_eq!(metadata.operands[1].reg, "ymm7");
+        assert_eq!(metadata.operands[2].reg, "xmm6");
+    }
+}

@@ -1,8 +1,10 @@
-//! Native exact-width XMM insertions and extractions.
+//! Native exact-width XMM element and YMM lane insertions and extractions.
 use super::*;
 
-const DATA: [u8; 8] = [0xa1, 0x29, 0xf3, 0x41, 0x52, 0xc6, 0xa7, 0x38];
-const FORMS: [(&str, &[u8], usize, bool); 20] = [
+const DATA: [u8; 16] = [
+    0xa1, 0x29, 0xf3, 0x41, 0x52, 0xc6, 0xa7, 0x38, 0x12, 0xfe, 0x40, 0x80, 0xf1, 0xe7, 0xd5, 0xc3,
+];
+const FORMS: [(&str, &[u8], usize, bool); 24] = [
     (
         "pinsrb",
         &[0x66, 0x44, 0x0f, 0x3a, 0x20, 0x3f, 0xff],
@@ -73,6 +75,30 @@ const FORMS: [(&str, &[u8], usize, bool); 20] = [
         4,
         false,
     ),
+    (
+        "vinsertf128",
+        &[0xc4, 0x63, 0x15, 0x18, 0x3f, 0xff],
+        16,
+        true,
+    ),
+    (
+        "vinserti128",
+        &[0xc4, 0x63, 0x15, 0x38, 0x3f, 0xff],
+        16,
+        true,
+    ),
+    (
+        "vextractf128",
+        &[0xc4, 0x63, 0x7d, 0x19, 0x3f, 0xff],
+        16,
+        false,
+    ),
+    (
+        "vextracti128",
+        &[0xc4, 0x63, 0x7d, 0x39, 0x3f, 0xff],
+        16,
+        false,
+    ),
 ];
 
 pub(super) fn run(path: &Path) {
@@ -81,11 +107,19 @@ pub(super) fn run(path: &Path) {
     for (mnemonic, instruction, width, read) in FORMS {
         let vex = mnemonic.starts_with('v');
         let single = matches!(mnemonic, "insertps" | "vinsertps");
-        for control in [0, 0xff, 0xd3, 0xe3, 0x23] {
+        let wide = width == 16;
+        let controls = if wide {
+            [0, 1, 0xfe, 0xff, 0x83]
+        } else {
+            [0, 0xff, 0xd3, 0xe3, 0x23]
+        };
+        for control in controls {
             let modrm = instruction.len() - 2;
             let mut code = instruction[..modrm].to_vec();
             code.extend([0x7f, 3, control]); // Unaligned [RDI + 3], imm8.
-            let lane = if single {
+            let lane = if wide {
+                usize::from(control & 1)
+            } else if single {
                 usize::from((control >> 4) & 3)
             } else {
                 usize::from(control) % (16 / width)
@@ -139,10 +173,11 @@ fn element_case(
     initial.regs.rax = SEED;
     initial.regs.rflags = FLAGS;
     let vector: [u8; 32] = std::array::from_fn(|index| 0x10 + index as u8);
-    let merge: [u8; 16] = std::array::from_fn(|index| 0x60 + index as u8);
+    let merge: [u8; 32] = std::array::from_fn(|index| 0x60 + index as u8);
     initial.regs.xmm = [[SEED, MARKER]; 16];
     initial.regs.ymm_high = [[!SEED, !MARKER]; 16];
     initial.regs.xmm[13] = words(&merge);
+    initial.regs.ymm_high[13] = words(&merge[16..]);
     initial.regs.xmm[15] = words(&vector[..16]);
     initial.regs.ymm_high[15] = words(&vector[16..]);
     let mut xmm = initial.regs.xmm;
@@ -188,11 +223,7 @@ fn element_case(
     }
     if read {
         cpu.complete_io_in(&data);
-        let mut expected: [u8; 16] = if vex {
-            merge
-        } else {
-            vector[..16].try_into().unwrap()
-        };
+        let mut expected = if vex { merge } else { vector };
         expected[start..start + width].copy_from_slice(&data);
         if single {
             for (lane, bytes) in expected.chunks_exact_mut(4).enumerate() {
@@ -202,7 +233,9 @@ fn element_case(
             }
         }
         xmm[15] = words(&expected);
-        if vex {
+        if width == 16 {
+            upper[15] = words(&expected[16..]);
+        } else if vex {
             upper[15] = [0; 2];
         }
     } else {

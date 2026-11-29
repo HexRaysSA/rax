@@ -198,6 +198,7 @@ fn pending(action: Action) -> mmio::InputState {
         | Action::VectorBitTest { .. }
         | Action::PackedString { .. }
         | Action::YmmWrite(_)
+        | Action::YmmLaneWrite { .. }
         | Action::StringStore { .. } => {
             panic!("write has an output acknowledgment")
         }
