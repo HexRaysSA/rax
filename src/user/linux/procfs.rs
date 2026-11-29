@@ -38,6 +38,11 @@ pub enum ProcEntry {
     },
     /// A symbolic link with this target.
     Link(String),
+    /// A magic link to the executable dentry held by the current image.
+    WorkspaceExecutable {
+        file: crate::user::supplied_fs::Entry,
+        target: String,
+    },
     /// A magic link to an open workspace file, a console, or a guest pipe.
     Descriptor {
         file: Arc<OpenFile>,
@@ -732,7 +737,23 @@ fn thread_entry(
         "mountinfo" | "mounts" if p.vfs.supplied().is_some() => {
             MountTable::from_name(rest).map(ProcEntry::MountTable)
         }
-        "exe" => Some(ProcEntry::Link(p.exe_path.clone())),
+        "exe" => Some(
+            match p
+                .exec_keep
+                .iter()
+                .find_map(|keep| keep.downcast_ref::<super::exec::WorkspaceExecutable>())
+            {
+                Some(super::exec::WorkspaceExecutable(entry)) => ProcEntry::WorkspaceExecutable {
+                    file: entry.clone(),
+                    target: entry
+                        .workspace_file()
+                        .expect("executed workspace file")
+                        .proc_path()
+                        .unwrap_or_else(|_| p.exe_path.clone()),
+                },
+                None => ProcEntry::Link(p.exe_path.clone()),
+            },
+        ),
         "cwd" => Some(ProcEntry::Link(p.working_directory().into_owned())),
         "root" => Some(ProcEntry::Link("/".into())),
         "maps" => file(maps(p)),

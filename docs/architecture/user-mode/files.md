@@ -67,6 +67,13 @@ files on these volumes agree with `fdinfo`. Read-only host library
 projections are part of the supplied root. The host mount table is never
 used for this view.
 
+When a closed Linux process executes an ELF image from the writable workspace,
+`/proc/self/exe` retains the selected directory entry. Its link text follows
+renames and appends ` (deleted)` after unlink. Following the proc link with
+`open`, `stat`, or `execve` still reaches the loaded inode even when a new file
+takes the old pathname. A fork inherits the retained executable until its next
+successful exec.
+
 This is a filesystem component of embedding, not the closed process profile:
 console routing, host identity, signals, networking, process creation, IPC,
 notifications, and asynchronous syscall services require their separate gates

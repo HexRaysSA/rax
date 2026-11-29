@@ -165,7 +165,10 @@ fn resolve_str_as(
             && (guest.trim_end_matches('/') == procfs::MOUNTS_LINK
                 || matches!(
                     entry,
-                    ProcEntry::Descriptor { .. } | ProcEntry::Sysvipc(_) | ProcEntry::MountTable(_)
+                    ProcEntry::Descriptor { .. }
+                        | ProcEntry::WorkspaceExecutable { .. }
+                        | ProcEntry::Sysvipc(_)
+                        | ProcEntry::MountTable(_)
                 ))
         {
             return Err(Errno(ENOTDIR));
@@ -232,6 +235,7 @@ fn proc_stat(ids: (u32, u32), e: &ProcEntry, path: &str) -> Stat {
         ProcEntry::Sysvipc(_) | ProcEntry::MountTable(_) => (mode::S_IFREG | 0o444, 0),
         ProcEntry::Comm { .. } => (mode::S_IFREG | 0o644, 0),
         ProcEntry::Link(t) => (mode::S_IFLNK | 0o777, t.len() as i64),
+        ProcEntry::WorkspaceExecutable { .. } => (mode::S_IFLNK | 0o777, 0),
         ProcEntry::Descriptor { target, .. } => (mode::S_IFLNK | 0o777, target.len() as i64),
         ProcEntry::Dir(_) => (mode::S_IFDIR | 0o555, 0),
         ProcEntry::TraceeFile { .. } => (mode::S_IFREG | 0o444, 0),
@@ -448,6 +452,9 @@ pub(super) fn stat_target(c: &Ctx<'_>, t: &Target, follow: bool) -> Result<Stat,
         Target::Fd(f) => stat_file(c, f),
         Target::Supplied(entry, _) => Ok(supplied_stat(entry)),
         Target::Proc(ProcEntry::Descriptor { file, .. }, _) if follow => stat_file(c, file),
+        Target::Proc(ProcEntry::WorkspaceExecutable { file, .. }, _) if follow => {
+            Ok(supplied_stat(file))
+        }
         Target::Proc(ProcEntry::Link(link), _) if follow => {
             let target = resolve_str(c, AT_FDCWD, link, true)?;
             stat_target(c, &target, true)
@@ -820,13 +827,22 @@ pub(super) fn open_target(
                 .supplied_stat = file.supplied_stat;
             Ok(reopened)
         }
-        Target::Proc(ProcEntry::Link(link), guest) => {
+        Target::Proc(
+            link @ (ProcEntry::Link(_) | ProcEntry::WorkspaceExecutable { .. }),
+            guest,
+        ) => {
             if flags & (O_CREAT | O_EXCL | O_PATH) == (O_CREAT | O_EXCL) {
                 return Err(Errno(EEXIST));
             }
             if flags & layout.nofollow != 0 {
                 if flags & (O_PATH | layout.directory) == O_PATH {
-                    return Ok(open_proc_link(guest, link.into_bytes().into(), status));
+                    let target = match link {
+                        ProcEntry::Link(target) | ProcEntry::WorkspaceExecutable { target, .. } => {
+                            target
+                        }
+                        _ => unreachable!("proc link"),
+                    };
+                    return Ok(open_proc_link(guest, target.into_bytes().into(), status));
                 }
                 return Err(Errno(if flags & layout.directory != 0 {
                     ENOTDIR
@@ -834,7 +850,25 @@ pub(super) fn open_target(
                     ELOOP
                 }));
             }
-            let target = resolve_str(c, AT_FDCWD, &link, true)?;
+            let target = match link {
+                ProcEntry::WorkspaceExecutable { file, target } => {
+                    if flags & O_PATH == 0 {
+                        let writes = accmode != O_RDONLY || flags & O_TRUNC != 0;
+                        let access = match accmode {
+                            O_RDONLY => 4,
+                            O_WRONLY => 2,
+                            _ => 6,
+                        } | if flags & O_TRUNC != 0 { 2 } else { 0 };
+                        supplied_entry_access(c, &file, access, (c.p.creds.1, c.p.creds.3))?;
+                        if flags & layout.directory == 0 && writes {
+                            return Err(Errno(ETXTBSY));
+                        }
+                    }
+                    Target::Supplied(file, target)
+                }
+                ProcEntry::Link(target) => resolve_str(c, AT_FDCWD, &target, true)?,
+                _ => unreachable!("proc link"),
+            };
             open_target(c, target, flags, create_mode)
         }
         #[cfg(not(unix))]
@@ -1220,6 +1254,9 @@ pub fn faccessat(c: &mut Ctx<'_>, dirfd: i32, path: u64, amode: u32, flags: u32)
         Target::Proc(ProcEntry::Descriptor { file, .. }, _) if follow => {
             descriptor_access(c, &file, amode, ids, follow, flags)
         }
+        Target::Proc(ProcEntry::WorkspaceExecutable { file, .. }, _) if follow => {
+            supplied_entry_access(c, &file, amode, ids)
+        }
         Target::Proc(..) => Ok(0),
         Target::Fd(file) => descriptor_access(c, &file, amode, ids, follow, flags),
         #[cfg(not(unix))]
@@ -1303,6 +1340,7 @@ pub fn readlinkat(c: &mut Ctx<'_>, dirfd: i32, path: u64, buf: u64, size: u64) -
     }
     let bytes = match resolve(c, dirfd, path, AT_EMPTY_PATH, false)? {
         Target::Proc(ProcEntry::Link(t), _) => t.into_bytes(),
+        Target::Proc(ProcEntry::WorkspaceExecutable { target, .. }, _) => target.into_bytes(),
         Target::Proc(ProcEntry::Descriptor { target, .. }, _) => target.to_vec(),
         Target::Proc(..) => return Err(Errno(EINVAL)),
         Target::Supplied(entry, _) => entry.link_target().ok_or(Errno(EINVAL))?.to_vec(),
@@ -1978,6 +2016,9 @@ fn supplied_statfs(
 pub(super) fn statfs_path(c: &mut Ctx<'_>, path: u64) -> Result<Kstatfs, Errno> {
     match resolve(c, AT_FDCWD, path, 0, true)? {
         Target::Supplied(entry, _) => supplied_statfs(c, Some(&entry)),
+        Target::Proc(ProcEntry::WorkspaceExecutable { file, .. }, _) => {
+            supplied_statfs(c, Some(&file))
+        }
         Target::Proc(ProcEntry::Descriptor { file, .. }, _) => match &file.object {
             FileObject::Supplied(entry) if file.supplied_stat.is_some() => {
                 supplied_statfs(c, Some(entry))

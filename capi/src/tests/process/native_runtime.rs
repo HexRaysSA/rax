@@ -1383,6 +1383,51 @@ fn installed_libc_spawn_matches_native_through_closed_c_abi() {
     assert_eq!(stderr, native.stderr);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run explicitly with a fixture dynamically linked to the installed glibc"]
+fn installed_linux_proc_exe_retains_executable_through_closed_c_abi() {
+    let path = std::env::var("RAX_LINUX_PROC_EXE").expect("path to the proc executable fixture");
+    let workspace = std::env::var_os("RAX_LINUX_PROC_EXE_WORKSPACE")
+        .expect("absolute path to a writable native fixture directory");
+    let native = std::process::Command::new(&path)
+        .env_clear()
+        .env("RAX_LINUX_PROC_EXE_WORKSPACE", workspace)
+        .output()
+        .unwrap();
+    assert_eq!(
+        native.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        native.stdout,
+        b"proc executable retains its inode across rename, unlink, fork and exec\n"
+    );
+    assert!(native.stderr.is_empty());
+
+    let guest_path = "/proc-exe-control";
+    let options = serde_json::json!({
+        "personality": "linux",
+        "guest_path": guest_path,
+        "native_runtime": true,
+        "memory_bytes": 268435456,
+        "environment": {"RAX_LINUX_PROC_EXE_WORKSPACE": "/tmp"},
+    });
+    let process = open(&std::fs::read(&path).unwrap(), &options.to_string());
+    let start = info(&process);
+    assert_eq!(start["capabilities"]["native_runtime"], true);
+    assert_eq!(start["capabilities"]["host_filesystem"], false);
+    assert_eq!(start["capabilities"]["host_services"], false);
+    let result = run_installed_posix_with_turn_limit(&process, guest_path, 131_072);
+    let stdout = capture_installed_posix_stream(&process, RAX_PROCESS_STDOUT);
+    let stderr = capture_installed_posix_stream(&process, RAX_PROCESS_STDERR);
+    assert_eq!(result.exit_code, 0, "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(stdout, native.stdout);
+    assert_eq!(stderr, native.stderr);
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn installed_shell_pipeline_matches_native_through_closed_c_abi() {

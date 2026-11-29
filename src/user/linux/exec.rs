@@ -31,6 +31,9 @@ use crate::user::mm::{AddressSpace, SpaceConfig};
 /// `BINPRM_BUF_SIZE`: the bytes binary handlers examine.
 pub const BINPRM_BUF_SIZE: usize = 256;
 
+/// Keeps the loaded workspace dentry alive with the image's other open files.
+pub(super) struct WorkspaceExecutable(pub crate::user::supplied_fs::Entry);
+
 /// A program image ready to run.
 pub struct ProgramImage {
     /// Its ABI.
@@ -58,8 +61,8 @@ pub struct ProgramImage {
     /// The new `comm`.
     pub comm: Vec<u8>,
     /// What the image keeps open: its executable and interpreter
-    /// (`mm->exe_file` and their mappings), as file-system notification
-    /// tokens.
+    /// (`mm->exe_file` and their mappings), including retained workspace files
+    /// and file-system notification tokens.
     pub keep: Vec<crate::user::mm::Keep>,
 }
 

@@ -9,6 +9,7 @@ on:
       - 'capi/Cargo.toml'
       - 'capi/src/process/**'
       - 'capi/src/tests/process/native_runtime.rs'
+      - 'tests/fixtures/user/linux/src/closed_linux_proc_exe.c'
       - 'tests/fixtures/user/linux/src/installed_pipe.c'
       - 'tests/fixtures/user/linux/src/installed_spawn.c'
       - 'src/user/image/elf/**'
@@ -59,6 +60,16 @@ jobs:
         run: cargo test --locked -p rax-capi --no-default-features installed_head_reads_guest_zero_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated process image replacement
         run: cargo test --locked -p rax-capi --no-default-features installed_shell_replaces_its_image_through_closed_c_abi -- --nocapture
+      - name: Compare native and emulated executable links across rename and unlink
+        shell: bash
+        run: |
+          work="$PWD/target/ci-linux-proc-exe"
+          mkdir -p "$work"
+          export TMPDIR="$work"
+          export RAX_LINUX_PROC_EXE_WORKSPACE="$work"
+          export RAX_LINUX_PROC_EXE="$work/proc-exe"
+          cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_proc_exe.c -o "$RAX_LINUX_PROC_EXE"
+          cargo test --locked -p rax-capi --no-default-features installed_linux_proc_exe_retains_executable_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated shell pipelines
         run: cargo test --locked -p rax-capi --no-default-features installed_shell_pipeline_matches_native_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated gzip byte streams

@@ -16,6 +16,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::user::supplied_fs::Entry;
+
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::exec::{self, BINPRM_BUF_SIZE, ImageRequest, ScriptError};
@@ -43,6 +45,7 @@ struct ExecFile {
     bytes: Option<std::sync::Arc<[u8]>>,
     /// Absolute guest path (`d_path`, for `/proc/self/exe`).
     guest: String,
+    workspace: Option<Entry>,
 }
 
 /// Whether the caller may execute a file with `mode` owned by `uid`/`gid`
@@ -84,6 +87,10 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
             open_target(c, next, true, depth + 1)
         }
         Target::Proc(ProcEntry::Link(_), _) => Err(Errno(ELOOP)),
+        Target::Proc(ProcEntry::WorkspaceExecutable { file, target }, _) if follow => {
+            open_target(c, Target::Supplied(file, target), true, depth)
+        }
+        Target::Proc(ProcEntry::WorkspaceExecutable { .. }, _) => Err(Errno(ELOOP)),
         Target::Proc(ProcEntry::Descriptor { file, .. }, _) if follow => {
             if file.ftype != super::super::fs::fd::FileType::Regular {
                 return Err(Errno(EACCES));
@@ -99,6 +106,7 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
                 host: None,
                 bytes: Some(supplied_executable(c, &entry)?),
                 guest,
+                workspace: entry.workspace_file().is_some().then_some(entry),
             })
         }
         // Synthesized proc files are not executable.
@@ -112,6 +120,7 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
                     host: None,
                     bytes: Some(supplied_executable(c, entry)?),
                     guest: super::super::procfs::file_path(c.p, &file),
+                    workspace: entry.workspace_file().is_some().then(|| entry.clone()),
                 });
             }
             if file.supplied_stat.is_some() {
@@ -123,6 +132,7 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
                         host: None,
                         bytes: Some(bytes.clone()),
                         guest: file.path.clone(),
+                        workspace: None,
                     });
                 }
                 return Err(Errno(EACCES));
@@ -135,6 +145,7 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
                     guest: c.p.vfs.guest_path_of(&host),
                     host: Some(host),
                     bytes: None,
+                    workspace: None,
                 })
             }
             #[cfg(not(unix))]
@@ -150,6 +161,7 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
                 guest: c.p.vfs.guest_path_of(&real),
                 host: Some(host),
                 bytes: None,
+                workspace: None,
             })
         }
     }
@@ -387,6 +399,11 @@ pub fn execveat(
     let creds = c.p.creds;
     let mut image =
         exec::load_image(request, &c.p.vfs, creds, &mut c.p.entropy).map_err(|e| load_errno(&e))?;
+    if let Some(entry) = file.workspace {
+        image
+            .keep
+            .push(std::sync::Arc::new(exec::WorkspaceExecutable(entry)));
+    }
     // load_elf_binary opens and reads the interpreter.
     let interp_path = image.mm.program.interp_path.clone();
     #[cfg(unix)]
