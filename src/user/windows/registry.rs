@@ -189,14 +189,15 @@ impl Key {
     }
     pub(crate) fn covers_value(&self, name: &[u16]) -> bool {
         let path = self.logical_path.as_deref().unwrap_or(&self.path);
-        // The installed Framework view has native value order only when its
-        // captured values account for its entire native value count.
-        if self.ordered_values().is_some()
-            && path
-                .iter()
-                .copied()
-                .eq(ProcessConfigKey::DotNetFramework.path().encode_utf16())
-        {
+        // A complete empty selection proves every name absent regardless of
+        // the fixed projection. Framework also admits complete nonempty views.
+        if self.ordered_values().is_some_and(|values| {
+            values.is_empty()
+                || path
+                    .iter()
+                    .copied()
+                    .eq(ProcessConfigKey::DotNetFramework.path().encode_utf16())
+        }) {
             return true;
         }
         process_config::covered_values(path)

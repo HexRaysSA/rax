@@ -1,3 +1,4 @@
+use super::super::key_information::CACHED_RECORD_BYTES;
 use super::*;
 use crate::user::windows::nt::status::{
     STATUS_ACCESS_DENIED, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
@@ -201,6 +202,44 @@ fn clr_strong_name_opens_the_selected_machine_view_without_projecting_policy() {
         panic!("physical StrongName name must select the WoW view");
     };
     assert_eq!(physical.path, units(DOT_NET_STRONG_NAME_WOW_KEY));
+}
+
+#[test]
+fn clr_strong_name_absence_requires_a_native_zero_value_count_in_that_view() {
+    let subject = ProcessConfigKey::DotNetStrongName;
+    for (native_count, wow_count) in [(0_u32, 1_u32), (1, 0)] {
+        let mut registry = Registry::selected(upcase(), vec![]).unwrap();
+        let views = [
+            (RegistryView::Native64, subject.path(), native_count),
+            (RegistryView::Wow32, DOT_NET_STRONG_NAME_WOW_KEY, wow_count),
+        ];
+        for (view, path, count) in views {
+            let mut captured = header(path, vec![]);
+            captured.children = 1;
+            let mut cached = [0; CACHED_RECORD_BYTES];
+            cached[12..16].copy_from_slice(&captured.children.to_le_bytes());
+            cached[20..24].copy_from_slice(&count.to_le_bytes());
+            cached[32..36].copy_from_slice(&20_u32.to_le_bytes());
+            registry = registry
+                .with_cached_process_config(subject, view, captured, cached)
+                .unwrap();
+        }
+        for (view, path, count) in views {
+            let Lookup::Present(key) = registry.lookup_view(&units(subject.path()), view) else {
+                panic!("StrongName must resolve in {view:?}");
+            };
+            assert_eq!(key.path, units(path));
+            assert_eq!(key.ordered_values(), (count == 0).then_some([].as_slice()));
+            for name in [vec![], units("RaxNativeAbsentValueControl")] {
+                assert_eq!(key.covers_value(&name), count == 0);
+                assert!(key.value(&name).is_none());
+            }
+            assert!(matches!(
+                key.relative(&units("Verification")),
+                Lookup::Unselected
+            ));
+        }
+    }
 }
 
 #[test]

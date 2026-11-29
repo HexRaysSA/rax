@@ -379,7 +379,7 @@ impl ProcessConfigKey {
 
     #[cfg(target_os = "windows")]
     pub(super) fn captures_cached_record(self) -> bool {
-        self == Self::DotNetPolicy || self.preserves_value_order()
+        matches!(self, Self::DotNetPolicy | Self::DotNetStrongName) || self.preserves_value_order()
     }
 
     pub(super) fn preserves_value_order(self) -> bool {

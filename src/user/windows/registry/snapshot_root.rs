@@ -442,11 +442,12 @@ impl Registry {
                         ));
                     }
                     self.value_budget()?.charge_information(&information)?;
-                    if matches!(root, SnapshotRoot::ProcessConfig(subject) if subject.preserves_value_order())
-                        && information.cached_value_count() == Some(key.values.entries.len())
+                    if information.cached_value_count() == Some(key.values.entries.len())
+                        && (key.values.is_empty()
+                            || matches!(root, SnapshotRoot::ProcessConfig(subject) if subject.preserves_value_order()))
                     {
-                        // Multi-value selections arrive in observed native order.
-                        // The end ordinal is known only for a complete selection.
+                        // Nonempty complete selections need observed order.
+                        // For an empty key the end ordinal is already known.
                         Arc::get_mut(&mut key.values)
                             .expect("new snapshot values")
                             .native_order = true;

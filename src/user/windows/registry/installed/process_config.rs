@@ -51,7 +51,9 @@ pub(super) fn capture(mut registry: Registry) -> io::Result<Registry> {
                                 verify_fusion_values_absent(&key, subject.values())
                             });
                         }
-                        if !subject.preserves_value_order() {
+                        if !subject.preserves_value_order()
+                            && subject != ProcessConfigKey::DotNetStrongName
+                        {
                             return capture_values(&key, subject.values());
                         }
                         let before = super::key_information::cached_record(&key)?;
@@ -65,7 +67,7 @@ pub(super) fn capture(mut registry: Registry) -> io::Result<Registry> {
                         };
                         if super::key_information::cached_record(&key)? != before {
                             return Err(invalid(
-                                ".NET Framework policy values changed during capture",
+                                ".NET Framework key metadata changed during capture",
                             ));
                         }
                         build_key_record = Some(before);
