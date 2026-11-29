@@ -51,7 +51,8 @@ failure and the constructor correction. It does not qualify a full native run.
 
 ## Guest-visible control-register readback
 
-The Intel SDM, combined revision 086, volume 3C, §26.6.6 specifies that
+The [Intel SDM](../../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf),
+combined revision 086, volume 3C, §26.6.6 specifies that
 guest CR0/CR4 reads take masked bits from the VMCS read shadow and unmasked
 bits from the backing register. RAX applies `(backing & !mask) | (shadow &
 mask)` in both the live state API and new public checkpoint projections.
@@ -77,3 +78,35 @@ set. The raw register bank still determines execution behavior. Emulation
 of guest writes to masked control bits and legacy x87 IRQ13 delivery remain
 high-impact limits. Physical Intel validation remains open.
 [SDK probe and raw observations](../hvf-intel-sdk/README.md)
+
+### Hosted Intel readback validation
+
+The portable regression reproduced the backing-pair mismatch on the parent
+implementation. All 130 selected portable tests and the full 111-case Intel
+SDK-model owner suite passed with the correction. The owner test verifies
+the raw backing values and shadows after destroying the source VM, restoring
+into a fresh SDK owner, and capturing again.
+
+The initial [hosted run](https://github.com/HexRaysSA/rax/actions/runs/46267681433)
+reached the pending output and exposed a probe-order error. The live API
+requires acknowledgment before a read. The corrected probe captures the
+still-pending checkpoint, acknowledges the output, and compares both live
+control registers with the values left by the original guest `MOV`
+instructions. It then destroys the source CPU, VM, and RAM, restores the
+pending output into fresh owners, acknowledges it, and compares with the
+second set of guest `MOV` results.
+
+Both cases passed in [hosted run 46268695111](https://github.com/HexRaysSA/rax/actions/runs/46268695111)
+at `618c2e78dc6f` on virtualized Intel macOS 15.7.9 (24G830), SDK 15.5.
+Values agreed at capture, after acknowledgment, and after resumed execution.
+
+| Guest CR0.NE | Guest CR0 | Guest CR4 |
+|---|---|---|
+| Clear | `0x80010013` | `0x2220` |
+| Set | `0x80010033` | `0x2220` |
+
+The build and execution archives matched their published SHA-256 digests.
+All 5,019 engine and 39 consumer input hashes matched the recorded source
+commit. The execution report referenced the same signed x86-64 binary as the
+build report, and independent signature and Hypervisor entitlement checks
+passed. Bare-metal Intel macOS and writes to masked control bits remain open.

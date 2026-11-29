@@ -201860,6 +201860,21 @@
       "build_archive_sha256": "219509fb5495dc27e81d537417b39cd43086c7943e9d028e4b3e2afff760834f",
       "execution_archive_sha256": "4c46e0492418e52ebaf6f27f2f4b9fd2560e166c183159a43e41267f38de7a8e",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-intel-control-register-projection-2026-11-29",
+      "findings": ["C-HVF", "C-STATE"],
+      "status": "qualified_hosted_intel_full_findings_open",
+      "scope": "Live and checkpoint state agree with guest MOV reads of CR0 and CR4 across a stopped output and fresh-owner restore. The private VMCS bank retains backing values, masks and shadows. Portable admission accepts the complete historical projection. All 130 selected portable tests, 111 SDK-model owner tests and two hosted Intel cases passed. General masked control writes and bare-metal Intel execution remain open.",
+      "qualification": "docs/development/hvf-intel-frontier/control-shadow-import.md#hosted-intel-readback-validation",
+      "implementation_source": "6b57e1bd97a7960dbd37a22750e1e693fbacbacb",
+      "source": "618c2e78dc6f9231a7c67bf1daaa5186f9d52f1b",
+      "probe_order_failure_run": 46267681433,
+      "workflow_run": 46268695111,
+      "hosted_observations_sha256": "89a2d2d664b5bac0aee9d4c31d03d9a6b5b8a8506fc11fa569d68e82a91b3256",
+      "build_archive_sha256": "20cb23b85e0d2a842f3f91a95e4725e8301fde10888d0264485aee9f78865d63",
+      "execution_archive_sha256": "9ac47fdb8561c2b8264ec160902ba558c0bd6e65ecbbbe61f6651c63f5526af8",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",
