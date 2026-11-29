@@ -262,6 +262,11 @@ fn supplied_stat(entry: &Entry) -> Stat {
     };
     Stat {
         ino: entry.ino,
+        dev_minor: if entry.is_linux_shared_memory() {
+            SHM_DEVICE_MINOR
+        } else {
+            0
+        },
         mode: match &entry.kind {
             crate::user::supplied_fs::Kind::Directory
             | crate::user::supplied_fs::Kind::WorkspaceDirectory(_) => {
@@ -1798,6 +1803,8 @@ const EXT4_SUPER_MAGIC: u64 = 0xEF53;
 const PROC_SUPER_MAGIC: u64 = 0x9fa0;
 /// `RAMFS_MAGIC` (`include/uapi/linux/magic.h`), mounted read-only here.
 const RAMFS_MAGIC: u64 = 0x8584_58f6;
+const TMPFS_MAGIC: u64 = 0x0102_1994;
+const SHM_DEVICE_MINOR: u32 = 0x70;
 /// `PIPEFS_MAGIC` for guest-owned anonymous pipes.
 const PIPEFS_MAGIC: u64 = 0x5049_5045;
 /// `ST_VALID` (`f_flags` is meaningful).
@@ -1837,7 +1844,12 @@ fn supplied_statfs(
     c: &Ctx<'_>,
     entry: Option<&crate::user::supplied_fs::Entry>,
 ) -> Result<Kstatfs, Errno> {
-    let mut stat = synthetic_fs(RAMFS_MAGIC);
+    let (kind, volume_id) = if entry.is_some_and(Entry::is_linux_shared_memory) {
+        (TMPFS_MAGIC, SHM_DEVICE_MINOR)
+    } else {
+        (RAMFS_MAGIC, 0x524158)
+    };
+    let mut stat = synthetic_fs(kind);
     if !entry.is_some_and(|entry| entry.workspace_mode().is_some()) {
         stat.flags |= 1; // ST_RDONLY
         return Ok(stat);
@@ -1848,7 +1860,7 @@ fn supplied_statfs(
     stat.bavail = stat.bfree;
     stat.files = capacity.nodes_total;
     stat.ffree = capacity.nodes_available;
-    stat.fsid = [0x524158, 0];
+    stat.fsid = [volume_id, 0];
     Ok(stat)
 }
 

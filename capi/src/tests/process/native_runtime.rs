@@ -1962,6 +1962,19 @@ fn installed_linux_workspace_xattrs_match_native_through_closed_c_abi() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "requires a locally built closed_linux_posix_shared_memory.c fixture and native /dev/shm"]
+fn installed_linux_posix_shared_memory_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_LINUX_INSTALLED_POSIX_SHM_CONTROL")
+        .expect("absolute path to the dynamically linked POSIX shared-memory fixture");
+    compare_installed_workspace_fixture(
+        &binary,
+        "closed_linux_posix_shared_memory",
+        Some(b"shared memory and named semaphore passed\n"),
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "requires a locally built closed_linux_workspace_record_locks.c fixture"]
 fn installed_linux_workspace_record_locks_match_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_LINUX_INSTALLED_RECORD_LOCK_CONTROL")

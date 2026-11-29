@@ -34,12 +34,15 @@ const SHARED_CAPACITY: Option<u64> = if cfg!(windows) {
 };
 const FIRST_INODE: u32 = 0x5258_0001;
 const WORKSPACE_DEVICE: u64 = 0x524158;
+pub(super) const LINUX_SHM_DEVICE: u64 = 0x524159;
 const DETACHED_DEVICE: u64 = 1 << 32;
 static NEXT_DETACHED_INODE: AtomicU32 = AtomicU32::new(1);
 const ROOT_INODE: u64 = (FIRST_INODE - 1) as u64;
 const DARWIN_FOLDERS_INODE: u64 = ROOT_INODE - 1;
 pub(super) const DARWIN_VAR_INODE: u64 = ROOT_INODE - 2;
 pub(super) const DARWIN_FOLDERS: &str = "/var/folders";
+const LINUX_SHM: &str = "/dev/shm";
+const LINUX_SHM_INODE: u64 = ROOT_INODE - 3;
 
 // The installed Darwin dirhelper computes this component for the closed
 // guest's virtual UID when it has no directory-service identity.
@@ -52,6 +55,7 @@ pub(super) struct Workspace {
     budget: Arc<Mutex<Budget>>,
     pub(super) root: Arc<Directory>,
     darwin_folders: Option<Arc<Directory>>,
+    linux_shm: Option<Arc<Directory>>,
     pub(super) flavor: WorkspaceFlavor,
 }
 
@@ -189,6 +193,14 @@ pub struct Directory {
 }
 
 impl Directory {
+    pub(super) fn device(&self) -> u64 {
+        if self.root_path == LINUX_SHM {
+            LINUX_SHM_DEVICE
+        } else {
+            WORKSPACE_DEVICE
+        }
+    }
+
     pub(super) fn parent(&self) -> Option<Arc<Self>> {
         self.location.as_ref().map(|location| {
             location
@@ -531,6 +543,8 @@ impl Workspace {
         let mut children = BTreeMap::from([(ROOT_INODE, BTreeMap::new())]);
         if flavor == WorkspaceFlavor::Darwin {
             children.insert(DARWIN_FOLDERS_INODE, BTreeMap::new());
+        } else {
+            children.insert(LINUX_SHM_INODE, BTreeMap::new());
         }
         let namespace = Arc::new(Mutex::new(Namespace {
             children,
@@ -555,6 +569,8 @@ impl Workspace {
             root: root(ROOT_INODE, super::TEMP_DIRECTORY, 0o1777),
             darwin_folders: (flavor == WorkspaceFlavor::Darwin)
                 .then(|| root(DARWIN_FOLDERS_INODE, DARWIN_FOLDERS, 0o755)),
+            linux_shm: (flavor == WorkspaceFlavor::Linux)
+                .then(|| root(LINUX_SHM_INODE, LINUX_SHM, 0o1777)),
             flavor,
         };
         if let Some(folders) = &workspace.darwin_folders {
@@ -587,7 +603,9 @@ impl Workspace {
     }
 
     pub(super) fn roots(&self) -> impl Iterator<Item = &Arc<Directory>> {
-        std::iter::once(&self.root).chain(self.darwin_folders.iter())
+        std::iter::once(&self.root)
+            .chain(self.darwin_folders.iter())
+            .chain(self.linux_shm.iter())
     }
 
     pub(super) fn capacity(&self) -> Result<Capacity, Error> {
@@ -678,7 +696,7 @@ impl Workspace {
         let ino = allocate_inode(&mut namespace, &mut budget)?;
         let file = Arc::new(WorkspaceFile {
             inode: Arc::new(RegularFile {
-                metadata: self.inode(ino, mode & 0o7777, owner),
+                metadata: self.inode(ino, parent.device(), mode & 0o7777, owner),
                 contents: Mutex::new(Contents::empty(self.flavor)),
                 flavor: self.flavor,
             }),
@@ -711,8 +729,7 @@ impl Workspace {
             })
             .map_err(|_| Error::NoSpace)?;
         budget.nodes += 1;
-        let mut metadata = self.inode(u64::from(ino), mode, owner);
-        metadata.dev = DETACHED_DEVICE;
+        let mut metadata = self.inode(u64::from(ino), DETACHED_DEVICE, mode, owner);
         metadata.links = AtomicU32::new(0);
         Ok(Arc::new(WorkspaceFile {
             inode: Arc::new(RegularFile {
@@ -743,7 +760,7 @@ impl Workspace {
         let owner = parent.child_owner(self.flavor, ids);
         let mut budget = self.budget.lock().map_err(|_| Error::Io)?;
         let ino = allocate_inode(&mut namespace, &mut budget)?;
-        let mut metadata = self.inode(ino, mode & 0o7777, owner);
+        let mut metadata = self.inode(ino, parent.device(), mode & 0o7777, owner);
         metadata.links = AtomicU32::new(0);
         metadata.linkable_without_name = AtomicBool::new(!exclusive);
         Ok(Arc::new(WorkspaceFile {
@@ -782,7 +799,7 @@ impl Workspace {
         budget.bytes += target.len();
         let link = Arc::new(WorkspaceSymlink {
             inode: Arc::new(SymbolicLink {
-                metadata: self.inode(ino, mode, owner),
+                metadata: self.inode(ino, parent.device(), mode, owner),
                 target,
             }),
             placement: Placement::new(self, parent, &name),
@@ -852,7 +869,7 @@ impl Workspace {
         drop(budget);
         let metadata = Inode {
             ino,
-            dev: WORKSPACE_DEVICE,
+            dev: parent.device(),
             attributes: Attributes::from_clone(
                 mode,
                 times,
@@ -883,10 +900,10 @@ impl Workspace {
         Ok(())
     }
 
-    fn inode(&self, ino: u64, mode: u32, owner: (u32, u32)) -> Inode {
+    fn inode(&self, ino: u64, dev: u64, mode: u32, owner: (u32, u32)) -> Inode {
         Inode {
             ino,
-            dev: WORKSPACE_DEVICE,
+            dev,
             attributes: Attributes::new(mode, owner, self.budget.clone()),
             links: AtomicU32::new(1),
             linkable_without_name: AtomicBool::new(false),
@@ -914,6 +931,9 @@ impl Workspace {
             && !metadata.linkable_without_name.load(Ordering::Relaxed)
         {
             return Err(Error::NotFound);
+        }
+        if metadata.dev != parent.device() {
+            return Err(Error::CrossDevice);
         }
         if self.flavor == WorkspaceFlavor::Linux
             && ids.0 != 0
@@ -996,6 +1016,9 @@ impl Workspace {
     ) -> Result<RenamedDirectories, Error> {
         let (old_parent, old_name) = from;
         let (new_parent, new_name) = to;
+        if old_parent.device() != new_parent.device() {
+            return Err(Error::CrossDevice);
+        }
         let mut namespace = self.namespace.lock().map_err(|_| Error::Io)?;
         let source = namespace
             .directory(old_parent)?
@@ -1223,6 +1246,10 @@ fn allocate_inode(namespace: &mut Namespace, budget: &mut Budget) -> Result<u64,
 }
 
 impl WorkspaceFile {
+    pub(super) fn device(&self) -> u64 {
+        self.inode.metadata.dev
+    }
+
     #[cfg(target_os = "linux")]
     pub(in crate::user) fn linux_allocated_blocks(&self) -> Option<i64> {
         use std::os::unix::fs::MetadataExt;
@@ -1560,6 +1587,10 @@ impl WorkspaceFile {
 }
 
 impl WorkspaceSymlink {
+    pub(super) fn device(&self) -> u64 {
+        self.inode.metadata.dev
+    }
+
     pub(super) fn path(&self) -> Result<String, Error> {
         self.placement.path(false)
     }

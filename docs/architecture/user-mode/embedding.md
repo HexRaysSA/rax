@@ -26,6 +26,12 @@ process creation and process-group mutation are denied. `clone` requests for a
 new process retain the existing `processes = false` result (`ENOSYS`); thread
 clones use the shared guest scheduler.
 
+Installed-runtime Linux sessions supply a private `/dev/shm` for libc's
+`shm_open` and named `sem_open`. It reports a tmpfs device distinct from
+`/tmp`, shares the workspace quota, and starts empty for each new guest
+family. Descendants share the guest's names and mappings. Explicit caller
+files and mounts take precedence over this default.
+
 Guest `SIGSTOP` and other default stop signals park the guest process and make
 bounded execution return `Blocked`. `SIGCONT` clears that state, and `SIGKILL`
 can terminate a stopped guest. These operations do not call host `SIGSTOP` or

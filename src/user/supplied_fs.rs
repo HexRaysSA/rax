@@ -177,6 +177,16 @@ impl Entry {
         }
     }
 
+    pub(crate) fn is_linux_shared_memory(&self) -> bool {
+        let device = match &self.kind {
+            Kind::WorkspaceDirectory(directory) => directory.device(),
+            Kind::Workspace(file) => file.device(),
+            Kind::WorkspaceSymlink(link) => link.device(),
+            _ => return false,
+        };
+        device == workspace::LINUX_SHM_DEVICE
+    }
+
     pub(crate) fn workspace_path(&self) -> Result<Option<String>, Error> {
         match &self.kind {
             Kind::WorkspaceDirectory(directory) => directory.path().map(Some),
@@ -943,7 +953,7 @@ impl Files {
             .filter(|_| self.entries.get(path).is_none_or(Entry::is_dir))
     }
 
-    /// The guest scratch directories use one private volume and quota.
+    /// The first visible scratch mount, used as the canonical Darwin volume.
     pub(super) fn workspace_mount(&self) -> Option<&str> {
         self.workspace.as_ref()?.roots().find_map(|root| {
             let path = root.root_path;
@@ -1825,6 +1835,34 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_shared_memory_files_belong_to_one_guest_family() {
+        let files = Files::default()
+            .with_device(Device::Null)
+            .unwrap()
+            .with_temp_workspace(WorkspaceFlavor::Linux);
+        let path = "/dev/shm/test";
+        let (_, root) = files.lookup("/dev/shm").unwrap();
+        assert!(root.is_linux_shared_memory());
+        assert_eq!(root.workspace_mode(), Some(0o1777));
+        let (_, created) = files
+            .create_workspace_file(path, 0o600, (1000, 1000), &[], true)
+            .unwrap();
+        assert!(created.is_linux_shared_memory());
+        assert_eq!(files.clone().lookup(path).unwrap().1.ino, created.ino);
+        assert!(matches!(
+            files.fresh_session().lookup(path),
+            Err(Error::NotFound)
+        ));
+
+        let supplied = Files::default()
+            .with_file("/dev/shm".into(), Arc::from(b"caller file".as_slice()))
+            .unwrap()
+            .with_temp_workspace(WorkspaceFlavor::Linux);
+        assert_eq!(supplied.read("/dev/shm").unwrap().as_ref(), b"caller file");
+        assert!(matches!(supplied.lookup(path), Err(Error::NotDirectory)));
+    }
 
     #[test]
     fn darwin_user_directories_are_private_and_reset_with_the_workspace() {

@@ -167,14 +167,20 @@ pub fn copy_file_range(
     if !input.readable() || !output.writable() || output.flags() & O_APPEND != 0 {
         return Err(Errno(EBADF));
     }
-    let workspace_file = |file: &OpenFile| matches!(&file.object, FileObject::Supplied(entry) if entry.workspace_file().is_some());
+    let workspace_mount = |file: &OpenFile| match &file.object {
+        FileObject::Supplied(entry) if entry.workspace_file().is_some() => {
+            Some(entry.is_linux_shared_memory())
+        }
+        _ => None,
+    };
     let memfd_mount = |file: &OpenFile| file.memfd.as_ref().map(|memfd| memfd.hugetlb);
     // Installed inputs and the workspace are distinct filesystems. The
     // ordinary and huge-page memfd mounts are separate from the workspace
     // and each other, even though they share its backing implementation.
+    let input_mount = workspace_mount(&input);
     if !c.p.config.host_services
-        && (!workspace_file(&input)
-            || !workspace_file(&output)
+        && (input_mount.is_none()
+            || input_mount != workspace_mount(&output)
             || memfd_mount(&input) != memfd_mount(&output))
     {
         return Err(Errno(EXDEV));
