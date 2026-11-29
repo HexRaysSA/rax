@@ -79,11 +79,12 @@ pub(crate) enum ProcessConfigKey {
     DotNetFramework,
     DotNetFusion,
     DotNetStrongName,
+    DotNetStrongNameVerification,
     DotNetV4Full,
 }
 
 impl ProcessConfigKey {
-    pub(super) const ALL: [Self; 33] = [
+    pub(super) const ALL: [Self; 34] = [
         Self::Rpc,
         Self::RpcPolicy,
         Self::ActiveComputerName,
@@ -116,6 +117,7 @@ impl ProcessConfigKey {
         Self::DotNetPolicy,
         Self::DotNetFramework,
         Self::DotNetFusion,
+        Self::DotNetStrongNameVerification,
         Self::DotNetStrongName,
         Self::DotNetV4Full,
     ];
@@ -199,6 +201,9 @@ impl ProcessConfigKey {
             Self::DotNetFramework => r"\Registry\Machine\Software\Microsoft\.NETFramework",
             Self::DotNetFusion => r"\Registry\Machine\Software\Microsoft\Fusion",
             Self::DotNetStrongName => r"\Registry\Machine\Software\Microsoft\StrongName",
+            Self::DotNetStrongNameVerification => {
+                r"\Registry\Machine\Software\Microsoft\StrongName\Verification"
+            }
             Self::DotNetV4Full => {
                 r"\Registry\Machine\Software\Microsoft\NET Framework Setup\NDP\v4\Full"
             }
@@ -238,7 +243,8 @@ impl ProcessConfigKey {
             | Self::DotNetPolicyServicing
             | Self::DotNetPolicyAppPatch
             | Self::DotNetPolicyStandards
-            | Self::DotNetStrongName => &[],
+            | Self::DotNetStrongName
+            | Self::DotNetStrongNameVerification => &[],
             Self::DotNetFusion => &[
                 DOT_NET_FUSION_OPTIONAL_POLICY,
                 DOT_NET_FUSION_CACHE_LOCATION,
@@ -332,6 +338,7 @@ impl ProcessConfigKey {
             Self::DotNetFramework => ".NET Framework installation",
             Self::DotNetFusion => ".NET Framework Fusion",
             Self::DotNetStrongName => ".NET Framework StrongName",
+            Self::DotNetStrongNameVerification => ".NET Framework StrongName verification key",
             Self::DotNetV4Full => ".NET Framework v4 Full registration",
         }
     }
@@ -373,13 +380,24 @@ impl ProcessConfigKey {
     pub(super) fn uses_win32_framework_view(self) -> bool {
         matches!(
             self,
-            Self::DotNetFusion | Self::DotNetStrongName | Self::DotNetV4Full
+            Self::DotNetFusion
+                | Self::DotNetStrongName
+                | Self::DotNetStrongNameVerification
+                | Self::DotNetV4Full
         ) || self.path().starts_with(Self::DotNetFramework.path())
     }
 
     #[cfg(target_os = "windows")]
     pub(super) fn captures_cached_record(self) -> bool {
-        matches!(self, Self::DotNetPolicy | Self::DotNetStrongName) || self.preserves_value_order()
+        self == Self::DotNetPolicy || self.captures_stable_cached_record()
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn captures_stable_cached_record(self) -> bool {
+        matches!(
+            self,
+            Self::DotNetStrongName | Self::DotNetStrongNameVerification
+        ) || self.preserves_value_order()
     }
 
     pub(super) fn preserves_value_order(self) -> bool {
@@ -432,6 +450,7 @@ impl ProcessConfigKey {
                 Self::DotNetStandardV1,
             ],
             Self::DotNetFramework => &[Self::DotNetPolicy],
+            Self::DotNetStrongName => &[Self::DotNetStrongNameVerification],
             _ => return Ok(()),
         };
         for &child in children {
@@ -495,12 +514,15 @@ impl ProcessConfigKey {
             || self == Self::DotNetFusion
                 && view == RegistryView::Wow32
                 && same(DOT_NET_FUSION_WOW_KEY)
-            || self == Self::DotNetStrongName
-                && view == RegistryView::Wow32
-                && same(DOT_NET_STRONG_NAME_WOW_KEY)
             || self == Self::DotNetV4Full
                 && view == RegistryView::Wow32
                 && same(DOT_NET_V4_FULL_WOW_KEY)
+        {
+            return Ok(());
+        }
+        if view == RegistryView::Wow32
+            && let Some(suffix) = self.path().strip_prefix(Self::DotNetStrongName.path())
+            && same(&format!("{DOT_NET_STRONG_NAME_WOW_KEY}{suffix}"))
         {
             return Ok(());
         }

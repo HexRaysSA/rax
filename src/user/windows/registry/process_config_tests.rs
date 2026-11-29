@@ -243,6 +243,81 @@ fn clr_strong_name_absence_requires_a_native_zero_value_count_in_that_view() {
 }
 
 #[test]
+fn clr_strong_name_verification_captures_view_metadata_without_rule_membership() {
+    let parent = ProcessConfigKey::DotNetStrongName;
+    let subject = ProcessConfigKey::DotNetStrongNameVerification;
+    let wow_path = format!(r"{DOT_NET_STRONG_NAME_WOW_KEY}\Verification");
+    let mut registry = Registry::selected(upcase(), vec![]).unwrap();
+    let views = [
+        (RegistryView::Native64, parent.path(), subject.path(), 3_u32),
+        (
+            RegistryView::Wow32,
+            DOT_NET_STRONG_NAME_WOW_KEY,
+            &wow_path,
+            2,
+        ),
+    ];
+    for (view, parent_path, path, children) in views {
+        let mut captured = header(path, vec![]);
+        captured.children = children;
+        let mut cached = [0; CACHED_RECORD_BYTES];
+        cached[12..16].copy_from_slice(&children.to_le_bytes());
+        cached[16..20].copy_from_slice(&20_u32.to_le_bytes());
+        cached[32..36].copy_from_slice(&24_u32.to_le_bytes());
+        registry = registry
+            .with_cached_process_config(subject, view, captured, cached)
+            .unwrap();
+        let mut captured_parent = header(parent_path, vec![]);
+        captured_parent.children = 1;
+        registry = registry
+            .with_snapshot_selection(
+                SnapshotRoot::ProcessConfig(parent),
+                &[],
+                view,
+                Ok((captured_parent, None)),
+            )
+            .unwrap();
+    }
+    let registry = registry
+        .with_machine_hive(MachineHeader {
+            canonical: units(MACHINE_HIVE_KEY),
+            enumeration: None,
+            children: 6,
+            values: vec![],
+            access: header(MACHINE_HIVE_KEY, vec![]).access,
+        })
+        .unwrap();
+    let machine = registry.key(&units(MACHINE_HIVE_KEY)).unwrap();
+    for (view, _, path, children) in views {
+        let name = units(r"Software\Microsoft\StrongName\Verification");
+        let Lookup::Present(key) = machine.relative_in_view(&name, view) else {
+            panic!("Verification must resolve relative to the machine hive in {view:?}");
+        };
+        let Lookup::Present(parent_key) = registry.lookup_view(&units(parent.path()), view) else {
+            panic!("StrongName must resolve in {view:?}");
+        };
+        let Lookup::Present(child) = parent_key.relative(&units("vERIFICATION")) else {
+            panic!("Verification must resolve relative to StrongName in {view:?}");
+        };
+        assert!(Arc::ptr_eq(&key, &child));
+        assert_eq!(key.path, units(path));
+        assert_eq!(key.children, children);
+        assert!(key.information().is_some());
+        assert!(key.enumeration.is_none());
+        assert!(matches!(
+            key.relative(&units("UnobservedRule")),
+            Lookup::Unselected
+        ));
+        assert_eq!(key.ordered_values(), Some([].as_slice()));
+    }
+    let Lookup::Present(physical) = registry.lookup_view(&units(&wow_path), RegistryView::Native64)
+    else {
+        panic!("physical Verification path must select the WoW view");
+    };
+    assert_eq!(physical.children, 2);
+}
+
+#[test]
 fn fusion_snapshot_rejects_installed_setting_payloads() {
     let subject = ProcessConfigKey::DotNetFusion;
     for (path, view) in [

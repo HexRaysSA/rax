@@ -51,9 +51,7 @@ pub(super) fn capture(mut registry: Registry) -> io::Result<Registry> {
                                 verify_fusion_values_absent(&key, subject.values())
                             });
                         }
-                        if !subject.preserves_value_order()
-                            && subject != ProcessConfigKey::DotNetStrongName
-                        {
+                        if !subject.captures_stable_cached_record() {
                             return capture_values(&key, subject.values());
                         }
                         let before = super::key_information::cached_record(&key)?;
