@@ -103,6 +103,35 @@ impl AluReadInput {
         )
     }
 
+    pub(super) fn matches_scalar_frontier(
+        &self,
+        registers: &[u64; 16],
+        rflags: u64,
+        code: u32,
+        protected_mode: bool,
+    ) -> bool {
+        if self.flags_before != rflags || (self.size == 8 && code != 64) {
+            return false;
+        }
+        if let Some((destination, original)) = self.destination
+            && ((code != 64 && (destination.bits == 64 || destination.index >= 8))
+                || registers.get(destination.index) != Some(&original))
+        {
+            return false;
+        }
+        match self.operation {
+            Operation::ImplicitMultiply { rdx_before, .. } => self.size == 1 || rdx_before == registers[2],
+            Operation::Mulx { low_destination } => {
+                let factor_mask = u64::MAX >> (64 - u32::from(self.size) * 8);
+                (code == 64 || low_destination < 8)
+                    && protected_mode
+                    && (rflags & (1 << 17) == 0)
+                    && self.other == registers[2] & factor_mask
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn matches_scan_frontier(
         &self,
         rax: u64,

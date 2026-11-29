@@ -1145,3 +1145,145 @@ fn pending_native_request_preserves_cmpxchg16b_and_rejects_wrong_widths() {
         assert!(bad.validate().is_err());
     }
 }
+
+#[test]
+fn pending_mmio_alu_reads_require_the_original_cpu_frontier() {
+    use crate::backend::intel_hvf_io::guest_translation::{Paging, PhysicalMemory};
+
+    struct Code<'a>(&'a [u8]);
+    impl PhysicalMemory for Code<'_> {
+        fn contains_ram(&self, address: u64, length: usize) -> bool {
+            address < self.0.len() as u64 && length <= self.0.len() - address as usize
+        }
+
+        fn read_physical(
+            &mut self,
+            address: u64,
+            data: &mut [u8],
+        ) -> std::result::Result<(), String> {
+            if !self.contains_ram(address, data.len()) {
+                return Err("address is outside instruction RAM".into());
+            }
+            let start = address as usize;
+            data.copy_from_slice(&self.0[start..start + data.len()]);
+            Ok(())
+        }
+    }
+
+    const DEVICE: u64 = 0x8000;
+    const FLAGS: u64 = 0x8d7;
+    const RAX: u64 = 0x0044_3355_1122_8899;
+    const RDX: u64 = 0x1234_5678_ffff_ffff;
+    let planner = mmio::Context {
+        registers: [RAX, 0, RDX, 0, 0, 0, 0, DEVICE, 0, 0, 0, 0, 0, 0, 0, 0],
+        segments: [0; 6],
+        code_bits: 32,
+        rip: 0,
+        rflags: FLAGS,
+        paging: Paging {
+            cr0: 1,
+            cr3: 0,
+            cr4: 0,
+            efer: 0,
+            pdpte: [0; 4],
+            physical_bits: 48,
+        },
+        bit_count: mmio::BitCountDecoding::default(),
+    };
+    let exit = mmio::ExitRecord {
+        qualification: 0x181,
+        linear: DEVICE,
+        physical: DEVICE,
+        vectoring_information: 0,
+    };
+    let mut mismatches = Vec::new();
+    for (name, bytes, validate_factor) in [
+        ("ADD", &[0x03, 0x07][..], false),
+        ("MUL", &[0xf7, 0x27][..], true),
+        ("MULX", &[0xc4, 0xe2, 0x73, 0xf6, 0x07][..], true),
+        ("CMP", &[0x3b, 0x07][..], false),
+    ] {
+        let plan = mmio::prepare(&planner, &mut Code(bytes), exit).unwrap();
+        let mmio::Action::AluRead(input) = plan.action else {
+            panic!("{name}: expected a pending ALU read");
+        };
+        let mut before = context();
+        before.mmio_input.begin_alu_read(input).unwrap();
+        before.request = Some(Packet::Read {
+            address: DEVICE,
+            size: 4,
+        });
+        for (id, value) in [
+            (V::VMCS_GUEST_CR0, 1),
+            (V::VMCS_GUEST_CS_ACCESS_RIGHTS, 0x409b),
+        ] {
+            before
+                .vmcs
+                .iter_mut()
+                .find(|field| field.id == id as u32)
+                .unwrap()
+                .value = value;
+        }
+        for (reg, value) in [
+            (R::HV_X86_RAX, RAX),
+            (R::HV_X86_RDX, RDX),
+            (R::HV_X86_RDI, DEVICE),
+            (R::HV_X86_RFLAGS, FLAGS),
+        ] {
+            before
+                .registers
+                .iter_mut()
+                .find(|field| field.id == reg as u32)
+                .unwrap()
+                .value = value;
+        }
+        refresh(&mut before);
+        let original = before.encode().unwrap();
+        assert_eq!(
+            Context::decode(&original).unwrap().encode().unwrap(),
+            original
+        );
+
+        for (reg, rejected) in [
+            (R::HV_X86_RFLAGS, true),
+            (R::HV_X86_RAX, name != "CMP"),
+            (R::HV_X86_RDX, validate_factor),
+            (R::HV_X86_RBX, false),
+        ] {
+            let mut changed = before.clone();
+            changed
+                .registers
+                .iter_mut()
+                .find(|field| field.id == reg as u32)
+                .unwrap()
+                .value ^= 1 << 6;
+            refresh(&mut changed);
+            let mut bytes = CPU_TAG.to_vec();
+            bytes.extend(crate::codec::serialize_limited(&changed, CPU_LIMIT).unwrap());
+            let captured_rejects = changed.encode().is_err();
+            let decoding_rejects = Context::decode(&bytes).is_err();
+            if (captured_rejects, decoding_rejects) != (rejected, rejected) {
+                mismatches.push((name, reg as u32, captured_rejects, decoding_rejects));
+            }
+        }
+        let mut failed = before.clone();
+        failed
+            .mmio_input
+            .hold_failure(&[0; 4], "native register setter failed".into());
+        failed
+            .registers
+            .iter_mut()
+            .find(|reg| reg.id == R::HV_X86_RAX as u32)
+            .unwrap()
+            .value ^= 1;
+        refresh(&mut failed);
+        let bytes = failed.encode().unwrap();
+        let decoded = Context::decode(&bytes).unwrap();
+        assert_eq!(
+            decoded.mmio_input.failure(),
+            Some("native register setter failed")
+        );
+        assert!(decoded.mmio_input.ready().is_err());
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}

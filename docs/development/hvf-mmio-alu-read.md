@@ -523,3 +523,27 @@ inputs. The observation stream SHA-256 is
 `b54243dafa63c43029e7c1d5a3d5aee258812e54483d7905a1a49784974ed6f0`.
 Bare-metal Intel macOS validation remains open.
 [Hosted Intel HVF BMI2 profile](https://github.com/HexRaysSA/rax/actions/runs/46220400193)
+
+### CPU state for pending integer ALU reads
+
+A resumable native Intel checkpoint binds a pending register or flag-only
+integer ALU read to the stopped CPU's RFLAGS and the original destination
+register, when the operation has one. The implicit multiply forms check
+their recorded RDX state. MULX also checks the saved EDX or RDX factor and
+the mode and register ranges in which its saved operation is valid. These
+checks apply to supported legacy checkpoint tags and the current format.
+A terminal I/O record may contain a partially applied SDK write. Its
+retained reply and failure continue to block further retirement.
+
+The baseline admitted nine disagreements between the saved CPU and a
+pending ADD, MUL, MULX or CMP. The fixture derives each pending operation
+from real instruction metadata and independently encodes each changed CPU
+record. The portable format suite passed 23 tests. Under
+Rosetta, the Intel SDK owner model and MMIO integration suites passed
+110 and 210 tests respectively.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| A pending decode captures the stopped CPU's destination value and flags. | Change a register bank and the matching public CPU projection together. Require capture and file decode to reject a disagreement with the operation. Preserve the matching control and unrelated registers. | High |
+| RDX is an input to the pending multiply and supplies retained bits where the instruction requires them. | Mutate saved RDX for MUL and MULX. Require rejection while the ADD and CMP controls remain admissible. | High |
+| A completion failure is terminal even when the saved register state has changed. | Retain a reply and failure, alter a destination and round-trip the record. Require the failure to stay visible and the CPU to remain unable to complete the request. | High |

@@ -201435,6 +201435,17 @@
       "full_goal_complete": false,
       "hosted_run": "https://github.com/HexRaysSA/rax/actions/runs/46220400193",
       "hosted_commit": "f429d1b5b9238a02b43612a1922c918201175aff"
+    },
+    {
+      "id": "hvf-pending-alu-cpu-state-2026-11-29",
+      "findings": [
+        "C-HVF",
+        "C-STATE"
+      ],
+      "status": "qualified_model_pending_intel_runtime_recheck",
+      "scope": "Pending scalar integer ALU input agrees with the saved CPU before restore. Nine baseline disagreements reproduced. The portable native format suite passed 23 tests. The x86-64 SDK model and MMIO suites passed 110 and 210 tests.",
+      "qualification": "docs/development/hvf-mmio-alu-read.md#cpu-state-for-pending-integer-alu-reads",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

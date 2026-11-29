@@ -617,6 +617,18 @@ impl Context {
         let regs = &self.public.regs;
         let sregs = &self.public.sregs;
         let code = mmio::code_width(sregs.efer, sregs.cs.l, sregs.cs.db);
+        let registers = [
+            regs.rax, regs.rcx, regs.rdx, regs.rbx, regs.rsp, regs.rbp, regs.rsi, regs.rdi,
+            regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15,
+        ];
+        if !self.mmio_input.scalar_frontier_matches(
+            &registers,
+            regs.rflags,
+            code,
+            sregs.cr0 & 1 != 0,
+        ) {
+            return Err(invalid("native MMIO ALU read differs from its saved CPU boundary"));
+        }
         if let Some(load) = self.mmio_input.string_load() {
             if !self.mmio_debug_complete
                 || (load.size == 8 && code != 64)

@@ -1203,6 +1203,21 @@ impl InputState {
             Pending::X87Control { .. } => (X87_WORD_BYTES, None),
         })
     }
+    pub(crate) fn scalar_frontier_matches(
+        &self,
+        registers: &[u64; 16],
+        rflags: u64,
+        code: u32,
+        protected_mode: bool,
+    ) -> bool {
+        match &self.pending {
+            Some(Pending::AluRead(input)) if !input.is_string_scan() && self.failure.is_none() => {
+                input.matches_scalar_frontier(registers, rflags, code, protected_mode)
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn validate_checkpoint(&self) -> Result<(), String> {
         if self
             .failure
