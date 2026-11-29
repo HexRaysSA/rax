@@ -5,6 +5,7 @@
 enum {
     PIN_CONTROLS = 0x4000, ENTRY_EVENT = 0x4016, EXIT_QUAL = 0x6400,
     IDT_BASE = 0x6818, IDT_LIMIT = 0x4812, INTERRUPTIBILITY = 0x4824,
+    GUEST_ACTIVITY = 0x4826, EXIT_HLT = 12,
     IDT_VECTORING_INFO = 0x4408, EXIT_GUEST_PHYSICAL = 0x2400,
     IDT = 0xc000, HANDLER = 0xb000, IRQ_VECTOR = 0x40,
     IDT_PAGE_SIZE = 0x1000, EXIT_EPT_VIOLATION = 48,
@@ -15,11 +16,12 @@ enum {
 
 enum event {
     NONE, IRQ, NMI, NMI_WITH_IF, NMI_WITHOUT_VIRTUAL_BLOCKING, IRQ_VECTORING, CR0_NE,
-    CR0_NE_X87,
+    CR0_NE_X87, NMI_ACTIVE_PORT, NMI_ACTIVE_IRET, NMI_HALTED_PORT, NMI_HALTED_IRET,
 };
 static const char *const names[] = {
     "none", "irq", "nmi", "nmi-with-if", "nmi-without-virtual-blocking", "irq-vectoring",
     "cr0-ne", "cr0-ne-x87",
+    "nmi-active-port", "nmi-active-iret", "nmi-halted-port", "nmi-halted-iret",
 };
 
 /* MOV from CR0; save it in R12; clear NE; MOV to CR0; read into R13;
@@ -228,6 +230,8 @@ int main(int argc, char **argv)
     size_t event = 0;
     while (event < count && strcmp(argv[1], names[event]) != 0) event++;
     if (event == count) return 2;
+    const bool halted_entry = event == NMI_HALTED_PORT || event == NMI_HALTED_IRET;
+    const bool handler_without_port = event == NMI_ACTIVE_IRET || event == NMI_HALTED_IRET;
 
     int preflight = availability_main();
     if (preflight != 0) return preflight;
@@ -247,6 +251,11 @@ int main(int argc, char **argv)
         memcpy(guest + CR0_CLEAR_BYTES, x87_guest, sizeof(x87_guest));
     }
     memcpy(memory + HANDLER, handler, sizeof(handler));
+    if (handler_without_port) {
+        // Keep INC R11 and IRETQ adjacent. Observe the visit at the guest HLT.
+        memcpy(memory + HANDLER + 3, handler + 5, 2);
+    }
+    if (halted_entry) memory[CODE + 13] = 0xf4; // A distinct HLT after IRET.
     publish_gate(memory, 2);
     publish_gate(memory, IRQ_VECTOR);
     check(hv_vm_map(memory, 0, RAM, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC),
@@ -280,7 +289,8 @@ int main(int argc, char **argv)
     }
     field(cpu, PIN_CONTROLS, pins);
     const uint64_t initial_flags =
-        event == IRQ || event == NMI_WITH_IF || event == IRQ_VECTORING ? 0x202 : 2;
+        event == IRQ || event == NMI_WITH_IF || event == IRQ_VECTORING ||
+        event >= NMI_ACTIVE_PORT ? 0x202 : 2;
     reg(cpu, HV_X86_RFLAGS, initial_flags);
     reg(cpu, HV_X86_R11, 0);
     mach_timebase_info_data_t timebase;
@@ -303,6 +313,19 @@ int main(int argc, char **argv)
         return result;
     }
 
+    uint64_t continuation_pc = CODE + 12;
+    if (halted_entry) {
+        const uint64_t first_hlt = enter(cpu, slice);
+        if (first_hlt != EXIT_HLT || read_reg(cpu, HV_X86_RIP) != continuation_pc ||
+            read_reg(cpu, HV_X86_R10) != MARKER || read_reg(cpu, HV_X86_R11) != 0) {
+            fprintf(stderr, "baseline halt missing before NMI: exit=%#" PRIx64 "\n", first_hlt);
+            return 1;
+        }
+        reg(cpu, HV_X86_RIP, ++continuation_pc);
+        field(cpu, GUEST_ACTIVITY, 1);
+    }
+    const uint64_t prior_activity = read_field(cpu, GUEST_ACTIVITY);
+    const uint64_t prior_rsp = read_reg(cpu, HV_X86_RSP);
     uint64_t entry_event = 0;
     if (event == IRQ) entry_event = UINT64_C(0x80000000) | IRQ_VECTOR;
     if (event >= NMI) entry_event = UINT64_C(0x80000202);
@@ -316,24 +339,29 @@ int main(int argc, char **argv)
     bool entered_handler = port_exit(cpu, reason, HANDLER_PORT) &&
         read_reg(cpu, HV_X86_RIP) == HANDLER + 3 && visits == 1;
     uint64_t final_reason = reason;
-    if (entered_handler) {
+    if (handler_without_port) {
+        entered_handler = reason == EXIT_HLT && visits == 1;
+    } else if (entered_handler) {
         field(cpu, ENTRY_EVENT, 0);
         reg(cpu, HV_X86_RIP, HANDLER + 5);
         final_reason = enter(cpu, slice);
     }
-    bool continuation = final_reason == 12 && read_reg(cpu, HV_X86_RIP) == CODE + 12 &&
-        read_reg(cpu, HV_X86_R10) == MARKER && read_reg(cpu, HV_X86_RFLAGS) == initial_flags;
+    bool continuation = final_reason == EXIT_HLT && read_reg(cpu, HV_X86_RIP) == continuation_pc &&
+        read_reg(cpu, HV_X86_R10) == MARKER && read_reg(cpu, HV_X86_RFLAGS) == initial_flags &&
+        read_reg(cpu, HV_X86_RSP) == prior_rsp;
     printf("{\"event\":\"%s\",\"pin_controls\":%" PRIu64 ",\"pin_capability\":%" PRIu64
            ",\"staged_event\":%" PRIu64 ",\"prior_shadow\":%" PRIu64
+           ",\"prior_activity\":%" PRIu64 ",\"handler_uses_port\":%s"
            ",\"exit_reason\":%" PRIu64 ",\"exit_qualification\":%" PRIu64
            ",\"handler_shadow\":%" PRIu64 ",\"handler_visits\":%" PRIu64
            ",\"handler_reached\":%s,\"continuation\":%s,\"final_state\":",
-           names[event], pins, caps, staged, shadow, reason, qualification, handler_shadow, visits,
+           names[event], pins, caps, staged, shadow, prior_activity,
+           handler_without_port ? "false" : "true", reason, qualification, handler_shadow, visits,
            entered_handler ? "true" : "false", continuation ? "true" : "false");
     snapshot(cpu);
     puts("}");
     destroy(cpu, memory);
-    if (staged != entry_event || shadow != 0) return 1;
+    if (staged != entry_event || shadow != 0 || prior_activity != (uint64_t)halted_entry) return 1;
     if (event == NONE) return continuation && visits == 0 ? 0 : 1;
     if (event == IRQ) return continuation && entered_handler ? 0 : 1;
     /* A negative NMI observation is also evidence if the controls passed. */

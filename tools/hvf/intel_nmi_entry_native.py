@@ -20,6 +20,8 @@ def main():
                          help="run the interrupted external interrupt control")
     control.add_argument("--cr0-ne", action="store_true",
                          help="observe the CR0.NE read shadow and a pending x87 exception")
+    control.add_argument("--nmi-entry-boundaries", action="store_true",
+                         help="compare active and halted NMI entry with and without a handler port exit")
     args = parser.parse_args()
     args.output.mkdir()
     source = Path(__file__).resolve().with_suffix(".c")
@@ -46,12 +48,15 @@ def main():
             executable = probe.read_bytes()
             result["executable_sha256"] = sha256(executable).hexdigest()
             if not args.compile_only:
-                if args.irq_vectoring or args.cr0_ne:
+                if args.irq_vectoring or args.cr0_ne or args.nmi_entry_boundaries:
                     (args.output / "signed-probe").write_bytes(executable)
                 if args.irq_vectoring:
                     events = ("irq-vectoring",)
                 elif args.cr0_ne:
                     events = ("cr0-ne", "cr0-ne-x87")
+                elif args.nmi_entry_boundaries:
+                    events = ("none", "irq", "nmi-active-port", "nmi-active-iret",
+                              "nmi-halted-port", "nmi-halted-iret")
                 else:
                     events = ("none", "irq", "nmi", "nmi-with-if", "nmi-without-virtual-blocking")
                 for event in events:

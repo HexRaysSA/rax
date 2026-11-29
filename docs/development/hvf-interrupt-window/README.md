@@ -260,6 +260,27 @@ bare-metal behavior remain unknown.
 - Tested SDK probe revision `9df2e9c5990415f5ceb0de7ed4c4b07bc3354adf`
 - Runtime artifact `14632670471`, SHA-256 `83de7c43dde09996458b492fb503391f6c3f8aa098217acd708b8617a2f39df5`
 
+### Active and halted NMI entry
+
+The [hosted port cases](../hvf-mmio-xmm.md#hosted-intel-stopped-input-qualification)
+delivered NMIs after a guest HLT and ran the handler through IRETQ without a
+host exit in the handler. The earlier SDK cases injected into an active
+guest whose handler would exit on OUT before IRETQ. The
+`nmi_entry_boundaries` workflow input varies those two conditions independently
+with IF set. It uses the same SDK-only consumer and a fresh VM for every
+case. Empty-event and IRQ controls establish the initial state and the
+control path that resumes after a port exit inside the handler.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The guest's activity can account for the different results. | Compare activity 0 and 1 with the same handler. The halted cases must execute HLT before injection and record the HLT-state field. | High |
+| The OUT in the handler can account for the different results. | Vary OUT without changing the entry activity. Check that an admitted NMI increments the visit register once and that IRETQ preserves the stack and flags before the next HLT. | High |
+
+An NMI is permitted when VM entry loads the HLT activity state. A rejected
+entry is recorded as a diagnostic outcome. The local x86-64 cross-build
+passed strict signature verification. It performed no guest entry.
+[Intel SDM Volume 3C, §§28.3.1.5 and 28.6](https://cdrdv2-public.intel.com/835758/325384-sdm-vol-3abcd.pdf)
+
 ### SDK interrupted external interrupt control
 
 The `irq_vectoring` workflow input runs the signed SDK-only control in
