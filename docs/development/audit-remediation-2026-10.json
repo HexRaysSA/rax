@@ -201926,6 +201926,29 @@
       "checkpoint_archive_sha256": "e51fb07138b07533f1995579bb8aeb95275fec6ddea687ec69094e7740240a29",
       "checkpoint_timer_wake_log_sha256": "35cf00cf14fb6ceca483f2237fdde3510392607d28bd8a1ad0291d347fde2989",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-f16c-mmio-2026-11-29",
+      "findings": [
+        "C-HVF",
+        "C-STATE"
+      ],
+      "status": "qualified_hosted_intel_full_findings_open",
+      "scope": "Intel HVF supports 8 B and 16 B F16C MMIO loads and stores with the corresponding XMM or YMM state, rounding, MXCSR, precise exception delivery and saved device transactions. The preceding planner rejected the packed operands. The portable MMIO, VM-exit and event-injection suites passed 250 tests. The conversion filter passed 16 tests and 20 focused SDK model cases passed. Hosted Intel matched all 20 guest RAM references, including eight reconstructed-owner cases and twelve isolated invalid-operation cases. The SDK model explicitly exercised intercepted stores with unmasked invalid. The hosted probe checks the resulting guest fault and destination regardless of whether hardware first exits for MMIO. Mixed unmasked exceptions, physical Intel macOS, and the remaining MMIO, interrupt, and checkpoint requirements remain open.",
+      "qualification": "docs/development/hvf-mmio-xmm.md#vex-f16c-packed-conversions",
+      "source": "75ecc7ab6034cc08c61c6aef4feef3e60282c33b",
+      "portable_tests_passed": 250,
+      "conversion_filter_tests_passed": 16,
+      "sdk_model_focused_tests_passed": 20,
+      "portable_log_sha256": "1840c75449137eb404a216d69766c6f8a9d27cae5c5ce509c68e1f707a4e2b49",
+      "sdk_model_focused_log_sha256": "ec18ca1f75108f9aea00ce4345a94b6847b00853e204af9e0bd0b95c39eb17df",
+      "workflow_run": "46281695681",
+      "hosted_cases_passed": 20,
+      "execution_artifact_id": 15318547408,
+      "hosted_observations_sha256": "958e8d979761d8bb027f3dea878aaae8b1911cd348be417d6df9786fbf2e785b",
+      "build_archive_sha256": "c5903f4137d1af5bcf118e765dfe39e3594387dafcc388bc9546966c10b26b31",
+      "execution_archive_sha256": "e7a79caf513ee9d3497c4fe0db1142079a5750c18cfc295d9512c1c0beddd5f6",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

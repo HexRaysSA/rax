@@ -2515,3 +2515,62 @@ signature, executable hash and hypervisor entitlement. The observation
 stream SHA-256 is
 `6f2b0c99a07fe4cbd3dcb1f4a7d2f62eb00ca2a6c07bebe6692759e87c0c3c2e`.
 Physical Intel validation remains open.
+
+### VEX F16C packed conversions
+
+| Memory form | Device transfer | Architectural effect |
+| --- | ---: | --- |
+| `VCVTPH2PS xmm, m64` | Read 8 B | Widen four binary16 elements and clear the destination upper YMM half. |
+| `VCVTPH2PS ymm, m128` | Read 16 B | Widen eight binary16 elements. |
+| `VCVTPS2PH m64, xmm, imm8` | Write 8 B | Narrow four binary32 elements. |
+| `VCVTPS2PH m128, ymm, imm8` | Write 16 B | Narrow eight binary32 elements. |
+
+The pending read record retains the destination, MXCSR, exception delivery
+control and guest data-breakpoint causes. A successful reply publishes the
+destination and MXCSR through one XSAVE update. The pending write record
+retains the converted bytes and the MXCSR flags to accrue when the device
+acknowledges the write. Restore checks the write against the recorded vector
+source and rounding control. A successful completion retires once. An unmasked
+exception queues the guest fault at the instruction RIP and suppresses destination
+publication. Each conversion pass processes n = 4 or 8 lanes in O(n) time.
+Scratch data is bounded by a 32 B vector and a 16 B device operand.
+
+Some Intel models can update MXCSR before a store VM exit. The pending
+record preserves the SDK's captured MXCSR and merges accrued flags
+idempotently at completion.
+[Intel Core 11th generation erratum TGL037](https://edc.intel.com/output/DownloadPdfDocument?id=7228)
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The decoded memory range covers the entire packed operand. | Exercise both widths with unaligned addresses and adjacent RAM canaries, reverse the EPT direction and change reserved VEX fields. | High |
+| MXCSR and AVX controls apply at the stopped guest boundary. | Compare the vector, store bytes and MXCSR against the identical Intel RAM instruction with signaling NaNs, subnormals and a rounding tie. Check the fault frame and retained destination for unmasked invalid. | High |
+| Reconstructing an owner preserves a pending conversion. | Capture requests on both sides, destroy the VM and vCPU owners, restore the record and complete once. Check the stopped RIP and compare the full modeled FP image. | High |
+
+The predecessor rejected the F16C memory form in the MMIO metadata decoder.
+The portable suites passed 216 MMIO, 15 VM-exit and 19 event-injection tests.
+The conversion filter passed 16 tests, including 10 direct and direct-to-SMIR
+F16C regressions. The Intel model passed 20 focused MMIO tests across two new
+F16C regressions and existing continuation, debug and migration cases.
+
+Intel defines the memory widths, VEX encoding and Type 11 exception conditions
+in the instruction entries and the instruction-format chapter.
+[Intel SDM Vol. 2A, Table 2-26](https://cdrdv2-public.intel.com/843847/253666-sdm-vol-2a-dec-24.pdf)
+[Intel SDM Vol. 2C, VCVTPH2PS and VCVTPS2PH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf)
+
+#### Hosted Intel F16C qualification
+
+The signed consumer at `75ecc7ab6034cc08c61c6aef4feef3e60282c33b`
+passed all 20 cases on nested Intel macOS 15.7.9 (24G830, SDK 15.5).
+Each case compared the intercepted operand with the same instruction
+executed against guest RAM. Eight cases reconstructed the VM and vCPU
+while the transfer was pending. Twelve exercised isolated unmasked
+invalid operation and compared the selected fault, saved RIP, MXCSR and
+destination state. The narrow form also exercised a rounding tie under
+MXCSR round-toward-positive-infinity. Bare-metal Intel macOS and mixed
+unmasked exception classes remain unverified.
+[Hosted Intel run 46281695681](https://github.com/HexRaysSA/rax/actions/runs/46281695681)
+
+Both archive digests, the x86-64 signed consumer and its hypervisor
+entitlement matched. Verification matched 5,021 engine and 40 consumer
+source hashes against Git. Execution artifact 15318547408 has SHA-256
+`e7a79caf513ee9d3497c4fe0db1142079a5750c18cfc295d9512c1c0beddd5f6`.
