@@ -311,6 +311,94 @@ fn f16c_pending_io_restores_and_retires_with_the_saved_fp_state() {
 }
 
 #[test]
+fn packed_i32_pending_input_rebinds_xsave_and_precise_fault_delivery() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let input = [
+        0x3fc0_0000u32,
+        0xbfc0_0000,
+        0x7fc0_0000,
+        1,
+        0x4eff_ffff,
+        0xcf00_0000,
+        0x4f00_0000,
+        0x4040_0000,
+    ]
+    .map(u32::to_le_bytes)
+    .concat();
+    let result = [1i32, -2, i32::MIN, 0, 2_147_483_520, i32::MIN, i32::MIN, 3]
+        .map(i32::to_le_bytes)
+        .concat();
+    for (form, code, width) in [
+        (0, [0x66, 0x0f, 0x5b, 0x03], 16),
+        (1, [0xc5, 0xf9, 0x5b, 0x03], 16),
+        (2, [0xc5, 0xfd, 0x5b, 0x03], 32),
+    ] {
+        for (controls, fault, status) in [(0x3f80u32, 0u64, 0x21), (0x0f00, 19, 1)] {
+            let (vm, _memory, mut cpu) = seeded(&code, 0x181, false);
+            let mut expected = {
+                let mut sdk = SDK.lock().unwrap();
+                let native = sdk.cpus.values_mut().next().unwrap();
+                let cr4 = 0x20 | (1 << 9) | (1 << 10) | (1 << 18);
+                native.registers.insert(40, cr4);
+                native.vmcs.insert(0x6804, cr4);
+                native.registers.insert(50, 7);
+                native.fpstate[512] |= 7;
+                native.fpstate[24..28].copy_from_slice(&controls.to_le_bytes());
+                native.fpstate[160..176].fill(0xa5);
+                native.fpstate[576..592].fill(0x5a);
+                native.fpstate.clone()
+            };
+            let check_exit = |exit| {
+                assert!(
+                    matches!(exit,
+                        VcpuExit::MmioRead { addr: 0xfee0_0000, size } if size == width
+                    ),
+                    "{exit:?}"
+                )
+            };
+            check_exit(cpu.run().unwrap());
+            let boundary = vm.checkpoint_boundary().unwrap();
+            let (saved, private) = cpu.capture_checkpoint_record(&boundary, None).unwrap();
+            assert_eq!(saved.state.pc(), 0x100);
+            drop(boundary);
+            drop(cpu);
+            drop(vm);
+
+            let (_vm, _memory, mut cpu) = seeded(&[0xf4], 0x181, false);
+            cpu.restore_checkpoint_context(&saved.state, &saved.emulator, private.as_ref())
+                .unwrap();
+            let before = entries();
+            check_exit(cpu.run().unwrap());
+            assert_eq!(entries(), before);
+            cpu.complete_io_in(&input[..usize::from(width)]);
+            cpu.io_completion_result().unwrap();
+
+            expected[24..28].copy_from_slice(&(controls | status).to_le_bytes());
+            if fault == 0 {
+                expected[160..176].copy_from_slice(&result[..16]);
+                match form {
+                    1 => expected[576..592].fill(0),
+                    2 => expected[576..592].copy_from_slice(&result[16..]),
+                    _ => (),
+                }
+            }
+            let sdk = SDK.lock().unwrap();
+            let native = sdk.cpus.values().next().unwrap();
+            assert_eq!(native.fpstate, expected);
+            if fault == 0 {
+                assert_eq!(native.registers[&0], 0x104);
+            } else {
+                assert_eq!(native.registers[&0], 0x100);
+                assert_eq!(native.vmcs[&0x4016], (1 << 31) | 0x300 | fault);
+                assert_eq!(native.vmcs.get(&0x6822).copied().unwrap_or(0), 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn f16c_fault_does_not_publish_device_output_or_retire() {
     let _serial = SERIAL
         .lock()

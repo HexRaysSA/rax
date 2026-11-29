@@ -956,18 +956,20 @@ impl HvfCore {
         }
     }
 
-    fn write_f16c_state(
-        &self,
-        vector: Option<(mmio::f16c::Vector, [u8; 32])>,
-        mxcsr: u32,
-    ) -> Result<()> {
+    fn write_simd_fp_state(&self, vector: Option<mmio::SimdFpWrite>, mxcsr: u32) -> Result<()> {
+        use mmio::vector_logic::Encoding;
         let layout = &self.native_profile()?.xsave;
         let image = intel_fp::read(self.vcpu_id, layout)?;
-        let image = if let Some((vector, value)) = vector {
-            if vector.wide {
-                layout.overlay_ymm(&image, vector.index, value)?
+        let image = if let Some(vector) = vector {
+            if vector.encoding == Encoding::Vex256 {
+                layout.overlay_ymm(&image, vector.index, vector.value)?
             } else {
-                layout.overlay_xmm(&image, vector.index, value[..16].try_into().unwrap(), true)?
+                layout.overlay_xmm(
+                    &image,
+                    vector.index,
+                    vector.value[..16].try_into().unwrap(),
+                    vector.encoding == Encoding::Vex128,
+                )?
             }
         } else {
             image
@@ -976,10 +978,10 @@ impl HvfCore {
         intel_fp::write(self.vcpu_id, layout, &image)
     }
 
-    fn inject_f16c_fault(&self, vector: u8) -> Result<()> {
+    fn inject_simd_fp_fault(&self, vector: u8) -> Result<()> {
         if !event_injection::inject_fault_without_error(&mut self.event_access(), vector)? {
             return Err(Error::Emulator(
-                "VM-entry slot is occupied during MMIO F16C fault".into(),
+                "VM-entry slot is occupied during an MMIO SIMD floating-point fault".into(),
             ));
         }
         Ok(())
@@ -1317,31 +1319,23 @@ impl run_loop::ExitHandler for HvfCore {
                 return Err(Error::Emulator(error.into()));
             }
         }
-        if let mmio::Action::MxcsrRead { vex } | mmio::Action::MxcsrWrite { vex } = &plan.action {
+        let fp_encoding = match &plan.action {
+            mmio::Action::MxcsrRead { vex } | mmio::Action::MxcsrWrite { vex } => Some(*vex),
+            mmio::Action::F16cRead(_) | mmio::Action::F16cWrite(_) => Some(true),
+            mmio::Action::PackedI32(target) => Some(target.encoding.needs_avx()),
+            _ => None,
+        };
+        let osxmmexcpt = if let Some(vex) = fp_encoding {
             let cr0 = vmcs_read(self.vcpu_id, hv_vmx_vmcs_field_t::VMCS_GUEST_CR0)?;
             let cr4 = vmcs_read(self.vcpu_id, hv_vmx_vmcs_field_t::VMCS_GUEST_CR4)?;
             let xcr0 = read_register(self.vcpu_id, hv_x86_reg_t::HV_X86_XCR0)?;
             let flags = read_register(self.vcpu_id, hv_x86_reg_t::HV_X86_RFLAGS)?;
-            if !mmio::mxcsr_enabled(*vex, cr0, cr4, xcr0, flags) {
+            if !mmio::mxcsr_enabled(vex, cr0, cr4, xcr0, flags) {
                 return Err(Error::Emulator(
-                    "HVF MXCSR MMIO requires enabled guest FP state".into(),
+                    "HVF SIMD floating-point MMIO requires enabled guest FP state".into(),
                 ));
             }
-        }
-        let f16c_controls = if matches!(
-            plan.action,
-            mmio::Action::F16cRead(_) | mmio::Action::F16cWrite(_)
-        ) {
-            let cr0 = vmcs_read(self.vcpu_id, hv_vmx_vmcs_field_t::VMCS_GUEST_CR0)?;
-            let cr4 = vmcs_read(self.vcpu_id, hv_vmx_vmcs_field_t::VMCS_GUEST_CR4)?;
-            let xcr0 = read_register(self.vcpu_id, hv_x86_reg_t::HV_X86_XCR0)?;
-            let flags = read_register(self.vcpu_id, hv_x86_reg_t::HV_X86_RFLAGS)?;
-            if !mmio::mxcsr_enabled(true, cr0, cr4, xcr0, flags) {
-                return Err(Error::Emulator(
-                    "HVF F16C MMIO requires enabled guest FP state".into(),
-                ));
-            }
-            mmio::f16c::osxmmexcpt(cr4)
+            mmio::osxmmexcpt(cr4)
         } else {
             false
         };
@@ -1437,7 +1431,7 @@ impl run_loop::ExitHandler for HvfCore {
                         target,
                         length: plan.length,
                         mxcsr: layout.read_mxcsr(&image)?,
-                        osxmmexcpt: f16c_controls,
+                        osxmmexcpt,
                         data_causes: std::mem::take(&mut data_causes),
                     })
                     .map_err(Error::Emulator)?;
@@ -1455,9 +1449,9 @@ impl run_loop::ExitHandler for HvfCore {
                     |i| layout.read_ymm(&image, i),
                 )?;
                 let (data, status) = store.convert(&vector, mxcsr);
-                if let Some(fault) = mmio::f16c::exception(status, mxcsr, f16c_controls) {
-                    self.write_f16c_state(None, mxcsr | status)
-                        .and_then(|()| self.inject_f16c_fault(fault))
+                if let Some(fault) = mmio::simd_fp_fault(status, mxcsr, osxmmexcpt) {
+                    self.write_simd_fp_state(None, mxcsr | status)
+                        .and_then(|()| self.inject_simd_fp_fault(fault))
                         .map_err(|error| {
                             Error::Emulator(self.priority.poison(error.to_string()))
                         })?;
@@ -1472,6 +1466,23 @@ impl run_loop::ExitHandler for HvfCore {
                     },
                     plan.length,
                 )
+            }
+            mmio::Action::PackedI32(target) => {
+                let layout = &self.native_profile()?.xsave;
+                let image = intel_fp::read(self.vcpu_id, layout)?;
+                self.mmio_input
+                    .begin_packed_i32(mmio::packed_i32::Input {
+                        target,
+                        length: plan.length,
+                        mxcsr: layout.read_mxcsr(&image)?,
+                        osxmmexcpt,
+                        data_causes: std::mem::take(&mut data_causes),
+                    })
+                    .map_err(Error::Emulator)?;
+                Ok(VcpuExit::MmioRead {
+                    addr: plan.physical,
+                    size: target.encoding.size(),
+                })
             }
             mmio::Action::Write(data) => self.begin_mmio_write(plan.physical, plan.length, data),
             mmio::Action::StringLoad(input) => {
@@ -1935,18 +1946,18 @@ impl HvfCore {
                     };
                     write().map_err(|error| error.to_string())
                 }
-                fn write_f16c(
+                fn write_simd_fp(
                     &mut self,
-                    vector: Option<(mmio::f16c::Vector, [u8; 32])>,
+                    vector: Option<mmio::SimdFpWrite>,
                     mxcsr: u32,
                 ) -> std::result::Result<(), String> {
                     self.vcpu
-                        .write_f16c_state(vector, mxcsr)
+                        .write_simd_fp_state(vector, mxcsr)
                         .map_err(|error| error.to_string())
                 }
-                fn inject_f16c_fault(&mut self, vector: u8) -> std::result::Result<(), String> {
+                fn inject_simd_fp_fault(&mut self, vector: u8) -> std::result::Result<(), String> {
                     self.vcpu
-                        .inject_f16c_fault(vector)
+                        .inject_simd_fp_fault(vector)
                         .map_err(|error| error.to_string())
                 }
                 fn inject_general_protection(&mut self) -> std::result::Result<(), String> {

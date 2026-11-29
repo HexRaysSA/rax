@@ -68,6 +68,8 @@ mod mulx;
 mod mxcsr;
 #[path = "intel_nmi_window.rs"]
 mod nmi_window;
+#[path = "intel_mmio_packed_i32.rs"]
+mod packed_i32;
 #[path = "intel_mmio_popcnt.rs"]
 mod popcnt;
 #[path = "intel_mmio_string.rs"]
@@ -1920,6 +1922,12 @@ fn main() {
         let output =
             std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
         f16c::run(&output);
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--packed-i32")) {
+        let output =
+            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
+        packed_i32::run(&output);
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--movbe")) {

@@ -2574,3 +2574,49 @@ Both archive digests, the x86-64 signed consumer and its hypervisor
 entitlement matched. Verification matched 5,021 engine and 40 consumer
 source hashes against Git. Execution artifact 15318547408 has SHA-256
 `e7a79caf513ee9d3497c4fe0db1142079a5750c18cfc295d9512c1c0beddd5f6`.
+
+### Packed binary32 to signed dword conversions
+
+| Encoding | Memory read | Destination on successful completion |
+| --- | ---: | --- |
+| `CVTPS2DQ`, `CVTTPS2DQ` (SSE2) | 16 B | Four dwords in XMM. Preserve the upper vector lanes. |
+| `VCVTPS2DQ`, `VCVTTPS2DQ` (VEX.128) | 16 B | Four dwords in XMM. Clear the upper vector lanes. |
+| `VCVTPS2DQ`, `VCVTTPS2DQ` (VEX.256) | 32 B | Eight dwords in YMM. Clear the upper vector lanes above YMM. |
+
+The planner checks the translated memory address and exit direction. The
+SSE2 forms require 16 B alignment. VEX accepts unaligned sources, ignores
+VEX.W, and requires the encoded VEX.vvvv field to be `1111b`. The hardware
+and the native owner both enforce guest FP control admission for the selected
+encoding.
+
+The conversion uses the binary32 encoding directly. The rounding forms use
+MXCSR.RC, and the truncation forms use round toward zero. DAZ substitutes zero
+for a subnormal input. Finite fractional source operands can set Precision.
+NaN, infinity, and out-of-range inputs set Invalid and yield `0x80000000`
+when masked. The valid `-2^31` boundary has the same result bits and sets no
+exception. An unmasked Invalid stops the pack before Precision is detected.
+A delivered fault leaves the destination and RIP unchanged and discards the
+pending data-breakpoint causes. CR4.OSXMMEXCPT selects `#XM` or `#UD`.
+Completion takes O(n) time for n = 4 or 8 lanes and a fixed 32 B result buffer.
+[Intel SDM Vol. 1 §§11.4.1.5, 11.5.3.2–3 and Vol. 2A instruction entries](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+
+The pending input retains the encoding, destination, length, MXCSR,
+exception control, and breakpoint causes. Restore checks those controls
+against the saved CPU image. A fault or completion error can leave accrued
+MXCSR status visible. The record accepts an updated MXCSR only when it
+matches the flags derived from the retained device reply. A terminal
+completion failure remains fenced after restore.
+
+| ID | Assumption and basis | Dependent result | Stress test and falsification probe | Status |
+| --- | --- | --- | --- | --- |
+| A1 | The Intel pre-computation and post-computation phases apply to the packed conversions. | Fault flags and retirement. | Put a quiet NaN and a fractional value in separate lanes. Compare `#XM`/`#UD`, MXCSR, saved RIP, and destination against guest RAM. | Portable checks pass. Hosted hardware comparison pending. |
+| A2 | The captured tuple stays authoritative while device input is outstanding. | Cold continuation and exact width. | Replace the stopped SDK owner and present different instruction bytes at the saved RIP. The pending request must reappear without guest entry. After a failed injection, restore the reply and reject redispatch. | Portable serialization checks pass. |
+| A3 | Guest RAM outputs can distinguish each upper-lane policy. | XSAVE publication. | Seed an upper destination sentinel and compare all 32 B across the three forms. | The masked Rosetta probe matched 32 observations. Hosted hardware comparison pending. |
+
+The predecessor rejected `66 0F 5B 07` before issuing a device request. The
+complete portable MMIO suite passed 220 tests after the change. QEMU 11.1.2
+delivered `#GP` for a misaligned SSE2 RAM operand. It completed unmasked
+conversion cases without a guest SIMD fault on both tested CPU models, so
+those runs supply no unmasked-fault evidence. The `packed-i32` hosted profile
+compares fresh and reconstructed-owner MMIO against the same native guest RAM
+operation. Bare-metal Intel qualification and EVEX MMIO remain open.

@@ -233,6 +233,38 @@ mod tests {
         out
     }
     #[test]
+    fn packed_float_to_dword_reports_independent_vector_and_memory_effects() {
+        for (bytes, name, width) in [
+            ([0x66, 0x0f, 0x5b, 0x07], "cvtps2dq", 128),
+            ([0xf3, 0x0f, 0x5b, 0x07], "cvttps2dq", 128),
+            ([0xc5, 0xf9, 0x5b, 0x07], "vcvtps2dq", 128),
+            ([0xc5, 0xfe, 0x5b, 0x07], "vcvttps2dq", 256),
+        ] {
+            for (mode, address_bits, base) in [
+                (RAX_MODE_16, 16, &b"bx\0"[..]),
+                (RAX_MODE_32, 32, &b"edi\0"[..]),
+                (RAX_MODE_64, 64, &b"rdi\0"[..]),
+            ] {
+                let x = decode(mode, &bytes);
+                assert_eq!(x.decoded.valid, 1);
+                assert_eq!(x.decoded.size, 4);
+                assert_eq!(x.decoded.flow, RAX_FLOW_FALLTHROUGH);
+                assert_eq!(&x.mnemonic[..name.len()], name.as_bytes());
+                assert_ne!(x.flags & RAX_INSTRUCTION_OPERANDS_COMPLETE, 0);
+                assert_eq!(x.operand_count, 2);
+                let [target, source, ..] = x.operands;
+                assert_eq!(target.kind, RAX_OPERAND_REGISTER);
+                assert_eq!(target.width_bits, width);
+                assert_eq!(target.access, RAX_OPERAND_WRITE);
+                assert_eq!(source.kind, RAX_OPERAND_MEMORY);
+                assert_eq!(source.width_bits, width);
+                assert_eq!(source.address_bits, address_bits);
+                assert_eq!(source.access, RAX_OPERAND_READ);
+                assert_eq!(&source.base[..base.len()], base);
+            }
+        }
+    }
+    #[test]
     fn loop_operand_prefix_preserves_code_address_width() {
         for bits in [32, 64] {
             for opcode in 0xe0..=0xe3 {

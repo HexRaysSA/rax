@@ -43,6 +43,8 @@ mod movbe_tests;
 mod movsxd_tests;
 #[path = "hvf_mmio/mxcsr.rs"]
 mod mxcsr_tests;
+#[path = "hvf_mmio/packed_i32.rs"]
+mod packed_i32_tests;
 #[path = "hvf_mmio/packed_string.rs"]
 mod packed_string_tests;
 #[path = "hvf_mmio/rmw.rs"]
@@ -968,6 +970,7 @@ fn compare_guest_records(cases: &[u8], raw: &[u8]) -> (usize, usize) {
             | Action::XmmElementWrite { .. }
             | Action::F16cRead(_)
             | Action::F16cWrite(_)
+            | Action::PackedI32(_)
             | Action::VectorLogic { .. }
             | Action::VectorMaskBlend { .. }
             | Action::VectorBitTest { .. }

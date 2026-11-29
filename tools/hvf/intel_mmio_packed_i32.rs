@@ -1,0 +1,260 @@
+//! Compare SSE2/AVX device conversions and cold continuations against native guest RAM.
+use super::*;
+
+const DATA: u64 = 0xa040;
+const MXCSR: u64 = 0xa080;
+const HANDLER: u64 = 0xb000;
+const IDT: u64 = 0xc000;
+const TRANSFER: u64 = CODE + 3;
+const SENTINEL: u64 = 0x1357_9bdf_2468_ace0;
+
+#[derive(Clone, Copy)]
+struct Profile {
+    controls: u32,
+    fault: u8,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Observation {
+    mxcsr: u32,
+    xmm: [u64; 2],
+    ymm_high: [u64; 2],
+    fault_rip: Option<u64>,
+}
+
+fn observe(
+    transfer: &[u8],
+    size: u8,
+    offset: u64,
+    profile: Profile,
+    device: bool,
+    cold: bool,
+) -> Observation {
+    let code = [&[0x0f, 0xae, 0x16][..], transfer, &[0x0f, 0xae, 0x1e]].concat();
+    let memory = guest_memory(&code);
+    let inputs = [
+        0x3fc0_0000u32,
+        0x7fc0_0001,
+        0xc020_0000,
+        0x0000_0001,
+        0x8000_0001,
+        0xcf00_0000,
+        0x4f00_0000,
+        0x4020_0000,
+    ];
+    let bytes = inputs.map(u32::to_le_bytes).concat();
+    memory
+        .memory()
+        .write_slice(&bytes, GuestAddress(DATA + offset))
+        .unwrap();
+    word(
+        &memory,
+        MXCSR,
+        (SENTINEL & 0xffff_ffff_0000_0000) | u64::from(profile.controls),
+    );
+    for vector in [6, 13, 19] {
+        let handler = HANDLER + vector * 8;
+        word(
+            &memory,
+            IDT + vector * 16,
+            handler | (8 << 16) | (0x8e << 40),
+        );
+        word(&memory, IDT + vector * 16 + 8, 0);
+        memory
+            .memory()
+            .write_slice(&[0x0f, 0xae, 0x1e, 0xf4], GuestAddress(handler))
+            .unwrap();
+    }
+    let (mut vm, mut cpu) = machine(&memory);
+    xmm::enable_guest_avx(&memory, cpu.as_mut());
+    let mut before = state(cpu.as_ref());
+    before.regs.rip = CODE;
+    before.regs.rflags = 2;
+    before.regs.rsi = MXCSR;
+    before.regs.rdi = if device { MMIO } else { DATA } + offset;
+    before.sregs.idt.base = IDT;
+    before.sregs.idt.limit = 20 * 16 - 1;
+    before.sregs.cr4 = (before.sregs.cr4 & !(1 << 10)) | (u64::from(profile.fault != 6) << 10);
+    before.regs.xmm[0] = [SENTINEL, !SENTINEL];
+    before.regs.ymm_high[0] = [!SENTINEL, SENTINEL];
+    cpu.set_state(&CpuState::X86_64(before)).unwrap();
+
+    let mut exit = event(cpu.as_mut());
+    if device && profile.fault != 13 {
+        let check = |exit| {
+            assert!(
+                matches!(exit, VcpuExit::MmioRead { addr, size: width }
+                if addr == MMIO + offset && width == size),
+                "unexpected exit {exit:?}"
+            );
+        };
+        check(exit);
+        if cold {
+            let boundary = vm.checkpoint_boundary().unwrap();
+            let (saved, private) = cpu.capture_checkpoint_record(&boundary, None).unwrap();
+            assert_eq!(saved.state.pc(), TRANSFER);
+            drop(boundary);
+            drop(cpu);
+            drop(vm);
+            (vm, cpu) = machine(&memory);
+            cpu.restore_checkpoint_context(&saved.state, &saved.emulator, private.as_ref())
+                .unwrap();
+            check(event(cpu.as_mut()));
+        }
+        cpu.complete_io_in(&bytes[..usize::from(size)]);
+        cpu.io_completion_result().unwrap();
+        exit = event(cpu.as_mut());
+    }
+    assert!(matches!(exit, VcpuExit::Hlt), "{exit:?}");
+    let after = state(cpu.as_ref());
+    let fault_rip = if profile.fault != 0 {
+        assert_eq!(after.regs.rip, HANDLER + u64::from(profile.fault) * 8 + 4);
+        assert_eq!(after.regs.r10, 0);
+        assert_eq!(after.regs.xmm[0], [SENTINEL, !SENTINEL]);
+        assert_eq!(after.regs.ymm_high[0], [!SENTINEL, SENTINEL]);
+        let error_bytes = if profile.fault == 13 {
+            assert_eq!(read_word(&memory, after.regs.rsp), 0);
+            8
+        } else {
+            0
+        };
+        let rip = read_word(&memory, after.regs.rsp + error_bytes);
+        assert_eq!(rip, TRANSFER);
+        Some(rip)
+    } else {
+        assert_eq!(after.regs.r10, MARKER);
+        None
+    };
+    let status = read_word(&memory, MXCSR);
+    assert_eq!(status >> 32, SENTINEL >> 32);
+    drop(cpu);
+    drop(vm);
+    Observation {
+        mxcsr: status as u32,
+        xmm: after.regs.xmm[0],
+        ymm_high: after.regs.ymm_high[0],
+        fault_rip,
+    }
+}
+
+fn record(
+    file: &mut std::fs::File,
+    case: usize,
+    form: &str,
+    truncate: bool,
+    profile: Profile,
+    cold: bool,
+    observed: &Observation,
+) {
+    writeln!(
+        file,
+        concat!(
+            "{{\"case\":{},\"name\":\"packed-i32\",\"form\":\"{}\",\"truncate\":{},",
+            "\"controls\":{},\"fault_vector\":{},\"cold\":{},\"mxcsr\":{},",
+            "\"xmm\":{:?},\"ymm_high\":{:?},\"fault_rip\":{},\"passed\":true}}"
+        ),
+        case,
+        form,
+        truncate,
+        profile.controls,
+        profile.fault,
+        cold,
+        observed.mxcsr,
+        observed.xmm,
+        observed.ymm_high,
+        observed.fault_rip.unwrap_or(0),
+    )
+    .unwrap();
+}
+
+pub(super) fn run(output: &Path) {
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(output)
+        .unwrap();
+    let forms = [
+        (
+            "legacy",
+            16,
+            0,
+            [0x66, 0x0f, 0x5b, 0x07],
+            [0xf3, 0x0f, 0x5b, 0x07],
+        ),
+        (
+            "vex128",
+            16,
+            3,
+            [0xc5, 0xf9, 0x5b, 0x07],
+            [0xc5, 0xfa, 0x5b, 0x07],
+        ),
+        (
+            "vex256",
+            32,
+            3,
+            [0xc5, 0xfd, 0x5b, 0x07],
+            [0xc5, 0xfe, 0x5b, 0x07],
+        ),
+    ];
+    let profiles = [
+        Profile {
+            controls: 0x1f80,
+            fault: 0,
+        }, // Nearest even.
+        Profile {
+            controls: 0x3fc0,
+            fault: 0,
+        }, // Down, DAZ.
+        Profile {
+            controls: 0xdf80,
+            fault: 0,
+        }, // Up, FTZ.
+        Profile {
+            controls: 0x7f84,
+            fault: 0,
+        }, // Truncate, unrelated sticky ZE.
+        Profile {
+            controls: 0x0f00,
+            fault: 19,
+        }, // Invalid stops precision.
+        Profile {
+            controls: 0x0f80,
+            fault: 19,
+        }, // Masked invalid, unmasked precision.
+        Profile {
+            controls: 0x1f00,
+            fault: 6,
+        }, // Invalid with OSXMMEXCPT clear.
+    ];
+    let mut case = 0;
+    for (form, size, offset, rounded, truncated) in forms {
+        for (truncate, code) in [(false, rounded), (true, truncated)] {
+            for profile in profiles {
+                let reference = observe(&code, size, offset, profile, false, false);
+                for cold in [false, true] {
+                    let actual = observe(&code, size, offset, profile, true, cold);
+                    let controls = profile.controls;
+                    assert_eq!(
+                        actual, reference,
+                        "{form} {truncate} {controls:#06x} {cold}"
+                    );
+                    record(&mut file, case, form, truncate, profile, cold, &actual);
+                    case += 1;
+                }
+            }
+        }
+    }
+    for (truncate, code) in [(false, forms[0].3), (true, forms[0].4)] {
+        let profile = Profile {
+            controls: 0x1f80,
+            fault: 13,
+        };
+        let ram = observe(&code, 16, 3, profile, false, false);
+        let device = observe(&code, 16, 3, profile, true, false);
+        assert_eq!(device, ram, "legacy unaligned {truncate}");
+        record(&mut file, case, "legacy", truncate, profile, false, &device);
+        case += 1;
+    }
+    assert_eq!(case, 86);
+    println!("{{\"cases\":{case},\"failed\":0,\"guest_execution_performed\":true}}");
+}

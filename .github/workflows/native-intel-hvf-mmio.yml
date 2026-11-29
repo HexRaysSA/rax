@@ -80,6 +80,7 @@ on:
           - implicit-divide
           - mxcsr
           - f16c
+          - packed-i32
           - x87-control
           - entry-irq
           - irq-window

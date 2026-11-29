@@ -331,6 +331,7 @@ pub(super) fn decode_0f(
         | 0x28
         | 0x29
         | 0x2b
+        | 0x5b
         | 0x6e
         | 0x6f
         | 0x7e
@@ -351,6 +352,7 @@ pub(super) fn decode_0f(
                 (0x2b, _, None) | (0xe7, true, None) => (false, 16, true),
                 (0x10 | 0x11, false, Some(0xf3)) => (op == 0x10, 4, true),
                 (0x10 | 0x11, false, Some(0xf2)) => (op == 0x10, 8, true),
+                (0x5b, true, None) | (0x5b, false, Some(0xf3)) => (true, 16, true),
                 (0x6e | 0x7e, true, None) => (op == 0x6e, if ctx.rex_w() { 8 } else { 4 }, false),
                 (0x7e, false, Some(0xf3)) => (true, 8, true),
                 (0xd6, true, None) => (false, 8, true),
@@ -409,6 +411,8 @@ pub(super) fn decode_0f(
                 (0x28 | 0x29, 16, true) => "movapd",
                 (0x2b, 16, false) => "movntps",
                 (0x2b, 16, true) => "movntpd",
+                (0x5b, 16, true) => "cvtps2dq",
+                (0x5b, 16, false) => "cvttps2dq",
                 (0xe7, 16, true) => "movntdq",
                 (_, 16, true) => "movdqa",
                 (_, 16, false) => "movdqu",

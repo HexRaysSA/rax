@@ -1,5 +1,8 @@
 //! F16C device operands use the same packed conversions as the x86 emulator.
-use super::{Action, Context, Effect, ExitRecord, PhysicalMemory, Plan, validate_memory};
+use super::vector_logic::Encoding;
+use super::{
+    Action, Context, Effect, ExitRecord, PhysicalMemory, Plan, SimdFpWrite, validate_memory,
+};
 use crate::isa::x86_64::instruction_metadata::{Flow, Instruction, OperandKind};
 use serde::{Deserialize, Serialize};
 
@@ -40,10 +43,6 @@ impl Vector {
     }
 }
 
-pub(crate) fn osxmmexcpt(cr4: u64) -> bool {
-    cr4 & (1 << 10) != 0
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Input {
     pub(crate) target: Vector,
@@ -72,9 +71,17 @@ impl Input {
             single.copy_from_slice(&bits.to_le_bytes());
             status |= faults;
         }
-        let fault = exception(status, self.mxcsr, self.osxmmexcpt);
-        Ok(Effect::F16c {
-            vector: fault.is_none().then_some((self.target, value)),
+        let fault = super::simd_fp_fault(status, self.mxcsr, self.osxmmexcpt);
+        Ok(Effect::SimdFp {
+            vector: fault.is_none().then_some(SimdFpWrite {
+                index: self.target.index,
+                encoding: if self.target.wide {
+                    Encoding::Vex256
+                } else {
+                    Encoding::Vex128
+                },
+                value,
+            }),
             mxcsr: self.mxcsr | status,
             fault,
             length: self.length,
@@ -105,10 +112,6 @@ impl Store {
         }
         (data, status)
     }
-}
-
-pub(crate) fn exception(status: u32, mxcsr: u32, osxmmexcpt: bool) -> Option<u8> {
-    convert::unmasked(status, mxcsr).then_some(if osxmmexcpt { 19 } else { 6 })
 }
 
 pub(super) fn prepare<M: PhysicalMemory>(

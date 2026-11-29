@@ -643,12 +643,29 @@ impl Context {
             if !self.mmio_debug_complete
                 || !input.target.valid(code)
                 || !mmio::mxcsr_enabled(true, cr0, cr4, xcr0, regs.rflags)
-                || input.osxmmexcpt != mmio::f16c::osxmmexcpt(cr4)
+                || input.osxmmexcpt != mmio::osxmmexcpt(cr4)
                 || (current ^ input.mxcsr) & !permitted_change != 0
                 || input.mxcsr & !current != 0
             {
                 return Err(invalid(
                     "native F16C input differs from its saved CPU boundary",
+                ));
+            }
+        }
+        if let Some((input, reply)) = self.mmio_input.captured_packed_i32() {
+            let current = self.profile.xsave.read_mxcsr(&self.fp)?;
+            if !self.mmio_debug_complete
+                || !mmio::mxcsr_enabled(
+                    input.target.encoding.needs_avx(),
+                    cr0,
+                    cr4,
+                    xcr0,
+                    regs.rflags,
+                )
+                || !input.matches_cpu(code, current, cr4, reply)
+            {
+                return Err(invalid(
+                    "native packed i32 input differs from its saved CPU boundary",
                 ));
             }
         }
@@ -748,7 +765,7 @@ impl Context {
                 let (expected, computed) = store.convert(&vector, mxcsr);
                 if data != &expected
                     || *status != computed
-                    || mmio::f16c::exception(*status, mxcsr, mmio::f16c::osxmmexcpt(cr4)).is_some()
+                    || mmio::simd_fp_fault(*status, mxcsr, mmio::osxmmexcpt(cr4)).is_some()
                 {
                     return Err(invalid(
                         "native F16C output differs from its saved CPU boundary",

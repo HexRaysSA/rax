@@ -47,6 +47,8 @@ mod divide;
 use divide::DivideInput;
 #[path = "mmio/f16c.rs"]
 pub(crate) mod f16c;
+#[path = "mmio/packed_i32.rs"]
+pub(crate) mod packed_i32;
 #[path = "mmio/string.rs"]
 mod string;
 pub(crate) use string::{Load as StringLoad, Progress as StringProgress};
@@ -288,6 +290,14 @@ pub(crate) fn mxcsr_enabled(vex: bool, cr0: u64, cr4: u64, xcr0: u64, flags: u64
     }
 }
 
+pub(crate) fn osxmmexcpt(cr4: u64) -> bool {
+    cr4 & (1 << 10) != 0
+}
+
+pub(crate) fn simd_fp_fault(status: u32, mxcsr: u32, osxmmexcpt: bool) -> Option<u8> {
+    (status & !(mxcsr >> 7) & 0x3f != 0).then_some(if osxmmexcpt { 19 } else { 6 })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct YmmTransfer {
     pub(crate) index: u8,
@@ -319,6 +329,7 @@ pub(crate) enum Action {
     },
     F16cRead(f16c::Vector),
     F16cWrite(f16c::Store),
+    PackedI32(packed_i32::Target),
     XmmRead {
         input: XmmTransfer,
         zero_upper: bool,
@@ -379,6 +390,7 @@ impl Action {
             Action::MxcsrWrite { .. } => (MXCSR_BYTES, true),
             Action::F16cRead(target) => (target.memory_size(), false),
             Action::F16cWrite(store) => (store.source.memory_size(), true),
+            Action::PackedI32(target) => (target.encoding.size(), false),
             Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
             Action::Rmw(input) => (input.size, true),
             Action::XmmRead { input, .. } => (input.size, false),
@@ -836,6 +848,9 @@ pub(crate) fn prepare<M: PhysicalMemory>(
     if let Some(plan) = f16c::prepare(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
+    if let Some(plan) = packed_i32::prepare(context, memory, record, &instruction, read)? {
+        return Ok(plan);
+    }
     if let Some(plan) = xmm_lane::prepare(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
@@ -1063,15 +1078,11 @@ pub(crate) trait CompletionAccess {
     fn write_mxcsr(&mut self, _value: u32) -> Result<(), String> {
         Err("MMIO host cannot write MXCSR".into())
     }
-    fn write_f16c(
-        &mut self,
-        _vector: Option<(f16c::Vector, [u8; 32])>,
-        _mxcsr: u32,
-    ) -> Result<(), String> {
-        Err("MMIO host cannot write F16C state".into())
+    fn write_simd_fp(&mut self, _vector: Option<SimdFpWrite>, _mxcsr: u32) -> Result<(), String> {
+        Err("MMIO host cannot write SIMD floating-point state".into())
     }
-    fn inject_f16c_fault(&mut self, _vector: u8) -> Result<(), String> {
-        Err("MMIO host cannot deliver an F16C fault".into())
+    fn inject_simd_fp_fault(&mut self, _vector: u8) -> Result<(), String> {
+        Err("MMIO host cannot deliver a SIMD floating-point fault".into())
     }
     fn inject_general_protection(&mut self) -> Result<(), String> {
         Err("MMIO host cannot deliver a general-protection fault".into())
@@ -1079,6 +1090,13 @@ pub(crate) trait CompletionAccess {
 }
 
 type Completion = ([Option<(usize, u64)>; 2], Option<u64>, u64);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SimdFpWrite {
+    pub(crate) index: u8,
+    pub(crate) encoding: vector_logic::Encoding,
+    pub(crate) value: [u8; 32],
+}
 
 enum Effect {
     Scalar(Completion),
@@ -1116,8 +1134,8 @@ enum Effect {
         data_causes: u64,
     },
     GeneralProtection,
-    F16c {
-        vector: Option<(f16c::Vector, [u8; 32])>,
+    SimdFp {
+        vector: Option<SimdFpWrite>,
         mxcsr: u32,
         fault: Option<u8>,
         length: u64,
@@ -1199,6 +1217,7 @@ enum Pending {
         length: u64,
     },
     F16c(f16c::Input),
+    PackedI32(packed_i32::Input),
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct InputState {
@@ -1239,6 +1258,7 @@ impl InputState {
             Pending::Mxcsr(_) => (MXCSR_BYTES, None),
             Pending::X87Control { .. } => (X87_WORD_BYTES, None),
             Pending::F16c(input) => (input.target.memory_size(), None),
+            Pending::PackedI32(input) => (input.target.encoding.size(), None),
         })
     }
     pub(crate) fn scalar_frontier_matches(
@@ -1323,6 +1343,7 @@ impl InputState {
             Some(Pending::Mxcsr(input)) => input.validate()?,
             Some(Pending::X87Control { length }) => Self::default().begin_x87_control(*length)?,
             Some(Pending::F16c(input)) => input.validate()?,
+            Some(Pending::PackedI32(input)) => input.validate()?,
             None => (),
         }
         if let Some(reply) = &self.reply {
@@ -1357,6 +1378,12 @@ impl InputState {
     pub(crate) fn captured_f16c(&self) -> Option<&f16c::Input> {
         match self.pending.as_ref() {
             Some(Pending::F16c(input)) => Some(input),
+            _ => None,
+        }
+    }
+    pub(crate) fn captured_packed_i32(&self) -> Option<(&packed_i32::Input, Option<&[u8]>)> {
+        match self.pending.as_ref() {
+            Some(Pending::PackedI32(input)) => Some((input, self.reply.as_deref())),
             _ => None,
         }
     }
@@ -1518,6 +1545,13 @@ impl InputState {
         Ok(())
     }
 
+    pub(crate) fn begin_packed_i32(&mut self, input: packed_i32::Input) -> Result<(), String> {
+        self.ready().map_err(str::to_owned)?;
+        input.validate()?;
+        self.pending = Some(Pending::PackedI32(input));
+        Ok(())
+    }
+
     pub(crate) fn complete<T: CompletionAccess>(&mut self, host: &mut T, data: &[u8]) {
         if self.failure.is_some() {
             return;
@@ -1550,6 +1584,7 @@ impl InputState {
                 .map(|value| value.map_or(Effect::DivideError, Effect::Scalar)),
             Pending::Mxcsr(input) => input.effect(data),
             Pending::F16c(input) => input.effect(data),
+            Pending::PackedI32(input) => input.effect(data),
             Pending::X87Control { length } => data
                 .try_into()
                 .map(|bytes| Effect::X87Control {
@@ -1615,16 +1650,16 @@ impl InputState {
                 Effect::PartialString(registers) => (registers, None, None),
                 Effect::DivideError => return host.inject_divide_error(),
                 Effect::GeneralProtection => return host.inject_general_protection(),
-                Effect::F16c {
+                Effect::SimdFp {
                     vector,
                     mxcsr,
                     fault,
                     length,
                     data_causes,
                 } => {
-                    host.write_f16c(vector, mxcsr)?;
+                    host.write_simd_fp(vector, mxcsr)?;
                     if let Some(fault) = fault {
-                        return host.inject_f16c_fault(fault);
+                        return host.inject_simd_fp_fault(fault);
                     }
                     if data_causes != 0 {
                         host.publish_data_breakpoints(data_causes)?;
