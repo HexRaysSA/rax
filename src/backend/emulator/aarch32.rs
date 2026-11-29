@@ -325,6 +325,10 @@ impl Aarch32Vcpu {
             // WFI/WFE with no interrupt source: stay waiting until woken.
             return Ok(Some(VcpuExit::Hlt));
         }
+        if let Some(exception) = ExceptionType::for_illegal_aarch32_state(&self.cpu) {
+            self.take_exception(exception);
+            return Ok(None);
+        }
         self.sync_mmu();
         let pc = self.cpu.regs[15];
         let is_thumb = self.cpu.cpsr.t;

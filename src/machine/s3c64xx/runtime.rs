@@ -452,6 +452,10 @@ impl Armv6Vcpu {
             return StepOutcome::Idle;
         }
 
+        if let Some(exception) = ExceptionType::for_illegal_aarch32_state(&self.cpu) {
+            self.take_exception(exception);
+            return StepOutcome::Progress;
+        }
         let pc = self.cpu.regs[15];
         self.pc_ring[self.pc_ring_idx] = pc;
         self.pc_ring_idx = (self.pc_ring_idx + 1) % self.pc_ring.len();

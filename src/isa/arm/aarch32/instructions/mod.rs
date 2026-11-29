@@ -166,6 +166,26 @@ pub enum ExceptionType {
 }
 
 impl ExceptionType {
+    /// Arm AArch32_CheckIllegalState for the standalone Armv8-A profile.
+    pub(crate) fn for_illegal_aarch32_state(cpu: &Armv7Cpu) -> Option<Self> {
+        if !cpu.cpsr.il || cpu.configured_fp_isa != Some(crate::config::Aarch32Isa::V8A32) {
+            return None;
+        }
+        let controls = cpu.fp_control_context();
+        let own_hyp = controls.current_el == 2;
+        let route_to_hyp =
+            controls.current_el == 0 && controls.el2_enabled && controls.hcr & (1 << 27) != 0;
+        Some(if own_hyp || route_to_hyp {
+            // HSR.EC = 0x0e and HSR.IL = 1 independently of the instruction size.
+            Self::HypervisorTrap {
+                syndrome: (0x0e << 26) | (1 << 25),
+                undefined: own_hyp,
+            }
+        } else {
+            Self::UndefinedInstruction
+        })
+    }
+
     /// Get the exception vector offset for this exception.
     pub fn vector_offset(&self) -> u32 {
         match self {

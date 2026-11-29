@@ -1626,3 +1626,15 @@ failures. The composed shared-exclusive and exception-admission changes
 passed 82 focused tests. QEMU Cortex-A15 and max agreed on System RFE,
 Hyp MOVS/SUBS and SRS. The RFE and banked-multiple Hyp fixtures
 produced different QEMU behavior. The modeled rules follow DDI 0406C.d.
+
+### AArch32 illegal execution state
+
+The configured standalone Armv8-A AArch32 CPU checks CPSR.IL before fetching an
+instruction. The standalone emulator, S3C64xx and S5L8900 frontends use the
+same admission rule. The exception banks the old PSR and clears IL for handler
+execution. Undefined exceptions targeting Hyp use HSR.EC 0x0e with HSR.IL set.
+
+Three regressions confirm that the fault takes priority over ordinary execution
+and an unmapped fetch. Six QEMU `max` cases agreed on the vector, saved PC and
+PSR, and HSR for both instruction sets across local Undefined, local Hyp and
+HCR.TGE routing. The mixed AArch64 CPU execution path has separate admission.

@@ -2,6 +2,9 @@
 use super::*;
 impl<'a, M: ArmMemory> Executor<'a, M> {
     pub fn execute(&mut self, insn: &DecodedInsn) -> ExecResult {
+        if let Some(exception) = ExceptionType::for_illegal_aarch32_state(self.cpu) {
+            return ExecResult::Exception(exception);
+        }
         self.cpu.instruction_size = insn.size;
         // HVC has an unconditional A1 encoding and is forbidden in Thumb IT.
         if insn.mnemonic == Mnemonic::HVC

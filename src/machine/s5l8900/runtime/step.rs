@@ -170,6 +170,11 @@ impl S5L8900Vcpu {
             return StepOutcome::Idle;
         }
 
+        if let Some(exception) = ExceptionType::for_illegal_aarch32_state(&self.cpu) {
+            self.take_exception(exception);
+            return StepOutcome::Progress;
+        }
+
         // Debug aid: once iBoot has reached its console wait, inject serial
         // input (RAX_S5L_INPUT) into the UART RX so its recovery console can be
         // driven (e.g. a boot command). Seeded once.

@@ -201375,6 +201375,17 @@
       "scope": "S5L ADM, AES and in-place 8900 firmware writes use the shared physical RAM writer. Each write invalidates overlapping reservations even when it stores identical bytes. Three regressions fail before the fix and pass afterward. The S5L checkpoint and DMA bounds suites passed 16 and 10 tests. The full S5L runtime and standalone AArch32 composition with shared reservations passed 52 and 37 tests.",
       "qualification": "docs/development/runtime-checkpoint-bundles.md#s5l-dma-reservation-coherence",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-illegal-execution-state-2026-11-29",
+      "findings": [
+        "A32-FP",
+        "C-STATE"
+      ],
+      "status": "locally_qualified_full_findings_open",
+      "scope": "Configured standalone Armv8-A AArch32 checks CPSR.IL before instruction fetch and dispatch. The Undefined exception banks the original PSR and clears IL in the handler. Hyp reports EC 0x0e with HSR.IL set and uses the appropriate local or lower-level vector. Three regressions reproduced the previous behavior. The standalone backend passed 35 tests and the configured EL2 suites passed eight tests. Six QEMU cases covered A32 and T32 through local Undefined, local Hyp and HCR.TGE routing.",
+      "qualification": "docs/development/a32-fp-controls.md#aarch32-illegal-execution-state",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

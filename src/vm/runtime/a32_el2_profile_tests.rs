@@ -256,3 +256,56 @@ fn run_s5l_child(test_name: &str, child: &str) {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
 }
+
+#[test]
+fn configured_v8_illegal_execution_preempts_arm_and_thumb_instructions() {
+    check_illegal_execution(CODE);
+}
+
+#[test]
+fn s5l_v8_illegal_execution_preempts_arm_and_thumb_instructions() {
+    const CHILD: &str = "RAX_S5L_ILLEGAL_EXECUTION_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        check_illegal_execution(0x1000);
+        return;
+    }
+    run_s5l_child(
+        "vm::runtime::backend_context_tests::el2_profile::s5l_v8_illegal_execution_preempts_arm_and_thumb_instructions",
+        CHILD,
+    );
+}
+
+fn check_illegal_execution(pc: u64) {
+    const IL: u32 = 1 << 20;
+    let fixture = Fixture::new();
+    let mut config = fixture.config(1);
+    config.aarch32_isa = Aarch32Isa::V8A32;
+    let mut vm = Vmm::new_resume(config).unwrap();
+    for thumb in [false, true] {
+        let raw = if thumb { 0xf04f_022a } else { 0xe3a0_202a }; // MOV r2, #42.
+        for mode in [SVC, HYP] {
+            let saved = 0x1c0 | mode | IL | (u32::from(thumb) << 5);
+            set_mode(&mut vm, saved).unwrap();
+            let trapped = step_at(&mut vm, pc, raw, thumb, false);
+            assert_eq!(trapped.pc, 4);
+            assert_eq!(
+                trapped.cpsr & (IL | 31),
+                if mode == HYP { HYP } else { UNDEFINED }
+            );
+            assert_eq!(trapped.r[2], u32::MAX);
+            // MRS r2, SPSR reads the live bank on either platform.
+            assert_eq!(step_at(&mut vm, pc, 0xe14f_2000, false, true).r[2], saved);
+            if mode == HYP {
+                assert_eq!(
+                    step_at(&mut vm, pc, HSR_READ, false, true).r[2],
+                    0x3a00_0000
+                );
+            } else {
+                assert_eq!(trapped.lr, pc as u32 + if thumb { 2 } else { 4 });
+            }
+        }
+        let legal = 0x1c0 | SVC;
+        set_mode(&mut vm, legal).unwrap();
+        assert_eq!(step_at(&mut vm, pc, raw, thumb, true).r[2], 42);
+    }
+}

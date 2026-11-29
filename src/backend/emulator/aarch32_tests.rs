@@ -220,3 +220,25 @@ fn thumb_wait_hints_halt() {
 
 #[path = "aarch32_fp_access_tests.rs"]
 mod fp_access;
+
+#[test]
+fn configured_v8_illegal_execution_preempts_an_unmapped_fetch() {
+    const IL: u32 = 1 << 20;
+    const MISSING: u64 = 0x8000;
+    for thumb in [false, true] {
+        let (mut cpu, _) = new_vcpu(&[]);
+        cpu.cpu
+            .configure_fp_profile(crate::config::Aarch32Isa::V8A32);
+        let mut saved = state(&cpu);
+        saved.regs.cpsr = SVC_MODE | IL | (u32::from(thumb) << 5);
+        saved.regs.pc = MISSING as u32;
+        cpu.set_state(&CpuState::Aarch32(saved.clone())).unwrap();
+        assert!(cpu.step_insn().unwrap().is_none());
+        let fault = state(&cpu);
+        assert_eq!(cpu.current_pc(), 4);
+        assert_eq!(cpu.instruction_count(), 0);
+        assert_eq!(fault.regs.cpsr & (IL | 31), 0x1b);
+        assert_eq!(fault.regs.spsr, saved.regs.cpsr);
+        assert_eq!(fault.regs.lr, MISSING as u32 + if thumb { 2 } else { 4 });
+    }
+}

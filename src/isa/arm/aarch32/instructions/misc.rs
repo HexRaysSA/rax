@@ -736,6 +736,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         self.cpu.cpsr.t = self.cpu.cp15.sctlr.te();
         self.cpu.cpsr.e = self.cpu.cp15.sctlr.ee();
+        self.cpu.cpsr.il = false;
         self.cpu.cpsr.it_state = 0;
 
         // Branch to vector
