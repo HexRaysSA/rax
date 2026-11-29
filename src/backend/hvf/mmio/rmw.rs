@@ -45,6 +45,14 @@ pub(crate) struct RmwInput {
     register: Option<(RegisterPart, u64)>,
 }
 
+fn register_pair32(registers: &[u64; 16], low: usize, high: usize) -> u64 {
+    u64::from(registers[low] as u32) | (registers[high] << 32)
+}
+
+fn register_pair64(registers: &[u64; 16], low: usize, high: usize) -> u128 {
+    u128::from(registers[low]) | (u128::from(registers[high]) << 64)
+}
+
 impl RmwInput {
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.operation
@@ -132,6 +140,41 @@ impl RmwInput {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn matches_cpu(&self, registers: &[u64; 16], flags: u64, code: u32) -> bool {
+        if self.flags_before != flags {
+            return false;
+        }
+        if matches!(self.flags, FlagEffect::ComparePair) {
+            return match self.operation {
+                MmioRmwOp::CompareExchange { expected, replacement } => {
+                    expected == register_pair32(registers, 0, 2)
+                        && replacement == register_pair32(registers, 3, 1)
+                }
+                MmioRmwOp::CompareExchange16B { expected, replacement } => {
+                    code == 64
+                        && expected == register_pair64(registers, 0, 2)
+                        && replacement == register_pair64(registers, 3, 1)
+                }
+                _ => false,
+            };
+        }
+        if self.size == 8 && code != 64 {
+            return false;
+        }
+        match self.register {
+            Some((part, original)) => {
+                part.has_original(registers, code, original)
+                    && match self.operation {
+                        MmioRmwOp::Exchange(value) | MmioRmwOp::Add { value, .. } => {
+                            value == part.value(registers)
+                        }
+                        _ => true,
+                    }
+            }
+            None => true,
+        }
     }
 
     pub(crate) fn completion(&self, data: &[u8]) -> Result<Completion, String> {
@@ -492,29 +535,21 @@ pub(super) fn prepare<M: PhysicalMemory>(
                 FlagEffect::Compare,
             )
         }
-        "cmpxchg8b" => {
-            let pair = |low: usize, high: usize| {
-                u64::from(context.registers[low] as u32) | (context.registers[high] << 32)
-            };
-            (
-                MmioRmwOp::CompareExchange {
-                    expected: pair(0, 2),
-                    replacement: pair(3, 1),
-                },
-                FlagEffect::ComparePair,
-            )
-        }
+        "cmpxchg8b" => (
+            MmioRmwOp::CompareExchange {
+                expected: register_pair32(&context.registers, 0, 2),
+                replacement: register_pair32(&context.registers, 3, 1),
+            },
+            FlagEffect::ComparePair,
+        ),
         "cmpxchg16b" => {
             if context.code_bits != 64 || size != 16 || record.linear & 15 != 0 {
                 return Err("invalid CMPXCHG16B mode, width or alignment".into());
             }
-            let pair = |low: usize, high: usize| {
-                u128::from(context.registers[low]) | (u128::from(context.registers[high]) << 64)
-            };
             (
                 MmioRmwOp::CompareExchange16B {
-                    expected: pair(0, 2),
-                    replacement: pair(3, 1),
+                    expected: register_pair64(&context.registers, 0, 2),
+                    replacement: register_pair64(&context.registers, 3, 1),
                 },
                 FlagEffect::ComparePair,
             )

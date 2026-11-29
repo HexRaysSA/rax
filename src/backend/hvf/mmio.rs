@@ -111,6 +111,11 @@ impl RegisterPart {
             shift: 0,
         })
     }
+    fn has_original(self, registers: &[u64; 16], code: u32, original: u64) -> bool {
+        (code == 64 || (self.bits != 64 && self.index < 8))
+            && registers.get(self.index) == Some(&original)
+    }
+
     fn mask(self) -> u64 {
         if self.bits == 64 {
             u64::MAX
@@ -1210,10 +1215,18 @@ impl InputState {
         code: u32,
         protected_mode: bool,
     ) -> bool {
+        if self.failure.is_some() {
+            return true;
+        }
         match &self.pending {
-            Some(Pending::AluRead(input)) if !input.is_string_scan() && self.failure.is_none() => {
+            Some(Pending::Read(input)) => {
+                input.destination.has_original(registers, code, input.original)
+            }
+            Some(Pending::AluRead(input)) if !input.is_string_scan() => {
                 input.matches_scalar_frontier(registers, rflags, code, protected_mode)
             }
+            Some(Pending::Divide { input, .. }) => input.matches_cpu(registers, code),
+            Some(Pending::Rmw(input)) => input.matches_cpu(registers, rflags, code),
             _ => true,
         }
     }

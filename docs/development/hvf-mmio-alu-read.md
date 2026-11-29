@@ -560,3 +560,26 @@ inputs. The observation stream SHA-256 is
 `b54243dafa63c43029e7c1d5a3d5aee258812e54483d7905a1a49784974ed6f0`.
 Bare-metal Intel macOS validation remains open.
 [Hosted Intel HVF BMI2 profile](https://github.com/HexRaysSA/rax/actions/runs/46222528461)
+
+### CPU state for pending scalar loads, divides, and exchanges
+
+A resumable native Intel checkpoint requires the CPU register bank and
+saved MMIO decode to agree at the stopped instruction. This also covers
+the destination state retained by a MOV load, the original dividend for
+DIV and IDIV, and the flags and register state retained by XCHG and XADD.
+Byte division checks AX in its saved full register and leaves RDX
+independent. CMPXCHG8B and CMPXCHG16B compare the saved expected and
+replacement operands with the CPU register pairs. Terminal failures retain
+the device reply and failure state even if a register write had already
+taken effect.
+
+The portable fixture reproduced eleven baseline disagreements. It tests
+both capture and independent file decode. The native CPU format suite
+passed 23 tests. The x86-64 SDK model and MMIO integration
+suites under Rosetta passed 110 and 210 tests respectively.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The saved operation belongs to the stopped CPU state. | Re-encode disagreeing register banks with matching public projections. Require both capture and file decode to reject them. | High |
+| Byte division depends on AX, while wider division also depends on the high half of the dividend. | Change RDX alone. Accept the byte record and reject the wider record. | High |
+| An SDK completion can fail after applying a register write. | Repeat the mismatches with a retained reply and terminal failure. Require the saved failure to survive. | High |

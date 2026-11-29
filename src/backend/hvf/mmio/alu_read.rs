@@ -114,8 +114,7 @@ impl AluReadInput {
             return false;
         }
         if let Some((destination, original)) = self.destination
-            && ((code != 64 && (destination.bits == 64 || destination.index >= 8))
-                || registers.get(destination.index) != Some(&original))
+            && !destination.has_original(registers, code, original)
         {
             return false;
         }

@@ -25,6 +25,12 @@ impl DivideInput {
         Ok(())
     }
 
+    pub(super) fn matches_cpu(&self, registers: &[u64; 16], code: u32) -> bool {
+        (self.size < 8 || code == 64)
+            && self.low == registers[0]
+            && (self.size == 1 || self.high == registers[2])
+    }
+
     /// A valid reply with no quotient produces the guest's divide error.
     pub(super) fn completion(&self, data: &[u8]) -> Result<Option<Completion>, String> {
         self.validate()?;

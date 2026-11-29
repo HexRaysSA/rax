@@ -627,7 +627,7 @@ impl Context {
             code,
             sregs.cr0 & 1 != 0,
         ) {
-            return Err(invalid("native MMIO ALU read differs from its saved CPU boundary"));
+            return Err(invalid("native scalar MMIO operation differs from its saved CPU boundary"));
         }
         if let Some(load) = self.mmio_input.string_load() {
             if !self.mmio_debug_complete

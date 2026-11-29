@@ -1147,7 +1147,7 @@ fn pending_native_request_preserves_cmpxchg16b_and_rejects_wrong_widths() {
 }
 
 #[test]
-fn pending_mmio_alu_reads_require_the_original_cpu_frontier() {
+fn pending_scalar_mmio_operations_require_original_cpu_boundary() {
     use crate::backend::intel_hvf_io::guest_translation::{Paging, PhysicalMemory};
 
     struct Code<'a>(&'a [u8]);
@@ -1197,21 +1197,41 @@ fn pending_mmio_alu_reads_require_the_original_cpu_frontier() {
         vectoring_information: 0,
     };
     let mut mismatches = Vec::new();
-    for (name, bytes, validate_factor) in [
-        ("ADD", &[0x03, 0x07][..], false),
-        ("MUL", &[0xf7, 0x27][..], true),
-        ("MULX", &[0xc4, 0xe2, 0x73, 0xf6, 0x07][..], true),
-        ("CMP", &[0x3b, 0x07][..], false),
+    for (name, bytes) in [
+        ("ADD", &[0x03, 0x07][..]),
+        ("MUL", &[0xf7, 0x27][..]),
+        ("MULX", &[0xc4, 0xe2, 0x73, 0xf6, 0x07][..]),
+        ("CMP", &[0x3b, 0x07][..]),
+        ("MOV_AH", &[0x8a, 0x27][..]),
+        ("DIV8", &[0xf6, 0x37][..]),
+        ("DIV32", &[0xf7, 0x37][..]),
+        ("XCHG", &[0x87, 0x07][..]),
+        ("CMPXCHG8B", &[0x0f, 0xc7, 0x0f][..]),
     ] {
+        let mut exit = exit;
+        if matches!(name, "XCHG" | "CMPXCHG8B") {
+            exit.qualification |= 2;
+        }
         let plan = mmio::prepare(&planner, &mut Code(bytes), exit).unwrap();
-        let mmio::Action::AluRead(input) = plan.action else {
-            panic!("{name}: expected a pending ALU read");
-        };
         let mut before = context();
-        before.mmio_input.begin_alu_read(input).unwrap();
-        before.request = Some(Packet::Read {
-            address: DEVICE,
-            size: 4,
+        match plan.action {
+            mmio::Action::AluRead(input) => before.mmio_input.begin_alu_read(input).unwrap(),
+            mmio::Action::Read(input) => before.mmio_input.begin(input).unwrap(),
+            mmio::Action::Divide(input) => before.mmio_input.begin_divide(input, 0).unwrap(),
+            mmio::Action::Rmw(input) => before.mmio_input.begin_rmw(input).unwrap(),
+            _ => panic!("{name}: expected a scalar MMIO operation"),
+        }
+        let (size, operation) = before.mmio_input.descriptor().unwrap();
+        before.request = Some(match operation {
+            Some(operation) => Packet::Rmw {
+                address: DEVICE,
+                size,
+                operation,
+            },
+            None => Packet::Read {
+                address: DEVICE,
+                size,
+            },
         });
         for (id, value) in [
             (V::VMCS_GUEST_CR0, 1),
@@ -1245,10 +1265,18 @@ fn pending_mmio_alu_reads_require_the_original_cpu_frontier() {
         );
 
         for (reg, rejected) in [
-            (R::HV_X86_RFLAGS, true),
+            (
+                R::HV_X86_RFLAGS,
+                !matches!(name, "MOV_AH" | "DIV8" | "DIV32"),
+            ),
             (R::HV_X86_RAX, name != "CMP"),
-            (R::HV_X86_RDX, validate_factor),
-            (R::HV_X86_RBX, false),
+            (
+                R::HV_X86_RDX,
+                matches!(name, "MUL" | "MULX" | "DIV32" | "CMPXCHG8B"),
+            ),
+            (R::HV_X86_RBX, name == "CMPXCHG8B"),
+            (R::HV_X86_RCX, name == "CMPXCHG8B"),
+            (R::HV_X86_RSI, false),
         ] {
             let mut changed = before.clone();
             changed
@@ -1267,9 +1295,10 @@ fn pending_mmio_alu_reads_require_the_original_cpu_frontier() {
             }
         }
         let mut failed = before.clone();
-        failed
-            .mmio_input
-            .hold_failure(&[0; 4], "native register setter failed".into());
+        failed.mmio_input.hold_failure(
+            &vec![0; usize::from(size)],
+            "native register setter failed".into(),
+        );
         failed
             .registers
             .iter_mut()
