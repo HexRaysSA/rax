@@ -1751,3 +1751,20 @@ IT state in the two trapped Thumb cases. Arm's
 define the RAX model for those fields.
 
 [Arm A-profile register specification](https://support.arm.com/documentation/ddi0601/2026-09/AArch64-Registers/SCTLR-EL1--System-Control-Register--EL1-)
+
+### A32 banked register transfer admission
+
+User, System and Hyp modes take Undefined Instruction for executed A32 user-bank
+transfers and legacy exception returns that require banked state. The check
+follows predicate evaluation and precedes memory and register effects.
+The covered forms include A32 LDM and STM user-bank transfers, multiple
+loads returning through PC, their stack aliases, and flag-setting ALU
+writes to PC.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| Admission takes priority over the datapath when the predicate passes. | Execute each forbidden form with both aligned and unaligned addresses. Compare all visible registers, CPSR, and RAM across the exception. | High |
+| A failed condition performs no banked transfer. | Change only the encoding condition and check that the same operation leaves its registers and RAM intact without an exception. | High |
+
+[Arm DDI 0406C.d sections B9.1.1, B9.3.5, B9.3.6 and B9.3.18](https://documentation-service.arm.com/static/5f8daeb7f86e16515cdb8c4e)
+On the composed source, 65 A32 executor and three live Hyp cases passed. The complete Arm target passed 46,850 tests and the C API target passed 291.

@@ -201555,6 +201555,16 @@
       "scope": "Native Intel checkpoints validate the pending IN accumulator, the saved XMM merge portion for legacy lane loads and packed operations, and the saved flags and explicit lengths where the vector continuation consumes them. Partial completion with a terminal SDK error remains encodable and replay stays fenced. Physical Intel macOS coverage is open.",
       "qualification": "docs/development/hvf-mmio-xmm.md#stopped-vector-and-port-input-consistency",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-banked-transfer-admission-2026-11-29",
+      "findings": [
+        "A32-FP"
+      ],
+      "status": "qualified_a32_scope_full_finding_open",
+      "scope": "A32 banked transfers and legacy ALU returns take Undefined Instruction in User, System and Hyp after predicate evaluation.",
+      "qualification": "docs/development/a32-fp-controls.md#a32-banked-register-transfer-admission",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

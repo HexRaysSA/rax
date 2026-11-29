@@ -75,6 +75,14 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             // SUBS PC, LR, #0 decodes separately as ERET.
             return thumb_subs_exception_return(insn);
         }
+        Self::a32_legacy_uses_banked_state(insn)
+    }
+
+    /// A32 user-bank transfers and legacy exception returns require a banked mode.
+    pub(super) fn a32_legacy_uses_banked_state(insn: &DecodedInsn) -> bool {
+        if !Self::is_a32_state(insn.state) {
+            return false;
+        }
         if Self::a32_s_bit(insn) && insn.raw & 0x0e00_0000 == 0x0800_0000 {
             return true;
         }

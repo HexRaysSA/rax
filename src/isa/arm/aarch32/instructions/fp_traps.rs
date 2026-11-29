@@ -19,7 +19,12 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         if !self.condition_matches(insn) {
             return ExecResult::Continue;
         }
-        if self.cpu.cpsr.mode == ProcessorMode::Hyp as u8 && Self::undefined_in_hyp(insn) {
+        let legacy_undefined = if self.cpu.cpsr.mode == ProcessorMode::Hyp as u8 {
+            Self::undefined_in_hyp(insn)
+        } else {
+            self.cpu.is_user_or_system() && Self::a32_legacy_uses_banked_state(insn)
+        };
+        if legacy_undefined {
             return ExecResult::Exception(ExceptionType::UndefinedInstruction);
         }
         if insn.state.is_thumb() {

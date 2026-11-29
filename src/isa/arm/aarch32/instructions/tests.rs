@@ -1908,3 +1908,85 @@ fn legacy_rfe_checks_destination_mode_before_writeback() {
         }
     }
 }
+
+#[test]
+fn a32_banked_transfers_require_a_mode_with_an_spsr() {
+    use crate::config::Aarch32Isa;
+    use crate::isa::arm::Decoder;
+
+    let decoder = Decoder::new_arm();
+    let forbidden = [
+        (0xe8f2_8001_u32, Mnemonic::LDMIA), // LDMIA r2!, {r0, pc}^
+        (0xe8fd_8001, Mnemonic::POP),       // LDMIA sp!, {r0, pc}^
+        (0xe8d2_0001, Mnemonic::LDMIA),     // LDMIA r2, {r0}^
+        (0xe8c2_0001, Mnemonic::STMIA),     // STMIA r2, {r0}^
+        (0xe96d_0001, Mnemonic::PUSH),      // STMDB sp!, {r0}^
+        (0xe1b0_f00e, Mnemonic::MOVS),      // MOVS pc, lr
+        (0xe25e_f004, Mnemonic::SUBS),      // SUBS pc, lr, #4
+    ];
+    for mode in [
+        ProcessorMode::User,
+        ProcessorMode::System,
+        ProcessorMode::Hyp,
+    ] {
+        for (raw, expected_mnemonic) in forbidden {
+            for (predicate, address) in [(14, 0x200), (14, 0x201), (0, 0x200)] {
+                let raw = (raw & 0x0fff_ffff) | (predicate << 28);
+                let insn = decoder.decode(&raw.to_le_bytes()).unwrap();
+                assert_eq!(insn.mnemonic, expected_mnemonic);
+                let mut cpu = make_cpu();
+                cpu.configure_fp_profile(Aarch32Isa::V7AVirt);
+                cpu.change_mode(mode);
+                cpu.cpsr.z = false;
+                cpu.regs[0] = 0x55;
+                cpu.regs[2] = address;
+                cpu.regs[13] = address;
+                cpu.regs[14] = 0x500;
+                let original = cpu.regs;
+                let cpsr = cpu.cpsr.to_u32();
+                let mut mem = make_mem();
+                mem.write_word(0x1fc, 0x72).unwrap();
+                mem.write_word(0x200, 0x73).unwrap();
+                mem.write_word(0x204, 0x500).unwrap();
+                let result = Executor::new(&mut cpu, &mut mem).execute(&insn);
+                if predicate == 14 {
+                    assert!(
+                        matches!(
+                            result,
+                            ExecResult::Exception(ExceptionType::UndefinedInstruction)
+                        ),
+                        "{mode:?}, {raw:#010x}, address {address:#x} produced {result:?}",
+                    );
+                } else {
+                    assert!(matches!(result, ExecResult::Continue), "{result:?}");
+                }
+                assert_eq!(cpu.regs, original);
+                assert_eq!(cpu.cpsr.to_u32(), cpsr);
+                assert_eq!(mem.read_word(0x1fc).unwrap(), 0x72);
+                assert_eq!(mem.read_word(0x200).unwrap(), 0x73);
+            }
+        }
+    }
+
+    for (mode, raw) in [
+        (ProcessorMode::Supervisor, 0xe8fd_8001_u32), // LDMIA sp!, {r0, pc}^
+        (ProcessorMode::User, 0xe8bd_8001),           // POP {r0, pc}
+        (ProcessorMode::System, 0xe8bd_8001),
+        (ProcessorMode::Hyp, 0xe8bd_8001),
+    ] {
+        let insn = decoder.decode(&raw.to_le_bytes()).unwrap();
+        let mut cpu = make_cpu();
+        cpu.configure_fp_profile(Aarch32Isa::V7AVirt);
+        cpu.change_mode(mode);
+        cpu.spsr_svc.mode = ProcessorMode::Supervisor as u8;
+        cpu.regs[13] = 0x200;
+        let mut mem = make_mem();
+        mem.write_word(0x200, 0x73).unwrap();
+        mem.write_word(0x204, 0x500).unwrap();
+        let result = Executor::new(&mut cpu, &mut mem).execute(&insn);
+        assert!(matches!(result, ExecResult::Branch(0x500)), "{result:?}");
+        assert_eq!(cpu.regs[0], 0x73);
+        assert_eq!(cpu.regs[13], 0x208);
+        assert_eq!(cpu.cpsr.mode, mode as u8);
+    }
+}
