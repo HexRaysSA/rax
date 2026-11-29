@@ -123,6 +123,61 @@ mod physical {
 
     #[test]
     #[ignore = "requires physical Apple Silicon and signed Hypervisor executable"]
+    fn nonzero_firmware_immediates_cannot_change_native_psci_power_state() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (opcode, trap_pc) in [(0xd400_0002, 4), (0xd400_0003, 0)] {
+            for (immediate, function) in [
+                (1, 0x8400_0008),
+                (0x8000, 0x8400_0002),
+                (0xffff, 0xc400_0003),
+            ] {
+                let (vm, memory) = fixture(&[
+                    opcode | immediate << 5,
+                    opcode,
+                    0x1400_0000, // B .
+                ]);
+                vm.configure_cpu_topology(2, 0x4000).unwrap();
+                let mut primary = cpu(vm.as_ref(), &memory, 0);
+                let _secondary = cpu(vm.as_ref(), &memory, 1);
+                let mut public = primary.get_state().unwrap();
+                let CpuState::Aarch64(state) = &mut public else {
+                    panic!("wrong native architecture");
+                };
+                state.regs.x[..4].copy_from_slice(&[function, 1, 8, 0x1234]);
+                primary.update_state(&public).unwrap();
+                let first = (0..16)
+                    .find_map(|_| primary.run_host_slice(Duration::from_millis(10)).unwrap())
+                    .expect("firmware call did not exit");
+                assert!(
+                    matches!(&first, VcpuExit::Unknown(message)
+                        if message.contains(&format!("firmware call immediate {immediate:#x}"))),
+                    "opcode={opcode:#x} immediate={immediate:#x}: {first:?}"
+                );
+                let CpuState::Aarch64(after) = primary.get_state().unwrap() else {
+                    panic!("wrong native architecture");
+                };
+                assert_eq!(after.regs.pc, trap_pc);
+                assert_eq!(after.regs.x[..4], [function, 1, 8, 0x1234]);
+                assert!(vm.take_cpu_power_requests().unwrap().is_empty());
+                primary.set_current_pc(4).unwrap();
+                let CpuState::Aarch64(mut control) = primary.get_state().unwrap() else {
+                    panic!("wrong native architecture");
+                };
+                control.regs.x[0] = 0x8400_0008;
+                primary.update_state(&CpuState::Aarch64(control)).unwrap();
+                let supported = (0..16)
+                    .find_map(|_| primary.run_host_slice(Duration::from_millis(10)).unwrap())
+                    .expect("standard PSCI call did not exit");
+                assert!(matches!(supported, VcpuExit::Shutdown), "{supported:?}");
+                assert_eq!(primary.current_pc(), 8);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires physical Apple Silicon and signed Hypervisor executable"]
     fn two_and_four_actual_native_cpus_yield_without_guest_halt_or_retirement() {
         let _serial = SERIAL
             .lock()

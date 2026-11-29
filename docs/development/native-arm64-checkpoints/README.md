@@ -5,6 +5,21 @@ transport are locally qualified on physical Apple Silicon. Guest CPU_ON starts
 secondary CPUs; pending power transitions, shared GIC state and in-flight scalar
 I/O survive actual `.rxc` files and fresh VMM restoration.
 
+Native PSCI dispatch accepts `HVC #0` and `SMC #0`. Other immediates surface
+as unsupported firmware calls before any PSCI register or power update, with
+the PC retained as reported by the SDK. The SDK reports the following PC for
+HVC and the instruction PC for trapped SMC. Arm DEN0028 section 2.10 assigns
+nonzero HVC immediates to vendors and reserves nonzero SMC immediates.
+[SMC Calling Convention](https://developer.arm.com/documentation/den0028/latest)
+
+On Apple M4 Max with macOS 27.3 build `26C5047e` and SDK 27.2, the baseline
+dispatched `HVC #1` as `SYSTEM_OFF`. The signed regression covers immediates
+`1`, `0x8000` and `0xffff` against `SYSTEM_OFF`, `CPU_OFF` and `CPU_ON` through
+each conduit, followed by a successful immediate-zero shutdown. It checks
+the trap PC, argument registers and power request queue. A separate SDK-only
+control verifies the immediate and raw exit PC for all eight conduit/immediate
+pairs. The gate takes constant time and adds no SDK calls.
+
 Full C-STATE, C-SMP and C-HVF remain incomplete. Streaming FPSR preservation,
 already-entered VM reconstruction, complete clock/timer/debug/replay and writer
 coordination, broader I/O/IRQ profiles and bare-metal Intel execution remain open.

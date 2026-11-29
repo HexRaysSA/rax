@@ -116,16 +116,19 @@ impl HvfArm64Core {
                             ))));
                         }
 
-                        // SMCCC: PSCI calls arrive as HVC (preferred return
-                        // address already points past the HVC) or SMC (must
-                        // skip the instruction ourselves).
-                        EC_HVC64 => {
-                            if let Some(exit) = self.handle_psci()? {
-                                return Ok(Some(exit));
+                        EC_HVC64 | EC_SMC64 => {
+                            // SMCCC uses immediate zero for both conduits.
+                            let immediate = exc.iss() as u16;
+                            if immediate != 0 {
+                                return Ok(Some(VcpuExit::Unknown(format!(
+                                    "unsupported firmware call immediate {immediate:#x}"
+                                ))));
                             }
-                        }
-                        EC_SMC64 => {
-                            self.advance_pc(4)?;
+                            // HVC already reports its preferred return address.
+                            // The trapped SMC still points at the instruction.
+                            if ec == EC_SMC64 {
+                                self.advance_pc(4)?;
+                            }
                             if let Some(exit) = self.handle_psci()? {
                                 return Ok(Some(exit));
                             }
