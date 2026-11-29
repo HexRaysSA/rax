@@ -581,8 +581,7 @@ impl VCpu for Aarch32Vcpu {
         let Some(context) = context else {
             return Ok(None);
         };
-        let mut candidate = Self::new(self.id, Arc::clone(&self.bridge.mem));
-        candidate.stage_context(&context.data)?;
+        let candidate = self.prepare_context_replacement(&context.data)?;
         Ok(Some(Box::new(candidate)))
     }
 

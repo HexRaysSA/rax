@@ -119,6 +119,78 @@ fn armv7_d32dis_survives_source_free_backend_restore() {
 }
 
 #[test]
+fn detached_aarch32_checkpoint_replacement_keeps_configured_admission() {
+    use crate::config::Aarch32Isa::{V7AVirt, V8A32};
+    use crate::isa::arm::aarch32::cpu::ProcessorMode;
+
+    const VADD_D16: u32 = 0xee70_0b00;
+    const D32_DISABLE: u32 = 0xc0f0_0000;
+    let mut failures = Vec::new();
+    for isa in [V7AVirt, V8A32] {
+        for thumb in [false, true] {
+            let words = [if thumb {
+                VADD_D16.rotate_left(16)
+            } else {
+                VADD_D16
+            }];
+            let (mut source, original_memory) = fixture(&words);
+            source.cpu.configure_fp_profile(isa);
+            source.cpu.cpsr.t = thumb;
+            source.cpu.vfp.dregs[0] = 1.0f64.to_bits();
+            source.cpu.vfp.dregs[16] = 3.0f64.to_bits();
+            if isa == V7AVirt {
+                source.cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(D32_DISABLE);
+            } else {
+                source.cpu.cpsr.il = true;
+            }
+            let public = source.get_state().unwrap();
+            let private = source.capture_backend_context().unwrap().unwrap();
+            drop(source);
+            drop(original_memory);
+
+            let (mut target, memory) = fixture(&words);
+            target.cpu.configure_fp_profile(isa);
+            let mut replacement = target
+                .prepare_checkpoint_replacement(
+                    &public,
+                    &Default::default(),
+                    Some(&private),
+                    &Default::default(),
+                )
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                replacement.step_insn(),
+                Err(crate::error::Error::InvalidConfig(message))
+                    if message == "AArch32 checkpoint CPU has not been published"
+            ));
+            let bindings = CheckpointBindings::new(&memory, vec![]);
+            {
+                let scope = bindings.enter().unwrap();
+                replacement
+                    .prepare_checkpoint_publication(&scope)
+                    .unwrap()
+                    .commit();
+            }
+            assert!(replacement.step_insn().unwrap().is_none());
+            let CpuState::Aarch32(result) = replacement.get_state().unwrap() else {
+                panic!("expected AArch32 public state");
+            };
+            let observed = (
+                replacement.instruction_count(),
+                result.regs.pc,
+                result.regs.cpsr & 31,
+                result.regs.d_high[0],
+            );
+            if observed != (0, 4, ProcessorMode::Undefined as u32, 3.0f64.to_bits()) {
+                failures.push(format!("{isa:?}, Thumb={thumb}: {observed:x?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn embedder_context_preserves_and_validates_the_event_latch() {
     let (mut source, memory) = fixture(&[0xe320_f004, 0xe320_f002, 0xe320_f002]);
     assert!(source.step_insn().unwrap().is_none()); // SEV.

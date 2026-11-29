@@ -282,15 +282,16 @@ impl Aarch32Vcpu {
         Ok(())
     }
 
-    pub(super) fn stage_context(&mut self, raw: &[u8]) -> Result<()> {
+    pub(super) fn prepare_context_replacement(&self, raw: &[u8]) -> Result<Self> {
         let (context, physical) = self.decode_context(raw)?;
         let physical = self.resolve_context_reservation(&context, physical, true)?;
-        self.apply_context(context);
-        self.checkpoint_publication = Some(PreparedExclusive {
+        let mut candidate = Self::new(self.id, Arc::clone(&self.bridge.mem));
+        candidate.apply_context(context);
+        candidate.checkpoint_publication = Some(PreparedExclusive {
             physical,
             completed: Arc::new(AtomicBool::new(false)),
         });
-        Ok(())
+        Ok(candidate)
     }
 
     fn resolve_context_reservation(
