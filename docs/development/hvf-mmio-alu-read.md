@@ -511,3 +511,15 @@ RFLAGS comparisons. The signed Intel macOS guest cross-built for the
 | The factor and device address are read before writing either result. | Alias each destination with RDX and the high destination with the address base. Check the original read address and both values. | High |
 | When the two destinations alias, the high half wins. | Use a product with unequal halves, seed the destination, and verify the final register and preserved flags. | High |
 | A restored request completes at the same instruction boundary. | Replace both native owners before replying, then check the 4 B or 8 B read, destination values, RFLAGS, RIP and following HLT. | High |
+
+Hosted run 46220400193 passed all 24 cases at `f429d1b5b9238a02b43612a1922c918201175aff` through
+Hypervisor.framework on virtualized Intel macOS. It completed 12 direct
+reads and 12 pending reads restored onto fresh VM and vCPU owners. The
+x86-64 process ran without translation. All 24 result rows matched the
+expected case matrix. Both archive digests, strict executable signature,
+hypervisor entitlement, 5,001 engine files, and
+37 consumer and runner files matched the pinned
+inputs. The observation stream SHA-256 is
+`b54243dafa63c43029e7c1d5a3d5aee258812e54483d7905a1a49784974ed6f0`.
+Bare-metal Intel macOS validation remains open.
+[Hosted Intel HVF BMI2 profile](https://github.com/HexRaysSA/rax/actions/runs/46220400193)

@@ -201429,10 +201429,12 @@
         "C-HVF",
         "C-STATE"
       ],
-      "status": "locally_qualified_hosted_execution_pending",
-      "scope": "Intel HVF completes and restores one MULX device read with both destinations and unchanged RFLAGS. The MMIO suite passed 210 tests and the direct x86 suite passed 28,561. Independent Rosetta RAM execution matched 12,288 cases. The signed 24-case nested Intel consumer cross-built. Hosted guest execution remains open.",
+      "status": "hosted_nested_intel_qualified_full_findings_open",
+      "scope": "Intel HVF completes and restores one MULX device read with both destinations and unchanged RFLAGS. The MMIO suite passed 210 tests and the direct x86 suite passed 28,561. Independent Rosetta RAM execution matched 12,288 cases. The signed 24-case nested Intel consumer cross-built. The signed guest passed 12 direct and 12 fresh-owner cases through Hypervisor.framework in an untranslated x86-64 process on virtualized Intel macOS. Both artifact digests, the hypervisor entitlement, and the pinned source hashes matched. Bare-metal Intel macOS validation remains open.",
       "qualification": "docs/development/hvf-mmio-alu-read.md#mulx-device-reads",
-      "full_goal_complete": false
+      "full_goal_complete": false,
+      "hosted_run": "https://github.com/HexRaysSA/rax/actions/runs/46220400193",
+      "hosted_commit": "f429d1b5b9238a02b43612a1922c918201175aff"
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",
