@@ -86,6 +86,7 @@ pub(super) fn fork(ctx: &mut Ctx<'_>) -> SysResult {
         file_io: None,
         posix_sem_wait: None,
         sysv_msg_wait: None,
+        sysv_sem_wait: None,
         pending_spawn: None,
         pthread: running.pthread,
         exited: false,

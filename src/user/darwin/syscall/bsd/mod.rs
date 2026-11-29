@@ -37,6 +37,7 @@ pub mod sig;
 pub mod socket;
 pub mod sysctl;
 mod sysv_ipc;
+pub(crate) mod sysv_sem;
 pub(crate) mod sysv_shm;
 pub mod thread;
 #[cfg(unix)]
@@ -216,6 +217,7 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
             }
             nr::MSGCTL | nr::MSGGET | nr::MSGSND | nr::MSGRCV
             | nr::MSGSND_NOCANCEL | nr::MSGRCV_NOCANCEL => {}
+            nr::SEMCTL | nr::SEMGET | nr::SEMOP => return sysv_sem::call(ctx, number, a),
             nr::SHMAT | nr::SHMCTL | nr::SHMDT | nr::SHMGET => return sysv_shm::call(ctx, number, a),
             nr::SHM_OPEN => return shm::closed_open(ctx, a[0], u(1), u(2)),
             nr::SHM_UNLINK => return shm::closed_unlink(ctx, a[0]),

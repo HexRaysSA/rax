@@ -642,6 +642,24 @@ jobs:
                 tests::process::native_runtime::installed_darwin_sysv_shm_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
+      - name: Compare Darwin System V semaphores through the closed C API
+        shell: bash
+        run: |
+          scratch="$GITHUB_WORKSPACE/target/darwin-sysv-sem"
+          mkdir -p "$scratch/tmp"
+          export TMPDIR="$scratch/tmp" TMP="$scratch/tmp" TEMP="$scratch/tmp"
+          for architecture in arm64 x86_64; do
+            executable="$scratch/sysv-sem-$architecture"
+            xcrun --sdk macosx clang -arch "$architecture" -Wall -Wextra -Werror \
+              tests/fixtures/user/darwin/src/closed_darwin_sysv_sem.c -o "$executable"
+            guest_architecture="$architecture"
+            if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
+            RAX_DARWIN_INSTALLED_SYSV_SEM="$executable" \
+              RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
+              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+                tests::process::native_runtime::installed_darwin_sysv_sem_match_native_through_closed_c_abi \
+                -- --ignored --exact --nocapture
+          done
       - name: Compare Darwin group list semantics through the closed C API
         shell: bash
         run: |

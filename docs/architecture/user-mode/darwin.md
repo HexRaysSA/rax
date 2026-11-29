@@ -1453,6 +1453,18 @@ Allocations are rounded to the creating guest map's page size before
 charging the pool. Each attachment maps the original size rounded for
 its own address space. The segment's bytes reside in anonymous shared backing.
 
+The direct System V semaphore calls (`semget`, `semctl`, `semop`) operate on
+sets in the closed process family. They share their namespace across forked
+and spawned members. A pending operation holds a copy of the guest's batch
+and waits on the set's revision. Each retry stages the touched values and
+publishes them only when the complete batch and any undo changes can commit.
+Removal wakes sleepers with `EIDRM`; an interruptible wait returns `EINTR`
+even with `SA_RESTART`. On exit or successful exec, the old image applies its
+`SEM_UNDO` records and wakes affected waiters. Fork starts with independent
+undo records. No background host semaphore worker or kernel semaphore set is
+created. The 16-bit ABI fields bound the number of addressable slots and
+the number of members in a set.
+
 `mach_vm_remap` and `mach_vm_remap_new` (and their `vm_remap` forms) map
 the task's own memory a second time (`syscall::mach::remap`, after
 `vm_map_remap` and `vm_map_remap_extract`). A shared remap maps the memory

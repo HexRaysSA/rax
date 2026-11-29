@@ -384,6 +384,7 @@ pub struct Thread {
     pub(crate) posix_sem_wait: Option<syscall::bsd::sem::PendingWait>,
     /// Entered System V message operations can outlive the selected slice.
     pub(crate) sysv_msg_wait: Option<syscall::bsd::msg::PendingWait>,
+    pub(crate) sysv_sem_wait: Option<syscall::bsd::sysv_sem::PendingWait>,
     /// The child's scratch process while a spawn file action waits for a lock.
     pub(super) pending_spawn: Option<Box<super::exec::spawn::Pending>>,
     /// The thread's `pthread_t` (its user stack's top), zero for the main
@@ -617,11 +618,25 @@ impl Proc {
         0
     }
 
+    fn release_sysv_semaphores(&mut self) {
+        for thread in self.threads.values_mut() {
+            thread.sysv_sem_wait = None;
+        }
+        if let Some(member) = &self.family {
+            member
+                .sysv_semaphores()
+                .lock()
+                .unwrap()
+                .apply_undo(self.pid);
+        }
+    }
+
     /// Ends the process with `status` (the first exit wins).
     pub fn exit_with(&mut self, status: ExitStatus) {
         if self.exit.is_none() {
             self.exit = Some(status);
             self.sysv_attachments.exit(&self.space);
+            self.release_sysv_semaphores();
             syscall::mach::bootstrap::remove_owner(self);
             #[cfg(target_os = "macos")]
             syscall::bsd::file::lifetime::cancel_reads(self);
@@ -1014,6 +1029,8 @@ impl DarwinProcess {
             // SAFETY: fchdir on a live directory descriptor.
             unsafe { libc::fchdir(dir.as_raw_fd()) };
         }
+        // Darwin applies undo adjustments when the old process image exits.
+        self.proc.release_sysv_semaphores();
         let old = std::mem::replace(&mut self.proc, swap.proc);
         drop(old);
         if let Some(member) = &self.proc.family {
@@ -1222,6 +1239,9 @@ impl DarwinProcess {
                     || t.sysv_msg_wait
                         .as_ref()
                         .is_some_and(syscall::bsd::msg::PendingWait::ready)
+                    || t.sysv_sem_wait
+                        .as_ref()
+                        .is_some_and(syscall::bsd::sysv_sem::PendingWait::ready)
                     || w.deadline.is_some_and(|d| d <= now)
                 {
                     t.woken = true;
@@ -1388,6 +1408,7 @@ pub(crate) fn start(
         file_io: None,
         posix_sem_wait: None,
         sysv_msg_wait: None,
+        sysv_sem_wait: None,
         pending_spawn: None,
         pthread: 0,
         exited: false,
