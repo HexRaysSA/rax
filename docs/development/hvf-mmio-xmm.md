@@ -2404,3 +2404,23 @@ and hypervisor entitlement matched the source and execution receipts.
 Verification from Git blobs checked 5,005 engine files and 37 consumer
 files against the reported source fingerprints. The separate portable
 context tests exercise malformed captured register images.
+
+### Retained scalar port output
+
+A stopped Intel HVF CPU already contains the bytes of a pending scalar OUT
+separately from its actual accumulator. Capture and decoding require the
+payload to match the low 1, 2, or 4 B of RAX. Completing OUT advances the
+instruction and publishes the device acknowledgment. It leaves RAX
+unchanged, including when acknowledgment fails. The validation's time
+and space bounds are constant per CPU.
+
+The regression constructs a genuine-width pending packet and tests each
+payload byte independently. The predecessor accepted all seven changed
+bytes in both capture and direct serialized-record decoding. The
+corrected owning selectors passed 47 portable context
+and XSAVE cases. A change outside the stored width still passes.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| A pending scalar OUT is sourced from the accumulator. | For each width, flip every payload byte in turn without changing the bank. Require rejection at capture and at decoding of independently serialized bytes. | High |
+| Upper accumulator bytes are outside the port operand. | Change bit 48 in RAX and repeat capture with the same payload. | Medium |

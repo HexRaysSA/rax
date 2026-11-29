@@ -931,6 +931,55 @@ fn untrusted_mmio_register_parts_and_output_continuations_reject() {
 }
 
 #[test]
+fn stopped_port_output_preserves_its_accumulator_bytes() {
+    const RAX: u64 = 0x1234_5678_9abc_def0;
+    let mut mismatches = Vec::new();
+    for size in [1, 2, 4] {
+        let mut saved = context();
+        saved
+            .registers
+            .iter_mut()
+            .find(|reg| reg.id == R::HV_X86_RAX as u32)
+            .unwrap()
+            .value = RAX;
+        refresh(&mut saved);
+        let port = 0x3f8;
+        let data = RAX.to_le_bytes()[..size].to_vec();
+        saved.output = Some((Packet::PortWrite { port, data }, 1));
+        let original = saved.encode().unwrap();
+        assert_eq!(
+            Context::decode(&original).unwrap().encode().unwrap(),
+            original
+        );
+
+        for changed_byte in 0..size {
+            let mut changed = saved.clone();
+            let Some((Packet::PortWrite { data, .. }, _)) = &mut changed.output else {
+                unreachable!()
+            };
+            data[changed_byte] ^= 0x80;
+            let mut bytes = CPU_TAG.to_vec();
+            bytes.extend(crate::codec::serialize_limited(&changed, CPU_LIMIT).unwrap());
+            let capture_rejects = changed.encode().is_err();
+            let decode_rejects = Context::decode(&bytes).is_err();
+            if !capture_rejects || !decode_rejects {
+                mismatches.push((size, changed_byte, capture_rejects, decode_rejects));
+            }
+        }
+        let mut unrelated = saved.clone();
+        unrelated
+            .registers
+            .iter_mut()
+            .find(|reg| reg.id == R::HV_X86_RAX as u32)
+            .unwrap()
+            .value ^= 1 << 48;
+        refresh(&mut unrelated);
+        assert!(unrelated.encode().is_ok());
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
 fn shared_codec_preserves_irq_order_and_rejects_ambiguous_mappings() {
     let saved = GlobalContext {
         configured_topology: false,

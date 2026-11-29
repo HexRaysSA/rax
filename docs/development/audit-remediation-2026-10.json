@@ -201797,6 +201797,19 @@
       "sdk_source": "79152e7e9a0bf5f3bab50825c63a410a7d968bb6",
       "sdk_archive_sha256": "fa171b5de7888d55f8d53dc75fae295c0f6bf4dfec8cc8c0200fa706cb526355",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-stopped-port-output-accumulator-2026-11-29",
+      "findings": [
+        "C-HVF",
+        "C-STATE"
+      ],
+      "status": "qualified_port_output_scope_only",
+      "scope": "The native Intel context checks retained scalar port-output bytes against the low accumulator bytes. The predecessor accepted all seven single-byte corruptions at capture and decode. The candidate passed 47 portable context and XSAVE tests.",
+      "qualification": "docs/development/hvf-mmio-xmm.md#retained-scalar-port-output",
+      "baseline_sha256": "5a19301dc6803ecebd1ad85f87d790bfe1971782eff544ecb20188f3a2f8fe37",
+      "candidate_sha256": "557710b2bad7c229c3673a91d5cc03921d65acfbf3d3957e5edb8da79585cf60",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

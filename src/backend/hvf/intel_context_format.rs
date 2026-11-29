@@ -671,6 +671,11 @@ impl Context {
         }
         if let Some((packet, length)) = &self.output {
             packet.validate()?;
+            if let Packet::PortWrite { data, .. } = packet
+                && data.as_slice() != &regs.rax.to_le_bytes()[..data.len()]
+            {
+                return Err(invalid("native port output differs from its saved accumulator"));
+            }
             if let Packet::StringWrite { data, progress, .. } = packet {
                 if !self.mmio_debug_complete
                     || progress.length != *length
