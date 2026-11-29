@@ -4761,3 +4761,12 @@ and 112 bytes. The controls include 4-byte alignment, an omitted return
 length, a null destination, and the relevant process handle grants.
 The guest reports its own counter values and leaves host memory counters
 outside the guest.
+
+### x64 local LSA domain policy queries on ARM64 Windows
+
+On Windows 10.0.29708 with an ARM64 host, the runtime captures the
+standalone account and DNS domain information for all three installed guest
+ABIs. The x64 guest can query the captured information after opening a
+guest LSARPC policy handle with `POLICY_VIEW_LOCAL_INFORMATION`. The
+capture uses the same local, read-only queries as the ARM64 and WoW64
+paths. Each guest association continues to own its own policy handles.

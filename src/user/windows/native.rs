@@ -201,18 +201,19 @@ impl NativeRuntime {
             runtime.version.build,
         ) == (10, 0, 29708)
             && runtime.object_namespace.native_machine == Some(0xAA64);
+        #[cfg(windows)]
+        if arm64_29708 {
+            runtime.object_namespace.domain_policy =
+                super::object_namespace::policy_lookup::capture_domain_policy()
+                    .map(std::sync::Arc::new);
+        }
         if arm64_29708 && matches!(arch, WinArch::Arm64 | WinArch::X86) {
             runtime.object_namespace.policy_lookup_names =
                 super::object_namespace::policy_lookup::capture(&subject).map(std::sync::Arc::new);
             runtime.object_namespace.privilege_display_names =
                 super::security::privilege_names::capture().map(std::sync::Arc::new);
             #[cfg(windows)]
-            {
-                runtime.object_namespace.domain_policy =
-                    super::object_namespace::policy_lookup::capture_domain_policy()
-                        .map(std::sync::Arc::new);
-                runtime.object_namespace.capture_lsa_authentication_event();
-            }
+            runtime.object_namespace.capture_lsa_authentication_event();
         }
         if arm64_29708 && arch == WinArch::Arm64 && token_session == 1 {
             runtime.object_namespace.activation_context =
