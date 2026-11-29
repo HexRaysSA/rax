@@ -528,6 +528,16 @@ impl Context {
                 "saved vector input lacks native MMIO provenance or AVX state",
             ));
         }
+        if self.mmio_input.pending_x87_control()
+            && (!self.mmio_debug_complete
+                || !mmio::x87_enabled(self.vmcs(V::VMCS_GUEST_CR0 as u32)?)
+                || (self.mmio_input.failure().is_none()
+                    && self.profile.xsave.read_x87_words(&self.fp)?.1 & 0x80 != 0))
+        {
+            return Err(invalid(
+                "saved x87 control input differs from native guest FP state",
+            ));
+        }
         if let Some((vex, mask)) = self.mmio_input.captured_mxcsr()
             && (!self.mmio_debug_complete
                 || mask != self.profile.xsave.mxcsr_mask

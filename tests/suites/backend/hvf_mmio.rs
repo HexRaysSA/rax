@@ -925,8 +925,8 @@ fn compare_guest_records(cases: &[u8], raw: &[u8]) -> (usize, usize) {
             Action::Rmw(_) => panic!("MOV reference case produced an RMW plan"),
             Action::AluRead(_) => panic!("MOV reference case produced an ALU read plan"),
             Action::Divide(_) => panic!("MOV reference case produced a divide plan"),
-            Action::MxcsrRead { .. } | Action::MxcsrWrite { .. } => {
-                panic!("MOV reference case produced an MXCSR plan")
+            Action::X87Word(_) | Action::MxcsrRead { .. } | Action::MxcsrWrite { .. } => {
+                panic!("MOV reference case produced an FP control word plan")
             }
             Action::XmmRead { .. }
             | Action::XmmWrite(_)
@@ -1810,4 +1810,123 @@ fn scalar_float_xmm_memory_moves_keep_the_exact_lane_and_width() {
                 .all(|&(address, _)| address != exit.physical)
         );
     }
+}
+
+#[test]
+fn x87_control_words_use_one_translated_two_byte_operand() {
+    use isa::x86_64::instruction_metadata;
+
+    let cases = [
+        ("fldcw", &[0xd9, 0x2f][..], false),
+        ("fnstcw", &[0xd9, 0x3f][..], true),
+        ("fnstsw", &[0xdd, 0x3f][..], true),
+        ("fldcw", &[0x66, 0x48, 0xd9, 0x2f][..], false),
+    ];
+    let mut failures = Vec::new();
+    for (name, bytes, write) in cases {
+        let (context, mut physical, mut record) = fixture(bytes);
+        record.qualification = if write { 0x182 } else { 0x181 };
+        match prepare(&context, &mut physical, record) {
+            Ok(plan) => {
+                let opcode = instruction_metadata::decode(64, context.rip, bytes).unwrap();
+                assert_eq!(opcode.mnemonic, name);
+                assert_eq!(opcode.operands.len(), 1);
+                assert_eq!(plan.action.data_access(), (2, write));
+                assert_eq!(plan.length, bytes.len() as u64);
+                assert_eq!(
+                    (plan.linear, plan.physical),
+                    (record.linear, record.physical)
+                );
+                record.qualification ^= 3;
+                assert!(prepare(&context, &mut physical, record).is_err());
+            }
+            Err(error) => failures.push((name, bytes, error)),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "unplanned x87 control words: {failures:?}"
+    );
+
+    for bytes in [
+        &[0xd9, 0xef][..],       // Register escape with group 5.
+        &[0xdf, 0xe0][..],       // FNSTSW AX.
+        &[0xf0, 0xdd, 0x3f][..], // LOCK FNSTSW m16.
+        &[0x9b, 0xd9, 0x3f][..], // FWAIT is a separate instruction.
+        &[0xdd, 0x37][..],       // FNSAVE is a different operation.
+    ] {
+        let (context, mut physical, mut record) = fixture(bytes);
+        record.qualification = 0x182;
+        assert!(
+            prepare(&context, &mut physical, record).is_err(),
+            "{bytes:02x?}"
+        );
+    }
+}
+
+#[test]
+fn x87_control_mmio_replays_after_restore_and_fences_partial_retirement() {
+    #[derive(Default)]
+    struct Host {
+        writes: Vec<u16>,
+        retirements: Vec<u64>,
+        fail_retirement: bool,
+    }
+    impl mmio::CompletionAccess for Host {
+        type Error = &'static str;
+        fn write_gpr(&mut self, _: usize, _: u64) -> Result<(), Self::Error> {
+            panic!("FLDCW cannot change a GPR")
+        }
+        fn write_rflags(&mut self, _: u64) -> Result<(), Self::Error> {
+            panic!("FLDCW cannot change flags")
+        }
+        fn finish_instruction(&mut self, length: u64) -> Result<(), Self::Error> {
+            assert_eq!(self.writes, [0x037e]);
+            self.retirements.push(length);
+            if self.fail_retirement {
+                Err("modeled SDK write failure")
+            } else {
+                Ok(())
+            }
+        }
+        fn write_x87_control(&mut self, value: u16) -> Result<(), String> {
+            self.writes.push(value);
+            Ok(())
+        }
+    }
+
+    let mut input = mmio::InputState::default();
+    assert!(input.begin_x87_control(1).is_err());
+    assert!(input.begin_x87_control(16).is_err());
+    input.begin_x87_control(4).unwrap();
+    assert_eq!(input.descriptor(), Some((2, None)));
+    let pending = rax::codec::serialize(&input).unwrap();
+    for fail_retirement in [false, true] {
+        let mut restored: mmio::InputState = rax::codec::deserialize_strict(&pending).unwrap();
+        restored.validate_checkpoint().unwrap();
+        assert!(restored.pending_x87_control());
+        let mut host = Host {
+            fail_retirement,
+            ..Host::default()
+        };
+        restored.complete(&mut host, &0x037eu16.to_le_bytes());
+        assert_eq!(host.writes, [0x037e]);
+        assert_eq!(host.retirements, [4]);
+        assert_eq!(restored.pending_x87_control(), fail_retirement);
+        assert_eq!(restored.ready().is_err(), fail_retirement);
+        if fail_retirement {
+            restored.validate_checkpoint().unwrap();
+            let failed = rax::codec::serialize(&restored).unwrap();
+            let mut fenced: mmio::InputState = rax::codec::deserialize_strict(&failed).unwrap();
+            fenced.complete(&mut host, &0x037eu16.to_le_bytes());
+            assert_eq!(host.writes, [0x037e]);
+            assert_eq!(host.retirements, [4]);
+            assert!(fenced.ready().unwrap_err().contains("SDK write failure"));
+        }
+    }
+
+    let mut host = Host::default();
+    input.complete(&mut host, &[0xaa]);
+    assert!(input.ready().unwrap_err().contains("expected two bytes"));
+    assert!(host.writes.is_empty() && host.retirements.is_empty());
 }

@@ -186,6 +186,7 @@ fn pending(action: Action) -> mmio::InputState {
         Action::UnaryVector(input) => state.begin_unary_vector(input).unwrap(),
         Action::StringLoad(input) => state.begin_string_load(input).unwrap(),
         Action::Write(_)
+        | Action::X87Word(_)
         | Action::MxcsrRead { .. }
         | Action::MxcsrWrite { .. }
         | Action::XmmWrite(_)

@@ -73,6 +73,7 @@ on:
           - implicit-multiply
           - implicit-divide
           - mxcsr
+          - x87-control
           - entry-irq
           - irq-window
           - irq-vectoring

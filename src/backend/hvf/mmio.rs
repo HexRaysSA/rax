@@ -12,6 +12,19 @@ mod pcmpxstrx;
 
 const EFER_LMA: u64 = 1 << 10;
 pub(crate) const MXCSR_BYTES: u8 = 4;
+pub(crate) const X87_WORD_BYTES: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum X87Word {
+    LoadControl,
+    StoreControl,
+    StoreStatus,
+}
+
+pub(crate) fn x87_enabled(cr0: u64) -> bool {
+    // CR0.EM and CR0.TS cause #NM before the operand is touched.
+    cr0 & ((1 << 2) | (1 << 3)) == 0
+}
 
 pub(crate) fn code_width(efer: u64, cs_long: bool, cs_default_big: bool) -> u32 {
     if efer & EFER_LMA != 0 && cs_long {
@@ -290,6 +303,7 @@ pub(crate) enum Action {
     Rmw(RmwInput),
     AluRead(AluReadInput),
     Divide(DivideInput),
+    X87Word(X87Word),
     MxcsrRead {
         vex: bool,
     },
@@ -347,6 +361,7 @@ impl Action {
             Action::StringLoad(input) => (input.size, false),
             Action::AluRead(input) => (input.size, false),
             Action::Divide(input) => (input.size, false),
+            Action::X87Word(operation) => (X87_WORD_BYTES, *operation != X87Word::LoadControl),
             Action::MxcsrRead { .. } => (MXCSR_BYTES, false),
             Action::MxcsrWrite { .. } => (MXCSR_BYTES, true),
             Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
@@ -735,6 +750,36 @@ pub(crate) fn prepare<M: PhysicalMemory>(
     if let Some(plan) = string::prepare(context, memory, record, &instruction, &encoded, read)? {
         return Ok(plan);
     }
+    let x87_word = match instruction.mnemonic.as_str() {
+        "fldcw" => Some(X87Word::LoadControl),
+        "fnstcw" => Some(X87Word::StoreControl),
+        "fnstsw" => Some(X87Word::StoreStatus),
+        _ => None,
+    };
+    if let Some(operation) = x87_word {
+        let [operand] = instruction.operands.as_slice() else {
+            return Err("x87 control transfer requires one memory operand".into());
+        };
+        let load = operation == X87Word::LoadControl;
+        if read != load
+            || !instruction.operands_complete
+            || instruction.flow != Flow::Next
+            || operand.kind != OperandKind::Memory
+            || operand.width_bits != u32::from(X87_WORD_BYTES) * 8
+            || operand.read != load
+            || operand.write == load
+            || operand.conditional
+        {
+            return Err("x87 control transfer requires a matching two-byte memory access".into());
+        }
+        validate_memory(context, memory, record, operand, X87_WORD_BYTES)?;
+        return Ok(Plan {
+            physical: record.physical,
+            linear: record.linear,
+            length: u64::from(instruction.size),
+            action: Action::X87Word(operation),
+        });
+    }
     let mxcsr = match instruction.mnemonic.as_str() {
         "ldmxcsr" => Some((true, false)),
         "stmxcsr" => Some((false, false)),
@@ -993,6 +1038,9 @@ pub(crate) trait CompletionAccess {
     fn inject_divide_error(&mut self) -> Result<(), String> {
         Err("MMIO host cannot deliver a divide error".into())
     }
+    fn write_x87_control(&mut self, _value: u16) -> Result<(), String> {
+        Err("MMIO host cannot write the x87 control word".into())
+    }
     fn write_mxcsr(&mut self, _value: u32) -> Result<(), String> {
         Err("MMIO host cannot write MXCSR".into())
     }
@@ -1029,6 +1077,10 @@ enum Effect {
         length: Option<u64>,
     },
     DivideError,
+    X87Control {
+        value: u16,
+        length: u64,
+    },
     Mxcsr {
         value: u32,
         length: u64,
@@ -1107,6 +1159,9 @@ enum Pending {
         left: [u8; 16],
     },
     Mxcsr(MxcsrInput),
+    X87Control {
+        length: u64,
+    },
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct InputState {
@@ -1145,6 +1200,7 @@ impl InputState {
             Pending::UnaryVector(input) => (input.memory_size(), None),
             Pending::PackedString { .. } => (packed_string::BYTES, None),
             Pending::Mxcsr(_) => (MXCSR_BYTES, None),
+            Pending::X87Control { .. } => (X87_WORD_BYTES, None),
         })
     }
     pub(crate) fn validate_checkpoint(&self) -> Result<(), String> {
@@ -1172,6 +1228,7 @@ impl InputState {
                 validate_data_breakpoints(*data_causes)?;
             }
             Some(Pending::Mxcsr(input)) => input.validate()?,
+            Some(Pending::X87Control { length }) => Self::default().begin_x87_control(*length)?,
             None => (),
         }
         if let Some(reply) = &self.reply {
@@ -1193,6 +1250,9 @@ impl InputState {
             Some(Pending::PackedString { input, .. }) => Some(input.encoding),
             _ => None,
         }
+    }
+    pub(crate) fn pending_x87_control(&self) -> bool {
+        matches!(self.pending, Some(Pending::X87Control { .. }))
     }
     pub(crate) fn captured_mxcsr(&self) -> Option<(bool, u32)> {
         match self.pending.as_ref() {
@@ -1323,6 +1383,15 @@ impl InputState {
         self.pending = Some(Pending::Divide { input, data_causes });
         Ok(())
     }
+    pub(crate) fn begin_x87_control(&mut self, length: u64) -> Result<(), String> {
+        self.ready().map_err(str::to_owned)?;
+        if !(2..=15).contains(&length) {
+            return Err("invalid MMIO x87 control load length".into());
+        }
+        self.pending = Some(Pending::X87Control { length });
+        Ok(())
+    }
+
     pub(crate) fn begin_mxcsr(
         &mut self,
         length: u64,
@@ -1373,6 +1442,18 @@ impl InputState {
                 .completion(data)
                 .map(|value| value.map_or(Effect::DivideError, Effect::Scalar)),
             Pending::Mxcsr(input) => input.effect(data),
+            Pending::X87Control { length } => data
+                .try_into()
+                .map(|bytes| Effect::X87Control {
+                    value: u16::from_le_bytes(bytes),
+                    length: *length,
+                })
+                .map_err(|_| {
+                    format!(
+                        "HVF MMIO x87 control input expected two bytes, received {}",
+                        data.len()
+                    )
+                }),
             Pending::Xmm(transfer) | Pending::VexXmm(transfer) => {
                 transfer.load(data).map(|value| Effect::Xmm {
                     index: transfer.index,
@@ -1426,6 +1507,10 @@ impl InputState {
                 Effect::PartialString(registers) => (registers, None, None),
                 Effect::DivideError => return host.inject_divide_error(),
                 Effect::GeneralProtection => return host.inject_general_protection(),
+                Effect::X87Control { value, length } => {
+                    host.write_x87_control(value)?;
+                    ([None; 2], None, Some(length))
+                }
                 Effect::Mxcsr {
                     value,
                     length,

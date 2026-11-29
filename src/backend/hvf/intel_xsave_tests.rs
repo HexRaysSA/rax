@@ -470,3 +470,63 @@ fn vex_scalar_overlay_clears_only_destination_upper_lanes() {
         }
     }
 }
+
+#[test]
+fn x87_mmio_control_changes_only_the_control_and_exception_summary() {
+    let layout = layout();
+    for compacted in [false, true] {
+        for active in [false, true] {
+            let mut bytes = image(&layout);
+            bytes[512] = 6 | u8::from(active);
+            if compacted {
+                bytes[520..528].copy_from_slice(&(COMPACTED | 7).to_le_bytes());
+            }
+            bytes[0..2].copy_from_slice(&0x037fu16.to_le_bytes());
+            bytes[2..4].copy_from_slice(&0x3801u16.to_le_bytes());
+            bytes[4] = 0x80;
+            bytes[6..24].fill(0x11);
+            bytes[32..160].fill(0x22);
+            bytes[24..28].copy_from_slice(&0x3f80u32.to_le_bytes());
+            bytes[160..416].fill(0x33);
+            bytes[576..832].fill(0x44);
+            assert_eq!(
+                layout.read_x87_words(&bytes).unwrap(),
+                (0x037f, if active { 0x3801 } else { 0 })
+            );
+            let updated = layout.overlay_x87_control(&bytes, 0xe3be).unwrap();
+            layout.validate_image(&updated).unwrap();
+            let status = if active { 0xb881 } else { 0 };
+            assert_eq!(layout.read_x87_words(&updated).unwrap(), (0x037e, status));
+            assert_eq!(&updated[24..32], &bytes[24..32]);
+            assert_eq!(&updated[160..416], &bytes[160..416]);
+            assert_eq!(&updated[576..832], &bytes[576..832]);
+            assert_eq!(updated[512], 7);
+            assert_eq!(u64_at(&updated, 520), 0);
+            if active {
+                assert_eq!(&updated[4..24], &bytes[4..24]);
+                assert_eq!(&updated[32..160], &bytes[32..160]);
+            } else {
+                assert!(updated[4..24].iter().all(|&value| value == 0));
+                assert!(updated[32..160].iter().all(|&value| value == 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn x87_mmio_control_checks_all_exception_masks_against_sticky_flags() {
+    let layout = layout();
+    let mut bytes = image(&layout);
+    bytes[512] = 1;
+    for sticky in 0u16..64 {
+        bytes[2..4].copy_from_slice(&(0x3800 | sticky).to_le_bytes());
+        for masks in 0u16..64 {
+            let updated = layout.overlay_x87_control(&bytes, 0x0b40 | masks).unwrap();
+            let raised = if sticky & !masks != 0 { 0x8080 } else { 0 };
+            assert_eq!(
+                layout.read_x87_words(&updated).unwrap(),
+                (0x0b40 | masks, 0x3800 | sticky | raised)
+            );
+        }
+    }
+}

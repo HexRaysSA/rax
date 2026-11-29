@@ -1327,6 +1327,44 @@ impl run_loop::ExitHandler for HvfCore {
                     size,
                 })
             }
+            mmio::Action::X87Word(operation) => {
+                let cr0 = vmcs_read(self.vcpu_id, hv_vmx_vmcs_field_t::VMCS_GUEST_CR0)?;
+                if !mmio::x87_enabled(cr0) {
+                    return Err(Error::Emulator(
+                        "HVF x87 MMIO requires enabled guest x87 state".into(),
+                    ));
+                }
+                let layout = &self.native_profile()?.xsave;
+                let image = intel_fp::read(self.vcpu_id, layout)?;
+                let (control, status) = layout.read_x87_words(&image)?;
+                match operation {
+                    mmio::X87Word::LoadControl => {
+                        // FLDCW waits for an older x87 fault before accessing memory.
+                        if status & 0x80 != 0 {
+                            return Err(Error::Emulator(
+                                "HVF FLDCW MMIO exit has an older x87 fault".into(),
+                            ));
+                        }
+                        self.mmio_input
+                            .begin_x87_control(plan.length)
+                            .map_err(Error::Emulator)?;
+                        Ok(VcpuExit::MmioRead {
+                            addr: plan.physical,
+                            size: mmio::X87_WORD_BYTES,
+                        })
+                    }
+                    mmio::X87Word::StoreControl => self.begin_mmio_write(
+                        plan.physical,
+                        plan.length,
+                        control.to_le_bytes().to_vec(),
+                    ),
+                    mmio::X87Word::StoreStatus => self.begin_mmio_write(
+                        plan.physical,
+                        plan.length,
+                        status.to_le_bytes().to_vec(),
+                    ),
+                }
+            }
             mmio::Action::MxcsrRead { vex } => {
                 let mask = self.native_profile()?.xsave.mxcsr_mask;
                 self.mmio_input
@@ -1764,6 +1802,16 @@ impl HvfCore {
                         return Err("VM-entry slot is occupied during MMIO divide error".into());
                     }
                     Ok(())
+                }
+                fn write_x87_control(&mut self, value: u16) -> std::result::Result<(), String> {
+                    let write = || -> Result<()> {
+                        let id = self.vcpu.vcpu_id;
+                        let layout = &self.vcpu.native_profile()?.xsave;
+                        let image = intel_fp::read(id, layout)?;
+                        let updated = layout.overlay_x87_control(&image, value)?;
+                        intel_fp::write(id, layout, &updated)
+                    };
+                    write().map_err(|error| error.to_string())
                 }
                 fn write_mxcsr(&mut self, value: u32) -> std::result::Result<(), String> {
                     let write = || -> Result<()> {

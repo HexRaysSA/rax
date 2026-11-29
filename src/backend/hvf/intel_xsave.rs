@@ -222,6 +222,30 @@ impl Layout {
         Ok(standard)
     }
 
+    pub(crate) fn read_x87_words(&self, image: &[u8]) -> Result<(u16, u16)> {
+        self.validate_image(image)?;
+        if u64_at(image, 512) & 1 == 0 {
+            return Ok((0x037f, 0));
+        }
+        Ok((u16_at(image, 0), u16_at(image, 2)))
+    }
+
+    /// FLDCW changes the control word and recomputes pending x87 exception
+    /// summary/busy bits. Intel SDM Vol. 1 §8.1.3.3 and Vol. 2A FLDCW.
+    pub(crate) fn overlay_x87_control(&self, image: &[u8], value: u16) -> Result<Vec<u8>> {
+        let mut image = self.standard(image)?;
+        // On Intel the reserved bit 6 reads as 1; bits 7 and 13–15 read as 0.
+        let control = (value & 0x1f3f) | 0x0040;
+        let mut status = u16_at(&image, 2) & !0x8080;
+        if status & !control & 0x003f != 0 {
+            status |= 0x8080;
+        }
+        image[0..2].copy_from_slice(&control.to_le_bytes());
+        image[2..4].copy_from_slice(&status.to_le_bytes());
+        image[512] |= 1;
+        Ok(image)
+    }
+
     pub(crate) fn read_mxcsr(&self, image: &[u8]) -> Result<u32> {
         self.validate_image(image)?;
         if u64_at(image, 520) != 0 && u64_at(image, 512) & 2 == 0 {

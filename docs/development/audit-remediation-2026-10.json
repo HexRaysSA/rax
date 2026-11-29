@@ -201341,6 +201341,17 @@
       "hosted_commit": "a68a00258e4b713acfae9839795992710d6c8882",
       "qualification": "docs/development/hvf-mmio-mxcsr.md",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-mmio-x87-control-2026-11-29",
+      "findings": [
+        "C-HVF",
+        "C-STATE"
+      ],
+      "status": "locally_qualified_hosted_execution_pending",
+      "scope": "Intel HVF handles the two-byte FLDCW, FNSTCW and FNSTSW memory operands. FLDCW normalizes the control bits and updates the x87 exception summary without consuming the x87 stack. The input and exact store payload survive native owner replacement. The physical Intel RAM witness matched 65,536 input control words and 4,096 flag/mask combinations. The six owning integration targets passed 377 tests and the Intel library passed 53. The eight-case signed guest cross-built. Hosted execution remains open.",
+      "qualification": "docs/development/hvf-mmio-x87-control.md",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

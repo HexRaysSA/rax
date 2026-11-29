@@ -60,6 +60,8 @@ mod nmi_window;
 mod popcnt;
 #[path = "intel_mmio_string.rs"]
 mod string;
+#[path = "intel_mmio_x87_control.rs"]
+mod x87_control;
 #[path = "intel_mmio_xmm.rs"]
 mod xmm;
 #[path = "intel_mmio_xmm_elements.rs"]
@@ -1788,6 +1790,12 @@ fn main() {
         let output =
             std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
         divide::run(&output);
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--x87-control")) {
+        let output =
+            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
+        x87_control::run(&output);
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mxcsr")) {

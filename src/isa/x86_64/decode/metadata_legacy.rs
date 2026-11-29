@@ -216,6 +216,25 @@ pub(super) fn fixed_legacy(
                 "arpl"
             }
         }
+        0xd9 | 0xdd => {
+            let (group, _, memory) = modrm(ctx, address_bits, 2, bits == 64)?;
+            if memory.kind != OperandKind::Memory {
+                *unsupported = true;
+                return None;
+            }
+            let mnemonic = match (op, group) {
+                (0xd9, 5) => "fldcw",
+                (0xd9, 7) => "fnstcw",
+                (0xdd, 7) => "fnstsw",
+                _ => {
+                    *unsupported = true;
+                    return None;
+                }
+            };
+            let load = mnemonic == "fldcw";
+            out.operands.push(read_write(memory, load, !load));
+            mnemonic
+        }
         0xc4 | 0xc5 | 0x62 if bits != 64 => {
             if ctx.peek_u8().ok()? & 0xc0 == 0xc0 {
                 *unsupported = true;
