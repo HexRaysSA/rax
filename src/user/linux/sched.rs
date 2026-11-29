@@ -723,6 +723,9 @@ impl LinuxProcess {
             }
         }
         self.threads.remove(idx);
+        if !self.state.config.host_services {
+            self.state.fds.collect_rights();
+        }
         // exit_sem while other threads go on (the process's exit applies
         // what remains).
         if let Some(undo) = undo

@@ -12,7 +12,11 @@ use super::abi::errno::Errno;
 use super::abi::errno_table::EINVAL;
 
 pub(super) const SOL_SOCKET: i32 = 1;
+pub(super) const SCM_RIGHTS: i32 = 1;
 pub(super) const SCM_CREDENTIALS: i32 = 2;
+
+/// Maximum number of descriptors attached to one message (`SCM_MAX_FD`).
+pub const MAX_FDS: usize = 253;
 
 /// The Linux wire fields for a sender's process identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +227,6 @@ impl Out {
 
     /// `scm_max_fds` (`scm_max_fds_compat`): the descriptors the room left
     /// can take.
-    #[cfg(any(unix, test))]
     pub fn max_fds(&self) -> usize {
         let hdr = self.hdr();
         if self.room <= hdr {

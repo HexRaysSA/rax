@@ -157,8 +157,19 @@ is enabled. A stream read with this option stops at the first credential
 change, including after a blocking wait. Explicit `SCM_CREDENTIALS` are
 validated within the guest process namespace. Packet senders with
 `SO_PASSCRED` get an abstract address from the private namespace on first
-send. Addressed socket creation, descriptor passing, and other ancillary
-messages remain outside this closed socket interface.
+send.
+
+`SCM_RIGHTS` transfers open file descriptions within the closed guest family.
+The receiver shares file positions and status flags with the sender and gets
+its own descriptor flags. `MSG_CMSG_CLOEXEC` sets close-on-exec on the new
+slots. `MSG_PEEK` allocates fresh slots without consuming the queued rights.
+Insufficient control space or available descriptor slots sets `MSG_CTRUNC`.
+Stream reads stop on the first descriptor-bearing message. Packet sockets can
+transfer descriptors in an empty record. The guest releases references held
+by unreachable cycles of sockets.
+
+Addressed socket creation and other ancillary message types are outside this
+closed socket interface.
 
 ## Restartable sequences
 

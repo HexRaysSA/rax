@@ -15,10 +15,7 @@ use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex, Weak};
 
 use super::super::fs::fd::OpenFile;
-pub use super::super::socket_control::{Cmsg, Out, from_compat, split};
-
-/// `SCM_MAX_FD`.
-pub const MAX_FDS: usize = 253;
+pub use super::super::socket_control::{Cmsg, MAX_FDS, Out, from_compat, split};
 
 /// A host object's identity (`st_dev`, `st_ino`).
 pub type Key = (u64, u64);

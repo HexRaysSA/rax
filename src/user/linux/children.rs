@@ -469,6 +469,9 @@ impl Child {
         self.zombie = Some((status, guest.state.usage_with_children()));
         self.released = true;
         let descendants = std::mem::take(&mut guest.state.children);
+        // Release descriptions retained by suspended calls before the file
+        // table sweeps in-flight descriptors during process teardown.
+        guest.threads.clear();
         drop(guest);
         self.guest_tid
             .as_mut()

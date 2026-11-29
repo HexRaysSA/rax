@@ -1247,6 +1247,12 @@ pub fn dispatch(
         }
         None => Err(Errno(ENOSYS)),
     };
+    if !c.p.config.host_services {
+        // A restarted call can fail before it imports the saved description
+        // list. Retire it before checking which queued sockets remain live.
+        drop(c.resume.take());
+        c.p.fds.collect_rights();
+    }
     // And again as the call returns, for what the call itself changed (a
     // wake-up's task work runs on the return to user mode).
     let exits = matches!(

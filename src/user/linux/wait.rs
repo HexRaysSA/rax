@@ -173,6 +173,8 @@ pub enum Resume {
         done: u64,
         /// Credentials explicitly attached by the sender.
         credentials: Option<super::socket_control::Credentials>,
+        /// The open descriptions not yet placed in the receive queue.
+        rights: super::fs::fd::Rights,
     },
     /// A private MSG_WAITALL read preserves the identity of the bytes
     /// it has already copied, even if another process writes during the wait.

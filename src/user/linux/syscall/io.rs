@@ -251,7 +251,7 @@ fn write_bytes(c: &mut Ctx<'_>, file: &OpenFile, data: &[u8], pos: Option<u64>) 
         let n = match pos {
             Some(p) => file.write_at(chunk, p + done as u64),
             None => match socket {
-                Some(end) => end.write_from(chunk, super::local_socket::sender(c, None)),
+                Some(end) => end.write_from(chunk, &super::local_socket::sender(c, None)),
                 None => file.write(chunk),
             },
         };
@@ -457,13 +457,7 @@ pub fn write(c: &mut Ctx<'_>, fd: i32, buf: u64, count: u64) -> SysResult {
         return super::net::io::write(c, &file, &[(buf, count.min(MAX_RW_COUNT))]);
     }
     if let Some(end) = super::local_socket::packet_endpoint(&file) {
-        return super::local_socket::send_packet(
-            c,
-            &file,
-            end,
-            &[(buf, count.min(MAX_RW_COUNT))],
-            None,
-        );
+        return super::local_socket::send_packet(c, &file, end, &[(buf, count.min(MAX_RW_COUNT))]);
     }
     if count == 0 && file.device().is_none() {
         return if file.writable() {
@@ -636,7 +630,7 @@ pub(super) fn writev_file(
         if vecs.iter().all(|&(_, len)| len == 0) {
             return Ok(0);
         }
-        return super::local_socket::send_packet(c, file, end, vecs, None);
+        return super::local_socket::send_packet(c, file, end, vecs);
     }
     // The bytes before the first fault, up to MAX_RW_COUNT.
     let total = vecs.iter().map(|&(_, l)| l).sum::<u64>().min(MAX_RW_COUNT);

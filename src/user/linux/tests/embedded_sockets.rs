@@ -158,12 +158,12 @@ fn private_message_headers_use_the_guest_abi() {
             bytes[hdr..len].copy_from_slice(data);
             (bytes, len.div_ceil(word) * word)
         };
-        let (rights, rights_len) = make_control(1, &3u32.to_le_bytes());
+        let (rights, rights_len) = make_control(1, &u32::MAX.to_le_bytes());
         header[controllen_at..controllen_at + word]
             .copy_from_slice(&(rights_len as u64).to_le_bytes()[..word]);
         h.proc.state.space.write_raw(msg, &header).unwrap();
         h.proc.state.space.write_raw(control, &rights).unwrap();
-        assert_eq!(h.err(Sysno::Sendmsg, &[3, msg, 0]), EOPNOTSUPP);
+        assert_eq!(h.err(Sysno::Sendmsg, &[3, msg, 0]), EBADF);
 
         let (uid, _, gid, _) = h.proc.state.creds;
         let credentials = [h.proc.state.pid as u32, uid, gid]
@@ -218,5 +218,99 @@ fn private_message_headers_use_the_guest_abi() {
             &0x4000_0020u32.to_le_bytes()
         );
         assert_eq!(h.err(Sysno::Recvmsg, &[4, msg, 0]), EAGAIN);
+
+        // Deliver a guest socket description through the same layout. It
+        // shares status flags, while the new slot gets its own FD_CLOEXEC.
+        h.proc
+            .state
+            .space
+            .write_raw(enabled, &0u32.to_le_bytes())
+            .unwrap();
+        h.ok(Sysno::Setsockopt, &[4, 1, 16, enabled, 4]);
+        let (rights, rights_len) = make_control(1, &3u32.to_le_bytes());
+        h.proc.state.space.write_raw(control, &rights).unwrap();
+        header[controllen_at..controllen_at + word]
+            .copy_from_slice(&(rights_len as u64).to_le_bytes()[..word]);
+        h.proc.state.space.write_raw(msg, &header).unwrap();
+        if abi == LinuxAbi::I386 {
+            let args_at = sv + 0x130;
+            let args = [3u32, msg as u32, 0].map(u32::to_le_bytes).concat();
+            h.proc.state.space.write_raw(args_at, &args).unwrap();
+            assert_eq!(h.ok(Sysno::Socketcall, &[16, args_at]), 2);
+        } else {
+            assert_eq!(h.ok(Sysno::Sendmsg, &[3, msg, 0]), 2);
+        }
+        assert_eq!(h.ok(Sysno::Recvmsg, &[4, msg, 0x4000_0000]), 2);
+        let mut fd = [0; 4];
+        h.proc
+            .state
+            .space
+            .read(control + word as u64 + 8, &mut fd)
+            .unwrap();
+        let fd = u32::from_le_bytes(fd) as u64;
+        assert_ne!(fd, 3);
+        assert_eq!(h.ok(Sysno::Fcntl, &[fd, 1]), 1);
+        assert_eq!(h.ok(Sysno::Fcntl, &[3, 1]), 0);
+        h.ok(Sysno::Fcntl, &[fd, 4, 0]);
+        assert_eq!(h.ok(Sysno::Fcntl, &[3, 3]) & 0x800, 0);
     }
+}
+
+#[test]
+fn private_blocked_sendmsg_keeps_the_imported_open_description() {
+    use crate::user::linux::abi::LinuxAbi;
+    use crate::user::linux::fs::fd::{FileObject, SOCKET_MAX_PACKET_SIZE};
+
+    let mut h = Harness::embedded(LinuxAbi::Aarch64);
+    let sv = h.scratch;
+    let msg = sv + 0x40;
+    let iov = sv + 0x80;
+    let byte = sv + 0xa0;
+    let control = sv + 0xc0;
+    h.ok(Sysno::Socketpair, &[1, 2, 0, sv]);
+    h.ok(Sysno::Pipe2, &[sv + 8, 0x800]);
+    let sending = h.proc.state.fds.file(3).unwrap();
+    let receiving = h.proc.state.fds.file(4).unwrap();
+    let FileObject::GuestSocket(outbound) = &sending.object else {
+        panic!("expected sending socket");
+    };
+    let FileObject::GuestSocket(inbound) = &receiving.object else {
+        panic!("expected receiving socket");
+    };
+    outbound
+        .send_packet(vec![0; SOCKET_MAX_PACKET_SIZE], &Default::default())
+        .unwrap();
+    let data = &h.proc.state.space;
+    data.write_raw(
+        msg,
+        &[0u64, 0, iov, 1, control, 24, 0]
+            .map(u64::to_le_bytes)
+            .concat(),
+    )
+    .unwrap();
+    data.write_raw(iov, &[byte, 1].map(u64::to_le_bytes).concat())
+        .unwrap();
+    data.write_raw(byte, b"x").unwrap();
+    data.write_raw(
+        control,
+        &[20u32, 0, 1, 1, 6, 0].map(u32::to_le_bytes).concat(),
+    )
+    .unwrap();
+    assert_eq!(h.start(0, Sysno::Sendmsg, &[3, msg, 0]), None);
+
+    // Another operation closes descriptor 6 and installs a different file
+    // at that number before the sending thread wakes.
+    let fds = &mut h.proc.state.fds;
+    drop(fds.close(6).unwrap());
+    fds.install_at(6, fds.file(5).unwrap(), false, 1024)
+        .unwrap();
+    inbound.receive_packet(1, false, false).unwrap();
+    assert_eq!(h.proc.wake_sleepers(), 1);
+    assert_eq!(h.result(0), 1);
+    assert_eq!(h.ok(Sysno::Recvmsg, &[4, msg, 0]), 1);
+    let mut number = [0; 4];
+    h.proc.state.space.read(control + 16, &mut number).unwrap();
+    let received = u32::from_le_bytes(number) as u64;
+    assert_eq!(h.ok(Sysno::Write, &[received, byte, 1]), 1);
+    assert_eq!(h.ok(Sysno::Read, &[5, byte, 1]), 1);
 }

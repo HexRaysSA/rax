@@ -16,10 +16,12 @@ use super::super::abi::open::*;
 
 mod mapping;
 mod pipe;
+mod rights;
 mod socket;
 
 pub use pipe::PipeEnd;
 pub(crate) use pipe::PipeWait;
+pub use rights::Rights;
 pub use socket::GuestSocket;
 pub(crate) use socket::{
     BUFFER_SIZE as SOCKET_BUFFER_SIZE, LocalName, MAX_PACKET_SIZE as SOCKET_MAX_PACKET_SIZE,
@@ -816,6 +818,7 @@ pub struct FdTable {
     slots: Arc<Slots>,
     proc_owner: OnceLock<Arc<ProcFdOwner>>,
     pipes: Arc<pipe::PipePool>,
+    rights: Arc<rights::Registry>,
     pub(crate) workspace_lock_owner: Arc<super::locks::workspace::LockOwner>,
 }
 
@@ -825,12 +828,24 @@ impl Clone for FdTable {
             slots: Arc::new(Mutex::new(self.slots().clone())),
             proc_owner: OnceLock::new(),
             pipes: Arc::clone(&self.pipes),
+            rights: self.rights.clone(),
             workspace_lock_owner: Arc::new(self.workspace_lock_owner.independent()),
         }
     }
 }
 
+impl Drop for FdTable {
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.slots));
+        self.rights.collect();
+    }
+}
+
 impl FdTable {
+    pub(in crate::user::linux) fn collect_rights(&self) {
+        self.rights.collect();
+    }
+
     fn slots(&self) -> MutexGuard<'_, Vec<Option<Fd>>> {
         self.slots.lock().expect("descriptor table lock poisoned")
     }
@@ -840,6 +855,7 @@ impl FdTable {
             slots: Arc::clone(&self.slots),
             proc_owner: OnceLock::new(),
             pipes: Arc::clone(&self.pipes),
+            rights: self.rights.clone(),
             workspace_lock_owner: self.workspace_lock_owner.clone(),
         }
     }
@@ -950,7 +966,7 @@ impl FdTable {
         kind: SocketKind,
         credentials: (i32, u32, u32),
     ) -> Result<[Arc<OpenFile>; 2], Errno> {
-        socket::pair(&self.pipes, flags, kind, credentials)
+        socket::pair(&self.pipes, &self.rights, flags, kind, credentials)
     }
 
     /// The `n` lowest free descriptors below `limit` (`EMFILE` when there
@@ -1048,6 +1064,7 @@ impl FdTable {
         for old in closed {
             self.close_file(&old.file);
         }
+        self.collect_rights();
     }
 
     fn close_file(&self, file: &OpenFile) {
