@@ -201322,8 +201322,10 @@
     {
       "id": "hvf-vectoring-payload-stack-2026-11-29",
       "findings": ["C-HVF", "C-STATE"],
-      "status": "locally_qualified_hosted_execution_pending",
-      "scope": "The Intel stopped owner and checkpoint reader share the architectural exception error-code rule. The modeled SDK previously retained 32 invalid error-code flags and the corrected owner rejects all 64 inverted flags before mutating entry state. The complete SDK owner, event injection, dispatch, debug and binding targets passed 172 tests. The portable record module passed 21 tests. The Actions contract and prepared tooling passed 16 and 22 tests, respectively. QEMU verified the four unobstructed #GP and INT 13 frame and stack combinations. The signed Intel stack-write guest cross-built. Hosted execution and bare-metal Intel remain open.",
+      "status": "hosted_nested_intel_qualified_full_findings_open",
+      "scope": "The Intel stopped owner and checkpoint reader share the architectural exception error-code rule. The modeled SDK previously retained 32 invalid error-code flags and the corrected owner rejects all 64 inverted flags before mutating entry state. The complete SDK owner, event injection, dispatch, debug and binding targets passed 172 tests. The portable record module passed 21 tests. The Actions contract and prepared tooling passed 16 and 22 tests, respectively. QEMU verified the four unobstructed #GP and INT 13 frame and stack combinations. Hosted Intel executed the eight stack-write cases through Hypervisor.framework with nested virtualization. Bare-metal Intel remains open.",
+      "hosted_run": "https://github.com/HexRaysSA/rax/actions/runs/46206308650",
+      "hosted_commit": "85baca705773ca7516cc8706ca709f2cbdbf26f4",
       "qualification": "docs/development/hvf-interrupt-window/README.md#exception-error-code-admission-and-delivery-stack-replay",
       "full_goal_complete": false
     }

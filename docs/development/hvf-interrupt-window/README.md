@@ -496,4 +496,12 @@ its upper boundary. Each arrangement runs hardware `#GP` and software
 QEMU 11.1.2 independently verified the four unobstructed event and stack
 combinations. It produced the expected frame sizes, error-code behavior,
 saved CS, SS, RSP and RIP, and one handler visit for each combination.
-Intel HVF execution of the new stack profile requires the hosted run.
+
+The signed x86-64 consumer from commit `85baca705773` passed all
+eight cases on a hosted Intel macOS runner with nested virtualization
+and Hypervisor.framework enabled. Four ran with the original owner and
+four after fresh checkpoint restore. All eight matched the expected
+stack placement, retry and handler behavior. Both artifact digests and
+the engine source manifest were checked against the run. Bare-metal
+Intel execution remains open.
+[GitHub Actions run 46206308650](https://github.com/HexRaysSA/rax/actions/runs/46206308650)
