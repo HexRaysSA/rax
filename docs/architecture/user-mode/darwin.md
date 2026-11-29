@@ -1403,18 +1403,23 @@ namespace holds up to 1024 names and 256 MiB of allocated backing per family.
 The byte limit includes unlinked objects while any descriptor or mapping
 retains them. Guest names never enter the host IPC namespace.
 
-POSIX named semaphores (`sem_open`, `sem_close`, `sem_unlink`, `sem_wait`,
-`sem_trywait`, `sem_post`; `bsd/kern/posix_sem.c`) are the host's too,
-shared by name with every other process, the host checking flags, value,
-existence, and permissions. The name's length (`ENAMETOOLONG` from 31
-bytes with its NUL) and the descriptor table (`EMFILE`) are checked first,
-as XNU does. An open semaphore is a descriptor, not close-on-exec, whose
-number is the `sem_t *`; the other calls refuse a descriptor of another
-kind (`EBADF`). Since the host thread must not block, `sem_wait` takes the
-semaphore when it can and otherwise sleeps, looking again every
-millisecond; a signal ends the wait with `EINTR` whatever `SA_RESTART`
-says, as a Mach semaphore wait aborted by a signal does, and it is a
-cancellation point.
+POSIX named semaphore handles are descriptor numbers that survive exec
+unless marked close-on-exec. The namespace rejects names that exceed 30
+bytes before their terminator. A name can be removed and recreated while
+old handles retain their object and count.
+
+A closed process family shares one semaphore namespace across fork and
+spawn. A post reserves a permit for the oldest waiting thread, including
+one in another member process. The scheduler observes the reservation
+without blocking on a host semaphore. A signal can interrupt a parked
+wait with `EINTR` regardless of `SA_RESTART`, and dropping an unfinished
+wait returns any reserved permit. The limit of 1024 live objects includes
+unlinked semaphores held by descriptors or entered calls. Guest names
+stay inside the family.
+
+Host-services mode forwards these operations to native named semaphores,
+with millisecond polling for waits so the emulator's thread can run
+other guest threads.
 
 `mach_vm_remap` and `mach_vm_remap_new` (and their `vm_remap` forms) map
 the task's own memory a second time (`syscall::mach::remap`, after

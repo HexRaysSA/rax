@@ -141,6 +141,7 @@ pub fn bsdthread_create(
         resume: None,
         pending_unix: None,
         file_io: None,
+        posix_sem_wait: None,
         pending_spawn: None,
         pthread,
         exited: false,

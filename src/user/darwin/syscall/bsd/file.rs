@@ -92,8 +92,9 @@ fn block_until_ready(ctx: &mut Ctx<'_>, h: i32, read: bool) -> Option<SysResult>
     Some(result)
 }
 
-fn shm_io_error(file: &OpenFile, offset: Option<i64>, write: bool) -> Errno {
-    if write && *file.flags.lock().unwrap() & io::O_ACCMODE == io::O_RDONLY {
+fn named_ipc_io_error(file: &OpenFile, offset: Option<i64>, write: bool) -> Errno {
+    let access = *file.flags.lock().unwrap() & io::O_ACCMODE;
+    if (write && access == io::O_RDONLY) || (!write && access == io::O_WRONLY) {
         Errno::EBADF
     } else if offset.is_some() {
         Errno::ESPIPE
@@ -111,8 +112,8 @@ pub fn read(ctx: &mut Ctx<'_>, fd: i32, buf: u64, nbyte: u64, offset: Option<i64
     if file.pipe_end().is_some() {
         return closed_pipe::transfer(ctx, fd, &file, vec![(buf, nbyte)], offset, true);
     }
-    if matches!(file.kind, FileKind::ClosedShm(_)) {
-        return Err(shm_io_error(&file, offset, false));
+    if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {
+        return Err(named_ipc_io_error(&file, offset, false));
     }
     if let FileKind::Embedded(file) = &file.kind {
         return embedded::read(ctx, file, buf, nbyte, offset);
@@ -255,8 +256,8 @@ fn write_file(ctx: &mut Ctx<'_>, fd: i32, buf: u64, nbyte: u64, offset: Option<i
     if file.pipe_end().is_some() {
         return closed_pipe::transfer(ctx, fd, &file, vec![(buf, nbyte)], offset, false);
     }
-    if matches!(file.kind, FileKind::ClosedShm(_)) {
-        return Err(shm_io_error(&file, offset, true));
+    if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {
+        return Err(named_ipc_io_error(&file, offset, true));
     }
     if let FileKind::Embedded(file) = &file.kind {
         return embedded::write(ctx, file, buf, nbyte, offset);
@@ -358,9 +359,9 @@ pub fn readv(ctx: &mut Ctx<'_>, fd: i32, iov: u64, cnt: i32, offset: Option<i64>
         };
         return closed_pipe::transfer(ctx, fd, &file, vectors, offset, true);
     }
-    if matches!(file.kind, FileKind::ClosedShm(_)) {
+    if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {
         iovecs(ctx, iov, cnt)?;
-        return Err(shm_io_error(&file, offset, false));
+        return Err(named_ipc_io_error(&file, offset, false));
     }
     if let FileKind::Embedded(file) = &file.kind {
         return embedded::vector(ctx, file, &iovecs(ctx, iov, cnt)?, offset, true);
@@ -460,8 +461,8 @@ fn writev_file(
     if file.pipe_end().is_some() {
         return closed_pipe::transfer(ctx, fd, &file, vectors, offset, false);
     }
-    if matches!(file.kind, FileKind::ClosedShm(_)) {
-        return Err(shm_io_error(&file, offset, true));
+    if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {
+        return Err(named_ipc_io_error(&file, offset, true));
     }
     if let FileKind::Embedded(file) = &file.kind {
         return embedded::vector(ctx, file, &vectors, offset, false);
@@ -503,7 +504,7 @@ fn writev_file(
 /// `lseek(fd, offset, whence)`.
 pub fn lseek(ctx: &mut Ctx<'_>, fd: i32, offset: i64, whence: i32) -> SysResult {
     let file = ctx.proc.fds.file(fd)?;
-    if matches!(file.kind, FileKind::ClosedShm(_)) {
+    if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {
         return Err(Errno::ESPIPE);
     }
     if let FileKind::Embedded(file) = &file.kind {
@@ -727,7 +728,7 @@ pub fn fstat64(ctx: &mut Ctx<'_>, fd: i32, buf: u64) -> SysResult {
 /// `fsync(fd)`, `fdatasync(fd)`.
 pub fn fsync(ctx: &mut Ctx<'_>, fd: i32) -> SysResult {
     let file = ctx.proc.fds.file(fd)?;
-    if matches!(file.kind, FileKind::ClosedShm(_)) {
+    if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {
         return Err(Errno::EINVAL);
     }
     if matches!(&file.kind, FileKind::Embedded(object) if object.device_access().is_some() || object.workspace().is_some() || object.resource().is_some())
@@ -752,6 +753,9 @@ pub fn ftruncate(ctx: &mut Ctx<'_>, fd: i32, length: i64) -> SysResult {
     let file = ctx.proc.fds.file(fd)?;
     if let FileKind::ClosedShm(object) = &file.kind {
         return object.truncate(length, ctx.proc.vm.page);
+    }
+    if matches!(file.kind, FileKind::ClosedSem(_)) {
+        return Err(Errno::EINVAL);
     }
     if let FileKind::Embedded(object) = &file.kind {
         if let Some((workspace, access)) = object.workspace() {
@@ -1087,7 +1091,12 @@ pub fn fcntl(ctx: &mut Ctx<'_>, fd: i32, c: i32, arg: u64) -> SysResult {
             return Err(Errno::ENOTSUP);
         }
         // These files keep the flags but reject the FIONBIO ioctl that F_SETFL issues.
-        F_GETFL | F_SETFL if matches!(file.kind, FileKind::Kqueue(_) | FileKind::ClosedShm(_)) => {
+        F_GETFL | F_SETFL
+            if matches!(
+                file.kind,
+                FileKind::Kqueue(_) | FileKind::ClosedShm(_) | FileKind::ClosedSem(_)
+            ) =>
+        {
             let mut fl = file.flags.lock().unwrap();
             if c == F_SETFL {
                 *fl = (*fl & !O_STATUS_FLAGS) | (arg as u32 & O_STATUS_FLAGS);
@@ -1302,7 +1311,7 @@ pub fn ioctl(ctx: &mut Ctx<'_>, fd: i32, request: u64, arg: u64) -> SysResult {
         _ => {}
     }
     let file = ctx.proc.fds.file(fd)?;
-    if matches!(file.kind, FileKind::ClosedShm(_)) {
+    if matches!(file.kind, FileKind::ClosedShm(_) | FileKind::ClosedSem(_)) {
         return Err(Errno::ENOTTY);
     }
     if let FileKind::Embedded(object) = &file.kind {

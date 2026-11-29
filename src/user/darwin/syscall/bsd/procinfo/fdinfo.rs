@@ -61,7 +61,7 @@ pub fn dtype(file: &FileRef) -> u32 {
         FileKind::Embedded(_) => dtype::VNODE,
         FileKind::Kqueue(_) => dtype::KQUEUE,
         FileKind::Shm(_) | FileKind::ClosedShm(_) => dtype::PSXSHM,
-        FileKind::Sem(_) => dtype::PSXSEM,
+        FileKind::Sem(_) | FileKind::ClosedSem(_) => dtype::PSXSEM,
         FileKind::Socket(_) => dtype::SOCKET,
         FileKind::Host(fd) => {
             use std::os::fd::AsRawFd;
@@ -128,7 +128,9 @@ pub fn own(ctx: &mut Ctx<'_>, a: &Args) -> SysResult {
         (slot.file.clone(), flags)
     };
     match &file.kind {
-        FileKind::Embedded(_) | FileKind::ClosedShm(_) => Err(Errno::ENOTSUP),
+        FileKind::Embedded(_) | FileKind::ClosedShm(_) | FileKind::ClosedSem(_) => {
+            Err(Errno::ENOTSUP)
+        }
         FileKind::Kqueue(kq) => kqueue(ctx, a, *kq, Some(flags)),
         FileKind::Host(h) | FileKind::Socket(h) | FileKind::Shm(h) | FileKind::Sem(h) => {
             use std::os::fd::AsRawFd;

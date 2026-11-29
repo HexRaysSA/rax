@@ -50,6 +50,8 @@ pub enum FileKind {
     /// A POSIX named semaphore (`sem_open`), the host's.
     #[cfg(unix)]
     Sem(OwnedFd),
+    /// A POSIX named semaphore belonging to the closed process family.
+    ClosedSem(Arc<super::syscall::bsd::sem::Semaphore>),
 }
 
 /// An open file description.
@@ -99,7 +101,10 @@ impl OpenFile {
             FileKind::Host(fd) | FileKind::Socket(fd) | FileKind::Shm(fd) | FileKind::Sem(fd) => {
                 Some(fd.as_raw_fd())
             }
-            FileKind::Kqueue(_) | FileKind::Embedded(_) | FileKind::ClosedShm(_) => None,
+            FileKind::Kqueue(_)
+            | FileKind::Embedded(_)
+            | FileKind::ClosedShm(_)
+            | FileKind::ClosedSem(_) => None,
         }
     }
 }

@@ -8,7 +8,7 @@ use super::{DarwinProcess, ExitStatus, Proc, RunStatus, usage::Usage, wait};
 use crate::user::darwin::abi::Errno;
 use crate::user::darwin::kevent::filters::deliver_vnode;
 use crate::user::darwin::signal::{self, frame::code};
-use crate::user::darwin::syscall::bsd::shm;
+use crate::user::darwin::syscall::bsd::{sem, shm};
 use crate::user::darwin::syscall::mach::kmsg::PortWake;
 use crate::user::darwin::workspace_locks::Locks;
 
@@ -45,6 +45,7 @@ struct Registry {
     job_changes: Vec<JobChange>,
     workspace_locks: Locks,
     shared_memory: shm::Namespace,
+    semaphores: sem::Namespace,
     bootstrap: crate::user::darwin::syscall::mach::bootstrap::Namespace,
 }
 
@@ -198,6 +199,7 @@ impl Member {
                 job_changes: Vec::new(),
                 workspace_locks: Locks::default(),
                 shared_memory: shm::Namespace::default(),
+                semaphores: sem::Namespace::default(),
                 bootstrap: Default::default(),
             })),
             pid: ROOT_PID,
@@ -215,6 +217,13 @@ impl Member {
         f: impl FnOnce(&mut shm::Namespace) -> T,
     ) -> T {
         f(&mut self.registry.lock().unwrap().shared_memory)
+    }
+
+    pub(in crate::user::darwin) fn semaphores<T>(
+        &self,
+        f: impl FnOnce(&mut sem::Namespace) -> T,
+    ) -> T {
+        f(&mut self.registry.lock().unwrap().semaphores)
     }
 
     pub(in crate::user::darwin) fn bootstrap<T>(

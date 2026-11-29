@@ -2042,6 +2042,21 @@ fn installed_darwin_posix_shared_memory_matches_native_through_closed_c_abi() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires a locally built closed_darwin_posix_semaphore.c fixture"]
+fn installed_darwin_posix_semaphores_match_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_DARWIN_INSTALLED_POSIX_SEMAPHORE")
+        .expect("absolute path to the dynamically linked Darwin semaphore fixture");
+    compare_installed_workspace_fixture_with_wait(
+        &binary,
+        "closed_darwin_posix_semaphore",
+        Some(b"Darwin POSIX semaphores passed\n"),
+        INSTALLED_POSIX_DEFAULT_TURNS,
+        Some(std::time::Duration::from_secs(15)),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "requires a locally built closed_darwin_workspace_open_locks.c fixture"]
 fn installed_darwin_workspace_open_locks_match_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_DARWIN_INSTALLED_OPEN_LOCK_CONTROL")
@@ -2117,6 +2132,23 @@ fn compare_installed_workspace_fixture_with_turn_limit(
     expected_stdout: Option<&[u8]>,
     max_turns: u64,
 ) {
+    compare_installed_workspace_fixture_with_wait(
+        binary,
+        fixture,
+        expected_stdout,
+        max_turns,
+        None,
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn compare_installed_workspace_fixture_with_wait(
+    binary: &str,
+    fixture: &str,
+    expected_stdout: Option<&[u8]>,
+    max_turns: u64,
+    blocked_timeout: Option<std::time::Duration>,
+) {
     let native_path = std::env::temp_dir().join(format!("rax-{fixture}-{}", std::process::id()));
     std::fs::create_dir(&native_path).unwrap();
     let native = std::process::Command::new(&binary)
@@ -2162,7 +2194,7 @@ fn compare_installed_workspace_fixture_with_turn_limit(
     assert_eq!(state["capabilities"]["native_runtime"], true);
     assert_eq!(state["capabilities"]["host_filesystem"], false);
     assert_eq!(state["capabilities"]["host_services"], false);
-    let status = run_installed_posix_with_turn_limit(&process, &guest_path, max_turns);
+    let status = run_installed_posix_with_limits(&process, &guest_path, max_turns, blocked_timeout);
     let stdout = capture_installed_posix_stream(&process, RAX_PROCESS_STDOUT);
     let stderr = capture_installed_posix_stream(&process, RAX_PROCESS_STDERR);
     assert_eq!(status.exit_code, 0, "{}", String::from_utf8_lossy(&stderr));
@@ -2349,6 +2381,17 @@ fn run_installed_posix_with_turn_limit(
     path: &str,
     max_turns: u64,
 ) -> RaxProcessResult {
+    run_installed_posix_with_limits(process, path, max_turns, None)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_installed_posix_with_limits(
+    process: &Owned,
+    path: &str,
+    max_turns: u64,
+    blocked_timeout: Option<std::time::Duration>,
+) -> RaxProcessResult {
+    let mut blocked_since = None;
     let mut remaining = max_turns;
     let mut result = RaxProcessResult::default();
     loop {
@@ -2364,6 +2407,15 @@ fn run_installed_posix_with_turn_limit(
         );
         assert!(result.turns_started <= turns);
         remaining -= result.turns_started;
+        if result.reason == RAX_PROCESS_BLOCKED {
+            let since = blocked_since.get_or_insert_with(std::time::Instant::now);
+            if blocked_timeout.is_some_and(|timeout| since.elapsed() < timeout) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            }
+        } else {
+            blocked_since = None;
+        }
         if result.reason != RAX_PROCESS_BUDGET {
             break;
         }
