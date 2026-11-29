@@ -191,12 +191,16 @@ impl AluReadInput {
                 return Err("invalid MMIO BMI1 operands".into());
             }
         }
-        if matches!(self.operation, Operation::Bmi2(_))
-            && (!matches!(self.size, 4 | 8)
+        if let Operation::Bmi2(operation) = self.operation {
+            let invalid_rotate = matches!(operation, bmi2::Operation::RotateRight)
+                && (self.length < 6 || self.other > u64::from(u8::MAX));
+            if !matches!(self.size, 4 | 8)
                 || self.length < 5
-                || (self.size == 4 && self.other > u64::from(u32::MAX)))
-        {
-            return Err("invalid MMIO BMI2 operands".into());
+                || (self.size == 4 && self.other > u64::from(u32::MAX))
+                || invalid_rotate
+            {
+                return Err("invalid MMIO BMI2 operands".into());
+            }
         }
         if let Some((part, original)) = self.destination {
             if !part.valid() {
@@ -471,6 +475,10 @@ pub(super) fn prepare<M: PhysicalMemory>(
         "bzhi" => Some(Operation::Bmi2(bmi2::Operation::ZeroHigh)),
         "pdep" => Some(Operation::Bmi2(bmi2::Operation::Deposit)),
         "pext" => Some(Operation::Bmi2(bmi2::Operation::Extract)),
+        "shlx" => Some(Operation::Bmi2(bmi2::Operation::ShiftLeft)),
+        "shrx" => Some(Operation::Bmi2(bmi2::Operation::ShiftRight)),
+        "sarx" => Some(Operation::Bmi2(bmi2::Operation::ShiftArithmeticRight)),
+        "rorx" => Some(Operation::Bmi2(bmi2::Operation::RotateRight)),
         _ => None,
     };
     if let Some(operation) = bmi {
@@ -631,7 +639,14 @@ fn prepare_bmi<M: PhysicalMemory>(
             [dest, other, mem],
         )
         | (
-            Operation::Bmi1(bmi1::Operation::Extract) | Operation::Bmi2(bmi2::Operation::ZeroHigh),
+            Operation::Bmi1(bmi1::Operation::Extract)
+            | Operation::Bmi2(
+                bmi2::Operation::ZeroHigh
+                | bmi2::Operation::ShiftLeft
+                | bmi2::Operation::ShiftRight
+                | bmi2::Operation::ShiftArithmeticRight
+                | bmi2::Operation::RotateRight,
+            ),
             [dest, mem, other],
         ) => (dest, mem, Some(other)),
         (Operation::Bmi1(_), [dest, mem]) => (dest, mem, None),
@@ -666,9 +681,16 @@ fn prepare_bmi<M: PhysicalMemory>(
     let destination = register(destination)?;
     let other = if let Some(operand) = other {
         if !operand.read || operand.write {
-            return Err("invalid MMIO BMI register source".into());
+            return Err("invalid MMIO BMI source".into());
         }
-        register(operand)?.value(&context.registers)
+        if matches!(operation, Operation::Bmi2(bmi2::Operation::RotateRight)) {
+            if operand.kind != OperandKind::Immediate || operand.width_bits != 8 {
+                return Err("invalid MMIO RORX count".into());
+            }
+            operand.value
+        } else {
+            register(operand)?.value(&context.registers)
+        }
     } else {
         0
     };

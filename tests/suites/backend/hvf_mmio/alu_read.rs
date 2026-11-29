@@ -1047,3 +1047,71 @@ fn bmi2_bit_selection_rejects_bad_prefixes_and_wrong_translated_exits() {
         );
     }
 }
+
+#[test]
+fn bmi2_shifts_and_rotate_device_sources_preserve_flags_and_resume() {
+    let mut failures = Vec::new();
+    for width in [32u32, 64] {
+        let size = width / 8;
+        let high = 1u64 << (width - 1);
+        let vex_w = if width == 64 { 0x80 } else { 0 };
+        for (operation, pp, count, expected) in [
+            ("shlx", 1, 0, high | 3),
+            ("shlx", 1, width + 1, 6),
+            ("shrx", 3, width, high | 3),
+            ("shrx", 3, width - 1, 1),
+            ("sarx", 2, width + 1, high | high / 2 | 1),
+            ("sarx", 2, 255, high | (high - 1)),
+            ("rorx", 3, width, high | 3),
+            ("rorx", 3, width + 1, high | high / 2 | 1),
+        ] {
+            let code = if operation == "rorx" {
+                vec![0xc4, 0xe3, 0x78 | pp | vex_w, 0xf0, 0x07, count as u8]
+            } else {
+                vec![0xc4, 0xe2, 0x70 | pp | vex_w, 0xf7, 0x07]
+            };
+            let (mut context, mut ram, record) = fixture(&code);
+            context.registers[0] = u64::MAX;
+            context.registers[1] = u64::from(count);
+            context.rflags = 0xed7;
+            let plan = match prepare(&context, &mut ram, record) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    failures.push(format!("{operation}/{width}/{count}: {error}"));
+                    continue;
+                }
+            };
+            assert!(ram.reads.iter().all(|&(address, _)| address != record.physical));
+            let Action::AluRead(input) = plan.action else {
+                panic!("expected one read");
+            };
+            assert_eq!(input.size, size as u8);
+            let mut state = mmio::InputState::default();
+            state.begin_alu_read(input).unwrap();
+            let encoded = rax::codec::serialize(&state).unwrap();
+            let mut state: mmio::InputState = rax::codec::deserialize_strict(&encoded).unwrap();
+            let mut host = CompletionHost::default();
+            let source = (high | 3).to_le_bytes();
+            state.complete(&mut host, &source[..size as usize]);
+            assert_eq!((host.index, host.value, host.length), (0, expected, code.len() as u64));
+            assert_eq!(host.calls, ["gpr", "finish"]);
+            assert!(state.ready().is_ok());
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn bmi2_shifts_and_rotate_reject_illegal_operands_before_device_request() {
+    for code in [
+        &[0xc4, 0xe2, 0x75, 0xf7, 0x07][..],    // SHLX VEX.L=1
+        &[0xc4, 0xe3, 0x7f, 0xf0, 0x07, 1],    // RORX VEX.L=1
+        &[0xc4, 0xe3, 0x73, 0xf0, 0x07, 1],    // RORX encoded vvvv is not 1111
+        &[0xc4, 0xe3, 0x7b, 0xf0, 0xc7, 1],    // RORX register source
+        &[0x66, 0xc4, 0xe3, 0x7b, 0xf0, 0x07, 1],  // legacy operand-size prefix
+    ] {
+        let (context, mut ram, record) = fixture(code);
+        assert!(prepare(&context, &mut ram, record).is_err(), "{code:02x?}");
+        assert!(ram.reads.iter().all(|&(address, _)| address != record.physical));
+    }
+}

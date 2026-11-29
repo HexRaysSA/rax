@@ -89,7 +89,7 @@ fn finish_bmi1(
 
 /// BZHI - Zero High Bits Starting with Specified Bit Position (VEX.LZ.0F38 F5 /r)
 pub fn bzhi(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
-    execute_bmi2_bit_selection(vcpu, ctx, vvvv, Bmi2::ZeroHigh)
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::ZeroHigh)
 }
 
 /// MULX - Unsigned Multiply Without Affecting Flags (VEX.LZ.F2.0F38 F6 /r)
@@ -126,15 +126,15 @@ pub fn mulx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Op
 
 /// PDEP - Parallel Bits Deposit (VEX.LZ.F2.0F38 F5 /r)
 pub fn pdep(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
-    execute_bmi2_bit_selection(vcpu, ctx, vvvv, Bmi2::Deposit)
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::Deposit)
 }
 
 /// PEXT - Parallel Bits Extract (VEX.LZ.F3.0F38 F5 /r)
 pub fn pext(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
-    execute_bmi2_bit_selection(vcpu, ctx, vvvv, Bmi2::Extract)
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::Extract)
 }
 
-fn execute_bmi2_bit_selection(
+fn execute_bmi2_read(
     vcpu: &mut X86_64Vcpu,
     ctx: &mut InsnContext,
     vvvv: u8,
@@ -143,6 +143,17 @@ fn execute_bmi2_bit_selection(
     let (destination, rm, memory, address, _) = vcpu.decode_modrm(ctx)?;
     let source = bmi_source(vcpu, ctx, rm, memory, address)?;
     let other = vcpu.get_reg(vvvv, ctx.op_size);
+    finish_bmi2_read(vcpu, ctx, destination, operation, source, other)
+}
+
+fn finish_bmi2_read(
+    vcpu: &mut X86_64Vcpu,
+    ctx: &InsnContext,
+    destination: u8,
+    operation: Bmi2,
+    source: u64,
+    other: u64,
+) -> Result<Option<VcpuExit>> {
     if operation.updates_flags() {
         vcpu.materialize_flags();
     }
@@ -159,97 +170,25 @@ fn execute_bmi2_bit_selection(
 
 /// RORX - Rotate Right Logical Without Affecting Flags (VEX.LZ.F2.0F3A F0 /r ib)
 pub fn rorx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let mask = if ctx.op_size == 8 {
-        !0u64
-    } else {
-        0xFFFF_FFFFu64
-    };
-    let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let src = if is_memory {
-        vcpu.read_mem(addr, ctx.op_size)?
-    } else {
-        vcpu.get_reg(rm, ctx.op_size)
-    };
-    let imm = ctx.consume_u8()?;
-    let bits = if ctx.op_size == 8 { 64u32 } else { 32u32 };
-    let count_mask = if bits == 64 { 0x3F } else { 0x1F };
-    let count = (imm & count_mask) as u32;
-    let src = src & mask;
-    let result = if count == 0 {
-        src
-    } else {
-        ((src >> count) | (src << (bits - count))) & mask
-    };
-    vcpu.set_reg(reg, result, ctx.op_size);
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
+    let (destination, rm, memory, address, _) = vcpu.decode_modrm(ctx)?;
+    let source = bmi_source(vcpu, ctx, rm, memory, address)?;
+    let count = u64::from(ctx.consume_u8()?);
+    finish_bmi2_read(vcpu, ctx, destination, Bmi2::RotateRight, source, count)
 }
 
 /// SARX - Shift Arithmetic Right Without Affecting Flags (VEX.LZ.F3.0F38 F7 /r)
 pub fn sarx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
-    let mask = if ctx.op_size == 8 {
-        !0u64
-    } else {
-        0xFFFF_FFFFu64
-    };
-    let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let src = if is_memory {
-        vcpu.read_mem(addr, ctx.op_size)? & mask
-    } else {
-        vcpu.get_reg(rm, ctx.op_size) & mask
-    };
-    let count_mask = if ctx.op_size == 8 { 0x3F } else { 0x1F };
-    let count = (vcpu.get_reg(vvvv, ctx.op_size) & count_mask) as u32;
-    let result = if ctx.op_size == 8 {
-        ((src as i64) >> count) as u64
-    } else {
-        (((src as u32 as i32) >> count) as u32) as u64
-    };
-    vcpu.set_reg(reg, result & mask, ctx.op_size);
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::ShiftArithmeticRight)
 }
 
 /// SHRX - Shift Logical Right Without Affecting Flags (VEX.LZ.F2.0F38 F7 /r)
 pub fn shrx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
-    let mask = if ctx.op_size == 8 {
-        !0u64
-    } else {
-        0xFFFF_FFFFu64
-    };
-    let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let src = if is_memory {
-        vcpu.read_mem(addr, ctx.op_size)? & mask
-    } else {
-        vcpu.get_reg(rm, ctx.op_size) & mask
-    };
-    let count_mask = if ctx.op_size == 8 { 0x3F } else { 0x1F };
-    let count = (vcpu.get_reg(vvvv, ctx.op_size) & count_mask) as u32;
-    let result = src >> count;
-    vcpu.set_reg(reg, result & mask, ctx.op_size);
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::ShiftRight)
 }
 
 /// SHLX - Shift Logical Left Without Affecting Flags (VEX.LZ.66.0F38 F7 /r)
 pub fn shlx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
-    let mask = if ctx.op_size == 8 {
-        !0u64
-    } else {
-        0xFFFF_FFFFu64
-    };
-    let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let src = if is_memory {
-        vcpu.read_mem(addr, ctx.op_size)? & mask
-    } else {
-        vcpu.get_reg(rm, ctx.op_size) & mask
-    };
-    let count_mask = if ctx.op_size == 8 { 0x3F } else { 0x1F };
-    let count = (vcpu.get_reg(vvvv, ctx.op_size) & count_mask) as u32;
-    let result = src << count;
-    vcpu.set_reg(reg, result & mask, ctx.op_size);
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::ShiftLeft)
 }
 
 // =============================================================================

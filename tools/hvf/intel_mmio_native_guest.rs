@@ -24,6 +24,8 @@ mod bit_scan;
 mod bmi1;
 #[path = "intel_mmio_bmi2.rs"]
 mod bmi2;
+#[path = "intel_mmio_bmi2_shifts.rs"]
+mod bmi2_shifts;
 #[path = "intel_mmio_clmul.rs"]
 mod clmul;
 #[path = "intel_mmio_cmov.rs"]
@@ -1661,6 +1663,12 @@ fn main() {
         let output =
             std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
         bmi2::run(&output);
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bmi2-shifts")) {
+        let output =
+            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
+        bmi2_shifts::run(&output);
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bmi1")) {

@@ -6,16 +6,36 @@ pub(crate) enum Operation {
     ZeroHigh,
     Deposit,
     Extract,
+    ShiftLeft,
+    ShiftRight,
+    ShiftArithmeticRight,
+    RotateRight,
 }
 
 impl Operation {
     pub(crate) fn apply(self, width: u32, memory: u64, other: u64, flags: u64) -> (u64, u64) {
         let mask = u64::MAX >> (64 - width);
         let memory = memory & mask;
+        let count = (other as u32) & (width - 1);
         match self {
             Self::ZeroHigh => zero_high(width, memory, other as u8, flags),
             Self::Deposit => (deposit(other, memory), flags),
             Self::Extract => (extract(other, memory), flags),
+            Self::ShiftLeft => ((memory << count) & mask, flags),
+            Self::ShiftRight => (memory >> count, flags),
+            Self::ShiftArithmeticRight => {
+                let high_bits = 64 - width;
+                let signed = ((memory << high_bits) as i64) >> high_bits;
+                (((signed >> count) as u64) & mask, flags)
+            }
+            Self::RotateRight => {
+                let value = if width == 64 {
+                    memory.rotate_right(count)
+                } else {
+                    u64::from((memory as u32).rotate_right(count))
+                };
+                (value, flags)
+            }
         }
     }
 

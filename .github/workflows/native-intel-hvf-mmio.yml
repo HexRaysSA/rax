@@ -20,6 +20,7 @@ on:
           - bmi1
           - bmi1-compat
           - bmi2-bit-selection
+          - bmi2-shifts
           - crc32
           - cmov
           - popcnt

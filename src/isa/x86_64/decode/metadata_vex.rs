@@ -49,8 +49,10 @@ pub(super) fn decode_xmm_transfer(
         return packed_string_compare(ctx, address_bits, bits, opcode, wide_lengths, true, out);
     }
     let pp = flags & 3;
-    if map == 2 && matches!((opcode, pp), (0xf2 | 0xf3 | 0xf7, 0) | (0xf5, 0 | 2 | 3)) {
-        if flags & 4 != 0 {
+    if matches!((map, opcode, pp),
+        (2, 0xf2 | 0xf3, 0) | (2, 0xf5, 0 | 2 | 3) | (2, 0xf7, _) | (3, 0xf0, 3))
+    {
+        if flags & 4 != 0 || (opcode == 0xf0 && flags & 0x78 != 0x78) {
             return None;
         }
         ctx.rex = (bits == 64).then_some(0x40 | extensions);
@@ -65,7 +67,11 @@ pub(super) fn decode_xmm_transfer(
         let operand = reg_operand(vvvv, size, true, true, false);
         let (mnemonic, operands) = match (opcode, pp) {
             (0xf2, _) => ("andn", vec![read_write(reg, false, true), operand, rm]),
-            (0xf7, _) => ("bextr", vec![read_write(reg, false, true), rm, operand]),
+            (0xf7, 0) => ("bextr", vec![read_write(reg, false, true), rm, operand]),
+            (0xf7, 1) => ("shlx", vec![read_write(reg, false, true), rm, operand]),
+            (0xf7, 2) => ("sarx", vec![read_write(reg, false, true), rm, operand]),
+            (0xf7, 3) => ("shrx", vec![read_write(reg, false, true), rm, operand]),
+            (0xf0, 3) => ("rorx", vec![read_write(reg, false, true), rm, immediate(ctx, 1, false)?]),
             (0xf5, 0) => ("bzhi", vec![read_write(reg, false, true), rm, operand]),
             (0xf5, 2) => ("pext", vec![read_write(reg, false, true), operand, rm]),
             (0xf5, 3) => ("pdep", vec![read_write(reg, false, true), operand, rm]),

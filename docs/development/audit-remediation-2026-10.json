@@ -201409,6 +201409,17 @@
       "full_goal_complete": false,
       "hosted_run": "https://github.com/HexRaysSA/rax/actions/runs/46217632808",
       "hosted_commit": "495b71e7ce18ed800eb68ffcde6edb4617132e82"
+    },
+    {
+      "id": "hvf-mmio-bmi2-shifts-2026-11-29",
+      "findings": [
+        "C-HVF",
+        "C-STATE"
+      ],
+      "status": "locally_qualified_hosted_execution_pending",
+      "scope": "Intel HVF completes and restores single device reads for SHLX, SHRX, SARX and RORX. The MMIO suite passed 208 tests and the direct x86 suite passed 28,561. Independent Rosetta RAM execution matched 32,768 cases. The signed 32-case nested Intel consumer cross-built. Hosted guest execution remains open.",
+      "qualification": "docs/development/hvf-mmio-alu-read.md#bmi2-shift-and-rotate-device-reads",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

@@ -456,3 +456,25 @@ inputs. The observation stream SHA-256 is
 `cc3e2cc0ae3853fd782f48ce54c673400e98209ae356d74b760aff12e9bcce95`.
 Bare-metal Intel macOS validation remains open.
 [Hosted Intel HVF BMI2 profile](https://github.com/HexRaysSA/rax/actions/runs/46217632808)
+
+### BMI2 shift and rotate device reads
+
+Intel HVF completes the 32- and 64-bit memory forms of SHLX, SHRX, SARX, and
+RORX with one 4 B or 8 B device read. SHLX, SHRX, and SARX take their count from
+a general-purpose register. RORX takes an immediate byte. All four mask the
+count to five or six bits for a 32- or 64-bit operand respectively and preserve
+RFLAGS. A pending read captures the operation, width, destination, and count
+before the device reply.
+[Intel SDM, Volume 2B](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf)
+
+The baseline rejected all 16 valid portable cases. The fixed path passed
+208 portable MMIO tests and 28,561 direct x86 tests. Independent x86-64 RAM
+execution through Rosetta matched all 32,768 shift and rotate comparisons
+with seeded RFLAGS. The signed Intel macOS guest cross-built for the 32-case
+`bmi2-shifts` profile.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| Count masking and signed right shifts match the instruction encoding. | Execute both widths with zero, width, width plus one, and maximum counts, then compare with independent x86-64 RAM execution. | High |
+| Device completion preserves RFLAGS and advances RIP once. | Seed RFLAGS, check the exact device read size and result, and stop at the following HLT. | High |
+| The recorded count and read width survive a vCPU owner change. | Replace both owners before replying and compare with direct completion. | High |
