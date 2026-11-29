@@ -82,6 +82,13 @@ fn architectural_bytes(bundle: &SnapshotBundle) -> Vec<u8> {
     .unwrap()
 }
 
+fn queue_s5(cpu: &mut Cpu) {
+    cpu.registers.insert(2, 0x2000); // RAX = ACPI S5 request.
+    cpu.vmcs.insert(0x6400, (0x604 << 16) | 1); // OUT DX, AX.
+    cpu.vmcs.insert(0x440c, 2);
+    cpu.exits.push_back(30);
+}
+
 #[test]
 fn vm_clock_capture_uses_the_native_tsc_read_interval() {
     let _serial = SERIAL
@@ -100,6 +107,82 @@ fn vm_clock_capture_uses_the_native_tsc_read_interval() {
     assert!(
         (before..after).contains(&wall),
         "saved VM clock {wall} ns outside native TSC call {before}..{after} ns"
+    );
+}
+
+#[test]
+fn restored_vmm_clock_holds_phase_before_the_first_turn() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reset_model();
+    let paths = Paths::new();
+    let mut vm = Vmm::new_resume(paths.config(2)).unwrap();
+    let saved_tsc = SDK.lock().unwrap().tsc;
+    let source = vm.take_snapshot_bundle(0).unwrap();
+    let saved_nanos = source.clock().unwrap().elapsed_nanos;
+    let entry_tsc = saved_tsc + 50_000;
+    SDK.lock().unwrap().tsc = entry_tsc;
+    vm.restore_snapshot_bundle(&source).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+
+    let captured = vm.take_snapshot_bundle(0).unwrap();
+    assert_eq!(architectural_bytes(&captured), architectural_bytes(&source));
+    assert_eq!(captured.clock(), source.clock());
+    assert!(
+        SDK.lock()
+            .unwrap()
+            .trace
+            .iter()
+            .all(|event| !event.starts_with("run:"))
+    );
+
+    vm.timing_context().set_resume_base(saved_nanos + 1);
+    let error = vm.run().unwrap_err().to_string();
+    assert!(error.contains("checkpoint clock phase changed"), "{error}");
+    assert!(
+        SDK.lock()
+            .unwrap()
+            .trace
+            .iter()
+            .all(|event| !event.starts_with("run:"))
+    );
+    vm.timing_context().set_resume_base(saved_nanos);
+
+    {
+        let mut sdk = SDK.lock().unwrap();
+        sdk.clock_sample_probe = Some(vm.timing_context().clone());
+        queue_s5(sdk.cpus.get_mut(&0).unwrap());
+    }
+    vm.run().unwrap();
+    assert!(vm.timing_context().elapsed_nanos() > saved_nanos);
+    let sdk = SDK.lock().unwrap();
+    assert_eq!(sdk.clock_sample_window, Some((saved_nanos, saved_nanos)));
+    assert_eq!(
+        sdk.cpus[&0].tsc_offset,
+        saved_tsc.wrapping_sub(entry_tsc) as i64
+    );
+    assert_eq!(
+        sdk.trace.iter().filter(|event| *event == "run:0").count(),
+        1
+    );
+    drop(sdk);
+
+    let terminal = vm.take_snapshot_bundle(0).unwrap();
+    vm.restore_snapshot_bundle(&terminal).unwrap();
+    vm.run().unwrap();
+    assert_eq!(
+        vm.timing_context().elapsed_nanos(),
+        terminal.clock().unwrap().elapsed_nanos
+    );
+    assert_eq!(
+        SDK.lock()
+            .unwrap()
+            .trace
+            .iter()
+            .filter(|event| *event == "run:0")
+            .count(),
+        1
     );
 }
 

@@ -139,7 +139,7 @@ fn protected_long_mode_state() -> X86_64CpuState {
     state
 }
 
-fn install_program(vm: &mut Vmm, ap: usize, read: bool) {
+fn install_long_mode_tables(vm: &Vmm) {
     let memory = vm.guest_mem.memory();
     for (address, word) in [
         (0x1000, 0x2003u64),             // PML4 to PDPT.
@@ -159,7 +159,11 @@ fn install_program(vm: &mut Vmm, ap: usize, read: bool) {
     memory
         .write_slice(&0x68u16.to_le_bytes(), GuestAddress(0x8066))
         .unwrap();
+}
 
+fn install_program(vm: &mut Vmm, ap: usize, read: bool) {
+    install_long_mode_tables(vm);
+    let memory = vm.guest_mem.memory();
     // The first instruction is MOVLPD (load) or MOVHPD (store) at [RDI+3].
     // MOV DX,0x604; MOV AX,0x2000; OUT DX,AX shuts down the VMM after retirement.
     let opcode = if read { 0x12 } else { 0x17 };
@@ -181,6 +185,99 @@ fn install_program(vm: &mut Vmm, ap: usize, read: bool) {
     vm.vcpus[ap].set_state(&CpuState::X86_64(state)).unwrap();
     vm.coordinator.online[ap] = true;
     vm.coordinator.cursor = ap;
+}
+
+#[test]
+#[ignore = "requires Intel macOS and com.apple.security.hypervisor entitlement"]
+fn restored_halted_bsp_wakes_at_its_tsc_deadline() {
+    use std::time::{Duration, Instant};
+    const VECTOR: u8 = 0x51;
+    const IDT: u64 = 0xa000;
+    const HANDLER: u64 = CODE + 0x200;
+
+    let paths = Paths::new(1);
+    let mut vm = Vmm::new_resume(paths.config(1)).unwrap();
+    install_long_mode_tables(&vm);
+    let memory = vm.guest_mem.memory();
+    memory
+        .write_slice(&[0xf4, 0xeb, 0xfd], GuestAddress(CODE))
+        .unwrap();
+    // MOV AL,0x51; OUT 0xe9,AL. Only the interrupt gate reaches this code.
+    memory
+        .write_slice(&[0xb0, VECTOR, 0xe6, 0xe9], GuestAddress(HANDLER))
+        .unwrap();
+    let handler = u128::from(HANDLER);
+    let gate = (handler & 0xffff)
+        | (8 << 16)
+        | (0x8e << 40)
+        | (((handler >> 16) & 0xffff) << 48)
+        | ((handler >> 32) << 64);
+    memory
+        .write_slice(
+            &gate.to_le_bytes(),
+            GuestAddress(IDT + u64::from(VECTOR) * 16),
+        )
+        .unwrap();
+
+    let mut state = protected_long_mode_state();
+    state.regs.rip = CODE;
+    state.regs.rflags |= 1 << 9;
+    state.sregs.idt.base = IDT;
+    state.sregs.idt.limit = 0xfff;
+    vm.vcpus[0].set_state(&CpuState::X86_64(state)).unwrap();
+    let hlt = (0..100)
+        .find_map(|_| vm.execute_turn().unwrap())
+        .expect("BSP HLT exit");
+    assert!(matches!(hlt.exit, VcpuExit::Hlt));
+    let deadline = stopped_context(&vm, 0).guest_tsc + 1_000_000_000;
+    {
+        let mut apic = vm.local_apics[0].lock().unwrap();
+        apic.write_register(0xf0, 0x1ff);
+        apic.write_register(0x320, 0x40000 | u32::from(VECTOR));
+        apic.deadline_handle().write(deadline);
+    }
+
+    let saved = vm.take_snapshot_bundle(0).unwrap();
+    let source = Context::decode(
+        &saved.backend_contexts().unwrap().entries()[0]
+            .as_ref()
+            .unwrap()
+            .data,
+    )
+    .unwrap();
+    assert!(source.halted && source.guest_tsc < deadline);
+    let saved_ns = saved.clock().unwrap().elapsed_nanos;
+    vm.restore_snapshot_bundle(&saved).unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    assert_eq!(vm.timing_context.elapsed_nanos(), saved_ns);
+    let parked = stopped_context(&vm, 0);
+    assert!(parked.halted);
+    assert_eq!(parked.guest_tsc, source.guest_tsc);
+
+    let start = Instant::now();
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "BSP failed to wake on its restored deadline"
+        );
+        match vm.execute_turn().unwrap().map(|turn| turn.exit) {
+            Some(VcpuExit::IoOut { port: 0xe9, data }) => {
+                assert_eq!(data, [VECTOR]);
+                vm.vcpus[0].complete_io_out().unwrap();
+                break;
+            }
+            None | Some(VcpuExit::Hlt) => std::thread::sleep(Duration::from_millis(1)),
+            Some(exit) => panic!("unexpected exit after restored HLT: {exit:?}"),
+        }
+    }
+    let resumed = stopped_context(&vm, 0);
+    assert!(resumed.guest_tsc >= deadline && !resumed.halted);
+    assert_eq!(
+        vm.local_apics[0].lock().unwrap().deadline_handle().read(),
+        0
+    );
+    assert!(vm.timing_context.elapsed_nanos() > saved_ns);
+    println!("native restored halted BSP TSC deadline fired");
 }
 
 #[test]

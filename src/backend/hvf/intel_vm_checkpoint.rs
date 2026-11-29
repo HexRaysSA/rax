@@ -4,6 +4,34 @@ use crate::backend::intel_hvf_context::{Context, GlobalContext};
 use crate::config::{ArchKind, BackendKind, CheckpointConfig};
 use crate::vm::snapshot::{BackendContext, BackendContexts, HVF_INTEL_CONTEXT};
 
+impl HvfVm {
+    /// Start the shared TSC epoch and device wall clock before the first VMM
+    /// turn. A halted guest can then reach its timer deadline without entry.
+    pub(crate) fn resume_managed_checkpoint_clock(
+        &self,
+        timing: &crate::vm::timing::TimingContext,
+        saved_nanos: u64,
+    ) -> Result<()> {
+        let boundary = self.lifetime.stopped()?;
+        let anchor = self.lifetime.capture_anchor(&boundary)?;
+        let instant = boundary
+            .host_clock_sample()
+            .ok_or_else(|| Error::InvalidConfig("native Intel host clock sample absent".into()))?;
+        let mut epoch = self
+            .lifetime
+            .resume_clock
+            .lock()
+            .map_err(|_| Error::Emulator("native clock epoch lock poisoned".into()))?;
+        if epoch.is_some() || !timing.resume_wall_at_phase(instant, saved_nanos) {
+            return Err(Error::Emulator(
+                "native Intel checkpoint clock phase changed before the first turn".into(),
+            ));
+        }
+        *epoch = Some(anchor);
+        Ok(())
+    }
+}
+
 impl Lifetime {
     fn topology(&self) -> Result<u8> {
         let cpus = self

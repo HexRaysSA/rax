@@ -270,6 +270,8 @@ use pci_state::PciDevices;
 
 pub struct Vmm {
     timing_context: Arc<crate::vm::timing::TimingContext>,
+    #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+    intel_resume_clock: Option<u64>,
     /// Typed ownership of the x86 bridge and every optional endpoint.
     pci_devices: Option<PciDevices>,
     pc_devices: Option<crate::machine::pc::PcDevices>,
@@ -831,6 +833,8 @@ impl Vmm {
 
         Ok(Vmm {
             timing_context,
+            #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+            intel_resume_clock: None,
             pci_devices,
             pc_devices,
             vm,

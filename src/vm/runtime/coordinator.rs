@@ -172,6 +172,7 @@ impl Vmm {
             return Ok(None);
         }
         let _timing = self.timing_context.enter();
+        self.resume_intel_checkpoint_clock()?;
         self.route_interprocessor_requests()?;
         self.poll_vm_clocks()?;
         if self.timing_context.mode() == ClockMode::RetiredWithIdle {
@@ -307,6 +308,7 @@ impl Vmm {
         turns: &mut Vec<ExecutionTurn>,
         pending: &mut Vec<PendingHostTurn>,
     ) -> Result<()> {
+        self.resume_intel_checkpoint_clock()?;
         self.route_interprocessor_requests()?;
         self.poll_vm_clocks()?;
         let count = self.vcpus.len();

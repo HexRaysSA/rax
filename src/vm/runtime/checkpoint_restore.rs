@@ -83,6 +83,9 @@ impl Vmm {
         let _timing = self.timing_context.enter();
         bundle.validate_complete()?;
         let native_kvm = bundle.has_kvm_context();
+        let native_intel = bundle
+            .vm_context()
+            .is_some_and(|context| context.kind == crate::vm::snapshot::HVF_INTEL_CONTEXT);
         if native_kvm {
             if self.backend_kind != BackendKind::Kvm {
                 return Err(Error::InvalidConfig(
@@ -114,7 +117,13 @@ impl Vmm {
         let timing_context = &self.timing_context;
         let clock_restore = bundle
             .clock()
-            .map(|state| timing_context.prepare_checkpoint_state(state))
+            .map(|state| {
+                if native_intel {
+                    timing_context.prepare_stopped_checkpoint_state(state)
+                } else {
+                    timing_context.prepare_checkpoint_state(state)
+                }
+            })
             .transpose()?;
         // Legacy wall bundles rebase only nanoseconds. Retained device epochs
         // still need that incoming base before the final clock publication;
@@ -499,6 +508,8 @@ impl Vmm {
         let guest_memory = self.guest_mem.memory();
         let coordinator = &mut self.coordinator;
         let last_snapshot_insn = &mut self.last_snapshot_insn;
+        #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+        let intel_resume_clock = &mut self.intel_resume_clock;
         let restored_snapshot_insn = bundle
             .execution()
             .map_or(snapshot.instruction_count, |state| {
@@ -621,6 +632,10 @@ impl Vmm {
             if !native_kvm {
                 if let Some(clock) = clock_restore {
                     clock.commit();
+                    #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+                    if native_intel {
+                        *intel_resume_clock = Some(publication_clock.elapsed_nanos);
+                    }
                 } else {
                     timing_context.set_resume_base(snapshot.elapsed_nanos);
                 }

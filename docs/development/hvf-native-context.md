@@ -144,15 +144,15 @@ it is a CPU operation and requires independent device consistency from its
 caller. A raw import containing host debug controls requires the `debug` feature.
 Guest RFLAGS.TF remains independent of that host capability.
 
-All scoped CPU captures use one `hv_tsc_clock` anchor. After restore, owners
-rebase their captured guest time points against one shared resume epoch on their
-next attempted SDK entry. Rollback restores the original running or pending clock domain, so time spent in
-a failed restore is retained in an already running host-clock relation. Offset
-arithmetic is modulo 2^64. This preserves the
-supported host-clock relation; it does not provide an exact retirement counter,
-a deterministic replay clock, or native SMP scheduling. The relative-clock APIs
-are resolved at runtime and require their macOS 11-or-later SDK availability;
-missing APIs cause explicit admission failure.
+All scoped CPU captures use one `hv_tsc_clock` anchor. Raw backend restores
+establish the shared TSC epoch at the first attempted SDK entry. A managed VMM
+restore starts both the shared TSC and device clocks at its first scheduling
+turn. Each vCPU uses that shared epoch to install its offset on entry. Rollback
+restores the destination's original running or pending clock domain. Time spent
+in a failed restore counts toward an already running host-clock relation. TSC
+offset arithmetic wraps modulo `2^64`. The relative-clock APIs are resolved at
+runtime and require their macOS 11-or-later SDK availability. Missing APIs cause
+explicit admission failure.
 
 ### Paired Intel TSC and VMM checkpoint capture
 
@@ -203,11 +203,27 @@ in the SDK model. Bare-metal Intel execution remains open.
 | The stopped lease covers all native CPU and shared records | Every record carries the same native anchor | Validate the native graph, then restore detached files with one, two and four vCPUs. |
 | The continuation source is live when captured | The new marker and IPI counts require actual post-restore execution | Require the guest serial signal and a BSP stop at the yield loop. The terminal source in the first run falsified this assumption. |
 
-The first-entry TSC epoch and software clock publication remain separate on
-restore. A two-vCPU SDK-model probe waited 150 ms after restore, then
+### Coordinated Intel checkpoint clock restore
+
+The previous restore published the VMM wall clock before starting the native
+TSC epoch. A two-vCPU SDK-model probe waited 150 ms after restore, then
 recaptured with no native entry in the SDK trace and unchanged CPU
 projections. The wall clock advanced from 15,520,187 ns to 181,583,187 ns,
-a difference of 166,063,000 ns. This high-impact restore case remains open.
+a difference of 166,063,000 ns.
+
+Restore now commits the saved clock phase in a stopped state. On the first
+managed scheduling turn the backend repeats the paired host-monotonic and TSC
+sample under its exclusive lease. It checks the saved wall phase before
+publishing the shared epoch and releasing the CPUs. Device timers can then
+advance during HLT, including TSC deadlines whose vCPU has yet to enter the SDK.
+The first scheduling turn follows console and debugger stop checks and the
+dispatch of pending checkpoint I/O. Terminal checkpoints can return without
+starting the clocks. This is a constant-time activation for the full CPU graph.
+
+| Assumption | Dependent result | Falsification probe |
+|---|---|---|
+| The CPU set remains stopped through activation | Native and device clocks start from one paired sample | Recapture before the first turn, perturb the staged wall base, and check rejection before SDK entry. |
+| A scheduled turn can start before any halted CPU enters the SDK | A restored TSC deadline can wake an entirely halted VM | Capture a halted BSP with a future deadline. Require the restored guest to execute the interrupt gate and retire its port output. |
 
 ## Evidence boundary
 

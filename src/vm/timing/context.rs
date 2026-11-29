@@ -242,11 +242,20 @@ impl TimingContext {
     /// Resume once at the owner's measured entry instant. Publication work
     /// since that instant counts as runtime; repeated calls do not re-anchor.
     pub(crate) fn resume_wall_at(&self, at: Instant) -> bool {
+        self.resume_wall(at, None)
+    }
+
+    #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+    pub(crate) fn resume_wall_at_phase(&self, at: Instant, nanos: u64) -> bool {
+        self.resume_wall(at, Some(nanos))
+    }
+
+    fn resume_wall(&self, at: Instant, expected_base: Option<u64>) -> bool {
         let mut clock = self.clock.lock().unwrap_or_else(|p| p.into_inner());
-        let ClockSource::Wall { start, .. } = &mut *clock else {
+        let ClockSource::Wall { base, start } = &mut *clock else {
             return false;
         };
-        if start.is_some() {
+        if start.is_some() || expected_base.is_some_and(|nanos| nanos != *base) {
             return false;
         }
         *start = Some(at);

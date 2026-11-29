@@ -1333,7 +1333,12 @@ mod startup {
             after, before,
             "fresh native owners changed the captured CPU projections"
         );
+        let saved_nanos = loaded.clock().expect("saved wall clock").elapsed_nanos;
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(resumed.timing_context().elapsed_nanos(), saved_nanos);
         resumed.run().unwrap();
+        assert!(resumed.timing_context().elapsed_nanos() > saved_nanos);
+        println!("native_restored_clock_cpus={count} held_until_first_turn=true");
         let read = |address| -> u32 {
             resumed
                 .guest_mem()

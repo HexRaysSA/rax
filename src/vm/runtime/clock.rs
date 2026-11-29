@@ -34,6 +34,20 @@ impl Vmm {
 }
 
 impl Vmm {
+    pub(super) fn resume_intel_checkpoint_clock(&mut self) -> Result<()> {
+        #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+        if let Some(saved_nanos) = self.intel_resume_clock {
+            let vm = self
+                .vm
+                .as_any()
+                .downcast_ref::<crate::backend::hvf::HvfVm>()
+                .ok_or_else(|| Error::Emulator("missing Intel HVF clock owner".into()))?;
+            vm.resume_managed_checkpoint_clock(&self.timing_context, saved_nanos)?;
+            self.intel_resume_clock = None;
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_base_snapshot_clock(&self) -> Result<()> {
         if self.timing_context.mode().uses_retirement() {
             return Err(Error::InvalidConfig(
