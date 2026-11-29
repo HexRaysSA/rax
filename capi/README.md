@@ -782,6 +782,13 @@ waited for. A wait with `WNOWAIT` leaves those totals with the child until
 it is reaped. Process and thread `/proc` stat files report those CPU totals
 in Linux clock ticks. Other resource counters remain zero.
 
+Linux CPU timers use those guest clocks in the closed profile.
+`ITIMER_VIRTUAL` counts guest user execution and `ITIMER_PROF` also
+counts guest system calls. A POSIX timer on a guest thread's CPU clock
+counts only the selected thread, even when a different thread sets the
+timer or consumes its signal. When that clock's thread exits,
+`timer_gettime` reports a zero setting and `timer_settime` returns `ESRCH`.
+
 Closed Linux programs can reopen captured streams through `/proc/self/fd/N`,
 `/proc/thread-self/fd/N`, `/dev/fd/N`, and the standard `/dev/std*` aliases.
 The new descriptor shares the captured byte stream and has independent status

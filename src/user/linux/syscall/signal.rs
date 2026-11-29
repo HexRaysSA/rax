@@ -561,7 +561,7 @@ pub fn rt_sigtimedwait(
         // Woken: the real mask comes back, then another dequeue.
         c.t.real_blocked = 0;
         c.set_blocked(real_blocked);
-        match deliver::dequeue_signal(c.p, c.t, mask) {
+        match deliver::dequeue_signal_with_peers(c.p, c.t, &c.peers, mask) {
             Some(info) => info,
             None if deadline.is_some_and(|d| Instant::now() >= d) => return Err(Errno(EAGAIN)),
             None => return Err(Errno(EINTR)),
@@ -576,7 +576,7 @@ pub fn rt_sigtimedwait(
         } else {
             None
         };
-        match deliver::dequeue_signal(c.p, c.t, mask) {
+        match deliver::dequeue_signal_with_peers(c.p, c.t, &c.peers, mask) {
             Some(info) => info,
             None if timeout == Some(Duration::ZERO) => return Err(Errno(EAGAIN)),
             None => {

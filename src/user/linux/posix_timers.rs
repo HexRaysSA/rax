@@ -2,7 +2,7 @@
 //! `kernel/time/posix-timers.c` and `kernel/time/posix-cpu-timers.c`.
 //!
 //! A timer counts on a base clock in nanoseconds (`ktime_t`): host
-//! wall-clock time, host monotonic time, or the emulator's CPU time. Expiry
+//! wall-clock time, host monotonic time, or the selected CPU clock. Expiry
 //! is found lazily: whoever looks at a timer (the scheduler between slices,
 //! a system call) passes the current time, and an armed timer whose expiry
 //! has passed fires then. As in the kernel, a firing timer queues its one
@@ -20,6 +20,7 @@ use crate::host::time::{Duration, Instant};
 use std::collections::BTreeMap;
 
 use super::host::{self, HostClock};
+use super::process::usage::CpuUsage;
 
 /// The current time of `base` in nanoseconds (the emulator's CPU time for
 /// the CPU bases, as `clock_gettime` reports it).
@@ -106,6 +107,8 @@ pub struct PosixTimer {
     pub clock: i32,
     /// The base of its current setting.
     pub base: Base,
+    /// The closed guest thread whose CPU clock is measured.
+    clock_thread: Option<i32>,
     /// Its notification.
     pub notify: Notify,
     /// The signal it sends.
@@ -132,6 +135,26 @@ pub struct PosixTimer {
 }
 
 impl PosixTimer {
+    /// Samples the timer's clock. A closed thread's clock disappears when
+    /// the thread exits, regardless of which thread receives the signal.
+    pub(super) fn sample(
+        &self,
+        base: Base,
+        guest_cpu: Option<CpuUsage>,
+        thread_cpu: impl FnOnce(i32) -> Option<CpuUsage>,
+    ) -> Option<i64> {
+        let Some(process) = guest_cpu.filter(|_| base.is_cpu()) else {
+            return Some(clock_now(base));
+        };
+        let usage = if base == Base::ThreadCpu {
+            thread_cpu(self.clock_thread?)?
+        } else {
+            process
+        };
+        let user_only = self.clock < 0 && self.clock & 3 == 1;
+        Some(usage.nanos(user_only).min(i64::MAX as u64) as i64)
+    }
+
     /// Whether the timer sends no signal.
     fn sig_none(&self) -> bool {
         self.notify == Notify::None
@@ -248,6 +271,7 @@ impl PosixTimers {
                 uid: self.next_uid,
                 clock,
                 base,
+                clock_thread: None,
                 notify,
                 signo,
                 value,
@@ -262,6 +286,13 @@ impl PosixTimers {
                 ignored: false,
             },
         );
+    }
+
+    /// Binds a new closed timer to the thread selected at creation.
+    pub(super) fn bind_clock_thread(&mut self, id: i32, tid: i32) {
+        if let Some(timer) = self.timers.get_mut(&id) {
+            timer.clock_thread = Some(tid);
+        }
     }
 
     /// The timer with `id`.
@@ -379,10 +410,25 @@ impl PosixTimers {
     /// time of each base; the caller queues their signals
     /// (`posixtimer_send_sigqueue`).
     pub fn expire(&mut self, now: impl Fn(Base) -> i64) -> Vec<Firing> {
+        self.expire_sampled(|timer| Some(now(timer.base)))
+    }
+
+    pub(super) fn expire_sampled(
+        &mut self,
+        now: impl Fn(&PosixTimer) -> Option<i64>,
+    ) -> Vec<Firing> {
         let mut fired = Vec::new();
-        for (&id, t) in self.timers.iter_mut() {
-            if t.status == Status::Armed && now(t.base) >= t.expires {
-                fired.push(Self::fire(id, t));
+        for (&id, timer) in self.timers.iter_mut() {
+            if timer.status != Status::Armed {
+                continue;
+            }
+            match now(timer) {
+                Some(time) if time >= timer.expires => fired.push(Self::fire(id, timer)),
+                Some(_) => {}
+                None => {
+                    timer.status = Status::Disarmed;
+                    timer.expires = 0;
+                }
             }
         }
         fired
@@ -420,6 +466,14 @@ impl PosixTimers {
     /// the periods missed meanwhile, which become the overrun count, and
     /// the count to report is returned (0 for a one-shot timer).
     pub fn deliver(&mut self, uid: u64, now: impl Fn(Base) -> i64) -> Option<i32> {
+        self.deliver_sampled(uid, |timer| Some(now(timer.base)))
+    }
+
+    pub(super) fn deliver_sampled(
+        &mut self,
+        uid: u64,
+        now: impl FnOnce(&PosixTimer) -> Option<i64>,
+    ) -> Option<i32> {
         let t = self.timers.values_mut().find(|t| t.uid == uid)?;
         if t.signal_seq != t.sigqueue_seq {
             return None;
@@ -427,9 +481,14 @@ impl PosixTimers {
         if t.interval == 0 || t.status != Status::RequeuePending {
             return Some(0);
         }
-        let n = t.forward(now(t.base));
-        t.overrun = t.overrun.saturating_add(n);
-        t.status = Status::Armed;
+        if let Some(time) = now(t) {
+            let n = t.forward(time);
+            t.overrun = t.overrun.saturating_add(n);
+            t.status = Status::Armed;
+        } else {
+            t.status = Status::Disarmed;
+            t.expires = 0;
+        }
         t.overrun_last = t.overrun;
         t.overrun = -1;
         t.signal_seq += 1;

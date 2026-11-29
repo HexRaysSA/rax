@@ -6,8 +6,11 @@ use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::types::Timespec;
 use super::super::host::{self, HostClock};
+use super::super::process::usage::thread_cpu_usage;
 use super::super::signal::deliver::restart::{ERESTART_RESTARTBLOCK, ERESTARTNOHAND};
-use super::super::timers::{ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, ItimerSpec, cpu_samples};
+use super::super::timers::{
+    ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, ItimerSpec, cpu_samples, cpu_samples_for,
+};
 use super::super::wait::{Resume, Wait};
 use super::{Ctx, Outcome, RestartBlock, SysResult};
 
@@ -77,24 +80,14 @@ fn closed_cpu_clock(c: &Ctx<'_>, id: i32) -> Result<Option<Timespec>, Errno> {
             } else if pid == 0 || pid == c.t.tid {
                 c.t.cpu_usage
             } else {
-                c.peers
-                    .lo
-                    .iter()
-                    .chain(c.peers.hi.iter())
-                    .find(|thread| thread.tid == pid)
-                    .ok_or(Errno(EINVAL))?
-                    .cpu_usage
+                thread_cpu_usage(c.t, &c.peers, pid).ok_or(Errno(EINVAL))?
             };
             // CPUCLOCK_VIRT (1) counts user execution alone.
             (usage, id & 3 == 1)
         }
         _ => return Ok(None),
     };
-    let ns = if user_only {
-        usage.user_ns
-    } else {
-        usage.user_ns.saturating_add(usage.system_ns)
-    };
+    let ns = usage.nanos(user_only);
     Ok(Some(Timespec {
         sec: (ns / 1_000_000_000) as i64,
         nsec: (ns % 1_000_000_000) as i64,
@@ -642,7 +635,10 @@ fn get_itimerval(c: &Ctx<'_>, addr: u64) -> Result<ItimerSpec, Errno> {
 /// `getitimer`.
 pub fn getitimer(c: &mut Ctx<'_>, which: i32, value: u64) -> SysResult {
     let which = itimer_which(which)?;
-    let v = c.p.itimers.get(which, Instant::now(), cpu_samples);
+    let guest_cpu = c.p.guest_cpu_usage();
+    let v =
+        c.p.itimers
+            .get(which, Instant::now(), || cpu_samples_for(guest_cpu));
     put_itimerval(c, value, v)?;
     Ok(0)
 }
@@ -656,7 +652,10 @@ pub fn setitimer(c: &mut Ctx<'_>, which: i32, value: u64, ovalue: u64) -> SysRes
         ItimerSpec::default()
     };
     let which = itimer_which(which)?;
-    let old = c.p.itimers.set(which, new, Instant::now(), cpu_samples);
+    let guest_cpu = c.p.guest_cpu_usage();
+    let old =
+        c.p.itimers
+            .set(which, new, Instant::now(), || cpu_samples_for(guest_cpu));
     if ovalue != 0 {
         put_itimerval(c, ovalue, old)?;
     }

@@ -1,6 +1,6 @@
 //! CPU and peak RSS accounting for closed Linux processes.
 
-use super::{ProcState, Thread};
+use super::{Peers, ProcState, Thread};
 use crate::user::linux::children::ChildRusage;
 use crate::user::linux::host::{self, HostClock};
 use crate::user::mm::PAGE_SIZE;
@@ -14,9 +14,29 @@ pub(in crate::user::linux) struct CpuUsage {
 }
 
 impl CpuUsage {
+    pub(in crate::user::linux) fn nanos(self, user_only: bool) -> u64 {
+        if user_only {
+            self.user_ns
+        } else {
+            self.user_ns.saturating_add(self.system_ns)
+        }
+    }
+
     pub(in crate::user::linux) fn micros(self) -> (u64, u64) {
         (self.user_ns / 1_000, self.system_ns / 1_000)
     }
+}
+
+pub(in crate::user::linux) fn thread_cpu_usage(
+    current: &Thread,
+    peers: &Peers<'_>,
+    tid: i32,
+) -> Option<CpuUsage> {
+    std::iter::once(current)
+        .chain(peers.lo.iter())
+        .chain(peers.hi.iter())
+        .find(|thread| thread.tid == tid)
+        .map(|thread| thread.cpu_usage)
 }
 
 pub(in crate::user::linux) enum CpuMode {
@@ -40,6 +60,10 @@ pub(in crate::user::linux) fn combined(first: ChildRusage, second: ChildRusage) 
 }
 
 impl ProcState {
+    pub(in crate::user::linux) fn guest_cpu_usage(&self) -> Option<CpuUsage> {
+        (!self.config.host_services).then_some(self.cpu_usage)
+    }
+
     pub(in crate::user::linux) fn cpu_stamp(&self) -> Option<u64> {
         (!self.config.host_services).then(thread_cpu_ns)
     }

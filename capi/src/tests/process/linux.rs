@@ -321,3 +321,20 @@ fn installed_linux_resource_usage_matches_native_through_closed_c_abi() {
         Some(expected.as_bytes()),
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a locally built closed_linux_cpu_timers.c fixture"]
+fn installed_linux_cpu_timers_match_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_LINUX_INSTALLED_CPU_TIMERS")
+        .expect("absolute path to the dynamically linked CPU-timer fixture");
+    let expected = concat!(
+        "a parked thread's CPU timer excludes other threads\n",
+        "expired thread clocks and process interval timers match Linux\n",
+    );
+    super::native_runtime::compare_installed_workspace_fixture(
+        &binary,
+        "closed_linux_cpu_timers",
+        Some(expected.as_bytes()),
+    );
+}

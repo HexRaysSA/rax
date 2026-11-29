@@ -31,8 +31,9 @@ use super::{
 use crate::user::linux::abi::LinuxAbi;
 use crate::user::linux::abi::errno_table::EINTR;
 use crate::user::linux::arch::GuestCpu;
-use crate::user::linux::posix_timers::{self, Firing, Notify};
-use crate::user::linux::process::{ExitStatus, LinuxProcess, ProcState, Thread, Threads};
+use crate::user::linux::posix_timers::{Firing, Notify};
+use crate::user::linux::process::usage::thread_cpu_usage;
+use crate::user::linux::process::{ExitStatus, LinuxProcess, Peers, ProcState, Thread, Threads};
 
 /// Kernel-internal restart codes (`include/linux/errno.h`), returned by
 /// interrupted system calls and resolved before the return to user mode.
@@ -406,18 +407,25 @@ pub fn collect_async(p: &mut ProcState, th: &mut Threads<'_>) {
             send_signal(p, th, info, Dest::Process(leader), force);
         }
     }
+    let guest_cpu = p.guest_cpu_usage();
     if p.itimers.next_deadline().is_some() || p.itimers.cpu_armed() {
-        let fired = p.itimers.expire(
-            crate::host::time::Instant::now(),
-            crate::user::linux::timers::cpu_samples,
-        );
+        let fired = p.itimers.expire(crate::host::time::Instant::now(), || {
+            crate::user::linux::timers::cpu_samples_for(guest_cpu)
+        });
         for sig in fired {
             send_signal(p, th, SigInfo::kernel(sig), Dest::Process(leader), true);
         }
     }
     if p.timers.armed() {
-        for f in p.timers.expire(posix_timers::clock_now) {
-            send_timer_signal(p, th, f);
+        let fired = p.timers.expire_sampled(|timer| {
+            timer.sample(timer.base, guest_cpu, |tid| {
+                th.iter()
+                    .find(|thread| thread.tid == tid)
+                    .map(|thread| thread.cpu_usage)
+            })
+        });
+        for firing in fired {
+            send_timer_signal(p, th, firing);
         }
     }
 }
@@ -492,6 +500,16 @@ pub fn unignore_timer_signals(p: &mut ProcState, th: &mut Threads<'_>, sig: i32)
 /// count, or is dropped when the timer was changed or deleted since it was
 /// queued, and the next signal is taken instead.
 pub fn dequeue_signal(p: &mut ProcState, t: &mut Thread, blocked: u64) -> Option<SigInfo> {
+    dequeue_signal_with_peers(p, t, &Peers::none(), blocked)
+}
+
+pub(in crate::user::linux) fn dequeue_signal_with_peers(
+    p: &mut ProcState,
+    t: &mut Thread,
+    peers: &Peers<'_>,
+    blocked: u64,
+) -> Option<SigInfo> {
+    let guest_cpu = p.guest_cpu_usage();
     loop {
         let (mut info, timer) = match t.pending.dequeue_tagged(blocked) {
             Some(x) => x,
@@ -506,7 +524,9 @@ pub fn dequeue_signal(p: &mut ProcState, t: &mut Thread, blocked: u64) -> Option
         let Some(uid) = timer else {
             return Some(info);
         };
-        if let Some(overrun) = p.timers.deliver(uid, posix_timers::clock_now) {
+        if let Some(overrun) = p.timers.deliver_sampled(uid, |timer| {
+            timer.sample(timer.base, guest_cpu, |tid| thread_cpu_usage(t, peers, tid))
+        }) {
             info.set_overrun(overrun);
             return Some(info);
         }
@@ -567,7 +587,11 @@ impl LinuxProcess {
         use crate::user::linux::ptrace::StopKind;
         use crate::user::linux::ptrace::tracee::{self as ptrace, Verdict};
         loop {
-            let (p, t) = (&mut self.state, &mut self.threads[idx]);
+            let p = &mut self.state;
+            let (lo, current_and_hi) = self.threads.split_at_mut(idx);
+            let (t, hi) = current_and_hi
+                .split_first_mut()
+                .expect("valid thread index");
             let blocked = t.sigmask;
             // ptrace_signal after the tracer resumed the thread: the signal
             // it left (or none), requeued if it is now blocked; after a
@@ -594,7 +618,7 @@ impl LinuxProcess {
                 None => {
                     let info = match t.pending.dequeue_synchronous(blocked) {
                         Some(info) => Some(info),
-                        None => dequeue_signal(p, t, blocked),
+                        None => dequeue_signal_with_peers(p, t, &Peers { lo, hi }, blocked),
                     };
                     let Some(info) = info else {
                         return Next::None;

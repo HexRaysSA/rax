@@ -280,7 +280,7 @@ pub fn read(c: &mut Ctx<'_>, file: &OpenFile, vecs: &[(u64, u64)]) -> SysResult 
             let mask = s.mask();
             let mut done = 0u64;
             for _ in 0..count {
-                let info = deliver::dequeue_signal(c.p, c.t, !mask);
+                let info = deliver::dequeue_signal_with_peers(c.p, c.t, &c.peers, !mask);
                 c.t.sigpending = deliver::recalc_sigpending(c.p, c.t);
                 let Some(info) = info else {
                     if done > 0 {

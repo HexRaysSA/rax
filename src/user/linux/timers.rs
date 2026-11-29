@@ -6,10 +6,12 @@
 //! As in the kernel, an expired `ITIMER_REAL` with an interval is re-armed
 //! only when its `SIGALRM` is dequeued (`posixtimer_rearm_itimer`), so a
 //! blocked `SIGALRM` accumulates no expiries; the CPU timers re-arm at
-//! expiry (`check_cpu_itimer`). CPU time is the emulator process's host CPU
-//! time, which includes emulation overhead.
+//! expiry (`check_cpu_itimer`). Closed intervals count CPU time from the
+//! emulated process's execution and system calls.
 
 use crate::host::time::{Duration, Instant};
+
+use super::process::usage::CpuUsage;
 
 /// `TICK_NSEC` at `CONFIG_HZ=250`: 4 ms, added to a new CPU-timer value.
 pub const TICK_NSEC: u64 = 4_000_000;
@@ -83,6 +85,10 @@ pub struct Itimers {
 pub fn cpu_samples() -> [u64; 2] {
     let (user_us, system_us, _) = super::host::rusage_self();
     [user_us * 1000, (user_us + system_us) * 1000]
+}
+
+pub(super) fn cpu_samples_for(guest_cpu: Option<CpuUsage>) -> [u64; 2] {
+    guest_cpu.map_or_else(cpu_samples, |usage| [usage.nanos(true), usage.nanos(false)])
 }
 
 impl Itimers {

@@ -9,8 +9,8 @@ use super::super::abi::errno_table::*;
 use super::super::abi::types::Timespec;
 use super::super::posix_timers::{
     Base, Notify, SIGEV_NONE, SIGEV_SIGNAL, SIGEV_THREAD, SIGEV_THREAD_ID, Setting, TIMER_ABSTIME,
-    clock_now,
 };
+use super::super::process::usage::thread_cpu_usage;
 use super::super::signal::deliver;
 use super::super::signal::{NSIG, SIGALRM};
 use super::{Ctx, SysResult};
@@ -174,6 +174,11 @@ pub fn timer_create(c: &mut Ctx<'_>, clock: i32, sevp: u64, idp: u64) -> SysResu
         return Err(Errno(EPERM));
     }
     c.p.timers.insert(id, clock, base, notify, signo, value);
+    if !c.p.config.host_services && base == Base::ThreadCpu {
+        let tid = if clock < 0 { !(clock >> 3) } else { 0 };
+        c.p.timers
+            .bind_clock_thread(id, if tid == 0 { c.t.tid } else { tid });
+    }
     Ok(0)
 }
 
@@ -230,21 +235,22 @@ pub fn timer_settime(c: &mut Ctx<'_>, raw_id: u64, flags: u32, new: u64, old: u6
     let id = timer_id(raw_id)?;
     let t = c.p.timers.get(id).ok_or(Errno(EINVAL))?;
     let (clock, old_base) = (t.clock, t.base);
-    let base = setting_base(clock, t.base, flags);
+    let base = setting_base(clock, old_base, flags);
+    let guest_cpu = c.p.guest_cpu_usage();
+    let sample = |base| t.sample(base, guest_cpu, |tid| thread_cpu_usage(c.t, &c.peers, tid));
+    let now = sample(base).ok_or(Errno(ESRCH))?;
+    let old_now = if old_base == base {
+        now
+    } else {
+        sample(old_base).ok_or(Errno(ESRCH))?
+    };
     let setting = Setting {
         value: timespec_ns(value),
         interval: timespec_ns(interval),
     };
     let (prev, firing) =
         c.p.timers
-            .settime(
-                id,
-                flags,
-                setting,
-                base,
-                clock_now(base),
-                clock_now(old_base),
-            )
+            .settime(id, flags, setting, base, now, old_now)
             .ok_or(Errno(EINVAL))?;
     if let Some(f) = firing {
         let (p, mut th) = c.split();
@@ -259,11 +265,14 @@ pub fn timer_settime(c: &mut Ctx<'_>, raw_id: u64, flags: u32, new: u64, old: u6
 /// `timer_gettime`.
 pub fn timer_gettime(c: &mut Ctx<'_>, raw_id: u64, setting: u64) -> SysResult {
     let id = timer_id(raw_id)?;
-    let base = c.p.timers.get(id).ok_or(Errno(EINVAL))?.base;
-    let cur =
-        c.p.timers
-            .gettime(id, clock_now(base))
-            .ok_or(Errno(EINVAL))?;
+    let timer = c.p.timers.get(id).ok_or(Errno(EINVAL))?;
+    let sample = timer.sample(timer.base, c.p.guest_cpu_usage(), |tid| {
+        thread_cpu_usage(c.t, &c.peers, tid)
+    });
+    let cur = match sample {
+        Some(now) => c.p.timers.gettime(id, now).ok_or(Errno(EINVAL))?,
+        None => Setting::default(),
+    };
     write_itimerspec(c, setting, cur)?;
     Ok(0)
 }
