@@ -5,6 +5,16 @@ use crate::vm::memory::checkpoint::CheckpointBindings;
 use crate::vm::snapshot::{ExecutionSnapshot, PhysicalMemorySnapshot, SnapshotBundle};
 
 impl Vmm {
+    pub(super) fn lock_pl011_for_capture(&self) -> Result<Option<MutexGuard<'_, Pl011>>> {
+        self.pl011
+            .as_ref()
+            .map(|uart| {
+                uart.lock()
+                    .map_err(|_| Error::Emulator("PL011 capture lock poisoned".into()))
+            })
+            .transpose()
+    }
+
     /// Capture a stopped VM. Controlled RAM and endpoint writers are excluded;
     /// external raw aliases and host mapping changes still require coordination.
     pub fn take_snapshot_bundle(&self, insn_count: u64) -> Result<SnapshotBundle> {
@@ -50,14 +60,7 @@ impl Vmm {
         // Match dispatch: UART/PCI endpoints, PC inventory, shared platform, legacy devices,
         // owned S3C UARTs and GICs, then physical RAM. No guest callback runs
         // while the physical domain is held.
-        let uart = self
-            .pl011
-            .as_ref()
-            .map(|uart| {
-                uart.lock()
-                    .map_err(|_| Error::Emulator("PL011 capture lock poisoned".into()))
-            })
-            .transpose()?;
+        let uart = self.lock_pl011_for_capture()?;
         let cluster = self
             .vm
             .as_any()

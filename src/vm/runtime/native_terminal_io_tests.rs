@@ -219,13 +219,6 @@ fn exercise(phase: Phase, parallel: Option<ParallelOrder>) {
             0x14000000,                                  // B . after the optional wait.
         ],
     );
-    source
-        .pl011
-        .as_ref()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .queue_input(&[0xab, 0xcd]);
     let mut state = public(source.vcpus[1].as_ref());
     state.regs.pc = entry;
     state.regs.pstate = 0x3c5;
@@ -238,6 +231,20 @@ fn exercise(phase: Phase, parallel: Option<ParallelOrder>) {
         .unwrap();
     if phase == Phase::Read && parallel.is_none() {
         source.take_snapshot(0).unwrap();
+    }
+    source
+        .pl011
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .queue_input(&[0xab, 0xcd]);
+    if phase == Phase::Read && parallel.is_none() {
+        let error = source
+            .take_snapshot(0)
+            .err()
+            .expect("legacy capture accepted live native PL011 input");
+        assert!(error.to_string().contains("PL011"), "{error}");
     }
     let turns = if let Some(order) = parallel {
         let mut turns =

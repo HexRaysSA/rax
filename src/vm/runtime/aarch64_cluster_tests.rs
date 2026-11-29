@@ -377,13 +377,98 @@ fn aarch64_file_restore_retains_exclusive_frontier_and_pl011_fifo() {
 }
 
 #[test]
+fn aarch64_legacy_capture_requires_reset_pl011() {
+    use crate::machine::arm_virt::AARCH64_UART_BASE;
+    use crate::vm::snapshot::SnapshotBundle;
+
+    let registers: [(u64, u32, u32); 7] = [
+        (0x24, 0, 13),        // UARTIBRD
+        (0x28, 0, 7),         // UARTFBRD
+        (0x2c, 0, 0x60),      // UARTLCR_H
+        (0x30, 0x300, 0x301), // UARTCR
+        (0x34, 0x12, 0x14),   // UARTIFLS
+        (0x38, 0, 1),         // UARTIMSC, neither RX nor TX unmasked
+        (0x48, 0, 1),         // UARTDMACR
+    ];
+    let mut source = Fixture::new(1);
+    source.vm.take_snapshot(0).unwrap();
+    let read = |vm: &mut Vmm, offset| {
+        let mut bytes = [0; 4];
+        vm.mmio_bus
+            .read(AARCH64_UART_BASE + offset, &mut bytes)
+            .unwrap();
+        u32::from_le_bytes(bytes)
+    };
+    let write = |vm: &mut Vmm, offset, value: u32| {
+        vm.mmio_bus
+            .write(AARCH64_UART_BASE + offset, &value.to_le_bytes())
+            .unwrap();
+    };
+    let check_legacy = |vm: &Vmm| {
+        vm.take_snapshot(0)
+            .err()
+            .is_some_and(|error| error.to_string().contains("PL011"))
+    };
+
+    let mut accepted = Vec::new();
+    for (offset, reset, value) in registers {
+        write(&mut source.vm, offset, value);
+        if !check_legacy(&source.vm) {
+            accepted.push(offset);
+        }
+        write(&mut source.vm, offset, reset);
+    }
+    source.vm.take_snapshot(0).unwrap();
+    {
+        let mut uart = source.vm.pl011.as_ref().unwrap().lock().unwrap();
+        uart.queue_input(b"ab");
+        assert!(!uart.irq_pending());
+    }
+    if !check_legacy(&source.vm) {
+        accepted.push(0); // UARTDR, queued RX data.
+    }
+    assert!(
+        accepted.is_empty(),
+        "legacy capture accepted PL011 offsets {accepted:x?}"
+    );
+
+    for (offset, _, value) in registers {
+        write(&mut source.vm, offset, value);
+    }
+    let path = source.kernel.with_extension("rxc");
+    source
+        .vm
+        .take_snapshot_bundle(0)
+        .unwrap()
+        .save(&path)
+        .unwrap();
+    drop(source);
+    let saved = SnapshotBundle::load(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let config = VmConfig::from_checkpoint_bundle(&saved, CliConfig::default()).unwrap();
+    let mut target = Vmm::new_resume_bundle(config, &saved).unwrap();
+    for (offset, _, value) in registers {
+        assert_eq!(read(&mut target, offset), value, "PL011 offset {offset:#x}");
+    }
+    assert_eq!(
+        [
+            read(&mut target, 0),
+            read(&mut target, 0),
+            read(&mut target, 0)
+        ],
+        [b'a' as u32, b'b' as u32, 0]
+    );
+}
+
+#[test]
 fn aarch64_private_checkpoint_requires_the_pl011_endpoint() {
     use crate::vm::snapshot::SnapshotBundle;
 
     let mut source = Fixture::new(1);
+    source.vm.coordinator.retired = 17;
+    let base = source.vm.take_snapshot(17).unwrap();
     let source_uart = source.vm.pl011.as_ref().unwrap();
     source_uart.lock().unwrap().queue_input(b"source");
-    source.vm.coordinator.retired = 17;
     let mut incoming = source.vm.take_snapshot_bundle(17).unwrap();
     let config = VmConfig::from_checkpoint_bundle(&incoming, CliConfig::default()).unwrap();
     let mut execution = incoming.take_execution().unwrap();
@@ -423,7 +508,7 @@ fn aarch64_private_checkpoint_requires_the_pl011_endpoint() {
     // Restoring it retains the target UART under the legacy contract.
     let mut execution = incoming.take_execution().unwrap();
     execution.arm_cluster = None;
-    SnapshotBundle::new(source.vm.take_snapshot(17).unwrap())
+    SnapshotBundle::new(base)
         .with_cpus(source.vm.capture_cpu_states().unwrap())
         .unwrap()
         .with_execution(execution)

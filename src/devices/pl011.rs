@@ -54,6 +54,7 @@ fn raw_interrupt_status(rx_available: bool) -> u32 {
 const AMBA_IDS: [u8; 8] = [0x11, 0x10, 0x14, 0x00, 0x0D, 0xF0, 0x05, 0xB1];
 
 /// PL011 UART device state.
+#[derive(PartialEq, Eq)]
 pub struct Pl011 {
     /// Received bytes waiting for the guest.
     rx_queue: VecDeque<u8>,
@@ -109,6 +110,10 @@ impl Pl011Checkpoint {
 }
 
 impl Pl011 {
+    pub(crate) fn is_reset(&self) -> bool {
+        self == &Self::new()
+    }
+
     pub(crate) fn checkpoint(&self) -> crate::error::Result<Pl011Checkpoint> {
         let Self {
             rx_queue,

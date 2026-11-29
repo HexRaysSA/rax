@@ -989,7 +989,8 @@ impl Vmm {
 
     /// Capture the represented CPU-0 and legacy-device base checkpoint.
     /// KVM and HVF require a stopped frontier across all managed CPUs.
-    /// Use a complete snapshot bundle for in-flight I/O and private state.
+    /// Use a complete snapshot bundle for in-flight I/O, private state, or a
+    /// PL011 with queued input or non-reset control registers.
     pub fn take_snapshot(&self, insn_count: u64) -> Result<Snapshot> {
         if self.pc_powered_off() {
             return Err(Error::InvalidConfig(
@@ -1024,18 +1025,26 @@ impl Vmm {
             .get(0)
             .ok_or_else(|| Error::InvalidConfig("no vcpu available".to_string()))?;
 
-        let capture_ram = |cpu_state, emulator_state, devices| {
-            self.validate_legacy_checkpoint_cpu(self.backend_kind, &cpu_state)?;
-            let memory = self.guest_mem.try_read_all()?;
-            Ok::<_, Error>((
-                cpu_state,
-                emulator_state,
-                devices,
-                memory,
-                crate::vm::timing::elapsed_nanos(),
-            ))
-        };
         let capture = || {
+            // Hold the endpoint through CPU and RAM capture in the same lock
+            // order as a complete bundle.
+            let uart = self.lock_pl011_for_capture()?;
+            let capture_ram = |cpu_state, emulator_state, devices| {
+                self.validate_legacy_checkpoint_cpu(self.backend_kind, &cpu_state)?;
+                if uart.as_ref().is_some_and(|uart| !uart.is_reset()) {
+                    return Err(Error::InvalidConfig(
+                        "live PL011 state requires a complete snapshot bundle".into(),
+                    ));
+                }
+                let memory = self.guest_mem.try_read_all()?;
+                Ok((
+                    cpu_state,
+                    emulator_state,
+                    devices,
+                    memory,
+                    crate::vm::timing::elapsed_nanos(),
+                ))
+            };
             #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
             if let Some(kvm) = self
                 .vm
