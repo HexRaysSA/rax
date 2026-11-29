@@ -57,6 +57,8 @@ fn machines(
     let mut controls = cpu.cpu.pauth_controls();
     controls.scr_el3 |= 1 | (1 << 10);
     controls.hcr_el2 |= 1 << 31;
+    // Permit WFE from the AArch32 EL0 sender so it can observe the event latch.
+    controls.sctlr[1] |= 1 << 18; // SCTLR_EL1.nTWE
     cpu.cpu.set_pauth_controls(controls).unwrap();
     cpu.cpu.set_pstate_bits(pstate).unwrap();
     (cpus, cluster)
