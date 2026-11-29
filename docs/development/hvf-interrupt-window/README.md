@@ -337,6 +337,25 @@ live and restored owners. It applies that transition before injection
 when the snapshot has an empty slot and after restore when the snapshot
 already owns the NMI.
 
+Hosted Intel run `46232409713` at
+`ebdd3152eec8e9ff0ca7ffeb490498bd3faab4de` delivered both NMIs in all
+three live-owner cases, including restore of the original owner's queued
+checkpoint. All five reconstructed-owner cases failed VM entry with
+`0x80000021` at `0x1000c` before either NMI reached its handler. Setting
+guest activity to active left this result unchanged. Verification matched
+the signed executable and all engine and consumer sources to the run's
+archived inputs. The execution archive SHA-256 is
+`53c892234f86a2c6932f5193cbc4c95745c49adcd149bc215bb65059f77dda9a`.
+[Hosted Intel owner and activity comparison](https://github.com/HexRaysSA/rax/actions/runs/46232409713)
+
+Two additional cases vary what the reconstructed owner executes. One
+repeats the original port input, #DB delivery, IRETQ, and HLT before
+importing the queued event. The other imports a checkpoint with an
+empty slot, enters the guest and requires another HLT before requesting
+the NMI. The latter records whether failure occurs during the empty
+entry or with the NMI queued. The cause of the fresh-owner failure is
+unknown.
+
 | Assumption | Falsification probe | Impact |
 | --- | --- | --- |
 | A handler visit can return and release the guest's NMI blocking. | Require IRETQ to preserve RSP and RFLAGS and reach the next HLT, then require a second NMI to be accepted and delivered once. | High |
@@ -344,6 +363,8 @@ already owns the NMI.
 | Native entry before restore could affect delivery on the new owner. | Compare fresh and primed owners importing the same queued state, then compare restoring a halt before injection. | High |
 | VMCS activity state could account for the native entry failure. | Change activity to active without executing a guest instruction, then compare visits and continuation PCs. Repeat on the live owner. | High |
 | Reapplying the saved state could change how the SDK handles VM entry. | Restore the queued record on its original CPU owner and compare with the fresh-owner case. | High |
+| Completing the same guest exception before import could affect delivery. | Repeat the original guest prefix on the replacement owner before importing the queued NMI. Require the prefix to reach the same HLT with the same RSP and RFLAGS. | High |
+| An empty entry after import could distinguish general re-entry failure from failure during event delivery. | Resume the restored guest with an empty slot and require a HLT with zero NMI visits. Record the outcome when then attempting delivery on that owner. | High |
 
 ### SDK interrupted external interrupt control
 

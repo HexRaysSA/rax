@@ -120,15 +120,17 @@ fn restored_owner_with_record(
     (vm, cpu)
 }
 
+enum NmiPrime {
+    Halt,
+    DebugPrefix,
+}
+
 fn restore_queued_nmi(
     vm: Box<dyn Vm>,
     cpu: Box<dyn VCpu>,
     memory: &GuestMemoryWrapper,
-    prime: bool,
+    prime: NmiPrime,
 ) -> (Box<dyn Vm>, Box<dyn VCpu>) {
-    if !prime {
-        return restored_owner(vm, cpu, memory, false);
-    }
     let boundary = vm.checkpoint_boundary().unwrap();
     let (saved, private) = cpu.capture_checkpoint_record(&boundary, None).unwrap();
     let private = private.unwrap();
@@ -136,18 +138,47 @@ fn restore_queued_nmi(
     drop(cpu);
     drop(vm);
     let (vm, mut cpu) = machine(memory);
-    let warmup = CODE + 0x80;
-    memory
-        .memory()
-        .write_obj(0xf4u8, GuestAddress(warmup))
-        .unwrap();
-    cpu.set_current_pc(warmup).unwrap();
-    let exit = event(cpu.as_mut());
-    assert!(
-        matches!(exit, VcpuExit::Hlt),
-        "prime owner returned {exit:?}"
-    );
-    assert_eq!(state(cpu.as_ref()).regs.rip, warmup + 1);
+    match prime {
+        NmiPrime::Halt => {
+            let warmup = CODE + 0x80;
+            memory
+                .memory()
+                .write_obj(0xf4u8, GuestAddress(warmup))
+                .unwrap();
+            cpu.set_current_pc(warmup).unwrap();
+            let exit = event(cpu.as_mut());
+            assert!(
+                matches!(exit, VcpuExit::Hlt),
+                "prime owner returned {exit:?}"
+            );
+            assert_eq!(state(cpu.as_ref()).regs.rip, warmup + 1);
+        }
+        NmiPrime::DebugPrefix => {
+            let observations = GuestAddress(OBSERVATIONS);
+            let mut staged_observations = [0; 64];
+            memory
+                .memory()
+                .read_slice(&mut staged_observations, observations)
+                .unwrap();
+            memory.memory().write_slice(&[0; 64], observations).unwrap();
+            run_nmi_prefix(cpu.as_mut(), memory);
+            let (stopped, captured) = (
+                state(cpu.as_ref()).regs,
+                match &saved.state {
+                    CpuState::X86_64(state) => &state.regs,
+                    _ => unreachable!(),
+                },
+            );
+            assert_eq!(
+                (stopped.rip, stopped.rsp, stopped.rflags),
+                (captured.rip, captured.rsp, captured.rflags)
+            );
+            memory
+                .memory()
+                .write_slice(&staged_observations, observations)
+                .unwrap();
+        }
+    }
     cpu.restore_checkpoint_context(&saved.state, &saved.emulator, Some(&private))
         .unwrap();
     (vm, cpu)
@@ -751,6 +782,36 @@ pub(super) fn run_ports(output: &Path, case: &mut usize) {
     }
 }
 
+fn run_nmi_prefix(cpu: &mut dyn VCpu, memory: &GuestMemoryWrapper) {
+    let access = PortAccess {
+        input: true,
+        size: 1,
+        port: PORT,
+        condition: 2,
+        de: true,
+        enabled: true,
+    };
+    cpu.set_state(&debug_state(false, true, Some(access)))
+        .unwrap();
+    assert!(matches!(
+        event(cpu),
+        VcpuExit::IoIn {
+            port: PORT,
+            size: 1
+        }
+    ));
+    cpu.complete_io_in(&[5]);
+    cpu.io_completion_result().unwrap();
+    assert!(matches!(event(cpu), VcpuExit::Hlt));
+    assert_eq!(
+        (
+            read_word(memory, OBSERVATIONS),
+            read_word(memory, OBSERVATIONS + 40)
+        ),
+        (1, 0)
+    );
+}
+
 pub(super) fn run_nmi_return(output: &Path) {
     let mut report = OpenOptions::new()
         .write(true)
@@ -768,6 +829,8 @@ pub(super) fn run_nmi_return(output: &Path) {
         "primed-queued",
         "fresh-before-inject",
         "fresh-before-inject-active",
+        "fresh-full-prime",
+        "fresh-then-entry",
     ];
     let mut failed = 0;
     for (case, phase) in phases.into_iter().enumerate() {
@@ -782,47 +845,51 @@ pub(super) fn run_nmi_return(output: &Path) {
             .unwrap();
         memory
             .memory()
-            .write_slice(&[0xf4, 0xf4], GuestAddress(stopped_rip))
+            .write_slice(&[0xf4; 3], GuestAddress(stopped_rip))
             .unwrap();
         let (mut vm, mut cpu) = machine(&memory);
-        let access = PortAccess {
-            input: true,
-            size: 1,
-            port: PORT,
-            condition: 2,
-            de: true,
-            enabled: true,
-        };
-        cpu.set_state(&debug_state(false, true, Some(access)))
-            .unwrap();
-        assert!(matches!(
-            event(cpu.as_mut()),
-            VcpuExit::IoIn {
-                port: PORT,
-                size: 1
-            }
-        ));
-        cpu.complete_io_in(&[5]);
-        cpu.io_completion_result().unwrap();
-        assert!(matches!(event(cpu.as_mut()), VcpuExit::Hlt));
+        run_nmi_prefix(cpu.as_mut(), &memory);
         let stopped = state(cpu.as_ref()).regs;
         assert_eq!((stopped.rip, stopped.r10), (stopped_rip, MARKER));
-        assert_eq!(
-            (
-                read_word(&memory, OBSERVATIONS),
-                read_word(&memory, OBSERVATIONS + 40)
-            ),
-            (1, 0)
-        );
-        if matches!(phase, "fresh-before-inject" | "fresh-before-inject-active") {
+        if matches!(
+            phase,
+            "fresh-before-inject" | "fresh-before-inject-active" | "fresh-then-entry"
+        ) {
             (vm, cpu) = restored_owner(vm, cpu, &memory, false);
         }
-        if matches!(phase, "live-active" | "fresh-before-inject-active") {
+        if matches!(
+            phase,
+            "live-active" | "fresh-before-inject-active" | "fresh-then-entry"
+        ) {
             cpu.wake();
         }
-        let mut completed = 0;
+        let mut initial_rip = stopped_rip;
         let mut entry_failure = None;
+        let mut entry_failure_stage = "null";
+        if phase == "fresh-then-entry" {
+            match event(cpu.as_mut()) {
+                VcpuExit::Hlt => {
+                    initial_rip += 1;
+                    let resumed = state(cpu.as_ref()).regs;
+                    assert_eq!(
+                        (resumed.rip, resumed.rsp, resumed.rflags),
+                        (initial_rip, stopped.rsp, stopped.rflags)
+                    );
+                    assert_eq!(read_word(&memory, OBSERVATIONS + 40), 0);
+                }
+                VcpuExit::FailEntry { reason } => {
+                    entry_failure = Some(reason);
+                    entry_failure_stage = "\"empty-entry\"";
+                    eprintln!("case {case} {phase} before injection: VM-entry failure {reason:#x}");
+                }
+                exit => panic!("case {case} {phase} before injection: {exit:?}"),
+            }
+        }
+        let mut completed = 0;
         for visits in 1..=2 {
+            if entry_failure.is_some() {
+                break;
+            }
             assert!(
                 cpu.inject_nmi().unwrap(),
                 "NMI blocked before visit {visits}"
@@ -841,11 +908,17 @@ pub(super) fn run_nmi_return(output: &Path) {
                         )
                         .unwrap();
                     }
-                    "fresh-queued" | "fresh-queued-active" | "primed-queued" => {
-                        (vm, cpu) = restore_queued_nmi(vm, cpu, &memory, phase == "primed-queued");
+                    "fresh-queued" | "fresh-queued-active" => {
+                        (vm, cpu) = restored_owner(vm, cpu, &memory, false);
                         if phase == "fresh-queued-active" {
                             cpu.wake();
                         }
+                    }
+                    "primed-queued" => {
+                        (vm, cpu) = restore_queued_nmi(vm, cpu, &memory, NmiPrime::Halt);
+                    }
+                    "fresh-full-prime" => {
+                        (vm, cpu) = restore_queued_nmi(vm, cpu, &memory, NmiPrime::DebugPrefix);
                     }
                     _ => {}
                 }
@@ -853,6 +926,7 @@ pub(super) fn run_nmi_return(output: &Path) {
             let exit = event(cpu.as_mut());
             if let VcpuExit::FailEntry { reason } = exit {
                 entry_failure = Some(reason);
+                entry_failure_stage = "\"nmi-entry\"";
                 eprintln!("case {case} {phase} visit {visits}: VM-entry failure {reason:#x}");
                 break;
             }
@@ -861,7 +935,7 @@ pub(super) fn run_nmi_return(output: &Path) {
                 "case {case} {phase} visit {visits}: {exit:?}"
             );
             let resumed = state(cpu.as_ref()).regs;
-            assert_eq!(resumed.rip, stopped_rip + visits);
+            assert_eq!(resumed.rip, initial_rip + visits);
             assert_eq!((resumed.rsp, resumed.rflags), (stopped.rsp, stopped.rflags));
             assert_eq!(read_word(&memory, OBSERVATIONS + 40), visits);
             assert_eq!(read_word(&memory, OBSERVATIONS + 48), 1);
@@ -873,7 +947,7 @@ pub(super) fn run_nmi_return(output: &Path) {
         let actual_visits = read_word(&memory, OBSERVATIONS + 40);
         let entry_failure =
             entry_failure.map_or_else(|| "null".to_string(), |value| value.to_string());
-        writeln!(report, "{{\"case\":{case},\"name\":\"halted-nmi-return\",\"phase\":\"{phase}\",\"visits\":{actual_visits},\"initial_rip\":{stopped_rip},\"final_rip\":{final_rip},\"entry_failure\":{entry_failure},\"passed\":{passed}}}").unwrap();
+        writeln!(report, "{{\"case\":{case},\"name\":\"halted-nmi-return\",\"phase\":\"{phase}\",\"visits\":{actual_visits},\"initial_rip\":{initial_rip},\"final_rip\":{final_rip},\"entry_failure\":{entry_failure},\"entry_failure_stage\":{entry_failure_stage},\"passed\":{passed}}}").unwrap();
         drop(cpu);
         drop(vm);
     }
