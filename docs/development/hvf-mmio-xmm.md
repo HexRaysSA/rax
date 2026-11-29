@@ -2498,3 +2498,20 @@ the signed consumer passed strict signature verification.
 
 Encoding and exception rules follow Intel SDM Vol. 2A §2.3.5 and the four instruction entries in Vol. 2C.
 [Archived combined volumes](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf) [Intel SDM Vol. 2C](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf)
+
+#### Hosted Intel YMM lane qualification
+
+The signed consumer at `32a81b009b2e17a86accb86159cf186dd06b087d`
+passed all 240 `xmm-elements` cases on nested Intel macOS 15.7.9
+(24G830, SDK 15.5). All 40 new observations matched the independent
+RAM probe's device payload and all 32 B of vector state. The native
+consumer checked the remaining vector registers, RFLAGS and
+retirement in all 20 direct and 20 reconstructed-owner cases.
+[Hosted Intel run 46265538641](https://github.com/HexRaysSA/rax/actions/runs/46265538641)
+
+Verification matched both archive digests, all 5,018 engine input hashes
+and 38 consumer input hashes against Git, and the x86-64 consumer's
+signature, executable hash and hypervisor entitlement. The observation
+stream SHA-256 is
+`6f2b0c99a07fe4cbd3dcb1f4a7d2f62eb00ca2a6c07bebe6692759e87c0c3c2e`.
+Physical Intel validation remains open.

@@ -201846,6 +201846,20 @@
       "candidate_sha256": "ede0080facf3a944e882db010c24da545ca271b2fdba6b7732fbc9716eef871c",
       "runtime_sha256": "d1d6fc2db5cf749c5244dfbc74497cfda8f9498c896b7a0773b7fd1ef0544fa3",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-vex-ymm-mmio-lane-transfers-2026-11-29",
+      "findings": ["C-HVF", "C-STATE"],
+      "status": "qualified_hosted_intel_full_findings_open",
+      "scope": "The four VEX YMM insertion and extraction memory forms transfer exactly 16 B and preserve the pending operation across restore. All 215 portable MMIO tests and 240 hosted Intel cases passed. The 20 direct and 20 reconstructed-owner YMM lane observations match the independent RAM reference. Physical Intel execution remains open.",
+      "qualification": "docs/development/hvf-mmio-xmm.md#hosted-intel-ymm-lane-qualification",
+      "source": "32a81b009b2e17a86accb86159cf186dd06b087d",
+      "workflow_run": 46265538641,
+      "hosted_observations_sha256": "6f2b0c99a07fe4cbd3dcb1f4a7d2f62eb00ca2a6c07bebe6692759e87c0c3c2e",
+      "ram_observations_sha256": "28018b30b92dfcd4a428603753d00d120a9053aa4cf6d6a1ffb6ebbdea207b18",
+      "build_archive_sha256": "219509fb5495dc27e81d537417b39cd43086c7943e9d028e4b3e2afff760834f",
+      "execution_archive_sha256": "4c46e0492418e52ebaf6f27f2f4b9fd2560e166c183159a43e41267f38de7a8e",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",
