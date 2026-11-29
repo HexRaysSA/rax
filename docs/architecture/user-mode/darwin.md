@@ -49,6 +49,12 @@ descriptors with bounded byte queues in both directions. Duplicates and
 forked processes share the open descriptors. Reads, writes, polling, and
 directional shutdown use the guest scheduler and require no host socket.
 
+Closed opens with `O_RESOLVE_BENEATH` constrain guest path resolution to
+the starting directory. Relative symlinks and `..` can resolve within that
+directory. Absolute paths, absolute symlink targets, and traversal above
+the starting directory return `ENOTCAPABLE` before opening or creating
+a guest file. A held workspace directory retains its identity after rename.
+
 ```text
 rax-user --arch arm64 /bin/echo hello
 rax-user --arch x86_64 ./program args...

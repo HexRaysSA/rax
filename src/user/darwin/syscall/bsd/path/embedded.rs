@@ -15,7 +15,7 @@ use crate::user::darwin::{
     workspace_locks,
 };
 use crate::user::supplied_fs::{
-    Entry, LinkPolicy, WorkspaceCloneDestination, WorkspaceDirectory, WorkspaceEntryKind,
+    Beneath, Entry, LinkPolicy, WorkspaceCloneDestination, WorkspaceDirectory, WorkspaceEntryKind,
     WorkspaceRename, relative_workspace_path,
 };
 use std::sync::{Arc, Mutex};
@@ -72,6 +72,20 @@ fn allows_initial_search(ctx: &Ctx<'_>, dirfd: i32, path: &[u8]) -> bool {
             .fds
             .file(dirfd)
             .is_ok_and(|file| matches!(&file.kind, FileKind::Embedded(data) if data.search_only()))
+}
+
+fn beneath_scope<'a>(
+    path: &'a [u8],
+    base: &'a [u8],
+    directory: Option<&'a Arc<WorkspaceDirectory>>,
+    search_granted: bool,
+) -> Result<Beneath<'a>, Errno> {
+    Ok(Beneath {
+        relative: std::str::from_utf8(path).map_err(|_| Errno::EINVAL)?,
+        base: std::str::from_utf8(base).map_err(|_| Errno::EINVAL)?,
+        directory,
+        search_granted,
+    })
 }
 
 pub(in crate::user::darwin::syscall::bsd) fn lookup(
@@ -202,6 +216,14 @@ pub(in crate::user::darwin) fn open_descriptor_number(
         return None;
     }
     let (policy, _, _) = open_policy(flags).ok()?;
+    if flags & O_RESOLVE_BENEATH != 0 {
+        let scope = beneath_scope(path, base, directory, allow_search).ok()?;
+        return ctx.proc.vfs.files()?.darwin_descriptor_number_beneath(
+            scope,
+            policy,
+            (ctx.proc.creds.1, ctx.proc.creds.3),
+        );
+    }
     descriptor_number_as(
         ctx,
         path,
@@ -752,9 +774,21 @@ pub(in crate::user::darwin) fn resolve_open_file(
     mode: u32,
 ) -> Result<FileRef, Errno> {
     let owner = (ctx.proc.creds.1, ctx.proc.creds.3);
+    let lookup = |name, policy| {
+        if flags & O_RESOLVE_BENEATH != 0 {
+            let scope = beneath_scope(name, base, directory, allow_search)?;
+            return Ok(ctx
+                .proc
+                .vfs
+                .files()
+                .ok_or(Errno::ENOTSUP)?
+                .lookup_beneath(scope, policy, owner)?);
+        }
+        lookup_as(ctx, name, base, directory, allow_search, policy, owner)
+    };
     if let Some(resource) = resource_base(path) {
         let (policy, search, _) = open_policy(flags)?;
-        let (path, entry) = lookup_as(ctx, resource, base, directory, allow_search, policy, owner)?;
+        let (path, entry) = lookup(resource, policy)?;
         if search || flags & O_DIRECTORY != 0 {
             return Err(Errno::ENOTDIR);
         }
@@ -763,7 +797,7 @@ pub(in crate::user::darwin) fn resolve_open_file(
     let (file, created) = open_or_create(
         flags,
         owner,
-        |policy| lookup_as(ctx, path, base, directory, allow_search, policy, owner),
+        |policy| lookup(path, policy),
         |policy, exclusive| {
             let files = ctx.proc.vfs.files().ok_or(Errno::EROFS)?;
             if !files.has_workspace() {
@@ -772,11 +806,15 @@ pub(in crate::user::darwin) fn resolve_open_file(
             if flags & O_DIRECTORY != 0 {
                 return Err(Errno::ENOTDIR);
             }
+            let mode = mode & !ctx.proc.umask;
+            if flags & O_RESOLVE_BENEATH != 0 {
+                let scope = beneath_scope(path, base, directory, allow_search)?;
+                return Ok(files.create_beneath(scope, policy, mode, owner, exclusive)?);
+            }
             let (absolute, retained) = path_with_workspace_base(path, base, directory, owner)?;
             if retained.is_some() {
                 return Err(Errno::ENOENT);
             }
-            let mode = mode & !ctx.proc.umask;
             if allow_search
                 && let Some(directory) = directory.filter(|directory| directory.linked())
             {
@@ -870,6 +908,7 @@ fn open_policy(flags: u32) -> Result<(LinkPolicy, bool, bool), Errno> {
         | O_EVTONLY
         | O_CREAT
         | O_EXCL
+        | O_RESOLVE_BENEATH
         | O_TRUNC
         | O_DIRECTORY
         | O_NOFOLLOW

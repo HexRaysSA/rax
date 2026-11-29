@@ -33,6 +33,8 @@ pub const O_CREAT: u32 = 0x0200;
 pub const O_TRUNC: u32 = 0x0400;
 /// `O_EXCL`.
 pub const O_EXCL: u32 = 0x0800;
+/// `O_RESOLVE_BENEATH`: constrain lookup to the starting directory.
+pub const O_RESOLVE_BENEATH: u32 = 0x1000;
 /// `O_EVTONLY`.
 pub const O_EVTONLY: u32 = 0x8000;
 /// `O_NOCTTY`.

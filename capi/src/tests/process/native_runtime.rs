@@ -2105,6 +2105,113 @@ fn installed_darwin_posix_shared_memory_matches_native_through_closed_c_abi() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires a locally built closed_darwin_open_beneath.c fixture"]
+fn installed_darwin_open_beneath_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_DARWIN_INSTALLED_OPEN_BENEATH")
+        .expect("absolute path to the dynamically linked Darwin open beneath fixture");
+    compare_installed_workspace_fixture(
+        &binary,
+        "closed_darwin_open_beneath",
+        Some(b"Darwin open beneath passed\n"),
+    );
+    let installed_cwd = "/usr/bin/.";
+    let native = std::process::Command::new(&binary)
+        .env_clear()
+        .current_dir(installed_cwd)
+        .output()
+        .unwrap();
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        native.stdout,
+        b"Darwin open beneath from installed cwd passed\n"
+    );
+    assert!(native.stderr.is_empty());
+    let architecture = std::env::var("RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH").unwrap();
+    let guest_path = "/closed_darwin_open_beneath";
+    let options = serde_json::json!({
+        "personality": "darwin",
+        "guest_path": guest_path,
+        "architecture": architecture,
+        "current_directory": installed_cwd,
+        "native_runtime": true,
+        "memory_bytes": 268435456,
+    });
+    let process = open(&std::fs::read(&binary).unwrap(), &options.to_string());
+    let result = run_installed_posix(&process, guest_path);
+    let stderr = capture_installed_posix_stream(&process, RAX_PROCESS_STDERR);
+    assert_eq!(result.exit_code, 0, "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(
+        capture_installed_posix_stream(&process, RAX_PROCESS_STDOUT),
+        native.stdout
+    );
+    assert_eq!(stderr, native.stderr);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "run with the installed macOS rsync and an isolated native directory"]
+fn installed_darwin_rsync_copies_workspace_through_closed_c_abi() {
+    let architecture = std::env::var("RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH")
+        .expect("guest architecture: aarch64 or x86_64");
+    let arch_flag = match architecture.as_str() {
+        "aarch64" => "-arm64",
+        "x86_64" => "-x86_64",
+        other => panic!("unexpected installed Darwin architecture {other}"),
+    };
+    let native_root =
+        std::env::temp_dir().join(format!("rax-installed-rsync-{}", std::process::id()));
+    std::fs::create_dir(&native_root).unwrap();
+    let shell = "/bin/sh";
+    let script = "mkdir src dst && printf 'alpha\\n' >src/data && \
+        /usr/bin/rsync -r src/ dst/ && cmp src/data dst/data && printf copied";
+    let environment = [("LC_ALL", "C"), ("PATH", "/usr/bin:/bin")];
+    let native = std::process::Command::new("/usr/bin/arch")
+        .args([arch_flag, shell, "-c", script])
+        .current_dir(&native_root)
+        .env_clear()
+        .envs(environment)
+        .env("TMPDIR", &native_root)
+        .output();
+    std::fs::remove_dir_all(&native_root).unwrap();
+    let native = native.unwrap();
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(native.stdout, b"copied");
+    assert!(native.stderr.is_empty());
+    let options = serde_json::json!({
+        "personality": "darwin",
+        "guest_path": shell,
+        "architecture": architecture,
+        "arguments": ["-c", script],
+        "environment": environment.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+        "current_directory": "/tmp",
+        "native_runtime": true,
+        "memory_bytes": 268435456,
+    });
+    let process = open(&std::fs::read(shell).unwrap(), &options.to_string());
+    let state = info(&process);
+    assert_eq!(state["capabilities"]["native_runtime"], true);
+    assert_eq!(state["capabilities"]["host_filesystem"], false);
+    assert_eq!(state["capabilities"]["host_services"], false);
+    let result = run_installed_posix_with_turn_limit(&process, shell, 65_536);
+    let stderr = capture_installed_posix_stream(&process, RAX_PROCESS_STDERR);
+    assert_eq!(result.exit_code, 0, "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(
+        capture_installed_posix_stream(&process, RAX_PROCESS_STDOUT),
+        native.stdout
+    );
+    assert_eq!(stderr, native.stderr);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "requires a locally built closed_darwin_socketpair.c fixture"]
 fn installed_darwin_socketpair_matches_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_DARWIN_INSTALLED_SOCKETPAIR")

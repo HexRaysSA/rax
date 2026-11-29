@@ -48,6 +48,14 @@ enum WalkEnd {
     Missing { parent: Entry },
 }
 
+#[derive(Clone, Copy)]
+struct WalkOptions<'a> {
+    policy: LinkPolicy,
+    access: Option<WorkspaceAccess<'a>>,
+    missing_last: MissingLast,
+    beneath: Option<(&'a str, &'a Entry)>,
+}
+
 impl WalkEnd {
     fn found(self) -> Result<Entry, Error> {
         match self {
@@ -75,6 +83,7 @@ pub enum Error {
     IsDirectory,
     NotRegular,
     LinkLoop,
+    OutsideDirectory,
     Io,
     TooLarge,
     ReadOnly,
@@ -96,6 +105,7 @@ impl std::fmt::Display for Error {
             Self::IsDirectory => "guest path is a directory",
             Self::NotRegular => "guest path does not refer to a regular file",
             Self::LinkLoop => "guest pathname encountered a symbolic link without following it",
+            Self::OutsideDirectory => "guest pathname leaves its starting directory",
             Self::Io => "selected guest backing file read failed",
             Self::TooLarge => "guest file exceeds its size limit",
             Self::ReadOnly => "the selected guest backing is read-only",
@@ -445,6 +455,15 @@ pub(super) struct WorkspaceCloneDestination<'a> {
 
 type WorkspaceAccess<'a> = ((u32, u32), &'a [u32]);
 
+/// A relative walk anchored at its held guest directory.
+#[derive(Clone, Copy)]
+pub(super) struct Beneath<'a> {
+    pub relative: &'a str,
+    pub base: &'a str,
+    pub directory: Option<&'a Arc<WorkspaceDirectory>>,
+    pub search_granted: bool,
+}
+
 /// Form an absolute guest path while preserving a removed base directory's
 /// identity. Only dot and dot-dot can traverse a detached directory. The
 /// optional entry is present when the path still ends at a detached directory.
@@ -675,6 +694,22 @@ impl Files {
                 search_from,
             )
             .ok()?;
+        Self::descriptor_at_end(&path, end)
+    }
+
+    pub(super) fn darwin_descriptor_number_beneath(
+        &self,
+        scope: Beneath<'_>,
+        policy: LinkPolicy,
+        ids: (u32, u32),
+    ) -> Option<i32> {
+        let (path, end) = self
+            .walk_beneath(scope, policy, ids, MissingLast::Directory)
+            .ok()?;
+        Self::descriptor_at_end(&path, end)
+    }
+
+    fn descriptor_at_end(path: &str, end: WalkEnd) -> Option<i32> {
         let WalkEnd::Missing { parent } = end else {
             return None;
         };
@@ -1603,6 +1638,39 @@ impl Files {
             MissingLast::File,
             Some(search_from),
         )?;
+        self.create_at_end(path, end, mode, ids, exclusive)
+    }
+
+    pub(super) fn lookup_beneath(
+        &self,
+        scope: Beneath<'_>,
+        policy: LinkPolicy,
+        ids: (u32, u32),
+    ) -> Result<(String, Entry), Error> {
+        let (path, end) = self.walk_beneath(scope, policy, ids, MissingLast::Reject)?;
+        Ok((path, end.found()?))
+    }
+
+    pub(super) fn create_beneath(
+        &self,
+        scope: Beneath<'_>,
+        policy: LinkPolicy,
+        mode: u32,
+        ids: (u32, u32),
+        exclusive: bool,
+    ) -> Result<(String, Entry, bool), Error> {
+        let (path, end) = self.walk_beneath(scope, policy, ids, MissingLast::File)?;
+        self.create_at_end(path, end, mode, ids, exclusive)
+    }
+
+    fn create_at_end(
+        &self,
+        path: String,
+        end: WalkEnd,
+        mode: u32,
+        ids: (u32, u32),
+        exclusive: bool,
+    ) -> Result<(String, Entry, bool), Error> {
         let parent = match end {
             WalkEnd::Found(_) if exclusive => return Err(Error::Exists),
             WalkEnd::Found(entry) => return Ok((path, entry, false)),
@@ -1615,6 +1683,50 @@ impl Files {
         }
         let workspace = self.workspace_at(&path).ok_or(Error::ReadOnly)?;
         self.publish_workspace_file(workspace, path, directory, mode, ids, exclusive)
+    }
+
+    fn walk_beneath(
+        &self,
+        scope: Beneath<'_>,
+        policy: LinkPolicy,
+        ids: (u32, u32),
+        missing_last: MissingLast,
+    ) -> Result<(String, WalkEnd), Error> {
+        if scope.relative.starts_with('/') {
+            return Err(Error::OutsideDirectory);
+        }
+        if scope.relative.is_empty() {
+            return Err(Error::NotFound);
+        }
+        let (base, entry) = match scope.directory {
+            Some(dir) => (
+                dir.path()?,
+                Entry {
+                    ino: dir.ino,
+                    kind: Kind::WorkspaceDirectory(dir.clone()),
+                },
+            ),
+            None => self.lookup_for_guest(scope.base, LinkPolicy::Follow, ids, &[])?,
+        };
+        validate(&format!(
+            "{}/{}",
+            base.trim_end_matches('/'),
+            scope.relative
+        ))?;
+        let anchor = (&*base, &entry);
+        self.walk_from(
+            scope.relative,
+            base.clone(),
+            entry.clone(),
+            &mut self.symlink_limit(),
+            scope.search_granted,
+            WalkOptions {
+                policy,
+                access: Some((ids, &[])),
+                missing_last,
+                beneath: Some(anchor),
+            },
+        )
     }
 
     /// Resolve the final component of a followed create, including a dangling link target.
@@ -1668,12 +1780,7 @@ impl Files {
         search_from: Option<(&str, &Arc<WorkspaceDirectory>)>,
     ) -> Result<(String, WalkEnd), Error> {
         validate(path)?;
-        let reject_traversal = matches!(
-            policy,
-            LinkPolicy::NoFollowAny | LinkPolicy::NoFollowAncestors
-        );
-        let follow_last = matches!(policy, LinkPolicy::Follow | LinkPolicy::NoFollowAny);
-        let (relative, mut current, mut entry) = match search_from {
+        let (relative, current, entry) = match search_from {
             Some((relative, directory)) => {
                 let base = path
                     .strip_suffix(relative)
@@ -1687,7 +1794,42 @@ impl Files {
             }
             None => (path, String::from("/"), self.entry("/", true)?),
         };
-        let mut components = relative
+        self.walk_from(
+            relative,
+            current,
+            entry,
+            links_left,
+            search_from.is_some(),
+            WalkOptions {
+                policy,
+                access,
+                missing_last,
+                beneath: None,
+            },
+        )
+    }
+
+    fn walk_from(
+        &self,
+        path: &str,
+        mut current: String,
+        mut entry: Entry,
+        links_left: &mut u8,
+        skip_initial_search: bool,
+        options: WalkOptions<'_>,
+    ) -> Result<(String, WalkEnd), Error> {
+        let WalkOptions {
+            policy,
+            access,
+            missing_last,
+            beneath,
+        } = options;
+        let reject_traversal = matches!(
+            policy,
+            LinkPolicy::NoFollowAny | LinkPolicy::NoFollowAncestors
+        );
+        let follow_last = matches!(policy, LinkPolicy::Follow | LinkPolicy::NoFollowAny);
+        let mut components = path
             .split('/')
             .filter(|c| !c.is_empty())
             .enumerate()
@@ -1698,15 +1840,20 @@ impl Files {
             }
             if let Some((ids, groups)) = access
                 && let Some(directory) = entry.workspace_directory()
-                && (index != 0 || search_from.is_none())
+                && (index != 0 || !skip_initial_search)
                 && !directory.permits(1, ids, groups)
             {
                 return Err(Error::AccessDenied);
             }
             let follow = match component {
+                "." if beneath.is_some() => continue,
                 "." => true,
                 ".." => {
-                    if let Some(roots) = &self.native_libraries
+                    if beneath.is_some_and(|(base, _)| current == base) {
+                        return Err(Error::OutsideDirectory);
+                    }
+                    if beneath.is_none()
+                        && let Some(roots) = &self.native_libraries
                         && roots.owns(&entry)
                         && let Some(parent) = roots.parent_after_following(&current)?
                     {
@@ -1715,9 +1862,20 @@ impl Files {
                         let end = current.rfind('/').expect("absolute path");
                         current.truncate(end.max(1));
                     }
+                    if let Some((base, anchor)) = beneath
+                        && current == base
+                    {
+                        entry = anchor.clone();
+                        continue;
+                    }
                     true
                 }
                 name => {
+                    if beneath.is_some()
+                        && entry.workspace_directory().is_some_and(|dir| !dir.linked())
+                    {
+                        return Err(Error::NotFound);
+                    }
                     if current != "/" {
                         current.push('/');
                     }
@@ -1735,13 +1893,14 @@ impl Files {
             } else {
                 missing_last
             };
-            entry = match self.entry(&current, follow && !reject_traversal) {
+            let next = match self.entry(&current, follow && !reject_traversal && beneath.is_none())
+            {
                 Err(Error::NotFound) if missing != MissingLast::Reject => {
                     return Ok((current, WalkEnd::Missing { parent: entry }));
                 }
                 result => result?,
             };
-            if follow && let Some(target) = entry.link_target() {
+            if follow && let Some(target) = next.link_target() {
                 if reject_traversal {
                     return Err(Error::LinkLoop);
                 }
@@ -1750,25 +1909,48 @@ impl Files {
                 if target.is_empty() {
                     return Err(Error::NotFound);
                 }
-                let target = if target.starts_with('/') {
-                    std::borrow::Cow::Borrowed(target)
-                } else {
+                let (resolved, target) = if beneath.is_some() {
+                    if target.starts_with('/') {
+                        return Err(Error::OutsideDirectory);
+                    }
                     let (parent, _) = current.rsplit_once('/').expect("absolute link path");
-                    std::borrow::Cow::Owned(format!("{parent}/{target}"))
+                    let parent = if parent.is_empty() { "/" } else { parent };
+                    validate(&format!("{}/{}", parent.trim_end_matches('/'), target))?;
+                    self.walk_from(
+                        target,
+                        parent.to_owned(),
+                        entry,
+                        links_left,
+                        false,
+                        WalkOptions {
+                            policy: LinkPolicy::Follow,
+                            missing_last: missing,
+                            ..options
+                        },
+                    )?
+                } else {
+                    let target = if target.starts_with('/') {
+                        std::borrow::Cow::Borrowed(target)
+                    } else {
+                        let (parent, _) = current.rsplit_once('/').expect("absolute link path");
+                        std::borrow::Cow::Owned(format!("{parent}/{target}"))
+                    };
+                    self.walk(
+                        &target,
+                        LinkPolicy::Follow,
+                        links_left,
+                        access,
+                        missing,
+                        None,
+                    )?
                 };
-                let (resolved, target) = self.walk(
-                    &target,
-                    LinkPolicy::Follow,
-                    links_left,
-                    access,
-                    missing,
-                    None,
-                )?;
                 current = resolved;
                 match target {
                     WalkEnd::Found(target) => entry = target,
                     missing @ WalkEnd::Missing { .. } => return Ok((current, missing)),
                 }
+            } else {
+                entry = next;
             }
         }
         if path.ends_with('/') && !entry.is_dir() {

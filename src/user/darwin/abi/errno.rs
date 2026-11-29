@@ -58,7 +58,7 @@ errnos! {
     EILSEQ = 92, ENOATTR = 93, EBADMSG = 94, EMULTIHOP = 95, ENODATA = 96,
     ENOLINK = 97, ENOSR = 98, ENOSTR = 99, EPROTO = 100, ETIME = 101,
     EOPNOTSUPP = 102, ENOPOLICY = 103, ENOTRECOVERABLE = 104, EOWNERDEAD = 105,
-    EQFULL = 106,
+    EQFULL = 106, ENOTCAPABLE = 107,
 }
 
 impl Errno {
@@ -141,6 +141,7 @@ impl From<crate::user::supplied_fs::Error> for Errno {
             E::IsDirectory => Self::EISDIR,
             E::NotRegular => Self::EACCES,
             E::LinkLoop => Self::ELOOP,
+            E::OutsideDirectory => Self::ENOTCAPABLE,
             E::Io => Self::EIO,
             E::TooLarge => Self::EFBIG,
             E::ReadOnly => Self::EROFS,
