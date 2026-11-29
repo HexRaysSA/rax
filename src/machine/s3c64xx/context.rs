@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-const PUBLIC_TAG: &[u8; 8] = b"RAXS3C06";
-const PUBLIC_EXCLUSIVE_TAG: &[u8; 8] = b"RAXS3C07";
+const PUBLIC_TAG: &[u8; 8] = b"RAXS3C08";
+const PUBLIC_EXCLUSIVE_TAG: &[u8; 8] = b"RAXS3C09";
+const SPSR_TAG: &[u8; 8] = b"RAXS3C06";
+const SPSR_EXCLUSIVE_TAG: &[u8; 8] = b"RAXS3C07";
 const EXCLUSIVE_TAG: &[u8; 8] = b"RAXS3C05";
 const CHECKPOINT_TAG: &[u8; 8] = b"RAXS3C04";
 const HSTR_TAG: &[u8; 8] = b"RAXS3C03";
@@ -79,6 +81,7 @@ impl Context {
         }
         let (mut context, hstr): (Self, Option<u32>) = if let Some(payload) = raw
             .strip_prefix(PUBLIC_EXCLUSIVE_TAG)
+            .or_else(|| raw.strip_prefix(SPSR_EXCLUSIVE_TAG))
             .or_else(|| raw.strip_prefix(EXCLUSIVE_TAG))
         {
             let (mut context, hstr, physical): (Self, u32, Reservation) =
@@ -87,6 +90,7 @@ impl Context {
             (context, Some(hstr))
         } else if let Some(payload) = raw
             .strip_prefix(PUBLIC_TAG)
+            .or_else(|| raw.strip_prefix(SPSR_TAG))
             .or_else(|| raw.strip_prefix(CHECKPOINT_TAG))
             .or_else(|| raw.strip_prefix(HSTR_TAG))
         {
@@ -320,6 +324,8 @@ impl Armv6Vcpu {
             [
                 PUBLIC_TAG,
                 PUBLIC_EXCLUSIVE_TAG,
+                SPSR_TAG,
+                SPSR_EXCLUSIVE_TAG,
                 CHECKPOINT_TAG,
                 EXCLUSIVE_TAG,
             ]
@@ -340,8 +346,12 @@ impl Armv6Vcpu {
             && !raw.starts_with(PUBLIC_EXCLUSIVE_TAG)
             && let CpuState::Aarch32(state) = &mut expected
         {
-            // Legacy public rows left SPSR zero. The private bank is authoritative.
-            state.regs.spsr = 0;
+            // Legacy public rows omitted CP15 and, before version 6, SPSR.
+            // The corresponding private banks remain authoritative.
+            state.sregs = Default::default();
+            if !raw.starts_with(SPSR_TAG) && !raw.starts_with(SPSR_EXCLUSIVE_TAG) {
+                state.regs.spsr = 0;
+            }
         }
         if crate::codec::serialize(&expected).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?

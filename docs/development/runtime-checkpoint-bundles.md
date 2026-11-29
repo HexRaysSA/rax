@@ -427,3 +427,33 @@ public projection contains zero.
 | Each exception mode uses its own SPSR bank. | Write distinct saved status values in SVC and IRQ, switch modes, and read both back through the public state interface. | High |
 | Legacy records retain the private SPSR. | Restore a legacy checkpoint with a zero public value and populated private bank, then read back the bank. | High |
 | A disagreement cannot publish a partially restored machine. | Alter the public saved status in a complete record and verify rejection before any live state changes. | High |
+
+### S3C64xx public CP15 state
+
+The S3C64xx register interface projects the represented CP15 translation,
+fault and context registers. The exception vector base follows SCTLR.V.
+The setter applies the low 32 bits of TTBR0 and TTBR1 and retains their
+private upper halves. The next instruction uses the resulting MMU
+configuration. A zero CP15 bank in the public interface preserves the
+historical register-only behavior. A complete checkpoint can restore
+an all-zero CP15 projection because its private record carries the full
+bank.
+
+New complete records use tags RAXS3C08 and RAXS3C09 and cross-check CP15
+before publishing any restored state. RAXS3C06 and RAXS3C07 keep their
+versioned SPSR rules. All older complete records take CP15 from their
+private CPU state. This validation, projection, and overlay require
+constant time and storage per CPU.
+[ARM1176JZF-S TRM, ARM DDI 0301H, chapter 3](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3)
+
+Two regressions reproduced the discarded public write and a missing
+current projection. The candidate passed 18 S3C64xx cases and
+21 VMM backend-context cases before its test process was killed.
+A composed candidate including the standalone WFI and Armv8-A admission
+groups passed 120 additional owning cases.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The public bank reaches the guest CP15 registers and MMU. | Set CONTEXTIDR, read and overwrite it from guest instructions, then enable address translation through the public setter and fetch through a first-level section mapping. | High |
+| A public TTBR update cannot overwrite the unrepresented upper halves. | Change both low words with distinct saved upper words and require both complete TTBR values to survive. | Medium |
+| Older public records omitted CP15. | Restore a historical zero CP15 projection with a populated private bank. Retag the same state as current and require rejection before the live record changes. | High |

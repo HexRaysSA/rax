@@ -24,13 +24,17 @@ mod context;
 use crate::error::{Error, Result};
 use crate::isa::arm::execution::{ArmMemory, MemoryError};
 use crate::isa::arm::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
+#[cfg(test)]
 use crate::isa::arm::vfp::Fpscr;
 use crate::isa::arm::{
     Armv7Cpu, Decoder, ExceptionType, ExecResult, ExecutionState, Executor, Mnemonic, ProcessorMode,
 };
-use crate::vm::vcpu::{
-    Aarch32CpuState, Aarch32Registers, Aarch32SystemRegisters, CpuState, VCpu, VcpuExit,
+use crate::backend::emulator::aarch32::{
+    apply_public_registers, apply_public_state, public_state,
 };
+#[cfg(test)]
+use crate::vm::vcpu::Aarch32CpuState;
+use crate::vm::vcpu::{CpuState, VCpu, VcpuExit};
 
 /// Physical RAM window (SMDK6410: 128MB at 0x50000000).
 pub const S3C_RAM_BASE: u32 = 0x5000_0000;
@@ -1032,30 +1036,18 @@ impl VCpu for Armv6Vcpu {
                 ));
             }
         };
-        // Apply CPSR first so banked registers land in the right mode.
         let cpsr = crate::isa::arm::Psr::from_u32(state.regs.cpsr);
         self.cpu.validate_configured_mode(cpsr.mode)?;
-        if let Some(mode) = ProcessorMode::from_bits(cpsr.mode) {
-            self.cpu.change_mode(mode);
-        }
-        self.cpu.cpsr = cpsr;
-        for i in 0..13 {
-            self.cpu.regs[i] = state.regs.r[i];
-        }
-        self.cpu.regs[13] = state.regs.sp;
-        self.cpu.regs[14] = state.regs.lr;
-        self.cpu.regs[15] = state.regs.pc;
-        if let Some(spsr) = self.cpu.get_current_spsr_mut() {
-            *spsr = crate::isa::arm::Psr::from_u32(state.regs.spsr);
-        }
-        self.cpu.vfp.fpscr = Fpscr::from_bits(state.regs.fpscr);
-        for i in 0..32 {
-            self.cpu.vfp.write_s_bits(i as u8, state.regs.s[i]);
-        }
-        for i in 0..16 {
-            self.cpu
-                .vfp
-                .write_d_bits((16 + i) as u8, state.regs.d_high[i]);
+        if state.sregs == Default::default() {
+            // Older callers and public-only checkpoints supplied a zero CP15 bank.
+            apply_public_registers(&mut self.cpu, state);
+        } else {
+            // The public short-descriptor view only carries each low word.
+            let ttbr0_high = self.cpu.cp15.ttbr0 & 0xffff_ffff_0000_0000;
+            let ttbr1_high = self.cpu.cp15.ttbr1 & 0xffff_ffff_0000_0000;
+            apply_public_state(&mut self.cpu, state);
+            self.cpu.cp15.ttbr0 |= ttbr0_high;
+            self.cpu.cp15.ttbr1 |= ttbr1_high;
         }
         self.shutdown = false;
         Ok(())
@@ -1421,26 +1413,4 @@ mod tests {
         assert_eq!(vcpu.cpu.vfp.read_d_bits(16), 0xCCCC_0000_DDDD_0000);
         assert_eq!(vcpu.cpu.vfp.read_d_bits(31), 0xEEEE_0000_FFFF_0000);
     }
-}
-
-fn public_state(cpu: &Armv7Cpu) -> CpuState {
-    let mut regs = Aarch32Registers::default();
-    for i in 0..13 {
-        regs.r[i] = cpu.regs[i];
-    }
-    regs.sp = cpu.regs[13];
-    regs.lr = cpu.regs[14];
-    regs.pc = cpu.regs[15];
-    regs.cpsr = cpu.cpsr.to_u32();
-    regs.spsr = cpu.get_current_spsr().map_or(0, |spsr| spsr.to_u32());
-    let vfp = &cpu.vfp;
-    regs.fpscr = vfp.fpscr.bits();
-    for i in 0..32 {
-        regs.s[i] = vfp.read_s_bits(i as u8);
-    }
-    for i in 0..16 {
-        regs.d_high[i] = vfp.read_d_bits((16 + i) as u8);
-    }
-    let sregs = Aarch32SystemRegisters::default();
-    CpuState::Aarch32(Aarch32CpuState { regs, sregs })
 }

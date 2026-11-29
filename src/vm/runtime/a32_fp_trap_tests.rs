@@ -39,18 +39,17 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         public.regs.s[4] = 0;
         public.regs.fpscr = 0x100;
         let saved = public.regs.cpsr;
+        public.sregs.ttbr0 = table;
+        public.sregs.ttbr1 = 0;
+        public.sregs.ttbcr = 0;
+        public.sregs.dacr = 3;
+        public.sregs.sctlr = (public.sregs.sctlr & !(1 << 28)) | 1;
         vm.vcpus[id].set_state(&CpuState::Aarch32(public)).unwrap();
         let mut context = vm.vcpus[id].capture_backend_context().unwrap().unwrap();
         let (cpu_id, mut cpu, end) = profile_cpu(&context);
         cpu.vfp.mvfr0 |= 1 << 12;
         cpu.vfp.fpexc = 1 << 30;
         cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(0x00f00000);
-        cpu.cp15.ttbr0 = u64::from(table);
-        cpu.cp15.ttbr1 = 0;
-        cpu.cp15.ttbcr = 0;
-        cpu.cp15.dacr = 3;
-        cpu.cp15.sctlr =
-            crate::isa::arm::cp15::Sctlr::from_bits((cpu.cp15.sctlr.bits() & !(1 << 28)) | 1);
         let mut data = context.data[..8].to_vec();
         data.extend(crate::codec::serialize(&(cpu_id, cpu)).unwrap());
         data.extend_from_slice(&context.data[end..]);

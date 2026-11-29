@@ -68,6 +68,11 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         public.regs.s[4] = rhs;
         public.regs.fpscr = control;
         let saved_cpsr = public.regs.cpsr;
+        public.sregs.ttbr0 = table;
+        public.sregs.ttbr1 = 0;
+        public.sregs.ttbcr = 0;
+        public.sregs.dacr = 3;
+        public.sregs.sctlr = (public.sregs.sctlr & !(1 << 28)) | 1;
         vm.vcpus[id].set_state(&CpuState::Aarch32(public)).unwrap();
         let mut context = vm.vcpus[id].capture_backend_context().unwrap().unwrap();
         let (cpu_id, mut cpu, end) = profile_cpu(&context);
@@ -76,12 +81,6 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         cpu.cp15.id_isar6 = 0;
         cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(0x00f0_0000);
         cpu.vfp.fpexc = 1 << 30;
-        cpu.cp15.ttbr0 = u64::from(table);
-        cpu.cp15.ttbr1 = 0;
-        cpu.cp15.ttbcr = 0;
-        cpu.cp15.dacr = 3;
-        cpu.cp15.sctlr =
-            crate::isa::arm::cp15::Sctlr::from_bits((cpu.cp15.sctlr.bits() & !(1 << 28)) | 1);
         match id {
             0 => cpu.vfp.mvfr0 &= !(15 << 28),
             1 => cpu.vfp.mvfr1 &= !0xf0,

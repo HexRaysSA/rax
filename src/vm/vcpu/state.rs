@@ -673,7 +673,7 @@ impl Aarch32Registers {
 }
 
 /// AArch32 system registers (CP15).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Aarch32SystemRegisters {
     /// System Control Register (SCTLR)
     pub sctlr: u32,

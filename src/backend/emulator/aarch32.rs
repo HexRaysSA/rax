@@ -725,7 +725,7 @@ pub(crate) fn validate_platform_checkpoint_state(cpu: &Armv7Cpu, state: &CpuStat
     cpu.validate_configured_mode((state.regs.cpsr & 31) as u8)
 }
 
-pub(crate) fn apply_public_state(cpu: &mut Armv7Cpu, state: &Aarch32CpuState) {
+pub(crate) fn apply_public_registers(cpu: &mut Armv7Cpu, state: &Aarch32CpuState) {
     // Apply the mode first so the banked SP/LR/SPSR land in it.
     let cpsr = Psr::from_u32(state.regs.cpsr);
     if let Some(mode) = ProcessorMode::from_bits(cpsr.mode) {
@@ -746,6 +746,10 @@ pub(crate) fn apply_public_state(cpu: &mut Armv7Cpu, state: &Aarch32CpuState) {
     for i in 0..16 {
         cpu.vfp.write_d_bits((16 + i) as u8, state.regs.d_high[i]);
     }
+}
+
+pub(crate) fn apply_public_state(cpu: &mut Armv7Cpu, state: &Aarch32CpuState) {
+    apply_public_registers(cpu, state);
     let s = &state.sregs;
     let cp = &mut cpu.cp15;
     cp.sctlr = crate::isa::arm::cp15::Sctlr::from_bits(s.sctlr);

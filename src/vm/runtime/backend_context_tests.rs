@@ -270,6 +270,7 @@ fn conflicting_aarch32_halt_state_is_rejected_before_restore() {
         unreachable!();
     };
     registers.regs.spsr = 0;
+    registers.sregs = Default::default();
     let bundle = bundle
         .with_cpus(legacy_cpus)
         .unwrap()
@@ -325,7 +326,7 @@ fn profile_cpu(context: &BackendContext) -> (u32, crate::isa::arm::Armv7Cpu, usi
     assert_eq!(context.kind, crate::vm::snapshot::S3C64XX_CONTEXT);
     assert!(matches!(
         &context.data[..8],
-        b"RAXS3C02" | b"RAXS3C03" | b"RAXS3C04" | b"RAXS3C05" | b"RAXS3C06" | b"RAXS3C07"
+        b"RAXS3C02" | b"RAXS3C03" | b"RAXS3C04" | b"RAXS3C05" | b"RAXS3C06" | b"RAXS3C07" | b"RAXS3C08" | b"RAXS3C09"
     ));
     let mut reader = std::io::Cursor::new(&context.data[8..]);
     let id: u32 = crate::codec::deserialize_from(&mut reader).unwrap();

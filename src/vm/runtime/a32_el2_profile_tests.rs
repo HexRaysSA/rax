@@ -159,7 +159,7 @@ fn check_hstr(fixture: &Fixture, address: u64) {
     let idle = (address == CODE).then(|| {
         let public = vm.vcpus[0].get_state().unwrap();
         let context = contexts(&vm).remove(0).unwrap();
-        assert!(context.data.starts_with(b"RAXS3C06"));
+        assert!(context.data.starts_with(b"RAXS3C08"));
         assert_eq!(&context.data[context.data.len() - 4..], &0u32.to_le_bytes());
         (public, context)
     });
@@ -198,7 +198,7 @@ fn check_hstr(fixture: &Fixture, address: u64) {
         assert_eq!(trapped.r[2], u32::MAX);
         if address == CODE {
             let context = contexts(vm).remove(0).unwrap();
-            assert!(context.data.starts_with(b"RAXS3C06"));
+            assert!(context.data.starts_with(b"RAXS3C08"));
             assert_eq!(&context.data[context.data.len() - 4..], &2u32.to_le_bytes());
             let (_, cpu, _) = profile_cpu(&context);
             assert_eq!(cpu.cp15.elr_hyp, address as u32);

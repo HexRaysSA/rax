@@ -201631,6 +201631,16 @@
       "scope": "The configured standalone Armv8-A AArch32 path sets IL on illegal returns, normalizes destination IT state and clears the registered exclusive right. The composed executor, standalone and EL2 suites passed 68, 40 and eight tests.",
       "qualification": "docs/development/a32-fp-controls.md#armv8-a-aarch32-illegal-exception-returns",
       "full_goal_complete": false
+    },
+    {
+      "id": "s3c64xx-public-cp15-checkpoints-2026-11-29",
+      "findings": [
+        "C-STATE"
+      ],
+      "status": "qualified_s3c_public_cp15_full_finding_open",
+      "scope": "S3C64xx projects CP15 and validates the current public bank against its private record. Two baseline failures reproduced. The S3C64xx and VMM backend-context suites passed 18 and 21 cases were observed passing. The full VMM test invocation was interrupted.",
+      "qualification": "docs/development/runtime-checkpoint-bundles.md#s3c64xx-public-cp15-state",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",
