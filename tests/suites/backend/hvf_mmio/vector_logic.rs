@@ -12,6 +12,8 @@ mod packed_shuffle;
 mod vector_aes;
 #[path = "vector_aes_unary.rs"]
 mod vector_aes_unary;
+#[path = "vector_broadcast.rs"]
+mod vector_broadcast;
 #[path = "vector_clmul.rs"]
 mod vector_clmul;
 #[path = "vector_duplicate.rs"]

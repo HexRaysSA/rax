@@ -51,6 +51,7 @@ on:
           - vector-sign
           - vector-absolute
           - vector-duplicate
+          - vector-broadcast
           - xmm-elements
           - vector-widening
           - vector-aes-rounds

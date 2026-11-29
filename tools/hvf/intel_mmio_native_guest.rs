@@ -26,6 +26,8 @@ mod bmi1;
 mod bmi2;
 #[path = "intel_mmio_bmi2_shifts.rs"]
 mod bmi2_shifts;
+#[path = "intel_mmio_vector_broadcast.rs"]
+mod broadcast;
 #[path = "intel_mmio_clmul.rs"]
 mod clmul;
 #[path = "intel_mmio_cmov.rs"]
@@ -1590,6 +1592,12 @@ fn main() {
         let output =
             std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
         duplicate::run(&output);
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vector-broadcast")) {
+        let output =
+            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
+        broadcast::run(&output);
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--xmm-elements")) {

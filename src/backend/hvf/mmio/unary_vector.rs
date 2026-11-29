@@ -16,6 +16,28 @@ enum Operation {
     AesInverseMix,
     AesKeySchedule,
     Duplicate(DuplicateLanes),
+    Broadcast(BroadcastWidth),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum BroadcastWidth {
+    Byte,
+    Word,
+    Doubleword,
+    Quadword,
+    Lane,
+}
+
+impl BroadcastWidth {
+    fn bytes(self) -> u8 {
+        match self {
+            Self::Byte => 1,
+            Self::Word => 2,
+            Self::Doubleword => 4,
+            Self::Quadword => 8,
+            Self::Lane => 16,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -119,6 +141,7 @@ impl Operation {
                 encoding.size() / to * from
             }
             Self::Duplicate(DuplicateLanes::LowQuadword) if encoding != Encoding::Vex256 => 8,
+            Self::Broadcast(width) => width.bytes(),
             _ => encoding.size(),
         }
     }
@@ -144,6 +167,7 @@ impl Input {
                     | Operation::Widen { .. }
                     | Operation::AesInverseMix
                     | Operation::Duplicate(_)
+                    | Operation::Broadcast(_)
             ) && self.control != 0
         {
             return Err("invalid HVF MMIO unary vector descriptor".into());
@@ -165,6 +189,12 @@ impl Input {
         {
             return Err("invalid VPERMILPD immediate descriptor".into());
         }
+        if let Operation::Broadcast(width) = self.operation
+            && (self.encoding == Encoding::Legacy
+                || matches!(width, BroadcastWidth::Lane) && self.encoding != Encoding::Vex256)
+        {
+            return Err("invalid VEX broadcast descriptor".into());
+        }
         Ok(())
     }
 
@@ -180,6 +210,9 @@ impl Input {
             Operation::Absolute(width) => return width.result(data),
             Operation::Widen { shape, signed } => return shape.result(data, signed),
             Operation::Duplicate(lanes) => return lanes.result(data),
+            Operation::Broadcast(_) => {
+                return std::array::from_fn(|index| data[index % data.len()]);
+            }
             Operation::AesInverseMix | Operation::AesKeySchedule => {
                 let (low, high) = data.split_at(8);
                 let low = read_element(low);
@@ -269,6 +302,11 @@ pub(super) fn prepare<M: PhysicalMemory>(
         "movddup" => Operation::Duplicate(DuplicateLanes::LowQuadword),
         "movsldup" => Operation::Duplicate(DuplicateLanes::EvenDoublewords),
         "movshdup" => Operation::Duplicate(DuplicateLanes::OddDoublewords),
+        "pbroadcastb" => Operation::Broadcast(BroadcastWidth::Byte),
+        "pbroadcastw" => Operation::Broadcast(BroadcastWidth::Word),
+        "broadcastss" | "pbroadcastd" => Operation::Broadcast(BroadcastWidth::Doubleword),
+        "broadcastsd" | "pbroadcastq" => Operation::Broadcast(BroadcastWidth::Quadword),
+        "broadcastf128" | "broadcasti128" => Operation::Broadcast(BroadcastWidth::Lane),
         _ => {
             let (shape, signed) = if let Some(shape) = name.strip_prefix("pmovsx") {
                 (shape, true)
@@ -294,7 +332,8 @@ pub(super) fn prepare<M: PhysicalMemory>(
             Operation::Absolute(_)
             | Operation::Widen { .. }
             | Operation::AesInverseMix
-            | Operation::Duplicate(_),
+            | Operation::Duplicate(_)
+            | Operation::Broadcast(_),
             [target, device],
         ) => (target, device, 0),
         (

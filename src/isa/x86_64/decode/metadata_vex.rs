@@ -98,6 +98,23 @@ pub(super) fn decode_xmm_transfer(
         1 => packed_duplicate_move(flags & 3, opcode),
         _ => None,
     };
+    // Intel SDM Vol. 2C, VBROADCAST and VPBROADCAST (VEX encodings).
+    let broadcast = match (map, opcode) {
+        (2, 0x18) => Some(("vbroadcastss", 4, false)),
+        (2, 0x19) => Some(("vbroadcastsd", 8, true)),
+        (2, 0x1a) => Some(("vbroadcastf128", 16, true)),
+        (2, 0x58) => Some(("vpbroadcastd", 4, false)),
+        (2, 0x59) => Some(("vpbroadcastq", 8, false)),
+        (2, 0x5a) => Some(("vbroadcasti128", 16, true)),
+        (2, 0x78) => Some(("vpbroadcastb", 1, false)),
+        (2, 0x79) => Some(("vpbroadcastw", 2, false)),
+        _ => None,
+    };
+    if let Some((_, _, ymm_only)) = broadcast
+        && (flags & 0x83 != 1 || ymm_only && flags & 4 == 0)
+    {
+        return None;
+    }
     if flags & 3 == 1
         && let Some(transfer) = XmmElementMove::opcode(map, opcode, bits == 64 && flags & 0x80 != 0)
     {
@@ -187,6 +204,7 @@ pub(super) fn decode_xmm_transfer(
             || widening.is_some()
             || aes_transform.is_some()
             || duplicate.is_some()
+            || broadcast.is_some()
             || streaming_load =>
         {
             (true, 16, true)
@@ -238,7 +256,9 @@ pub(super) fn decode_xmm_transfer(
     ctx.rex = (bits == 64).then_some(0x40 | extensions);
     let raw_rm = modrm_byte & 7;
     // Uniform shifts always encode an XMM or m128 count, including VEX.256.
-    let rm_size = if let Some((_, source_size)) = widening {
+    let rm_size = if let Some((_, source_size, _)) = broadcast {
+        source_size
+    } else if let Some((_, source_size)) = widening {
         source_size * (size / 16)
     } else if let Some((_, _, source_size)) = duplicate
         && size == 16
@@ -250,7 +270,9 @@ pub(super) fn decode_xmm_transfer(
         size
     };
     let (group, _, mut rm) = modrm(ctx, address_bits, rm_size, bits == 64)?;
-    if (streaming_load || map == 1 && matches!(opcode, 0x2b | 0xe7))
+    if (streaming_load
+        || broadcast.is_some_and(|(_, source_size, _)| source_size == 16)
+        || map == 1 && matches!(opcode, 0x2b | 0xe7))
         && rm.kind != OperandKind::Memory
     {
         return None;
@@ -261,11 +283,12 @@ pub(super) fn decode_xmm_transfer(
         ("xmm", 128)
     };
     if vector_rm && rm.kind == OperandKind::Register {
-        let (rm_bank, rm_width) = if uniform_shift.is_some() || widening.is_some() {
-            ("xmm", 128)
-        } else {
-            (bank, register_width)
-        };
+        let (rm_bank, rm_width) =
+            if uniform_shift.is_some() || widening.is_some() || broadcast.is_some() {
+                ("xmm", 128)
+            } else {
+                (bank, register_width)
+            };
         rm.width_bits = rm_width;
         rm.reg = format!("{rm_bank}{}", raw_rm | ctx.any_rex_b());
     }
@@ -314,6 +337,7 @@ pub(super) fn decode_xmm_transfer(
         _ if let Some((name, _)) = widening => name,
         _ if let Some((name, _)) = aes_transform => name,
         _ if let Some((_, name, _)) = duplicate => name,
+        _ if let Some((name, _, _)) = broadcast => name,
         _ if streaming_load => "vmovntdqa",
         (0x10 | 0x11, 4, 2) => "vmovss",
         (0x10 | 0x11, 8, 3) => "vmovsd",

@@ -2424,3 +2424,31 @@ and XSAVE cases. A change outside the stored width still passes.
 | --- | --- | --- |
 | A pending scalar OUT is sourced from the accumulator. | For each width, flip every payload byte in turn without changing the bank. Require rejection at capture and at decoding of independently serialized bytes. | High |
 | Upper accumulator bytes are outside the port operand. | Change bit 48 in RAX and repeat capture with the same payload. | Medium |
+
+### VEX broadcast device reads
+
+The planner issues one translated read for a scalar or a 128-bit tuple.
+The replay descriptor stores the source width and vector destination. The
+reply repeats those bytes into the destination and VEX.128 clears the
+upper half of the YMM register. The operation preserves flags and retires
+once after a complete reply.
+
+| Instruction | Read size (B) | Destination |
+| --- | ---: | --- |
+| `VPBROADCASTB` | 1 | XMM or YMM |
+| `VPBROADCASTW` | 2 | XMM or YMM |
+| `VBROADCASTSS`, `VPBROADCASTD` | 4 | XMM or YMM |
+| `VPBROADCASTQ` | 8 | XMM or YMM |
+| `VBROADCASTSD` | 8 | YMM |
+| `VBROADCASTF128`, `VBROADCASTI128` | 16 | YMM |
+
+The portable test makes the byte after the expected operand RAM to catch
+oversized device requests. It serializes the in-flight read, verifies that a
+short reply leaves the vector and retirement frontier untouched, and
+delivers the exact reply twice to verify one publication. Independent
+Rosetta RAM execution matched all thirteen result vectors and the VEX.128
+upper-half clearing. The `vector-broadcast` hosted workflow profile covers
+thirteen direct and thirteen fresh-owner device reads.
+
+Intel specifies the encodings and operand widths in Vol. 2C.
+[Intel SDM, VBROADCAST and VPBROADCAST](https://cdrdv2-public.intel.com/850976/326018-087-sdm-vol-2c.pdf)
