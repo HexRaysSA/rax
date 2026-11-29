@@ -187,6 +187,16 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
             nr::SHUTDOWN => return local_stream::shutdown(ctx, i(0), i(1)),
             nr::GETGROUPS => return proc::closed_getgroups(ctx, i(0), a[1]),
             nr::GETRUSAGE => return misc::closed_getrusage(ctx, i(0), a[1]),
+            nr::GETPRIORITY | nr::SETPRIORITY => {
+                let member = ctx.proc.family.as_ref().ok_or(Errno::EPERM)?;
+                return if number == nr::GETPRIORITY {
+                    let nice = member.nice(ctx.proc, i(0), u(1))?;
+                    Ok(Rv::one(nice as i64 as u64))
+                } else {
+                    member.set_nice(ctx.proc, i(0), u(1), i(2))?;
+                    Ok(Rv::one(0))
+                };
+            }
             nr::MAC_SYSCALL => return mac::closed_mac_syscall(ctx, a[0], i(1), a[2]),
             nr::PROC_INFO => return proc::closed_info(ctx, a, false),
             nr::PROC_INFO_EXTENDED_ID => return proc::closed_info(ctx, a, true),

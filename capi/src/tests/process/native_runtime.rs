@@ -2105,6 +2105,59 @@ fn installed_darwin_posix_shared_memory_matches_native_through_closed_c_abi() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires a locally built closed_darwin_priority.c fixture"]
+fn installed_darwin_priority_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_DARWIN_INSTALLED_PRIORITY")
+        .expect("absolute path to the dynamically linked Darwin priority fixture");
+    compare_installed_workspace_fixture(
+        &binary,
+        "closed_darwin_priority",
+        Some(b"Darwin process priorities passed\n"),
+    );
+
+    let architecture = std::env::var("RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH").unwrap();
+    let arch_flag = match architecture.as_str() {
+        "aarch64" => "-arm64",
+        "x86_64" => "-x86_64",
+        other => panic!("unexpected installed Darwin architecture {other}"),
+    };
+    let nice = "/usr/bin/nice";
+    let args = ["-n", "4", "/usr/bin/printf", "%s\n", "priority"];
+    let native = std::process::Command::new("/usr/bin/arch")
+        .args([arch_flag, nice])
+        .args(args)
+        .env_clear()
+        .output()
+        .unwrap();
+    assert!(native.status.success());
+    assert_eq!(native.stdout, b"priority\n");
+    assert!(native.stderr.is_empty());
+
+    let options = serde_json::json!({
+        "personality": "darwin",
+        "guest_path": nice,
+        "architecture": architecture,
+        "arguments": args,
+        "native_runtime": true,
+        "memory_bytes": 268435456,
+    });
+    let process = open(&std::fs::read(nice).unwrap(), &options.to_string());
+    let state = info(&process);
+    assert_eq!(state["capabilities"]["native_runtime"], true);
+    assert_eq!(state["capabilities"]["host_services"], false);
+    assert_eq!(state["capabilities"]["host_filesystem"], false);
+    let result = run_installed_posix(&process, nice);
+    let stderr = capture_installed_posix_stream(&process, RAX_PROCESS_STDERR);
+    assert_eq!(result.exit_code, 0, "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(
+        capture_installed_posix_stream(&process, RAX_PROCESS_STDOUT),
+        native.stdout
+    );
+    assert_eq!(stderr, native.stderr);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "requires a locally built closed_darwin_open_beneath.c fixture"]
 fn installed_darwin_open_beneath_matches_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_DARWIN_INSTALLED_OPEN_BENEATH")

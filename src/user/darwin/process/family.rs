@@ -16,6 +16,8 @@ use crate::user::darwin::workspace_locks::Locks;
 use crate::user::mm::WeakAddressSpace;
 use crate::user::supplied_fs::{Entry, Kind, WorkspaceFile};
 
+mod priority;
+
 pub(super) const ROOT_PID: i32 = 1000;
 const MAX_CHILDREN: usize = 32;
 const CHILD_ARENA_BUDGET: u64 = 2 << 30;
@@ -42,6 +44,7 @@ const ROOT_IDENTITY: Identity = Identity {
 
 struct Registry {
     next_pid: i32,
+    group_sequence: u64,
     root: ProcessEntry,
     children: BTreeMap<i32, ProcessEntry>,
     pending_signals: Vec<Delivery>,
@@ -140,6 +143,8 @@ struct JobChange {
 struct ProcessEntry {
     parent: i32,
     identity: Identity,
+    group_joined: u64,
+    nice: i32,
     execed: bool,
     image: ProcessImage,
     arguments: ProcessArguments,
@@ -267,6 +272,8 @@ impl ProcessEntry {
         Self {
             parent: proc.ppid,
             identity,
+            group_joined: 0,
+            nice: 0,
             execed: proc.execed,
             image: ProcessImage::from_proc(proc),
             arguments: ProcessArguments::published(proc),
@@ -324,6 +331,11 @@ impl Job {
 }
 
 impl Registry {
+    fn record_group_join(&mut self) -> u64 {
+        self.group_sequence += 1;
+        self.group_sequence
+    }
+
     fn live_child(&self, pid: i32) -> Result<&ProcessEntry, Errno> {
         self.children
             .get(&pid)
@@ -426,6 +438,7 @@ impl Member {
         Self {
             registry: Arc::new(Mutex::new(Registry {
                 next_pid: ROOT_PID + 1,
+                group_sequence: 0,
                 root: ProcessEntry::new(proc, ROOT_IDENTITY, ProcessExecutable::from_proc(proc)),
                 children: BTreeMap::new(),
                 pending_signals: Vec::new(),
@@ -548,13 +561,15 @@ impl Member {
                 image
             })
         };
-        let entry = ProcessEntry::new(proc, self.initial, executable);
-        let previous = self
-            .registry
-            .lock()
-            .unwrap()
-            .children
-            .insert(self.pid, entry);
+        let mut entry = ProcessEntry::new(proc, self.initial, executable);
+        let mut registry = self.registry.lock().unwrap();
+        entry.nice = if proc.ppid == ROOT_PID {
+            registry.root.nice
+        } else {
+            registry.live_child(proc.ppid).expect("live parent").nice
+        };
+        entry.group_joined = registry.record_group_join();
+        let previous = registry.children.insert(self.pid, entry);
         debug_assert!(previous.is_none());
     }
 
@@ -827,12 +842,12 @@ impl Member {
         if group != pid && registry.group_session(group) != Some(caller_session) {
             return Err(Errno::EPERM);
         }
-        registry
-            .children
-            .get_mut(&pid)
-            .expect("live child")
-            .identity
-            .group = group;
+        if group != target.group {
+            let joined = registry.record_group_join();
+            let entry = registry.children.get_mut(&pid).expect("live child");
+            entry.identity.group = group;
+            entry.group_joined = joined;
+        }
         Ok(())
     }
 
@@ -841,14 +856,13 @@ impl Member {
         if registry.group_session(self.pid).is_some() {
             return Err(Errno::EPERM);
         }
-        registry
-            .children
-            .get_mut(&self.pid)
-            .expect("live child")
-            .identity = Identity {
+        let joined = registry.record_group_join();
+        let entry = registry.children.get_mut(&self.pid).expect("live child");
+        entry.identity = Identity {
             group: self.pid,
             session: self.pid,
         };
+        entry.group_joined = joined;
         Ok(self.pid)
     }
 

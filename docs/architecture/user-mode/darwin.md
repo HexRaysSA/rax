@@ -37,6 +37,12 @@ same table. Libproc also selects by parent PID and returns whole 32-bit
 PIDs. Both interfaces use the guest namespace with its own credentials and
 no controlling terminal.
 
+Closed `getpriority` and `setpriority` resolve process, group, and effective
+UID selectors within the guest family. They apply Darwin's nice-value range
+and guest credential checks. Fork and spawn inherit the value, and exec
+preserves it. These values are observable through the BSD priority calls.
+The guest scheduler still uses its fixed execution slices.
+
 Closed guests use the emulated process's `psynch` queues for private pthread
 mutexes, condition variables, and read-write locks. Requests for process-shared
 queues return `ENOTSUP`. The queues live in guest process state and are never
