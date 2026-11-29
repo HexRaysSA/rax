@@ -2609,12 +2609,13 @@ completion failure remains fenced after restore.
 
 | ID | Assumption and basis | Dependent result | Stress test and falsification probe | Status |
 | --- | --- | --- | --- | --- |
-| A1 | The Intel pre-computation and post-computation phases apply to the packed conversions. | Fault flags and retirement. | Put a quiet NaN and a fractional value in separate lanes. Compare `#XM`/`#UD`, MXCSR, saved RIP, and destination against guest RAM. | Portable checks pass. Hosted hardware comparison pending. |
-| A2 | The captured tuple stays authoritative while device input is outstanding. | Cold continuation and exact width. | Replace the stopped SDK owner and present different instruction bytes at the saved RIP. The pending request must reappear without guest entry. After a failed injection, restore the reply and reject redispatch. | Portable serialization checks pass. |
-| A3 | Guest RAM outputs can distinguish each upper-lane policy. | XSAVE publication. | Seed an upper destination sentinel and compare all 32 B across the three forms. | The masked Rosetta probe matched 32 observations. Hosted hardware comparison pending. |
+| A1 | The Intel pre-computation and post-computation phases apply to the packed conversions. | Fault flags and retirement. | Put a quiet NaN and a fractional value in separate lanes. Compare `#XM`/`#UD`, MXCSR, saved RIP, and destination against guest RAM. | The 36 hosted SIMD-fault cases match. |
+| A2 | The captured tuple stays authoritative while device input is outstanding. | Cold continuation and exact width. | Replace the stopped SDK owner and present different instruction bytes at the saved RIP. The pending request must reappear without guest entry. After a failed injection, restore the reply and reject redispatch. | The SDK-model tests pass. All 42 hosted reconstructed-owner cases match guest RAM. |
+| A3 | Guest RAM outputs can distinguish each upper-lane policy. | XSAVE publication. | Seed an upper destination sentinel and compare all 32 B across the three forms. | The masked Rosetta probe matched 32 observations. The hosted comparison matched all 86 cases. |
 
 The predecessor rejected `66 0F 5B 07` before issuing a device request. The
-complete portable MMIO suite passed 220 tests after the change. QEMU 11.1.2
+complete MMIO and SDK-model suites passed 220 and 117 tests. The C API unit
+suite passed 295 tests and left its 40 ignored cases disabled. QEMU 11.1.2
 delivered `#GP` for a misaligned SSE2 RAM operand. It completed unmasked
 conversion cases without a guest SIMD fault on both tested CPU models, so
 those runs supply no unmasked-fault evidence. The `packed-i32` hosted profile
@@ -2640,3 +2641,26 @@ An otherwise identical destination with mask `0xffff` accepts a previously
 saved `0xffbf` record. A load of MXCSR already waiting for its device reply
 keeps the issuing owner's recorded mask across repeated checkpoints. The
 portable record rejects the reverse change and other producer differences.
+
+#### Hosted Intel packed binary32 conversion qualification
+
+The signed consumer at `20a415f7d25d66fedf213f605e464d0433c7f1d3`
+matched the guest RAM reference in all 86 cases on nested Intel macOS 15.7.9
+(24G830, SDK 15.5). The 48 successful conversions exercised all rounding
+modes, including DAZ, FTZ, and a pre-existing MXCSR status bit. The 24
+`#XM` and 12 `#UD` cases compared the fault RIP, status and unchanged
+destination against the same Intel RAM instruction. Two misaligned SSE2
+cases delivered `#GP(0)` without a device read. Forty-two cases destroyed
+and reconstructed the native owner while the device read was outstanding.
+[Hosted Intel run 46303459298](https://github.com/HexRaysSA/rax/actions/runs/46303459298)
+
+Independent verification matched the 86 recorded 32 B vector images, MXCSR
+values and fault addresses. Both archive digests, all 5,028 engine inputs
+and 41 consumer inputs, and the signed x86-64 consumer's executable hash
+and hypervisor entitlement matched. The observation stream SHA-256 is
+`b4c231f9ce7711c49aaafba66edbb83445a47ea181b89e065838d374a5c3f5ec`.
+
+The shared F16C completion path also passed all 20 existing hosted cases
+at `cc377db35b8cc910293555471979a09fcc7efe15`. The observation stream
+matched the pre-refactor F16C run byte for byte.
+[Hosted Intel F16C run 46301716867](https://github.com/HexRaysSA/rax/actions/runs/46301716867)
