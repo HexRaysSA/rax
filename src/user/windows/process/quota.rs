@@ -1,5 +1,6 @@
 //! Installed native process-quota baseline, captured before guests execute.
 
+use super::WinVersion;
 use crate::user::windows::{arch::WinArch, native::NativeRuntime};
 
 pub(crate) const CLASS: u32 = 1;
@@ -11,6 +12,19 @@ pub(crate) const WOW64_PADDING: std::ops::Range<usize> = 20..24;
 
 pub(crate) struct Limits([u64; 11]);
 
+fn measured_profile(guest: WinArch, host: Option<WinArch>, version: &WinVersion) -> bool {
+    (version.major, version.minor) == (10, 0)
+        && matches!(
+            (guest, host, version.build),
+            (
+                WinArch::Arm64 | WinArch::X64 | WinArch::X86,
+                Some(WinArch::Arm64),
+                29708
+            ) | (WinArch::Arm64, Some(WinArch::Arm64), 26200)
+                | (WinArch::X64, Some(WinArch::X64), 20348 | 26100)
+        )
+}
+
 impl Limits {
     pub(crate) fn select(runtime: Option<&NativeRuntime>, arch: WinArch) -> Option<Self> {
         let runtime = runtime?;
@@ -18,14 +32,7 @@ impl Limits {
             .object_namespace
             .native_machine
             .and_then(WinArch::from_machine);
-        if (runtime.version.major, runtime.version.minor) != (10, 0)
-            || !matches!(
-                (arch, host_arch, runtime.version.build),
-                (WinArch::Arm64, Some(WinArch::Arm64), 26200 | 29708)
-                    | (WinArch::X86, Some(WinArch::Arm64), 29708)
-                    | (WinArch::X64, Some(WinArch::X64), 20348 | 26100)
-            )
-        {
+        if !measured_profile(arch, host_arch, &runtime.version) {
             return None;
         }
         let limits = capture()?;
@@ -104,4 +111,29 @@ fn capture() -> Option<Limits> {
 #[cfg(not(windows))]
 fn capture() -> Option<Limits> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amd64_on_arm64_admits_only_the_measured_build() {
+        let mut version = WinVersion {
+            build: 29708,
+            ..WinVersion::default()
+        };
+        let host = Some(WinArch::Arm64);
+        assert!(measured_profile(WinArch::X64, host, &version));
+        assert!(!measured_profile(WinArch::X64, None, &version));
+        assert!(!measured_profile(
+            WinArch::X64,
+            Some(WinArch::X64),
+            &version
+        ));
+        for build in [26200, 29707, 29709] {
+            version.build = build;
+            assert!(!measured_profile(WinArch::X64, host, &version));
+        }
+    }
 }

@@ -4736,3 +4736,17 @@ state. Other bits and the reserved ULONG have no effect on that state.
 The query entry reports `STATUS_INVALID_INFO_CLASS` after common caller
 argument probes. Both operations remain inside the guest, including fault
 flag tracing through `RAX_SEH_TRACE`.
+
+### x64 process quota queries on ARM64 Windows
+
+On Windows 10.0.29708 with an ARM64 host, an x64 guest uses the same
+captured creator quota limits and 64-bit query layout as an ARM64 guest.
+`NtQueryInformationProcess` class 1 supports 48-byte basic and 88-byte
+extended records. This reads the host creator's limits at runtime selection.
+Guests cannot change those limits through the query.
+
+Native ARM64 and hosted x64 programs produced identical status values,
+return lengths, and output bytes for 17 controls. These cover the buffer
+length boundaries, null and misaligned buffers, a missing return-length
+pointer, and handles with sufficient, insufficient, or invalid access.
+The x64-on-ARM64 selector is limited to the measured host build.
