@@ -2694,6 +2694,18 @@ O(n) time for n source lanes and uses a fixed 32 B result buffer.
 | Pending input carries the entire conversion boundary. | High | Replace the native CPU owner while the read is outstanding. Require the restored request with the same width before guest entry. Read back the original binary32 wire format as a compatibility check. |
 
 The predecessor rejected `F2 0F E6 07` before a device request. The
-`packed-double-i32` hosted profile exercises 134 RAM and MMIO comparisons,
-including 66 reconstructed-owner cases. EVEX and bare-metal Intel
-qualification remain open.
+complete MMIO and Intel SDK-model suites passed 223 and 117 tests. The
+`packed-double-i32` hosted profile ran commit
+`3c12531dc04819edf4f1b6e372c384b767cd8421` on nested Intel macOS 15.7.9
+(24G830, SDK 15.5). All 134 RAM and MMIO comparisons passed, including
+66 reconstructed-owner cases. The guest observed 24 `#XM`, 12 `#UD`,
+and two legacy alignment `#GP(0)` faults.
+[Hosted Intel run 46315560587](https://github.com/HexRaysSA/rax/actions/runs/46315560587)
+
+An independent Python calculation matched each 32 B vector image, MXCSR
+value and fault address. Both artifact digests, the signed hypervisor
+entitlement and executable hash, 5,032 engine inputs, 41 consumer inputs,
+and both build scripts matched the pinned source and run. The observation
+stream SHA-256 is
+`68b0f72d5c3e8b170f1948fe960d6be9c2c3592d60c3b1a313a7e5e1c751186e`.
+EVEX and bare-metal Intel qualification remain open.
