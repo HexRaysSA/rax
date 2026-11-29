@@ -139,10 +139,17 @@ fn installed_darwin_process_table_matches_native_lifecycle() {
         "{}",
         String::from_utf8_lossy(&native.stderr)
     );
-    assert_eq!(
-        native.stdout,
-        b"process table and live arguments cover fork, stop, exec, exit, and reap\n"
-    );
+    let lifecycle = b"process table and live arguments cover fork, stop, exec, exit, and reap\n";
+    let redacted = b"installed sleep environment visible: 0\n";
+    let visible = b"installed sleep environment visible: 1\n";
+    let native_visibility = native
+        .stdout
+        .strip_prefix(lifecycle)
+        .expect("native process lifecycle");
+    // XNU applies the host kernel's signing and SIP policy to this child.
+    // The closed family applies its own signing restrictions on every host.
+    assert!(native_visibility == redacted || native_visibility == visible);
+    eprint!("native: {}", String::from_utf8_lossy(native_visibility));
     assert!(native.stderr.is_empty());
 
     let path = "/process-table";
@@ -164,6 +171,11 @@ fn installed_darwin_process_table_matches_native_lifecycle() {
     let stdout = capture_installed_posix_stream(&process, RAX_PROCESS_STDOUT);
     let stderr = capture_installed_posix_stream(&process, RAX_PROCESS_STDERR);
     assert_eq!(status.exit_code, 0, "{}", String::from_utf8_lossy(&stderr));
-    assert_eq!(stdout, native.stdout);
+    assert_eq!(
+        stdout.strip_prefix(lifecycle),
+        Some(redacted.as_slice()),
+        "closed: {}",
+        String::from_utf8_lossy(&stdout)
+    );
     assert_eq!(stderr, native.stderr);
 }

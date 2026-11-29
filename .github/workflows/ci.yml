@@ -581,8 +581,8 @@ jobs:
                 -- --ignored --exact --nocapture
           done
           cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
-            tests::process::native_runtime::darwin_process_table::installed_darwin_ps_lists_only_the_closed_process_family \
-            -- --exact --nocapture
+            tests::process::native_runtime::darwin_process_table::installed_darwin_ps_ \
+            -- --test-threads=1 --nocapture
       - name: Compare an installed Darwin bundled XPC service through the closed C API
         shell: bash
         run: |

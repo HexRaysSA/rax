@@ -2410,8 +2410,19 @@ fn embedded_proc_info_reports_only_the_guest_process_identity() {
             assert_eq!(ctx.read(buf, 64).unwrap(), expected, "{abi:?}");
         }
 
+        // PROC_INFO_CALL_LISTPIDS / PROC_ALL_PIDS enumerates the closed family.
+        ctx.write(buf, &sentinel).unwrap();
+        assert_eq!(
+            bsd::call(&mut ctx, nr::PROC_INFO, &[1, 1, 0, 0, buf, 64, 0, 0]),
+            Ok(Rv::one(4)),
+            "{abi:?}"
+        );
+        let mut pids = sentinel;
+        pids[..4].copy_from_slice(&(pid as i32).to_le_bytes());
+        assert_eq!(ctx.read(buf, 64).unwrap(), pids, "{abi:?}");
+
         for (number, args, error) in [
-            (nr::PROC_INFO, [1, pid, 17, 1, buf, 64, 0, 0], Errno::EPERM),
+            (nr::PROC_INFO, [0, pid, 17, 1, buf, 64, 0, 0], Errno::EPERM),
             (
                 nr::PROC_INFO,
                 [2, pid + 1, 17, 1, buf, 64, 0, 0],

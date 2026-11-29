@@ -96,7 +96,7 @@ static int procargs(int flavor, pid_t pid, void *output, size_t *length) {
     return sysctl(oid, 3, output, length, NULL, 0);
 }
 
-static void check_arguments(int flavor, pid_t pid, const char *argument, int show_environment) {
+static int check_arguments(int flavor, pid_t pid, const char *argument) {
     char bytes[32768];
     const char environment[] = "RAX_PROCARGS_ENV=visible-in-fork";
     size_t need = 0, length = sizeof(bytes);
@@ -114,8 +114,7 @@ static void check_arguments(int flavor, pid_t pid, const char *argument, int sho
                 "argument short copy");
     }
     require(memmem(bytes, length, argument, strlen(argument)) != NULL, "current argument bytes");
-    require((memmem(bytes, length, environment, sizeof(environment) - 1) != NULL) ==
-            show_environment, "argument environment policy");
+    return memmem(bytes, length, environment, sizeof(environment) - 1) != NULL;
 }
 
 static void check_missing_arguments(pid_t pid) {
@@ -125,14 +124,15 @@ static void check_missing_arguments(pid_t pid) {
             "missing or exited process arguments");
 }
 
-static void check_installed_arguments(void) {
+static int check_installed_arguments(void) {
     char *const args[] = {"/bin/sleep", "60", NULL};
     char *const env[] = {"RAX_PROCARGS_ENV=visible-in-fork", NULL};
     pid_t child;
     require(posix_spawn(&child, args[0], NULL, NULL, args, env) == 0, "spawn installed sleep");
     child_to_reap = child;
-    check_arguments(KERN_PROCARGS2, child, "60", 0);
-    check_arguments(KERN_PROCARGS, child, "60", 0);
+    int visible = check_arguments(KERN_PROCARGS2, child, "60");
+    require(check_arguments(KERN_PROCARGS, child, "60") == visible,
+            "installed environment visibility agrees across sysctl flavors");
     int status;
     require(kill(child, SIGTERM) == 0, "terminate installed sleep");
     pid_t waited = waitpid(child, &status, 0);
@@ -141,6 +141,7 @@ static void check_installed_arguments(void) {
     }
     require(waited == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM,
             "reap installed sleep");
+    return visible;
 }
 
 int main(int argc, char **argv) {
@@ -180,8 +181,10 @@ int main(int argc, char **argv) {
             (live.kp_proc.p_flag & P_EXEC) == 0, "fork image and identity");
     check_lists(child);
     check_child_list(child);
-    check_arguments(KERN_PROCARGS2, child, "rax-modified", 1);
-    check_arguments(KERN_PROCARGS, child, "rax-modified", 1);
+    require(check_arguments(KERN_PROCARGS2, child, "rax-modified"),
+            "KERN_PROCARGS2 includes the forked fixture's environment");
+    require(check_arguments(KERN_PROCARGS, child, "rax-modified"),
+            "KERN_PROCARGS includes the forked fixture's environment");
     require(strcmp(argv[1], "rax-original") == 0, "fork argument memory is private");
 
     int status;
@@ -213,6 +216,7 @@ int main(int argc, char **argv) {
     require(proc_listpids(PROC_PPID_ONLY, getpid(), &child, sizeof(child)) == 0,
             "reaped child disappears from libproc");
     check_missing_arguments(waited);
-    check_installed_arguments();
+    int visible = check_installed_arguments();
     puts("process table and live arguments cover fork, stop, exec, exit, and reap");
+    printf("installed sleep environment visible: %d\n", visible);
 }
