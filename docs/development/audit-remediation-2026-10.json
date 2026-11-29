@@ -201442,10 +201442,12 @@
         "C-HVF",
         "C-STATE"
       ],
-      "status": "qualified_model_pending_intel_runtime_recheck",
-      "scope": "Pending scalar integer ALU input agrees with the saved CPU before restore. Nine baseline disagreements reproduced. The portable native format suite passed 23 tests. The x86-64 SDK model and MMIO suites passed 110 and 210 tests.",
+      "status": "hosted_nested_intel_qualified_full_findings_open",
+      "scope": "Pending scalar integer ALU input agrees with the saved CPU before restore. Nine baseline disagreements reproduced. The portable native format suite passed 23 tests. The x86-64 SDK model and MMIO suites passed 110 and 210 tests. The signed MULX guest passed 12 direct and 12 fresh-owner cases through Hypervisor.framework in an untranslated x86-64 process on virtualized Intel macOS. Both artifact digests, the hypervisor entitlement, and the pinned source hashes matched. Bare-metal Intel macOS validation remains open.",
       "qualification": "docs/development/hvf-mmio-alu-read.md#cpu-state-for-pending-integer-alu-reads",
-      "full_goal_complete": false
+      "full_goal_complete": false,
+      "hosted_run": "https://github.com/HexRaysSA/rax/actions/runs/46222528461",
+      "hosted_commit": "cfd11bfb386a536ece205091ae911d93f81b8fd6"
     },
     {
       "id": "aarch32-shared-exclusive-reservations-2026-11-29",

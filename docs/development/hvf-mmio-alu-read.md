@@ -547,3 +547,16 @@ Rosetta, the Intel SDK owner model and MMIO integration suites passed
 | A pending decode captures the stopped CPU's destination value and flags. | Change a register bank and the matching public CPU projection together. Require capture and file decode to reject a disagreement with the operation. Preserve the matching control and unrelated registers. | High |
 | RDX is an input to the pending multiply and supplies retained bits where the instruction requires them. | Mutate saved RDX for MUL and MULX. Require rejection while the ADD and CMP controls remain admissible. | High |
 | A completion failure is terminal even when the saved register state has changed. | Retain a reply and failure, alter a destination and round-trip the record. Require the failure to stay visible and the CPU to remain unable to complete the request. | High |
+
+After the CPU-boundary check was added, hosted run 46222528461 passed all 24
+MULX cases at `cfd11bfb386a536ece205091ae911d93f81b8fd6` through
+Hypervisor.framework on virtualized Intel macOS. It completed 12 direct
+reads and 12 pending reads restored onto fresh VM and vCPU owners. The
+x86-64 process ran without translation. All 24 result rows matched the
+expected case matrix. Both archive digests, strict executable signature,
+hypervisor entitlement, 5,001 engine files, and
+37 consumer and runner files matched the pinned
+inputs. The observation stream SHA-256 is
+`b54243dafa63c43029e7c1d5a3d5aee258812e54483d7905a1a49784974ed6f0`.
+Bare-metal Intel macOS validation remains open.
+[Hosted Intel HVF BMI2 profile](https://github.com/HexRaysSA/rax/actions/runs/46222528461)
