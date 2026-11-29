@@ -113,8 +113,8 @@ fn fp_undefined_frame_saves_old_state_and_applies_handler_te_ee_and_it_reset() {
 
 #[test]
 fn unsupported_decoded_instruction_retains_host_error_and_no_retirement() {
-    // Reserved VSEL size0 remains unsupported by the decoder/executor API.
-    let (mut vcpu, _) = new_vcpu(&[0xfe00_0800]);
+    // This unallocated word has no implemented instruction class.
+    let (mut vcpu, _) = new_vcpu(&[0xffff_ffff]);
     assert!(matches!(
         vcpu.step_insn(),
         Err(Error::InvalidInstruction { pc: CODE, .. })

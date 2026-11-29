@@ -5,11 +5,27 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         self.execute_with_interrupt_wakeup(insn, false, false)
     }
 
+    /// Report decoded FP admission failures as guest exceptions. The public
+    /// instruction-level API exposes those failures as Undefined diagnostics.
+    pub(crate) fn execute_for_vcpu(&mut self, insn: &DecodedInsn) -> ExecResult {
+        self.execute_instruction(insn, false, false, true)
+    }
+
     pub(crate) fn execute_with_interrupt_wakeup(
         &mut self,
         insn: &DecodedInsn,
         interrupt_pending: bool,
         interrupt_unmasked: bool,
+    ) -> ExecResult {
+        self.execute_instruction(insn, interrupt_pending, interrupt_unmasked, false)
+    }
+
+    fn execute_instruction(
+        &mut self,
+        insn: &DecodedInsn,
+        interrupt_pending: bool,
+        interrupt_unmasked: bool,
+        deliver_fp_undefined: bool,
     ) -> ExecResult {
         if let Some(exception) = ExceptionType::for_illegal_aarch32_state(self.cpu) {
             return ExecResult::Exception(exception);
@@ -51,6 +67,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return result;
         }
         if let Some(fault) = self.fp_access_fault(insn) {
+            if deliver_fp_undefined && matches!(fault, ExecResult::Undefined) {
+                return ExecResult::Exception(ExceptionType::UndefinedInstruction);
+            }
             return fault;
         }
         let pending = crate::isa::arm::aarch32::fp_traps::Transaction::begin(self.cpu, insn);

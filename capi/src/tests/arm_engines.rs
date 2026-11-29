@@ -68,6 +68,27 @@ fn arm32_long_runs_stop_at_the_guest_wait() {
 }
 
 #[test]
+fn arm32_fp_admission_reaches_the_guest_undefined_vector() {
+    // VCMLA.F16 D0,D0,D0[0],#0 requires FEAT_FCMA, absent in this engine.
+    for (mode, code) in [
+        (RAX_MODE_ARM, [0x00, 0x08, 0x00, 0xfe]),
+        (RAX_MODE_THUMB, [0x00, 0xfe, 0x00, 0x08]),
+    ] {
+        let e = open(RaxArch::Arm, mode);
+        unsafe {
+            write(e, 0x1000, &code);
+            write(e, 4, &0xe3a0_002au32.to_le_bytes()); // MOV R0,#42 in the handler.
+            assert_eq!(rax_emu_start(e, 0x1000, RAX_NO_ADDR, 0, 1), RaxStatus::Ok);
+            assert_eq!(last_exit(e).value, 1);
+            assert_eq!(rd_u64(e, ARM_R0), 42);
+            assert_eq!(rd_u64(e, REG_PC), 8);
+            assert_eq!(rd_u64(e, REG_PSTATE) & 31, 0x1b); // Undefined mode.
+        }
+        rax_engine_close(e);
+    }
+}
+
+#[test]
 fn arm32_memory_faults_report_the_first_missing_byte() {
     let e = open(RaxArch::Arm, 0);
     unsafe {

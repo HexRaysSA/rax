@@ -91,18 +91,22 @@ fn eight_vector_elements_retire_once_and_private_boundaries_resume_identically()
     }
 }
 #[test]
-fn invalid_vector_diagnostic_keeps_fp_pc_and_retirement_frontier() {
+fn invalid_vector_enters_guest_undefined_without_charging_the_clock() {
     for thumb in [false, true] {
         for (word, controls) in [(VECTOR_ADD, 0x0037_0000), (0xee31_0902, 1 << 16)] {
             let (mut cpu, _) = fixture(thumb, word);
             cpu.cpu.vfp.fpscr = Fpscr::from_bits(controls);
             let before = cpu.cpu.vfp.dregs;
+            let saved_cpsr = cpu.cpu.cpsr.to_u32();
             let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
             let _guard = clock.enter();
             let run = cpu.run_retirement_budget(8).unwrap();
             assert_eq!(run.retired, 0);
-            assert!(matches!(run.stop, RetirementStop::Fault(_)));
-            assert_eq!(cpu.current_pc(), 0x100);
+            assert!(matches!(run.stop, RetirementStop::StateChange));
+            assert_eq!(cpu.current_pc(), 4);
+            assert_eq!(cpu.cpu.cpsr.mode, ProcessorMode::Undefined as u8);
+            assert_eq!(cpu.cpu.regs[14], 0x100 + if thumb { 2 } else { 4 });
+            assert_eq!(cpu.cpu.spsr_und.to_u32(), saved_cpsr);
             assert_eq!(cpu.instruction_count(), 0);
             assert_eq!(clock.checkpoint_state().retired_units, 0);
             assert_eq!(cpu.cpu.vfp.dregs, before);

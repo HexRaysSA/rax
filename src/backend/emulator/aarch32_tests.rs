@@ -188,6 +188,114 @@ fn architectural_undefined_instructions_enter_vector_without_retiring() {
 }
 
 #[test]
+fn unallocated_fp_instructions_enter_the_guest_undefined_handler() {
+    use crate::config::Aarch32Isa;
+
+    for thumb in [false, true] {
+        for (opcode, disable_d32) in [
+            (0xee31_0902u32, false), // VADD.F16 S0,S2,S4 is absent on this profile.
+            (0xeef5_2a10, false),    // VMRS R2,MVFR2 is unallocated on Armv7-A.
+            (0xfe00_0800, false),    // VCMLA.F16 D0,D0,D0[0],#0 requires FEAT_FCMA.
+            (0xecb0_fb04, true),     // VLDMIA R0!,{D15-D16} crosses the D16 boundary.
+        ] {
+            let (mut vcpu, memory) = if thumb {
+                let [a, b, c, d] = opcode.to_le_bytes();
+                thumb_vcpu(&[c, d, a, b])
+            } else {
+                new_vcpu(&[opcode])
+            };
+            vcpu.cpu.configure_fp_profile(Aarch32Isa::V7A);
+            if disable_d32 {
+                vcpu.cpu.cp15.cpacr = crate::isa::arm::aarch32::cp15::Cpacr::from_bits(0xc0f0_0000);
+            }
+            set_r(&mut vcpu, 0, DATA as u32);
+            set_r(&mut vcpu, 2, 0x1234_5678);
+            vcpu.cpu.vfp.dregs.fill(0x7766_5544_3322_1100);
+            memory
+                .write_slice(&MOV_R0_42.to_le_bytes(), GuestAddress(4))
+                .unwrap();
+            let before = state(&vcpu).regs;
+
+            let result = vcpu.step_insn();
+            assert!(
+                matches!(result, Ok(None)),
+                "{opcode:#010x}, Thumb={thumb}: {result:?}"
+            );
+            let after = state(&vcpu).regs;
+            assert_eq!(
+                (after.pc, after.cpsr & 31),
+                (4, ProcessorMode::Undefined as u32)
+            );
+            let return_offset = if thumb { 2 } else { 4 };
+            assert_eq!(
+                (after.lr, after.spsr),
+                (CODE as u32 + return_offset, before.cpsr)
+            );
+            assert_eq!(
+                (after.r, after.s, after.d_high, after.fpscr),
+                (before.r, before.s, before.d_high, before.fpscr)
+            );
+            assert_eq!(vcpu.instruction_count(), 0);
+            assert!(vcpu.step_insn().unwrap().is_none());
+            assert_eq!(state(&vcpu).regs.r[0], 42);
+            assert_eq!(vcpu.instruction_count(), 1);
+        }
+    }
+}
+
+#[test]
+fn fp_admission_preserves_predicate_and_hyp_trap_priority() {
+    use crate::config::Aarch32Isa;
+
+    const HALF_ADD: u32 = 0xee31_0902;
+    const SINGLE_ADD: u32 = 0xee31_0a02;
+    const TGE: u32 = 1 << 27;
+    const TCP10_AND_TCP11: u32 = 3 << 10;
+    const HYP_VECTOR: u32 = 0x14;
+
+    for thumb in [false, true] {
+        for (opcode, skip, expected_hsr) in [
+            (HALF_ADD, true, 0),
+            (HALF_ADD, false, 0x0200_0000),
+            (SINGLE_ADD, false, 0x1fe0_000a),
+        ] {
+            let (mut vcpu, _) = if thumb {
+                let [a, b, c, d] = opcode.to_le_bytes();
+                thumb_vcpu(&[c, d, a, b])
+            } else {
+                new_vcpu(&[if skip { opcode & 0x0fff_ffff } else { opcode }])
+            };
+            vcpu.cpu.configure_fp_profile(Aarch32Isa::V7AVirt);
+            vcpu.cpu.set_nonsecure(true);
+            vcpu.cpu.change_mode(ProcessorMode::User);
+            vcpu.cpu.cpsr.z = false;
+            if skip && thumb {
+                vcpu.cpu.cpsr.it_state = 0x08; // IT EQ.
+            }
+            vcpu.cpu.cp15.hcr = TGE;
+            vcpu.cpu.cp15.hcptr |= TCP10_AND_TCP11;
+            vcpu.cpu.cp15.nsacr = TCP10_AND_TCP11;
+            let saved_cpsr = vcpu.cpu.cpsr.to_u32();
+
+            assert!(vcpu.step_insn().unwrap().is_none());
+            assert_eq!(vcpu.cpu.cp15.hsr, expected_hsr);
+            if skip {
+                assert_eq!(vcpu.current_pc(), CODE + 4);
+                assert_eq!(vcpu.cpu.cpsr.mode, ProcessorMode::User as u8);
+                assert_eq!(vcpu.cpu.cpsr.it_state, 0);
+                assert_eq!(vcpu.instruction_count(), 1);
+            } else {
+                assert_eq!(vcpu.current_pc(), u64::from(HYP_VECTOR));
+                assert_eq!(vcpu.cpu.cpsr.mode, ProcessorMode::Hyp as u8);
+                assert_eq!(vcpu.cpu.cp15.elr_hyp, CODE as u32);
+                assert_eq!(vcpu.cpu.spsr_hyp.to_u32(), saved_cpsr);
+                assert_eq!(vcpu.instruction_count(), 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn svc_is_taken_through_the_vector_table() {
     let (mut vcpu, _) = new_vcpu(&[SVC_0]);
     let mut st = state(&vcpu);

@@ -1052,7 +1052,8 @@
         "docs/development/a32-coprocessor-prefix/qualification.json",
         "docs/development/a32-scalar-memory-admission/qualification.json",
         "docs/development/a32-fp-controls/banked-register-traps.json",
-        "tests/suites/backend/a32_fp_controls/complex-qemu.tsv"
+        "tests/suites/backend/a32_fp_controls/complex-qemu.tsv",
+        "docs/development/a32-fp-controls.md#standalone-guest-exceptions-for-fp-admission"
       ],
       "remaining_validation": [
         "Remaining AArch32 and SVE/SME capability, profile, security/virtualization and architectural halting-debug controls; newer/unimplemented extensions remain open; represented A64 structural admission is now locally validated.",

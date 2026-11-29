@@ -440,7 +440,7 @@ impl Aarch32Vcpu {
             // The exclusive monitor survives across instructions (the
             // executor is rebuilt for each one).
             exec.exclusive_monitor = self.excl.clone();
-            let result = exec.execute(&insn);
+            let result = exec.execute_for_vcpu(&insn);
             self.excl = exec.exclusive_monitor.clone();
             result
         };

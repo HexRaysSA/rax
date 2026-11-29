@@ -2026,3 +2026,40 @@ and cold file restore after removal of the original kernel file.
 
 [Arm DDI 0406C.d § B1.14.3](../specifications/arm/aarch32-fp-profile/armv7ar-ddi0406cd.pdf)
 [Arm AArch32 and AArch64 coarse trap pseudocode](../specifications/arm/pauth/shared_pseudocode-2025-12.xml#L2890)
+
+### Standalone guest exceptions for FP admission
+
+The standalone vCPU delivers architecturally rejected decoded FP
+instructions through the guest's Undefined Instruction route. The checks
+run after the instruction predicate and before FP register writes or
+memory effects. The local handler receives the attempted PC plus 4 B for
+A32 or 2 B for T32 in LR. When HCR.TGE routes the denial to Hyp, ELR_hyp
+holds the attempted PC and HSR.EC is `0x00`. A valid FP instruction denied
+by HCPTR still takes its specific EC `0x07` trap.
+
+The direct instruction executor keeps its `ExecResult::Undefined`
+diagnostic for the same admission failures. The standalone conversion
+applies at the FP admission check. Decoder failures and unsupported
+execution still use their existing host diagnostic path.
+
+Revision `2bb7b7bdc` reported a host `InvalidInstruction` when an Armv7-A
+guest attempted the Armv8-A half-precision VADD. An independent QEMU
+11.1.2 guest matrix passed 20 cases across Cortex-A15, Cortex-A15 with a
+D16 bank, and `max`. The eight rejections produced the expected Undefined
+frame and saved source instruction state. The twelve controls completed.
+The D16 model verifies register-span rejection. RAX specifically tests
+software-selected D32DIS on a configured D32 bank.
+The local QEMU receipt SHA-256 is
+`11a8cca1c711ca3414d15ef477b972d13aecbc23d91a6324692030129d0ea9a8`.
+
+Local validation passed 46 standalone backend tests, 242 FP control tests,
+5 paired FP tests, 46,850 Arm tests, 540 A32 VFP tests, and 102 ISA oracle
+tests. The C API regression entered the guest vector through `rax_emu_start`
+in both instruction states. Physical A32 validation remains open.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| Undefined entry derives its return PC from the source instruction state. | Execute the same unavailable 32-bit opcode in A32 and T32. Verify saved CPSR, LR, no retirement, unchanged FP and core operands, and execution of the guest vector. | High |
+| A predicate skip or an allocated instruction follows its existing path. | Use a false A32 condition or Thumb IT condition with HCPTR armed. Enable the condition to observe the uncategorized Hyp entry, then substitute an allocated instruction and require EC `0x07`. | High |
+
+[Arm AArch32 Undefined Instruction entry](../specifications/arm/pauth/shared_pseudocode-2025-12.xml#L2518)

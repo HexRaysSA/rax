@@ -759,22 +759,24 @@ fn miscellaneous_and_fused_profiles_preserve_admission_after_backend_restore() {
                     miscellaneous == 0x43
                 };
                 for cpu in [&mut live, &mut restored] {
+                    let saved_cpsr = cpu.cpu.cpsr.to_u32();
+                    let before_fp = (cpu.cpu.vfp.dregs, cpu.cpu.vfp.fpscr.bits());
                     let result = cpu.run_retirement_budget(1).unwrap();
                     assert_eq!(result.retired, u64::from(expected));
                     assert!(matches!(
                         (&result.stop, expected),
-                        (crate::vm::vcpu::RetirementStop::BudgetExhausted, true)
-                            | (crate::vm::vcpu::RetirementStop::Fault(_), false)
+                        (RetirementStop::BudgetExhausted, true)
+                            | (RetirementStop::StateChange, false)
                     ));
                     assert_eq!(cpu.instruction_count(), u64::from(expected));
-                    assert_eq!(
-                        cpu.current_pc(),
-                        if expected {
-                            u64::from(CODE + 4)
-                        } else {
-                            u64::from(CODE)
-                        }
-                    );
+                    if expected {
+                        assert_eq!(cpu.current_pc(), u64::from(CODE + 4));
+                    } else {
+                        assert_eq!(cpu.current_pc(), 4);
+                        assert_eq!(cpu.cpu.regs[14], CODE + if thumb { 2 } else { 4 });
+                        assert_eq!(cpu.cpu.spsr_und.to_u32(), saved_cpsr);
+                        assert_eq!((cpu.cpu.vfp.dregs, cpu.cpu.vfp.fpscr.bits()), before_fp);
+                    }
                     assert_eq!(cpu.cpu.vfp.mvfr1, 0x0211_1111 | (fused << 28));
                     assert_eq!(cpu.cpu.vfp.mvfr2, miscellaneous);
                 }
