@@ -201364,6 +201364,17 @@
       "scope": "Mode, predicate, Thumb-2, and IT restrictions for selected legacy AArch32 exception returns. Legacy SPSR MSR and successful Thumb returns preserve saved IT state. The complete software targets passed 13,784 engine, 46,850 arm, 290 capi tests with zero failures. The shared-exclusive composition passed 82 focused tests. Physical Arm and additional instruction-admission rules remain open.",
       "qualification": "docs/development/a32-fp-controls.md#aarch32-exception-return-instruction-admission",
       "full_goal_complete": false
+    },
+    {
+      "id": "s5l-dma-reservation-coherence-2026-11-29",
+      "findings": [
+        "C-STATE",
+        "C-SMP"
+      ],
+      "status": "locally_qualified_full_findings_open",
+      "scope": "S5L ADM, AES and in-place 8900 firmware writes use the shared physical RAM writer. Each write invalidates overlapping reservations even when it stores identical bytes. Three regressions fail before the fix and pass afterward. The S5L checkpoint and DMA bounds suites passed 16 and 10 tests. The full S5L runtime and standalone AArch32 composition with shared reservations passed 52 and 37 tests.",
+      "qualification": "docs/development/runtime-checkpoint-bundles.md#s5l-dma-reservation-coherence",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

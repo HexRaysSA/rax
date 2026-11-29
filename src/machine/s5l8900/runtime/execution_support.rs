@@ -1,5 +1,6 @@
 //! S5L platform execution support.
 use super::*;
+use crate::vm::memory::write_guest_memory;
 
 impl S5L8900Vcpu {
     /// Service a pending 8900-engine decryption request, if any.
@@ -23,7 +24,7 @@ impl S5L8900Vcpu {
     }
 
     pub(super) fn phys_w(&self, pa: u32, data: &[u8]) {
-        let _ = self.bridge.mem.write_slice(data, GuestAddress(pa as u64));
+        let _ = write_guest_memory(&self.bridge.mem, u64::from(pa), data);
     }
 
     /// Service a pending ADM (Apple Data Mover) command. The ADM is the

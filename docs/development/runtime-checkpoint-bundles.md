@@ -323,6 +323,18 @@ uses the legacy RV64 system profile with CLINT disabled. The 377 targeted
 RV64 library tests and 67 boot, hart-ID, lift and physical-checkpoint
 integration tests passed. Library Clippy passed with warnings denied.
 
+### S5L DMA reservation coherence
+
+The S5L8900 ADM path, AES output and in-place 8900 image write through the shared
+physical RAM writer. An overlapping write invalidates a reservation even when the
+bytes already match. Writes to unrelated addresses retain their reservations. The
+RAM writer uses the same exclusion boundary as checkpoint RAM capture.
+
+Three regressions reproduced the missed invalidations. The fixed S5L checkpoint
+and DMA bounds suites passed 16 and 10 tests. With the AArch32 shared-reservation
+changes applied, the S5L runtime and standalone AArch32 suites passed 52 and
+37 tests.
+
 ### AArch32 guest waits and reservations in legacy projections
 
 The standalone AArch32 engine and the S3C64xx and S5L8900 adapters use the

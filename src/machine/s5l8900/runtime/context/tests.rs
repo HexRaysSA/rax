@@ -656,3 +656,114 @@ fn legacy_calendar_private_producer_rejects_retired_target_before_state_change_a
     candidate.finish_publication().unwrap();
     assert!(!candidate.bridge.inner.borrow().i2c1.uses_retired_calendar());
 }
+
+#[test]
+fn dma_write_invalidates_adm_destinations() {
+    let mut cpu = fixture();
+    let status = IBOOT_BASE + 0x100;
+    let ids = IBOOT_BASE + 0x140;
+    let neighbor = IBOOT_BASE + 0x180;
+    cpu.bridge
+        .mem
+        .write_slice(&0x50u32.to_le_bytes(), GuestAddress(u64::from(status)))
+        .unwrap();
+    let domain = crate::vm::memory::reservations::MemoryDomain::for_memory(&cpu.bridge.mem);
+    let status_monitor = domain.register();
+    let id_monitor = domain.register();
+    let neighbor_monitor = domain.register();
+    status_monitor.mark(u64::from(status), 4);
+    id_monitor.mark(u64::from(ids + 28), 4);
+    neighbor_monitor.mark(u64::from(neighbor), 4);
+    {
+        let mut adm = cpu.bridge.inner.borrow_mut();
+        adm.adm_req = Some(3);
+        adm.adm_data2 = status;
+        adm.adm_data3 = ids;
+    }
+    cpu.service_adm();
+    assert_eq!(cpu.phys_r32(status), 0x50);
+    assert_eq!(cpu.phys_r32(ids + 28), 0xa514_d3ad);
+    assert!(neighbor_monitor.check(u64::from(neighbor), 4));
+    let status_survived = status_monitor.check(u64::from(status), 4);
+    let id_survived = id_monitor.check(u64::from(ids + 28), 4);
+    assert_eq!(
+        (status_survived, id_survived),
+        (false, false),
+        "ADM reservations survived a DMA write"
+    );
+}
+
+#[test]
+fn dma_write_invalidates_aes_output_even_when_the_value_matches() {
+    let mut cpu = fixture();
+    let input = IBOOT_BASE + 0x200;
+    let output = IBOOT_BASE + 0x240;
+    let ciphertext = [0x38; 16];
+    let mut plaintext = ciphertext;
+    let key = AesKey::new(&[0; 32]).unwrap();
+    aes_cbc_decrypt(&key, &[0; 16], &mut plaintext);
+    cpu.bridge
+        .mem
+        .write_slice(&ciphertext, GuestAddress(u64::from(input)))
+        .unwrap();
+    cpu.bridge
+        .mem
+        .write_slice(&plaintext, GuestAddress(u64::from(output)))
+        .unwrap();
+    let domain = crate::vm::memory::reservations::MemoryDomain::for_memory(&cpu.bridge.mem);
+    let input_monitor = domain.register();
+    let output_monitor = domain.register();
+    input_monitor.mark(u64::from(input), 4);
+    output_monitor.mark(u64::from(output + 12), 4);
+    {
+        let mut inner = cpu.bridge.inner.borrow_mut();
+        let aes = &mut inner.aes;
+        aes.inaddr = input;
+        aes.outaddr = output;
+        aes.insize = 16;
+        aes.keytype = AesKeyType::Custom;
+        aes.pending_go = true;
+    }
+    cpu.service_aes();
+    assert_eq!(cpu.phys_r(output, 16), plaintext);
+    assert!(!cpu.bridge.inner.borrow().aes.pending_go);
+    assert!(input_monitor.check(u64::from(input), 4));
+    assert!(
+        !output_monitor.check(u64::from(output + 12), 4),
+        "AES reservation survived a DMA write"
+    );
+}
+
+#[test]
+fn dma_write_invalidates_the_in_place_8900_image_body() {
+    let mut cpu = fixture();
+    let header = IBOOT_BASE + 0x300;
+    let body = header + S5L_8900_HEADER_LEN as u32;
+    let mut image = [0u8; S5L_8900_HEADER_LEN + 16];
+    image[..4].copy_from_slice(b"8900");
+    image[7] = 3;
+    image[12..16].copy_from_slice(&16u32.to_le_bytes());
+    image[S5L_8900_HEADER_LEN..].fill(0x91);
+    let mut plaintext = [0x91; 16];
+    aes_cbc_decrypt(
+        &AesKey::new(&S5L_8900_IMAGE_KEY).unwrap(),
+        &[0; 16],
+        &mut plaintext,
+    );
+    cpu.bridge
+        .mem
+        .write_slice(&image, GuestAddress(u64::from(header)))
+        .unwrap();
+    let domain = crate::vm::memory::reservations::MemoryDomain::for_memory(&cpu.bridge.mem);
+    let header_monitor = domain.register();
+    let body_monitor = domain.register();
+    header_monitor.mark(u64::from(header), 4);
+    body_monitor.mark(u64::from(body), 4);
+    cpu.decrypt_8900(header);
+    assert_eq!(cpu.phys_r(body, 16), plaintext);
+    assert!(header_monitor.check(u64::from(header), 4));
+    assert!(
+        !body_monitor.check(u64::from(body), 4),
+        "8900 reservation survived a DMA write"
+    );
+}
