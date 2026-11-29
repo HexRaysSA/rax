@@ -607,6 +607,9 @@ pub fn normalize(p: &[u8]) -> Vec<u8> {
 
 /// `truncate(path, length)`.
 pub fn truncate(ctx: &mut Ctx<'_>, path: u64, length: i64) -> SysResult {
+    if ctx.proc.vfs.is_closed() {
+        return embedded::truncate(ctx, path, length);
+    }
     #[cfg(unix)]
     {
         let (_, cpath) = guest_path(ctx, path)?;

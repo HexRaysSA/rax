@@ -815,7 +815,7 @@ pub(in crate::user::darwin) fn resolve_open_file(
 
 // The kernel acquires the advisory lock before shortening the vnode.
 pub(in crate::user::darwin) fn truncate_opened(
-    ctx: &Ctx<'_>,
+    ctx: &mut Ctx<'_>,
     file: &FileRef,
     flags: u32,
 ) -> Result<(), Errno> {
@@ -827,6 +827,11 @@ pub(in crate::user::darwin) fn truncate_opened(
         if let Some((workspace, _)) = object.workspace() {
             workspace.resize(0)?;
             ctx.space().truncated(PageSource::identity(workspace), 0);
+            fsevents::truncated(
+                ctx.proc,
+                object.entry().expect("workspace descriptor has an entry"),
+            );
+            object.mark_written(ctx.proc.family.as_ref());
         } else if let Some((fork, _)) = object.resource() {
             fork.resize(0)?;
             ctx.space()
@@ -834,6 +839,25 @@ pub(in crate::user::darwin) fn truncate_opened(
         }
     }
     Ok(())
+}
+
+pub(super) fn truncate(ctx: &mut Ctx<'_>, path: u64, length: i64) -> SysResult {
+    use crate::user::mm::PageSource;
+
+    let length = u64::try_from(length).map_err(|_| Errno::EINVAL)?;
+    let (_, entry) = lookup(ctx, AT_FDCWD, path, LinkPolicy::Follow)?;
+    if entry.is_dir() {
+        return Err(Errno::EISDIR);
+    }
+    let file = entry.workspace_file().ok_or(Errno::EROFS)?;
+    let owner = (ctx.proc.creds.1, ctx.proc.creds.3);
+    if !file.permits(2, owner, &[]) {
+        return Err(Errno::EACCES);
+    }
+    file.resize(length)?;
+    ctx.space().truncated(file.identity(), length);
+    fsevents::truncated(ctx.proc, &entry);
+    Ok(Rv::one(0))
 }
 
 fn open_policy(flags: u32) -> Result<(LinkPolicy, bool, bool), Errno> {

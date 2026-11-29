@@ -1256,6 +1256,45 @@ fn allocate_inode(namespace: &mut Namespace, budget: &mut Budget) -> Result<u64,
 }
 
 impl WorkspaceFile {
+    /// Current aliases and whether the final name has been unlinked. An
+    /// unlinked opened alias produces no notice while other aliases survive.
+    pub(in crate::user) fn notification_paths(&self) -> (Vec<String>, bool) {
+        let Some(namespace) = self.placement.namespace.upgrade() else {
+            return (Vec::new(), false);
+        };
+        let namespace = namespace.lock().unwrap();
+        let placement = self.placement.location.lock().unwrap();
+        let location = match &*placement {
+            LeafLocation::Linked(location) => location,
+            LeafLocation::Unlinked(path) if self.link_count() == 0 => {
+                return (vec![path.clone()], true);
+            }
+            _ => return (Vec::new(), false),
+        };
+        if self.link_count() == 1 {
+            return (vec![location.clone().path()], false);
+        }
+        drop(placement);
+        let paths = namespace
+            .children
+            .values()
+            .flat_map(BTreeMap::values)
+            .filter_map(|node| {
+                let Node::File(file) = node else {
+                    return None;
+                };
+                if !Arc::ptr_eq(&file.inode, &self.inode) {
+                    return None;
+                }
+                match &*file.placement.location.lock().unwrap() {
+                    LeafLocation::Linked(location) => Some(location.clone().path()),
+                    _ => None,
+                }
+            })
+            .collect();
+        (paths, false)
+    }
+
     pub(super) fn device(&self) -> u64 {
         self.inode.metadata.dev
     }

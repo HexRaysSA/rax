@@ -15,6 +15,7 @@ use crate::user::darwin::io::{
     O_ACCMODE, O_APPEND, O_CREAT, O_EVTONLY, O_EXCL, O_EXEC, O_RDONLY, O_STATUS_FLAGS, O_TRUNC,
     O_WRONLY,
 };
+use crate::user::darwin::process::family::{Member, WrittenFile};
 use crate::user::darwin::vfs::ClosedVolume;
 use crate::user::mm::{PageSource, SourceIdentity};
 use crate::user::supplied_fs::{Device, Entry, Kind, WorkspaceFlavor, WorkspaceTimestamp, Xattrs};
@@ -86,6 +87,7 @@ pub enum EmbeddedFile {
         cursor: Mutex<u64>,
         access: u32,
         append: AtomicBool,
+        written: Mutex<Option<WrittenFile>>,
     },
     Resource {
         fork: Arc<ResourceFork>,
@@ -125,6 +127,15 @@ impl EmbeddedFile {
         match self {
             Self::Workspace { entry, access, .. } => Some((entry.workspace_file()?, *access)),
             _ => None,
+        }
+    }
+
+    pub(in crate::user::darwin) fn mark_written(&self, family: Option<&Member>) {
+        if let (Self::Workspace { entry, written, .. }, Some(family)) = (self, family) {
+            written
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| family.track_written_file(entry));
         }
     }
 
@@ -392,6 +403,7 @@ impl EmbeddedFile {
                 cursor,
                 access,
                 append,
+                ..
             } => {
                 let file = entry.workspace_file().expect("guest workspace descriptor");
                 Self::write_with_cursor(cursor, *access, append, bytes, offset, |at| {
@@ -554,6 +566,7 @@ impl OpenFile {
                 cursor: Mutex::new(0),
                 access: flags & O_ACCMODE,
                 append: AtomicBool::new(flags & O_APPEND != 0),
+                written: Mutex::new(None),
             }),
             path: Some(path.into_bytes()),
             flags: Mutex::new(flags),

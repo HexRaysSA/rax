@@ -1,4 +1,4 @@
-//! Workspace namespace notifications for installed FSEvents streams in a closed guest.
+//! Workspace notifications for installed FSEvents streams in a closed guest.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -8,9 +8,9 @@ use crate::user::darwin::mach::kr::{self, KernReturn};
 use crate::user::darwin::mach::msg::{Item, Message, NDR_RECORD, Sender, bits, desc};
 use crate::user::darwin::process::Proc;
 use crate::user::darwin::syscall::Ctx;
-use crate::user::supplied_fs::WorkspaceEntryKind;
+use crate::user::supplied_fs::{Entry, WorkspaceEntryKind};
 
-use super::{bootstrap, kmsg};
+use super::kmsg;
 
 pub(super) const NAME: &str = "com.apple.FSEvents";
 const REGISTER: i32 = 66000;
@@ -28,7 +28,10 @@ const CREATE_FLAGS: u32 = USE_CF_TYPES | NO_DEFER | WATCH_ROOT | IGNORE_SELF | F
 const CREATE: u32 = 0x0000_0001;
 const CREATE_DIRECTORY: u32 = 0x0000_0080;
 const REMOVE: u32 = 0x0000_0002;
+const INODE_CHANGED: u32 = 0x0000_0004;
 const RENAME: u32 = 0x0000_0008;
+const MODIFY: u32 = 0x0000_0010;
+const IS_HARDLINK: u32 = 0x0010_0000;
 const IS_SYMLINK: u32 = 0x0040_0000;
 const IS_FILE: u32 = 0x0080_0000;
 const IS_DIRECTORY: u32 = 0x0100_0000;
@@ -417,14 +420,54 @@ pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Port, mut message: Message) {
 }
 
 pub(in crate::user::darwin) fn publish(proc: &mut Proc, events: &[Event<'_>]) {
+    publish_from(proc, proc.pid, events);
+}
+
+fn publish_from(proc: &mut Proc, pid: i32, events: &[Event<'_>]) {
     if let Some(family) = &proc.family {
-        let messages = family.bootstrap(|namespace: &mut bootstrap::Namespace| {
-            namespace.fsevents.notifications(proc.pid, events)
-        });
+        let messages = family.bootstrap(|namespace| namespace.fsevents.notifications(pid, events));
         for message in messages {
             kmsg::enqueue(proc, message);
         }
     }
+}
+
+fn publish_content(proc: &mut Proc, pid: i32, entry: &Entry, change: u32) {
+    if !proc
+        .family
+        .as_ref()
+        .is_some_and(|family| family.bootstrap(|namespace| !namespace.fsevents.streams.is_empty()))
+    {
+        return;
+    }
+    let Some(file) = entry.workspace_file() else {
+        return;
+    };
+    let (paths, removed) = file.notification_paths();
+    let kind = if paths.len() > 1 {
+        IS_FILE | IS_HARDLINK
+    } else {
+        IS_FILE
+    };
+    let change = if removed { change | REMOVE } else { change };
+    let events: Vec<_> = paths
+        .iter()
+        .map(|path| Event {
+            path,
+            flags: kind | change,
+        })
+        .collect();
+    if !events.is_empty() {
+        publish_from(proc, pid, &events);
+    }
+}
+
+pub(in crate::user::darwin) fn written(proc: &mut Proc, pid: i32, entry: &Entry) {
+    publish_content(proc, pid, entry, MODIFY);
+}
+
+pub(in crate::user::darwin) fn truncated(proc: &mut Proc, entry: &Entry) {
+    publish_content(proc, proc.pid, entry, INODE_CHANGED);
 }
 
 #[cfg(test)]

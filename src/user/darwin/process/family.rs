@@ -2,15 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use super::{DarwinProcess, ExitStatus, Proc, RunStatus, usage::Usage, wait};
 use crate::user::darwin::abi::Errno;
 use crate::user::darwin::kevent::filters::deliver_vnode;
 use crate::user::darwin::signal::{self, frame::code};
 use crate::user::darwin::syscall::bsd::{msg, sem, shm, sysv_sem, sysv_shm};
+use crate::user::darwin::syscall::mach::fsevents;
 use crate::user::darwin::syscall::mach::kmsg::PortWake;
 use crate::user::darwin::workspace_locks::Locks;
+use crate::user::supplied_fs::Entry;
 
 pub(super) const ROOT_PID: i32 = 1000;
 const MAX_CHILDREN: usize = 32;
@@ -41,6 +43,7 @@ struct Registry {
     children: BTreeMap<i32, Child>,
     pending_signals: Vec<Delivery>,
     mach_wakes: Vec<(i32, PortWake)>,
+    written_files: Vec<Entry>,
     vnode_wakes: BTreeMap<(i32, u64), u32>,
     job_changes: Vec<JobChange>,
     workspace_locks: Locks,
@@ -50,6 +53,23 @@ struct Registry {
     sysv_segments: Arc<Mutex<sysv_shm::Namespace>>,
     sysv_semaphores: Arc<Mutex<sysv_sem::Namespace>>,
     bootstrap: crate::user::darwin::syscall::mach::bootstrap::Namespace,
+}
+
+/// A write on an open description. The last reference to the description
+/// queues the change, including on descriptor replacement, exec and exit.
+#[derive(Debug)]
+pub struct WrittenFile {
+    registry: Weak<Mutex<Registry>>,
+    entry: Option<Entry>,
+}
+
+impl Drop for WrittenFile {
+    fn drop(&mut self) {
+        if let Some(registry) = self.registry.upgrade() {
+            let entry = self.entry.take().expect("written workspace entry");
+            registry.lock().unwrap().written_files.push(entry);
+        }
+    }
 }
 
 struct Delivery {
@@ -198,6 +218,7 @@ impl Member {
                 children: BTreeMap::new(),
                 pending_signals: Vec::new(),
                 mach_wakes: Vec::new(),
+                written_files: Vec::new(),
                 vnode_wakes: BTreeMap::new(),
                 job_changes: Vec::new(),
                 workspace_locks: Locks::default(),
@@ -476,6 +497,17 @@ impl Member {
         }
     }
 
+    pub(in crate::user::darwin) fn track_written_file(&self, entry: &Entry) -> WrittenFile {
+        WrittenFile {
+            registry: Arc::downgrade(&self.registry),
+            entry: Some(entry.clone()),
+        }
+    }
+
+    fn take_written_files(&self) -> Vec<Entry> {
+        std::mem::take(&mut self.registry.lock().unwrap().written_files)
+    }
+
     fn take_mach_wakes(&self) -> Vec<(i32, PortWake)> {
         std::mem::take(&mut self.registry.lock().unwrap().mach_wakes)
     }
@@ -732,6 +764,17 @@ impl Scheduler {
                 RunStatus::Cancelled => return RunStatus::Cancelled,
                 RunStatus::BudgetExhausted => self.blocked = 0,
                 RunStatus::Blocked => self.blocked += 1,
+            }
+            let written_files = root
+                .proc
+                .family
+                .as_ref()
+                .expect("closed root")
+                .take_written_files();
+            // A child may have exited and dropped its descriptions during
+            // finish(). Use the process that just ran as the event's origin.
+            for entry in written_files {
+                fsevents::written(&mut root.proc, pid, &entry);
             }
             let family = root.proc.family.as_ref().expect("closed root");
             let mach_wakes = family.take_mach_wakes();

@@ -260,7 +260,11 @@ fn write_file(ctx: &mut Ctx<'_>, fd: i32, buf: u64, nbyte: u64, offset: Option<i
         return Err(named_ipc_io_error(&file, offset, true));
     }
     if let FileKind::Embedded(file) = &file.kind {
-        return embedded::write(ctx, file, buf, nbyte, offset);
+        let result = embedded::write(ctx, file, buf, nbyte, offset)?;
+        if result.0 != 0 {
+            file.mark_written(ctx.proc.family.as_ref());
+        }
+        return Ok(result);
     }
 
     #[cfg(unix)]
@@ -465,7 +469,11 @@ fn writev_file(
         return Err(named_ipc_io_error(&file, offset, true));
     }
     if let FileKind::Embedded(file) = &file.kind {
-        return embedded::vector(ctx, file, &vectors, offset, false);
+        let result = embedded::vector(ctx, file, &vectors, offset, false)?;
+        if result.0 != 0 {
+            file.mark_written(ctx.proc.family.as_ref());
+        }
+        return Ok(result);
     }
 
     #[cfg(unix)]
@@ -767,6 +775,11 @@ pub fn ftruncate(ctx: &mut Ctx<'_>, fd: i32, length: i64) -> SysResult {
                 crate::user::mm::PageSource::identity(workspace),
                 length as u64,
             );
+            crate::user::darwin::syscall::mach::fsevents::truncated(
+                ctx.proc,
+                object.entry().expect("workspace descriptor has an entry"),
+            );
+            object.mark_written(ctx.proc.family.as_ref());
             return Ok(Rv::one(0));
         }
         if let Some((fork, access)) = object.resource() {
