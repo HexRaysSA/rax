@@ -201498,6 +201498,16 @@
       "scope": "Legacy AArch32 exception-return admission prevents invalid saved modes from committing destination state and selects Monitor return security.",
       "qualification": "docs/development/a32-fp-controls.md#legacy-aarch32-return-status-admission",
       "full_goal_complete": false
+    },
+    {
+      "id": "vfpv2-after-rounding-underflow-2026-11-29",
+      "findings": [
+        "A32-FP"
+      ],
+      "status": "qualified_vfpv2_software_rounding_full_finding_open",
+      "scope": "ARM1176 gradual underflow uses tininess after rounding within the synchronous software profile. The A32 executor suite passed 63 tests and the Arm suite passed 46,850.",
+      "qualification": "docs/development/a32-fp-controls.md#arm1176-underflow-at-the-rounding-boundary",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

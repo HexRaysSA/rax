@@ -14,20 +14,24 @@ impl ResultSign {
         fpscr: &mut Fpscr,
         bits: u64,
         status: u32,
-        sign: u64,
-        canonical_nan: u64,
+        double: bool,
     ) -> u64 {
+        let (sign, canonical_nan) = if double {
+            (1 << 63, 0x7ff8_0000_0000_0000)
+        } else {
+            (1 << 31, 0x7fc0_0000)
+        };
         // DDI 0301H §22.6.2 specifies Default NaN for an invalid product
         // even with DN clear. Only use the current operation's IOC.
         let default_nan = fpscr.arm11 && bits == canonical_nan && (fpscr.dn() || status & 1 != 0);
         match self {
-            Self::Negate if !default_nan => fpscr.arithmetic_result(bits ^ sign, status),
+            Self::Negate if !default_nan => fpscr.arithmetic_result(bits ^ sign, status, double),
             Self::NegateRoundedProduct if !default_nan => {
                 // The multiply stage flushes before its product becomes a
                 // signed addend. The accumulator stage observes that sign.
-                fpscr.arithmetic_result(bits, status) ^ sign
+                fpscr.arithmetic_result(bits, status, double) ^ sign
             }
-            _ => fpscr.arithmetic_result(bits, status),
+            _ => fpscr.arithmetic_result(bits, status, double),
         }
     }
 }
@@ -42,12 +46,7 @@ fn arithmetic_bits(
 ) -> u64 {
     let (bits, status) =
         SmirInterpreter::arm_eval_arithmetic(operation, first, second, double, fpscr.bits());
-    let (sign_bit, canonical_nan) = if double {
-        (1 << 63, 0x7ff8_0000_0000_0000)
-    } else {
-        (1 << 31, 0x7fc0_0000)
-    };
-    sign.apply(fpscr, bits, status, sign_bit, canonical_nan)
+    sign.apply(fpscr, bits, status, double)
 }
 
 pub(super) fn arithmetic_f32(

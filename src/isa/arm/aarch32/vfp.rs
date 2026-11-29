@@ -391,11 +391,25 @@ impl Fpscr {
         }
     }
 
-    fn arithmetic_result(&mut self, bits: u64, status: u32) -> u64 {
+    fn arithmetic_result(&mut self, bits: u64, mut status: u32, double: bool) -> u64 {
+        const UNDERFLOW: u32 = 1 << 3;
+        if self.arm11 && !self.fz() && status & UNDERFLOW != 0 {
+            // DDI0301H §22.9 confirms underflow after rounding when FZ is
+            // clear. The shared Arm rounder can flag a value already rounded
+            // up to the minimum normal.
+            let rounded_to_normal = if double {
+                f64::from_bits(bits).is_normal()
+            } else {
+                f32::from_bits(bits as u32).is_normal()
+            };
+            if rounded_to_normal {
+                status &= !UNDERFLOW;
+            }
+        }
         self.bits |= status;
         // The evaluator sets UFC without IXC when FZ flushes a tiny result
         // before rounding. Use this operation's flags, since UFC is sticky.
-        if self.arm11 && self.fz() && status & (1 << 3) != 0 {
+        if self.arm11 && self.fz() && status & UNDERFLOW != 0 {
             0
         } else {
             bits

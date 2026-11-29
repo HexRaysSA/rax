@@ -126,3 +126,120 @@ fn vfpv2_input_subnormal_enable_matches_raw_operands() {
     }
     assert!(failures.is_empty(), "{failures:x?}");
 }
+
+#[test]
+fn vfpv2_underflow_observes_tininess_after_rounding_without_fz() {
+    use crate::config::Aarch32Isa;
+    use crate::isa::arm::Executor;
+    use crate::isa::arm::aarch32::cpu::FlatMemory;
+    use crate::isa::arm::decoder::{Aarch32Decoder, ThumbDecoder};
+
+    const UFC: u32 = 1 << 3;
+    const IXC: u32 = 1 << 4;
+    const UFE: u32 = 1 << 11;
+    const FZ: u32 = 1 << 24;
+    const STICKY: u32 = 1; // Prior IOC must survive each operation.
+    const DEST: u64 = 0x4049_1234_7654_3210;
+
+    let mut problems = Vec::new();
+    for thumb in [false, true] {
+        for (op, word, min, sign) in [
+            ("mul-f32", 0xee21_0a02, 0x0080_0000, 1u64 << 31),
+            ("mul-f64", 0xee21_0b02, 0x0010_0000_0000_0000, 1u64 << 63),
+            ("cvt-f32", 0xeeb7_0bc1, 0x0080_0000, 1u64 << 31),
+        ] {
+            for negative in [false, true] {
+                let sign = if negative { sign } else { 0 };
+                for mode in 0..4 {
+                    let rounds_to_normal = mode == 0 || mode == if negative { 2 } else { 1 };
+                    for (control, expected) in [
+                        (
+                            0,
+                            (
+                                false,
+                                sign | (min - u64::from(!rounds_to_normal)),
+                                IXC | if rounds_to_normal { 0 } else { UFC },
+                            ),
+                        ),
+                        (UFE, (!rounds_to_normal, sign | min, IXC)),
+                        (FZ | UFE, (false, 0, UFC)),
+                    ] {
+                        let mut cpu = Armv7Cpu::new();
+                        cpu.configure_fp_profile(if thumb {
+                            Aarch32Isa::V6T2
+                        } else {
+                            Aarch32Isa::V6K
+                        });
+                        cpu.cpsr.t = thumb;
+                        cpu.cp15.cpacr.enable_vfp();
+                        cpu.vfp.fpexc = 1 << 30;
+                        let initial = control | (mode << 22) | STICKY;
+                        cpu.vfp.fpscr = Fpscr::from_bits(initial);
+                        cpu.vfp.write_d_bits(0, DEST);
+                        match op {
+                            "mul-f32" => {
+                                cpu.vfp.write_s_bits(2, (sign | min) as u32);
+                                cpu.vfp.write_s_bits(4, 1.0f32.to_bits() - 1);
+                            }
+                            "mul-f64" => {
+                                cpu.vfp.write_d_bits(1, sign | min);
+                                cpu.vfp.write_d_bits(2, 1.0f64.to_bits() - 1);
+                            }
+                            "cvt-f32" => {
+                                let halfway = f64::from(f32::MIN_POSITIVE)
+                                    - f64::from(f32::from_bits(1)) / 2.0;
+                                cpu.vfp
+                                    .write_d(1, if negative { -halfway } else { halfway });
+                            }
+                            _ => unreachable!(),
+                        }
+                        let decoded = if thumb {
+                            ThumbDecoder::decode_32bit(word)
+                        } else {
+                            Aarch32Decoder::decode(word)
+                        }
+                        .unwrap();
+                        let mut mem = FlatMemory::new(0x1000, 0);
+                        let result = Executor::new(&mut cpu, &mut mem).execute(&decoded);
+                        let output = cpu.vfp.read_d_bits(0);
+                        let actual_status = cpu.vfp.fpscr.bits();
+                        let (trap, bits, status) = expected;
+                        let wanted = if trap {
+                            DEST
+                        } else if op == "mul-f64" {
+                            bits
+                        } else {
+                            (DEST & !0xffff_ffff) | bits
+                        };
+                        let exit_matches = if trap {
+                            matches!(
+                                result,
+                                ExecResult::Exception(ExceptionType::FloatingPoint(8))
+                            )
+                        } else {
+                            matches!(result, ExecResult::Continue)
+                        };
+                        if !exit_matches || output != wanted || actual_status != initial | status {
+                            problems.push((
+                                thumb,
+                                op,
+                                negative,
+                                mode,
+                                control,
+                                format!("{result:?}"),
+                                output,
+                                wanted,
+                                actual_status,
+                                initial | status,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "VFPv2 underflow boundary mismatches: {problems:x?}"
+    );
+}

@@ -1698,3 +1698,36 @@ Monitor entry, and an admitted Monitor return to Non-secure SVC.
 
 [Arm DDI 0406C.d sections B1.3.3 and B9.3.15](https://documentation-service.arm.com/static/5f8daeb7f86e16515cdb8c4e)
 On the composed source, 64 A32 executor and three live Hyp cases passed. The complete Arm target passed 46,850 tests and the C API target passed 291.
+
+### ARM1176 underflow at the rounding boundary
+
+When FPSCR.FZ is clear, the ARM1176 software profile checks for underflow
+after rounding. A result rounded to the minimum normal keeps IXC and
+suppresses the current operation's UFC. An enabled underflow exception
+still traps for a rounded tiny result. With FZ set, ARM1176 uses the
+pre-rounding test, returning positive zero with UFC even when UFE is set.
+Other VFP profiles retain the shared Arm rounding behavior. The correction
+is constant time and uses no additional state.
+[Arm DDI 0301H, sections 20.3 and 22.9](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3)
+
+The regression uses the midpoint just below the minimum normal, at both
+signs and all four rounding modes in ARM and Thumb. Multiplying the
+minimum normal by `1 - 2^-24` for binary32 or `1 - 2^-53` for binary64
+creates that midpoint exactly. The binary64-to-binary32 conversion uses
+the same binary32 midpoint. The test checks output bits, accrued status,
+and preservation of the FP destination at a trap. All 63
+A32 executor tests and 46,850 Arm integration tests passed.
+
+The QEMU 11.1.2 ARM1176 model matched all 32 gradual-underflow result
+patterns. In the 16 gradual cases rounded to a normal value it still set
+UFC. When FZ was set its negative inputs produced negative zero. All UFE
+write attempts read back clear, so its guest probes qualify values and
+expose model differences but provide no enabled-trap observation.
+The receipt SHA-256 is `eed340b3af2416efb1a3d431edf9198fcb6b5d29dca303088c30467a07b1fb8a`.
+Physical VFP11 deferred exception handling remains open.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| An operation rounded to the minimum normal is inexact without underflow when FZ is clear. | Exercise the midpoint with positive and negative signs under all FPSCR rounding modes. Require IXC only on a normal result, including with UFE enabled. | High |
+| A tiny result still traps when underflow is enabled. | Round the same midpoint to the largest subnormal and require the underflow cause and an unchanged destination. | High |
+| FZ applies the pre-rounding ARM1176 rule. | Enable FZ and UFE together and require positive zero and UFC in every midpoint case. | Medium |
