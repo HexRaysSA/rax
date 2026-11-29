@@ -12,6 +12,7 @@ use crate::user::darwin::syscall::bsd::{msg, sem, shm, sysv_sem, sysv_shm};
 use crate::user::darwin::syscall::mach::fsevents;
 use crate::user::darwin::syscall::mach::kmsg::PortWake;
 use crate::user::darwin::workspace_locks::Locks;
+use crate::user::mm::WeakAddressSpace;
 use crate::user::supplied_fs::Entry;
 
 pub(super) const ROOT_PID: i32 = 1000;
@@ -140,8 +141,44 @@ struct ProcessEntry {
     identity: Identity,
     execed: bool,
     image: ProcessImage,
+    arguments: ProcessArguments,
     report: Option<Report>,
     job: Job,
+}
+
+/// Layout and access metadata for the live initial stack. The process owns
+/// its address space, including writes to its argument strings after exec.
+#[derive(Clone)]
+pub(crate) struct ProcessArguments {
+    pub(crate) space: WeakAddressSpace,
+    pub(crate) stack_top: u64,
+    pub(crate) page_size: u64,
+    pub(crate) length: u64,
+    pub(crate) count: u32,
+    pub(crate) effective_uid: u32,
+    pub(crate) restricted: bool,
+}
+
+impl ProcessArguments {
+    pub(crate) fn from_proc(proc: &Proc) -> Self {
+        let layout = &proc.program.layout;
+        Self {
+            space: proc.space.downgrade(),
+            stack_top: proc.program.stack.top,
+            page_size: proc.abi.page_size(),
+            length: layout.argslen - crate::user::darwin::stack::EXECUTABLE_KEY.len() as u64,
+            count: ((layout.envp_addr - layout.argv_addr) / 8 - 1) as u32,
+            effective_uid: proc.creds.1,
+            restricted: false,
+        }
+    }
+
+    fn published(proc: &Proc) -> Self {
+        Self {
+            restricted: crate::user::darwin::codesign::restricts_argument_environment(proc),
+            ..Self::from_proc(proc)
+        }
+    }
 }
 
 /// Data that follows a process image and is still available on its zombie.
@@ -182,12 +219,13 @@ pub(crate) enum ProcessState {
 }
 
 impl ProcessEntry {
-    fn new(parent: i32, identity: Identity, execed: bool, image: ProcessImage) -> Self {
+    fn new(proc: &Proc, identity: Identity) -> Self {
         Self {
-            parent,
+            parent: proc.ppid,
             identity,
-            execed,
-            image,
+            execed: proc.execed,
+            image: ProcessImage::from_proc(proc),
+            arguments: ProcessArguments::published(proc),
             report: None,
             job: Job::Running,
         }
@@ -343,12 +381,7 @@ impl Member {
         Self {
             registry: Arc::new(Mutex::new(Registry {
                 next_pid: ROOT_PID + 1,
-                root: ProcessEntry::new(
-                    proc.ppid,
-                    ROOT_IDENTITY,
-                    proc.execed,
-                    ProcessImage::from_proc(proc),
-                ),
+                root: ProcessEntry::new(proc, ROOT_IDENTITY),
                 children: BTreeMap::new(),
                 pending_signals: Vec::new(),
                 mach_wakes: Vec::new(),
@@ -460,12 +493,24 @@ impl Member {
         ))
     }
 
-    pub(super) fn publish(&self, parent: i32, execed: bool, image: ProcessImage) {
-        let previous = self.registry.lock().unwrap().children.insert(
-            self.pid,
-            ProcessEntry::new(parent, self.initial, execed, image),
-        );
+    pub(super) fn publish(&self, proc: &Proc) {
+        let previous = self
+            .registry
+            .lock()
+            .unwrap()
+            .children
+            .insert(self.pid, ProcessEntry::new(proc, self.initial));
         debug_assert!(previous.is_none());
+    }
+
+    pub(crate) fn process_arguments(&self, pid: i32) -> Option<ProcessArguments> {
+        let registry = self.registry.lock().unwrap();
+        let entry = if pid == ROOT_PID {
+            &registry.root
+        } else {
+            registry.children.get(&pid)?
+        };
+        entry.report.is_none().then(|| entry.arguments.clone())
     }
 
     /// XNU walks live processes first and visits unreaped zombies last.
@@ -751,6 +796,7 @@ impl Member {
         };
         entry.execed = true;
         entry.image = ProcessImage::from_proc(proc);
+        entry.arguments = ProcessArguments::published(proc);
     }
 
     fn exit(&self, pid: i32, report: Option<Report>) {

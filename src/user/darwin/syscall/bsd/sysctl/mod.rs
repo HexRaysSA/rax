@@ -319,12 +319,8 @@ fn system(ctx: &mut Ctx<'_>, oid: &[i32], req: &mut Req) -> Result<(), Errno> {
     {
         return ipcs::handle(ctx, req, scope?);
     }
-    // The calling process's arguments are in its own memory.
-    if procargs::own(ctx, oid) {
-        if req.newptr != 0 {
-            return Err(Errno::EPERM);
-        }
-        return procargs::procargs(ctx, oid[1] == procargs::KERN_PROCARGS2, req);
+    if let Some(result) = procargs::lookup(ctx, oid, req) {
+        return result;
     }
     let name = if ctx.proc.config.host_services {
         host::name_of(oid)

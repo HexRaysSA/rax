@@ -78,7 +78,7 @@ pub use vma::{Vma, VmaMap};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use vm_memory::GuestMemoryMmap;
 
@@ -278,6 +278,16 @@ pub struct AddressSpace {
     inner: Arc<Inner>,
 }
 
+/// An address-space reference that does not keep the process's mappings alive.
+#[derive(Clone)]
+pub(crate) struct WeakAddressSpace(Weak<Inner>);
+
+impl WeakAddressSpace {
+    pub(crate) fn upgrade(&self) -> Option<AddressSpace> {
+        self.0.upgrade().map(|inner| AddressSpace { inner })
+    }
+}
+
 impl fmt::Debug for AddressSpace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AddressSpace")
@@ -313,6 +323,10 @@ fn check_range(start: u64, len: u64, limit: u64) -> Result<u64, MmError> {
 }
 
 impl AddressSpace {
+    pub(crate) fn downgrade(&self) -> WeakAddressSpace {
+        WeakAddressSpace(Arc::downgrade(&self.inner))
+    }
+
     /// Creates an empty address space.
     pub fn new(config: SpaceConfig) -> Result<Self, MmError> {
         if config.va_limit == 0

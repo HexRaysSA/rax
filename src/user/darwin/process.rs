@@ -549,9 +549,8 @@ impl Proc {
     }
 
     pub(crate) fn enqueue_child(&mut self, mut child: Proc, suspend: bool) {
-        let image = family::ProcessImage::from_proc(&child);
+        child.family.as_ref().expect("closed child").publish(&child);
         let member = child.family.as_mut().expect("closed child");
-        member.publish(child.ppid, child.execed, image);
         if suspend {
             member.suspend_startup();
         }

@@ -362,28 +362,47 @@ pub(super) fn closed_query(
         return copy_status(ctx, uaddr, flags);
     }
     let program = &ctx.proc.program;
-    let sig = program.main.code_signature.ok_or(Errno::EINVAL)?;
+    if program.main.code_signature.is_none() {
+        return Err(Errno::EINVAL);
+    }
     if flags & (cs::VALID | cs::DEBUGGED) == 0 {
         return Err(Errno::EINVAL);
     }
-    let (_, slice) = program
-        .image
-        .selected_slice(program.abi)
-        .map_err(|_| Errno::EBADEXEC)?;
-    let start = sig.dataoff as usize;
-    let end = start
-        .checked_add(sig.datasize as usize)
-        .ok_or(Errno::EBADEXEC)?;
-    match slice.get(start..end).and_then(signature_has_entitlements) {
+    match embedded_signature(program).map(|signature| signature.has_entitlements) {
         Some(false) => Ok(Rv::one(0)),
         Some(true) => Err(Errno::ENOTSUP),
         None => Err(Errno::EBADEXEC),
     }
 }
 
+/// Closed process-argument queries respect supplied restrictions and the
+/// executed slice's signed directory. A platform-marked image's environment
+/// is private to itself, as for the installed system programs.
+pub(crate) fn restricts_argument_environment(proc: &Proc) -> bool {
+    proc.codesign
+        .as_ref()
+        .is_some_and(|signing| signing.flags & cs::RESTRICT != 0)
+        || (proc.program.main.code_signature.is_some()
+            && embedded_signature(&proc.program)
+                .is_none_or(|signature| signature.restricts_environment))
+}
+
+fn embedded_signature(program: &super::loader::LoadedProgram) -> Option<EmbeddedSignature> {
+    let sig = program.main.code_signature?;
+    let (_, slice) = program.image.selected_slice(program.abi).ok()?;
+    let start = sig.dataoff as usize;
+    let end = start.checked_add(sig.datasize as usize)?;
+    parse_signature(slice.get(start..end)?)
+}
+
+struct EmbeddedSignature {
+    has_entitlements: bool,
+    restricts_environment: bool,
+}
+
 /// Inspect the selected Mach-O slice's embedded SuperBlob. The index and
 /// each referenced blob must fit inside the declared SuperBlob length.
-fn signature_has_entitlements(bytes: &[u8]) -> Option<bool> {
+fn parse_signature(bytes: &[u8]) -> Option<EmbeddedSignature> {
     const EMBEDDED_SIGNATURE: u32 = 0xfade_0cc0;
     const CODE_DIRECTORY: u32 = 0xfade_0c02;
     const ENTITLEMENTS: u32 = 0xfade_7171;
@@ -402,8 +421,8 @@ fn signature_has_entitlements(bytes: &[u8]) -> Option<bool> {
     let count = word(bytes, 8)? as usize;
     let index_end = 12usize.checked_add(count.checked_mul(8)?)?;
     let index = bytes.get(12..index_end)?;
-    let mut directory = false;
-    let mut entitlements = false;
+    let mut restriction = None;
+    let mut has_entitlements = false;
     for entry in index.chunks_exact(8) {
         let slot = word(entry, 0)?;
         let offset = word(entry, 4)? as usize;
@@ -413,10 +432,18 @@ fn signature_has_entitlements(bytes: &[u8]) -> Option<bool> {
         if offset < index_end || size < 8 || size > blob.len() {
             return None;
         }
-        directory |= slot == 0 && magic == CODE_DIRECTORY && size >= 44;
-        entitlements |= matches!(slot, 5 | 7) || matches!(magic, ENTITLEMENTS | DER_ENTITLEMENTS);
+        if slot == 0 && magic == CODE_DIRECTORY && size >= 44 {
+            let flags = word(blob, 12)?;
+            let platform = blob[38];
+            restriction = Some(flags & cs::RESTRICT != 0 || platform != 0);
+        }
+        has_entitlements |=
+            matches!(slot, 5 | 7) || matches!(magic, ENTITLEMENTS | DER_ENTITLEMENTS);
     }
-    directory.then_some(entitlements)
+    Some(EmbeddedSignature {
+        has_entitlements,
+        restricts_environment: restriction?,
+    })
 }
 
 /// `csops(pid, ops, useraddr, usersize)`, and `csops_audittoken` with the

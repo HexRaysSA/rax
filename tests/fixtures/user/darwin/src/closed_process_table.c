@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <libproc.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,7 +91,60 @@ static void check_child_list(pid_t child) {
             "libproc requires room for one PID");
 }
 
-int main(void) {
+static int procargs(int flavor, pid_t pid, void *output, size_t *length) {
+    int oid[] = {CTL_KERN, flavor, pid};
+    return sysctl(oid, 3, output, length, NULL, 0);
+}
+
+static void check_arguments(int flavor, pid_t pid, const char *argument, int show_environment) {
+    char bytes[32768];
+    const char environment[] = "RAX_PROCARGS_ENV=visible-in-fork";
+    size_t need = 0, length = sizeof(bytes);
+    require(procargs(flavor, pid, NULL, &need) == 0 && need > 0, "argument size query");
+    require(procargs(flavor, pid, bytes, &length) == 0 && length <= need, "argument copy");
+    if (flavor == KERN_PROCARGS2) {
+        int count = 0;
+        memcpy(&count, bytes, sizeof(count));
+        require(count == 2 && need - length < sizeof(count), "argument count and alignment");
+        char short_copy[8] = {0};
+        size_t short_size = sizeof(short_copy);
+        require(procargs(flavor, pid, short_copy, &short_size) == 0 &&
+                short_size == sizeof(short_copy) && memcmp(short_copy, bytes, sizeof(count)) == 0 &&
+                memcmp(short_copy + sizeof(count), "\0\0\0\0", 4) == 0,
+                "argument short copy");
+    }
+    require(memmem(bytes, length, argument, strlen(argument)) != NULL, "current argument bytes");
+    require((memmem(bytes, length, environment, sizeof(environment) - 1) != NULL) ==
+            show_environment, "argument environment policy");
+}
+
+static void check_missing_arguments(pid_t pid) {
+    size_t length = 0;
+    errno = 0;
+    require(procargs(KERN_PROCARGS2, pid, NULL, &length) == -1 && errno == EINVAL,
+            "missing or exited process arguments");
+}
+
+static void check_installed_arguments(void) {
+    char *const args[] = {"/bin/sleep", "60", NULL};
+    char *const env[] = {"RAX_PROCARGS_ENV=visible-in-fork", NULL};
+    pid_t child;
+    require(posix_spawn(&child, args[0], NULL, NULL, args, env) == 0, "spawn installed sleep");
+    child_to_reap = child;
+    check_arguments(KERN_PROCARGS2, child, "60", 0);
+    check_arguments(KERN_PROCARGS, child, "60", 0);
+    int status;
+    require(kill(child, SIGTERM) == 0, "terminate installed sleep");
+    pid_t waited = waitpid(child, &status, 0);
+    if (waited == child) {
+        child_to_reap = 0;
+    }
+    require(waited == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM,
+            "reap installed sleep");
+}
+
+int main(int argc, char **argv) {
+    require(argc == 2 && strcmp(argv[1], "rax-original") == 0, "argument fixture inputs");
     struct kinfo_proc self = record_for_pid(getpid());
     require(self.kp_eproc.e_ppid == getppid() && self.kp_eproc.e_pgid == getpgrp() &&
             self.kp_eproc.e_pcred.p_ruid == getuid() && self.kp_eproc.e_ucred.cr_uid == geteuid(),
@@ -104,6 +158,7 @@ int main(void) {
     if (child == 0) {
         close(release[1]);
         close(ready[0]);
+        memcpy(argv[1], "rax-modified", sizeof("rax-modified"));
         require(setpgid(0, 0) == 0, "child private group");
         require(write(ready[1], "r", 1) == 1, "child ready");
         close(ready[1]);
@@ -125,6 +180,9 @@ int main(void) {
             (live.kp_proc.p_flag & P_EXEC) == 0, "fork image and identity");
     check_lists(child);
     check_child_list(child);
+    check_arguments(KERN_PROCARGS2, child, "rax-modified", 1);
+    check_arguments(KERN_PROCARGS, child, "rax-modified", 1);
+    require(strcmp(argv[1], "rax-original") == 0, "fork argument memory is private");
 
     int status;
     require(kill(child, SIGSTOP) == 0, "stop child");
@@ -143,6 +201,7 @@ int main(void) {
             (zombie.kp_proc.p_flag & P_EXEC) != 0 &&
             strcmp(zombie.kp_proc.p_comm, "true") == 0, "zombie retains exec image");
     check_child_list(child);
+    check_missing_arguments(child);
     pid_t waited = waitpid(child, &status, 0);
     if (waited == child) {
         child_to_reap = 0;
@@ -153,5 +212,7 @@ int main(void) {
             "reaped PID disappears");
     require(proc_listpids(PROC_PPID_ONLY, getpid(), &child, sizeof(child)) == 0,
             "reaped child disappears from libproc");
-    puts("process table covers fork, stop, exec, exit, and reap");
+    check_missing_arguments(waited);
+    check_installed_arguments();
+    puts("process table and live arguments cover fork, stop, exec, exit, and reap");
 }

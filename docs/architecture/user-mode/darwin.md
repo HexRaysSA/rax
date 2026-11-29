@@ -1695,6 +1695,18 @@ emulation decides. The metadata nodes (`sysctl.name`,
 `.next`, `.name2oid`, `.oidfmt`, `.oiddescr`) cover both, `next` merging
 the two walks. Writes are refused (`EPERM`) once the node is found.
 
+Numeric `KERN_PROCARGS` and `KERN_PROCARGS2` queries in a closed session
+can also name a live guest process in the same family. The process entry
+keeps a weak reference to the current address space, so the query sees
+writes to argument strings after fork or exec and cannot retain the
+target's mappings after exit. Copy-out follows the target's page size.
+Reading the string area requires the target's effective UID or guest root.
+Foreign queries omit the environment and Apple vectors of a restricted
+image. The closed runtime recognizes supplied restrictions and the
+executed code directory's restriction or platform marking. The ordinary
+unrestricted size probe returns the length without reading the target
+stack. Missing and zombie targets return `EINVAL`.
+
 For an embedded process, `kern.version` (`CTL_KERN`, `KERN_VERSION`,
 OID `[1, 4]`) reports the deterministic kernel identity already used by
 Mach `host_kernel_version`, with one terminating NUL. Both numeric and
