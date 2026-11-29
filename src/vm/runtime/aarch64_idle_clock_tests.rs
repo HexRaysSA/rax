@@ -182,6 +182,42 @@ fn paused_debugger_keeps_a_waiting_cluster_at_its_current_time() {
     resume_timer_sequence(&mut vm, 2);
 }
 
+#[cfg(feature = "debug")]
+#[test]
+fn debugger_can_resume_a_waiting_secondary_with_other_pes_stopped() {
+    use crate::debug::gdb::threads::parse_resume;
+
+    for (count, runnable_boot_cpu) in [(2, true), (4, false)] {
+        let mut vm = prepare(count, IDLE_CLOCK, false);
+        if runnable_boot_cpu {
+            vm.vcpus[0].wake();
+        }
+        let pcs: Vec<_> = vm.vcpus.iter().map(|cpu| cpu.current_pc()).collect();
+        let retired = vm.coordinator.retired;
+        assert_eq!(
+            vm.resume_debugger(&parse_resume("c:2").unwrap()).unwrap(),
+            Some(true)
+        );
+
+        let turn = vm.execute_turn().unwrap().unwrap();
+        assert_eq!(turn.cpu_index, 1);
+        assert!(matches!(turn.exit, VcpuExit::Hlt));
+        let deadline = FIRST_COMPARE + u64::from(count - 2) * 8;
+        let CpuState::Aarch64(state) = vm.vcpus[1].get_state().unwrap() else {
+            panic!("expected an AArch64 state");
+        };
+        assert_eq!(state.regs.x[0], deadline);
+        assert_eq!(state.regs.pc, pcs[1] + 12);
+        for (index, pc) in pcs.into_iter().enumerate().filter(|(index, _)| *index != 1) {
+            assert_eq!(vm.vcpus[index].current_pc(), pc);
+        }
+        let clock = vm.timing_context.checkpoint_state();
+        assert_eq!(clock.elapsed_nanos, deadline * PERIOD_NANOS + 1);
+        assert_eq!(clock.retired_units, retired + 3);
+        assert_eq!(clock.retired_units, vm.coordinator.retired);
+    }
+}
+
 #[test]
 fn idle_mode_rejects_unimplemented_architectures_and_native_backends_at_admission() {
     let vm = machine(1, &[WFI], IDLE_CLOCK);

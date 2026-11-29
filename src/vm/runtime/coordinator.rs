@@ -67,7 +67,7 @@ impl Vmm {
             }
             #[cfg(feature = "debug")]
             if !self.debugger_allows_cpu(index) {
-                return Ok(());
+                continue;
             }
             match self.vcpus[index].clock_idle()? {
                 ClockIdle::Runnable => return Ok(()),

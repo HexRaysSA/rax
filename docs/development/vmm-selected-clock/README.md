@@ -51,11 +51,17 @@ Clock-mode mismatch remains rejected before CPU, RAM or device publication.
 
 Pass `ClockMode::RetiredWithIdle` to the explicit software AArch64 constructor
 to let the coordinator advance the common counter during WFI. At each turn it
-services CPU power requests and polls timer outputs. Once every online PE is
-in WFI, with no pending wake interrupt and no debugger-excluded online PE, it
-advances to the earliest level change on an enabled, unmasked timer and polls all
-online PEs again. WFE and a pending synchronous exit leave instruction entry
-eligible at the current time. With no future timer output, elapsed time freezes.
+services CPU power requests and polls timer outputs. Once every online PE
+eligible for execution is in WFI with no pending wake interrupt, it advances to
+the earliest level change on an enabled, unmasked timer of those PEs and polls
+all online PEs again. WFE and a pending synchronous exit leave instruction entry
+eligible at the current time. With no future eligible timer output, elapsed time
+freezes.
+
+A GDB thread-specific resume can wake the selected PE by advancing the shared
+counter while the other PEs stay stopped. Their timer levels still follow the
+shared clock. When GDB stops every PE, the coordinator has no eligible timer
+deadline and idle time stays frozen.
 
 The platform counter runs at 62,500,000 Hz, so one counter tick spans 16 ns or
 48 quanta of one third of a nanosecond. For physical counter tick `p`, virtual
@@ -90,9 +96,10 @@ takes an interrupt or resumes at the following instruction. A pending
 machine-timer interrupt can wake WFI with global MIE clear when MTIE is set.
 Wall time and plain retirement time keep their existing WFI hint behavior.
 
-When every online hart is waiting, the coordinator advances to the earliest
-eligible ACLINT machine-timer deadline and polls the shared interrupt
-controllers again before selecting a hart. The 10,000,000 Hz counter advances
+When every online hart eligible for execution is waiting, the coordinator
+advances to the earliest ACLINT machine-timer deadline of those harts and polls
+the shared interrupt controllers again before selecting a hart. GDB uses the
+same eligibility rule as on AArch64. The 10,000,000 Hz counter advances
 one tick every 100 ns, exactly 300 retirement-clock quanta. For current base
 tick `t`, unsigned MTIME `m`, and MTIMECMP `c > m`, the first candidate is
 `300 * (t + c - m)` quanta since the start of the elapsed-clock epoch.

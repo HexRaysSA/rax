@@ -342,26 +342,11 @@ fn riscv_retirement_wrap_restarts_the_checkpoint_schedule_inside_a_turn() {
     assert_eq!(vm.vcpus[0].instruction_count(), 7);
 }
 
-#[test]
-fn idle_clock_file_preserves_riscv_wait_and_timer_wake_order() {
-    use crate::vm::snapshot::SnapshotBundle;
-    const BASE: u64 = 0x8000_8100;
-    let results = |vm: &Vmm, count| {
-        (0..count)
-            .map(|hart| {
-                u64::from_le(
-                    vm.guest_mem
-                        .memory()
-                        .read_obj(GuestAddress(BASE + 8 * hart))
-                        .unwrap(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
+fn idle_timer_program() -> Vec<u8> {
     // Each hart writes MTIMECMP = 8 + 2*hart, then executes WFI with MTIE
     // set and global MIE clear. After recording rdtime it masks MTIE and
     // waits again. Entering the final illegal instruction is a failure.
-    let code = [
+    [
         0xf1402573u32,
         0x08000293,
         0x30429073,
@@ -388,7 +373,26 @@ fn idle_clock_file_preserves_riscv_wait_and_timer_wake_order() {
     ]
     .into_iter()
     .flat_map(u32::to_le_bytes)
-    .collect::<Vec<_>>();
+    .collect()
+}
+
+#[test]
+fn idle_clock_file_preserves_riscv_wait_and_timer_wake_order() {
+    use crate::vm::snapshot::SnapshotBundle;
+    const BASE: u64 = 0x8000_8100;
+    let results = |vm: &Vmm, count| {
+        (0..count)
+            .map(|hart| {
+                u64::from_le(
+                    vm.guest_mem
+                        .memory()
+                        .read_obj(GuestAddress(BASE + 8 * hart))
+                        .unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let code = idle_timer_program();
     for count in [1u8, 2, 4] {
         let mut source = Fixture::with_code(count, code.clone(), ClockMode::RetiredWithIdle);
         let harts = u64::from(count);
@@ -448,6 +452,38 @@ fn idle_clock_file_preserves_riscv_wait_and_timer_wake_order() {
         }
         assert_eq!(restored.timing_context.checkpoint_state(), before);
     }
+}
+
+#[cfg(feature = "debug")]
+#[test]
+fn debugger_can_resume_a_waiting_secondary_hart_with_other_harts_stopped() {
+    use crate::debug::gdb::threads::parse_resume;
+
+    let mut fixture = Fixture::with_code(2, idle_timer_program(), ClockMode::RetiredWithIdle);
+    let vm = &mut fixture.vm;
+    for index in 0..2 {
+        let turn = vm.execute_turn().unwrap().unwrap();
+        assert_eq!(turn.cpu_index, index);
+        assert!(matches!(turn.exit, VcpuExit::Hlt));
+    }
+    let boot_pc = vm.vcpus[0].current_pc();
+    assert_eq!(
+        vm.resume_debugger(&parse_resume("c:2").unwrap()).unwrap(),
+        Some(true)
+    );
+
+    let turn = vm.execute_turn().unwrap().unwrap();
+    assert_eq!(turn.cpu_index, 1);
+    assert!(matches!(turn.exit, VcpuExit::Hlt));
+    assert_eq!(word(vm, 0x8000_8108), 10);
+    assert_eq!(word(vm, 0x8000_8100), 0);
+    assert_eq!(vm.vcpus[0].current_pc(), boot_pc);
+    assert!(platform(vm).signals(0).unwrap().unwrap().timer);
+    let clock = vm.timing_context.checkpoint_state();
+    assert_eq!(clock.elapsed_nanos, 1003);
+    assert_eq!(clock.subnanosecond_quanta, 2);
+    assert_eq!(clock.retired_units, 33);
+    assert_eq!(clock.retired_units, vm.coordinator.retired);
 }
 
 #[test]
