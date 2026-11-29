@@ -31,7 +31,6 @@ pub mod ptrace;
 pub mod region;
 #[cfg(target_os = "macos")]
 pub mod sem;
-#[cfg(unix)]
 pub mod shm;
 pub mod sig;
 #[cfg(target_os = "macos")]
@@ -213,9 +212,12 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
             nr::GETATTRLISTBULK if ctx.proc.vfs.is_closed() => {
                 return file::getattrlistbulk(ctx, i(0), a[1], a[2], a[3], a[4]);
             }
+            nr::SHM_OPEN => return shm::closed_open(ctx, a[0], u(1), u(2)),
+            nr::SHM_UNLINK => return shm::closed_unlink(ctx, a[0]),
             nr::FTRUNCATE | nr::FSYNC | nr::FSYNC_NOCANCEL | nr::FDATASYNC
                 if ctx.proc.fds.file(a[0] as i32).is_ok_and(|file| {
-                    matches!(&file.kind, FileKind::Embedded(object) if object.device_access().is_some() || object.workspace().is_some() || object.resource().is_some())
+                    matches!(&file.kind, FileKind::ClosedShm(_))
+                        || matches!(&file.kind, FileKind::Embedded(object) if object.device_access().is_some() || object.workspace().is_some() || object.resource().is_some())
                 }) =>
             {}
             _ if !crate::user::darwin::process::embedding::bsd_allowed(number) => {

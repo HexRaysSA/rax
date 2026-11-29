@@ -39,6 +39,7 @@ fn supports_guard(kind: &FileKind) -> bool {
     match kind {
         #[cfg(unix)]
         FileKind::Shm(_) | FileKind::Sem(_) => false,
+        FileKind::ClosedShm(_) => false,
         _ => true,
     }
 }

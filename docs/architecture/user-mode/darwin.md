@@ -1383,15 +1383,25 @@ protection, inheritance, user tag) in each VMA's personality flags
 cache from the host's cache files; slid mappings (slide info v2 and v5) are
 rebased page by page on first touch, as XNU's shared-region pager does.
 
-POSIX shared memory objects (`shm_open`, `shm_unlink`) are the host's, shared
-by name with every other process: the host checks names, flags, and
-permissions and fixes an object's size at its first `ftruncate`. Their
+With host services enabled, POSIX shared memory objects (`shm_open`,
+`shm_unlink`) live in the host IPC namespace. The host checks names, flags
+and permissions, and fixes an object's size at its first `ftruncate`. Their
 descriptors are close-on-exec, and whether undocumented `shm_open` flags are
 refused follows the guest program's SDK (26.4 or later refuses them), not the
 emulator's. A mapping must be shared and lie within the object's size
 (`EINVAL`), and may write only through a writable descriptor (`EPERM`); the
 host maps the object no further than its end, and each mapping's object has
 an identity of its own, since the host reports none for these objects.
+
+A closed process family has its own POSIX shared memory namespace. A child
+can reopen a parent's object after `fork` or `posix_spawn`. New descriptors
+are close-on-exec. Reads and writes use shared mappings. The first
+`ftruncate` fixes the page-rounded size, including a zero-sized object.
+`shm_unlink` removes the name immediately. Open descriptors and mappings
+retain the object independently, even after the name is reused. The closed
+namespace holds up to 1024 names and 256 MiB of allocated backing per family.
+The byte limit includes unlinked objects while any descriptor or mapping
+retains them. Guest names never enter the host IPC namespace.
 
 POSIX named semaphores (`sem_open`, `sem_close`, `sem_unlink`, `sem_wait`,
 `sem_trywait`, `sem_post`; `bsd/kern/posix_sem.c`) are the host's too,

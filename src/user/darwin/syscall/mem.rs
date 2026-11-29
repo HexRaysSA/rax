@@ -128,15 +128,20 @@ pub fn map_at(
     Ok(addr)
 }
 
+enum ShmSource<'a> {
+    Closed(&'a crate::user::darwin::syscall::bsd::shm::Object),
+    #[cfg(unix)]
+    Host(i32),
+}
+
 /// `pshm_mmap`: a shared mapping of a POSIX shared memory object (`EINVAL`
 /// unless shared, or for a range the object does not cover or an object
 /// not yet sized; `EPERM` to write through a read-only descriptor), with
 /// read and write as its maximum protection.
 #[allow(clippy::too_many_arguments)]
-#[cfg(unix)]
 fn mmap_shm(
     ctx: &mut Ctx<'_>,
-    shm: i32,
+    source: ShmSource<'_>,
     writable: bool,
     fixed: Option<u64>,
     addr: u64,
@@ -159,25 +164,39 @@ fn mmap_shm(
         }
         maxprot &= !vm::VM_PROT_WRITE;
     }
-    // The object's size, rounded to a page (pshm_length already is, to
-    // the host's; the object is mapped in the guest's pages).
-    let length = host_fstat(shm)?.st_size as u64;
     let page = ctx.proc.vm.page;
-    let shm_size = length.div_ceil(page) * page;
-    if length == 0 || size > shm_size || file_pos.checked_add(size).is_none_or(|e| e > shm_size) {
-        return Err(Errno::EINVAL);
-    }
-    // SAFETY: fcntl(F_DUPFD_CLOEXEC) on a live descriptor takes no pointers.
-    let dup = unsafe { libc::fcntl(shm, libc::F_DUPFD_CLOEXEC, 3) };
-    if dup < 0 {
-        return Err(Errno::last());
-    }
-    // SAFETY: `dup` is a new descriptor this process owns exclusively.
-    let owned = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(dup) };
+    let check_range = |length: u64| {
+        // XNU rounds the object's size in the current map's pages.
+        let shm_size = length.div_ceil(page) * page;
+        if length == 0 || file_pos.checked_add(size).is_none_or(|end| end > shm_size) {
+            return Err(Errno::EINVAL);
+        }
+        Ok(())
+    };
+    let object = match source {
+        ShmSource::Closed(object) => {
+            let backing = object.backing().ok_or(Errno::EINVAL)?;
+            check_range(backing.len())?;
+            backing
+        }
+        #[cfg(unix)]
+        ShmSource::Host(shm) => {
+            let length = host_fstat(shm)?.st_size as u64;
+            check_range(length)?;
+            // SAFETY: fcntl(F_DUPFD_CLOEXEC) on a live descriptor takes no pointers.
+            let dup = unsafe { libc::fcntl(shm, libc::F_DUPFD_CLOEXEC, 3) };
+            if dup < 0 {
+                return Err(Errno::last());
+            }
+            // SAFETY: `dup` is a new descriptor this process owns exclusively.
+            let owned = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(dup) };
+            Arc::new(SharedObject::fixed(owned, writable, length))
+        }
+    };
     let mapping = Mapping {
         perms: vm::perms(prot),
         backing: Backing::Shared {
-            object: Arc::new(SharedObject::fixed(owned, writable, length)),
+            object,
             offset: file_pos,
         },
         shared: true,
@@ -323,6 +342,21 @@ pub fn mmap(
             ctx, &file, object, fixed, addr, size, prot, flags, pos, inherit,
         );
     }
+    if let crate::user::darwin::fd::FileKind::ClosedShm(object) = &file.kind {
+        let writable = *file.flags.lock().unwrap() & O_ACCMODE != O_RDONLY;
+        return mmap_shm(
+            ctx,
+            ShmSource::Closed(object),
+            writable,
+            fixed,
+            addr,
+            size,
+            prot,
+            flags,
+            pos & !mask,
+            pos & mask,
+        );
+    }
     #[cfg(unix)]
     {
         if let crate::user::darwin::fd::FileKind::Shm(shm) = &file.kind {
@@ -331,7 +365,7 @@ pub fn mmap(
             let writable = *file.flags.lock().unwrap() & O_ACCMODE != O_RDONLY;
             return mmap_shm(
                 ctx,
-                shm,
+                ShmSource::Host(shm),
                 writable,
                 fixed,
                 addr,

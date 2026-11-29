@@ -45,6 +45,8 @@ pub enum FileKind {
     /// A POSIX shared memory object (`shm_open`), the host's.
     #[cfg(unix)]
     Shm(OwnedFd),
+    /// A POSIX shared memory object belonging to the closed process family.
+    ClosedShm(Arc<super::syscall::bsd::shm::Object>),
     /// A POSIX named semaphore (`sem_open`), the host's.
     #[cfg(unix)]
     Sem(OwnedFd),
@@ -97,7 +99,7 @@ impl OpenFile {
             FileKind::Host(fd) | FileKind::Socket(fd) | FileKind::Shm(fd) | FileKind::Sem(fd) => {
                 Some(fd.as_raw_fd())
             }
-            FileKind::Kqueue(_) | FileKind::Embedded(_) => None,
+            FileKind::Kqueue(_) | FileKind::Embedded(_) | FileKind::ClosedShm(_) => None,
         }
     }
 }

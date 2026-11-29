@@ -8,6 +8,7 @@ use super::{DarwinProcess, ExitStatus, Proc, RunStatus, usage::Usage, wait};
 use crate::user::darwin::abi::Errno;
 use crate::user::darwin::kevent::filters::deliver_vnode;
 use crate::user::darwin::signal::{self, frame::code};
+use crate::user::darwin::syscall::bsd::shm;
 use crate::user::darwin::syscall::mach::kmsg::PortWake;
 use crate::user::darwin::workspace_locks::Locks;
 
@@ -43,6 +44,7 @@ struct Registry {
     vnode_wakes: BTreeMap<(i32, u64), u32>,
     job_changes: Vec<JobChange>,
     workspace_locks: Locks,
+    shared_memory: shm::Namespace,
     bootstrap: crate::user::darwin::syscall::mach::bootstrap::Namespace,
 }
 
@@ -195,6 +197,7 @@ impl Member {
                 vnode_wakes: BTreeMap::new(),
                 job_changes: Vec::new(),
                 workspace_locks: Locks::default(),
+                shared_memory: shm::Namespace::default(),
                 bootstrap: Default::default(),
             })),
             pid: ROOT_PID,
@@ -205,6 +208,13 @@ impl Member {
 
     pub(in crate::user::darwin) fn workspace_locks<T>(&self, f: impl FnOnce(&mut Locks) -> T) -> T {
         f(&mut self.registry.lock().unwrap().workspace_locks)
+    }
+
+    pub(in crate::user::darwin) fn shared_memory<T>(
+        &self,
+        f: impl FnOnce(&mut shm::Namespace) -> T,
+    ) -> T {
+        f(&mut self.registry.lock().unwrap().shared_memory)
     }
 
     pub(in crate::user::darwin) fn bootstrap<T>(

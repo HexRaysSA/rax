@@ -244,9 +244,19 @@ impl SharedObject {
     /// taken for another object's, and is mapped no further than `len`
     /// rounded up to a host page.
     pub fn fixed(file: std::fs::File, writable: bool, len: u64) -> Self {
+        Self::fixed_keeping(file, writable, len, None)
+    }
+
+    /// Fixed-size backing that retains its allocation charge while mapped.
+    pub(crate) fn fixed_keeping(
+        file: std::fs::File,
+        writable: bool,
+        len: u64,
+        keep: Option<super::Keep>,
+    ) -> Self {
         SharedObject {
             identity: own_identity(),
-            store: Store::File(super::mapped_file::MappedFile::new(file)),
+            store: Store::File(super::mapped_file::MappedFile::keeping(file, keep)),
             writable,
             anonymous: false,
             sysv: None,

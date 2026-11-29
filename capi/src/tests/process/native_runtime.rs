@@ -2029,6 +2029,19 @@ fn installed_darwin_workspace_flock_matches_native_through_closed_c_abi() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires a locally built closed_darwin_posix_shared_memory.c fixture"]
+fn installed_darwin_posix_shared_memory_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_DARWIN_INSTALLED_POSIX_SHM")
+        .expect("absolute path to the dynamically linked Darwin shared memory fixture");
+    compare_installed_workspace_fixture(
+        &binary,
+        "closed_darwin_posix_shared_memory",
+        Some(b"Darwin POSIX shared memory passed\n"),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "requires a locally built closed_darwin_workspace_open_locks.c fixture"]
 fn installed_darwin_workspace_open_locks_match_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_DARWIN_INSTALLED_OPEN_LOCK_CONTROL")
