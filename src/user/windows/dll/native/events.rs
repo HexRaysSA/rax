@@ -14,7 +14,8 @@ use crate::user::windows::nt::status::*;
 use crate::user::windows::objects::{ObjId, Object};
 use crate::user::windows::security::event::{
     DACL_AUTO_INHERIT_REQ, DACL_AUTO_INHERITED, DACL_DEFAULTED, DACL_PRESENT, DACL_PROTECTED,
-    DESCRIPTOR_HEADER_SIZE, EventSecurity, SELF_RELATIVE,
+    DESCRIPTOR_HEADER_SIZE, EventSecurity, HIGH_INTEGRITY_SACL, SACL_PRESENT, SELF_RELATIVE,
+    TOKEN_MANDATORY_POLICY,
 };
 
 const QUERY_STATE: u32 = 1;
@@ -72,12 +73,13 @@ fn capture_security(c: &Ctx, attrs: &Attributes) -> Result<Option<EventSecurity>
         object_create::supported_attributes(c, attrs, "event")?;
         return Ok(None);
     }
-    capture_descriptor(c, attrs.security).map(Some)
+    capture_descriptor(c, attrs.security, false).map(Some)
 }
 
-fn capture_descriptor(c: &Ctx, address: u64) -> Result<EventSecurity, ApiErr> {
+fn capture_descriptor(c: &Ctx, address: u64, named: bool) -> Result<EventSecurity, ApiErr> {
     const SUPPORTED_CONTROL: u16 = SELF_RELATIVE
         | DACL_PRESENT
+        | SACL_PRESENT
         | DACL_DEFAULTED
         | DACL_PROTECTED
         | DACL_AUTO_INHERIT_REQ
@@ -96,32 +98,47 @@ fn capture_descriptor(c: &Ctx, address: u64) -> Result<EventSecurity, ApiErr> {
     if header[..2] != [1, 0] || control & DACL_PRESENT == 0 || control & !SUPPORTED_CONTROL != 0 {
         return Err(unsupported());
     }
-    let dacl_addr = if control & SELF_RELATIVE != 0 {
-        if header[4..16] != [0; 12] {
+    let (sacl_addr, dacl_addr) = if control & SELF_RELATIVE != 0 {
+        if header[4..12] != [0; 8] {
             return Err(unsupported());
         }
-        let offset = u32::from_le_bytes(header[16..20].try_into().unwrap());
-        if offset == 0 {
-            0
-        } else {
+        let address_for = |field: &[u8]| {
+            let offset = u32::from_le_bytes(field.try_into().unwrap());
+            if offset == 0 {
+                return Ok(0);
+            }
             if offset < DESCRIPTOR_HEADER_SIZE as u32 || offset % 4 != 0 {
                 return Err(unsupported());
             }
             address
                 .checked_add(u64::from(offset))
-                .ok_or_else(unsupported)?
-        }
+                .ok_or_else(unsupported)
+        };
+        (address_for(&header[12..16])?, address_for(&header[16..20])?)
     } else {
         let width = c.psize();
         end(address, 5 * width)?;
         let owner = address + width;
-        if c.read_ptr(owner)? != 0
-            || c.read_ptr(owner + width)? != 0
-            || c.read_ptr(owner + width * 2)? != 0
-        {
+        if c.read_ptr(owner)? != 0 || c.read_ptr(owner + width)? != 0 {
             return Err(unsupported());
         }
-        c.read_ptr(owner + width * 3)?
+        (
+            c.read_ptr(owner + width * 2)?,
+            c.read_ptr(owner + width * 3)?,
+        )
+    };
+    let high_integrity = match (control & SACL_PRESENT != 0, sacl_addr) {
+        (false, 0) => false,
+        (true, pointer) if named && pointer != 0 => {
+            end(pointer, HIGH_INTEGRITY_SACL.len() as u64)?;
+            let mut actual = [0; HIGH_INTEGRITY_SACL.len()];
+            c.mem().rd(pointer, &mut actual)?;
+            if actual != HIGH_INTEGRITY_SACL {
+                return Err(unsupported());
+            }
+            true
+        }
+        _ => return Err(unsupported()),
     };
     let acl = if dacl_addr == 0 {
         None
@@ -145,8 +162,13 @@ fn capture_descriptor(c: &Ctx, address: u64) -> Result<EventSecurity, ApiErr> {
         c.p.objects
             .primary_token_subject()
             .ok_or_else(unsupported)?;
-    EventSecurity::capture(&subject, acl.as_deref(), control & DACL_PROTECTED != 0)
-        .ok_or_else(unsupported)
+    EventSecurity::capture(
+        &subject,
+        acl.as_deref(),
+        control & DACL_PROTECTED != 0,
+        high_integrity,
+    )
+    .ok_or_else(unsupported)
 }
 
 fn create_object(

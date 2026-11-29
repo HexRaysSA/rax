@@ -1,5 +1,5 @@
 //! Captured boundary identities and admission for guest private namespaces.
-use crate::user::windows::security::{Subject, sid};
+use crate::user::windows::security::{Subject, integrity_rid, sid};
 
 pub(crate) const HEADER_BYTES: usize = 16;
 pub(crate) const MAX_BYTES: usize = 0x7fff;
@@ -84,7 +84,7 @@ impl Boundary {
                 }
                 3 if minimum_integrity.is_none() => {
                     let label = inline_sid(value).ok_or(CaptureError::Invalid)?;
-                    minimum_integrity = Some(integrity_level(label).ok_or(CaptureError::Invalid)?);
+                    minimum_integrity = Some(integrity_rid(label).ok_or(CaptureError::Invalid)?);
                 }
                 _ => return Err(invalid),
             }
@@ -118,15 +118,7 @@ impl Boundary {
         let Some(required) = self.minimum_integrity else {
             return Some(true);
         };
-        let mut labels = subject
-            .groups
-            .iter()
-            .filter(|group| group.attributes & 0x20 != 0);
-        let actual = integrity_level(&labels.next()?.sid)?;
-        if labels.next().is_some() {
-            return None;
-        }
-        Some(actual >= required)
+        Some(subject.integrity_level()? >= required)
     }
 }
 
@@ -134,11 +126,6 @@ fn inline_sid(value: &[u8]) -> Option<&[u8]> {
     let identifier = sid(value)?;
     let size = identifier.len();
     (value.len() == size || value.len() == (size + 7) & !7).then_some(identifier)
-}
-
-fn integrity_level(label: &[u8]) -> Option<u32> {
-    let (signature, rid) = label.split_at_checked(8)?;
-    (signature == [1, 1, 0, 0, 0, 0, 0, 16] && rid.len() == 4).then(|| word(rid))
 }
 
 #[derive(Debug)]

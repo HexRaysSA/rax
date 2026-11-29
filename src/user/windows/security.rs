@@ -49,11 +49,28 @@ impl Subject {
             })
     }
 
+    pub(crate) fn integrity_level(&self) -> Option<u32> {
+        let mut labels = self
+            .groups
+            .iter()
+            .filter(|group| group.attributes & 0x20 != 0);
+        let rid = integrity_rid(&labels.next()?.sid)?;
+        labels.next().is_none().then_some(rid)
+    }
+
     pub(crate) fn privilege(&self, luid: u64) -> bool {
         self.privileges
             .iter()
             .any(|privilege| privilege.luid == luid && privilege.attributes & 2 != 0)
     }
+}
+
+pub(crate) fn integrity_rid(label: &[u8]) -> Option<u32> {
+    let (signature, rid) = label.split_at_checked(8)?;
+    if signature != [1, 1, 0, 0, 0, 0, 0, 16] {
+        return None;
+    }
+    Some(u32::from_le_bytes(rid.try_into().ok()?))
 }
 
 pub(crate) fn sid(bytes: &[u8]) -> Option<&[u8]> {

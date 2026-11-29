@@ -25,6 +25,103 @@ fn named(p: &mut Proc, address: u64, root: u64, name: &str, flags: u32) {
 }
 
 #[test]
+fn named_high_integrity_event_checks_creation_and_filters_reopen_rights() {
+    use crate::user::windows::security::Group;
+    use crate::user::windows::security::event::HIGH_INTEGRITY_SACL;
+    use crate::user::windows::security::token::scalars::{CapturedScalar, Scalars};
+
+    let catalog = |rid: u32| {
+        let mut subject = super::security::subject();
+        let mut sid = vec![1, 1, 0, 0, 0, 0, 0, 16];
+        sid.extend_from_slice(&rid.to_le_bytes());
+        subject.groups.push(Group {
+            sid,
+            attributes: 0x60,
+        });
+        Catalog::selected(vec![], subject)
+            .unwrap()
+            .with_primary_token_scalars(
+                Scalars::selected([(27, CapturedScalar::Value(1))]).unwrap(),
+            )
+    };
+    let event = "\\BaseNamedObjects\\IntegrityEvent";
+    for arch in WinArch::ALL {
+        let (mut process, mut thread, out) = setup(arch);
+        let p = process.state_mut();
+        p.object_namespace = reparse_tests::sample(42);
+        let attributes = out + 256;
+        let descriptor = out + 512;
+        let result = out + 640;
+        let length = result + 64;
+        named(p, attributes, 0, event, 0x80);
+        let security_field = attributes + 4 * arch.ptr_size();
+        p.space
+            .wptr(security_field, arch.ptr_size(), descriptor)
+            .unwrap();
+        let mut bytes = [0; 48];
+        bytes[0] = 1;
+        bytes[2..4].copy_from_slice(&0x9014u16.to_le_bytes());
+        bytes[12] = 20;
+        bytes[20..].copy_from_slice(&HIGH_INTEGRITY_SACL);
+        p.space.wr(descriptor, &bytes).unwrap();
+
+        p.objects.select_wnf_catalog(catalog(0x2000));
+        let create = [out, 0x001f0003, attributes, 0, 0];
+        assert_eq!(
+            status(p, &mut thread, "NtCreateEvent", &create),
+            STATUS_PRIVILEGE_NOT_HELD,
+        );
+
+        p.objects.select_wnf_catalog(catalog(0x3000));
+        assert_eq!(
+            status(p, &mut thread, "NtCreateEvent", &create),
+            STATUS_SUCCESS
+        );
+        let creator = handle(p, out);
+        assert_eq!(
+            status(
+                p,
+                &mut thread,
+                "NtQuerySecurityObject",
+                &[creator, 0x10, result, 48, length]
+            ),
+            STATUS_SUCCESS,
+        );
+        bytes[2..4].copy_from_slice(&0x8810u16.to_le_bytes());
+        assert_eq!(p.space.bytes(result, 48).unwrap(), bytes);
+        assert_eq!(p.space.u32(length).unwrap(), 48);
+
+        p.objects.select_wnf_catalog(catalog(0x2000));
+        assert_eq!(
+            status(p, &mut thread, "NtCreateEvent", &create),
+            STATUS_ACCESS_DENIED
+        );
+        named(p, attributes, 0, event, 0);
+        for access in [
+            1,
+            2,
+            0x0002_0000,
+            0x0004_0000,
+            0x0008_0000,
+            0x0001_0000,
+            0x2000_0000,
+        ] {
+            assert_eq!(
+                status(p, &mut thread, "NtOpenEvent", &[out, access, attributes]),
+                STATUS_ACCESS_DENIED,
+            );
+        }
+        for access in [0x0010_0000, 0x0200_0000] {
+            assert_eq!(
+                status(p, &mut thread, "NtOpenEvent", &[out, access, attributes]),
+                STATUS_SUCCESS
+            );
+            assert_eq!(p.objects.access(handle(p, out)), Some(0x0010_0000));
+        }
+    }
+}
+
+#[test]
 fn native_create_event_reopens_the_global_object_and_preserves_its_state() {
     for arch in WinArch::ALL {
         let (mut process, mut thread, out) = setup(arch);

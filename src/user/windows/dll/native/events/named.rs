@@ -2,12 +2,12 @@
 use super::super::named_object::{self, Checked, Failure, attributes, status};
 use super::super::object_create::{self, Attributes};
 use super::super::query::probe_write;
-use super::{capture_descriptor, open};
+use super::{TOKEN_MANDATORY_POLICY, capture_descriptor, open};
 use crate::user::windows::arch::WinArch;
 use crate::user::windows::hle::{ApiResult, Ctx, Flow};
 use crate::user::windows::nt::status::*;
 use crate::user::windows::objects::Object;
-use crate::user::windows::security::event::EventSecurity;
+use crate::user::windows::security::{AccessError, event::EventSecurity};
 
 const OBJ_INHERIT: u32 = 2;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
@@ -73,7 +73,18 @@ fn publish(
     } else {
         let grant = object_create::desired_access(c, access, "event")?;
         let security = if attrs.security != 0 {
-            capture_descriptor(c, attrs.security)?
+            let security = capture_descriptor(c, attrs.security, true)?;
+            let subject = c.p.objects.primary_token_subject().ok_or_else(|| {
+                c.unsupported(
+                    "NT named event creation requires the selected guest security subject",
+                )
+            })?;
+            let policy = c.p.objects.primary_token_scalar(TOKEN_MANDATORY_POLICY);
+            match security.allows_creation(&subject, policy) {
+                Ok(()) => security,
+                Err(AccessError::Status(code)) => return status(code),
+                Err(AccessError::Unavailable(reason)) => return Err(c.unsupported(reason).into()),
+            }
         } else {
             c.p.objects
                 .primary_token_subject()

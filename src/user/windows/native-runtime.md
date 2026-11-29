@@ -4786,3 +4786,10 @@ token's default DACL on creation. The creator receives its mapped grant.
 Later opens check the assigned DACL, including `MAXIMUM_ALLOWED`, before
 publishing an independent handle. This path uses the guest token and guest
 events for all lookups, access checks, and waits.
+
+The named event descriptor also accepts the single high-integrity label
+with no-read-up and no-write-up used by the installed CLR. Under the
+captured no-write-up token policy, this label limits lower-integrity opens
+to synchronization rights that the DACL grants. Lower-integrity callers
+without relabel privilege cannot assign the high label on creation.
+`NtQuerySecurityObject` returns the label when requested.

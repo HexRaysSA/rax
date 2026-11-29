@@ -589,7 +589,11 @@ impl Objects {
                 .ok_or(super::security::AccessError::Unavailable(
                     "named event access requires the selected guest security subject",
                 ))
-                .and_then(|subject| security.open_grant(&subject, desired)),
+                .and_then(|subject| {
+                    let policy =
+                        self.primary_token_scalar(super::security::event::TOKEN_MANDATORY_POLICY);
+                    security.open_grant(&subject, policy, desired)
+                }),
         )
     }
 
