@@ -15,7 +15,7 @@ use state::{Blocker, Outcome, SetRef};
 const SEM_ALLOC: u16 = 0o1000;
 const IPC_NOWAIT: i16 = 0o4000;
 const SEM_UNDO: i16 = 0o10000;
-const STAT_BYTES: usize = 72;
+pub(super) const STAT_BYTES: usize = 72;
 const MAX_OPERATIONS: usize = 5;
 
 const GETNCNT: i32 = 3;
@@ -98,13 +98,13 @@ fn read_stat(ctx: &Ctx<'_>, argument: u64, set: &mut state::Set) -> Result<(), E
     Ok(())
 }
 
-fn write_stat(ctx: &Ctx<'_>, argument: u64, set: &state::Set, key: SetRef) -> Result<(), Errno> {
+fn encode_stat(set: &state::Set, generation: u16) -> [u8; STAT_BYTES] {
     let mut bytes = [0; STAT_BYTES];
-    bytes[..24].copy_from_slice(&set.permissions.encode(key.generation(), SEM_ALLOC));
+    bytes[..24].copy_from_slice(&set.permissions.encode(generation, SEM_ALLOC));
     bytes[28..30].copy_from_slice(&(set.semaphores.len() as u16).to_le_bytes());
     bytes[32..40].copy_from_slice(&set.operated_at.to_le_bytes());
     bytes[44..52].copy_from_slice(&set.changed_at.to_le_bytes());
-    ctx.write(argument, &bytes)
+    bytes
 }
 
 fn transfer_values(
@@ -146,7 +146,7 @@ fn control(ctx: &Ctx<'_>, namespace: &mut Namespace, who: Caller, args: &[u64; 8
         }
         IPC_STAT => {
             set.permissions.access(who, 0o400)?;
-            write_stat(ctx, argument, set, key)?;
+            ctx.write(argument, &encode_stat(set, key.generation()))?;
         }
         GETNCNT | GETPID | GETVAL | GETZCNT => {
             set.permissions.access(who, 0o400)?;

@@ -1465,6 +1465,14 @@ undo records. No background host semaphore worker or kernel semaphore set is
 created. The 16-bit ABI fields bound the number of addressable slots and
 the number of members in a set.
 
+The installed `ipcs` tool uses `kern.sysv.ipcs.msg`, `kern.sysv.ipcs.shm`
+and `kern.sysv.ipcs.sem`. In closed mode these Darwin LP64 sysctls report
+the guest family's configuration and enumerate its objects in slot order.
+Each successful iteration writes one record and returns the next cursor.
+A shared segment marked for removal remains visible until it is detached
+for the last time. Its former key and reserved pointer are zero. The
+inspection commands neither expose host IPC objects nor change IPC limits.
+
 `mach_vm_remap` and `mach_vm_remap_new` (and their `vm_remap` forms) map
 the task's own memory a second time (`syscall::mach::remap`, after
 `vm_map_remap` and `vm_map_remap_extract`). A shared remap maps the memory

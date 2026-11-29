@@ -13,6 +13,7 @@ use crate::user::mm::{AddressSpace, Backing, Mapping, SharedObject, anonymous_fi
 
 const SHM_RDONLY: i32 = 0o10000;
 const SHM_RND: i32 = 0o20000;
+const SHMSEG_REMOVED: u16 = 0x0400;
 const SHMSEG_ALLOCATED: u16 = 0x0800;
 const MAX_SEGMENTS: usize = 32;
 const MAX_ATTACHMENTS: usize = 8;
@@ -20,7 +21,7 @@ const MAX_SEGMENT_BYTES: u64 = 4 << 20;
 const MAX_PAGES: u64 = 1024;
 // The XNU IPC pool uses BSD btoc() even on a 16 KiB VM map.
 const ACCOUNTING_PAGE_BYTES: u64 = 4 << 10;
-const STAT_BYTES: usize = 76;
+pub(super) const STAT_BYTES: usize = 76;
 
 #[derive(Default)]
 struct Slot {
@@ -41,6 +42,26 @@ struct Segment {
     removed: bool,
 }
 
+impl Segment {
+    fn encode(&self, generation: u16) -> [u8; STAT_BYTES] {
+        let mut data = [0; STAT_BYTES];
+        let flags = SHMSEG_ALLOCATED | if self.removed { SHMSEG_REMOVED } else { 0 };
+        data[..24].copy_from_slice(&self.permissions.encode(generation, flags));
+        if self.removed {
+            // IPC_RMID hides the key while the segment still has attachments.
+            data[20..24].fill(0);
+        }
+        data[24..32].copy_from_slice(&self.bytes.to_le_bytes());
+        data[32..36].copy_from_slice(&self.last_pid.to_le_bytes());
+        data[36..40].copy_from_slice(&self.permissions.creator.pid.to_le_bytes());
+        data[40..42].copy_from_slice(&self.count.to_le_bytes());
+        data[44..52].copy_from_slice(&self.attached_at.to_le_bytes());
+        data[52..60].copy_from_slice(&self.detached_at.to_le_bytes());
+        data[60..68].copy_from_slice(&self.changed_at.to_le_bytes());
+        data
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Namespace {
     slots: [Slot; MAX_SEGMENTS],
@@ -49,6 +70,25 @@ pub(crate) struct Namespace {
 }
 
 impl Namespace {
+    pub(super) const IPCS_LIMITS: [u64; 5] = [
+        MAX_SEGMENT_BYTES,
+        1,
+        MAX_SEGMENTS as u64,
+        MAX_ATTACHMENTS as u64,
+        MAX_PAGES,
+    ];
+
+    pub(super) fn next_stat(&self, start: usize) -> Option<(usize, [u8; STAT_BYTES])> {
+        self.slots
+            .iter()
+            .enumerate()
+            .skip(start)
+            .find_map(|(index, slot)| {
+                let segment = slot.segment.as_ref()?;
+                Some((index, segment.encode(slot.generation)))
+            })
+    }
+
     fn index(id: i32) -> usize {
         (id as u16).into()
     }
@@ -306,20 +346,7 @@ fn control(
     match command {
         IPC_STAT => {
             segment.permissions.access(who, 0o400)?;
-            let mut data = [0; STAT_BYTES];
-            data[..24].copy_from_slice(
-                &segment
-                    .permissions
-                    .encode(Namespace::generation(id), SHMSEG_ALLOCATED),
-            );
-            data[24..32].copy_from_slice(&segment.bytes.to_le_bytes());
-            data[32..36].copy_from_slice(&segment.last_pid.to_le_bytes());
-            data[36..40].copy_from_slice(&segment.permissions.creator.pid.to_le_bytes());
-            data[40..42].copy_from_slice(&segment.count.to_le_bytes());
-            data[44..52].copy_from_slice(&segment.attached_at.to_le_bytes());
-            data[52..60].copy_from_slice(&segment.detached_at.to_le_bytes());
-            data[60..68].copy_from_slice(&segment.changed_at.to_le_bytes());
-            ctx.write(buffer, &data)?;
+            ctx.write(buffer, &segment.encode(Namespace::generation(id)))?;
         }
         IPC_SET => {
             segment.permissions.modify(who)?;

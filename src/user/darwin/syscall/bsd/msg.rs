@@ -14,7 +14,7 @@ use queue::{IPC_NOWAIT, Message};
 use super::sysv_ipc::{Caller, IPC_RMID, IPC_SET, IPC_STAT, timestamp};
 
 const MSG_NOERROR: i32 = 0o10000;
-const STAT_BYTES: usize = 116;
+pub(super) const STAT_BYTES: usize = 116;
 
 #[derive(Clone, Copy)]
 enum Operation {

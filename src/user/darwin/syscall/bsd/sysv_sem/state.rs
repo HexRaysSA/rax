@@ -10,6 +10,9 @@ const MAX_SEMAPHORES: usize = 87_381;
 // Both the ID's slot and semid_ds.sem_nsems have 16 bits.
 const MAX_SETS: usize = 1 << 16;
 const MAX_UNDO_ENTRIES: usize = 10;
+const SETS_INCREMENT: usize = 32;
+const SEMAPHORES_INCREMENT: usize = 64;
+const UNDO_INCREMENT: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Semaphore {
@@ -68,6 +71,8 @@ pub(crate) struct Namespace {
     free: BTreeSet<usize>,
     named: BTreeMap<i32, usize>,
     allocated: usize,
+    semaphore_capacity: usize,
+    undo_capacity: usize,
     undo: BTreeMap<i32, Adjustments>,
 }
 
@@ -83,6 +88,38 @@ pub(super) enum Outcome {
 }
 
 impl Namespace {
+    pub(in crate::user::darwin::syscall::bsd) fn ipcs_configuration(&self) -> [i32; 10] {
+        [
+            30, // Unused semaphore map entries.
+            self.slots
+                .len()
+                .max(SETS_INCREMENT)
+                .next_multiple_of(SETS_INCREMENT) as i32,
+            self.semaphore_capacity.max(SEMAPHORES_INCREMENT) as i32,
+            self.undo_capacity.max(UNDO_INCREMENT) as i32,
+            MAX_SEMAPHORES as i32,
+            super::MAX_OPERATIONS as i32,
+            MAX_UNDO_ENTRIES as i32,
+            32, // ABI size reported by XNU's seminfo.
+            32_767,
+            16_384,
+        ]
+    }
+
+    pub(in crate::user::darwin::syscall::bsd) fn next_stat(
+        &self,
+        start: usize,
+    ) -> Option<(usize, [u8; super::STAT_BYTES])> {
+        self.slots
+            .iter()
+            .enumerate()
+            .skip(start)
+            .find_map(|(index, slot)| {
+                let set = slot.set.as_ref()?;
+                Some((index, super::encode_stat(set, slot.generation())))
+            })
+    }
+
     fn id(&self, index: usize) -> i32 {
         (i32::from(self.slots[index].generation()) << 16) | index as i32
     }
@@ -166,6 +203,11 @@ impl Namespace {
             revision: 0,
         });
         self.allocated += count;
+        if self.allocated > self.semaphore_capacity.max(SEMAPHORES_INCREMENT) {
+            self.semaphore_capacity = ((self.allocated / SEMAPHORES_INCREMENT + 1)
+                * SEMAPHORES_INCREMENT)
+                .min(MAX_SEMAPHORES);
+        }
         if key != 0 {
             self.named.insert(key, index);
         }
@@ -254,6 +296,9 @@ impl Namespace {
                 self.undo.remove(&pid);
             } else {
                 self.undo.insert(pid, undo);
+                self.undo_capacity = self
+                    .undo_capacity
+                    .max(self.undo.len().next_multiple_of(UNDO_INCREMENT));
             }
         }
 
@@ -297,6 +342,25 @@ mod tests {
         gid: 1000,
         pid: 1000,
     };
+
+    #[test]
+    fn ipcs_capacity_grows_and_iteration_skips_removed_sets() {
+        let mut namespace = Namespace::default();
+        assert_eq!(&namespace.ipcs_configuration()[1..4], &[32, 64, 32]);
+
+        let ids = (0..33)
+            .map(|_| namespace.get(0, 2, 0o600, OWNER).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(&namespace.ipcs_configuration()[1..4], &[64, 128, 32]);
+        for id in &ids[..32] {
+            namespace.remove(namespace.lookup(*id).unwrap());
+        }
+        let (slot, data) = namespace.next_stat(0).unwrap();
+        assert_eq!(slot, 32);
+        assert_eq!(u16::from_le_bytes(data[28..30].try_into().unwrap()), 2);
+        assert!(namespace.next_stat(slot + 1).is_none());
+        assert_eq!(&namespace.ipcs_configuration()[1..4], &[64, 128, 32]);
+    }
 
     #[test]
     fn undo_capacity_failure_preserves_the_batch_and_previous_adjustments() {

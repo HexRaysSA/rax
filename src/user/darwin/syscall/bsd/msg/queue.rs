@@ -50,6 +50,25 @@ impl Queue {
         }
     }
 
+    fn encode(&self, generation: u16) -> [u8; super::STAT_BYTES] {
+        let mut data = [0; super::STAT_BYTES];
+        let flags = if self.senders.is_empty() {
+            0
+        } else {
+            MSG_LOCKED
+        };
+        data[..24].copy_from_slice(&self.permissions.encode(generation, flags));
+        data[32..40].copy_from_slice(&(self.bytes as u64).to_le_bytes());
+        data[40..48].copy_from_slice(&(self.messages.len() as u64).to_le_bytes());
+        data[48..56].copy_from_slice(&(self.capacity as u64).to_le_bytes());
+        data[56..60].copy_from_slice(&self.sent.0.to_le_bytes());
+        data[60..64].copy_from_slice(&self.received.0.to_le_bytes());
+        data[64..72].copy_from_slice(&self.sent.1.to_le_bytes());
+        data[76..84].copy_from_slice(&self.received.1.to_le_bytes());
+        data[88..96].copy_from_slice(&self.changed_at.to_le_bytes());
+        data
+    }
+
     fn select(&self, selector: i64) -> Option<usize> {
         self.messages.iter().position(|message| match selector {
             0 => true,
@@ -198,22 +217,30 @@ impl Namespace {
         let queue = self.queue(id)?;
         let perm = &queue.permissions;
         perm.access(who, 0o400)?;
-        let mut data = [0; super::STAT_BYTES];
-        let flags = if queue.senders.is_empty() {
-            0
-        } else {
-            MSG_LOCKED
-        };
-        data[..24].copy_from_slice(&perm.encode(Self::generation(id), flags));
-        data[32..40].copy_from_slice(&(queue.bytes as u64).to_le_bytes());
-        data[40..48].copy_from_slice(&(queue.messages.len() as u64).to_le_bytes());
-        data[48..56].copy_from_slice(&(queue.capacity as u64).to_le_bytes());
-        data[56..60].copy_from_slice(&queue.sent.0.to_le_bytes());
-        data[60..64].copy_from_slice(&queue.received.0.to_le_bytes());
-        data[64..72].copy_from_slice(&queue.sent.1.to_le_bytes());
-        data[76..84].copy_from_slice(&queue.received.1.to_le_bytes());
-        data[88..96].copy_from_slice(&queue.changed_at.to_le_bytes());
-        Ok(data)
+        Ok(queue.encode(Self::generation(id)))
+    }
+
+    pub(in crate::user::darwin::syscall::bsd) const IPCS_LIMITS: [i32; 6] = [
+        (MAX_SEGMENTS * SEGMENT_BYTES) as i32,
+        MAX_QUEUES as i32,
+        QUEUE_BYTES as i32,
+        MAX_MESSAGES as i32,
+        SEGMENT_BYTES as i32,
+        MAX_SEGMENTS as i32,
+    ];
+
+    pub(in crate::user::darwin::syscall::bsd) fn next_stat(
+        &self,
+        start: usize,
+    ) -> Option<(usize, [u8; super::STAT_BYTES])> {
+        self.slots
+            .iter()
+            .enumerate()
+            .skip(start)
+            .find_map(|(index, slot)| {
+                let queue = slot.queue.as_ref()?;
+                Some((index, queue.encode(slot.generation)))
+            })
     }
 
     pub(super) fn send_ready(

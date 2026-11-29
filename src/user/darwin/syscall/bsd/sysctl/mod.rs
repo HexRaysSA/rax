@@ -23,6 +23,7 @@
 mod arm64;
 mod host;
 mod intel;
+mod ipcs;
 mod kern_proc;
 mod machine;
 mod procargs;
@@ -255,16 +256,16 @@ fn root(ctx: &mut Ctx<'_>, oid: &[i32], req: &mut Req) -> Result<(), Errno> {
                 return meta_row(ctx, oid[1], row, req);
             }
             1 | 4 | 5 if !ctx.proc.config.host_services => {
-                if let Some(node) = system_overrides(ctx).find(|node| {
-                    args.starts_with(node.row.oid) && (oid[1] != 1 || args == node.row.oid)
+                if let Some(row) = system_rows(ctx).find(|row| {
+                    args == row.oid || (oid[1] != 1 && !row.is_node() && args.starts_with(row.oid))
                 }) {
                     if req.newptr != 0 {
                         return Err(Errno::EPERM);
                     }
-                    if node.row.oid != args {
+                    if row.oid != args {
                         return Err(Errno::EISDIR);
                     }
-                    return meta_row(ctx, oid[1], &node.row, req);
+                    return meta_row(ctx, oid[1], row, req);
                 }
             }
             _ => {}
@@ -310,6 +311,11 @@ fn emit(ctx: &mut Ctx<'_>, req: &mut Req, v: Value, name: &str) -> Result<(), Er
 fn system(ctx: &mut Ctx<'_>, oid: &[i32], req: &mut Req) -> Result<(), Errno> {
     if !ctx.proc.config.host_services && oid == [1, 14, 1, ctx.proc.pid] {
         return kern_proc::self_pid(ctx, req);
+    }
+    if !ctx.proc.config.host_services
+        && let Some(scope) = ipcs::lookup(oid)
+    {
+        return ipcs::handle(ctx, req, scope?);
     }
     // The calling process's arguments are in its own memory.
     if procargs::own(ctx, oid) {
@@ -435,9 +441,9 @@ fn oid_of_name(ctx: &Ctx<'_>, name: &str) -> Result<Vec<i32>, Errno> {
     };
     host_oid.or_else(|e| {
         let n = name.strip_suffix('.').unwrap_or(name);
-        system_overrides(ctx)
-            .find(|o| o.row.name == n)
-            .map(|o| o.row.oid.to_vec())
+        system_rows(ctx)
+            .find(|row| row.name == n)
+            .map(|row| row.oid.to_vec())
             .ok_or(e)
     })
 }
@@ -473,8 +479,9 @@ fn meta_next(ctx: &Ctx<'_>, args: &[i32], req: &mut Req) -> Result<(), Errno> {
 /// The operating system's leaf after `oid`, past the emulated subtrees.
 fn system_next(ctx: &Ctx<'_>, oid: &[i32]) -> Option<Vec<i32>> {
     if !ctx.proc.config.host_services || !host::AVAILABLE {
-        return system_overrides(ctx)
-            .map(|o| o.row.oid)
+        return system_rows(ctx)
+            .filter(|row| !row.is_node())
+            .map(|row| row.oid)
             .filter(|o| *o > oid)
             .min()
             .map(<[i32]>::to_vec);
@@ -561,6 +568,15 @@ fn system_overrides(ctx: &Ctx<'_>) -> impl Iterator<Item = &'static Override> + 
         .iter()
         .chain(closed.then_some(&CLOSED_HOSTNAME))
         .chain(installed.then_some(&NATIVE_OS_RELEASE))
+}
+
+fn system_rows(ctx: &Ctx<'_>) -> impl Iterator<Item = &'static tree::Row> + use<> {
+    system_overrides(ctx).map(|entry| &entry.row).chain(
+        (!ctx.proc.config.host_services)
+            .then(ipcs::rows)
+            .into_iter()
+            .flatten(),
+    )
 }
 
 // Apple's uname reads KERN_HOSTNAME even when a caller only needs the release.
@@ -743,6 +759,7 @@ mod tests {
             .iter()
             .map(|entry| &entry.row)
             .chain([&CLOSED_HOSTNAME.row, &NATIVE_OS_RELEASE.row])
+            .chain(ipcs::rows())
         {
             assert!(names.insert(row.name), "{}", row.name);
             assert!(oids.insert(row.oid), "{:?}", row.oid);

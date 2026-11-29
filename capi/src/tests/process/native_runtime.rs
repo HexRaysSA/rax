@@ -2102,6 +2102,19 @@ fn installed_darwin_sysv_sem_match_native_through_closed_c_abi() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires a locally built closed_darwin_ipcs.c fixture"]
+fn installed_darwin_ipcs_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_DARWIN_INSTALLED_IPCS")
+        .expect("absolute path to the dynamically linked Darwin IPC inspection fixture");
+    compare_installed_workspace_fixture(
+        &binary,
+        "closed_darwin_ipcs",
+        Some(b"Darwin System V IPC inspection passed\n"),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "requires a locally built closed_darwin_workspace_open_locks.c fixture"]
 fn installed_darwin_workspace_open_locks_match_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_DARWIN_INSTALLED_OPEN_LOCK_CONTROL")
