@@ -128,10 +128,14 @@ fn installed_darwin_process_table_matches_native_lifecycle() {
         .expect("absolute path to the SDK-linked closed_process_table fixture");
     let architecture = std::env::var("RAX_DARWIN_PROCESS_TABLE_ARCH")
         .expect("fixture architecture: aarch64 or x86_64");
+    let native_workspace = std::path::Path::new(&fixture)
+        .parent()
+        .expect("fixture's build directory");
     let native = std::process::Command::new(&fixture)
         .arg("rax-original")
         .env_clear()
         .env("RAX_PROCARGS_ENV", "visible-in-fork")
+        .env("RAX_PROCARGS_WORKSPACE", native_workspace)
         .output()
         .unwrap();
     assert!(
@@ -158,7 +162,10 @@ fn installed_darwin_process_table_matches_native_lifecycle() {
         "architecture": architecture,
         "guest_path": path,
         "arguments": ["rax-original"],
-        "environment": {"RAX_PROCARGS_ENV": "visible-in-fork"},
+        "environment": {
+            "RAX_PROCARGS_ENV": "visible-in-fork",
+            "RAX_PROCARGS_WORKSPACE": "/tmp",
+        },
         "native_runtime": true,
         "memory_bytes": 268435456,
     });

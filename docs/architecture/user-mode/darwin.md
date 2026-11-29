@@ -1715,6 +1715,14 @@ executed code directory's restriction or platform marking. The ordinary
 unrestricted size probe returns the length without reading the target
 stack. Missing and zombie targets return `EINVAL`.
 
+Installed libproc's `proc_pidpath` and `proc_pidpath_audittoken` resolve
+executables inside the closed process family. Each live process retains its
+loaded vnode across fork and replaces it on exec. A workspace executable
+follows renames and selected hard links, and querying it after the last link
+is removed returns `ENOENT`. The audit-token form also checks the process
+generation. The raw syscall copies the requested buffer size, including the
+path stored at the end by XNU's backwards pathname construction.
+
 For an embedded process, `kern.version` (`CTL_KERN`, `KERN_VERSION`,
 OID `[1, 4]`) reports the deterministic kernel identity already used by
 Mach `host_kernel_version`, with one terminating NUL. Both numeric and

@@ -69,6 +69,7 @@ pub(in crate::user) enum WorkspaceFlavor {
 struct Namespace {
     children: BTreeMap<u64, BTreeMap<String, Node>>,
     inode: u32,
+    link_order: u64,
 }
 
 pub(in crate::user) struct Capacity {
@@ -110,6 +111,7 @@ struct Placement {
     namespace: Weak<Mutex<Namespace>>,
     location: Mutex<LeafLocation>,
     budget: Arc<Mutex<Budget>>,
+    link_order: u64,
 }
 
 impl Placement {
@@ -128,6 +130,7 @@ impl Placement {
             namespace: Arc::downgrade(&workspace.namespace),
             location: Mutex::new(location),
             budget: workspace.budget.clone(),
+            link_order: 0,
         }
     }
 
@@ -296,6 +299,7 @@ struct RegularFile {
     metadata: Inode,
     contents: Mutex<Contents>,
     flavor: WorkspaceFlavor,
+    darwin_alias: Mutex<Weak<WorkspaceFile>>,
 }
 
 #[derive(Debug)]
@@ -560,6 +564,7 @@ impl Workspace {
         let namespace = Arc::new(Mutex::new(Namespace {
             children,
             inode: FIRST_INODE,
+            link_order: 0,
         }));
         let budget = Arc::new(Mutex::new(Budget::default()));
         let root = |ino, root_path, mode| {
@@ -640,6 +645,9 @@ impl Workspace {
         while let Some(name) = components.next() {
             let node = namespace.children[&parent].get(name);
             if components.peek().is_none() {
+                if let Some(Node::File(file)) = node {
+                    file.note_darwin_alias();
+                }
                 return Ok(node.cloned());
             }
             let Some(Node::Directory(directory)) = node else {
@@ -710,6 +718,7 @@ impl Workspace {
                 metadata: self.inode(ino, parent.device(), mode & 0o7777, owner),
                 contents: Mutex::new(Contents::empty(self.flavor)),
                 flavor: self.flavor,
+                darwin_alias: Mutex::default(),
             }),
             placement: Placement::new(self, parent, &name),
         });
@@ -747,6 +756,7 @@ impl Workspace {
                 metadata,
                 contents: Mutex::new(Contents::empty(self.flavor)),
                 flavor: self.flavor,
+                darwin_alias: Mutex::default(),
             }),
             placement: Placement::with_location(self, LeafLocation::Detached(display_path)),
         }))
@@ -779,6 +789,7 @@ impl Workspace {
                 metadata,
                 contents: Mutex::new(Contents::empty(self.flavor)),
                 flavor: self.flavor,
+                darwin_alias: Mutex::default(),
             }),
             placement: Placement::with_location(
                 self,
@@ -898,6 +909,7 @@ impl Workspace {
                     metadata,
                     contents: Mutex::new(Contents::Bytes(contents)),
                     flavor: self.flavor,
+                    darwin_alias: Mutex::default(),
                 }),
                 placement,
             })),
@@ -957,8 +969,12 @@ impl Workspace {
         if budget.nodes >= MAX_NODES {
             return Err(Error::NoSpace);
         }
+        if self.flavor == WorkspaceFlavor::Darwin {
+            namespace.link_order = namespace.link_order.checked_add(1).ok_or(Error::NoSpace)?;
+        }
         budget.nodes += 1;
-        let location = Placement::new(self, parent, &name);
+        let mut location = Placement::new(self, parent, &name);
+        location.link_order = namespace.link_order;
         let node = match source {
             Node::File(file) => Node::File(Arc::new(WorkspaceFile {
                 inode: file.inode.clone(),
@@ -1239,7 +1255,10 @@ impl Node {
                     .lock()
                     .expect("workspace directory location") = location;
             }
-            Self::File(file) => file.placement.relocate(location),
+            Self::File(file) => {
+                file.placement.relocate(location);
+                file.note_darwin_alias();
+            }
             Self::Symlink(link) => link.placement.relocate(location),
         }
     }
@@ -1256,6 +1275,54 @@ fn allocate_inode(namespace: &mut Namespace, budget: &mut Budget) -> Result<u64,
 }
 
 impl WorkspaceFile {
+    fn note_darwin_alias(self: &Arc<Self>) {
+        if self.inode.flavor == WorkspaceFlavor::Darwin {
+            *self.inode.darwin_alias.lock().unwrap() = Arc::downgrade(self);
+        }
+    }
+
+    /// Path of a live Darwin executable text vnode. A lookup or rename can
+    /// select another hard link. If that name was removed, use a surviving link.
+    pub(crate) fn executable_path(&self) -> Result<String, Error> {
+        let namespace = self.placement.namespace.upgrade().ok_or(Error::Io)?;
+        let namespace = namespace.lock().map_err(|_| Error::Io)?;
+        let preferred = self
+            .inode
+            .darwin_alias
+            .lock()
+            .map_err(|_| Error::Io)?
+            .upgrade();
+        if let Some(file) = preferred
+            && let LeafLocation::Linked(location) = &*file.placement.location.lock().unwrap()
+        {
+            return Ok(location.clone().path());
+        }
+        if self.link_count() == 0 {
+            return Err(Error::NotFound);
+        }
+        self.linked_aliases(&namespace)
+            .min_by_key(|alias| alias.placement.link_order)
+            .and_then(|alias| match &*alias.placement.location.lock().unwrap() {
+                LeafLocation::Linked(location) => Some(location.clone().path()),
+                _ => None,
+            })
+            .ok_or(Error::NotFound)
+    }
+
+    fn linked_aliases<'a>(
+        &'a self,
+        namespace: &'a Namespace,
+    ) -> impl Iterator<Item = &'a WorkspaceFile> + 'a {
+        namespace
+            .children
+            .values()
+            .flat_map(BTreeMap::values)
+            .filter_map(|node| match node {
+                Node::File(file) if Arc::ptr_eq(&file.inode, &self.inode) => Some(file.as_ref()),
+                _ => None,
+            })
+    }
+
     /// Current aliases and whether the final name has been unlinked. An
     /// unlinked opened alias produces no notice while other aliases survive.
     pub(in crate::user) fn notification_paths(&self) -> (Vec<String>, bool) {
@@ -1275,21 +1342,11 @@ impl WorkspaceFile {
             return (vec![location.clone().path()], false);
         }
         drop(placement);
-        let paths = namespace
-            .children
-            .values()
-            .flat_map(BTreeMap::values)
-            .filter_map(|node| {
-                let Node::File(file) = node else {
-                    return None;
-                };
-                if !Arc::ptr_eq(&file.inode, &self.inode) {
-                    return None;
-                }
-                match &*file.placement.location.lock().unwrap() {
-                    LeafLocation::Linked(location) => Some(location.clone().path()),
-                    _ => None,
-                }
+        let paths = self
+            .linked_aliases(&namespace)
+            .filter_map(|file| match &*file.placement.location.lock().unwrap() {
+                LeafLocation::Linked(location) => Some(location.clone().path()),
+                _ => None,
             })
             .collect();
         (paths, false)

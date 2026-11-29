@@ -11,9 +11,10 @@ use crate::user::darwin::signal::{self, frame::code};
 use crate::user::darwin::syscall::bsd::{msg, sem, shm, sysv_sem, sysv_shm};
 use crate::user::darwin::syscall::mach::fsevents;
 use crate::user::darwin::syscall::mach::kmsg::PortWake;
+use crate::user::darwin::vfs::ClosedVolume;
 use crate::user::darwin::workspace_locks::Locks;
 use crate::user::mm::WeakAddressSpace;
-use crate::user::supplied_fs::Entry;
+use crate::user::supplied_fs::{Entry, Kind, WorkspaceFile};
 
 pub(super) const ROOT_PID: i32 = 1000;
 const MAX_CHILDREN: usize = 32;
@@ -142,8 +143,51 @@ struct ProcessEntry {
     execed: bool,
     image: ProcessImage,
     arguments: ProcessArguments,
+    executable: Option<ProcessExecutable>,
     report: Option<Report>,
     job: Job,
+}
+
+/// The live executable's guest vnode and process generation.
+#[derive(Clone)]
+pub(crate) struct ProcessExecutable {
+    pub(crate) version: u32,
+    path: ExecutablePath,
+}
+
+#[derive(Clone)]
+enum ExecutablePath {
+    Immutable(Arc<str>),
+    Workspace(Arc<WorkspaceFile>),
+}
+
+impl ProcessExecutable {
+    fn from_proc(proc: &Proc) -> Option<Self> {
+        let image = &proc.program.image;
+        let path = if image.file_id.0 == ClosedVolume::Workspace.device() as u64 {
+            let (_, entry) = proc.vfs.lookup(image.vnode_path.as_bytes(), b"/").ok()?;
+            let Kind::Workspace(file) = entry.kind else {
+                return None;
+            };
+            if entry.ino != image.file_id.1 {
+                return None;
+            }
+            ExecutablePath::Workspace(file)
+        } else {
+            ExecutablePath::Immutable(Arc::from(image.vnode_path.as_str()))
+        };
+        Some(Self {
+            version: proc.audit[7],
+            path,
+        })
+    }
+
+    pub(crate) fn path(&self) -> Result<Arc<str>, Errno> {
+        match &self.path {
+            ExecutablePath::Immutable(path) => Ok(path.clone()),
+            ExecutablePath::Workspace(file) => Ok(Arc::from(file.executable_path()?)),
+        }
+    }
 }
 
 /// Layout and access metadata for the live initial stack. The process owns
@@ -219,13 +263,14 @@ pub(crate) enum ProcessState {
 }
 
 impl ProcessEntry {
-    fn new(proc: &Proc, identity: Identity) -> Self {
+    fn new(proc: &Proc, identity: Identity, executable: Option<ProcessExecutable>) -> Self {
         Self {
             parent: proc.ppid,
             identity,
             execed: proc.execed,
             image: ProcessImage::from_proc(proc),
             arguments: ProcessArguments::published(proc),
+            executable,
             report: None,
             job: Job::Running,
         }
@@ -381,7 +426,7 @@ impl Member {
         Self {
             registry: Arc::new(Mutex::new(Registry {
                 next_pid: ROOT_PID + 1,
-                root: ProcessEntry::new(proc, ROOT_IDENTITY),
+                root: ProcessEntry::new(proc, ROOT_IDENTITY, ProcessExecutable::from_proc(proc)),
                 children: BTreeMap::new(),
                 pending_signals: Vec::new(),
                 mach_wakes: Vec::new(),
@@ -494,12 +539,22 @@ impl Member {
     }
 
     pub(super) fn publish(&self, proc: &Proc) {
+        let executable = if proc.execed {
+            ProcessExecutable::from_proc(proc)
+        } else {
+            // Fork inherits the loaded vnode even if its original path disappeared.
+            self.process_executable(proc.ppid).ok().map(|mut image| {
+                image.version = proc.audit[7];
+                image
+            })
+        };
+        let entry = ProcessEntry::new(proc, self.initial, executable);
         let previous = self
             .registry
             .lock()
             .unwrap()
             .children
-            .insert(self.pid, ProcessEntry::new(proc, self.initial));
+            .insert(self.pid, entry);
         debug_assert!(previous.is_none());
     }
 
@@ -511,6 +566,16 @@ impl Member {
             registry.children.get(&pid)?
         };
         entry.report.is_none().then(|| entry.arguments.clone())
+    }
+
+    pub(crate) fn process_executable(&self, pid: i32) -> Result<ProcessExecutable, Errno> {
+        let registry = self.registry.lock().unwrap();
+        let entry = if pid == ROOT_PID {
+            &registry.root
+        } else {
+            registry.live_child(pid)?
+        };
+        entry.executable.clone().ok_or(Errno::ESRCH)
     }
 
     /// XNU walks live processes first and visits unreaped zombies last.
@@ -788,6 +853,7 @@ impl Member {
     }
 
     pub(super) fn mark_execed(&self, proc: &Proc) {
+        let executable = ProcessExecutable::from_proc(proc);
         let mut registry = self.registry.lock().unwrap();
         let entry = if self.pid == ROOT_PID {
             &mut registry.root
@@ -797,13 +863,16 @@ impl Member {
         entry.execed = true;
         entry.image = ProcessImage::from_proc(proc);
         entry.arguments = ProcessArguments::published(proc);
+        entry.executable = executable;
     }
 
     fn exit(&self, pid: i32, report: Option<Report>) {
         let mut registry = self.registry.lock().unwrap();
         registry.workspace_locks.exit(pid);
         if let Some(report) = report {
-            registry.children.get_mut(&pid).expect("live child").report = Some(report);
+            let child = registry.children.get_mut(&pid).expect("live child");
+            child.report = Some(report);
+            child.executable = None;
         } else {
             registry.children.remove(&pid);
         }

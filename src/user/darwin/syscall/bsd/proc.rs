@@ -5,6 +5,9 @@ use crate::user::darwin::arch::{Rv, SysResult};
 use crate::user::darwin::process::ExitStatus;
 use crate::user::darwin::syscall::Ctx;
 
+const COMPARE_IDVERSION: u32 = 1;
+const COMPARE_UNIQUEID: u32 = 2;
+
 /// `exit(rval)`: the process ends with the low 8 bits of `rval`
 /// (`exit1` records `W_EXITCODE(rval, 0)`).
 pub fn exit(ctx: &mut Ctx<'_>, rval: i32) -> SysResult {
@@ -17,9 +20,8 @@ pub fn exit(ctx: &mut Ctx<'_>, rval: i32) -> SysResult {
 pub(super) fn closed_info(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysResult {
     const LISTPIDS: i32 = 1;
     const PIDINFO: i32 = 2;
+    const PIDPATHINFO: i32 = 11;
     const UNIQIDENTIFIERINFO: i32 = 17;
-    const COMPARE_IDVERSION: u32 = 1;
-    const COMPARE_UNIQUEID: u32 = 2;
     const SIZE: usize = 56;
 
     let (flags, ext_id, buffer, size) = if extended {
@@ -28,8 +30,12 @@ pub(super) fn closed_info(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysRes
         (0, 0, a[4], a[5] as u32)
     };
     let call = a[0] as i32;
+    let pid = a[1] as i32;
+    let flavor = a[2] as i32;
+    let executable_path = call == PIDINFO && flavor == PIDPATHINFO;
     if call != LISTPIDS
-        && (call != PIDINFO || a[1] as i32 != ctx.proc.pid || a[2] as i32 != UNIQIDENTIFIERINFO)
+        && !executable_path
+        && (call != PIDINFO || pid != ctx.proc.pid || flavor != UNIQIDENTIFIERINFO)
     {
         return Err(Errno::EPERM);
     }
@@ -39,18 +45,15 @@ pub(super) fn closed_info(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysRes
     if call == LISTPIDS {
         return closed_listpids(ctx, a[1] as u32, a[2] as u32, buffer, size);
     }
+    if executable_path {
+        return closed_pidpath(ctx, pid, flags, ext_id, buffer, size as usize);
+    }
     // libdispatch asks for the caller's unique identifier during firehose init.
     if size < SIZE as u32 {
         return Err(Errno::ENOMEM);
     }
     let version = ctx.proc.audit[7];
-    // PID and generation identify the process within its private namespace.
-    let unique_id = (u64::from(version) << 32) | u64::from(ctx.proc.pid as u32);
-    if (flags & COMPARE_IDVERSION != 0 && ext_id != u64::from(version))
-        || (flags & COMPARE_UNIQUEID != 0 && ext_id != unique_id)
-    {
-        return Err(Errno::ESRCH);
-    }
+    let unique_id = check_process_id(pid, version, flags, ext_id)?;
     // XNU's proc_uniqidentifierinfo. The closed process has no visible parent.
     let mut info = [0; SIZE];
     info[..16].copy_from_slice(&ctx.proc.program.main.uuid.unwrap_or_default());
@@ -58,6 +61,46 @@ pub(super) fn closed_info(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysRes
     info[32..36].copy_from_slice(&version.to_le_bytes());
     ctx.write(buffer, &info)?;
     Ok(Rv::one(SIZE as u64))
+}
+
+fn check_process_id(pid: i32, version: u32, flags: u32, ext_id: u64) -> Result<u64, Errno> {
+    // PID and generation identify the process within its private namespace.
+    let unique_id = (u64::from(version) << 32) | u64::from(pid as u32);
+    if (flags & COMPARE_IDVERSION != 0 && ext_id != u64::from(version))
+        || (flags & COMPARE_UNIQUEID != 0 && ext_id != unique_id)
+    {
+        Err(Errno::ESRCH)
+    } else {
+        Ok(unique_id)
+    }
+}
+
+fn closed_pidpath(
+    ctx: &Ctx<'_>,
+    pid: i32,
+    flags: u32,
+    ext_id: u64,
+    buffer: u64,
+    size: usize,
+) -> SysResult {
+    if size < 1024 {
+        return Err(Errno::ENOMEM);
+    }
+    if size > 4096 {
+        return Err(Errno::EOVERFLOW);
+    }
+    let family = ctx.proc.family.as_ref().ok_or(Errno::ESRCH)?;
+    let executable = family.process_executable(pid)?;
+    check_process_id(pid, executable.version, flags, ext_id)?;
+    let path = executable.path()?;
+    let offset = size.checked_sub(path.len() + 1).ok_or(Errno::ENOSPC)?;
+    // XNU constructs the path backwards in a zeroed buffer, moves the C
+    // string to the front, then copies out the full requested capacity.
+    let mut output = vec![0; size];
+    output[offset..size - 1].copy_from_slice(path.as_bytes());
+    output.copy_within(offset.., 0);
+    ctx.write(buffer, &output)?;
+    Ok(Rv::one(0))
 }
 
 fn closed_listpids(ctx: &Ctx<'_>, selector: u32, value: u32, buffer: u64, size: u32) -> SysResult {
