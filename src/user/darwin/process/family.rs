@@ -40,7 +40,8 @@ const ROOT_IDENTITY: Identity = Identity {
 
 struct Registry {
     next_pid: i32,
-    children: BTreeMap<i32, Child>,
+    root: ProcessEntry,
+    children: BTreeMap<i32, ProcessEntry>,
     pending_signals: Vec<Delivery>,
     mach_wakes: Vec<(i32, PortWake)>,
     file_changes: Vec<FileChange>,
@@ -134,12 +135,84 @@ struct JobChange {
     origin: signal::Origin,
 }
 
-struct Child {
+struct ProcessEntry {
     parent: i32,
     identity: Identity,
     execed: bool,
+    image: ProcessImage,
     report: Option<Report>,
     job: Job,
+}
+
+/// Data that follows a process image and is still available on its zombie.
+#[derive(Clone, Copy)]
+pub(crate) struct ProcessImage {
+    pub(crate) command: [u8; 17],
+    pub(crate) stack_top: u64,
+    pub(crate) creds: (u32, u32, u32, u32),
+}
+
+impl ProcessImage {
+    pub(super) fn from_proc(proc: &Proc) -> Self {
+        let mut command = [0; 17];
+        let name = proc.image_name();
+        let len = name.len().min(command.len() - 1);
+        command[..len].copy_from_slice(&name[..len]);
+        Self {
+            command,
+            stack_top: proc.program.stack.top,
+            creds: proc.creds,
+        }
+    }
+}
+
+pub(crate) struct ProcessRecord {
+    pub(crate) pid: i32,
+    pub(crate) parent: i32,
+    pub(crate) identity: Identity,
+    pub(crate) execed: bool,
+    pub(crate) image: ProcessImage,
+    pub(crate) state: ProcessState,
+}
+
+pub(crate) enum ProcessState {
+    Running,
+    Stopped(signal::Signal),
+    Zombie(i32),
+}
+
+impl ProcessEntry {
+    fn new(parent: i32, identity: Identity, execed: bool, image: ProcessImage) -> Self {
+        Self {
+            parent,
+            identity,
+            execed,
+            image,
+            report: None,
+            job: Job::Running,
+        }
+    }
+
+    fn observe(&self, pid: i32, caller: &Proc) -> ProcessRecord {
+        let (parent, execed, image) = if pid == caller.pid {
+            (caller.ppid, caller.execed, ProcessImage::from_proc(caller))
+        } else {
+            (self.parent, self.execed, self.image)
+        };
+        let state = match (self.report, self.job) {
+            (Some(report), _) => ProcessState::Zombie(report.status),
+            (None, Job::Stopped { signal, .. }) => ProcessState::Stopped(signal),
+            _ => ProcessState::Running,
+        };
+        ProcessRecord {
+            pid,
+            parent,
+            identity: self.identity,
+            execed,
+            image,
+            state,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -168,7 +241,7 @@ impl Job {
 }
 
 impl Registry {
-    fn live_child(&self, pid: i32) -> Result<&Child, Errno> {
+    fn live_child(&self, pid: i32) -> Result<&ProcessEntry, Errno> {
         self.children
             .get(&pid)
             .filter(|child| child.report.is_none())
@@ -216,6 +289,10 @@ impl Registry {
     }
 
     fn record_job(&mut self, pid: i32, job: Job, origin: Option<signal::Origin>) {
+        if pid == ROOT_PID {
+            self.root.job = job;
+            return;
+        }
         let Some(child) = self.children.get_mut(&pid) else {
             return;
         };
@@ -262,10 +339,16 @@ pub(crate) struct Report {
 }
 
 impl Member {
-    pub(super) fn root() -> Self {
+    pub(super) fn root(proc: &Proc) -> Self {
         Self {
             registry: Arc::new(Mutex::new(Registry {
                 next_pid: ROOT_PID + 1,
+                root: ProcessEntry::new(
+                    proc.ppid,
+                    ROOT_IDENTITY,
+                    proc.execed,
+                    ProcessImage::from_proc(proc),
+                ),
                 children: BTreeMap::new(),
                 pending_signals: Vec::new(),
                 mach_wakes: Vec::new(),
@@ -377,18 +460,29 @@ impl Member {
         ))
     }
 
-    pub(crate) fn publish(&self, parent: i32, execed: bool) {
+    pub(super) fn publish(&self, parent: i32, execed: bool, image: ProcessImage) {
         let previous = self.registry.lock().unwrap().children.insert(
             self.pid,
-            Child {
-                parent,
-                identity: self.initial,
-                execed,
-                report: None,
-                job: Job::Running,
-            },
+            ProcessEntry::new(parent, self.initial, execed, image),
         );
         debug_assert!(previous.is_none());
+    }
+
+    /// XNU walks live processes first and visits unreaped zombies last.
+    pub(crate) fn process_table(&self, caller: &Proc) -> Vec<ProcessRecord> {
+        let registry = self.registry.lock().unwrap();
+        let entries = registry
+            .children
+            .iter()
+            .rev()
+            .map(|(&pid, entry)| (pid, entry))
+            .chain(std::iter::once((ROOT_PID, &registry.root)));
+        entries
+            .clone()
+            .filter(|(_, entry)| entry.report.is_none())
+            .chain(entries.filter(|(_, entry)| entry.report.is_some()))
+            .map(|(pid, entry)| entry.observe(pid, caller))
+            .collect()
     }
 
     pub(crate) fn report(
@@ -648,16 +742,15 @@ impl Member {
         Ok(self.pid)
     }
 
-    pub(super) fn mark_execed(&self) {
-        if self.pid != ROOT_PID {
-            self.registry
-                .lock()
-                .unwrap()
-                .children
-                .get_mut(&self.pid)
-                .expect("live child")
-                .execed = true;
-        }
+    pub(super) fn mark_execed(&self, proc: &Proc) {
+        let mut registry = self.registry.lock().unwrap();
+        let entry = if self.pid == ROOT_PID {
+            &mut registry.root
+        } else {
+            registry.children.get_mut(&self.pid).expect("live child")
+        };
+        entry.execed = true;
+        entry.image = ProcessImage::from_proc(proc);
     }
 
     fn exit(&self, pid: i32, report: Option<Report>) {

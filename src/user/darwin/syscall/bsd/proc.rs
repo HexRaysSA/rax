@@ -13,26 +13,33 @@ pub fn exit(ctx: &mut Ctx<'_>, rval: i32) -> SysResult {
     Err(Errno::EJUSTRETURN)
 }
 
-/// Return `PROC_PIDUNIQIDENTIFIERINFO` for the sole process in a closed guest.
-/// libdispatch queries this during firehose initialization.
-pub(super) fn closed_pidinfo(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysResult {
+/// Process queries backed by the closed guest's own namespace.
+pub(super) fn closed_info(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> SysResult {
+    const LISTPIDS: i32 = 1;
     const PIDINFO: i32 = 2;
     const UNIQIDENTIFIERINFO: i32 = 17;
     const COMPARE_IDVERSION: u32 = 1;
     const COMPARE_UNIQUEID: u32 = 2;
     const SIZE: usize = 56;
 
-    if a[0] as i32 != PIDINFO || a[1] as i32 != ctx.proc.pid || a[2] as i32 != UNIQIDENTIFIERINFO {
-        return Err(Errno::EPERM);
-    }
     let (flags, ext_id, buffer, size) = if extended {
         (a[3] as u32, a[4], a[6], a[7] as u32)
     } else {
         (0, 0, a[4], a[5] as u32)
     };
+    let call = a[0] as i32;
+    if call != LISTPIDS
+        && (call != PIDINFO || a[1] as i32 != ctx.proc.pid || a[2] as i32 != UNIQIDENTIFIERINFO)
+    {
+        return Err(Errno::EPERM);
+    }
     if flags & COMPARE_IDVERSION != 0 && flags & COMPARE_UNIQUEID != 0 {
         return Err(Errno::EINVAL);
     }
+    if call == LISTPIDS {
+        return closed_listpids(ctx, a[1] as u32, a[2] as u32, buffer, size);
+    }
+    // libdispatch asks for the caller's unique identifier during firehose init.
     if size < SIZE as u32 {
         return Err(Errno::ENOMEM);
     }
@@ -51,6 +58,48 @@ pub(super) fn closed_pidinfo(ctx: &Ctx<'_>, a: &[u64; 8], extended: bool) -> Sys
     info[32..36].copy_from_slice(&version.to_le_bytes());
     ctx.write(buffer, &info)?;
     Ok(Rv::one(SIZE as u64))
+}
+
+fn closed_listpids(ctx: &Ctx<'_>, selector: u32, value: u32, buffer: u64, size: u32) -> SysResult {
+    const ALL: u32 = 1;
+    const GROUP: u32 = 2;
+    const UID: u32 = 4;
+    const RUID: u32 = 5;
+    const PARENT: u32 = 6;
+    const PID_BYTES: usize = size_of::<i32>();
+    const SIZE_QUERY_SLACK: usize = 20;
+
+    let proc = &ctx.proc;
+    let family = proc.family.as_ref().ok_or(Errno::ESRCH)?;
+    let records = family.process_table(proc);
+    if buffer == 0 {
+        return Ok(Rv::one(
+            ((records.len() + SIZE_QUERY_SLACK) * PID_BYTES) as u64,
+        ));
+    }
+    let capacity = size as usize / PID_BYTES;
+    if capacity == 0 {
+        return Err(Errno::ENOMEM);
+    }
+    let bytes: Vec<_> = records
+        .iter()
+        .filter(|record| match selector {
+            ALL => true,
+            GROUP => record.identity.group == value as i32,
+            UID => record.image.creds.1 == value,
+            RUID => record.image.creds.0 == value,
+            PARENT => record.parent == value as i32,
+            // The closed namespace has neither a controlling terminal nor
+            // kernel-debug selection. Unknown selectors also give no results.
+            _ => false,
+        })
+        .take(capacity)
+        .flat_map(|record| record.pid.to_le_bytes())
+        .collect();
+    if !bytes.is_empty() {
+        ctx.write(buffer, &bytes)?;
+    }
+    Ok(Rv::one(bytes.len() as u64))
 }
 
 /// A host process-ID call's result (`getpgrp`, `getsid`, `setsid`, ...):
@@ -251,14 +300,6 @@ pub fn task_flavor_for_pid(
     };
     let _ = ctx.write_u32(t, name);
     result.map(|()| crate::user::darwin::arch::Rv::one(0))
-}
-
-/// The emulated process's image name (`p_comm`, `p_name`): the last
-/// component of the path it was executed by.
-pub(crate) fn image_name(ctx: &Ctx<'_>) -> Vec<u8> {
-    let path = ctx.proc.program.image.path.as_bytes();
-    let name = path.rsplit(|&c| c == b'/').next().unwrap_or(path);
-    name.to_vec()
 }
 
 #[cfg(test)]

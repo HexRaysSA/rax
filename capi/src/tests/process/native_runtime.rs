@@ -9,6 +9,10 @@ mod darwin_mixed_abi;
 #[path = "native_runtime/darwin_path_attributes.rs"]
 mod darwin_path_attributes;
 
+#[cfg(target_os = "macos")]
+#[path = "native_runtime/darwin_process_table.rs"]
+mod darwin_process_table;
+
 #[cfg(all(windows, target_pointer_width = "64"))]
 #[path = "native_runtime/token_duplicate.rs"]
 mod token_duplicate;

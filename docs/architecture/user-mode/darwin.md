@@ -20,6 +20,15 @@ session ID in the guest namespace. Its terminal address, mask, and session
 flags do not carry host data. The call copies at most the 48-byte Darwin
 record, with shorter calls receiving only the requested prefix.
 
+Closed `kern.proc` and `proc_listpids` queries enumerate the guest family's
+root, children, and unreaped zombies. The table follows group changes,
+stops, exec, exit, and reap. The BSD sysctl returns 648-byte LP64 records
+and accepts numeric selectors for all processes, PID, group, terminal,
+effective UID, and real UID. The named `kern.proc.all` route serves the
+same table. Libproc also selects by parent PID and returns whole 32-bit
+PIDs. Both interfaces use the guest namespace with its own credentials and
+no controlling terminal.
+
 Closed guests use the emulated process's `psynch` queues for private pthread
 mutexes, condition variables, and read-write locks. Requests for process-shared
 queues return `ENOTSUP`. The queues live in guest process state and are never

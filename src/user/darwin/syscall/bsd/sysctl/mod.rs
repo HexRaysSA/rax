@@ -309,8 +309,10 @@ fn emit(ctx: &mut Ctx<'_>, req: &mut Req, v: Value, name: &str) -> Result<(), Er
 /// A node of the operating system: one the emulation decides, or the
 /// host's.
 fn system(ctx: &mut Ctx<'_>, oid: &[i32], req: &mut Req) -> Result<(), Errno> {
-    if !ctx.proc.config.host_services && oid == [1, 14, 1, ctx.proc.pid] {
-        return kern_proc::self_pid(ctx, req);
+    if !ctx.proc.config.host_services
+        && let Some(result) = kern_proc::lookup(ctx, oid, req)
+    {
+        return result;
     }
     if !ctx.proc.config.host_services
         && let Some(scope) = ipcs::lookup(oid)
@@ -573,7 +575,7 @@ fn system_overrides(ctx: &Ctx<'_>) -> impl Iterator<Item = &'static Override> + 
 fn system_rows(ctx: &Ctx<'_>) -> impl Iterator<Item = &'static tree::Row> + use<> {
     system_overrides(ctx).map(|entry| &entry.row).chain(
         (!ctx.proc.config.host_services)
-            .then(ipcs::rows)
+            .then(|| ipcs::rows().chain(kern_proc::ROWS))
             .into_iter()
             .flatten(),
     )
@@ -649,9 +651,8 @@ static OVERRIDES: &[Override] = &[
     ),
     // p_name: the image's name, at most 2 * MAXCOMLEN bytes.
     Override::new("kern.procname", &[1, 62], 0xd0e0_0003, "A", "", |c| {
-        let mut n = crate::user::darwin::syscall::bsd::proc::image_name(c);
-        n.truncate(32);
-        Value::Truncated(n)
+        let name = c.proc.image_name();
+        Value::Truncated(name[..name.len().min(32)].to_vec())
     }),
     Override::new("kern.usrstack64", &[1, 59], 0x80e0_0004, "Q", "", |c| {
         Value::io_quad(c.proc.program.stack.top)

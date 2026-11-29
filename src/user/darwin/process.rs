@@ -542,9 +542,16 @@ pub struct Proc {
 }
 
 impl Proc {
+    /// The final pathname component the image was executed by.
+    pub(crate) fn image_name(&self) -> &[u8] {
+        let path = self.program.image.path.as_bytes();
+        path.rsplit(|&c| c == b'/').next().unwrap_or(path)
+    }
+
     pub(crate) fn enqueue_child(&mut self, mut child: Proc, suspend: bool) {
+        let image = family::ProcessImage::from_proc(&child);
         let member = child.family.as_mut().expect("closed child");
-        member.publish(child.ppid, child.execed);
+        member.publish(child.ppid, child.execed, image);
         if suspend {
             member.suspend_startup();
         }
@@ -1034,7 +1041,7 @@ impl DarwinProcess {
         let old = std::mem::replace(&mut self.proc, swap.proc);
         drop(old);
         if let Some(member) = &self.proc.family {
-            member.mark_execed();
+            member.mark_execed(&self.proc);
         }
         self.last = 0;
         #[cfg(unix)]
@@ -1559,7 +1566,6 @@ pub(crate) fn start(
                 .inherited
                 .as_ref()
                 .map_or_else(signal::SigActs::default, signal::SigActs::inherited);
-            let family = (!config.host_services).then(family::Member::root);
             let mut proc = Proc {
                 abi,
                 space,
@@ -1602,7 +1608,7 @@ pub(crate) fn start(
                 kq: Default::default(),
                 wq: Default::default(),
                 children: Default::default(),
-                family,
+                family: None,
                 sysv_attachments: Default::default(),
                 spawned: Vec::new(),
                 hidden: Default::default(),
@@ -1620,8 +1626,11 @@ pub(crate) fn start(
                 codesign: None,
             };
             super::bridge::start(&mut proc.bridge, &mut proc.task);
-            if !proc.config.host_services && proc.config.native_kernel_info.is_some() {
-                syscall::mach::bootstrap::install(&mut proc.task);
+            if !proc.config.host_services {
+                proc.family = Some(family::Member::root(&proc));
+                if proc.config.native_kernel_info.is_some() {
+                    syscall::mach::bootstrap::install(&mut proc.task);
+                }
             }
             proc
         }

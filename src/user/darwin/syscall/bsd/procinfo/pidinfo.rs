@@ -5,7 +5,6 @@ use crate::user::darwin::abi::{DarwinAbi, Errno};
 use crate::user::darwin::arch::{Rv, SysResult};
 use crate::user::darwin::process::Thread;
 use crate::user::darwin::syscall::Ctx;
-use crate::user::darwin::syscall::bsd::proc::image_name;
 use crate::user::darwin::vm::VmFlags;
 use crate::user::mm::{Backing, Vma};
 
@@ -432,11 +431,11 @@ fn bsdinfo(ctx: &Ctx<'_>) -> Result<Out, Errno> {
         };
     let signal =
         super::super::ptrace::known_signal_status(&ctx.proc.tracing, ctx.proc.pid, ctx.proc.pid);
-    let name = image_name(ctx);
+    let name = ctx.proc.image_name();
     o.u32(0, flags)
         .u32(8, signal.map_or(0, |(_, status)| status as u32))
-        .str(48, 16, &name)
-        .str(64, 32, &name)
+        .str(48, 16, name)
+        .str(64, 32, name)
         .u32(96, fd_nfiles(ctx));
     if signal.is_some_and(|(stopped, _)| stopped) {
         o.u32(4, 4);
