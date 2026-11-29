@@ -479,6 +479,18 @@ with seeded RFLAGS. The signed Intel macOS guest cross-built for the 32-case
 | Device completion preserves RFLAGS and advances RIP once. | Seed RFLAGS, check the exact device read size and result, and stop at the following HLT. | High |
 | The recorded count and read width survive a vCPU owner change. | Replace both owners before replying and compare with direct completion. | High |
 
+Hosted run 46219618122 passed all 32 cases at `217f3bf7ddf21831c5103c50f44bdaf66e1a135a` through
+Hypervisor.framework on virtualized Intel macOS. It completed 16 direct
+reads and 16 pending reads restored onto fresh VM and vCPU owners. The
+x86-64 process ran without translation. All 32 result rows matched the
+expected case matrix. Both archive digests, strict executable signature,
+hypervisor entitlement, 5,001 engine files, and
+36 consumer and runner files matched the pinned
+inputs. The observation stream SHA-256 is
+`445932d71b5f8e0fa052e702cda6f4cfd97073e8e0de6dcd5a24b1850692fe84`.
+Bare-metal Intel macOS validation remains open.
+[Hosted Intel HVF BMI2 profile](https://github.com/HexRaysSA/rax/actions/runs/46219618122)
+
 ### MULX device reads
 
 The Intel HVF path completes a 32- or 64-bit memory MULX with one 4 B or 8 B

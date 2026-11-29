@@ -201416,10 +201416,12 @@
         "C-HVF",
         "C-STATE"
       ],
-      "status": "locally_qualified_hosted_execution_pending",
-      "scope": "Intel HVF completes and restores single device reads for SHLX, SHRX, SARX and RORX. The MMIO suite passed 208 tests and the direct x86 suite passed 28,561. Independent Rosetta RAM execution matched 32,768 cases. The signed 32-case nested Intel consumer cross-built. Hosted guest execution remains open.",
+      "status": "hosted_nested_intel_qualified_full_findings_open",
+      "scope": "Intel HVF completes and restores single device reads for SHLX, SHRX, SARX and RORX. The MMIO suite passed 208 tests and the direct x86 suite passed 28,561. Independent Rosetta RAM execution matched 32,768 cases. The signed 32-case nested Intel consumer cross-built. The signed guest passed 16 direct and 16 fresh-owner cases through Hypervisor.framework in an untranslated x86-64 process on virtualized Intel macOS. Both artifact digests, the hypervisor entitlement, and the pinned source hashes matched. Bare-metal Intel macOS validation remains open.",
       "qualification": "docs/development/hvf-mmio-alu-read.md#bmi2-shift-and-rotate-device-reads",
-      "full_goal_complete": false
+      "full_goal_complete": false,
+      "hosted_run": "https://github.com/HexRaysSA/rax/actions/runs/46219618122",
+      "hosted_commit": "217f3bf7ddf21831c5103c50f44bdaf66e1a135a"
     },
     {
       "id": "hvf-mmio-mulx-2026-11-29",
