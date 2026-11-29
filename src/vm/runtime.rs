@@ -945,8 +945,9 @@ impl Vmm {
         self.pc_devices.as_ref().is_some_and(|pc| pc.powered_off())
     }
 
-    fn validate_base_snapshot_io(&self) -> Result<()> {
+    fn validate_base_snapshot_frontier(&self) -> Result<()> {
         for cpu in &self.vcpus {
+            cpu.validate_legacy_checkpoint_frontier()?;
             if cpu.pending_software_port_io()?.is_some() {
                 return Err(Error::InvalidConfig(
                     "pending software x86 port I/O requires a complete checkpoint".into(),
@@ -1009,7 +1010,7 @@ impl Vmm {
         }
         self.validate_legacy_ipi_frontier()?;
         self.validate_base_snapshot_clock()?;
-        self.validate_base_snapshot_io()?;
+        self.validate_base_snapshot_frontier()?;
         #[cfg(feature = "debug")]
         self.debugger.ready()?;
         let _timing = self.timing_context.enter();

@@ -23,6 +23,64 @@ fn s5l_peer_sev_resumes_a_saved_wfe_once() {
     }
 }
 
+#[test]
+fn legacy_checkpoint_rejects_aarch32_wait_and_event_latch() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config(1);
+    config.aarch32_isa = Aarch32Isa::V7AVirt;
+    let mut vm = Vmm::new_resume(config).unwrap();
+    let base = vm.take_snapshot(0).unwrap();
+    let projected = SnapshotBundle::new(base)
+        .with_cpus(vm.capture_cpu_states().unwrap())
+        .unwrap();
+    let marker = GuestAddress(0x2000); // Inside the legacy RAM prefix.
+
+    for instructions in [[WFE, WFI], [SEV, WFI]] {
+        vm.restore_snapshot(projected.base()).unwrap();
+        for (index, word) in instructions.into_iter().enumerate() {
+            vm.guest_mem
+                .memory()
+                .write_obj(word, GuestAddress(CODE + 4 * index as u64))
+                .unwrap();
+        }
+        vm.guest_mem.memory().write_obj(0xa5u8, marker).unwrap();
+        vm.vcpus[0].set_current_pc(CODE).unwrap();
+        assert!(matches!(
+            vm.execute_turn().unwrap().unwrap().exit,
+            VcpuExit::Hlt
+        ));
+        let frontier = vm.coordinator.clone();
+        let before = vm.vcpus[0].capture_backend_context().unwrap();
+        for error in [
+            vm.take_snapshot(frontier.retired)
+                .err()
+                .expect("legacy capture must reject the event frontier"),
+            vm.restore_snapshot(projected.base()).unwrap_err(),
+            vm.restore_snapshot_bundle(&projected).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("AArch32 event state"), "{error}");
+        }
+        assert_eq!(vm.coordinator, frontier);
+        assert_eq!(vm.vcpus[0].capture_backend_context().unwrap(), before);
+        assert_eq!(vm.guest_mem.memory().read_obj::<u8>(marker).unwrap(), 0xa5);
+
+        let complete = vm.take_snapshot_bundle(frontier.retired).unwrap();
+        vm.restore_snapshot_bundle(&complete).unwrap();
+        assert_eq!(vm.vcpus[0].capture_backend_context().unwrap(), before);
+        vm.vcpus[0].wake();
+        if instructions[0] == SEV {
+            vm.vcpus[0].set_current_pc(CODE).unwrap();
+            vm.guest_mem
+                .memory()
+                .write_obj(WFE, GuestAddress(CODE))
+                .unwrap();
+            assert!(vm.vcpus[0].step_insn().unwrap().is_none());
+        }
+    }
+    vm.restore_snapshot_bundle(&projected).unwrap();
+    assert_eq!(vm.guest_mem.memory().read_obj::<u8>(marker).unwrap(), 0);
+}
+
 fn check_peer_events(base: u64) {
     let fixture = Fixture::new();
     let mut config = fixture.config(2);

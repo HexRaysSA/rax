@@ -882,6 +882,10 @@ impl VCpu for Armv6Vcpu {
         Some(crate::vm::snapshot::S3C64XX_CONTEXT)
     }
 
+    fn validate_legacy_checkpoint_frontier(&self) -> Result<()> {
+        self.cpu.validate_legacy_event_checkpoint(self.id)
+    }
+
     fn supports_stepping(&self) -> bool {
         true
     }

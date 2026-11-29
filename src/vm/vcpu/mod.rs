@@ -896,6 +896,12 @@ pub trait VCpu: Send {
         ))
     }
 
+    /// Validate the live execution boundary for a legacy CPU projection.
+    #[doc(hidden)]
+    fn validate_legacy_checkpoint_frontier(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Admit backend-owned state against the declared machine before any live
     /// restore changes. Standalone context import has no machine envelope.
     fn validate_checkpoint_for_machine(
@@ -905,6 +911,9 @@ pub trait VCpu: Send {
         emulator: &crate::vm::snapshot::EmulatorState,
         context: Option<&crate::vm::snapshot::BackendContext>,
     ) -> Result<()> {
+        if context.is_none() {
+            self.validate_legacy_checkpoint_frontier()?;
+        }
         self.validate_checkpoint_context(state, emulator, context)
     }
 

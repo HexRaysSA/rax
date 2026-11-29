@@ -663,7 +663,7 @@ impl Vmm {
     /// Full SMP/private/platform/PCI closure remains separate.
     pub fn restore_snapshot(&mut self, snapshot: &Snapshot) -> Result<()> {
         self.validate_base_snapshot_clock()?;
-        self.validate_base_snapshot_io()?;
+        self.validate_base_snapshot_frontier()?;
         self.validate_legacy_ipi_frontier()?;
         #[cfg(feature = "debug")]
         self.debugger.ready()?;

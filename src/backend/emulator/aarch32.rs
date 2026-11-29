@@ -532,6 +532,10 @@ impl VCpu for Aarch32Vcpu {
         Some(crate::vm::snapshot::AARCH32_CONTEXT)
     }
 
+    fn validate_legacy_checkpoint_frontier(&self) -> Result<()> {
+        self.cpu.validate_legacy_event_checkpoint(self.id)
+    }
+
     fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
         self.backend_context(self.bridge.exclusive.get())
     }

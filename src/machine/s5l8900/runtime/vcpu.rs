@@ -24,6 +24,11 @@ impl VCpu for S5L8900Vcpu {
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
         Some(crate::vm::snapshot::S5L8900_CONTEXT)
     }
+
+    fn validate_legacy_checkpoint_frontier(&self) -> Result<()> {
+        self.cpu.validate_legacy_event_checkpoint(self.id)
+    }
+
     fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
         Ok(Some(self.capture_parts(None, None)?.0))
     }

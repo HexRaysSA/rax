@@ -2,6 +2,7 @@
 
 use super::cpu::Armv7Cpu;
 use crate::config::Aarch32Isa;
+use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -74,6 +75,15 @@ impl Armv7Cpu {
 
     pub(crate) fn event_state_is_valid(&self) -> bool {
         !self.events.waiting || self.is_halted
+    }
+
+    pub(crate) fn validate_legacy_event_checkpoint(&self, id: u32) -> Result<()> {
+        if self.event_state() != EventState::default() {
+            return Err(Error::InvalidConfig(format!(
+                "AArch32 event state on vCPU {id} requires a complete checkpoint"
+            )));
+        }
+        Ok(())
     }
 
     /// Retain the live destination's slot without changing its value.

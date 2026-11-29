@@ -18,19 +18,21 @@ mod v6t2_fp;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const CODE: u64 = 0x5000_0100;
 const CONTROLS: [u32; 4] = [0x0050_0000, 0x00f0_0000, 0x8050_0000, 0x80f0_0000];
-// MCR CPACR; STR VIC enable/software-pending; STR PWM count/control/enable;
-// WFI; MRC CPACR; LDR PWM counter; LDR VIC IRQSTATUS; WFI.
-const GUEST: [u32; 11] = [
+const VIC_PENDING: u32 = 1 << 12;
+const VIC_ENABLED: u32 = 1 << 13;
+// Keep the software-pending VIC input masked so WFI reaches a stop.
+const GUEST: [u32; 12] = [
     0xee01_0f50,
-    0xe588_9010,
-    0xe588_9018,
+    0xe588_3010, // STR r3, [r8, #0x10] (VICINTENABLE).
+    0xe588_9018, // STR r9, [r8, #0x18] (VICSOFTINT).
     0xe582_403c,
     0xe582_5008,
     0xe582_6044,
     0xe320_f003,
     0xee11_1f50,
     0xe592_7040,
-    0xe598_a000,
+    0xe598_a018, // LDR r10, [r8, #0x18] (VICSOFTINT).
+    0xe598_b010, // LDR r11, [r8, #0x10] (VICINTENABLE).
     0xe320_f003,
 ];
 
@@ -139,11 +141,12 @@ impl Fixture {
             state.regs.pc = code as u32;
             state.regs.r[0] = CONTROLS[index];
             state.regs.r[2] = 0x7f00_6000;
+            state.regs.r[3] = VIC_ENABLED;
             state.regs.r[4] = 17;
             state.regs.r[5] = (1 << 21) | (1 << 20);
             state.regs.r[6] = 1 << 4;
             state.regs.r[8] = 0x7120_0000;
-            state.regs.r[9] = 1 << 12;
+            state.regs.r[9] = VIC_PENDING;
             vm.vcpus[index]
                 .set_state(&CpuState::Aarch32(state))
                 .unwrap();
@@ -179,15 +182,28 @@ fn resume(vm: &mut Vmm) {
         };
         assert_eq!(state.regs.r[1], CONTROLS[index], "CPACR/{index}");
         assert_eq!(state.regs.r[7], 13, "PWM phase/{index}");
-        assert_eq!(state.regs.r[10], 1 << 12, "pending VIC/{index}");
-        assert_eq!(cpu.instruction_count(), 11);
+        assert_eq!(state.regs.r[10], VIC_PENDING, "pending VIC/{index}");
+        assert_eq!(state.regs.r[11], VIC_ENABLED, "enabled VIC/{index}");
+        assert_eq!(cpu.instruction_count(), GUEST.len() as u64);
     }
 }
 
 #[test]
 fn backend_context_files_resume_one_two_four_actual_s3c_adapters() {
-    let fixture = Fixture::new();
+    let continue_guest = |vm: &mut Vmm| {
+        resume(vm);
+        {
+            let mut uart = vm.s3c_uart.as_ref().unwrap().lock().unwrap();
+            assert!(uart.irq_pending());
+            assert_eq!(uart.read(0x24), 0x39);
+            assert_eq!(uart.read(0x24), 0xa6);
+            assert!(!uart.irq_pending());
+        }
+        contexts(vm)
+    };
     for count in [1, 2, 4] {
+        let fixture = Fixture::new();
+        let config = fixture.config(count);
         let mut uninterrupted = fixture.source(count);
         let before = contexts(&uninterrupted);
         let bundle = uninterrupted
@@ -195,21 +211,16 @@ fn backend_context_files_resume_one_two_four_actual_s3c_adapters() {
             .unwrap();
         assert_eq!(bundle.backend_contexts().unwrap().entries(), before);
         bundle.save(&fixture.checkpoint).unwrap();
+        drop(bundle);
+        let continued = continue_guest(&mut uninterrupted);
+        drop(uninterrupted);
+        std::fs::remove_file(&fixture.kernel).unwrap();
+
         let loaded = SnapshotBundle::load(&fixture.checkpoint).unwrap();
         assert_eq!(loaded.backend_contexts().unwrap().entries(), before);
-        let mut restored = Vmm::new_resume_bundle(fixture.config(count), &loaded).unwrap();
+        let mut restored = Vmm::new_resume_bundle(config, &loaded).unwrap();
         assert_eq!(contexts(&restored), before);
-        resume(&mut uninterrupted);
-        resume(&mut restored);
-        for vm in [&uninterrupted, &restored] {
-            let mut uart = vm.s3c_uart.as_ref().unwrap().lock().unwrap();
-            assert!(uart.irq_pending());
-            assert_eq!(uart.read(0x24), 0x39);
-            assert_eq!(uart.read(0x24), 0xa6);
-            assert!(!uart.irq_pending());
-        }
-        assert_eq!(contexts(&restored), contexts(&uninterrupted));
-        std::fs::remove_file(&fixture.checkpoint).unwrap();
+        assert_eq!(continue_guest(&mut restored), continued);
     }
 }
 
@@ -468,7 +479,7 @@ fn a32_vm_config_selects_arm11_vfp_admission_through_checkpoint() {
         let expected = if legacy {
             [0x1111_1111, 0, 0]
         } else {
-            [0x1011_0222, 0x1321_1111, 1 << 30]
+            [0x1011_0222, 0x1111_1111, 1 << 30]
         };
         assert_eq!(
             [

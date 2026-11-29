@@ -1885,6 +1885,12 @@ when halted. A coordinated restore publishes the saved latch only after
 the complete restore passes admission. It retains the destination's VM
 event binding, so a new SEV can reach the restored PE.
 
+Legacy capture checks all AArch32 PEs for a pending event or a WFE
+wait. Warm restore checks the same boundary before replacing a PE with
+the legacy CPU projection. The legacy halt bit represents interrupt
+waits and cannot encode either event state. A complete checkpoint can
+replace live event state with its saved latch and wait type.
+
 The latch read, consume, and local signal use constant time and storage.
 SEV visits the instantiated PEs in linear time and stores one latch per
 PE. Armv6T2 executes the WFE and SEV hints as NOPs. Physical asynchronous
@@ -1914,6 +1920,7 @@ startup of a secondary CPU.
 | A1 | An already registered event is consumed before HCR.TWE is consulted. | A WFE after SEV completes, and the next empty WFE traps. | Execute both ARM and Thumb variants. Read the instruction-syndrome bits on the second WFE and repeat with a masked pending interrupt at WFI. | High |
 | A2 | The modeled WFE wake consumes one latched event. | The restored PE resumes the first wait and blocks at the second wait. | Stop two PEs with a pending SEV. Compare live, warm and cold file outcomes, then execute a new SEV on the restored peer. | High |
 | A3 | A WFI wake uses interrupt state. | An event broadcast leaves its sender parked at WFI. | Check the sender's unchanged retired count across an entire coordinator turn with a pending event. | High |
+| A4 | A legacy checkpoint cannot round-trip a WFE wait or a pending event. | Capture and public-only restore fail before changing the live frontier. | Stop in WFE with an empty latch and in WFI after SEV. Compare private context, coordinator, and a RAM sentinel after rejected restores. Restore the complete image at both boundaries. | High |
 
 ### AArch32 implementation and cache identification traps
 
