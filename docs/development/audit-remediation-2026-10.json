@@ -201897,6 +201897,35 @@
       "build_archive_sha256": "56b1a8b09a9581bae01ff7cb383d8b23d61cac5470c1b08e26f4bcd142bb9b2f",
       "execution_archive_sha256": "d2dda8b2a6eaa5a36cad4893ee4c43a7e138900104a62f1f3aed8cc1bce60335",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-intel-coordinated-clock-restore-2026-11-29",
+      "findings": [
+        "C-STATE",
+        "C-SMP",
+        "C-HVF"
+      ],
+      "status": "qualified_hosted_intel_full_findings_open",
+      "scope": "Intel HVF holds restored VMM wall and per-vCPU TSC phases until the first managed scheduling turn starts both clock domains from one paired sample. The SDK model held the saved phase across a 150 ms pause, rejected an altered wall base before entry, and kept a restored ACPI S5 state stopped. Hosted Intel detached restores held the wall phase for one, two and four vCPUs and every secondary handled two additional fixed IPIs. The hosted checkpoint test woke a restored halted BSP at its saved LAPIC TSC deadline and completed the handler port output. Both hosted runs used virtualized Intel macOS. Bare-metal Intel and broader backend, interrupt, MMIO and replay coverage remain open.",
+      "qualification": "docs/development/hvf-native-context.md#coordinated-intel-checkpoint-clock-restore",
+      "source": "fea2473f1331b39310e8434cf2a9fe3847b47e0f",
+      "sdk_model_tests_passed": 113,
+      "sdk_model_full_log_sha256": "e5525797aab50cd538f5d838082082099f635c40824449d41a3bc8a14942fbf1",
+      "timing_tests_passed": 14,
+      "timing_tests_log_sha256": "6499ca5c5573fe689393cb1f3f93690d4cb655c1a2a9fbe4130776e1ca0abcf9",
+      "portable_intel_format_tests_passed": 8,
+      "portable_intel_format_log_sha256": "0fc6e352fcd6d0f64f7ed8e1c17e62651eb36989e5965d6e921c1880e3098a14",
+      "startup_workflow_run": 46275706655,
+      "startup_hosted_cases_passed": 9,
+      "startup_guest_stdout_sha256": "730193ee12524cdf4433883a3d2b119819a37504886b6aa967ee642f72bdba82",
+      "startup_build_archive_sha256": "a9dcef9e3534815d214b4cd0cc5e67cd14676bce151cc582aaff8f775f1594b5",
+      "startup_execution_archive_sha256": "f4f2768ec557b53d581b67b41eecc5800bd67b2b85329d1847d1c2a8808fe5b1",
+      "checkpoint_workflow_run": 46275703753,
+      "checkpoint_hosted_tests_passed": 6,
+      "checkpoint_artifact_id": 15316319717,
+      "checkpoint_archive_sha256": "e51fb07138b07533f1995579bb8aeb95275fec6ddea687ec69094e7740240a29",
+      "checkpoint_timer_wake_log_sha256": "35cf00cf14fb6ceca483f2237fdde3510392607d28bd8a1ad0291d347fde2989",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

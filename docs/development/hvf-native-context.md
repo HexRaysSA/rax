@@ -220,10 +220,34 @@ The first scheduling turn follows console and debugger stop checks and the
 dispatch of pending checkpoint I/O. Terminal checkpoints can return without
 starting the clocks. This is a constant-time activation for the full CPU graph.
 
+At `fea2473f1331`, all 113 SDK-model owner tests, 14 timing tests, and eight
+portable Intel checkpoint-format tests passed. The model held the saved phase
+across a 150 ms pause without entering the SDK, rejected a mutated wall base
+before entry, and restored an ACPI S5 checkpoint with its clocks still stopped.
+
+The hosted Intel run passed all nine startup, detached continuation, and
+firmware-discovery cases on untranslated Intel macOS 15.7.9 in a virtual
+machine. Each detached restore, with one, two, or four vCPUs, held the saved
+wall phase across a 25 ms pause and advanced it during execution. Every
+secondary handled two more fixed IPIs after restore. Verification matched both
+archive digests, the signed consumer and its Hypervisor entitlement, the
+source hashes, and the three serial clock-hold markers.
+[Hosted Intel startup run 46275706655](https://github.com/HexRaysSA/rax/actions/runs/46275706655)
+
+The hosted checkpoint test saved a halted BSP with a future LAPIC TSC
+deadline. A warm restore preserved both clock phases across a 25 ms pause.
+The resumed BSP executed the interrupt handler and completed its port output.
+The LAPIC cleared the deadline, and the CPU returned to the runnable state.
+The same job passed the pending MMIO, legacy PAE, live GDB, queued INIT, and
+SMP ISO regressions. The checkpoint archive digest and its pinned source
+revision, entitlement record, and all six test logs were verified. Both
+hosted runs used virtualized Intel macOS. Bare-metal Intel remains unverified.
+[Hosted Intel checkpoint run 46275703753](https://github.com/HexRaysSA/rax/actions/runs/46275703753)
+
 | Assumption | Dependent result | Falsification probe |
 |---|---|---|
 | The CPU set remains stopped through activation | Native and device clocks start from one paired sample | Recapture before the first turn, perturb the staged wall base, and check rejection before SDK entry. |
-| A scheduled turn can start before any halted CPU enters the SDK | A restored TSC deadline can wake an entirely halted VM | Capture a halted BSP with a future deadline. Require the restored guest to execute the interrupt gate and retire its port output. |
+| A scheduled turn can start before any halted CPU enters the SDK | A restored TSC deadline can wake an entirely halted VM | Capture a halted BSP with a future deadline. Require the restored guest to execute the interrupt gate and complete its port output. |
 
 ## Evidence boundary
 
