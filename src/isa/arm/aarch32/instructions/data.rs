@@ -86,6 +86,18 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     }
 
     pub(crate) fn exec_sub(&mut self, insn: &DecodedInsn) -> ExecResult {
+        if thumb_subs_exception_return(insn) {
+            if self.cpu.is_user_or_system() {
+                return ExecResult::Exception(ExceptionType::UndefinedInstruction);
+            }
+            let address = self.cpu.regs[14].wrapping_sub(insn.raw & 0xff);
+            return match self.set_reg_with_s(15, address, true) {
+                ExecResult::Branch(pc) => {
+                    ExecResult::Branch(pc & if self.cpu.cpsr.t { !1 } else { !3 })
+                }
+                result => result,
+            };
+        }
         if let Some((d, address)) = self.thumb_adr(insn) {
             return self.set_reg_with_s(d, address, false);
         }

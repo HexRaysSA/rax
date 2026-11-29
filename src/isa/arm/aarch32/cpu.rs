@@ -764,6 +764,11 @@ impl Armv7Cpu {
         }
     }
 
+    pub(crate) fn supports_thumb2(&self) -> bool {
+        // ID_PFR0.State1 reports the available Thumb instruction set.
+        (self.cp15.id_pfr0 >> 4) & 0xf == 3
+    }
+
     pub(crate) fn configured_hyp_unavailable(&self, mode: u8) -> bool {
         mode == ProcessorMode::Hyp as u8
             && self

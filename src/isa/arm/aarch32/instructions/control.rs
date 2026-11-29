@@ -149,19 +149,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let undef = ExecResult::Exception(ExceptionType::UndefinedInstruction);
         let context = self.cpu.fp_control_context();
         let hyp = context.current_el == 2;
-        if insn.state.is_thumb() {
-            // SUBS PC, LR, #0 is also allocated in Thumb-2 without EL2.
-            if self.cpu.cpsr.in_it_block() && !self.cpu.cpsr.last_in_it_block()
-                || self.cpu.configured_fp_isa.is_some_and(|isa| {
-                    matches!(
-                        isa,
-                        crate::config::Aarch32Isa::V6 | crate::config::Aarch32Isa::V6K
-                    )
-                })
-            {
-                return undef;
-            }
-        } else if !context.have_el2 && self.cpu.fp_access_context.is_none() {
+        // SUBS PC, LR, #0 is also allocated in Thumb-2 without EL2.
+        if !insn.state.is_thumb() && !context.have_el2 && self.cpu.fp_access_context.is_none() {
             return undef;
         }
         let Some(mut saved) = self.cpu.get_current_spsr().cloned() else {

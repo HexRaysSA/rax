@@ -841,8 +841,8 @@ fn test_privileged_mcr_mrc_cp15_still_access_state() {
 }
 
 #[test]
-fn test_user_or_system_mode_rfe_is_undefined_and_does_not_change_mode() {
-    for mode in [ProcessorMode::User, ProcessorMode::System] {
+fn test_user_mode_rfe_is_undefined_and_does_not_change_mode() {
+    for mode in [ProcessorMode::User] {
         let mut cpu = make_cpu();
         let mut mem = make_mem();
 
@@ -1753,4 +1753,109 @@ fn neon_alignment_qualifiers_fault_before_any_access() {
         result,
         ExecResult::MemoryFault(MemoryError::Unaligned(0x2004))
     ));
+}
+
+#[test]
+fn test_legacy_exception_admission_in_hyp() {
+    use crate::isa::arm::decoder::Decoder;
+
+    // Arm DDI 0406C.d section B1.3 enumerates the Hyp exceptions to
+    // the ordinary privileged return and User-register transfer rules.
+    let mut violations = Vec::new();
+    for (name, thumb, raw) in [
+        ("MOVS pc,lr", false, 0xe1b0_f00eu32),
+        ("SUBS pc,lr,#4", false, 0xe25e_f004),
+        ("RFEIA r0!", false, 0xf8b0_0a00),
+        ("SRSIA sp!,#svc", false, 0xf8ed_0513),
+        ("LDMIA r0,{r2,pc}^", false, 0xe8d0_8004),
+        ("LDMIA sp!,{r2,pc}^", false, 0xe8fd_8004),
+        ("LDMIA r0,{r2}^", false, 0xe8d0_0004),
+        ("STMIA r0,{r2}^", false, 0xe8c0_0004),
+        ("T32 SUBS pc,lr,#4", true, 0xf3de_8f04),
+        ("T32 RFEIA r0!", true, 0xe9b0_c000),
+        ("T32 SRSIA sp!,#svc", true, 0xe9ad_c013),
+    ] {
+        let decoder = if thumb {
+            Decoder::new_thumb()
+        } else {
+            Decoder::new_arm()
+        };
+        let bytes = if thumb {
+            raw.rotate_left(16).to_le_bytes()
+        } else {
+            raw.to_le_bytes()
+        };
+        let insn = match decoder.decode(&bytes) {
+            Ok(insn) => insn,
+            Err(error) => {
+                violations.push(format!("{name}: decode {error:?}"));
+                continue;
+            }
+        };
+        // An aligned address detects loads, stores and writeback. An
+        // unaligned address proves that instruction admission has priority.
+        for base in [0x200, 0x201] {
+            let mut cpu = make_cpu();
+            let mut mem = make_mem();
+            cpu.set_nonsecure(true);
+            cpu.change_mode(ProcessorMode::Hyp);
+            cpu.cpsr.t = thumb;
+            cpu.spsr_hyp = Psr::from_u32(ProcessorMode::Supervisor as u32);
+            cpu.regs[0] = base;
+            cpu.regs[2] = 0xabcd_beef;
+            cpu.regs[13] = base;
+            cpu.regs[14] = 0x404;
+            cpu.regs_svc[0] = base;
+            let regs = cpu.regs;
+            let cpsr = cpu.cpsr.to_u32();
+            mem.write_word(0x200, 0x1234_5678).unwrap();
+            mem.write_word(0x204, ProcessorMode::Supervisor as u32)
+                .unwrap();
+
+            let result = Executor::new(&mut cpu, &mut mem).execute(&insn);
+            let unchanged = cpu.regs == regs
+                && cpu.cpsr.to_u32() == cpsr
+                && cpu.regs_svc[0] == base
+                && mem.read_word(0x200).unwrap() == 0x1234_5678
+                && mem.read_word(0x204).unwrap() == ProcessorMode::Supervisor as u32;
+            if !matches!(
+                result,
+                ExecResult::Exception(ExceptionType::UndefinedInstruction)
+            ) || !unchanged
+            {
+                violations.push(format!(
+                    "{name}, {base:#x}: {result:?}, unchanged={unchanged}"
+                ));
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn test_system_mode_can_execute_rfe() {
+    use crate::isa::arm::decoder::Decoder;
+
+    for (decoder, bytes) in [
+        (Decoder::new_arm(), [0x00, 0x0a, 0xb0, 0xf8]),
+        (Decoder::new_thumb(), [0xb0, 0xe9, 0x00, 0xc0]),
+    ] {
+        let insn = decoder.decode(&bytes).unwrap();
+        let mut cpu = make_cpu();
+        let mut mem = make_mem();
+        cpu.change_mode(ProcessorMode::System);
+        cpu.cpsr.t = insn.state.is_thumb();
+        cpu.regs[0] = 0x200;
+        mem.write_word(0x200, 0x1234_5678).unwrap();
+        mem.write_word(0x204, ProcessorMode::Supervisor as u32)
+            .unwrap();
+        let result = Executor::new(&mut cpu, &mut mem).execute(&insn);
+        assert!(
+            matches!(result, ExecResult::Branch(0x1234_5678)),
+            "{result:?}"
+        );
+        assert_eq!(cpu.cpsr.mode, ProcessorMode::Supervisor as u8);
+        assert!(!cpu.cpsr.t);
+        assert_eq!(cpu.regs[0], 0x208);
+    }
 }

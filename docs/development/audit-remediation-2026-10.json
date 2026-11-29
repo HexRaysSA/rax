@@ -201352,6 +201352,16 @@
       "scope": "Intel HVF handles the two-byte FLDCW, FNSTCW and FNSTSW memory operands. FLDCW normalizes the control bits and updates the x87 exception summary without consuming the x87 stack. The input and exact store payload survive native owner replacement. The physical Intel RAM witness matched 65,536 input control words and 4,096 flag/mask combinations. The six owning integration targets passed 377 tests and the Intel library passed 53. The eight-case signed guest cross-built. Hosted execution remains open.",
       "qualification": "docs/development/hvf-mmio-x87-control.md",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-legacy-exception-admission-2026-11-29",
+      "findings": [
+        "A32-FP"
+      ],
+      "status": "locally_qualified_full_findings_open",
+      "scope": "Mode, predicate, Thumb-2, and IT restrictions for selected legacy AArch32 exception returns. Legacy SPSR MSR and successful Thumb returns preserve saved IT state. The complete software targets passed 13,784 engine, 46,850 arm, 290 capi tests with zero failures. The shared-exclusive composition passed 82 focused tests. Physical Arm and additional instruction-admission rules remain open.",
+      "qualification": "docs/development/a32-fp-controls.md#aarch32-exception-return-instruction-admission",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

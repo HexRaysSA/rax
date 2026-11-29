@@ -1592,3 +1592,37 @@ The receipt SHA-256 is
 | The guest's profile remains authoritative after restoring the checkpoint. | The first stage produces the legacy result in the replacement owner. | Restore a fresh S3C64xx VMM, clear FPSCR in the guest, and check the VMLS destination and IOC. | High |
 
 Physical ARM1176 execution and asynchronous support-code behavior remain open.
+
+## AArch32 exception-return instruction admission
+
+In Hyp, A32 flag-setting ALU writes to PC, the A32 banked LDM/STM forms,
+A32 and T32 RFE/SRS, and T32 `SUBS PC, LR, #imm8` with a nonzero
+immediate take Undefined Instruction before accessing memory or updating
+registers. A predicate that fails prevents execution. ERET remains the
+allocated Hyp instruction at the zero-immediate T32 encoding. Outside
+Hyp, System mode can execute RFE. The T32 IA and DB transfers require
+Thumb-2, and an executing T32 return must be outside or last in an IT
+block.
+
+SPSR's Thumb IT fields are writable on Thumb-2 profiles through their
+respective MSR byte selectors. Each successful Thumb exception return
+replaces the handler's IT state with the destination's saved state.
+The backend advances the handler's IT state only when the instruction
+runs without restoring CPSR or is skipped by its condition.
+
+Arm DDI 0406C.d B1.3.3 specifies the SPSR byte selectors. B9.1.1
+covers exception-return restrictions. B9.3.5, B9.3.6, B9.3.13 and
+B9.3.15–B9.3.20 specify the listed instructions.
+
+| Assumption | Impact | Falsification probe |
+| --- | --- | --- |
+| Hyp admission precedes the execution datapath. | High | Decode each architectural form and check that the fault leaves flags, selected registers and backing memory unchanged. Use both banked and aliased stack forms. |
+| Thumb-2, rather than optional Armv8 PSTATE flags, determines whether SPSR holds writable IT bits. | High | Run guest MSR and MRS on standalone V7-A and compare the value byte for byte. Return to the saved Thumb IT block via both SUBS and RFE, then verify the next instruction is skipped. |
+| Predicate-failed instructions do not restore CPSR. | High | Use identical state except the condition flags. The handler advances through its IT block and retains its mode and registers. |
+| System RFE has no banked-SPSR dependency. | Medium | Load the destination PC and status from the two frame words and check both return state and writeback. |
+
+The complete macOS software targets passed 13,784 engine, 46,850 arm, 290 capi tests with zero
+failures. The composed shared-exclusive and exception-admission changes
+passed 82 focused tests. QEMU Cortex-A15 and max agreed on System RFE,
+Hyp MOVS/SUBS and SRS. The RFE and banked-multiple Hyp fixtures
+produced different QEMU behavior. The modeled rules follow DDI 0406C.d.

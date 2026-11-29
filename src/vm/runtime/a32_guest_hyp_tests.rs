@@ -155,3 +155,65 @@ fn check_thumb_alias_without_el2() {
     assert_eq!(returned.pc, 0x1082);
     assert_eq!(returned.cpsr, saved);
 }
+
+#[test]
+fn guest_restores_the_saved_it_state_after_thumb_exception_returns() {
+    check_thumb_exception_it(CODE, 0xf3de_8f04);
+    check_thumb_exception_it(CODE, 0xe9b0_c000);
+}
+
+fn check_thumb_exception_it(pc: u64, raw: u32) {
+    let fixture = Fixture::new();
+    let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();
+    // MSR SPSR_cxsf,r4 must run in the guest because the S3C public
+    // register import does not load SPSR. Run it in A32 before Thumb entry.
+    write_words(&vm, pc, &[0xe16f_f004, 0xe14f_5000, 0xe12f_ff11], false);
+    write_words(&vm, pc + 16, &[raw], true);
+    let dest = pc + 0x32;
+    let frame = pc + 0x100;
+    let saved = 0x4000_19f3; // Z=1, Thumb, IT NE, SVC.
+    vm.guest_mem
+        .memory()
+        .write_slice(&(dest as u32 | 1).to_le_bytes(), GuestAddress(frame))
+        .unwrap();
+    vm.guest_mem
+        .memory()
+        .write_slice(&u32::to_le_bytes(saved), GuestAddress(frame + 4))
+        .unwrap();
+    vm.guest_mem
+        .memory()
+        .write_slice(&0xbf08u16.to_le_bytes(), GuestAddress(pc + 14))
+        .unwrap(); // IT EQ
+    vm.guest_mem
+        .memory()
+        .write_slice(&0x2200u16.to_le_bytes(), GuestAddress(dest))
+        .unwrap(); // MOVS r2,#0, skipped by the restored IT NE.
+    let CpuState::Aarch32(mut state) = vm.vcpus[0].get_state().unwrap() else {
+        panic!("expected AArch32");
+    };
+    state.regs.pc = pc as u32;
+    state.regs.lr = dest as u32 + 5; // SUBS #4 produces an odd saved PC.
+    state.regs.cpsr = 0x4000_01d3;
+    state.regs.r[0] = frame as u32;
+    state.regs.r[1] = pc as u32 + 15;
+    state.regs.r[2] = 0x91;
+    state.regs.r[4] = saved;
+    vm.vcpus[0].set_state(&CpuState::Aarch32(state)).unwrap();
+    step_current(&mut vm, pc, true);
+    assert_eq!(
+        step_current(&mut vm, pc + 4, true).r[5],
+        saved,
+        "MSR/MRS SPSR"
+    );
+    step_current(&mut vm, pc + 8, true);
+    step_current(&mut vm, pc + 14, true);
+    let returned = step_current(&mut vm, pc + 16, true);
+    assert_eq!(returned.pc, dest as u32, "{raw:#010x}");
+    assert_eq!(returned.cpsr, saved, "{raw:#010x}");
+    assert_eq!(
+        returned.r[0],
+        frame as u32 + if raw == 0xe9b0_c000 { 8 } else { 0 },
+        "{raw:#010x}"
+    );
+    assert_eq!(step_current(&mut vm, dest, true).r[2], 0x91);
+}

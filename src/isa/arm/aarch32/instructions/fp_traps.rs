@@ -16,6 +16,19 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         if !self.condition_matches(insn) {
             return ExecResult::Continue;
         }
+        if self.cpu.cpsr.mode == ProcessorMode::Hyp as u8 && Self::undefined_in_hyp(insn) {
+            return ExecResult::Exception(ExceptionType::UndefinedInstruction);
+        }
+        if insn.state.is_thumb() {
+            let thumb2_return = thumb_restores_cpsr(insn);
+            let invalid_it =
+                thumb2_return && self.cpu.cpsr.in_it_block() && !self.cpu.cpsr.last_in_it_block();
+            let unavailable =
+                (thumb2_return || insn.mnemonic == Mnemonic::SRS) && !self.cpu.supports_thumb2();
+            if invalid_it || unavailable {
+                return ExecResult::Exception(ExceptionType::UndefinedInstruction);
+            }
+        }
         if let Some(fault) = self.fp_access_fault(insn) {
             return fault;
         }

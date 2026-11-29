@@ -400,7 +400,8 @@ impl Aarch32Vcpu {
                 } else {
                     self.cpu.regs[15] = target;
                 }
-                if advance_it && insn.mnemonic != Mnemonic::ERET {
+                if advance_it && !crate::isa::arm::aarch32::instructions::thumb_restores_cpsr(&insn)
+                {
                     self.cpu.cpsr.advance_it_state();
                 }
                 None

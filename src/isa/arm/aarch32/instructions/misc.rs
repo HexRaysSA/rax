@@ -66,6 +66,41 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         cond.is_none_or(|condition| self.condition_passed(condition))
     }
 
+    /// These legacy exception and banked-transfer instructions are unavailable in Hyp.
+    pub(super) fn undefined_in_hyp(insn: &DecodedInsn) -> bool {
+        if matches!(insn.mnemonic, Mnemonic::RFE | Mnemonic::SRS) {
+            return true;
+        }
+        if insn.state.is_thumb() {
+            // SUBS PC, LR, #0 decodes separately as ERET.
+            return thumb_subs_exception_return(insn);
+        }
+        if Self::a32_s_bit(insn) && insn.raw & 0x0e00_0000 == 0x0800_0000 {
+            return true;
+        }
+        // A32 data processing with S=1 and Rd=PC, excluding the compare/test
+        // opcodes and register-controlled shifts.
+        insn.raw >> 28 != 15
+            && insn.raw & 0x0c10_f000 == 0x0010_f000
+            && !matches!((insn.raw >> 21) & 15, 8..=11)
+            && (insn.raw & (1 << 25) != 0 || insn.raw & (1 << 4) == 0)
+            && matches!(
+                insn.mnemonic,
+                Mnemonic::ANDS
+                    | Mnemonic::EORS
+                    | Mnemonic::SUBS
+                    | Mnemonic::RSBS
+                    | Mnemonic::ADDS
+                    | Mnemonic::ADCS
+                    | Mnemonic::SBCS
+                    | Mnemonic::RSCS
+                    | Mnemonic::ORRS
+                    | Mnemonic::MOVS
+                    | Mnemonic::BICS
+                    | Mnemonic::MVNS
+            )
+    }
+
     /// Execute a single decoded instruction.
     pub(super) fn execute_admitted(&mut self, insn: &DecodedInsn) -> ExecResult {
         // A 16-bit Thumb data-processing instruction sets the flags only
@@ -809,15 +844,17 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         if self.cpu.is_user_or_system() {
             return ExecResult::Undefined;
         }
-        let raw = insn.raw;
-        let p = (raw >> 24) & 1 == 1;
-        let u = (raw >> 23) & 1 == 1;
-        let w = (raw >> 21) & 1 == 1;
-        let mode_bits = (raw & 0x1F) as u8;
-        if self.cpu.configured_hyp_unavailable(mode_bits) {
+        let (p, u, w) = Self::return_transfer_indexing(insn);
+        let mode_bits = (insn.raw & 0x1f) as u8;
+        if mode_bits == ProcessorMode::Hyp as u8
+            || ProcessorMode::from_bits(mode_bits).is_none()
+            || (!self.cpu.is_secure()
+                && (mode_bits == ProcessorMode::Monitor as u8
+                    || (mode_bits == ProcessorMode::Fiq as u8
+                        && self.cpu.cp15.nsacr & (1 << 19) != 0)))
+        {
             return ExecResult::Undefined;
         }
-        let cur_mode = self.cpu.cpsr.mode;
         let sp = self.banked_sp(mode_bits);
         let low = match (p, u) {
             (false, true) => sp,                  // IA
@@ -825,6 +862,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             (false, false) => sp.wrapping_sub(4), // DA
             (true, false) => sp.wrapping_sub(8),  // DB
         };
+        if low & 3 != 0 {
+            return ExecResult::MemoryFault(MemoryError::Unaligned(low));
+        }
         let lr = self.cpu.regs[14];
         let spsr = self.current_spsr_bits();
         if let Err(e) = self.mem.write_word(low, lr) {
@@ -841,20 +881,16 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             };
             self.set_banked_sp(mode_bits, nb);
         }
-        let _ = cur_mode;
         ExecResult::Continue
     }
 
     /// RFE: return from exception — load PC and CPSR from [Rn].
     pub(crate) fn exec_rfe(&mut self, insn: &DecodedInsn) -> ExecResult {
-        if self.cpu.is_user_or_system() {
+        let n = ((insn.raw >> 16) & 0xf) as usize;
+        if self.cpu.cpsr.mode == ProcessorMode::User as u8 || n == 15 {
             return ExecResult::Undefined;
         }
-        let raw = insn.raw;
-        let p = (raw >> 24) & 1 == 1;
-        let u = (raw >> 23) & 1 == 1;
-        let w = (raw >> 21) & 1 == 1;
-        let n = ((raw >> 16) & 0xF) as usize;
+        let (p, u, w) = Self::return_transfer_indexing(insn);
         let base = self.cpu.regs[n];
         let low = match (p, u) {
             (false, true) => base,
@@ -862,6 +898,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             (false, false) => base.wrapping_sub(4),
             (true, false) => base.wrapping_sub(8),
         };
+        if low & 3 != 0 {
+            return ExecResult::MemoryFault(MemoryError::Unaligned(low));
+        }
         let new_pc = match self.mem.read_word(low) {
             Ok(v) => v,
             Err(e) => return ExecResult::MemoryFault(e),
@@ -882,7 +921,18 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             self.cpu.regs[n] = nb;
         }
         self.write_cpsr_all(new_cpsr);
-        ExecResult::Branch(new_pc)
+        ExecResult::Branch(new_pc & if self.cpu.cpsr.t { !1 } else { !3 })
+    }
+
+    fn return_transfer_indexing(insn: &DecodedInsn) -> (bool, bool, bool) {
+        let u = insn.raw & (1 << 23) != 0;
+        let p = if insn.state.is_thumb() {
+            // Thumb has only IA and DB.
+            !u
+        } else {
+            insn.raw & (1 << 24) != 0
+        };
+        (p, u, insn.raw & (1 << 21) != 0)
     }
 
     /// SP of an arbitrary mode (live register if it is the current mode).

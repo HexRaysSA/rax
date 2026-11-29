@@ -13,6 +13,19 @@ impl ThumbDecoder {
 
         // op = bits[24:23]: 01 = increment-after, 10 = decrement-before.
         let mnemonic = match ((raw >> 23) & 3, l) {
+            (0b00 | 0b11, 1) if reg_list == 0xc000 && rn != 15 => {
+                return Ok(
+                    DecodedInsn::new(Mnemonic::RFE, ExecutionState::Thumb2, raw, 4)
+                        .with_operand(Operand::Reg(Self::any_reg(rn))),
+                );
+            }
+            (0b00 | 0b11, 0) if rn == 13 && reg_list & 0xffe0 == 0xc000 => {
+                return Ok(
+                    DecodedInsn::new(Mnemonic::SRS, ExecutionState::Thumb2, raw, 4)
+                        .with_operand(Operand::Reg(Self::any_reg(13)))
+                        .with_operand(Operand::Imm(Immediate::new(i64::from(reg_list & 0x1f)))),
+                );
+            }
             (0b01, 1) => Mnemonic::LDMIA,
             (0b01, 0) => Mnemonic::STMIA,
             (0b10, 1) => Mnemonic::LDMDB,
@@ -694,6 +707,11 @@ impl ThumbDecoder {
         let insn = |m| DecodedInsn::new(m, ExecutionState::Thumb2, raw, 4);
         match (op1, op2) {
             (0x3d, 0b000) if raw == 0xf3de_8f00 => insn(Mnemonic::ERET),
+            (0x3d, 0b000) if raw & 0xffff_ff00 == 0xf3de_8f00 => insn(Mnemonic::SUBS)
+                .with_flags()
+                .with_operand(Operand::Reg(Self::any_reg(15)))
+                .with_operand(Operand::Reg(Self::any_reg(14)))
+                .with_operand(Operand::Imm(Immediate::new(i64::from(hw2 & 0xff)))),
             (0x7e, 0b000) => insn(Mnemonic::HVC).with_operand(Operand::Imm(Immediate::new(
                 ((((raw >> 16) & 15) << 12) | (raw & 0xfff)) as i64,
             ))),

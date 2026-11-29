@@ -100,6 +100,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn write_current_spsr_by_mask(&mut self, value: u32, mask: u32) {
         let features = self.cpu.pstate_features;
+        let have_it = self.cpu.supports_thumb2();
         if let Some(spsr) = self.cpu.get_current_spsr_mut() {
             if (mask & 8) != 0 {
                 spsr.n = (value >> 31) != 0;
@@ -107,7 +108,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 spsr.c = ((value >> 29) & 1) != 0;
                 spsr.v = ((value >> 28) & 1) != 0;
                 spsr.q = ((value >> 27) & 1) != 0;
-                if !features.is_empty() {
+                if have_it {
                     spsr.it_state = (spsr.it_state & !3) | ((value >> 25) & 3) as u8;
                 }
             }
@@ -125,7 +126,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 }
             }
             if (mask & 2) != 0 {
-                if !features.is_empty() {
+                if have_it {
                     spsr.it_state = (spsr.it_state & 3) | (((value >> 10) & 63) << 2) as u8;
                 }
                 spsr.e = ((value >> 9) & 1) != 0;

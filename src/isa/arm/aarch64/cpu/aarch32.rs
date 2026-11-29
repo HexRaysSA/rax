@@ -9,7 +9,9 @@ mod preflight;
 mod state;
 
 use super::AArch64Cpu;
-use crate::isa::arm::aarch32::instructions::{ExceptionType, ExecResult, Executor};
+use crate::isa::arm::aarch32::instructions::{
+    ExceptionType, ExecResult, Executor, thumb_restores_cpsr,
+};
 use crate::isa::arm::common::cpu::{
     AccessType, ArmError, CpuExit, MemoryFaultInfo, MemoryFaultType,
 };
@@ -225,7 +227,7 @@ impl AArch64Cpu {
                 )));
             }
         };
-        if in_it && (!executes || decoded.mnemonic != Mnemonic::ERET) {
+        if in_it && (!executes || !thumb_restores_cpsr(&decoded)) {
             state.cpsr.advance_it_state();
         }
         let destination = super::super::aarch32_state::mode_el(state.cpsr.mode);
