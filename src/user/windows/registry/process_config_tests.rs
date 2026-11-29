@@ -155,6 +155,55 @@ fn fusion_key_preserves_the_machine_view_and_admits_only_selected_absent_values(
 }
 
 #[test]
+fn clr_strong_name_opens_the_selected_machine_view_without_projecting_policy() {
+    let subject = ProcessConfigKey::DotNetStrongName;
+    let snapshot = SnapshotRoot::ProcessConfig(subject);
+    let mut registry = Registry::selected(upcase(), vec![]).unwrap();
+    for (view, path) in [
+        (RegistryView::Native64, subject.path()),
+        (RegistryView::Wow32, DOT_NET_STRONG_NAME_WOW_KEY),
+    ] {
+        let mut captured = header(path, vec![]);
+        captured.children = 1;
+        registry = registry
+            .with_snapshot_selection(snapshot, &[], view, Ok((captured, None)))
+            .unwrap();
+    }
+    let registry = registry
+        .with_machine_hive(MachineHeader {
+            canonical: units(MACHINE_HIVE_KEY),
+            enumeration: None,
+            children: 6,
+            values: vec![],
+            access: header(MACHINE_HIVE_KEY, vec![]).access,
+        })
+        .unwrap();
+    let machine = registry.key(&units(MACHINE_HIVE_KEY)).unwrap();
+    for (view, path) in [
+        (RegistryView::Native64, subject.path()),
+        (RegistryView::Wow32, DOT_NET_STRONG_NAME_WOW_KEY),
+    ] {
+        let relative = units(r"SOFTWARE\Microsoft\strongname");
+        let Lookup::Present(key) = machine.relative_in_view(&relative, view) else {
+            panic!("machine-relative StrongName key must resolve in {view:?}");
+        };
+        assert_eq!(key.path, units(path));
+        assert_eq!(key.children, 1);
+        assert!(matches!(
+            key.relative(&units("Verification")),
+            Lookup::Unselected
+        ));
+        assert!(!key.covers_value(&units("Unselected")));
+    }
+    let Lookup::Present(physical) =
+        registry.lookup_view(&units(DOT_NET_STRONG_NAME_WOW_KEY), RegistryView::Native64)
+    else {
+        panic!("physical StrongName name must select the WoW view");
+    };
+    assert_eq!(physical.path, units(DOT_NET_STRONG_NAME_WOW_KEY));
+}
+
+#[test]
 fn fusion_snapshot_rejects_installed_setting_payloads() {
     let subject = ProcessConfigKey::DotNetFusion;
     for (path, view) in [

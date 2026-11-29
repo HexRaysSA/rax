@@ -29,6 +29,8 @@ pub(super) const DOT_NET_FUSION_FORCED_FULL_CLOSURE_WALK: &str =
 pub(super) const DOT_NET_FUSION_DISABLE_MSI_PEEK: &str = "DisableMSIPeek";
 pub(super) const DOT_NET_FUSION_WOW_KEY: &str =
     r"\Registry\Machine\Software\WOW6432Node\Microsoft\Fusion";
+const DOT_NET_STRONG_NAME_WOW_KEY: &str =
+    r"\Registry\Machine\Software\WOW6432Node\Microsoft\StrongName";
 pub(super) const DOT_NET_V4_FULL_WOW_KEY: &str =
     r"\Registry\Machine\Software\WOW6432Node\Microsoft\NET Framework Setup\NDP\v4\Full";
 #[cfg(test)]
@@ -76,11 +78,12 @@ pub(crate) enum ProcessConfigKey {
     DotNetStandardV1,
     DotNetFramework,
     DotNetFusion,
+    DotNetStrongName,
     DotNetV4Full,
 }
 
 impl ProcessConfigKey {
-    pub(super) const ALL: [Self; 32] = [
+    pub(super) const ALL: [Self; 33] = [
         Self::Rpc,
         Self::RpcPolicy,
         Self::ActiveComputerName,
@@ -113,6 +116,7 @@ impl ProcessConfigKey {
         Self::DotNetPolicy,
         Self::DotNetFramework,
         Self::DotNetFusion,
+        Self::DotNetStrongName,
         Self::DotNetV4Full,
     ];
 
@@ -194,6 +198,7 @@ impl ProcessConfigKey {
             }
             Self::DotNetFramework => r"\Registry\Machine\Software\Microsoft\.NETFramework",
             Self::DotNetFusion => r"\Registry\Machine\Software\Microsoft\Fusion",
+            Self::DotNetStrongName => r"\Registry\Machine\Software\Microsoft\StrongName",
             Self::DotNetV4Full => {
                 r"\Registry\Machine\Software\Microsoft\NET Framework Setup\NDP\v4\Full"
             }
@@ -232,7 +237,8 @@ impl ProcessConfigKey {
             | Self::DotNetPolicy
             | Self::DotNetPolicyServicing
             | Self::DotNetPolicyAppPatch
-            | Self::DotNetPolicyStandards => &[],
+            | Self::DotNetPolicyStandards
+            | Self::DotNetStrongName => &[],
             Self::DotNetFusion => &[
                 DOT_NET_FUSION_OPTIONAL_POLICY,
                 DOT_NET_FUSION_CACHE_LOCATION,
@@ -325,6 +331,7 @@ impl ProcessConfigKey {
             Self::DotNetStandardV1 => ".NET Framework v1.0.0 standards policy",
             Self::DotNetFramework => ".NET Framework installation",
             Self::DotNetFusion => ".NET Framework Fusion",
+            Self::DotNetStrongName => ".NET Framework StrongName",
             Self::DotNetV4Full => ".NET Framework v4 Full registration",
         }
     }
@@ -364,8 +371,10 @@ impl ProcessConfigKey {
 
     #[cfg(target_os = "windows")]
     pub(super) fn uses_win32_framework_view(self) -> bool {
-        matches!(self, Self::DotNetFusion | Self::DotNetV4Full)
-            || self.path().starts_with(Self::DotNetFramework.path())
+        matches!(
+            self,
+            Self::DotNetFusion | Self::DotNetStrongName | Self::DotNetV4Full
+        ) || self.path().starts_with(Self::DotNetFramework.path())
     }
 
     #[cfg(target_os = "windows")]
@@ -486,6 +495,9 @@ impl ProcessConfigKey {
             || self == Self::DotNetFusion
                 && view == RegistryView::Wow32
                 && same(DOT_NET_FUSION_WOW_KEY)
+            || self == Self::DotNetStrongName
+                && view == RegistryView::Wow32
+                && same(DOT_NET_STRONG_NAME_WOW_KEY)
             || self == Self::DotNetV4Full
                 && view == RegistryView::Wow32
                 && same(DOT_NET_V4_FULL_WOW_KEY)
