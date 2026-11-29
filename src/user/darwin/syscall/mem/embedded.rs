@@ -49,10 +49,16 @@ pub(super) fn mmap(
     if flags & MAP_RESILIENT_CODESIGN != 0 {
         maxprot &= prot;
     }
+    let mapped_file = workspace
+        .and(ctx.proc.family.as_ref())
+        .map(|family| family.track_mapped_file(entry.ino));
+    let keep = mapped_file
+        .clone()
+        .map(|mapping| mapping as crate::user::mm::Keep);
     let offset = pos & !mask;
     let backing = match &entry.kind {
         Kind::Workspace(file) if shared && workspace.is_some() => Backing::Shared {
-            object: file.shared_mapping(writable, ctx.proc.vm.page)?,
+            object: file.shared_mapping_keeping(writable, ctx.proc.vm.page, keep)?,
             offset,
         },
         _ => Backing::Source {
@@ -60,7 +66,9 @@ pub(super) fn mmap(
                 Some((fork, _)) => {
                     crate::user::darwin::fd::resource_source(fork, ctx.proc.vm.page)?
                 }
-                None => crate::user::darwin::fd::supplied_source(entry, ctx.proc.vm.page)?,
+                None => {
+                    crate::user::darwin::fd::supplied_source_keeping(entry, ctx.proc.vm.page, keep)?
+                }
             },
             offset,
         },
@@ -79,5 +87,13 @@ pub(super) fn mmap(
         Err(Errno::ENOMEM) if fixed.is_none() && hint != 0 => map_at(ctx, None, 0, size, mapping)?,
         result => result?,
     };
+    // XNU remembers maximum writable shared protection for the lifetime
+    // of the vnode's mappings, even when the guest did not store any bytes.
+    if let Some(mapped_file) = mapped_file
+        && shared
+        && maxprot & vm::VM_PROT_WRITE != 0
+    {
+        mapped_file.mark_writable(entry);
+    }
     Ok(Rv::one(address + (pos & mask)))
 }

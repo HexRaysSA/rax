@@ -43,7 +43,8 @@ struct Registry {
     children: BTreeMap<i32, Child>,
     pending_signals: Vec<Delivery>,
     mach_wakes: Vec<(i32, PortWake)>,
-    written_files: Vec<Entry>,
+    file_changes: Vec<FileChange>,
+    mapped_files: BTreeMap<u64, FileMappings>,
     vnode_wakes: BTreeMap<(i32, u64), u32>,
     job_changes: Vec<JobChange>,
     workspace_locks: Locks,
@@ -67,7 +68,57 @@ impl Drop for WrittenFile {
     fn drop(&mut self) {
         if let Some(registry) = self.registry.upgrade() {
             let entry = self.entry.take().expect("written workspace entry");
-            registry.lock().unwrap().written_files.push(entry);
+            registry
+                .lock()
+                .unwrap()
+                .file_changes
+                .push(FileChange::Written(entry));
+        }
+    }
+}
+
+enum FileChange {
+    Written(Entry),
+    Unmapped(Entry),
+}
+
+#[derive(Default)]
+struct FileMappings {
+    live: usize,
+    writable: Option<Entry>,
+}
+
+/// One file mapping, including all of its remaining ranges and inherited
+/// copies. The vnode stays mapped even when only private or read-only views
+/// remain.
+#[derive(Debug)]
+pub(in crate::user::darwin) struct MappedFile {
+    registry: Weak<Mutex<Registry>>,
+    ino: u64,
+}
+
+impl MappedFile {
+    pub(in crate::user::darwin) fn mark_writable(&self, entry: &Entry) {
+        if let Some(registry) = self.registry.upgrade() {
+            let mut registry = registry.lock().unwrap();
+            let file = registry.mapped_files.get_mut(&self.ino).unwrap();
+            file.writable = Some(entry.clone());
+        }
+    }
+}
+
+impl Drop for MappedFile {
+    fn drop(&mut self) {
+        if let Some(registry) = self.registry.upgrade() {
+            let mut registry = registry.lock().unwrap();
+            let file = registry.mapped_files.get_mut(&self.ino).unwrap();
+            file.live -= 1;
+            if file.live == 0 {
+                let file = registry.mapped_files.remove(&self.ino).unwrap();
+                if let Some(entry) = file.writable {
+                    registry.file_changes.push(FileChange::Unmapped(entry));
+                }
+            }
         }
     }
 }
@@ -218,7 +269,8 @@ impl Member {
                 children: BTreeMap::new(),
                 pending_signals: Vec::new(),
                 mach_wakes: Vec::new(),
-                written_files: Vec::new(),
+                file_changes: Vec::new(),
+                mapped_files: BTreeMap::new(),
                 vnode_wakes: BTreeMap::new(),
                 job_changes: Vec::new(),
                 workspace_locks: Locks::default(),
@@ -504,8 +556,22 @@ impl Member {
         }
     }
 
-    fn take_written_files(&self) -> Vec<Entry> {
-        std::mem::take(&mut self.registry.lock().unwrap().written_files)
+    pub(in crate::user::darwin) fn track_mapped_file(&self, ino: u64) -> Arc<MappedFile> {
+        self.registry
+            .lock()
+            .unwrap()
+            .mapped_files
+            .entry(ino)
+            .or_default()
+            .live += 1;
+        Arc::new(MappedFile {
+            registry: Arc::downgrade(&self.registry),
+            ino,
+        })
+    }
+
+    fn take_file_changes(&self) -> Vec<FileChange> {
+        std::mem::take(&mut self.registry.lock().unwrap().file_changes)
     }
 
     fn take_mach_wakes(&self) -> Vec<(i32, PortWake)> {
@@ -765,16 +831,19 @@ impl Scheduler {
                 RunStatus::BudgetExhausted => self.blocked = 0,
                 RunStatus::Blocked => self.blocked += 1,
             }
-            let written_files = root
+            let file_changes = root
                 .proc
                 .family
                 .as_ref()
                 .expect("closed root")
-                .take_written_files();
-            // A child may have exited and dropped its descriptions during
-            // finish(). Use the process that just ran as the event's origin.
-            for entry in written_files {
-                fsevents::written(&mut root.proc, pid, &entry);
+                .take_file_changes();
+            // A child may release descriptions and mappings during finish().
+            // Use the process that just ran as the event's origin.
+            for change in file_changes {
+                match change {
+                    FileChange::Written(entry) => fsevents::written(&mut root.proc, pid, &entry),
+                    FileChange::Unmapped(entry) => fsevents::unmapped(&mut root.proc, pid, &entry),
+                }
             }
             let family = root.proc.family.as_ref().expect("closed root");
             let mach_wakes = family.take_mach_wakes();

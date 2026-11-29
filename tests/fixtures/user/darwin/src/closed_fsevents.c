@@ -5,9 +5,11 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -33,6 +35,13 @@ enum content_operation {
     TRUNCATE_OPEN,
     PROCESS_EXIT,
     UNLINKED_WRITE,
+    MAPPED_RENAMED,
+    MAPPED_UNTOUCHED,
+    MAPPED_READ_ONLY,
+    MAPPED_PRIVATE,
+    MAPPED_CHILD_EXIT,
+    MAPPED_ALIAS,
+    MAPPED_ORIGINAL,
     CONTENT_OPERATION_COUNT,
 };
 
@@ -168,6 +177,98 @@ static void check_file_contents(const char *directory, struct expected_event *ev
     assert(unlink(on_exit) == 0);
 }
 
+static void check_mapped_contents(const char *directory, struct expected_event *events) {
+    const size_t page = (size_t)getpagesize();
+    const char *renamed = events[MAPPED_RENAMED].path;
+    char original[PATH_MAX];
+    join(original, directory, "map-before-move");
+
+    // Closing the descriptor, syncing a dirty page and unmapping part of
+    // the view do not end the file mapping lifetime.
+    int file = open(original, O_RDWR);
+    assert(file >= 0);
+    char *map = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+    assert(map != MAP_FAILED && close(file) == 0);
+    map[0] = 'm';
+    assert(msync(map, page, MS_SYNC) == 0);
+    assert(rename(original, renamed) == 0);
+    assert(munmap(map + page, page) == 0);
+    expect_quiet(&events[MAPPED_RENAMED]);
+
+    file = open(renamed, O_RDONLY);
+    assert(file >= 0);
+    volatile const char *read_only = mmap(NULL, page, PROT_READ, MAP_SHARED, file, 0);
+    volatile const char *private = mmap(NULL, page, PROT_READ, MAP_PRIVATE, file, 0);
+    assert(read_only != MAP_FAILED && private != MAP_FAILED && close(file) == 0);
+    assert(*read_only == 'm' && *private == 'm');
+    assert(munmap(map, page) == 0);
+    assert(munmap((void *)read_only, page) == 0);
+    expect_quiet(&events[MAPPED_RENAMED]);
+    assert(munmap((void *)private, page) == 0);
+    expect_event(&events[MAPPED_RENAMED]);
+
+    // Shared write permission, even when unused or absent from the initial
+    // protection, is enough. A read-only descriptor and private COW are not.
+    for (int index = MAPPED_UNTOUCHED; index <= MAPPED_PRIVATE; ++index) {
+        if (index == MAPPED_READ_ONLY) {
+            file = open(events[index].path, O_RDWR);
+            assert(file >= 0);
+            assert(mmap((void *)(UINTPTR_MAX & ~(page - 1)), page, PROT_READ | PROT_WRITE,
+                        MAP_SHARED | MAP_FIXED, file, 0) == MAP_FAILED);
+            assert(close(file) == 0);
+        }
+        file = open(events[index].path, index == MAPPED_READ_ONLY ? O_RDONLY : O_RDWR);
+        assert(file >= 0);
+        bool copy = index == MAPPED_PRIVATE;
+        map = mmap(NULL, page, copy ? PROT_READ | PROT_WRITE : PROT_READ,
+                   copy ? MAP_PRIVATE : MAP_SHARED, file, 0);
+        assert(map != MAP_FAILED && close(file) == 0);
+        if (copy) {
+            map[0] = 'p';
+        }
+        assert(munmap(map, page) == 0);
+        if (index == MAPPED_UNTOUCHED) {
+            expect_event(&events[index]);
+        } else {
+            expect_quiet(&events[index]);
+        }
+    }
+
+    file = open(events[MAPPED_CHILD_EXIT].path, O_RDWR);
+    assert(file >= 0);
+    map = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+    assert(map != MAP_FAILED && close(file) == 0);
+    int gate[2];
+    assert(pipe(gate) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        char ready;
+        _exit(close(gate[1]) != 0 || read(gate[0], &ready, 1) != 1 || ready != 'x');
+    }
+    assert(close(gate[0]) == 0 && munmap(map, page) == 0);
+    expect_quiet(&events[MAPPED_CHILD_EXIT]);
+    assert(write(gate[1], "x", 1) == 1 && close(gate[1]) == 0);
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    expect_event(&events[MAPPED_CHILD_EXIT]);
+
+    // The last-unmap notification names one link to the inode.
+    const char *alias = events[MAPPED_ALIAS].path;
+    const char *target = events[MAPPED_ORIGINAL].path;
+    assert(link(target, alias) == 0);
+    file = open(alias, O_RDWR);
+    assert(file >= 0);
+    map = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+    assert(map != MAP_FAILED && close(file) == 0 && munmap(map, page) == 0);
+    expect_event(&events[MAPPED_ALIAS]);
+    expect_quiet(&events[MAPPED_ORIGINAL]);
+
+    for (int index = MAPPED_RENAMED; index <= MAPPED_ORIGINAL; ++index) {
+        assert(unlink(events[index].path) == 0);
+    }
+}
+
 static void check_changes(const char *prefix, bool file_events) {
     char directory_template[PATH_MAX];
     int length = snprintf(directory_template, sizeof(directory_template), "%s.XXXXXX", prefix);
@@ -202,6 +303,13 @@ static void check_changes(const char *prefix, bool file_events) {
         [TRUNCATE_OPEN] = "open-trunc",
         [PROCESS_EXIT] = "exit-close",
         [UNLINKED_WRITE] = "written-after-unlink",
+        [MAPPED_RENAMED] = "map-after-move",
+        [MAPPED_UNTOUCHED] = "map-untouched",
+        [MAPPED_READ_ONLY] = "map-read-only",
+        [MAPPED_PRIVATE] = "map-private",
+        [MAPPED_CHILD_EXIT] = "map-child-exit",
+        [MAPPED_ALIAS] = "map-alias",
+        [MAPPED_ORIGINAL] = "map-original",
     };
     char content_paths[CONTENT_OPERATION_COUNT][PATH_MAX];
     for (size_t index = 0; index < CONTENT_OPERATION_COUNT; ++index) {
@@ -230,11 +338,27 @@ static void check_changes(const char *prefix, bool file_events) {
         [CONTENT_BEGIN + TRUNCATE_OPEN] = { content_paths[TRUNCATE_OPEN], truncated, NULL },
         [CONTENT_BEGIN + PROCESS_EXIT] = { content_paths[PROCESS_EXIT], content, NULL },
         [CONTENT_BEGIN + UNLINKED_WRITE] = { content_paths[UNLINKED_WRITE], content | removed_flag, NULL },
+        [CONTENT_BEGIN + MAPPED_RENAMED] = { content_paths[MAPPED_RENAMED], content, NULL },
+        [CONTENT_BEGIN + MAPPED_UNTOUCHED] = { content_paths[MAPPED_UNTOUCHED], content, NULL },
+        [CONTENT_BEGIN + MAPPED_READ_ONLY] = { content_paths[MAPPED_READ_ONLY], content, NULL },
+        [CONTENT_BEGIN + MAPPED_PRIVATE] = { content_paths[MAPPED_PRIVATE], content, NULL },
+        [CONTENT_BEGIN + MAPPED_CHILD_EXIT] = { content_paths[MAPPED_CHILD_EXIT], content, NULL },
+        [CONTENT_BEGIN + MAPPED_ALIAS] = { content_paths[MAPPED_ALIAS], hardlink, NULL },
+        [CONTENT_BEGIN + MAPPED_ORIGINAL] = { content_paths[MAPPED_ORIGINAL], content, NULL },
     };
     if (file_events) {
         for (size_t index = TRUNCATE_DESCRIPTOR; index <= TRUNCATE_OPEN; ++index) {
             int file = create_open(content_paths[index]);
             assert(write(file, "data", 4) == 4 && close(file) == 0);
+        }
+        char original[PATH_MAX];
+        join(original, directory, "map-before-move");
+        for (size_t index = MAPPED_RENAMED; index <= MAPPED_ORIGINAL; ++index) {
+            if (index == MAPPED_ALIAS) {
+                continue;
+            }
+            int file = create_open(index == MAPPED_RENAMED ? original : content_paths[index]);
+            assert(ftruncate(file, 2 * (off_t)getpagesize()) == 0 && close(file) == 0);
         }
         // Allow the daemon to consume the creation records before asking for
         // new events. Each truncate must modify a previously existing item.
@@ -294,6 +418,7 @@ static void check_changes(const char *prefix, bool file_events) {
         expect_event(&events[LINK_REMOVED]);
         assert(close(base) == 0);
         check_file_contents(directory, &events[CONTENT_BEGIN]);
+        check_mapped_contents(directory, &events[CONTENT_BEGIN]);
     }
 
     FSEventStreamStop(stream);

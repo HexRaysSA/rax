@@ -1295,6 +1295,19 @@ impl WorkspaceFile {
         (paths, false)
     }
 
+    /// The last vnode unmap reports one name, without enumerating hard links.
+    pub(in crate::user) fn mapping_notification_path(&self) -> Option<(String, u32)> {
+        let namespace = self.placement.namespace.upgrade()?;
+        let _namespace = namespace.lock().unwrap();
+        let placement = self.placement.location.lock().unwrap();
+        let links = self.link_count();
+        match &*placement {
+            LeafLocation::Linked(location) => Some((location.clone().path(), links)),
+            LeafLocation::Unlinked(path) if links == 0 => Some((path.clone(), links)),
+            _ => None,
+        }
+    }
+
     pub(super) fn device(&self) -> u64 {
         self.inode.metadata.dev
     }
@@ -1481,14 +1494,6 @@ impl WorkspaceFile {
 
     /// The mapping retains this leaf and its quota after the last descriptor
     /// closes. The inode has a single backing even when accessed via aliases.
-    pub(in crate::user) fn shared_mapping(
-        self: &Arc<Self>,
-        writable: bool,
-        guest_page: u64,
-    ) -> Result<Arc<SharedObject>, Error> {
-        self.shared_mapping_keeping(writable, guest_page, None)
-    }
-
     pub(in crate::user) fn shared_mapping_keeping(
         self: &Arc<Self>,
         writable: bool,

@@ -1532,6 +1532,24 @@ calls; results in guest layouts come from the host's.
 | Access control lists: the `*_extended` calls set a list (`chmod_extended`, `fchmod_extended`, and at creation `open_extended`, `mkdir_extended`, `mkfifo_extended`; 1 removes it) or read it with the status (`stat64_extended`, `lstat64_extended`, `fstat64_extended`: the list's size written back, the list copied only into a buffer that holds it); a list is copied in before the path is looked up (`EINVAL` for a bad magic number or more than 128 entries); `umask_extended` is `umask` | `syscall::bsd::acl` | `kauth_copyinfilesec`, `fstatat_internal`, `chmod_extended_init` |
 | Attribute lists and clones: `getattrlistbulk` (records copied out up to the last one the host wrote, the directory offset the host's), `setattrlist`, `fsetattrlist`, `setattrlistat`, `clonefileat`, `fclonefileat`, `exchangedata`, and `access_extended`, the host's, with the guest's memory given to it in XNU's order: a path or buffer the guest cannot supply is given as memory the host cannot read (or a path too long), so a failed lookup is still reported before a bad attribute list | `syscall::bsd::attr` | `getattrlistbulk`, `setattrlist_internal`, `clonefileat`, `access_extended` |
 
+### Workspace FSEvents for file mappings
+
+A shared mapping of a private workspace file with maximum write permission
+marks the inode for a modification event. The event is queued when the last
+guest mapping of that inode goes away, even if the program never stored any
+bytes. A private view or a view backed by a read-only descriptor can keep
+the mapping alive. Neither marks it for notification. Partial unmaps and
+inherited child views retain the mapping. The event names one current path
+and carries the hard-link flag when applicable. XNU implements the
+last-unmap rule in
+[ubc_unmap](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/ubc_subr.c#L2137).
+
+[The installed CoreServices comparison](../../../tests/fixtures/user/darwin/src/closed_fsevents.c)
+exercises descriptor closure, synchronization, partial unmaps, rename,
+hard-link selection, child exit and mappings that cannot produce the event.
+Historical stream replay and path selection when several aliases are
+independently opened during a single mapping lifetime remain unqualified.
+
 ## Sockets
 
 | Area | Module | Counterpart |

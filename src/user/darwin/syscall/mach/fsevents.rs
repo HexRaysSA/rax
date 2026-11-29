@@ -432,12 +432,14 @@ fn publish_from(proc: &mut Proc, pid: i32, events: &[Event<'_>]) {
     }
 }
 
-fn publish_content(proc: &mut Proc, pid: i32, entry: &Entry, change: u32) {
-    if !proc
-        .family
+fn has_streams(proc: &Proc) -> bool {
+    proc.family
         .as_ref()
         .is_some_and(|family| family.bootstrap(|namespace| !namespace.fsevents.streams.is_empty()))
-    {
+}
+
+fn publish_content(proc: &mut Proc, pid: i32, entry: &Entry, change: u32) {
+    if !has_streams(proc) {
         return;
     }
     let Some(file) = entry.workspace_file() else {
@@ -464,6 +466,25 @@ fn publish_content(proc: &mut Proc, pid: i32, entry: &Entry, change: u32) {
 
 pub(in crate::user::darwin) fn written(proc: &mut Proc, pid: i32, entry: &Entry) {
     publish_content(proc, pid, entry, MODIFY);
+}
+
+pub(in crate::user::darwin) fn unmapped(proc: &mut Proc, pid: i32, entry: &Entry) {
+    if !has_streams(proc) {
+        return;
+    }
+    if let Some((path, links)) = entry
+        .workspace_file()
+        .and_then(|file| file.mapping_notification_path())
+    {
+        let flags = IS_FILE
+            | MODIFY
+            | match links {
+                0 => REMOVE,
+                1 => 0,
+                _ => IS_HARDLINK,
+            };
+        publish_from(proc, pid, &[Event { path: &path, flags }]);
+    }
 }
 
 pub(in crate::user::darwin) fn truncated(proc: &mut Proc, entry: &Entry) {

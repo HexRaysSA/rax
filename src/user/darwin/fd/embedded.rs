@@ -17,7 +17,7 @@ use crate::user::darwin::io::{
 };
 use crate::user::darwin::process::family::{Member, WrittenFile};
 use crate::user::darwin::vfs::ClosedVolume;
-use crate::user::mm::{PageSource, SourceIdentity};
+use crate::user::mm::{Keep, PageSource, SourceIdentity};
 use crate::user::supplied_fs::{Device, Entry, Kind, WorkspaceFlavor, WorkspaceTimestamp, Xattrs};
 
 pub(crate) const RESOURCE_FORK_SUFFIX: &str = "/..namedfork/rsrc";
@@ -789,6 +789,7 @@ struct SuppliedSource {
     source: Arc<dyn PageSource>,
     page: u64,
     identity: SourceIdentity,
+    _keep: Option<Keep>,
 }
 
 impl PageSource for SuppliedSource {
@@ -825,6 +826,14 @@ impl PageSource for SuppliedSource {
 
 /// Read-only mapping source with stable guest identity and guest-page EOF padding.
 pub(crate) fn supplied_source(entry: &Entry, page: u64) -> Result<Arc<dyn PageSource>, Errno> {
+    supplied_source_keeping(entry, page, None)
+}
+
+pub(in crate::user::darwin) fn supplied_source_keeping(
+    entry: &Entry,
+    page: u64,
+    keep: Option<Keep>,
+) -> Result<Arc<dyn PageSource>, Errno> {
     padded_source(
         entry.source()?,
         page,
@@ -832,6 +841,7 @@ pub(crate) fn supplied_source(entry: &Entry, page: u64) -> Result<Arc<dyn PageSo
             dev: 0x524158,
             ino: entry.ino,
         },
+        keep,
     )
 }
 
@@ -839,13 +849,14 @@ pub(crate) fn resource_source(
     fork: &Arc<ResourceFork>,
     page: u64,
 ) -> Result<Arc<dyn PageSource>, Errno> {
-    padded_source(fork.clone(), page, fork.identity())
+    padded_source(fork.clone(), page, fork.identity(), None)
 }
 
 fn padded_source(
     source: Arc<dyn PageSource>,
     page: u64,
     identity: SourceIdentity,
+    keep: Option<Keep>,
 ) -> Result<Arc<dyn PageSource>, Errno> {
     if !page.is_power_of_two() {
         return Err(Errno::EINVAL);
@@ -855,5 +866,6 @@ fn padded_source(
         source,
         page,
         identity,
+        _keep: keep,
     }))
 }

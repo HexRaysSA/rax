@@ -16,6 +16,7 @@ use super::abi::Errno;
 mod embedded;
 pub(crate) mod pipe;
 pub use embedded::EmbeddedFile;
+pub(in crate::user::darwin) use embedded::supplied_source_keeping;
 pub(crate) use embedded::{
     DescriptorDirectoryBulk, RESOURCE_FORK_SUFFIX, resource_source, supplied_source,
 };
