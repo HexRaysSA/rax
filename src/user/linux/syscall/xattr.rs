@@ -226,6 +226,7 @@ fn file_node(file: Arc<OpenFile>, by_fd: bool) -> Result<Node, Errno> {
         FileObject::PipeRead(_) | FileObject::PipeWrite(_) | FileObject::GuestPipe(_) => {
             pseudo(Pseudo::Pipe, mode::S_IFIFO | 0o600)
         }
+        FileObject::GuestSocket(_) => pseudo(Pseudo::Socket("UNIX-STREAM"), mode::S_IFSOCK | 0o777),
         #[cfg(unix)]
         FileObject::Socket(s) => pseudo(Pseudo::Socket(proto_name(s)), mode::S_IFSOCK | 0o777),
         FileObject::Anon(Anon::Pid(_)) => pseudo(Pseudo::Pid, mode::S_IFREG | 0o700),

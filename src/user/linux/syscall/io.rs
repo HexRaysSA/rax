@@ -62,6 +62,11 @@ pub(super) fn wait_ready(c: &mut Ctx<'_>, file: &OpenFile, write: bool, resume: 
         wait.pipes.push(end.wait());
         return c.block(wait, resume);
     }
+    if let FileObject::GuestSocket(end) = &file.object {
+        let mut wait = Wait::event();
+        wait.sockets.push(end.poll().1);
+        return c.block(wait, resume);
+    }
     match raw_fd(file) {
         Some(fd) => c.block(Wait::fd(fd, !write, write), resume),
         None => Errno(EAGAIN),
@@ -85,7 +90,7 @@ pub(super) fn readable_prefix(c: &Ctx<'_>, addr: u64, len: u64) -> u64 {
     }
 }
 
-fn writable_prefix(c: &Ctx<'_>, addr: u64, len: u64) -> u64 {
+pub(super) fn writable_prefix(c: &Ctx<'_>, addr: u64, len: u64) -> u64 {
     match c.p.space.probe(addr, len as usize, MemoryAccessKind::Write) {
         Ok(()) => len,
         Err(f) => f.address.saturating_sub(addr).min(len),
@@ -211,6 +216,7 @@ fn read_into(
 /// `-ERESTARTSYS` when there are none.
 fn write_bytes(c: &mut Ctx<'_>, file: &OpenFile, data: &[u8], pos: Option<u64>) -> SysResult {
     let guest_pipe = matches!(file.object, FileObject::GuestPipe(_));
+    let guest_socket = matches!(file.object, FileObject::GuestSocket(_));
     let waits =
         pos.is_none() && may_block(file) && matches!(file.ftype, FileType::Fifo | FileType::Socket);
     let mut done = match c.resume.take() {
@@ -256,7 +262,7 @@ fn write_bytes(c: &mut Ctx<'_>, file: &OpenFile, data: &[u8], pos: Option<u64>) 
                 continue;
             }
             // The room another writer took: wait for more.
-            Err(Errno(EAGAIN)) if waits && guest_pipe => {
+            Err(Errno(EAGAIN)) if waits && (guest_pipe || guest_socket) => {
                 if (c.nowait || c.signal_pending()) && done > 0 {
                     return Ok(done as u64);
                 }
@@ -267,7 +273,7 @@ fn write_bytes(c: &mut Ctx<'_>, file: &OpenFile, data: &[u8], pos: Option<u64>) 
                 c.send_sigpipe();
                 return Ok(done as u64);
             }
-            Err(e) if done > 0 && e.0 != EPIPE => return Ok(done as u64),
+            Err(e) if done > 0 && (e.0 != EPIPE || guest_socket) => return Ok(done as u64),
             Err(e) => return Err(e),
         };
         done += n;
@@ -280,7 +286,7 @@ fn write_bytes(c: &mut Ctx<'_>, file: &OpenFile, data: &[u8], pos: Option<u64>) 
 
 /// Writes `count` bytes from guest memory at `buf`; a buffer that faults
 /// part way writes the readable prefix.
-fn write_from(
+pub(super) fn write_from(
     c: &mut Ctx<'_>,
     file: &OpenFile,
     buf: u64,

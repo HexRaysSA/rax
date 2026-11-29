@@ -15,6 +15,7 @@ mod bounded;
 mod console;
 mod debug_step;
 mod embedded_pipes;
+mod embedded_sockets;
 mod entry;
 #[cfg(unix)]
 mod epoll;

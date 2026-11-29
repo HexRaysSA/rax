@@ -75,23 +75,7 @@ pub(super) fn read_addr(c: &Ctx<'_>, uaddr: u64, len: i32) -> Result<Vec<u8>, Er
     c.read_mem(uaddr, len as usize)
 }
 
-/// `move_addr_to_user`: as much of address `a` as the guest's length
-/// allows, and the address's own length back in `*ulen`.
-pub(super) fn write_addr(c: &Ctx<'_>, a: &[u8], uaddr: u64, ulen: u64) -> Result<(), Errno> {
-    let len = c.read_u32(ulen)? as i32;
-    let klen = a.len() as i32;
-    let len = len.min(klen);
-    if len >= 0 {
-        c.write_u32(ulen, klen as u32)?;
-    }
-    if len != 0 {
-        if len < 0 {
-            return Err(Errno(EINVAL));
-        }
-        c.write_mem(uaddr, &a[..len as usize])?;
-    }
-    Ok(())
-}
+use super::write_socket_addr as write_addr;
 
 /// Splits `socket`'s type argument into the type and its flags (`EINVAL`
 /// for other flag bits).

@@ -64,6 +64,7 @@ fn mount_id(file: &OpenFile) -> i32 {
         FileObject::PipeRead(_) | FileObject::PipeWrite(_) | FileObject::GuestPipe(_) => {
             mnt::PIPEFS
         }
+        FileObject::GuestSocket(_) => mnt::SOCKFS,
         #[cfg(unix)]
         FileObject::Socket(_) => mnt::SOCKFS,
         FileObject::Anon(Anon::Pid(_)) => mnt::PIDFS,

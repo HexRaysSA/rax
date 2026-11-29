@@ -159,6 +159,7 @@ pub(super) fn set_host_nonblocking(file: &OpenFile, on: bool) -> Result<(), Errn
         #[cfg(unix)]
         FileObject::Socket(_) => Ok(()),
         FileObject::Console { .. }
+        | FileObject::GuestSocket(_)
         | FileObject::Synthetic(_)
         | FileObject::Sysvipc(_)
         | FileObject::Supplied(_)
@@ -269,6 +270,7 @@ pub fn ioctl(c: &mut Ctx<'_>, fd: i32, req: u32, arg: u64) -> SysResult {
                 #[cfg(unix)]
                 FileObject::PipeRead(p) => host::bytes_readable(p)?,
                 FileObject::GuestPipe(end) => end.queued() as i32,
+                FileObject::GuestSocket(end) => end.queued() as i32,
                 FileObject::Console {
                     console,
                     stream: None,

@@ -135,6 +135,17 @@ The kernel modelled has one CPU (a 700 µs base slice), `CONFIG_HZ=250`, no
 utilization clamping, and no `SCHED_EXT`; deadline tasks are admitted within 95% of
 the CPU less the fair server's 5%.
 
+## Private Unix stream sockets
+
+Closed Linux processes can create unnamed AF_UNIX stream socket pairs.
+The endpoints share bounded guest storage across descriptor duplication and
+fork. Shutdown, peer closure, and queued bytes participate in guest poll,
+select, and epoll readiness. Local and peer names contain only AF_UNIX, and
+peer credentials come from pair creation in the guest. The emulator holds both
+endpoints in the guest process family. The closed socket interface supports
+stream data, peek, nonblocking calls, and half-close. Addressed sockets,
+datagrams, and ancillary-message operations require separate support.
+
 ## Restartable sequences
 
 Implementation: `rseq`, `syscall::rseq`.

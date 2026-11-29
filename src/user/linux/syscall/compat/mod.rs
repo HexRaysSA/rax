@@ -29,7 +29,6 @@
 pub mod arm;
 pub mod file;
 pub mod ipc;
-#[cfg(unix)]
 pub mod net;
 pub mod resource;
 pub mod signal;
@@ -365,7 +364,6 @@ pub(super) fn call(c: &mut Ctx<'_>, s: S, a: [u64; 6]) -> Result<Outcome, Errno>
         S::Sigaltstack => r(signal::sigaltstack(c, a[0], a[1])),
         S::Sigreturn => super::signal::sigreturn(c),
         S::RtSigtimedwait => time32(c, S::RtSigtimedwait, a),
-        #[cfg(unix)]
         S::Socketcall => net::socketcall(c, a[0], a[1]),
         // System V IPC: the calls whose layouts are the same, the ipc
         // multiplexer, and the compatibility entry points.

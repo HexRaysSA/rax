@@ -16,9 +16,12 @@ use super::super::abi::open::*;
 
 mod mapping;
 mod pipe;
+mod socket;
 
 pub use pipe::PipeEnd;
 pub(crate) use pipe::PipeWait;
+pub use socket::GuestSocket;
+pub(crate) use socket::{BUFFER_SIZE as SOCKET_BUFFER_SIZE, SocketWait};
 
 /// A directory entry captured for `getdents64`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +71,8 @@ pub enum FileObject {
     PipeWrite(std::io::PipeWriter),
     /// One end of an anonymous pipe with guest-owned storage.
     GuestPipe(PipeEnd),
+    /// An endpoint of a private, unnamed Unix socket pair.
+    GuestSocket(GuestSocket),
     /// Synthesized read-only content (`/proc` files and directories).
     Synthetic(Arc<[u8]>),
     /// A live IPC namespace's read-only procfs sequence.
@@ -193,8 +198,7 @@ impl std::fmt::Debug for OpenFile {
 }
 
 impl OpenFile {
-    /// Whether this open description is a socket. Native sockets are part of
-    /// the Unix host-service profile; closed embedding cannot create them.
+    /// Whether this description uses the host socket handlers.
     pub fn is_socket(&self) -> bool {
         match &self.object {
             #[cfg(unix)]
@@ -364,6 +368,7 @@ impl OpenFile {
                 Ok(n)
             }
             FileObject::GuestPipe(end) => end.read(buf),
+            FileObject::GuestSocket(end) => end.read(buf, false),
             FileObject::PipeWrite(_) | FileObject::PathOnly => Err(Errno(EBADF)),
             FileObject::Anon(_) => Err(Errno(EINVAL)),
             #[cfg(unix)]
@@ -472,6 +477,7 @@ impl OpenFile {
                 Ok(n)
             }
             FileObject::GuestPipe(end) => end.write(data, self.flags() & end.packet_flag() != 0),
+            FileObject::GuestSocket(end) => end.write(data),
             FileObject::PipeRead(_) | FileObject::PathOnly => Err(Errno(EBADF)),
             FileObject::Supplied(entry) if entry.device().is_some() => Ok(data.len()),
             FileObject::Supplied(entry) if entry.workspace_file().is_some() => {
@@ -932,6 +938,15 @@ impl FdTable {
         }
         slots[fd] = Some(Fd { file, cloexec });
         Ok(fd as i32)
+    }
+
+    /// Allocate two connected stream descriptions in the guest file pool.
+    pub(in crate::user::linux) fn guest_socket_pair(
+        &self,
+        flags: u32,
+        credentials: (i32, u32, u32),
+    ) -> Result<[Arc<OpenFile>; 2], Errno> {
+        socket::pair(&self.pipes, flags, credentials)
     }
 
     /// The `n` lowest free descriptors below `limit` (`EMFILE` when there

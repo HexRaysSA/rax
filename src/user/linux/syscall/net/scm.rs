@@ -157,6 +157,7 @@ fn host_fd(f: &OpenFile) -> Option<RawFd> {
         FileObject::Socket(s) => Some(s.raw()),
         FileObject::Console { .. }
         | FileObject::GuestPipe(_)
+        | FileObject::GuestSocket(_)
         | FileObject::Synthetic(_)
         | FileObject::Sysvipc(_)
         | FileObject::Supplied(_)

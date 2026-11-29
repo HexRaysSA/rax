@@ -50,12 +50,6 @@ pub fn socketcall(c: &mut Ctx<'_>, number: u64, args: u64) -> Result<Outcome, Er
     if !(SOCKET..=SENDMMSG).contains(&number) {
         return Err(Errno(EINVAL));
     }
-    let n = ARGS[number as usize];
-    let b = c.read_mem(args, n * 4)?;
-    let mut a = [0u64; 6];
-    for (i, w) in a.iter_mut().enumerate().take(n) {
-        *w = u64::from(u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()));
-    }
     let s = match number {
         SOCKET => S::Socket,
         BIND => S::Bind,
@@ -78,6 +72,15 @@ pub fn socketcall(c: &mut Ctx<'_>, number: u64, args: u64) -> Result<Outcome, Er
         }
         _ => S::Sendmmsg,
     };
+    if !c.p.config.host_services && !super::super::super::embedding::permits(s) {
+        return Err(Errno(EPERM));
+    }
+    let n = ARGS[number as usize];
+    let b = c.read_mem(args, n * 4)?;
+    let mut a = [0u64; 6];
+    for (i, w) in a.iter_mut().enumerate().take(n) {
+        *w = u64::from(u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()));
+    }
     call_handler(c, s, a)
 }
 
@@ -87,6 +90,7 @@ pub fn socketcall(c: &mut Ctx<'_>, number: u64, args: u64) -> Result<Outcome, Er
 /// protocol's `gettstamp`); any other is `ENOIOCTLCMD`, `ENOTTY` to a
 /// 32-bit caller, even one a 64-bit caller may issue (`SIOCGIFSLAVE`,
 /// `SIOCSIFSLAVE`, `SIOCSIFLINK`).
+#[cfg(unix)]
 pub fn sock_ioctl_known(cmd: u32) -> bool {
     use super::super::super::net::ifreq::*;
     const FIOSETOWN: u32 = 0x8901;

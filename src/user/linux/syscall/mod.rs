@@ -51,6 +51,7 @@ pub mod io;
 pub mod iov;
 pub mod ipc;
 pub mod kcmp;
+mod local_socket;
 pub mod locks;
 pub mod mem;
 pub mod memfd;
@@ -416,10 +417,33 @@ fn v2_pos(pos: u64) -> Option<i64> {
     (pos != -1).then_some(pos)
 }
 
+/// `move_addr_to_user`: as much of address `a` as the guest's length
+/// allows, and the address's own length back in `*ulen`.
+fn write_socket_addr(c: &Ctx<'_>, a: &[u8], uaddr: u64, ulen: u64) -> Result<(), Errno> {
+    let len = c.read_u32(ulen)? as i32;
+    let klen = a.len() as i32;
+    let len = len.min(klen);
+    if len >= 0 {
+        c.write_u32(ulen, klen as u32)?;
+    }
+    if len != 0 {
+        if len < 0 {
+            return Err(Errno(EINVAL));
+        }
+        c.write_mem(uaddr, &a[..len as usize])?;
+    }
+    Ok(())
+}
+
 fn call_handler(c: &mut Ctx<'_>, s: Sysno, a: [u64; 6]) -> Result<Outcome, Errno> {
     use Sysno as S;
     let r = |v: SysResult| v.map(Outcome::Return);
     let fd = |x: u64| x as i32;
+    if !c.p.config.host_services
+        && let Some(result) = local_socket::call(c, s, a)
+    {
+        return r(result);
+    }
     match s {
         // ---------------------------------------------------------- exit
         S::Exit => Ok(Outcome::ExitThread(a[0] as i32)),

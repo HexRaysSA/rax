@@ -417,6 +417,16 @@ pub fn stat_open(file: &OpenFile, ids: (u32, u32)) -> Result<Stat, Errno> {
         }),
         // sock_alloc: S_IFSOCK with every permission, the caller's IDs,
         // on sockfs.
+        FileObject::GuestSocket(s) => Ok(Stat {
+            dev_minor: 0x8,
+            ino: s.inode,
+            mode: mode::S_IFSOCK | 0o777,
+            nlink: 1,
+            uid: s.credentials.1,
+            gid: s.credentials.2,
+            blksize: 4096,
+            ..Default::default()
+        }),
         #[cfg(unix)]
         FileObject::Socket(s) => Ok(Stat {
             dev_minor: 0x8,
@@ -1973,6 +1983,7 @@ const TMPFS_MAGIC: u64 = 0x0102_1994;
 const SHM_DEVICE_MINOR: u32 = 0x70;
 /// `PIPEFS_MAGIC` for guest-owned anonymous pipes.
 const PIPEFS_MAGIC: u64 = 0x5049_5045;
+const SOCKFS_MAGIC: u64 = 0x534f_434b;
 /// `ST_VALID` (`f_flags` is meaningful).
 const ST_VALID: u64 = 0x20;
 
@@ -2092,6 +2103,7 @@ pub(super) fn statfs_path(c: &mut Ctx<'_>, path: u64) -> Result<Kstatfs, Errno> 
                 supplied_statfs(c, Some(entry))
             }
             FileObject::GuestPipe(_) => Ok(synthetic_fs(PIPEFS_MAGIC)),
+            FileObject::GuestSocket(_) => Ok(synthetic_fs(SOCKFS_MAGIC)),
             _ => Ok(synthetic_fs(PROC_SUPER_MAGIC)),
         },
         Target::Proc(..) => Ok(synthetic_fs(PROC_SUPER_MAGIC)),
@@ -2125,6 +2137,7 @@ pub(super) fn statfs_fd(c: &Ctx<'_>, fd: i32) -> Result<Kstatfs, Errno> {
             synthetic_fs(super::pidfd::PID_FS_MAGIC)
         }
         None if matches!(file.object, FileObject::GuestPipe(_)) => synthetic_fs(PIPEFS_MAGIC),
+        None if matches!(file.object, FileObject::GuestSocket(_)) => synthetic_fs(SOCKFS_MAGIC),
         None => synthetic_fs(PROC_SUPER_MAGIC),
     })
 }

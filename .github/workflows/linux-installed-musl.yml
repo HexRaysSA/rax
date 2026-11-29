@@ -11,6 +11,7 @@ on:
       - 'capi/src/tests/process/native_runtime.rs'
       - 'tests/fixtures/user/linux/src/closed_linux_proc_exe.c'
       - 'tests/fixtures/user/linux/src/closed_linux_priority.c'
+      - 'tests/fixtures/user/linux/src/closed_linux_socketpair.c'
       - 'tests/fixtures/user/linux/src/installed_pipe.c'
       - 'tests/fixtures/user/linux/src/installed_spawn.c'
       - 'src/user/image/elf/**'
@@ -82,6 +83,15 @@ jobs:
           export RAX_LINUX_INSTALLED_PRIORITY="$work/priority"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_priority.c -o "$RAX_LINUX_INSTALLED_PRIORITY"
           cargo test --locked -p rax-capi --no-default-features installed_linux_priority_matches_native_through_closed_c_abi -- --ignored --nocapture
+      - name: Compare native and emulated private Unix stream pairs
+        shell: bash
+        run: |
+          work="$PWD/target/ci-linux-socketpair"
+          mkdir -p "$work"
+          export TMPDIR="$work"
+          export RAX_LINUX_INSTALLED_SOCKETPAIR="$work/socketpair"
+          cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_socketpair.c -o "$RAX_LINUX_INSTALLED_SOCKETPAIR"
+          cargo test --locked -p rax-capi --no-default-features installed_linux_socketpair_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated gzip byte streams
         run: cargo test --locked -p rax-capi --no-default-features installed_gzip_matches_native_binary_output_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated installed glibc posix_spawn

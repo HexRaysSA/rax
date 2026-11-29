@@ -33,6 +33,8 @@ pub struct Wait {
     pub fds: Vec<(Descriptor, bool, bool)>,
     /// Changes to guest-owned pipes observed since this call slept.
     pub(crate) pipes: Vec<super::fs::fd::PipeWait>,
+    /// Changes to private stream endpoints observed since this call slept.
+    pub(crate) sockets: Vec<super::fs::fd::SocketWait>,
     /// Guest task exits that make pidfds readable.
     pub(crate) guest_pidfds: Vec<super::fs::pidfd::GuestWait>,
     /// When the call's timeout expires.
@@ -56,6 +58,7 @@ impl Wait {
         Wait {
             fds: Vec::new(),
             pipes: Vec::new(),
+            sockets: Vec::new(),
             guest_pidfds: Vec::new(),
             deadline,
             interruptible: true,
@@ -68,6 +71,7 @@ impl Wait {
         Wait {
             fds,
             pipes: Vec::new(),
+            sockets: Vec::new(),
             guest_pidfds: Vec::new(),
             deadline,
             interruptible: true,
@@ -85,6 +89,7 @@ impl Wait {
         Wait {
             fds: Vec::new(),
             pipes: Vec::new(),
+            sockets: Vec::new(),
             guest_pidfds: Vec::new(),
             deadline: None,
             interruptible: false,
@@ -215,6 +220,7 @@ impl Blocked {
             || matches!(&self.resume, Resume::Futex(fw) if fw.wake.index().is_some())
             || matches!(&self.resume, Resume::WorkspaceFileLock(lock) if lock.changed())
             || self.wait.pipes.iter().any(|p| p.changed())
+            || self.wait.sockets.iter().any(|s| s.changed())
             || self.wait.guest_pidfds.iter().any(|task| task.ready())
             || (sigpending && self.wait.interruptible)
             || self.wait.deadline.is_some_and(|d| now >= d)

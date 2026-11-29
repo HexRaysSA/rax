@@ -727,7 +727,6 @@ fn closed_linux_identity_console_and_external_service_denial_all_abis() {
         // its syscall table tests, not treated as runtime support here.
         for syscall in [
             Sysno::Socket,
-            Sysno::Socketcall,
             Sysno::MqOpen,
             Sysno::InotifyInit1,
             Sysno::IoSetup,
@@ -744,6 +743,12 @@ fn closed_linux_identity_console_and_external_service_denial_all_abis() {
                     "{abi:?} {syscall:?}"
                 );
             }
+        }
+        if abi.number(Sysno::Socketcall).is_some() {
+            // The multiplexer accepts private pairs and rejects opening a host socket.
+            const SYS_SOCKET: u64 = 1;
+            assert_eq!(h.err(Sysno::Socketcall, &[SYS_SOCKET, at]), EPERM);
+            assert_eq!(h.err(Sysno::Socketcall, &[0, at]), EINVAL);
         }
         assert_eq!(h.err(Sysno::PidfdOpen, &[123456, 0]), ESRCH);
         assert_eq!(h.err(Sysno::PidfdOpen, &[1, 0]), ESRCH);

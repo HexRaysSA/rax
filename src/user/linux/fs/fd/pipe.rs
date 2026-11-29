@@ -22,7 +22,7 @@ pub(super) struct PipePool {
 
 impl PipePool {
     /// Reserve the potential buffer space before making it available.
-    fn reserve(&self, slots: usize) -> bool {
+    pub(super) fn reserve(&self, slots: usize) -> bool {
         self.reserved
             .fetch_update(Relaxed, Relaxed, |used| {
                 (used + slots <= PROCESS_SLOTS).then_some(used + slots)
@@ -30,8 +30,12 @@ impl PipePool {
             .is_ok()
     }
 
-    fn release(&self, slots: usize) {
+    pub(super) fn release(&self, slots: usize) {
         self.reserved.fetch_sub(slots, Relaxed);
+    }
+
+    pub(super) fn allocate_inode(&self) -> u64 {
+        self.next_inode.fetch_add(1, Relaxed) + 1
     }
 
     pub(super) fn open(
@@ -40,7 +44,7 @@ impl PipePool {
         packet_flag: u32,
         owner: (u32, u32),
     ) -> Result<(Arc<OpenFile>, Arc<OpenFile>), Errno> {
-        let inode = self.next_inode.fetch_add(1, Relaxed) + 1;
+        let inode = self.allocate_inode();
         let pipe = Arc::new(Pipe {
             pool: self.clone(),
             inode,
