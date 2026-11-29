@@ -84,6 +84,104 @@ pub(super) fn host_step(cpu: &mut dyn VCpu, enabled: bool) {
 }
 
 #[test]
+fn mxcsr_mmio_reads_writes_and_faults_preserve_the_stopped_owner_boundary() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let address = 0xfee0_0000;
+    for (code, store) in [
+        (&[0x0f, 0xae, 0x13][..], false),
+        (&[0x0f, 0xae, 0x1b][..], true),
+        (&[0xc5, 0xf8, 0xae, 0x13][..], false),
+        (&[0xc5, 0xf8, 0xae, 0x1b][..], true),
+    ] {
+        let qualification = if store { 0x182 } else { 0x181 };
+        for reserved in [false, true]
+            .into_iter()
+            .filter(|&reserved| !store || !reserved)
+        {
+            for restore in [false, true] {
+                let (mut vm, mut memory, mut cpu) = seeded(code, qualification, false);
+                let mut expected_fp = {
+                    let mut sdk = SDK.lock().unwrap();
+                    let native = sdk.cpus.values_mut().next().unwrap();
+                    native.registers.insert(1, 0x1_0202);
+                    native.registers.insert(41, address);
+                    native.registers.insert(50, 7);
+                    native.vmcs.insert(0x681a, 0x3_0401);
+                    let cr4 = 0x20 | (1 << 9) | (1 << 18);
+                    native.registers.insert(40, cr4);
+                    native.vmcs.insert(0x6804, cr4);
+                    native.fpstate[24..28].copy_from_slice(&0x3f80u32.to_le_bytes());
+                    native.fpstate[512] |= 7;
+                    native.fpstate[160..416].fill(0x31);
+                    native.fpstate[576..832].fill(0x76);
+                    native.fpstate.clone()
+                };
+                let validate_exit = |exit| {
+                    if store {
+                        assert!(matches!(exit, VcpuExit::MmioWrite { addr, data }
+                            if addr == address && data == 0x3f80u32.to_le_bytes()));
+                    } else {
+                        assert!(matches!(exit, VcpuExit::MmioRead { addr, size: 4 }
+                            if addr == address));
+                    }
+                };
+                validate_exit(cpu.run().unwrap());
+                if restore {
+                    let boundary = vm.checkpoint_boundary().unwrap();
+                    let (public, private) = cpu.capture_checkpoint_record(&boundary, None).unwrap();
+                    drop(boundary);
+                    drop(cpu);
+                    drop(vm);
+                    drop(memory);
+                    (vm, memory, cpu) = seeded(&[0xf4], qualification, false);
+                    cpu.restore_checkpoint_context(
+                        &public.state,
+                        &public.emulator,
+                        private.as_ref(),
+                    )
+                    .unwrap();
+                    let before = entries();
+                    validate_exit(cpu.run().unwrap());
+                    assert_eq!(entries(), before);
+                }
+                if store {
+                    cpu.complete_io_out().unwrap();
+                } else {
+                    let value = if reserved { 0x8000_1f80u32 } else { 0x5f80 };
+                    cpu.complete_io_in(&value.to_le_bytes());
+                    if !reserved {
+                        expected_fp[24..28].copy_from_slice(&value.to_le_bytes());
+                    }
+                }
+                cpu.io_completion_result().unwrap();
+                {
+                    let sdk = SDK.lock().unwrap();
+                    let native = sdk.cpus.values().next().unwrap();
+                    assert_eq!(native.fpstate, expected_fp);
+                    if reserved {
+                        assert_eq!(native.registers[&0], 0x100);
+                        assert_eq!(native.registers[&1], 0x1_0202);
+                        assert_eq!(native.vmcs[&0x4016], 0x8000_0b0d);
+                        assert_eq!(native.vmcs[&0x4018], 0);
+                        assert_eq!(native.vmcs.get(&0x6822).copied().unwrap_or(0), 0);
+                    } else {
+                        assert_eq!(native.registers[&0], 0x100 + code.len() as u64);
+                        assert_eq!(native.registers[&1], 0x202);
+                        assert_eq!(native.vmcs.get(&0x4016).copied().unwrap_or(0), 0);
+                        assert_eq!(native.vmcs[&0x6822], 0x1001);
+                    }
+                }
+                drop(cpu);
+                drop(vm);
+                drop(memory);
+            }
+        }
+    }
+}
+
+#[test]
 fn scalar_xmm_mmio_resumes_without_reentering_and_preserves_the_other_simd_lanes() {
     let _serial = SERIAL
         .lock()

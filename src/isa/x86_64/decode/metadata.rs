@@ -229,6 +229,30 @@ fn read_write(mut op: Operand, read: bool, write: bool) -> Operand {
     op.write = write;
     op
 }
+
+fn mxcsr_operand(
+    ctx: &mut InsnContext,
+    address_bits: u32,
+    long_mode: bool,
+    vex: bool,
+    out: &mut Instruction,
+) -> Option<&'static str> {
+    let (group, _, memory) = modrm(ctx, address_bits, 4, long_mode)?;
+    if memory.kind != OperandKind::Memory {
+        return None;
+    }
+    let mnemonic = match (group, vex) {
+        (2, false) => "ldmxcsr",
+        (3, false) => "stmxcsr",
+        (2, true) => "vldmxcsr",
+        (3, true) => "vstmxcsr",
+        _ => return None,
+    };
+    out.operands
+        .push(read_write(memory, group == 2, group == 3));
+    Some(mnemonic)
+}
+
 const ALU: [&str; 8] = ["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"];
 const JCC: [&str; 16] = [
     "jo", "jno", "jb", "jae", "je", "jne", "jbe", "ja", "js", "jns", "jp", "jnp", "jl", "jge",

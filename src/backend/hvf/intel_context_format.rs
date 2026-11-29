@@ -528,6 +528,21 @@ impl Context {
                 "saved vector input lacks native MMIO provenance or AVX state",
             ));
         }
+        if let Some((vex, mask)) = self.mmio_input.captured_mxcsr()
+            && (!self.mmio_debug_complete
+                || mask != self.profile.xsave.mxcsr_mask
+                || !mmio::mxcsr_enabled(
+                    vex,
+                    self.vmcs(V::VMCS_GUEST_CR0 as u32)?,
+                    self.vmcs(V::VMCS_GUEST_CR4 as u32)?,
+                    xcr0,
+                    self.register(R::HV_X86_RFLAGS as u32)?,
+                ))
+        {
+            return Err(invalid(
+                "saved MXCSR input differs from native guest FP state",
+            ));
+        }
         if self.halted && self.vmcs(V::VMCS_GUEST_ACTIVITY_STATE as u32)? != 1 {
             return Err(invalid("halted owner differs from guest HLT activity"));
         }

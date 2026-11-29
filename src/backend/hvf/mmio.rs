@@ -11,6 +11,7 @@ mod clmul;
 mod pcmpxstrx;
 
 const EFER_LMA: u64 = 1 << 10;
+pub(crate) const MXCSR_BYTES: u8 = 4;
 
 pub(crate) fn code_width(efer: u64, cs_long: bool, cs_default_big: bool) -> u32 {
     if efer & EFER_LMA != 0 && cs_long {
@@ -254,6 +255,19 @@ pub(crate) fn ymm_enabled(cr4: u64, xcr0: u64) -> bool {
     cr4 & (1 << 18) != 0 && xcr0 & 7 == 7
 }
 
+/// Intel SDM Vol. 2A, Type 5 exceptions. The native EPT exit normally
+/// establishes these controls before any MMIO request reaches the device.
+pub(crate) fn mxcsr_enabled(vex: bool, cr0: u64, cr4: u64, xcr0: u64, flags: u64) -> bool {
+    if cr0 & (1 << 3) != 0 {
+        return false;
+    }
+    if vex {
+        cr0 & 1 != 0 && flags & (1 << 17) == 0 && ymm_enabled(cr4, xcr0)
+    } else {
+        cr0 & (1 << 2) == 0 && cr4 & (1 << 9) != 0
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct YmmTransfer {
     pub(crate) index: u8,
@@ -276,6 +290,12 @@ pub(crate) enum Action {
     Rmw(RmwInput),
     AluRead(AluReadInput),
     Divide(DivideInput),
+    MxcsrRead {
+        vex: bool,
+    },
+    MxcsrWrite {
+        vex: bool,
+    },
     XmmRead {
         input: XmmTransfer,
         zero_upper: bool,
@@ -327,6 +347,8 @@ impl Action {
             Action::StringLoad(input) => (input.size, false),
             Action::AluRead(input) => (input.size, false),
             Action::Divide(input) => (input.size, false),
+            Action::MxcsrRead { .. } => (MXCSR_BYTES, false),
+            Action::MxcsrWrite { .. } => (MXCSR_BYTES, true),
             Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
             Action::Rmw(input) => (input.size, true),
             Action::XmmRead { input, .. } => (input.size, false),
@@ -713,6 +735,40 @@ pub(crate) fn prepare<M: PhysicalMemory>(
     if let Some(plan) = string::prepare(context, memory, record, &instruction, &encoded, read)? {
         return Ok(plan);
     }
+    let mxcsr = match instruction.mnemonic.as_str() {
+        "ldmxcsr" => Some((true, false)),
+        "stmxcsr" => Some((false, false)),
+        "vldmxcsr" => Some((true, true)),
+        "vstmxcsr" => Some((false, true)),
+        _ => None,
+    };
+    if let Some((load, vex)) = mxcsr {
+        let [operand] = instruction.operands.as_slice() else {
+            return Err("MXCSR MMIO requires one memory operand".into());
+        };
+        if read != load
+            || !instruction.operands_complete
+            || instruction.flow != Flow::Next
+            || operand.kind != OperandKind::Memory
+            || operand.width_bits != u32::from(MXCSR_BYTES) * 8
+            || operand.read != load
+            || operand.write == load
+            || operand.conditional
+        {
+            return Err("MXCSR MMIO requires a matching four-byte memory access".into());
+        }
+        validate_memory(context, memory, record, operand, MXCSR_BYTES)?;
+        return Ok(Plan {
+            physical: record.physical,
+            linear: record.linear,
+            length: u64::from(instruction.size),
+            action: if load {
+                Action::MxcsrRead { vex }
+            } else {
+                Action::MxcsrWrite { vex }
+            },
+        });
+    }
     if let Some(operation) = VectorMove::for_mnemonic(&instruction.mnemonic) {
         return prepare_vector(context, memory, record, &instruction, read, operation);
     }
@@ -931,11 +987,17 @@ pub(crate) trait CompletionAccess {
     fn finish_string_iteration(&mut self) -> Result<(), String> {
         Err("MMIO host cannot finish a partial string instruction".into())
     }
-    fn publish_divide_breakpoints(&mut self, _causes: u64) -> Result<(), String> {
-        Err("MMIO host cannot publish divide breakpoint causes".into())
+    fn publish_data_breakpoints(&mut self, _causes: u64) -> Result<(), String> {
+        Err("MMIO host cannot publish data breakpoint causes".into())
     }
     fn inject_divide_error(&mut self) -> Result<(), String> {
         Err("MMIO host cannot deliver a divide error".into())
+    }
+    fn write_mxcsr(&mut self, _value: u32) -> Result<(), String> {
+        Err("MMIO host cannot write MXCSR".into())
+    }
+    fn inject_general_protection(&mut self) -> Result<(), String> {
+        Err("MMIO host cannot deliver a general-protection fault".into())
     }
 }
 
@@ -967,6 +1029,47 @@ enum Effect {
         length: Option<u64>,
     },
     DivideError,
+    Mxcsr {
+        value: u32,
+        length: u64,
+        data_causes: u64,
+    },
+    GeneralProtection,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct MxcsrInput {
+    length: u64,
+    vex: bool,
+    mask: u32,
+    data_causes: u64,
+}
+
+impl MxcsrInput {
+    fn validate(&self) -> Result<(), String> {
+        if !(3 + u64::from(self.vex)..=15).contains(&self.length) || self.mask == 0 {
+            return Err("invalid MMIO MXCSR input metadata".into());
+        }
+        validate_data_breakpoints(self.data_causes)
+    }
+
+    fn effect(&self, data: &[u8]) -> Result<Effect, String> {
+        let bytes = data.try_into().map_err(|_| {
+            format!(
+                "HVF MMIO MXCSR input expected four bytes, received {}",
+                data.len()
+            )
+        })?;
+        let value = u32::from_le_bytes(bytes);
+        if value & !self.mask != 0 {
+            return Ok(Effect::GeneralProtection);
+        }
+        Ok(Effect::Mxcsr {
+            value,
+            length: self.length,
+            data_causes: self.data_causes,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1003,6 +1106,7 @@ enum Pending {
         input: packed_string::Input,
         left: [u8; 16],
     },
+    Mxcsr(MxcsrInput),
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct InputState {
@@ -1040,6 +1144,7 @@ impl InputState {
             Pending::VectorBitTest { input, .. } => (input.encoding.size(), None),
             Pending::UnaryVector(input) => (input.memory_size(), None),
             Pending::PackedString { .. } => (packed_string::BYTES, None),
+            Pending::Mxcsr(_) => (MXCSR_BYTES, None),
         })
     }
     pub(crate) fn validate_checkpoint(&self) -> Result<(), String> {
@@ -1063,8 +1168,10 @@ impl InputState {
             Some(Pending::UnaryVector(input)) => input.validate()?,
             Some(Pending::PackedString { input, .. }) => input.validate()?,
             Some(Pending::Divide { input, data_causes }) => {
-                Self::validate_divide(input, *data_causes)?;
+                input.validate()?;
+                validate_data_breakpoints(*data_causes)?;
             }
+            Some(Pending::Mxcsr(input)) => input.validate()?,
             None => (),
         }
         if let Some(reply) = &self.reply {
@@ -1084,6 +1191,12 @@ impl InputState {
             Some(Pending::VectorBitTest { input, .. }) => Some(input.encoding),
             Some(Pending::UnaryVector(input)) => Some(input.encoding),
             Some(Pending::PackedString { input, .. }) => Some(input.encoding),
+            _ => None,
+        }
+    }
+    pub(crate) fn captured_mxcsr(&self) -> Option<(bool, u32)> {
+        match self.pending.as_ref() {
+            Some(Pending::Mxcsr(input)) => Some((input.vex, input.mask)),
             _ => None,
         }
     }
@@ -1199,25 +1312,36 @@ impl InputState {
         self.pending = Some(Pending::PackedString { input, left });
         Ok(())
     }
-    fn validate_divide(input: &DivideInput, data_causes: u64) -> Result<(), String> {
-        input.validate()?;
-        // Pending-debug B0–B3 plus the enabled-breakpoint bit. Every
-        // nonempty matched set carries both kinds of bits.
-        if data_causes != 0 && (data_causes & !0xf != 1 << 12 || data_causes & 0xf == 0) {
-            return Err("invalid MMIO divide breakpoint causes".into());
-        }
-        Ok(())
-    }
     pub(crate) fn begin_divide(
         &mut self,
         input: DivideInput,
         data_causes: u64,
     ) -> Result<(), String> {
         self.ready().map_err(str::to_owned)?;
-        Self::validate_divide(&input, data_causes)?;
+        input.validate()?;
+        validate_data_breakpoints(data_causes)?;
         self.pending = Some(Pending::Divide { input, data_causes });
         Ok(())
     }
+    pub(crate) fn begin_mxcsr(
+        &mut self,
+        length: u64,
+        vex: bool,
+        mask: u32,
+        data_causes: u64,
+    ) -> Result<(), String> {
+        self.ready().map_err(str::to_owned)?;
+        let input = MxcsrInput {
+            length,
+            vex,
+            mask,
+            data_causes,
+        };
+        input.validate()?;
+        self.pending = Some(Pending::Mxcsr(input));
+        Ok(())
+    }
+
     pub(crate) fn complete<T: CompletionAccess>(&mut self, host: &mut T, data: &[u8]) {
         if self.failure.is_some() {
             return;
@@ -1248,6 +1372,7 @@ impl InputState {
             Pending::Divide { input, .. } => input
                 .completion(data)
                 .map(|value| value.map_or(Effect::DivideError, Effect::Scalar)),
+            Pending::Mxcsr(input) => input.effect(data),
             Pending::Xmm(transfer) | Pending::VexXmm(transfer) => {
                 transfer.load(data).map(|value| Effect::Xmm {
                     index: transfer.index,
@@ -1300,6 +1425,20 @@ impl InputState {
                 Effect::Scalar((registers, flags, length)) => (registers, flags, Some(length)),
                 Effect::PartialString(registers) => (registers, None, None),
                 Effect::DivideError => return host.inject_divide_error(),
+                Effect::GeneralProtection => return host.inject_general_protection(),
+                Effect::Mxcsr {
+                    value,
+                    length,
+                    data_causes,
+                } => {
+                    host.write_mxcsr(value)?;
+                    if data_causes != 0 {
+                        host.publish_data_breakpoints(data_causes)?;
+                    }
+                    return host
+                        .finish_instruction(length)
+                        .map_err(|error| error.to_string());
+                }
                 Effect::StringLoad {
                     accumulator,
                     updates,
@@ -1352,7 +1491,7 @@ impl InputState {
             if let Pending::Divide { data_causes, .. } = input
                 && *data_causes != 0
             {
-                host.publish_divide_breakpoints(*data_causes)?;
+                host.publish_data_breakpoints(*data_causes)?;
             }
             for (index, value) in registers.into_iter().flatten() {
                 host.write_gpr(index, value)
@@ -1376,6 +1515,15 @@ impl InputState {
         self.pending = None;
         self.reply = None;
     }
+}
+
+fn validate_data_breakpoints(data_causes: u64) -> Result<(), String> {
+    // Pending-debug B0–B3 plus the enabled-breakpoint bit. Every
+    // nonempty matched set carries both kinds of bits.
+    if data_causes != 0 && (data_causes & !0xf != 1 << 12 || data_causes & 0xf == 0) {
+        return Err("invalid MMIO data breakpoint causes".into());
+    }
+    Ok(())
 }
 
 pub(crate) trait RetirementAccess {

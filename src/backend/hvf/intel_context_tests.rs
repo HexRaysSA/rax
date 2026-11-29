@@ -809,6 +809,58 @@ fn pending_ymm_io_roundtrips_only_with_avx_enabled_and_native_provenance() {
 }
 
 #[test]
+fn pending_mxcsr_load_requires_matching_native_controls_and_mask() {
+    for vex in [false, true] {
+        let mut saved = context();
+        saved.mmio_debug_complete = true;
+        for field in &mut saved.vmcs {
+            if field.id == V::VMCS_GUEST_CR0 as u32 {
+                field.value |= 1;
+            } else if field.id == V::VMCS_GUEST_CR4 as u32 {
+                field.value |= (1 << 9) | (1 << 18);
+            }
+        }
+        saved
+            .registers
+            .iter_mut()
+            .find(|entry| entry.id == R::HV_X86_XCR0 as u32)
+            .unwrap()
+            .value = 7;
+        refresh(&mut saved);
+        let mask = saved.profile.xsave.mxcsr_mask;
+        saved.mmio_input.begin_mxcsr(4, vex, mask, 0x1001).unwrap();
+        saved.request = Some(Packet::Read {
+            address: 0xfee0_0000,
+            size: 4,
+        });
+        let encoded = saved.encode().unwrap();
+        let decoded = Context::decode(&encoded).unwrap();
+        assert_eq!(decoded.encode().unwrap(), encoded);
+        assert_eq!(decoded.mmio_input.captured_mxcsr(), Some((vex, mask)));
+
+        let mut invalid = saved.clone();
+        invalid.mmio_debug_complete = false;
+        assert!(invalid.validate().is_err());
+        invalid = saved.clone();
+        invalid.profile.xsave.mxcsr_mask ^= 1 << 6;
+        assert!(invalid.validate().is_err());
+        invalid = saved.clone();
+        for field in &mut invalid.vmcs {
+            if field.id == V::VMCS_GUEST_CR4 as u32 {
+                field.value &= !(if vex { 1 << 18 } else { 1 << 9 });
+            }
+        }
+        refresh(&mut invalid);
+        assert!(invalid.validate().is_err());
+        saved.request = Some(Packet::Read {
+            address: 0xfee0_0000,
+            size: 2,
+        });
+        assert!(saved.validate().is_err());
+    }
+}
+
+#[test]
 fn untrusted_mmio_register_parts_and_output_continuations_reject() {
     for part in [
         mmio::RegisterPart {

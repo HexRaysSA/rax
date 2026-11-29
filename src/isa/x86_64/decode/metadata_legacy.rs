@@ -732,6 +732,12 @@ pub(super) fn decode_0f(
         0x37 => "getsec",
         0x77 => "emms",
         0xa2 => "cpuid",
+        0xae if matches!((ctx.peek_u8().ok()? >> 3) & 7, 2 | 3) => {
+            if ctx.operand_size_override || ctx.rep_prefix.is_some() || ctx.has_rex2() {
+                return None;
+            }
+            mxcsr_operand(ctx, address_bits, *branch_bits == 64, false, out)?
+        }
         0xaa => "rsm",
         0xa0 | 0xa8 => {
             out.operands_complete = false;

@@ -222,6 +222,25 @@ impl Layout {
         Ok(standard)
     }
 
+    pub(crate) fn read_mxcsr(&self, image: &[u8]) -> Result<u32> {
+        self.validate_image(image)?;
+        if u64_at(image, 520) != 0 && u64_at(image, 512) & 2 == 0 {
+            return Ok(0x1f80);
+        }
+        Ok(u32_at(image, 24))
+    }
+
+    pub(crate) fn overlay_mxcsr(&self, image: &[u8], value: u32) -> Result<Vec<u8>> {
+        let mut image = self.standard(image)?;
+        if value & !self.mxcsr_mask != 0 {
+            return Err(invalid("MXCSR contains unsupported bits"));
+        }
+        // In standard format XSTATE_BV[1] tracks the XMM bank. XRSTOR
+        // separately loads MXCSR, so leave the XMM in-use bit unchanged.
+        image[24..28].copy_from_slice(&value.to_le_bytes());
+        Ok(image)
+    }
+
     pub(crate) fn read_xmm(&self, image: &[u8], index: u8) -> Result<[u8; XMM_BYTES]> {
         let offset = xmm_offset(index)?;
         self.validate_image(image)?;

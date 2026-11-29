@@ -201328,6 +201328,14 @@
       "hosted_commit": "85baca705773ca7516cc8706ca709f2cbdbf26f4",
       "qualification": "docs/development/hvf-interrupt-window/README.md#exception-error-code-admission-and-delivery-stack-replay",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-mmio-mxcsr-2026-11-29",
+      "findings": ["C-HVF", "C-STATE"],
+      "status": "locally_qualified_hosted_execution_pending",
+      "scope": "Intel HVF admits the legacy and VEX MXCSR load and store forms through four-byte MMIO. A valid load preserves the rest of XSAVE and publishes deferred data breakpoints at retirement. A reserved reply queues #GP(0) with the old PC and MXCSR and discards the instruction's data breakpoints. A restored input retains its originally admitted mask and encoding. The complete integration targets passed 375 tests, 51 Intel backend library tests passed, and the workflow contract and prepared runner passed 16 and 22. QEMU agrees on the four valid loads and stores but accepts both reserved-bit loads. The 14-case signed Intel guest cross-built. Hosted execution and bare-metal Intel remain open.",
+      "qualification": "docs/development/hvf-mmio-mxcsr.md",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

@@ -27,7 +27,7 @@ impl mmio::CompletionAccess for Host {
         self.length = length;
         Ok(())
     }
-    fn publish_divide_breakpoints(&mut self, causes: u64) -> Result<(), String> {
+    fn publish_data_breakpoints(&mut self, causes: u64) -> Result<(), String> {
         self.calls.push("debug");
         self.causes = causes;
         Ok(())

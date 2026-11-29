@@ -1286,6 +1286,17 @@ impl run_loop::ExitHandler for HvfCore {
                 return Err(Error::Emulator(error.into()));
             }
         }
+        if let mmio::Action::MxcsrRead { vex } | mmio::Action::MxcsrWrite { vex } = &plan.action {
+            let cr0 = vmcs_read(self.vcpu_id, hv_vmx_vmcs_field_t::VMCS_GUEST_CR0)?;
+            let cr4 = vmcs_read(self.vcpu_id, hv_vmx_vmcs_field_t::VMCS_GUEST_CR4)?;
+            let xcr0 = read_register(self.vcpu_id, hv_x86_reg_t::HV_X86_XCR0)?;
+            let flags = read_register(self.vcpu_id, hv_x86_reg_t::HV_X86_RFLAGS)?;
+            if !mmio::mxcsr_enabled(*vex, cr0, cr4, xcr0, flags) {
+                return Err(Error::Emulator(
+                    "HVF MXCSR MMIO requires enabled guest FP state".into(),
+                ));
+            }
+        }
         let mut data_causes = self.data_breakpoint_causes(&plan)?;
         let exit = match plan.action {
             mmio::Action::Read(input) => {
@@ -1315,6 +1326,22 @@ impl run_loop::ExitHandler for HvfCore {
                     addr: plan.physical,
                     size,
                 })
+            }
+            mmio::Action::MxcsrRead { vex } => {
+                let mask = self.native_profile()?.xsave.mxcsr_mask;
+                self.mmio_input
+                    .begin_mxcsr(plan.length, vex, mask, std::mem::take(&mut data_causes))
+                    .map_err(Error::Emulator)?;
+                Ok(VcpuExit::MmioRead {
+                    addr: plan.physical,
+                    size: mmio::MXCSR_BYTES,
+                })
+            }
+            mmio::Action::MxcsrWrite { .. } => {
+                let layout = &self.native_profile()?.xsave;
+                let image = intel_fp::read(self.vcpu_id, layout)?;
+                let value = layout.read_mxcsr(&image)?;
+                self.begin_mmio_write(plan.physical, plan.length, value.to_le_bytes().to_vec())
             }
             mmio::Action::Write(data) => self.begin_mmio_write(plan.physical, plan.length, data),
             mmio::Action::StringLoad(input) => {
@@ -1721,7 +1748,7 @@ impl HvfCore {
                         .retire_boundary(None)
                         .map_err(|error| error.to_string())
                 }
-                fn publish_divide_breakpoints(
+                fn publish_data_breakpoints(
                     &mut self,
                     causes: u64,
                 ) -> std::result::Result<(), String> {
@@ -1737,6 +1764,32 @@ impl HvfCore {
                         return Err("VM-entry slot is occupied during MMIO divide error".into());
                     }
                     Ok(())
+                }
+                fn write_mxcsr(&mut self, value: u32) -> std::result::Result<(), String> {
+                    let write = || -> Result<()> {
+                        let id = self.vcpu.vcpu_id;
+                        let layout = &self.vcpu.native_profile()?.xsave;
+                        let image = intel_fp::read(id, layout)?;
+                        let updated = layout.overlay_mxcsr(&image, value)?;
+                        intel_fp::write(id, layout, &updated)
+                    };
+                    write().map_err(|error| error.to_string())
+                }
+                fn inject_general_protection(&mut self) -> std::result::Result<(), String> {
+                    let inject = || -> Result<()> {
+                        let slot = vmcs_read(
+                            self.vcpu.vcpu_id,
+                            hv_vmx_vmcs_field_t::VMCS_CTRL_VMENTRY_IRQ_INFO,
+                        )?;
+                        if slot & (1 << 31) != 0 {
+                            return Err(Error::Emulator(
+                                "VM-entry slot is occupied during MMIO MXCSR fault".into(),
+                            ));
+                        }
+                        self.vcpu
+                            .inject_fault(xsetbv::XsetbvFault::GeneralProtection)
+                    };
+                    inject().map_err(|error| error.to_string())
                 }
             }
             let mut state = std::mem::take(&mut self.mmio_input);

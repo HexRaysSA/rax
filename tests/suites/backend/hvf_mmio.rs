@@ -41,6 +41,8 @@ mod guest_debug_tests;
 mod movbe_tests;
 #[path = "hvf_mmio/movsxd.rs"]
 mod movsxd_tests;
+#[path = "hvf_mmio/mxcsr.rs"]
+mod mxcsr_tests;
 #[path = "hvf_mmio/packed_string.rs"]
 mod packed_string_tests;
 #[path = "hvf_mmio/rmw.rs"]
@@ -62,6 +64,41 @@ struct Ram {
     bytes: BTreeMap<u64, u8>,
     reads: Vec<(u64, usize)>,
     identity_tables: bool,
+}
+
+#[test]
+fn mxcsr_mmio_plans_only_one_translated_four_byte_operand() {
+    for (code, store) in [
+        (&[0x0f, 0xae, 0x17][..], false),
+        (&[0x0f, 0xae, 0x1f][..], true),
+        (&[0xc5, 0xf8, 0xae, 0x17][..], false),
+        (&[0xc5, 0xf8, 0xae, 0x1f][..], true),
+    ] {
+        let (context, mut ram, mut record) = fixture(code);
+        record.qualification = if store { 0x182 } else { 0x181 };
+        let plan = prepare(&context, &mut ram, record)
+            .unwrap_or_else(|error| panic!("MXCSR {code:02x?}: {error}"));
+        assert_eq!(plan.action.data_access(), (4, store));
+        assert_eq!(plan.length, code.len() as u64);
+        assert_eq!(
+            (plan.linear, plan.physical),
+            (record.linear, record.physical)
+        );
+        record.qualification ^= 3;
+        assert!(prepare(&context, &mut ram, record).is_err());
+    }
+
+    for code in [
+        &[0x0f, 0xae, 0xd7][..],       // Register form.
+        &[0x66, 0x0f, 0xae, 0x17][..], // No mandatory prefix.
+        &[0xf3, 0x0f, 0xae, 0x17][..], // FSGSBASE group, with an invalid memory operand.
+        &[0xf0, 0x0f, 0xae, 0x17][..], // LOCK.
+        &[0xc5, 0xfc, 0xae, 0x17][..], // VEX.L=1.
+        &[0xc5, 0xf0, 0xae, 0x17][..], // VEX.vvvv is reserved.
+    ] {
+        let (context, mut ram, record) = fixture(code);
+        assert!(prepare(&context, &mut ram, record).is_err(), "{code:02x?}");
+    }
 }
 
 #[test]
@@ -888,6 +925,9 @@ fn compare_guest_records(cases: &[u8], raw: &[u8]) -> (usize, usize) {
             Action::Rmw(_) => panic!("MOV reference case produced an RMW plan"),
             Action::AluRead(_) => panic!("MOV reference case produced an ALU read plan"),
             Action::Divide(_) => panic!("MOV reference case produced a divide plan"),
+            Action::MxcsrRead { .. } | Action::MxcsrWrite { .. } => {
+                panic!("MOV reference case produced an MXCSR plan")
+            }
             Action::XmmRead { .. }
             | Action::XmmWrite(_)
             | Action::XmmLaneRead { .. }

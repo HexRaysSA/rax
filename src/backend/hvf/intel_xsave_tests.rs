@@ -58,6 +58,44 @@ fn init_components_ignore_stale_bytes() {
 }
 
 #[test]
+fn mxcsr_mmio_preserves_x87_xmm_ymm_and_sse_availability() {
+    let layout = layout();
+    for compacted in [false, true] {
+        for sse_active in [false, true] {
+            let present = 5 | (u64::from(sse_active) << 1);
+            let mut bytes = image(&layout);
+            bytes[24..28].copy_from_slice(&0x3f80u32.to_le_bytes());
+            bytes[32..160].fill(0x12);
+            bytes[160..416].fill(0x34);
+            bytes[576..832].fill(0x56);
+            bytes[512..520].copy_from_slice(&present.to_le_bytes());
+            if compacted {
+                bytes[520..528].copy_from_slice(&(COMPACTED | 7).to_le_bytes());
+            }
+            let value = if compacted && !sse_active {
+                0x1f80
+            } else {
+                0x3f80
+            };
+            assert_eq!(layout.read_mxcsr(&bytes).unwrap(), value);
+            let updated = layout.overlay_mxcsr(&bytes, 0x5f80).unwrap();
+            assert_eq!(layout.read_mxcsr(&updated).unwrap(), 0x5f80);
+            assert_eq!(u64_at(&updated, 512), present);
+            assert_eq!(u64_at(&updated, 520), 0);
+            assert_eq!(&updated[..24], &bytes[..24]);
+            assert_eq!(&updated[28..160], &bytes[28..160]);
+            for index in [0, 15] {
+                assert_eq!(
+                    layout.read_ymm(&updated, index).unwrap(),
+                    layout.read_ymm(&bytes, index).unwrap()
+                );
+            }
+            assert!(layout.overlay_mxcsr(&bytes, 0x3fc0).is_err());
+        }
+    }
+}
+
+#[test]
 fn xmm_mmio_overlay_preserves_active_non_destination_state() {
     let layout = layout();
     let mut bytes = image(&layout);
