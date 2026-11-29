@@ -1731,3 +1731,23 @@ Physical VFP11 deferred exception handling remains open.
 | An operation rounded to the minimum normal is inexact without underflow when FZ is clear. | Exercise the midpoint with positive and negative signs under all FPSCR rounding modes. Require IXC only on a normal result, including with UFE enabled. | High |
 | A tiny result still traps when underflow is enabled. | Round the same midpoint to the largest subnormal and require the underflow cause and an unchanged destination. | High |
 | FZ applies the pre-rounding ARM1176 rule. | Enable FZ and UFE together and require positive zero and UFC in every midpoint case. | Medium |
+
+### Mixed-width WFI and WFE control routing
+
+An AArch32 wait hint executing under the mixed-width PE observes the effective
+SCTLR, HCR and SCR controls. The predicate resolves before checking the event
+latch for WFE or a pending interrupt for WFI. A masked pending timer interrupt
+can complete WFI without leaving the PE asleep. A trap records the original PC.
+A32 traps use the permitted unconditional condition syndrome. Thumb traps use
+CV=0 and retain the pre-trap IT state in the saved processor state.
+
+The predecessor reproduced an admitted WFI that should trap and a pending
+interrupt that still left the PE asleep. The mixed-width and owning AArch64
+test selectors passed 45 tests on the candidate. A QEMU 11.1.2 guest
+verified the predicate, destination and return address for eight A32 and
+Thumb cases routed to AArch64 EL2. QEMU reported COND=AL and cleared the saved
+IT state in the two trapped Thumb cases. Arm's
+`ConditionSyndrome`, `AArch64_WFxTrap` and `GetPSRFromPSTATE`
+define the RAX model for those fields.
+
+[Arm A-profile register specification](https://support.arm.com/documentation/ddi0601/2026-09/AArch64-Registers/SCTLR-EL1--System-Control-Register--EL1-)

@@ -13,7 +13,7 @@ impl AArch64Cpu {
         honor_wait_controls: bool,
     ) -> Result<CpuExit, ArmError> {
         if self.aarch32.is_some() {
-            return self.execute_aarch32_instruction();
+            return self.execute_aarch32_instruction(honor_wait_controls);
         }
         self.last_instruction_size = 4;
         self.tbi_tag.store(0, std::sync::atomic::Ordering::Relaxed);

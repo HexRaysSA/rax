@@ -19,7 +19,10 @@ use crate::isa::arm::common::isa::ExecutionState;
 use crate::isa::arm::decoder::{Decoder, Mnemonic, ThumbDecoder};
 
 impl AArch64Cpu {
-    pub(super) fn execute_aarch32_instruction(&mut self) -> Result<CpuExit, ArmError> {
+    pub(super) fn execute_aarch32_instruction(
+        &mut self,
+        honor_wait_controls: bool,
+    ) -> Result<CpuExit, ArmError> {
         let pstate = self.aarch32.expect("AArch32 dispatch checked the mode");
         let pc = self.pc as u32;
         self.last_instruction_size = if pstate.t { 2 } else { 4 };
@@ -191,17 +194,7 @@ impl AArch64Cpu {
             }
             ExecResult::Halt => {
                 state.regs[15] = next_pc;
-                if decoded.mnemonic == Mnemonic::WFE {
-                    if self.take_event() {
-                        CpuExit::Continue
-                    } else {
-                        self.wfe = true;
-                        CpuExit::Wfe
-                    }
-                } else {
-                    self.wfi = true;
-                    CpuExit::Wfi
-                }
+                self.execute_wait_hint(decoded.mnemonic == Mnemonic::WFE, honor_wait_controls)?
             }
             ExecResult::MemoryFault(error) => {
                 // Preserve architecturally permitted partial register completion

@@ -4,6 +4,7 @@ use crate::isa::arm::aarch64::cpu::*;
 use std::collections::HashSet;
 use std::fmt::Debug;
 
+use crate::isa::arm::aarch64::exception_return::uses_aarch32;
 use crate::isa::arm::aarch64::exceptions::{
     ExceptionType, SyndromeRegister, build_spsr, exception_target_el, parse_spsr, vector_offset,
 };
@@ -408,8 +409,8 @@ impl AArch64Cpu {
         let controls = self.pauth_controls();
         let regime_el = controls.regime_el();
         let el2_enabled = controls.el2_enabled();
-        let target_el = if self.current_el == 0 && controls.sctlr[regime_el] & (1 << sctlr_bit) == 0
-        {
+        let local_trap = self.current_el == 0 && controls.sctlr[regime_el] & (1 << sctlr_bit) == 0;
+        let target_el = if local_trap {
             if el2_enabled && controls.hcr_el2 & (1 << 27) != 0 {
                 2
             } else {
@@ -427,9 +428,30 @@ impl AArch64Cpu {
         } else {
             return Ok(());
         };
+        if self.aarch32.is_some() && local_trap {
+            let pfr0 = self.sysregs.id_aa64pfr0_el1;
+            if uses_aarch32(controls, pfr0, 1) == Some(true)
+                && uses_aarch32(controls, pfr0, target_el) == Some(true)
+            {
+                // SCTLR.nTW* in an AArch32 EL1 regime takes UNDEF,
+                // including a general exception routed to AArch32 Hyp.
+                return Err(ArmError::ArchitecturalException {
+                    ec: 0,
+                    iss: 0,
+                    target_el: Some(target_el),
+                });
+            }
+        }
+        // Use CV=0 for Thumb. A32 hints that passed their predicate can
+        // report COND=0xe, the same value used by A64 hints.
+        let condition = if self.aarch32.is_some_and(|state| state.t) {
+            0
+        } else {
+            0x1e0_0000
+        };
         Err(ArmError::ArchitecturalException {
             ec: 1,
-            iss: 0x1e0_0000 | u32::from(event), // CV=1, COND=0xe, TI=event.
+            iss: condition | u32::from(event),
             target_el: Some(target_el),
         })
     }

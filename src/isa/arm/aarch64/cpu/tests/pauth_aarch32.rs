@@ -329,6 +329,138 @@ fn pauth_eret_aarch32_handler_uses_svc_and_undef_banks_instead_of_a64_vectors() 
 }
 
 #[test]
+fn aarch32_wait_hints_trap_at_the_original_instruction_boundary() {
+    for (mode, target, aarch32_handler) in [
+        (0x10, 1, false),
+        (0x10, 1, true),
+        (0x13, 2, false),
+        (0x13, 3, false),
+    ] {
+        for (word, halfword, sctlr_bit, hcr_bit, scr_bit, ti) in [
+            (0x0320_f003, 0xbf30u16, 16, 13, 12, 0),
+            (0x0320_f002, 0xbf20u16, 18, 14, 13, 1),
+        ] {
+            for thumb in [false, true] {
+                let mut cpu = prepare(
+                    0xd69f_03e0,
+                    mode,
+                    thumb,
+                    PauthAlgorithm::Qarma3,
+                    PauthProfile::Base,
+                );
+                let entry = if thumb { 0x104 } else { 0x100 };
+                cpu.sysregs.scr_el3 |= (1 << 10) | 1;
+                if thumb {
+                    cpu.memory.write(0x102, &0xbf08u16.to_le_bytes()).unwrap(); // IT EQ
+                    cpu.memory.write(entry, &halfword.to_le_bytes()).unwrap();
+                } else {
+                    cpu.memory.write_u32(entry, word).unwrap();
+                }
+                cpu.step().unwrap(); // ERET into the selected AArch32 mode.
+                assert!(cpu.take_event()); // ERET sets the event latch.
+                cpu.set_nzcv(false, true, false, false);
+                let retired = if thumb {
+                    assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+                    assert_eq!(cpu.aarch32.unwrap().it, 8);
+                    2
+                } else {
+                    1
+                };
+                cpu.sysregs.el1.sctlr |= 1 << sctlr_bit;
+                match target {
+                    1 => {
+                        cpu.sysregs.el1.sctlr &= !(1 << sctlr_bit);
+                        if aarch32_handler {
+                            cpu.sysregs.hcr_el2 &= !(1 << 31);
+                        }
+                    }
+                    2 => cpu.sysregs.hcr_el2 |= 1 << hcr_bit,
+                    3 => cpu.sysregs.scr_el3 |= 1 << scr_bit,
+                    _ => unreachable!(),
+                }
+                let (ec, iss) = if aarch32_handler {
+                    (0u8, 0u32)
+                } else {
+                    (1, (if thumb { 0 } else { 0x1e0_0000 }) | ti)
+                };
+                let saved = cpu.pstate_bits();
+                assert_eq!(
+                    cpu.step_system_with_fault_exit(),
+                    Err(ArmError::ArchitecturalException {
+                        ec,
+                        iss,
+                        target_el: Some(target),
+                    }),
+                    "target={target} thumb={thumb} ti={ti} aarch32_handler={aarch32_handler}"
+                );
+                assert_eq!(
+                    (cpu.pc, cpu.insn_count, cpu.wfi, cpu.wfe),
+                    (entry, retired, false, false)
+                );
+                cpu.sysregs.bank_mut(target).vbar = 0x1000;
+                assert_eq!(cpu.step_system().unwrap(), CpuExit::Continue);
+                assert_eq!((cpu.current_el, cpu.insn_count), (target, retired));
+                if aarch32_handler {
+                    assert_eq!(
+                        (cpu.pc, cpu.get_lr()),
+                        (0x1004, entry + if thumb { 2 } else { 4 })
+                    );
+                    assert_eq!(cpu.aarch32.unwrap().mode, 0x1b);
+                } else {
+                    let bank = cpu.sysregs.bank(target);
+                    assert_eq!((bank.elr, bank.spsr), (entry, saved));
+                    assert_eq!(
+                        bank.esr,
+                        (u64::from(ec) << 26) | (u64::from(!thumb) << 25) | u64::from(iss)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn aarch32_wait_hints_skip_traps_for_false_predicates_and_ready_events() {
+    for (word, event) in [(0x0320_f003, false), (0x0320_f002, true)] {
+        for passes in [false, true] {
+            let mut cpu = prepare(
+                0xd69f_03e0,
+                0x13,
+                false,
+                PauthAlgorithm::Qarma3,
+                PauthProfile::Base,
+            );
+            cpu.memory.write_u32(0x100, word).unwrap();
+            cpu.sysregs.scr_el3 |= (1 << 10) | 1;
+            cpu.sysregs.hcr_el2 |= (1 << 13) | (1 << 14);
+            cpu.gic = None;
+            cpu.step().unwrap();
+            cpu.set_nzcv(false, passes, false, false);
+            if event {
+                cpu.set_event();
+            } else if passes {
+                // A PSTATE.I-masked timer IRQ is already waiting.
+                cpu.sysregs.cntp_ctl_el0 = 1;
+                cpu.sysregs.cntp_cval_el0 = 0;
+            }
+            let expected = if passes && !event {
+                CpuExit::Wfi
+            } else {
+                CpuExit::Continue
+            };
+            assert_eq!(cpu.step_system().unwrap(), expected);
+            assert_eq!(
+                (cpu.pc, cpu.insn_count, cpu.wfi, cpu.wfe),
+                (0x104, 2, false, false)
+            );
+            if event {
+                assert_eq!(cpu.event_pending(), !passes);
+            }
+        }
+    }
+}
+
+#[test]
 fn pauth_eret_aarch32_fp_aliases_and_disabled_fp_trap_preserve_unshared_vectors() {
     for allowed in [false, true] {
         let mut cpu = prepare(
