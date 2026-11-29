@@ -244,8 +244,9 @@ impl LinuxProcess {
                 // exit_mm releases each outgoing thread's futex state.
                 let clear_shared_tids = matches!(self.state.exit, Some(ExitStatus::Exited(_)))
                     && self.state.shares_mm();
-                for thread in &self.threads {
+                for thread in &mut self.threads {
                     futex::exit_thread(&self.state, thread);
+                    syscall::ipc::exit_closed_task(&self.state, thread);
                     if clear_shared_tids {
                         futex::clear_child_tid(&self.state, thread.clear_child_tid);
                     }
@@ -690,6 +691,7 @@ impl LinuxProcess {
         );
         futex::exit_thread(&self.state, t);
         let others = self.threads.len() > 1;
+        syscall::ipc::exit_closed_task(&self.state, &mut self.threads[idx]);
         let undo = self.threads[idx].sysvsem.take();
         {
             let mut th = Threads::split(&mut self.threads, Some(idx));
@@ -708,9 +710,11 @@ impl LinuxProcess {
         self.threads.remove(idx);
         // exit_sem while other threads go on (the process's exit applies
         // what remains).
-        if undo.is_some() && others {
+        if let Some(undo) = undo
+            && others
+        {
             let holders = self.threads.iter().any(|t| t.sysvsem.is_some());
-            syscall::ipc::leave_undo_list(&mut self.state, holders);
+            syscall::ipc::leave_undo_list(&mut self.state, &undo, holders);
         }
         // A thread other than the leader is released as it exits: its
         // pidfds report it gone, and their pollers look again.

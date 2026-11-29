@@ -728,10 +728,6 @@ fn closed_linux_identity_console_and_external_service_denial_all_abis() {
         for syscall in [
             Sysno::Socket,
             Sysno::Socketcall,
-            Sysno::Ipc,
-            Sysno::Shmget,
-            Sysno::Semget,
-            Sysno::Msgget,
             Sysno::MqOpen,
             Sysno::InotifyInit1,
             Sysno::IoSetup,
@@ -754,6 +750,44 @@ fn closed_linux_identity_console_and_external_service_denial_all_abis() {
         assert_eq!(h.err(Sysno::PidfdOpen, &[0, 0]), EINVAL);
         assert_eq!(h.call(Sysno::Kill, &[123456, 0]), -(ESRCH as i64));
         assert_eq!(h.call(Sysno::Kill, &[100, 0]), 0);
+    }
+}
+
+#[test]
+fn closed_linux_system_v_ipc_is_private_on_all_abis() {
+    const KEY: u64 = 0x5241_5801;
+    const CREATE_EXCLUSIVE: u64 = 0o3600;
+    const IPC_RMID: u64 = 0;
+    const PAGE: u64 = 4096;
+    for abi in ABIS {
+        let mut owner = Harness::embedded(abi);
+        let mut other = Harness::embedded(abi);
+        for (call, bytes) in [
+            (Sysno::Msgget, 0),
+            (Sysno::Semget, 1),
+            (Sysno::Shmget, PAGE),
+        ] {
+            let create = |flags| {
+                if call == Sysno::Msgget {
+                    vec![KEY, flags]
+                } else {
+                    vec![KEY, bytes, flags]
+                }
+            };
+            let id = owner.ok(call, &create(CREATE_EXCLUSIVE));
+            assert_eq!(owner.ok(call, &create(0)), id, "{abi:?} {call:?}");
+            assert_eq!(other.err(call, &create(0)), ENOENT, "{abi:?} {call:?}");
+        }
+        let memory = owner.proc.state.config.arena_bytes;
+        assert_eq!(owner.err(Sysno::Shmget, &[0, memory + PAGE, 0o600]), EINVAL);
+        assert_eq!(owner.err(Sysno::Shmget, &[0, memory, 0o600]), ENOSPC);
+        if abi.number(Sysno::Ipc).is_some() {
+            const SHMGET: u64 = 23;
+            const SHMCTL: u64 = 24;
+            let id = owner.ok(Sysno::Ipc, &[SHMGET, KEY, PAGE, 0]);
+            owner.ok(Sysno::Ipc, &[SHMCTL, id, IPC_RMID, 0, 0]);
+            assert_eq!(owner.err(Sysno::Ipc, &[SHMGET, KEY, PAGE, 0]), ENOENT);
+        }
     }
 }
 

@@ -1047,7 +1047,9 @@ impl LinuxProcess {
         } else {
             super::embedding::PID
         };
+        #[cfg(unix)]
         let config_ipc_dir = config.ipc_dir.clone();
+        let shared_memory_bytes = config.arena_bytes;
         #[cfg(unix)]
         let fsnotify = match &config.fsnotify {
             super::fsnotify::Backend::Disabled => None,
@@ -1109,17 +1111,15 @@ impl LinuxProcess {
             pidfds: Default::default(),
             forked: None,
             exec_id: 0,
-            ipc: {
+            ipc: if host_services {
                 #[cfg(unix)]
                 {
-                    if host_services {
-                        super::ipc::IpcState::new(config_ipc_dir)
-                    } else {
-                        super::ipc::IpcState::disabled()
-                    }
+                    super::ipc::IpcState::new(config_ipc_dir)
                 }
                 #[cfg(not(unix))]
                 super::ipc::IpcState::disabled()
+            } else {
+                super::ipc::IpcState::closed(shared_memory_bytes)
             },
             aio: Default::default(),
             parent_link: None,

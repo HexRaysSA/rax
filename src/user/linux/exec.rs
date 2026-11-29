@@ -291,8 +291,9 @@ impl LinuxProcess {
         // ID.
         let mut t = self.threads.swap_remove(idx);
         let p = &mut self.state;
-        for other in self.threads.drain(..) {
+        for mut other in self.threads.drain(..) {
             super::futex::exit_thread(p, &other);
+            super::syscall::ipc::exit_closed_task(p, &mut other);
         }
         let old_tid = t.tid;
         let call = t.syscall.map(|s| s.nr);
@@ -344,9 +345,9 @@ impl LinuxProcess {
         p.fds.close_on_exec();
         p.persona = image.persona;
         p.abi = image.abi;
+        // exit_mmap: release the old image's System V attaches.
+        super::syscall::ipc::exec_release(p);
         p.space = image.space;
-        // exit_mmap: the old image's System V attaches go.
-        super::syscall::ipc::sync_shm(p);
         p.mm = std::sync::Arc::new(std::sync::Mutex::new(image.mm));
         p.sigtramp = image.sigtramp;
         p.auxv = image.auxv;

@@ -2,21 +2,22 @@
 //!
 //! A set lives in the namespace's table: its values, each semaphore's last
 //! process and operation time, the processes waiting on it, and the undo
-//! adjustments (`SEM_UNDO`) of each process. An operation list is applied
+//! adjustments (`SEM_UNDO`) of each owner. An operation list is applied
 //! as `perform_atomic_semop_slow` applies it: each operation in turn on the
 //! values the earlier ones left, all of them or none (a range error or an
 //! operation that would block undoes the others). A caller that must wait
 //! records which operation blocks it (for `GETNCNT` and `GETZCNT`) and
 //! tries again, as other processes' operations are not signalled to it;
-//! the first to find its operations possible performs them. A process's
-//! undo adjustments are applied at its exit (`exit_sem`), or, if it was
-//! killed, when the table is next read after it is gone.
+//! the first to find its operations possible performs them. Closed tasks
+//! apply undo adjustments when the last holder of the list releases it.
+//! Hosted processes apply their adjustments on exit or the next access
+//! after the host process dies.
 
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::{
     Caller, IPC_CREAT, IPC_EXCL, IPC_NOWAIT, IPC_PRIVATE, IPCMNI, Ids, Namespace, Perm, PermSet,
-    Table, alive, build_id, idx_of, now, seq_of,
+    Table, UndoList, alive, build_id, idx_of, now, seq_of,
 };
 
 /// `SEMMSL`, `SEMMNS`, `SEMOPM`, `SEMMNI`, `SEMVMX`, `SEMAEM`, and the
@@ -45,6 +46,13 @@ pub const SEM_STAT_ANY: i32 = 20;
 /// `sizeof(struct seminfo)`.
 pub const SEMINFO: usize = 40;
 const TABLE: &str = "sem";
+
+fn with_table<R>(
+    ns: &Namespace,
+    operation: impl FnOnce(&mut SemTable) -> Result<R, Errno>,
+) -> Result<R, Errno> {
+    ns.with_system_v_table(TABLE, |tables| &tables.semaphores, operation)
+}
 
 /// One `struct sembuf`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +110,14 @@ impl SemDs {
     }
 }
 
+/// Hosted text tables key adjustments by PID. Tasks in closed trees
+/// instead share the identity of their actual `CLONE_SYSVSEM` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UndoOwner {
+    Hosted(i32),
+    Closed(usize),
+}
+
 /// A set (`struct sem_array`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SemSet {
@@ -110,8 +126,8 @@ pub struct SemSet {
     pub ctime: i64,
     pub sems: Vec<Sem>,
     pub waiters: Vec<Waiter>,
-    /// Each process's undo adjustments (`struct sem_undo`).
-    pub undos: Vec<(i32, Vec<i32>)>,
+    /// Each undo list's adjustments (`struct sem_undo`).
+    undos: Vec<(UndoOwner, Vec<i32>)>,
 }
 
 impl SemSet {
@@ -137,26 +153,26 @@ impl SemSet {
     /// `count_semcnt`: the waiting processes still alive whose blocking
     /// operation is on `num` and waits for zero (`zero`) or for an
     /// increase.
-    fn count(&self, num: u16, zero: bool) -> i32 {
+    fn count(&self, ns: &Namespace, num: u16, zero: bool) -> i32 {
         self.waiters
             .iter()
-            .filter(|w| w.num == num && w.zero == zero && alive(w.pid))
+            .filter(|w| w.num == num && w.zero == zero && ns.owner_alive(w.pid))
             .count() as i32
     }
 
-    fn undo_of(&mut self, pid: i32) -> &mut Vec<i32> {
+    fn undo_of(&mut self, owner: UndoOwner) -> &mut Vec<i32> {
         let n = self.sems.len();
-        if let Some(i) = self.undos.iter().position(|(p, _)| *p == pid) {
+        if let Some(i) = self.undos.iter().position(|(entry, _)| *entry == owner) {
             return &mut self.undos[i].1;
         }
-        self.undos.push((pid, vec![0; n]));
+        self.undos.push((owner, vec![0; n]));
         &mut self.undos.last_mut().unwrap().1
     }
 
-    /// `exit_sem` for process `pid`: its adjustments added to the values,
-    /// clamped to `0..=SEMVMX`.
-    fn apply_undo(&mut self, pid: i32) {
-        let Some(i) = self.undos.iter().position(|(p, _)| *p == pid) else {
+    /// `exit_sem`: the surviving adjustments are added to the values
+    /// and attributed to the task that released the last reference.
+    fn apply_undo(&mut self, owner: UndoOwner, pid: i32) {
+        let Some(i) = self.undos.iter().position(|(entry, _)| *entry == owner) else {
             return;
         };
         let (_, adj) = self.undos.remove(i);
@@ -237,9 +253,11 @@ impl Table for SemTable {
                 ));
             }
             out.push_str(&format!(" {}", s.undos.len()));
-            for (pid, adj) in &s.undos {
-                let a: Vec<String> = adj.iter().map(i32::to_string).collect();
-                out.push_str(&format!(" {pid}={}", a.join(",")));
+            for (owner, adj) in &s.undos {
+                if let UndoOwner::Hosted(pid) = owner {
+                    let a: Vec<String> = adj.iter().map(i32::to_string).collect();
+                    out.push_str(&format!(" {pid}={}", a.join(",")));
+                }
             }
             out.push('\n');
         }
@@ -277,7 +295,7 @@ fn parse_set(f: &mut std::str::SplitWhitespace<'_>) -> Option<SemSet> {
     for _ in 0..nu {
         let (pid, adj) = f.next()?.split_once('=')?;
         let adj: Option<Vec<i32>> = adj.split(',').map(|a| a.parse().ok()).collect();
-        undos.push((pid.parse().ok()?, adj?));
+        undos.push((UndoOwner::Hosted(pid.parse().ok()?), adj?));
     }
     Some(SemSet {
         idx,
@@ -309,17 +327,22 @@ impl SemTable {
 
     /// Applies the undo adjustments of processes gone, and forgets their
     /// waits.
-    fn collect(&mut self) {
+    fn collect(&mut self, ns: &Namespace) {
+        if ns.is_closed() {
+            return;
+        }
         for s in &mut self.sets {
             s.waiters.retain(|w| alive(w.pid));
             let dead: Vec<i32> = s
                 .undos
                 .iter()
-                .map(|(p, _)| *p)
-                .filter(|p| !alive(*p))
+                .filter_map(|(owner, _)| match owner {
+                    UndoOwner::Hosted(pid) if !alive(*pid) => Some(*pid),
+                    _ => None,
+                })
                 .collect();
             for pid in dead {
-                s.apply_undo(pid);
+                s.apply_undo(UndoOwner::Hosted(pid), pid);
             }
         }
     }
@@ -330,8 +353,8 @@ pub fn get(ns: &Namespace, key: i32, nsems: i32, flags: i32, who: &Caller) -> Re
     if !(0..=SEMMSL).contains(&nsems) {
         return Err(Errno(EINVAL));
     }
-    ns.with_table::<SemTable, _>(TABLE, |t| {
-        t.collect();
+    with_table(ns, |t| {
+        t.collect(ns);
         if key != IPC_PRIVATE
             && let Some(s) = t.sets.iter().find(|s| s.perm.key == key)
         {
@@ -405,8 +428,20 @@ pub fn semop(
     tid: i32,
     waiting: bool,
 ) -> Result<Outcome, Errno> {
-    ns.with_table::<SemTable, _>(TABLE, |t| {
-        t.collect();
+    semop_for(ns, id, sops, who, tid, waiting, None)
+}
+
+pub(in crate::user::linux) fn semop_for(
+    ns: &Namespace,
+    id: i32,
+    sops: &[SemBuf],
+    who: &Caller,
+    tid: i32,
+    waiting: bool,
+    undo: Option<&UndoList>,
+) -> Result<Outcome, Errno> {
+    with_table(ns, |t| {
+        t.collect(ns);
         let s = match t.by_id(id) {
             Ok(s) => s,
             Err(_) if waiting => return Err(Errno(EIDRM)),
@@ -423,12 +458,23 @@ pub fn semop(
         s.waiters.retain(|w| !(w.pid == who.pid && w.tid == tid));
         // perform_atomic_semop_slow.
         let mut vals: Vec<i32> = s.sems.iter().map(|m| m.val).collect();
-        let undo_used = sops.iter().any(|o| o.flg & SEM_UNDO != 0);
-        let mut adj = if undo_used {
-            s.undo_of(who.pid).clone()
+        let owner = if sops.iter().all(|o| o.flg & SEM_UNDO == 0) {
+            None
+        } else if ns.is_closed() {
+            let list = undo.ok_or(Errno(EINVAL))?;
+            Some(UndoOwner::Closed(list.id()))
         } else {
-            Vec::new()
+            Some(UndoOwner::Hosted(who.pid))
         };
+        let mut adj = owner.map_or_else(Vec::new, |owner| {
+            s.undos
+                .iter()
+                .find(|(entry, _)| *entry == owner)
+                .map_or_else(
+                    || vec![0; s.sems.len()],
+                    |(_, adjustments)| adjustments.clone(),
+                )
+        });
         for o in sops {
             let n = usize::from(o.num);
             let op = i32::from(o.op);
@@ -466,8 +512,8 @@ pub fn semop(
         }
         // set_semotime: the first operation's semaphore.
         s.sems[usize::from(sops[0].num)].otime = now();
-        if undo_used {
-            *s.undo_of(who.pid) = adj;
+        if let Some(owner) = owner {
+            *s.undo_of(owner) = adj;
         }
         Ok(Outcome::Done)
     })
@@ -475,7 +521,7 @@ pub fn semop(
 
 /// Ends thread `tid`'s wait on set `id` (a timeout or a signal).
 pub fn stop_waiting(ns: &Namespace, id: i32, pid: i32, tid: i32) {
-    let _ = ns.with_table::<SemTable, _>(TABLE, |t| {
+    let _ = with_table(ns, |t| {
         if let Ok(s) = t.by_id(id) {
             s.waiters.retain(|w| !(w.pid == pid && w.tid == tid));
         }
@@ -489,8 +535,8 @@ pub fn stop_waiting(ns: &Namespace, id: i32, pid: i32, tid: i32) {
 /// passes on unmasked) looks the set up by identifier as `IPC_STAT` does
 /// but returns the identifier as `SEM_STAT` does.
 pub fn stat(ns: &Namespace, id: i32, cmd: i32, who: &Caller) -> Result<(SemDs, i32), Errno> {
-    ns.with_table::<SemTable, _>(TABLE, |t| {
-        t.collect();
+    with_table(ns, |t| {
+        t.collect(ns);
         let s = if cmd == SEM_STAT || cmd == SEM_STAT_ANY {
             let idx = idx_of(id);
             t.sets
@@ -511,8 +557,8 @@ pub fn stat(ns: &Namespace, id: i32, cmd: i32, who: &Caller) -> Result<(SemDs, i
 /// `IPC_INFO` and `SEM_INFO` (`semctl_info`): `struct seminfo` and the
 /// highest index in use.
 pub fn info(ns: &Namespace, cmd: i32) -> Result<([u8; SEMINFO], i32), Errno> {
-    ns.with_table::<SemTable, _>(TABLE, |t| {
-        t.collect();
+    with_table(ns, |t| {
+        t.collect(ns);
         let (usz, aem) = if cmd == SEM_INFO {
             (t.sets.len() as i32, t.used_sems() as i32)
         } else {
@@ -553,8 +599,8 @@ pub fn read(
     cmd: i32,
     who: &Caller,
 ) -> Result<(i32, Vec<u16>), Errno> {
-    ns.with_table::<SemTable, _>(TABLE, |t| {
-        t.collect();
+    with_table(ns, |t| {
+        t.collect(ns);
         let s = t.by_id(id)?;
         if !s.perm.allows(who, 0o444) {
             return Err(Errno(EACCES));
@@ -569,8 +615,8 @@ pub fn read(
         let v = match cmd {
             GETVAL => m.val,
             GETPID => m.pid,
-            GETNCNT => s.count(num as u16, false),
-            GETZCNT => s.count(num as u16, true),
+            GETNCNT => s.count(ns, num as u16, false),
+            GETZCNT => s.count(ns, num as u16, true),
             _ => return Err(Errno(EINVAL)),
         };
         Ok((v, Vec::new()))
@@ -580,7 +626,7 @@ pub fn read(
 /// The number of semaphores in set `id` (for `SETALL`'s copy), with read
 /// access not required.
 pub fn nsems(ns: &Namespace, id: i32, who: &Caller) -> Result<usize, Errno> {
-    ns.with_table::<SemTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let s = t.by_id(id)?;
         if !s.perm.allows(who, 0o222) {
             return Err(Errno(EACCES));
@@ -601,7 +647,7 @@ pub fn write(
     if vals.iter().any(|v| !(0..=SEMVMX).contains(v)) {
         return Err(Errno(ERANGE));
     }
-    ns.with_table::<SemTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let s = t.by_id(id)?;
         if let Some(n) = num
             && (n < 0 || n as usize >= s.sems.len())
@@ -639,7 +685,7 @@ pub fn write(
 /// refuses (`EINVAL`): a compatibility caller's `IPC_SET` or `IPC_RMID`
 /// with `IPC_64` set.
 pub fn check_owner(ns: &Namespace, id: i32, who: &Caller) -> Result<(), Errno> {
-    ns.with_table::<SemTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let s = t.by_id(id)?;
         if !s.perm.owned_by(who) {
             return Err(Errno(EPERM));
@@ -650,7 +696,7 @@ pub fn check_owner(ns: &Namespace, id: i32, who: &Caller) -> Result<(), Errno> {
 
 /// `IPC_SET` (`semctl_down`).
 pub fn set(ns: &Namespace, id: i32, perm: &PermSet, who: &Caller) -> Result<(), Errno> {
-    ns.with_table::<SemTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let s = t.by_id(id)?;
         if !s.perm.owned_by(who) {
             return Err(Errno(EPERM));
@@ -663,7 +709,7 @@ pub fn set(ns: &Namespace, id: i32, perm: &PermSet, who: &Caller) -> Result<(), 
 
 /// `IPC_RMID` (`freeary`): the set goes; its waiters find it removed.
 pub fn rmid(ns: &Namespace, id: i32, who: &Caller) -> Result<(), Errno> {
-    ns.with_table::<SemTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let s = t.by_id(id)?;
         if !s.perm.owned_by(who) {
             return Err(Errno(EPERM));
@@ -676,10 +722,36 @@ pub fn rmid(ns: &Namespace, id: i32, who: &Caller) -> Result<(), Errno> {
 
 /// `exit_sem` for process `pid`.
 pub fn exit(ns: &Namespace, pid: i32) {
-    let _ = ns.with_table::<SemTable, _>(TABLE, |t| {
+    let _ = with_table(ns, |t| {
         for s in &mut t.sets {
-            s.apply_undo(pid);
+            s.apply_undo(UndoOwner::Hosted(pid), pid);
             s.waiters.retain(|w| w.pid != pid);
+        }
+        Ok(())
+    });
+}
+
+/// Releases a closed task's semaphore state on thread exit or unshare.
+pub(in crate::user::linux) fn retire_closed_task(
+    ns: &Namespace,
+    pid: i32,
+    exiting_tid: Option<i32>,
+    undo: Option<&UndoList>,
+) {
+    let owner = undo
+        .filter(|list| list.is_last())
+        .map(|list| UndoOwner::Closed(list.id()));
+    if exiting_tid.is_none() && owner.is_none() {
+        return;
+    }
+    let _ = with_table(ns, |table| {
+        for set in &mut table.sets {
+            if let Some(tid) = exiting_tid {
+                set.waiters.retain(|w| w.pid != pid || w.tid != tid);
+            }
+            if let Some(owner) = owner {
+                set.apply_undo(owner, pid);
+            }
         }
         Ok(())
     });
@@ -687,10 +759,12 @@ pub fn exit(ns: &Namespace, pid: i32) {
 
 /// Whether process `pid` has undo adjustments or waits in the namespace.
 pub fn involved(ns: &Namespace, pid: i32) -> bool {
-    ns.with_table::<SemTable, _>(TABLE, |t| {
-        Ok(t.sets
-            .iter()
-            .any(|s| s.undos.iter().any(|(p, _)| *p == pid)))
+    with_table(ns, |t| {
+        Ok(t.sets.iter().any(|s| {
+            s.undos
+                .iter()
+                .any(|(owner, _)| *owner == UndoOwner::Hosted(pid))
+        }))
     })
     .unwrap_or(false)
 }

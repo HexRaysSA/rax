@@ -587,9 +587,11 @@ pub fn unshare(c: &mut Ctx<'_>, flags: u64) -> SysResult {
     if flags & CLONE_FS != 0 {
         c.p.unshare_filesystem();
     }
-    if flags & CLONE_SYSVSEM != 0 && c.t.sysvsem.take().is_some() {
+    if flags & CLONE_SYSVSEM != 0
+        && let Some(undo) = c.t.sysvsem.take()
+    {
         let others = c.thread_refs().iter().any(|t| t.sysvsem.is_some());
-        super::ipc::leave_undo_list(c.p, others);
+        super::ipc::leave_undo_list(c.p, &undo, others);
     }
     Ok(0)
 }

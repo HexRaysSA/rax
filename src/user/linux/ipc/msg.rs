@@ -40,6 +40,13 @@ pub const MSQID64_DS: usize = 120;
 pub const MSGINFO: usize = 32;
 const TABLE: &str = "msg";
 
+fn with_table<R>(
+    ns: &Namespace,
+    operation: impl FnOnce(&mut MsgTable) -> Result<R, Errno>,
+) -> Result<R, Errno> {
+    ns.with_system_v_table(TABLE, |tables| &tables.messages, operation)
+}
+
 /// A queued message (`struct msg_msg`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
@@ -246,7 +253,7 @@ impl MsgTable {
 
 /// `msgget` (`ksys_msgget`, `ipcget`, `newque`).
 pub fn get(ns: &Namespace, key: i32, flags: i32, who: &Caller) -> Result<i32, Errno> {
-    ns.with_table::<MsgTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         if key != IPC_PRIVATE
             && let Some(q) = t.queues.iter().find(|q| q.perm.key == key)
         {
@@ -304,7 +311,7 @@ pub fn send(
     who: &Caller,
     waiting: bool,
 ) -> Result<Outcome<()>, Errno> {
-    ns.with_table::<MsgTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let q = match t.by_id(id) {
             Ok(q) => q,
             Err(_) if waiting => return Err(Errno(EIDRM)),
@@ -388,7 +395,7 @@ pub fn receive(
         flags,
         copy,
     } = want;
-    ns.with_table::<MsgTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let q = match t.by_id(id) {
             Ok(q) => q,
             Err(_) if waiting => return Err(Errno(EIDRM)),
@@ -426,7 +433,7 @@ pub fn receive(
 /// `IPC_STAT`, `MSG_STAT`, `MSG_STAT_ANY` (`msgctl_stat`): the status and
 /// the call's result, `cmd` compared whole as in [`sem::stat`](super::sem::stat).
 pub fn stat(ns: &Namespace, id: i32, cmd: i32, who: &Caller) -> Result<(MsqDs, i32), Errno> {
-    ns.with_table::<MsgTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let q = if cmd == MSG_STAT || cmd == MSG_STAT_ANY {
             let idx = idx_of(id);
             t.queues
@@ -447,7 +454,7 @@ pub fn stat(ns: &Namespace, id: i32, cmd: i32, who: &Caller) -> Result<(MsqDs, i
 /// `IPC_INFO` and `MSG_INFO` (`msgctl_info`): `struct msginfo` and the
 /// highest index in use.
 pub fn info(ns: &Namespace, cmd: i32) -> Result<([u8; MSGINFO], i32), Errno> {
-    ns.with_table::<MsgTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let (pool, map, tql) = if cmd == MSG_INFO {
             let hdrs: usize = t.queues.iter().map(|q| q.messages.len()).sum();
             let bytes: u64 = t.queues.iter().map(Queue::cbytes).sum();
@@ -491,7 +498,7 @@ pub fn set(
     // msg_ctlmnb as unsigned, and stored in the unsigned long q_qbytes
     // sign-extended.
     let qbytes = qbytes as i32;
-    ns.with_table::<MsgTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let q = t.by_id(id)?;
         if !q.perm.owned_by(who) {
             return Err(Errno(EPERM));
@@ -510,7 +517,7 @@ pub fn set(
 /// refuses (`EINVAL`): a compatibility caller's `IPC_SET` or `IPC_RMID`
 /// with `IPC_64` set.
 pub fn check_owner(ns: &Namespace, id: i32, who: &Caller) -> Result<(), Errno> {
-    ns.with_table::<MsgTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let q = t.by_id(id)?;
         if !q.perm.owned_by(who) {
             return Err(Errno(EPERM));
@@ -522,7 +529,7 @@ pub fn check_owner(ns: &Namespace, id: i32, who: &Caller) -> Result<(), Errno> {
 /// `IPC_RMID` (`freeque`): the queue and its messages go; its waiters find
 /// it removed.
 pub fn rmid(ns: &Namespace, id: i32, who: &Caller) -> Result<(), Errno> {
-    ns.with_table::<MsgTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let q = t.by_id(id)?;
         if !q.perm.owned_by(who) {
             return Err(Errno(EPERM));

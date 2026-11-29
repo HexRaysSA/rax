@@ -1253,7 +1253,7 @@ pub fn dispatch(
                     | Sysno::Mprotect
                     | Sysno::Brk
             );
-        if maps && (attach || !c.p.ipc.shm_published.is_empty()) {
+        if maps && (attach || c.p.ipc.has_shm_mappings()) {
             ipc::sync_shm(c.p);
         }
     }

@@ -760,6 +760,14 @@ Programs can reopen these pipes through procfs descriptor links and `/dev/fd`.
 Each open takes its own access mode and status flags. The opens share queued
 bytes and see EOF or a broken pipe when the last relevant endpoint closes.
 
+Closed Linux supports System V message queues, semaphore sets, and shared
+memory segments in a private namespace shared by a root process and its
+descendants. Separate sessions have separate namespaces, and a session's
+shared-memory storage is bounded by its configured address-space budget.
+Forked address spaces inherit shared-memory attachments. Processes created with `CLONE_VM` share
+their attachment accounting. A semaphore undo list shared with
+`CLONE_SYSVSEM` applies its adjustments when its last holder leaves.
+
 Closed Linux programs can reopen captured streams through `/proc/self/fd/N`,
 `/proc/thread-self/fd/N`, `/dev/fd/N`, and the standard `/dev/std*` aliases.
 The new descriptor shares the captured byte stream and has independent status

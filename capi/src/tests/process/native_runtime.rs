@@ -1975,6 +1975,24 @@ fn installed_linux_posix_shared_memory_matches_native_through_closed_c_abi() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "requires a locally built closed_linux_sysv_ipc.c fixture"]
+fn installed_linux_sysv_ipc_matches_native_through_closed_c_abi() {
+    let binary = std::env::var("RAX_LINUX_INSTALLED_SYSV_IPC_CONTROL")
+        .expect("absolute path to the dynamically linked System V IPC fixture");
+    let expected = concat!(
+        "fork shared messages and memory, then applied child semaphore undo\n",
+        "clone shared the address space and deferred undo to the last holder\n",
+        "removed all three System V IPC objects\n",
+    );
+    compare_installed_workspace_fixture(
+        &binary,
+        "closed_linux_sysv_ipc",
+        Some(expected.as_bytes()),
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "requires a locally built closed_linux_workspace_record_locks.c fixture"]
 fn installed_linux_workspace_record_locks_match_native_through_closed_c_abi() {
     let binary = std::env::var("RAX_LINUX_INSTALLED_RECORD_LOCK_CONTROL")

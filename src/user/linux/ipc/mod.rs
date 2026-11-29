@@ -9,13 +9,11 @@
 //! | [`msg`] | message queues |
 //! | [`compat`] | a compatibility task's 32-bit structures |
 //!
-//! The namespace is a directory on the host (by default one per host user
-//! under the temporary directory, which a reboot clears as it clears a
-//! kernel's IPC objects). Each object type keeps its table there as a text
-//! file, read and replaced whole under an exclusive `flock` of the type's
-//! lock file, so every process of every guest sees one table and a
-//! process that dies mid-change leaves the old one. Objects outlive their
-//! creators until removed, as the kernel's do.
+//! Hosted processes use a directory with file-backed tables under an
+//! exclusive `flock`. A closed process tree uses in-memory tables shared
+//! only with its own descendants. Shared memory in a closed tree uses
+//! nameless backing handles. Objects outlive their creators until removed
+//! or until the last owner of the closed namespace exits.
 //!
 //! Identifiers are allocated as `ipc_idr_alloc` allocates them: the next
 //! free index after the last one handed out, cycling within
@@ -37,6 +35,7 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use super::abi::errno::Errno;
 use super::abi::errno_table::*;
@@ -241,25 +240,45 @@ impl Ids {
     }
 }
 
-/// The namespace: a directory shared by every process that names it.
+/// System V object tables for a hosted or closed process family.
 #[derive(Clone, Debug)]
-pub struct Namespace {
-    dir: PathBuf,
-    disabled: bool,
+pub struct Namespace(Storage);
+
+#[derive(Clone, Debug)]
+enum Storage {
+    #[cfg(unix)]
+    Hosted(PathBuf),
+    Closed(Arc<ClosedTables>),
+    #[cfg(not(unix))]
+    Disabled,
+}
+
+#[derive(Debug)]
+struct ClosedTables {
+    messages: Mutex<msg::MsgTable>,
+    semaphores: Mutex<sem::SemTable>,
+    shared_memory: Mutex<shm::ShmTable>,
+    shared_memory_bytes: u64,
 }
 
 impl Namespace {
-    /// The namespace in `dir` (made, owner-only, if missing).
+    /// The hosted namespace in `dir` (made owner-only if missing).
     #[cfg(unix)]
     pub fn at(dir: PathBuf) -> Self {
-        Namespace {
-            dir,
-            disabled: false,
-        }
+        Self(Storage::Hosted(dir))
     }
 
-    /// The default namespace: one per host user under the temporary
-    /// directory.
+    fn closed(shared_memory_bytes: u64) -> Self {
+        Self(Storage::Closed(Arc::new(ClosedTables {
+            messages: Mutex::new(msg::MsgTable::parse("")),
+            semaphores: Mutex::new(sem::SemTable::parse("")),
+            shared_memory: Mutex::new(shm::ShmTable::parse("")),
+            shared_memory_bytes,
+        })))
+    }
+
+    /// The default hosted namespace: one per host user under the
+    /// temporary directory.
     #[cfg(unix)]
     pub fn default_dir() -> PathBuf {
         // SAFETY: geteuid has no failure mode.
@@ -267,18 +286,40 @@ impl Namespace {
         std::env::temp_dir().join(format!("rax-user-ipc-{uid}"))
     }
 
-    /// The directory.
+    /// Directory used by an explicitly hosted namespace.
     pub fn dir(&self) -> &Path {
-        &self.dir
+        self.host_dir().unwrap_or_else(|_| Path::new(""))
+    }
+
+    fn host_dir(&self) -> Result<&Path, Errno> {
+        match &self.0 {
+            #[cfg(unix)]
+            Storage::Hosted(dir) => Ok(dir),
+            _ => Err(Errno(EPERM)),
+        }
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        matches!(self.0, Storage::Closed(_))
+    }
+
+    fn shared_memory_limit(&self) -> Option<u64> {
+        match &self.0 {
+            Storage::Closed(tables) => Some(tables.shared_memory_bytes),
+            _ => None,
+        }
+    }
+
+    // The closed scheduler explicitly removes virtual owners on exit.
+    // A virtual PID must never be passed to a host process operation.
+    fn owner_alive(&self, pid: i32) -> bool {
+        self.is_closed() || alive(pid)
     }
 
     #[cfg(unix)]
-    fn ensure(&self) -> Result<(), Errno> {
-        if self.disabled {
-            return Err(Errno(EPERM));
-        }
+    fn ensure(dir: &Path) -> Result<(), Errno> {
         use std::os::unix::fs::DirBuilderExt;
-        match std::fs::DirBuilder::new().mode(0o700).create(&self.dir) {
+        match std::fs::DirBuilder::new().mode(0o700).create(dir) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(e) => Err(Errno::from(e)),
@@ -289,13 +330,14 @@ impl Namespace {
     pub fn locked<R>(&self, name: &str, f: impl FnOnce() -> Result<R, Errno>) -> Result<R, Errno> {
         #[cfg(unix)]
         {
-            self.ensure()?;
+            let dir = self.host_dir()?;
+            Self::ensure(dir)?;
             let lock = File::options()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(self.dir.join(format!("{name}.lock")))
+                .open(dir.join(format!("{name}.lock")))
                 .map_err(Errno::from)?;
             // SAFETY: flock takes the descriptor and an integer operation; the
             // lock is released when `lock` is closed.
@@ -314,27 +356,42 @@ impl Namespace {
 
     /// Runs `f` on table `name` under its lock, writing back what `f`
     /// leaves unless it fails.
-    pub fn with_table<T, R>(
+    pub fn with_table<T: Table, R>(
         &self,
         name: &str,
         f: impl FnOnce(&mut T) -> Result<R, Errno>,
-    ) -> Result<R, Errno>
-    where
-        T: Table,
-    {
-        self.locked(name, || self.table_change(name, f))
+    ) -> Result<R, Errno> {
+        self.locked(name, || Self::table_change(self.host_dir()?, name, f))
+    }
+
+    fn with_system_v_table<T: Table, R>(
+        &self,
+        name: &str,
+        select: impl FnOnce(&ClosedTables) -> &Mutex<T>,
+        f: impl FnOnce(&mut T) -> Result<R, Errno>,
+    ) -> Result<R, Errno> {
+        let Storage::Closed(tables) = &self.0 else {
+            return self.with_table(name, f);
+        };
+        let mut current = select(tables).lock().map_err(|_| Errno(EIO))?;
+        // Match hosted transactions: a failed operation keeps the
+        // original state, even when it reached a mutating helper.
+        let mut next = current.clone();
+        let result = f(&mut next)?;
+        *current = next;
+        Ok(result)
     }
 
     /// `with_table`'s work, under the lock.
     fn table_change<T, R>(
-        &self,
+        dir: &Path,
         name: &str,
         f: impl FnOnce(&mut T) -> Result<R, Errno>,
     ) -> Result<R, Errno>
     where
         T: Table,
     {
-        let path = self.dir.join(format!("{name}.table"));
+        let path = dir.join(format!("{name}.table"));
         let mut text = String::new();
         match File::open(&path) {
             Ok(mut file) => {
@@ -347,9 +404,7 @@ impl Namespace {
         let before = table.clone();
         let r = f(&mut table)?;
         if table != before {
-            let tmp = self
-                .dir
-                .join(format!("{name}.table.{}", std::process::id()));
+            let tmp = dir.join(format!("{name}.table.{}", std::process::id()));
             let mut out = File::create(&tmp).map_err(Errno::from)?;
             out.write_all(table.render().as_bytes())
                 .map_err(Errno::from)?;
@@ -364,17 +419,22 @@ impl Namespace {
 /// shared by the tasks `CLONE_SYSVSEM` makes. The adjustments themselves
 /// are recorded per process ([`IpcState::sem_undo`]).
 #[derive(Clone, Debug)]
-pub struct UndoList(std::sync::Arc<()>);
+pub struct UndoList(Arc<()>);
 
 impl UndoList {
     /// A new, empty list.
     pub fn new() -> Self {
-        UndoList(std::sync::Arc::new(()))
+        UndoList(Arc::new(()))
+    }
+
+    /// Whether releasing this reference will release the list.
+    pub(super) fn is_last(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
     }
 
     /// The list's identity, as `kcmp` compares it.
     pub fn id(&self) -> usize {
-        std::sync::Arc::as_ptr(&self.0) as usize
+        Arc::as_ptr(&self.0) as usize
     }
 }
 
@@ -384,46 +444,81 @@ impl Default for UndoList {
     }
 }
 
+/// Attachment ownership in the text tables is keyed by host PID. In a
+/// closed namespace each independent address space has its own identity.
+/// The Arc that supplies that identity remains alive until its count is
+/// withdrawn, so its address cannot alias another live attachment owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShmOwner {
+    Hosted(i32),
+    Closed(usize),
+}
+
 /// A process's System V IPC state.
 #[derive(Debug)]
 pub struct IpcState {
     /// Its namespace.
     pub ns: Namespace,
-    /// How many mappings of each segment it last published.
+    /// How many mappings of each segment a hosted process last published.
     pub shm_published: BTreeMap<i32, u32>,
-    /// Whether it has semaphore undo adjustments (`current->sysvsem`).
+    /// Published mappings in a closed address space, shared by CLONE_VM.
+    pub(super) closed_mappings: Option<Arc<Mutex<BTreeMap<i32, u32>>>>,
+    /// Whether the hosted process has semaphore undo adjustments.
     pub sem_undo: bool,
 }
 
 impl IpcState {
-    /// No host namespace or environment lookup; access fails before opening.
-    pub fn disabled() -> Self {
+    fn in_namespace(ns: Namespace) -> Self {
+        let closed_mappings = ns.is_closed().then(Default::default);
         Self {
-            ns: Namespace {
-                dir: PathBuf::new(),
-                disabled: true,
-            },
+            ns,
             shm_published: BTreeMap::new(),
+            closed_mappings,
             sem_undo: false,
         }
     }
-    /// The state of a process in the namespace at `dir` (the default one
-    /// without).
+
+    /// A closed root owns a new namespace.
+    pub fn closed(shared_memory_bytes: u64) -> Self {
+        Self::in_namespace(Namespace::closed(shared_memory_bytes))
+    }
+
+    /// A closed child inherits the namespace and shares the publication
+    /// record only when it shares the parent's address space.
+    pub(super) fn closed_child(&self, share_vm: bool) -> Self {
+        let mut state = Self::in_namespace(self.ns.clone());
+        if share_vm {
+            state.closed_mappings.clone_from(&self.closed_mappings);
+        }
+        state
+    }
+
+    pub(super) fn has_shm_mappings(&self) -> bool {
+        match &self.closed_mappings {
+            Some(record) => !record
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_empty(),
+            None => !self.shm_published.is_empty(),
+        }
+    }
+
+    /// Hosted IPC is available only on Unix.
+    #[cfg(not(unix))]
+    pub fn disabled() -> Self {
+        Self::in_namespace(Namespace(Storage::Disabled))
+    }
+
+    /// The state of a hosted process in the namespace at `dir`.
     #[cfg(unix)]
     pub fn new(dir: Option<PathBuf>) -> Self {
-        IpcState {
-            ns: Namespace::at(dir.unwrap_or_else(Namespace::default_dir)),
-            shm_published: BTreeMap::new(),
-            sem_undo: false,
-        }
+        Self::in_namespace(Namespace::at(dir.unwrap_or_else(Namespace::default_dir)))
     }
 }
 
-/// A type's table as the namespace stores it.
+/// One hosted table as the namespace stores it.
 pub trait Table: Clone + PartialEq {
-    /// The table in `text` (an empty one for none).
     fn parse(text: &str) -> Self;
-    /// The table as text.
     fn render(&self) -> String;
 }
 

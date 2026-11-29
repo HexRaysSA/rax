@@ -3,7 +3,7 @@
 //! (`ipc/sem.c`); `msgget`, `msgsnd`, `msgrcv`, and `msgctl` (`ipc/msg.c`);
 //! over the namespace's objects ([`ipc`](super::super::ipc)).
 //!
-//! `shmat` maps a segment's host file shared, named as Linux names it
+//! `shmat` maps shared segment backing, named as Linux names it
 //! (`/SYSV<key> (deleted)`); after every call that changes the process's
 //! mappings, and at `fork`, `execve`, and exit, the process publishes how
 //! many mappings of each segment it has ([`sync_shm`]). A semaphore
@@ -22,8 +22,10 @@ use super::super::abi::{MMAP_MIN_ADDR, PAGE_SIZE, READ_IMPLIES_EXEC, vma_flags};
 use super::super::ipc::msg::{self, Message};
 use super::super::ipc::sem::{self, SemBuf};
 use super::super::ipc::shm::{self, SHM_EXEC, SHM_RDONLY, SHM_REMAP, SHM_RND};
-use super::super::ipc::{Caller, IPC_INFO, IPC_RMID, IPC_SET, IPC_STAT, PermSet, UndoList};
-use super::super::process::ProcState;
+use super::super::ipc::{
+    Caller, IPC_INFO, IPC_RMID, IPC_SET, IPC_STAT, PermSet, ShmOwner, UndoList,
+};
+use super::super::process::{ProcState, Thread};
 use super::super::signal::deliver::restart::ERESTARTNOHAND;
 use super::super::wait::{Resume, Wait};
 use super::mem::{PAGE_MASK, map_err, mman, page_align, perms, unmapped_area};
@@ -96,11 +98,7 @@ pub fn shmat(c: &mut Ctx<'_>, id: i32, addr: u64, flags: i32) -> SysResult {
     }
     let who = caller(c.p);
     let seg = shm::lookup_for_attach(&c.p.ipc.ns, id, access, &who)?;
-    let file = std::fs::File::options()
-        .read(true)
-        .write(writable)
-        .open(&seg.path)
-        .map_err(|_| Errno(EIDRM))?;
+    let file = seg.open(writable)?;
     let len = page_align(seg.segsz).ok_or(Errno(EINVAL))?;
     if fixed
         && flags & SHM_REMAP == 0
@@ -261,11 +259,20 @@ pub fn sync_shm(p: &mut ProcState) {
             *counts.entry(id).or_insert(0u32) += 1;
         }
     }
-    if counts == p.ipc.shm_published {
+    if let Some(record) = &p.ipc.closed_mappings {
+        let owner = ShmOwner::Closed(Arc::as_ptr(record) as usize);
+        let mut before = record.lock().unwrap_or_else(|err| err.into_inner());
+        if counts != *before && shm::publish_for(&p.ipc.ns, owner, p.pid, &before, &counts).is_ok()
+        {
+            *before = counts;
+        }
         return;
     }
-    let _ = shm::publish(&p.ipc.ns, p.pid, &p.ipc.shm_published, &counts);
-    p.ipc.shm_published = counts;
+    if counts != p.ipc.shm_published
+        && shm::publish(&p.ipc.ns, p.pid, &p.ipc.shm_published, &counts).is_ok()
+    {
+        p.ipc.shm_published = counts;
+    }
 }
 
 /// In a new process: the mappings it inherited are its own attaches, and
@@ -336,9 +343,17 @@ pub fn semtimedop(c: &mut Ctx<'_>, id: i32, sops: u64, nsops: u32, timeout: u64)
     }
     let who = caller(c.p);
     let tid = c.t.tid;
-    match sem::semop(&c.p.ipc.ns, id, &ops, &who, tid, waiting)? {
+    match sem::semop_for(
+        &c.p.ipc.ns,
+        id,
+        &ops,
+        &who,
+        tid,
+        waiting,
+        c.t.sysvsem.as_ref(),
+    )? {
         sem::Outcome::Done => {
-            if ops.iter().any(|o| o.flg & sem::SEM_UNDO != 0) {
+            if !c.p.ipc.ns.is_closed() && ops.iter().any(|o| o.flg & sem::SEM_UNDO != 0) {
                 c.p.ipc.sem_undo = true;
             }
             Ok(0)
@@ -545,29 +560,55 @@ pub fn msgctl(c: &mut Ctx<'_>, id: i32, cmd: i32, buf: u64) -> SysResult {
     }
 }
 
-/// `exit_sem` for a task that left its undo list while its process goes
-/// on (`unshare(CLONE_SYSVSEM)`, a thread's exit): a list's adjustments
-/// apply when its last holder leaves it. They are recorded per process, so
-/// they apply now only when no other task holds a list (`others`), every
-/// recorded adjustment then being the left list's; otherwise they wait for
-/// the process's exit.
-pub fn leave_undo_list(p: &mut ProcState, others: bool) {
-    if !others && p.ipc.sem_undo {
+/// Apply undo adjustments when the last holder of the list releases it.
+pub fn leave_undo_list(p: &mut ProcState, undo: &UndoList, others: bool) {
+    if p.ipc.ns.is_closed() {
+        sem::retire_closed_task(&p.ipc.ns, p.pid, None, Some(undo));
+    } else if !others && p.ipc.sem_undo {
         sem::exit(&p.ipc.ns, p.pid);
         p.ipc.sem_undo = false;
     }
 }
 
-/// At exit: every mapping goes (`exit_mmap`), and the semaphore undo
-/// adjustments are applied (`exit_sem`).
+/// The scheduler retires waits and undo references before disposing of
+/// closed threads. Hosted tasks retain their process-level bookkeeping.
+pub(in crate::user::linux) fn exit_closed_task(p: &ProcState, task: &mut Thread) {
+    if p.ipc.ns.is_closed() {
+        let undo = task.sysvsem.take();
+        sem::retire_closed_task(&p.ipc.ns, p.pid, Some(task.tid), undo.as_ref());
+    }
+}
+
+fn release_shm(p: &mut ProcState) {
+    if let Some(record) = p.ipc.closed_mappings.take() {
+        let owner = ShmOwner::Closed(Arc::as_ptr(&record) as usize);
+        // CLONE_VM processes share the mappings. Only the last user to
+        // release this address space detaches its VMA references.
+        if let Ok(record) = Arc::try_unwrap(record) {
+            let before = record.into_inner().unwrap_or_else(|err| err.into_inner());
+            if !before.is_empty() {
+                let _ = shm::publish_for(&p.ipc.ns, owner, p.pid, &before, &BTreeMap::new());
+            }
+        }
+    } else if !p.ipc.shm_published.is_empty() {
+        let _ = shm::publish(&p.ipc.ns, p.pid, &p.ipc.shm_published, &BTreeMap::new());
+        p.ipc.shm_published.clear();
+    }
+}
+
+/// `exit_mmap` during exec. The incoming address space starts detached.
+pub(in crate::user::linux) fn exec_release(p: &mut ProcState) {
+    release_shm(p);
+    if p.ipc.ns.is_closed() {
+        p.ipc.closed_mappings = Some(Default::default());
+    }
+}
+
+/// At exit: release the mappings and hosted semaphore undo adjustments.
 pub fn exit(p: &mut ProcState) {
     if p.ipc.sem_undo {
         sem::exit(&p.ipc.ns, p.pid);
         p.ipc.sem_undo = false;
     }
-    if p.ipc.shm_published.is_empty() {
-        return;
-    }
-    let _ = shm::publish(&p.ipc.ns, p.pid, &p.ipc.shm_published, &BTreeMap::new());
-    p.ipc.shm_published.clear();
+    release_shm(p);
 }

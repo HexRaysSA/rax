@@ -67,6 +67,7 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
     if flags & CLONE_CHILD_CLEARTID != 0 {
         leader.clear_child_tid = args.child_tid;
     }
+    leader.sysvsem = super::super::thread::copy_semundo(c, flags);
     let mut sigactions = c.p.signal_actions_snapshot();
     if flags & CLONE_CLEAR_SIGHAND != 0 {
         clear_sighand(&mut sigactions);
@@ -131,7 +132,7 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
         pidfds: Default::default(),
         forked: None,
         exec_id: p.exec_id,
-        ipc: super::super::super::ipc::IpcState::disabled(),
+        ipc: p.ipc.closed_child(shared),
         aio: Default::default(),
         parent_link: None,
         tracees: Default::default(),
@@ -145,7 +146,7 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
         locked_vm_users: Default::default(),
         uring_parked: Vec::new(),
     };
-    let child = LinuxProcess {
+    let mut child = LinuxProcess {
         state,
         threads: vec![leader],
         scheduler: Default::default(),
@@ -164,6 +165,9 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
     if flags & CLONE_SIGHAND != 0 {
         c.p.shared_sigactions
             .clone_from(&child.state.shared_sigactions);
+    }
+    if !shared {
+        super::super::ipc::sync_shm(&mut child.state);
     }
     c.p.children
         .add_guest(child, tid, args.exit_signal as i32, c.t.tid, c.p.exec_id);

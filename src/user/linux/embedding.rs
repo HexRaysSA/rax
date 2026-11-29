@@ -149,6 +149,20 @@ pub fn permits(s: Sysno) -> bool {
             | S::Mincore
             | S::Msync
             | S::Mseal
+            | S::Ipc
+            | S::Msgget
+            | S::Msgsnd
+            | S::Msgrcv
+            | S::Msgctl
+            | S::Semget
+            | S::Semop
+            | S::Semtimedop
+            | S::SemtimedopTime64
+            | S::Semctl
+            | S::Shmget
+            | S::Shmat
+            | S::Shmdt
+            | S::Shmctl
             | S::Getpid
             | S::Getppid
             | S::Gettid

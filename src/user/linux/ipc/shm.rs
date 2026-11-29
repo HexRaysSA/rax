@@ -1,8 +1,7 @@
 //! System V shared memory segments (`ipc/shm.c`).
 //!
-//! A segment's pages are a host file in the namespace directory, which
-//! every attaching process maps shared, so stores reach every process at
-//! once. Attaches are the kernel's: each mapping (VMA) of a segment counts
+//! Every attach maps the same backing object. Hosted namespaces keep
+//! named files. A closed namespace keeps nameless backing handles. Attaches are the kernel's: each mapping (VMA) of a segment counts
 //! one (`shm_open`, `shm_close`), a fork copies them, `munmap`, `execve`,
 //! and exit drop them. A process publishes how many mappings of each
 //! segment it has after the calls that change its mappings ([`sync`]);
@@ -12,13 +11,15 @@
 //! its last attach does.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::{
-    Caller, IPC_CREAT, IPC_EXCL, IPC_PRIVATE, IPCMNI, Ids, Namespace, Perm, PermSet, Table, alive,
-    build_id, idx_of, now, seq_of,
+    Caller, IPC_CREAT, IPC_EXCL, IPC_PRIVATE, IPCMNI, Ids, Namespace, Perm, PermSet, ShmOwner,
+    Table, alive, build_id, idx_of, now, seq_of,
 };
 
 /// `SHMMIN`, `SHMMNI`, `SHMMAX`, `SHMALL` (the defaults of `shm_init_ns`).
@@ -52,6 +53,13 @@ pub const SHMINFO64: usize = 72;
 pub const SHM_INFO_SIZE: usize = 48;
 /// The table's name in the namespace.
 const TABLE: &str = "shm";
+
+fn with_table<R>(
+    ns: &Namespace,
+    operation: impl FnOnce(&mut ShmTable) -> Result<R, Errno>,
+) -> Result<R, Errno> {
+    ns.with_system_v_table(TABLE, |tables| &tables.shared_memory, operation)
+}
 
 const PAGE_SIZE: u64 = 4096;
 
@@ -155,8 +163,30 @@ pub struct Segment {
     pub lpid: i32,
     /// The host file of its pages, in the namespace directory.
     pub file: String,
-    /// The processes with mappings of it, and how many each has.
-    pub attachers: Vec<(i32, u32)>,
+    anonymous: Option<AnonymousBacking>,
+    /// The address spaces with mappings of it, and how many each has.
+    attachers: Vec<(ShmOwner, u32)>,
+}
+
+/// Cloning a table transaction shares its live backing handles.
+#[derive(Clone, Debug)]
+struct AnonymousBacking(Arc<File>);
+
+impl PartialEq for AnonymousBacking {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for AnonymousBacking {}
+
+impl ShmOwner {
+    fn alive(self) -> bool {
+        match self {
+            Self::Hosted(pid) => alive(pid),
+            Self::Closed(_) => true,
+        }
+    }
 }
 
 impl Segment {
@@ -169,7 +199,7 @@ impl Segment {
     pub fn nattch(&self) -> u64 {
         self.attachers
             .iter()
-            .filter(|(pid, _)| alive(*pid))
+            .filter(|(owner, _)| owner.alive())
             .map(|&(_, n)| u64::from(n))
             .sum()
     }
@@ -249,8 +279,10 @@ impl Table for ShmTable {
                 s.file,
                 s.attachers.len()
             ));
-            for (pid, n) in &s.attachers {
-                out.push_str(&format!(" {pid}:{n}"));
+            for (owner, n) in &s.attachers {
+                if let ShmOwner::Hosted(pid) = owner {
+                    out.push_str(&format!(" {pid}:{n}"));
+                }
             }
             out.push('\n');
         }
@@ -271,12 +303,14 @@ fn parse_segment(f: &mut std::str::SplitWhitespace<'_>) -> Option<Segment> {
         cpid: f.next()?.parse().ok()?,
         lpid: f.next()?.parse().ok()?,
         file: f.next()?.to_string(),
+        anonymous: None,
         attachers: Vec::new(),
     };
     let n: usize = f.next()?.parse().ok()?;
     for _ in 0..n {
         let (pid, count) = f.next()?.split_once(':')?;
-        s.attachers.push((pid.parse().ok()?, count.parse().ok()?));
+        s.attachers
+            .push((ShmOwner::Hosted(pid.parse().ok()?), count.parse().ok()?));
     }
     Some(s)
 }
@@ -306,12 +340,12 @@ impl ShmTable {
     /// maps any more, and forgets the attaches of processes gone.
     fn collect(&mut self, ns: &Namespace) {
         for s in &mut self.segs {
-            s.attachers.retain(|&(pid, n)| n > 0 && alive(pid));
+            s.attachers.retain(|&(owner, n)| n > 0 && owner.alive());
         }
-        let dir = ns.dir().to_path_buf();
+        let dir = ns.host_dir().ok();
         self.segs.retain(|s| {
             let dead = s.perm.mode & SHM_DEST != 0 && s.attachers.is_empty();
-            if dead {
+            if dead && let Some(dir) = dir {
                 let _ = std::fs::remove_file(dir.join(&s.file));
             }
             !dead
@@ -326,11 +360,22 @@ pub struct Attach {
     pub key: i32,
     pub path: PathBuf,
     pub segsz: u64,
+    anonymous: Option<AnonymousBacking>,
+}
+
+impl Attach {
+    pub(crate) fn open(&self, writable: bool) -> Result<File, Errno> {
+        let file = match &self.anonymous {
+            Some(backing) => backing.0.try_clone(),
+            None => File::options().read(true).write(writable).open(&self.path),
+        };
+        file.map_err(|_| Errno(EIDRM))
+    }
 }
 
 /// `shmget` (`ksys_shmget`, `ipcget`, `newseg`).
 pub fn get(ns: &Namespace, key: i32, size: u64, flags: i32, who: &Caller) -> Result<i32, Errno> {
-    ns.with_table::<ShmTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         t.collect(ns);
         if key != IPC_PRIVATE
             && let Some(s) = t.segs.iter().find(|s| s.perm.key == key)
@@ -354,6 +399,11 @@ pub fn get(ns: &Namespace, key: i32, size: u64, flags: i32, who: &Caller) -> Res
     })
 }
 
+fn limits(ns: &Namespace) -> (u64, u64) {
+    ns.shared_memory_limit()
+        .map_or((SHMMAX, SHMALL), |bytes| (bytes, bytes / PAGE_SIZE))
+}
+
 /// `newseg`.
 fn newseg(
     ns: &Namespace,
@@ -363,13 +413,14 @@ fn newseg(
     flags: i32,
     who: &Caller,
 ) -> Result<i32, Errno> {
-    if !(SHMMIN..=SHMMAX).contains(&size) {
+    let (shmmax, shmall) = limits(ns);
+    if !(SHMMIN..=shmmax).contains(&size) {
         return Err(Errno(EINVAL));
     }
     let pages = size.div_ceil(PAGE_SIZE);
     if t.total_pages()
         .checked_add(pages)
-        .is_none_or(|n| n > SHMALL)
+        .is_none_or(|n| n > shmall)
     {
         return Err(Errno(ENOSPC));
     }
@@ -389,15 +440,25 @@ fn newseg(
     }
     let used: Vec<u32> = t.segs.iter().map(|s| s.idx).collect();
     let (idx, seq) = t.ids.alloc(&used).ok_or(Errno(ENOSPC))?;
-    let file = format!("shm-{idx}-{seq}-{}-{}", who.pid, now_nanos());
-    let path = ns.dir().join(&file);
-    let host = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|_| Errno(ENOMEM))?;
-    host.set_len(size).map_err(|_| Errno(ENOSPC))?;
+    let (file, anonymous) = if ns.is_closed() {
+        let host = crate::user::mm::anonymous_file().map_err(|_| Errno(ENOMEM))?;
+        host.set_len(size).map_err(|_| Errno(ENOSPC))?;
+        (String::new(), Some(AnonymousBacking(Arc::new(host))))
+    } else {
+        let file = format!("shm-{idx}-{seq}-{}-{}", who.pid, now_nanos());
+        let path = ns.host_dir()?.join(&file);
+        let host = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|_| Errno(ENOMEM))?;
+        if host.set_len(size).is_err() {
+            let _ = std::fs::remove_file(path);
+            return Err(Errno(ENOSPC));
+        }
+        (file, None)
+    };
     let mut perm = Perm::new(key, flags as u32 & super::S_IRWXUGO, who);
     perm.seq = seq;
     let s = Segment {
@@ -410,6 +471,7 @@ fn newseg(
         cpid: who.pid,
         lpid: 0,
         file,
+        anonymous,
         attachers: Vec::new(),
     };
     let id = s.id();
@@ -431,8 +493,7 @@ pub fn lookup_for_attach(
     acc_mode: u32,
     who: &Caller,
 ) -> Result<Attach, Errno> {
-    ns.with_table::<ShmTable, _>(TABLE, |t| {
-        let dir = ns.dir().to_path_buf();
+    with_table(ns, |t| {
         let s = t.by_id(id)?;
         if !s.perm.allows(who, acc_mode) {
             return Err(Errno(EACCES));
@@ -440,8 +501,11 @@ pub fn lookup_for_attach(
         Ok(Attach {
             id,
             key: s.perm.key,
-            path: dir.join(&s.file),
+            path: ns
+                .host_dir()
+                .map_or_else(|_| PathBuf::new(), |dir| dir.join(&s.file)),
             segsz: s.segsz,
+            anonymous: s.anonymous.clone(),
         })
     })
 }
@@ -457,7 +521,17 @@ pub fn publish(
     before: &BTreeMap<i32, u32>,
     now_counts: &BTreeMap<i32, u32>,
 ) -> Result<(), Errno> {
-    ns.with_table::<ShmTable, _>(TABLE, |t| {
+    publish_for(ns, ShmOwner::Hosted(pid), pid, before, now_counts)
+}
+
+pub(in crate::user::linux) fn publish_for(
+    ns: &Namespace,
+    owner: ShmOwner,
+    pid: i32,
+    before: &BTreeMap<i32, u32>,
+    now_counts: &BTreeMap<i32, u32>,
+) -> Result<(), Errno> {
+    with_table(ns, |t| {
         let ids: Vec<i32> = before.keys().chain(now_counts.keys()).copied().collect();
         let stamp = now();
         for id in ids {
@@ -465,7 +539,7 @@ pub fn publish(
             let old = s
                 .attachers
                 .iter()
-                .find(|(p, _)| *p == pid)
+                .find(|(entry, _)| *entry == owner)
                 .map_or(0, |&(_, n)| n);
             let new = now_counts.get(&id).copied().unwrap_or(0);
             if new == old {
@@ -477,9 +551,9 @@ pub fn publish(
                 s.dtime = stamp;
             }
             s.lpid = pid;
-            s.attachers.retain(|(p, _)| *p != pid);
+            s.attachers.retain(|(entry, _)| *entry != owner);
             if new > 0 {
-                s.attachers.push((pid, new));
+                s.attachers.push((owner, new));
             }
         }
         t.collect(ns);
@@ -491,7 +565,7 @@ pub fn publish(
 /// the status and the call's result (0, or for the `SHM_STAT` forms, which
 /// take an index, the identifier).
 pub fn stat(ns: &Namespace, id: i32, cmd: i32, who: &Caller) -> Result<(ShmDs, i32), Errno> {
-    ns.with_table::<ShmTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         t.collect(ns);
         let s = if cmd == SHM_STAT || cmd == SHM_STAT_ANY {
             // shm_obtain_object: by index, whatever the sequence number.
@@ -514,31 +588,32 @@ pub fn stat(ns: &Namespace, id: i32, cmd: i32, who: &Caller) -> Result<(ShmDs, i
 /// `IPC_INFO` (`shmctl_ipc_info`): `struct shminfo64` and the highest
 /// index in use.
 pub fn ipc_info(ns: &Namespace) -> Result<(ShmInfo64, i32), Errno> {
-    ns.with_table::<ShmTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         t.collect(ns);
+        let (shmmax, shmall) = limits(ns);
         let info = ShmInfo64 {
-            shmmax: SHMMAX,
+            shmmax,
             shmmin: SHMMIN,
             shmmni: u64::from(SHMMNI),
             // SHMSEG is SHMMNI.
             shmseg: u64::from(SHMMNI),
-            shmall: SHMALL,
+            shmall,
         };
         Ok((info, t.max_idx()))
     })
 }
 
-fn allocated_bytes(path: &std::path::Path) -> std::io::Result<u64> {
+fn allocated_bytes(file: &File) -> std::io::Result<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path)?
+        file.metadata()?
             .blocks()
             .checked_mul(512)
             .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
     }
     #[cfg(windows)]
-    return super::super::host::allocated_bytes(&std::fs::File::open(path)?);
+    return super::super::host::allocated_bytes(file);
     #[cfg(not(any(unix, windows)))]
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -549,12 +624,19 @@ fn allocated_bytes(path: &std::path::Path) -> std::io::Result<u64> {
 /// `SHM_INFO` (`shmctl_shm_info`): `struct shm_info` and the highest
 /// index in use. Resident pages are the host files' allocated blocks.
 pub fn shm_info(ns: &Namespace) -> Result<(ShmInfo, i32), Errno> {
-    ns.with_table::<ShmTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         t.collect(ns);
         let rss: u64 = t
             .segs
             .iter()
-            .filter_map(|s| allocated_bytes(&ns.dir().join(&s.file)).ok())
+            .filter_map(|s| {
+                if let Some(backing) = &s.anonymous {
+                    allocated_bytes(&backing.0).ok()
+                } else {
+                    let file = File::open(ns.host_dir().ok()?.join(&s.file)).ok()?;
+                    allocated_bytes(&file).ok()
+                }
+            })
             .map(|bytes| bytes.div_ceil(PAGE_SIZE))
             .sum();
         let info = ShmInfo {
@@ -571,7 +653,7 @@ pub fn shm_info(ns: &Namespace) -> Result<(ShmInfo, i32), Errno> {
 
 /// `IPC_SET` (`shmctl_down`): the owner, group, and permissions.
 pub fn set(ns: &Namespace, id: i32, perm: &PermSet, who: &Caller) -> Result<(), Errno> {
-    ns.with_table::<ShmTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let s = t.by_id(id)?;
         if !s.perm.owned_by(who) {
             return Err(Errno(EPERM));
@@ -585,7 +667,7 @@ pub fn set(ns: &Namespace, id: i32, perm: &PermSet, who: &Caller) -> Result<(), 
 /// `IPC_RMID` (`do_shm_rmid`): removed now if nothing maps it, else
 /// marked (`SHM_DEST`) and its key made private.
 pub fn rmid(ns: &Namespace, id: i32, who: &Caller) -> Result<(), Errno> {
-    ns.with_table::<ShmTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let s = t.by_id(id)?;
         if !s.perm.owned_by(who) {
             return Err(Errno(EPERM));
@@ -601,7 +683,7 @@ pub fn rmid(ns: &Namespace, id: i32, who: &Caller) -> Result<(), Errno> {
 /// `CAP_IPC_LOCK`), and for locking a memory-lock limit, set the
 /// `SHM_LOCKED` bit; pages stay where the host keeps them.
 pub fn lock(ns: &Namespace, id: i32, cmd: i32, who: &Caller, memlock: u64) -> Result<(), Errno> {
-    ns.with_table::<ShmTable, _>(TABLE, |t| {
+    with_table(ns, |t| {
         let s = t.by_id(id)?;
         if !who.capable() {
             if who.euid != s.perm.uid && who.euid != s.perm.cuid {
