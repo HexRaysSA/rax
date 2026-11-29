@@ -165,8 +165,7 @@ fn guest_restores_the_saved_it_state_after_thumb_exception_returns() {
 fn check_thumb_exception_it(pc: u64, raw: u32) {
     let fixture = Fixture::new();
     let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();
-    // MSR SPSR_cxsf,r4 must run in the guest because the S3C public
-    // register import does not load SPSR. Run it in A32 before Thumb entry.
+    // Exercise guest MSR SPSR_cxsf,r4 before entering Thumb state.
     write_words(&vm, pc, &[0xe16f_f004, 0xe14f_5000, 0xe12f_ff11], false);
     write_words(&vm, pc + 16, &[raw], true);
     let dest = pc + 0x32;

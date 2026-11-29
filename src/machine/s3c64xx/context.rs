@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+const PUBLIC_TAG: &[u8; 8] = b"RAXS3C06";
+const PUBLIC_EXCLUSIVE_TAG: &[u8; 8] = b"RAXS3C07";
 const EXCLUSIVE_TAG: &[u8; 8] = b"RAXS3C05";
 const CHECKPOINT_TAG: &[u8; 8] = b"RAXS3C04";
 const HSTR_TAG: &[u8; 8] = b"RAXS3C03";
@@ -75,15 +77,17 @@ impl Context {
         if raw.len() > TAG.len() + MAX_PAYLOAD {
             return Err(invalid("context exceeds budget"));
         }
-        let (mut context, hstr): (Self, Option<u32>) = if let Some(payload) =
-            raw.strip_prefix(EXCLUSIVE_TAG)
+        let (mut context, hstr): (Self, Option<u32>) = if let Some(payload) = raw
+            .strip_prefix(PUBLIC_EXCLUSIVE_TAG)
+            .or_else(|| raw.strip_prefix(EXCLUSIVE_TAG))
         {
             let (mut context, hstr, physical): (Self, u32, Reservation) =
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             context.physical = Some(physical);
             (context, Some(hstr))
         } else if let Some(payload) = raw
-            .strip_prefix(CHECKPOINT_TAG)
+            .strip_prefix(PUBLIC_TAG)
+            .or_else(|| raw.strip_prefix(CHECKPOINT_TAG))
             .or_else(|| raw.strip_prefix(HSTR_TAG))
         {
             let (context, hstr): (Self, u32) =
@@ -194,12 +198,12 @@ impl Armv6Vcpu {
         let hstr = self.cpu.standalone_hstr.unwrap_or_default();
         let (tag, payload) = if let Some(physical) = physical {
             (
-                EXCLUSIVE_TAG,
+                PUBLIC_EXCLUSIVE_TAG,
                 crate::codec::serialize_limited(&(&context, hstr, physical), MAX_PAYLOAD),
             )
         } else {
             (
-                CHECKPOINT_TAG,
+                PUBLIC_TAG,
                 crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
             )
         };
@@ -313,7 +317,14 @@ impl Armv6Vcpu {
         crate::backend::emulator::aarch32::context::validate_checkpoint_halt(
             decoded.cpu.is_halted,
             emulator.halted,
-            context.data.starts_with(CHECKPOINT_TAG) || context.data.starts_with(EXCLUSIVE_TAG),
+            [
+                PUBLIC_TAG,
+                PUBLIC_EXCLUSIVE_TAG,
+                CHECKPOINT_TAG,
+                EXCLUSIVE_TAG,
+            ]
+            .iter()
+            .any(|tag| context.data.starts_with(*tag)),
         )
     }
 
@@ -321,9 +332,18 @@ impl Armv6Vcpu {
         if context.kind != S3C64XX_CONTEXT {
             return Err(invalid("context producer differs from target backend"));
         }
-        let mut context = Context::decode(&context.data, self.id)?;
+        let raw = &context.data;
+        let mut context = Context::decode(raw, self.id)?;
         self.cpu.rebind_checkpoint_fp_isa(&mut context.cpu)?;
-        if crate::codec::serialize(&public_state(&context.cpu)).map_err(invalid)?
+        let mut expected = public_state(&context.cpu);
+        if !raw.starts_with(PUBLIC_TAG)
+            && !raw.starts_with(PUBLIC_EXCLUSIVE_TAG)
+            && let CpuState::Aarch32(state) = &mut expected
+        {
+            // Legacy public rows left SPSR zero. The private bank is authoritative.
+            state.regs.spsr = 0;
+        }
+        if crate::codec::serialize(&expected).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
         {
             return Err(invalid("public registers disagree with backend context"));

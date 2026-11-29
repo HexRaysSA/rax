@@ -201454,6 +201454,17 @@
       "scope": "Standalone AArch32, S3C64xx and S5L8900 apply the shared physical reservation monitor to their RAM. Peer writes, identical writes and aliased stores invalidate overlapping reservations, while a successful STREX updates RAM and removes the competing rights atomically. Complete checkpoint capture preserves a live physical right under the RAM boundary and detached restore publishes it with the installed backing. The C API preserves rights only across compatible remaps of the retained backing. The complete engine, Arm and C API targets passed 13780 engine, 46850 arm, 291 capi tests. The tests cover selected modeled mappings and tracked writers. Full coordinated state and SMP remain open.",
       "qualification": "docs/development/runtime-checkpoint-bundles.md#aarch32-physical-reservation-transfer",
       "full_goal_complete": false
+    },
+    {
+      "id": "s3c64xx-active-spsr-2026-11-29",
+      "findings": [
+        "C-STATE",
+        "A32-FP"
+      ],
+      "status": "qualified_s3c64xx_scope_full_findings_open",
+      "scope": "Public S3C64xx AArch32 state projects active SPSR with strict validation in current complete records and private authority in legacy records. The owning suites passed 16 S3C64xx and 27 VMM cases. A build composed with physical reservation support passed 16 S3C64xx, eight EL2, two legacy checkpoint and one rollback cases.",
+      "qualification": "docs/development/runtime-checkpoint-bundles.md#s3c64xx-active-saved-status",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

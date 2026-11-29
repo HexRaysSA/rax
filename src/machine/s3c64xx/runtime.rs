@@ -1045,6 +1045,9 @@ impl VCpu for Armv6Vcpu {
         self.cpu.regs[13] = state.regs.sp;
         self.cpu.regs[14] = state.regs.lr;
         self.cpu.regs[15] = state.regs.pc;
+        if let Some(spsr) = self.cpu.get_current_spsr_mut() {
+            *spsr = crate::isa::arm::Psr::from_u32(state.regs.spsr);
+        }
         self.cpu.vfp.fpscr = Fpscr::from_bits(state.regs.fpscr);
         for i in 0..32 {
             self.cpu.vfp.write_s_bits(i as u8, state.regs.s[i]);
@@ -1429,6 +1432,7 @@ fn public_state(cpu: &Armv7Cpu) -> CpuState {
     regs.lr = cpu.regs[14];
     regs.pc = cpu.regs[15];
     regs.cpsr = cpu.cpsr.to_u32();
+    regs.spsr = cpu.get_current_spsr().map_or(0, |spsr| spsr.to_u32());
     let vfp = &cpu.vfp;
     regs.fpscr = vfp.fpscr.bits();
     for i in 0..32 {

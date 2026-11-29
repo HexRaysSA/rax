@@ -265,7 +265,16 @@ fn conflicting_aarch32_halt_state_is_rejected_before_restore() {
     let hstr = raw.split_off(raw.len() - 4);
     assert_eq!(hstr, [0; 4]);
     raw[..8].copy_from_slice(b"RAXS3C02");
-    let bundle = bundle.with_backend_contexts(legacy).unwrap();
+    let mut legacy_cpus = bundle.cpus().unwrap().entries().to_vec();
+    let CpuState::Aarch32(registers) = &mut legacy_cpus[1].state else {
+        unreachable!();
+    };
+    registers.regs.spsr = 0;
+    let bundle = bundle
+        .with_cpus(legacy_cpus)
+        .unwrap()
+        .with_backend_contexts(legacy)
+        .unwrap();
     let legacy_target = Vmm::new_resume_bundle(
         VmConfig::from_checkpoint_bundle(&bundle, CliConfig::default()).unwrap(),
         &bundle,
@@ -316,7 +325,7 @@ fn profile_cpu(context: &BackendContext) -> (u32, crate::isa::arm::Armv7Cpu, usi
     assert_eq!(context.kind, crate::vm::snapshot::S3C64XX_CONTEXT);
     assert!(matches!(
         &context.data[..8],
-        b"RAXS3C02" | b"RAXS3C03" | b"RAXS3C04"
+        b"RAXS3C02" | b"RAXS3C03" | b"RAXS3C04" | b"RAXS3C05" | b"RAXS3C06" | b"RAXS3C07"
     ));
     let mut reader = std::io::Cursor::new(&context.data[8..]);
     let id: u32 = crate::codec::deserialize_from(&mut reader).unwrap();

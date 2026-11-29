@@ -126,7 +126,7 @@ fn s3c_publication_installs_only_the_reservation_surviving_a_peer_store() {
         let raw = source
             .capture_context_in_scope(Some(&source_scope))
             .unwrap();
-        assert_eq!(raw.data.starts_with(b"RAXS3C05"), !peer_store);
+        assert_eq!(raw.data.starts_with(PUBLIC_EXCLUSIVE_TAG), !peer_store);
         drop(source_scope);
 
         let target_ram = memory();

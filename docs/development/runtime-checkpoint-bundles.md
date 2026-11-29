@@ -412,3 +412,18 @@ projection. Its private state supplies the wait state.
 | A guest WFI retires at the saved boundary. | Execute WFI and check that the PC advances by 4 B and the retired count increments once. A restored waiting CPU must repeat the halt exit at the saved PC without another retirement. |
 | Descriptor version identifies whether the flag is authoritative. | Supply matching and conflicting projections for a current descriptor, then repeat with a historical descriptor and its default projection. Require rejection of foreign x86 fields. |
 | Admission precedes publication in every CPU slot. | Flip the final AP's public flag in a two-CPU bundle. Warm and source-free cold restore must reject it. The warm target's CPU register images, halt states, RAM and UART input must retain their prior contents. |
+
+### S3C64xx active saved status
+
+The public AArch32 CPU state reads and writes the SPSR of the active S3C64xx
+exception mode. User and System modes expose zero and ignore writes because
+they have no SPSR. The complete checkpoint validates the active public value
+against its private CPU state before it publishes any restored state. Older
+S3C64xx records keep their private saved status even when their historical
+public projection contains zero.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| Each exception mode uses its own SPSR bank. | Write distinct saved status values in SVC and IRQ, switch modes, and read both back through the public state interface. | High |
+| Legacy records retain the private SPSR. | Restore a legacy checkpoint with a zero public value and populated private bank, then read back the bank. | High |
+| A disagreement cannot publish a partially restored machine. | Alter the public saved status in a complete record and verify rejection before any live state changes. | High |
