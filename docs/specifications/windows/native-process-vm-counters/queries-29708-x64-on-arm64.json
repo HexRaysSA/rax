@@ -1,0 +1,189 @@
+{
+  "windows_version": [
+    10,
+    0,
+    29708
+  ],
+  "machine": "x64",
+  "host_machine": "arm64",
+  "native_probe_sha256": "dcbf98d859d3fdf0859ee4681c3305fb4c747f409152a78618e125203d63d6a3",
+  "native_probe_stdout_sha256": "a552082d1541902361d3da26689f32abfa2ac2d37c5f19e09e44579c52041380",
+  "cases": [
+    {
+      "name": "length_0",
+      "length": 0,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_44",
+      "length": 44,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_48",
+      "length": 48,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_64",
+      "length": 64,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_87",
+      "length": 87,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_88",
+      "length": 88,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 0
+    },
+    {
+      "name": "length_89",
+      "length": 89,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_95",
+      "length": 95,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_96",
+      "length": 96,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 0
+    },
+    {
+      "name": "length_97",
+      "length": 97,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_111",
+      "length": 111,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_112",
+      "length": 112,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 0
+    },
+    {
+      "name": "length_113",
+      "length": 113,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_120",
+      "length": 120,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "length_128",
+      "length": 128,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225476
+    },
+    {
+      "name": "four_byte_aligned",
+      "length": 112,
+      "handle": 4294967295,
+      "output_offset": 4,
+      "return_offset": 0,
+      "status": 0
+    },
+    {
+      "name": "misaligned",
+      "length": 112,
+      "handle": 4294967295,
+      "output_offset": 1,
+      "return_offset": 0,
+      "status": 2147483650
+    },
+    {
+      "name": "null_output",
+      "length": 112,
+      "handle": 4294967295,
+      "output_offset": -1,
+      "return_offset": 0,
+      "status": 3221225477
+    },
+    {
+      "name": "no_return_length",
+      "length": 112,
+      "handle": 4294967295,
+      "output_offset": 0,
+      "return_offset": -1,
+      "status": 0
+    },
+    {
+      "name": "query_limited_handle",
+      "length": 112,
+      "handle": 4096,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 0
+    },
+    {
+      "name": "synchronize_handle",
+      "length": 112,
+      "handle": 1048576,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225506
+    },
+    {
+      "name": "null_handle",
+      "length": 112,
+      "handle": 0,
+      "output_offset": 0,
+      "return_offset": 0,
+      "status": 3221225480
+    }
+  ]
+}

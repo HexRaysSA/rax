@@ -4750,3 +4750,14 @@ return lengths, and output bytes for 17 controls. These cover the buffer
 length boundaries, null and misaligned buffers, a missing return-length
 pointer, and handles with sufficient, insufficient, or invalid access.
 The x64-on-ARM64 selector is limited to the measured host build.
+
+### x64 process memory counters on ARM64 Windows
+
+On Windows 10.0.29708 with an ARM64 host, the x64 guest answers
+`NtQueryInformationProcess` class 3 from its own virtual memory accounting.
+Native ARM64 and hosted x64 controls agreed on the status, return length,
+and write extent in 22 queries. The accepted output lengths are 88, 96,
+and 112 bytes. The controls include 4-byte alignment, an omitted return
+length, a null destination, and the relevant process handle grants.
+The guest reports its own counter values and leaves host memory counters
+outside the guest.

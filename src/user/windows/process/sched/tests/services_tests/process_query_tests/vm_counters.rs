@@ -112,7 +112,21 @@ fn native_process_vm_counters_replay_query_lengths_rights_and_guard_bytes() {
     ))
     .unwrap();
     assert_eq!(corpus.cases.len(), 35);
-    let (mut process, mut thread, scratch) = setup(WinArch::Arm64);
+    replay_native_queries(WinArch::Arm64, corpus);
+}
+
+#[test]
+fn amd64_on_arm64_process_vm_counters_replay_native_queries() {
+    let corpus: Corpus = serde_json::from_str(include_str!(
+        "../../../../../../../../docs/specifications/windows/native-process-vm-counters/queries-29708-x64-on-arm64.json"
+    ))
+    .unwrap();
+    assert_eq!(corpus.cases.len(), 22);
+    replay_native_queries(WinArch::X64, corpus);
+}
+
+fn replay_native_queries(arch: WinArch, corpus: Corpus) {
+    let (mut process, mut thread, scratch) = setup(arch);
     let p = process.state_mut();
     super::super::native_profile::kernel_profile(p, 29708, 0xAA64);
     for case in corpus.cases {

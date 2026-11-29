@@ -18,8 +18,11 @@ pub(super) fn selected(c: &Ctx) -> bool {
         (runtime.version.major, runtime.version.minor) == (10, 0)
             && matches!(
                 (c.arch(), host_arch, runtime.version.build),
-                (WinArch::Arm64, Some(WinArch::Arm64), 26200 | 29708)
-                    | (WinArch::X86, Some(WinArch::Arm64), 29708)
+                (
+                    WinArch::Arm64 | WinArch::X64 | WinArch::X86,
+                    Some(WinArch::Arm64),
+                    29708
+                ) | (WinArch::Arm64, Some(WinArch::Arm64), 26200)
                     | (WinArch::X64, Some(WinArch::X64), 20348 | 26100)
             )
     })
