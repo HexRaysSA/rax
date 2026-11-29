@@ -52,6 +52,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 }
                 // Exception return
                 self.exception_return();
+                return self.exception_return_branch(value);
             }
             ExecResult::Branch(value)
         } else {

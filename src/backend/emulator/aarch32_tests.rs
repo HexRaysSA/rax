@@ -63,6 +63,63 @@ fn fault(result: Result<Option<VcpuExit>>) -> GuestMemoryFault {
 }
 
 #[test]
+fn restored_state_controls_legacy_return_pc_alignment() {
+    let mut mismatches = Vec::new();
+    for (name, opcode) in [
+        ("MOVS", 0xe1b0_f00e),
+        ("LDMIA", 0xe8f2_8001),
+        ("POP alias", 0xe8fd_8001),
+    ] {
+        for thumb in [false, true] {
+            for low in [2, 3] {
+                let (mut vcpu, memory) = new_vcpu(&[opcode]);
+                let mut input = state(&vcpu);
+                let target = CODE as u32 + 0x80;
+                let unaligned = target | low;
+                input.regs.cpsr = SVC_MODE;
+                input.regs.spsr = SVC_MODE | (u32::from(thumb) << 5);
+                input.regs.lr = unaligned;
+                input.regs.r[2] = DATA as u32;
+                input.regs.sp = DATA as u32;
+                let expected = target + if thumb { 2 } else { 0 };
+                memory
+                    .write_slice(&7u32.to_le_bytes(), GuestAddress(DATA))
+                    .unwrap();
+                memory
+                    .write_slice(&unaligned.to_le_bytes(), GuestAddress(DATA + 4))
+                    .unwrap();
+                let successor = if thumb {
+                    0x2207u16.to_le_bytes().to_vec() // MOVS R2,#7
+                } else {
+                    0xe3a0_2007u32.to_le_bytes().to_vec() // MOV R2,#7
+                };
+                memory
+                    .write_slice(&successor, GuestAddress(u64::from(expected)))
+                    .unwrap();
+                vcpu.set_state(&CpuState::Aarch32(input.clone())).unwrap();
+                assert!(vcpu.step_insn().unwrap().is_none());
+                let output = state(&vcpu);
+                if (output.regs.pc, output.regs.cpsr) != (expected, input.regs.spsr) {
+                    mismatches.push(format!(
+                        "{name}, Thumb={thumb}, low={low}: pc={:#x}, cpsr={:#x}",
+                        output.regs.pc, output.regs.cpsr
+                    ));
+                    continue;
+                }
+                match name {
+                    "LDMIA" => assert_eq!(output.regs.r[2], DATA as u32 + 8),
+                    "POP alias" => assert_eq!(output.regs.sp, DATA as u32 + 8),
+                    _ => {}
+                }
+                assert!(vcpu.step_insn().unwrap().is_none());
+                assert_eq!(state(&vcpu).regs.r[2], 7);
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
 fn code_and_data_anywhere_in_guest_memory_are_used() {
     // The S3C64xx machine vCPU treats addresses outside its RAM window as
     // open bus; this vCPU has no such window.

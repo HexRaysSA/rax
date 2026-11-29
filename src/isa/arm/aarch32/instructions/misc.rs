@@ -761,6 +761,11 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
     }
 
+    /// Align the return PC for the state restored from SPSR.
+    pub(crate) fn exception_return_branch(&self, target: u32) -> ExecResult {
+        ExecResult::Branch(target & if self.cpu.cpsr.t { !1 } else { !3 })
+    }
+
     /// Check if condition is passed.
     pub(crate) fn condition_passed(&self, cond: Condition) -> bool {
         condition_passed(
@@ -922,7 +927,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             self.cpu.regs[n] = nb;
         }
         self.write_cpsr_all(new_cpsr);
-        ExecResult::Branch(new_pc & if self.cpu.cpsr.t { !1 } else { !3 })
+        self.exception_return_branch(new_pc)
     }
 
     fn return_transfer_indexing(insn: &DecodedInsn) -> (bool, bool, bool) {

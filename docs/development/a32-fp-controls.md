@@ -1638,3 +1638,15 @@ Three regressions confirm that the fault takes priority over ordinary execution
 and an unmapped fetch. Six QEMU `max` cases agreed on the vector, saved PC and
 PSR, and HSR for both instruction sets across local Undefined, local Hyp and
 HCR.TGE routing. The mixed AArch64 CPU execution path has separate admission.
+
+### Legacy AArch32 exception return alignment
+
+Legacy ALU and load-multiple exception returns restore CPSR.T from the saved
+PSR. The restored state selects halfword alignment in T32 and word alignment
+in A32. The saved target's low bit does not select the instruction set.
+This covers A32 `MOVS pc,lr`, `LDM^ ...,{pc}`, and the decoded `POP` alias.
+
+Six unaligned A32 return cases reproduced the wrong address or state before
+the fix. The regression also checks the matching T32 cases, the instruction
+at the returned PC, and writeback for LDM and its stack alias. QEMU Cortex-A15
+and max matched all 24 cases on register and memory-sourced returns.

@@ -690,8 +690,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
         if let Some(target) = branch_target {
             if exception_return {
-                // CPSR (incl. T) was restored from SPSR; PC is the saved value.
-                ExecResult::Branch(target)
+                self.exception_return_branch(target)
             } else {
                 // LDM {pc} is an interworking branch (ARMv5+): bit0 selects the
                 // instruction set.
@@ -917,11 +916,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         // mode (e.g. IRQ) on return, corrupting the resumed context.
         if let Some(target) = branch_target {
             if exception_return {
-                // CPSR (including the T bit) is restored from SPSR; PC is the
-                // loaded value verbatim.
                 let spsr = self.current_spsr_bits();
                 self.write_cpsr_all(spsr);
-                ExecResult::Branch(target)
+                self.exception_return_branch(target)
             } else {
                 // POP {pc} is an interworking branch (ARMv5+): the loaded PC's
                 // bit0 selects ARM (0) or Thumb (1). Set the state explicitly so

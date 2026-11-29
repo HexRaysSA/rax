@@ -201386,6 +201386,16 @@
       "scope": "Configured standalone Armv8-A AArch32 checks CPSR.IL before instruction fetch and dispatch. The Undefined exception banks the original PSR and clears IL in the handler. Hyp reports EC 0x0e with HSR.IL set and uses the appropriate local or lower-level vector. Three regressions reproduced the previous behavior. The standalone backend passed 35 tests and the configured EL2 suites passed eight tests. Six QEMU cases covered A32 and T32 through local Undefined, local Hyp and HCR.TGE routing.",
       "qualification": "docs/development/a32-fp-controls.md#aarch32-illegal-execution-state",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-legacy-return-alignment-2026-11-29",
+      "findings": [
+        "A32-FP"
+      ],
+      "status": "locally_qualified_full_findings_open",
+      "scope": "Legacy A32 ALU and load-multiple exception returns align the saved PC using restored SPSR.T. MOVS and both load paths previously branched to the wrong address or instruction state for six A32 return cases. The fixed executor and standalone backend passed 63 and 35 tests. QEMU Cortex-A15 and max passed 24 independent memory and register return cases. The composed candidate passed 39 standalone backend cases with shared reservations and illegal-state admission.",
+      "qualification": "docs/development/a32-fp-controls.md#legacy-aarch32-exception-return-alignment",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

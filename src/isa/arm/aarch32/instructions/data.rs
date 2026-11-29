@@ -91,12 +91,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 return ExecResult::Exception(ExceptionType::UndefinedInstruction);
             }
             let address = self.cpu.regs[14].wrapping_sub(insn.raw & 0xff);
-            return match self.set_reg_with_s(15, address, true) {
-                ExecResult::Branch(pc) => {
-                    ExecResult::Branch(pc & if self.cpu.cpsr.t { !1 } else { !3 })
-                }
-                result => result,
-            };
+            return self.set_reg_with_s(15, address, true);
         }
         if let Some((d, address)) = self.thumb_adr(insn) {
             return self.set_reg_with_s(d, address, false);
