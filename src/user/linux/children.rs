@@ -25,6 +25,7 @@ use self::groups::GroupMember;
 use super::abi::errno::Errno;
 use super::abi::errno_table::{EAGAIN, EEXIST};
 use super::fs::pidfd::Target;
+use super::priority::Sched;
 use super::process::{ExitStatus, LinuxProcess};
 
 const PID_LIMIT: i32 = 4 * 1024 * 1024;
@@ -38,12 +39,28 @@ const GUEST_CHILD_ARENA_LIMIT: u64 = 2 << 30;
 #[derive(Debug)]
 struct Namespace {
     next: i32,
-    tasks: BTreeMap<i32, Arc<Target>>,
+    tasks: BTreeMap<i32, GuestTask>,
     processes: BTreeMap<i32, GroupMember>,
     next_pidfd_ino: u64,
     children: usize,
     arena_bytes: u64,
     last_selected_process: Option<i32>,
+}
+
+/// The task ID, its pidfd identity and, once started, its scheduling state.
+#[derive(Debug)]
+struct GuestTask {
+    target: Arc<Target>,
+    sched: Option<Arc<Mutex<Sched>>>,
+}
+
+impl GuestTask {
+    fn new(tgid: i32, tid: i32, ino: u64) -> Self {
+        Self {
+            target: Target::new_guest(tgid, tid, ino),
+            sched: None,
+        }
+    }
 }
 
 /// An allocated guest task ID, released with the thread or reaped child.
@@ -72,6 +89,7 @@ impl Drop for GuestTid {
         ns.tasks
             .remove(&self.id)
             .expect("allocated guest task")
+            .target
             .end(None);
         if let Some(bytes) = self.arena_bytes {
             ns.processes.remove(&self.id);
@@ -168,8 +186,8 @@ impl Children {
             namespace: Some(Arc::new(Mutex::new(Namespace {
                 next: pid + 1,
                 tasks: BTreeMap::from([
-                    (1, Target::new_guest(1, 1, 1)),
-                    (pid, Target::new_guest(pid, pid, 2)),
+                    (1, GuestTask::new(1, 1, 1)),
+                    (pid, GuestTask::new(pid, pid, 2)),
                 ]),
                 processes: BTreeMap::from([(pid, GroupMember::initial(pid))]),
                 next_pidfd_ino: 3,
@@ -195,7 +213,20 @@ impl Children {
         if tid == 1 {
             return None;
         }
-        self.guest_namespace().tasks.get(&tid).cloned()
+        self.guest_namespace()
+            .tasks
+            .get(&tid)
+            .map(|task| Arc::clone(&task.target))
+    }
+
+    /// Publish a newly created task or the surviving thread under the
+    /// leader's identity after a non-leader exec.
+    pub(super) fn guest_publish_sched(&self, tid: i32, sched: &Arc<Mutex<Sched>>) {
+        self.guest_namespace()
+            .tasks
+            .get_mut(&tid)
+            .expect("allocated guest task")
+            .sched = Some(Arc::clone(sched));
     }
 
     pub(super) fn select_guest_process(&self, pid: i32) -> bool {
@@ -247,7 +278,7 @@ impl Children {
         } else {
             self.owner
         };
-        ns.tasks.insert(id, Target::new_guest(tgid, id, ino));
+        ns.tasks.insert(id, GuestTask::new(tgid, id, ino));
         Ok(GuestTid {
             id,
             namespace: namespace.clone(),

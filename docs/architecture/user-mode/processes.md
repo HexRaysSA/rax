@@ -124,11 +124,16 @@ and permission rules (`RLIMIT_NICE`, `RLIMIT_RTPRIO`, `CAP_SYS_NICE` being root)
 `sched_fork` applies it to new threads and processes, and `/proc/<pid>/stat` shows
 it; nothing is scheduled by it, the threads sharing one emulated CPU.
 
+In the closed profile, `getpriority` and `setpriority` select guest threads
+by task ID, process group, or real UID. Permission to change another task
+uses the caller's effective UID and the target's credentials and soft
+`RLIMIT_NICE`. A child inherits its creator's nice value on fork, subject
+to reset-on-fork, and keeps it through exec and until reap. Other scheduling
+attribute calls address the calling process's threads.
+
 The kernel modelled has one CPU (a 700 µs base slice), `CONFIG_HZ=250`, no
 utilization clamping, and no `SCHED_EXT`; deadline tasks are admitted within 95% of
-the CPU less the fair server's 5%. A task is named by a thread of the calling
-process; another process's tasks are not reachable, except that root always has some
-(`init`), which another user's `ioprio_set` may not change.
+the CPU less the fair server's 5%.
 
 ## Restartable sequences
 

@@ -358,6 +358,9 @@ pub(super) fn do_prlimit(
             return Err(Errno(EPERM));
         }
         c.p.rlimits[r] = (cur, max);
+        if !c.p.config.host_services && r == super::super::priority::RLIMIT_NICE {
+            c.p.children.guest_update_nice_limit(cur);
+        }
     }
     Ok(current)
 }
@@ -536,13 +539,13 @@ pub fn prctl(c: &mut Ctx<'_>, option: i32, a2: u64, a3: u64, a4: u64, a5: u64) -
         }
         PR_SET_TIMERSLACK => {
             // A real-time or deadline task has no slack to set.
-            let s = &mut c.t.sched;
+            let mut s = c.t.sched.lock().unwrap();
             if !(super::super::priority::rt(s.policy) || super::super::priority::dl(s.policy)) {
                 s.timer_slack = if a2 == 0 { s.default_timer_slack } else { a2 };
             }
             Ok(0)
         }
-        PR_GET_TIMERSLACK => Ok(c.t.sched.timer_slack),
+        PR_GET_TIMERSLACK => Ok(c.t.sched.lock().unwrap().timer_slack),
         PR_SET_CHILD_SUBREAPER => Ok(0),
         PR_GET_CHILD_SUBREAPER => c.write_u32(a2, 0).map(|_| 0),
         PR_SET_NO_NEW_PRIVS => {

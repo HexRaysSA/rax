@@ -270,6 +270,15 @@ fn stat_entry(p: &ProcState, t: &Thread, threads: usize, group: bool) -> Vec<u8>
     let prog = &mm.program;
     let vsize: u64 = p.space.vma_snapshot().iter().map(|v| v.end - v.start).sum();
     let rss = p.space.resident_pages();
+    let (priority, nice, rt_priority, policy) = {
+        let sched = t.sched.lock().unwrap();
+        (
+            sched.task_prio(),
+            sched.nice(),
+            sched.rt_priority,
+            sched.policy,
+        )
+    };
     let fields: Vec<String> = vec![
         pid.to_string(),
         format!("({comm})"),
@@ -288,11 +297,11 @@ fn stat_entry(p: &ProcState, t: &Thread, threads: usize, group: bool) -> Vec<u8>
         (system / MICROS_PER_USER_TICK).to_string(),
         (child_user / MICROS_PER_USER_TICK).to_string(),
         (child_system / MICROS_PER_USER_TICK).to_string(),
-        t.sched.task_prio().to_string(),
-        t.sched.nice().to_string(), // priority nice
-        threads.to_string(),        // num_threads
-        "0".into(),                 // itrealvalue
-        "0".into(),                 // starttime
+        priority.to_string(),
+        nice.to_string(),    // priority nice
+        threads.to_string(), // num_threads
+        "0".into(),          // itrealvalue
+        "0".into(),          // starttime
         vsize.to_string(),
         rss.to_string(),
         u64::MAX.to_string(), // rsslim
@@ -310,9 +319,9 @@ fn stat_entry(p: &ProcState, t: &Thread, threads: usize, group: bool) -> Vec<u8>
         "0".into(),
         "17".into(), // exit_signal
         "0".into(),  // processor
-        t.sched.rt_priority.to_string(),
-        t.sched.policy.to_string(), // rt_priority policy
-        "0".into(),                 // delayacct
+        rt_priority.to_string(),
+        policy.to_string(), // rt_priority policy
+        "0".into(),         // delayacct
         "0".into(),
         "0".into(), // guest times
         prog.start_data.to_string(),

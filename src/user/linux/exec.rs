@@ -322,6 +322,9 @@ impl LinuxProcess {
         let old_tid = t.tid;
         let call = t.syscall.map(|s| s.nr);
         t.tid = p.pid;
+        if !p.config.host_services && old_tid != t.tid {
+            p.children.guest_publish_sched(t.tid, &t.sched);
+        }
         // The other threads' children passed to the caller as they died
         // (forget_original_parent); all are now children of the leader ID.
         for ch in p.children.list.iter_mut() {

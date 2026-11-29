@@ -542,6 +542,70 @@ fn nice_values_and_rlimit_nice() {
 }
 
 #[test]
+fn closed_nice_selects_guest_tasks_and_uses_the_targets_limits() {
+    use crate::user::linux::signal::SIGCHLD;
+    use crate::user::linux::syscall::Outcome;
+
+    each_abi(|abi| {
+        let mut h = Harness::embedded(abi);
+        let limit = h.scratch;
+        put(
+            &h,
+            limit,
+            &[20u64.to_le_bytes(), 20u64.to_le_bytes()].concat(),
+        );
+        h.ok(Sysno::Prlimit64, &[0, RLIMIT_NICE as u64, limit, 0]);
+        h.ok(Sysno::Setpriority, &[0, 0, 8]);
+        let fork_flags = [SIGCHLD as u64, 0, 0, 0, 0];
+        let child = h.ok(Sysno::Clone, &fork_flags);
+        let root_child = h.ok(Sysno::Clone, &fork_flags);
+        h.ok(Sysno::Setpgid, &[root_child, root_child]);
+        assert_eq!(h.ok(Sysno::Getpriority, &[0, child]), 12);
+        h.ok(Sysno::Setpriority, &[0, child, 9]);
+
+        let uid_call = if abi.is_compat() {
+            Sysno::Setuid32
+        } else {
+            Sysno::Setuid
+        };
+        let process = h.proc.state.children.list[0].guest.as_mut().unwrap();
+        process
+            .space()
+            .write(limit, &[12u64.to_le_bytes(), 20u64.to_le_bytes()].concat())
+            .unwrap();
+        assert!(matches!(
+            process.dispatch_to_completion(
+                0,
+                abi.number(Sysno::Prlimit64).unwrap(),
+                [0, RLIMIT_NICE as u64, limit, 0, 0, 0],
+            ),
+            Outcome::Return(0)
+        ));
+        assert!(matches!(
+            process.dispatch_to_completion(
+                0,
+                abi.number(uid_call).unwrap(),
+                [u64::from(NOBODY), 0, 0, 0, 0, 0],
+            ),
+            Outcome::Return(0)
+        ));
+        h.ok(uid_call, &[u64::from(NOBODY)]);
+
+        assert_eq!(h.err(Sysno::Setpriority, &[0, root_child, 10]), EPERM);
+        assert_eq!(h.err(Sysno::Setpriority, &[0, child, 7]), EACCES);
+        h.ok(Sysno::Setpriority, &[0, child, 8]);
+        assert_eq!(h.err(Sysno::Setpriority, &[1, 0, 7]), EACCES);
+        assert_eq!(h.ok(Sysno::Getpriority, &[1, 0]), 13);
+        assert_eq!(h.ok(Sysno::Getpriority, &[0, child]), 12);
+        assert_eq!(h.ok(Sysno::Getpriority, &[2, u64::from(NOBODY)]), 13);
+        h.ok(Sysno::Setpriority, &[2, 0, 10]);
+        assert_eq!(h.ok(Sysno::Getpriority, &[2, 0]), 10);
+        assert_eq!(h.ok(Sysno::Getpriority, &[0, child]), 10);
+        assert_eq!(h.ok(Sysno::Getpriority, &[0, root_child]), 12);
+    });
+}
+
+#[test]
 fn threads_inherit_attributes_and_timer_slack() {
     each_abi(|abi| {
         let mut h = Harness::new(abi);
@@ -574,8 +638,10 @@ fn threads_inherit_attributes_and_timer_slack() {
         assert_eq!((a.policy, a.nice, a.runtime), (3, 4, 2_000_000));
         // The new thread's default slack is the creator's slack.
         let w = h.index_of(tid as i32);
-        let s = &h.proc.threads[w].sched;
-        assert_eq!((s.timer_slack, s.default_timer_slack), (7777, 7777));
+        {
+            let s = h.proc.threads[w].sched.lock().unwrap();
+            assert_eq!((s.timer_slack, s.default_timer_slack), (7777, 7777));
+        }
         // A real-time task has no slack, and cannot set one.
         creds(&mut h, 0);
         assert_eq!(setscheduler(&mut h, m, RR, 1), 0);

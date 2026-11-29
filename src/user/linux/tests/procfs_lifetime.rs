@@ -106,11 +106,18 @@ fn procfs_lifetime_nonleader_exec_keeps_retired_thread_identity() {
         let mut h = Harness::embedded(abi);
         let leader = h.proc.state.pid;
         let tid = h.ok(Sysno::Clone, &[THREAD, 0, 0, 0, 0]) as i32;
+        h.ok(Sysno::Setpriority, &[0, tid as u64, 9]);
+        assert_eq!(h.ok(Sysno::Getpriority, &[0, leader as u64]), 20);
         h.proc.state.space.write_raw(h.scratch, b"/prog\0").unwrap();
         let child = h.index_of(tid);
         assert_eq!(h.start(child, Sysno::Execve, &[h.scratch, 0, 0]), None);
         assert_eq!(h.proc.threads.len(), 1, "{abi:?}");
         assert_eq!(h.proc.threads[0].tid, leader, "{abi:?}");
+        assert_eq!(h.ok(Sysno::Getpriority, &[0, leader as u64]), 11);
+        assert_eq!(
+            h.err(Sysno::Getpriority, &[0, tid as u64]),
+            crate::user::linux::abi::errno_table::ESRCH
+        );
         absent_owned(&h, &format!("/proc/{tid}/status"));
         absent_owned(&h, &format!("/proc/self/task/{tid}"));
     });

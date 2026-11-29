@@ -5,11 +5,9 @@
 //! `sched_rr_get_interval`, `setpriority`, `getpriority`, `ioprio_set`,
 //! and `ioprio_get`, on the attributes of [`priority`].
 //!
-//! A task is named by a thread ID of the calling process (0 for the
-//! caller); another process's tasks are not reachable (`ESRCH`), so
-//! process groups and users hold this process's threads only, except that
-//! root always has tasks (`init` among them), which another user may not
-//! change (`EPERM`). Without
+//! In a closed process, `getpriority` and `setpriority` can reach any task
+//! in the guest namespace. The other calls use this process's threads,
+//! as do the priority calls in the host-service profile. Without
 //! `CAP_SYS_NICE` (root) a task may lower its priority, raise it within
 //! `RLIMIT_NICE` and `RLIMIT_RTPRIO`, and not become a deadline task.
 //!
@@ -19,13 +17,12 @@ use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::types::Timespec;
 use super::super::priority::{
-    self, ATTR_SIZE, ATTR_VER0, Attr, MAX_NICE, MAX_RT_PRIO, MIN_NICE, Sched, flag, ioprio,
-    nice_to_rlimit, policy,
+    self, ATTR_SIZE, ATTR_VER0, Attr, MAX_NICE, MAX_RT_PRIO, MIN_NICE, PrioritySelection,
+    RLIMIT_NICE, Sched, flag, ioprio, nice_to_rlimit, policy,
 };
 use super::{Ctx, SysResult};
 
-/// `RLIMIT_NICE`, `RLIMIT_RTPRIO`.
-const RLIMIT_NICE: usize = 13;
+/// `RLIMIT_RTPRIO`.
 const RLIMIT_RTPRIO: usize = 14;
 /// `PRIO_PROCESS`, `PRIO_PGRP`, `PRIO_USER`.
 const PRIO_PROCESS: i32 = 0;
@@ -47,30 +44,31 @@ fn nice_within(c: &Ctx<'_>, nice: i32) -> bool {
 /// `find_process_by_pid`: the caller for 0, else the thread with that ID.
 fn find(c: &Ctx<'_>, pid: i32) -> Result<Sched, Errno> {
     if pid == 0 || pid == c.t.tid {
-        return Ok(c.t.sched.clone());
+        return Ok(c.t.sched.lock().unwrap().clone());
     }
     c.peers
         .lo
         .iter()
         .chain(c.peers.hi.iter())
         .find(|t| t.tid == pid)
-        .map(|t| t.sched.clone())
+        .map(|t| t.sched.lock().unwrap().clone())
         .ok_or(Errno(ESRCH))
 }
 
 /// The thread with ID `tid` (the caller for 0), to change.
-fn task_mut<'a>(c: &'a mut Ctx<'_>, pid: i32) -> &'a mut Sched {
+fn task_mut<'a>(c: &'a Ctx<'_>, pid: i32) -> std::sync::MutexGuard<'a, Sched> {
     if pid == 0 || pid == c.t.tid {
-        return &mut c.t.sched;
+        return c.t.sched.lock().unwrap();
     }
-    &mut c
-        .peers
+    c.peers
         .lo
-        .iter_mut()
-        .chain(c.peers.hi.iter_mut())
+        .iter()
+        .chain(c.peers.hi.iter())
         .find(|t| t.tid == pid)
         .expect("found before")
         .sched
+        .lock()
+        .unwrap()
 }
 
 /// Every thread of the process with its ID.
@@ -83,7 +81,7 @@ fn dl_others(c: &Ctx<'_>, tid: i32) -> u64 {
     c.thread_refs()
         .iter()
         .filter(|t| t.tid != tid)
-        .map(|t| t.sched.dl_bw())
+        .map(|t| t.sched.lock().unwrap().dl_bw())
         .sum()
 }
 
@@ -153,7 +151,7 @@ fn setscheduler(c: &mut Ctx<'_>, pid: i32, a: Attr) -> SysResult {
             return Err(Errno(EBUSY));
         }
     }
-    let t = task_mut(c, pid);
+    let mut t = task_mut(c, pid);
     t.reset_on_fork = reset;
     t.apply(&a, pol);
     Ok(0)
@@ -358,13 +356,38 @@ fn roots_tasks(c: &Ctx<'_>, uid: u32) -> Result<bool, Errno> {
 }
 
 /// `setpriority`: the nice value (clamped) of each task named, in order,
-/// `EACCES` for a reduction beyond `RLIMIT_NICE`, `ESRCH` for none. The
-/// caller's own tasks always pass `set_one_prio_perm`.
+/// `EACCES` for a reduction beyond the target's `RLIMIT_NICE`, `ESRCH`
+/// for none.
 pub fn setpriority(c: &mut Ctx<'_>, which: i32, who: i32, niceval: i32) -> SysResult {
     if !(PRIO_PROCESS..=PRIO_USER).contains(&which) {
         return Err(Errno(EINVAL));
     }
     let nice = niceval.clamp(MIN_NICE, MAX_NICE);
+    if !c.p.config.host_services {
+        let mut result = Err(Errno(ESRCH));
+        let caller = c.p.creds.1;
+        let privileged = capable(c);
+        for target in
+            c.p.children
+                .guest_priority_targets(priority_selection(c, which, who))
+        {
+            let mut schedule = target.sched.lock().unwrap();
+            if !privileged && caller != target.uid && caller != target.euid {
+                result = Err(Errno(EPERM));
+            } else if !privileged
+                && nice < schedule.nice()
+                && nice_to_rlimit(nice) > target.nice_limit
+            {
+                result = Err(Errno(EACCES));
+            } else {
+                schedule.set_nice(nice);
+                if result == Err(Errno(ESRCH)) {
+                    result = Ok(0);
+                }
+            }
+        }
+        return result;
+    }
     let tids = match which {
         PRIO_PROCESS => match find(c, who) {
             Ok(_) => vec![if who == 0 { c.t.tid } else { who }],
@@ -394,6 +417,16 @@ pub fn getpriority(c: &mut Ctx<'_>, which: i32, who: i32) -> SysResult {
     if !(PRIO_PROCESS..=PRIO_USER).contains(&which) {
         return Err(Errno(EINVAL));
     }
+    if !c.p.config.host_services {
+        return c
+            .p
+            .children
+            .guest_priority_targets(priority_selection(c, which, who))
+            .iter()
+            .map(|target| nice_to_rlimit(target.sched.lock().unwrap().nice()))
+            .max()
+            .ok_or(Errno(ESRCH));
+    }
     let tids = match which {
         PRIO_PROCESS => match find(c, who) {
             Ok(_) => vec![if who == 0 { c.t.tid } else { who }],
@@ -408,6 +441,14 @@ pub fn getpriority(c: &mut Ctx<'_>, which: i32, who: i32) -> SysResult {
         .ok_or(Errno(ESRCH))
 }
 
+fn priority_selection(c: &Ctx<'_>, which: i32, who: i32) -> PrioritySelection {
+    match which {
+        PRIO_PROCESS => PrioritySelection::Task(if who == 0 { c.t.tid } else { who }),
+        PRIO_PGRP => PrioritySelection::Group(who),
+        _ => PrioritySelection::User(if who == 0 { c.p.creds.0 } else { who as u32 }),
+    }
+}
+
 /// `NICE_WIDTH`: the span of nice values.
 const NICE_WIDTH: i32 = MAX_NICE - MIN_NICE + 1;
 
@@ -416,11 +457,12 @@ const NICE_WIDTH: i32 = MAX_NICE - MIN_NICE + 1;
 /// `[MIN_NICE, MAX_NICE]`; lowering it needs `can_nice` (`EPERM`).
 pub fn nice(c: &mut Ctx<'_>, increment: i32) -> SysResult {
     let increment = increment.clamp(-NICE_WIDTH, NICE_WIDTH);
-    let nice = (c.t.sched.nice() + increment).clamp(MIN_NICE, MAX_NICE);
+    let mut schedule = c.t.sched.lock().unwrap();
+    let nice = (schedule.nice() + increment).clamp(MIN_NICE, MAX_NICE);
     if increment < 0 && !(nice_within(c, nice) || capable(c)) {
         return Err(Errno(EPERM));
     }
-    c.t.sched.set_nice(nice);
+    schedule.set_nice(nice);
     Ok(0)
 }
 
@@ -445,7 +487,7 @@ pub fn ioprio_set(c: &mut Ctx<'_>, which: i32, who: i32, value: i32) -> SysResul
     }
     // set_task_ioprio: a task of the caller's own process is its user's.
     for tid in tids {
-        let task = task_mut(c, tid);
+        let mut task = task_mut(c, tid);
         match &task.io {
             Some(ioc) => ioc.set(value as u16),
             None => task.io = Some(priority::IoContext::new(value as u16)),

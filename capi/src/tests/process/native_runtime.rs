@@ -2156,6 +2156,19 @@ fn installed_darwin_priority_matches_native_through_closed_c_abi() {
     assert_eq!(stderr, native.stderr);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a locally compiled closed_linux_priority.c fixture"]
+fn installed_linux_priority_matches_native_through_closed_c_abi() {
+    let fixture = std::env::var("RAX_LINUX_INSTALLED_PRIORITY")
+        .expect("path to the dynamically linked Linux priority fixture");
+    compare_installed_workspace_fixture(
+        &fixture,
+        "closed_linux_priority",
+        Some(b"Linux process family priorities passed\n"),
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires a locally built closed_darwin_open_beneath.c fixture"]

@@ -51,6 +51,16 @@ pub const MAX_DL_PRIO: i32 = 0;
 /// `MIN_NICE`, `MAX_NICE`.
 pub const MIN_NICE: i32 = -20;
 pub const MAX_NICE: i32 = 19;
+/// Index of the process resource limit governing unprivileged nice reductions.
+pub(super) const RLIMIT_NICE: usize = 13;
+
+/// A target of the BSD priority syscalls, after resolving the zero task and UID.
+#[derive(Clone, Copy)]
+pub(super) enum PrioritySelection {
+    Task(i32),
+    Group(i32),
+    User(u32),
+}
 /// `sysctl_sched_base_slice` on one CPU.
 pub const BASE_SLICE: u64 = 700_000;
 /// The first task's timer slack (`init_task.timer_slack_ns`: 50 µs).

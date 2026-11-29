@@ -100,7 +100,7 @@ fn fork_host(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
         return Err(Errno(EINVAL));
     }
     // sched_fork (EAGAIN for a deadline task), then copy_thread.
-    let sched = c.t.sched.forked(flags & CLONE_IO != 0)?;
+    let sched = c.t.sched.lock().unwrap().forked(flags & CLONE_IO != 0)?;
     let sysvsem = super::thread::copy_semundo(c, flags);
     let mut args = args;
     if flags & CLONE_SETTLS != 0 {
@@ -182,7 +182,7 @@ fn fork_host(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
             c.t.ptrace = None;
             c.t.debug.clear_breakpoints(&mut c.t.cpu);
             c.t.arm_debug.clear(&mut c.t.cpu);
-            c.t.sched = sched;
+            *c.t.sched.lock().unwrap() = sched;
             // With CLONE_SYSVSEM the child's list stands for the one its
             // parent shares with it; each process applies its own
             // adjustments at its exit.

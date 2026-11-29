@@ -222,6 +222,9 @@ pub fn permits(s: Sysno) -> bool {
             | S::Getrandom
             | S::SchedGetaffinity
             | S::SchedSetaffinity
+            | S::Getpriority
+            | S::Setpriority
+            | S::Nice
             | S::Getcpu
             | S::Capget
             | S::Membarrier

@@ -568,7 +568,7 @@ pub struct Thread {
     /// Its seccomp mode and filters.
     pub seccomp: super::seccomp::Seccomp,
     /// Its scheduling attributes and I/O priority.
-    pub sched: super::priority::Sched,
+    pub sched: Arc<Mutex<super::priority::Sched>>,
     /// Its semaphore undo list (`sysvsem.undo_list`), if it has one.
     pub sysvsem: Option<super::ipc::UndoList>,
     /// Its restartable-sequences registration and pending events.
@@ -1146,6 +1146,13 @@ impl LinuxProcess {
         };
         let mut leader = Thread::new(pid, img.cpu);
         leader.comm = state.comm.clone();
+        if !host_services {
+            state.children.guest_update_uid(creds.0, creds.1);
+            state
+                .children
+                .guest_update_nice_limit(state.rlimits[super::priority::RLIMIT_NICE].0);
+            state.children.guest_publish_sched(pid, &leader.sched);
+        }
         Ok(LinuxProcess {
             state,
             threads: vec![leader],

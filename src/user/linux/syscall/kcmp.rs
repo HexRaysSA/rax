@@ -80,7 +80,7 @@ fn object(c: &Ctx<'_>, t: Task, ty: i32) -> usize {
                 .find(|th| th.tid == tid)
                 .expect("own thread");
             if ty == kind::IO {
-                th.sched.io.as_ref().map_or(0, |io| io.id())
+                th.sched.lock().unwrap().io.as_ref().map_or(0, |io| io.id())
             } else {
                 th.sysvsem.as_ref().map_or(0, |l| l.id())
             }

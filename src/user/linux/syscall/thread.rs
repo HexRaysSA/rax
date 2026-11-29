@@ -333,7 +333,7 @@ fn kernel_clone(c: &mut Ctx<'_>, args: CloneArgs) -> Result<Outcome, Errno> {
         return Err(Errno(ENOSYS));
     }
     // sched_fork (EAGAIN for a deadline task), then copy_thread.
-    let sched = c.t.sched.forked(flags & CLONE_IO != 0)?;
+    let sched = c.t.sched.lock().unwrap().forked(flags & CLONE_IO != 0)?;
     let sysvsem = copy_semundo(c, flags);
     let tls = if flags & CLONE_SETTLS != 0 {
         Some(NewTls::new(c, args.tls)?)
@@ -382,7 +382,10 @@ fn kernel_clone(c: &mut Ctx<'_>, args: CloneArgs) -> Result<Outcome, Errno> {
     child.no_new_privs = c.t.no_new_privs;
     child.notsc = c.t.notsc;
     child.cpu.set_tsc_disabled(child.notsc);
-    child.sched = sched;
+    *child.sched.lock().unwrap() = sched;
+    if child.guest_tid.is_some() {
+        c.p.children.guest_publish_sched(tid, &child.sched);
+    }
     child.sysvsem = sysvsem;
     // A thread sharing the address space gets no alternate stack.
     child.altstack = if flags & CLONE_VFORK == 0 {

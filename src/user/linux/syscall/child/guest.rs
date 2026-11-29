@@ -18,7 +18,7 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
     if flags & CLONE_PIDFD != 0 {
         super::super::pidfd::clone_check(c, args.pidfd)?;
     }
-    let sched = c.t.sched.forked(flags & CLONE_IO != 0)?;
+    let sched = c.t.sched.lock().unwrap().forked(flags & CLONE_IO != 0)?;
     let tls = if flags & CLONE_SETTLS != 0 {
         Some(super::super::thread::NewTls::new(c, args.tls)?)
     } else {
@@ -58,7 +58,7 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
     leader.notsc = c.t.notsc;
     leader.cpu.set_tsc_disabled(leader.notsc);
     leader.seccomp = c.t.seccomp.clone();
-    leader.sched = sched;
+    *leader.sched.lock().unwrap() = sched;
     if !shared {
         leader.rseq = c.t.rseq.clone();
     }
@@ -75,6 +75,7 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
     }
 
     let p = &mut *c.p;
+    p.children.guest_publish_sched(pid, &leader.sched);
     let shared_sigactions = (flags & CLONE_SIGHAND != 0).then(|| {
         p.shared_sigactions
             .clone()
