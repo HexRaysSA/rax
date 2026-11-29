@@ -19,6 +19,7 @@ on:
           - adx
           - bmi1
           - bmi1-compat
+          - bmi2-bit-selection
           - crc32
           - cmov
           - popcnt

@@ -22,6 +22,8 @@ mod aes_rounds;
 mod bit_scan;
 #[path = "intel_mmio_bmi1.rs"]
 mod bmi1;
+#[path = "intel_mmio_bmi2.rs"]
+mod bmi2;
 #[path = "intel_mmio_clmul.rs"]
 mod clmul;
 #[path = "intel_mmio_cmov.rs"]
@@ -1653,6 +1655,12 @@ fn main() {
         let output =
             std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
         adx::run(&output);
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bmi2-bit-selection")) {
+        let output =
+            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
+        bmi2::run(&output);
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bmi1")) {

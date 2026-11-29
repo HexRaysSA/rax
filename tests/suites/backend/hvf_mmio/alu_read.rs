@@ -956,3 +956,94 @@ fn bmi1_only_admits_matching_scalar_read_exits() {
         );
     }
 }
+
+#[test]
+fn bmi2_bit_selection_device_operands_survive_pending_state() {
+    const FLAGS: u64 = 0xed7;
+    let mut failures = Vec::new();
+    for width in [32u32, 64] {
+        let high = 1u64 << (width - 1);
+        let all = high | (high - 1);
+        let size = width / 8;
+        for (pp, memory, other, value, defined) in [
+            (0, all, 0, 0, Some(0x40)), // BZHI
+            (0, all, 0x100 | u64::from(width - 1), high - 1, Some(0)),
+            (0, high | 5, u64::from(width), high | 5, Some(0x81)),
+            (0, 0, 255, 0, Some(0x41)),
+            (3, high | 0x18, 5, high | 8, None), // PDEP
+            (3, 0, all, 0, None),
+            (3, all, all, all, None),
+            (2, high | 0x18, high | 8, 5, None), // PEXT
+            (2, high, high, 1, None),
+            (2, all, all, all, None),
+        ] {
+            let code = [
+                0xc4,
+                0xe2,
+                0x70 | pp | if width == 64 { 0x80 } else { 0 },
+                0xf5,
+                0x07,
+            ];
+            let (mut context, mut ram, record) = fixture(&code);
+            context.registers[0] = u64::MAX;
+            context.registers[1] = other;
+            context.rflags = FLAGS;
+            let plan = match prepare(&context, &mut ram, record) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    failures.push(format!("{width}-bit pp={pp}: {error}"));
+                    continue;
+                }
+            };
+            assert!(
+                ram.reads
+                    .iter()
+                    .all(|&(address, _)| address != record.physical)
+            );
+            let Action::AluRead(input) = plan.action else {
+                panic!("expected one read");
+            };
+            assert_eq!(input.size, size as u8);
+            let mut pending = mmio::InputState::default();
+            pending.begin_alu_read(input).unwrap();
+            let encoded = rax::codec::serialize(&pending).unwrap();
+            let mut pending: mmio::InputState = rax::codec::deserialize_strict(&encoded).unwrap();
+            let mut host = CompletionHost::default();
+            pending.complete(&mut host, &memory.to_le_bytes()[..size as usize]);
+            assert_eq!(
+                (host.index, host.value, host.length),
+                (0, value, code.len() as u64)
+            );
+            if let Some(flags) = defined {
+                assert_eq!(host.calls, ["gpr", "writeflags", "finish"]);
+                assert_eq!(host.flags, FLAGS & !0x8c1 | flags);
+            } else {
+                assert_eq!(host.calls, ["gpr", "finish"]);
+            }
+            assert!(pending.ready().is_ok());
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn bmi2_bit_selection_rejects_bad_prefixes_and_wrong_translated_exits() {
+    for (code, qualification, address_offset) in [
+        (&[0x66, 0xc4, 0xe2, 0x70, 0xf5, 0x07][..], 0x181, 0),
+        (&[0xc4, 0xe2, 0x74, 0xf5, 0x07], 0x181, 0), // VEX.L must be clear.
+        (&[0xc4, 0xe2, 0x71, 0xf5, 0x07], 0x181, 0), // Reserved pp=1.
+        (&[0xc4, 0xe2, 0x72, 0xf5, 0xc7], 0x181, 0), // Register source.
+        (&[0xc4, 0xe2, 0x73, 0xf5, 0x07], 0x182, 0), // Write qualification.
+        (&[0xc4, 0xe2, 0x73, 0xf5, 0x07], 0x181, 1), // Inconsistent GPA.
+    ] {
+        let (context, mut ram, mut record) = fixture(code);
+        record.qualification = qualification;
+        record.physical += address_offset;
+        assert!(prepare(&context, &mut ram, record).is_err(), "{code:02x?}");
+        assert!(
+            ram.reads
+                .iter()
+                .all(|&(address, _)| address != record.physical)
+        );
+    }
+}

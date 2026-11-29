@@ -422,3 +422,25 @@ remain open.
 | The address-size selection and segment base determine the GPA. | Seed distinct high and low offsets, vary the code and address sizes independently, and require the expected 4 B device read. | High |
 | VEX.W and the high bit of VEX.vvvv are ignored in the selected code segments. | Run all four bit combinations for each operation and operand case and compare the result and defined flags to both QEMU and physical Intel KVM RAM execution. | High |
 | Restore retains the pending operation and its unretired instruction boundary. | Replace both owners before replying. Require the same pending exit, one RIP advance, exact EAX and RFLAGS, and the guest marker. | High |
+
+### BMI2 bit-selection device reads
+
+Intel HVF completes 32- and 64-bit memory forms of BZHI, PDEP, and PEXT with
+one 4 B or 8 B device read. BZHI uses the memory value as its source and the
+low byte of the register operand as its index. PDEP and PEXT use the memory
+value as a selection mask. BZHI updates CF, ZF, SF, and OF. PDEP and PEXT
+preserve RFLAGS. The pending input records the operation, operand width,
+destination and source-register value for continuation in a fresh vCPU owner.
+[Intel SDM, Volume 2B](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf)
+
+The baseline rejected all 20 valid portable cases. The fixed path passed
+206 portable MMIO tests and 28,561 direct x86 tests. Independent x86 RAM
+execution through Rosetta matched 24,576 destination and defined flag
+observations. The Intel macOS consumer cross-built and passed strict signature
+verification for the 40-case `bmi2-bit-selection` profile.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The operand roles and widths match the encoding. | Check 4 B and 8 B reads with sparse, full, empty and high-bit masks, and reject invalid VEX.L or register-only input for the device exit. | High |
+| BZHI derives its defined flags from the masked result and low byte of the index. | Exercise zero and width-boundary indices, with seeded RFLAGS and high source bits, then compare defined flags against RAM execution. | High |
+| The pending read keeps the same retirement boundary after owner replacement. | Recreate both owners before replying and verify the device read, destination, RFLAGS, a single RIP advance, and the subsequent HLT. | High |

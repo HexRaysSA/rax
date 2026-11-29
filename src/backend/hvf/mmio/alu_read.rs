@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 #[path = "../../../isa/x86_64/execute/bmi1.rs"]
 mod bmi1;
+#[path = "../../../isa/x86_64/execute/bmi2.rs"]
+mod bmi2;
 // Share the architectural recurrence with direct execution and its portable
 // MMIO harness, which compiles this planner without the native backend.
 #[path = "../../../isa/x86_64/execute/crc32.rs"]
@@ -41,6 +43,7 @@ enum Operation {
     StringScan,
     RepeatStringScan { count: u64, while_equal: bool },
     Bmi1(bmi1::Operation),
+    Bmi2(bmi2::Operation),
 }
 
 impl Operation {
@@ -188,6 +191,13 @@ impl AluReadInput {
                 return Err("invalid MMIO BMI1 operands".into());
             }
         }
+        if matches!(self.operation, Operation::Bmi2(_))
+            && (!matches!(self.size, 4 | 8)
+                || self.length < 5
+                || (self.size == 4 && self.other > u64::from(u32::MAX)))
+        {
+            return Err("invalid MMIO BMI2 operands".into());
+        }
         if let Some((part, original)) = self.destination {
             if !part.valid() {
                 return Err("invalid MMIO ALU register part".into());
@@ -271,6 +281,11 @@ impl AluReadInput {
                 updated = flags;
                 value
             }
+            Operation::Bmi2(operation) => {
+                let (value, flags) = operation.apply(width_bits, memory, other, updated);
+                updated = flags;
+                value
+            }
         };
         match self.operation {
             Operation::Add => flags::update_flags_add(&mut updated, left, right, result, self.size),
@@ -312,7 +327,7 @@ impl AluReadInput {
                     updated |= bits::ZF;
                 }
             }
-            Operation::Crc32 | Operation::Imul | Operation::Bmi1(_) => {}
+            Operation::Crc32 | Operation::Imul | Operation::Bmi1(_) | Operation::Bmi2(_) => {}
             _ => flags::update_flags_logic(&mut updated, result, self.size),
         }
         let register = self.destination.map(|(part, original)| {
@@ -327,7 +342,12 @@ impl AluReadInput {
             };
             (part.index, part.merge(original, value))
         });
-        let flags = (!matches!(self.operation, Operation::Crc32)).then_some(updated);
+        let flags_changed = match self.operation {
+            Operation::Crc32 => false,
+            Operation::Bmi2(operation) => operation.updates_flags(),
+            _ => true,
+        };
+        let flags = flags_changed.then_some(updated);
         Ok(([register, None], flags, self.length))
     }
 
@@ -442,16 +462,19 @@ pub(super) fn prepare<M: PhysicalMemory>(
     record: ExitRecord,
     instruction: &Instruction,
 ) -> Result<Option<Plan>, String> {
-    let bmi1 = match instruction.mnemonic.as_str() {
-        "andn" => Some(bmi1::Operation::AndNot),
-        "bextr" => Some(bmi1::Operation::Extract),
-        "blsi" => Some(bmi1::Operation::IsolateLowest),
-        "blsmsk" => Some(bmi1::Operation::MaskThroughLowest),
-        "blsr" => Some(bmi1::Operation::ResetLowest),
+    let bmi = match instruction.mnemonic.as_str() {
+        "andn" => Some(Operation::Bmi1(bmi1::Operation::AndNot)),
+        "bextr" => Some(Operation::Bmi1(bmi1::Operation::Extract)),
+        "blsi" => Some(Operation::Bmi1(bmi1::Operation::IsolateLowest)),
+        "blsmsk" => Some(Operation::Bmi1(bmi1::Operation::MaskThroughLowest)),
+        "blsr" => Some(Operation::Bmi1(bmi1::Operation::ResetLowest)),
+        "bzhi" => Some(Operation::Bmi2(bmi2::Operation::ZeroHigh)),
+        "pdep" => Some(Operation::Bmi2(bmi2::Operation::Deposit)),
+        "pext" => Some(Operation::Bmi2(bmi2::Operation::Extract)),
         _ => None,
     };
-    if let Some(operation) = bmi1 {
-        return prepare_bmi1(context, memory, record, instruction, operation).map(Some);
+    if let Some(operation) = bmi {
+        return prepare_bmi(context, memory, record, instruction, operation).map(Some);
     }
     if matches!(instruction.mnemonic.as_str(), "mul" | "imul")
         && let [operand] = instruction.operands.as_slice()
@@ -594,23 +617,25 @@ pub(super) fn prepare<M: PhysicalMemory>(
     }))
 }
 
-fn prepare_bmi1<M: PhysicalMemory>(
+fn prepare_bmi<M: PhysicalMemory>(
     context: &Context,
     memory: &mut M,
     record: ExitRecord,
     instruction: &Instruction,
-    operation: bmi1::Operation,
+    operation: Operation,
 ) -> Result<Plan, String> {
     let (destination, source, other) = match (operation, instruction.operands.as_slice()) {
-        (bmi1::Operation::AndNot, [dest, other, mem])
-        | (bmi1::Operation::Extract, [dest, mem, other]) => (dest, mem, Some(other)),
         (
-            bmi1::Operation::IsolateLowest
-            | bmi1::Operation::MaskThroughLowest
-            | bmi1::Operation::ResetLowest,
-            [dest, mem],
-        ) => (dest, mem, None),
-        _ => return Err("unsupported MMIO BMI1 operand shape".into()),
+            Operation::Bmi1(bmi1::Operation::AndNot)
+            | Operation::Bmi2(bmi2::Operation::Deposit | bmi2::Operation::Extract),
+            [dest, other, mem],
+        )
+        | (
+            Operation::Bmi1(bmi1::Operation::Extract) | Operation::Bmi2(bmi2::Operation::ZeroHigh),
+            [dest, mem, other],
+        ) => (dest, mem, Some(other)),
+        (Operation::Bmi1(_), [dest, mem]) => (dest, mem, None),
+        _ => return Err("unsupported MMIO BMI operand shape".into()),
     };
     let width = source.width_bits;
     if !instruction.operands_complete
@@ -627,7 +652,7 @@ fn prepare_bmi1<M: PhysicalMemory>(
         || destination.read
         || !destination.write
     {
-        return Err("MMIO BMI1 effects disagree with the EPT read".into());
+        return Err("MMIO BMI effects disagree with the EPT read".into());
     }
     let register = |operand: &Operand| {
         RegisterPart::parse(&operand.reg)
@@ -636,12 +661,12 @@ fn prepare_bmi1<M: PhysicalMemory>(
                     && operand.width_bits == width
                     && part.bits == width
             })
-            .ok_or("invalid MMIO BMI1 register")
+            .ok_or("invalid MMIO BMI register")
     };
     let destination = register(destination)?;
     let other = if let Some(operand) = other {
         if !operand.read || operand.write {
-            return Err("invalid MMIO BMI1 register source".into());
+            return Err("invalid MMIO BMI register source".into());
         }
         register(operand)?.value(&context.registers)
     } else {
@@ -653,7 +678,7 @@ fn prepare_bmi1<M: PhysicalMemory>(
     let input = AluReadInput {
         size,
         length,
-        operation: Operation::Bmi1(operation),
+        operation,
         other,
         memory_left: false,
         flags_before: context.rflags,

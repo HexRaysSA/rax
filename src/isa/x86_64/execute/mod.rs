@@ -4,6 +4,7 @@ pub mod arith;
 pub mod bit;
 pub mod bmi;
 mod bmi1;
+mod bmi2;
 pub mod control;
 mod crc32;
 pub(crate) mod crypto;
