@@ -6,6 +6,7 @@ use crate::isa::arm::instructions::ExclusiveMonitor;
 use crate::isa::arm::{Armv7Cpu, ProcessorMode};
 use serde::{Deserialize, Serialize};
 
+const CHECKPOINT_TAG: &[u8; 8] = b"RAXA3204";
 const HSTR_TAG: &[u8; 8] = b"RAXA3203";
 const TAG: &[u8; 8] = b"RAXA3202";
 const LEGACY_TAG: &[u8; 8] = b"RAXA3201";
@@ -75,7 +76,10 @@ impl Context {
         if raw.len() > TAG.len() + MAX_PAYLOAD {
             return Err(invalid("context exceeds budget"));
         }
-        let (mut context, hstr): (Self, u32) = if let Some(payload) = raw.strip_prefix(HSTR_TAG) {
+        let (mut context, hstr): (Self, u32) = if let Some(payload) = raw
+            .strip_prefix(CHECKPOINT_TAG)
+            .or_else(|| raw.strip_prefix(HSTR_TAG))
+        {
             crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
         } else if let Some(payload) = raw.strip_prefix(TAG) {
             (
@@ -105,14 +109,32 @@ impl Context {
     }
 }
 
+// Older captures omitted the public halt flag even when the CPU was waiting.
+pub(crate) fn validate_checkpoint_halt(
+    private_halted: bool,
+    public_halted: bool,
+    halt_is_represented: bool,
+) -> Result<()> {
+    if private_halted != public_halted && (halt_is_represented || public_halted) {
+        return Err(invalid("public halt state disagrees with backend context"));
+    }
+    Ok(())
+}
+
 impl Aarch32Vcpu {
     pub(super) fn validate_context_record(
         &self,
         state: &crate::vm::vcpu::CpuState,
         raw: &[u8],
+        emulator: &crate::vm::snapshot::EmulatorState,
     ) -> Result<()> {
         let context = Context::decode(raw)?;
         context.validate(self.id)?;
+        validate_checkpoint_halt(
+            context.cpu.is_halted,
+            emulator.halted,
+            raw.starts_with(CHECKPOINT_TAG),
+        )?;
         if crate::codec::serialize(&super::public_state(&context.cpu)).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
         {
@@ -127,6 +149,10 @@ impl Aarch32Vcpu {
     /// instruction boundary. The opaque versioned format is separate from the
     /// public register projection returned by `VCpu::get_state`.
     pub fn save_context(&self) -> Result<Vec<u8>> {
+        self.encode_context(false)
+    }
+
+    pub(super) fn encode_context(&self, checkpoint: bool) -> Result<Vec<u8>> {
         let context = Context {
             id: self.id,
             cpu: self.cpu.clone(),
@@ -137,7 +163,12 @@ impl Aarch32Vcpu {
         context.validate(self.id)?;
         let hstr = self.cpu.standalone_hstr.unwrap_or_default();
         // Keep the existing byte format when no live control needs a new field.
-        let (tag, payload) = if hstr == 0 {
+        let (tag, payload) = if checkpoint {
+            (
+                CHECKPOINT_TAG,
+                crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
+            )
+        } else if hstr == 0 {
             (TAG, crate::codec::serialize_limited(&context, MAX_PAYLOAD))
         } else {
             (

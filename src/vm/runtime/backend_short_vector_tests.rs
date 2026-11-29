@@ -58,7 +58,7 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         let mut raw = vm.vcpus[id].capture_backend_context().unwrap().unwrap();
         let (cpu_id, mut cpu, end) = profile_cpu(&raw);
         cpu.vfp.mvfr0 |= 1 << 24;
-        let mut data = b"RAXS3C02".to_vec();
+        let mut data = raw.data[..8].to_vec();
         data.extend(crate::codec::serialize(&(cpu_id, cpu)).unwrap());
         data.extend_from_slice(&raw.data[end..]);
         raw.data = data;

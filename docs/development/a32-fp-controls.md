@@ -178,11 +178,11 @@ SCR.NS and reads zero when EL2 is absent. Eligible Non-secure lower modes
 use the HSTR selector for scalar and paired CP15 traps. A trapped transfer
 preserves its operand and retirement frontier.
 
-An active value is stored in the standalone `RAXA3203` context, whose
-four-byte extension follows the previous CPU record. A reset value retains
-the `RAXA3202` representation. Both older record versions import with the
-control cleared. Restore rejects reserved bits before publishing any CPU
-state. The enclosing AArch64 PE continues to own the mixed-width register.
+The standalone raw context API uses `RAXA3203` for an active value and
+`RAXA3202` for a reset value. Complete standalone backend records use
+`RAXA3204` and always store the four-byte HSTR field. Versions 1 and 2 import
+with HSTR cleared. Restore rejects reserved bits before publishing CPU state.
+The enclosing AArch64 PE continues to own the mixed-width register.
 
 | Assumption | Impact | Falsification probe |
 | --- | --- | --- |
@@ -221,11 +221,11 @@ constraint. Admission normalizes the old read-only virtualization field
 on an image with reset Hyp state. It rejects active Hyp state before
 publishing CPU state.
 
-When HSTR is active, S3C64xx writes a four-byte little-endian extension in
-`RAXS3C03`. S5L8900 writes the same field in `RAXSLI03`. Both platforms
-retain the preceding wire format when HSTR is zero. Imports of preceding
-versions initialize HSTR to zero. A reserved bit in the new field causes
-admission to fail before publishing guest state.
+S3C64xx stores HSTR as a four-byte little-endian field in `RAXS3C04` and
+also reads the field from earlier `RAXS3C03` files. S5L8900 uses `RAXSLI03`
+when HSTR is active and retains its preceding format when HSTR is zero.
+Records that omit the field import with HSTR cleared. Admission rejects
+reserved bits before publishing guest state.
 
 | Assumption | Impact | Falsification probe |
 | --- | --- | --- |

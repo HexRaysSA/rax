@@ -6,12 +6,13 @@ use crate::error::{Error, Result};
 use crate::isa::arm::Armv7Cpu;
 use crate::isa::arm::instructions::ExclusiveMonitor;
 use crate::vm::memory::checkpoint::{CheckpointPublication, CpuPublication};
-use crate::vm::snapshot::{BackendContext, S3C64XX_CONTEXT};
+use crate::vm::snapshot::{BackendContext, EmulatorState, S3C64XX_CONTEXT};
 use crate::vm::vcpu::{CpuState, VCpu};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+const CHECKPOINT_TAG: &[u8; 8] = b"RAXS3C04";
 const HSTR_TAG: &[u8; 8] = b"RAXS3C03";
 const TAG: &[u8; 8] = b"RAXS3C02";
 const LEGACY_TAG: &[u8; 8] = b"RAXS3C01";
@@ -68,8 +69,9 @@ impl Context {
         if raw.len() > TAG.len() + MAX_PAYLOAD {
             return Err(invalid("context exceeds budget"));
         }
-        let (mut context, hstr): (Self, Option<u32>) = if let Some(payload) =
-            raw.strip_prefix(HSTR_TAG)
+        let (mut context, hstr): (Self, Option<u32>) = if let Some(payload) = raw
+            .strip_prefix(CHECKPOINT_TAG)
+            .or_else(|| raw.strip_prefix(HSTR_TAG))
         {
             let (context, hstr): (Self, u32) =
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
@@ -137,17 +139,10 @@ impl Armv6Vcpu {
             uart,
         };
         let hstr = self.cpu.standalone_hstr.unwrap_or_default();
-        let (tag, payload) = if hstr == 0 {
-            (TAG, crate::codec::serialize_limited(&context, MAX_PAYLOAD))
-        } else {
-            (
-                HSTR_TAG,
-                crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
-            )
-        };
-        let payload = payload.map_err(invalid)?;
-        let mut data = Vec::with_capacity(TAG.len() + payload.len());
-        data.extend_from_slice(tag);
+        let payload =
+            crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD).map_err(invalid)?;
+        let mut data = Vec::with_capacity(CHECKPOINT_TAG.len() + payload.len());
+        data.extend_from_slice(CHECKPOINT_TAG);
         data.extend_from_slice(&payload);
         // The producer must satisfy the same invariant as an imported record.
         Context::decode(&data, self.id)?;
@@ -245,8 +240,14 @@ impl Armv6Vcpu {
         &self,
         state: &CpuState,
         context: &BackendContext,
+        emulator: &EmulatorState,
     ) -> Result<()> {
-        self.admit_context_record(state, context).map(drop)
+        let decoded = self.admit_context_record(state, context)?;
+        crate::backend::emulator::aarch32::context::validate_checkpoint_halt(
+            decoded.cpu.is_halted,
+            emulator.halted,
+            context.data.starts_with(CHECKPOINT_TAG),
+        )
     }
 
     fn admit_context_record(&self, state: &CpuState, context: &BackendContext) -> Result<Context> {

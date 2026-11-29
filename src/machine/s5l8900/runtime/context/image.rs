@@ -571,6 +571,10 @@ impl Image {
     pub(super) fn id(&self) -> u32 {
         self.runtime.id
     }
+
+    pub(super) fn halted(&self) -> bool {
+        self.runtime.cpu.is_halted
+    }
     pub(super) fn encode(&self) -> Result<Vec<u8>> {
         self.validate()?;
         let hstr = self.runtime.cpu.standalone_hstr.unwrap_or_default();

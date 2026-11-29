@@ -469,7 +469,7 @@ impl VCpu for Aarch32Vcpu {
     fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
         Ok(Some(crate::vm::snapshot::BackendContext {
             kind: crate::vm::snapshot::AARCH32_CONTEXT,
-            data: self.save_context()?,
+            data: self.encode_context(true)?,
         }))
     }
 
@@ -486,7 +486,7 @@ impl VCpu for Aarch32Vcpu {
                     "AArch32 checkpoint context producer differs from target backend".into(),
                 ));
             }
-            self.validate_context_record(state, &context.data)?;
+            self.validate_context_record(state, &context.data, emulator)?;
         }
         Ok(())
     }

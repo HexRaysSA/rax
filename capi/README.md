@@ -675,6 +675,10 @@ formats retain their original projection semantics. See
 Full VM checkpoints use format 8 and reject older checkpoint
 versions before decoding the changed CPU layout.
 
+A system-mode AArch32 format-5 context saved after WFI retains the halted
+CPU and the following instruction address. The reader checks the halt flag
+against the private CPU record before replacing the target engine.
+
 | Assumption | Basis | Dependent behavior | Stress test / falsification probe | Status |
 |---|---|---|---|---|
 | A32-1: C API and process execution use the same instruction semantics. | Both use `A32UserCpu`; only memory storage differs. | ARM/Thumb execution and traps. | C API interworking/IT, privilege, SVC/BKPT tests plus existing executor tests. | Tested in the native C API suite. |

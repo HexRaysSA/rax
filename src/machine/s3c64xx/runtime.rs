@@ -867,7 +867,7 @@ impl VCpu for Armv6Vcpu {
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
         if let Some(context) = context {
-            self.validate_context_record(state, context)?;
+            self.validate_context_record(state, context, emulator)?;
         }
         Ok(())
     }

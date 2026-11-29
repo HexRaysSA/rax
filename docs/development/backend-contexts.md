@@ -56,9 +56,13 @@ PC firmware and PC owned-capture test modules.
 
 ## Private CPU and machine records
 
-The standalone AArch32 producer uses `RAXA3202` or `RAXA3203`.
-The S3C64xx VMM adapter uses `RAXS3C02` or `RAXS3C03`. Both producers
-write version 3 when HSTR is active and can read their previous versions.
+Complete standalone AArch32 and S3C64xx CPU records use `RAXA3204` and
+`RAXS3C04`, respectively. These records always carry HSTR and require the
+public halt flag to agree with the private CPU before warm or cold restore.
+Older files could omit the public flag for a halted CPU. For those versions,
+the private halt state supplies the missing value. A set public flag against
+a runnable private CPU is rejected in every version. The standalone raw
+context API still writes `RAXA3202` or `RAXA3203`.
 The S3C64xx records hold the represented `Armv7Cpu`, CP15 and banked
 registers, exclusive reservation, instruction count,
 halt/shutdown state, last bridge fault, power-off latch, both VICs, PWM counter
@@ -168,6 +172,11 @@ and validated against the public projection before the candidate CPU/memory is
 published. Region counts are admitted against the remaining frame before table
 allocation. Unknown kinds, invalid lengths, corrupt records, and every truncated
 prefix reject without replacing the target engine.
+
+Format 5 admits a public emulator record when it contains the canonical WFI
+halt flag. Private AArch32 records written by the current producer require
+the flag and their private wait state to agree. Earlier private records can
+supply the wait state when their writer omitted the public record.
 
 Mapping reconstruction also imports the backend context before publication,
 retaining FP controls and an outstanding LDREX reservation. The C API's documented

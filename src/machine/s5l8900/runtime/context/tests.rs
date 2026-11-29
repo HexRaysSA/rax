@@ -69,6 +69,81 @@ fn legacy_aarch32_s5l_checkpoint_preserves_guest_wait() {
 }
 
 #[test]
+fn current_s5l_descriptor_binds_the_public_halt_projection_to_its_image() {
+    let mut source = fixture();
+    source.cpu.regs[15] = IBOOT_BASE + 8;
+    assert!(matches!(source.step_insn().unwrap(), Some(VcpuExit::Hlt)));
+    assert_eq!(source.instruction_count(), 1);
+    let capture = |cpu: &S5L8900Vcpu| {
+        let (public, raw, resources) = cpu
+            .capture_prepared_checkpoint_record(
+                &crate::backend::CheckpointBoundary::empty(),
+                None,
+                None,
+            )
+            .unwrap();
+        (
+            public,
+            raw.unwrap(),
+            PreparedResources::from_bindings(resources).unwrap(),
+        )
+    };
+    let (public, waiting, resources) = capture(&source);
+    assert!(public.emulator.halted);
+    assert!(waiting.data.starts_with(TAG));
+    let target = fixture();
+    let mut prepared = target
+        .prepare_private(&public.state, &public.emulator, &waiting, &resources)
+        .unwrap();
+    assert!(prepared.step_insn().is_err());
+    publish(&mut prepared);
+    assert!(matches!(prepared.step_insn().unwrap(), Some(VcpuExit::Hlt)));
+    assert_eq!(prepared.instruction_count(), 1);
+
+    let runnable = EmulatorState::default();
+    let assert_conflict = |state: &CpuState,
+                           emulator: &EmulatorState,
+                           context: &BackendContext,
+                           resources: &PreparedResources| {
+        let failure = target
+            .prepare_private(state, emulator, context, resources)
+            .err()
+            .unwrap();
+        assert!(
+            failure.to_string().contains("public halt state"),
+            "{failure}"
+        );
+    };
+    assert_conflict(&public.state, &runnable, &waiting, &resources);
+    let mut legacy = waiting.clone();
+    legacy.data[..8].copy_from_slice(LEGACY_TAG);
+    let mut prepared = target
+        .prepare_private(&public.state, &runnable, &legacy, &resources)
+        .unwrap();
+    publish(&mut prepared);
+    assert!(matches!(prepared.step_insn().unwrap(), Some(VcpuExit::Hlt)));
+    assert_eq!(prepared.current_pc(), u64::from(IBOOT_BASE + 12));
+
+    let foreign = EmulatorState {
+        halted: true,
+        interrupt_inhibit: true,
+        ..Default::default()
+    };
+    assert!(
+        target
+            .prepare_private(&public.state, &foreign, &waiting, &resources)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("foreign emulator projection")
+    );
+    source.wake();
+    let (running, active, resources) = capture(&source);
+    assert!(!running.emulator.halted);
+    assert_conflict(&running.state, &public.emulator, &active, &resources);
+}
+
+#[test]
 fn legacy_aarch32_s5l_checkpoint_discards_target_reservation() {
     let mut target = fixture();
     let code = IBOOT_BASE + 0x100;

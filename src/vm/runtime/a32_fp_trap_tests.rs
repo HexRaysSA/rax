@@ -51,7 +51,7 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         cpu.cp15.dacr = 3;
         cpu.cp15.sctlr =
             crate::isa::arm::cp15::Sctlr::from_bits((cpu.cp15.sctlr.bits() & !(1 << 28)) | 1);
-        let mut data = b"RAXS3C02".to_vec();
+        let mut data = context.data[..8].to_vec();
         data.extend(crate::codec::serialize(&(cpu_id, cpu)).unwrap());
         data.extend_from_slice(&context.data[end..]);
         context.data = data;

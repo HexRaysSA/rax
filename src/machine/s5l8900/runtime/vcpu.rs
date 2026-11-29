@@ -52,8 +52,7 @@ impl VCpu for S5L8900Vcpu {
         Ok((
             crate::vm::snapshot::CpuSnapshot {
                 state: self.get_state()?,
-                // The S5L descriptor requires a default legacy projection.
-                emulator: Default::default(),
+                emulator: self.get_emulator_state().unwrap_or_default(),
             },
             Some(private),
             resources,

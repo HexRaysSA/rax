@@ -349,3 +349,18 @@ The parent `c717f9474` failed the wait and reservation probes in all three
 backends. The corrected build passed all six regressions and 111 tests
 across the three backend suites and the VMM checkpoint suite. LLVM MC
 23.0.0git independently assembled the ARM and Thumb witnesses.
+
+### Halt projection in complete S5L8900 checkpoints
+
+An `RAXS5L02` descriptor binds the public CPU halt flag to the wait state
+in its private state resource. The producer records the flag at the stopped
+capture boundary. During restore, the target checks the resource against the
+public flag before preparing NAND and before publishing CPU, UART or RAM state.
+The older `RAXS5L01` descriptor requires the default public emulator
+projection. Its private state supplies the wait state.
+
+| Assumption | Falsification probe |
+| --- | --- |
+| A guest WFI retires at the saved boundary. | Execute WFI and check that the PC advances by 4 B and the retired count increments once. A restored waiting CPU must repeat the halt exit at the saved PC without another retirement. |
+| Descriptor version identifies whether the flag is authoritative. | Supply matching and conflicting projections for a current descriptor, then repeat with a historical descriptor and its default projection. Require rejection of foreign x86 fields. |
+| Admission precedes publication in every CPU slot. | Flip the final AP's public flag in a two-CPU bundle. Warm and source-free cold restore must reject it. The warm target's CPU register images, halt states, RAM and UART input must retain their prior contents. |

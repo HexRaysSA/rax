@@ -468,14 +468,12 @@ impl Engine {
         if is_arm_user && flags != 0 {
             return self.fail(RaxStatus::Format, "invalid AArch32 user context flags");
         }
-        if has_backend
-            && flags
-                != if version == CTX_VERSION_X86 {
-                    FLAG_HAS_EMU
-                } else {
-                    0
-                }
-        {
+        let valid_backend_flags = match version {
+            CTX_VERSION_X86 => flags == FLAG_HAS_EMU,
+            CTX_VERSION_AARCH32 => flags & !FLAG_HAS_EMU == 0,
+            _ => flags == 0,
+        };
+        if has_backend && !valid_backend_flags {
             return self.fail(
                 RaxStatus::Format,
                 &format!("invalid {backend_arch} backend context flags"),
@@ -506,13 +504,19 @@ impl Engine {
             Some(v) => v as usize,
             None => return self.fail(RaxStatus::Format, "truncated context"),
         };
-        if (is_arm_user || (has_backend && version != CTX_VERSION_X86)) && emu_len != 0 {
+        let has_emulator = flags & FLAG_HAS_EMU != 0;
+        let unexpected_emulator_section = match version {
+            CTX_VERSION_AARCH32 => has_emulator != (emu_len != 0),
+            CTX_VERSION_X86 => false,
+            _ => (is_arm_user || has_backend) && emu_len != 0,
+        };
+        if unexpected_emulator_section {
             return self.fail(
                 RaxStatus::Format,
                 &format!("unexpected {backend_arch} generic emulator state"),
             );
         }
-        let emu: Option<EmulatorState> = if flags & FLAG_HAS_EMU != 0 {
+        let emu: Option<EmulatorState> = if has_emulator {
             let eb = match r.take(emu_len) {
                 Some(b) => b,
                 None => return self.fail(RaxStatus::Format, "truncated emulator state"),
@@ -521,6 +525,16 @@ impl Engine {
                 decode_v1_emulator_state(eb)
             } else if version == CTX_VERSION_X86 {
                 rax_engine::codec::deserialize_strict(eb).ok()
+            } else if version == CTX_VERSION_AARCH32 {
+                // System AArch32 uses this projection only for WFI. Every
+                // other field belongs to the generic x86 emulator payload.
+                let waiting = EmulatorState {
+                    halted: true,
+                    ..Default::default()
+                };
+                rax_engine::codec::serialize(&waiting)
+                    .is_ok_and(|expected| expected == eb)
+                    .then_some(waiting)
             } else {
                 rax_engine::codec::deserialize(eb).ok()
             };

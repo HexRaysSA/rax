@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod image;
 #[cfg(test)]
 mod tests;
-const TAG: &[u8; 8] = b"RAXS5L01";
+const TAG: &[u8; 8] = b"RAXS5L02";
+const LEGACY_TAG: &[u8; 8] = b"RAXS5L01";
 const MAX_STATE: usize = MAX_S5L_STATE_BYTES;
 fn invalid(message: impl std::fmt::Display) -> Error {
     Error::InvalidConfig(format!("S5L checkpoint: {message}"))
@@ -31,7 +32,10 @@ struct Descriptor {
 }
 impl Descriptor {
     fn decode(id: u32, raw: &BackendContext) -> Result<Self> {
-        if raw.kind != S5L8900_CONTEXT || raw.data.len() > 256 || !raw.data.starts_with(TAG) {
+        if raw.kind != S5L8900_CONTEXT
+            || raw.data.len() > 256
+            || (!raw.data.starts_with(TAG) && !raw.data.starts_with(LEGACY_TAG))
+        {
             return Err(invalid("producer/tag/length differs"));
         }
         let d: Self =
@@ -152,12 +156,16 @@ impl S5L8900Vcpu {
         raw: &BackendContext,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
-        if crate::codec::serialize(emulator).map_err(invalid)?
-            != crate::codec::serialize(&EmulatorState::default()).map_err(invalid)?
-        {
-            return Err(invalid("foreign legacy emulator projection"));
-        }
         Descriptor::decode(self.id, raw)?;
+        let expected = EmulatorState {
+            halted: raw.data.starts_with(TAG) && emulator.halted,
+            ..Default::default()
+        };
+        if crate::codec::serialize(emulator).map_err(invalid)?
+            != crate::codec::serialize(&expected).map_err(invalid)?
+        {
+            return Err(invalid("foreign emulator projection"));
+        }
         Ok(())
     }
     pub(super) fn resource_references(
@@ -182,6 +190,9 @@ impl S5L8900Vcpu {
         self.admit_descriptor(state, emulator, raw)?;
         let d = Descriptor::decode(self.id, raw)?;
         let image = image::Image::decode(resources.resolve(d.state)?.as_slice())?;
+        if raw.data.starts_with(TAG) && image.halted() != emulator.halted {
+            return Err(invalid("public halt state disagrees with private image"));
+        }
         image.admit_calendar(self.bridge.inner.borrow().i2c1.uses_retired_calendar())?;
         if image.id() != self.id {
             return Err(invalid("resource CPU identity differs"));

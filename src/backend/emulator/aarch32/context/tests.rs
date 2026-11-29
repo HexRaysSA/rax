@@ -65,7 +65,13 @@ fn legacy_aarch32_embedder_checkpoint_preserves_guest_wait() {
     assert!(matches!(source.step_insn().unwrap(), Some(VcpuExit::Hlt)));
     let public = source.get_state().unwrap();
     let legacy = source.get_emulator_state().unwrap_or_default();
-    let complete = source.capture_backend_context().unwrap().unwrap();
+    // Use the unwrapped version 2 wire image written before halt agreement
+    // became mandatory. A fresh backend capture writes the stricter version.
+    let complete = crate::vm::snapshot::BackendContext {
+        kind: crate::vm::snapshot::AARCH32_CONTEXT,
+        data: source.save_context().unwrap(),
+    };
+    assert!(complete.data.starts_with(TAG));
     let running = crate::vm::snapshot::EmulatorState::default();
     let mut target = Aarch32Vcpu::new(0, memory);
     for (emulator, context) in [(&legacy, None), (&running, Some(&complete))] {
@@ -431,6 +437,53 @@ fn thumb_it_state_and_decoder_mode_survive_the_boundary() {
         panic!()
     };
     assert_eq!(&final_state.regs.r[..2], &[1, 2]);
+}
+
+#[test]
+fn checkpoint_halt_projection_must_match_standalone_cpu() {
+    let (mut source, memory) = fixture(&[0xe320_f003]);
+    let mut target = Aarch32Vcpu::new(0, memory);
+    for halted in [false, true] {
+        if halted {
+            assert!(matches!(source.step_insn().unwrap(), Some(VcpuExit::Hlt)));
+        }
+        let cpu = source.get_state().unwrap();
+        let private = source.capture_backend_context().unwrap().unwrap();
+        let mut public = source.get_emulator_state().unwrap_or_default();
+        assert_eq!(public.halted, halted);
+        target
+            .restore_checkpoint_context(&cpu, &public, Some(&private))
+            .unwrap();
+        assert_eq!(
+            target.get_emulator_state().unwrap_or_default().halted,
+            halted
+        );
+
+        let before = target.save_context().unwrap();
+        public.halted = !halted;
+        let error = target
+            .restore_checkpoint_context(&cpu, &public, Some(&private))
+            .unwrap_err();
+        assert!(error.to_string().contains("public halt state"), "{error}");
+        assert_eq!(target.save_context().unwrap(), before);
+    }
+
+    // The raw API still reads and writes the established layouts. Early
+    // complete checkpoint writers could pair those bytes with no public wait.
+    let raw = source.save_context().unwrap();
+    assert!(raw.starts_with(b"RAXA3202"));
+    let legacy = crate::vm::snapshot::BackendContext {
+        kind: crate::vm::snapshot::AARCH32_CONTEXT,
+        data: raw,
+    };
+    target
+        .restore_checkpoint_context(
+            &source.get_state().unwrap(),
+            &Default::default(),
+            Some(&legacy),
+        )
+        .unwrap();
+    assert!(target.get_emulator_state().unwrap().halted);
 }
 
 #[test]

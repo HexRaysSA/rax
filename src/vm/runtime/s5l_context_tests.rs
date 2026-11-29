@@ -315,6 +315,98 @@ fn final_s5l_record_failure_preserves_all_targets_uart_and_ram() {
     );
 }
 
+#[test]
+fn s5l_ap_halt_conflict_is_rejected_before_warm_or_cold_publication() {
+    const LABEL: &str = "s5l_ap_halt_conflict_is_rejected_before_warm_or_cold_publication";
+    if !selected(LABEL) {
+        let dir = Directory::new();
+        std::fs::create_dir(dir.0.join("nand")).unwrap();
+        child(LABEL, &dir.0, "once", true);
+        return;
+    }
+    let path = root();
+    let source = source(&path, 2);
+    let bundle = source.take_snapshot_bundle(6).unwrap();
+    let valid_cpus = bundle.cpus().unwrap().entries().to_vec();
+    let valid_contexts = bundle.backend_contexts().unwrap().entries().to_vec();
+    assert!(valid_cpus[1].emulator.halted);
+    assert!(
+        valid_contexts[1]
+            .as_ref()
+            .unwrap()
+            .data
+            .starts_with(b"RAXS5L02")
+    );
+
+    let mut warm = Vmm::new_resume(config(&path, 2)).unwrap();
+    let uart = warm.vcpus[0].checkpoint_owned_s3c_uarts()[0].clone();
+    uart.lock().unwrap().queue_input(b"target-only");
+    let uart_before = crate::codec::serialize(&*uart.lock().unwrap()).unwrap();
+    let cpu_image = |vm: &Vmm| {
+        vm.vcpus
+            .iter()
+            .map(|cpu| {
+                (
+                    crate::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
+                    cpu.get_emulator_state().is_some_and(|state| state.halted),
+                    cpu.instruction_count(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = cpu_image(&warm);
+    let marker = GuestAddress(0x4000);
+    warm.guest_mem
+        .memory()
+        .write_obj(0x1234_5678u32, marker)
+        .unwrap();
+    drop(source);
+    std::fs::remove_file(path.join("kernel")).unwrap();
+    std::fs::remove_dir(path.join("nand")).unwrap();
+
+    let mut conflicting = valid_cpus.clone();
+    conflicting[1].emulator.halted = false;
+    let bundle = bundle.with_cpus(conflicting).unwrap();
+    let failure = warm.restore_snapshot_bundle(&bundle).unwrap_err();
+    assert!(
+        failure.to_string().contains("public halt state"),
+        "{failure}"
+    );
+    let cold = VmConfig::from_checkpoint_bundle(&bundle, CliConfig::default()).unwrap();
+    let failure = Vmm::new_resume_bundle(cold, &bundle).err().unwrap();
+    assert!(
+        failure.to_string().contains("public halt state"),
+        "{failure}"
+    );
+    assert_eq!(cpu_image(&warm), before);
+    assert_eq!(
+        warm.guest_mem.memory().read_obj::<u32>(marker).unwrap(),
+        0x1234_5678
+    );
+    assert_eq!(
+        crate::codec::serialize(&*uart.lock().unwrap()).unwrap(),
+        uart_before
+    );
+
+    let mut legacy = valid_contexts.clone();
+    legacy[1].as_mut().unwrap().data[..8].copy_from_slice(b"RAXS5L01");
+    let bundle = bundle.with_backend_contexts(legacy).unwrap();
+    let cold = VmConfig::from_checkpoint_bundle(&bundle, CliConfig::default()).unwrap();
+    let resumed = Vmm::new_resume_bundle(cold, &bundle).unwrap();
+    assert!(resumed.vcpus[1].get_emulator_state().unwrap().halted);
+    assert_eq!(resumed.vcpus[1].instruction_count(), 3);
+    drop(resumed);
+
+    let bundle = bundle
+        .with_cpus(valid_cpus)
+        .unwrap()
+        .with_backend_contexts(valid_contexts)
+        .unwrap();
+    warm.restore_snapshot_bundle(&bundle).unwrap();
+    assert!(warm.vcpus[1].get_emulator_state().unwrap().halted);
+    assert_eq!(warm.vcpus[1].instruction_count(), 3);
+}
+
 struct CaptureOrder {
     cpu: Box<dyn VCpu>,
     prepared: Arc<AtomicU64>,

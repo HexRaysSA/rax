@@ -88,7 +88,7 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
             2 => cpu.vfp.mvfr1 &= !15,
             _ => (),
         }
-        let mut data = b"RAXS3C02".to_vec();
+        let mut data = context.data[..8].to_vec();
         data.extend(crate::codec::serialize(&(cpu_id, cpu)).unwrap());
         data.extend_from_slice(&context.data[end..]);
         context.data = data;

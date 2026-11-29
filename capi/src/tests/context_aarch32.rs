@@ -224,6 +224,58 @@ fn aarch32_c_context_rejects_corruption_and_every_truncation_without_publication
 }
 
 #[test]
+fn aarch32_c_context_roundtrips_the_wait_boundary() {
+    let source = open();
+    let target = open();
+    unsafe {
+        write(source, CODE, &0xe320_f003u32.to_le_bytes());
+        assert_eq!(
+            rax_emu_start(source, CODE, RAX_NO_ADDR, 0, 0),
+            RaxStatus::Ok
+        );
+        let mut exit = ExitInfo::none();
+        assert_eq!(rax_emu_last_exit(source, &mut exit), RaxStatus::Ok);
+        assert_eq!(exit.reason, RAX_STOP_HLT);
+        assert_eq!(rd_u64(source, PC), CODE + 4);
+    }
+    let bytes = save(source);
+    let emulator_length = 28 + word(&bytes, 20);
+    let private = backend_offset(&bytes);
+    assert!(word(&bytes, emulator_length) != 0, "writer omitted WFI");
+
+    assert_eq!(
+        rax_context_restore(target, bytes.as_ptr(), bytes.len()),
+        RaxStatus::Ok
+    );
+    assert_eq!(unsafe { rd_u64(target, PC) }, CODE + 4);
+    assert!(unsafe { (*target).vcpu.get_emulator_state().unwrap().halted });
+    assert_eq!(unsafe { (*target).vcpu.instruction_count() }, 1);
+
+    let before = save(target);
+    let mut noncanonical = bytes.clone();
+    assert_eq!(noncanonical[private - 1], 0);
+    noncanonical[private - 1] = 1; // x86 STI interrupt shadow
+    assert_eq!(
+        rax_context_restore(target, noncanonical.as_ptr(), noncanonical.len()),
+        RaxStatus::Format
+    );
+    assert_eq!(save(target), before);
+
+    // Omit the public wait record but leave the complete private record.
+    let mut conflicting = bytes[..emulator_length].to_vec();
+    conflicting[16..20].fill(0);
+    conflicting.extend_from_slice(&0u64.to_le_bytes());
+    conflicting.extend_from_slice(&bytes[private..]);
+    assert_eq!(
+        rax_context_restore(target, conflicting.as_ptr(), conflicting.len()),
+        RaxStatus::Format
+    );
+    assert_eq!(save(target), before);
+    rax_engine_close(source);
+    rax_engine_close(target);
+}
+
+#[test]
 fn actual_legacy_a32_private_fixture_remains_readable() {
     let raw = include_bytes!("../../../docs/development/arm-fhm/legacy-a32-v1.context");
     let engine = open();
@@ -237,7 +289,7 @@ fn actual_legacy_a32_private_fixture_remains_readable() {
         assert_eq!(rax_emu_icount(engine), 0);
         assert_eq!((*engine).vcpu.instruction_count(), 1);
         let current = save(engine);
-        assert!(current.windows(8).any(|tag| tag == b"RAXA3202"));
+        assert!(current.windows(8).any(|tag| tag == b"RAXA3204"));
         assert_eq!(
             rax_context_restore(engine, current.as_ptr(), current.len()),
             RaxStatus::Ok

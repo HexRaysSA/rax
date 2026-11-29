@@ -23,7 +23,7 @@ fn actual_legacy_platform_context_and_new_profile_roundtrip() {
     .unwrap();
     cpu.cpu.cp15.id_isar6 = 0;
     let raw = cpu.capture_context_record().unwrap();
-    assert!(raw.data.starts_with(b"RAXS3C02"));
+    assert!(raw.data.starts_with(b"RAXS3C04"));
     let state = cpu.get_state().unwrap();
     cpu.cpu.cp15.id_isar6 = 1 << 8;
     cpu.apply_context_record(&state, &raw).unwrap();

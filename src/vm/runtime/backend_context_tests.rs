@@ -212,6 +212,85 @@ fn invalid_final_backend_context_rejects_before_cpu_ram_or_uart_changes() {
 }
 
 #[test]
+fn conflicting_aarch32_halt_state_is_rejected_before_restore() {
+    let fixture = Fixture::new();
+    let mut source = fixture.source(2);
+    let mut target = Vmm::new_resume(fixture.config(2)).unwrap();
+    let bundle = source.take_snapshot_bundle(14).unwrap();
+    let valid_cpus = bundle.cpus().unwrap().entries().to_vec();
+    let valid_private = bundle.backend_contexts().unwrap().entries().to_vec();
+    assert!(valid_cpus[1].emulator.halted);
+
+    let addr = GuestAddress(CODE);
+    let sentinel = [0xa5; 16];
+    target
+        .guest_mem
+        .memory()
+        .write_slice(&sentinel, addr)
+        .unwrap();
+    target
+        .s3c_uart
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .queue_input(&[0x77]);
+    let before = contexts(&target);
+    std::fs::remove_file(&fixture.kernel).unwrap();
+    let assert_rejected = |target: &mut Vmm, bundle: &SnapshotBundle| {
+        let warm = target.restore_snapshot_bundle(bundle).unwrap_err();
+        assert!(warm.to_string().contains("public halt state"), "{warm}");
+        let config = VmConfig::from_checkpoint_bundle(bundle, CliConfig::default()).unwrap();
+        let cold = Vmm::new_resume_bundle(config, bundle).err().unwrap();
+        assert!(cold.to_string().contains("public halt state"), "{cold}");
+
+        assert_eq!(contexts(target), before);
+        let mut ram = [0; 16];
+        target
+            .guest_mem
+            .memory()
+            .read_slice(&mut ram, addr)
+            .unwrap();
+        assert_eq!(ram, sentinel);
+    };
+
+    let mut missing_halt = valid_cpus.clone();
+    missing_halt[1].emulator.halted = false;
+    let bundle = bundle.with_cpus(missing_halt).unwrap();
+    assert_rejected(&mut target, &bundle);
+
+    // Earlier writers could omit the halt flag of a waiting private CPU.
+    let mut legacy = valid_private.clone();
+    let raw = &mut legacy[1].as_mut().unwrap().data;
+    let hstr = raw.split_off(raw.len() - 4);
+    assert_eq!(hstr, [0; 4]);
+    raw[..8].copy_from_slice(b"RAXS3C02");
+    let bundle = bundle.with_backend_contexts(legacy).unwrap();
+    let legacy_target = Vmm::new_resume_bundle(
+        VmConfig::from_checkpoint_bundle(&bundle, CliConfig::default()).unwrap(),
+        &bundle,
+    )
+    .unwrap();
+    assert!(legacy_target.vcpus[1].get_emulator_state().unwrap().halted);
+    drop(legacy_target);
+
+    source.vcpus[1].wake();
+    let mut false_halt = valid_private.clone();
+    false_halt[1] = source.vcpus[1].capture_backend_context().unwrap();
+    let bundle = bundle
+        .with_cpus(valid_cpus)
+        .unwrap()
+        .with_backend_contexts(false_halt)
+        .unwrap();
+    assert_rejected(&mut target, &bundle);
+
+    let bundle = bundle.with_backend_contexts(valid_private).unwrap();
+    target.restore_snapshot_bundle(&bundle).unwrap();
+    assert!(target.vcpus[1].get_emulator_state().unwrap().halted);
+    resume(&mut target);
+}
+
+#[test]
 fn backend_contexts_cannot_be_dropped_by_base_or_cpu_set_extraction() {
     let fixture = Fixture::new();
     let source = fixture.source(1);
@@ -235,7 +314,10 @@ fn backend_contexts_cannot_be_dropped_by_base_or_cpu_set_extraction() {
 // prefix against re-encoding prevents a wire-layout change from going unnoticed.
 fn profile_cpu(context: &BackendContext) -> (u32, crate::isa::arm::Armv7Cpu, usize) {
     assert_eq!(context.kind, crate::vm::snapshot::S3C64XX_CONTEXT);
-    assert!(matches!(&context.data[..8], b"RAXS3C02" | b"RAXS3C03"));
+    assert!(matches!(
+        &context.data[..8],
+        b"RAXS3C02" | b"RAXS3C03" | b"RAXS3C04"
+    ));
     let mut reader = std::io::Cursor::new(&context.data[8..]);
     let id: u32 = crate::codec::deserialize_from(&mut reader).unwrap();
     let cpu: crate::isa::arm::Armv7Cpu = crate::codec::deserialize_from(&mut reader).unwrap();
@@ -549,7 +631,7 @@ fn select_profile(vm: &mut Vmm, index: usize, enabled: bool) {
     cpu.cp15.id_isar6 = 0;
     cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(0x00f0_0000);
     cpu.vfp.fpexc = 1 << 30;
-    let mut data = b"RAXS3C02".to_vec();
+    let mut data = context.data[..8].to_vec();
     data.extend(crate::codec::serialize(&(id, cpu)).unwrap());
     data.extend_from_slice(&context.data[end..]);
     context.data = data;
