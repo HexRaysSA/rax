@@ -201875,6 +201875,28 @@
       "build_archive_sha256": "20cb23b85e0d2a842f3f91a95e4725e8301fde10888d0264485aee9f78865d63",
       "execution_archive_sha256": "9ac47fdb8561c2b8264ec160902ba558c0bd6e65ecbbbe61f6651c63f5526af8",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-intel-paired-capture-clock-2026-11-29",
+      "findings": ["C-STATE", "C-SMP", "C-HVF"],
+      "status": "qualified_hosted_intel_full_findings_open",
+      "scope": "Intel HVF captures the native TSC, VMM wall clock and LAPIC countdowns at one stopped boundary. All 112 SDK-model owner tests passed. The nine hosted startup, live-file continuation and firmware-discovery cases passed with 1, 2 and 4 vCPUs. Each secondary handled two new fixed IPIs after restore. The first-entry clock publication gap and bare-metal Intel validation remain open.",
+      "qualification": "docs/development/hvf-native-context.md#paired-intel-tsc-and-vmm-checkpoint-capture",
+      "implementation_source": "9115a24ebf6213c4284e1177c08dba8d9ac53713",
+      "source": "8a09bef9552f2a80c6bf300a569b66382e7f02c8",
+      "terminal_fixture_run": 46270935193,
+      "terminal_fixture_checkpoint_sha256": "e4324b2e36b1c080aa790acdb312283aca5af322e896c3dd5064b1866db31f75",
+      "terminal_fixture_archive_sha256": "618945f99668bd36c4928acbe9cee260f87f4c14e49237416d09975367068841",
+      "workflow_run": 46272491717,
+      "sdk_model_tests_passed": 112,
+      "sdk_model_baseline_log_sha256": "206f8cb1b69d60cbd216a9f1e1f5a63255ceb430fa5ddb0490b43d5722dabaeb",
+      "sdk_model_full_log_sha256": "5cc4806431459d5e1739e21ae96e6b262659e0da319c89ded6bce7827a73d177",
+      "sdk_model_restore_before_entry_clock_advance_ns": 166063000,
+      "sdk_model_restore_before_entry_log_sha256": "8570affe25033695cd721b9fccd6d1f6a72d5073af8b271ac70104b52daa91b3",
+      "hosted_observations_sha256": "b1f91e1dfab08e79cbf396eb0d1abf5eeb12ec2a46c511b52e46a246180ab0a7",
+      "build_archive_sha256": "56b1a8b09a9581bae01ff7cb383d8b23d61cac5470c1b08e26f4bcd142bb9b2f",
+      "execution_archive_sha256": "d2dda8b2a6eaa5a36cad4893ee4c43a7e138900104a62f1f3aed8cc1bce60335",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

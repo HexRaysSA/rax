@@ -174,14 +174,40 @@ the VMM saved 162,110,333 ns, 51,958 ns after the model's upper witness at
 162,058,375 ns. The regression requires the saved clock to lie within the
 interval observed inside the SDK call.
 
+All 112 Intel owner SDK-model tests passed, including the paired-clock
+regression and the 1, 2 and 4 vCPU file restores and rollback cases. The
+Arm64 macOS library check and x86-64 Linux KVM cross-check also passed.
+
+The first hosted startup run saved a terminal source at ACPI S5. Its
+156,805-byte file contains `RAXPCD05` with the power-off flag set to 1.
+The restored VM retained the `0x600d600d` boot marker, as required for
+a powered-off checkpoint. The continuation fixture now emits a serial
+marker before shutdown and receives an ordinary host console quit. This
+leaves the source live at the BSP's yield loop while the APs are halted.
+[Initial hosted run](https://github.com/HexRaysSA/rax/actions/runs/46270935193)
+
+The revised `vmm-startup` profile passed all nine hosted cases on virtualized
+Intel macOS 15.7.9, build 24G830, with SDK 15.5. It verified cold boot, detached
+file continuation, and firmware discovery for one, two and four vCPUs. Each
+detached restore changed the marker to `0x700d700d` with the source kernel
+absent. Each secondary handled two additional fixed IPIs after restore.
+Verification matched both published archive digests, the signed untranslated
+x86-64 consumer and its Hypervisor entitlement, all source inputs, and the
+serial and continuation witnesses. The timing interval assertion was exercised
+in the SDK model. Bare-metal Intel execution remains open.
+[Verified hosted run](https://github.com/HexRaysSA/rax/actions/runs/46272491717)
+
 | Assumption | Dependent result | Falsification probe |
 |---|---|---|
 | The SDK samples its counter during the call | The midpoint bounds host-time alignment error | Hold the SDK call open and check the saved wall time against both interval witnesses. |
 | The stopped lease covers all native CPU and shared records | Every record carries the same native anchor | Validate the native graph, then restore detached files with one, two and four vCPUs. |
+| The continuation source is live when captured | The new marker and IPI counts require actual post-restore execution | Require the guest serial signal and a BSP stop at the yield loop. The terminal source in the first run falsified this assumption. |
 
 The first-entry TSC epoch and software clock publication remain separate on
-restore. A delay between publication and entry can separate those two
-clock domains. This high-impact restore case remains open.
+restore. A two-vCPU SDK-model probe waited 150 ms after restore, then
+recaptured with no native entry in the SDK trace and unchanged CPU
+projections. The wall clock advanced from 15,520,187 ns to 181,583,187 ns,
+a difference of 166,063,000 ns. This high-impact restore case remains open.
 
 ## Evidence boundary
 
