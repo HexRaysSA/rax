@@ -1,5 +1,5 @@
 //! Compare actual RMW planner/completion source with independent guest records.
-use rax::{devices, isa};
+use rax::{devices, isa, smir};
 use std::collections::BTreeMap;
 
 #[allow(dead_code)]
