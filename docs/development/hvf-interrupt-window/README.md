@@ -263,8 +263,8 @@ bare-metal behavior remain unknown.
 ### Active and halted NMI entry
 
 The [hosted port cases](../hvf-mmio-xmm.md#hosted-intel-stopped-input-qualification)
-delivered NMIs after a guest HLT and ran the handler through IRETQ without a
-host exit in the handler. The earlier SDK cases injected into an active
+delivered NMIs after a guest HLT and executed a count update in each handler.
+That handler ends in HLT. The earlier SDK cases injected into an active
 guest whose handler would exit on OUT before IRETQ. The
 `nmi_entry_boundaries` workflow input varies those two conditions independently
 with IF set. It uses the same SDK-only consumer and a fresh VM for every
@@ -280,6 +280,24 @@ An NMI is permitted when VM entry loads the HLT activity state. A rejected
 entry is recorded as a diagnostic outcome. The local x86-64 cross-build
 passed strict signature verification. It performed no guest entry.
 [Intel SDM Volume 3C, §§28.3.1.5 and 28.6](https://cdrdv2-public.intel.com/835758/325384-sdm-vol-3abcd.pdf)
+
+
+The signed SDK probe ran on the same macOS 15.7.9 build and runner image
+version as the hosted RAX port profile. The empty event and external IRQ
+controls reached their expected HLT. The four NMI cases all failed with
+VM-entry reason `0x80000021`, qualification zero and interruptibility 8.
+None reached the handler. These observations eliminate the two tested
+variables as sufficient explanations for the difference in the SDK
+fixture. The hosted RAX handler reaches HLT after its guest count update.
+Returning from that handler through IRETQ remains unqualified.
+[SDK boundary run](https://github.com/HexRaysSA/rax/actions/runs/46228786871)
+
+The workflow validated six observations. The four NMI rows record failed
+delivery. Artifact `15297142487` SHA-256
+`fa171b5de7888d55f8d53dc75fae295c0f6bf4dfec8cc8c0200fa706cb526355`
+and its signed x86-64 binary matched the retained receipts. Strict
+signature verification, the hypervisor entitlement and all three C
+source hashes matched revision `79152e7e9a0bf5f3bab50825c63a410a7d968bb6`.
 
 ### SDK interrupted external interrupt control
 

@@ -201784,6 +201784,19 @@
         }
       },
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-native-sdk-nmi-entry-boundaries-2026-11-29",
+      "findings": [
+        "C-HVF"
+      ],
+      "status": "qualified_diagnostic_nmi_delivery_open",
+      "scope": "The SDK-only empty-event and IRQ controls continued. All four NMI entries failed before the handler with reason 0x80000021 across active and halted activity states and with and without a port exit in the handler. Hosted RAX port tests independently reach HLT within the NMI handler. Host-stack cause and IRETQ from that handler remain open.",
+      "qualification": "docs/development/hvf-interrupt-window/README.md#active-and-halted-nmi-entry",
+      "sdk_run": 46228786871,
+      "sdk_source": "79152e7e9a0bf5f3bab50825c63a410a7d968bb6",
+      "sdk_archive_sha256": "fa171b5de7888d55f8d53dc75fae295c0f6bf4dfec8cc8c0200fa706cb526355",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",
