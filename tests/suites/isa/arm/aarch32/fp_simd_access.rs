@@ -196,7 +196,8 @@ fn fpexc_disabled_remains_undefined_with_either_asedis_value() {
     }
 }
 #[test]
-fn guest_cpacr_read_write_masks_unimplemented_controls_without_changing_raw_utility() {
+fn cp15_cpacr_storage_keeps_profile_controls_and_filters_reserved_bits() {
+    const CONTROL_STORAGE: u32 = 0xc0f0_0000;
     let encoding = Cp15Encoding::new(1, 0, 0, 2);
     let mut cp15 = Cp15State::new();
     assert_eq!(cp15.read(encoding), Some(0));
@@ -211,12 +212,12 @@ fn guest_cpacr_read_write_masks_unimplemented_controls_without_changing_raw_util
         0xaaaa_aaaa,
     ] {
         assert!(cp15.write(encoding, value));
-        assert_eq!(cp15.read(encoding), Some(value & 0x80f0_0000));
-        assert_eq!(cp15.cpacr.bits(), value & 0x80f0_0000);
+        assert_eq!(cp15.read(encoding), Some(value & CONTROL_STORAGE));
+        assert_eq!(cp15.cpacr.bits(), value & CONTROL_STORAGE);
     }
     cp15.cpacr = Cpacr::from_bits(u32::MAX);
     assert_eq!(cp15.cpacr.bits(), u32::MAX);
-    assert_eq!(cp15.read(encoding), Some(0x80f0_0000));
+    assert_eq!(cp15.read(encoding), Some(CONTROL_STORAGE));
 }
 
 #[test]
