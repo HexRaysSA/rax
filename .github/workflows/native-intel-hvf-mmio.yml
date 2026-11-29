@@ -70,6 +70,7 @@ on:
           - compat-mmio
           - compat16-mmio
           - port-debug
+          - halted-nmi-return
           - string-mmio
           - cmpxchg8b
           - cmpxchg16b

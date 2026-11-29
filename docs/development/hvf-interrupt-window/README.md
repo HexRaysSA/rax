@@ -299,6 +299,20 @@ and its signed x86-64 binary matched the retained receipts. Strict
 signature verification, the hypervisor entitlement and all three C
 source hashes matched revision `79152e7e9a0bf5f3bab50825c63a410a7d968bb6`.
 
+### Halted NMI return and queued checkpoint state
+
+The `halted-nmi-return` profile uses the native RAX port-debug fixture.
+The guest reads an input byte, takes its port breakpoint, and reaches HLT.
+The NMI handler records its visit and executes IRETQ. Two further HLT
+instructions let the probe observe the architectural state after each
+return. The second case captures the queued first NMI and reconstructs
+the native VM and CPU owners before resuming.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| A handler visit can return and release the guest's NMI blocking. | Require IRETQ to preserve RSP and RFLAGS and reach the next HLT, then require a second NMI to be accepted and delivered once. | High |
+| The pre-entry event slot survives stopped restore. | Save after injection and before re-entry. Reconstruct the CPU and require both visits and both sequential continuation PCs. | High |
+
 ### SDK interrupted external interrupt control
 
 The `irq_vectoring` workflow input runs the signed SDK-only control in

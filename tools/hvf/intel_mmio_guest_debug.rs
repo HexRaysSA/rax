@@ -718,6 +718,80 @@ pub(super) fn run_ports(output: &Path, case: &mut usize) {
     }
 }
 
+pub(super) fn run_nmi_return(output: &Path) {
+    let mut report = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)
+        .unwrap();
+    let code = [0xec]; // IN AL,DX, followed by the standard marker and HLT.
+    let stopped_rip = CODE + code.len() as u64 + 11;
+    for (case, restore) in [false, true].into_iter().enumerate() {
+        eprintln!("halted-nmi-return case {case}: restore queued NMI={restore}");
+        let memory = debug_memory(&code, true);
+        let mut handler = async_handler();
+        assert_eq!(handler.pop(), Some(0xf4));
+        handler.extend([0x48, 0xcf]); // IRETQ.
+        memory
+            .memory()
+            .write_slice(&handler, GuestAddress(ASYNC_HANDLER))
+            .unwrap();
+        memory
+            .memory()
+            .write_slice(&[0xf4, 0xf4], GuestAddress(stopped_rip))
+            .unwrap();
+        let (mut vm, mut cpu) = machine(&memory);
+        let access = PortAccess {
+            input: true,
+            size: 1,
+            port: PORT,
+            condition: 2,
+            de: true,
+            enabled: true,
+        };
+        cpu.set_state(&debug_state(false, true, Some(access)))
+            .unwrap();
+        assert!(matches!(
+            event(cpu.as_mut()),
+            VcpuExit::IoIn {
+                port: PORT,
+                size: 1
+            }
+        ));
+        cpu.complete_io_in(&[5]);
+        cpu.io_completion_result().unwrap();
+        assert!(matches!(event(cpu.as_mut()), VcpuExit::Hlt));
+        let stopped = state(cpu.as_ref()).regs;
+        assert_eq!((stopped.rip, stopped.r10), (stopped_rip, MARKER));
+        assert_eq!(
+            (
+                read_word(&memory, OBSERVATIONS),
+                read_word(&memory, OBSERVATIONS + 40)
+            ),
+            (1, 0)
+        );
+        for visits in 1..=2 {
+            assert!(
+                cpu.inject_nmi().unwrap(),
+                "NMI blocked before visit {visits}"
+            );
+            if restore && visits == 1 {
+                (vm, cpu) = restored_owner(vm, cpu, &memory, false);
+            }
+            assert!(matches!(event(cpu.as_mut()), VcpuExit::Hlt));
+            let resumed = state(cpu.as_ref()).regs;
+            assert_eq!(resumed.rip, stopped_rip + visits);
+            assert_eq!((resumed.rsp, resumed.rflags), (stopped.rsp, stopped.rflags));
+            assert_eq!(read_word(&memory, OBSERVATIONS + 40), visits);
+            assert_eq!(read_word(&memory, OBSERVATIONS + 48), 1);
+        }
+        writeln!(report, "{{\"case\":{case},\"name\":\"halted-nmi-return\",\"restored_queued_nmi\":{restore},\"visits\":2,\"initial_rip\":{stopped_rip},\"final_rip\":{},\"passed\":true}}", stopped_rip + 2).unwrap();
+        drop(cpu);
+        drop(vm);
+    }
+    println!("{{\"cases\":2,\"failed\":0,\"guest_execution_performed\":true}}");
+}
+
 fn invalid_port_reply(code: &[u8], access: PortAccess, received: usize) -> [u64; 4] {
     let memory = debug_memory(code, false);
     let (vm, mut cpu) = machine(&memory);
