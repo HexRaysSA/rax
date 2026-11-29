@@ -32,8 +32,6 @@ mod broadcast;
 mod clmul;
 #[path = "intel_mmio_cmov.rs"]
 mod cmov;
-#[path = "intel_control_projection.rs"]
-mod control_projection;
 #[path = "intel_mmio_cmpxchg16b.rs"]
 mod cmpxchg16b;
 #[path = "intel_mmio_cmpxchg8b.rs"]
@@ -42,6 +40,8 @@ mod cmpxchg8b;
 mod coherence;
 #[path = "intel_mmio_compat.rs"]
 mod compat;
+#[path = "intel_control_projection.rs"]
+mod control_projection;
 #[path = "intel_mmio_crc32.rs"]
 mod crc32;
 #[path = "intel_mmio_divide.rs"]
@@ -936,7 +936,9 @@ mod startup {
     use super::*;
     use rax::config::{ArchKind, BackendKind, CliConfig, MemorySize, VmConfig};
     use rax::vm::Vmm;
+    use std::io::{BufRead, BufReader};
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
 
     // GNU as2.42; 64-bit BSP, real-mode AP trampoline then protected-mode payload.
     // INIT/SIPI vector0x20 selects0x20000, away from the PC loader's page tables.
@@ -968,8 +970,18 @@ mod startup {
         0xe6, 0x80, 0xff, 0xcd, 0x75, 0xdd, 0xc7, 0x04, 0x25, 0x04, 0x00, 0x21, 0x00, 0xd1, 0xba,
         0xd1, 0xba, 0xeb, 0x25, 0xff, 0xc7, 0x83, 0xff, 0x03, 0x72, 0xb8, 0xc7, 0x04, 0x25, 0x04,
         0x00, 0x21, 0x00, 0x0d, 0x60, 0x0d, 0x60, 0xeb, 0x11, 0xe6, 0x80, 0xff, 0xcd, 0x75, 0x84,
-        0xc7, 0x04, 0x25, 0x04, 0x00, 0x21, 0x00, 0xd0, 0xba, 0xd0, 0xba, 0xba, 0x04, 0x06, 0x00,
-        0x00, 0xb8, 0x00, 0x20, 0x00, 0x00, 0x66, 0xef, 0xf4,
+        0xc7, 0x04, 0x25, 0x04, 0x00, 0x21, 0x00, 0xd0, 0xba, 0xd0, 0xba,
+    ];
+    const BSP_SHUTDOWN: &[u8] = &[
+        0xba, 0x04, 0x06, 0x00, 0x00, // mov edx, 0x604
+        0xb8, 0x00, 0x20, 0x00, 0x00, // mov eax, 0x2000
+        0x66, 0xef, 0xf4, // out dx, ax; hlt
+    ];
+    const BSP_CHECKPOINT: &[u8] = &[
+        0xba, 0xf8, 0x03, 0x00, 0x00, // mov edx, 0x3f8
+        0xb0, 0x21, 0xee, // mov al, '!'; out dx, al
+        0xb0, 0x0a, 0xee, // mov al, '\n'; out dx, al
+        0xe6, 0x80, 0xeb, 0xfc, // out 0x80, al; jmp back to out
     ];
     const AP: &[u8] = &[
         0xfa, 0x31, 0xc0, 0x8e, 0xd8, 0x8e, 0xc0, 0x8e, 0xd0, 0x66, 0x0f, 0x01, 0x16, 0x00, 0x72,
@@ -1045,10 +1057,10 @@ mod startup {
     }
 
     pub(super) fn boot(count: u8) -> (Vmm, Kernel) {
-        boot_mode(count, false)
+        boot_mode(count, false, BSP_SHUTDOWN)
     }
 
-    fn boot_mode(count: u8, discovery: bool) -> (Vmm, Kernel) {
+    fn boot_mode(count: u8, discovery: bool, bsp_tail: &[u8]) -> (Vmm, Kernel) {
         let path = std::env::temp_dir().join(format!(
             "rax-hvf-native-startup-{}-{count}",
             std::process::id()
@@ -1068,6 +1080,7 @@ mod startup {
             image.resize(0x400, 0);
         }
         image.extend_from_slice(BSP);
+        image.extend_from_slice(bsp_tail);
         image.resize(0x1200, 0);
         image.extend_from_slice(AP);
         image.resize(0x1300, 0);
@@ -1170,7 +1183,7 @@ mod startup {
     }
 
     pub(super) fn discovery(count: u8) {
-        drop(boot_mode(count, true));
+        drop(boot_mode(count, true, BSP_SHUTDOWN));
     }
 
     pub(super) fn profile(output: &Path) {
@@ -1208,12 +1221,47 @@ mod startup {
     }
 
     pub(super) fn file_resume(count: u8, directory: &Path) {
+        // Give this VMM exclusive stdin. The BSP signals after the boot IPIs,
+        // then keeps yielding until the normal console quit stops the VMM.
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--vmm-startup-file")
+            .arg(count.to_string())
+            .arg(directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take();
+        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+            let line = line.unwrap();
+            println!("{line}");
+            if line == "!" {
+                let mut input = input.take().expect("duplicate checkpoint signal");
+                input.write_all(b"\x01x").unwrap();
+            }
+        }
+        assert!(
+            child.wait().unwrap().success(),
+            "{count}-CPU continuation failed"
+        );
+        assert!(
+            input.is_none(),
+            "BSP did not signal its live checkpoint boundary"
+        );
+    }
+
+    pub(super) fn file_resume_guest(count: u8, directory: &Path) {
         use rax::vm::snapshot::{HVF_INTEL_CONTEXT, SnapshotBundle};
 
-        let (vm, kernel) = boot(count);
+        let (vm, kernel) = boot_mode(count, false, BSP_CHECKPOINT);
         let states = vm.capture_cpu_states().unwrap();
         let pc = states[0].state.pc();
-        // The source has returned from ACPI output, before its next instruction.
+        let tail = 0x1000200 + BSP.len() as u64;
+        assert!(
+            [tail + 11, tail + 13].contains(&pc),
+            "unexpected BSP stop PC {pc:#x}"
+        );
+        // The running source stopped at its console boundary after both IPIs.
         // Place new work at that saved PC before capture; restoration changes no
         // PC, counter, interrupt request or guest register in the host harness.
         vm.guest_mem()
@@ -1417,6 +1465,17 @@ mod topology {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vmm-startup-file")) {
+        let count = std::env::args()
+            .nth(2)
+            .expect("vCPU count")
+            .parse()
+            .unwrap();
+        let directory =
+            std::path::PathBuf::from(std::env::args_os().nth(3).expect("report directory"));
+        startup::file_resume_guest(count, &directory);
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--halted-nmi-return")) {
         let output =
             std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
