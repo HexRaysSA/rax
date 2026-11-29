@@ -7,9 +7,9 @@
 //! an `eventfd`'s counter (`eventfd_show_fdinfo`), a `timerfd`'s clock,
 //! ticks, and times (`timerfd_show`), a `signalfd`'s mask
 //! (`signalfd_show_fdinfo`), and an `epoll` instance's items
-//! (`ep_show_fdinfo`). `/proc/<pid>/mountinfo` is not provided, so mount
-//! IDs only tell the file systems apart. File locks (`show_fd_locks`) and
-//! the socket lines (`scm_fds`) are not shown.
+//! (`ep_show_fdinfo`). Visible closed-namespace mounts share their IDs
+//! with `/proc/<pid>/mountinfo`. File locks (`show_fd_locks`) and the
+//! socket lines (`scm_fds`) are not shown.
 
 use std::fmt::Write as _;
 
@@ -20,8 +20,8 @@ use super::posix_timers::clock_now;
 use super::process::ProcState;
 
 /// Mount IDs by file system.
-mod mnt {
-    /// The host file system, as the guest's root mount.
+pub(super) mod mnt {
+    /// The guest's root mount.
     pub const ROOT: i32 = 1;
     /// `proc`.
     pub const PROC: i32 = 2;
@@ -37,10 +37,23 @@ mod mnt {
     pub const SHM: i32 = 7;
     /// `mqueue`.
     pub const MQUEUE: i32 = 8;
+    /// The writable workspace at `/tmp`.
+    pub const WORKSPACE: i32 = 9;
+    /// The visible `tmpfs` at `/dev/shm`.
+    pub const DEV_SHM: i32 = 10;
 }
 
 /// The mount ID of the file system `file` lives on.
 fn mount_id(file: &OpenFile) -> i32 {
+    if let FileObject::Supplied(entry) = &file.object
+        && entry.workspace_mode().is_some()
+    {
+        return if entry.is_linux_shared_memory() {
+            mnt::DEV_SHM
+        } else {
+            mnt::WORKSPACE
+        };
+    }
     if file.supplied_stat.is_some() {
         return mnt::ROOT;
     }

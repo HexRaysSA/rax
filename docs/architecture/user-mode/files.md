@@ -58,6 +58,15 @@ guest state when no supplied entry resolves the name. Main/interpreter image
 records carry no host path, and file metadata/bytes do not come from a host
 object. Default CLI configurations retain their original host/sysroot behavior.
 
+The closed namespace synthesizes each task's `/proc/<pid>/mountinfo` and
+`/proc/<pid>/mounts`; `/proc/mounts` is a relative link to `self/mounts`.
+The tables describe the read-only supplied root, procfs, and the visible
+writable workspace volumes at `/tmp` and `/dev/shm`. If an explicit caller
+entry hides a workspace volume, its mount is omitted. Mount IDs for open
+files on these volumes agree with `fdinfo`. Read-only host library
+projections are part of the supplied root. The host mount table is never
+used for this view.
+
 This is a filesystem component of embedding, not the closed process profile:
 console routing, host identity, signals, networking, process creation, IPC,
 notifications, and asynchronous syscall services require their separate gates

@@ -62,6 +62,98 @@ fn fdinfo(h: &mut Harness, fd: u64) -> String {
     read(h, &format!("/proc/self/fdinfo/{fd}")).unwrap()
 }
 
+#[test]
+fn closed_linux_mount_tables_describe_the_guest_namespace() {
+    use crate::user::linux::fs::fd::dt::{DT_LNK, DT_REG};
+    use crate::user::supplied_fs::{Files, WorkspaceFlavor};
+
+    for abi in LinuxAbi::ALL
+        .into_iter()
+        .chain([LinuxAbi::I386, LinuxAbi::Arm])
+    {
+        let files = Files::default().with_temp_workspace(WorkspaceFlavor::Linux);
+        let mut h = Harness::embedded_with_supplied(abi, files);
+        let table = read(&mut h, "/proc/self/mountinfo").unwrap();
+        let mounts = read(&mut h, "/proc/self/mounts").unwrap();
+        assert_eq!(
+            mounts,
+            "ramfs / ramfs ro 0 0\nproc /proc proc rw 0 0\nramfs /tmp ramfs rw 0 0\ntmpfs /dev/shm tmpfs rw 0 0\n"
+        );
+        let pid = h.proc.state.pid;
+        for path in [
+            "/proc/thread-self/mountinfo".into(),
+            format!("/proc/{pid}/mountinfo"),
+            format!("/proc/{pid}/task/{pid}/mountinfo"),
+        ] {
+            assert_eq!(read(&mut h, &path).unwrap(), table, "{path}");
+        }
+
+        let name = h.scratch + 0x100;
+        let buf = h.scratch + 0x200;
+        h.proc.space().write_raw(name, b"/tmp\0").unwrap();
+        h.ok(Sysno::Chdir, &[name]);
+        assert_eq!(read(&mut h, "/proc/mounts").unwrap(), mounts);
+        h.proc.space().write_raw(name, b"/proc/mounts\0").unwrap();
+        let n = h.ok(Sysno::Readlinkat, &[AT_FDCWD, name, buf, 24]);
+        let mut target = vec![0; n as usize];
+        h.proc.space().read(buf, &mut target).unwrap();
+        assert_eq!(target, b"self/mounts");
+        assert_eq!(read(&mut h, "/proc/mounts/"), Err(ENOTDIR));
+
+        for (path, kind) in [("/proc", DT_LNK), ("/proc/self", DT_REG)] {
+            let fd = open_dir(&mut h, path);
+            assert!(
+                listing(&mut h, fd, 0x400)
+                    .iter()
+                    .any(|(name, dtype, _)| { name == "mounts" && *dtype == kind })
+            );
+            h.ok(Sysno::Close, &[fd]);
+        }
+        for (row, (path, fs, flags)) in table.lines().zip([
+            ("/", "ramfs", "ro"),
+            ("/proc", "proc", "rw"),
+            ("/tmp", "ramfs", "rw"),
+            ("/dev/shm", "tmpfs", "rw"),
+        ]) {
+            let fields: Vec<_> = row.split_ascii_whitespace().collect();
+            assert_eq!(&fields[3..], ["/", path, flags, "-", fs, fs, flags]);
+            let fd = open_dir(&mut h, path);
+            assert!(fdinfo(&mut h, fd).contains(&format!("mnt_id:\t{}\n", fields[0])));
+            h.ok(Sysno::Close, &[fd]);
+            let mut name_bytes = path.as_bytes().to_vec();
+            name_bytes.push(0);
+            h.proc.space().write_raw(name, &name_bytes).unwrap();
+            h.ok(Sysno::Statx, &[AT_FDCWD, name, 0, 0x7ff, buf]);
+            let mut dev = [0; 8];
+            h.proc.space().read(buf + 136, &mut dev).unwrap();
+            let major = u32::from_le_bytes(dev[..4].try_into().unwrap());
+            let minor = u32::from_le_bytes(dev[4..].try_into().unwrap());
+            assert_eq!(fields[2], format!("{major}:{minor}"));
+        }
+        assert_eq!(table.lines().count(), 4);
+
+        let mounts_fd = open_dir(&mut h, "/proc/self/mountinfo");
+        h.proc.space().write_raw(name, b"\0").unwrap();
+        h.ok(Sysno::Statx, &[mounts_fd, name, 0x1000, 0x7ff, buf]);
+        let mut size = [0xff; 8];
+        h.proc.space().read(buf + 40, &mut size).unwrap();
+        assert_eq!(u64::from_le_bytes(size), 0);
+        h.ok(Sysno::Close, &[mounts_fd]);
+
+        let files = Files::default()
+            .with_file(
+                "/dev/shm".into(),
+                std::sync::Arc::from(b"caller".as_slice()),
+            )
+            .unwrap()
+            .with_temp_workspace(WorkspaceFlavor::Linux);
+        let mut h = Harness::embedded_with_supplied(abi, files);
+        let visible = read(&mut h, "/proc/self/mountinfo").unwrap();
+        assert_eq!(visible.lines().count(), 3);
+        assert!(!visible.contains("/dev/shm"));
+    }
+}
+
 /// The inode number `fstat` reports for `fd` (`st_ino` is the second
 /// word on every ABI).
 fn ino(h: &mut Harness, fd: u64) -> u64 {

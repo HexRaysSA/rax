@@ -12,7 +12,7 @@ use super::super::abi::types::{Kstatfs, MAX_NON_LFS, Stat, Timespec, mode};
 use super::super::fs::fd::{FileObject, FileType, OpenFile};
 use super::super::fs::{self, join_guest};
 use super::super::fsnotify::bits::{IN_ATTRIB, IN_MODIFY};
-use super::super::procfs::{self, Directory, ProcEntry};
+use super::super::procfs::{self, Directory, MountTable, ProcEntry};
 use super::{Ctx, SysResult};
 use crate::user::supplied_fs::{Entry, LinkPolicy, WorkspaceRename, WorkspaceTimestamp};
 
@@ -158,8 +158,15 @@ fn resolve_str_as(
     };
     let threads = c.thread_refs();
     if let Some(entry) = procfs::lookup(c.p, c.t, &threads, &guest) {
+        if guest == procfs::MOUNTS_LINK && follow && matches!(entry, ProcEntry::Link(_)) {
+            return resolve_str_as(c, AT_FDCWD, "/proc/self/mounts", true, ids);
+        }
         if guest.ends_with('/')
-            && matches!(entry, ProcEntry::Descriptor { .. } | ProcEntry::Sysvipc(_))
+            && (guest.trim_end_matches('/') == procfs::MOUNTS_LINK
+                || matches!(
+                    entry,
+                    ProcEntry::Descriptor { .. } | ProcEntry::Sysvipc(_) | ProcEntry::MountTable(_)
+                ))
         {
             return Err(Errno(ENOTDIR));
         }
@@ -222,7 +229,7 @@ fn proc_stat(ids: (u32, u32), e: &ProcEntry, path: &str) -> Stat {
     let ids = sysvipc_inode.map_or(ids, |_| (0, 0));
     let (m, size) = match e {
         ProcEntry::File(d) => (mode::S_IFREG | 0o444, d.len() as i64),
-        ProcEntry::Sysvipc(_) => (mode::S_IFREG | 0o444, 0),
+        ProcEntry::Sysvipc(_) | ProcEntry::MountTable(_) => (mode::S_IFREG | 0o444, 0),
         ProcEntry::Comm { .. } => (mode::S_IFREG | 0o644, 0),
         ProcEntry::Link(t) => (mode::S_IFLNK | 0o777, t.len() as i64),
         ProcEntry::Descriptor { target, .. } => (mode::S_IFLNK | 0o777, target.len() as i64),
@@ -233,7 +240,7 @@ fn proc_stat(ids: (u32, u32), e: &ProcEntry, path: &str) -> Stat {
     let now = Timespec { sec, nsec };
     Stat {
         dev_major: 0,
-        dev_minor: 0x16,
+        dev_minor: procfs::PROC_DEV_MINOR,
         ino: sysvipc_inode.unwrap_or(procfs::PROC_INO),
         mode: m,
         nlink: 1,
@@ -421,15 +428,17 @@ pub fn stat_open(file: &OpenFile, ids: (u32, u32)) -> Result<Stat, Errno> {
             &ProcEntry::Sysvipc(node.clone()),
             &file.path,
         )),
-        FileObject::Synthetic(d) => Ok(proc_stat(
-            ids,
-            &if file.ftype == FileType::Directory {
+        FileObject::Synthetic(d) => {
+            let entry = if file.ftype == FileType::Directory {
                 ProcEntry::Dir(Directory::Snapshot(Vec::new()))
+            } else if let Some(table) = file.path.rsplit('/').next().and_then(MountTable::from_name)
+            {
+                ProcEntry::MountTable(table)
             } else {
                 ProcEntry::File(d.to_vec())
-            },
-            &file.path,
-        )),
+            };
+            Ok(proc_stat(ids, &entry, &file.path))
+        }
     }
 }
 
@@ -629,6 +638,28 @@ pub(super) fn open_target(
             }
             Ok(OpenFile::new(
                 FileObject::Synthetic(data.into()),
+                FileType::Regular,
+                guest,
+                None,
+                status,
+            ))
+        }
+        Target::Proc(ProcEntry::MountTable(table), guest) => {
+            if flags & layout.directory != 0 {
+                return Err(Errno(ENOTDIR));
+            }
+            if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
+                return Err(Errno(EEXIST));
+            }
+            if accmode != O_RDONLY || flags & O_TRUNC != 0 {
+                return Err(Errno(EACCES));
+            }
+            let files =
+                c.p.vfs
+                    .supplied()
+                    .expect("guest mount table requires a closed filesystem");
+            Ok(OpenFile::new(
+                FileObject::Synthetic(mount_table(files, table).into()),
                 FileType::Regular,
                 guest,
                 None,
@@ -1178,7 +1209,7 @@ pub fn faccessat(c: &mut Ctx<'_>, dirfd: i32, path: u64, amode: u32, flags: u32)
         (uid, gid)
     };
     match resolve_as(c, dirfd, path, flags, follow, ids)? {
-        Target::Proc(ProcEntry::File(_), _) => {
+        Target::Proc(ProcEntry::File(_) | ProcEntry::MountTable(_), _) => {
             // Synthesized files are readable only: W_OK and X_OK fail.
             if amode & 3 != 0 {
                 return Err(Errno(EACCES));
@@ -1838,6 +1869,56 @@ const SHM_DEVICE_MINOR: u32 = 0x70;
 const PIPEFS_MAGIC: u64 = 0x5049_5045;
 /// `ST_VALID` (`f_flags` is meaningful).
 const ST_VALID: u64 = 0x20;
+
+/// Render the guest's visible mounts without consulting a host mount table.
+fn mount_table(files: &crate::user::supplied_fs::Files, table: MountTable) -> Vec<u8> {
+    use super::super::fdinfo::mnt;
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let mut append = |id, parent, device: (u32, u32), path, kind, options| {
+        let (major, minor) = device;
+        match table {
+            MountTable::Mountinfo => writeln!(
+                out,
+                "{id} {parent} {major}:{minor} / {path} {options} - {kind} {kind} {options}"
+            ),
+            MountTable::Mounts => writeln!(out, "{kind} {path} {kind} {options} 0 0"),
+        }
+        .expect("writing to a String");
+    };
+    append(mnt::ROOT, 0, (0, 0), "/", "ramfs", "ro");
+    if files.lookup("/proc").is_err() {
+        append(
+            mnt::PROC,
+            mnt::ROOT,
+            (0, procfs::PROC_DEV_MINOR),
+            "/proc",
+            "proc",
+            "rw",
+        );
+    }
+    for (path, id, kind) in [
+        ("/tmp", mnt::WORKSPACE, "ramfs"),
+        ("/dev/shm", mnt::DEV_SHM, "tmpfs"),
+    ] {
+        let Ok((resolved, entry)) = files.lookup(path) else {
+            continue;
+        };
+        if resolved == path && entry.workspace_directory().is_some() {
+            let stat = supplied_stat(&entry);
+            append(
+                id,
+                mnt::ROOT,
+                (stat.dev_major, stat.dev_minor),
+                path,
+                kind,
+                "rw",
+            );
+        }
+    }
+    out.into_bytes()
+}
 
 /// `struct kstatfs` of a file system of magic `kind`.
 #[cfg(unix)]

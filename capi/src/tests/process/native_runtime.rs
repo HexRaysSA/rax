@@ -1027,6 +1027,20 @@ fn installed_cat_reads_guest_null_through_closed_c_abi() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "requires the installed util-linux findmnt and a native /dev/shm tmpfs"]
+fn installed_linux_findmnt_reads_guest_mountinfo_through_closed_c_abi() {
+    let path = installed_posix_utility("/usr/bin/findmnt", "/bin/findmnt");
+    compare_installed_posix_output(
+        "linux",
+        path,
+        &["-n", "-r", "-o", "TARGET,FSTYPE", "-T", "/dev/shm"],
+        &[("LC_ALL", "C")],
+        b"/dev/shm tmpfs\n",
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn installed_linux_id_resolves_guest_credentials_through_closed_c_abi() {
     let path = "/usr/bin/id";
     for flag in ["-un", "-gn"] {

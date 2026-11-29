@@ -24,6 +24,8 @@ pub use ids::ThreadIds;
 pub enum ProcEntry {
     /// A regular file with this content.
     File(Vec<u8>),
+    /// A mount table of the closed guest filesystem.
+    MountTable(MountTable),
     /// A System V IPC namespace sequence file.
     Sysvipc(super::ipc::SysvipcFile),
     /// A thread's `comm` file: its name and a newline, writable by the
@@ -46,6 +48,25 @@ pub enum ProcEntry {
     /// Read-only file served by another emulated process to its tracer.
     TraceeFile { tid: i32, name: String },
 }
+
+/// The two views exported by Linux for a task's mount namespace.
+#[derive(Clone, Copy, Debug)]
+pub enum MountTable {
+    Mountinfo,
+    Mounts,
+}
+
+impl MountTable {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "mountinfo" => Some(Self::Mountinfo),
+            "mounts" => Some(Self::Mounts),
+            _ => None,
+        }
+    }
+}
+
+pub(super) const MOUNTS_LINK: &str = "/proc/mounts";
 
 /// Contents of a synthesized directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +110,7 @@ impl DescriptorDirectory {
 
 /// Well-known inode numbers for synthesized entries (stable, nonzero).
 pub(super) const PROC_INO: u64 = 0x5241_5800;
+pub(super) const PROC_DEV_MINOR: u32 = 0x16;
 const SYSVIPC_INO: u64 = PROC_INO + 0x3000;
 const SYSVIPC_FILES: [&str; 3] = ["msg", "sem", "shm"];
 
@@ -107,6 +129,10 @@ fn dir(names: &[&str]) -> ProcEntry {
 }
 
 fn directory(ino: u64, names: &[&str]) -> ProcEntry {
+    directory_with_links(ino, names, &["exe", "cwd", "root"])
+}
+
+fn directory_with_links(ino: u64, names: &[&str], links: &[&str]) -> ProcEntry {
     let mut v = vec![
         DirEntry {
             ino,
@@ -123,7 +149,7 @@ fn directory(ino: u64, names: &[&str]) -> ProcEntry {
     for (i, n) in names.iter().enumerate() {
         let dtype = match *n {
             "fd" | "fdinfo" | "task" | "self" | "thread-self" | "sysvipc" => DT_DIR,
-            "exe" | "cwd" | "root" => DT_LNK,
+            _ if links.contains(n) => DT_LNK,
             _ => DT_REG,
         };
         v.push(DirEntry {
@@ -517,8 +543,12 @@ pub fn lookup(p: &ProcState, cur: &Thread, threads: &[&Thread], guest: &str) -> 
             if p.ipc.ns.is_closed() {
                 names.push("sysvipc");
             }
-            Some(dir(&names))
+            if p.vfs.supplied().is_some() {
+                names.push("mounts");
+            }
+            Some(directory_with_links(PROC_INO, &names, &["mounts"]))
         }
+        MOUNTS_LINK if p.vfs.supplied().is_some() => Some(ProcEntry::Link("self/mounts".into())),
         "/proc/sysvipc" if p.ipc.ns.is_closed() => Some(directory(SYSVIPC_INO, &SYSVIPC_FILES)),
         "/proc/cpuinfo" => Some(ProcEntry::File(cpuinfo(p.abi))),
         "/proc/version" => Some(ProcEntry::File(
@@ -694,7 +724,13 @@ fn thread_entry(
             if process {
                 names.push("task");
             }
+            if p.vfs.supplied().is_some() {
+                names.extend(["mountinfo", "mounts"]);
+            }
             Some(dir(&names))
+        }
+        "mountinfo" | "mounts" if p.vfs.supplied().is_some() => {
+            MountTable::from_name(rest).map(ProcEntry::MountTable)
         }
         "exe" => Some(ProcEntry::Link(p.exe_path.clone())),
         "cwd" => Some(ProcEntry::Link(p.working_directory().into_owned())),
