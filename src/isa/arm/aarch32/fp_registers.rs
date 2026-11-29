@@ -8,21 +8,18 @@ use crate::isa::arm::decoder::{
 };
 
 pub(super) fn instruction_supported(insn: &DecodedInsn, advsimd: bool, state: &VfpState) -> bool {
-    let registers = match state.mvfr0 & 15 {
-        1 => 16,
-        2 => 32,
-        _ => return false,
-    };
-    if advsimd {
-        return registers == 32;
+    match state.mvfr0 & 15 {
+        1 => !advsimd && !accesses_upper_d_registers(insn),
+        2 => true,
+        _ => false,
     }
-    if registers == 32 {
-        return true;
-    }
+}
+
+pub(crate) fn accesses_upper_d_registers(insn: &DecodedInsn) -> bool {
     if insn.operands.iter().any(|operand| {
         matches!(operand, Operand::FpReg(reg) if reg.size == FpRegSize::D && reg.num >= 16)
     }) {
-        return false;
+        return true;
     }
     // Explicit FP operands describe core transfers and scalar loads/stores.
     // Their remaining raw bits can name core registers, lanes or offsets.
@@ -31,7 +28,7 @@ pub(super) fn instruction_supported(insn: &DecodedInsn, advsimd: bool, state: &V
         .iter()
         .any(|operand| matches!(operand, Operand::FpReg(_)))
     {
-        return true;
+        return false;
     }
     let raw = if insn.state.is_thumb() && insn.size == 4 {
         ThumbDecoder::a32_equivalent(insn.raw).unwrap_or(insn.raw)
@@ -43,20 +40,20 @@ pub(super) fn instruction_supported(insn: &DecodedInsn, advsimd: bool, state: &V
         Mnemonic::VLDM | Mnemonic::VSTM | Mnemonic::VPUSH | Mnemonic::VPOP
     ) {
         if (raw >> 8) & 3 != 3 {
-            return true; // S0-S31 all alias D0-D15.
+            return false; // S0-S31 all alias D0-D15.
         }
         let first = ((raw >> 12) & 15) | ((raw >> 18) & 16);
         let count = (raw & 255) >> 1;
-        return first + count <= 16;
+        return first + count > 16;
     }
     if let Some(fields) = Aarch32Decoder::scalar_fixed_fields(raw) {
         // Vm:M encodes fractional bits here, not a second register.
-        return fields.fp_bits != 64 || fields.d < 16;
+        return fields.fp_bits == 64 && fields.d >= 16;
     }
     // Scalar data processing has no explicit decoded register operands.
     // Other classes have already been checked above or access system state.
     if raw & 0x0f00_0010 != 0x0e00_0000 {
-        return true;
+        return false;
     }
     let d = 1 << 22;
     let n = 1 << 7;
@@ -107,5 +104,5 @@ pub(super) fn instruction_supported(insn: &DecodedInsn, advsimd: bool, state: &V
         Mnemonic::VCMP | Mnemonic::VCMPE if raw & (1 << 16) != 0 => d, // Compare zero.
         _ => d | m,
     };
-    raw & used == 0
+    raw & used != 0
 }

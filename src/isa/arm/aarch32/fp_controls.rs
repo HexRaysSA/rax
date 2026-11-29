@@ -54,6 +54,8 @@ const TID1: u64 = 1 << 16;
 const TID2: u64 = 1 << 17;
 const TID3: u64 = 1 << 18;
 const TIDCP: u64 = 1 << 20;
+pub(super) const D32DIS: u32 = 1 << 30;
+pub(super) const NSD32DIS: u32 = 1 << 14;
 
 fn cp15_id_group(enc: Cp15Encoding, read: bool, armv8: bool) -> u64 {
     match (enc.crn, enc.op1, enc.crm, enc.op2) {
@@ -80,6 +82,10 @@ fn cp15_tidcp_encoding(enc: Cp15Encoding) -> bool {
 }
 
 impl FpAccessContext {
+    pub(super) fn nsacr_clamps(self) -> bool {
+        self.have_el3 && !self.el3_aarch64 && !self.secure
+    }
+
     pub(in crate::isa::arm) fn rejects_unprivileged_cp15(
         self,
         enc: Cp15Encoding,
@@ -167,7 +173,7 @@ impl FpAccessContext {
             return Some(FpAccessFault::UndefinedEncoding);
         }
         let below_aarch64_el1 = self.current_el == 0 && self.el1_aarch64;
-        let ns_clamp = self.have_el3 && !self.el3_aarch64 && !self.secure;
+        let ns_clamp = self.nsacr_clamps();
         if below_aarch64_el1 {
             // FPEXC.EN is effectively one for A32 EL0 under an A64 EL1.
             let host = self.el2_enabled
@@ -597,6 +603,17 @@ pub(crate) fn fp_access_kind(insn: &DecodedInsn) -> Option<FpAccessKind> {
 }
 
 impl super::cpu::Armv7Cpu {
+    /// The configured Armv7-A D32 PE selects the optional RW controls in
+    /// Arm DDI0406C.d B4.1. Armv8-A reserves these bits.
+    pub(super) fn has_d32_disable(&self) -> bool {
+        use crate::config::Aarch32Isa::{V7A, V7ALpae, V7AVirt};
+
+        self.fp_access_context.is_none()
+            && matches!(self.configured_fp_isa, Some(V7A | V7AVirt | V7ALpae))
+            && self.vfp.mvfr0 & 15 == 2
+            && self.vfp.has_scalar_fp()
+    }
+
     pub(crate) fn standalone_hstr_mask(&self) -> u32 {
         if (self.cp15.id_pfr1 >> 12) & 15 != 0 {
             crate::isa::arm::common::sysreg::HSTR_TRAP_MASK

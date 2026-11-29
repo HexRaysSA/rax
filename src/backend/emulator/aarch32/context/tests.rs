@@ -59,6 +59,66 @@ fn backend_context_trait_retains_controls_and_rejects_a_conflicting_projection()
 }
 
 #[test]
+fn armv7_d32dis_survives_source_free_backend_restore() {
+    use crate::config::Aarch32Isa::V7AVirt;
+    use crate::isa::arm::aarch32::cpu::ProcessorMode;
+
+    const CPACR: u32 = 0x80f0_0000;
+    const NSACR: u32 = 0x0000_cc00;
+    const WRITE_CPACR: u32 = 0xee01_0f50;
+    const WRITE_NSACR: u32 = 0xee01_1f51;
+    const VADD_D16: u32 = 0xee70_0b00;
+
+    for thumb in [false, true] {
+        for (cpacr, nsacr, nonsecure) in [(CPACR | (1 << 30), 0, false), (CPACR, NSACR, true)] {
+            let words = [WRITE_CPACR, WRITE_NSACR, VADD_D16]
+                .map(|word| if thumb { word.rotate_left(16) } else { word });
+            let (mut source, original_memory) = fixture(&words);
+            source.cpu.configure_fp_profile(V7AVirt);
+            source.cpu.cpsr.t = thumb;
+            source.cpu.regs[0] = cpacr;
+            source.cpu.regs[1] = nsacr;
+            source.cpu.vfp.dregs[0] = 1.0f64.to_bits();
+            source.cpu.vfp.dregs[16] = 3.0f64.to_bits();
+            assert!(source.step_insn().unwrap().is_none()); // MCR CPACR.
+            assert!(source.step_insn().unwrap().is_none()); // MCR NSACR.
+            assert_eq!(source.instruction_count(), 2);
+            source.cpu.set_nonsecure(nonsecure);
+            let context = source.capture_backend_context().unwrap().unwrap();
+            let public = source.get_state().unwrap();
+            drop(source);
+            drop(original_memory);
+
+            let (mut restored, _) = fixture(&words);
+            restored.cpu.configure_fp_profile(V7AVirt);
+            restored
+                .restore_checkpoint_context(&public, &Default::default(), Some(&context))
+                .unwrap();
+            assert_eq!(restored.cpu.cp15.cpacr.bits(), cpacr);
+            assert_eq!(restored.cpu.cp15.nsacr, nsacr);
+            assert_eq!(restored.cpu.is_secure(), !nonsecure);
+            assert!(restored.step_insn().unwrap().is_none());
+            assert_eq!(restored.cpu.cpsr.mode, ProcessorMode::Undefined as u8);
+            assert_eq!(restored.instruction_count(), 2);
+            assert_eq!(restored.cpu.vfp.dregs[16], 3.0f64.to_bits());
+
+            // Clear the control from the guest and retry the same instruction.
+            restored.cpu.change_mode(ProcessorMode::Supervisor);
+            restored.cpu.set_nonsecure(false);
+            restored.cpu.cpsr.t = thumb;
+            restored.cpu.regs[0] = CPACR;
+            restored.cpu.regs[1] = 0;
+            restored.cpu.regs[15] = CODE;
+            for _ in 0..3 {
+                assert!(restored.step_insn().unwrap().is_none());
+            }
+            assert_eq!(restored.instruction_count(), 5);
+            assert_eq!(restored.cpu.vfp.dregs[16], 2.0f64.to_bits());
+        }
+    }
+}
+
+#[test]
 fn embedder_context_preserves_and_validates_the_event_latch() {
     let (mut source, memory) = fixture(&[0xe320_f004, 0xe320_f002, 0xe320_f002]);
     assert!(source.step_insn().unwrap().is_none()); // SEV.

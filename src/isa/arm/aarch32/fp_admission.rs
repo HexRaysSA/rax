@@ -21,6 +21,7 @@ mod registers;
 mod simd_precision;
 
 pub(crate) use modes::execution_supported;
+pub(crate) use registers::accesses_upper_d_registers;
 
 /// Decode-time capabilities precede access checks and architectural effects.
 /// The MVFR1/MVFR2 definitions are retained in ARM DDI 0487B.a, G6.2.108-109.

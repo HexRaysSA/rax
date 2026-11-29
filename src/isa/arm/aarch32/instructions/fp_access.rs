@@ -2,7 +2,7 @@
 use super::*;
 use crate::config::Aarch32Isa;
 use crate::isa::arm::aarch32::fp_admission;
-use crate::isa::arm::aarch32::fp_controls::{FpAccessFault, fp_access_kind};
+use crate::isa::arm::aarch32::fp_controls::{D32DIS, FpAccessFault, NSD32DIS, fp_access_kind};
 
 fn thumb_fp_transfer_uses_sp(insn: &DecodedInsn, system_transfer: bool) -> bool {
     let raw = insn.raw;
@@ -77,9 +77,24 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 kind.privileged_only = false;
             }
         }
-        let access = self
-            .cpu
-            .fp_control_context()
+        let context = self.cpu.fp_control_context();
+        let high_register_denied = !kind.advsimd
+            && context.current_el != 2
+            && self.cpu.has_d32_disable()
+            && (context.cpacr & D32DIS != 0
+                || context.nsacr_clamps() && context.nsacr & NSD32DIS != 0)
+            && fp_admission::accesses_upper_d_registers(insn);
+        // DDI0406C.d A8 checks the block span in decode. Select Undefined
+        // for an unpredictable span, before any transfer or writeback.
+        if high_register_denied
+            && matches!(
+                insn.mnemonic,
+                Mnemonic::VLDM | Mnemonic::VSTM | Mnemonic::VPUSH | Mnemonic::VPOP
+            )
+        {
+            return Some(ExecResult::Undefined);
+        }
+        let access = context
             .check(kind, self.cpu.cpsr.mode)
             .map(|fault| match fault {
                 FpAccessFault::UndefinedEncoding => ExecResult::Undefined,
@@ -98,6 +113,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             });
         if access.is_some() {
             return access;
+        }
+        // Other scalar forms reach the D register access after CheckVFPEnabled.
+        if high_register_denied {
+            return Some(ExecResult::Exception(ExceptionType::UndefinedInstruction));
         }
         if !fp_admission::execution_supported(insn, kind.advsimd, &self.cpu.vfp) {
             // This PE synchronously bounces an unsupported scalar operating

@@ -14,6 +14,7 @@ close the broader A32-FP finding.
 | --- | --- |
 | CPACR.cp10 | Denied, privileged-only, and full-access values; ignored in Hyp mode |
 | CPACR.ASEDIS | AdvSIMD denial outside Hyp mode |
+| CPACR.D32DIS / NSACR.NSD32DIS | Optional D16–D31 disable and Non-secure clamp on configured Armv7-A D32 PEs |
 | FPEXC.EN | Ordinary data-access gating; system-register exceptions; effective EN=1 at A32 EL0 under A64 EL1 |
 | NSACR | Non-secure CPACR/HCPTR clamps, mixed-width defaults and privilege traps |
 | HCPTR.TCP10/TASE | Lower-EL Hyp trap or same-Hyp Undefined Instruction entry, with EC=7 syndrome |
@@ -25,9 +26,26 @@ close the broader A32-FP finding.
 Hyp control registers are available in Hyp mode, or in Monitor mode with
 SCR.NS=1, when the EL is implemented. Non-secure EL1 cannot rewrite the
 represented Secure/Hyp controls. CPACR is shared between Secure and Non-secure
-states. The selected modern 32-D-register profile implements ASEDIS; D32DIS is
-RES0. CP11 does not independently gate FP execution; software should program it
-consistently with CP10.
+states. CP11 does not independently gate FP execution; software should program
+it consistently with CP10.
+
+Configured Armv7-A, Armv7-A with virtualization, and Armv7-A with LPAE select
+the read/write D32 disable controls in Arm DDI0406C.d A2.6.2, B1.11.1, and B4.1.
+Both bits reset to zero. `NSACR.NSD32DIS` forces the Non-secure `CPACR.D32DIS`
+view to one and ignores writes to that bit without changing the shared backing
+value. Hyp bypasses the CPACR restriction. Program the matching `ASEDIS` bit
+with either disable control. RAX applies the scalar bank restriction if the
+disable bit is set alone, a combination Arm defines as unpredictable.
+
+The physical register count in MVFR0 and the stored values of D16–D31 stay
+intact. The standalone backend restores the saved CPACR and NSACR values and
+reapplies the target's configured ISA before publishing the CPU state. VFP
+scalar instructions that access those registers take Undefined
+Instruction after the ordinary FP access checks. A block transfer with a span
+crossing the effective bank boundary takes Undefined at decode before writeback
+or memory effects. Armv8-A reserves both bits as zero. [Arm DDI0406C.d,
+A2.6.2, B1.11.1, and B4.1](../specifications/arm/aarch32-fp-profile/armv7ar-ddi0406cd.pdf)
+· [Arm DDI0487B.a, page K1-6103](../specifications/arm/aarch32-fp-profile/armv8a-ddi0487ba.pdf)
 
 Mixed-width CPACR, HCPTR and HCR guest transfers project and commit the enclosing
 PE's storage. Derived effective FPEXC.EN does not overwrite stored FPEXC32_EL2.EN.

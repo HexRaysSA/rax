@@ -2,6 +2,7 @@
 use super::*;
 use crate::config::Aarch32Isa;
 use crate::isa::arm::aarch32::fp_admission::{effective_id_isar5, effective_id_isar6};
+use crate::isa::arm::aarch32::fp_controls::{D32DIS, NSD32DIS};
 use crate::isa::arm::aarch64::aarch32_state::system_trap_rt;
 use crate::isa::arm::common::sysreg::Cp15Encoding;
 
@@ -156,6 +157,15 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let register = key(enc);
         let (mut zero, mut one) = (0, 0);
         let arm11 = self.cpu.fp_access_context.is_none() && self.cpu.vfp.is_arm11();
+        let d32_control = self.cpu.has_d32_disable();
+        let armv8 = self.cpu.fp_access_context.is_some()
+            || self.cpu.configured_fp_isa == Some(Aarch32Isa::V8A32);
+        if register == CPACR && !d32_control {
+            zero |= D32DIS;
+        }
+        if register == NSACR && armv8 {
+            zero |= NSD32DIS;
+        }
         if arm11 {
             // DDI0301H Tables 3-44 and 3-51 predate the Armv7 SIMD and
             // D32 disable bits. There are no attached external coprocessors.
@@ -166,12 +176,11 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             };
         } else if self.cpu.fp_access_context.is_none() {
             let bank = self.cpu.vfp.mvfr0 & 15;
-            // DDI0406C.d B4.1: D16 lacks D16-D31. The D32 model leaves
-            // D32DIS unimplemented, so NSD32DIS is also RAZ/WI.
+            // DDI0406C.d B4.1: the control reads as one on a D16 PE.
             match (bank, register) {
-                (1, CPACR) => one |= 1 << 30,
-                (1, NSACR) => one |= 1 << 14,
-                (2, NSACR) => zero |= 1 << 14,
+                (1, CPACR) if !armv8 => one |= D32DIS,
+                (1, NSACR) if !armv8 => one |= NSD32DIS,
+                (2, NSACR) if !d32_control => zero |= NSD32DIS,
                 _ => {}
             }
             // CP10/CP11 exist when the profile has an execution unit.
@@ -188,7 +197,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
         }
         let c = self.cpu.fp_control_context();
-        if !c.have_el3 || c.el3_aarch64 || c.secure {
+        if !c.nsacr_clamps() {
             return (zero, one);
         }
         match register {
@@ -201,6 +210,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 }
                 if !arm11 && c.nsacr & (1 << 15) != 0 {
                     one |= 1 << 31;
+                }
+                if d32_control && c.nsacr & NSD32DIS != 0 {
+                    one |= D32DIS;
                 }
             }
             HCPTR => {

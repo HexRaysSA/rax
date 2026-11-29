@@ -167,14 +167,20 @@ pub(crate) fn validate_checkpoint_halt(
 }
 
 impl Aarch32Vcpu {
+    fn decode_context(&self, raw: &[u8]) -> Result<(Context, Option<Reservation>)> {
+        let (mut context, physical) = Context::decode(raw)?;
+        self.cpu.rebind_checkpoint_fp_isa(&mut context.cpu)?;
+        context.validate(self.id)?;
+        Ok((context, physical))
+    }
+
     pub(super) fn validate_context_record(
         &self,
         state: &crate::vm::vcpu::CpuState,
         raw: &[u8],
         emulator: &crate::vm::snapshot::EmulatorState,
     ) -> Result<()> {
-        let (context, _) = Context::decode(raw)?;
-        context.validate(self.id)?;
+        let (context, _) = self.decode_context(raw)?;
         validate_checkpoint_halt(
             context.cpu.is_halted,
             emulator.halted,
@@ -262,8 +268,7 @@ impl Aarch32Vcpu {
     /// Cached MMU/fault information is derived again before the next access.
     pub fn restore_context(&mut self, raw: &[u8]) -> Result<()> {
         self.check_publication()?;
-        let (context, physical) = Context::decode(raw)?;
-        context.validate(self.id)?;
+        let (context, physical) = self.decode_context(raw)?;
         let physical = self.resolve_context_reservation(&context, physical, false)?;
         let bindings = CheckpointBindings::new(&self.bridge.mem, vec![]);
         let scope = bindings.enter()?;
@@ -278,8 +283,7 @@ impl Aarch32Vcpu {
     }
 
     pub(super) fn stage_context(&mut self, raw: &[u8]) -> Result<()> {
-        let (context, physical) = Context::decode(raw)?;
-        context.validate(self.id)?;
+        let (context, physical) = self.decode_context(raw)?;
         let physical = self.resolve_context_reservation(&context, physical, true)?;
         self.apply_context(context);
         self.checkpoint_publication = Some(PreparedExclusive {
