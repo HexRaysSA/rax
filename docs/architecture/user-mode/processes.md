@@ -147,8 +147,11 @@ creation in the guest.
 Datagram and sequenced-packet writes enqueue whole records. A short receive
 discards the rest of that record, `MSG_PEEK` leaves it queued, and `MSG_TRUNC`
 returns its original length. An empty record is readable even when `FIONREAD`
-returns zero. Addressed Unix sockets and ancillary messages are outside this
-closed socket interface.
+returns zero. Linux `sendmsg` and `recvmsg` also transfer ordinary data on
+these pairs through native and compat message headers. A stream message can
+span successive socket-buffer fills while a blocking sender or receiver
+waits. Addressed Unix sockets and ancillary messages are outside this closed
+socket interface.
 
 ## Restartable sequences
 

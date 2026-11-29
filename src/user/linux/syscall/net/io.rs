@@ -30,7 +30,8 @@ use super::super::super::net::{Socket, host_msg_flags, lx, netlink};
 use super::super::super::signal::deliver::restart::ERESTARTSYS;
 use super::super::super::wait::{Resume, SockWait, Wait};
 use super::super::io::{MAX_RW_COUNT, iovec_room, readable_prefix};
-use super::super::iov::import_iovec;
+use super::super::iov::{UIO_MAXIOV, import_iovec};
+use super::super::msghdr::{self, Layout, MsgHdr, msg_name, read_msghdr};
 use super::super::{Ctx, SysResult, is_blocked};
 use super::{nonblocking, progress, read_addr, scm, sleep, sock_of, unix_target_error, write_addr};
 
@@ -40,16 +41,6 @@ use super::{nonblocking, progress, read_addr, scm, sleep, sock_of, unix_target_e
 const DGRAM_MAX: usize = 4 << 20;
 /// Host bounce size for one stream step.
 const CHUNK: usize = 1 << 20;
-/// `UIO_MAXIOV`.
-const UIO_MAXIOV: u64 = 1024;
-/// `sizeof(struct msghdr)` on the 64-bit ABIs.
-const MSGHDR: u64 = 56;
-/// `sizeof(struct mmsghdr)`.
-const MMSGHDR: u64 = 64;
-/// `sizeof(struct compat_msghdr)`.
-const COMPAT_MSGHDR: u64 = 28;
-/// `sizeof(struct compat_mmsghdr)`.
-const COMPAT_MMSGHDR: u64 = 32;
 /// `SKB_MAX_HEAD(0)`: a page less the cache-aligned `struct
 /// skb_shared_info` (320 bytes on the 64-bit kernels: 48 of fields and
 /// `MAX_SKB_FRAGS`, 17, fragments of 16).
@@ -58,39 +49,6 @@ const SKB_MAX_HEAD: u64 = 4096 - 320;
 const UNIX_SKB_FRAGS_SZ: u64 = 32 << 10;
 /// `SKB_FRAG_PAGE_ORDER`: the pages of a task's page fragment, 32 KiB.
 const FRAG_PAGE: u64 = 32 << 10;
-
-/// Where a caller's `struct msghdr` (or a 32-bit caller's `struct
-/// compat_msghdr`) keeps the fields a receive writes back, and the size of
-/// its `struct mmsghdr` (whose `msg_len` follows the header).
-struct Layout {
-    msghdr: u64,
-    mmsghdr: u64,
-    namelen: u64,
-    controllen: u64,
-    flags: u64,
-}
-
-impl Layout {
-    fn of(c: &Ctx<'_>) -> Layout {
-        if c.compat {
-            Layout {
-                msghdr: COMPAT_MSGHDR,
-                mmsghdr: COMPAT_MMSGHDR,
-                namelen: 4,
-                controllen: 20,
-                flags: 24,
-            }
-        } else {
-            Layout {
-                msghdr: MSGHDR,
-                mmsghdr: MMSGHDR,
-                namelen: 8,
-                controllen: 40,
-                flags: 48,
-            }
-        }
-    }
-}
 
 /// What a receive produced.
 pub struct Got {
@@ -701,59 +659,6 @@ pub fn recvfrom(
     Ok(got.len as u64)
 }
 
-/// A guest `struct msghdr`.
-pub(in super::super) struct MsgHdr {
-    pub name: u64,
-    pub namelen: i32,
-    pub iov: u64,
-    pub iovlen: u64,
-    pub control: u64,
-    pub controllen: u64,
-    pub flags: u32,
-}
-
-/// `copy_msghdr_from_user` and `__copy_msghdr` (`get_compat_msghdr` for a
-/// 32-bit caller's `struct compat_msghdr`): a negative name length is
-/// `EINVAL`, a longer one than `sockaddr_storage` is cut to it, a null name
-/// has none, and more than `UIO_MAXIOV` vectors are `EMSGSIZE`.
-pub(in super::super) fn read_msghdr(c: &Ctx<'_>, at: u64) -> Result<MsgHdr, Errno> {
-    let b = c.read_mem(at, Layout::of(c).msghdr as usize)?;
-    let q = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
-    let d = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
-    let mut m = if c.compat {
-        MsgHdr {
-            name: u64::from(d(0)),
-            namelen: d(4) as i32,
-            iov: u64::from(d(8)),
-            iovlen: u64::from(d(12)),
-            control: u64::from(d(16)),
-            controllen: u64::from(d(20)),
-            flags: d(24),
-        }
-    } else {
-        MsgHdr {
-            name: q(0),
-            namelen: d(8) as i32,
-            iov: q(16),
-            iovlen: q(24),
-            control: q(32),
-            controllen: q(40),
-            flags: d(48),
-        }
-    };
-    if m.name == 0 {
-        m.namelen = 0;
-    }
-    if m.namelen < 0 {
-        return Err(Errno(EINVAL));
-    }
-    m.namelen = m.namelen.min(addr::SOCKADDR_STORAGE_SIZE as i32);
-    if m.iovlen > UIO_MAXIOV {
-        return Err(Errno(EMSGSIZE));
-    }
-    Ok(m)
-}
-
 /// One `sendmsg` of the header at `at`; `allowed` are the header flags
 /// taken (`MSG_EOR` for `sendmmsg`).
 fn send_one(
@@ -770,15 +675,6 @@ fn send_one(
     let iov = import_iovec(c, m.iov, m.iovlen)?;
     let flags = (flags | (m.flags & allowed)) & !lx::MSG_INTERNAL;
     send_msg(c, file, s, &m, name.as_deref(), &iov, flags, w)
-}
-
-/// A send's `msg_name` (`move_addr_to_kernel`), if it has one.
-pub(in super::super) fn msg_name(c: &Ctx<'_>, m: &MsgHdr) -> Result<Option<Vec<u8>>, Errno> {
-    Ok(if m.namelen > 0 {
-        Some(c.read_mem(m.name, m.namelen as usize)?)
-    } else {
-        None
-    })
 }
 
 /// `____sys_sendmsg` of a header read before, with its name and vectors:
@@ -865,12 +761,7 @@ pub(in super::super) fn recv_msg(
     if out.truncated {
         oflags |= lx::MSG_CTRUNC;
     }
-    c.write_u32(at + lay.flags, oflags)?;
-    if c.compat {
-        c.write_u32(at + lay.controllen, out.bytes.len() as u32)?;
-    } else {
-        c.write_u64(at + lay.controllen, out.bytes.len() as u64)?;
-    }
+    msghdr::write_result(c, at, oflags, out.bytes.len() as u64)?;
     Ok((got.len, oflags))
 }
 

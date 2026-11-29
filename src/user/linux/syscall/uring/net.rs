@@ -34,7 +34,8 @@ use super::super::super::uring::{Req, Ring, State, req_flags as rf};
 use super::super::super::wait::SockWait;
 use super::super::Ctx;
 use super::super::iov::import_iovec_as;
-use super::super::net::io::{self as sockio, MsgHdr};
+use super::super::msghdr::{MsgHdr, msg_name, read_msghdr};
+use super::super::net::io as sockio;
 use super::super::net::{self as sock, read_addr, sock_of};
 use super::super::ready::ev;
 use super::ops::{Done, assign_file};
@@ -237,8 +238,8 @@ fn send_setup(c: &Ctx<'_>, ring: &Ring, req: &mut Req) -> Result<(), Errno> {
 fn msg_setup(c: &Ctx<'_>, ring: &Ring, req: &mut Req, send: bool) -> Result<(), Errno> {
     let at = req.sqe.addr;
     req.net.buf = at;
-    let m = sockio::read_msghdr(c, at)?;
-    if send && let Some(name) = sockio::msg_name(c, &m)? {
+    let m = read_msghdr(c, at)?;
+    if send && let Some(name) = msg_name(c, &m)? {
         req.data = name;
         req.names.push((m.name, Vec::new()));
     }

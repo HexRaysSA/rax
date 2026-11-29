@@ -89,6 +89,8 @@ pub fn permits(s: Sysno) -> bool {
             | S::Getsockopt
             | S::Sendto
             | S::Recvfrom
+            | S::Sendmsg
+            | S::Recvmsg
             | S::Fcntl
             | S::Fcntl64
             | S::Ioctl

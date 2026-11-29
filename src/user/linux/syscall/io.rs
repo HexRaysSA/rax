@@ -432,7 +432,8 @@ pub fn read(c: &mut Ctx<'_>, fd: i32, buf: u64, count: u64) -> SysResult {
         };
     }
     if let Some(end) = super::local_socket::packet_endpoint(&file) {
-        return super::local_socket::receive_packet(c, &file, end, &[(buf, count)], 0);
+        return super::local_socket::receive_packet(c, &file, end, &[(buf, count)], 0)
+            .map(|(len, _)| len);
     }
     let n = read_into(c, &file, buf, count, None)?;
     super::notify::access(&file, n, false);
@@ -559,7 +560,7 @@ pub(super) fn readv_file(
         if pos.is_some() {
             return Err(Errno(ESPIPE));
         }
-        return super::local_socket::receive_packet(c, file, end, iovecs, 0);
+        return super::local_socket::receive_packet(c, file, end, iovecs, 0).map(|(len, _)| len);
     }
     let mut room = iovec_room(c, iovecs);
     let want = total.min(MAX_RW_COUNT);

@@ -11,7 +11,9 @@ use super::super::fs::fd::{
     SocketWait,
 };
 use super::super::signal::deliver::restart::ERESTARTSYS;
-use super::{Ctx, Resume, SysResult, Wait, io};
+use super::super::wait::SockWait;
+use super::iov::import_iovec;
+use super::{Ctx, Resume, SysResult, Wait, io, msghdr};
 
 const AF_UNIX: i32 = 1;
 const SOCK_NONBLOCK: i32 = 0x800;
@@ -20,7 +22,9 @@ const MSG_PEEK: u32 = 2;
 const MSG_TRUNC: u32 = 0x20;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_EOR: u32 = 0x80;
+const MSG_WAITALL: u32 = 0x100;
 const MSG_NOSIGNAL: u32 = 0x4000;
+const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000;
 const SOL_SOCKET: i32 = 1;
 
 /// Dispatch only the operations admitted for closed guests. The host
@@ -35,6 +39,8 @@ pub(super) fn call(c: &mut Ctx<'_>, number: Sysno, a: [u64; 6]) -> Option<SysRes
         S::Getsockopt => get_option(c, fd, a[1] as i32, a[2] as i32, a[3], a[4]),
         S::Sendto => send(c, fd, a),
         S::Recvfrom => recv(c, fd, a),
+        S::Sendmsg => sendmsg(c, fd, a[1], a[2] as u32),
+        S::Recvmsg => recvmsg(c, fd, a[1], a[2] as u32),
         _ => return None,
     })
 }
@@ -209,7 +215,7 @@ fn recv(c: &mut Ctx<'_>, fd: i32, a: [u64; 6]) -> SysResult {
     }
     if end.kind() != SocketKind::Stream {
         c.nowait |= flags & MSG_DONTWAIT != 0;
-        let n = receive_packet(c, &file, end, &[(a[1], a[2].min(io::MAX_RW_COUNT))], flags)?;
+        let (n, _) = receive_packet(c, &file, end, &[(a[1], a[2].min(io::MAX_RW_COUNT))], flags)?;
         if a[4] != 0 {
             super::write_socket_addr(c, &[], a[4], a[5])?;
         }
@@ -262,7 +268,9 @@ pub(super) fn send_packet(
     }
     let (_, wait) = end.poll();
     match end.send_packet(packet) {
-        Err(Errno(EAGAIN)) if io::may_block(file) && !c.nowait => Err(wait_packet(c, wait)),
+        Err(Errno(EAGAIN)) if io::may_block(file) && !c.nowait => {
+            Err(wait_socket(c, wait, Resume::Retry))
+        }
         result => result.map(|n| n as u64),
     }
 }
@@ -273,7 +281,7 @@ pub(super) fn receive_packet(
     end: &GuestSocket,
     vecs: &[(u64, u64)],
     flags: u32,
-) -> SysResult {
+) -> Result<(u64, u32), Errno> {
     let limit = vecs
         .iter()
         .map(|&(_, len)| len)
@@ -282,21 +290,23 @@ pub(super) fn receive_packet(
     let blocking = io::may_block(file) && !c.nowait;
     let (_, wait) = end.poll();
     let (data, full) = match end.receive_packet(limit as usize, flags & MSG_PEEK != 0, blocking) {
-        Err(Errno(EAGAIN)) if blocking => return Err(wait_packet(c, wait)),
+        Err(Errno(EAGAIN)) if blocking => return Err(wait_socket(c, wait, Resume::Retry)),
         result => result?,
     };
     let copied = io::scatter(c, vecs, &data)?;
     if copied != data.len() as u64 {
         return Err(Errno(EFAULT));
     }
-    Ok(if flags & MSG_TRUNC != 0 {
+    let length = if flags & MSG_TRUNC != 0 {
         full as u64
     } else {
         copied
-    })
+    };
+    let out = if full > data.len() { MSG_TRUNC } else { 0 };
+    Ok((length, out))
 }
 
-fn wait_packet(c: &mut Ctx<'_>, socket: SocketWait) -> Errno {
+fn wait_socket(c: &mut Ctx<'_>, socket: SocketWait, resume: Resume) -> Errno {
     if c.signal_pending() {
         return Errno(ERESTARTSYS);
     }
@@ -304,5 +314,193 @@ fn wait_packet(c: &mut Ctx<'_>, socket: SocketWait) -> Errno {
     // the attempt and scheduler registration must also wake this syscall.
     let mut wait = Wait::event();
     wait.sockets.push(socket);
-    c.block(wait, Resume::Retry)
+    c.block(wait, resume)
+}
+
+fn sendmsg(c: &mut Ctx<'_>, fd: i32, at: u64, flags: u32) -> SysResult {
+    let file = socket(c, fd)?;
+    let FileObject::GuestSocket(end) = &file.object else {
+        unreachable!()
+    };
+    let msg = msghdr::read_msghdr(c, at)?;
+    let name = msghdr::msg_name(c, &msg)?;
+    let mut vecs = import_iovec(c, msg.iov, msg.iovlen)?;
+    if msg.controllen > i32::MAX as u64 {
+        return Err(Errno(ENOBUFS));
+    }
+    if msg.controllen != 0 {
+        return Err(Errno(EOPNOTSUPP));
+    }
+    if name.is_some() {
+        match end.kind() {
+            // The stream protocol rejects msg_name in sendmsg, while the
+            // sequenced-packet protocol ignores it after the address copy.
+            SocketKind::Stream => return Err(Errno(EISCONN)),
+            SocketKind::Datagram => return Err(Errno(EPERM)),
+            SocketKind::Seqpacket => {}
+        }
+    }
+    if flags & !(MSG_DONTWAIT | MSG_NOSIGNAL | MSG_EOR) != 0 {
+        return Err(Errno(EOPNOTSUPP));
+    }
+    c.nowait |= flags & MSG_DONTWAIT != 0;
+    c.nosignal |= flags & MSG_NOSIGNAL != 0;
+    if end.kind() != SocketKind::Stream {
+        return send_packet(c, &file, end, &vecs);
+    }
+    let result = send_stream(c, &file, end, &mut vecs);
+    if result == Err(Errno(EPIPE)) {
+        c.send_sigpipe();
+    }
+    result
+}
+
+fn recvmsg(c: &mut Ctx<'_>, fd: i32, at: u64, flags: u32) -> SysResult {
+    let file = socket(c, fd)?;
+    let FileObject::GuestSocket(end) = &file.object else {
+        unreachable!()
+    };
+    let msg = msghdr::read_msghdr(c, at)?;
+    let mut vecs = import_iovec(c, msg.iov, msg.iovlen)?;
+    if flags & !(MSG_DONTWAIT | MSG_PEEK | MSG_TRUNC | MSG_WAITALL | MSG_CMSG_CLOEXEC) != 0 {
+        return Err(Errno(EOPNOTSUPP));
+    }
+    c.nowait |= flags & MSG_DONTWAIT != 0;
+    let (length, out) = if end.kind() == SocketKind::Stream {
+        (receive_stream(c, &file, end, &mut vecs, flags)?, 0)
+    } else {
+        receive_packet(c, &file, end, &vecs, flags)?
+    };
+    if msg.name != 0 {
+        c.write_u32(at + msghdr::Layout::of(c).namelen, 0)?;
+    }
+    msghdr::write_result(c, at, out | flags & MSG_CMSG_CLOEXEC, 0)?;
+    Ok(length)
+}
+
+/// Advance the live vectors by the bytes already transferred. Lengths
+/// were validated and capped by `import_iovec` before entering the loop.
+fn advance_iov(vecs: &mut [(u64, u64)], mut count: u64) -> &mut [(u64, u64)] {
+    let mut complete = 0;
+    for &(_, len) in vecs.iter() {
+        if count < len {
+            break;
+        }
+        count -= len;
+        complete += 1;
+    }
+    let remaining = &mut vecs[complete..];
+    if let Some((base, len)) = remaining.first_mut() {
+        *base += count;
+        *len -= count;
+    }
+    remaining
+}
+
+fn transferred(c: &mut Ctx<'_>) -> u64 {
+    match c.resume.take() {
+        Some(Resume::Socket(progress)) => progress.done,
+        _ => 0,
+    }
+}
+
+fn wait_stream(c: &mut Ctx<'_>, wait: SocketWait, done: u64) -> SysResult {
+    if done > 0 && c.signal_pending() {
+        return Ok(done);
+    }
+    let progress = SockWait {
+        done,
+        ..SockWait::default()
+    };
+    Err(wait_socket(c, wait, Resume::Socket(progress)))
+}
+
+fn send_stream(
+    c: &mut Ctx<'_>,
+    file: &OpenFile,
+    end: &GuestSocket,
+    vecs: &mut [(u64, u64)],
+) -> SysResult {
+    let total: u64 = vecs.iter().map(|&(_, len)| len).sum();
+    if total == 0 {
+        return end.write(&[]).map(|n| n as u64);
+    }
+    let mut done = transferred(c).min(total);
+    let mut vecs = advance_iov(vecs, done);
+    let blocking = io::may_block(file) && !c.nowait;
+    let mut data = Vec::with_capacity(total.min(SOCKET_BUFFER_SIZE as u64) as usize);
+    while done < total {
+        data.clear();
+        let mut room = (total - done).min(SOCKET_BUFFER_SIZE as u64);
+        for &(base, len) in vecs.iter() {
+            let len = len.min(room);
+            let copy = io::readable_prefix(c, base, len);
+            if copy > 0 {
+                data.extend_from_slice(&c.read_mem(base, copy as usize)?);
+            }
+            room -= copy;
+            if copy < len || room == 0 {
+                break;
+            }
+        }
+        if data.is_empty() {
+            return if done == 0 {
+                Err(Errno(EFAULT))
+            } else {
+                Ok(done)
+            };
+        }
+        let (_, wait) = end.poll();
+        match end.write(&data) {
+            Ok(n) => {
+                done += n as u64;
+                vecs = advance_iov(vecs, n as u64);
+            }
+            Err(Errno(EAGAIN)) if blocking => return wait_stream(c, wait, done),
+            Err(_) if done != 0 => return Ok(done),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(done)
+}
+
+fn receive_stream(
+    c: &mut Ctx<'_>,
+    file: &OpenFile,
+    end: &GuestSocket,
+    vecs: &mut [(u64, u64)],
+    flags: u32,
+) -> SysResult {
+    let total: u64 = vecs.iter().map(|&(_, len)| len).sum();
+    let mut done = transferred(c).min(total);
+    let mut vecs = advance_iov(vecs, done);
+    let blocking = io::may_block(file) && !c.nowait;
+    let peek = flags & MSG_PEEK != 0;
+    let wait_all = blocking && !peek && flags & MSG_WAITALL != 0;
+    let mut data = vec![0; (total - done).min(SOCKET_BUFFER_SIZE as u64) as usize];
+    while done < total {
+        let room = io::iovec_room(c, vecs).min(data.len() as u64) as usize;
+        if room == 0 {
+            return if done == 0 {
+                Err(Errno(EFAULT))
+            } else {
+                Ok(done)
+            };
+        }
+        let (_, wait) = end.poll();
+        let len = match end.read(&mut data[..room], peek) {
+            Err(Errno(EAGAIN)) if blocking && (wait_all || done == 0) => {
+                return wait_stream(c, wait, done);
+            }
+            Err(_) if done > 0 => return Ok(done),
+            result => result?,
+        };
+        let copied = io::scatter(c, vecs, &data[..len])?;
+        done += copied;
+        if len == 0 || !wait_all || copied < len as u64 {
+            break;
+        }
+        vecs = advance_iov(vecs, copied);
+    }
+    Ok(done)
 }

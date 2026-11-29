@@ -59,6 +59,7 @@ pub mod mlock;
 pub mod mount;
 pub mod mqueue;
 pub mod mseal;
+mod msghdr;
 #[cfg(unix)]
 pub mod net;
 pub mod notify;

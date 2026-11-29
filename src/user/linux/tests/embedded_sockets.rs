@@ -108,3 +108,80 @@ fn private_packet_pairs_preserve_records_on_each_guest_abi() {
         }
     });
 }
+
+#[test]
+fn private_message_headers_use_the_guest_abi() {
+    use crate::user::linux::abi::LinuxAbi;
+
+    for abi in LinuxAbi::ALL
+        .into_iter()
+        .chain([LinuxAbi::I386, LinuxAbi::Arm])
+    {
+        let mut h = Harness::embedded(abi);
+        let sv = h.scratch;
+        let msg = sv + 0x40;
+        let iov = sv + 0x80;
+        let payload = sv + 0xa0;
+        let output = sv + 0xc0;
+        let control = sv + 0x100;
+        let compat = abi.is_compat();
+        let (iov_at, iovlen_at, control_at, controllen_at, flags_at) = if compat {
+            (8, 12, 16, 20, 24)
+        } else {
+            (16, 24, 32, 40, 48)
+        };
+        let word = abi.word_size() as usize;
+        let mut header = [0; 56];
+        header[iov_at..iov_at + word].copy_from_slice(&iov.to_le_bytes()[..word]);
+        header[iovlen_at..iovlen_at + word].copy_from_slice(&1u64.to_le_bytes()[..word]);
+        header[control_at..control_at + word].copy_from_slice(&control.to_le_bytes()[..word]);
+        header[controllen_at..controllen_at + word].copy_from_slice(&32u64.to_le_bytes()[..word]);
+
+        h.ok(Sysno::Socketpair, &[1, 2 | 0x800, 0, sv]);
+        h.proc.state.space.write_raw(payload, b"abc").unwrap();
+        let v = [
+            payload.to_le_bytes()[..word].to_vec(),
+            3u64.to_le_bytes()[..word].to_vec(),
+        ]
+        .concat();
+        h.proc.state.space.write_raw(iov, &v).unwrap();
+        h.proc.state.space.write_raw(msg, &header).unwrap();
+        // Ancillary data must never go through the hosted socket handlers.
+        assert_eq!(h.err(Sysno::Sendmsg, &[3, msg, 0]), EOPNOTSUPP);
+
+        header[controllen_at..controllen_at + word].fill(0);
+        h.proc.state.space.write_raw(msg, &header).unwrap();
+        assert_eq!(h.ok(Sysno::Sendmsg, &[3, msg, 0]), 3);
+
+        let v = [
+            output.to_le_bytes()[..word].to_vec(),
+            2u64.to_le_bytes()[..word].to_vec(),
+        ]
+        .concat();
+        h.proc.state.space.write_raw(iov, &v).unwrap();
+        header[controllen_at..controllen_at + word].copy_from_slice(&32u64.to_le_bytes()[..word]);
+        h.proc.state.space.write_raw(msg, &header).unwrap();
+        if abi == LinuxAbi::I386 {
+            let args = [4u32, msg as u32, 0x4000_0020]
+                .map(u32::to_le_bytes)
+                .concat();
+            h.proc.state.space.write_raw(control, &args).unwrap();
+            assert_eq!(h.ok(Sysno::Socketcall, &[17, control]), 3);
+        } else {
+            assert_eq!(h.ok(Sysno::Recvmsg, &[4, msg, 0x4000_0020]), 3);
+        }
+        let mut data = [0; 2];
+        h.proc.state.space.read(output, &mut data).unwrap();
+        assert_eq!(&data, b"ab");
+        h.proc.state.space.read(msg, &mut header).unwrap();
+        assert_eq!(
+            &header[controllen_at..controllen_at + word],
+            &0u64.to_le_bytes()[..word]
+        );
+        assert_eq!(
+            &header[flags_at..flags_at + 4],
+            &0x4000_0020u32.to_le_bytes()
+        );
+        assert_eq!(h.err(Sysno::Recvmsg, &[4, msg, 0]), EAGAIN);
+    }
+}
