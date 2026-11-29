@@ -322,6 +322,8 @@ pub(super) fn permits_workspace(s: Sysno) -> bool {
             | Sysno::Utime
             | Sysno::Utimes
             | Sysno::Futimesat
+            | Sysno::Truncate
+            | Sysno::Truncate64
             | Sysno::Ftruncate
             | Sysno::Ftruncate64
             | Sysno::Fallocate

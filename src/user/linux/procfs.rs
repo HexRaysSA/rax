@@ -743,14 +743,16 @@ fn thread_entry(
                 .iter()
                 .find_map(|keep| keep.downcast_ref::<super::exec::WorkspaceExecutable>())
             {
-                Some(super::exec::WorkspaceExecutable(entry)) => ProcEntry::WorkspaceExecutable {
-                    file: entry.clone(),
-                    target: entry
-                        .workspace_file()
-                        .expect("executed workspace file")
-                        .proc_path()
-                        .unwrap_or_else(|_| p.exe_path.clone()),
-                },
+                Some(super::exec::WorkspaceExecutable { entry, .. }) => {
+                    ProcEntry::WorkspaceExecutable {
+                        file: entry.clone(),
+                        target: entry
+                            .workspace_file()
+                            .expect("executed workspace file")
+                            .proc_path()
+                            .unwrap_or_else(|_| p.exe_path.clone()),
+                    }
+                }
                 None => ProcEntry::Link(p.exe_path.clone()),
             },
         ),

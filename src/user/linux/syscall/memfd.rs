@@ -87,7 +87,17 @@ pub fn memfd_create(c: &mut Ctx<'_>, uname: u64, flags: u32) -> SysResult {
     let memfd =
         Memfd::with_workspace_link(seals, flags & mfd::HUGETLB != 0, identity, workspace_link)?;
     let status = O_RDWR | c.p.abi.open_flags().largefile;
-    let open = OpenFile::with_memfd(object, FileType::Regular, path, None, status, Some(memfd));
+    let writer = match &object {
+        FileObject::Supplied(entry) => {
+            let file = entry.workspace_file().expect("new workspace memfd");
+            Some(file.linux_write().ok_or(Errno(ETXTBSY))?)
+        }
+        _ => None,
+    };
+    let mut open = OpenFile::with_memfd(object, FileType::Regular, path, None, status, Some(memfd));
+    Arc::get_mut(&mut open)
+        .expect("new unpublished file")
+        .workspace_writer = writer;
     super::io::install(c, open, flags & mfd::CLOEXEC != 0)
 }
 

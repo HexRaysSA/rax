@@ -14,7 +14,9 @@ use super::super::fs::{self, join_guest};
 use super::super::fsnotify::bits::{IN_ATTRIB, IN_MODIFY};
 use super::super::procfs::{self, Directory, MountTable, ProcEntry};
 use super::{Ctx, SysResult};
-use crate::user::supplied_fs::{Entry, LinkPolicy, WorkspaceRename, WorkspaceTimestamp};
+use crate::user::supplied_fs::{
+    Entry, LinkPolicy, WorkspaceFile, WorkspaceRename, WorkspaceTimestamp,
+};
 
 /// `AT_FDCWD`.
 pub const AT_FDCWD: i32 = -100;
@@ -497,6 +499,8 @@ pub(super) fn open_target(
 ) -> Result<Arc<OpenFile>, Errno> {
     let layout = c.p.abi.open_flags();
     let accmode = flags & O_ACCMODE;
+    let writable = flags & O_PATH == 0 && matches!(accmode, O_WRONLY | O_RDWR);
+    let truncates = flags & (O_PATH | O_TRUNC) == O_TRUNC;
     // f_flags (build_open_how, build_open_flags, do_dentry_open): the
     // valid open flags less the creation-time flags and O_CLOEXEC; an
     // O_PATH open keeps only O_PATH, O_DIRECTORY, and O_NOFOLLOW. The
@@ -563,13 +567,25 @@ pub(super) fn open_target(
                     flags & O_EXCL != 0,
                 )?;
                 let path = entry.workspace_path()?.expect("unnamed workspace path");
-                return Ok(OpenFile::new(
+                let writer = if writable {
+                    let file = entry
+                        .workspace_file()
+                        .expect("new temporary workspace inode");
+                    Some(file.linux_write().ok_or(Errno(ETXTBSY))?)
+                } else {
+                    None
+                };
+                let mut opened = OpenFile::new(
                     FileObject::Supplied(entry),
                     FileType::Regular,
                     path,
                     None,
                     status,
-                ));
+                );
+                Arc::get_mut(&mut opened)
+                    .expect("new unpublished file")
+                    .workspace_writer = writer;
+                return Ok(opened);
             }
             let device = entry.device().is_some();
             let workspace = entry.workspace_file();
@@ -599,13 +615,17 @@ pub(super) fn open_target(
             {
                 return Err(Errno(EINVAL));
             }
+            let mut writer = None;
             if let Some(file) = workspace
-                && flags & O_PATH == 0
-                && flags & O_TRUNC != 0
+                && (writable || truncates)
             {
-                file.resize(0)?;
-                c.p.space
-                    .truncated(crate::user::mm::PageSource::identity(file), 0);
+                let access = file.linux_write().ok_or(Errno(ETXTBSY))?;
+                if truncates {
+                    resize_workspace(c, file, 0)?;
+                }
+                if writable {
+                    writer = Some(access);
+                }
             }
             let mut directory = None;
             let (object, kind) = if device {
@@ -633,6 +653,7 @@ pub(super) fn open_target(
             let mut file = OpenFile::new(object, kind, guest, None, status);
             let unique = Arc::get_mut(&mut file).expect("new unpublished file");
             unique.supplied_stat = Some(supplied_stat(&entry));
+            unique.workspace_writer = writer;
             unique.state.get_mut().unwrap().dir = directory;
             Ok(file)
         }
@@ -785,33 +806,36 @@ pub(super) fn open_target(
             let FileObject::Supplied(entry) = &file.object else {
                 return Err(Errno(ENOENT));
             };
+            let mut writer = None;
             if flags & O_PATH == 0 {
                 let workspace = entry.workspace_file().expect("workspace descriptor");
-                let is_tmpfile = workspace.is_tmpfile();
-                if flags & layout.direct != 0 && !is_tmpfile {
+                if flags & layout.direct != 0 && !workspace.is_tmpfile() {
                     return Err(Errno(EINVAL));
                 }
                 let mut need = match accmode {
                     O_RDONLY => 4,
                     O_WRONLY => 2,
                     O_RDWR => 6,
-                    O_ACCMODE if is_tmpfile => 6,
-                    _ => return Err(Errno(EINVAL)),
+                    _ => 6,
                 };
-                if flags & O_TRUNC != 0 {
+                if truncates {
                     need |= 2;
                 }
                 if !workspace.permits(need, (c.p.creds.1, c.p.creds.3), &c.p.groups) {
                     return Err(Errno(EACCES));
                 }
-                if flags & O_TRUNC != 0 {
-                    let _operation = file.lock_workspace_memfd()?;
-                    if let Some(memfd) = &file.memfd {
-                        memfd.check_resize(entry.len(), 0)?;
+                if writable || truncates {
+                    let access = workspace.linux_write().ok_or(Errno(ETXTBSY))?;
+                    if truncates {
+                        let _operation = file.lock_workspace_memfd()?;
+                        if let Some(memfd) = &file.memfd {
+                            memfd.check_resize(entry.len(), 0)?;
+                        }
+                        resize_workspace(c, workspace, 0)?;
                     }
-                    workspace.resize(0)?;
-                    c.p.space
-                        .truncated(crate::user::mm::PageSource::identity(workspace), 0);
+                    if writable {
+                        writer = Some(access);
+                    }
                 }
             }
             let mut reopened = OpenFile::with_memfd(
@@ -822,9 +846,9 @@ pub(super) fn open_target(
                 status,
                 file.memfd.clone(),
             );
-            Arc::get_mut(&mut reopened)
-                .expect("new unpublished file")
-                .supplied_stat = file.supplied_stat;
+            let unique = Arc::get_mut(&mut reopened).expect("new unpublished file");
+            unique.supplied_stat = file.supplied_stat;
+            unique.workspace_writer = writer;
             Ok(reopened)
         }
         Target::Proc(
@@ -853,16 +877,12 @@ pub(super) fn open_target(
             let target = match link {
                 ProcEntry::WorkspaceExecutable { file, target } => {
                     if flags & O_PATH == 0 {
-                        let writes = accmode != O_RDONLY || flags & O_TRUNC != 0;
                         let access = match accmode {
                             O_RDONLY => 4,
                             O_WRONLY => 2,
                             _ => 6,
-                        } | if flags & O_TRUNC != 0 { 2 } else { 0 };
+                        } | if truncates { 2 } else { 0 };
                         supplied_entry_access(c, &file, access, (c.p.creds.1, c.p.creds.3))?;
-                        if flags & layout.directory == 0 && writes {
-                            return Err(Errno(ETXTBSY));
-                        }
                     }
                     Target::Supplied(file, target)
                 }
@@ -1866,33 +1886,81 @@ pub fn fchown(c: &mut Ctx<'_>, fd: i32, uid: u32, gid: u32) -> SysResult {
     }
 }
 
+fn resize_workspace(c: &mut Ctx<'_>, file: &WorkspaceFile, len: u64) -> SysResult {
+    file.resize(len)?;
+    c.p.space
+        .truncated(crate::user::mm::PageSource::identity(file), len);
+    Ok(0)
+}
+
 /// `truncate`.
-#[cfg(unix)]
 pub fn truncate(c: &mut Ctx<'_>, path: u64, len: i64) -> SysResult {
     if len < 0 {
         return Err(Errno(EINVAL));
     }
-    let host = host_target(c, AT_FDCWD, path, true)?;
-    let m = std::fs::metadata(&host)?;
-    if m.is_dir() {
-        return Err(Errno(EISDIR));
+    if c.p.vfs.supplied().is_some() {
+        let (entry, descriptor) = match resolve(c, AT_FDCWD, path, 0, true)? {
+            Target::Supplied(entry, _)
+            | Target::Proc(ProcEntry::WorkspaceExecutable { file: entry, .. }, _) => (entry, None),
+            Target::Proc(ProcEntry::Descriptor { file, .. }, _) => {
+                let FileObject::Supplied(entry) = &file.object else {
+                    return Err(Errno(EINVAL));
+                };
+                (entry.clone(), Some(file))
+            }
+            Target::Proc(ProcEntry::Dir(_), _) => return Err(Errno(EISDIR)),
+            _ => return Err(Errno(EINVAL)),
+        };
+        if entry.is_dir() {
+            return Err(Errno(EISDIR));
+        }
+        if entry.device().is_some() {
+            return Err(Errno(EINVAL));
+        }
+        let workspace = entry.workspace_file().ok_or(Errno(EROFS))?;
+        supplied_entry_access(c, &entry, 2, (c.p.creds.1, c.p.creds.3))?;
+        let _writer = workspace.linux_write().ok_or(Errno(ETXTBSY))?;
+        let _operation = descriptor
+            .as_deref()
+            .map(OpenFile::lock_workspace_memfd)
+            .transpose()?;
+        let len = len as u64;
+        let old_len = entry.len();
+        if let Some(memfd) = descriptor.as_ref().and_then(|file| file.memfd.as_ref()) {
+            memfd.check_resize(old_len, len)?;
+        }
+        if len > old_len && len > c.p.rlimits[1].0 {
+            c.send_signal_to_caller(super::super::signal::SIGXFSZ);
+            return Err(Errno(EFBIG));
+        }
+        return resize_workspace(c, workspace, len);
     }
-    // By path, as the guest asked: an open of the file would be one more
-    // thing a host watcher sees.
-    let p =
-        std::ffi::CString::new(host.as_os_str().as_encoded_bytes()).map_err(|_| Errno(EINVAL))?;
-    // SAFETY: a NUL-terminated path and a length.
-    if unsafe { libc::truncate(p.as_ptr(), len) } != 0 {
-        return Err(Errno::from(std::io::Error::last_os_error()));
+    #[cfg(not(unix))]
+    return Err(Errno(ENOSYS));
+    #[cfg(unix)]
+    {
+        let host = host_target(c, AT_FDCWD, path, true)?;
+        let m = std::fs::metadata(&host)?;
+        if m.is_dir() {
+            return Err(Errno(EISDIR));
+        }
+        // By path, as the guest asked: an open of the file would be one more
+        // thing a host watcher sees.
+        let p = std::ffi::CString::new(host.as_os_str().as_encoded_bytes())
+            .map_err(|_| Errno(EINVAL))?;
+        // SAFETY: a NUL-terminated path and a length.
+        if unsafe { libc::truncate(p.as_ptr(), len) } != 0 {
+            return Err(Errno::from(std::io::Error::last_os_error()));
+        }
+        use std::os::unix::fs::MetadataExt;
+        let identity = crate::user::mm::SourceIdentity {
+            dev: m.dev(),
+            ino: m.ino(),
+        };
+        c.p.space.truncated(identity, len as u64);
+        super::notify::changed(c, &host, true, IN_MODIFY);
+        Ok(0)
     }
-    use std::os::unix::fs::MetadataExt;
-    let identity = crate::user::mm::SourceIdentity {
-        dev: m.dev(),
-        ino: m.ino(),
-    };
-    c.p.space.truncated(identity, len as u64);
-    super::notify::changed(c, &host, true, IN_MODIFY);
-    Ok(0)
 }
 
 /// `EXT4_SUPER_MAGIC`, reported for host file systems.

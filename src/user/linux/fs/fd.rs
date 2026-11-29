@@ -154,6 +154,8 @@ pub struct OpenFile {
     pub watchers: Mutex<Vec<Watch>>,
     /// The inode state of a `memfd` (its seals).
     pub memfd: Option<Arc<super::memfd::Memfd>>,
+    /// Inode write access held by this workspace description and its mappings.
+    pub(in crate::user::linux) workspace_writer: Option<Arc<crate::user::supplied_fs::LinuxAccess>>,
     /// Independent position for a reopened anonymous host file.
     #[cfg(unix)]
     pub(crate) reopen_cursor: Option<super::reopen::Cursor>,
@@ -235,6 +237,7 @@ impl OpenFile {
             peer: Mutex::new(std::sync::Weak::new()),
             watchers: Mutex::new(Vec::new()),
             memfd,
+            workspace_writer: None,
             #[cfg(unix)]
             reopen_cursor: None,
             #[cfg(unix)]
@@ -316,7 +319,7 @@ impl OpenFile {
 
     fn ioctl_only(&self) -> bool {
         matches!(&self.object, FileObject::Supplied(entry)
-            if entry.device().is_some() || entry.workspace_file().is_some_and(|file| file.is_tmpfile()))
+            if entry.device().is_some() || entry.workspace_file().is_some())
     }
 
     /// Whether the description permits reading.

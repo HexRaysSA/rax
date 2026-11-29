@@ -605,7 +605,6 @@ fn call_handler(c: &mut Ctx<'_>, s: Sysno, a: [u64; 6]) -> Result<Outcome, Errno
             a[3] as u32,
             a[4] as u32,
         )),
-        #[cfg(unix)]
         S::Truncate => r(path::truncate(c, a[0], a[1] as i64)),
         S::Utimensat => r(utimes::utimensat(c, fd(a[0]), a[1], a[2], a[3] as u32)),
         S::Futimesat => r(utimes::futimesat(c, fd(a[0]), a[1], a[2])),

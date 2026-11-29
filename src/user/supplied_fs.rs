@@ -19,8 +19,8 @@ use roots::Roots;
 pub(super) use workspace::Capacity as WorkspaceCapacity;
 use workspace::{Attributes, Node, Workspace};
 pub(in crate::user) use workspace::{
-    DARWIN_GUEST_OWNER, EntryKind as WorkspaceEntryKind, MAX_XATTR_VALUE, RESOURCE_FORK,
-    SetTime as WorkspaceSetTime, SetXattr, TimeUpdate as WorkspaceTimeUpdate,
+    DARWIN_GUEST_OWNER, EntryKind as WorkspaceEntryKind, LinuxAccess, MAX_XATTR_VALUE,
+    RESOURCE_FORK, SetTime as WorkspaceSetTime, SetXattr, TimeUpdate as WorkspaceTimeUpdate,
     Timestamp as WorkspaceTimestamp, Timestamps as WorkspaceTimestamps, Xattrs,
 };
 pub use workspace::{Directory as WorkspaceDirectory, WorkspaceFile};

@@ -72,7 +72,11 @@ When a closed Linux process executes an ELF image from the writable workspace,
 renames and appends ` (deleted)` after unlink. Following the proc link with
 `open`, `stat`, or `execve` still reaches the loaded inode even when a new file
 takes the old pathname. A fork inherits the retained executable until its next
-successful exec.
+successful exec. Opening any alias for writing, or truncating it by path,
+returns `ETXTBSY` while the inode is executing. Execution also returns
+`ETXTBSY` while a writable description exists, including one retained by a
+private or shared mapping after the descriptor closes. Read-only descriptions
+and `O_PATH` do not acquire write access.
 
 This is a filesystem component of embedding, not the closed process profile:
 console routing, host identity, signals, networking, process creation, IPC,

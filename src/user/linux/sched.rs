@@ -254,6 +254,9 @@ impl LinuxProcess {
                 // exit_mmap: the System V attaches go before the parent
                 // can see the exit.
                 super::syscall::ipc::exit(&mut self.state);
+                self.state
+                    .exec_keep
+                    .retain(|entry| !entry.is::<super::exec::WorkspaceExecutable>());
                 // exit_mm and exit_files: the process's files close.
                 #[cfg(unix)]
                 if let Some(h) = &self.state.fsnotify {

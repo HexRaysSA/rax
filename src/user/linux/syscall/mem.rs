@@ -281,6 +281,13 @@ pub fn mmap(
                             offset: off,
                         }
                     }
+                    crate::user::supplied_fs::Kind::Workspace(workspace) => Backing::Source {
+                        source: match &file.workspace_writer {
+                            Some(writer) => workspace.linux_source_keeping(writer.clone()),
+                            None => workspace.clone(),
+                        },
+                        offset: off,
+                    },
                     _ => Backing::Source {
                         source: entry.source()?,
                         offset: off,

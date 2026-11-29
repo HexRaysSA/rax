@@ -7,6 +7,7 @@ use crate::user::mm::Keep;
 use std::sync::Arc;
 
 struct MappingKeep {
+    _writer: Option<Arc<crate::user::supplied_fs::LinuxAccess>>,
     _memfd: Option<Arc<super::super::memfd::Memfd>>,
     #[cfg(unix)]
     _notify: Option<Arc<super::super::super::fsnotify::hub::Token>>,
@@ -16,11 +17,12 @@ impl OpenFile {
     /// Retain the actual inode seals and notification token, without retaining
     /// this description's cursor, descriptor or close/record-lock lifecycle.
     pub(crate) fn mapping_keep(&self) -> Option<Keep> {
-        let needed = self.memfd.is_some();
+        let needed = self.memfd.is_some() || self.workspace_writer.is_some();
         #[cfg(unix)]
         let needed = needed || self.notify.get().is_some();
         needed.then(|| {
             Arc::new(MappingKeep {
+                _writer: self.workspace_writer.clone(),
                 _memfd: self.memfd.clone(),
                 #[cfg(unix)]
                 _notify: self.notify.get().cloned(),

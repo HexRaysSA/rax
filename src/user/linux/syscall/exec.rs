@@ -45,7 +45,7 @@ struct ExecFile {
     bytes: Option<std::sync::Arc<[u8]>>,
     /// Absolute guest path (`d_path`, for `/proc/self/exe`).
     guest: String,
-    workspace: Option<Entry>,
+    workspace: Option<exec::WorkspaceExecutable>,
 }
 
 /// Whether the caller may execute a file with `mode` owned by `uid`/`gid`
@@ -98,17 +98,7 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
             open_target(c, Target::Fd(file), true, depth)
         }
         Target::Proc(ProcEntry::Descriptor { .. }, _) => Err(Errno(ELOOP)),
-        Target::Supplied(entry, guest) => {
-            if entry.is_dir() {
-                return Err(Errno(EACCES));
-            }
-            Ok(ExecFile {
-                host: None,
-                bytes: Some(supplied_executable(c, &entry)?),
-                guest,
-                workspace: entry.workspace_file().is_some().then_some(entry),
-            })
-        }
+        Target::Supplied(entry, guest) => supplied_executable(c, entry, guest),
         // Synthesized proc files are not executable.
         Target::Proc(..) => Err(Errno(EACCES)),
         Target::Fd(file) => {
@@ -116,12 +106,11 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
                 if file.ftype != super::super::fs::fd::FileType::Regular {
                     return Err(Errno(EACCES));
                 }
-                return Ok(ExecFile {
-                    host: None,
-                    bytes: Some(supplied_executable(c, entry)?),
-                    guest: super::super::procfs::file_path(c.p, &file),
-                    workspace: entry.workspace_file().is_some().then(|| entry.clone()),
-                });
+                return supplied_executable(
+                    c,
+                    entry.clone(),
+                    super::super::procfs::file_path(c.p, &file),
+                );
             }
             if file.supplied_stat.is_some() {
                 if file.ftype != super::super::fs::fd::FileType::Regular {
@@ -167,16 +156,27 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
     }
 }
 
-fn supplied_executable(
-    c: &Ctx<'_>,
-    entry: &crate::user::supplied_fs::Entry,
-) -> Result<Arc<[u8]>, Errno> {
-    if let Some(file) = entry.workspace_file()
-        && !file.permits(1, (c.p.creds.1, c.p.creds.3), &c.p.groups)
-    {
+fn supplied_executable(c: &Ctx<'_>, entry: Entry, guest: String) -> Result<ExecFile, Errno> {
+    if entry.is_dir() {
         return Err(Errno(EACCES));
     }
-    Ok(entry.bytes()?)
+    let deny_write = if let Some(file) = entry.workspace_file() {
+        if !file.permits(1, (c.p.creds.1, c.p.creds.3), &c.p.groups) {
+            return Err(Errno(EACCES));
+        }
+        Some(file.linux_exec().ok_or(Errno(ETXTBSY))?)
+    } else {
+        None
+    };
+    Ok(ExecFile {
+        host: None,
+        bytes: Some(entry.bytes()?),
+        guest,
+        workspace: deny_write.map(|access| exec::WorkspaceExecutable {
+            entry,
+            _deny_write: access,
+        }),
+    })
 }
 
 /// `may_open` with `MAY_EXEC`: a directory or other non-regular file is
@@ -399,10 +399,8 @@ pub fn execveat(
     let creds = c.p.creds;
     let mut image =
         exec::load_image(request, &c.p.vfs, creds, &mut c.p.entropy).map_err(|e| load_errno(&e))?;
-    if let Some(entry) = file.workspace {
-        image
-            .keep
-            .push(std::sync::Arc::new(exec::WorkspaceExecutable(entry)));
+    if let Some(workspace) = file.workspace {
+        image.keep.push(Arc::new(workspace));
     }
     // load_elf_binary opens and reads the interpreter.
     let interp_path = image.mm.program.interp_path.clone();

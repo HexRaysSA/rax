@@ -16,8 +16,11 @@
 //! `binfmt_misc` handlers registered for them.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::abi::LinuxAbi;
+use super::abi::errno::Errno;
+use super::abi::errno_table::ETXTBSY;
 use super::arch::{CpuOptions, GuestCpu};
 use super::fs::Vfs;
 use super::loader::{ImageFile, LoadError, load_program};
@@ -27,12 +30,16 @@ use super::stack::{AuxInfo, map_stack, write_initial_stack};
 use crate::user::cpu::x86_64::RESERVED_PHYS;
 use crate::user::image::elf::identify;
 use crate::user::mm::{AddressSpace, SpaceConfig};
+use crate::user::supplied_fs::{Entry, LinuxAccess};
 
 /// `BINPRM_BUF_SIZE`: the bytes binary handlers examine.
 pub const BINPRM_BUF_SIZE: usize = 256;
 
-/// Keeps the loaded workspace dentry alive with the image's other open files.
-pub(super) struct WorkspaceExecutable(pub crate::user::supplied_fs::Entry);
+/// Pins the loaded workspace dentry and denies writers while the image lives.
+pub(super) struct WorkspaceExecutable {
+    pub(super) entry: Entry,
+    pub(super) _deny_write: Arc<LinuxAccess>,
+}
 
 /// A program image ready to run.
 pub struct ProgramImage {
@@ -155,9 +162,22 @@ pub fn load_image(
     let exec_stack = gnu_stack.unwrap_or(read_implies_exec && abi.data_exec_follows_persona());
     map_stack(abi, &space, req.stack_limit, exec_stack).map_err(SpawnError::Stack)?;
 
+    let mut interpreter_access = None;
     let mut resolver = |path: &[u8]| -> std::io::Result<ImageFile> {
         let guest = vfs.executable_name(path).map_err(std::io::Error::other)?;
-        Ok(ImageFile::new(vfs.read_image(&guest)?, guest))
+        let bytes = if let Some(files) = vfs.supplied() {
+            let (_, entry) = files.lookup(&guest).map_err(std::io::Error::other)?;
+            if let Some(file) = entry.workspace_file() {
+                interpreter_access = Some(
+                    file.linux_exec()
+                        .ok_or_else(|| std::io::Error::other(Errno(ETXTBSY)))?,
+                );
+            }
+            entry.bytes().map_err(std::io::Error::other)?
+        } else {
+            vfs.read_image(&guest)?
+        };
+        Ok(ImageFile::new(bytes, guest))
     };
     let program = load_program(
         abi,
@@ -168,6 +188,7 @@ pub fn load_image(
         read_implies_exec,
     )
     .map_err(SpawnError::Load)?;
+    drop(interpreter_access);
     // ARCH_SETUP_ADDITIONAL_PAGES follows the image and interpreter.
     let sigtramp = super::signal::frame::map_sigtramp(abi, &space, abi.mmap_base(req.stack_limit))
         .map_err(SpawnError::Memory)?;

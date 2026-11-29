@@ -7,7 +7,7 @@ use crate::user::mm::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 #[cfg(target_os = "macos")]
@@ -298,8 +298,46 @@ struct Inode {
 struct RegularFile {
     metadata: Inode,
     contents: Mutex<Contents>,
+    linux_access: AtomicI32,
     flavor: WorkspaceFlavor,
     darwin_alias: Mutex<Weak<WorkspaceFile>>,
+}
+
+/// One Linux open writer or an executable image's write denial. All aliases
+/// of the inode share the same count. Descriptors and mappings may share a
+/// lease without retaining the open description and its record locks.
+#[derive(Debug)]
+pub(in crate::user) struct LinuxAccess {
+    inode: Arc<RegularFile>,
+    delta: i32,
+}
+
+impl Drop for LinuxAccess {
+    fn drop(&mut self) {
+        self.inode
+            .linux_access
+            .fetch_sub(self.delta, Ordering::Release);
+    }
+}
+
+#[derive(Debug)]
+struct LinuxWorkspaceSource {
+    file: Arc<WorkspaceFile>,
+    _writer: Arc<LinuxAccess>,
+}
+
+impl PageSource for LinuxWorkspaceSource {
+    fn len(&self) -> u64 {
+        PageSource::len(&*self.file)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        PageSource::read_at(&*self.file, offset, buf)
+    }
+
+    fn identity(&self) -> SourceIdentity {
+        self.file.identity()
+    }
 }
 
 #[derive(Debug)]
@@ -717,6 +755,7 @@ impl Workspace {
             inode: Arc::new(RegularFile {
                 metadata: self.inode(ino, parent.device(), mode & 0o7777, owner),
                 contents: Mutex::new(Contents::empty(self.flavor)),
+                linux_access: AtomicI32::new(0),
                 flavor: self.flavor,
                 darwin_alias: Mutex::default(),
             }),
@@ -755,6 +794,7 @@ impl Workspace {
             inode: Arc::new(RegularFile {
                 metadata,
                 contents: Mutex::new(Contents::empty(self.flavor)),
+                linux_access: AtomicI32::new(0),
                 flavor: self.flavor,
                 darwin_alias: Mutex::default(),
             }),
@@ -788,6 +828,7 @@ impl Workspace {
             inode: Arc::new(RegularFile {
                 metadata,
                 contents: Mutex::new(Contents::empty(self.flavor)),
+                linux_access: AtomicI32::new(0),
                 flavor: self.flavor,
                 darwin_alias: Mutex::default(),
             }),
@@ -908,6 +949,7 @@ impl Workspace {
                 inode: Arc::new(RegularFile {
                     metadata,
                     contents: Mutex::new(Contents::Bytes(contents)),
+                    linux_access: AtomicI32::new(0),
                     flavor: self.flavor,
                     darwin_alias: Mutex::default(),
                 }),
@@ -1499,6 +1541,45 @@ impl WorkspaceFile {
             Ok((result, allocated))
         };
         allocate().unwrap_or_else(|error| (Err(error), 0))
+    }
+
+    /// Linux `get_write_access`: an executing image precludes a writer.
+    pub(in crate::user) fn linux_write(&self) -> Option<Arc<LinuxAccess>> {
+        self.linux_access(1)
+    }
+
+    /// Linux `deny_write_access`: an open writer precludes exec.
+    pub(in crate::user) fn linux_exec(&self) -> Option<Arc<LinuxAccess>> {
+        self.linux_access(-1)
+    }
+
+    fn linux_access(&self, delta: i32) -> Option<Arc<LinuxAccess>> {
+        self.inode
+            .linux_access
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                if count == 0 || count.signum() == delta {
+                    count.checked_add(delta)
+                } else {
+                    None
+                }
+            })
+            .ok()?;
+        Some(Arc::new(LinuxAccess {
+            inode: self.inode.clone(),
+            delta,
+        }))
+    }
+
+    /// A private mapping retains write access from its originating open
+    /// description even if the guest closes its last descriptor.
+    pub(in crate::user) fn linux_source_keeping(
+        self: &Arc<Self>,
+        writer: Arc<LinuxAccess>,
+    ) -> Arc<dyn PageSource> {
+        Arc::new(LinuxWorkspaceSource {
+            file: self.clone(),
+            _writer: writer,
+        })
     }
 
     pub(crate) fn is_tmpfile(&self) -> bool {

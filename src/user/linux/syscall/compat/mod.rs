@@ -467,9 +467,7 @@ pub(super) fn call(c: &mut Ctx<'_>, s: S, a: [u64; 6]) -> Result<Outcome, Errno>
             let pos = dual(a[3], a[4]);
             r(io::pwritev(c, fd(a[0]), a[1], a[2], (pos != -1).then_some(pos), a[5]))
         }
-        #[cfg(unix)]
         S::Truncate => r(path::truncate(c, a[0], sext(a[1]))),
-        #[cfg(unix)]
         S::Truncate64 => r(path::truncate(c, a[0], dual(a[1], a[2]))),
         S::Ftruncate => r(file::ftruncate(c, fd(a[0]), sext(a[1]))),
         S::Ftruncate64 => r(file::ftruncate(c, fd(a[0]), dual(a[1], a[2]))),
