@@ -13,7 +13,7 @@ use crate::backend::intel_hvf_context::{
     Capabilities, Cpuid, Identity, Profile, Register, optional_field, policy_fields,
     vmcs_candidates,
 };
-use crate::backend::intel_hvf_xsave::{Component, Layout, MAX_IMAGE};
+use crate::backend::intel_hvf_xsave::{Component, DEFAULT_MXCSR_MASK, Layout, MAX_IMAGE};
 use crate::error::{Error, Result};
 use std::arch::x86_64::__cpuid_count;
 use std::ffi::c_void;
@@ -64,6 +64,17 @@ pub(super) fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
     [value.eax, value.ebx, value.ecx, value.edx]
 }
 
+fn host_mxcsr_mask() -> u32 {
+    #[repr(align(16))]
+    struct Legacy([u8; 512]);
+    let mut legacy = Legacy([0; 512]);
+    // SAFETY: Intel macOS runs with FXSAVE enabled. Its 512-byte output
+    // is 16-byte aligned. FXSAVE does not change the caller's FP state.
+    unsafe { std::arch::x86_64::_fxsave64(legacy.0.as_mut_ptr()) };
+    let mask = u32::from_le_bytes(legacy.0[28..32].try_into().unwrap());
+    if mask == 0 { DEFAULT_MXCSR_MASK } else { mask }
+}
+
 pub(super) fn discover(id: hv_vcpuid_t) -> Result<Layout> {
     let state = cpuid(0x0d, 0);
     let mask = u64::from(state[0]) | (u64::from(state[3]) << 32);
@@ -89,13 +100,18 @@ pub(super) fn discover(id: hv_vcpuid_t) -> Result<Layout> {
         mask,
         size: state[2],
         components,
-        mxcsr_mask: 0xffbf,
+        mxcsr_mask: DEFAULT_MXCSR_MASK,
     };
     layout.validate()?;
     let bytes = read_unchecked(id, layout.size as usize)?;
     let reported = u32::from_le_bytes(bytes[28..32].try_into().unwrap());
-    // Intel SDM FXSAVE: zero MXCSR_MASK uses the architectural fallback mask.
-    layout.mxcsr_mask = if reported == 0 { 0xffbf } else { reported };
+    // An SDK XSAVE image can omit MXCSR_MASK even when the CPU supports DAZ.
+    // Apply the architectural default only if host FXSAVE also reports zero.
+    layout.mxcsr_mask = if reported == 0 {
+        host_mxcsr_mask()
+    } else {
+        reported
+    };
     layout.validate_image(&bytes)?;
     Ok(layout)
 }

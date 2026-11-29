@@ -2,7 +2,7 @@
 use super::intel_hvf_io::{mmio, port_io};
 use super::intel_hvf_projection::{self as projection, Read};
 use super::intel_hvf_registers::{hv_vmx_vmcs_field_t as V, hv_x86_reg_t as R};
-use super::intel_hvf_xsave::{Layout, MAX_IMAGE};
+use super::intel_hvf_xsave::{DEFAULT_MXCSR_MASK, Layout, MAX_IMAGE};
 use crate::error::{Error, Result};
 use crate::vm::snapshot::EmulatorState;
 use crate::vm::vcpu::{CpuState, VcpuExit, X86_64CpuState};
@@ -124,6 +124,26 @@ impl Profile {
         self.controls.iter().any(|register| {
             register.id == V::VMCS_CTRL_PIN_BASED as u32 && register.value & VIRTUAL_NMIS != 0
         })
+    }
+
+    fn accepts_mxcsr_mask(&self, saved: u32) -> bool {
+        let available = self.xsave.mxcsr_mask;
+        saved == available || (saved == DEFAULT_MXCSR_MASK && available == 0xffff)
+    }
+
+    fn accepts_saved_profile(&self, saved: &Self) -> bool {
+        if self.xsave.mxcsr_mask == saved.xsave.mxcsr_mask {
+            return self == saved;
+        }
+        if !self.accepts_mxcsr_mask(saved.xsave.mxcsr_mask) {
+            return false;
+        }
+        // Older producers used the architectural default when the SDK image
+        // reported zero, even when the CPU implemented DAZ. Match every other
+        // field and allow that conservative mask on a DAZ-capable target.
+        let mut compatible = self.clone();
+        compatible.xsave.mxcsr_mask = saved.xsave.mxcsr_mask;
+        &compatible == saved
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -559,7 +579,7 @@ impl Context {
         }
         if let Some((vex, mask)) = self.mmio_input.captured_mxcsr()
             && (!self.mmio_debug_complete
-                || mask != self.profile.xsave.mxcsr_mask
+                || !self.profile.accepts_mxcsr_mask(mask)
                 || !mmio::mxcsr_enabled(
                     vex,
                     cr0,
@@ -878,7 +898,7 @@ impl Context {
             return Err(invalid("CPU kind differs from native Intel producer"));
         };
         if self.id != id
-            || &self.profile != profile
+            || !profile.accepts_saved_profile(&self.profile)
             || encode_projection(public, emulator)?
                 != encode_projection(&self.public, &self.emulator)?
         {
@@ -907,7 +927,7 @@ impl Context {
             .find(|register| register.id == id)
             .ok_or_else(|| invalid("target NMI pin policy is absent"))?;
         pin.value &= !VIRTUAL_NMIS;
-        if prior != self.profile {
+        if !prior.accepts_saved_profile(&self.profile) {
             return Ok(());
         }
         if self.vmcs(V::VMCS_GUEST_INTERRUPTIBILITY_STATE as u32)? & BLOCKING_BY_NMI != 0 {
@@ -919,7 +939,7 @@ impl Context {
             .find(|register| register.id == id)
             .ok_or_else(|| invalid("legacy NMI pin policy is absent"))?;
         pin.value |= VIRTUAL_NMIS;
-        self.profile = destination.clone();
+        self.profile.controls = destination.controls.clone();
         Ok(())
     }
     pub fn encode(&self) -> Result<Vec<u8>> {

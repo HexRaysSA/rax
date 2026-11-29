@@ -130,6 +130,7 @@ struct Sdk {
     fault: Option<Fault>,
     next_fault: Option<Fault>,
     failure_clock_advance: u64,
+    initial_mxcsr_mask: u32,
     timer_visible: bool,
     initial_timer: bool,
     client_timer_control: bool,
@@ -158,6 +159,7 @@ impl Sdk {
             fault: None,
             next_fault: None,
             failure_clock_advance: 0,
+            initial_mxcsr_mask: 0xffff,
             timer_visible: true,
             initial_timer: false,
             client_timer_control: true,
@@ -246,6 +248,7 @@ pub unsafe extern "C" fn hv_vcpu_create(output: *mut u32, _: u64) -> i32 {
     sdk.next_id += 1;
     let timer_visible = sdk.timer_visible;
     let initial_timer = sdk.initial_timer;
+    let initial_mxcsr_mask = sdk.initial_mxcsr_mask;
     sdk.cpus.insert(
         id,
         Cpu {
@@ -262,7 +265,7 @@ pub unsafe extern "C" fn hv_vcpu_create(output: *mut u32, _: u64) -> i32 {
                 .collect(),
             native_msrs: BTreeSet::new(),
             exits: VecDeque::new(),
-            fpstate: initial_fpstate(),
+            fpstate: initial_fpstate(initial_mxcsr_mask),
             tsc_offset: 0,
             deadlines: Vec::new(),
             raw_entries: 0,
@@ -590,14 +593,14 @@ fn model_event_slot_after_exit(cpu: &mut Cpu, reason: u32) {
     }
 }
 
-fn initial_fpstate() -> Vec<u8> {
+fn initial_fpstate(mxcsr_mask: u32) -> Vec<u8> {
     // The model follows the executing host's CPUID layout used by production.
     // SAFETY: CPUID has no memory preconditions on this Intel test target.
     let size = unsafe { std::arch::x86_64::__cpuid_count(0x0d, 0).ecx } as usize;
     let mut image = vec![0; size.max(576)];
     image[0..2].copy_from_slice(&0x037fu16.to_le_bytes());
     image[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
-    image[28..32].copy_from_slice(&0xffffu32.to_le_bytes());
+    image[28..32].copy_from_slice(&mxcsr_mask.to_le_bytes());
     image[512..520].copy_from_slice(&3u64.to_le_bytes());
     image
 }

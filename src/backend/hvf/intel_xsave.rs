@@ -7,6 +7,7 @@ use crate::vm::vcpu::Registers;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_IMAGE: usize = 1024 * 1024;
+pub(crate) const DEFAULT_MXCSR_MASK: u32 = 0xffbf;
 const HEADER_END: usize = 576;
 const COMPACTED: u64 = 1 << 63;
 const XMM_START: usize = 160;

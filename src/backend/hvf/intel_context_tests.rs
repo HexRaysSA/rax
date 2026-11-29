@@ -855,11 +855,34 @@ fn pending_mxcsr_load_requires_matching_native_controls_and_mask() {
         assert_eq!(decoded.encode().unwrap(), encoded);
         assert_eq!(decoded.mmio_input.captured_mxcsr(), Some((vex, mask)));
 
+        let public = CpuState::X86_64(decoded.public.clone());
+        let mut wider = decoded.profile.clone();
+        wider.xsave.mxcsr_mask |= 1 << 6;
+        decoded
+            .admit(0, &wider, &public, &decoded.emulator)
+            .unwrap();
+        let mut recaptured = decoded.clone();
+        recaptured.profile = wider;
+        let recaptured = Context::decode(&recaptured.encode().unwrap()).unwrap();
+        assert_eq!(recaptured.mmio_input.captured_mxcsr(), Some((vex, mask)));
+        assert!(
+            recaptured
+                .admit(0, &decoded.profile, &public, &decoded.emulator)
+                .is_err()
+        );
+        let mut different = recaptured.profile.clone();
+        different.host[0].words[0] ^= 1;
+        assert!(
+            decoded
+                .admit(0, &different, &public, &decoded.emulator)
+                .is_err()
+        );
+
         let mut invalid = saved.clone();
         invalid.mmio_debug_complete = false;
         assert!(invalid.validate().is_err());
         invalid = saved.clone();
-        invalid.profile.xsave.mxcsr_mask ^= 1 << 6;
+        invalid.profile.xsave.mxcsr_mask ^= 1;
         assert!(invalid.validate().is_err());
         invalid = saved.clone();
         for field in &mut invalid.vmcs {

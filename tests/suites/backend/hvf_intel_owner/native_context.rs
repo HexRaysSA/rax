@@ -805,6 +805,61 @@ fn native_emulator_projection_round_trips_x87_mxcsr_kernel_gs_and_auxiliary_stat
 }
 
 #[test]
+fn sdk_without_mxcsr_mask_preserves_architecturally_supported_daz() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (vm, memory) = fixture();
+    SDK.lock().unwrap().initial_mxcsr_mask = 0xffbf;
+    let mut cpu = vm
+        .create_vcpu(0, Arc::new(memory.memory().clone()))
+        .unwrap();
+    let (legacy, legacy_context) = capture(vm.as_ref(), cpu.as_ref());
+    let mut unsupported = legacy.emulator.clone();
+    unsupported.mxcsr |= 1 << 6;
+    assert!(cpu.set_emulator_state(&unsupported).is_err());
+    drop(cpu);
+    drop(vm);
+
+    let (vm, memory) = fixture();
+    SDK.lock().unwrap().initial_mxcsr_mask = 0;
+    let mut cpu = vm
+        .create_vcpu(0, Arc::new(memory.memory().clone()))
+        .unwrap();
+    cpu.restore_checkpoint_context(&legacy.state, &legacy.emulator, legacy_context.as_ref())
+        .unwrap();
+    assert_eq!(
+        cpu.get_emulator_state().unwrap().mxcsr,
+        legacy.emulator.mxcsr
+    );
+
+    #[repr(align(16))]
+    struct Fxsave([u8; 512]);
+    let mut fxsave = Fxsave([0; 512]);
+    // SAFETY: x86-64 FXSAVE saves into this aligned, writable 512-byte area.
+    unsafe { std::arch::x86_64::_fxsave64(fxsave.0.as_mut_ptr()) };
+    let mask = u32::from_le_bytes(fxsave.0[28..32].try_into().unwrap());
+    if mask & (1 << 6) != 0 {
+        let daz = legacy.emulator.mxcsr | (1 << 6);
+        SDK.lock().unwrap().cpus.get_mut(&0).unwrap().fpstate[24..28]
+            .copy_from_slice(&daz.to_le_bytes());
+        let (saved, context) = capture(vm.as_ref(), cpu.as_ref());
+        assert_eq!(saved.emulator.mxcsr, daz);
+        drop(cpu);
+        drop(vm);
+
+        let (vm, memory) = fixture();
+        SDK.lock().unwrap().initial_mxcsr_mask = 0;
+        let mut cpu = vm
+            .create_vcpu(0, Arc::new(memory.memory().clone()))
+            .unwrap();
+        cpu.restore_checkpoint_context(&saved.state, &saved.emulator, context.as_ref())
+            .unwrap();
+        assert_eq!(cpu.get_emulator_state().unwrap().mxcsr, daz);
+    }
+}
+
+#[test]
 fn raw_native_import_rolls_back_every_partial_sdk_setter_and_full_fp_image() {
     let _serial = SERIAL
         .lock()

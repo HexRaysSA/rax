@@ -2620,3 +2620,23 @@ conversion cases without a guest SIMD fault on both tested CPU models, so
 those runs supply no unmasked-fault evidence. The `packed-i32` hosted profile
 compares fresh and reconstructed-owner MMIO against the same native guest RAM
 operation. Bare-metal Intel qualification and EVEX MMIO remain open.
+
+#### Native MXCSR mask discovery
+
+The first hosted run passed the two round-to-nearest SSE2 cases. It stopped
+while reading CPU state after guest RAM execution with DAZ enabled. The
+guest had accepted DAZ, but RAX enforced an MXCSR mask that excluded bit 6.
+The SDK model reproduces that error when its initial image provides no mask
+and RAX falls back directly to `0xffbf`.
+[Hosted Intel run 46301100486](https://github.com/HexRaysSA/rax/actions/runs/46301100486)
+
+The native owner now checks host FXSAVE when the SDK image leaves
+`MXCSR_MASK` zero. An explicit SDK mask still governs admission. When
+both sources return zero, the fallback remains `0xffbf`. FXSAVE reads a
+512 B area and leaves the host FP state intact.
+[Intel SDM Vol. 2B, FXSAVE](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+
+An otherwise identical destination with mask `0xffff` accepts a previously
+saved `0xffbf` record. A load of MXCSR already waiting for its device reply
+keeps the issuing owner's recorded mask across repeated checkpoints. The
+portable record rejects the reverse change and other producer differences.
