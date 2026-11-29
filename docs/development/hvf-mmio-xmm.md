@@ -2452,3 +2452,18 @@ thirteen direct and thirteen fresh-owner device reads.
 
 Intel specifies the encodings and operand widths in Vol. 2C.
 [Intel SDM, VBROADCAST and VPBROADCAST](https://cdrdv2-public.intel.com/850976/326018-087-sdm-vol-2c.pdf)
+
+#### Hosted Intel broadcast qualification
+
+The signed x86-64 consumer built from `c34b55ed3aed9dee83e4818d70933862fbb6b906`
+passed all 26 cases on hosted Intel macOS with nested HVF. For each of the 13
+memory forms, the direct and reconstructed-owner runs exposed a pending
+read of the specified width and completed it once. All 26 fingerprints matched the
+independent Rosetta RAM reference. The native consumer also checked all
+four destination chunks, flags, and the retirement boundary. Bare-metal
+Intel macOS validation remains open.
+[Hosted Intel run 46258272952](https://github.com/HexRaysSA/rax/actions/runs/46258272952)
+
+Verification matched both archive digests, the prepared executable hash,
+the strict Mach-O signature, and the hypervisor entitlement. Source hashes
+matched 5,018 engine inputs and 38 consumer inputs read from Git.

@@ -4672,7 +4672,8 @@
         "docs/development/hvf-mmio-cmpxchg8b/native-cmpxchg8b-verified.json",
         "docs/development/hvf-mmio-exit-address/native-coherence-verified.json",
         "docs/development/hvf-interrupt-window/native-entry-irq-verified.json",
-        "docs/development/hvf-interrupt-window/native-irq-window-verified.json"
+        "docs/development/hvf-interrupt-window/native-irq-window-verified.json",
+        "docs/development/hvf-mmio-xmm.md#hosted-intel-broadcast-qualification"
       ],
       "remaining_validation": [
         "Full RMW/atomic/string/vector/segment/APX-only MMIO and string/REP port I/O profiles",
