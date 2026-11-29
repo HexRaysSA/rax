@@ -216,7 +216,10 @@ fn read_into(
 /// `-ERESTARTSYS` when there are none.
 fn write_bytes(c: &mut Ctx<'_>, file: &OpenFile, data: &[u8], pos: Option<u64>) -> SysResult {
     let guest_pipe = matches!(file.object, FileObject::GuestPipe(_));
-    let guest_socket = matches!(file.object, FileObject::GuestSocket(_));
+    let socket = match &file.object {
+        FileObject::GuestSocket(end) => Some(end),
+        _ => None,
+    };
     let waits =
         pos.is_none() && may_block(file) && matches!(file.ftype, FileType::Fifo | FileType::Socket);
     let mut done = match c.resume.take() {
@@ -247,7 +250,10 @@ fn write_bytes(c: &mut Ctx<'_>, file: &OpenFile, data: &[u8], pos: Option<u64>) 
         let chunk = &data[done..end];
         let n = match pos {
             Some(p) => file.write_at(chunk, p + done as u64),
-            None => file.write(chunk),
+            None => match socket {
+                Some(end) => end.write_from(chunk, super::local_socket::sender(c, None)),
+                None => file.write(chunk),
+            },
         };
         let n = match n {
             Ok(n) => n,
@@ -262,7 +268,7 @@ fn write_bytes(c: &mut Ctx<'_>, file: &OpenFile, data: &[u8], pos: Option<u64>) 
                 continue;
             }
             // The room another writer took: wait for more.
-            Err(Errno(EAGAIN)) if waits && (guest_pipe || guest_socket) => {
+            Err(Errno(EAGAIN)) if waits && (guest_pipe || socket.is_some()) => {
                 if (c.nowait || c.signal_pending()) && done > 0 {
                     return Ok(done as u64);
                 }
@@ -273,7 +279,7 @@ fn write_bytes(c: &mut Ctx<'_>, file: &OpenFile, data: &[u8], pos: Option<u64>) 
                 c.send_sigpipe();
                 return Ok(done as u64);
             }
-            Err(e) if done > 0 && (e.0 != EPIPE || guest_socket) => return Ok(done as u64),
+            Err(e) if done > 0 && (e.0 != EPIPE || socket.is_some()) => return Ok(done as u64),
             Err(e) => return Err(e),
         };
         done += n;
@@ -433,7 +439,7 @@ pub fn read(c: &mut Ctx<'_>, fd: i32, buf: u64, count: u64) -> SysResult {
     }
     if let Some(end) = super::local_socket::packet_endpoint(&file) {
         return super::local_socket::receive_packet(c, &file, end, &[(buf, count)], 0)
-            .map(|(len, _)| len);
+            .map(|packet| packet.len);
     }
     let n = read_into(c, &file, buf, count, None)?;
     super::notify::access(&file, n, false);
@@ -451,7 +457,13 @@ pub fn write(c: &mut Ctx<'_>, fd: i32, buf: u64, count: u64) -> SysResult {
         return super::net::io::write(c, &file, &[(buf, count.min(MAX_RW_COUNT))]);
     }
     if let Some(end) = super::local_socket::packet_endpoint(&file) {
-        return super::local_socket::send_packet(c, &file, end, &[(buf, count.min(MAX_RW_COUNT))]);
+        return super::local_socket::send_packet(
+            c,
+            &file,
+            end,
+            &[(buf, count.min(MAX_RW_COUNT))],
+            None,
+        );
     }
     if count == 0 && file.device().is_none() {
         return if file.writable() {
@@ -560,7 +572,8 @@ pub(super) fn readv_file(
         if pos.is_some() {
             return Err(Errno(ESPIPE));
         }
-        return super::local_socket::receive_packet(c, file, end, iovecs, 0).map(|(len, _)| len);
+        return super::local_socket::receive_packet(c, file, end, iovecs, 0)
+            .map(|packet| packet.len);
     }
     let mut room = iovec_room(c, iovecs);
     let want = total.min(MAX_RW_COUNT);
@@ -623,7 +636,7 @@ pub(super) fn writev_file(
         if vecs.iter().all(|&(_, len)| len == 0) {
             return Ok(0);
         }
-        return super::local_socket::send_packet(c, file, end, vecs);
+        return super::local_socket::send_packet(c, file, end, vecs, None);
     }
     // The bytes before the first fault, up to MAX_RW_COUNT.
     let total = vecs.iter().map(|&(_, l)| l).sum::<u64>().min(MAX_RW_COUNT);

@@ -167,6 +167,21 @@ pub enum Resume {
     },
     /// A socket call's progress.
     Socket(SockWait),
+    /// A private sendmsg retains the validated copy of its ancillary data.
+    LocalSocketWrite {
+        /// Bytes copied so far for a stream.
+        done: u64,
+        /// Credentials explicitly attached by the sender.
+        credentials: Option<super::socket_control::Credentials>,
+    },
+    /// A private MSG_WAITALL read preserves the identity of the bytes
+    /// it has already copied, even if another process writes during the wait.
+    LocalSocketRead {
+        /// Bytes copied so far.
+        done: u64,
+        /// Credentials of the first byte, when requested.
+        credentials: Option<super::socket_control::Credentials>,
+    },
     /// `rt_sigtimedwait`: its deadline and the mask it replaced
     /// (`real_blocked`).
     SigWait {

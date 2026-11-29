@@ -146,12 +146,43 @@ fn private_message_headers_use_the_guest_abi() {
         .concat();
         h.proc.state.space.write_raw(iov, &v).unwrap();
         h.proc.state.space.write_raw(msg, &header).unwrap();
-        // Ancillary data must never go through the hosted socket handlers.
+        // A malformed record is rejected before any data is enqueued.
+        assert_eq!(h.err(Sysno::Sendmsg, &[3, msg, 0]), EINVAL);
+        let make_control = |kind: u32, data: &[u8]| {
+            let mut bytes = [0x71; 32];
+            let hdr = word + 8;
+            let len = hdr + data.len();
+            bytes[..word].copy_from_slice(&(len as u64).to_le_bytes()[..word]);
+            bytes[word..word + 4].copy_from_slice(&1u32.to_le_bytes());
+            bytes[word + 4..hdr].copy_from_slice(&kind.to_le_bytes());
+            bytes[hdr..len].copy_from_slice(data);
+            (bytes, len.div_ceil(word) * word)
+        };
+        let (rights, rights_len) = make_control(1, &3u32.to_le_bytes());
+        header[controllen_at..controllen_at + word]
+            .copy_from_slice(&(rights_len as u64).to_le_bytes()[..word]);
+        h.proc.state.space.write_raw(msg, &header).unwrap();
+        h.proc.state.space.write_raw(control, &rights).unwrap();
         assert_eq!(h.err(Sysno::Sendmsg, &[3, msg, 0]), EOPNOTSUPP);
 
-        header[controllen_at..controllen_at + word].fill(0);
+        let (uid, _, gid, _) = h.proc.state.creds;
+        let credentials = [h.proc.state.pid as u32, uid, gid]
+            .map(u32::to_le_bytes)
+            .concat();
+        let (outgoing, outgoing_len) = make_control(2, &credentials);
+        header[controllen_at..controllen_at + word]
+            .copy_from_slice(&(outgoing_len as u64).to_le_bytes()[..word]);
         h.proc.state.space.write_raw(msg, &header).unwrap();
+        h.proc.state.space.write_raw(control, &outgoing).unwrap();
         assert_eq!(h.ok(Sysno::Sendmsg, &[3, msg, 0]), 3);
+        let enabled = sv + 0x120;
+        h.proc
+            .state
+            .space
+            .write_raw(enabled, &1u32.to_le_bytes())
+            .unwrap();
+        assert_eq!(h.ok(Sysno::Setsockopt, &[4, 1, 16, enabled, 4]), 0);
+        h.proc.state.space.write_raw(control, &[0x71; 32]).unwrap();
 
         let v = [
             output.to_le_bytes()[..word].to_vec(),
@@ -162,11 +193,12 @@ fn private_message_headers_use_the_guest_abi() {
         header[controllen_at..controllen_at + word].copy_from_slice(&32u64.to_le_bytes()[..word]);
         h.proc.state.space.write_raw(msg, &header).unwrap();
         if abi == LinuxAbi::I386 {
+            let args_at = sv + 0x130;
             let args = [4u32, msg as u32, 0x4000_0020]
                 .map(u32::to_le_bytes)
                 .concat();
-            h.proc.state.space.write_raw(control, &args).unwrap();
-            assert_eq!(h.ok(Sysno::Socketcall, &[17, control]), 3);
+            h.proc.state.space.write_raw(args_at, &args).unwrap();
+            assert_eq!(h.ok(Sysno::Socketcall, &[17, args_at]), 3);
         } else {
             assert_eq!(h.ok(Sysno::Recvmsg, &[4, msg, 0x4000_0020]), 3);
         }
@@ -176,8 +208,11 @@ fn private_message_headers_use_the_guest_abi() {
         h.proc.state.space.read(msg, &mut header).unwrap();
         assert_eq!(
             &header[controllen_at..controllen_at + word],
-            &0u64.to_le_bytes()[..word]
+            &(outgoing_len as u64).to_le_bytes()[..word]
         );
+        let mut returned = [0; 32];
+        h.proc.state.space.read(control, &mut returned).unwrap();
+        assert_eq!(returned, outgoing);
         assert_eq!(
             &header[flags_at..flags_at + 4],
             &0x4000_0020u32.to_le_bytes()

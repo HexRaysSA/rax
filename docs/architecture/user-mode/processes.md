@@ -140,9 +140,8 @@ the CPU less the fair server's 5%.
 Closed Linux processes can create unnamed `AF_UNIX` socket pairs with
 `SOCK_STREAM`, `SOCK_DGRAM`, or `SOCK_SEQPACKET`. The endpoints share bounded
 guest storage across descriptor duplication and fork. Shutdown, peer closure,
-and queued data participate in guest poll, select, and epoll readiness. Local
-and peer names contain only `AF_UNIX`, and peer credentials come from pair
-creation in the guest.
+and queued data participate in guest poll, select, and epoll readiness.
+`SO_PEERCRED` reports the credentials that were effective at pair creation.
 
 Datagram and sequenced-packet writes enqueue whole records. A short receive
 discards the rest of that record, `MSG_PEEK` leaves it queued, and `MSG_TRUNC`
@@ -150,8 +149,16 @@ returns its original length. An empty record is readable even when `FIONREAD`
 returns zero. Linux `sendmsg` and `recvmsg` also transfer ordinary data on
 these pairs through native and compat message headers. A stream message can
 span successive socket-buffer fills while a blocking sender or receiver
-waits. Addressed Unix sockets and ancillary messages are outside this closed
-socket interface.
+waits.
+
+Enabling `SO_PASSCRED` on either endpoint captures credentials at send time.
+The receiving endpoint reports them as `SCM_CREDENTIALS` when its own option
+is enabled. A stream read with this option stops at the first credential
+change, including after a blocking wait. Explicit `SCM_CREDENTIALS` are
+validated within the guest process namespace. Packet senders with
+`SO_PASSCRED` get an abstract address from the private namespace on first
+send. Addressed socket creation, descriptor passing, and other ancillary
+messages remain outside this closed socket interface.
 
 ## Restartable sequences
 

@@ -18,6 +18,7 @@ const PROCESS_SLOTS: usize = DEFAULT_SLOTS * 1024;
 pub(super) struct PipePool {
     reserved: AtomicUsize,
     next_inode: AtomicU64,
+    pub(super) socket_names: Mutex<super::socket::Names>,
 }
 
 impl PipePool {

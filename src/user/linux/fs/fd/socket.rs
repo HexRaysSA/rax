@@ -1,17 +1,21 @@
 //! The endpoints of a closed guest's unnamed Unix socket pair.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 
+use super::super::super::socket_control::Credentials;
 use super::super::super::syscall::ready::{Polled, ev};
 use super::{
-    EAGAIN, ECONNREFUSED, ECONNRESET, EMSGSIZE, ENFILE, ENOTCONN, EPIPE, Errno, FileObject,
-    FileType, O_RDWR, OpenFile, pipe,
+    EADDRINUSE, EAGAIN, ECONNREFUSED, ECONNRESET, EMSGSIZE, ENFILE, ENOTCONN, EPIPE, Errno,
+    FileObject, FileType, O_RDWR, OpenFile, pipe,
 };
 
 const PAGE: usize = 4096;
-/// Account for the power-of-two allocation for a full VecDeque.
-const RESERVED_SLOTS: usize = 64;
+// Space for the power-of-two allocations of a stream's bytes and identity
+// spans. Coalescing adjacent spans avoids metadata for every scalar write.
+const MAX_SPANS: usize = 1024;
+const STREAM_SLOTS: usize = 64 + (MAX_SPANS * size_of::<Span>()).div_ceil(PAGE);
+const PACKET_SLOTS: usize = 64;
 pub(crate) const BUFFER_SIZE: usize = 52 * PAGE;
 /// Linux's Unix datagram send limit is SO_SNDBUF minus 32 bytes.
 pub(crate) const MAX_PACKET_SIZE: usize = BUFFER_SIZE - 32;
@@ -30,9 +34,118 @@ pub(crate) enum SocketKind {
     Seqpacket = 5,
 }
 
+pub(crate) const UNIX_FAMILY: [u8; 2] = 1u16.to_le_bytes();
+
+/// The five hexadecimal digits of an automatically bound abstract name.
+pub(crate) type LocalName = [u8; 8];
+
+#[derive(Debug, Default)]
+pub(super) struct Names {
+    next: u32,
+    used: HashSet<LocalName>,
+}
+
+impl Names {
+    fn reserve(&mut self) -> Result<LocalName, Errno> {
+        const COUNT: u32 = 1 << 20;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for _ in 0..COUNT {
+            let number = self.next;
+            self.next = (self.next + 1) % COUNT;
+            let mut name = [0; 8];
+            name[..2].copy_from_slice(&UNIX_FAMILY);
+            for (digit, byte) in name[3..].iter_mut().rev().enumerate() {
+                *byte = HEX[((number >> (4 * digit)) & 0xf) as usize];
+            }
+            if self.used.insert(name) {
+                return Ok(name);
+            }
+        }
+        Err(Errno(EADDRINUSE))
+    }
+
+    fn release(&mut self, name: LocalName) {
+        self.used.remove(&name);
+    }
+}
+
+#[derive(Debug)]
+struct Span {
+    len: usize,
+    credentials: Option<Credentials>,
+}
+
+#[derive(Debug, Default)]
+struct Stream {
+    bytes: VecDeque<u8>,
+    spans: VecDeque<Span>,
+}
+
+impl Stream {
+    fn discard(&mut self, len: usize) {
+        self.bytes.drain(..len);
+        let mut remaining = len;
+        while remaining > 0 {
+            let front = self.spans.front_mut().unwrap();
+            if remaining < front.len {
+                front.len -= remaining;
+                break;
+            }
+            remaining -= front.len;
+            self.spans.pop_front();
+        }
+    }
+
+    fn append(&mut self, data: &[u8], credentials: Option<Credentials>) -> usize {
+        let len = data.len().min(BUFFER_SIZE - self.bytes.len());
+        if len == 0 {
+            return 0;
+        }
+        if let Some(last) = self.spans.back_mut()
+            && last.credentials == credentials
+        {
+            last.len += len;
+        } else if self.spans.len() == MAX_SPANS {
+            return 0;
+        } else {
+            self.spans.push_back(Span { len, credentials });
+        }
+        self.bytes.extend(&data[..len]);
+        len
+    }
+}
+
+#[derive(Debug)]
+struct Packet {
+    bytes: Vec<u8>,
+    credentials: Option<Credentials>,
+}
+
+pub(crate) struct ReceivedPacket {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) full: usize,
+    pub(crate) credentials: Option<Credentials>,
+    pub(crate) name: Option<LocalName>,
+}
+
+/// Credentials offered with a send. The implicit identity is captured only
+/// when one of the endpoints has SO_PASSCRED enabled at enqueue time.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sender {
+    pub(crate) implicit: Option<Credentials>,
+    pub(crate) explicit: Option<Credentials>,
+}
+
+impl Sender {
+    fn capture(self, passcred: bool) -> Option<Credentials> {
+        self.explicit
+            .or(if passcred { self.implicit } else { None })
+    }
+}
+
 #[derive(Debug, Default)]
 struct Packets {
-    messages: VecDeque<Vec<u8>>,
+    messages: VecDeque<Packet>,
     bytes: usize,
 }
 
@@ -44,7 +157,9 @@ impl Packets {
 
 #[derive(Debug, Default)]
 struct End {
-    incoming: VecDeque<u8>,
+    incoming: Stream,
+    passcred: bool,
+    name: Option<LocalName>,
     packets: Packets,
     closed: bool,
     disconnected: bool,
@@ -72,11 +187,17 @@ struct Pair {
     state: Mutex<State>,
     pool: Arc<pipe::PipePool>,
     kind: SocketKind,
+    slots: usize,
 }
 
 impl Drop for Pair {
     fn drop(&mut self) {
-        self.pool.release(2 * RESERVED_SLOTS);
+        let state = self.state.get_mut().unwrap();
+        let mut names = self.pool.socket_names.lock().unwrap();
+        for name in state.ends.iter().filter_map(|end| end.name) {
+            names.release(name);
+        }
+        self.pool.release(2 * self.slots);
     }
 }
 
@@ -120,13 +241,19 @@ pub(super) fn pair(
     kind: SocketKind,
     credentials: (i32, u32, u32),
 ) -> Result<[Arc<OpenFile>; 2], Errno> {
-    if !pool.reserve(2 * RESERVED_SLOTS) {
+    let slots = if kind == SocketKind::Stream {
+        STREAM_SLOTS
+    } else {
+        PACKET_SLOTS
+    };
+    if !pool.reserve(2 * slots) {
         return Err(Errno(ENFILE));
     }
     let pair = Arc::new(Pair {
         state: Mutex::new(State::default()),
         pool: pool.clone(),
         kind,
+        slots,
     });
     let files = [0, 1].map(|side| {
         let inode = pool.allocate_inode();
@@ -155,23 +282,42 @@ impl GuestSocket {
         self.pair.kind
     }
 
-    pub(crate) fn connected(&self) -> bool {
-        !self.pair.state.lock().unwrap().ends[self.side].disconnected
+    pub(crate) fn name(&self, peer: bool) -> Result<Option<LocalName>, Errno> {
+        let state = self.pair.state.lock().unwrap();
+        if peer && state.ends[self.side].disconnected {
+            return Err(Errno(ENOTCONN));
+        }
+        Ok(state.ends[self.side ^ usize::from(peer)].name)
+    }
+
+    pub(crate) fn passcred(&self) -> bool {
+        self.pair.state.lock().unwrap().ends[self.side].passcred
+    }
+
+    pub(crate) fn set_passcred(&self, enabled: bool) {
+        self.pair.state.lock().unwrap().ends[self.side].passcred = enabled;
     }
 
     pub(crate) fn read(&self, buf: &mut [u8], peek: bool) -> Result<usize, Errno> {
         if self.kind() != SocketKind::Stream {
-            let (packet, _) = self.receive_packet(buf.len(), peek, false)?;
-            buf[..packet.len()].copy_from_slice(&packet);
-            return Ok(packet.len());
+            let packet = self.receive_packet(buf.len(), peek, false)?;
+            buf[..packet.bytes.len()].copy_from_slice(&packet.bytes);
+            return Ok(packet.bytes.len());
         }
+        self.read_stream(buf, peek, None).map(|(len, _)| len)
+    }
+
+    /// A passcred stream read can combine successive writes from the same
+    /// sender. A resumed MSG_WAITALL read keeps the sender it already read.
+    pub(crate) fn read_stream(
+        &self,
+        buf: &mut [u8],
+        peek: bool,
+        previous: Option<Credentials>,
+    ) -> Result<(usize, Option<Credentials>), Errno> {
         let mut state = self.pair.state.lock().unwrap();
         let end = &mut state.ends[self.side];
-        let len = buf.len().min(end.incoming.len());
-        if len == 0 {
-            if buf.is_empty() {
-                return Ok(0);
-            }
+        if end.incoming.bytes.is_empty() {
             if end.reset {
                 if !peek {
                     end.reset = false;
@@ -179,36 +325,54 @@ impl GuestSocket {
                 return Err(Errno(ECONNRESET));
             }
             return if end.shut & READ != 0 {
-                Ok(0)
+                Ok((0, end.passcred.then_some(Credentials::EOF)))
             } else {
                 Err(Errno(EAGAIN))
             };
         }
-        for (dst, src) in buf[..len].iter_mut().zip(end.incoming.iter()) {
+        let mut len = buf.len().min(end.incoming.bytes.len());
+        let credentials = if end.passcred || previous.is_some() {
+            let span = end.incoming.spans.front().unwrap();
+            len = len.min(span.len);
+            let credentials = span.credentials.unwrap_or(Credentials::UNKNOWN);
+            if previous.is_some_and(|saved| saved != credentials) {
+                return Ok((0, previous));
+            }
+            Some(credentials)
+        } else {
+            None
+        };
+        for (dst, src) in buf[..len].iter_mut().zip(&end.incoming.bytes) {
             *dst = *src;
         }
-        if !peek {
-            end.incoming.drain(..len);
+        if !peek && len > 0 {
+            end.incoming.discard(len);
             let sender = state.changed(1 - self.side);
             drop(state);
             wake(sender, ev::OUT | ev::WRNORM | ev::WRBAND);
         }
-        Ok(len)
+        Ok((len, credentials))
     }
 
     pub(crate) fn write(&self, data: &[u8]) -> Result<usize, Errno> {
+        self.write_from(data, Sender::default())
+    }
+
+    pub(crate) fn write_from(&self, data: &[u8], source: Sender) -> Result<usize, Errno> {
         if self.kind() != SocketKind::Stream {
             if data.len() > MAX_PACKET_SIZE {
                 return Err(Errno(EMSGSIZE));
             }
-            return self.send_packet(data.to_vec());
+            return self.send_packet(data.to_vec(), source);
         }
         let mut state = self.pair.state.lock().unwrap();
         if state.ends[self.side].shut & WRITE != 0 {
             return Err(Errno(EPIPE));
         }
+        let local_passcred = state.ends[self.side].passcred;
         let peer = &mut state.ends[1 - self.side];
-        let len = data.len().min(BUFFER_SIZE - peer.incoming.len());
+        let credentials = source.capture(local_passcred || peer.passcred);
+        let len = peer.incoming.append(data, credentials);
         if len == 0 {
             return if data.is_empty() {
                 Ok(0)
@@ -216,7 +380,6 @@ impl GuestSocket {
                 Err(Errno(EAGAIN))
             };
         }
-        peer.incoming.extend(&data[..len]);
         let receiver = state.changed(1 - self.side);
         drop(state);
         wake(receiver, ev::IN | ev::RDNORM);
@@ -230,33 +393,52 @@ impl GuestSocket {
         size: usize,
         peek: bool,
         blocking: bool,
-    ) -> Result<(Vec<u8>, usize), Errno> {
+    ) -> Result<ReceivedPacket, Errno> {
         let mut state = self.pair.state.lock().unwrap();
+        let name = state.ends[1 - self.side].name;
         let end = &mut state.ends[self.side];
         if std::mem::take(&mut end.reset) {
             return Err(Errno(ECONNRESET));
         }
         let Some(front) = end.packets.messages.front() else {
             return if end.shut & READ != 0 && (blocking || self.kind() == SocketKind::Seqpacket) {
-                Ok((Vec::new(), 0))
+                Ok(ReceivedPacket {
+                    bytes: Vec::new(),
+                    full: 0,
+                    credentials: None,
+                    name: None,
+                })
             } else {
                 Err(Errno(EAGAIN))
             };
         };
-        let len = front.len();
+        let len = front.bytes.len();
+        let credentials = end
+            .passcred
+            .then(|| front.credentials.unwrap_or(Credentials::UNKNOWN));
         if peek {
-            return Ok((front[..len.min(size)].to_vec(), len));
+            return Ok(ReceivedPacket {
+                bytes: front.bytes[..len.min(size)].to_vec(),
+                full: len,
+                credentials,
+                name,
+            });
         }
         let mut packet = end.packets.messages.pop_front().unwrap();
         end.packets.bytes -= len;
         let sender = state.changed(1 - self.side);
         drop(state);
         wake(sender, ev::OUT | ev::WRNORM | ev::WRBAND);
-        packet.truncate(size);
-        Ok((packet, len))
+        packet.bytes.truncate(size);
+        Ok(ReceivedPacket {
+            bytes: packet.bytes,
+            full: len,
+            credentials,
+            name,
+        })
     }
 
-    pub(crate) fn send_packet(&self, packet: Vec<u8>) -> Result<usize, Errno> {
+    pub(crate) fn send_packet(&self, packet: Vec<u8>, source: Sender) -> Result<usize, Errno> {
         debug_assert!(packet.len() <= MAX_PACKET_SIZE);
         let mut state = self.pair.state.lock().unwrap();
         let peer_side = 1 - self.side;
@@ -279,6 +461,10 @@ impl GuestSocket {
             wake(local, ev::IN | ev::RDNORM);
             return Err(Errno(ECONNREFUSED));
         }
+        let local_passcred = end.passcred;
+        if local_passcred && end.name.is_none() {
+            end.name = Some(self.pair.pool.socket_names.lock().unwrap().reserve()?);
+        }
         let peer = &mut state.ends[peer_side];
         if peer.shut & READ != 0 {
             return Err(Errno(EPIPE));
@@ -287,7 +473,11 @@ impl GuestSocket {
         if peer.packets.used() + len + PACKET_OVERHEAD > PACKET_CAPACITY {
             return Err(Errno(EAGAIN));
         }
-        peer.packets.messages.push_back(packet);
+        let credentials = source.capture(local_passcred || peer.passcred);
+        peer.packets.messages.push_back(Packet {
+            bytes: packet,
+            credentials,
+        });
         peer.packets.bytes += len;
         let receiver = state.changed(peer_side);
         drop(state);
@@ -308,8 +498,12 @@ impl GuestSocket {
         let state = self.pair.state.lock().unwrap();
         let end = &state.ends[self.side];
         match self.kind() {
-            SocketKind::Stream => end.incoming.len(),
-            SocketKind::Datagram => end.packets.messages.front().map_or(0, Vec::len),
+            SocketKind::Stream => end.incoming.bytes.len(),
+            SocketKind::Datagram => end
+                .packets
+                .messages
+                .front()
+                .map_or(0, |packet| packet.bytes.len()),
             SocketKind::Seqpacket => end.packets.bytes,
         }
     }
@@ -335,7 +529,10 @@ impl GuestSocket {
         let end = &state.ends[self.side];
         let peer = &state.ends[1 - self.side];
         let (level, writable) = if self.kind() == SocketKind::Stream {
-            (end.incoming.len(), peer.incoming.len() < BUFFER_SIZE)
+            (
+                end.incoming.bytes.len(),
+                peer.incoming.bytes.len() < BUFFER_SIZE && peer.incoming.spans.len() < MAX_SPANS,
+            )
         } else {
             (
                 end.packets.used(),
@@ -376,8 +573,8 @@ impl Drop for GuestSocket {
     fn drop(&mut self) {
         let mut state = self.pair.state.lock().unwrap();
         let end = &mut state.ends[self.side];
-        let dropped = !end.incoming.is_empty() || !end.packets.messages.is_empty();
-        end.incoming = VecDeque::new();
+        let dropped = !end.incoming.bytes.is_empty() || !end.packets.messages.is_empty();
+        end.incoming = Stream::default();
         end.packets = Packets::default();
         end.shut = BOTH;
         end.closed = true;

@@ -7,11 +7,11 @@ use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::O_NONBLOCK;
 use super::super::fs::fd::{
-    FileObject, GuestSocket, OpenFile, SOCKET_BUFFER_SIZE, SOCKET_MAX_PACKET_SIZE, SocketKind,
-    SocketWait,
+    FileObject, GuestSocket, LocalName, OpenFile, SOCKET_BUFFER_SIZE, SOCKET_MAX_PACKET_SIZE,
+    SocketKind, SocketSender, SocketWait, UNIX_FAMILY,
 };
 use super::super::signal::deliver::restart::ERESTARTSYS;
-use super::super::wait::SockWait;
+use super::super::socket_control::{self, Credentials, Out, SCM_CREDENTIALS, SOL_SOCKET};
 use super::iov::import_iovec;
 use super::{Ctx, Resume, SysResult, Wait, io, msghdr};
 
@@ -19,13 +19,17 @@ const AF_UNIX: i32 = 1;
 const SOCK_NONBLOCK: i32 = 0x800;
 const SOCK_CLOEXEC: i32 = 0x80000;
 const MSG_PEEK: u32 = 2;
+const MSG_CTRUNC: u32 = 8;
 const MSG_TRUNC: u32 = 0x20;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_EOR: u32 = 0x80;
 const MSG_WAITALL: u32 = 0x100;
 const MSG_NOSIGNAL: u32 = 0x4000;
 const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000;
-const SOL_SOCKET: i32 = 1;
+const SO_PASSCRED: i32 = 16;
+/// Bound the per-call allocation for the imported control buffer.
+const OPTMEM_MAX: u64 = 128 * 1024;
+const SCM_RIGHTS: i32 = 1;
 
 /// Dispatch only the operations admitted for closed guests. The host
 /// networking handlers cannot be reached through these entry points.
@@ -37,6 +41,7 @@ pub(super) fn call(c: &mut Ctx<'_>, number: Sysno, a: [u64; 6]) -> Option<SysRes
         S::Shutdown => shutdown(c, fd, a[1] as i32),
         S::Getsockname | S::Getpeername => name(c, fd, a[1], a[2], number == S::Getpeername),
         S::Getsockopt => get_option(c, fd, a[1] as i32, a[2] as i32, a[3], a[4]),
+        S::Setsockopt => set_option(c, fd, a[1] as i32, a[2] as i32, a[3], a[4] as i32),
         S::Sendto => send(c, fd, a),
         S::Recvfrom => recv(c, fd, a),
         S::Sendmsg => sendmsg(c, fd, a[1], a[2] as u32),
@@ -102,13 +107,14 @@ fn shutdown(c: &Ctx<'_>, fd: i32, how: i32) -> SysResult {
 
 fn name(c: &Ctx<'_>, fd: i32, address: u64, size: u64, peer: bool) -> SysResult {
     let file = socket(c, fd)?;
-    if let FileObject::GuestSocket(end) = &file.object
-        && peer
-        && !end.connected()
-    {
-        return Err(Errno(ENOTCONN));
-    }
-    super::write_socket_addr(c, &(AF_UNIX as u16).to_le_bytes(), address, size)?;
+    let FileObject::GuestSocket(end) = &file.object else {
+        unreachable!()
+    };
+    let name = end.name(peer)?;
+    let address_bytes = name
+        .as_ref()
+        .map_or(UNIX_FAMILY.as_slice(), |name| name.as_slice());
+    super::write_socket_addr(c, address_bytes, address, size)?;
     Ok(0)
 }
 
@@ -139,8 +145,9 @@ fn get_option(c: &Ctx<'_>, fd: i32, level: i32, option: i32, val: u64, size: u64
                 3 => end.kind() as i32,             // SO_TYPE
                 4 => end.error(),                   // SO_ERROR
                 7 | 8 => SOCKET_BUFFER_SIZE as i32, // SO_SNDBUF, SO_RCVBUF
-                38 => 0,                            // SO_PROTOCOL
-                39 => AF_UNIX,                      // SO_DOMAIN
+                SO_PASSCRED => i32::from(end.passcred()),
+                38 => 0,       // SO_PROTOCOL
+                39 => AF_UNIX, // SO_DOMAIN
                 _ => return Err(Errno(ENOPROTOOPT)),
             };
             data[..4].copy_from_slice(&value.to_le_bytes());
@@ -150,6 +157,32 @@ fn get_option(c: &Ctx<'_>, fd: i32, level: i32, option: i32, val: u64, size: u64
     c.write_mem(val, &data[..len])?;
     c.write_u32(size, len as u32)?;
     Ok(0)
+}
+
+fn set_option(c: &Ctx<'_>, fd: i32, level: i32, option: i32, val: u64, len: i32) -> SysResult {
+    let file = socket(c, fd)?;
+    let FileObject::GuestSocket(end) = &file.object else {
+        unreachable!()
+    };
+    if level != SOL_SOCKET || option != SO_PASSCRED {
+        return Err(Errno(ENOPROTOOPT));
+    }
+    if len < 4 {
+        return Err(Errno(EINVAL));
+    }
+    end.set_passcred(c.read_u32(val)? != 0);
+    Ok(0)
+}
+
+pub(super) fn sender(c: &Ctx<'_>, explicit: Option<Credentials>) -> SocketSender {
+    SocketSender {
+        implicit: Some(Credentials {
+            pid: c.p.pid,
+            uid: c.p.creds.0,
+            gid: c.p.creds.2,
+        }),
+        explicit,
+    }
 }
 
 fn send(c: &mut Ctx<'_>, fd: i32, a: [u64; 6]) -> SysResult {
@@ -184,7 +217,7 @@ fn send(c: &mut Ctx<'_>, fd: i32, a: [u64; 6]) -> SysResult {
     c.nowait |= flags & MSG_DONTWAIT != 0;
     c.nosignal |= flags & MSG_NOSIGNAL != 0;
     if end.kind() != SocketKind::Stream {
-        return send_packet(c, &file, end, &[(a[1], a[2].min(io::MAX_RW_COUNT))]);
+        return send_packet(c, &file, end, &[(a[1], a[2].min(io::MAX_RW_COUNT))], None);
     }
     let n = if a[2] == 0 {
         file.write(&[]).map(|n| n as u64)
@@ -215,11 +248,12 @@ fn recv(c: &mut Ctx<'_>, fd: i32, a: [u64; 6]) -> SysResult {
     }
     if end.kind() != SocketKind::Stream {
         c.nowait |= flags & MSG_DONTWAIT != 0;
-        let (n, _) = receive_packet(c, &file, end, &[(a[1], a[2].min(io::MAX_RW_COUNT))], flags)?;
+        let packet = receive_packet(c, &file, end, &[(a[1], a[2].min(io::MAX_RW_COUNT))], flags)?;
         if a[4] != 0 {
-            super::write_socket_addr(c, &[], a[4], a[5])?;
+            let address = packet.name.as_ref().map_or(&[][..], |name| name.as_slice());
+            super::write_socket_addr(c, address, a[4], a[5])?;
         }
-        return Ok(n);
+        return Ok(packet.len);
     }
     let count = a[2].min(SOCKET_BUFFER_SIZE as u64);
     let size = io::writable_prefix(c, a[1], count);
@@ -253,6 +287,7 @@ pub(super) fn send_packet(
     file: &OpenFile,
     end: &GuestSocket,
     vecs: &[(u64, u64)],
+    explicit: Option<Credentials>,
 ) -> SysResult {
     // Linux's Unix packet send path returns EPIPE without raising SIGPIPE.
     c.sigpipe_decided = true;
@@ -267,12 +302,23 @@ pub(super) fn send_packet(
         }
     }
     let (_, wait) = end.poll();
-    match end.send_packet(packet) {
+    match end.send_packet(packet, sender(c, explicit)) {
         Err(Errno(EAGAIN)) if io::may_block(file) && !c.nowait => {
-            Err(wait_socket(c, wait, Resume::Retry))
+            let resume = Resume::LocalSocketWrite {
+                done: 0,
+                credentials: explicit,
+            };
+            Err(wait_socket(c, wait, resume))
         }
         result => result.map(|n| n as u64),
     }
+}
+
+pub(super) struct PacketResult {
+    pub(super) len: u64,
+    flags: u32,
+    credentials: Option<Credentials>,
+    name: Option<LocalName>,
 }
 
 pub(super) fn receive_packet(
@@ -281,7 +327,7 @@ pub(super) fn receive_packet(
     end: &GuestSocket,
     vecs: &[(u64, u64)],
     flags: u32,
-) -> Result<(u64, u32), Errno> {
+) -> Result<PacketResult, Errno> {
     let limit = vecs
         .iter()
         .map(|&(_, len)| len)
@@ -289,21 +335,30 @@ pub(super) fn receive_packet(
         .min(io::MAX_RW_COUNT);
     let blocking = io::may_block(file) && !c.nowait;
     let (_, wait) = end.poll();
-    let (data, full) = match end.receive_packet(limit as usize, flags & MSG_PEEK != 0, blocking) {
+    let packet = match end.receive_packet(limit as usize, flags & MSG_PEEK != 0, blocking) {
         Err(Errno(EAGAIN)) if blocking => return Err(wait_socket(c, wait, Resume::Retry)),
         result => result?,
     };
-    let copied = io::scatter(c, vecs, &data)?;
-    if copied != data.len() as u64 {
+    let copied = io::scatter(c, vecs, &packet.bytes)?;
+    if copied != packet.bytes.len() as u64 {
         return Err(Errno(EFAULT));
     }
-    let length = if flags & MSG_TRUNC != 0 {
-        full as u64
+    let len = if flags & MSG_TRUNC != 0 {
+        packet.full as u64
     } else {
         copied
     };
-    let out = if full > data.len() { MSG_TRUNC } else { 0 };
-    Ok((length, out))
+    let flags = if packet.full > packet.bytes.len() {
+        MSG_TRUNC
+    } else {
+        0
+    };
+    Ok(PacketResult {
+        len,
+        flags,
+        credentials: packet.credentials,
+        name: packet.name,
+    })
 }
 
 fn wait_socket(c: &mut Ctx<'_>, socket: SocketWait, resume: Resume) -> Errno {
@@ -317,6 +372,79 @@ fn wait_socket(c: &mut Ctx<'_>, socket: SocketWait, resume: Resume) -> Errno {
     c.block(wait, resume)
 }
 
+fn send_control(c: &Ctx<'_>, msg: &msghdr::MsgHdr) -> Result<Option<Credentials>, Errno> {
+    if msg.controllen == 0 {
+        return Ok(None);
+    }
+    if msg.controllen > OPTMEM_MAX {
+        return Err(Errno(ENOBUFS));
+    }
+    let mut data = c.read_mem(msg.control, msg.controllen as usize)?;
+    if c.compat {
+        data = socket_control::from_compat(&data)?;
+    }
+    let mut result = None;
+    for message in socket_control::split(&data)? {
+        if message.level != SOL_SOCKET {
+            continue;
+        }
+        match message.kind {
+            SCM_RIGHTS if message.data.len() >= 4 => return Err(Errno(EOPNOTSUPP)),
+            SCM_RIGHTS => {}
+            SCM_CREDENTIALS => {
+                let creds = Credentials::from_wire(&message.data)?;
+                let (uid, euid, gid, egid) = c.p.creds;
+                // The personality models privilege with effective UID zero,
+                // and has no distinct saved IDs.
+                if euid != 0
+                    && (creds.pid != c.p.pid
+                        || (creds.uid != uid && creds.uid != euid)
+                        || (creds.gid != gid && creds.gid != egid))
+                {
+                    return Err(Errno(EPERM));
+                }
+                if creds.pid != c.p.pid && c.p.children.guest_task(creds.pid).is_none() {
+                    return Err(Errno(ESRCH));
+                }
+                result = Some(creds);
+            }
+            _ => return Err(Errno(EINVAL)),
+        }
+    }
+    Ok(result)
+}
+
+fn receive_control(
+    c: &Ctx<'_>,
+    msg: &msghdr::MsgHdr,
+    credentials: Option<Credentials>,
+) -> (u64, u32) {
+    let Some(credentials) = credentials else {
+        return (0, 0);
+    };
+    let room = if msg.control == 0 {
+        0
+    } else {
+        msg.controllen.min(32) as usize
+    };
+    let (mut out, header) = if c.compat {
+        (Out::compat(room), socket_control::COMPAT_HDR)
+    } else {
+        (Out::new(room), socket_control::HDR)
+    };
+    let payload = credentials.to_wire();
+    out.put(SOL_SOCKET, SCM_CREDENTIALS, &payload);
+    // Linux advances over alignment padding without writing it. A fault in
+    // put_cmsg leaves the offset unchanged and does not fail the payload read.
+    let written = out.bytes.len().min(header + payload.len());
+    let length = if written == 0 || c.write_mem(msg.control, &out.bytes[..written]).is_err() {
+        0
+    } else {
+        out.bytes.len() as u64
+    };
+    (length, if out.truncated { MSG_CTRUNC } else { 0 })
+}
+
 fn sendmsg(c: &mut Ctx<'_>, fd: i32, at: u64, flags: u32) -> SysResult {
     let file = socket(c, fd)?;
     let FileObject::GuestSocket(end) = &file.object else {
@@ -325,12 +453,10 @@ fn sendmsg(c: &mut Ctx<'_>, fd: i32, at: u64, flags: u32) -> SysResult {
     let msg = msghdr::read_msghdr(c, at)?;
     let name = msghdr::msg_name(c, &msg)?;
     let mut vecs = import_iovec(c, msg.iov, msg.iovlen)?;
-    if msg.controllen > i32::MAX as u64 {
-        return Err(Errno(ENOBUFS));
-    }
-    if msg.controllen != 0 {
-        return Err(Errno(EOPNOTSUPP));
-    }
+    let (done, explicit) = match c.resume.take() {
+        Some(Resume::LocalSocketWrite { done, credentials }) => (done, credentials),
+        _ => (0, send_control(c, &msg)?),
+    };
     if name.is_some() {
         match end.kind() {
             // The stream protocol rejects msg_name in sendmsg, while the
@@ -346,9 +472,10 @@ fn sendmsg(c: &mut Ctx<'_>, fd: i32, at: u64, flags: u32) -> SysResult {
     c.nowait |= flags & MSG_DONTWAIT != 0;
     c.nosignal |= flags & MSG_NOSIGNAL != 0;
     if end.kind() != SocketKind::Stream {
-        return send_packet(c, &file, end, &vecs);
+        return send_packet(c, &file, end, &vecs, explicit);
     }
-    let result = send_stream(c, &file, end, &mut vecs);
+    let source = sender(c, explicit);
+    let result = send_stream(c, &file, end, &mut vecs, done, source);
     if result == Err(Errno(EPIPE)) {
         c.send_sigpipe();
     }
@@ -366,16 +493,29 @@ fn recvmsg(c: &mut Ctx<'_>, fd: i32, at: u64, flags: u32) -> SysResult {
         return Err(Errno(EOPNOTSUPP));
     }
     c.nowait |= flags & MSG_DONTWAIT != 0;
-    let (length, out) = if end.kind() == SocketKind::Stream {
-        (receive_stream(c, &file, end, &mut vecs, flags)?, 0)
+    let packet = if end.kind() == SocketKind::Stream {
+        let (len, credentials) = receive_stream(c, &file, end, &mut vecs, flags)?;
+        PacketResult {
+            len,
+            flags: 0,
+            credentials,
+            name: None,
+        }
     } else {
         receive_packet(c, &file, end, &vecs, flags)?
     };
+    let (controllen, control_flags) = receive_control(c, &msg, packet.credentials);
     if msg.name != 0 {
-        c.write_u32(at + msghdr::Layout::of(c).namelen, 0)?;
+        let address = packet.name.as_ref().map_or(&[][..], |name| name.as_slice());
+        super::write_socket_addr(c, address, msg.name, at + msghdr::Layout::of(c).namelen)?;
     }
-    msghdr::write_result(c, at, out | flags & MSG_CMSG_CLOEXEC, 0)?;
-    Ok(length)
+    msghdr::write_result(
+        c,
+        at,
+        packet.flags | control_flags | flags & MSG_CMSG_CLOEXEC,
+        controllen,
+    )?;
+    Ok(packet.len)
 }
 
 /// Advance the live vectors by the bytes already transferred. Lengths
@@ -397,35 +537,19 @@ fn advance_iov(vecs: &mut [(u64, u64)], mut count: u64) -> &mut [(u64, u64)] {
     remaining
 }
 
-fn transferred(c: &mut Ctx<'_>) -> u64 {
-    match c.resume.take() {
-        Some(Resume::Socket(progress)) => progress.done,
-        _ => 0,
-    }
-}
-
-fn wait_stream(c: &mut Ctx<'_>, wait: SocketWait, done: u64) -> SysResult {
-    if done > 0 && c.signal_pending() {
-        return Ok(done);
-    }
-    let progress = SockWait {
-        done,
-        ..SockWait::default()
-    };
-    Err(wait_socket(c, wait, Resume::Socket(progress)))
-}
-
 fn send_stream(
     c: &mut Ctx<'_>,
     file: &OpenFile,
     end: &GuestSocket,
     vecs: &mut [(u64, u64)],
+    done: u64,
+    source: SocketSender,
 ) -> SysResult {
     let total: u64 = vecs.iter().map(|&(_, len)| len).sum();
     if total == 0 {
         return end.write(&[]).map(|n| n as u64);
     }
-    let mut done = transferred(c).min(total);
+    let mut done = done.min(total);
     let mut vecs = advance_iov(vecs, done);
     let blocking = io::may_block(file) && !c.nowait;
     let mut data = Vec::with_capacity(total.min(SOCKET_BUFFER_SIZE as u64) as usize);
@@ -451,12 +575,21 @@ fn send_stream(
             };
         }
         let (_, wait) = end.poll();
-        match end.write(&data) {
+        match end.write_from(&data, source) {
             Ok(n) => {
                 done += n as u64;
                 vecs = advance_iov(vecs, n as u64);
             }
-            Err(Errno(EAGAIN)) if blocking => return wait_stream(c, wait, done),
+            Err(Errno(EAGAIN)) if blocking => {
+                if done > 0 && c.signal_pending() {
+                    return Ok(done);
+                }
+                let resume = Resume::LocalSocketWrite {
+                    done,
+                    credentials: source.explicit,
+                };
+                return Err(wait_socket(c, wait, resume));
+            }
             Err(_) if done != 0 => return Ok(done),
             Err(error) => return Err(error),
         }
@@ -470,31 +603,48 @@ fn receive_stream(
     end: &GuestSocket,
     vecs: &mut [(u64, u64)],
     flags: u32,
-) -> SysResult {
+) -> Result<(u64, Option<Credentials>), Errno> {
     let total: u64 = vecs.iter().map(|&(_, len)| len).sum();
-    let mut done = transferred(c).min(total);
-    let mut vecs = advance_iov(vecs, done);
+    let (mut done, mut credentials) = match c.resume.take() {
+        Some(Resume::LocalSocketRead { done, credentials }) => (done.min(total), credentials),
+        _ => (0, None),
+    };
     let blocking = io::may_block(file) && !c.nowait;
     let peek = flags & MSG_PEEK != 0;
+    if total == 0 {
+        let (_, wait) = end.poll();
+        return match end.read_stream(&mut [], peek, None) {
+            Err(Errno(EAGAIN)) if blocking => Err(wait_socket(c, wait, Resume::Retry)),
+            result => result.map(|(_, credentials)| (0, credentials)),
+        };
+    }
+    let mut vecs = advance_iov(vecs, done);
     let wait_all = blocking && !peek && flags & MSG_WAITALL != 0;
     let mut data = vec![0; (total - done).min(SOCKET_BUFFER_SIZE as u64) as usize];
     while done < total {
         let room = io::iovec_room(c, vecs).min(data.len() as u64) as usize;
         if room == 0 {
-            return if done == 0 {
-                Err(Errno(EFAULT))
-            } else {
-                Ok(done)
-            };
+            if done == 0 {
+                return Err(Errno(EFAULT));
+            }
+            break;
         }
         let (_, wait) = end.poll();
-        let len = match end.read(&mut data[..room], peek) {
+        let (len, received) = match end.read_stream(&mut data[..room], peek, credentials) {
             Err(Errno(EAGAIN)) if blocking && (wait_all || done == 0) => {
-                return wait_stream(c, wait, done);
+                if done > 0 && c.signal_pending() {
+                    break;
+                }
+                return Err(wait_socket(
+                    c,
+                    wait,
+                    Resume::LocalSocketRead { done, credentials },
+                ));
             }
-            Err(_) if done > 0 => return Ok(done),
+            Err(_) if done > 0 => break,
             result => result?,
         };
+        credentials = credentials.or(received);
         let copied = io::scatter(c, vecs, &data[..len])?;
         done += copied;
         if len == 0 || !wait_all || copied < len as u64 {
@@ -502,5 +652,5 @@ fn receive_stream(
         }
         vecs = advance_iov(vecs, copied);
     }
-    Ok(done)
+    Ok((done, credentials.filter(|_| end.passcred())))
 }

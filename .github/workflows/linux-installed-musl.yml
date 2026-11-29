@@ -14,6 +14,7 @@ on:
       - 'tests/fixtures/user/linux/src/closed_linux_socketpair.c'
       - 'tests/fixtures/user/linux/src/closed_linux_socket_packets.c'
       - 'tests/fixtures/user/linux/src/closed_linux_socket_messages.c'
+      - 'tests/fixtures/user/linux/src/closed_linux_socket_credentials.c'
       - 'tests/fixtures/user/linux/src/installed_pipe.c'
       - 'tests/fixtures/user/linux/src/installed_spawn.c'
       - 'src/user/image/elf/**'
@@ -112,6 +113,15 @@ jobs:
           export RAX_LINUX_INSTALLED_SOCKET_MESSAGES="$work/socket-messages"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_socket_messages.c -o "$RAX_LINUX_INSTALLED_SOCKET_MESSAGES"
           cargo test --locked -p rax-capi --no-default-features installed_linux_socket_messages_match_native_through_closed_c_abi -- --ignored --nocapture
+      - name: Compare native and emulated private Unix socket credentials
+        shell: bash
+        run: |
+          work="$PWD/target/ci-linux-socket-credentials"
+          mkdir -p "$work"
+          export TMPDIR="$work"
+          export RAX_LINUX_INSTALLED_SOCKET_CREDENTIALS="$work/socket-credentials"
+          cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_socket_credentials.c -o "$RAX_LINUX_INSTALLED_SOCKET_CREDENTIALS"
+          cargo test --locked -p rax-capi --no-default-features installed_linux_socket_credentials_match_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated gzip byte streams
         run: cargo test --locked -p rax-capi --no-default-features installed_gzip_matches_native_binary_output_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated installed glibc posix_spawn

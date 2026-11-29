@@ -22,8 +22,8 @@ pub use pipe::PipeEnd;
 pub(crate) use pipe::PipeWait;
 pub use socket::GuestSocket;
 pub(crate) use socket::{
-    BUFFER_SIZE as SOCKET_BUFFER_SIZE, MAX_PACKET_SIZE as SOCKET_MAX_PACKET_SIZE, SocketKind,
-    SocketWait,
+    BUFFER_SIZE as SOCKET_BUFFER_SIZE, LocalName, MAX_PACKET_SIZE as SOCKET_MAX_PACKET_SIZE,
+    Sender as SocketSender, SocketKind, SocketWait, UNIX_FAMILY,
 };
 
 /// A directory entry captured for `getdents64`.

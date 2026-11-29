@@ -60,7 +60,6 @@ pub(super) struct MsgHdr {
     pub namelen: i32,
     pub iov: u64,
     pub iovlen: u64,
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub control: u64,
     pub controllen: u64,
     #[cfg_attr(not(unix), allow(dead_code))]

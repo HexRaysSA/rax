@@ -74,6 +74,7 @@ pub mod seccomp;
 #[cfg(unix)]
 pub mod sigmail;
 pub mod signal;
+mod socket_control;
 pub mod stack;
 pub mod syscall;
 pub mod timers;
