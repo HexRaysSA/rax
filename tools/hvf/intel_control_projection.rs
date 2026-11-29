@@ -22,25 +22,29 @@ pub(super) fn run(path: &Path) {
             event(cpu.as_mut()),
             VcpuExit::IoOut { port: 0x80, .. }
         ));
-        let live = state(cpu.as_ref());
-        let observed = (live.regs.r11, live.regs.r12);
-        assert_eq!(observed.0 & 0x20 != 0, ne, "guest CR0.NE");
-        assert_eq!(
-            (live.sregs.cr0, live.sregs.cr4),
-            observed,
-            "live projection"
-        );
         let boundary = vm.checkpoint_boundary().unwrap();
         let (saved, private) = cpu.capture_checkpoint_record(&boundary, None).unwrap();
         let CpuState::X86_64(stopped) = &saved.state else {
             unreachable!();
         };
+        let observed = (stopped.regs.r11, stopped.regs.r12);
+        assert_eq!(observed.0 & 0x20 != 0, ne, "guest CR0.NE");
         assert_eq!(
             (stopped.sregs.cr0, stopped.sregs.cr4),
             observed,
             "saved projection"
         );
         drop(boundary);
+        // State reads require acknowledgment. Check before entering the guest
+        // again so these reads still refer to the original MOV instructions.
+        cpu.complete_io_out().unwrap();
+        let live = state(cpu.as_ref());
+        assert_eq!((live.regs.r11, live.regs.r12), observed);
+        assert_eq!(
+            (live.sregs.cr0, live.sregs.cr4),
+            observed,
+            "live projection"
+        );
         drop(cpu);
         drop(vm);
         drop(memory);
