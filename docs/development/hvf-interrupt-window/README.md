@@ -289,7 +289,7 @@ VM-entry reason `0x80000021`, qualification zero and interruptibility 8.
 None reached the handler. These observations eliminate the two tested
 variables as sufficient explanations for the difference in the SDK
 fixture. The hosted RAX handler reaches HLT after its guest count update.
-Returning from that handler through IRETQ remains unqualified.
+Return through IRETQ was tested separately below.
 [SDK boundary run](https://github.com/HexRaysSA/rax/actions/runs/46228786871)
 
 The workflow validated six observations. The four NMI rows record failed
@@ -305,13 +305,29 @@ The `halted-nmi-return` profile uses the native RAX port-debug fixture.
 The guest reads an input byte, takes its port breakpoint, and reaches HLT.
 The NMI handler records its visit and executes IRETQ. Two further HLT
 instructions let the probe observe the architectural state after each
-return. The second case captures the queued first NMI and reconstructs
-the native VM and CPU owners before resuming.
+return.
+
+Hosted Intel run `46229814867` at
+`6379d86a423c5caa24f92bc0cc950177e4b3ef28` passed the live-owner case.
+Both NMIs ran and returned to the guest, advancing RIP from `0x1000c` to
+`0x1000e` at the two subsequent HLTs. The fresh owner captured after
+queuing the first NMI restored successfully and then returned an
+unexpected exit before the first expected HLT. The original probe did
+not include the exit reason in its assertion.
+[Hosted Intel NMI return run](https://github.com/HexRaysSA/rax/actions/runs/46229814867)
+
+The expanded profile records the exit and visit count for each case. A
+fresh owner resumes with the event already queued. A second fresh owner
+executes one HLT at a separate address before importing that same
+frontier. The final case restores the halted state before requesting the
+first injection, which tests event admission after private state
+publication.
 
 | Assumption | Falsification probe | Impact |
 | --- | --- | --- |
 | A handler visit can return and release the guest's NMI blocking. | Require IRETQ to preserve RSP and RFLAGS and reach the next HLT, then require a second NMI to be accepted and delivered once. | High |
 | The pre-entry event slot survives stopped restore. | Save after injection and before re-entry. Reconstruct the CPU and require both visits and both sequential continuation PCs. | High |
+| Native entry before restore could affect delivery on the new owner. | Compare fresh and primed owners importing the same queued state, then compare restoring a halt before injection. | High |
 
 ### SDK interrupted external interrupt control
 

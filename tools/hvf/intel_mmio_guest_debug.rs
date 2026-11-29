@@ -120,6 +120,39 @@ fn restored_owner_with_record(
     (vm, cpu)
 }
 
+fn restore_queued_nmi(
+    vm: Box<dyn Vm>,
+    cpu: Box<dyn VCpu>,
+    memory: &GuestMemoryWrapper,
+    prime: bool,
+) -> (Box<dyn Vm>, Box<dyn VCpu>) {
+    if !prime {
+        return restored_owner(vm, cpu, memory, false);
+    }
+    let boundary = vm.checkpoint_boundary().unwrap();
+    let (saved, private) = cpu.capture_checkpoint_record(&boundary, None).unwrap();
+    let private = private.unwrap();
+    drop(boundary);
+    drop(cpu);
+    drop(vm);
+    let (vm, mut cpu) = machine(memory);
+    let warmup = CODE + 0x80;
+    memory
+        .memory()
+        .write_obj(0xf4u8, GuestAddress(warmup))
+        .unwrap();
+    cpu.set_current_pc(warmup).unwrap();
+    let exit = event(cpu.as_mut());
+    assert!(
+        matches!(exit, VcpuExit::Hlt),
+        "prime owner returned {exit:?}"
+    );
+    assert_eq!(state(cpu.as_ref()).regs.rip, warmup + 1);
+    cpu.restore_checkpoint_context(&saved.state, &saved.emulator, Some(&private))
+        .unwrap();
+    (vm, cpu)
+}
+
 struct DebugCase {
     host_step: bool,
     restore: usize,
@@ -726,8 +759,15 @@ pub(super) fn run_nmi_return(output: &Path) {
         .unwrap();
     let code = [0xec]; // IN AL,DX, followed by the standard marker and HLT.
     let stopped_rip = CODE + code.len() as u64 + 11;
-    for (case, restore) in [false, true].into_iter().enumerate() {
-        eprintln!("halted-nmi-return case {case}: restore queued NMI={restore}");
+    let phases = [
+        "live",
+        "fresh-queued",
+        "primed-queued",
+        "fresh-before-inject",
+    ];
+    let mut failed = 0;
+    for (case, phase) in phases.into_iter().enumerate() {
+        eprintln!("halted-nmi-return case {case} {phase}");
         let memory = debug_memory(&code, true);
         let mut handler = async_handler();
         assert_eq!(handler.pop(), Some(0xf4));
@@ -770,26 +810,48 @@ pub(super) fn run_nmi_return(output: &Path) {
             ),
             (1, 0)
         );
+        if phase == "fresh-before-inject" {
+            (vm, cpu) = restored_owner(vm, cpu, &memory, false);
+        }
+        let mut completed = 0;
+        let mut entry_failure = None;
         for visits in 1..=2 {
             assert!(
                 cpu.inject_nmi().unwrap(),
                 "NMI blocked before visit {visits}"
             );
-            if restore && visits == 1 {
-                (vm, cpu) = restored_owner(vm, cpu, &memory, false);
+            if visits == 1 && matches!(phase, "fresh-queued" | "primed-queued") {
+                (vm, cpu) = restore_queued_nmi(vm, cpu, &memory, phase == "primed-queued");
             }
-            assert!(matches!(event(cpu.as_mut()), VcpuExit::Hlt));
+            let exit = event(cpu.as_mut());
+            if let VcpuExit::FailEntry { reason } = exit {
+                entry_failure = Some(reason);
+                eprintln!("case {case} {phase} visit {visits}: VM-entry failure {reason:#x}");
+                break;
+            }
+            assert!(
+                matches!(exit, VcpuExit::Hlt),
+                "case {case} {phase} visit {visits}: {exit:?}"
+            );
             let resumed = state(cpu.as_ref()).regs;
             assert_eq!(resumed.rip, stopped_rip + visits);
             assert_eq!((resumed.rsp, resumed.rflags), (stopped.rsp, stopped.rflags));
             assert_eq!(read_word(&memory, OBSERVATIONS + 40), visits);
             assert_eq!(read_word(&memory, OBSERVATIONS + 48), 1);
+            completed = visits;
         }
-        writeln!(report, "{{\"case\":{case},\"name\":\"halted-nmi-return\",\"restored_queued_nmi\":{restore},\"visits\":2,\"initial_rip\":{stopped_rip},\"final_rip\":{},\"passed\":true}}", stopped_rip + 2).unwrap();
+        let passed = completed == 2;
+        failed += usize::from(!passed);
+        let final_rip = state(cpu.as_ref()).regs.rip;
+        let actual_visits = read_word(&memory, OBSERVATIONS + 40);
+        let entry_failure =
+            entry_failure.map_or_else(|| "null".to_string(), |value| value.to_string());
+        writeln!(report, "{{\"case\":{case},\"name\":\"halted-nmi-return\",\"phase\":\"{phase}\",\"visits\":{actual_visits},\"initial_rip\":{stopped_rip},\"final_rip\":{final_rip},\"entry_failure\":{entry_failure},\"passed\":{passed}}}").unwrap();
         drop(cpu);
         drop(vm);
     }
-    println!("{{\"cases\":2,\"failed\":0,\"guest_execution_performed\":true}}");
+    assert_eq!(failed, 0, "{failed} halted NMI return cases failed");
+    println!("{{\"cases\":4,\"failed\":0,\"guest_execution_performed\":true}}");
 }
 
 fn invalid_port_reply(code: &[u8], access: PortAccess, received: usize) -> [u64; 4] {
