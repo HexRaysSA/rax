@@ -50,28 +50,56 @@ pub(crate) struct FpAccessContext {
     pub cptr_el3: u64,
 }
 
+const TID1: u64 = 1 << 16;
+const TID2: u64 = 1 << 17;
+const TID3: u64 = 1 << 18;
+
+fn cp15_id_group(enc: Cp15Encoding, read: bool, armv8: bool) -> u64 {
+    match (enc.crn, enc.op1, enc.crm, enc.op2) {
+        (0, 2, 0, 0) => TID2, // CSSELR reads and writes.
+        _ if !read => 0,
+        (0, 0, 0, 2 | 3 | 6) | (0, 1, 0, 7) => TID1, // TCMTR, TLBTR, REVIDR, AIDR.
+        (0, 0, 0, 1) | (0, 1, 0, 0 | 1) => TID2,     // CTR, CCSIDR, CLIDR.
+        // ID_PFRn, ID_DFR0, ID_AFR0, ID_MMFR0-3 and ID_ISAR0-5.
+        (0, 0, 1, 0..=7) | (0, 0, 2, 0..=5) => TID3,
+        // This PE selects the implementation-defined ID_ISAR6 trap.
+        (0, 0, 2, 7) => TID3,
+        // ID_MMFR4 and the additional Armv8-A identification encodings.
+        (0, 0, 2, 6) | (0, 0, 3..=7, 0 | 1) | (0, 0, 3, 2) | (0, 0, 5, 4 | 5) if armv8 => TID3,
+        _ => 0,
+    }
+}
+
 impl FpAccessContext {
-    /// Arm HCR_EL2.TID3 applies when EL2 is enabled in the current Security state.
-    pub(in crate::isa::arm) fn traps_cp15_id_group3(self, enc: Cp15Encoding, armv8: bool) -> bool {
-        const TID3: u64 = 1 << 18;
+    pub(in crate::isa::arm) fn rejects_unprivileged_cp15_id(
+        self,
+        enc: Cp15Encoding,
+        read: bool,
+    ) -> bool {
+        self.current_el == 0 && matches!(cp15_id_group(enc, read, false), TID1 | TID2)
+    }
+
+    /// HCR identification traps apply to privileged CP15 transfers from EL1.
+    pub(in crate::isa::arm) fn traps_cp15_id(
+        self,
+        enc: Cp15Encoding,
+        read: bool,
+        armv8: bool,
+    ) -> bool {
         const TGE: u64 = 1 << 27;
-        if self.current_el != 1
-            || !self.el2_enabled
-            || self.hcr & TID3 == 0
-            || self.el2_aarch64 && self.hcr & TGE != 0
-        {
+        const E2H: u64 = 1 << 34;
+        if self.current_el != 1 || !self.el2_enabled {
             return false;
         }
 
-        match (enc.crn, enc.op1, enc.crm, enc.op2) {
-            // ID_PFRn, ID_DFR0, ID_AFR0, ID_MMFR0-3 and ID_ISAR0-5.
-            (0, 0, 1, 0..=7) | (0, 0, 2, 0..=5) => true,
-            // This PE selects the implementation-defined ID_ISAR6 trap.
-            (0, 0, 2, 7) => true,
-            // ID_MMFR4 and the additional Armv8-A identification encodings.
-            (0, 0, 2, 6) | (0, 0, 3..=7, 0 | 1) | (0, 0, 3, 2) | (0, 0, 5, 4 | 5) => armv8,
-            _ => false,
-        }
+        let trap = cp15_id_group(enc, read, armv8);
+        let tge = self.el2_aarch64 && self.hcr & TGE != 0;
+        let masked = if trap == TID2 {
+            tge && self.vhe && self.hcr & E2H != 0
+        } else {
+            tge
+        };
+        !masked && self.hcr & trap != 0
     }
 
     pub(in crate::isa::arm) fn traps_cp15(self, selector: u8) -> bool {

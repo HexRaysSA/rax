@@ -190,6 +190,59 @@ fn configured_armv8_tid3_intercepts_extended_id_reads() {
 }
 
 #[test]
+fn aarch32_tid1_and_tid2_route_through_the_vmm_hyp_boundary() {
+    let fixture = Fixture::new();
+    for isa in [Aarch32Isa::V7AVirt, Aarch32Isa::V8A32] {
+        let mut config = fixture.config(1);
+        config.aarch32_isa = isa;
+        let mut vm = Vmm::new_resume(config).unwrap();
+        for (control, insns) in [
+            (1, [0xee10_2f50, 0xee30_2ff0]), // TCMTR and AIDR reads.
+            (2, [0xee10_2f30, 0xee40_2f10]), // CTR read and CSSELR write.
+        ] {
+            set_mode(&mut vm, HYP).unwrap();
+            assert_eq!(
+                step(&mut vm, 0xe3a0_1800 | control, false, true).r[1],
+                control << 16
+            );
+            step(&mut vm, 0xee81_1f11, false, true); // MCR HCR,r1.
+            set_mode(&mut vm, SVC).unwrap();
+            let skipped = step(&mut vm, insns[0] & 0x0fff_ffff, false, true); // EQ with Z clear.
+            assert_eq!(
+                (skipped.pc, skipped.cpsr & 31, skipped.r[2]),
+                (CODE as u32 + 4, SVC, u32::MAX)
+            );
+            for thumb in [false, true] {
+                for raw in insns {
+                    set_mode(&mut vm, SVC).unwrap();
+                    let state = step(&mut vm, raw, thumb, false);
+                    assert_eq!(
+                        (state.pc, state.cpsr & 31, state.r[2]),
+                        (0x14, HYP, u32::MAX)
+                    );
+                    let record = contexts(&vm).remove(0).unwrap();
+                    assert_eq!(profile_cpu(&record).1.cp15.elr_hyp, CODE as u32);
+                    let op1 = (raw >> 21) & 7;
+                    let op2 = (raw >> 5) & 7;
+                    let read = (raw >> 20) & 1;
+                    let hsr = 0x0fe0_0040 | (op1 << 14) | (op2 << 17) | read;
+                    assert_eq!(step(&mut vm, HSR_READ, false, true).r[2], hsr);
+
+                    // The identification group is privileged. At EL0, the
+                    // normal Undefined instruction entry precedes the trap.
+                    set_mode(&mut vm, 0x10).unwrap();
+                    let state = step(&mut vm, raw, thumb, false);
+                    assert_eq!(
+                        (state.pc, state.cpsr & 31, state.r[2]),
+                        (4, UNDEFINED, u32::MAX)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn configured_armv7_a_disables_el2_fp_controls_and_hyp_admission() {
     let fixture = Fixture::new();
     let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();

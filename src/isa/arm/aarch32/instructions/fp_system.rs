@@ -70,11 +70,13 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let context = self.cpu.fp_control_context();
         let standalone_hstr = k == HSTR && self.cpu.standalone_hstr.is_some();
         if !self.cpu.is_privileged() && !self.pl0_cp15(insn, read, enc) {
-            return Some(if standalone_hstr {
-                ExecResult::Exception(ExceptionType::UndefinedInstruction)
-            } else {
-                ExecResult::Undefined
-            });
+            return Some(
+                if standalone_hstr || context.rejects_unprivileged_cp15_id(enc, read) {
+                    ExecResult::Exception(ExceptionType::UndefinedInstruction)
+                } else {
+                    ExecResult::Undefined
+                },
+            );
         }
         if context.traps_cp15(enc.crn) {
             // The scalar transfer already passed its predicate and EL0
@@ -126,7 +128,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         let armv8 = self.cpu.fp_access_context.is_some()
             || self.cpu.configured_fp_isa == Some(Aarch32Isa::V8A32);
-        if read && context.traps_cp15_id_group3(enc, armv8) {
+        if context.traps_cp15_id(enc, read, armv8) {
             return Some(self.fp_cp15_trap(insn, 2, context.el2_aarch64));
         }
         if k == CPACR && context.current_el == 1 && context.el2_enabled {

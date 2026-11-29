@@ -59,18 +59,18 @@ impl AArch64Cpu {
                 && cp == 15
                 && (insn.raw >> 4) & 15 <= 1
                 && crm == 14;
-            // HSTR and TID3 can intercept a CP15 transfer even when
-            // its ordinary effects are unimplemented. Execution owns the EL0
-            // and operand checks. Pair transfers index HSTR by CRm.
+            // A CP15 trap or privilege fault can be known before the ordinary
+            // effects are implemented. Pair transfers index HSTR by CRm.
             let selector = if scalar { crn } else { crm };
             let intercepted = cp == 15 && insn.raw >> 28 != 15 && {
                 let context = self.aarch32_fp_context();
                 context.traps_cp15(selector as u8)
-                    || insn.mnemonic == Mnemonic::MRC
-                        && context.traps_cp15_id_group3(
-                            Cp15Encoding::new(crn as u8, opc1 as u8, crm as u8, opc2 as u8),
-                            true,
-                        )
+                    || scalar && {
+                        let enc = Cp15Encoding::new(crn as u8, opc1 as u8, crm as u8, opc2 as u8);
+                        let read = insn.mnemonic == Mnemonic::MRC;
+                        context.traps_cp15_id(enc, read, true)
+                            || context.rejects_unprivileged_cp15_id(enc, read)
+                    }
             };
             if !(fp_system
                 || fp_control

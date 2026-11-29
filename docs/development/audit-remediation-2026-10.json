@@ -201820,6 +201820,17 @@
       "baseline_sha256": "7f548b6aa6c9dfc30b93b392f669fb6b2f1ee4540ee1ba2781be17c1f4a5e2d3",
       "candidate_sha256": "d6e066010069692db2b03b6be72b377911beefe55e9e391b757d42c9ec2ec09d",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-implementation-and-cache-id-traps-2026-11-29",
+      "findings": ["A32-FP"],
+      "status": "qualified_aarch32_tid1_tid2_scope_full_finding_open",
+      "scope": "Standalone and mixed-width AArch32 apply HCR.TID1 and TID2 to the modeled CP15 identification transfers from EL1. The represented accesses at EL0 take Undefined. The exact source passed all 240 FP access integration tests and 15 selected VMM and policy tests. Ordinary cache selection and physical Arm execution remain open.",
+      "qualification": "docs/development/a32-fp-controls.md#aarch32-implementation-and-cache-identification-traps",
+      "baseline_sha256": "8fa101a0b36645c43cd123fb1c819b1a04e08a51c232d3ab4cd9b5bfdbaa0c17",
+      "candidate_sha256": "4cf9d6bc2fa44b4e43b2ea9924bb78b31fb99ca79ad9c515184777376a9adff9",
+      "runtime_sha256": "b5874c416da0748372ae2a4307b88e106f9047040b8b707f2c1ea229ba69cadd",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

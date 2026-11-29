@@ -306,6 +306,109 @@ fn aarch32_tid3_traps_the_cp15_feature_id_group() {
 }
 
 #[test]
+fn aarch32_tid1_and_tid2_select_their_own_cp15_accesses() {
+    use rax::isa::arm::decoder::ThumbDecoder;
+
+    const TID1: u32 = 1 << 16;
+    const TID2: u32 = 1 << 17;
+    const CANARY: u32 = 0xface_1234;
+    let accesses = [
+        (0, 2, true, TID1), // TCMTR
+        (0, 3, true, TID1), // TLBTR
+        (0, 6, true, TID1), // REVIDR
+        (1, 7, true, TID1), // AIDR
+        (0, 1, true, TID2), // CTR
+        (1, 0, true, TID2), // CCSIDR
+        (1, 1, true, TID2), // CLIDR
+        (2, 0, true, TID2), // CSSELR
+        (2, 0, false, TID2),
+        (0, 0, true, 0), // MIDR
+        (0, 5, true, 0), // MPIDR
+        (0, 2, false, 0),
+        (0, 1, false, 0),
+    ];
+
+    for thumb in [false, true] {
+        for hcr in [0, TID1, TID2, TID1 | TID2] {
+            for (op1, op2, read, group) in accesses {
+                let raw = 0xee00_2f10 | (op1 << 21) | (u32::from(read) << 20) | (op2 << 5);
+                let insn = if thumb {
+                    ThumbDecoder::decode_32bit(raw)
+                } else {
+                    Aarch32Decoder::decode(raw)
+                }
+                .unwrap();
+                let iss = (0x1e << 20) | (op2 << 17) | (op1 << 14) | (2 << 5) | u32::from(read);
+                let should_trap = hcr & group != 0;
+                let mut standalone = Armv7Cpu::new();
+                standalone.cp15.id_pfr1 = 1 << 12;
+                standalone.cp15.hcr = hcr;
+                standalone.cpsr.mode = ProcessorMode::Supervisor as u8;
+                standalone.cpsr.t = thumb;
+                standalone.regs[2] = CANARY;
+                let mut memory = Memory32::new(4096, 0);
+                let result = Executor::new(&mut standalone, &mut memory).execute(&insn);
+                if should_trap {
+                    assert!(
+                        matches!(result, ExecResult::FpAccessTrap { target_el: 2, syndrome, undefined: false }
+                            if syndrome == (3 << 26) | (1 << 25) | iss),
+                        "standalone Thumb={thumb} HCR={hcr:#x} insn={raw:#x}: {result:?}"
+                    );
+                    assert_eq!(standalone.regs[2], CANARY);
+                } else {
+                    assert!(matches!(result, ExecResult::Continue), "{result:?}");
+                }
+
+                let mut mixed = mixed(raw, thumb, 0, false, false);
+                let mut state = mixed.export_sregs();
+                state.execution.as_mut().unwrap().sysregs.hcr_el2 = u64::from(hcr);
+                mixed.import_sregs(&state).unwrap();
+                mixed.set_x(2, u64::from(CANARY));
+                let result = mixed.step();
+                if should_trap {
+                    assert!(
+                        matches!(result, Err(ArmError::ArchitecturalException { ec: 3, iss: saved, target_el: Some(2) }) if saved == iss),
+                        "mixed Thumb={thumb} HCR={hcr:#x} insn={raw:#x}: {result:?}"
+                    );
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(ArmError::UnsupportedExecutionState(_))
+                    ));
+                }
+                assert_eq!(mixed.get_x(2), u64::from(CANARY));
+                assert_eq!(mixed.get_pc(), 0x100);
+                assert_eq!(mixed.instruction_count(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_width_id_group_one_and_two_are_undefined_at_el0() {
+    for thumb in [false, true] {
+        for (raw, hcr) in [(0xee10_2f50, 1 << 16), (0xee40_2f10, 1 << 17)] {
+            let mut cpu = mixed(raw, thumb, 0, false, false);
+            let mut state = cpu.export_sregs();
+            state.execution.as_mut().unwrap().sysregs.hcr_el2 = hcr;
+            cpu.import_sregs(&state).unwrap();
+            cpu.set_pstate_bits(0x1d0 | (u64::from(thumb) << 5))
+                .unwrap();
+            cpu.set_x(2, 0xface_1234);
+            let result = cpu.step();
+            assert!(
+                matches!(result, Err(ArmError::UndefinedInstruction(insn)) if insn == raw),
+                "Thumb={thumb} insn={raw:#x}: {result:?}"
+            );
+            assert_eq!(
+                (cpu.get_x(2), cpu.get_pc(), cpu.instruction_count()),
+                (0xface_1234, 0x100, 0)
+            );
+        }
+    }
+}
+
+#[test]
 fn vmrs_id_traps_precede_el3_fp_trapping() {
     const TFP: u64 = 1 << 10;
     const TID0: u64 = 1 << 15;

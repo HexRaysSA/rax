@@ -1914,3 +1914,48 @@ startup of a secondary CPU.
 | A1 | An already registered event is consumed before HCR.TWE is consulted. | A WFE after SEV completes, and the next empty WFE traps. | Execute both ARM and Thumb variants. Read the instruction-syndrome bits on the second WFE and repeat with a masked pending interrupt at WFI. | High |
 | A2 | The modeled WFE wake consumes one latched event. | The restored PE resumes the first wait and blocks at the second wait. | Stop two PEs with a pending SEV. Compare live, warm and cold file outcomes, then execute a new SEV on the restored peer. | High |
 | A3 | A WFI wake uses interrupt state. | An event broadcast leaves its sender parked at WFI. | Check the sender's unchanged retired count across an entire coordinator turn with a pending event. | High |
+
+### AArch32 implementation and cache identification traps
+
+| HCR control | AArch32 EL1 read accesses | AArch32 EL1 write access |
+| --- | --- | --- |
+| TID1, bit 16 | TCMTR, TLBTR, REVIDR, AIDR | None |
+| TID2, bit 17 | CTR, CCSIDR, CLIDR, CSSELR | CSSELR |
+
+The trap requires EL2 to be enabled in the current Security state. An
+admitted transfer reports EC `0x03` with the original CP15 encoding and
+direction. The shared executor checks the predicate and EL0 privilege
+first. The mixed-width preflight allows interception of a transfer whose
+ordinary effects are unavailable on that execution path. The selector
+has constant time and storage cost. Ordinary cache selection and cache
+properties remain outside this change. An AArch64 EL2 with `TGE=1`
+masks TID1. It masks TID2 when VHE is enabled and `E2H=1` as well.
+[Arm DDI 0406C.d §§ B1.14.2 and B3.17](../specifications/arm/aarch32-fp-profile/armv7ar-ddi0406cd.pdf)
+[Arm DDI 0487B.a Tables D1-51 and D1-52](../specifications/arm/aarch32-fp-profile/armv8a-ddi0487ba.pdf)
+[Arm DDI 0615 A.d, HCR_EL2](https://documentation-service.arm.com/static/649ae5b238511951cb799288)
+
+The parent `eb540bb48` retired the TCMTR read with TID1 set. QEMU 11.1.2
+executed 132 cases on Cortex-A15 and AArch32 Cortex-A53. Of these, 130
+matched the trap selection and syndrome fields for this RAX profile. The
+two Cortex-A15 REVIDR reads with TID1 set completed. A separate readback
+showed `REVIDR=MIDR=0x414fc0f0`, the Cortex-A15 model's unimplemented
+REVIDR alias. The Cortex-A53 model supplied a distinct revision register
+and trapped both reads. The observation SHA-256 is
+`8a1fe69f692052a083f8dc962acf33158e557a7d74b2d38fbd732596e7955e08`.
+All 16 added QEMU controls took the Undefined exception at EL0 or
+skipped the false predicate at EL1 as expected. They covered a TCMTR
+read and a CSSELR write in A32 and T32. Their observation SHA-256 is
+`de41f04238352842d574511459f8cfc3b15f0517c6bd09d7ba8bd5b6c2fc0fd1`.
+
+On Apple Silicon, all 240 tests in `a32_fp_controls` and all 15 selected
+EL2 and shared-policy library tests passed against the same source base.
+The VMM test enables each bit with a guest MCR, verifies the full HSR
+and saved PC on Armv7-A and Armv8-A profiles, and checks that EL0 takes
+Undefined without retiring the transfer. The mixed-width tests verify
+the diagnostic exception and the preserved instruction boundary.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The represented REVIDR encoding can be intercepted independently of MIDR. | Arm TID1 and compare both selector outcomes. With TID1 clear, compare the value of both registers when the reference model differs. | Medium |
+| TID2 is direction-sensitive for cache-identification writes. | Toggle TID2 for equivalent MCR and MRC transfers. Require a write trap for CSSELR and no TID2 trap for CTR writes. | High |
+| An enabled identification trap supplies a precise restart boundary. | Compare the destination register, retirement count, exception syndrome, and saved PC after an A32 or T32 transfer. | High |
