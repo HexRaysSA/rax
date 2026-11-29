@@ -1,6 +1,6 @@
 //! Workspace notifications for installed FSEvents streams in a closed guest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use crate::user::darwin::mach::ipc::{KObject, MACH_PORT_NULL, Port, Right, disp};
@@ -35,16 +35,29 @@ const IS_HARDLINK: u32 = 0x0010_0000;
 const IS_SYMLINK: u32 = 0x0040_0000;
 const IS_FILE: u32 = 0x0080_0000;
 const IS_DIRECTORY: u32 = 0x0100_0000;
+const HISTORY_DONE: u32 = 0x0800_0000;
+const SINCE_NOW: u64 = u64::MAX;
 const MAX_PATHS: usize = 256;
 const MAX_PATH_BYTES: usize = 256 << 10;
 const MAX_STREAMS: usize = 256;
 const MAX_QUEUED_EVENTS: usize = 64;
+const MAX_HISTORY_EVENTS: usize = 1024;
+const MAX_HISTORY_PATH_BYTES: usize = 256 << 10;
 
 #[derive(Default)]
 pub(super) struct Service {
     endpoint: Option<Arc<Port>>,
     streams: BTreeMap<u64, Stream>,
     last_event: u64,
+    history: VecDeque<HistoricalEvent>,
+    history_path_bytes: usize,
+    discarded_through: u64,
+}
+
+struct HistoricalEvent {
+    id: u64,
+    path: String,
+    flags: u32,
 }
 
 struct Stream {
@@ -52,6 +65,24 @@ struct Stream {
     notify: Arc<Port>,
     paths: Vec<String>,
     flags: u32,
+}
+
+impl Stream {
+    fn select<'a>(&self, event: Event<'a>) -> Option<Event<'a>> {
+        let selected = if self.flags & FILE_EVENTS != 0 {
+            event
+        } else {
+            let (parent, _) = event.path.rsplit_once('/').expect("absolute event path");
+            Event {
+                path: if parent.is_empty() { "/" } else { parent },
+                flags: 0,
+            }
+        };
+        self.paths
+            .iter()
+            .any(|directory| watches(directory, selected.path))
+            .then_some(selected)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -106,8 +137,12 @@ impl Service {
             .collect()
     }
 
-    fn register(&mut self, proc: &Proc, message: &Message) -> Result<Right, KernReturn> {
-        let mut stream = registration(message).ok_or(kr::MIG_BAD_ARGUMENTS)?;
+    fn register(
+        &mut self,
+        proc: &Proc,
+        message: &Message,
+    ) -> Result<(Right, Vec<Message>), KernReturn> {
+        let (mut stream, since) = registration(message).ok_or(kr::MIG_BAD_ARGUMENTS)?;
         if self.streams.len() == MAX_STREAMS {
             return Err(kr::KERN_RESOURCE_SHORTAGE);
         }
@@ -133,57 +168,101 @@ impl Service {
             *path = resolved;
         }
         stream.owner = proc.pid;
+        let replay = self.replay(&stream, since)?;
         {
             let mut state = stream.notify.state.lock().unwrap();
             if state.dead || state.host.is_some() {
                 return Err(kr::KERN_INVALID_RIGHT);
             }
-            state.srights += 1;
+            if !replay.is_empty() && state.queue.len() + replay.len() > MAX_QUEUED_EVENTS {
+                return Err(kr::KERN_RESOURCE_SHORTAGE);
+            }
+            state.srights += 1 + replay.len() as u32;
         }
         let port = Port::new(KObject::FsEventsStream);
         port.state.lock().unwrap().srights = 1;
         self.streams.insert(port.id, stream);
-        Ok(Right::Send(port))
+        Ok((Right::Send(port), replay))
+    }
+
+    fn replay(&self, stream: &Stream, since: u64) -> Result<Vec<Message>, KernReturn> {
+        if since == SINCE_NOW {
+            return Ok(Vec::new());
+        }
+        if since < self.discarded_through {
+            return Err(kr::KERN_INVALID_ARGUMENT);
+        }
+        // The installed daemon does not apply IgnoreSelf to historical events.
+        let watched: Vec<_> = self
+            .history
+            .iter()
+            .skip_while(|event| event.id <= since)
+            .filter_map(|event| {
+                stream
+                    .select(Event {
+                        path: &event.path,
+                        flags: event.flags,
+                    })
+                    .map(|selected| (event.id, selected))
+            })
+            .collect();
+        let mut messages = Vec::with_capacity(2);
+        if !watched.is_empty() {
+            messages.push(notification(stream, &watched));
+        }
+        let last = watched.last().map_or(since, |(id, _)| *id);
+        let done = Event {
+            path: &stream.paths[0],
+            flags: HISTORY_DONE,
+        };
+        messages.push(notification(stream, &[(last, done)]));
+        Ok(messages)
+    }
+
+    fn record(&mut self, id: u64, event: Event<'_>) {
+        self.history_path_bytes += event.path.len();
+        self.history.push_back(HistoricalEvent {
+            id,
+            path: event.path.to_owned(),
+            flags: event.flags,
+        });
+        while self.history.len() > MAX_HISTORY_EVENTS
+            || self.history_path_bytes > MAX_HISTORY_PATH_BYTES
+        {
+            let discarded = self
+                .history
+                .pop_front()
+                .expect("history exceeds its bounds");
+            self.history_path_bytes -= discarded.path.len();
+            self.discarded_through = discarded.id;
+        }
     }
 
     fn notifications(&mut self, pid: i32, events: &[Event<'_>]) -> Vec<Message> {
         let first = self.last_event.saturating_add(1);
         self.last_event = self.last_event.saturating_add(events.len() as u64);
+        for (index, &event) in events.iter().enumerate() {
+            self.record(first.saturating_add(index as u64), event);
+        }
         self.streams
             .values()
             .filter_map(|stream| {
                 if stream.owner == pid && stream.flags & IGNORE_SELF != 0 {
                     return None;
                 }
-                let mut watched = Vec::new();
+                let mut watched: Vec<(u64, Event<'_>)> = Vec::new();
                 for (index, &event) in events.iter().enumerate() {
-                    let id = first.saturating_add(index as u64);
-                    if stream.flags & FILE_EVENTS != 0 {
-                        if stream
-                            .paths
+                    let Some(selected) = stream.select(event) else {
+                        continue;
+                    };
+                    if stream.flags & FILE_EVENTS == 0
+                        && watched
                             .iter()
-                            .any(|directory| watches(directory, event.path))
-                        {
-                            watched.push((id, event));
-                        }
-                    } else {
-                        let (parent, _) = event.path.rsplit_once('/').expect("absolute event path");
-                        let parent = if parent.is_empty() { "/" } else { parent };
-                        if stream
-                            .paths
-                            .iter()
-                            .any(|directory| watches(directory, parent))
-                            && !watched.iter().any(|(_, queued)| queued.path == parent)
-                        {
-                            watched.push((
-                                id,
-                                Event {
-                                    path: parent,
-                                    flags: 0,
-                                },
-                            ));
-                        }
+                            .any(|(_, queued)| queued.path == selected.path)
+                    {
+                        continue;
                     }
+                    watched.push((first.saturating_add(index as u64), selected));
                 }
                 if watched.is_empty() {
                     return None;
@@ -210,7 +289,7 @@ fn watches(directory: &str, path: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-fn registration(message: &Message) -> Option<Stream> {
+fn registration(message: &Message) -> Option<(Stream, u64)> {
     if message.bits & bits::COMPLEX == 0
         || message.body.len() != 136
         || message.body[..4] != 5u32.to_le_bytes()
@@ -263,7 +342,6 @@ fn registration(message: &Message) -> Option<Stream> {
             .into_iter()
             .any(|offset| word(offset) != 0)
         || flags & !CREATE_FLAGS != 0
-        || since != u64::MAX
     {
         return None;
     }
@@ -285,12 +363,15 @@ fn registration(message: &Message) -> Option<Stream> {
     if consumed != paths.len() {
         return None;
     }
-    Some(Stream {
-        owner: 0,
-        notify: notify.clone(),
-        paths: names,
-        flags,
-    })
+    Some((
+        Stream {
+            owner: 0,
+            notify: notify.clone(),
+            paths: names,
+            flags,
+        },
+        since,
+    ))
 }
 
 fn notification(stream: &Stream, events: &[(u64, Event<'_>)]) -> Message {
@@ -366,10 +447,14 @@ pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Port, mut message: Message) {
     }
     let dest = message.reply.take().unwrap();
     let id = message.id.wrapping_add(100);
+    let mut replay = Vec::new();
     let result = match (&proc.family, &port.kobject, message.id) {
-        (Some(family), KObject::FsEvents, REGISTER) => {
-            family.bootstrap(|namespace| namespace.fsevents.register(proc, &message).map(Some))
-        }
+        (Some(family), KObject::FsEvents, REGISTER) => family
+            .bootstrap(|namespace| namespace.fsevents.register(proc, &message))
+            .map(|(right, messages)| {
+                replay = messages;
+                Some(right)
+            }),
         (Some(family), KObject::FsEventsStream, UNREGISTER)
             if message.body.is_empty() && message.items.is_empty() =>
         {
@@ -417,6 +502,9 @@ pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Port, mut message: Message) {
         }
     };
     kmsg::enqueue(proc, response(dest, id, body, items));
+    for notice in replay {
+        kmsg::enqueue(proc, notice);
+    }
 }
 
 pub(in crate::user::darwin) fn publish(proc: &mut Proc, events: &[Event<'_>]) {
@@ -432,14 +520,8 @@ fn publish_from(proc: &mut Proc, pid: i32, events: &[Event<'_>]) {
     }
 }
 
-fn has_streams(proc: &Proc) -> bool {
-    proc.family
-        .as_ref()
-        .is_some_and(|family| family.bootstrap(|namespace| !namespace.fsevents.streams.is_empty()))
-}
-
 fn publish_content(proc: &mut Proc, pid: i32, entry: &Entry, change: u32) {
-    if !has_streams(proc) {
+    if proc.family.is_none() {
         return;
     }
     let Some(file) = entry.workspace_file() else {
@@ -469,7 +551,7 @@ pub(in crate::user::darwin) fn written(proc: &mut Proc, pid: i32, entry: &Entry)
 }
 
 pub(in crate::user::darwin) fn unmapped(proc: &mut Proc, pid: i32, entry: &Entry) {
-    if !has_streams(proc) {
+    if proc.family.is_none() {
         return;
     }
     if let Some((path, links)) = entry
@@ -504,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn registration_rejects_misaligned_paths_and_replay_selectors() {
+    fn registration_decodes_replay_cursor_and_rejects_misaligned_paths() {
         let notify = Port::new(KObject::None);
         let endpoint = Port::new(KObject::FsEvents);
         let mut body = vec![0; 136];
@@ -513,7 +595,7 @@ mod tests {
         for (offset, value) in [(92, 2u32), (96, 2), (100, 10), (124, FILE_EVENTS)] {
             body[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
-        body[128..136].copy_from_slice(&u64::MAX.to_le_bytes());
+        body[128..136].copy_from_slice(&SINCE_NOW.to_le_bytes());
         let items = vec![
             (
                 4,
@@ -528,15 +610,16 @@ mod tests {
             (64, ool(&[])),
         ];
         let mut message = response(Right::Send(endpoint), REGISTER, body, items);
-        let stream = registration(&message).unwrap();
+        let (stream, since) = registration(&message).unwrap();
         assert_eq!(stream.paths, ["/one", "/two"]);
+        assert_eq!(since, SINCE_NOW);
         assert!(watches("/one", "/one/file"));
         assert!(!watches("/one", "/one-more/file"));
         message.items[1].1 = ool(&[0, 0, 0, 0, 4, 0, 0, 0]);
         assert!(registration(&message).is_none());
         message.items[1].1 = ool(&[0, 0, 0, 0, 5, 0, 0, 0]);
-        message.body[128..136].fill(0);
-        assert!(registration(&message).is_none());
+        message.body[128..136].copy_from_slice(&42u64.to_le_bytes());
+        assert_eq!(registration(&message).unwrap().1, 42);
     }
 
     #[test]
@@ -575,5 +658,83 @@ mod tests {
         let directory = service.notifications(1000, &events).pop().unwrap();
         assert!(matches!(&directory.items[1].1, Item::Ool { data, .. } if *data == [0; 4]));
         assert!(matches!(&directory.items[3].1, Item::Ool { data, .. } if *data == b"/one/\0"));
+    }
+
+    #[test]
+    fn replay_filters_paths_after_the_cursor_and_finishes_before_live_events() {
+        let mut service = Service::default();
+        let stream = Stream {
+            owner: 1000,
+            notify: Port::new(KObject::None),
+            paths: vec!["/one".into()],
+            flags: FILE_EVENTS | IGNORE_SELF,
+        };
+        let events = [
+            Event::created("/one/anchor", WorkspaceEntryKind::File),
+            Event::created("/one-more/outside", WorkspaceEntryKind::File),
+            Event::created("/one/restored", WorkspaceEntryKind::File),
+            Event::created("/two/outside", WorkspaceEntryKind::File),
+        ];
+        assert!(service.notifications(stream.owner, &events).is_empty());
+        assert!(service.replay(&stream, SINCE_NOW).unwrap().is_empty());
+        let history = service.replay(&stream, 1).unwrap();
+        let [restored, done] = history.as_slice() else {
+            panic!("expected the retained event and HistoryDone");
+        };
+        assert!(
+            matches!(&restored.items[2].1, Item::Ool { data, .. } if *data == 3u64.to_le_bytes())
+        );
+        assert!(
+            matches!(&restored.items[3].1, Item::Ool { data, .. } if *data == b"/one/restored\0")
+        );
+        assert!(
+            matches!(&done.items[1].1, Item::Ool { data, .. } if *data == HISTORY_DONE.to_le_bytes())
+        );
+        assert!(matches!(&done.items[2].1, Item::Ool { data, .. } if *data == 3u64.to_le_bytes()));
+        assert!(matches!(&done.items[3].1, Item::Ool { data, .. } if *data == b"/one\0"));
+        let empty = service.replay(&stream, 4).unwrap();
+        assert_eq!(empty.len(), 1);
+        assert!(
+            matches!(&empty[0].items[2].1, Item::Ool { data, .. } if *data == 4u64.to_le_bytes())
+        );
+        service.streams.insert(1, stream);
+        let live = Event::created("/one/live", WorkspaceEntryKind::File);
+        assert!(service.notifications(1000, &[live]).is_empty());
+        let delivered = service.notifications(2000, &[live]).pop().unwrap();
+        assert!(
+            matches!(&delivered.items[2].1, Item::Ool { data, .. } if *data == 6u64.to_le_bytes())
+        );
+    }
+
+    #[test]
+    fn replay_rejects_cursors_before_evicted_history() {
+        let mut service = Service::default();
+        let stream = Stream {
+            owner: 1000,
+            notify: Port::new(KObject::None),
+            paths: vec!["/one".into()],
+            flags: FILE_EVENTS,
+        };
+        let long_path = "/one/".to_owned() + &"x".repeat(1019);
+        let event = Event::created(&long_path, WorkspaceEntryKind::File);
+        let entries_that_fit = MAX_HISTORY_PATH_BYTES / long_path.len();
+        for _ in 0..=entries_that_fit {
+            service.notifications(1000, &[event]);
+        }
+        assert_eq!(service.history.len(), entries_that_fit);
+        assert_eq!(service.discarded_through, 1);
+        assert!(matches!(
+            service.replay(&stream, 0),
+            Err(kr::KERN_INVALID_ARGUMENT)
+        ));
+        assert!(service.replay(&stream, 1).is_ok());
+
+        let event = Event::created("/one/short", WorkspaceEntryKind::File);
+        for _ in 0..=MAX_HISTORY_EVENTS {
+            service.notifications(1000, &[event]);
+        }
+        assert_eq!(service.history.len(), MAX_HISTORY_EVENTS);
+        assert_eq!(service.discarded_through, (entries_that_fit + 2) as u64);
+        assert!(service.replay(&stream, service.discarded_through).is_ok());
     }
 }

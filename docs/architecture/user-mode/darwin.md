@@ -1547,8 +1547,15 @@ last-unmap rule in
 [The installed CoreServices comparison](../../../tests/fixtures/user/darwin/src/closed_fsevents.c)
 exercises descriptor closure, synchronization, partial unmaps, rename,
 hard-link selection, child exit and mappings that cannot produce the event.
-Historical stream replay and path selection when several aliases are
-independently opened during a single mapping lifetime remain unqualified.
+Path selection when several aliases are independently opened during a
+single mapping lifetime remains unqualified.
+
+[The replay comparison](../../../tests/fixtures/user/darwin/src/closed_fsevents_history.c)
+covers events strictly after the cursor, path filtering, and `HistoryDone`
+before live delivery. Each family retains up to 1,024 workspace events and
+256 KiB of path bytes. A cursor older than the retained history fails
+registration. The journal lasts for the guest family and records its
+workspace changes without consulting the host event log.
 
 ## Sockets
 
