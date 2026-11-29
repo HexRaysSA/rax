@@ -2,11 +2,14 @@
 use super::query::{probe_write, write_guard_result};
 use crate::user::windows::arch::WinArch;
 use crate::user::windows::hle::{ApiErr, ApiResult, Ctx, Flow};
+use crate::user::windows::memory::Mem;
 use crate::user::windows::nt::status::*;
 use crate::user::windows::objects::Object;
 
 mod dynamic_table;
 mod execute_flags;
+
+pub(super) const PROCESS_FAULT_INFORMATION: u32 = 63;
 
 pub(super) fn information(c: &mut Ctx) -> ApiResult {
     let result = checked(c);
@@ -29,6 +32,9 @@ fn checked(c: &mut Ctx) -> ApiResult {
     }
     if class == 35 {
         return super::process_tls::information(c, process, output, length);
+    }
+    if class == PROCESS_FAULT_INFORMATION {
+        return fault_information(c, process, output, length);
     }
     if class == super::process_handle_close::CLASS {
         return super::process_handle_close::set(c, process, output, length);
@@ -79,6 +85,41 @@ fn checked(c: &mut Ctx) -> ApiResult {
         }
         return Err(fault.into());
     }
+    Flow::ret(STATUS_SUCCESS.into())
+}
+
+fn fault_information(c: &mut Ctx, handle: u64, input: u64, length: u32) -> ApiResult {
+    const PROCESS_SET_INFORMATION: u32 = 0x0200;
+    if length != 0 {
+        if input % 4 != 0 {
+            return Flow::ret(STATUS_DATATYPE_MISALIGNMENT.into());
+        }
+        if c.arch() != WinArch::X86
+            && input
+                .checked_add(u64::from(length))
+                .is_none_or(|end| end > c.p.vm.high())
+        {
+            return Flow::ret(STATUS_ACCESS_VIOLATION.into());
+        }
+    }
+    if length != 8 {
+        return Flow::ret(STATUS_INFO_LENGTH_MISMATCH.into());
+    }
+    let status = super::process_query::current_process_status(
+        c,
+        handle,
+        PROCESS_SET_INFORMATION,
+        "ProcessFaultInformation",
+    )?;
+    if status != STATUS_SUCCESS {
+        return Flow::ret(status.into());
+    }
+    // The mandatory copy includes the reserved ULONG. Its contents do not
+    // select a fault operation, but the caller must be able to read it.
+    let mut record = [0; 8];
+    c.mem().rd(input, &mut record)?;
+    let flags = u32::from_le_bytes(record[..4].try_into().unwrap());
+    c.p.seh.record_process_fault(flags);
     Flow::ret(STATUS_SUCCESS.into())
 }
 

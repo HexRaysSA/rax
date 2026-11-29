@@ -123,6 +123,7 @@ fn query(c: &mut Ctx) -> ApiResult {
                 | 34
                 | PROCESS_COOKIE
                 | 37
+                | super::process_set::PROCESS_FAULT_INFORMATION
                 | PROCESS_ENCLAVE_INFORMATION
         )
         && output
@@ -136,7 +137,10 @@ fn query(c: &mut Ctx) -> ApiResult {
     if returned != 0 {
         probe_write(c, returned, 4)?;
     }
-    if class == PROCESS_ENCLAVE_INFORMATION {
+    if matches!(
+        class,
+        PROCESS_ENCLAVE_INFORMATION | super::process_set::PROCESS_FAULT_INFORMATION
+    ) {
         return Flow::ret(STATUS_INVALID_INFO_CLASS.into());
     }
     if class == 12 {
@@ -205,7 +209,7 @@ pub(super) fn process_query_target(c: &Ctx, handle: u64, rights: u32) -> Result<
     }
 }
 
-fn current_process_status(
+pub(super) fn current_process_status(
     c: &Ctx,
     handle: u64,
     rights: u32,

@@ -959,3 +959,100 @@ fn process_close_exception_information_targets_live_owned_children() {
         STATUS_PROCESS_IS_TERMINATING
     );
 }
+
+#[test]
+fn native_process_fault_information_checks_length_handle_and_complete_input_all_abis() {
+    for arch in WinArch::ALL {
+        let (mut process, mut thread) = fixture(arch, "NtSetInformationProcess", 0x12);
+        let p = process.state_mut();
+        let current = arch.ptr(u64::MAX);
+        let pseudo_thread = arch.ptr(u64::MAX - 1);
+        let page =
+            p.vm.allocate(
+                None,
+                PAGE_SIZE * 2,
+                mem::RESERVE | mem::COMMIT,
+                prot::READWRITE,
+            )
+            .unwrap()
+            .0;
+        let input = page + PAGE_SIZE - 4;
+        p.space.w32(input, 8).unwrap();
+        p.space.w32(input + 4, u32::MAX).unwrap();
+        let id = p.objects.create(Object::Process {
+            pid: p.pid,
+            exit_code: None,
+        });
+        let denied = u64::from(p.objects.open_access(id, false, 0x2000).unwrap());
+        let granted = u64::from(p.objects.open_access(id, false, 0x0200).unwrap());
+        let set = |p: &mut Proc, t: &mut super::Thread, handle, address, size| {
+            call(
+                p,
+                t,
+                "NtSetInformationProcess",
+                &[handle, 63, address, size],
+            )
+        };
+        for (handle, address, size, expected) in [
+            (0, input + 1, 0, STATUS_INFO_LENGTH_MISMATCH),
+            (0, input + 1, 7, STATUS_DATATYPE_MISALIGNMENT),
+            (0x1234, 4, 7, STATUS_INFO_LENGTH_MISMATCH),
+            (0x1234, 4, 8, STATUS_INVALID_HANDLE),
+            (pseudo_thread, 4, 8, STATUS_OBJECT_TYPE_MISMATCH),
+            (denied, 4, 8, STATUS_ACCESS_DENIED),
+            (current, 4, 8, STATUS_ACCESS_VIOLATION),
+        ] {
+            assert_eq!(set(p, &mut thread, handle, address, size), expected);
+            assert_eq!(p.seh.process_fault_flags, 0);
+        }
+
+        let next = page + PAGE_SIZE;
+        let protected = prot::READONLY | prot::GUARD;
+        p.vm.protect(next, PAGE_SIZE, protected).unwrap();
+        assert_eq!(set(p, &mut thread, denied, input, 8), STATUS_ACCESS_DENIED);
+        assert_eq!(p.vm.query(next).unwrap().protect, protected);
+        assert_eq!(
+            set(p, &mut thread, granted, input, 8),
+            STATUS_GUARD_PAGE_VIOLATION
+        );
+        assert_eq!(p.vm.query(next).unwrap().protect, prot::READONLY);
+        assert_eq!(p.seh.process_fault_flags, 0);
+        assert_eq!(set(p, &mut thread, granted, input, 8), STATUS_SUCCESS);
+        assert_eq!(p.seh.process_fault_flags, 8);
+        p.space.w32(input, 0x8000_0003).unwrap();
+        assert_eq!(set(p, &mut thread, current, input, 8), STATUS_SUCCESS);
+        assert_eq!(p.seh.process_fault_flags, 11);
+        assert_eq!(p.space.u32(input + 4).unwrap(), u32::MAX);
+    }
+}
+
+#[test]
+fn native_process_fault_information_is_set_only_all_abis() {
+    for arch in WinArch::ALL {
+        let (mut process, mut thread) = fixture(arch, "NtQueryInformationProcess", 0x12);
+        let p = process.state_mut();
+        let output =
+            p.vm.allocate(None, PAGE_SIZE, mem::RESERVE | mem::COMMIT, prot::READWRITE)
+                .unwrap()
+                .0;
+        let returned = output + 16;
+        p.space.wr(output, &[0xA5; 20]).unwrap();
+        for (handle, address, size, length_pointer, expected) in [
+            (0x1234, 4, 8, returned, STATUS_INVALID_INFO_CLASS),
+            (0, output + 1, 8, returned, STATUS_DATATYPE_MISALIGNMENT),
+            (0, output + 1, 0, returned, STATUS_INVALID_INFO_CLASS),
+            (0, output, 8, 4, STATUS_ACCESS_VIOLATION),
+        ] {
+            assert_eq!(
+                call(
+                    p,
+                    &mut thread,
+                    "NtQueryInformationProcess",
+                    &[handle, 63, address, size, length_pointer],
+                ),
+                expected
+            );
+            assert_eq!(p.space.bytes(output, 20).unwrap(), [0xA5; 20]);
+        }
+    }
+}

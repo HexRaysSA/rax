@@ -4705,3 +4705,15 @@ return length can be unaligned and is written after the record. Coverage
 includes ARM64, x64, and WoW64. See
 [Standard Event Objects](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/standard-event-objects)
 and [QueryMemoryResourceNotification](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-querymemoryresourcenotification).
+
+### Process fault information
+
+`NtSetInformationProcess` class 63 accepts an 8-byte caller record
+aligned to 4 bytes. The handler validates the process handle and its
+`PROCESS_SET_INFORMATION` grant before reading both ULONGs. A page fault
+in the second ULONG prevents publication even though the value is reserved.
+The process accumulates the four recognized fault flags in guest exception
+state. Other bits and the reserved ULONG have no effect on that state.
+The query entry reports `STATUS_INVALID_INFO_CLASS` after common caller
+argument probes. Both operations remain inside the guest, including fault
+flag tracing through `RAX_SEH_TRACE`.

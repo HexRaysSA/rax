@@ -86,6 +86,20 @@ pub struct SehState {
     pub(crate) dynamic_tables: Vec<dynamic::Table>,
     /// Native kernel range ledger; independent of user-mode unwind arrays.
     pub(crate) kernel_dynamic_tables: kernel_dynamic::Tables,
+    /// Cumulative guest ProcessFaultInformation flags.
+    pub(crate) process_fault_flags: u32,
+}
+
+impl SehState {
+    pub(crate) fn record_process_fault(&mut self, flags: u32) {
+        // MarkCrashed, SetStateCrashed, EscalateSeverity and SetTerminalBit.
+        const RECOGNIZED_FLAGS: u32 = 0x0f;
+        self.process_fault_flags |= flags & RECOGNIZED_FLAGS;
+        trace(format_args!(
+            "ProcessFaultInformation flags={:#010x}",
+            self.process_fault_flags
+        ));
+    }
 }
 
 /// The `STATUS_*` name of an exception code, when it is one.
