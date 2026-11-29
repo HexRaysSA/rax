@@ -1,5 +1,6 @@
 //! Owner-thread Intel entry with call-local host deadlines.
 use super::*;
+use crate::backend::intel_hvf_context::entry_event_requires_error_code;
 use crate::backend::intel_hvf_deadline::{self as deadline, TimerPolicy};
 use std::time::Duration;
 
@@ -213,10 +214,15 @@ impl HvfCore {
             || !matches!(event_type, 0 | 2..=6)
             || (event_type == 2 && vector != 2)
             || (event_type == 3 && vector > 31)
-            || (carries_error && (event_type != 3 || vmcs_read(id, VMCS_GUEST_CR0)? & 1 == 0))
         {
             return Err(Error::Emulator(format!(
                 "invalid VMX IDT-vectoring event {vectoring:#x}"
+            )));
+        }
+        let cr0 = vmcs_read(id, VMCS_GUEST_CR0)?;
+        if carries_error != entry_event_requires_error_code(event_type, vector, cr0) {
+            return Err(Error::Emulator(format!(
+                "invalid VMX vectoring exception error-code flag {vectoring:#x}"
             )));
         }
         if vmcs_read(id, VMCS_CTRL_VMENTRY_IRQ_INFO)? & VALID != 0 {

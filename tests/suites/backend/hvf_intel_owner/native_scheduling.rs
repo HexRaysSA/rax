@@ -418,6 +418,54 @@ fn invalid_vectoring_data_and_sdk_publication_failures_fence_entry() {
 }
 
 #[test]
+fn vectoring_and_checkpoint_admit_the_same_hardware_exception_payload() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut mismatches = Vec::new();
+    for protected in [false, true] {
+        for vector in 0_u64..=31 {
+            let expected_error = protected && matches!(vector, 8 | 10..=14 | 17 | 21);
+            let (vm, memory) = fixture();
+            let mut cpu = vm
+                .create_vcpu(0, Arc::new(memory.memory().clone()))
+                .unwrap();
+            let rax::vm::vcpu::CpuState::X86_64(mut start) = cpu.get_state().unwrap() else {
+                panic!();
+            };
+            start.sregs.cr0 = (start.sregs.cr0 & !1) | u64::from(protected);
+            cpu.set_state(&rax::vm::vcpu::CpuState::X86_64(start))
+                .unwrap();
+            let info = 0x8000_0300 | vector | (u64::from(!expected_error) << 11);
+            {
+                let mut sdk = SDK.lock().unwrap();
+                let native = sdk.cpus.get_mut(&0).unwrap();
+                queue_vectoring(native, info, 0x582);
+                native.vmcs.insert(0x440a, 0x23);
+                native.vmcs.insert(0x4018, 0x1111);
+            }
+            let error = cpu.run().unwrap_err().to_string();
+            let (event, error_code) = {
+                let sdk = SDK.lock().unwrap();
+                let vmcs = &sdk.cpus[&0].vmcs;
+                (vmcs[&0x4016], vmcs[&0x4018])
+            };
+            if !error.contains("guest entry prohibited") || event >> 31 != 0 || error_code != 0x1111
+            {
+                mismatches.push((protected, vector, event, error_code, error));
+            } else {
+                assert!(cpu.run().is_err());
+                assert_eq!(entry_count(0), 1);
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "invalid payloads admitted: {mismatches:#x?}"
+    );
+}
+
+#[test]
 fn unsupported_timer_and_interrupted_delivery_fence_later_entry() {
     let _serial = SERIAL
         .lock()

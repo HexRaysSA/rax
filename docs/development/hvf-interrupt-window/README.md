@@ -471,3 +471,29 @@ Other delivery boundaries and bare-metal Intel macOS remain open.
 
 The hosted receipt and raw observations are under
 `/Users/int/dev/rax-audit-work/four-findings-hvf-long-mode-events-2026-11-26/`.
+
+### Exception error-code admission and delivery-stack replay
+
+The stopped Intel owner and its checkpoint reader check the same
+architectural error-code rule for hardware exceptions. The owner checks
+the IDT-vectoring error-code flag before it writes either the payload or
+the valid entry information. An inconsistent exit prohibits further
+entry. The entry slot remains inactive after the rejected transfer.
+[Intel SDM Vol. 3A Table 7-1 and Vol. 3C sections 28.2.1.3 and 29.2.4](../../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+
+The `long-mode-event-stack` profile covers the page below GPA `0x1ff000`
+with a PCI BAR. The guest starts with RSP at `0x1ff000` or `0x1ff010`,
+so the delivery frame falls wholly within the covered page or crosses
+its upper boundary. Each arrangement runs hardware `#GP` and software
+`INT 13` with both the original and a freshly restored CPU owner.
+
+| Assumption | Falsification probe |
+| --- | --- |
+| A retained event must also be readable by the checkpoint decoder. | Invert the error-code flag for each hardware exception vector in real-address and protected modes. The SDK model must reject all 64 records before writing the entry event or error-code fields. The predecessor retained 32. |
+| A write to the frame is the event-delivery access that stopped execution. | Require an EPT GPA in the part of the expected frame covered by the BAR, an unchanged stopped RIP and RSP, zero handler visits, and a repeated stop at the same GPA. |
+| One retained event supplies the resumed frame even when the write crosses a page. | After exposing RAM and replacing the source instruction with HLT, require one handler visit, the 48 B hardware or 40 B software frame, the expected saved RIP and selectors, and the original RSP after IRETQ. |
+
+QEMU 11.1.2 independently verified the four unobstructed event and stack
+combinations. It produced the expected frame sizes, error-code behavior,
+saved CS, SS, RSP and RIP, and one handler visit for each combination.
+Intel HVF execution of the new stack profile requires the hosted run.

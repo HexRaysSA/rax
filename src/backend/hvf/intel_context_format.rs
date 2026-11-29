@@ -41,6 +41,12 @@ pub(crate) const DEBUG_EXCEPTIONS: u64 = (1 << 1) | (1 << 3);
 fn invalid(message: impl std::fmt::Display) -> Error {
     Error::InvalidConfig(format!("native Intel context: {message}"))
 }
+
+/// Error payload for architectural events supplied by the guest or VMM.
+/// See Intel SDM Vol. 3A Table 7-1 and Vol. 3C §29.2.4.
+pub(crate) fn entry_event_requires_error_code(kind: u64, vector: u64, cr0: u64) -> bool {
+    kind == 3 && cr0 & 1 != 0 && matches!(vector, 8 | 10..=14 | 17 | 21)
+}
 fn check_error(value: &Option<String>) -> Result<()> {
     if value.as_ref().is_some_and(|error| error.len() > 16 * 1024) {
         Err(invalid("error payload exceeds its limit"))
@@ -671,9 +677,8 @@ impl Context {
         // Check the architectural payload produced by fault injection or IDT
         // vectoring (SDM Vol. 3A Table 7-1 and Vol. 3C §29.2.4).
         let delivers_error = info & DELIVER_ERROR != 0;
-        let expects_error = kind == 3
-            && matches!(vector, 8 | 10..=14 | 17 | 21)
-            && self.vmcs(V::VMCS_GUEST_CR0 as u32)? & 1 != 0;
+        let cr0 = self.vmcs(V::VMCS_GUEST_CR0 as u32)?;
+        let expects_error = entry_event_requires_error_code(kind, vector, cr0);
         if delivers_error != expects_error
             || (delivers_error
                 && self.vmcs(V::VMCS_CTRL_VMENTRY_EXCEPTION_ERROR as u32)? > u64::from(u16::MAX))

@@ -201318,6 +201318,14 @@
       "scope": "Complete standalone AArch32, S3C64xx and S5L8900 checkpoints bind the public halt projection to the backend's private wait state. Warm and source-free cold restore check the CPU slots before publishing CPU, guest RAM or device state. Historical records with an omitted public flag recover their stop state from the private CPU. A conflicting current projection is rejected. Format-5 C API contexts preserve the guest WFI stop boundary and validate it before engine replacement. The focused baseline reproduced omitted or inconsistent projections. The complete engine suite passed 13760 tests with 49 ignored, and the C API passed 290 tests with 30 ignored. Complete coordinated state and SMP coverage remain open.",
       "qualification": "docs/development/runtime-checkpoint-bundles.md#halt-projection-in-complete-s5l8900-checkpoints",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-vectoring-payload-stack-2026-11-29",
+      "findings": ["C-HVF", "C-STATE"],
+      "status": "locally_qualified_hosted_execution_pending",
+      "scope": "The Intel stopped owner and checkpoint reader share the architectural exception error-code rule. The modeled SDK previously retained 32 invalid error-code flags and the corrected owner rejects all 64 inverted flags before mutating entry state. The complete SDK owner, event injection, dispatch, debug and binding targets passed 172 tests. The portable record module passed 21 tests. The Actions contract and prepared tooling passed 16 and 22 tests, respectively. QEMU verified the four unobstructed #GP and INT 13 frame and stack combinations. The signed Intel stack-write guest cross-built. Hosted execution and bare-metal Intel remain open.",
+      "qualification": "docs/development/hvf-interrupt-window/README.md#exception-error-code-admission-and-delivery-stack-replay",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

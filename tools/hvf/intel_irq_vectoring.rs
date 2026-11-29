@@ -1,4 +1,4 @@
-//! Native IRQ and exception delivery, including interruption on the gate read.
+//! Native IRQ and exception delivery interrupted at a gate read or a stack write.
 use super::*;
 use rax::devices::{
     bus::{IoDevice, MmioDevice},
@@ -12,11 +12,11 @@ const VECTOR: u8 = 0x40;
 const GATE: u64 = IDT + 16 * VECTOR as u64;
 const START_PORT: u16 = 0x80;
 
-struct GatePageBar;
+struct DeliveryPageBar;
 
-impl MmioDevice for GatePageBar {
+impl MmioDevice for DeliveryPageBar {
     fn read(&mut self, _: u64, _: &mut [u8]) {
-        panic!("an IDT gate read reached the BAR handler");
+        panic!("an event delivery read reached the BAR handler");
     }
 
     fn write(&mut self, _: u64, _: &[u8]) {
@@ -25,17 +25,21 @@ impl MmioDevice for GatePageBar {
 }
 
 fn covered_idt() -> Arc<Mutex<PciStub>> {
+    covered_page(IDT)
+}
+
+fn covered_page(address: u64) -> Arc<Mutex<PciStub>> {
     let mut pci = PciStub::new();
     let mut config =
         ConfigSpace::device(0x1234, 0x1234, 0xff_00_00, 0).with_bar(0, Bar::mem32(0x1000));
     config.set_u16(4, 2); // Enable memory decoding.
-    config.set_u32(0x10, IDT as u32);
-    pci.attach_mmio(0, 1, 0, config, 0, Box::new(GatePageBar));
-    assert_eq!(pci.mmio_ranges()[0].base, IDT);
+    config.set_u32(0x10, u32::try_from(address).unwrap());
+    pci.attach_mmio(0, 1, 0, config, 0, Box::new(DeliveryPageBar));
+    assert_eq!(pci.mmio_ranges()[0].base, address);
     Arc::new(Mutex::new(pci))
 }
 
-fn expose_idt(pci: &Mutex<PciStub>) {
+fn expose_delivery_page(pci: &Mutex<PciStub>) {
     let mut pci = pci.lock().unwrap();
     for (offset, byte) in 0x8000_0804u32.to_le_bytes().into_iter().enumerate() {
         pci.write(0xcf8 + offset as u16, byte);
@@ -151,7 +155,7 @@ fn trial(output: &Path, case: usize, recreate: bool) {
         );
         assert!(!cpu.inject_interrupt(VECTOR + 1).unwrap());
     }
-    expose_idt(&pci);
+    expose_delivery_page(&pci);
     eprintln!("IRQ vectoring case {case}: repaired gate and resume");
     assert!(matches!(enter(cpu.as_mut()).unwrap(), VcpuExit::Hlt));
     let after = state(cpu.as_ref()).regs;
@@ -184,7 +188,14 @@ struct LongModeEvent {
     error_code: Option<u64>,
 }
 
-pub(super) fn run_long_mode_events(output: &Path) {
+#[derive(Clone, Copy, Debug)]
+enum DeliveryBoundary {
+    Gate,
+    Stack,
+    SplitStack,
+}
+
+pub(super) fn run_long_mode_events(output: &Path, stack_writes: bool) {
     assert!(!output.exists(), "observations must be new");
     let events = [
         LongModeEvent {
@@ -198,16 +209,33 @@ pub(super) fn run_long_mode_events(output: &Path) {
             error_code: None,
         },
     ];
-    for (index, event) in events.iter().enumerate() {
-        for (variant, recreate) in [false, true].into_iter().enumerate() {
-            long_mode_event(output, index * 2 + variant, recreate, event);
+    let boundaries: &[_] = if stack_writes {
+        &[DeliveryBoundary::Stack, DeliveryBoundary::SplitStack]
+    } else {
+        &[DeliveryBoundary::Gate]
+    };
+    let mut case = 0;
+    for &boundary in boundaries {
+        for event in &events {
+            for recreate in [false, true] {
+                long_mode_event(output, case, recreate, event, boundary);
+                case += 1;
+            }
         }
     }
-    println!("{{\"cases\":4,\"failed\":0,\"guest_execution_performed\":true}}");
+    println!("{{\"cases\":{case},\"failed\":0,\"guest_execution_performed\":true}}");
 }
 
-fn long_mode_event(output: &Path, case: usize, recreate: bool, event: &LongModeEvent) {
+fn long_mode_event(
+    output: &Path,
+    case: usize,
+    recreate: bool,
+    event: &LongModeEvent,
+    boundary: DeliveryBoundary,
+) {
     const EVENT_GATE: u64 = IDT + 16 * 13;
+    const PAGE_SIZE: u64 = 0x1000;
+    const BASE_RSP: u64 = RAM - PAGE_SIZE;
     let memory = guest_memory(&event.instruction);
     let mut handler = vec![0x49, 0x89, 0xe6]; // MOV R14,RSP.
     if event.error_code.is_some() {
@@ -221,7 +249,21 @@ fn long_mode_event(output: &Path, case: usize, recreate: bool, event: &LongModeE
     handler.extend([0x49, 0xff, 0xc3, 0x48, 0xcf]); // INC R11; IRETQ.
     install_interrupt_gate(&memory, EVENT_GATE, &handler);
 
-    let mut pci = covered_idt();
+    let frame_bytes = if event.error_code.is_some() { 48 } else { 40 };
+    let (covered, original_rsp, expected_fault) = match boundary {
+        DeliveryBoundary::Gate => (IDT, BASE_RSP, EVENT_GATE..EVENT_GATE + 16),
+        DeliveryBoundary::Stack => (
+            BASE_RSP - PAGE_SIZE,
+            BASE_RSP,
+            BASE_RSP - frame_bytes..BASE_RSP,
+        ),
+        DeliveryBoundary::SplitStack => (
+            BASE_RSP - PAGE_SIZE,
+            BASE_RSP + 16,
+            BASE_RSP + 16 - frame_bytes..BASE_RSP,
+        ),
+    };
+    let mut pci = covered_page(covered);
     let (mut vm, mut cpu) = machine(&memory, &pci);
     let CpuState::X86_64(mut start) = initial() else {
         unreachable!()
@@ -230,14 +272,11 @@ fn long_mode_event(output: &Path, case: usize, recreate: bool, event: &LongModeE
     start.sregs.idt.limit = 0x0fff;
     start.regs.rax = 0x30; // Selector immediately beyond the GDT limit.
     start.regs.r12 = SEED;
-    let original_rsp = start.regs.rsp;
+    start.regs.rsp = original_rsp;
     cpu.set_state(&CpuState::X86_64(start)).unwrap();
-    eprintln!("Long-mode event case {case}: deliver to the covered gate");
+    eprintln!("Long-mode event case {case}: interrupt delivery at {boundary:?}");
     let (error, gpa) = interrupted_gpa(cpu.as_mut());
-    assert!(
-        (EVENT_GATE..EVENT_GATE + 16).contains(&gpa),
-        "EPT GPA {gpa:#x}"
-    );
+    assert!(expected_fault.contains(&gpa), "EPT GPA {gpa:#x}");
     let stopped = state(cpu.as_ref()).regs;
     assert_eq!(
         (stopped.rip, stopped.rsp, stopped.r11),
@@ -254,7 +293,7 @@ fn long_mode_event(output: &Path, case: usize, recreate: bool, event: &LongModeE
         let context = context.expect("captured Intel VM-entry event");
         drop(cpu);
         drop(vm);
-        pci = covered_idt();
+        pci = covered_page(covered);
         (vm, cpu) = machine(&memory, &pci);
         cpu.restore_checkpoint_context(&saved.state, &saved.emulator, Some(&context))
             .unwrap();
@@ -276,8 +315,8 @@ fn long_mode_event(output: &Path, case: usize, recreate: bool, event: &LongModeE
         .memory()
         .write_slice(&[0xf4, 0xf4], GuestAddress(CODE))
         .unwrap();
-    expose_idt(&pci);
-    eprintln!("Long-mode event case {case}: expose the gate and deliver the retained event");
+    expose_delivery_page(&pci);
+    eprintln!("Long-mode event case {case}: expose {boundary:?} and deliver the retained event");
     assert!(matches!(enter(cpu.as_mut()).unwrap(), VcpuExit::Hlt));
     let resumed = state(cpu.as_ref());
     let regs = resumed.regs;
@@ -286,7 +325,6 @@ fn long_mode_event(output: &Path, case: usize, recreate: bool, event: &LongModeE
     } else {
         CODE + 2
     };
-    let frame_bytes = if event.error_code.is_some() { 48 } else { 40 };
     assert_eq!(
         (regs.r12, regs.r13, regs.r14),
         (
@@ -303,12 +341,25 @@ fn long_mode_event(output: &Path, case: usize, recreate: bool, event: &LongModeE
         (regs.r10, regs.r11, resumed.sregs.ds.selector),
         (MARKER, 1, 16)
     );
+    let return_frame = regs.r14 + u64::from(event.error_code.is_some()) * 8;
+    let read_slot = |offset| {
+        let mut bytes = [0; 8];
+        memory
+            .memory()
+            .read_slice(&mut bytes, GuestAddress(return_frame + offset))
+            .unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    assert_eq!(read_slot(0), CODE + 2);
+    assert_eq!(read_slot(8) & 0xffff, 8);
+    assert_eq!(read_slot(24), original_rsp);
+    assert_eq!(read_slot(32) & 0xffff, 16);
     drop(cpu);
     drop(vm);
 
     writeln!(
         OpenOptions::new().append(true).create(true).open(output).unwrap(),
-        "{{\"case\":{case},\"name\":\"{}\",\"fresh_owner\":{recreate},\"gpa\":{gpa},\"stopped_rip\":{},\"stopped_rsp\":{},\"frame_rip\":{},\"frame_rsp\":{},\"handler_r12\":{},\"handler_visits\":{},\"resumed_rip\":{},\"resumed_rsp\":{},\"passed\":true}}",
+        "{{\"case\":{case},\"name\":\"{}\",\"boundary\":\"{boundary:?}\",\"fresh_owner\":{recreate},\"gpa\":{gpa},\"stopped_rip\":{},\"stopped_rsp\":{},\"frame_rip\":{},\"frame_rsp\":{},\"handler_r12\":{},\"handler_visits\":{},\"resumed_rip\":{},\"resumed_rsp\":{},\"passed\":true}}",
         event.name, stopped.rip, stopped.rsp, regs.r13, regs.r14, regs.r12, regs.r11,
         regs.rip, regs.rsp,
     ).unwrap();
@@ -351,7 +402,7 @@ fn real_mode_gp(output: &Path, case: usize, recreate: bool) {
     }
     let mut pci = covered_idt();
     if !recreate {
-        expose_idt(&pci);
+        expose_delivery_page(&pci);
     }
     let (mut vm, mut cpu) = machine(&memory, &pci);
     let mut start = X86_64CpuState::default();
@@ -405,7 +456,7 @@ fn real_mode_gp(output: &Path, case: usize, recreate: bool) {
         (vm, cpu) = machine(&memory, &pci);
         cpu.restore_checkpoint_context(&saved.state, &saved.emulator, context.as_ref())
             .unwrap();
-        expose_idt(&pci);
+        expose_delivery_page(&pci);
     }
     assert!(matches!(enter(cpu.as_mut()).unwrap(), VcpuExit::Hlt));
     let regs = state(cpu.as_ref()).regs;
