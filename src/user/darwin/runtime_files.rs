@@ -7,8 +7,8 @@
 //! installed AppleScript and JavaScript OSA components.
 //! Installed Perl and Ruby modules,
 //! executables, and shebang scripts are available in the same guest namespace.
-//! A selected Command Line Tools or Xcode installation supplies its own tools
-//! and SDK resources.
+//! Installed Command Line Tools and Xcode supply their tools and SDK resources
+//! at their fixed paths. Guest environment changes can select either package.
 //!
 //! Selection happens before guest execution. The supplied namespace also
 //! contains guest devices and account records. Cache pages are read on demand
@@ -233,19 +233,18 @@ fn native_kernel_string(node: libc::c_int) -> io::Result<Vec<u8>> {
 /// Add the native macOS runtime, preserving explicit supplied-file overrides.
 /// A different host cannot supply its own runtime for a Darwin guest.
 pub fn native(files: &Files) -> io::Result<Files> {
-    native_for_executable(files, None, &[], false)
+    native_for_executable(files, None, false)
 }
 
 pub(super) fn native_for_executable(
     files: &Files,
     executable: Option<&str>,
-    env: &[Vec<u8>],
     guest_accounts: bool,
 ) -> io::Result<Files> {
     #[cfg(target_os = "macos")]
     {
         let root = std::path::Path::new("/");
-        let selected = select_runtime_root(files, root, executable, env)?;
+        let selected = select_native_root(files, root, executable)?;
         let selected = select_shell_variant(selected, root, executable)?;
         if guest_accounts {
             select_guest_accounts(selected, executable)
@@ -255,7 +254,7 @@ pub(super) fn native_for_executable(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (files, executable, env, guest_accounts);
+        let _ = (files, executable, guest_accounts);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "native Darwin runtime files require a macOS host",
@@ -263,22 +262,14 @@ pub(super) fn native_for_executable(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(target_os = "macos", test))]
 fn select_native_root(
     files: &Files,
     root: &std::path::Path,
     executable: Option<&str>,
 ) -> io::Result<Files> {
-    select_runtime_root(files, root, executable, &[])
-}
+    use std::path::Path;
 
-#[cfg(any(target_os = "macos", test))]
-fn select_runtime_root(
-    files: &Files,
-    root: &std::path::Path,
-    executable: Option<&str>,
-    env: &[Vec<u8>],
-) -> io::Result<Files> {
     let files = select(
         files,
         &root.join("usr/lib/dyld"),
@@ -322,22 +313,30 @@ fn select_runtime_root(
         .and_then(|files| files.with_device(Device::Zero))
         .and_then(|files| files.with_darwin_descriptor_names())
         .map_err(io::Error::other)?;
-    let tools = select_developer_tools(root, executable, env);
+    let command_line_tools = installed_developer_mount(root, COMMAND_LINE_TOOLS, executable);
+    let xcode = installed_developer_mount(root, XCODE_CONTENTS, executable);
     #[cfg(unix)]
-    let files = if tools
-        .as_ref()
-        .is_some_and(|tools| tools.mount == XCODE_CONTENTS)
-    {
+    let files = if xcode.is_some() {
         xcode_license::select(files, root, executable)?
     } else {
         files
     };
-    let selector = tools
-        .as_ref()
-        .filter(|tools| {
-            tools.selected_on_host && !overlaps_executable(DEVELOPER_SELECTOR, executable)
-        })
-        .map(|tools| tools.developer);
+    // libxcselect gives each guest command's DEVELOPER_DIR precedence over
+    // this link. Snapshot the default independently of the initial environment.
+    let selector = std::fs::read_link(root.join(DEVELOPER_SELECTOR.trim_start_matches('/')))
+        .ok()
+        .filter(|_| !overlaps_executable(DEVELOPER_SELECTOR, executable))
+        .and_then(|path| {
+            if command_line_tools.is_some() && path == Path::new(COMMAND_LINE_TOOLS) {
+                Some(COMMAND_LINE_TOOLS)
+            } else if xcode.is_some()
+                && (path == Path::new(XCODE_BUNDLE) || path == Path::new(XCODE_DEVELOPER))
+            {
+                Some(XCODE_DEVELOPER)
+            } else {
+                None
+            }
+        });
     let roots = [
         "/usr/lib",
         // Perl installs its dylib beside its versioned language runtime.
@@ -379,7 +378,8 @@ fn select_runtime_root(
         };
         directory.then(|| (guest.to_owned(), host))
     })
-    .chain(tools.map(|tools| (tools.mount.into(), tools.host)))
+    .chain(command_line_tools.map(|host| (COMMAND_LINE_TOOLS.into(), host)))
+    .chain(xcode.map(|host| (XCODE_CONTENTS.into(), host)))
     .collect();
     let files = files.with_native_library_roots(
         roots,
@@ -452,38 +452,11 @@ fn select_guest_accounts(mut files: Files, executable: Option<&str>) -> io::Resu
 }
 
 #[cfg(any(target_os = "macos", test))]
-struct DeveloperTools {
-    mount: &'static str,
-    host: std::path::PathBuf,
-    developer: &'static str,
-    selected_on_host: bool,
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn select_developer_tools(
+fn installed_developer_mount(
     root: &std::path::Path,
+    mount: &str,
     executable: Option<&str>,
-    env: &[Vec<u8>],
-) -> Option<DeveloperTools> {
-    use std::path::Path;
-
-    let override_path = env
-        .iter()
-        .find_map(|entry| entry.strip_prefix(b"DEVELOPER_DIR="))
-        .filter(|value| !value.is_empty());
-    let selected_path = match override_path {
-        Some(path) => std::path::PathBuf::from(std::str::from_utf8(path).ok()?),
-        None => std::fs::read_link(root.join(DEVELOPER_SELECTOR.trim_start_matches('/'))).ok()?,
-    };
-    let (mount, developer) = if selected_path == Path::new(COMMAND_LINE_TOOLS) {
-        (COMMAND_LINE_TOOLS, COMMAND_LINE_TOOLS)
-    } else if selected_path == Path::new(XCODE_BUNDLE)
-        || selected_path == Path::new(XCODE_DEVELOPER)
-    {
-        (XCODE_CONTENTS, XCODE_DEVELOPER)
-    } else {
-        return None;
-    };
+) -> Option<std::path::PathBuf> {
     // The main image can shadow individual tools. A parent image blocks the mount.
     if executable.is_some_and(|image| {
         image == mount
@@ -509,12 +482,7 @@ fn select_developer_tools(
     {
         return None;
     }
-    Some(DeveloperTools {
-        mount,
-        host,
-        developer,
-        selected_on_host: override_path.is_none(),
-    })
+    Some(host)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -1213,7 +1181,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn selected_command_line_tools_stay_in_the_installed_package() {
+    fn command_line_tools_stay_in_the_installed_package() {
         use crate::user::supplied_fs::Error;
         use std::{fs, os::unix::fs::symlink};
 
@@ -1245,8 +1213,7 @@ mod tests {
         let alias = format!("{COMMAND_LINE_TOOLS}/SDKs/alias");
         let escape = format!("{COMMAND_LINE_TOOLS}/SDKs/escape");
         let files = Files::default();
-        let env = vec![format!("DEVELOPER_DIR={COMMAND_LINE_TOOLS}/").into_bytes()];
-        let selected = select_runtime_root(&files, root, None, &env).unwrap();
+        let selected = select_native_root(&files, root, None).unwrap();
         for name in [&filename, &alias] {
             assert_eq!(&*selected.read(name).unwrap(), b"SDK resource");
         }
@@ -1263,14 +1230,14 @@ mod tests {
         let overridden = files
             .with_file(filename.clone(), Arc::from(b"guest SDK".as_slice()))
             .unwrap();
-        let selected = select_runtime_root(&overridden, root, None, &env).unwrap();
+        let selected = select_native_root(&overridden, root, None).unwrap();
         assert_eq!(&*selected.read(&filename).unwrap(), b"guest SDK");
-        let selected = select_runtime_root(&files, root, Some(&filename), &env)
+        let selected = select_native_root(&files, root, Some(&filename))
             .unwrap()
             .with_file(filename.clone(), Arc::from(b"entry image".as_slice()))
             .unwrap();
         assert_eq!(&*selected.read(&filename).unwrap(), b"entry image");
-        let selected = select_runtime_root(&files, root, Some("/Library/Developer"), &env)
+        let selected = select_native_root(&files, root, Some("/Library/Developer"))
             .unwrap()
             .with_file(
                 "/Library/Developer".into(),
@@ -1287,14 +1254,6 @@ mod tests {
             .unwrap();
         assert_eq!(entry.link_target(), Some(COMMAND_LINE_TOOLS.as_bytes()));
 
-        let other_developer = vec![b"DEVELOPER_DIR=/Applications/Xcode.app".to_vec()];
-        let selected = select_runtime_root(&files, root, None, &other_developer).unwrap();
-        assert!(matches!(selected.lookup(&filename), Err(Error::NotFound)));
-        assert!(matches!(
-            selected.lookup(DEVELOPER_SELECTOR),
-            Err(Error::NotFound)
-        ));
-
         fs::rename(&developer, developer.with_extension("relocated")).unwrap();
         symlink(developer.with_extension("relocated"), developer).unwrap();
         let selected = select_native_root(&files, root, None).unwrap();
@@ -1307,13 +1266,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn selected_xcode_stays_in_the_installed_bundle() {
+    fn installed_developer_roots_coexist_with_the_host_default_selector() {
         use crate::user::supplied_fs::Error;
         use std::{fs, os::unix::fs::symlink};
 
         let fixture = TestFile::new(b"outside file", 12);
         let root = &fixture.dir;
         let contents = root.join(XCODE_CONTENTS.trim_start_matches('/'));
+        let command_line = root.join(COMMAND_LINE_TOOLS.trim_start_matches('/'));
         let selector = root.join(DEVELOPER_SELECTOR.trim_start_matches('/'));
         for path in ["usr/lib", "System/Library/dyld", "usr/share/locale/CC"] {
             fs::create_dir_all(root.join(path)).unwrap();
@@ -1328,6 +1288,8 @@ mod tests {
         fs::write(&locale, b"locale").unwrap();
         fs::create_dir_all(contents.join("Developer/usr/bin")).unwrap();
         fs::create_dir_all(contents.join("SharedFrameworks")).unwrap();
+        fs::create_dir_all(&command_line).unwrap();
+        fs::write(command_line.join("resource"), b"command-line resource").unwrap();
         fs::create_dir_all(selector.parent().unwrap()).unwrap();
         fs::write(contents.join("Info.plist"), b"Xcode bundle metadata").unwrap();
         fs::write(contents.join("SharedFrameworks/runtime"), b"runtime").unwrap();
@@ -1337,37 +1299,59 @@ mod tests {
         )
         .unwrap();
         symlink(locale, contents.join("Developer/usr/bin/escape")).unwrap();
-        symlink(XCODE_DEVELOPER, &selector).unwrap();
-
         let files = Files::default();
         let tool = format!("{XCODE_DEVELOPER}/usr/bin/tool");
         let escape = format!("{XCODE_DEVELOPER}/usr/bin/escape");
-        for location in [None, Some(XCODE_BUNDLE), Some(XCODE_DEVELOPER)] {
-            let env: Vec<_> = location
-                .map(|path| format!("DEVELOPER_DIR={path}").into_bytes())
-                .into_iter()
-                .collect();
-            let selected = select_runtime_root(&files, root, None, &env).unwrap();
+        let command_line_resource = format!("{COMMAND_LINE_TOOLS}/resource");
+        let foreign = "/Other/Developer";
+        fs::create_dir_all(root.join("Other/Developer")).unwrap();
+        for (installed_link, guest_target) in [
+            (XCODE_BUNDLE, Some(XCODE_DEVELOPER)),
+            (XCODE_DEVELOPER, Some(XCODE_DEVELOPER)),
+            (COMMAND_LINE_TOOLS, Some(COMMAND_LINE_TOOLS)),
+            (foreign, None),
+        ] {
+            symlink(installed_link, &selector).unwrap();
+            let selected = select_native_root(&files, root, None).unwrap();
             assert_eq!(&*selected.read(&tool).unwrap(), b"runtime");
+            assert_eq!(
+                &*selected.read(&command_line_resource).unwrap(),
+                b"command-line resource"
+            );
             assert!(matches!(selected.read(&escape), Err(Error::NotFound)));
+            assert!(matches!(selected.lookup(foreign), Err(Error::NotFound)));
             assert_eq!(
                 &*selected.read("/usr/share/locale/CC/LC_CTYPE").unwrap(),
                 b"locale"
             );
-            match selected.lookup_with_follow(DEVELOPER_SELECTOR, false) {
-                Ok((_, entry)) if location.is_none() => {
-                    assert_eq!(entry.link_target(), Some(XCODE_DEVELOPER.as_bytes()));
+            match (
+                guest_target,
+                selected.lookup_with_follow(DEVELOPER_SELECTOR, false),
+            ) {
+                (Some(expected), Ok((_, entry))) => {
+                    assert_eq!(entry.link_target(), Some(expected.as_bytes()));
                 }
-                Err(Error::NotFound) if location.is_some() => {}
+                (None, Err(Error::NotFound)) => {}
                 result => panic!("unexpected developer selector: {result:?}"),
             }
+            fs::remove_file(&selector).unwrap();
         }
 
+        symlink(XCODE_DEVELOPER, &selector).unwrap();
         let override_files = files
             .with_file(tool.clone(), Arc::from(b"caller tool".as_slice()))
+            .unwrap()
+            .with_file(
+                DEVELOPER_SELECTOR.into(),
+                Arc::from(b"caller selector".as_slice()),
+            )
             .unwrap();
         let selected = select_native_root(&override_files, root, None).unwrap();
         assert_eq!(&*selected.read(&tool).unwrap(), b"caller tool");
+        assert_eq!(
+            &*selected.read(DEVELOPER_SELECTOR).unwrap(),
+            b"caller selector"
+        );
         let selected = select_native_root(&files, root, Some(XCODE_BUNDLE)).unwrap();
         assert!(matches!(selected.lookup(&tool), Err(Error::NotFound)));
 

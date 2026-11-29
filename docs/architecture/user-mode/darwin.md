@@ -8,6 +8,14 @@ program runs against the host's `dyld`, dyld shared cache, and system
 libraries (or a guest root given with `--sysroot`), so its user space is
 the host's macOS release.
 
+The closed runtime exposes the installed Command Line Tools package and
+standard Xcode bundle at their fixed paths, with read-only backing inside
+each package. It supplies the host's default developer-directory link
+when the target is one of those installations. Installed developer shims
+resolve `DEVELOPER_DIR` from each guest command's own environment, including
+overrides and unsets made after launch. Caller-supplied files and mounts
+can override the installed entries.
+
 The closed same-host runtime selects the installed AppleScript and JavaScript
 components and their fixed bundle metadata and resources read-only. It admits
 each executable as a Mach-O bundle and uses its installed file for

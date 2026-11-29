@@ -1,6 +1,10 @@
 //! Installed runtime grants exercised through the exported C process interface.
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[path = "native_runtime/darwin_developer_tools.rs"]
+mod darwin_developer_tools;
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "native_runtime/darwin_mixed_abi.rs"]
 mod darwin_mixed_abi;

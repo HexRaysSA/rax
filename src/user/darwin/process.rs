@@ -162,7 +162,6 @@ impl DarwinConfig {
         let selected = super::runtime_files::native_for_executable(
             files,
             Some(&self.exec_path),
-            &self.envp,
             !self.host_services,
         )?;
         let kernel_info = super::runtime_files::NativeKernelInfo::capture()?;
