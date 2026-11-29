@@ -1861,6 +1861,117 @@ fn test_system_mode_can_execute_rfe() {
 }
 
 #[test]
+fn armv8_exception_returns_restore_illegal_execution_status() {
+    use crate::config::Aarch32Isa;
+    use crate::isa::arm::Decoder;
+
+    const SAVED_STATUS: u32 = 0xa805_01c0;
+    const TARGET: u32 = 0x500;
+    let mut mismatches = Vec::new();
+    for (operation, raw, base, writeback) in [
+        ("MOVS",          0xe1b0_f00eu32, 0,  0),
+        ("LDMIA",         0xe8f2_8001,    2,  8),
+        ("POP-form",      0xe8fd_8001,    13, 8),
+        ("RFEIA",         0xf8b2_0a00,    2,  8),
+        ("ERET",          0xe160_006e,    0,  0),
+    ] {
+        let decoded = Decoder::new_arm().decode(&raw.to_le_bytes()).unwrap();
+        for (mode, legal) in [(0x13, true), (0x1f, true), (0x15, false),
+                             (0x16, false), (0x1a, false)] {
+            let mut cpu = make_cpu();
+            cpu.configure_fp_profile(Aarch32Isa::V8A32);
+            cpu.set_nonsecure(true);
+            cpu.cp15.scr = 1;
+            let saved = SAVED_STATUS | mode;
+            cpu.spsr_svc = Psr::from_u32(saved);
+            cpu.regs[base] = 0x200;
+            cpu.regs[14] = TARGET;
+            let mut memory = make_mem();
+            if operation == "RFEIA" {
+                memory.write_word(0x200, TARGET).unwrap();
+                memory.write_word(0x204, saved).unwrap();
+            } else {
+                memory.write_word(0x200, 0x81).unwrap();
+                memory.write_word(0x204, TARGET).unwrap();
+            }
+            let mut executor = Executor::new(&mut cpu, &mut memory);
+            let outcome = executor.execute(&decoded);
+            let expected = if legal { saved } else { SAVED_STATUS | (1 << 20) | 0x13 };
+            if !matches!(outcome, ExecResult::Branch(TARGET))
+                || executor.cpu.cpsr.to_u32() != expected
+                || executor.cpu.is_secure()
+                || (writeback != 0 && executor.cpu.cpsr.mode == 0x13
+                    && executor.cpu.regs[base] != 0x200 + writeback)
+            {
+                mismatches.push((operation, mode, outcome, executor.cpu.cpsr.to_u32(), expected));
+            }
+            if !legal
+                && ExceptionType::for_illegal_aarch32_state(executor.cpu)
+                    != Some(ExceptionType::UndefinedInstruction)
+            {
+                mismatches.push((operation, mode, ExecResult::Undefined, 0, expected));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:x?}");
+}
+
+#[test]
+fn armv8_exception_returns_from_hyp_set_il_before_the_destination() {
+    use crate::config::Aarch32Isa;
+    use crate::isa::arm::Decoder;
+
+    const FLAGS: u32 = 0xa805_01c0;
+    const TARGET: u32 = 0x500;
+    let eret = Decoder::new_arm()
+        .decode(&0xe160_006eu32.to_le_bytes())
+        .unwrap();
+    let mov = Decoder::new_arm()
+        .decode(&0xe3a0_0037u32.to_le_bytes())
+        .unwrap();
+    for (mode, tge, legal) in [
+        (0x13, false, true),
+        (0x1a, false, true),
+        (0x15, false, false),
+        (0x00, false, false),
+        (0x16, false, false),
+        (0x13, true, false),
+    ] {
+        let mut cpu = make_cpu();
+        cpu.configure_fp_profile(Aarch32Isa::V8A32);
+        cpu.cp15.scr = 1;
+        cpu.set_nonsecure(true);
+        cpu.change_mode(ProcessorMode::Hyp);
+        cpu.cp15.hcr = u32::from(tge) << 27;
+        cpu.cp15.elr_hyp = TARGET;
+        cpu.spsr_hyp = Psr::from_u32(FLAGS | mode);
+        let mut memory = make_mem();
+        let mut executor = Executor::new(&mut cpu, &mut memory);
+        executor.exclusive_monitor.address = Some(0x800);
+        executor.exclusive_monitor.size = 4;
+        assert!(matches!(executor.execute(&eret), ExecResult::Branch(TARGET)));
+        assert_eq!(executor.exclusive_monitor.address, None);
+        let expected = if legal { FLAGS | mode } else { FLAGS | 0x0010_001a };
+        assert_eq!(executor.cpu.cpsr.to_u32(), expected);
+        assert!(!executor.cpu.is_secure());
+
+        if legal {
+            assert!(matches!(executor.execute(&mov), ExecResult::Continue));
+            assert_eq!(executor.cpu.regs[0], 0x37);
+        } else {
+            assert!(matches!(
+                executor.execute(&mov),
+                ExecResult::Exception(ExceptionType::HypervisorTrap {
+                    syndrome: 0x3a00_0000,
+                    undefined: true,
+                }),
+            ));
+            assert_eq!(executor.cpu.regs[0], 0);
+        }
+    }
+}
+
+#[test]
 fn legacy_rfe_checks_destination_mode_before_writeback() {
     use crate::config::Aarch32Isa;
     use crate::isa::arm::Decoder;
@@ -1989,4 +2100,70 @@ fn a32_banked_transfers_require_a_mode_with_an_spsr() {
         assert_eq!(cpu.regs[13], 0x208);
         assert_eq!(cpu.cpsr.mode, mode as u8);
     }
+}
+
+#[test]
+fn armv8_thumb_returns_restore_only_admitted_it_state() {
+    use crate::config::Aarch32Isa;
+    use crate::isa::arm::aarch32::cp15::Sctlr;
+    use crate::isa::arm::Decoder;
+
+    const TARGET: u32 = 0x503;
+    const FRAME: u32 = 0x200;
+    let mut differences = Vec::new();
+    for (hyp, code) in [
+        (false, [0xb0, 0xe9, 0x00, 0xc0]), // RFEIA r0!
+        (true, [0xde, 0xf3, 0x00, 0x8f]),  // ERET
+    ] {
+        let insn = Decoder::new_thumb().decode(&code).unwrap();
+        assert_eq!(insn.mnemonic, if hyp { Mnemonic::ERET } else { Mnemonic::RFE });
+        let handler = if hyp { ProcessorMode::Hyp } else { ProcessorMode::Supervisor };
+        for (itd, thumb, it, illegal, expected_it) in [
+            (false, true, 0x0c, false, 0x0c),
+            (true, true, 0x0c, false, 0),
+            (true, true, 0x08, false, 0x08),
+            (false, true, 0x10, false, 0),
+            (false, false, 0x0c, false, 0),
+            (false, true, 0x0c, true, 0),
+        ] {
+            let mut cpu = make_cpu();
+            cpu.configure_fp_profile(Aarch32Isa::V8A32);
+            cpu.set_nonsecure(true);
+            cpu.cp15.scr = 1;
+            cpu.change_mode(handler);
+            cpu.cpsr.t = true;
+            cpu.cp15.sctlr = Sctlr::from_bits(if itd != hyp { 1 << 7 } else { 0 });
+            cpu.cp15.hsctlr = Sctlr::from_bits(if itd == hyp { 1 << 7 } else { 0 });
+            let saved = Psr {
+                mode: if illegal { 0x15 } else { handler as u8 },
+                t: thumb,
+                it_state: it,
+                n: true,
+                ..Psr::from_u32(0x13)
+            };
+            cpu.regs[0] = FRAME;
+            cpu.cp15.elr_hyp = TARGET;
+            cpu.spsr_hyp = saved.clone();
+            let mut memory = make_mem();
+            memory.write_word(FRAME, TARGET).unwrap();
+            memory.write_word(FRAME + 4, saved.to_u32()).unwrap();
+            let actual = Executor::new(&mut cpu, &mut memory).execute(&insn);
+            let expected_thumb = thumb && !illegal;
+            let expected_target = TARGET & if expected_thumb { !1 } else { !3 };
+            if !matches!(actual, ExecResult::Branch(address) if address == expected_target)
+                || cpu.cpsr.it_state != expected_it
+                || cpu.cpsr.il != illegal
+                || cpu.cpsr.t != expected_thumb
+                || cpu.cpsr.mode != handler as u8
+                || !cpu.cpsr.n
+                || cpu.regs[0] != if hyp { FRAME } else { FRAME + 8 }
+            {
+                differences.push(format!(
+                    "{:?} itd={itd} thumb={thumb} it={it:#x} illegal={illegal}: {actual:?}, saved={:#x}, cpsr={:#x}, r0={:#x}",
+                    insn.mnemonic, saved.to_u32(), cpu.cpsr.to_u32(), cpu.regs[0]
+                ));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{differences:#?}");
 }

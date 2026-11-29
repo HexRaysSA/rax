@@ -223,6 +223,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     /// Write CPSR including the mode field (exception-return semantics).
     pub(crate) fn write_cpsr_all(&mut self, value: u32) {
+        if self.restore_armv8_return_status(Psr::from_u32(value)) {
+            return;
+        }
         let new_mode = (value & 0x1F) as u8;
         if let Some(mode) = ProcessorMode::from_bits(new_mode) {
             if self.cpu.cpsr.mode == ProcessorMode::Monitor as u8 {

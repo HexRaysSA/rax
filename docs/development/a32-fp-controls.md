@@ -1768,3 +1768,32 @@ writes to PC.
 
 [Arm DDI 0406C.d sections B9.1.1, B9.3.5, B9.3.6 and B9.3.18](https://documentation-service.arm.com/static/5f8daeb7f86e16515cdb8c4e)
 On the composed source, 65 A32 executor and three live Hyp cases passed. The complete Arm target passed 46,850 tests and the C API target passed 291.
+
+### Armv8-A AArch32 illegal exception returns
+
+The configured standalone Armv8-A AArch32 engine retains the current mode
+and sets CPSR.IL on an illegal exception return. It restores the admitted
+saved flags, selects zero for the architecturally permitted T and IT
+values while IL is set, and clears the local exclusive reservation and
+its backing registration. Legal returns normalize reserved IT values and
+apply the destination exception level's SCTLR.ITD or HSCTLR.ITD rule.
+The CPU checks IL before fetching or retiring the destination instruction.
+
+The regressions cover A32 MOVS, LDM, POP, RFE, and ERET, T32 RFE and ERET,
+Hyp syndrome delivery, and checkpoint capture after a shareable exclusive
+load followed by a return. The composed execution tests passed 68 A32
+executor, 40 standalone and eight EL2 cases. QEMU 11.1.2 matched all 20
+A32 reference cases and five of the six true-Hyp ERET cases. With
+HCR.TGE=1, its ERET reached SVC. RAX follows Arm's
+IllegalExceptionReturn pseudocode for that case.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| Saved illegal modes cannot publish a new current mode. | Exercise reserved, higher-level and non-AArch32 destinations. Require IL, a retained mode and admitted flags. Execute the next step and check the exception syndrome without destination retirement. | High |
+| ITD selects the destination EL's system control register. | Seed opposite SCTLR and HSCTLR values. Return through T32 RFE and ERET with valid single- and multi-instruction IT fields, reserved fields and A32 target state. | High |
+| The local reservation has one backing registration. | Execute shareable LDREX, return and capture a checkpoint immediately. The next STREX must fail and leave RAM unchanged. | High |
+
+The mixed-width AArch64 path has separate admission. Exception-return
+local event signaling, debug exception catches, and physical Arm
+execution remain open.
+[Arm AArch32 exception return and shared pseudocode](../specifications/arm/pauth/shared_pseudocode-2025-12.xml#L4189)

@@ -197,3 +197,35 @@ fn parallel_a32_stores_consume_only_one_exclusive_reservation() {
         assert_eq!(read(&memory, DATA), 5);
     }
 }
+
+#[test]
+fn armv8_return_clears_the_backing_exclusive_reservation() {
+    use crate::config::Aarch32Isa;
+    use crate::isa::arm::Psr;
+
+    let memory = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap());
+    write(&memory, TTBR, 0x10c0e);
+    write(&memory, DATA, 5);
+    write(&memory, PRIMARY, 0xe192_1f9f); // LDREX r1,[r2]
+    write(&memory, PRIMARY + 4, 0xe1b0_f00e); // MOVS pc,lr
+    write(&memory, PEER, 0xe182_3f91); // STREX r3,r1,[r2]
+    let mut cpu = initialized_cpu(&memory, 0, PRIMARY, DATA, 0);
+    cpu.cpu.configure_fp_profile(Aarch32Isa::V8A32);
+    cpu.cpu.spsr_svc = Psr::from_u32(0x13);
+    cpu.cpu.regs[14] = PEER;
+
+    run_step(&mut cpu);
+    assert!(cpu.bridge.exclusive.get().is_some());
+    assert!(cpu.save_context().is_ok());
+    let count = cpu.instruction_count();
+    assert!(cpu.step_insn().unwrap().is_none());
+    assert_eq!(cpu.current_pc(), u64::from(PEER));
+    assert_eq!(cpu.instruction_count(), count + 1);
+    assert!(cpu.bridge.exclusive.get().is_none(), "return retained the backing reservation");
+    assert!(cpu.save_context().is_ok());
+
+    cpu.cpu.regs[1] = 9;
+    run_step(&mut cpu);
+    assert_eq!(reg(&cpu, 3), 1);
+    assert_eq!(read(&memory, DATA), 5);
+}

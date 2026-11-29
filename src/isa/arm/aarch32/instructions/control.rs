@@ -157,6 +157,14 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let Some(mut saved) = self.cpu.get_current_spsr().cloned() else {
             return undef;
         };
+        let target = if hyp {
+            self.cpu.cp15.elr_hyp
+        } else {
+            self.cpu.regs[14]
+        };
+        if self.restore_armv8_return_status(saved.clone()) {
+            return self.exception_return_branch(target);
+        }
         let Some(mode) = ProcessorMode::from_bits(saved.mode) else {
             return undef;
         };
@@ -183,11 +191,6 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 saved.f = self.cpu.cpsr.f;
             }
         }
-        let target = if hyp {
-            self.cpu.cp15.elr_hyp
-        } else {
-            self.cpu.regs[14]
-        };
         if monitor {
             self.cpu.set_nonsecure(ns);
         }

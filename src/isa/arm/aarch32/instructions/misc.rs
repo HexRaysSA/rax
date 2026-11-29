@@ -782,6 +782,11 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     /// Return from exception (MOVS PC, LR or SUBS PC, LR, #imm with S bit).
     pub fn exception_return(&mut self) {
+        if let Some(saved) = self.cpu.get_current_spsr().cloned()
+            && self.restore_armv8_return_status(saved)
+        {
+            return;
+        }
         if self.cpu.cpsr.mode == ProcessorMode::Monitor as u8 {
             self.cpu.nonsecure = self.cpu.cp15.scr & 1 != 0;
         }
@@ -796,6 +801,67 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 self.cpu.cpsr = Psr::from_u32(spsr_value);
             }
         }
+    }
+
+    /// Install the status for an exception return in the configured Armv8-A32 engine.
+    pub(crate) fn restore_armv8_return_status(&mut self, mut saved: Psr) -> bool {
+        if self.cpu.configured_fp_isa != Some(crate::config::Aarch32Isa::V8A32)
+            || self.cpu.fp_access_context.is_some()
+        {
+            return false;
+        }
+        let control = self.cpu.fp_control_context();
+        let returning_from_monitor = self.cpu.cpsr.mode == ProcessorMode::Monitor as u8;
+        let below_el3_nonsecure = if returning_from_monitor {
+            self.cpu.cp15.scr & 1 != 0
+        } else {
+            !control.secure
+        };
+        let destination = ProcessorMode::from_bits(saved.mode).and_then(|mode| {
+            let el = match mode {
+                ProcessorMode::Monitor if control.have_el3 => 3,
+                ProcessorMode::Hyp if control.have_el2 && below_el3_nonsecure => 2,
+                ProcessorMode::Monitor | ProcessorMode::Hyp => return None,
+                ProcessorMode::User => 0,
+                _ => 1,
+            };
+            let el1_blocked = el == 1
+                && control.have_el2
+                && below_el3_nonsecure
+                && control.hcr & (1 << 27) != 0;
+            (el <= control.current_el && !el1_blocked).then_some(mode)
+        });
+        if let Some(mode) = destination {
+            if returning_from_monitor && mode != ProcessorMode::Monitor {
+                self.cpu.set_nonsecure(below_el3_nonsecure);
+            }
+            self.cpu.change_mode(mode);
+        } else {
+            // An illegal return retains the current mode and sets IL.
+            saved.mode = self.cpu.cpsr.mode;
+            saved.il = true;
+            saved.ssbs = false;
+        }
+        // Arm permits choosing zero for T and IT while IL is set.
+        if saved.il {
+            saved.t = false;
+        }
+        let sctlr = if saved.mode == ProcessorMode::Hyp as u8 {
+            self.cpu.cp15.hsctlr
+        } else {
+            self.cpu.cp15.sctlr
+        };
+        let multi_instruction_it = saved.it_state & 7 != 0;
+        if !saved.t
+            || saved.it_state & 15 == 0
+            || (sctlr.bits() & (1 << 7) != 0 && multi_instruction_it)
+        {
+            saved.it_state = 0;
+        }
+        self.cpu.cpsr = saved;
+        self.exclusive_monitor.clear();
+        self.mem.clear_exclusive();
+        true
     }
 
     /// Align the return PC for the state restored from SPSR.
