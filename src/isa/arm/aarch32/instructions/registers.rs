@@ -44,10 +44,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let r = crate::isa::arm::aarch32::cpu::aarch32_reg_index(r);
         if r == 15 {
             if s_bit && !self.cpu.is_user_or_system() {
-                if self
-                    .cpu
-                    .configured_hyp_unavailable(self.current_spsr_bits() as u8 & 31)
-                {
+                if !self.exception_return_mode_admitted(self.current_spsr_bits()) {
                     return ExecResult::Undefined;
                 }
                 // Exception return
@@ -228,6 +225,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     pub(crate) fn write_cpsr_all(&mut self, value: u32) {
         let new_mode = (value & 0x1F) as u8;
         if let Some(mode) = ProcessorMode::from_bits(new_mode) {
+            if self.cpu.cpsr.mode == ProcessorMode::Monitor as u8 {
+                self.cpu.set_nonsecure(self.cpu.cp15.scr & 1 != 0);
+            }
             self.cpu.change_mode(mode);
         }
         self.cpu.cpsr = Psr::from_u32(value);

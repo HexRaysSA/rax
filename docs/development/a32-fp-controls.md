@@ -1678,3 +1678,23 @@ Physical VFP11 deferred exception state and replay remain open.
 | The enabled exception observes the encoded FP input under either FZ setting. | Supply a negative subnormal to real A32 and T32 opcodes at both widths. Require a synchronous exception and byte-identical FP registers and FPSCR. | High |
 | The internal rounded product cannot supply the separate Input Subnormal cause. | Multiply the minimum normal by 0.5 and add it to zero in VMLA. Require exact completion with IDE set. | High |
 | Predicate skips and sign edits never attempt FP arithmetic. | Skip a predicated multiply and execute VABS on the same bits. Require no trap and their respective destination results. | Medium |
+
+### Legacy AArch32 return status admission
+
+Legacy AArch32 exception returns check the saved mode against the implemented
+exception levels and security controls. An invalid target takes Undefined
+Instruction before committing the destination bank or base-register writeback.
+RFE reads its frame before the target mode can be checked. A return from
+Monitor to a lower mode selects saved security using SCR.NS.
+
+The ARM and Thumb RFE regression checks frame permissions and writeback as well
+as the saved mode. Cases include a reserved mode, unavailable Hyp, invalid
+Monitor entry, and an admitted Monitor return to Non-secure SVC.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The target mode is decoded before register publication. | Use an invalid destination with writeback requested. Require Undefined Instruction and compare the base register, CPSR, and visible register bank. | High |
+| An admitted Monitor exception return selects the lower security state. | Set SCR.NS, return to SVC and inspect the Non-secure flag along with CPSR and PC. | High |
+
+[Arm DDI 0406C.d sections B1.3.3 and B9.3.15](https://documentation-service.arm.com/static/5f8daeb7f86e16515cdb8c4e)
+On the composed source, 64 A32 executor and three live Hyp cases passed. The complete Arm target passed 46,850 tests and the C API target passed 291.

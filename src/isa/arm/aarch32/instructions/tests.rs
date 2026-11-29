@@ -1859,3 +1859,52 @@ fn test_system_mode_can_execute_rfe() {
         assert_eq!(cpu.regs[0], 0x208);
     }
 }
+
+#[test]
+fn legacy_rfe_checks_destination_mode_before_writeback() {
+    use crate::config::Aarch32Isa;
+    use crate::isa::arm::Decoder;
+
+    for thumb in [false, true] {
+        let (decoder, bytes) = if thumb {
+            (Decoder::new_thumb(), [0xb0, 0xe9, 0x00, 0xc0])
+        } else {
+            (Decoder::new_arm(), [0x00, 0x0a, 0xb0, 0xf8])
+        };
+        let instruction = decoder.decode(&bytes).unwrap();
+        assert_eq!(instruction.mnemonic, Mnemonic::RFE);
+        for (nonsecure, scr, nsacr, mode, permitted) in [
+            (false, 0, 0, 0x12, true),
+            (true, 1, 0, 0x11, true),
+            (true, 1, 0, 0x13, true),
+            (false, 0, 0, 0x15, false),
+            (false, 0, 0, 0x1a, false),
+            (true, 1, 0, 0x1a, false),
+            (true, 1, 0, 0x16, false),
+            (true, 1, 1 << 19, 0x11, false),
+        ] {
+            let mut cpu = make_cpu();
+            cpu.configure_fp_profile(Aarch32Isa::V7AVirt);
+            cpu.cpsr.t = thumb;
+            cpu.set_nonsecure(nonsecure);
+            cpu.cp15.scr = scr;
+            cpu.cp15.nsacr = nsacr;
+            cpu.regs[0] = 0x200;
+            let before = cpu.cpsr.to_u32();
+            let mut mem = make_mem();
+            mem.write_word(0x200, 0x500).unwrap();
+            mem.write_word(0x204, mode).unwrap();
+            let result = Executor::new(&mut cpu, &mut mem).execute(&instruction);
+            if permitted {
+                assert!(matches!(result, ExecResult::Branch(0x500)), "{result:?}");
+                assert_eq!(cpu.cpsr.mode, mode as u8);
+                assert_eq!(cpu.regs[0], 0x208);
+            } else {
+                assert!(matches!(result, ExecResult::Undefined), "{result:?}");
+                assert_eq!(cpu.cpsr.to_u32(), before);
+                assert_eq!(cpu.regs[0], 0x200);
+                assert_eq!(cpu.is_secure(), !nonsecure);
+            }
+        }
+    }
+}

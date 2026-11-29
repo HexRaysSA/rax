@@ -744,6 +744,34 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         self.cpu.regs[15] = self.vbar.wrapping_add(vector_offset);
     }
 
+    /// DDI 0406C.d B1.3 chooses Undefined for a disallowed legacy
+    /// exception return before committing the destination register bank.
+    pub(crate) fn exception_return_mode_admitted(&self, saved: u32) -> bool {
+        let mode = (saved & 31) as u8;
+        if self.cpu.configured_hyp_unavailable(mode) {
+            return false;
+        }
+        if self.cpu.fp_access_context.is_some()
+            || self.cpu.configured_fp_isa == Some(crate::config::Aarch32Isa::V8A32)
+        {
+            return true;
+        }
+        let Some(mode) = ProcessorMode::from_bits(mode) else {
+            return false;
+        };
+        let control = self.cpu.fp_control_context();
+        match mode {
+            ProcessorMode::Monitor => control.have_el3 && control.secure,
+            ProcessorMode::Fiq => control.secure || self.cpu.cp15.nsacr & (1 << 19) == 0,
+            ProcessorMode::Hyp => {
+                control.have_el2
+                    && self.cpu.cp15.scr & 1 != 0
+                    && matches!(control.current_el, 2 | 3)
+            }
+            _ => true,
+        }
+    }
+
     /// Return from exception (MOVS PC, LR or SUBS PC, LR, #imm with S bit).
     pub fn exception_return(&mut self) {
         if self.cpu.cpsr.mode == ProcessorMode::Monitor as u8 {
@@ -916,7 +944,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             Ok(v) => v,
             Err(e) => return ExecResult::MemoryFault(e),
         };
-        if self.cpu.configured_hyp_unavailable(new_cpsr as u8 & 31) {
+        if !self.exception_return_mode_admitted(new_cpsr) {
             return ExecResult::Undefined;
         }
         if w {

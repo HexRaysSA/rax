@@ -201488,6 +201488,16 @@
       "scope": "Pending scalar MOV, DIV, IDIV and register exchanges agree with the saved CPU. Eleven baseline disagreements reproduced. The portable native format suite passed 23 tests. The x86-64 SDK model and MMIO suites passed 110 and 210 tests.",
       "qualification": "docs/development/hvf-mmio-alu-read.md#cpu-state-for-pending-scalar-loads-divides-and-exchanges",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-legacy-return-status-2026-11-29",
+      "findings": [
+        "A32-FP"
+      ],
+      "status": "qualified_a32_scope_full_finding_open",
+      "scope": "Legacy AArch32 exception-return admission prevents invalid saved modes from committing destination state and selects Monitor return security.",
+      "qualification": "docs/development/a32-fp-controls.md#legacy-aarch32-return-status-admission",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",
