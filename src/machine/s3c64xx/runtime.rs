@@ -624,7 +624,7 @@ impl Armv6Vcpu {
         // Exclusive monitor state must survive across instructions (the
         // executor is rebuilt per step).
         exec.exclusive_monitor = self.excl.clone();
-        let result = exec.execute(&insn);
+        let result = exec.execute_with_wfi_wakeup(&insn, irq_pending);
         self.excl = exec.exclusive_monitor.clone();
         // Decode/access/data faults enter an exception without retiring the
         // attempted instruction. The bounded coordinator observes that state
@@ -635,7 +635,9 @@ impl Armv6Vcpu {
                 | ExecResult::MemoryFault(_)
                 | ExecResult::FpAccessTrap { .. }
                 | ExecResult::Exception(
-                    ExceptionType::UndefinedInstruction | ExceptionType::FloatingPoint(_)
+                    ExceptionType::UndefinedInstruction
+                        | ExceptionType::FloatingPoint(_)
+                        | ExceptionType::HypervisorTrap { .. }
                 )
         ) {
             self.insn_count = self.insn_count.wrapping_add(1);
@@ -1260,6 +1262,73 @@ mod tests {
             stopped.stop,
             RetirementStop::Exit(VcpuExit::Shutdown)
         ));
+    }
+
+    #[test]
+    fn platform_wfi_traps_only_for_a_waiting_nonsecure_guest() {
+        use crate::config::Aarch32Isa::{V7A, V7AVirt};
+
+        let mut mismatches = Vec::new();
+        for (profile, nonsecure, hcr, pending, traps, sleeps) in [
+            (V7AVirt, true, true, false, true, false),
+            (V7AVirt, true, true, true, false, false),
+            (V7AVirt, false, true, false, false, true),
+            (V7AVirt, true, false, false, false, true),
+            (V7A, true, true, false, false, true),
+        ] {
+            for thumb in [false, true] {
+                let memory = create_test_memory();
+                let code = S3C_RAM_BASE + 0x100;
+                let address = GuestAddress(u64::from(code));
+                if thumb {
+                    memory.write_obj(0xbf30u16.to_le(), address).unwrap();
+                } else {
+                    memory.write_obj(0xe320_f003u32.to_le(), address).unwrap();
+                }
+                let mut cpu = Armv6Vcpu::new(0, memory);
+                cpu.configure_fp_profile(profile);
+                cpu.cpu.regs[15] = code;
+                cpu.cpu.cpsr.t = thumb;
+                cpu.cpu.set_nonsecure(nonsecure);
+                cpu.cpu.cp15.scr = u32::from(nonsecure);
+                cpu.cpu.cp15.hcr = u32::from(hcr) << 13;
+                cpu.cpu.cp15.hvbar = S3C_RAM_BASE + 0x200;
+                let saved = cpu.cpu.cpsr.to_u32();
+                if pending {
+                    let mut inner = cpu.bridge.inner.borrow_mut();
+                    inner.vic0.write(0x10, 1 << 12);
+                    inner.vic0.write(0x18, 1 << 12);
+                }
+
+                let run = cpu.run_retirement_budget(1).unwrap();
+                let expected_pc = if traps {
+                    S3C_RAM_BASE + 0x214
+                } else {
+                    code + if thumb { 2 } else { 4 }
+                };
+                let expected_hsr = if traps {
+                    if thumb { 0x0400_0000 } else { 0x07e0_0000 }
+                } else {
+                    0
+                };
+                if run.retired != u64::from(!traps)
+                    || cpu.cpu.regs[15] != expected_pc
+                    || cpu.cpu.is_halted != sleeps
+                    || cpu.cpu.cp15.hsr != expected_hsr
+                    || (traps
+                        && (cpu.cpu.cpsr.mode != ProcessorMode::Hyp as u8
+                            || cpu.cpu.spsr_hyp.to_u32() != saved
+                            || cpu.cpu.cp15.elr_hyp != code
+                            || !matches!(run.stop, RetirementStop::StateChange)))
+                {
+                    mismatches.push((profile, nonsecure, hcr, pending, thumb));
+                }
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "incorrect WFI frontiers: {mismatches:?}"
+        );
     }
 
     #[test]

@@ -478,10 +478,12 @@ impl Aarch32Vcpu {
                 Some(VcpuExit::Hlt)
             }
             ExecResult::Exception(
-                exception @ (ExceptionType::UndefinedInstruction | ExceptionType::FloatingPoint(_)),
+                exception @ (ExceptionType::UndefinedInstruction
+                | ExceptionType::FloatingPoint(_)
+                | ExceptionType::HypervisorTrap { .. }),
             ) => {
-                // An FP access or arithmetic trap is a guest exception. Restore
-                // the instruction boundary before banking the exception frame.
+                // These exceptions leave the faulting instruction at its
+                // original boundary when banking the exception frame.
                 (self.cpu.regs, self.cpu.cpsr) = snapshot;
                 self.take_exception(exception);
                 return Ok(None); // The faulting instruction did not retire.

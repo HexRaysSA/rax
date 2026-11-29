@@ -358,7 +358,7 @@ impl S5L8900Vcpu {
         let advance_it = is_thumb && self.cpu.cpsr.in_it_block();
         let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
         exec.exclusive_monitor = self.excl.clone();
-        let result = exec.execute(&insn);
+        let result = exec.execute_with_wfi_wakeup(&insn, irq_pending || fiq_pending);
         self.excl = exec.exclusive_monitor.clone();
         if !matches!(
             result,
@@ -366,7 +366,9 @@ impl S5L8900Vcpu {
                 | ExecResult::MemoryFault(_)
                 | ExecResult::FpAccessTrap { .. }
                 | ExecResult::Exception(
-                    ExceptionType::UndefinedInstruction | ExceptionType::FloatingPoint(_)
+                    ExceptionType::UndefinedInstruction
+                        | ExceptionType::FloatingPoint(_)
+                        | ExceptionType::HypervisorTrap { .. }
                 )
         ) {
             self.insn_count = self.insn_count.wrapping_add(1);

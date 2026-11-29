@@ -201641,6 +201641,16 @@
       "scope": "S3C64xx projects CP15 and validates the current public bank against its private record. Two baseline failures reproduced. The S3C64xx and VMM backend-context suites passed 18 and 21 cases were observed passing. The full VMM test invocation was interrupted.",
       "qualification": "docs/development/runtime-checkpoint-bundles.md#s3c64xx-public-cp15-state",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-standalone-wfi-admission-2026-11-29",
+      "findings": [
+        "A32-FP"
+      ],
+      "status": "qualified_standalone_wfi_full_finding_open",
+      "scope": "Standalone A32 and T32 WFI apply HCR.TWI after predicate and wakeup evaluation. The composed selectors passed 120 cases, and QEMU confirms six A32 cases.",
+      "qualification": "docs/development/a32-fp-controls.md#standalone-aarch32-wfi-admission",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

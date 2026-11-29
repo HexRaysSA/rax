@@ -1797,3 +1797,26 @@ The mixed-width AArch64 path has separate admission. Exception-return
 local event signaling, debug exception catches, and physical Arm
 execution remain open.
 [Arm AArch32 exception return and shared pseudocode](../specifications/arm/pauth/shared_pseudocode-2025-12.xml#L4189)
+
+### Standalone AArch32 WFI admission
+
+On a standalone AArch32 profile with the Virtualization Extensions, HCR.TWI
+traps an executed non-secure PL0/PL1 WFI when it would wait. The trap does
+not retire the instruction. It records the source instruction state, original
+PC, length and Thumb IT state before changing to Hyp. A pending interrupt can
+complete the board's WFI with the interrupt masked. Secure and Hyp WFI retain
+their local behavior.
+
+The guest and embedder tests reproduce the previously accepted wait and verify
+the corrected trap, state restoration and lack of retirement. QEMU 11.1.2
+independently verified the trap, A32 syndrome, retry PC and false predicate for
+six cases using its cortex-a15 and max models. The composed owning selectors
+passed 120 tests. Standalone WFE event delivery, other wait instruction
+encodings and physical AArch32 remain open.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| HCR.TWI is consulted only for an otherwise waiting instruction. | Toggle the predicate, SCR.NS, the Hyp mode, virtualization capability and the masked IRQ line while keeping the instruction unchanged. | High |
+| The trap records the attempted instruction boundary. | Compare ELR_hyp, HSR, SPSR_hyp, retired count and the fresh checkpoint target for A32 and Thumb. | High |
+
+[Arm DDI 0406C.d HCR and WFI](https://documentation-service.arm.com/static/5f8daeb7f86e16515cdb8c4e)

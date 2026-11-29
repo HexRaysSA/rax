@@ -59,6 +59,45 @@ fn backend_context_trait_retains_controls_and_rejects_a_conflicting_projection()
 }
 
 #[test]
+fn standalone_wfi_predicate_selects_a_precise_hyp_trap() {
+    for passes in [false, true] {
+        let (mut cpu, memory) = fixture(&[0x0320_f003]); // WFIEQ
+        cpu.cpu
+            .configure_fp_profile(crate::config::Aarch32Isa::V7AVirt);
+        cpu.cpu.set_nonsecure(true);
+        cpu.cpu.cp15.scr = 1;
+        cpu.cpu.cp15.hcr = 1 << 13;
+        cpu.cpu.cp15.hvbar = 0x400;
+        cpu.cpu.cpsr.z = passes;
+        let saved = cpu.cpu.cpsr.to_u32();
+        let outcome = cpu.run_retirement_budget(1).unwrap();
+        if passes {
+            assert_eq!(outcome.retired, 0);
+            assert!(matches!(outcome.stop, RetirementStop::StateChange));
+            assert_eq!(cpu.cpu.regs[15], 0x414);
+            assert_eq!(cpu.cpu.cp15.elr_hyp, CODE);
+            assert_eq!(cpu.cpu.cp15.hsr, 0x07e0_0000);
+            assert_eq!(cpu.cpu.spsr_hyp.to_u32(), saved);
+            let context = cpu.capture_backend_context().unwrap().unwrap();
+            let public = cpu.get_state().unwrap();
+            let mut restored = Aarch32Vcpu::new(0, memory);
+            restored
+                .cpu
+                .configure_fp_profile(crate::config::Aarch32Isa::V7AVirt);
+            restored
+                .restore_checkpoint_context(&public, &Default::default(), Some(&context))
+                .unwrap();
+            assert_eq!(state(&restored), state(&cpu));
+        } else {
+            assert_eq!(outcome.retired, 1);
+            assert!(matches!(outcome.stop, RetirementStop::BudgetExhausted));
+            assert_eq!(cpu.cpu.regs[15], CODE + 4);
+            assert_eq!(cpu.cpu.cp15.hsr, 0);
+        }
+    }
+}
+
+#[test]
 fn legacy_aarch32_embedder_checkpoint_preserves_guest_wait() {
     // WFI; MOV r0, #7.
     let (mut source, memory) = fixture(&[0xe320_f003, 0xe3a0_0007]);
