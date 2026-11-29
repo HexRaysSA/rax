@@ -2,16 +2,17 @@
 use crate::user::windows::fs::{FileNameOrigin, full_path};
 use crate::user::windows::hle::Ctx;
 use crate::user::windows::objects::Object;
+use std::path::Path;
 
 pub(in crate::user::windows::dll) fn win32(c: &Ctx, path: &str) -> Result<FileNameOrigin, String> {
-    absolute(c, &path.encode_utf16().collect::<Vec<_>>(), false)
+    absolute(c, &path.encode_utf16().collect::<Vec<_>>(), None)
 }
 
 pub(super) fn nt(
     c: &Ctx,
     root: u64,
     name: Option<&[u16]>,
-    runtime_library: bool,
+    installed_path: Option<&Path>,
 ) -> Result<FileNameOrigin, String> {
     if root != 0 {
         if let Some(origin) = c.p.objects.file_name_origin(root) {
@@ -21,7 +22,7 @@ pub(super) fn nt(
             Some(Object::File(file)) => absolute(
                 c,
                 &file.path.encode_utf16().collect::<Vec<_>>(),
-                runtime_library,
+                installed_path,
             ),
             _ => Err("file name root is not a retained file object".into()),
         };
@@ -29,11 +30,15 @@ pub(super) fn nt(
     absolute(
         c,
         name.ok_or("file name has no captured DOS volume")?,
-        runtime_library,
+        installed_path,
     )
 }
 
-fn absolute(c: &Ctx, name: &[u16], runtime_library: bool) -> Result<FileNameOrigin, String> {
+fn absolute(
+    c: &Ctx,
+    name: &[u16],
+    installed_path: Option<&Path>,
+) -> Result<FileNameOrigin, String> {
     let colon = name
         .iter()
         .position(|u| *u == u16::from(b':'))
@@ -44,7 +49,7 @@ fn absolute(c: &Ctx, name: &[u16], runtime_library: bool) -> Result<FileNameOrig
         return Err("invalid file name volume".into());
     }
     let drive = char::from(unit as u8);
-    if runtime_library {
+    if let Some(installed_path) = installed_path {
         let runtime =
             c.p.native
                 .as_ref()
@@ -53,12 +58,24 @@ fn absolute(c: &Ctx, name: &[u16], runtime_library: bool) -> Result<FileNameOrig
             .and_then(|path| c.p.cfg.drives.resolve(&path))
             .and_then(|path| path.canonicalize().ok());
         if mapped.as_ref() != Some(&runtime.directory) {
-            let prefix = runtime
-                .guest_directory
+            let (root, guest) = if installed_path.starts_with(&runtime.directory) {
+                (
+                    runtime.directory.as_path(),
+                    runtime.guest_directory.as_str(),
+                )
+            } else {
+                let windows = runtime
+                    .directory
+                    .parent()
+                    .filter(|root| installed_path.starts_with(root))
+                    .ok_or("selected file lies outside the installed Windows directory")?;
+                (windows, runtime.guest_root.as_str())
+            };
+            let prefix = guest
                 .split_once(':')
                 .ok_or("installed-library directory has no DOS volume")?
                 .1;
-            return FileNameOrigin::capture(&runtime.directory, prefix.encode_utf16().collect())
+            return FileNameOrigin::capture(root, prefix.encode_utf16().collect())
                 .map_err(|e| format!("retained installed-library naming root: {e}"));
         }
     }

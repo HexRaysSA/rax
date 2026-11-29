@@ -340,8 +340,12 @@ pub(super) fn kernel(
             .mark_delete(acquired.path.clone(), false)
             .map_err(|e| c.unsupported(format!("deferred NT delete: {e}")))?;
     }
-    let name_origin =
-        super::file_name_origin::nt(c, attrs.root, name.as_deref(), resolved.runtime_library);
+    let name_origin = super::file_name_origin::nt(
+        c,
+        attrs.root,
+        name.as_deref(),
+        resolved.runtime_library.then_some(acquired.path.as_path()),
+    );
     let file = FileObj {
         host: Some(acquired.file),
         host_path: acquired.path,

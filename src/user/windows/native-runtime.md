@@ -4144,6 +4144,17 @@ directory and use the installed read-only file policy. On the Windows build
 29708 control, `clr.dll` opens for attribute access and the legacy
 `mscorwks.dll` returns the missing-name status in all three framework views.
 
+Closed CLR startup can query metadata and open the installed .NET Framework 4
+`mscorlib.dll` under `Microsoft.NET\assembly`. The guest architecture selects
+`GAC_32`, `GAC_64`, or `GAC_ARM64`. The admitted assembly identity is
+`v4.0_4.0.0.0__b77a5c561934e089`. Each path component is confined to the
+installed Windows tree and access uses the read-only runtime library policy.
+File-name queries on the retained handle preserve its path under the guest
+Windows directory.
+On Windows ARM64 build 29708, both stock ARM64 and WoW64 PowerShell requested
+this file through `NtQueryFullAttributesFile`. Native queries for all three
+assembly paths returned success on that installation.
+
 The selected `v4.0.30319\Config\machine.config` also supports synchronous
 read-only opens when its bytes match the factory .NET configuration measured
 in all three framework directories on Windows build 29708. The read starts at

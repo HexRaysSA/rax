@@ -329,6 +329,50 @@ fn selected_clr_machine_config(c: &Ctx, path: &[u16]) -> Checked<Option<(PathBuf
     Ok(Some((config, file)))
 }
 
+fn selected_clr_core_library(
+    c: &Ctx,
+    runtime: &NativeRuntime,
+    path: &[u16],
+) -> Checked<Option<(PathBuf, PathBuf)>> {
+    if c.p.cfg.host_filesystem {
+        return Ok(None);
+    }
+    let store = match c.arch() {
+        WinArch::X86 => "GAC_32",
+        WinArch::X64 => "GAC_64",
+        WinArch::Arm64 => "GAC_ARM64",
+    };
+    let directories = [
+        "Microsoft.NET",
+        "assembly",
+        store,
+        "mscorlib",
+        "v4.0_4.0.0.0__b77a5c561934e089",
+    ];
+    let filename = "mscorlib.dll";
+    let windows = runtime.guest_root.trim_end_matches('\\');
+    let name = format!(r"{windows}\{}\{filename}", directories.join("\\"));
+    if !equal(c, path, &name.encode_utf16().collect::<Vec<_>>()) {
+        return Ok(None);
+    }
+    let mut base = runtime
+        .directory
+        .parent()
+        .ok_or_else(|| c.unsupported("installed Windows directory has no parent"))?
+        .to_owned();
+    for directory in directories {
+        base = confined_child(c, &base, directory, STATUS_OBJECT_PATH_NOT_FOUND)?;
+        if !base.is_dir() {
+            return status(STATUS_OBJECT_PATH_NOT_FOUND);
+        }
+    }
+    let file = confined_child(c, &base, filename, STATUS_OBJECT_NAME_NOT_FOUND)?;
+    if !file.is_file() {
+        return status(STATUS_OBJECT_NAME_NOT_FOUND);
+    }
+    Ok(Some((base, file)))
+}
+
 /// The stock CLR probes for this optional override marker during startup.
 /// Report the observed default only after checking its installed directory.
 pub(in super::super) fn check_clr_gac_marker(c: &Ctx, root: u64, name: &[u16]) -> Checked<()> {
@@ -379,6 +423,9 @@ fn selected(c: &Ctx, path: &[u16]) -> Checked<Option<(PathBuf, PathBuf, bool)>> 
         return Ok(Some((runtime.directory.clone(), file, true)));
     }
     if let Some((base, file)) = selected_clr_machine_config(c, path)? {
+        return Ok(Some((base, file, true)));
+    }
+    if let Some((base, file)) = selected_clr_core_library(c, runtime, path)? {
         return Ok(Some((base, file, true)));
     }
     if let Some(separator) = path.iter().rposition(|unit| *unit == u16::from(b'\\'))

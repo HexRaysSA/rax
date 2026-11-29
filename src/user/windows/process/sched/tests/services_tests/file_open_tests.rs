@@ -667,6 +667,106 @@ fn native_file_open_projects_only_the_selected_clr_directories() {
 }
 
 #[test]
+fn native_file_open_selects_the_installed_clr_core_library_by_guest_architecture() {
+    use crate::user::windows::nt::status::{STATUS_ACCESS_DENIED, STATUS_OBJECT_PATH_NOT_FOUND};
+
+    let stores = [
+        (WinArch::X86, "GAC_32"),
+        (WinArch::X64, "GAC_64"),
+        (WinArch::Arm64, "GAC_ARM64"),
+    ];
+    let version = "v4.0_4.0.0.0__b77a5c561934e089";
+    for (arch, store) in stores {
+        let mut h = Harness::new(arch);
+        let installed = selection(&mut h);
+        let assembly = installed
+            .parent()
+            .unwrap()
+            .join("Microsoft.NET")
+            .join("assembly");
+        let output = h.base;
+        let io = h.base + PAGE_SIZE;
+        let attrs = h.attrs();
+        let root = r"\??\c:\windows\microsoft.net\assembly";
+        let prefix = format!(r"{root}\{store}\mscorlib\{version}");
+        let selected = format!(r"{prefix}\mscorlib.dll");
+
+        h.name(&selected);
+        assert_eq!(
+            h.invoke_api("NtQueryFullAttributesFile", &[attrs, output]),
+            STATUS_OBJECT_PATH_NOT_FOUND
+        );
+        for (_, folder) in stores {
+            let directory = assembly.join(folder).join("mscorlib").join(version);
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join("mscorlib.dll"), folder.as_bytes()).unwrap();
+            std::fs::write(directory.join("neighbor.dll"), b"unselected").unwrap();
+        }
+
+        assert_eq!(
+            h.invoke_api("NtQueryFullAttributesFile", &[attrs, output]),
+            STATUS_SUCCESS
+        );
+        assert_eq!(
+            h.process.state().space.u64(output + 40).unwrap(),
+            store.len() as u64
+        );
+        assert_eq!(
+            h.open_with(output, io, 0x100002, 7, 0x60),
+            STATUS_ACCESS_DENIED
+        );
+        assert_eq!(h.open_with(output, io, 0x100001, 7, 0x60), STATUS_SUCCESS);
+        let p = h.process.state_mut();
+        let handle = p.space.ptr(output, arch.ptr_size()).unwrap();
+        assert!(p.objects.runtime_library(handle));
+        assert_eq!(
+            h.invoke_api("NtQueryInformationFile", &[handle, io, output, 512, 9]),
+            STATUS_SUCCESS
+        );
+        let expected: Vec<u8> =
+            format!(r"\Windows\Microsoft.NET\assembly\{store}\mscorlib\{version}\mscorlib.dll")
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+        let p = h.process.state_mut();
+        assert_eq!(p.space.u32(output).unwrap() as usize, expected.len());
+        assert_eq!(p.space.bytes(output + 4, expected.len()).unwrap(), expected);
+        p.objects.close(handle).unwrap();
+
+        for target in stores
+            .into_iter()
+            .filter(|(other, _)| *other != arch)
+            .map(|(_, other)| format!(r"{root}\{other}\mscorlib\{version}\mscorlib.dll"))
+            .chain([format!(r"{prefix}\neighbor.dll")])
+        {
+            h.name(&target);
+            assert_eq!(
+                h.invoke_api("NtQueryFullAttributesFile", &[attrs, output]),
+                STATUS_ACCESS_DENIED
+            );
+            assert_eq!(
+                h.open_with(output, io, 0x100001, 7, 0x60),
+                STATUS_ACCESS_DENIED
+            );
+        }
+
+        std::fs::remove_file(
+            assembly
+                .join(store)
+                .join("mscorlib")
+                .join(version)
+                .join("mscorlib.dll"),
+        )
+        .unwrap();
+        h.name(&selected);
+        assert_eq!(
+            h.invoke_api("NtQueryFullAttributesFile", &[attrs, output]),
+            STATUS_OBJECT_NAME_NOT_FOUND
+        );
+    }
+}
+
+#[test]
 fn native_file_open_rejects_custom_clr_machine_config_and_neighboring_files() {
     use crate::user::windows::nt::status::STATUS_ACCESS_DENIED;
 
