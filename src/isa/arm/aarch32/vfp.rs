@@ -359,11 +359,24 @@ impl Fpscr {
         self.arm11 = enabled;
     }
 
-    // DDI0301H §§20.3 and 22.5 specify positive zero for a flushed input.
-    // Either sign of an actual zero must pass through normally.
-    fn arithmetic_input_f32(&mut self, value: f32) -> u32 {
-        if self.arm11 && self.fz() && value.is_subnormal() {
+    // DDI0301H §§20.3 and 22.5 use positive zero when an input is
+    // flushed. With IDE set, the same input raises a synchronous exception
+    // in the selected software profile even when gradual underflow is enabled.
+    // The instruction transaction consumes IDC as the exception cause and
+    // retains its prior architectural value on that exception.
+    fn flush_vfp11_input(&mut self, subnormal: bool) -> bool {
+        if !self.arm11 || !subnormal {
+            return false;
+        }
+        let flush = self.fz();
+        if flush || self.bits & (1 << 15) != 0 {
             self.set_idc(true);
+        }
+        flush
+    }
+
+    fn arithmetic_input_f32(&mut self, value: f32) -> u32 {
+        if self.flush_vfp11_input(value.is_subnormal()) {
             0
         } else {
             value.to_bits()
@@ -371,8 +384,7 @@ impl Fpscr {
     }
 
     fn arithmetic_input_f64(&mut self, value: f64) -> u64 {
-        if self.arm11 && self.fz() && value.is_subnormal() {
-            self.set_idc(true);
+        if self.flush_vfp11_input(value.is_subnormal()) {
             0
         } else {
             value.to_bits()

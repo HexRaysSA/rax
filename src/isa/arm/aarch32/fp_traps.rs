@@ -76,7 +76,17 @@ impl Transaction {
             return result;
         }
         let current = cpu.vfp.fpscr.bits();
-        let exceptions = current & STATUS;
+        const INPUT_DENORMAL: u32 = 1 << 7;
+        let exceptions = if cpu.fp_access_context.is_none()
+            && cpu.vfp.is_arm11()
+            && current & self.enabled & INPUT_DENORMAL != 0
+        {
+            // The enabled VFP11 input exception precedes evaluation of the
+            // result. Ignore provisional arithmetic status from that result.
+            INPUT_DENORMAL
+        } else {
+            current & STATUS
+        };
         if exceptions & self.enabled == 0 {
             cpu.vfp.fpscr =
                 Fpscr::from_bits(current | (self.saved.fpscr.bits() & (STATUS | ENABLES)));
@@ -104,3 +114,7 @@ impl Transaction {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "vfp_input_tests.rs"]
+mod input_tests;

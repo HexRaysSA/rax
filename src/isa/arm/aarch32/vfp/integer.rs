@@ -21,6 +21,11 @@ fn to_integer(
     rounding: RoundingMode,
     fpscr: &mut Fpscr,
 ) -> u32 {
+    let raw = if double {
+        fpscr.arithmetic_input_f64(f64::from_bits(raw))
+    } else {
+        u64::from(fpscr.arithmetic_input_f32(f32::from_bits(raw as u32)))
+    };
     let (result, status) = SmirInterpreter::arm_eval_fp_to_integer(
         raw,
         double,

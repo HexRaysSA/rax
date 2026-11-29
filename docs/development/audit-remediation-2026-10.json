@@ -201465,6 +201465,16 @@
       "scope": "Public S3C64xx AArch32 state projects active SPSR with strict validation in current complete records and private authority in legacy records. The owning suites passed 16 S3C64xx and 27 VMM cases. A build composed with physical reservation support passed 16 S3C64xx, eight EL2, two legacy checkpoint and one rollback cases.",
       "qualification": "docs/development/runtime-checkpoint-bundles.md#s3c64xx-active-saved-status",
       "full_goal_complete": false
+    },
+    {
+      "id": "a32-vfpv2-enabled-input-subnormal-2026-11-29",
+      "findings": [
+        "A32-FP"
+      ],
+      "status": "locally_qualified_full_finding_open",
+      "scope": "The synchronous VFPv2 software profile raises the enabled subnormal-input exception independently of FZ. The baseline retired 20 such A32/T32 instructions. The A32 executor and Arm suites passed 63 and 46850 tests. QEMU read IDE as zero after attempted writes. Physical VFP11 deferred state remains open.",
+      "qualification": "docs/development/a32-fp-controls.md#arm1176-enabled-input-subnormal-exception",
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

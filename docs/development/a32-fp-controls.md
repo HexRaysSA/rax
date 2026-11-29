@@ -1650,3 +1650,31 @@ Six unaligned A32 return cases reproduced the wrong address or state before
 the fix. The regression also checks the matching T32 cases, the instruction
 at the returned PC, and writeback for LDM and its stack alias. QEMU Cortex-A15
 and max matched all 24 cases on register and memory-sourced returns.
+
+### ARM1176 enabled Input Subnormal exception
+
+The synchronous VFPv2 software profile raises the enabled Input Subnormal
+exception for binary32 and binary64 operands independently of FPSCR.FZ.
+It preserves the original FP registers and FPSCR on this exception. With
+IDE disabled, FZ selects positive-zero substitution with sticky IDC or
+ordinary gradual underflow. Scalar arithmetic, comparison, narrowing,
+widening and FP-to-integer conversion use the same input rule. A rounded
+intermediate product in VMLA or its variants is internal to that guest
+instruction. The accumulator is still an encoded input. Each input test
+uses constant time and storage. [Arm DDI 0301H, sections 20.3 and 22.5](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3)
+
+The parent retired 20 instructions with a subnormal operand and IDE set
+when FZ was clear. The regression covers these cases and their FZ-set
+counterparts in A32 and T32, along with two exact tiny-product controls,
+IDE-disabled arithmetic, a failed predicate, signed zero, and VABS. The
+A32 executor and Arm integration suites passed 63 and 46,850
+tests. The local QEMU 11.1.2 `arm1176` profile read IDE as zero after all
+four attempted sets. Its independent guest validates the disabled arithmetic
+controls. Its observation file has SHA-256 `026d209669f32c67bbf0c9f9427b8bef54ee7954ad94fac6f9658bca83d43fcc`.
+Physical VFP11 deferred exception state and replay remain open.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| The enabled exception observes the encoded FP input under either FZ setting. | Supply a negative subnormal to real A32 and T32 opcodes at both widths. Require a synchronous exception and byte-identical FP registers and FPSCR. | High |
+| The internal rounded product cannot supply the separate Input Subnormal cause. | Multiply the minimum normal by 0.5 and add it to zero in VMLA. Require exact completion with IDE set. | High |
+| Predicate skips and sign edits never attempt FP arithmetic. | Skip a predicated multiply and execute VABS on the same bits. Require no trap and their respective destination results. | Medium |

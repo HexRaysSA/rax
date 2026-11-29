@@ -1,20 +1,20 @@
 //! Multiply then add/subtract: both arithmetic steps round under guest FPSCR.
-use super::arithmetic::{ResultSign, arithmetic_f32, arithmetic_f64};
-use super::{
-    Fpscr, vadd_f16_bits, vadd_f32, vadd_f64, vmul_f16_bits, vmul_f32, vmul_f64, vneg_f32, vneg_f64,
+use super::arithmetic::{
+    ResultSign, accumulate_f32, accumulate_f64, arithmetic_f32, arithmetic_f64,
 };
+use super::{Fpscr, vadd_f16_bits, vmul_f16_bits, vmul_f32, vmul_f64, vneg_f32, vneg_f64};
 use crate::smir::interpret::ArmFpOperation;
 
 /// Execute single-precision multiply-accumulate.
 pub fn vmla_f32(acc: f32, a: f32, b: f32, fpscr: &mut Fpscr) -> f32 {
     let product = vmul_f32(a, b, fpscr);
-    vadd_f32(acc, product, fpscr)
+    accumulate_f32(acc, product, fpscr)
 }
 
 /// Execute double-precision multiply-accumulate.
 pub fn vmla_f64(acc: f64, a: f64, b: f64, fpscr: &mut Fpscr) -> f64 {
     let product = vmul_f64(a, b, fpscr);
-    vadd_f64(acc, product, fpscr)
+    accumulate_f64(acc, product, fpscr)
 }
 
 /// Execute half-precision multiply-accumulate.
@@ -32,7 +32,7 @@ pub fn vmls_f32(acc: f32, a: f32, b: f32, fpscr: &mut Fpscr) -> f32 {
         fpscr,
         ResultSign::NegateRoundedProduct,
     );
-    vadd_f32(acc, product, fpscr)
+    accumulate_f32(acc, product, fpscr)
 }
 
 /// Execute double-precision multiply-subtract.
@@ -44,7 +44,7 @@ pub fn vmls_f64(acc: f64, a: f64, b: f64, fpscr: &mut Fpscr) -> f64 {
         fpscr,
         ResultSign::NegateRoundedProduct,
     );
-    vadd_f64(acc, product, fpscr)
+    accumulate_f64(acc, product, fpscr)
 }
 
 /// Execute half-precision multiply-subtract.
@@ -72,13 +72,13 @@ pub fn vnmla_f16_bits(acc: u16, a: u16, b: u16, fpscr: &mut Fpscr) -> u16 {
 /// Execute single-precision negated multiply-subtract.
 pub fn vnmls_f32(acc: f32, a: f32, b: f32, fpscr: &mut Fpscr) -> f32 {
     let product = vmul_f32(a, b, fpscr);
-    vadd_f32(vneg_f32(acc), product, fpscr)
+    accumulate_f32(vneg_f32(acc), product, fpscr)
 }
 
 /// Execute double-precision negated multiply-subtract.
 pub fn vnmls_f64(acc: f64, a: f64, b: f64, fpscr: &mut Fpscr) -> f64 {
     let product = vmul_f64(a, b, fpscr);
-    vadd_f64(vneg_f64(acc), product, fpscr)
+    accumulate_f64(vneg_f64(acc), product, fpscr)
 }
 
 /// Execute half-precision negated multiply-subtract.

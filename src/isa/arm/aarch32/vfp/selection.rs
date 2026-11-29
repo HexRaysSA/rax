@@ -74,13 +74,10 @@ pub fn vcmp_f32(a: f32, b: f32, fpscr: &mut Fpscr) {
 }
 /// Compare binary32 with explicit quiet/signaling comparison selection.
 pub fn vcmp_f32_with_exception(a: f32, b: f32, signal_all_nans: bool, fpscr: &mut Fpscr) {
-    let (nzcv, status) = SmirInterpreter::arm_eval_compare(
-        a.to_bits() as u64,
-        b.to_bits() as u64,
-        false,
-        signal_all_nans,
-        fpscr.bits(),
-    );
+    let a = u64::from(fpscr.arithmetic_input_f32(a));
+    let b = u64::from(fpscr.arithmetic_input_f32(b));
+    let (nzcv, status) =
+        SmirInterpreter::arm_eval_compare(a, b, false, signal_all_nans, fpscr.bits());
     *fpscr = Fpscr::from_bits((fpscr.bits() & !0xf000_0000) | nzcv | status);
 }
 
@@ -90,12 +87,9 @@ pub fn vcmp_f64(a: f64, b: f64, fpscr: &mut Fpscr) {
 }
 /// Compare binary64 with explicit quiet/signaling comparison selection.
 pub fn vcmp_f64_with_exception(a: f64, b: f64, signal_all_nans: bool, fpscr: &mut Fpscr) {
-    let (nzcv, status) = SmirInterpreter::arm_eval_compare(
-        a.to_bits() as u64,
-        b.to_bits() as u64,
-        true,
-        signal_all_nans,
-        fpscr.bits(),
-    );
+    let a = fpscr.arithmetic_input_f64(a);
+    let b = fpscr.arithmetic_input_f64(b);
+    let (nzcv, status) =
+        SmirInterpreter::arm_eval_compare(a, b, true, signal_all_nans, fpscr.bits());
     *fpscr = Fpscr::from_bits((fpscr.bits() & !0xf000_0000) | nzcv | status);
 }

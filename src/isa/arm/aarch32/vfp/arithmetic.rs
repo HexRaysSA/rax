@@ -32,6 +32,24 @@ impl ResultSign {
     }
 }
 
+fn arithmetic_bits(
+    operation: ArmFpOperation,
+    first: u64,
+    second: u64,
+    double: bool,
+    fpscr: &mut Fpscr,
+    sign: ResultSign,
+) -> u64 {
+    let (bits, status) =
+        SmirInterpreter::arm_eval_arithmetic(operation, first, second, double, fpscr.bits());
+    let (sign_bit, canonical_nan) = if double {
+        (1 << 63, 0x7ff8_0000_0000_0000)
+    } else {
+        (1 << 31, 0x7fc0_0000)
+    };
+    sign.apply(fpscr, bits, status, sign_bit, canonical_nan)
+}
+
 pub(super) fn arithmetic_f32(
     operation: ArmFpOperation,
     first: f32,
@@ -41,9 +59,7 @@ pub(super) fn arithmetic_f32(
 ) -> f32 {
     let first = u64::from(fpscr.arithmetic_input_f32(first));
     let second = u64::from(fpscr.arithmetic_input_f32(second));
-    let (bits, status) =
-        SmirInterpreter::arm_eval_arithmetic(operation, first, second, false, fpscr.bits());
-    f32::from_bits(sign.apply(fpscr, bits, status, 1 << 31, 0x7fc0_0000) as u32)
+    f32::from_bits(arithmetic_bits(operation, first, second, false, fpscr, sign) as u32)
 }
 
 pub(super) fn arithmetic_f64(
@@ -55,9 +71,33 @@ pub(super) fn arithmetic_f64(
 ) -> f64 {
     let first = fpscr.arithmetic_input_f64(first);
     let second = fpscr.arithmetic_input_f64(second);
-    let (bits, status) =
-        SmirInterpreter::arm_eval_arithmetic(operation, first, second, true, fpscr.bits());
-    f64::from_bits(sign.apply(fpscr, bits, status, 1 << 63, 0x7ff8_0000_0000_0000))
+    f64::from_bits(arithmetic_bits(operation, first, second, true, fpscr, sign))
+}
+
+// The rounded product is an intermediate of the guest instruction. Only
+// the accumulator is an additional encoded input eligible for IDE.
+pub(super) fn accumulate_f32(acc: f32, product: f32, fpscr: &mut Fpscr) -> f32 {
+    let acc = u64::from(fpscr.arithmetic_input_f32(acc));
+    f32::from_bits(arithmetic_bits(
+        ArmFpOperation::Add,
+        acc,
+        u64::from(product.to_bits()),
+        false,
+        fpscr,
+        ResultSign::Preserve,
+    ) as u32)
+}
+
+pub(super) fn accumulate_f64(acc: f64, product: f64, fpscr: &mut Fpscr) -> f64 {
+    let acc = fpscr.arithmetic_input_f64(acc);
+    f64::from_bits(arithmetic_bits(
+        ArmFpOperation::Add,
+        acc,
+        product.to_bits(),
+        true,
+        fpscr,
+        ResultSign::Preserve,
+    ))
 }
 
 /// Execute single-precision addition.
