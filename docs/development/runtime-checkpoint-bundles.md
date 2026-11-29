@@ -111,6 +111,26 @@ requests. The baseline and corrected log SHA-256 digests are
 `f7a178dc981b3aa809f87badf6f66f208692e12ce07a90179828796f5ae99efd` and
 `ce734953e9e2b9e1b93169d93524633dc73e8d17bac757bd06eabb3dc3d1111a`.
 
+### Software AArch64 wait and event state
+
+The legacy public CPU projection has no WFI or WFE wait flags and no event
+latch. Base capture and legacy restore admission now require those flags and
+the latch to be clear on each affected vCPU. Complete CPU records already
+carry them and retain their existing continuation behavior. The admission
+check uses constant time and storage per vCPU. Historical public records
+whose source had a wait or pending event cannot reconstruct that state.
+
+| Assumption | Falsification probe | Impact |
+| --- | --- | --- |
+| A WFI or WFE at the saved PC can delay the next instruction. | Execute each hint, require rejection from both legacy admission hooks, and restore the full private record into a fresh owner. Compare the PC and next halt exit. | High |
+| The event latch matters independently of wait state. | Execute SEVL and checkpoint while the CPU is runnable. Require legacy rejection and verify WFE consumes the event on full restore. | High |
+
+The baseline at `3c12531dc` admitted a legacy projection immediately after
+guest WFE. The runtime bundle regression exercises the two public CPU
+admission hooks used by VMM capture and warm legacy restore, and completes
+all three continuations through the backend's private context interface.
+[Arm Architecture Reference Manual for A-profile architecture, WFE, WFI, and SEVL](https://developer.arm.com/documentation/ddi0487/latest)
+
 ### Private CPU records for the software AArch64 cluster
 
 A software AArch64 bundle that carries both the shared GIC and PSCI record

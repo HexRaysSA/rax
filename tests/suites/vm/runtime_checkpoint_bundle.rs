@@ -291,6 +291,68 @@ fn coordinated_x86_padding_restore_survives_full_bundle() {
 fn coordinated_aarch64_offset_ram_survives_full_bundle() {
     full_case(ArchKind::Aarch64, 0x40000003, false);
 }
+
+#[test]
+fn legacy_aarch64_cpu_projection_rejects_waits_and_events() {
+    use rax::backend::emulator::aarch64::Aarch64Vcpu;
+    use rax::vm::vcpu::{VCpu, VcpuExit};
+
+    const CODE: u64 = 0x4000_0000;
+    const WFE: u32 = 0xd503_205f;
+    const WFI: u32 = 0xd503_207f;
+    const SEVL: u32 = 0xd503_20bf;
+    const NOP: u32 = 0xd503_201f;
+
+    let fixture = Fixture::new();
+    let legacy = fixture
+        .vm(ArchKind::Aarch64, false)
+        .take_snapshot(0)
+        .unwrap();
+    for (instruction, successor, waiting) in
+        [(WFE, NOP, true), (WFI, NOP, true), (SEVL, WFE, false)]
+    {
+        let memory = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(CODE), RAM)]).unwrap());
+        memory.write_obj(instruction, GuestAddress(CODE)).unwrap();
+        memory.write_obj(successor, GuestAddress(CODE + 4)).unwrap();
+        let mut cpu = Aarch64Vcpu::new(0, memory.clone());
+        cpu.set_current_pc(CODE).unwrap();
+        cpu.validate_legacy_checkpoint_frontier().unwrap();
+        assert_eq!(
+            matches!(cpu.step_insn().unwrap(), Some(VcpuExit::Hlt)),
+            waiting
+        );
+        let state = cpu.get_state().unwrap();
+        assert_eq!(state.pc(), CODE + 4);
+        let private = cpu.capture_backend_context().unwrap().unwrap();
+
+        let capture = cpu.validate_legacy_checkpoint_frontier().unwrap_err();
+        let restore = cpu
+            .validate_checkpoint_for_machine(&legacy.config, &state, &Default::default(), None)
+            .unwrap_err();
+        for failure in [capture, restore] {
+            assert!(
+                failure.to_string().contains("AArch64 wait or event state"),
+                "{failure}"
+            );
+        }
+        assert_eq!(cpu.get_state().unwrap().pc(), CODE + 4);
+
+        let mut detached = Aarch64Vcpu::new(0, memory);
+        detached
+            .restore_checkpoint_context(&state, &Default::default(), Some(&private))
+            .unwrap();
+        assert!(detached.validate_legacy_checkpoint_frontier().is_err());
+        assert_eq!(
+            matches!(detached.step_insn().unwrap(), Some(VcpuExit::Hlt)),
+            waiting
+        );
+        assert_eq!(
+            detached.get_state().unwrap().pc(),
+            CODE + if waiting { 4 } else { 8 }
+        );
+    }
+}
+
 #[test]
 fn coordinated_actual_riscv_elf_segment_survives_full_bundle() {
     full_case(ArchKind::Riscv64, 0x80000004, true);

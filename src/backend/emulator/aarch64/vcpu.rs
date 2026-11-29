@@ -82,6 +82,16 @@ impl VCpu for Aarch64Vcpu {
         Some(crate::vm::snapshot::AARCH64_CONTEXT)
     }
 
+    fn validate_legacy_checkpoint_frontier(&self) -> Result<()> {
+        if self.cpu.has_wait_or_event_state() {
+            return Err(Error::InvalidConfig(format!(
+                "AArch64 wait or event state on vCPU {} requires a complete checkpoint",
+                self.id
+            )));
+        }
+        Ok(())
+    }
+
     #[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
     fn bounded_native_test_count(&self) -> u64 {
         self.cpu.bounded_native_runs()

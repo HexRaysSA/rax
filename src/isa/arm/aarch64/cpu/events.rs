@@ -4,6 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 impl AArch64Cpu {
+    pub(crate) fn has_wait_or_event_state(&self) -> bool {
+        self.wfi || self.wfe || self.event_pending()
+    }
+
     pub(crate) fn event_pending(&self) -> bool {
         self.event_register.load(Ordering::Acquire)
     }
