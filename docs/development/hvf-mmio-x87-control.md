@@ -36,4 +36,16 @@ All 377 tests in the six owning SDK model and integration targets
 passed. The portable Intel library passed 53 tests. The 22 prepared
 runner and 16 workflow contract tests passed. The eight-case Intel
 guest linked and its signature and Hypervisor.framework entitlement
-were verified. Native MMIO execution is pending.
+were verified.
+
+## Hosted Intel execution
+
+Tested revision `f5add5b1c00824e8b1ff167c7c890e7bc7737839`.
+The signed guest passed eight cases through Hypervisor.framework on an untranslated Intel process in virtualized macOS. Four cases ran directly and four replaced the stopped VM and CPU owners before completion. Each transfer matched its RAM reference. Four cases reached #MF at the following FWAIT, preserving the reported control word, status and x87 stack. Bare-metal Intel macOS validation remains open.
+Both archive digests, the signed x86-64 executable, 5,000 engine
+files and 34 consumer files matched the pinned inputs.
+[Hosted Intel HVF run 46213803263](https://github.com/HexRaysSA/rax/actions/runs/46213803263)
+
+The independent physical Intel Linux witness also delivered #MF at the exact
+instruction pointer for FWAIT and for a second FLDCW with an exception
+already pending. The second load preserved FCW `0x037e` and FSW `0xb881`.

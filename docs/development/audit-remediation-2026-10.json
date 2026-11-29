@@ -201348,10 +201348,12 @@
         "C-HVF",
         "C-STATE"
       ],
-      "status": "locally_qualified_hosted_execution_pending",
-      "scope": "Intel HVF handles the two-byte FLDCW, FNSTCW and FNSTSW memory operands. FLDCW normalizes the control bits and updates the x87 exception summary without consuming the x87 stack. The input and exact store payload survive native owner replacement. The physical Intel RAM witness matched 65,536 input control words and 4,096 flag/mask combinations. The six owning integration targets passed 377 tests and the Intel library passed 53. The eight-case signed guest cross-built. Hosted execution remains open.",
+      "status": "hosted_nested_intel_qualified_full_findings_open",
+      "scope": "Intel HVF handles the two-byte FLDCW, FNSTCW and FNSTSW memory operands. FLDCW normalizes the control bits and updates the x87 exception summary without consuming the x87 stack. The input and exact store payload survive native owner replacement. The physical Intel RAM witness matched 65,536 input control words and 4,096 flag/mask combinations. The six owning integration targets passed 377 tests and the Intel library passed 53. The eight-case signed guest cross-built. The signed guest passed eight cases through Hypervisor.framework on an untranslated Intel process in virtualized macOS. Four cases ran directly and four replaced the stopped VM and CPU owners before completion. Each transfer matched its RAM reference. Four cases reached #MF at the following FWAIT, preserving the reported control word, status and x87 stack. Bare-metal Intel macOS validation remains open.",
       "qualification": "docs/development/hvf-mmio-x87-control.md",
-      "full_goal_complete": false
+      "full_goal_complete": false,
+      "hosted_run": "https://github.com/HexRaysSA/rax/actions/runs/46213803263",
+      "hosted_commit": "f5add5b1c00824e8b1ff167c7c890e7bc7737839"
     },
     {
       "id": "a32-legacy-exception-admission-2026-11-29",
