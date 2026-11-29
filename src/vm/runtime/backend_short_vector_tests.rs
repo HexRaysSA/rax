@@ -111,32 +111,56 @@ fn check(vm: &Vmm) {
     }
     assert_eq!(vm.coordinator.retired, 4 * vm.vcpus.len() as u64);
 }
-#[test]
-fn one_two_four_cpu_files_resume_short_vectors_at_all_instruction_boundaries() {
+fn check_file_resume(count: u8) {
     let fixture = Fixture::new();
-    for count in [1, 2, 4] {
-        for boundary in 0..=2 {
-            let mut source = prepare(&fixture, count);
-            for _ in 0..boundary {
-                round(&mut source);
-            }
-            source
-                .take_snapshot_bundle(source.coordinator.retired)
-                .unwrap()
-                .save(&fixture.checkpoint)
-                .unwrap();
-            let bundle = SnapshotBundle::load(&fixture.checkpoint).unwrap();
-            let mut target = Vmm::new_resume_bundle(fixture.config(count), &bundle).unwrap();
-            assert_eq!(contexts(&target), contexts(&source));
-            assert_eq!(target.coordinator, source.coordinator);
-            for _ in boundary..2 {
-                round(&mut source);
-                round(&mut target);
-            }
-            check(&source);
-            check(&target);
-            assert_eq!(contexts(&source), contexts(&target));
-            assert_eq!(source.coordinator, target.coordinator);
+    for boundary in 0..=2 {
+        let mut source = prepare(&fixture, count);
+        for _ in 0..boundary {
+            round(&mut source);
         }
+        source
+            .take_snapshot_bundle(source.coordinator.retired)
+            .unwrap()
+            .save(&fixture.checkpoint)
+            .unwrap();
+        let frontier_contexts = contexts(&source);
+        let frontier_coordinator = source.coordinator.clone();
+        for _ in boundary..2 {
+            round(&mut source);
+        }
+        check(&source);
+        let final_contexts = contexts(&source);
+        let final_coordinator = source.coordinator.clone();
+        drop(source);
+
+        let bundle = SnapshotBundle::load(&fixture.checkpoint).unwrap();
+        let mut target = Vmm::new_resume_bundle(fixture.config(count), &bundle).unwrap();
+        drop(bundle);
+        assert_eq!(contexts(&target), frontier_contexts, "boundary {boundary}");
+        assert_eq!(
+            target.coordinator, frontier_coordinator,
+            "boundary {boundary}"
+        );
+        for _ in boundary..2 {
+            round(&mut target);
+        }
+        check(&target);
+        assert_eq!(contexts(&target), final_contexts, "boundary {boundary}");
+        assert_eq!(target.coordinator, final_coordinator, "boundary {boundary}");
     }
+}
+
+#[test]
+fn one_cpu_file_resumes_short_vectors_at_all_instruction_boundaries() {
+    check_file_resume(1);
+}
+
+#[test]
+fn two_cpu_file_resumes_short_vectors_at_all_instruction_boundaries() {
+    check_file_resume(2);
+}
+
+#[test]
+fn four_cpu_file_resumes_short_vectors_at_all_instruction_boundaries() {
+    check_file_resume(4);
 }
