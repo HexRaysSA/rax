@@ -135,16 +135,20 @@ The kernel modelled has one CPU (a 700 µs base slice), `CONFIG_HZ=250`, no
 utilization clamping, and no `SCHED_EXT`; deadline tasks are admitted within 95% of
 the CPU less the fair server's 5%.
 
-## Private Unix stream sockets
+## Private Unix sockets
 
-Closed Linux processes can create unnamed AF_UNIX stream socket pairs.
-The endpoints share bounded guest storage across descriptor duplication and
-fork. Shutdown, peer closure, and queued bytes participate in guest poll,
-select, and epoll readiness. Local and peer names contain only AF_UNIX, and
-peer credentials come from pair creation in the guest. The emulator holds both
-endpoints in the guest process family. The closed socket interface supports
-stream data, peek, nonblocking calls, and half-close. Addressed sockets,
-datagrams, and ancillary-message operations require separate support.
+Closed Linux processes can create unnamed `AF_UNIX` socket pairs with
+`SOCK_STREAM`, `SOCK_DGRAM`, or `SOCK_SEQPACKET`. The endpoints share bounded
+guest storage across descriptor duplication and fork. Shutdown, peer closure,
+and queued data participate in guest poll, select, and epoll readiness. Local
+and peer names contain only `AF_UNIX`, and peer credentials come from pair
+creation in the guest.
+
+Datagram and sequenced-packet writes enqueue whole records. A short receive
+discards the rest of that record, `MSG_PEEK` leaves it queued, and `MSG_TRUNC`
+returns its original length. An empty record is readable even when `FIONREAD`
+returns zero. Addressed Unix sockets and ancillary messages are outside this
+closed socket interface.
 
 ## Restartable sequences
 

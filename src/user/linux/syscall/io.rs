@@ -431,6 +431,9 @@ pub fn read(c: &mut Ctx<'_>, fd: i32, buf: u64, count: u64) -> SysResult {
             Err(Errno(EBADF))
         };
     }
+    if let Some(end) = super::local_socket::packet_endpoint(&file) {
+        return super::local_socket::receive_packet(c, &file, end, &[(buf, count)], 0);
+    }
     let n = read_into(c, &file, buf, count, None)?;
     super::notify::access(&file, n, false);
     Ok(n)
@@ -445,6 +448,9 @@ pub fn write(c: &mut Ctx<'_>, fd: i32, buf: u64, count: u64) -> SysResult {
     #[cfg(unix)]
     if file.is_socket() {
         return super::net::io::write(c, &file, &[(buf, count.min(MAX_RW_COUNT))]);
+    }
+    if let Some(end) = super::local_socket::packet_endpoint(&file) {
+        return super::local_socket::send_packet(c, &file, end, &[(buf, count.min(MAX_RW_COUNT))]);
     }
     if count == 0 && file.device().is_none() {
         return if file.writable() {
@@ -549,6 +555,12 @@ pub(super) fn readv_file(
     if file.is_socket() {
         return super::net::io::read(c, file, iovecs);
     }
+    if let Some(end) = super::local_socket::packet_endpoint(file) {
+        if pos.is_some() {
+            return Err(Errno(ESPIPE));
+        }
+        return super::local_socket::receive_packet(c, file, end, iovecs, 0);
+    }
     let mut room = iovec_room(c, iovecs);
     let want = total.min(MAX_RW_COUNT);
     if file.ftype == FileType::Fifo && room < want && room > 0 {
@@ -602,6 +614,15 @@ pub(super) fn writev_file(
             return Ok(0);
         }
         return super::events::write(c, file, vecs);
+    }
+    if let Some(end) = super::local_socket::packet_endpoint(file) {
+        if pos.is_some() {
+            return Err(Errno(ESPIPE));
+        }
+        if vecs.iter().all(|&(_, len)| len == 0) {
+            return Ok(0);
+        }
+        return super::local_socket::send_packet(c, file, end, vecs);
     }
     // The bytes before the first fault, up to MAX_RW_COUNT.
     let total = vecs.iter().map(|&(_, l)| l).sum::<u64>().min(MAX_RW_COUNT);
@@ -736,10 +757,12 @@ pub fn preadv(
         let vectors = import_iovec(c, iov, cnt)?;
         return readv_file(c, &file, &vectors, pos.map(|offset| offset as u64));
     }
-    if matches!(
-        file.object,
-        FileObject::Anon(_) | FileObject::Console { .. }
-    ) {
+    if super::local_socket::packet_endpoint(&file).is_some()
+        || matches!(
+            file.object,
+            FileObject::Anon(_) | FileObject::Console { .. }
+        )
+    {
         return if pos.is_some() {
             Err(Errno(positional(&file)))
         } else {
@@ -795,10 +818,12 @@ pub fn pwritev(
         let vectors = import_iovec(c, iov, cnt)?;
         return writev_file(c, &file, &vectors, pos.map(|offset| offset as u64));
     }
-    if matches!(
-        file.object,
-        FileObject::Anon(_) | FileObject::Console { .. }
-    ) {
+    if super::local_socket::packet_endpoint(&file).is_some()
+        || matches!(
+            file.object,
+            FileObject::Anon(_) | FileObject::Console { .. }
+        )
+    {
         return if pos.is_some() {
             Err(Errno(positional(&file)))
         } else {

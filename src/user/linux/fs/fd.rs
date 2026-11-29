@@ -21,7 +21,10 @@ mod socket;
 pub use pipe::PipeEnd;
 pub(crate) use pipe::PipeWait;
 pub use socket::GuestSocket;
-pub(crate) use socket::{BUFFER_SIZE as SOCKET_BUFFER_SIZE, SocketWait};
+pub(crate) use socket::{
+    BUFFER_SIZE as SOCKET_BUFFER_SIZE, MAX_PACKET_SIZE as SOCKET_MAX_PACKET_SIZE, SocketKind,
+    SocketWait,
+};
 
 /// A directory entry captured for `getdents64`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -940,13 +943,14 @@ impl FdTable {
         Ok(fd as i32)
     }
 
-    /// Allocate two connected stream descriptions in the guest file pool.
+    /// Allocate two connected Unix socket descriptions in the guest file pool.
     pub(in crate::user::linux) fn guest_socket_pair(
         &self,
         flags: u32,
+        kind: SocketKind,
         credentials: (i32, u32, u32),
     ) -> Result<[Arc<OpenFile>; 2], Errno> {
-        socket::pair(&self.pipes, flags, credentials)
+        socket::pair(&self.pipes, flags, kind, credentials)
     }
 
     /// The `n` lowest free descriptors below `limit` (`EMFILE` when there
