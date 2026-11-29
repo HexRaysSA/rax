@@ -110,7 +110,9 @@ fn installed_darwin_ps_reads_its_parent_arguments() {
         assert_eq!(state["capabilities"]["native_runtime"], true);
         assert_eq!(state["capabilities"]["host_filesystem"], false);
         assert_eq!(state["capabilities"]["host_services"], false);
-        let result = run_installed_posix(&process, path);
+        // This drives a shell and its child. The waiting parent can consume
+        // scheduler turns while the child starts and queries its arguments.
+        let result = run_installed_posix_with_turn_limit(&process, path, 65_536);
         let stdout = capture_installed_posix_stream(&process, RAX_PROCESS_STDOUT);
         let stderr = capture_installed_posix_stream(&process, RAX_PROCESS_STDERR);
         assert_eq!(result.exit_code, 0, "{architecture}: {stderr:?}");
