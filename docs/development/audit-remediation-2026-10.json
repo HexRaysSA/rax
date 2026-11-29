@@ -201651,6 +201651,139 @@
       "scope": "Standalone A32 and T32 WFI apply HCR.TWI after predicate and wakeup evaluation. The composed selectors passed 120 cases, and QEMU confirms six A32 cases.",
       "qualification": "docs/development/a32-fp-controls.md#standalone-aarch32-wfi-admission",
       "full_goal_complete": false
+    },
+    {
+      "id": "hvf-stopped-input-hosted-2026-11-29",
+      "findings": [
+        "C-HVF",
+        "C-STATE"
+      ],
+      "status": "qualified_hosted_intel_full_findings_open",
+      "scope": "All 955 exact-source hosted Intel vector and port debug cases passed. The halted port-I/O probe delivered the subsequent NMI once in 192 cases. General NMI entry and bare-metal Intel macOS remain open.",
+      "qualification": "docs/development/hvf-mmio-xmm.md#hosted-intel-stopped-input-qualification",
+      "hosted_receipts": {
+        "xmm-lanes": {
+          "artifact_sha256": {
+            "build": "5492789413ba6328f52d2b7acf492d3a08cf11e787b296fc927f0a5928502ea3",
+            "execution": "b4511d977d0aec17db3099294b4e3a30fd1d8dc78b1ee2d2e001f498a46a5523"
+          },
+          "attempt": 1,
+          "case_groups": {
+            "direct": 24,
+            "misaligned": 0,
+            "restored": 24
+          },
+          "commit": "7ae5cccd5b197ed59ed448476771db32a8ab4fa2",
+          "consumer_files": 37,
+          "direct": 24,
+          "engine_files": 5005,
+          "engine_source_digest": "a2e98f1874e9e29600ca429bb9271f8ba7210571eda458bc77e19ae06244f953",
+          "executable_sha256": "ce9fa69576199afe44e143710fe1acecd9e4f078909545fdb76abbc0ba3421aa",
+          "expected_cases": 48,
+          "guest_execution_performed": true,
+          "observations_sha256": "8cc519ffc9bb9457224ee7812ab8bb661239c71e4962c899b1d450a47fd1d10e",
+          "profile": "xmm-lanes",
+          "restored": 24,
+          "run": 46227319148
+        },
+        "vector-logic": {
+          "artifact_sha256": {
+            "build": "88ab4cbf641eae559c1fb1f71d7ba84502fb5dbc1a1b05659dec67bf5df9b935",
+            "execution": "434b78493e371032592af8614469196e65638daaf0287d3b51002f21d8b57b5b"
+          },
+          "attempt": 1,
+          "case_groups": {
+            "direct": 60,
+            "misaligned": 12,
+            "restored": 60
+          },
+          "commit": "7ae5cccd5b197ed59ed448476771db32a8ab4fa2",
+          "consumer_files": 37,
+          "direct": 60,
+          "engine_files": 5005,
+          "engine_source_digest": "a2e98f1874e9e29600ca429bb9271f8ba7210571eda458bc77e19ae06244f953",
+          "executable_sha256": "ce9fa69576199afe44e143710fe1acecd9e4f078909545fdb76abbc0ba3421aa",
+          "expected_cases": 132,
+          "guest_execution_performed": true,
+          "observations_sha256": "ca06a8d927b8b872a3b9c9f5d1a9cc8e876af668224368d373db9f0e99ccca16",
+          "profile": "vector-logic",
+          "restored": 60,
+          "run": 46227321660
+        },
+        "vector-bit-test": {
+          "artifact_sha256": {
+            "build": "606659cd0cd2af4feab129fc5d80ce1d9e8f1cd9a5b2f1b50053baf4212f88a0",
+            "execution": "8b83fd13bb82936d668d7e169d013bdd53a638a45bab45cdfc506c10efdecf84"
+          },
+          "attempt": 1,
+          "case_groups": {
+            "direct": 36,
+            "misaligned": 1,
+            "restored": 36
+          },
+          "commit": "7ae5cccd5b197ed59ed448476771db32a8ab4fa2",
+          "consumer_files": 37,
+          "direct": 36,
+          "engine_files": 5005,
+          "engine_source_digest": "a2e98f1874e9e29600ca429bb9271f8ba7210571eda458bc77e19ae06244f953",
+          "executable_sha256": "ce9fa69576199afe44e143710fe1acecd9e4f078909545fdb76abbc0ba3421aa",
+          "expected_cases": 73,
+          "guest_execution_performed": true,
+          "observations_sha256": "ae35bd61e771aa6164af072a1ed2823931b41d7bdbb90cf6de19332d62fa9ba0",
+          "profile": "vector-bit-test",
+          "restored": 36,
+          "run": 46227324488
+        },
+        "packed-string": {
+          "artifact_sha256": {
+            "build": "558f631aa362377e99a28c80277f8e5430bb14a09c46db95f8f48f80cd52445a",
+            "execution": "3da7c2f3927b079a41ec5f8fcf5f49f94a2b7e3d2b2a47782e1804e6251ef5bf"
+          },
+          "attempt": 1,
+          "case_groups": {
+            "direct": 128,
+            "misaligned": 0,
+            "restored": 128
+          },
+          "commit": "7ae5cccd5b197ed59ed448476771db32a8ab4fa2",
+          "consumer_files": 37,
+          "direct": 128,
+          "engine_files": 5005,
+          "engine_source_digest": "a2e98f1874e9e29600ca429bb9271f8ba7210571eda458bc77e19ae06244f953",
+          "executable_sha256": "ce9fa69576199afe44e143710fe1acecd9e4f078909545fdb76abbc0ba3421aa",
+          "expected_cases": 256,
+          "guest_execution_performed": true,
+          "observations_sha256": "1395c1ca7b5158ec562f617ea4ba1c9f2647bf7a1461fb8bbae54f069202a34e",
+          "profile": "packed-string",
+          "restored": 128,
+          "run": 46227326999
+        },
+        "port-debug": {
+          "artifact_sha256": {
+            "build": "5d4992c1f642d080605fdc449d987ff5332ac01a9b9117d830cb77555569b4c4",
+            "execution": "64ab6375229aace0446957c2b47d32c95a4b36d1a0470e96693dde83947badd9"
+          },
+          "attempt": 1,
+          "case_groups": {
+            "port-io-debug-control": 48,
+            "port-io-debug-invalid-reply": 14,
+            "port-io-debug-priority": 384
+          },
+          "commit": "7ae5cccd5b197ed59ed448476771db32a8ab4fa2",
+          "consumer_files": 37,
+          "direct": 96,
+          "engine_files": 5005,
+          "engine_source_digest": "a2e98f1874e9e29600ca429bb9271f8ba7210571eda458bc77e19ae06244f953",
+          "executable_sha256": "ce9fa69576199afe44e143710fe1acecd9e4f078909545fdb76abbc0ba3421aa",
+          "expected_cases": 446,
+          "guest_execution_performed": true,
+          "observations_sha256": "32205445dee3e633179cb9646806ff13379ec5b1c484b8fea8a42258bba8c034",
+          "profile": "port-debug",
+          "restored": 288,
+          "run": 46227329319
+        }
+      },
+      "full_goal_complete": false
     }
   ],
   "group_scope_notes": "Each group records limits at its own validation point; findings contains the current disposition.",

@@ -2373,3 +2373,34 @@ PCMPISTRI records. The portable Intel checkpoint and XSAVE test selectors passed
 46 tests. The matching controls restored byte for byte, and each
 terminal completion still retained its failure. Hosted and bare-metal
 qualification of this specific change remains open.
+
+#### Hosted Intel stopped-input qualification
+
+Five hosted Intel macOS jobs ran the signed guest consumer from
+`7ae5cccd5b197ed59ed448476771db32a8ab4fa2` inside a hypervisor guest.
+Together they passed 955 cases.
+
+| Profile | Direct | Restored | Other | Workflow |
+| --- | ---: | ---: | ---: | --- |
+| XMM lanes | 24 | 24 | 0 | [46227319148](https://github.com/HexRaysSA/rax/actions/runs/46227319148) |
+| Vector logic | 60 | 60 | 12 alignment faults | [46227321660](https://github.com/HexRaysSA/rax/actions/runs/46227321660) |
+| Vector bit test | 36 | 36 | 1 alignment fault | [46227324488](https://github.com/HexRaysSA/rax/actions/runs/46227324488) |
+| Packed string | 128 | 128 | 0 | [46227326999](https://github.com/HexRaysSA/rax/actions/runs/46227326999) |
+| Port debug priority | 96 | 288 | 48 debug controls and 14 fenced replies | [46227329319](https://github.com/HexRaysSA/rax/actions/runs/46227329319) |
+
+Each vector result matched its corresponding direct and fresh-owner
+fingerprint. The packed-string consumer also ran an independent native RAM
+reference for each form. The port program tested all four restore selectors
+across both trap flag and host stepping settings. While a device transaction
+or its guest debug trap was pending, both external event injections were
+denied. After the guest completed the transaction, handled any #DB, and
+halted, it accepted the selected IRQ or NMI and its handler ran once. All
+192 halted-port NMI cases completed. The separate hosted cold and running
+PIO-entry NMI failures and bare-metal Intel macOS remain open.
+[Earlier SDK NMI control](hvf-interrupt-window/README.md#hot-entry-and-independent-sdk-control)
+
+Both downloaded archive digests, the Mach-O CPU type, strict code signature
+and hypervisor entitlement matched the source and execution receipts.
+Verification from Git blobs checked 5,005 engine files and 37 consumer
+files against the reported source fingerprints. The separate portable
+context tests exercise malformed captured register images.
