@@ -2739,3 +2739,17 @@ D-16 and D-17, and Vol. 2A CVTPS2PD and CVTPD2PS](../specifications/x86_64/32546
 | Source width and destination width follow the encoding independently. | High | Compare all six forms against Intel guest RAM with an unaligned binary32 source, a misaligned SSE2 binary64 source, and upper-YMM sentinels. |
 | MXCSR status is reproducible after a device read. | High | Compare signed ties, signaling NaNs, denormal input, exact and inexact exponent exceptions, and mixed fault priority against Intel guest RAM. |
 | The existing checkpoint record can retain the new boundary. | High | Restore all six forms into a new native owner before returning the device bytes, and decode historical integer-conversion records. |
+
+The baseline rejected `0F 5A 07` before requesting device data. The full
+portable MMIO suite passed 228 tests, and the Intel SDK model passed 113.
+The `packed-precision` profile at `77b6e326f497376ef5d8e94e9a76f287708a79c8`
+matched Intel guest RAM in all 103 cases on nested macOS 15.7.9 (24G830,
+SDK 15.5). The cases included 51 reconstructed owners, 48 `#XM` faults,
+six `#UD` faults, and one legacy alignment `#GP(0)` before device access.
+[Hosted Intel run 46320813405](https://github.com/HexRaysSA/rax/actions/runs/46320813405)
+
+Independent verification matched all vector images, MXCSR values and fault
+addresses. Both archive digests, the signed consumer's executable hash, and
+the hashes of all 5,036 engine inputs and 41 consumer inputs matched. The
+observation stream SHA-256 is
+`e9cbb0195986b00a24fb995f7eeb3c9b41c1ae90618ec146e82ef748c8d42779`.
