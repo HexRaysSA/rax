@@ -151,8 +151,19 @@ fn create(c: &mut Ctx, wide: bool) -> ApiResult {
     if template != 0 {
         return Err(c.unsupported("file attribute template handle"));
     }
-    if super::super::gameos::enabled(c) && text.eq_ignore_ascii_case(r"\\.\XgsKmd10") {
+    if super::super::gameos::enabled(c)
+        && (text.eq_ignore_ascii_case(r"\\.\XgsKmd10") || text.eq_ignore_ascii_case(r"\\.\XboxGIP"))
+    {
         return c.fail(ERROR_FILE_NOT_FOUND, u64::MAX);
+    }
+    if super::super::gameos::enabled(c)
+        && c.p.cfg.gameos_analysis
+        && text.eq_ignore_ascii_case(r"\\.\xvcmgmt")
+    {
+        if disposition != 3 || flags != 0 || share != 3 || access != GENERIC_READ | GENERIC_WRITE {
+            return c.fail(ERROR_INVALID_PARAMETER, u64::MAX);
+        }
+        return publish(c, Object::GameOsXvcFile, inherit, access);
     }
     const SCSI_PREFIX: &str = r"\\.\Scsi";
     if c.p.cfg.gameos_analysis

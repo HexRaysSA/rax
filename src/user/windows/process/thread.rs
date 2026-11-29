@@ -127,6 +127,8 @@ pub struct Thread {
     pub main: bool,
     /// Suspend count.
     pub suspend: u32,
+    /// Win32 relative priority for the cooperative guest thread.
+    pub(crate) relative_priority: i32,
     /// Queued user APCs in delivery order.
     pub apcs: VecDeque<UserApc>,
     /// Pending user-mode alert; a test consumes it before delivering APCs.
@@ -534,6 +536,7 @@ fn create_inner(
             param,
             main,
             suspend: 0,
+            relative_priority: 0,
             apcs: VecDeque::new(),
             user_alerted: false,
             wait_status: None,

@@ -68,6 +68,47 @@ pub(super) static PROCESS_PRIORITY_EXPORTS: &[Export] = &[
     ),
 ];
 
+pub(super) static THREAD_PRIORITY_EXPORTS: &[Export] = &[
+    Export::func(
+        "SetThreadPriority",
+        Stdcall,
+        &[Ptr, I32],
+        set_thread_priority,
+    ),
+    Export::func("GetThreadPriority", Stdcall, &[Ptr], get_thread_priority),
+];
+
+pub(super) static THREAD_PRIORITY_FORWARDS: &[Export] = &[
+    Export::forward("SetThreadPriority", "KERNELBASE.SetThreadPriority"),
+    Export::forward("GetThreadPriority", "KERNELBASE.GetThreadPriority"),
+];
+
+pub(super) static THREAD_AFFINITY_EXPORTS: &[Export] = &[
+    Export::func(
+        "GetThreadGroupAffinity",
+        Stdcall,
+        &[Ptr, Ptr],
+        get_thread_group_affinity,
+    ),
+    Export::func(
+        "SetThreadGroupAffinity",
+        Stdcall,
+        &[Ptr, Ptr, Ptr],
+        set_thread_group_affinity,
+    ),
+];
+
+pub(super) static THREAD_AFFINITY_FORWARDS: &[Export] = &[
+    Export::forward(
+        "GetThreadGroupAffinity",
+        "KERNELBASE.GetThreadGroupAffinity",
+    ),
+    Export::forward(
+        "SetThreadGroupAffinity",
+        "KERNELBASE.SetThreadGroupAffinity",
+    ),
+];
+
 pub(super) static EXPORTS: &[Export] = &[
     Export::func(
         "CreateThread",
@@ -219,8 +260,11 @@ fn get_process_priority_boost(c: &mut Ctx) -> ApiResult {
 const THREAD_TERMINATE: u32 = 0x0001;
 const THREAD_SUSPEND_RESUME: u32 = 0x0002;
 const THREAD_SET_CONTEXT: u32 = 0x0010;
+const THREAD_SET_INFORMATION: u32 = 0x0020;
 const THREAD_QUERY_INFORMATION: u32 = 0x0040;
+const THREAD_SET_LIMITED_INFORMATION: u32 = 0x0400;
 const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
+const THREAD_QUERY_RIGHTS: u32 = THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION;
 const THREAD_RESUME: u32 = 0x1000;
 const THREAD_ALL_ACCESS: u32 = 0x001F_FFFF;
 const CREATE_SUSPENDED: u32 = 4;
@@ -230,6 +274,85 @@ const STILL_ACTIVE: u32 = 259;
 // Profile error for the documented maximum-count failure. Its exact native
 // error mapping is not established by the consulted SuspendThread contract.
 const ERROR_SIGNAL_REFUSED: u32 = 156;
+
+fn set_thread_priority(c: &mut Ctx) -> ApiResult {
+    let (handle, priority) = (c.ptr(0)?, c.i32(1)?);
+    match priority {
+        -15 | -2..=2 | 15 => {}
+        0x10000 | 0x20000 => return c.fail(ERROR_NOT_SUPPORTED, 0),
+        _ => return c.fail(ERROR_INVALID_PARAMETER, 0),
+    }
+    let result = thread_object(
+        c,
+        handle,
+        THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION,
+        true,
+    )
+    .and_then(|id| live_thread(c, id));
+    match result {
+        Ok(thread) => {
+            thread.relative_priority = priority;
+            Flow::bool(true)
+        }
+        Err(error) => failure(c, error, 0),
+    }
+}
+
+fn get_thread_priority(c: &mut Ctx) -> ApiResult {
+    let handle = c.ptr(0)?;
+    let result =
+        thread_object(c, handle, THREAD_QUERY_RIGHTS, true).and_then(|id| live_thread(c, id));
+    match result {
+        Ok(thread) => Flow::ret(u64::from(thread.relative_priority as u32)),
+        Err(error) => failure(c, error, 0x7fff_ffff),
+    }
+}
+
+// GROUP_AFFINITY contains a pointer-sized mask, a WORD group, and three
+// reserved WORDs. The portable topology has only group 0, processor 0.
+const SINGLE_PROCESSOR_AFFINITY: [u8; 16] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+fn get_thread_group_affinity(c: &mut Ctx) -> ApiResult {
+    let (handle, output) = (c.ptr(0)?, c.ptr(1)?);
+    if let Err(error) =
+        thread_object(c, handle, THREAD_QUERY_RIGHTS, true).and_then(|id| live_thread(c, id))
+    {
+        return failure(c, error, 0);
+    }
+    let size = c.psize() as usize + 8;
+    if let Err(fault) = c.mem().wr(output, &SINGLE_PROCESSOR_AFFINITY[..size]) {
+        c.p.vm.take_guard(fault.addr);
+        return c.fail(ERROR_NOACCESS, 0);
+    }
+    Flow::bool(true)
+}
+
+fn set_thread_group_affinity(c: &mut Ctx) -> ApiResult {
+    let (handle, input, previous) = (c.ptr(0)?, c.ptr(1)?, c.ptr(2)?);
+    if previous != 0
+        && let Err(error) = thread_object(c, handle, THREAD_QUERY_RIGHTS, true)
+    {
+        return failure(c, error, 0);
+    }
+    if let Err(error) =
+        thread_object(c, handle, THREAD_SET_INFORMATION, false).and_then(|id| live_thread(c, id))
+    {
+        return failure(c, error, 0);
+    }
+    let size = c.psize() as usize + 8;
+    let mut bytes = [0; 16];
+    if let Err(fault) = c.mem().rd(input, &mut bytes[..size]) {
+        c.p.vm.take_guard(fault.addr);
+        return c.fail(ERROR_NOACCESS, 0);
+    }
+    if bytes != SINGLE_PROCESSOR_AFFINITY {
+        return c.fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if previous != 0 {
+        c.mem().wr(previous, &bytes[..size])?;
+    }
+    Flow::bool(true)
+}
 
 #[derive(Debug)]
 enum ServiceError {
@@ -429,12 +552,7 @@ fn create_thread(c: &mut Ctx) -> ApiResult {
 
 fn exit_code(c: &mut Ctx) -> ApiResult {
     let (handle, out) = (c.ptr(0)?, c.ptr(1)?);
-    let id = match thread_object(
-        c,
-        handle,
-        THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
-        true,
-    ) {
+    let id = match thread_object(c, handle, THREAD_QUERY_RIGHTS, true) {
         Ok(id) => id,
         Err(error) => return failure(c, error, 0),
     };

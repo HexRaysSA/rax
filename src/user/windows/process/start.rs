@@ -594,13 +594,18 @@ fn spawn_image_file(
         if config.gameos_analysis {
             registry
                 .mount_gameos_launch_info()
+                .and_then(|()| registry.mount_gameos_offline_network())
                 .map_err(SpawnError::Io)?;
         }
     }
-    let object_namespace = native
-        .as_ref()
-        .map(|r| r.object_namespace.clone())
-        .unwrap_or_default();
+    let object_namespace = if let Some(runtime) = &native {
+        runtime.object_namespace.clone()
+    } else if config.gameos_analysis {
+        crate::user::windows::object_namespace::Namespace::gameos_analysis()
+            .map_err(SpawnError::Io)?
+    } else {
+        Default::default()
+    };
     let nls = native.as_ref().and_then(|r| r.nls.clone());
     let appcompat = native
         .as_ref()
@@ -644,6 +649,8 @@ fn spawn_image_file(
         vm,
         cfg: Arc::new(config),
         gameos_com_security_initialized: false,
+        gameos_xvc_input_events: [None; 32],
+        app_notifications: Default::default(),
         native,
         quota_limits,
         flush_information,

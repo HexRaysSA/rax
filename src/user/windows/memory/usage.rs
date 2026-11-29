@@ -36,6 +36,13 @@ impl MemoryUsage {
 }
 
 impl VirtualMemory {
+    /// Unreserved bytes in the guest user address space.
+    pub(crate) fn available_address_bytes(&self) -> u64 {
+        self.high
+            .saturating_sub(self.low)
+            .saturating_sub(self.reserved)
+    }
+
     /// Publish only after mapping/metadata work has succeeded. Failed commits
     /// must leave both current commitment and its high-water mark unchanged.
     pub(super) fn publish_commitment(&mut self, bytes: u64) {

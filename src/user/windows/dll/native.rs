@@ -46,6 +46,9 @@ pub(super) static OBJECT_COMPARE_EXPORTS: &[Export] = &[Export::func(
 mod hotpatch;
 pub(super) mod instruction_cache;
 mod io_completion;
+pub(super) use io_completion::{
+    KERNEL32_FORWARDS as IO_COMPLETION_FORWARDS, WIN32_EXPORTS as WIN32_IO_COMPLETION_EXPORTS,
+};
 mod license;
 mod memory_cfg;
 mod memory_prefetch;
@@ -78,7 +81,8 @@ mod raise;
 mod read_memory;
 mod registry;
 pub(super) use registry::{
-    USER_CLASSES_EXPORTS, WIN32_REGISTRY_ENUM_EXPORTS, WIN32_REGISTRY_EXPORTS,
+    USER_CLASSES_EXPORTS, WIN32_REGISTRY_CREATE_QUERY_EXPORTS, WIN32_REGISTRY_ENUM_EXPORTS,
+    WIN32_REGISTRY_EXPORTS,
 };
 mod section_create;
 mod section_map;
@@ -101,10 +105,15 @@ mod token_adjust;
 mod token_attributes;
 mod token_duplicate;
 mod token_query;
-pub(super) use process_query::WIN32_PROCESS_QUERY_EXPORTS;
+pub(super) use process_query::{
+    KERNEL32_MITIGATION_FORWARDS, WIN32_PROCESS_MITIGATION_EXPORTS, WIN32_PROCESS_QUERY_EXPORTS,
+};
 pub(super) use token::{WIN32_PROCESS_TOKEN_EXPORTS, WIN32_REVERT_EXPORTS, WIN32_TOKEN_EXPORTS};
 pub(super) use token_query::APPCONTAINER_PATH_EXPORTS;
-pub(super) use token_query::sid::{NTDLL_SID_EXPORTS, WELL_KNOWN_SID_EXPORTS, WIN32_SID_EXPORTS};
+pub(super) use token_query::sid::{
+    NTDLL_SID_EXPORTS, NTDLL_SID_LIFETIME_EXPORTS, WELL_KNOWN_SID_EXPORTS, WIN32_SID_EXPORTS,
+    WIN32_SID_LIFETIME_EXPORTS,
+};
 mod topology;
 mod trace;
 mod trace_event;
@@ -612,19 +621,25 @@ pub(super) static NATIVE_SYSTEM_EXPORTS: &[Export] = &[Export::func(
 
 // The installed NTDLL issues this syscall. Keep the synthetic PE export
 // ordinals and trap slots where existing callers expect them.
+const QUERY_SECURITY_OBJECT: Export = Export::func(
+    "NtQuerySecurityObject",
+    Stdcall,
+    &[Ptr, I32, Ptr, I32, Ptr],
+    object_security::query,
+);
+pub(super) static OBJECT_SECURITY_EXPORTS: &[Export] = &[QUERY_SECURITY_OBJECT];
+
+const CONNECT_ALPC_PORT: Export = Export::func(
+    "NtAlpcConnectPort",
+    Stdcall,
+    &[Ptr, Ptr, Ptr, Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr],
+    alpc::connect,
+);
+pub(super) static ALPC_CONNECT_PORT_EXPORTS: &[Export] = &[CONNECT_ALPC_PORT];
+
 pub(super) static INSTALLED_ONLY_SERVICES: &[Export] = &[
-    Export::func(
-        "NtQuerySecurityObject",
-        Stdcall,
-        &[Ptr, I32, Ptr, I32, Ptr],
-        object_security::query,
-    ),
-    Export::func(
-        "NtAlpcConnectPort",
-        Stdcall,
-        &[Ptr, Ptr, Ptr, Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr],
-        alpc::connect,
-    ),
+    QUERY_SECURITY_OBJECT,
+    CONNECT_ALPC_PORT,
     Export::func(
         "NtIsUILanguageComitted",
         Stdcall,
@@ -736,6 +751,16 @@ pub(super) static THREAD_OPEN_EXPORTS: &[Export] = &[Export::func(
     &[Ptr, I32, Ptr, Ptr],
     thread_open::open,
 )];
+
+pub(super) static WIN32_THREAD_OPEN_EXPORTS: &[Export] = &[Export::func(
+    "OpenThread",
+    Stdcall,
+    &[I32, I32, I32],
+    thread_open::open_win32,
+)];
+
+pub(super) static KERNEL32_THREAD_OPEN_FORWARDS: &[Export] =
+    &[Export::forward("OpenThread", "KERNELBASE.OpenThread")];
 
 // Append a family rather than moving existing synthetic ordinals/trap slots.
 pub(super) static MEMORY_PREFETCH_EXPORTS: &[Export] = &[Export::func(

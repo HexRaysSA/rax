@@ -517,6 +517,8 @@ mod tests {
         .unwrap();
         Proc {
             gameos_com_security_initialized: false,
+            gameos_xvc_input_events: [None; 32],
+            app_notifications: Default::default(),
             arch,
             vm: VirtualMemory::new_with_commit_limit(space.clone(), 0x10000, 1 << 32, limit),
             space,

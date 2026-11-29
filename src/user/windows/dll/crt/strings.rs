@@ -49,12 +49,10 @@ pub(crate) static UCRT_SECURE_STRING_EXPORTS: &[Export] = &[Export::func(
     secure_string_write,
 )];
 
-pub(crate) static UCRT_SECURE_COPY_EXPORTS: &[Export] = &[Export::func(
-    "strcpy_s",
-    Cdecl,
-    &[Ptr, Ptr, Ptr],
-    secure_string_write,
-)];
+pub(crate) static UCRT_SECURE_COPY_EXPORTS: &[Export] = &[
+    Export::func("strcpy_s", Cdecl, &[Ptr, Ptr, Ptr], secure_string_write),
+    Export::func("wcscpy_s", Cdecl, &[Ptr, Ptr, Ptr], secure_string_write),
+];
 
 pub(crate) static UCRT_CASE_STRING_EXPORTS: &[Export] = &[Export::func(
     "_strnicmp",

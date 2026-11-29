@@ -42,6 +42,18 @@ pub(super) static EXPORTS: &[Export] = &[
     ),
 ];
 
+pub(super) static PRECISE_TIME_EXPORTS: &[Export] = &[Export::func(
+    "GetSystemTimePreciseAsFileTime",
+    Stdcall,
+    &[Ptr],
+    system_time_as_file_time,
+)];
+
+pub(super) static PRECISE_TIME_FORWARDS: &[Export] = &[Export::forward(
+    "GetSystemTimePreciseAsFileTime",
+    "KERNELBASE.GetSystemTimePreciseAsFileTime",
+)];
+
 /// `RtlCaptureContext` is an NTDLL export that KERNEL32 forwards; KERNELBASE
 /// reaches it through the rtlsupport API set, which already resolves to NTDLL.
 pub(super) static KERNEL32_FORWARDS: &[Export] = &[Export::forward(
@@ -72,6 +84,48 @@ pub(super) static SYSTEM_INFO_EXPORTS: &[Export] = &[
         get_native_system_info,
     ),
 ];
+
+pub(super) static MEMORY_STATUS_EXPORTS: &[Export] = &[Export::func(
+    "GlobalMemoryStatusEx",
+    Stdcall,
+    &[Ptr],
+    global_memory_status_ex,
+)];
+
+pub(super) static MEMORY_STATUS_FORWARDS: &[Export] = &[Export::forward(
+    "GlobalMemoryStatusEx",
+    "KERNELBASE.GlobalMemoryStatusEx",
+)];
+
+fn global_memory_status_ex(c: &mut Ctx) -> ApiResult {
+    const SIZE: u32 = 64;
+    let output = c.ptr(0)?;
+    if output == 0 || c.mem().u32(output)? != SIZE {
+        return c.fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let Ok(usage) = c.p.vm.memory_usage() else {
+        return c.fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    let load = (u128::from(usage.committed_bytes) * 100)
+        .checked_div(u128::from(usage.total_physical_bytes))
+        .unwrap_or(0) as u32;
+    let mut record = [0; SIZE as usize];
+    record[..4].copy_from_slice(&SIZE.to_le_bytes());
+    record[4..8].copy_from_slice(&load.to_le_bytes());
+    for (slot, value) in record[8..].chunks_exact_mut(8).zip([
+        usage.total_physical_bytes,
+        usage.available_bytes,
+        usage.commit_limit_bytes,
+        usage.available_bytes,
+        c.p.vm.high() - c.p.vm.low(),
+        c.p.vm.available_address_bytes(),
+        0,
+    ]) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+    c.mem().wr(output, &record)?;
+    Flow::bool(true)
+}
 
 pub(super) static COMPUTER_NAME_EXPORTS: &[Export] = &[Export::func(
     "GetComputerNameExW",
@@ -147,6 +201,16 @@ pub(super) static NTDLL_VERSION_EXPORTS: &[Export] = &[Export::func(
     &[Ptr],
     rtl_get_version,
 )];
+
+pub(super) static WIN32_VERSION_EXPORTS: &[Export] = &[
+    Export::func("GetVersionExA", Stdcall, &[Ptr], get_version_ex_a),
+    Export::func("GetVersionExW", Stdcall, &[Ptr], get_version_ex_w),
+];
+
+pub(super) static WIN32_VERSION_FORWARDS: &[Export] = &[
+    Export::forward("GetVersionExA", "KERNELBASE.GetVersionExA"),
+    Export::forward("GetVersionExW", "KERNELBASE.GetVersionExW"),
+];
 
 pub(super) static NTDLL_PRODUCT_TYPE_EXPORTS: &[Export] = &[Export::func(
     "RtlGetNtProductType",
@@ -254,29 +318,67 @@ fn rtl_get_system_global_data(c: &mut Ctx) -> ApiResult {
     Flow::ret(STATUS_SUCCESS.into())
 }
 
+const VERSION_ANSI_SIZE: usize = 148;
+const VERSION_WIDE_SIZE: usize = 276;
+const VERSION_TAIL_SIZE: usize = 8;
+
 fn rtl_get_version(c: &mut Ctx) -> ApiResult {
-    const BASE_SIZE: usize = 276;
-    const EXTENDED_SIZE: usize = 284;
     let out = c.ptr(0)?;
     let size = c.mem().u32(out)? as usize;
+    const BASE_SIZE: usize = VERSION_WIDE_SIZE;
+    const EXTENDED_SIZE: usize = BASE_SIZE + VERSION_TAIL_SIZE;
     if !matches!(size, BASE_SIZE | EXTENDED_SIZE) {
         return Flow::ret(STATUS_INVALID_PARAMETER.into());
     }
 
-    let version = &c.p.cfg.version;
     let mut bytes = [0u8; EXTENDED_SIZE];
-    for (index, value) in [size as u32, version.major, version.minor, version.build, 2]
-        .into_iter()
-        .enumerate()
-    {
-        bytes[4 * index..4 * index + 4].copy_from_slice(&value.to_le_bytes());
-    }
+    bytes[..20].copy_from_slice(&version_header(c, size));
     if size == EXTENDED_SIZE {
-        bytes[282] = version.product_type;
+        bytes[282] = c.p.cfg.version.product_type;
     }
-    // The configured profile has no service pack or product-suite flags.
     c.mem().wr(out, &bytes[..size])?;
     Flow::ret(STATUS_SUCCESS.into())
+}
+
+fn version_header(c: &Ctx, size: usize) -> [u8; 20] {
+    let version = &c.p.cfg.version;
+    let mut bytes = [0; 20];
+    for (output, value) in
+        bytes
+            .chunks_exact_mut(4)
+            .zip([size as u32, version.major, version.minor, version.build, 2])
+    {
+        output.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn get_version_ex_a(c: &mut Ctx) -> ApiResult {
+    get_version_ex(c, VERSION_ANSI_SIZE, 1)
+}
+
+fn get_version_ex_w(c: &mut Ctx) -> ApiResult {
+    get_version_ex(c, VERSION_WIDE_SIZE, 2)
+}
+
+fn get_version_ex(c: &mut Ctx, base_size: usize, terminator_size: usize) -> ApiResult {
+    let out = c.ptr(0)?;
+    let size = c.mem().u32(out)? as usize;
+    let extended = size == base_size + VERSION_TAIL_SIZE;
+    if size != base_size && !extended {
+        return c.fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+
+    // The configured profile has no service pack or manifest-dependent version override.
+    let mut prefix = [0; 22];
+    prefix[..20].copy_from_slice(&version_header(c, size));
+    c.mem().wr(out, &prefix[..20 + terminator_size])?;
+    if extended {
+        let mut tail = [0; VERSION_TAIL_SIZE];
+        tail[6] = c.p.cfg.version.product_type;
+        c.mem().wr(out + base_size as u64, &tail)?;
+    }
+    Flow::bool(true)
 }
 
 fn get_system_info(c: &mut Ctx) -> ApiResult {
@@ -496,11 +598,11 @@ pub(super) use super::super::nt::time::file_time;
 
 fn system_time_as_file_time(c: &mut Ctx) -> ApiResult {
     let out = c.ptr(0)?;
+    let name = c.api.name;
     let (seconds, nanoseconds) = crate::user::clock::read(crate::user::clock::HostClock::Realtime)
-        .map_err(|error| ApiErr::Internal(format!("GetSystemTimeAsFileTime: {error}")))?;
-    let ticks = file_time(seconds, nanoseconds).ok_or_else(|| {
-        ApiErr::Internal("GetSystemTimeAsFileTime: the host clock is before 1601".into())
-    })?;
+        .map_err(|error| ApiErr::Internal(format!("{name}: {error}")))?;
+    let ticks = file_time(seconds, nanoseconds)
+        .ok_or_else(|| ApiErr::Internal(format!("{name}: the host clock is before 1601")))?;
     c.mem().w64(out, ticks)?;
     Flow::void()
 }

@@ -158,6 +158,7 @@ pub mod status {
     pub const STATUS_STACK_BUFFER_OVERRUN: u32 = 0xC000_0409;
     pub const STATUS_ASSERTION_FAILURE: u32 = 0xC000_0420;
     pub const STATUS_INVALID_IMAGE_HASH: u32 = 0xC000_0428;
+    pub const STATUS_FAIL_FAST_EXCEPTION: u32 = 0xC000_0602;
 }
 
 /// Win32 error codes (`GetLastError` values).
@@ -235,6 +236,7 @@ pub mod error {
     pub const ERROR_MORE_DATA: u32 = 234;
     pub const WAIT_TIMEOUT: u32 = 258;
     pub const ERROR_NO_MORE_ITEMS: u32 = 259;
+    pub const ERROR_CANNOT_COPY: u32 = 266;
     pub const ERROR_DIRECTORY: u32 = 267;
     pub const ERROR_NOT_OWNER: u32 = 288;
     pub const ERROR_TOO_MANY_POSTS: u32 = 298;

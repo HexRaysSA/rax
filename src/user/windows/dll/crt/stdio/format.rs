@@ -24,6 +24,13 @@ pub(crate) static UCRT_SECURE_BUFFER_FORMAT_EXPORTS: &[Export] = &[Export::func(
     secure_vsprintf,
 )];
 
+pub(crate) static UCRT_BOUNDED_BUFFER_FORMAT_EXPORTS: &[Export] = &[Export::func(
+    "_vsnprintf_s",
+    Cdecl,
+    &[Ptr, Ptr, Ptr, Ptr, Ptr],
+    secure_vsnprintf,
+)];
+
 pub(crate) static UCRT_WIDE_BUFFER_FORMAT_EXPORTS: &[Export] = &[
     Export::func(
         "__stdio_common_vswprintf",
@@ -34,6 +41,19 @@ pub(crate) static UCRT_WIDE_BUFFER_FORMAT_EXPORTS: &[Export] = &[
     Export::forward(
         "_o___stdio_common_vswprintf",
         "ucrtbase.__stdio_common_vswprintf",
+    ),
+];
+
+pub(crate) static UCRT_SECURE_WIDE_BUFFER_FORMAT_EXPORTS: &[Export] = &[
+    Export::func(
+        "__stdio_common_vswprintf_s",
+        Cdecl,
+        &[I64, Ptr, Ptr, Ptr, Ptr, Ptr],
+        secure_vswprintf,
+    ),
+    Export::forward(
+        "_o___stdio_common_vswprintf_s",
+        "ucrtbase.__stdio_common_vswprintf_s",
     ),
 ];
 
@@ -367,23 +387,40 @@ impl Spec {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BufferMode {
+    Ordinary,
+    Secure,
+    SecureBounded,
+}
+
 fn vsprintf(c: &mut Ctx) -> ApiResult {
-    format_buffer(c, false, RuntimeKind::Ucrt, false)
+    format_buffer(c, false, RuntimeKind::Ucrt, BufferMode::Ordinary)
 }
 
 fn secure_vsprintf(c: &mut Ctx) -> ApiResult {
-    format_buffer(c, false, RuntimeKind::Ucrt, true)
+    format_buffer(c, false, RuntimeKind::Ucrt, BufferMode::Secure)
+}
+
+fn secure_vsnprintf(c: &mut Ctx) -> ApiResult {
+    format_buffer(c, false, RuntimeKind::Ucrt, BufferMode::SecureBounded)
 }
 
 fn vswprintf(c: &mut Ctx) -> ApiResult {
-    format_buffer(c, true, RuntimeKind::Ucrt, false)
+    format_buffer(c, true, RuntimeKind::Ucrt, BufferMode::Ordinary)
+}
+
+fn secure_vswprintf(c: &mut Ctx) -> ApiResult {
+    format_buffer(c, true, RuntimeKind::Ucrt, BufferMode::Secure)
 }
 
 fn legacy_vsnwprintf(c: &mut Ctx) -> ApiResult {
-    format_buffer(c, true, RuntimeKind::Msvcrt, false)
+    format_buffer(c, true, RuntimeKind::Msvcrt, BufferMode::Ordinary)
 }
 
-fn format_buffer(c: &mut Ctx, wide: bool, kind: RuntimeKind, secure: bool) -> ApiResult {
+fn format_buffer(c: &mut Ctx, wide: bool, kind: RuntimeKind, mode: BufferMode) -> ApiResult {
+    let bounded = mode == BufferMode::SecureBounded;
+    let secure = mode != BufferMode::Ordinary;
     let (options, base, capacity, format, va_index) = match kind {
         RuntimeKind::Msvcrt => (
             LEGACY_TERMINATION | LEGACY_WIDE_SPECIFIERS,
@@ -392,17 +429,24 @@ fn format_buffer(c: &mut Ctx, wide: bool, kind: RuntimeKind, secure: bool) -> Ap
             c.ptr(2)?,
             3,
         ),
+        RuntimeKind::Ucrt if bounded => (0, c.ptr(0)?, c.ptr(1)?, c.ptr(3)?, 4),
         RuntimeKind::Ucrt => (c.arg(0)?, c.ptr(1)?, c.ptr(2)?, c.ptr(3)?, 5),
     };
+    let limit = if bounded { c.ptr(2)? } else { u64::MAX };
+    if bounded && format != 0 && base == 0 && capacity == 0 && limit == 0 {
+        return result(0);
+    }
     if format == 0 || (base == 0 && capacity != 0) || (secure && (base == 0 || capacity == 0)) {
-        if secure && base != 0 && capacity != 0 {
-            c.mem().w8(base, 0)?;
+        if secure && !wide && base != 0 && capacity != 0 {
+            write_nul(c, base, wide)?;
         }
         return invalid_parameter(c, kind);
     }
-    if kind == RuntimeKind::Ucrt && c.ptr(4)? != 0 {
+    if kind == RuntimeKind::Ucrt && !bounded && c.ptr(4)? != 0 {
         return Err(c.unsupported("UCRT buffer formatting with an explicit locale"));
     }
+    let truncating = bounded && (limit < capacity || limit == c.arch().ptr(u64::MAX));
+    let capacity = capacity.min(limit.saturating_add(1));
     let source = if wide {
         c.mem().wstr(format, STRING_LIMIT)?
     } else {
@@ -426,7 +470,7 @@ fn format_buffer(c: &mut Ctx, wide: bool, kind: RuntimeKind, secure: bool) -> Ap
     let legacy = options & LEGACY_TERMINATION != 0;
     let standard = options & STANDARD_SNPRINTF != 0;
     let count_through = !secure && (standard || base == 0);
-    while (count_through || out.count <= capacity)
+    while (count_through || out.count < capacity || !bounded && out.count == capacity)
         && let Some(unit) = format.0.next()
     {
         if unit != u16::from(b'%') || format.take(b'%') {
@@ -513,7 +557,7 @@ fn format_buffer(c: &mut Ctx, wide: bool, kind: RuntimeKind, secure: bool) -> Ap
             }
             None | Some(b'n') => {
                 if secure {
-                    c.mem().w8(base, 0)?;
+                    write_nul(c, base, wide)?;
                 }
                 return invalid_parameter(c, kind);
             }
@@ -526,20 +570,19 @@ fn format_buffer(c: &mut Ctx, wide: bool, kind: RuntimeKind, secure: bool) -> Ap
     }
     let used = out.count.min(capacity);
     let fits = out.count < capacity;
-    if secure && !fits {
-        c.mem().w8(base, 0)?;
+    if secure && !fits && !truncating {
+        write_nul(c, base, wide)?;
         state::set_errno(c, kind, 34)?;
         return invalid::invoke(c, kind, [0; 5], Box::new(|_, _| result(-1)));
     }
     if capacity != 0 && (fits || !legacy) {
         let at = out.address(c, used.min(capacity - 1))?;
-        if wide {
-            c.mem().w16(at, 0)?;
-        } else {
-            c.mem().w8(at, 0)?;
-        }
+        write_nul(c, at, wide)?;
     }
     if !fits && base != 0 {
+        if truncating {
+            return result(-1);
+        }
         if legacy && out.count > capacity {
             return result(-1);
         }
@@ -553,6 +596,14 @@ fn format_buffer(c: &mut Ctx, wide: bool, kind: RuntimeKind, secure: bool) -> Ap
             state::set_errno(c, kind, 132)?;
             result(-1)
         }
+    }
+}
+
+fn write_nul(c: &Ctx, address: u64, wide: bool) -> Result<(), MemFault> {
+    if wide {
+        c.mem().w16(address, 0)
+    } else {
+        c.mem().w8(address, 0)
     }
 }
 
@@ -591,6 +642,83 @@ mod tests {
             ));
             assert_eq!(c.mem().u8(output).unwrap(), 0);
             assert_eq!(c.mem().u8(output + 4).unwrap(), 0x7f);
+        });
+    }
+
+    #[test]
+    fn secure_wide_format_counts_units_and_clears_the_entire_first_unit_on_error() {
+        run(|c| {
+            let output = area(c);
+            let format = output + 32;
+            let arguments = output + 64;
+            let text = output + 96;
+            let expected: Vec<u16> = "λ:😀".encode_utf16().collect();
+            c.mem()
+                .put_wstr(format, &"λ:%ls".encode_utf16().collect::<Vec<_>>())
+                .unwrap();
+            c.mem().put_wstr(text, &expected[2..]).unwrap();
+            c.mem().wptr(arguments, c.psize(), text).unwrap();
+            let symbol = "__stdio_common_vswprintf_s";
+            let capacity = expected.len() as u64 + 1;
+            let args = [0, output, capacity, format, 0, arguments];
+            c.mem().put_wunits(output, &[0xfeed; 6]).unwrap();
+            assert_eq!(
+                int(invoke(c, RuntimeKind::Ucrt, symbol, &args)),
+                capacity - 1
+            );
+            assert_eq!(c.mem().wstr(output, capacity as usize).unwrap(), expected);
+            assert_eq!(c.mem().u16(output + 2 * capacity).unwrap(), 0xfeed);
+            for (args, first_unit) in [
+                ([0, output, capacity - 1, format, 0, arguments], 0),
+                ([0, output, capacity, 0, 0, arguments], 0xfeed),
+            ] {
+                c.mem().put_wunits(output, &[0xfeed; 6]).unwrap();
+                assert!(matches!(
+                    invoke(c, RuntimeKind::Ucrt, symbol, &args),
+                    Ok(Flow::TerminateProcess(
+                        crate::user::windows::nt::status::STATUS_STACK_BUFFER_OVERRUN
+                    ))
+                ));
+                assert_eq!(c.mem().u16(output).unwrap(), first_unit);
+                assert_eq!(c.mem().u16(output + 2 * capacity).unwrap(), 0xfeed);
+            }
+        });
+    }
+
+    #[test]
+    fn bounded_secure_format_distinguishes_count_truncation_from_range_errors() {
+        run(|c| {
+            let output = area(c);
+            let format = output + 32;
+            let arguments = output + 64;
+            c.mem().wr(format, b"AB%dZ\0").unwrap();
+            c.mem().wptr(arguments, c.psize(), 12).unwrap();
+            let call = "_vsnprintf_s";
+            let truncate = c.arch().ptr(u64::MAX);
+            let negative = u64::from(u32::MAX);
+            for (capacity, limit, want, written) in [
+                (6, truncate, 5, &b"AB12Z\0"[..]),
+                (6, 5, 5, &b"AB12Z\0"[..]),
+                (6, 3, negative, &b"AB1\0\x7f\x7f"[..]),
+                (4, truncate, negative, &b"AB1\0\x7f\x7f"[..]),
+                (6, 0, negative, &b"\0\x7f\x7f\x7f\x7f\x7f"[..]),
+            ] {
+                c.mem().wr(output, &[0x7f; 6]).unwrap();
+                let args = [output, capacity, limit, format, arguments];
+                assert_eq!(int(invoke(c, RuntimeKind::Ucrt, call, &args)), want);
+                assert_eq!(c.mem().bytes(output, 6).unwrap(), written);
+            }
+            let args = [0, 0, 0, format, 0];
+            assert_eq!(int(invoke(c, RuntimeKind::Ucrt, call, &args)), 0);
+
+            let args = [output, 4, 4, format, arguments];
+            assert!(matches!(
+                invoke(c, RuntimeKind::Ucrt, call, &args),
+                Ok(Flow::TerminateProcess(
+                    crate::user::windows::nt::status::STATUS_STACK_BUFFER_OVERRUN
+                ))
+            ));
+            assert_eq!(c.mem().u8(output).unwrap(), 0);
         });
     }
 

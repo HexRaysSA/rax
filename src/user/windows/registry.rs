@@ -23,6 +23,8 @@ use budget::ValueBudget;
 
 #[path = "registry/game_config.rs"]
 mod game_config;
+#[path = "registry/gameos_network.rs"]
+mod gameos_network;
 #[path = "registry/tree.rs"]
 mod tree;
 #[cfg(test)]
@@ -218,6 +220,7 @@ pub(crate) struct Registry {
     machine_hive: Option<Arc<Key>>,
     game_config: Option<Arc<Key>>,
     gameos_launch_info: Option<Arc<Key>>,
+    gameos_network: Option<Arc<Key>>,
     pub(crate) views: Arc<RegistryViews>,
 }
 impl Registry {
@@ -260,6 +263,7 @@ impl Registry {
             machine_hive: None,
             game_config: None,
             gameos_launch_info: None,
+            gameos_network: None,
             views: Arc::default(),
         };
         let mut budget = ValueBudget::default();
@@ -335,6 +339,10 @@ impl Registry {
     pub(crate) fn lookup_view(&self, name: &[u16], view: RegistryView) -> Lookup {
         if let Some(key) = self.gameos_launch_key(name) {
             return Lookup::Present(key);
+        }
+        match self.gameos_network_lookup(name) {
+            Lookup::Unselected => {}
+            selected => return selected,
         }
         if self.game_config.is_some() {
             match self.game_config_lookup(name) {

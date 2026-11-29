@@ -4,6 +4,7 @@ use crate::user::windows::arch::WinArch;
 use crate::user::windows::hle::{ApiResult, Ctx, Flow};
 use crate::user::windows::memory::Mem;
 use crate::user::windows::nt::status::*;
+use crate::user::windows::object_namespace::LookupError;
 use crate::user::windows::objects::Object;
 
 mod activation;
@@ -16,6 +17,7 @@ mod theme;
 
 pub(super) const SYNCHRONOUS: u32 = 0x0002_0000;
 pub(super) const WOW64_SYNCHRONOUS: u32 = SYNCHRONOUS | 0x4000_0000;
+const EPMAPPER: &str = r"\RPC Control\epmapper";
 
 struct Connection {
     out: u64,
@@ -57,7 +59,8 @@ fn connect_checked(c: &mut Ctx) -> ApiResult {
         wait: c.ptr(10)?,
     };
     let build = c.p.native.as_ref().map(|runtime| runtime.version.build);
-    if build != Some(29708) {
+    let offline_gameos = c.p.cfg.gameos_analysis && c.p.native.is_none();
+    if !offline_gameos && build != Some(29708) {
         return Err(c.unsupported(format!(
             "native ALPC connection profile is unavailable on {} build {build:?}",
             c.arch()
@@ -71,12 +74,21 @@ fn connect_checked(c: &mut Ctx) -> ApiResult {
     if bytes % 2 != 0 || maximum < bytes {
         return Flow::ret(STATUS_INVALID_PARAMETER.into());
     }
-    // Neither selected endpoint admits an arbitrary-sized object name.
-    let (path, connect): (&str, fn(&mut Ctx, Connection) -> ApiResult) = match bytes {
-        count if count == theme::PORT_NAME.len() * 2 => (theme::PORT_NAME, theme::connect),
-        count if count == lsarpc::PORT_NAME.len() * 2 => (lsarpc::PORT_NAME, lsarpc::connect),
-        _ => return Err(c.unsupported("ALPC connection is outside the selected local endpoints")),
-    };
+    let (path, connect): (&str, fn(&mut Ctx, Connection) -> ApiResult) =
+        match (offline_gameos, bytes) {
+            (true, count) if count == EPMAPPER.len() * 2 => (EPMAPPER, offline_rpc_connect),
+            (false, count) if count == theme::PORT_NAME.len() * 2 => {
+                (theme::PORT_NAME, theme::connect)
+            }
+            (false, count) if count == lsarpc::PORT_NAME.len() * 2 => {
+                (lsarpc::PORT_NAME, lsarpc::connect)
+            }
+            _ => {
+                return Err(
+                    c.unsupported("ALPC connection is outside the selected local endpoints")
+                );
+            }
+        };
     let buffer = u64::from_le_bytes({
         let mut pointer = [0; 8];
         pointer[..width].copy_from_slice(&descriptor[width..]);
@@ -87,6 +99,18 @@ fn connect_checked(c: &mut Ctx) -> ApiResult {
         return Err(c.unsupported("ALPC connection is outside the selected local endpoints"));
     }
     connect(c, connection)
+}
+
+fn offline_rpc_connect(c: &mut Ctx, connection: Connection) -> ApiResult {
+    probe_write(c, connection.out, c.psize() as usize)?;
+    let name = EPMAPPER.encode_utf16().collect::<Vec<_>>();
+    match c.p.object_namespace.lookup_port(&name) {
+        Err(LookupError::Status(status)) => Flow::ret(status.into()),
+        // Directory capture leaves its descendants unselected. This
+        // standalone profile explicitly has no endpoint-mapper server.
+        Err(LookupError::Unselected) => Flow::ret(STATUS_OBJECT_NAME_NOT_FOUND.into()),
+        Ok(()) => Err(c.unsupported("GameOS RPC endpoint mapper has no selected server")),
+    }
 }
 
 pub(super) fn send_wait_receive(c: &mut Ctx) -> ApiResult {

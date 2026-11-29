@@ -9,7 +9,8 @@ use crate::user::windows::memory::Mem;
 use crate::user::windows::nt::status::{
     STATUS_ACCESS_DENIED, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_CONNECTION_ABORTED,
     STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER,
-    STATUS_NOT_FOUND, STATUS_PENDING, STATUS_SUCCESS,
+    STATUS_NO_MORE_ENTRIES, STATUS_NOT_FOUND, STATUS_OBJECT_TYPE_MISMATCH, STATUS_PENDING,
+    STATUS_SUCCESS,
 };
 use crate::user::windows::objects::Object;
 use crate::user::windows::security::token::attributes::{
@@ -17,6 +18,9 @@ use crate::user::windows::security::token::attributes::{
 };
 
 const QUERY_MEMORY_CAPABILITIES: u32 = 0x0015_0068;
+const INPUT_EVENT_NEXT: u32 = 0x0015_0084;
+const INPUT_EVENT_REGISTER: u32 = 0x0015_008c;
+const INPUT_EVENT_UNREGISTER: u32 = 0x0015_0090;
 const ANALYSIS_LAUNCH_ID: [u8; 16] = *b"RAX GameOS Probe";
 const QUEUE_REGISTER: u32 = 0x0015_0098;
 const QUEUE_BIND: u32 = 0x0015_00a0;
@@ -268,6 +272,20 @@ pub(super) fn cancel_io(c: &mut Ctx) -> ApiResult {
 }
 
 pub(super) fn control(c: &mut Ctx, code: u32) -> Checked<u32> {
+    if c.p.cfg.gameos_analysis && is_input_event_control(code) {
+        if (c.ptr(1)?, c.ptr(2)?, c.ptr(3)?) != (0, 0, 0) {
+            return Err(c
+                .unsupported("XvcMgmt input event asynchronous control")
+                .into());
+        }
+        let (io, input, input_len, output, output_len) =
+            (c.ptr(4)?, c.ptr(6)?, c.u32(7)?, c.ptr(8)?, c.u32(9)?);
+        probe_write(c, io, 16)?;
+        let written = input_event_control(c, code, input, input_len, output, output_len)?;
+        c.mem().w64(io, 0)?;
+        c.mem().w64(io + 8, u64::from(written))?;
+        return Ok(STATUS_SUCCESS);
+    }
     if code != QUERY_MEMORY_CAPABILITIES || (c.ptr(1)?, c.ptr(2)?, c.ptr(3)?) != (0, 0, 0) {
         return Err(c.unsupported(format!("XvcMgmt control {code:#x}")).into());
     }
@@ -283,4 +301,119 @@ pub(super) fn control(c: &mut Ctx, code: u32) -> Checked<u32> {
     c.mem().w64(io, 0)?;
     c.mem().w64(io + 8, 8)?;
     Ok(STATUS_SUCCESS)
+}
+
+pub(super) fn win32_control(c: &mut Ctx, code: u32) -> ApiResult {
+    if !is_input_event_control(code) {
+        return Err(c.unsupported(format!("DeviceIoControl XvcMgmt control {code:#x}")));
+    }
+    let (input, input_len, output, output_len, written, overlapped) = (
+        c.ptr(2)?,
+        c.u32(3)?,
+        c.ptr(4)?,
+        c.u32(5)?,
+        c.ptr(6)?,
+        c.ptr(7)?,
+    );
+    if overlapped != 0 {
+        return Err(c.unsupported("overlapped XvcMgmt input event control"));
+    }
+    if written != 0 {
+        probe_write(c, written, 4)?;
+    }
+    match input_event_control(c, code, input, input_len, output, output_len) {
+        Ok(bytes) => {
+            if written != 0 {
+                c.mem().w32(written, bytes)?;
+            }
+            Flow::bool(true)
+        }
+        Err(super::named_object::Failure::Status(status)) => {
+            if written != 0 && status >> 30 == 2 {
+                c.mem().w32(written, 0)?;
+            }
+            c.fail(crate::user::windows::nt::status_to_error(status), 0)
+        }
+        Err(super::named_object::Failure::Api(error)) => Err(error),
+    }
+}
+
+fn is_input_event_control(code: u32) -> bool {
+    matches!(
+        code,
+        INPUT_EVENT_NEXT | INPUT_EVENT_REGISTER | INPUT_EVENT_UNREGISTER
+    )
+}
+
+fn input_event_control(
+    c: &mut Ctx,
+    code: u32,
+    input: u64,
+    input_len: u32,
+    output: u64,
+    output_len: u32,
+) -> Checked<u32> {
+    if code == INPUT_EVENT_NEXT {
+        if input_len != 2 || output_len < 16 {
+            return status(STATUS_INVALID_PARAMETER);
+        }
+        let slot = usize::from(c.mem().u16(input)?);
+        probe_write(c, output, 16)?;
+        return if c
+            .p
+            .gameos_xvc_input_events
+            .get(slot)
+            .is_some_and(Option::is_some)
+        {
+            status(STATUS_NO_MORE_ENTRIES)
+        } else {
+            status(STATUS_INVALID_PARAMETER)
+        };
+    }
+    if code == INPUT_EVENT_UNREGISTER {
+        if input_len != 2 {
+            return status(STATUS_INVALID_PARAMETER);
+        }
+        let slot = usize::from(c.mem().u16(input)?);
+        if let Some(event) =
+            c.p.gameos_xvc_input_events
+                .get_mut(slot)
+                .and_then(Option::take)
+        {
+            c.p.objects.release(event);
+        }
+        return Ok(0);
+    }
+    if (input_len, output_len) != (8, 2) {
+        return status(STATUS_INVALID_PARAMETER);
+    }
+    let handle = c.mem().u64(input)?;
+    let Some(event) = c.p.objects.id(handle) else {
+        return status(STATUS_INVALID_HANDLE);
+    };
+    if !matches!(c.p.objects.obj(event), Some(Object::Event { .. })) {
+        return status(STATUS_OBJECT_TYPE_MISMATCH);
+    }
+    if c.p.objects.access(handle).unwrap_or(0) & 2 == 0 {
+        return status(STATUS_ACCESS_DENIED);
+    }
+    probe_write(c, output, 2)?;
+    // xvcmgmt.sys allocates the first available 16-bit ID in slots 1..32
+    // and retains the event until unregister. An offline guest has no producer.
+    let Some(index) = c.p.gameos_xvc_input_events[1..]
+        .iter()
+        .position(Option::is_none)
+    else {
+        return status(STATUS_INSUFFICIENT_RESOURCES);
+    };
+    let index = index + 1;
+    if c.p.objects.retain_many(&[event]).is_err() {
+        return status(STATUS_INSUFFICIENT_RESOURCES);
+    }
+    if let Err(error) = c.mem().w16(output, index as u16) {
+        c.p.objects.release(event);
+        return Err(error.into());
+    }
+    c.p.gameos_xvc_input_events[index] = Some(event);
+    Ok(2)
 }

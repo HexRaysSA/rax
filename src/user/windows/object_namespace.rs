@@ -264,6 +264,44 @@ fn is(s: &[u16], text: &str) -> bool {
     s.iter().copied().eq(text.encode_utf16())
 }
 impl Namespace {
+    /// The offline guest has a local RPC namespace even when it exposes no
+    /// installed host RPC endpoints.
+    pub(crate) fn gameos_analysis() -> io::Result<Self> {
+        let root: Vec<_> = "\\".encode_utf16().collect();
+        let rpc: Vec<_> = RPC_CONTROL_PATH.encode_utf16().collect();
+        let root_entry = CapturedEntry {
+            name: "RPC Control".encode_utf16().collect(),
+            kind: "Directory".encode_utf16().collect(),
+            target: None,
+            link_access: None,
+            section: None,
+        };
+        let upcase = (0..=u16::MAX)
+            .map(|unit| match unit {
+                0x61..=0x7a => unit - 0x20,
+                _ => unit,
+            })
+            .collect();
+        let directory = |path, entries| SelectedDirectory {
+            path,
+            maximum_access: 0x0002_0003,
+            force_case_insensitive: false,
+            system_security_status: STATUS_PRIVILEGE_NOT_HELD,
+            entries,
+        };
+        Self::selected_with_directory_security(
+            upcase,
+            vec![
+                directory(root.clone(), vec![root_entry]),
+                directory(rpc.clone(), Vec::new()),
+            ],
+            None,
+            &[root, rpc],
+            &[],
+            Some(RpcSecurity::gameos_analysis()),
+        )
+    }
+
     /// O(E log E + U) time and O(E + U) retained storage for E entries and U UTF-16 units.
     pub(crate) fn selected(
         upcase: Arc<[u16]>,

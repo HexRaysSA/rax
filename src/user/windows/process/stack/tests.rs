@@ -1,5 +1,6 @@
 use super::*;
 use crate::user::windows::arch::WinArch;
+use crate::user::windows::hle::{ApiResult, Ctx, Flow, Item};
 use crate::user::windows::memory::{AllocKind, mem};
 use crate::user::windows::process::{WindowsConfig, WindowsProcess};
 
@@ -53,6 +54,72 @@ fn stack(p: &mut Proc, t: &mut Thread) {
             t.stack_limit,
         )
         .unwrap();
+}
+
+#[test]
+fn x64_compiler_probe_grows_stack_without_allocating_a_caller_frame() {
+    let mut process = process(WinArch::X64);
+    let p = process.state_mut();
+    let mut t = p.threads.pop_first().unwrap().1;
+    stack(p, &mut t);
+    let api = crate::user::windows::dll::find("ntdll.dll")
+        .unwrap()
+        .exports
+        .iter()
+        .flat_map(|table| table.iter())
+        .find_map(|export| match &export.item {
+            Item::Func(api) if api.name == "__chkstk" => Some(api),
+            _ => None,
+        })
+        .unwrap();
+    let bottom = t.stack_alloc;
+    let top = t.stack_base;
+    let entry_sp = top - 8;
+    let (entry_pc, ret_addr) = (0x1234, 0x5678);
+    let invoke = |p: &mut Proc, t: &mut Thread, entry_sp, size| -> ApiResult {
+        t.cpu.set_sp(entry_sp);
+        t.cpu.set_pc(entry_pc);
+        t.cpu.set_gpr(0, size);
+        (api.imp)(&mut Ctx {
+            p,
+            t,
+            api,
+            entry_pc,
+            entry_sp,
+            ret_addr,
+            cursor: entry_sp,
+        })
+    };
+    t.cpu.set_gpr(1, 0x1234_5678);
+    t.cpu.set_gpr(10, 0xabcd_1234);
+    t.cpu.set_gpr(11, 0x8765_4321);
+    let size = 3 * PAGE_SIZE - 1;
+    assert!(matches!(invoke(p, &mut t, entry_sp, size), Ok(Flow::Done)));
+    assert_eq!(t.stack_limit, top - 3 * PAGE_SIZE);
+    assert_eq!(t.cpu.sp(), top);
+    assert_eq!(t.cpu.pc(), ret_addr);
+    for (register, expected) in [
+        (0, size),
+        (1, 0x1234_5678),
+        (10, 0xabcd_1234),
+        (11, 0x8765_4321),
+    ] {
+        assert_eq!(t.cpu.gpr(register), expected);
+    }
+    let frontier = t.stack_limit;
+    assert!(matches!(invoke(p, &mut t, frontier, 0), Ok(Flow::Done)));
+    assert_eq!(t.stack_limit, frontier - PAGE_SIZE);
+    assert_eq!(t.cpu.sp(), frontier + 8);
+    match invoke(p, &mut t, entry_sp, u64::MAX) {
+        Err(ApiErr::Raise(rec)) => {
+            assert_eq!(rec.code, STATUS_STACK_OVERFLOW);
+            assert_eq!(rec.params, [0, bottom + PAGE_SIZE]);
+        }
+        Ok(_) => panic!("stack probe returned after exhaustion"),
+        Err(other) => panic!("expected stack overflow, got {other:?}"),
+    }
+    assert_eq!(t.cpu.sp(), entry_sp);
+    assert_eq!(p.vm.query(bottom).unwrap().state, mem::RESERVE);
 }
 
 #[test]

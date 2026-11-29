@@ -1,6 +1,67 @@
 use super::*;
 
 #[test]
+fn memory_status_ex_uses_the_guest_budget_and_fixed_abi() {
+    for arch in WinArch::ALL {
+        let mut process = spawn(arch);
+        let p = process.state_mut();
+        let mut t = p.threads.pop_first().unwrap().1;
+        let output = p.peb + 0x800;
+        p.space.w32(output, 63).unwrap();
+        p.space.w32(output + 4, 0xA5A5_A5A5).unwrap();
+        assert_eq!(
+            returned(call(p, &mut t, "GlobalMemoryStatusEx", &[output])),
+            0
+        );
+        assert_eq!(p.space.u32(output + 4).unwrap(), 0xA5A5_A5A5);
+        p.space.w32(output, 64).unwrap();
+        p.space.w8(output + 64, 0xA5).unwrap();
+        assert_eq!(
+            returned(call(p, &mut t, "GlobalMemoryStatusEx", &[output])),
+            1
+        );
+        let total = p.vm.commit_limit();
+        let available = total - p.vm.committed_bytes();
+        let virtual_size = p.vm.high() - p.vm.low();
+        for (offset, expected) in [
+            (8, total),
+            (16, available),
+            (24, total),
+            (32, available),
+            (40, virtual_size),
+            (56, 0),
+        ] {
+            assert_eq!(p.space.u64(output + offset).unwrap(), expected);
+        }
+        let available_virtual = p.space.u64(output + 48).unwrap();
+        assert!(available_virtual < virtual_size);
+        assert_eq!(
+            p.space.u32(output + 4).unwrap(),
+            (p.vm.committed_bytes() * 100 / total) as u32
+        );
+        assert_eq!(p.space.u8(output + 64).unwrap(), 0xA5);
+        p.vm.reserve(
+            None,
+            PAGE_SIZE,
+            crate::user::windows::memory::prot::READWRITE,
+            crate::user::windows::memory::AllocKind::Private,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            returned(call(p, &mut t, "GlobalMemoryStatusEx", &[output])),
+            1
+        );
+        assert_eq!(p.space.u64(output + 16).unwrap(), available);
+        assert_eq!(
+            p.space.u64(output + 48).unwrap(),
+            available_virtual - PAGE_SIZE
+        );
+    }
+}
+
+#[test]
 fn computer_name_ex_w_reports_sizes_and_configured_parts_all_abis() {
     for arch in WinArch::ALL {
         let mut process = spawn(arch);
@@ -266,6 +327,7 @@ fn call(p: &mut Proc, t: &mut Thread, name: &str, args: &[u64]) -> ApiResult {
         .iter()
         .chain(WINDOWS_DIRECTORY_EXPORTS)
         .chain(SYSTEM_INFO_EXPORTS)
+        .chain(MEMORY_STATUS_EXPORTS)
         .chain(TOPOLOGY_EXPORTS)
         .chain(XSTATE_EXPORTS)
         .chain(NTDLL_VERSION_EXPORTS)

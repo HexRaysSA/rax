@@ -12,7 +12,8 @@ const NAMESPACE_HEADER: &[&str] = &[
     "Num_Catalog_Entries64",
     "Serial_Access_Num",
 ];
-const ENTRY_LISTS: &[&str] = &["Catalog_Entries", "Catalog_Entries64"];
+pub(in crate::user::windows::registry) const ENTRY_LISTS: &[&str] =
+    &["Catalog_Entries", "Catalog_Entries64"];
 
 #[derive(Clone, Copy)]
 pub(in crate::user::windows::registry) enum Catalog {
@@ -21,7 +22,7 @@ pub(in crate::user::windows::registry) enum Catalog {
 }
 
 impl Catalog {
-    pub(super) fn header_values(self) -> &'static [&'static str] {
+    pub(in crate::user::windows::registry) fn header_values(self) -> &'static [&'static str] {
         match self {
             Self::Protocol => PROTOCOL_HEADER,
             Self::Namespace => NAMESPACE_HEADER,

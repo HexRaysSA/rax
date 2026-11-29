@@ -34,6 +34,8 @@ pub(super) fn api(name: &str) -> &'static Api {
         .chain(UCRT_STREAM_BUFFER_EXPORTS)
         .chain(UCRT_BUFFER_FORMAT_EXPORTS)
         .chain(UCRT_SECURE_BUFFER_FORMAT_EXPORTS)
+        .chain(UCRT_BOUNDED_BUFFER_FORMAT_EXPORTS)
+        .chain(UCRT_SECURE_WIDE_BUFFER_FORMAT_EXPORTS)
         .chain(UCRT_TIME_EXPORTS)
         .chain(UCRT_RANDOM_EXPORTS)
         .chain(UCRT_RTTI_CLEANUP_EXPORTS)
@@ -281,6 +283,29 @@ fn ucrt_secure_copy_uses_the_terminator_and_clears_an_insufficient_buffer() {
         assert_eq!(errno(c, kind), 34);
         assert_eq!(c.mem().u8(dest).unwrap(), 0);
         assert_eq!(c.mem().u8(dest + 4).unwrap(), 0x7f);
+    });
+}
+
+#[test]
+fn ucrt_secure_wide_copy_counts_code_units_and_clears_a_full_wchar_on_error() {
+    run(|c| {
+        let kind = RuntimeKind::Ucrt;
+        let dest = area(c);
+        let source = dest + 16;
+        let units = [0xa9, 0x03, 0x00, 0xd8, 0, 0];
+        c.mem().wr(source, &units).unwrap();
+        c.mem().wr(dest, &[0x7f; 8]).unwrap();
+        assert_eq!(int(invoke(c, kind, "wcscpy_s", &[dest, 3, source])), 0);
+        assert_eq!(c.mem().bytes(dest, 6).unwrap(), units);
+        assert_eq!(c.mem().u16(dest + 6).unwrap(), 0x7f7f);
+        assert!(matches!(
+            invoke(c, kind, "wcscpy_s", &[dest, 2, source]),
+            Ok(Flow::TerminateProcess(STATUS_STACK_BUFFER_OVERRUN))
+        ));
+        assert_eq!(errno(c, kind), 34);
+        assert_eq!(c.mem().u16(dest).unwrap(), 0);
+        assert_eq!(c.mem().u16(dest + 2).unwrap(), 0xd800);
+        assert_eq!(c.mem().u16(dest + 6).unwrap(), 0x7f7f);
     });
 }
 

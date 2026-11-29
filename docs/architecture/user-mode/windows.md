@@ -57,11 +57,32 @@ unregistration. The queue retains guest state and completes the handshake
 locally. A guest service manager exposes the `RpcSs` running notification
 through an APC to the thread that requested it. The guest accepts the GDK's
 local COM client policy and exposes dormant WNF state subscriptions,
-including the global connectivity state with no network connectivity.
+including a global connectivity state that reports initialized networking
+with no connectivity. This lets the GDK report that offline networking is
+ready to use.
+The built-in `RegCreateKeyExW` opens keys already present in the registry
+snapshot and reports access denied when an absent key would require a mutation.
+The analysis profile supplies empty Winsock protocol and namespace catalogs
+to the guest DLL. `RegQueryValueExA` converts registry string data to the
+portable process ANSI encoding, while returning binary data byte for byte.
+The UCRT `_vsnprintf_s` export handles the catalog's bounded byte formatting,
+including the guest architecture's `size_t` representation of `_TRUNCATE`.
+The UCRT secure wide formatter counts UTF-16 code units and uses the guest's
+invalid-parameter handler on overflow.
+`GetProcessMitigationPolicy` reads the same guest policy defaults exposed by
+`NtQueryInformationProcess`, including the extension-point policy Winsock probes.
+Fixed `GlobalAlloc` blocks come from the guest process heap and are released
+through `GlobalFree`.
+`GetVersionExA` and `GetVersionExW` report the configured guest version in
+their respective record layouts. Manifest-based version overrides are outside
+this model.
+`GetSystemTimePreciseAsFileTime` samples the host realtime clock and writes
+the guest's UTC timestamp as 100 ns intervals since 1601-01-01.
+`GlobalMemoryStatusEx` reports the guest backing budget, current commitment,
+and unreserved user virtual address space.
 Its native COM client sees the packaged COM catalog as absent when the
 registry has no selected data for that key. The offline profile reports
-developer mode disabled and reports the local RPC directory as absent
-when the guest namespace supplies no such directory.
+developer mode disabled.
 The Game Runtime's activation requests for the Xbox companion VM return
 `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)` with no COM interface. The runtime
 can continue past services it treats as optional. Other activation requests
@@ -88,13 +109,44 @@ guest has no DSP device. `xpal.dll!XpalGetTitleOsInformation` packs the low
 16 bits of the guest's major, minor, and build fields into return bits
 63:48, 47:32, and 31:16, respectively. The original DLLs supply their
 existing named and ordinal exports.
+The `api-ms-win-core-psm-appnotify` contracts register process-local
+suspend/resume and resource-constraint callbacks and return opaque guest
+registrations. The standalone guest has no application lifecycle publisher,
+so those registrations remain dormant until the caller unregisters them or
+the process exits.
 Queue delivery, real console launch credentials, host service bindings, and
 raw disk access are outside the model.
 The D3D12 and XMem direct transport probes report `STATUS_NOT_SUPPORTED`.
-A Win32 open of
-`\\.\XgsKmd10` reports `ERROR_FILE_NOT_FOUND`. The portable profile has no
-Xbox graphics device.
+Win32 opens of `\\.\XgsKmd10` and `\\.\XboxGIP` report
+`ERROR_FILE_NOT_FOUND`. The portable profile has no Xbox graphics or
+GameInput device.
+The GameOS analysis profile opens the guest XvcMgmt device through
+`\\.\xvcmgmt`. Its synchronous input-notification controls allocate and
+release guest event registrations. The offline device has no input producer.
+The public `RaiseFailFastException` terminates the guest with its exception
+code and bypasses guest exception handlers.
+The offline RPC namespace exposes a local, read-only `\RPC Control`
+directory and its guest security descriptor. RPCRT4 can construct a
+self-relative descriptor for a local RPC endpoint.
+An endpoint-mapper connection returns the guest namespace's missing-port
+status when the standalone profile has no RPC server.
+On x64, RPCRT4's SwitchBack table selects a direct guest procedure by
+the Windows 10 compatibility GUID or the table's default branch.
+The x64 compiler stack probe grows the guest's guard frontier and
+preserves the frame size for the caller's stack allocation.
+`AllocateAndInitializeSid` creates a binary SID in the guest process heap.
+Guest code can validate the SID and release it through `FreeSid` or the
+process-heap release path used by GameInput. Allocating a SID creates no
+token or security subject.
+Win32 I/O completion ports can be created without a file association.
+Their queues support explicit posting, FIFO dequeue, timeouts and close
+notification in the guest scheduler. Overlapped file associations and
+Windows thread-concurrency scheduling are outside this model.
 GameOS NUMA queries report the available memory of the single guest node.
+The portable Win32 locale queries use the guest's US English default
+(`en-US`, LCID `0x0409`). The default geographic region uses GameOS's
+`001` world fallback. Locale-name conversion covers the portable default,
+neutral English and the invariant locale.
 The built-in GameOS registry reports the FIPS, legacy LSA and optional
 cryptography configuration policy paths as absent when no selected snapshot
 provides them.

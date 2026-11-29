@@ -34,9 +34,16 @@ teardown; a handle or parked wait can retain the exited object afterward.
 RAX runs all guest threads on one host thread. Each CPU execution is bounded by
 the configured instruction slice. An HLE operation is atomic with respect to
 other guest threads, but not with respect to an external embedder misusing the
-public address-space API concurrently. No processor affinity, scheduling
-priority, thread pool, I/O completion callback, remote thread, token,
-impersonation, or cross-process object sharing is implemented by this group.
+public address-space API concurrently. This group covers local threads,
+waits, and the fixed guest processor topology.
+`SetThreadPriority` and `GetThreadPriority` store and query the documented
+relative Win32 values for live threads in the normal process class. The
+cooperative scheduler uses its regular instruction slices. Background mode
+returns `ERROR_NOT_SUPPORTED`.
+`GetThreadGroupAffinity` reports processor 0 in group 0.
+`SetThreadGroupAffinity` accepts only that processor and group.
+`OpenThread` uses the same guest thread identity and access policy as
+`NtOpenThread` and preserves the caller's handle-inheritance choice.
 
 `SwitchToThread` reports whether another currently ready thread is eligible
 under the same loader-serialization rule used by the scheduler. Timed waits

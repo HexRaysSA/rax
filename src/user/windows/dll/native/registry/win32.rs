@@ -76,6 +76,21 @@ pub(in crate::user::windows::dll) static USER_CLASSES_EXPORTS: &[Export] = &[Exp
     open_user_classes,
 )];
 
+pub(in crate::user::windows::dll) static WIN32_REGISTRY_CREATE_QUERY_EXPORTS: &[Export] = &[
+    Export::func(
+        "RegCreateKeyExW",
+        Stdcall,
+        &[Ptr, Ptr, I32, Ptr, I32, I32, Ptr, Ptr, Ptr],
+        create,
+    ),
+    Export::func(
+        "RegQueryValueExA",
+        Stdcall,
+        &[Ptr, Ptr, Ptr, Ptr, Ptr, Ptr],
+        query,
+    ),
+];
+
 const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
 const KEY_QUERY_VALUE: u32 = 1;
 const KEY_ENUMERATE_SUB_KEYS: u32 = 8;
@@ -115,6 +130,17 @@ fn wide_name(c: &Ctx, pointer: u64) -> Checked<Vec<u16>> {
         return status(STATUS_OBJECT_NAME_INVALID);
     }
     Ok(units)
+}
+
+fn ansi_name(c: &Ctx, pointer: u64) -> Checked<Vec<u16>> {
+    if pointer == 0 {
+        return Ok(Vec::new());
+    }
+    let bytes = c.mem().cstr(pointer, MAX_NAME_UNITS + 1)?;
+    if bytes.len() > MAX_NAME_UNITS {
+        return status(STATUS_OBJECT_NAME_INVALID);
+    }
+    Ok(crate::user::windows::dll::crt::startup::decode_process_ansi(&bytes))
 }
 
 fn enum_key(c: &mut Ctx) -> ApiResult {
@@ -167,6 +193,16 @@ fn enum_key(c: &mut Ctx) -> ApiResult {
 }
 
 fn open_from(c: &mut Ctx, parent: u64, subkey: Vec<u16>, access: u32) -> Checked<u32> {
+    open_from_with_attributes(c, parent, subkey, access, 0x40)
+}
+
+fn open_from_with_attributes(
+    c: &mut Ctx,
+    parent: u64,
+    subkey: Vec<u16>,
+    access: u32,
+    flags: u32,
+) -> Checked<u32> {
     if subkey.first() == Some(&92) {
         return status(STATUS_OBJECT_PATH_SYNTAX_BAD);
     }
@@ -210,7 +246,7 @@ fn open_from(c: &mut Ctx, parent: u64, subkey: Vec<u16>, access: u32) -> Checked
     let attrs = Attributes {
         root,
         name: Name { units, odd: false },
-        flags: 0x40,
+        flags,
     };
     open_resolved(c, access, attrs, 0, false)
 }
@@ -247,6 +283,65 @@ fn open_ex(c: &mut Ctx) -> ApiResult {
         }));
     }
     let outcome = open_checked(c, parent, pointer, out, access, false);
+    result(outcome)
+}
+
+fn create(c: &mut Ctx) -> ApiResult {
+    let outcome = (|| -> Checked<u32> {
+        let (parent, pointer, reserved, class) = (c.ptr(0)?, c.ptr(1)?, c.u32(2)?, c.ptr(3)?);
+        let (options, access, security) = (c.u32(4)?, c.u32(5)?, c.ptr(6)?);
+        let (out, disposition) = (c.ptr(7)?, c.ptr(8)?);
+        if pointer == 0 || out == 0 || reserved != 0 || options & !0xf != 0 {
+            return status(STATUS_INVALID_PARAMETER);
+        }
+        if options & !1 != 0 {
+            return status(STATUS_NOT_SUPPORTED);
+        }
+        let subkey = wide_name(c, pointer)?;
+        wide_name(c, class)?;
+        let attributes = if security == 0 {
+            0x40 // OBJ_CASE_INSENSITIVE
+        } else {
+            let width = c.psize();
+            if u64::from(c.mem().u32(security)?) != 3 * width {
+                return status(STATUS_INVALID_PARAMETER);
+            }
+            if c.read_ptr(security + width)? != 0 {
+                return status(STATUS_NOT_SUPPORTED);
+            }
+            0x40 | if c.mem().u32(security + 2 * width)? != 0 {
+                2
+            } else {
+                0
+            }
+        };
+        probe_write(c, out, c.psize() as usize)?;
+        if disposition != 0 {
+            probe_write(c, disposition, 4)?;
+        }
+        c.write_ptr(out, 0)?;
+        let handle = match open_from_with_attributes(c, parent, subkey, access, attributes) {
+            Ok(handle) => u64::from(handle),
+            Err(Failure::Status(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND)) => {
+                // The current registry is an immutable snapshot. Opening an
+                // existing key is supported, while creating a new key is denied.
+                return status(STATUS_ACCESS_DENIED);
+            }
+            Err(error) => return Err(error),
+        };
+        let publish = (|| -> Result<(), crate::user::windows::memory::MemFault> {
+            c.write_ptr(out, handle)?;
+            if disposition != 0 {
+                c.mem().w32(disposition, 2)?; // REG_OPENED_EXISTING_KEY
+            }
+            Ok(())
+        })();
+        if let Err(fault) = publish {
+            let _ = c.p.objects.close(handle);
+            return Err(fault.into());
+        }
+        Ok(0)
+    })();
     result(outcome)
 }
 
@@ -305,12 +400,8 @@ fn open_checked(
     if out == 0 {
         return status(STATUS_INVALID_PARAMETER);
     }
-    let subkey = if c.api.name == "RegOpenKeyExA" && pointer != 0 {
-        let bytes = c.mem().cstr(pointer, MAX_NAME_UNITS + 1)?;
-        if bytes.len() > MAX_NAME_UNITS {
-            return status(STATUS_OBJECT_NAME_INVALID);
-        }
-        crate::user::windows::dll::crt::startup::decode_process_ansi(&bytes)
+    let subkey = if c.api.name == "RegOpenKeyExA" {
+        ansi_name(c, pointer)?
     } else {
         wide_name(c, pointer)?
     };
@@ -477,10 +568,28 @@ fn query_checked(c: &mut Ctx) -> Checked<u32> {
         return status(STATUS_INVALID_PARAMETER);
     }
     let selected = query_key(c, handle)?;
-    let name = wide_name(c, pointer)?;
+    let ansi = c.api.name == "RegQueryValueExA";
+    let name = if ansi {
+        ansi_name(c, pointer)?
+    } else {
+        wide_name(c, pointer)?
+    };
     let value = selected_value(c, &selected, &name)?;
     let capacity = if data != 0 { c.mem().u32(size)? } else { 0 };
-    write_query(c, kind, data, size, capacity, value.kind, &value.data)
+    let bytes = if ansi && matches!(value.kind, 1 | 2 | 7) {
+        if value.data.len() % 2 != 0 {
+            return Ok(ERROR_DATATYPE_MISMATCH);
+        }
+        let units: Vec<_> = value
+            .data
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        Cow::Owned(crate::user::windows::dll::crt::startup::encode_process_ansi(&units))
+    } else {
+        Cow::Borrowed(value.data.as_slice())
+    };
+    write_query(c, kind, data, size, capacity, value.kind, &bytes)
 }
 
 fn write_query(

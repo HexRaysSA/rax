@@ -133,6 +133,15 @@ pub enum Wait {
     },
     /// A synchronous byte-pipe read or write blocked on its peer.
     Pipe(super::objects::PipeEnd),
+    /// Win32 dequeue waiting for a packet, timeout, or handle closure.
+    CompletionPort {
+        /// The exact handle passed by the caller.
+        handle: u64,
+        /// Object identity guards against handle reuse after close.
+        object: ObjId,
+        /// Monotonic deadline or an infinite wait.
+        deadline: Option<Instant>,
+    },
     /// A native USER thread blocked in GetMessage with a captured filter.
     PostedMessage {
         /// Guest MSG output, looked up when a message is available.
@@ -166,6 +175,7 @@ impl Wait {
             }
             Wait::NativeDelay { deadline, .. } => Some(deadline.hint()),
             Wait::Objects { deadline, .. }
+            | Wait::CompletionPort { deadline, .. }
             | Wait::Sleep { deadline, .. }
             | Wait::Address { deadline, .. } => *deadline,
             Wait::CritSec { .. }
@@ -766,6 +776,20 @@ fn poll_inner(
 ) -> Result<Option<u64>, SyncError> {
     Ok(match wait {
         Wait::Pipe(endpoint) => endpoint.ready().then_some(0),
+        Wait::CompletionPort {
+            handle,
+            object,
+            deadline,
+        } => {
+            if p.objects.id(*handle) != Some(*object) {
+                Some(STATUS_ABANDONED_WAIT_0.into())
+            } else if matches!(p.objects.obj(*object), Some(Object::CompletionPort { queue, .. }) if !queue.is_empty())
+            {
+                Some(0)
+            } else {
+                expired(*deadline, now).then_some(WAIT_TIMEOUT)
+            }
+        }
         Wait::PostedMessage {
             minimum, maximum, ..
         } => p

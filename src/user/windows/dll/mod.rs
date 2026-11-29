@@ -1,6 +1,7 @@
 //! Built-in DLL registry. Unimplemented exports are loader errors rather than
 //! fabricated successful operations.
 
+mod appnotify;
 pub mod crt;
 mod environment;
 mod etw;
@@ -14,6 +15,7 @@ mod kernel;
 pub(crate) mod libraries;
 mod locks;
 mod native;
+mod nls;
 mod path_strings;
 mod pointer_encoding;
 mod rtl_string;
@@ -26,12 +28,15 @@ pub(crate) use native::object_name_replay;
 pub(crate) use native::power::information_with as processor_power_information_with;
 mod slist;
 mod splay;
+mod stack_probe;
+mod switchback;
 mod sysinfo;
 mod threading;
 pub(crate) mod threadpool;
 
 use super::hle::Export;
 
+pub(crate) use appnotify::AppNotifications;
 pub(crate) use files::finish_close;
 pub(crate) use native::{WOW64_BASE_CREATE_PROCESS, WOW64_BASE_NLS, WOW64_USER_CONNECT};
 pub(crate) use sysinfo::processor_feature_present;
@@ -228,6 +233,12 @@ static NTDLL: BuiltinDll = BuiltinDll {
         native::OBJECT_COMPARE_EXPORTS,
         native::MULTIPLE_WAIT_EXPORTS,
         native::EVENT_QUERY_EXPORTS,
+        native::NTDLL_SID_LIFETIME_EXPORTS,
+        native::OBJECT_SECURITY_EXPORTS,
+        security_descriptor::NATIVE_EXPORTS,
+        switchback::EXPORTS,
+        stack_probe::EXPORTS,
+        native::ALPC_CONNECT_PORT_EXPORTS,
     ],
 };
 static KERNEL32: BuiltinDll = BuiltinDll {
@@ -280,6 +291,18 @@ static KERNEL32: BuiltinDll = BuiltinDll {
         locks::MANUAL_ONCE_FORWARDS,
         sysinfo::COMPUTER_NAME_FORWARDS,
         threadpool::KERNEL32_CALLBACK_HINT_FORWARDS,
+        native::KERNEL32_MITIGATION_FORWARDS,
+        kernel::GLOBAL_MEMORY_EXPORTS,
+        sysinfo::WIN32_VERSION_FORWARDS,
+        threading::THREAD_PRIORITY_FORWARDS,
+        threading::THREAD_AFFINITY_FORWARDS,
+        native::KERNEL32_THREAD_OPEN_FORWARDS,
+        sysinfo::PRECISE_TIME_FORWARDS,
+        nls::KERNEL32_FORWARDS,
+        native::IO_COMPLETION_FORWARDS,
+        kernel::FAIL_FAST_FORWARDS,
+        security_descriptor::QUERY_FORWARDS,
+        sysinfo::MEMORY_STATUS_FORWARDS,
     ],
 };
 static KERNELBASE: BuiltinDll = BuiltinDll {
@@ -351,6 +374,21 @@ static KERNELBASE: BuiltinDll = BuiltinDll {
         native::WIN32_REVERT_EXPORTS,
         gameos::ANALYSIS_EDP_EXPORTS,
         threadpool::CALLBACK_HINT_EXPORTS,
+        appnotify::EXPORTS,
+        native::WIN32_REGISTRY_CREATE_QUERY_EXPORTS,
+        native::WIN32_PROCESS_MITIGATION_EXPORTS,
+        kernel::GLOBAL_MEMORY_EXPORTS,
+        sysinfo::WIN32_VERSION_EXPORTS,
+        threading::THREAD_PRIORITY_EXPORTS,
+        threading::THREAD_AFFINITY_EXPORTS,
+        native::WIN32_THREAD_OPEN_EXPORTS,
+        sysinfo::PRECISE_TIME_EXPORTS,
+        nls::EXPORTS,
+        native::WIN32_SID_LIFETIME_EXPORTS,
+        native::WIN32_IO_COMPLETION_EXPORTS,
+        kernel::FAIL_FAST_EXPORTS,
+        security_descriptor::QUERY_EXPORTS,
+        sysinfo::MEMORY_STATUS_EXPORTS,
     ],
 };
 static MSVCRT: BuiltinDll = BuiltinDll {
@@ -412,6 +450,8 @@ static UCRTBASE: BuiltinDll = BuiltinDll {
         crt::UCRT_ALIGNED_ALLOCATION_EXPORTS,
         crt::UCRT_SECURE_BUFFER_FORMAT_EXPORTS,
         crt::UCRT_SECURE_COPY_EXPORTS,
+        crt::UCRT_BOUNDED_BUFFER_FORMAT_EXPORTS,
+        crt::UCRT_SECURE_WIDE_BUFFER_FORMAT_EXPORTS,
     ],
 };
 static VCRUNTIME140: BuiltinDll = BuiltinDll {

@@ -1,4 +1,4 @@
-//! Empty, dormant GameOS notifications in the offline launch profile.
+//! Dormant GameOS notifications and offline state for the analysis profile.
 
 use crate::user::windows::{
     hle::{ApiResult, Archs, Arg::*, Conv::Stdcall, Ctx, Export, Flow},
@@ -9,12 +9,14 @@ use crate::user::windows::{
 
 const RUNTIME_SUBSCRIPTION: &str = "GameOS runtime WNF subscription";
 const GLOBAL_CONNECTIVITY_STATE: u64 = 0x418b_0223_a3bc_2075;
+// GameOS IPHLPAPI maps a nonzero first DWORD with no 0xFC bits to
+// NetworkConnectivityLevelHintNone. A zero DWORD maps to Unknown.
+const INITIALIZED_OFFLINE_CONNECTIVITY: [u8; 8] = [1, 0, 0, 0, 0, 0, 0, 0];
 
 pub(in crate::user::windows::dll) fn runtime_state(name: u64) -> Option<&'static [u8]> {
     match name {
         0x41c6_0d2a_a3bc_3875 | 0x41c6_0d2a_a3bc_4075 | 0x41c6_0d2a_a3bc_5075 => Some(&[]),
-        // IPHLPAPI consumes an eight-byte global connectivity state.
-        GLOBAL_CONNECTIVITY_STATE => Some(&[0; 8]),
+        GLOBAL_CONNECTIVITY_STATE => Some(&INITIALIZED_OFFLINE_CONNECTIVITY),
         _ => None,
     }
 }

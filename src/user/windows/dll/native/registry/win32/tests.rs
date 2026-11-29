@@ -75,7 +75,8 @@ fn call(p: &mut Proc, t: &mut Thread, name: &str, args: &[u64]) -> Result<u32, A
             WinArch::X86 => p.space.w32(sp + 4 + i as u64 * 4, arg as u32).unwrap(),
             WinArch::X64 if i < 4 => t.cpu.set_gpr([1, 2, 8, 9][i], arg),
             WinArch::X64 => p.space.w64(sp + 8 + i as u64 * 8, arg).unwrap(),
-            WinArch::Arm64 => t.cpu.set_gpr(i, arg),
+            WinArch::Arm64 if i < 8 => t.cpu.set_gpr(i, arg),
+            WinArch::Arm64 => p.space.w64(sp + 8 * (i as u64 - 8), arg).unwrap(),
         }
     }
     let flow = (api.imp)(&mut Ctx {
@@ -130,6 +131,83 @@ fn snapshot() -> Registry {
         .unwrap()
         .with_ifeo(tree)
         .unwrap()
+}
+
+#[test]
+fn create_key_ex_opens_existing_snapshot_keys_and_denies_new_keys() {
+    each_arch(|p, t, base| {
+        let parent = p.arch.ptr(0xffff_ffff_8000_0002);
+        let width = p.arch.ptr_size();
+        let security = base + 512;
+        let out = base + 544;
+        let disposition = out + 8;
+        let path = IFEO_KEY.strip_prefix(r"\Registry\Machine\").unwrap();
+        p.space
+            .put_wstr(base, &path.encode_utf16().collect::<Vec<_>>())
+            .unwrap();
+        p.space.w32(security, (3 * width) as u32).unwrap();
+        p.space.w32(security + 2 * width, 1).unwrap();
+        p.space.w32(disposition, 0xdead_beef).unwrap();
+        let args = [parent, base, 0, 0, 0, 1, security, out, disposition];
+        let handles = p.objects.handle_count();
+        check(p, t, "RegCreateKeyExW", &args, ERROR_ACCESS_DENIED);
+        assert_eq!(p.space.ptr(out, width).unwrap(), 0);
+        assert_eq!(p.space.u32(disposition).unwrap(), 0xdead_beef);
+        assert_eq!(p.objects.handle_count(), handles);
+
+        p.registry = snapshot();
+        let mut faulting = args;
+        faulting[8] = base + PAGE_SIZE;
+        assert!(matches!(
+            call(p, t, "RegCreateKeyExW", &faulting),
+            Err(ApiErr::Fault(_))
+        ));
+        assert_eq!(p.objects.handle_count(), handles);
+        check(p, t, "RegCreateKeyExW", &args, 0);
+        let handle = p.space.ptr(out, width).unwrap();
+        assert!(matches!(p.objects.get(handle), Some(Object::Key(_))));
+        assert_eq!(p.objects.flags(handle), Some(1));
+        assert_eq!(p.space.u32(disposition).unwrap(), 2);
+        check(p, t, "RegCloseKey", &[handle], 0);
+        assert_eq!(p.objects.handle_count(), handles);
+    });
+}
+
+#[test]
+fn offline_winsock_opens_read_only_and_reads_the_ansi_version() {
+    each_arch(|p, t, base| {
+        p.registry.mount_gameos_offline_network().unwrap();
+        let parent = p.arch.ptr(0xffff_ffff_8000_0002);
+        let out = base + 512;
+        let name = base + 544;
+        let kind = base + 576;
+        let size = kind + 4;
+        let data = size + 4;
+        let path = r"System\CurrentControlSet\Services\WinSock2\Parameters";
+        p.space
+            .put_wstr(base, &path.encode_utf16().collect::<Vec<_>>())
+            .unwrap();
+        check(
+            p,
+            t,
+            "RegOpenKeyExW",
+            &[parent, base, 0, 0xf003f, out],
+            ERROR_ACCESS_DENIED,
+        );
+        check(p, t, "RegOpenKeyExW", &[parent, base, 0, 0x20019, out], 0);
+        let key = p.space.ptr(out, p.arch.ptr_size()).unwrap();
+        p.space.wr(name, b"WinSock_Registry_Version\0").unwrap();
+        p.space.w32(size, 3).unwrap();
+        p.space.w32(data, u32::MAX).unwrap();
+        let args = [key, name, 0, kind, data, size];
+        check(p, t, "RegQueryValueExA", &args, ERROR_MORE_DATA);
+        assert_eq!(p.space.u32(kind).unwrap(), 1);
+        assert_eq!(p.space.u32(size).unwrap(), 4);
+        assert_eq!(p.space.u32(data).unwrap(), u32::MAX);
+        check(p, t, "RegQueryValueExA", &args, 0);
+        assert_eq!(p.space.bytes(data, 4).unwrap(), b"2.0\0");
+        check(p, t, "RegCloseKey", &[key], 0);
+    });
 }
 
 #[test]

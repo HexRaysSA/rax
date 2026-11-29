@@ -640,16 +640,24 @@ mod tests {
             .chain(crate::user::windows::dll::native::IO_CANCEL_EXPORTS)
             .chain(crate::user::windows::dll::native::OBJECT_DUPLICATION_EXPORTS)
             .chain(crate::user::windows::dll::native::OBJECT_COMPARE_EXPORTS)
+            .chain(crate::user::windows::dll::native::OBJECT_SECURITY_EXPORTS)
+            .chain(crate::user::windows::dll::native::ALPC_CONNECT_PORT_EXPORTS)
             .chain(crate::user::windows::dll::rtl_string::EXPORTS)
             .chain(crate::user::windows::dll::native::WIN32_TOKEN_EXPORTS)
             .chain(crate::user::windows::dll::native::WIN32_PROCESS_TOKEN_EXPORTS)
             .chain(crate::user::windows::dll::native::WIN32_REVERT_EXPORTS)
+            .chain(crate::user::windows::dll::native::WIN32_DEVICE_CONTROL_EXPORTS)
             .chain(crate::user::windows::dll::native::WIN32_SID_EXPORTS)
             .chain(crate::user::windows::dll::native::NTDLL_SID_EXPORTS)
             .chain(crate::user::windows::dll::rtl_string::COMPARE_EXPORTS)
             .chain(crate::user::windows::dll::threadpool::NATIVE_ANALYSIS_EXPORTS)
             .chain(crate::user::windows::dll::kernel::NTDLL_LAST_ERROR_EXPORTS)
             .chain(crate::user::windows::dll::kernel::EXPORTS)
+            .chain(crate::user::windows::dll::kernel::FAIL_FAST_EXPORTS)
+            .chain(crate::user::windows::dll::security_descriptor::NATIVE_EXPORTS)
+            .chain(crate::user::windows::dll::security_descriptor::QUERY_EXPORTS)
+            .chain(crate::user::windows::dll::switchback::EXPORTS)
+            .chain(crate::user::windows::dll::threading::EXPORTS)
             .chain(crate::user::windows::dll::files::EXPORTS)
             .find_map(|export| match &export.item {
                 Item::Func(api) if export.name == name => Some(api),
@@ -675,7 +683,52 @@ mod tests {
     }
 
     #[test]
-    fn analysis_rpc_uses_empty_appcontainer_path_and_a_bounded_absent_directory() {
+    fn analysis_switchback_selects_the_os_branch_then_the_default() {
+        let mut process = setup_launch(true, true);
+        let p = process.state_mut();
+        let mut thread = p.threads.pop_first().unwrap().1;
+        let table = thread.cpu.sp() - 0x800;
+        let (cache, list, entry) = (table + 0x40, table + 0x60, table + 0x80);
+        p.space.wr(table, &[0; 0x200]).unwrap();
+        p.space.wr(table, b"kLsE").unwrap();
+        p.space.w32(table + 4, 0x0100_0000).unwrap();
+        p.space.w64(table + 8, cache).unwrap();
+        p.space.w64(table + 0x18, list).unwrap();
+        p.space.w32(cache + 0x0c, 1).unwrap();
+        p.space.w32(list, 1).unwrap();
+        p.space.w64(list + 8, entry).unwrap();
+        p.space.w32(entry + 0x44, 2).unwrap();
+        let first = entry + 0x48;
+        let second = first + 0x80;
+        for (record, routine) in [(first, 0x1234), (second, 0x5678)] {
+            p.space.w64(record + 8, routine).unwrap();
+            p.space.w32(record + 0x10, 1).unwrap();
+        }
+        p.space.w32(first + 0x20, 1).unwrap();
+        let select = |p: &mut Proc, thread: &mut Thread, index| {
+            status(invoke(
+                p,
+                thread,
+                "SbSelectProcedure",
+                [0xabab_abab, 0, table, index],
+            ))
+        };
+        assert_eq!(select(p, &mut thread, 0), 0x1234);
+        p.space
+            .wr(
+                second + 0x30,
+                &0x9a5a_a150_fd48_a5b9_4fe8_bfb3_8e0f_7a12u128.to_le_bytes(),
+            )
+            .unwrap();
+        assert_eq!(select(p, &mut thread, 0), 0x5678);
+        assert_eq!(select(p, &mut thread, 1), 0);
+        p.space.w32(first + 0x20, 0).unwrap();
+        p.space.wr(second + 0x30, &[0; 16]).unwrap();
+        assert_eq!(select(p, &mut thread, 0), 0);
+    }
+
+    #[test]
+    fn analysis_rpc_uses_a_local_directory_and_guest_security_descriptor() {
         let mut process = setup_launch(true, true);
         let p = process.state_mut();
         let mut thread = p.threads.pop_first().unwrap().1;
@@ -695,7 +748,7 @@ mod tests {
         p.space.w32(attrs, 48).unwrap();
         p.space.w64(attrs + 16, descriptor).unwrap();
         p.space.w64(descriptor + 8, buffer).unwrap();
-        for (path, expected_absent) in [(r"\RPC Control", true), (r"\RPC Control2", false)] {
+        for (path, selected) in [(r"\RPC Control", true), (r"\RPC Control2", false)] {
             let units: Vec<_> = path.encode_utf16().collect();
             p.space.put_wstr(buffer, &units).unwrap();
             p.space.w16(descriptor, (units.len() * 2) as u16).unwrap();
@@ -708,12 +761,89 @@ mod tests {
                 "NtOpenDirectoryObject",
                 [output, 0x20001, attrs],
             );
-            if expected_absent {
-                assert_eq!(status(result), STATUS_OBJECT_NAME_NOT_FOUND);
+            if selected {
+                assert_eq!(status(result), STATUS_SUCCESS);
             } else {
                 assert!(matches!(result, Err(ApiErr::Unimplemented(_))));
             }
         }
+        let handle = p.space.u64(output).unwrap();
+        let endpoint: Vec<_> = r"\RPC Control\epmapper".encode_utf16().collect();
+        p.space.put_wstr(buffer, &endpoint).unwrap();
+        p.space
+            .w16(descriptor, (endpoint.len() * 2) as u16)
+            .unwrap();
+        p.space
+            .w16(descriptor + 2, (endpoint.len() * 2 + 2) as u16)
+            .unwrap();
+        let port_out = output + 0x110;
+        p.space.w64(port_out, 0xface_f00d).unwrap();
+        assert_eq!(
+            status(invoke(
+                p,
+                &mut thread,
+                "NtAlpcConnectPort",
+                [port_out, descriptor, 0, 0, 0x20000, 0, 0, 0, 0, 0, 0]
+            )),
+            STATUS_OBJECT_NAME_NOT_FOUND
+        );
+        assert_eq!(p.space.u64(port_out).unwrap(), 0xface_f00d);
+        let buffer = output + 0x100;
+        let size = output + 0x200;
+        assert_eq!(
+            status(invoke(
+                p,
+                &mut thread,
+                "NtQuerySecurityObject",
+                [handle, 0x17, 0, 0, size]
+            )),
+            STATUS_BUFFER_TOO_SMALL
+        );
+        let bytes = p.space.u32(size).unwrap();
+        assert_eq!(bytes, 72);
+        assert_eq!(
+            status(invoke(
+                p,
+                &mut thread,
+                "NtQuerySecurityObject",
+                [handle, 0x17, buffer, bytes.into(), size]
+            )),
+            STATUS_SUCCESS
+        );
+        assert_eq!(p.space.u16(buffer + 2).unwrap(), 0x8004);
+        let creator = output + 0x220;
+        let mapping = output + 0x260;
+        let created = output + 0x280;
+        p.space.wr(creator, &[0; 40]).unwrap();
+        p.space.w8(creator, 1).unwrap();
+        p.space.wr(mapping, &[0; 16]).unwrap();
+        let token_id = p.objects.try_create(Object::PrimaryToken).unwrap();
+        let token = u64::from(p.objects.open_access(token_id, false, 8).unwrap());
+        assert_eq!(
+            status(invoke(
+                p,
+                &mut thread,
+                "RtlNewSecurityObjectEx",
+                [buffer, creator, created, 0, 0, 1, token, mapping]
+            )),
+            STATUS_SUCCESS
+        );
+        let address = p.space.u64(created).unwrap();
+        assert_eq!(p.space.u16(address + 2).unwrap(), 0x8400);
+        assert_eq!(
+            status(invoke(
+                p,
+                &mut thread,
+                "IsValidSecurityDescriptor",
+                [address]
+            )),
+            1
+        );
+        assert_eq!(
+            status(invoke(p, &mut thread, "RtlDeleteSecurityObject", [created])),
+            STATUS_SUCCESS
+        );
+        assert_eq!(p.space.u64(created).unwrap(), 0);
     }
 
     #[test]
@@ -754,7 +884,10 @@ mod tests {
             status(invoke(p, &mut thread, "NtQueryWnfStateData", query)),
             STATUS_SUCCESS
         );
-        assert_eq!(p.space.u64(data).unwrap(), 0);
+        assert_eq!(p.space.u32(length).unwrap(), 8);
+        // IPHLPAPI interprets a nonzero first DWORD with no link flags as None.
+        assert_eq!(p.space.u32(data).unwrap(), 1);
+        assert_eq!(p.space.u32(data + 4).unwrap(), 0);
         let subscription = invoke(
             p,
             &mut thread,
@@ -817,6 +950,90 @@ mod tests {
         assert_eq!(&signature, b"MSFT_XVD");
         assert_eq!(p.space.u32(header + 20).unwrap(), 0);
         assert_eq!(p.space.u64(io + 8).unwrap(), 28);
+    }
+
+    #[test]
+    fn public_fail_fast_preserves_the_guest_exception_code() {
+        let mut process = setup_launch(true, true);
+        let p = process.state_mut();
+        let mut thread = p.threads.pop_first().unwrap().1;
+        let name = "RaiseFailFastException";
+        let record = thread.cpu.sp() - 0x800;
+        assert!(matches!(
+            invoke(p, &mut thread, name, [0, 0, 0]).unwrap(),
+            Flow::TerminateProcess(STATUS_FAIL_FAST_EXCEPTION)
+        ));
+        p.space.w32(record, 0x8007_0057).unwrap();
+        p.space.w32(record + 4, 0).unwrap();
+        assert!(matches!(
+            invoke(p, &mut thread, name, [record, 0, 0]).unwrap(),
+            Flow::TerminateProcess(0x8007_0057)
+        ));
+        assert_eq!(p.space.u32(record + 4).unwrap(), 1);
+    }
+
+    #[test]
+    fn analysis_xvc_input_event_retains_the_event_until_unregister() {
+        let mut process = setup_launch(true, true);
+        let p = process.state_mut();
+        let mut thread = p.threads.pop_first().unwrap().1;
+        let path = thread.cpu.sp() - 0x800;
+        let (input, output, written) = (path + 0x40, path + 0x48, path + 0x50);
+        p.space
+            .put_wstr(path, &r"\\.\XvcMgmt".encode_utf16().collect::<Vec<_>>())
+            .unwrap();
+        let open = |share| [path, 0xc000_0000, share, 0, 3, 0, 0];
+        assert!(matches!(
+            invoke(p, &mut thread, "CreateFileW", open(2)).unwrap(),
+            Flow::Ret(Value::Int(u64::MAX))
+        ));
+        let Flow::Ret(Value::Int(file)) = invoke(p, &mut thread, "CreateFileW", open(3)).unwrap()
+        else {
+            panic!("expected an XVC file handle");
+        };
+        assert!(matches!(p.objects.get(file), Some(Object::GameOsXvcFile)));
+        let Flow::Ret(Value::Int(event)) =
+            invoke(p, &mut thread, "CreateEventW", [0, 0, 0, 0]).unwrap()
+        else {
+            panic!("expected a notification event handle");
+        };
+        let event_id = p.objects.id(event).unwrap();
+        p.space.w64(input, event).unwrap();
+        let register = [file, 0x15008c, input, 8, output, 2, written, 0];
+        let mut undersized = register;
+        undersized[5] = 1;
+        assert_eq!(
+            status(invoke(p, &mut thread, "DeviceIoControl", undersized)),
+            0
+        );
+        assert!(p.gameos_xvc_input_events.iter().all(Option::is_none));
+        assert_eq!(
+            status(invoke(p, &mut thread, "DeviceIoControl", register)),
+            1
+        );
+        let slot = p.space.u16(output).unwrap();
+        assert_eq!(slot, 1);
+        assert_eq!(p.space.u32(written).unwrap(), 2);
+        let records = output + 0x20;
+        p.space.wr(records, &[0xa5; 16]).unwrap();
+        let next = [file, 0x150084, output, 2, records, 16, written, 0];
+        assert_eq!(status(invoke(p, &mut thread, "DeviceIoControl", next)), 0);
+        assert_eq!(status(invoke(p, &mut thread, "GetLastError", [])), 259);
+        assert_eq!(p.space.u32(written).unwrap(), 0);
+        assert_eq!(p.space.u64(records).unwrap(), 0xa5a5_a5a5_a5a5_a5a5);
+        assert_eq!(status(invoke(p, &mut thread, "CloseHandle", [event])), 1);
+        assert!(matches!(
+            p.objects.obj(event_id),
+            Some(Object::Event { signaled: 0, .. })
+        ));
+        p.space.w32(written, 0xa5a5_a5a5).unwrap();
+        let unregister = [file, 0x150090, output, 2, 0, 0, 0, 0];
+        assert_eq!(
+            status(invoke(p, &mut thread, "DeviceIoControl", unregister)),
+            1
+        );
+        assert_eq!(p.space.u32(written).unwrap(), 0xa5a5_a5a5);
+        assert!(p.objects.obj(event_id).is_none());
     }
 
     #[test]

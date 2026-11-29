@@ -5,8 +5,9 @@
 
 use super::query::{guard_result, probe_write, return_length, write_guard_result};
 use crate::user::windows::arch::WinArch;
-use crate::user::windows::hle::{ApiErr, ApiResult, Arg::Ptr, Conv::Stdcall, Ctx, Export, Flow};
+use crate::user::windows::hle::{ApiErr, ApiResult, Arg::*, Conv::Stdcall, Ctx, Export, Flow};
 use crate::user::windows::memory::Mem;
+use crate::user::windows::nt::error::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
 use crate::user::windows::nt::status::{
     STATUS_ACCESS_DENIED, STATUS_ACCESS_VIOLATION, STATUS_DATATYPE_MISALIGNMENT,
     STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS,
@@ -29,6 +30,41 @@ pub(in crate::user::windows::dll) static WIN32_PROCESS_QUERY_EXPORTS: &[Export] 
     &[Ptr, Ptr],
     is_wow64_process,
 )];
+
+pub(in crate::user::windows::dll) static WIN32_PROCESS_MITIGATION_EXPORTS: &[Export] =
+    &[Export::func(
+        "GetProcessMitigationPolicy",
+        Stdcall,
+        &[Ptr, I32, Ptr, Ptr],
+        get_process_mitigation_policy,
+    )];
+
+pub(in crate::user::windows::dll) static KERNEL32_MITIGATION_FORWARDS: &[Export] =
+    &[Export::forward(
+        "GetProcessMitigationPolicy",
+        "KERNELBASE.GetProcessMitigationPolicy",
+    )];
+
+fn get_process_mitigation_policy(c: &mut Ctx) -> ApiResult {
+    let (handle, policy, out, len) = (c.ptr(0)?, c.u32(1)?, c.ptr(2)?, c.ptr(3)?);
+    let Some(flags) = super::process_mitigation::flags(policy) else {
+        return c.fail(ERROR_NOT_SUPPORTED, 0);
+    };
+    if len != 4 {
+        return c.fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let status = current_process_status(
+        c,
+        handle,
+        PROCESS_QUERY_RIGHTS,
+        "GetProcessMitigationPolicy",
+    )?;
+    if status != STATUS_SUCCESS {
+        return c.fail(crate::user::windows::nt::status_to_error(status), 0);
+    }
+    c.mem().w32(out, flags)?;
+    Flow::bool(true)
+}
 
 fn is_wow64_process(c: &mut Ctx) -> ApiResult {
     let (handle, out) = (c.ptr(0)?, c.ptr(1)?);

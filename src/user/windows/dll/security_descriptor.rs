@@ -11,6 +11,9 @@ use crate::user::windows::{
     },
 };
 
+mod object;
+pub(super) use object::{NATIVE_EXPORTS, QUERY_EXPORTS, QUERY_FORWARDS};
+
 pub(super) static EXPORTS: &[Export] = &[
     Export::func("InitializeAcl", Stdcall, &[Ptr, I32, I32], initialize_acl),
     Export::func(

@@ -209,6 +209,9 @@ fn entropy(c: &mut Ctx, handle: u64, device: SecurityDevice, code: u32) -> Check
 fn win32_control(c: &mut Ctx) -> ApiResult {
     let handle = c.ptr(0)?;
     let code = c.u32(1)?;
+    if c.p.cfg.gameos_analysis && matches!(c.p.objects.get(handle), Some(Object::GameOsXvcFile)) {
+        return super::gameos_xvc::win32_control(c, code);
+    }
     let gameos_cng = matches!(
         c.p.objects.get(handle),
         Some(Object::SecurityFile(device)) if device.device_type == CNG_DEVICE_TYPE

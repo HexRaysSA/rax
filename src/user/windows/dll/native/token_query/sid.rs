@@ -1,9 +1,10 @@
 //! Guest SID size and copy operations.
 
+use crate::user::windows::heap::HeapError;
 use crate::user::windows::hle::{ApiErr, ApiResult, Arg::*, Conv::Stdcall, Ctx, Export, Flow};
 use crate::user::windows::memory::{Mem, MemFault};
 use crate::user::windows::nt::{
-    error::{ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER},
+    error::{ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_INVALID_SID},
     status::*,
     status_to_error,
 };
@@ -37,6 +38,127 @@ pub(in crate::user::windows::dll) static WELL_KNOWN_SID_EXPORTS: &[Export] = &[E
     &[I32, Ptr, Ptr, Ptr],
     create_well_known,
 )];
+
+const ALLOCATE_ARGS: &[crate::user::windows::hle::Arg] =
+    &[Ptr, I32, I32, I32, I32, I32, I32, I32, I32, I32, Ptr];
+
+pub(in crate::user::windows::dll) static NTDLL_SID_LIFETIME_EXPORTS: &[Export] = &[
+    Export::func(
+        "RtlAllocateAndInitializeSid",
+        Stdcall,
+        ALLOCATE_ARGS,
+        rtl_allocate,
+    ),
+    Export::func("RtlFreeSid", Stdcall, &[Ptr], free_sid),
+    Export::func("RtlValidSid", Stdcall, &[Ptr], rtl_valid),
+];
+
+pub(in crate::user::windows::dll) static WIN32_SID_LIFETIME_EXPORTS: &[Export] = &[
+    Export::func(
+        "AllocateAndInitializeSid",
+        Stdcall,
+        ALLOCATE_ARGS,
+        win32_allocate,
+    ),
+    Export::forward("FreeSid", "NTDLL.RtlFreeSid"),
+    Export::func("IsValidSid", Stdcall, &[Ptr], win32_valid),
+];
+
+fn allocate(c: &mut Ctx) -> Result<u32, ApiErr> {
+    const MAX_SUBAUTHORITIES: usize = 8;
+    let count = usize::from(c.u32(1)? as u8);
+    if count > MAX_SUBAUTHORITIES {
+        return Ok(STATUS_INVALID_SID);
+    }
+    let authority = c.ptr(0)?;
+    let output = c.ptr(10)?;
+    super::super::query::probe_write(c, output, c.psize() as usize)?;
+    let mut bytes = [0; 8 + 4 * MAX_SUBAUTHORITIES];
+    bytes[0] = 1;
+    bytes[1] = count as u8;
+    c.mem().rd(authority, &mut bytes[2..8])?;
+    let size = 8 + count * 4;
+    for (index, field) in bytes[8..size].chunks_exact_mut(4).enumerate() {
+        field.copy_from_slice(&c.u32(2 + index)?.to_le_bytes());
+    }
+    let heap = c.p.process_heap;
+    let sid = match c
+        .p
+        .heaps
+        .alloc_checked(&mut c.p.vm, heap, size as u64, false)
+    {
+        Ok(sid) => sid,
+        Err(HeapError::MemoryFault(fault)) => return Err(fault.into()),
+        Err(_) => return Ok(STATUS_NO_MEMORY),
+    };
+    if let Err(fault) = c
+        .mem()
+        .wr(sid, &bytes[..size])
+        .and_then(|()| c.write_ptr(output, sid))
+    {
+        let _ = c.p.heaps.free(heap, sid);
+        return Err(fault.into());
+    }
+    Ok(STATUS_SUCCESS)
+}
+
+fn rtl_allocate(c: &mut Ctx) -> ApiResult {
+    Flow::ret(u64::from(allocate(c)?))
+}
+
+fn win32_allocate(c: &mut Ctx) -> ApiResult {
+    let status = allocate(c)?;
+    if status == STATUS_SUCCESS {
+        Flow::bool(true)
+    } else {
+        c.fail(status_to_error(status), 0)
+    }
+}
+
+fn free_sid(c: &mut Ctx) -> ApiResult {
+    let sid = c.ptr(0)?;
+    if sid == 0 || c.p.heaps.free(c.p.process_heap, sid).is_ok() {
+        Flow::ret(0)
+    } else {
+        Flow::ret(sid)
+    }
+}
+
+fn valid(c: &mut Ctx) -> Result<bool, ApiErr> {
+    let sid = c.ptr(0)?;
+    let check = || -> Result<bool, MemFault> {
+        if sid == 0 || c.mem().u8(sid)? & 0x0f != 1 {
+            return Ok(false);
+        }
+        let count = u64::from(c.mem().u8(sid.wrapping_add(1))?);
+        if count > 15 {
+            return Ok(false);
+        }
+        if count != 0 {
+            c.mem().u32(sid.wrapping_add(4 + 4 * count))?;
+        }
+        Ok(true)
+    };
+    match check() {
+        Ok(result) => Ok(result),
+        Err(fault) => {
+            c.p.vm.take_guard(fault.addr);
+            Ok(false)
+        }
+    }
+}
+
+fn rtl_valid(c: &mut Ctx) -> ApiResult {
+    Flow::bool(valid(c)?)
+}
+
+fn win32_valid(c: &mut Ctx) -> ApiResult {
+    if valid(c)? {
+        Flow::bool(true)
+    } else {
+        c.fail(ERROR_INVALID_SID, 0)
+    }
+}
 
 fn create_well_known(c: &mut Ctx) -> ApiResult {
     let (kind, domain, output, size) = (c.u32(0)?, c.ptr(1)?, c.ptr(2)?, c.ptr(3)?);

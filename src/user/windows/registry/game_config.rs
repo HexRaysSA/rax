@@ -52,6 +52,7 @@ impl Registry {
             || strip_component(path, r"Software\Microsoft\GameCore")
                 .and_then(|relative| self.gameos_launch_subkey(relative))
                 .is_some()
+            || self.is_gameos_network_subkey(path)
     }
 
     pub(crate) fn mount_gameos_launch_info(&mut self) -> io::Result<()> {
@@ -118,7 +119,7 @@ impl Registry {
     }
 }
 
-fn reg_sz(name: &str, text: &str) -> Value {
+pub(super) fn reg_sz(name: &str, text: &str) -> Value {
     Value {
         name: name.encode_utf16().collect(),
         kind: 1, // REG_SZ
@@ -185,7 +186,7 @@ fn publisher_id(publisher: &str) -> String {
         .collect()
 }
 
-fn strip_component<'a>(path: &'a [u16], prefix: &str) -> Option<&'a [u16]> {
+pub(super) fn strip_component<'a>(path: &'a [u16], prefix: &str) -> Option<&'a [u16]> {
     let head = path.get(..prefix.len())?;
     if !head
         .iter()
@@ -432,7 +433,7 @@ impl<'a> Hive<'a> {
     }
 }
 
-fn portable_case_table() -> Arc<[u16]> {
+pub(super) fn portable_case_table() -> Arc<[u16]> {
     // Use invariant one-unit uppercase mappings, preserving unpaired UTF-16 units.
     static TABLE: OnceLock<Arc<[u16]>> = OnceLock::new();
     TABLE

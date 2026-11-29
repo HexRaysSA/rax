@@ -366,6 +366,8 @@ pub struct Proc {
     /// Mutable native error-mode flags; shared by all threads in this process.
     pub(crate) error_mode: error_mode::State,
     pub(crate) gameos_com_security_initialized: bool,
+    pub(crate) gameos_xvc_input_events: [Option<super::objects::ObjId>; 32],
+    pub(crate) app_notifications: super::dll::AppNotifications,
     /// ProcessRaiseUMExceptionOnInvalidHandleClose information flag.
     pub(crate) raise_um_exception_on_invalid_handle_close: bool,
     /// Public priority-boost setting for the guest process.

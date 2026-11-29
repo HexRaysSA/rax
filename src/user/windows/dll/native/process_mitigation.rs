@@ -11,6 +11,15 @@ const DYNAMIC_CODE_POLICY: u32 = 2;
 const EXTENSION_POINT_DISABLE_POLICY: u32 = 6;
 const SYSTEM_CALL_FILTER_POLICY: u32 = 11;
 
+pub(super) fn flags(policy: u32) -> Option<u32> {
+    // Guest creation selects the defaults for dynamic code, legacy
+    // extension points, and the native service table.
+    match policy {
+        DYNAMIC_CODE_POLICY | EXTENSION_POINT_DISABLE_POLICY | SYSTEM_CALL_FILTER_POLICY => Some(0),
+        _ => None,
+    }
+}
+
 pub(super) fn query(c: &mut Ctx, process: u64, output: u64, length: u32) -> ApiResult {
     // The common process-query path already checked alignment and probed the
     // optional ReturnLength. This class never writes ReturnLength, on either
@@ -40,19 +49,13 @@ pub(super) fn query(c: &mut Ctx, process: u64, output: u64, length: u32) -> ApiR
             return Err(c.unsupported("mitigation policy for an unmodeled peer process"));
         }
     }
-    if !matches!(
-        policy,
-        DYNAMIC_CODE_POLICY | EXTENSION_POINT_DISABLE_POLICY | SYSTEM_CALL_FILTER_POLICY
-    ) {
+    let Some(value) = flags(policy) else {
         return Err(c.unsupported(format!("ProcessMitigationPolicy selector {policy}")));
-    }
-    // Guest creation selects the default policies for dynamic code, legacy
-    // extension points, and the native service table. These queries read the
-    // guest defaults without changing policy or admitting a host extension.
+    };
     let flags = output.checked_add(4).ok_or(MemFault {
         addr: output,
         write: true,
     })?;
-    c.mem().w32(flags, 0)?;
+    c.mem().w32(flags, value)?;
     Flow::ret(0)
 }

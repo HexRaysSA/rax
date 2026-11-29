@@ -14,6 +14,18 @@ pub(super) static ERROR_MODE_EXPORTS: &[Export] = &[
     Export::func("SetErrorMode", Stdcall, &[I32], error_mode::set),
 ];
 
+pub(super) static FAIL_FAST_EXPORTS: &[Export] = &[Export::func(
+    "RaiseFailFastException",
+    Stdcall,
+    &[Ptr, Ptr, I32],
+    raise_fail_fast_exception,
+)];
+
+pub(super) static FAIL_FAST_FORWARDS: &[Export] = &[Export::forward(
+    "RaiseFailFastException",
+    "KERNELBASE.RaiseFailFastException",
+)];
+
 pub(super) static PROCESS_WRITE_BARRIER_EXPORTS: &[Export] = &[Export::func(
     "FlushProcessWriteBuffers",
     Stdcall,
@@ -307,25 +319,38 @@ pub(super) static NTDLL_HEAP_EXPORTS: &[Export] = &[
 
 pub(super) static LOCAL_MEMORY_EXPORTS: &[Export] = &[
     Export::func("LocalAlloc", Stdcall, &[I32, Ptr], local_alloc),
-    Export::func("LocalFree", Stdcall, &[Ptr], local_free),
+    Export::func("LocalFree", Stdcall, &[Ptr], fixed_memory_free),
+];
+
+pub(super) static GLOBAL_MEMORY_EXPORTS: &[Export] = &[
+    Export::func("GlobalAlloc", Stdcall, &[I32, Ptr], global_alloc),
+    Export::func("GlobalFree", Stdcall, &[Ptr], fixed_memory_free),
 ];
 
 fn local_alloc(c: &mut Ctx) -> ApiResult {
-    const LMEM_MOVEABLE: u32 = 0x2;
-    const LMEM_ZEROINIT: u32 = 0x40;
-    const LEGACY_IGNORED: u32 = 0x0f30;
     let (flags, size) = (c.u32(0)?, c.ptr(1)?);
-    if flags & !(LMEM_MOVEABLE | LMEM_ZEROINIT | LEGACY_IGNORED) != 0 {
+    fixed_memory_alloc(c, flags, size, 0x0f72)
+}
+
+fn global_alloc(c: &mut Ctx) -> ApiResult {
+    let (flags, size) = (c.u32(0)?, c.ptr(1)?);
+    fixed_memory_alloc(c, flags, size.max(1), 0x7f72)
+}
+
+fn fixed_memory_alloc(c: &mut Ctx, flags: u32, size: u64, valid_flags: u32) -> ApiResult {
+    const MOVEABLE: u32 = 0x2;
+    const ZEROINIT: u32 = 0x40;
+    if flags & !valid_flags != 0 {
         return c.fail(ERROR_INVALID_PARAMETER, 0);
     }
-    if flags & LMEM_MOVEABLE != 0 {
-        return Err(c.unsupported("LocalAlloc movable handles"));
+    if flags & MOVEABLE != 0 {
+        return Err(c.unsupported(format!("{} movable handles", c.api.name)));
     }
     let heap = c.p.process_heap;
     match c
         .p
         .heaps
-        .alloc_checked(&mut c.p.vm, heap, size, flags & LMEM_ZEROINIT != 0)
+        .alloc_checked(&mut c.p.vm, heap, size, flags & ZEROINIT != 0)
     {
         Ok(address) => Flow::ret(address),
         Err(HeapError::MemoryFault(fault)) => Err(fault.into()),
@@ -333,7 +358,7 @@ fn local_alloc(c: &mut Ctx) -> ApiResult {
     }
 }
 
-fn local_free(c: &mut Ctx) -> ApiResult {
+fn fixed_memory_free(c: &mut Ctx) -> ApiResult {
     let address = c.ptr(0)?;
     if address == 0 || c.p.heaps.free(c.p.process_heap, address).is_ok() {
         return Flow::ret(0);
@@ -698,6 +723,27 @@ fn raise_exception(c: &mut Ctx) -> ApiResult {
     let mut record = super::super::context::ExceptionRecord::new(code, c.entry_pc + 8, values);
     record.flags = flags & 1;
     Ok(Flow::Raise(record))
+}
+fn raise_fail_fast_exception(c: &mut Ctx) -> ApiResult {
+    use super::super::context::EXCEPTION_NONCONTINUABLE;
+    use super::super::nt::status::STATUS_FAIL_FAST_EXCEPTION;
+
+    let (record, flags) = (c.ptr(0)?, c.u32(2)?);
+    let code = if record == 0 {
+        STATUS_FAIL_FAST_EXCEPTION
+    } else {
+        let code = c.mem().u32(record)?;
+        let flags_field = record + 4;
+        let exception_flags = c.mem().u32(flags_field)? | EXCEPTION_NONCONTINUABLE;
+        c.mem().w32(flags_field, exception_flags)?;
+        if flags & 1 != 0 {
+            c.write_ptr(record + 8 + c.psize(), c.ret_addr)?;
+        }
+        code
+    };
+    // The portable process terminates directly with the exception code.
+    // The context and reporting flags apply to an external crash reporter.
+    Ok(Flow::TerminateProcess(code))
 }
 fn set_filter(c: &mut Ctx) -> ApiResult {
     let handler = c.ptr(0)?;
@@ -1350,11 +1396,11 @@ mod tests {
         c.api = free;
         c.t.cpu.set_gpr(1, address);
         assert!(matches!(
-            local_free(&mut c).unwrap(),
+            fixed_memory_free(&mut c).unwrap(),
             Flow::Ret(Value::Int(0))
         ));
         assert!(
-            matches!(local_free(&mut c).unwrap(), Flow::Ret(Value::Int(value)) if value == address)
+            matches!(fixed_memory_free(&mut c).unwrap(), Flow::Ret(Value::Int(value)) if value == address)
         );
         assert_eq!(c.last_error().unwrap(), ERROR_INVALID_HANDLE);
     }
