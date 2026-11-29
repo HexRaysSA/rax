@@ -39,6 +39,21 @@ RTL owns their initialization. Host HLE heap/module allocations remain private
 mapping and parameter bookkeeping. Built-in DLL mode retains its synthetic
 startup. This entry change does not establish complete native application startup.
 
+Installed `SetThreadStackGuarantee` can commit several adjacent
+`PAGE_READWRITE | PAGE_GUARD` pages below the usable stack. When the
+current stack's top guard is accessed, RAX extends the guard region into the
+next reserved page below it and publishes the consumed page as
+`TEB.NtTib.StackLimit`. The guard region keeps its width during growth, and the
+bottom page of the stack allocation remains reserved. The lookup visits state
+run boundaries and uses constant auxiliary storage.
+
+On Windows 10.0.29708, ARM64, x64 and WoW64 x86 controls requested a
+16,384-byte guarantee. Each observed five 4,096-byte guard pages and retained
+all five after ordinary stack growth. The controls exercise public
+`SetThreadStackGuarantee` and inspect the result through `VirtualQuery`.
+See Microsoft's [Thread Stack Size](https://learn.microsoft.com/en-us/windows/win32/procthread/thread-stack-size)
+and [Creating Guard Pages](https://learn.microsoft.com/en-us/windows/win32/memory/creating-guard-pages).
+
 The selector obtains the Windows and system directories through wide Win32
 APIs, and obtains the actual version through `RtlGetVersion`. Canonical host
 paths remain distinct from guest paths: the `\\?\` prefix added by Windows

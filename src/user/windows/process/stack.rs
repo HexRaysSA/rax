@@ -1,9 +1,10 @@
 //! Checked growth of the selected stack's guard frontier.
 //!
-//! Growth commits one lower guard page, publishes the newly usable old guard
-//! as StackLimit, and retries the original access. At exhaustion the consumed
-//! guard is published as an emergency frontier for exception dispatch, without
-//! consuming the reserved bottom page. Non-stack guards retain one-shot behavior.
+//! Growth extends the contiguous guard region at its lower end, publishes the
+//! newly usable old guard as StackLimit, and retries the original access.
+//! At exhaustion the consumed guard is published as an emergency frontier
+//! for exception dispatch without consuming the reserved bottom page.
+//! Non-stack guards retain one-shot behavior.
 
 use super::{Proc, Thread};
 use crate::error::MemoryAccessKind;
@@ -11,10 +12,12 @@ use crate::user::mm::PAGE_SIZE;
 use crate::user::windows::context::ExceptionRecord;
 use crate::user::windows::hle::ApiErr;
 use crate::user::windows::layout::offsets;
-use crate::user::windows::memory::{Mem, MemFault, mem, prot};
+use crate::user::windows::memory::{Mem, MemFault, prot};
 use crate::user::windows::nt::status::STATUS_STACK_OVERFLOW;
 
 pub(crate) mod allocation;
+
+const STACK_GUARD_PROTECTION: u32 = prot::READWRITE | prot::GUARD;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StackFault {
@@ -65,18 +68,31 @@ pub(crate) fn grow(p: &mut Proc, t: &mut Thread, address: u64) -> Result<Growth,
             addr: fault.address,
             write: true,
         })?;
-    let next = old_guard.checked_sub(PAGE_SIZE).filter(|&new_guard| {
-        t.stack_alloc
-            .checked_add(PAGE_SIZE)
-            .is_some_and(|bottom| new_guard >= bottom)
-            && p.vm
-                .query(new_guard)
-                .is_some_and(|r| r.allocation_base == t.stack_alloc && r.state == mem::RESERVE)
-    });
+    let next = p
+        .vm
+        .allocation(old_guard)
+        .filter(|allocation| allocation.base == t.stack_alloc)
+        .and_then(|allocation| {
+            // Installed SetThreadStackGuarantee can commit multiple guard
+            // pages below StackLimit. Extend their run by one page.
+            let page_index = (old_guard - allocation.base) / PAGE_SIZE;
+            let first_guard = allocation
+                .pages
+                .range(..page_index)
+                .rev()
+                .take_while(|(_, state)| state.committed && state.protect == STACK_GUARD_PROTECTION)
+                .last()
+                .map_or(page_index, |(&index, _)| index);
+            let next_index = first_guard.checked_sub(1).filter(|&index| index != 0)?;
+            let address = allocation.base + next_index * PAGE_SIZE;
+            p.vm.page_state(address)
+                .filter(|state| !state.committed)
+                .map(|_| address)
+        });
     let growth = match next {
         Some(new_guard)
             if p.vm
-                .commit(new_guard, PAGE_SIZE, prot::READWRITE | prot::GUARD)
+                .commit(new_guard, PAGE_SIZE, STACK_GUARD_PROTECTION)
                 .is_ok() =>
         {
             Growth::Grown

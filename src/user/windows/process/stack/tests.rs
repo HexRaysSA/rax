@@ -1,6 +1,6 @@
 use super::*;
 use crate::user::windows::arch::WinArch;
-use crate::user::windows::memory::AllocKind;
+use crate::user::windows::memory::{AllocKind, mem};
 use crate::user::windows::process::{WindowsConfig, WindowsProcess};
 
 fn process(arch: WinArch) -> WindowsProcess {
@@ -124,6 +124,46 @@ fn checked_personality_stack_preparation_grows_before_writes_all_abis() {
                 .write(address, &vec![0xA5; (4 * PAGE_SIZE) as usize])
                 .is_ok()
         );
+    }
+}
+
+#[test]
+fn stack_growth_preserves_the_installed_stack_guarantee_all_abis() {
+    for arch in WinArch::ALL {
+        let mut process = process(arch);
+        let p = process.state_mut();
+        let tid = *p.threads.keys().next().unwrap();
+        let mut t = p.threads.remove(&tid).unwrap();
+        stack(p, &mut t);
+        let guard_protect = prot::READWRITE | prot::GUARD;
+        let guarantee_pages = 5;
+        let guard_start = t.stack_limit - guarantee_pages * PAGE_SIZE;
+        p.vm.commit(guard_start, guarantee_pages * PAGE_SIZE, guard_protect)
+            .unwrap();
+
+        let original_limit = t.stack_limit;
+        let target = original_limit - 3 * PAGE_SIZE;
+        prepare(p, &mut t, target, PAGE_SIZE).unwrap();
+        assert_eq!(t.stack_limit, target);
+        let region = p.vm.query(target - guarantee_pages * PAGE_SIZE).unwrap();
+        assert_eq!(region.protect, guard_protect);
+        assert_eq!(region.size, guarantee_pages * PAGE_SIZE);
+        let writable = p.vm.query(target).unwrap();
+        assert_eq!(writable.protect, prot::READWRITE);
+        assert_eq!(writable.size, 4 * PAGE_SIZE);
+
+        let last_guard = t.stack_alloc + PAGE_SIZE;
+        let last_limit = last_guard + guarantee_pages * PAGE_SIZE;
+        prepare(p, &mut t, last_limit, PAGE_SIZE).unwrap();
+        let region = p.vm.query(last_guard).unwrap();
+        assert_eq!(region.protect, guard_protect);
+        assert_eq!(region.size, guarantee_pages * PAGE_SIZE);
+        let guard = last_limit - PAGE_SIZE;
+        assert_eq!(
+            prepare(p, &mut t, guard, PAGE_SIZE),
+            Err(StackFault::Overflow(guard))
+        );
+        assert_eq!(p.vm.query(t.stack_alloc).unwrap().state, mem::RESERVE);
     }
 }
 
