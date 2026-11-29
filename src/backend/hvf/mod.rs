@@ -1322,7 +1322,7 @@ impl run_loop::ExitHandler for HvfCore {
         let fp_encoding = match &plan.action {
             mmio::Action::MxcsrRead { vex } | mmio::Action::MxcsrWrite { vex } => Some(*vex),
             mmio::Action::F16cRead(_) | mmio::Action::F16cWrite(_) => Some(true),
-            mmio::Action::PackedI32(target) => Some(target.encoding().needs_avx()),
+            mmio::Action::PackedConvert(target) => Some(target.encoding().needs_avx()),
             _ => None,
         };
         let osxmmexcpt = if let Some(vex) = fp_encoding {
@@ -1467,11 +1467,11 @@ impl run_loop::ExitHandler for HvfCore {
                     plan.length,
                 )
             }
-            mmio::Action::PackedI32(target) => {
+            mmio::Action::PackedConvert(target) => {
                 let layout = &self.native_profile()?.xsave;
                 let image = intel_fp::read(self.vcpu_id, layout)?;
                 self.mmio_input
-                    .begin_packed_i32(mmio::packed_i32::Input {
+                    .begin_packed_convert(mmio::packed_convert::Input {
                         target,
                         length: plan.length,
                         mxcsr: layout.read_mxcsr(&image)?,

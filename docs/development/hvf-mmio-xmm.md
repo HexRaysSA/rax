@@ -2709,3 +2709,33 @@ and both build scripts matched the pinned source and run. The observation
 stream SHA-256 is
 `68b0f72d5c3e8b170f1948fe960d6be9c2c3592d60c3b1a313a7e5e1c751186e`.
 EVEX and bare-metal Intel qualification remain open.
+
+### Packed binary32 and binary64 precision conversions
+
+`CVTPS2PD` and `CVTPD2PS` device reads use the packed SIMD input
+continuation. The encoding determines the device read width independently
+of the destination register width.
+
+| Instruction | Encoding | Read | Destination | Upper YMM |
+| --- | --- | --- | --- | --- |
+| `CVTPS2PD` | SSE2 | 8 B | Two binary64 values in XMM | Preserved |
+| `VCVTPS2PD` | VEX.128 | 8 B | Two binary64 values in XMM | Zeroed |
+| `VCVTPS2PD` | VEX.256 | 16 B | Four binary64 values in YMM | Two converted values |
+| `CVTPD2PS` | SSE2 | 16 B, 16 B alignment | Two binary32 values in XMM, high 8 B zeroed | Preserved |
+| `VCVTPD2PS` | VEX.128 | 16 B | Two binary32 values in XMM, high 8 B zeroed | Zeroed |
+| `VCVTPD2PS` | VEX.256 | 32 B | Four binary32 values in XMM | Zeroed |
+
+Completion uses the SMIR precision conversion's integer rounding for each
+source lane. MXCSR controls rounding, denormal inputs, flush-to-zero and
+exception masks. An unmasked operand exception suppresses the pack's
+result exceptions. `CR4.OSXMMEXCPT` selects `#XM` or `#UD` for an unmasked
+SIMD exception, and fault completion preserves the destination and fault
+RIP. The conversion takes O(n) time for n source lanes and uses a fixed
+32 B result buffer. [Intel SDM Vol. 1 §§11.5.2–3 and Tables D-11, D-12,
+D-16 and D-17, and Vol. 2A CVTPS2PD and CVTPD2PS](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+
+| Assumption | Impact | Falsification probe |
+| --- | --- | --- |
+| Source width and destination width follow the encoding independently. | High | Compare all six forms against Intel guest RAM with an unaligned binary32 source, a misaligned SSE2 binary64 source, and upper-YMM sentinels. |
+| MXCSR status is reproducible after a device read. | High | Compare signed ties, signaling NaNs, denormal input, exact and inexact exponent exceptions, and mixed fault priority against Intel guest RAM. |
+| The existing checkpoint record can retain the new boundary. | High | Restore all six forms into a new native owner before returning the device bytes, and decode historical integer-conversion records. |

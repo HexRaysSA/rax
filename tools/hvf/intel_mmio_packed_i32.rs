@@ -130,7 +130,7 @@ fn observe(
 fn record(
     file: &mut std::fs::File,
     case: usize,
-    form: &str,
+    (name, form): (&str, &str),
     truncate: bool,
     profile: Profile,
     cold: bool,
@@ -139,11 +139,12 @@ fn record(
     writeln!(
         file,
         concat!(
-            "{{\"case\":{},\"name\":\"packed-i32\",\"form\":\"{}\",\"truncate\":{},",
+            "{{\"case\":{},\"name\":\"{}\",\"form\":\"{}\",\"truncate\":{},",
             "\"controls\":{},\"fault_vector\":{},\"cold\":{},\"mxcsr\":{},",
             "\"xmm\":{:?},\"ymm_high\":{:?},\"fault_rip\":{},\"passed\":true}}"
         ),
         case,
+        name,
         form,
         truncate,
         profile.controls,
@@ -157,7 +158,24 @@ fn record(
     .unwrap();
 }
 
-pub(super) fn run(output: &Path, double: bool) {
+pub(super) fn run_profile() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    let argument = args.next();
+    let Some(profile @ ("--packed-i32" | "--packed-double-i32" | "--packed-precision")) =
+        argument.as_ref().and_then(|arg| arg.to_str())
+    else {
+        return false;
+    };
+    let output = std::path::PathBuf::from(args.next().expect("observations path"));
+    if profile == "--packed-precision" {
+        run_precision(&output);
+    } else {
+        run(&output, profile == "--packed-double-i32");
+    }
+    true
+}
+
+fn run(output: &Path, double: bool) {
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -288,7 +306,15 @@ pub(super) fn run(output: &Path, double: bool) {
                         actual, reference,
                         "{form} {truncate} {controls:#06x} {cold}"
                     );
-                    record(&mut file, case, form, truncate, profile, cold, &actual);
+                    record(
+                        &mut file,
+                        case,
+                        ("packed-i32", form),
+                        truncate,
+                        profile,
+                        cold,
+                        &actual,
+                    );
                     case += 1;
                 }
             }
@@ -302,9 +328,134 @@ pub(super) fn run(output: &Path, double: bool) {
         let ram = observe(&code, &bytes, 16, 3, profile, false, false);
         let device = observe(&code, &bytes, 16, 3, profile, true, false);
         assert_eq!(device, ram, "legacy unaligned {truncate}");
-        record(&mut file, case, "legacy", truncate, profile, false, &device);
+        record(
+            &mut file,
+            case,
+            ("packed-i32", "legacy"),
+            truncate,
+            profile,
+            false,
+            &device,
+        );
         case += 1;
     }
     assert_eq!(case, if double { 134 } else { 86 });
+    println!("{{\"cases\":{case},\"failed\":0,\"guest_execution_performed\":true}}");
+}
+
+fn run_precision(output: &Path) {
+    const DEFAULT: u32 = 0x1f80;
+    const WIDEN: [u64; 4] = [0x7f81_2345, 0x8000_0001, 0x8000_0000, 0x7f80_0000];
+    const TIES: [u64; 4] = [
+        0x3ff0_0000_1000_0000,
+        0xbff0_0000_1000_0000,
+        0x8000_0000_0000_0000,
+        0xfff0_abcd_e000_0000,
+    ];
+    const SMALLEST_F32_SUBNORMAL: u64 = 0x36a0_0000_0000_0000;
+    const POWER_OF_TWO_OVERFLOW: u64 = 0x47f0_0000_0000_0000;
+    const PRIORITY: [u64; 4] = [
+        0x7ff0_0000_0000_0001,
+        1,
+        POWER_OF_TWO_OVERFLOW,
+        SMALLEST_F32_SUBNORMAL - 1,
+    ];
+    let widening: [(&str, u8, u64, &[u8]); 3] = [
+        ("legacy-widen", 8, 3, &[0x0f, 0x5a, 0x07]),
+        ("vex128-widen", 8, 3, &[0xc5, 0xf8, 0x5a, 0x07]),
+        ("vex256-widen", 16, 3, &[0xc5, 0xfc, 0x5a, 0x07]),
+    ];
+    let narrowing: [(&str, u8, u64, &[u8]); 3] = [
+        ("legacy-narrow", 16, 0, &[0x66, 0x0f, 0x5a, 0x07]),
+        ("vex128-narrow", 16, 3, &[0xc5, 0xf9, 0x5a, 0x07]),
+        ("vex256-narrow", 32, 3, &[0xc5, 0xfd, 0x5a, 0x07]),
+    ];
+    let wide_cases = [
+        (WIDEN, DEFAULT, 0),
+        (WIDEN, DEFAULT | (1 << 6), 0),
+        (WIDEN, DEFAULT & !((1 << 7) | (1 << 8)), 19),
+        (WIDEN, DEFAULT & !(1 << 8), 19),
+        (WIDEN, DEFAULT & !(1 << 7), 6),
+    ];
+    let narrow_cases = [
+        (TIES, DEFAULT, 0),
+        (TIES, DEFAULT | (1 << 13), 0),
+        (TIES, DEFAULT | (2 << 13), 0),
+        (TIES, DEFAULT | (3 << 13), 0),
+        ([SMALLEST_F32_SUBNORMAL, 0, 0, 0], DEFAULT | (1 << 15), 0),
+        ([SMALLEST_F32_SUBNORMAL, 0, 0, 0], DEFAULT & !(1 << 11), 19),
+        (
+            [SMALLEST_F32_SUBNORMAL - 1, 0, 0, 0],
+            DEFAULT & !(1 << 11),
+            19,
+        ),
+        ([POWER_OF_TWO_OVERFLOW, 0, 0, 0], DEFAULT & !(1 << 10), 19),
+        (
+            [POWER_OF_TWO_OVERFLOW + 1, 0, 0, 0],
+            DEFAULT & !(1 << 10),
+            19,
+        ),
+        (PRIORITY, DEFAULT & !((1 << 7) | (1 << 8)), 19),
+        (PRIORITY, DEFAULT | (1 << 6), 0),
+        (TIES, DEFAULT & !(1 << 12), 19),
+    ];
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(output)
+        .unwrap();
+    let mut case = 0;
+    for (forms, cases, lane_bytes) in [
+        (widening, wide_cases.as_slice(), 4),
+        (narrowing, narrow_cases.as_slice(), 8),
+    ] {
+        for (form, size, offset, code) in forms {
+            for &(lanes, controls, fault) in cases {
+                let data: Vec<u8> = lanes
+                    .into_iter()
+                    .flat_map(|lane| lane.to_le_bytes().into_iter().take(lane_bytes))
+                    .collect();
+                let profile = Profile { controls, fault };
+                let native = observe(code, &data, size, offset, profile, false, false);
+                for cold in [false, true] {
+                    let actual = observe(code, &data, size, offset, profile, true, cold);
+                    assert_eq!(
+                        actual, native,
+                        "{form} {controls:#06x} {fault} {cold} {lanes:016x?}"
+                    );
+                    record(
+                        &mut file,
+                        case,
+                        ("packed-precision", form),
+                        false,
+                        profile,
+                        cold,
+                        &actual,
+                    );
+                    case += 1;
+                }
+            }
+        }
+    }
+    let (form, size, _, code) = narrowing[0];
+    let profile = Profile {
+        controls: DEFAULT,
+        fault: 13,
+    };
+    let data = [0; 16];
+    let native = observe(code, &data, size, 3, profile, false, false);
+    let actual = observe(code, &data, size, 3, profile, true, false);
+    assert_eq!(actual, native);
+    record(
+        &mut file,
+        case,
+        ("packed-precision", form),
+        false,
+        profile,
+        false,
+        &actual,
+    );
+    case += 1;
+    assert_eq!(case, 103);
     println!("{{\"cases\":{case},\"failed\":0,\"guest_execution_performed\":true}}");
 }

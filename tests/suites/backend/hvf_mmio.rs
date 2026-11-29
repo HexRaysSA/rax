@@ -1,5 +1,5 @@
 //! Actual metadata decoder plus device-effect-free native MMIO planning.
-use rax::{devices, isa};
+use rax::{devices, isa, smir};
 #[allow(dead_code)]
 #[path = "../../../src/isa/x86_64/execute/crypto/aes.rs"]
 mod aes;
@@ -970,7 +970,7 @@ fn compare_guest_records(cases: &[u8], raw: &[u8]) -> (usize, usize) {
             | Action::XmmElementWrite { .. }
             | Action::F16cRead(_)
             | Action::F16cWrite(_)
-            | Action::PackedI32(_)
+            | Action::PackedConvert(_)
             | Action::VectorLogic { .. }
             | Action::VectorMaskBlend { .. }
             | Action::VectorBitTest { .. }

@@ -1924,16 +1924,7 @@ fn main() {
         f16c::run(&output);
         return;
     }
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--packed-i32")) {
-        let output =
-            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
-        packed_i32::run(&output, false);
-        return;
-    }
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--packed-double-i32")) {
-        let output =
-            std::path::PathBuf::from(std::env::args_os().nth(2).expect("observations path"));
-        packed_i32::run(&output, true);
+    if packed_i32::run_profile() {
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--movbe")) {

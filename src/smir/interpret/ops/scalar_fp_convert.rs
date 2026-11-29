@@ -5,6 +5,35 @@ use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::types::{FpRoundMode, VReg, VecElementType};
 
 impl SmirInterpreter {
+    /// Evaluate a binary32/binary64 conversion lane using the supplied MXCSR.
+    /// The caller owns packed exception priority, guest state, and retirement.
+    #[doc(hidden)]
+    pub fn x86_fp32_fp64_conversion(bits: u64, widen: bool, mxcsr: u32) -> (u64, u32) {
+        let (from, to) = if widen {
+            (X86_SIMD_F32, X86_SIMD_F64)
+        } else {
+            (X86_SIMD_F64, X86_SIMD_F32)
+        };
+        let mode = match (mxcsr >> 13) & 3 {
+            0 => FpRoundMode::RoundNearest,
+            1 => FpRoundMode::RoundDown,
+            2 => FpRoundMode::RoundUp,
+            _ => FpRoundMode::RoundTowardZero,
+        };
+        let result = Self::x86_simd_fp_convert_precision(bits, from, to, mode, mxcsr, false);
+        let mut status = result.status;
+        if status & !(mxcsr >> 7) & 0x18 != 0 {
+            // SDM Vol. 1, Tables D-16 and D-17. For an unmasked exponent
+            // exception, precision refers to the unbounded-exponent result.
+            let significand = Self::x86_simd_fp_decode(bits, from).significand;
+            let significant_bits = 128 - significand.leading_zeros() - significand.trailing_zeros();
+            if significant_bits <= to.fraction_bits + 1 {
+                status &= !(1 << 5);
+            }
+        }
+        (result.bits, status)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_x86_fp_convert(
         &self,

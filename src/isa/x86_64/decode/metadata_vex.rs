@@ -315,6 +315,7 @@ pub(super) fn decode_xmm_transfer(
         (0 | 1, 0x10 | 0x11 | 0x28 | 0x29) => (opcode & 1 == 0, 16, true),
         (0 | 1, 0x12 | 0x13 | 0x16 | 0x17) => (opcode & 1 == 0, 8, true),
         (0 | 1, 0x2b) | (1, 0xe7) => (false, 16, true),
+        (0 | 1, 0x5a) => (true, 16, true), // Packed precision conversions, WIG.
         (1 | 2, 0x5b) => (true, 16, true), // Packed binary32 to signed dwords, WIG.
         (1 | 3, 0xe6) => (true, 16, true), // Packed binary64 to signed dwords, WIG.
         (2, 0x10 | 0x11) => (opcode == 0x10, 4, true),
@@ -352,6 +353,7 @@ pub(super) fn decode_xmm_transfer(
     }
     ctx.rex = (bits == 64).then_some(0x40 | extensions);
     let raw_rm = modrm_byte & 7;
+    let widen_precision = (map, opcode, pp) == (1, 0x5a, 0);
     // Uniform shifts always encode an XMM or m128 count, including VEX.256.
     let rm_size = if let Some((_, source_size, _)) = broadcast {
         source_size
@@ -363,6 +365,8 @@ pub(super) fn decode_xmm_transfer(
         source_size
     } else if uniform_shift.is_some() {
         16
+    } else if widen_precision {
+        size / 2
     } else {
         size
     };
@@ -380,20 +384,24 @@ pub(super) fn decode_xmm_transfer(
         ("xmm", 128)
     };
     if vector_rm && rm.kind == OperandKind::Register {
-        let (rm_bank, rm_width) =
-            if uniform_shift.is_some() || widening.is_some() || broadcast.is_some() {
-                ("xmm", 128)
-            } else {
-                (bank, register_width)
-            };
+        let (rm_bank, rm_width) = if uniform_shift.is_some()
+            || widening.is_some()
+            || broadcast.is_some()
+            || widen_precision
+        {
+            ("xmm", 128)
+        } else {
+            (bank, register_width)
+        };
         rm.width_bits = rm_width;
         rm.reg = format!("{rm_bank}{}", raw_rm | ctx.any_rex_b());
     }
-    let (destination_bank, destination_width) = if map == 1 && opcode == 0xe6 {
-        ("xmm", 128)
-    } else {
-        (bank, register_width)
-    };
+    let (destination_bank, destination_width) =
+        if map == 1 && matches!(opcode, 0x5a | 0xe6) && !widen_precision {
+            ("xmm", 128)
+        } else {
+            (bank, register_width)
+        };
     let vector = Operand {
         kind: OperandKind::Register,
         reg: format!("{destination_bank}{}", group | ctx.any_rex_r()),
@@ -454,6 +462,8 @@ pub(super) fn decode_xmm_transfer(
         (0x2b, 16 | 32, 0) => "vmovntps",
         (0x2b, 16 | 32, 1) => "vmovntpd",
         (0xe7, 16 | 32, 1) => "vmovntdq",
+        (0x5a, 16 | 32, 0) => "vcvtps2pd",
+        (0x5a, 16 | 32, 1) => "vcvtpd2ps",
         (0x5b, 16 | 32, 1) => "vcvtps2dq",
         (0x5b, 16 | 32, 2) => "vcvttps2dq",
         (0xe6, 16 | 32, 3) => "vcvtpd2dq",

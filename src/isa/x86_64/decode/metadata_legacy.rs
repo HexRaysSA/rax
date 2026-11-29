@@ -331,6 +331,7 @@ pub(super) fn decode_0f(
         | 0x28
         | 0x29
         | 0x2b
+        | 0x5a
         | 0x5b
         | 0x6e
         | 0x6f
@@ -353,6 +354,8 @@ pub(super) fn decode_0f(
                 (0x2b, _, None) | (0xe7, true, None) => (false, 16, true),
                 (0x10 | 0x11, false, Some(0xf3)) => (op == 0x10, 4, true),
                 (0x10 | 0x11, false, Some(0xf2)) => (op == 0x10, 8, true),
+                (0x5a, false, None) => (true, 8, true),
+                (0x5a, true, None) => (true, 16, true),
                 (0x5b | 0xe6, true, None)
                 | (0x5b, false, Some(0xf3))
                 | (0xe6, false, Some(0xf2)) => (true, 16, true),
@@ -414,6 +417,8 @@ pub(super) fn decode_0f(
                 (0x28 | 0x29, 16, true) => "movapd",
                 (0x2b, 16, false) => "movntps",
                 (0x2b, 16, true) => "movntpd",
+                (0x5a, 8, false) => "cvtps2pd",
+                (0x5a, 16, true) => "cvtpd2ps",
                 (0x5b, 16, true) => "cvtps2dq",
                 (0x5b, 16, false) => "cvttps2dq",
                 (0xe6, 16, false) => "cvtpd2dq",

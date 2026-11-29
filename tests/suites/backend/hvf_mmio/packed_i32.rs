@@ -40,6 +40,18 @@ const CVT_DOUBLE: &[(Encoding, u8, &[u8], &[u8])] = &[
     ),
 ];
 
+const WIDENING: &[(Encoding, u8, &[u8])] = &[
+    (Encoding::Legacy, 8, &[0x0f, 0x5a, 0x07]),
+    (Encoding::Vex128, 8, &[0xc5, 0xf8, 0x5a, 0x07]),
+    (Encoding::Vex256, 16, &[0xc5, 0xfc, 0x5a, 0x07]),
+];
+
+const NARROWING: &[(Encoding, u8, &[u8])] = &[
+    (Encoding::Legacy, 16, &[0x66, 0x0f, 0x5a, 0x07]),
+    (Encoding::Vex128, 16, &[0xc5, 0xf9, 0x5a, 0x07]),
+    (Encoding::Vex128, 32, &[0xc5, 0xfd, 0x5a, 0x07]),
+];
+
 #[test]
 fn planner_reads_the_packed_memory_operand() {
     for (bytes, size, offset) in [
@@ -65,6 +77,55 @@ fn planner_reads_the_packed_memory_operand() {
         exit.qualification ^= 3;
         assert!(prepare(&context, &mut ram, exit).is_err());
     }
+}
+
+#[test]
+fn precision_conversion_reads_the_encoded_memory_width() {
+    for (code, size, offset) in [
+        (&[0x0f, 0x5a, 0x07][..], 8, 1),
+        (&[0x66, 0x0f, 0x5a, 0x07], 16, 0),
+        (&[0xc5, 0xf8, 0x5a, 0x07], 8, 1),
+        (&[0xc5, 0xfc, 0x5a, 0x07], 16, 1),
+        (&[0xc5, 0xf9, 0x5a, 0x07], 16, 1),
+        (&[0xc5, 0xfd, 0x5a, 0x07], 32, 1),
+        (&[0xc4, 0xe1, 0xfc, 0x5a, 0x07], 16, 1), // VEX.W is ignored.
+        (&[0xc4, 0xe1, 0xfd, 0x5a, 0x07], 32, 1),
+    ] {
+        let (mut context, mut ram, mut exit) = fixture(code);
+        context.registers[7] += offset;
+        exit.linear += offset;
+        exit.physical += offset;
+        let plan = prepare(&context, &mut ram, exit)
+            .unwrap_or_else(|error| panic!("{code:02x?}: {error}"));
+        assert_eq!(plan.action.data_access(), (size, false));
+        assert_eq!(plan.length, code.len() as u64);
+    }
+}
+
+#[test]
+fn precision_conversion_rejects_reserved_or_non_mmio_encodings() {
+    for code in [
+        &[0x0f, 0x5a, 0xc7][..],
+        &[0xc5, 0xfd, 0x5a, 0xc7], // Register source.
+        &[0xc5, 0xf0, 0x5a, 0x07], // Reserved VEX.vvvv.
+        &[0xc5, 0xf5, 0x5a, 0x07],
+        &[0xf0, 0x0f, 0x5a, 0x07],             // LOCK.
+        &[0x66, 0xc5, 0xf8, 0x5a, 0x07],       // Mandatory prefix before VEX.
+        &[0x62, 0xf1, 0xfd, 0x09, 0x5a, 0x07], // Masked EVEX.
+        &[0x62, 0xf1, 0xfc, 0x08, 0x5a, 0x07], // EVEX with reserved W.
+    ] {
+        let (context, mut ram, exit) = fixture(code);
+        assert!(prepare(&context, &mut ram, exit).is_err(), "{code:02x?}");
+    }
+    let (mut context, mut ram, mut exit) = fixture(NARROWING[0].2);
+    context.registers[7] += 1;
+    exit.linear += 1;
+    exit.physical += 1;
+    assert!(
+        prepare(&context, &mut ram, exit)
+            .unwrap_err()
+            .contains("misaligned")
+    );
 }
 
 #[test]
@@ -99,13 +160,13 @@ fn original_packed_single_target_wire_encoding_is_preserved() {
     for &(encoding, cvt, truncate) in CVT {
         for (code, truncates) in [(cvt, false), (truncate, true)] {
             let (context, mut ram, exit) = fixture(code);
-            let Action::PackedI32(target) = prepare(&context, &mut ram, exit).unwrap().action
+            let Action::PackedConvert(target) = prepare(&context, &mut ram, exit).unwrap().action
             else {
                 panic!("wrong action")
             };
             let old = rax::codec::serialize(&(0u8, encoding, truncates)).unwrap();
             assert_eq!(rax::codec::serialize(&target).unwrap(), old);
-            let historical: mmio::packed_i32::Target =
+            let historical: mmio::packed_convert::Target =
                 rax::codec::deserialize_strict(&old).unwrap();
             assert_eq!(historical.memory_size(), encoding.size());
             assert_eq!(historical.encoding(), encoding);
@@ -174,12 +235,12 @@ const DEBUG_CAUSES: u64 = 0x1002;
 fn pending(code: &[u8], mxcsr: u32, osxmmexcpt: bool) -> mmio::InputState {
     let (context, mut ram, exit) = fixture(code);
     let plan = prepare(&context, &mut ram, exit).unwrap();
-    let Action::PackedI32(target) = plan.action else {
+    let Action::PackedConvert(target) = plan.action else {
         panic!("wrong action")
     };
     let mut state = mmio::InputState::default();
     state
-        .begin_packed_i32(mmio::packed_i32::Input {
+        .begin_packed_convert(mmio::packed_convert::Input {
             target,
             length: plan.length,
             mxcsr,
@@ -195,6 +256,123 @@ fn restore(input: &mmio::InputState) -> mmio::InputState {
     let decoded: mmio::InputState = rax::codec::deserialize_strict(&record).unwrap();
     decoded.validate_checkpoint().unwrap();
     decoded
+}
+
+#[test]
+fn resumed_widening_maps_sign_and_nan_payload_and_checks_daz() {
+    let data = [0x8000_0001u32, 0x7f81_2345, 0x8000_0000, 0x7f80_0000]
+        .map(u32::to_le_bytes)
+        .concat();
+    for &(encoding, size, code) in WIDENING {
+        for daz in [false, true] {
+            let controls = 0x1f84 | (u32::from(daz) << 6);
+            let mut state = restore(&pending(code, controls, true));
+            assert_eq!(state.descriptor(), Some((size, None)));
+            let mut host = Host::default();
+            state.complete(&mut host, &data[..usize::from(size)]);
+            state.ready().unwrap();
+            let (vector, csr) = host.update.unwrap();
+            let vector = vector.unwrap();
+            let mut output = [
+                if daz {
+                    1u64 << 63
+                } else {
+                    (-2.0f64.powi(-149)).to_bits()
+                },
+                0x7ff8_0000_0000_0000 | (0x1_2345 << 29),
+                1u64 << 63,
+                f64::INFINITY.to_bits(),
+            ];
+            output[usize::from(size) / 4..].fill(0);
+            assert_eq!(
+                vector.value.as_slice(),
+                output.map(u64::to_le_bytes).concat()
+            );
+            assert_eq!(vector.encoding, encoding);
+            assert_eq!(csr, controls | if daz { 1 } else { 3 });
+            assert_eq!(host.retired, Some(code.len() as u64));
+            assert_eq!(host.breakpoint_causes, DEBUG_CAUSES);
+        }
+    }
+}
+
+#[test]
+fn resumed_narrowing_rounds_ties_and_zeros_unused_xmm_lanes() {
+    let tie = 1.0f64 + 2.0f64.powi(-24);
+    let data = [
+        tie.to_bits(),
+        (-tie).to_bits(),
+        0xfff0_abcd_e000_0000,
+        1 << 63,
+    ]
+    .map(u64::to_le_bytes)
+    .concat();
+    for &(encoding, size, code) in NARROWING {
+        for (round, positive, negative) in [(0, 0, 0), (1, 0, 1), (2, 1, 0), (3, 0, 0)] {
+            let controls = 0x1f84 | (round << 13);
+            let mut state = restore(&pending(code, controls, true));
+            let mut host = Host::default();
+            state.complete(&mut host, &data[..usize::from(size)]);
+            state.ready().unwrap();
+            let (vector, csr) = host.update.unwrap();
+            let vector = vector.unwrap();
+            let mut output = [
+                0x3f80_0000u32 | positive,
+                0xbf80_0000 | negative,
+                0xffc0_0000 | ((0x0_abcd_e000_0000_u64 >> 29) as u32),
+                0x8000_0000,
+                0,
+                0,
+                0,
+                0,
+            ];
+            output[usize::from(size) / 8..].fill(0);
+            assert_eq!(
+                vector.value.as_slice(),
+                output.map(u32::to_le_bytes).concat()
+            );
+            assert_eq!(vector.encoding, encoding);
+            assert_eq!(csr, controls | if size == 32 { 0x21 } else { 0x20 });
+        }
+    }
+}
+
+#[test]
+fn narrowing_prioritizes_operand_faults_and_applies_range_exception_masks() {
+    let code = NARROWING[2].2;
+    let snan = 0x7ff0_0000_0000_0001;
+    let overflow = (2.0f64.powi(128)).to_bits();
+    let subnormal = (2.0f64.powi(-149)).to_bits();
+    for (controls, data, status, result) in [
+        (0x1f80, [subnormal, 0, 0, 0], 0, Some(1)),
+        (0x9f80, [subnormal, 0, 0, 0], 0x30, Some(0)),
+        (0x1780, [subnormal - 1, 0, 0, 0], 0x30, None),
+        (0x1780, [subnormal, 0, 0, 0], 0x10, None),
+        (0x1b80, [overflow, 0, 0, 0], 0x08, None),
+        (0x1b80, [overflow + 1, 0, 0, 0], 0x28, None),
+        (0x1e00, [snan, 1, overflow, subnormal - 1], 0x03, None),
+        (0x0f80, [snan, 0, overflow, subnormal - 1], 0x39, None),
+    ] {
+        let bytes = data.map(u64::to_le_bytes).concat();
+        for (osxmmexcpt, vector) in [(true, 19), (false, 6)] {
+            let mut state = restore(&pending(code, controls, osxmmexcpt));
+            let mut host = Host::default();
+            state.complete(&mut host, &bytes);
+            state.ready().unwrap();
+            let (write, csr) = host.update.unwrap();
+            assert_eq!(csr, controls | status);
+            if let Some(expected) = result {
+                let value = write.unwrap().value;
+                assert_eq!(u32::from_le_bytes(value[..4].try_into().unwrap()), expected);
+                assert_eq!(host.retired, Some(code.len() as u64));
+            } else {
+                assert!(write.is_none());
+                assert_eq!(host.fault, Some(vector));
+                assert_eq!(host.retired, None);
+                assert_eq!(host.breakpoint_causes, 0);
+            }
+        }
+    }
 }
 
 #[test]
@@ -339,7 +517,7 @@ fn unmasked_fault_stops_retirement_and_survives_terminal_completion_failure() {
             assert_eq!(host.retired, None);
             assert!(state.ready().unwrap_err().contains("entry slot"));
             let mut restored = restore(&state);
-            let (input, reply) = restored.captured_packed_i32().unwrap();
+            let (input, reply) = restored.captured_packed_convert().unwrap();
             assert_eq!(reply, Some(data.as_slice()));
             let cr4 = u64::from(osxmmexcpt) << 10;
             assert!(input.matches_cpu(64, controls, cr4, reply));

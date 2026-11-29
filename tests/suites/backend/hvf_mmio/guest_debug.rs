@@ -189,7 +189,7 @@ fn pending(action: Action) -> mmio::InputState {
         | Action::X87Word(_)
         | Action::F16cRead(_)
         | Action::F16cWrite(_)
-        | Action::PackedI32(_)
+        | Action::PackedConvert(_)
         | Action::MxcsrRead { .. }
         | Action::MxcsrWrite { .. }
         | Action::XmmWrite(_)

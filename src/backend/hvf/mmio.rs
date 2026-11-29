@@ -47,8 +47,8 @@ mod divide;
 use divide::DivideInput;
 #[path = "mmio/f16c.rs"]
 pub(crate) mod f16c;
-#[path = "mmio/packed_i32.rs"]
-pub(crate) mod packed_i32;
+#[path = "mmio/packed_convert.rs"]
+pub(crate) mod packed_convert;
 #[path = "mmio/string.rs"]
 mod string;
 pub(crate) use string::{Load as StringLoad, Progress as StringProgress};
@@ -329,7 +329,7 @@ pub(crate) enum Action {
     },
     F16cRead(f16c::Vector),
     F16cWrite(f16c::Store),
-    PackedI32(packed_i32::Target),
+    PackedConvert(packed_convert::Target),
     XmmRead {
         input: XmmTransfer,
         zero_upper: bool,
@@ -390,7 +390,7 @@ impl Action {
             Action::MxcsrWrite { .. } => (MXCSR_BYTES, true),
             Action::F16cRead(target) => (target.memory_size(), false),
             Action::F16cWrite(store) => (store.source.memory_size(), true),
-            Action::PackedI32(target) => (target.memory_size(), false),
+            Action::PackedConvert(target) => (target.memory_size(), false),
             Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
             Action::Rmw(input) => (input.size, true),
             Action::XmmRead { input, .. } => (input.size, false),
@@ -848,7 +848,7 @@ pub(crate) fn prepare<M: PhysicalMemory>(
     if let Some(plan) = f16c::prepare(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
-    if let Some(plan) = packed_i32::prepare(context, memory, record, &instruction, read)? {
+    if let Some(plan) = packed_convert::prepare(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
     if let Some(plan) = xmm_lane::prepare(context, memory, record, &instruction, read)? {
@@ -1217,7 +1217,8 @@ enum Pending {
         length: u64,
     },
     F16c(f16c::Input),
-    PackedI32(packed_i32::Input),
+    #[serde(rename = "PackedI32")]
+    PackedConvert(packed_convert::Input),
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct InputState {
@@ -1258,7 +1259,7 @@ impl InputState {
             Pending::Mxcsr(_) => (MXCSR_BYTES, None),
             Pending::X87Control { .. } => (X87_WORD_BYTES, None),
             Pending::F16c(input) => (input.target.memory_size(), None),
-            Pending::PackedI32(input) => (input.target.memory_size(), None),
+            Pending::PackedConvert(input) => (input.target.memory_size(), None),
         })
     }
     pub(crate) fn scalar_frontier_matches(
@@ -1343,7 +1344,7 @@ impl InputState {
             Some(Pending::Mxcsr(input)) => input.validate()?,
             Some(Pending::X87Control { length }) => Self::default().begin_x87_control(*length)?,
             Some(Pending::F16c(input)) => input.validate()?,
-            Some(Pending::PackedI32(input)) => input.validate()?,
+            Some(Pending::PackedConvert(input)) => input.validate()?,
             None => (),
         }
         if let Some(reply) = &self.reply {
@@ -1381,9 +1382,11 @@ impl InputState {
             _ => None,
         }
     }
-    pub(crate) fn captured_packed_i32(&self) -> Option<(&packed_i32::Input, Option<&[u8]>)> {
+    pub(crate) fn captured_packed_convert(
+        &self,
+    ) -> Option<(&packed_convert::Input, Option<&[u8]>)> {
         match self.pending.as_ref() {
-            Some(Pending::PackedI32(input)) => Some((input, self.reply.as_deref())),
+            Some(Pending::PackedConvert(input)) => Some((input, self.reply.as_deref())),
             _ => None,
         }
     }
@@ -1545,10 +1548,13 @@ impl InputState {
         Ok(())
     }
 
-    pub(crate) fn begin_packed_i32(&mut self, input: packed_i32::Input) -> Result<(), String> {
+    pub(crate) fn begin_packed_convert(
+        &mut self,
+        input: packed_convert::Input,
+    ) -> Result<(), String> {
         self.ready().map_err(str::to_owned)?;
         input.validate()?;
-        self.pending = Some(Pending::PackedI32(input));
+        self.pending = Some(Pending::PackedConvert(input));
         Ok(())
     }
 
@@ -1584,7 +1590,7 @@ impl InputState {
                 .map(|value| value.map_or(Effect::DivideError, Effect::Scalar)),
             Pending::Mxcsr(input) => input.effect(data),
             Pending::F16c(input) => input.effect(data),
-            Pending::PackedI32(input) => input.effect(data),
+            Pending::PackedConvert(input) => input.effect(data),
             Pending::X87Control { length } => data
                 .try_into()
                 .map(|bytes| Effect::X87Control {

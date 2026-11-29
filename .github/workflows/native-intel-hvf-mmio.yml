@@ -82,6 +82,7 @@ on:
           - f16c
           - packed-i32
           - packed-double-i32
+          - packed-precision
           - x87-control
           - entry-irq
           - irq-window

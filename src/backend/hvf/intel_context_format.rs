@@ -672,7 +672,7 @@ impl Context {
                 ));
             }
         }
-        if let Some((input, reply)) = self.mmio_input.captured_packed_i32() {
+        if let Some((input, reply)) = self.mmio_input.captured_packed_convert() {
             let current = self.profile.xsave.read_mxcsr(&self.fp)?;
             if !self.mmio_debug_complete
                 || !mmio::mxcsr_enabled(
@@ -685,7 +685,7 @@ impl Context {
                 || !input.matches_cpu(code, current, cr4, reply)
             {
                 return Err(invalid(
-                    "native packed i32 input differs from its saved CPU boundary",
+                    "native packed conversion input differs from its saved CPU boundary",
                 ));
             }
         }

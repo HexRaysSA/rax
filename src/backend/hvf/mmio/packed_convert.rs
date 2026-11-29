@@ -1,19 +1,20 @@
-//! SSE2 and AVX packed floating-point-to-signed-dword device reads.
+//! SSE2 and AVX packed floating-point conversions with a device source.
 
-use super::vector_logic::{Encoding, register};
+use super::vector_logic::{Encoding, read_element, register};
 use super::{
     Action, Context, Effect, ExitRecord, PhysicalMemory, Plan, SimdFpWrite, validate_memory,
 };
 use crate::isa::x86_64::instruction_metadata::{Flow, Instruction, OperandKind};
+use crate::smir::SmirInterpreter;
 use serde::{Deserialize, Serialize};
 
 const INVALID: u32 = 1;
+const DENORMAL: u32 = 1 << 1;
 const PRECISION: u32 = 1 << 5;
 const DAZ: u32 = 1 << 6;
-const INVALID_MASK: u32 = 1 << 7;
 const INDEFINITE: u32 = 0x8000_0000;
 
-// The first three discriminants match the original serialized Encoding field.
+// Append-only wire order. The first three discriminants also match the original Encoding field.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 enum Format {
     SingleLegacy,
@@ -22,21 +23,50 @@ enum Format {
     DoubleLegacy,
     DoubleVex128,
     DoubleVex256,
+    WidenLegacy,
+    WidenVex128,
+    WidenVex256,
+    NarrowLegacy,
+    NarrowVex128,
+    NarrowVex256,
 }
 
 impl Format {
     fn encoding(self) -> Encoding {
         match self {
-            Self::SingleLegacy | Self::DoubleLegacy => Encoding::Legacy,
-            Self::SingleVex256 => Encoding::Vex256,
-            Self::SingleVex128 | Self::DoubleVex128 | Self::DoubleVex256 => Encoding::Vex128,
+            Self::SingleLegacy | Self::DoubleLegacy | Self::WidenLegacy | Self::NarrowLegacy => {
+                Encoding::Legacy
+            }
+            Self::SingleVex256 | Self::WidenVex256 => Encoding::Vex256,
+            _ => Encoding::Vex128,
         }
     }
 
     fn lane_size(self) -> usize {
         match self {
-            Self::SingleLegacy | Self::SingleVex128 | Self::SingleVex256 => 4,
-            Self::DoubleLegacy | Self::DoubleVex128 | Self::DoubleVex256 => 8,
+            Self::SingleLegacy
+            | Self::SingleVex128
+            | Self::SingleVex256
+            | Self::WidenLegacy
+            | Self::WidenVex128
+            | Self::WidenVex256 => 4,
+            _ => 8,
+        }
+    }
+
+    fn precision(self) -> Option<bool> {
+        match self {
+            Self::WidenLegacy | Self::WidenVex128 | Self::WidenVex256 => Some(true),
+            Self::NarrowLegacy | Self::NarrowVex128 | Self::NarrowVex256 => Some(false),
+            _ => None,
+        }
+    }
+
+    fn memory_size(self) -> u8 {
+        match self {
+            Self::WidenLegacy | Self::WidenVex128 => 8,
+            Self::SingleVex256 | Self::DoubleVex256 | Self::NarrowVex256 => 32,
+            _ => 16,
         }
     }
 }
@@ -54,10 +84,7 @@ impl Target {
     }
 
     pub(crate) fn memory_size(self) -> u8 {
-        match self.format {
-            Format::SingleVex256 | Format::DoubleVex256 => 32,
-            _ => 16,
-        }
+        self.format.memory_size()
     }
 
     fn valid(self, code: u32) -> bool {
@@ -76,8 +103,18 @@ pub(crate) struct Input {
 
 impl Input {
     pub(super) fn validate(&self) -> Result<(), String> {
-        if !self.target.valid(64) || !(4..=15).contains(&self.length) || self.mxcsr & !0xffff != 0 {
-            return Err("invalid packed i32 MMIO input descriptor".into());
+        let format = self.target.format;
+        let min_len = if matches!(format, Format::WidenLegacy) {
+            3
+        } else {
+            4
+        };
+        if !self.target.valid(64)
+            || !(min_len..=15).contains(&self.length)
+            || (format.precision().is_some() && self.target.truncate)
+            || self.mxcsr & !0xffff != 0
+        {
+            return Err("invalid packed conversion MMIO input descriptor".into());
         }
         super::validate_data_breakpoints(self.data_causes)
     }
@@ -100,8 +137,37 @@ impl Input {
 
     fn convert(&self, data: &[u8]) -> Result<([u8; 32], u32), String> {
         if data.len() != usize::from(self.target.memory_size()) {
-            return Err("packed i32 MMIO reply has the wrong width".into());
+            return Err("packed conversion MMIO reply has the wrong width".into());
         }
+        let (value, mut status) = if let Some(widen) = self.target.format.precision() {
+            let mut value = [0; 32];
+            let mut status = 0;
+            let output_width = if widen { 8 } else { 4 };
+            for (source, dest) in data
+                .chunks_exact(self.target.format.lane_size())
+                .zip(value.chunks_exact_mut(output_width))
+            {
+                let (bits, flags) = SmirInterpreter::x86_fp32_fp64_conversion(
+                    read_element(source),
+                    widen,
+                    self.mxcsr,
+                );
+                dest.copy_from_slice(&bits.to_le_bytes()[..output_width]);
+                status |= flags;
+            }
+            (value, status)
+        } else {
+            self.convert_i32(data)
+        };
+        // An unmasked pre-computation exception stops the post-computation stage.
+        let pre = status & (INVALID | DENORMAL);
+        if pre & !(self.mxcsr >> 7) != 0 {
+            status = pre;
+        }
+        Ok((value, status))
+    }
+
+    fn convert_i32(&self, data: &[u8]) -> ([u8; 32], u32) {
         let round = if self.target.truncate {
             3
         } else {
@@ -133,11 +199,7 @@ impl Input {
             dword.copy_from_slice(&bits.to_le_bytes());
             status |= flags;
         }
-        // An unmasked pre-computation exception stops the precision stage for the pack.
-        if status & INVALID != 0 && self.mxcsr & INVALID_MASK == 0 {
-            status = INVALID;
-        }
-        Ok((value, status))
+        (value, status)
     }
 
     pub(super) fn effect(&self, data: &[u8]) -> Result<Effect, String> {
@@ -214,32 +276,33 @@ pub(super) fn prepare<M: PhysicalMemory>(
     instruction: &Instruction,
     read: bool,
 ) -> Result<Option<Plan>, String> {
-    let (double, vex, truncate) = match instruction.mnemonic.as_str() {
-        "cvtps2dq" => (false, false, false),
-        "cvttps2dq" => (false, false, true),
-        "vcvtps2dq" => (false, true, false),
-        "vcvttps2dq" => (false, true, true),
-        "cvtpd2dq" => (true, false, false),
-        "cvttpd2dq" => (true, false, true),
-        "vcvtpd2dq" => (true, true, false),
-        "vcvttpd2dq" => (true, true, true),
+    use Format::*;
+    let (formats, truncate): (&[Format], bool) = match instruction.mnemonic.as_str() {
+        "cvtps2dq" => (&[SingleLegacy], false),
+        "cvttps2dq" => (&[SingleLegacy], true),
+        "vcvtps2dq" => (&[SingleVex128, SingleVex256], false),
+        "vcvttps2dq" => (&[SingleVex128, SingleVex256], true),
+        "cvtpd2dq" => (&[DoubleLegacy], false),
+        "cvttpd2dq" => (&[DoubleLegacy], true),
+        "vcvtpd2dq" => (&[DoubleVex128, DoubleVex256], false),
+        "vcvttpd2dq" => (&[DoubleVex128, DoubleVex256], true),
+        "cvtps2pd" => (&[WidenLegacy], false),
+        "vcvtps2pd" => (&[WidenVex128, WidenVex256], false),
+        "cvtpd2ps" => (&[NarrowLegacy], false),
+        "vcvtpd2ps" => (&[NarrowVex128, NarrowVex256], false),
         _ => return Ok(None),
     };
     let [destination, source] = instruction.operands.as_slice() else {
-        return Err("wrong operands for packed i32 MMIO".into());
+        return Err("wrong operands for packed conversion MMIO".into());
     };
-    let format = match (double, vex, source.width_bits) {
-        (false, false, 128) => Format::SingleLegacy,
-        (false, true, 128) => Format::SingleVex128,
-        (false, true, 256) => Format::SingleVex256,
-        (true, false, 128) => Format::DoubleLegacy,
-        (true, true, 128) => Format::DoubleVex128,
-        (true, true, 256) => Format::DoubleVex256,
-        _ => return Err("invalid packed i32 source width".into()),
-    };
+    let format = formats
+        .iter()
+        .copied()
+        .find(|format| u32::from(format.memory_size()) * 8 == source.width_bits)
+        .ok_or("invalid packed conversion source width")?;
     let width = u32::from(format.encoding().size()) * 8;
     let index =
-        register(destination, width, false, true).ok_or("invalid packed i32 destination")?;
+        register(destination, width, false, true).ok_or("invalid packed conversion destination")?;
     let target = Target {
         index,
         format,
@@ -254,16 +317,19 @@ pub(super) fn prepare<M: PhysicalMemory>(
         || source.write
         || source.conditional
     {
-        return Err("packed i32 MMIO requires a complete device read operand".into());
+        return Err("packed conversion MMIO requires a complete device read operand".into());
     }
-    if !vex && record.linear & 15 != 0 {
-        return Err("misaligned legacy packed i32 MMIO input".into());
+    if target.encoding() == Encoding::Legacy
+        && target.memory_size() == 16
+        && record.linear & 15 != 0
+    {
+        return Err("misaligned legacy packed conversion MMIO input".into());
     }
     validate_memory(context, memory, record, source, target.memory_size())?;
     Ok(Some(Plan {
         physical: record.physical,
         linear: record.linear,
         length: u64::from(instruction.size),
-        action: Action::PackedI32(target),
+        action: Action::PackedConvert(target),
     }))
 }
