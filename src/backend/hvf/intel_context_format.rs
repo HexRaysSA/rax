@@ -710,6 +710,17 @@ impl Context {
             regs.rax, regs.rcx, regs.rdx, regs.rbx, regs.rsp, regs.rbp, regs.rsi, regs.rdi,
             regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15,
         ];
+        if let Some((input, reply)) = self.mmio_input.captured_fp_to_integer() {
+            let current = self.profile.xsave.read_mxcsr(&self.fp)?;
+            if !self.mmio_debug_complete
+                || !mmio::mxcsr_enabled(input.target.vex, cr0, cr4, xcr0, regs.rflags)
+                || !input.matches_cpu(code, current, cr4, &registers, reply)
+            {
+                return Err(invalid(
+                    "native scalar FP-to-integer input differs from its saved CPU boundary",
+                ));
+            }
+        }
         if !self
             .mmio_input
             .scalar_frontier_matches(&registers, regs.rflags, code, cr0 & 1 != 0)

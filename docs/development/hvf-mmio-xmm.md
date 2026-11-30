@@ -2838,5 +2838,43 @@ cautions that VEX.L=1 can behave differently across processor generations.
 
 The baseline rejected `F3 0F 2A 07` before requesting device bytes. The
 `scalar-vector-convert` hosted profile compares 212 device observations with
-Intel guest RAM, including 106 reconstructed CPU owners. Scalar conversion to
-a GPR, EVEX, and bare-metal Intel macOS qualification remain open.
+Intel guest RAM, including 106 reconstructed CPU owners. EVEX and bare-metal
+Intel macOS qualification remain open.
+
+### Scalar conversions to a general-purpose register
+
+| Instructions | Device source | Rounding |
+| --- | --- | --- |
+| `CVTSS2SI`, `VCVTSS2SI` | 4 B binary32 | MXCSR.RC |
+| `CVTSD2SI`, `VCVTSD2SI` | 8 B binary64 | MXCSR.RC |
+| `CVTTSS2SI`, `VCVTTSS2SI` | 4 B binary32 | Toward zero |
+| `CVTTSD2SI`, `VCVTTSD2SI` | 8 B binary64 | Toward zero |
+
+The decoder selects the memory width from the mandatory prefix. A 64-bit
+integer destination requires 64-bit code and a width bit. A 32-bit result
+zero-extends into the saved GPR. DAZ substitutes signed zero for a subnormal
+input. The supported SIMD exceptions are invalid and precision. The exact
+conversion checks the signed range after rounding, so for binary64
+`2^31 - 0.5`, nearest-even exceeds the signed dword maximum and truncation
+returns `2^31 - 1`. Masked invalid produces the integer indefinite bit
+pattern. Conversion and completion use O(1) time and space.
+[Intel SDM Vol. 2A, CVTSD2SI, CVTSS2SI, CVTTSD2SI and CVTTSS2SI](https://cdrdv2-public.intel.com/835757/325383-sdm-vol-2abcd.pdf)
+
+Completion commits MXCSR status before publishing the destination, guest data
+breakpoints and retirement. An unmasked exception stops that sequence after
+MXCSR, at the saved instruction. The appended pending-input record retains
+the original destination and FP controls. A failed host write retains the
+reply, and restore accepts only CPU state consistent with that reply and the
+MXCSR-before-GPR write order.
+
+| Assumption | Impact | Falsification probe |
+| --- | --- | --- |
+| The source size is independent of the destination size. | High | Exercise all 16 legacy and VEX.L=0 forms, W=1 in 32-bit compatibility code, and an extended register destination. |
+| MXCSR and the destination match the executing CPU at the stopped boundary. | High | Vary RC, DAZ, exception masks and CR4.OSXMMEXCPT. Restore before the device reply and recheck the result or fault RIP against native RAM. |
+| Partial host completion cannot be replayed with mismatched CPU state. | High | Force a GPR write failure after MXCSR commits. Retain the reply, round-trip the record and reject a forged destination or the destination committed before MXCSR. |
+
+The baseline rejected `F3 0F 2D 07` at metadata admission. The
+`scalar-fp-to-integer` hosted profile compares 512 device observations against
+Intel guest RAM, including 256 reconstructed CPU owners. The profile uses
+64-bit code and unaligned 4 B and 8 B operands. EVEX and bare-metal Intel
+macOS qualification remain open.

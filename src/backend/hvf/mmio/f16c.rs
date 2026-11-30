@@ -73,6 +73,7 @@ impl Input {
         }
         let fault = super::simd_fp_fault(status, self.mxcsr, self.osxmmexcpt);
         Ok(Effect::SimdFp {
+            gpr: None,
             vector: fault.is_none().then_some(SimdFpWrite {
                 index: self.target.index,
                 encoding: if self.target.wide {

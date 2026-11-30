@@ -3,6 +3,8 @@ use super::*;
 
 #[path = "intel_mmio_scalar_convert.rs"]
 mod scalar_convert;
+#[path = "intel_mmio_scalar_to_integer.rs"]
+mod scalar_to_integer;
 
 const DATA: u64 = 0xa040;
 const MXCSR: u64 = 0xa080;
@@ -20,6 +22,7 @@ struct Profile {
 #[derive(Debug, Eq, PartialEq)]
 struct Observation {
     mxcsr: u32,
+    rax: u64,
     xmm: [u64; 2],
     ymm_high: [u64; 2],
     fault_rip: Option<u64>,
@@ -62,6 +65,7 @@ fn observe(
     xmm::enable_guest_avx(&memory, cpu.as_mut());
     let mut before = state(cpu.as_ref());
     before.regs.rip = CODE;
+    before.regs.rax = SENTINEL;
     before.regs.rflags = 2;
     before.regs.rsi = MXCSR;
     before.regs.rdi = if device { MMIO } else { DATA } + offset;
@@ -125,6 +129,7 @@ fn observe(
     drop(vm);
     Observation {
         mxcsr: status as u32,
+        rax: after.regs.rax,
         xmm: after.regs.xmm[0],
         ymm_high: after.regs.ymm_high[0],
         fault_rip,
@@ -170,7 +175,8 @@ pub(super) fn run_profile() -> bool {
         | "--packed-double-i32"
         | "--packed-precision"
         | "--packed-i32-to-fp"
-        | "--scalar-vector-convert"),
+        | "--scalar-vector-convert"
+        | "--scalar-fp-to-integer"),
     ) = argument.as_ref().and_then(|arg| arg.to_str())
     else {
         return false;
@@ -180,6 +186,7 @@ pub(super) fn run_profile() -> bool {
         "--packed-precision" => run_precision(&output),
         "--packed-i32-to-fp" => run_i32_to_fp(&output),
         "--scalar-vector-convert" => scalar_convert::run(&output),
+        "--scalar-fp-to-integer" => scalar_to_integer::run(&output),
         _ => run(&output, profile == "--packed-double-i32"),
     }
     true

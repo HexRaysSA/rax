@@ -51,6 +51,8 @@ pub(crate) mod f16c;
 pub(crate) mod packed_convert;
 #[path = "mmio/scalar_convert.rs"]
 pub(crate) mod scalar_convert;
+#[path = "mmio/scalar_to_integer.rs"]
+pub(crate) mod scalar_to_integer;
 #[path = "mmio/string.rs"]
 mod string;
 pub(crate) use string::{Load as StringLoad, Progress as StringProgress};
@@ -333,6 +335,7 @@ pub(crate) enum Action {
     F16cWrite(f16c::Store),
     PackedConvert(packed_convert::Target),
     ScalarConvert(scalar_convert::Target),
+    FpToInteger(scalar_to_integer::Target),
     XmmRead {
         input: XmmTransfer,
         zero_upper: bool,
@@ -395,6 +398,7 @@ impl Action {
             Action::F16cWrite(store) => (store.source.memory_size(), true),
             Action::PackedConvert(target) => (target.memory_size(), false),
             Action::ScalarConvert(target) => (target.memory_size(), false),
+            Action::FpToInteger(target) => (target.memory_size(), false),
             Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
             Action::Rmw(input) => (input.size, true),
             Action::XmmRead { input, .. } => (input.size, false),
@@ -858,6 +862,9 @@ pub(crate) fn prepare<M: PhysicalMemory>(
     if let Some(plan) = scalar_convert::prepare(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
+    if let Some(plan) = scalar_to_integer::prepare(context, memory, record, &instruction, read)? {
+        return Ok(plan);
+    }
     if let Some(plan) = xmm_lane::prepare(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
@@ -1143,6 +1150,7 @@ enum Effect {
     GeneralProtection,
     SimdFp {
         vector: Option<SimdFpWrite>,
+        gpr: Option<(usize, u64)>,
         mxcsr: u32,
         fault: Option<u8>,
         length: u64,
@@ -1227,6 +1235,7 @@ enum Pending {
     #[serde(rename = "PackedI32")]
     PackedConvert(packed_convert::Input),
     ScalarConvert(scalar_convert::Input),
+    FpToInteger(scalar_to_integer::Input),
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct InputState {
@@ -1269,6 +1278,7 @@ impl InputState {
             Pending::F16c(input) => (input.target.memory_size(), None),
             Pending::PackedConvert(input) => (input.target.memory_size(), None),
             Pending::ScalarConvert(input) => (input.target.memory_size(), None),
+            Pending::FpToInteger(input) => (input.target.memory_size(), None),
         })
     }
     pub(crate) fn scalar_frontier_matches(
@@ -1355,6 +1365,7 @@ impl InputState {
             Some(Pending::F16c(input)) => input.validate()?,
             Some(Pending::PackedConvert(input)) => input.validate()?,
             Some(Pending::ScalarConvert(input)) => input.validate()?,
+            Some(Pending::FpToInteger(input)) => input.validate()?,
             None => (),
         }
         if let Some(reply) = &self.reply {
@@ -1405,6 +1416,14 @@ impl InputState {
     ) -> Option<(&scalar_convert::Input, Option<&[u8]>)> {
         match self.pending.as_ref() {
             Some(Pending::ScalarConvert(input)) => Some((input, self.reply.as_deref())),
+            _ => None,
+        }
+    }
+    pub(crate) fn captured_fp_to_integer(
+        &self,
+    ) -> Option<(&scalar_to_integer::Input, Option<&[u8]>)> {
+        match self.pending.as_ref() {
+            Some(Pending::FpToInteger(input)) => Some((input, self.reply.as_deref())),
             _ => None,
         }
     }
@@ -1586,6 +1605,16 @@ impl InputState {
         Ok(())
     }
 
+    pub(crate) fn begin_fp_to_integer(
+        &mut self,
+        input: scalar_to_integer::Input,
+    ) -> Result<(), String> {
+        self.ready().map_err(str::to_owned)?;
+        input.validate()?;
+        self.pending = Some(Pending::FpToInteger(input));
+        Ok(())
+    }
+
     pub(crate) fn complete<T: CompletionAccess>(&mut self, host: &mut T, data: &[u8]) {
         if self.failure.is_some() {
             return;
@@ -1620,6 +1649,7 @@ impl InputState {
             Pending::F16c(input) => input.effect(data),
             Pending::PackedConvert(input) => input.effect(data),
             Pending::ScalarConvert(input) => input.effect(data),
+            Pending::FpToInteger(input) => input.effect(data),
             Pending::X87Control { length } => data
                 .try_into()
                 .map(|bytes| Effect::X87Control {
@@ -1687,6 +1717,7 @@ impl InputState {
                 Effect::GeneralProtection => return host.inject_general_protection(),
                 Effect::SimdFp {
                     vector,
+                    gpr,
                     mxcsr,
                     fault,
                     length,
@@ -1695,6 +1726,10 @@ impl InputState {
                     host.write_simd_fp(vector, mxcsr)?;
                     if let Some(fault) = fault {
                         return host.inject_simd_fp_fault(fault);
+                    }
+                    if let Some((index, value)) = gpr {
+                        host.write_gpr(index, value)
+                            .map_err(|error| error.to_string())?;
                     }
                     if data_causes != 0 {
                         host.publish_data_breakpoints(data_causes)?;

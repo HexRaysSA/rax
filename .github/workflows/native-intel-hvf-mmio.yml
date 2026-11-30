@@ -85,6 +85,7 @@ on:
           - packed-precision
           - packed-i32-to-fp
           - scalar-vector-convert
+          - scalar-fp-to-integer
           - x87-control
           - entry-irq
           - irq-window

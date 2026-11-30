@@ -51,6 +51,8 @@ mod packed_string_tests;
 mod rmw_tests;
 #[path = "hvf_mmio/scalar_convert.rs"]
 mod scalar_convert_tests;
+#[path = "hvf_mmio/scalar_to_integer.rs"]
+mod scalar_to_integer_tests;
 #[path = "hvf_mmio/shifts.rs"]
 mod shift_tests;
 #[path = "hvf_mmio/vector_bit_test.rs"]
@@ -974,6 +976,7 @@ fn compare_guest_records(cases: &[u8], raw: &[u8]) -> (usize, usize) {
             | Action::F16cWrite(_)
             | Action::PackedConvert(_)
             | Action::ScalarConvert(_)
+            | Action::FpToInteger(_)
             | Action::VectorLogic { .. }
             | Action::VectorMaskBlend { .. }
             | Action::VectorBitTest { .. }

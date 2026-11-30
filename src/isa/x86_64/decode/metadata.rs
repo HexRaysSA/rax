@@ -259,6 +259,29 @@ fn scalar_vector_conversion_operands(
     })
 }
 
+fn scalar_integer_conversion_operands(
+    ctx: &mut InsnContext,
+    address_bits: u32,
+    long_mode: bool,
+    integer_size: u8,
+    floating_size: u8,
+) -> Option<Vec<Operand>> {
+    let raw_rm = ctx.peek_u8().ok()? & 7;
+    let (group, _, mut source) = modrm(ctx, address_bits, floating_size, long_mode)?;
+    if source.kind == OperandKind::Register {
+        source.reg = format!("xmm{}", raw_rm | ctx.rex_b());
+        source.width_bits = 128;
+    }
+    let destination = reg_operand(
+        group | ctx.rex_r(),
+        integer_size,
+        ctx.has_any_rex(),
+        false,
+        true,
+    );
+    Some(vec![destination, source])
+}
+
 fn mxcsr_operand(
     ctx: &mut InsnContext,
     address_bits: u32,

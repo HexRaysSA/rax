@@ -144,6 +144,7 @@ impl Input {
             }
         });
         Ok(Effect::SimdFp {
+            gpr: None,
             vector,
             mxcsr: self.mxcsr | status,
             fault,

@@ -49,6 +49,30 @@ pub(super) fn decode_xmm_transfer(
         return packed_string_compare(ctx, address_bits, bits, opcode, wide_lengths, true, out);
     }
     let pp = flags & 3;
+    if matches!((map, opcode, pp), (1, 0x2c | 0x2d, 2 | 3)) {
+        // Encoded vvvv must be 1111b. Intel recommends L=0 for these forms.
+        if flags & 0x7c != 0x78 {
+            return None;
+        }
+        let long_mode = bits == 64;
+        ctx.rex = long_mode.then_some(0x40 | extensions);
+        let double = pp == 3;
+        out.operands = scalar_integer_conversion_operands(
+            ctx,
+            address_bits,
+            long_mode,
+            if long_mode && flags & 0x80 != 0 { 8 } else { 4 },
+            if double { 8 } else { 4 },
+        )?;
+        out.mnemonic = match (opcode == 0x2c, double) {
+            (false, false) => "vcvtss2si",
+            (false, true) => "vcvtsd2si",
+            (true, false) => "vcvttss2si",
+            (true, true) => "vcvttsd2si",
+        }
+        .into();
+        return Some(());
+    }
     if matches!((map, opcode, pp), (1, 0x2a | 0x5a, 2 | 3)) {
         // Intel specifies LIG and cautions against L=1 across generations.
         if flags & 4 != 0 {

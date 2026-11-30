@@ -265,6 +265,7 @@ impl Input {
         let (value, status) = self.convert(data)?;
         let fault = super::simd_fp_fault(status, self.mxcsr, self.osxmmexcpt);
         Ok(Effect::SimdFp {
+            gpr: None,
             vector: fault.is_none().then_some(SimdFpWrite {
                 index: self.target.index,
                 encoding: self.target.encoding(),

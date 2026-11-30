@@ -5,6 +5,41 @@ use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::types::{FpRoundMode, OpWidth, VReg, VecElementType};
 
 impl SmirInterpreter {
+    #[doc(hidden)]
+    pub fn x86_fp_to_signed_integer(
+        bits: u64,
+        double: bool,
+        qword: bool,
+        truncate: bool,
+        mxcsr: u32,
+    ) -> (u64, u32) {
+        let format = if double { X86_SIMD_F64 } else { X86_SIMD_F32 };
+        let width = if qword { 64 } else { 32 };
+        let mode = if truncate {
+            FpRoundMode::RoundTowardZero
+        } else {
+            Self::x86_mxcsr_rounding(mxcsr)
+        };
+        let bits = Self::x86_fp_to_int_input(bits, format, mxcsr);
+        let converted = Self::x86_simd_fp_to_int(bits, format, width, true, mode);
+        (converted.bits, converted.status)
+    }
+
+    fn x86_fp_to_int_input(bits: u64, format: X86SimdFpFormat, mxcsr: u32) -> u64 {
+        // Intel specifies only Invalid and Precision. Binary32/binary64 DAZ
+        // still substitutes signed zero without reporting Denormal; binary16
+        // inputs are handled normally and ignore MXCSR.DAZ.
+        if format.total_bits != 16
+            && mxcsr & (1 << 6) != 0
+            && Self::x86_simd_fp_is_denormal(bits, format)
+        {
+            let (sign, _, _, _) = Self::x86_simd_fp_masks(format);
+            bits & sign
+        } else {
+            bits
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_x86_fp_to_int(
         &self,
@@ -68,21 +103,12 @@ impl SmirInterpreter {
             ArchRegState::X86_64(x86) => x86.mxcsr,
             _ => 0x1F80,
         };
-        let mut source_bits = if matches!(src, VReg::Virtual(_)) {
+        let source_bits = if matches!(src, VReg::Virtual(_)) {
             ctx.read_vreg(src)
         } else {
             Self::get_lane(&Self::read_vec(ctx, src), 0, elem.bytes() * 8)
         };
-        // Intel specifies only Invalid and Precision. Binary32/binary64 DAZ
-        // still substitutes signed zero without reporting Denormal; binary16
-        // inputs are handled normally and ignore MXCSR.DAZ.
-        if format.total_bits != 16
-            && mxcsr & (1 << 6) != 0
-            && Self::x86_simd_fp_is_denormal(source_bits, format)
-        {
-            let (sign, _, _, _) = Self::x86_simd_fp_masks(format);
-            source_bits &= sign;
-        }
+        let source_bits = Self::x86_fp_to_int_input(source_bits, format, mxcsr);
         let converted = if saturate {
             Self::x86_simd_fp_to_int_sat(source_bits, format, int_bits, signed, mode)
         } else {
