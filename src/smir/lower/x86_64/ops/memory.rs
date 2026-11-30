@@ -2645,6 +2645,21 @@ impl X86_64Lowerer {
                 // exposing the guest linear address to the host cache hierarchy.
             }
 
+            OpKind::X86CacheControl { .. } => {
+                self.emit_x86_cache_control_helper(op)?;
+            }
+
+            OpKind::X86Cmpxchg8b16b { .. } => {
+                self.emit_x86_cmpxchg8b16b(op)?;
+            }
+
+            OpKind::X86FxSave { .. }
+            | OpKind::X86FxRstor { .. }
+            | OpKind::X86XSave { .. }
+            | OpKind::X86XRstor { .. } => {
+                self.emit_x86_xsave_family(op)?;
+            }
+
             OpKind::Load {
                 dst,
                 addr,

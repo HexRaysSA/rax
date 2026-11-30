@@ -282,6 +282,7 @@ pub(crate) fn uses_x86_xmm_state_excluding(
             .any(|op| {
                 crate::smir::lower::x86_64::x86_sse4a_bitfield_shape_valid(op)
                     || crate::smir::lower::x86_64::x86_sse4a_movnt_store_shape_valid(op)
+                    || crate::smir::lower::x86_64::x86_xsave_family_shape_valid(op)
             })
 }
 
@@ -298,6 +299,19 @@ pub(crate) fn x86_jit_op_uses_mem_helper(op: &OpKind) -> bool {
             | OpKind::X86LoadMxcsr { .. }
             | OpKind::X86StoreMxcsr { .. }
             | OpKind::X86Sse4aMovntStore { .. }
+            | OpKind::X86CacheControl {
+                kind: crate::smir::ir::ops::X86CacheControlKind::Clflush
+                    | crate::smir::ir::ops::X86CacheControlKind::Clflushopt
+                    | crate::smir::ir::ops::X86CacheControlKind::Clwb,
+                ..
+            }
+            | OpKind::X86Cmpxchg8b16b { .. }
+            | OpKind::X86FxSave { .. }
+            | OpKind::X86FxRstor { .. }
+            | OpKind::X86XSave { .. }
+            | OpKind::X86XRstor { .. }
+            | OpKind::X86X87Control { addr: Some(_), .. }
+            | OpKind::X86X87Data { addr: Some(_), .. }
             | OpKind::X86DescriptorTableStore(..)
             | OpKind::X86DescriptorTableLoad(..)
             | OpKind::X86Invpcid(..)

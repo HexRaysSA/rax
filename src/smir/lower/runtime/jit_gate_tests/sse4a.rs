@@ -259,11 +259,31 @@ fn sse4a_state_detection_layout_and_o2_retention_are_exact() {
         crate::smir::lower::X86_GUEST_CONTROL_READ_FN_OFFSET as usize
     );
     assert_eq!(GuestRegs::default().control_read_fn, 0);
-    let field_end = std::mem::offset_of!(GuestRegs, control_read_fn) + 8;
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, x87_op_fn),
+        crate::smir::lower::X86_GUEST_X87_OP_FN_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().x87_op_fn, 0);
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, cmpxchg8b16b_fn),
+        crate::smir::lower::X86_GUEST_CMPXCHG8B16B_FN_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().cmpxchg8b16b_fn, 0);
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, xsave_fn),
+        crate::smir::lower::X86_GUEST_XSAVE_FN_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().xsave_fn, 0);
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, cache_control_fn),
+        crate::smir::lower::X86_GUEST_CACHE_CONTROL_FN_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().cache_control_fn, 0);
+    let field_end = std::mem::offset_of!(GuestRegs, cache_control_fn) + 8;
     assert!(field_end <= std::mem::size_of::<GuestRegs>());
     assert!(
         std::mem::size_of::<GuestRegs>() - field_end < std::mem::align_of::<GuestRegs>(),
-        "only trailing repr(C) alignment padding may follow the live control callback"
+        "only trailing repr(C) alignment padding may follow the append-only helper callbacks"
     );
 
     let mut function = function_with(bitfield(

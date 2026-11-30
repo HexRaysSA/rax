@@ -3312,29 +3312,31 @@ fn x86_cldemote_gate_admits_only_the_ignorable_cache_hint() {
         );
         builder.set_terminator(Terminator::Return { values: vec![] });
         let function = builder.finish();
-        assert!(!is_native_clobber_safe_excluding(
-            &function,
-            &std::collections::HashMap::new(),
-            true
-        ));
+        assert!(
+            !is_native_clobber_safe_excluding(&function, &std::collections::HashMap::new(), false),
+            "fault-capable {kind:?} must remain rejected without memory JIT"
+        );
+        assert!(
+            is_native_clobber_safe_excluding(&function, &std::collections::HashMap::new(), true),
+            "fault-capable {kind:?} must be admitted with helper-backed memory JIT"
+        );
     }
 }
 #[test]
 fn x86_fence_gate_admits_exact_lfence_mfence_sfence_semantics() {
-    for kind in [FenceKind::LoadLoad, FenceKind::Full, FenceKind::StoreStore] {
+    for kind in [
+        FenceKind::LoadLoad,
+        FenceKind::LoadStore,
+        FenceKind::StoreLoad,
+        FenceKind::Full,
+        FenceKind::StoreStore,
+        FenceKind::ISync,
+        FenceKind::DSync,
+        FenceKind::InstructionSerialize,
+    ] {
         let op = OpKind::Fence { kind };
         assert!(op.is_jit_safe(), "{kind:?} must be class-whitelisted");
         assert!(x86_gate(op), "{kind:?} must enter the native tier");
-    }
-    for kind in [
-        FenceKind::LoadStore,
-        FenceKind::StoreLoad,
-        FenceKind::ISync,
-        FenceKind::DSync,
-    ] {
-        let op = OpKind::Fence { kind };
-        assert!(op.is_jit_safe(), "{kind:?} remains class-whitelisted");
-        assert!(!x86_gate(op), "non-x86 fence {kind:?} must deopt");
     }
 }
 #[test]

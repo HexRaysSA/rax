@@ -341,6 +341,25 @@ pub struct GuestRegs {
     /// The real CPU supplies a live controller read. Zero pointer retains the
     /// standalone GuestRegs projection. Append-only, never serialized.
     pub control_read_fn: u64,
+    /// Optional `extern "C" fn(state, addr, op_tag, st_fop, guest_pc) -> ok`
+    /// executing helper-backed x87 control/data operations against plain RAM
+    /// and the marshalled binary80 x87 state. Zero pointer or zero return
+    /// deoptimizes cleanly at `guest_pc`. Append-only, never serialized.
+    pub x87_op_fn: u64,
+    /// Optional `extern "C" fn(state, addr, flags) -> ok` executing atomic
+    /// `CMPXCHG8B`/`CMPXCHG16B` against plain RAM. Updates `RAX`, `RDX`, and
+    /// `RFLAGS.ZF` on success; zero deoptimizes cleanly at `guest_pc`.
+    /// Append-only, never serialized.
+    pub cmpxchg8b16b_fn: u64,
+    /// Optional `extern "C" fn(state, addr, op_tag) -> ok` executing
+    /// `FXSAVE`/`FXRSTOR`/`XSAVE*`/`XRSTOR*` against plain RAM and marshalled
+    /// x87/MXCSR/vector/EGPR state. Zero deoptimizes cleanly at `guest_pc`.
+    /// Append-only, never serialized.
+    pub xsave_fn: u64,
+    /// Optional `extern "C" fn(state, addr, kind_tag) -> ok` validating
+    /// `CLFLUSH`/`CLFLUSHOPT`/`CLWB` canonicality and read permissions against
+    /// guest memory. Zero deoptimizes cleanly at `guest_pc`. Append-only.
+    pub cache_control_fn: u64,
 }
 
 pub const X86_VECTOR_STATE_INACTIVE: u64 = 0;
@@ -454,6 +473,10 @@ impl Default for GuestRegs {
             retired_count: 0,
             retirement_active: 0,
             control_read_fn: 0,
+            x87_op_fn: 0,
+            cmpxchg8b16b_fn: 0,
+            xsave_fn: 0,
+            cache_control_fn: 0,
         }
     }
 }

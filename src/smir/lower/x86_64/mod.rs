@@ -63,6 +63,8 @@ mod native_replay;
 pub use clts::*;
 mod cli;
 pub use cli::*;
+mod helper_ops;
+pub(crate) use helper_ops::*;
 mod cmpxchg;
 pub use cmpxchg::*;
 #[cfg(feature = "smir-jit")]

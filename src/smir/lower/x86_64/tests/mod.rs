@@ -49,6 +49,8 @@ mod fp_binary;
 #[cfg(test)]
 mod fsgsbase;
 #[cfg(test)]
+mod helper_ops;
+#[cfg(test)]
 mod invlpg;
 #[cfg(test)]
 mod invpcid;

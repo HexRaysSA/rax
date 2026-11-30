@@ -35,6 +35,35 @@ pub(super) fn operation_is_clobber_safe(
             kind: crate::smir::ir::ops::X86CacheControlKind::Cldemote,
         } if x86_jit_mem_address_shape_valid(addr)
     );
+    let cache_control_ok = allow_mem
+        && crate::smir::lower::x86_64::x86_cache_control_helper_shape_valid(op)
+        && matches!(
+            &op.kind,
+            OpKind::X86CacheControl { addr, .. } if x86_jit_mem_address_shape_valid(addr)
+        );
+    let cmpxchg8b16b_ok = allow_mem
+        && crate::smir::lower::x86_64::x86_cmpxchg8b16b_shape_valid(op)
+        && matches!(
+            &op.kind,
+            OpKind::X86Cmpxchg8b16b { addr, .. } if x86_jit_mem_address_shape_valid(addr)
+        );
+    let xsave_ok = allow_mem
+        && crate::smir::lower::x86_64::x86_xsave_family_shape_valid(op)
+        && match &op.kind {
+            OpKind::X86FxSave { addr, .. }
+            | OpKind::X86FxRstor { addr, .. }
+            | OpKind::X86XSave { addr, .. }
+            | OpKind::X86XRstor { addr, .. } => x86_jit_mem_address_shape_valid(addr),
+            _ => false,
+        };
+    let x87_helper_ok = allow_mem
+        && crate::smir::lower::x86_64::x86_x87_helper_shape_valid(op)
+        && match &op.kind {
+            OpKind::X86X87Control { addr, .. } | OpKind::X86X87Data { addr, .. } => {
+                addr.as_ref().is_none_or(x86_jit_mem_address_shape_valid)
+            }
+            _ => false,
+        };
     let alignment_ok = matches!(
         &op.kind,
         OpKind::X86CheckAlignment { addr, alignment }
@@ -365,6 +394,10 @@ pub(super) fn operation_is_clobber_safe(
     let guarded_div_ok = unsigned_div_ok || signed_div_ok;
     let mem_ok = (allow_mem && x86_jit_scalar_mem_shape_valid(&op.kind))
         || cldemote_ok
+        || cache_control_ok
+        || cmpxchg8b16b_ok
+        || xsave_ok
+        || x87_helper_ok
         || alignment_ok
         || alignment_ac_ok
         || opmask_mem_ok
@@ -485,7 +518,20 @@ pub(super) fn operation_is_clobber_safe(
     if matches!(op.kind, OpKind::X86Random { .. }) && !random_ok {
         return false;
     }
-    if matches!(op.kind, OpKind::X86CacheControl { .. }) && !cldemote_ok {
+    if matches!(op.kind, OpKind::X86CacheControl { .. }) && !cldemote_ok && !cache_control_ok {
+        return false;
+    }
+    if matches!(op.kind, OpKind::X86Cmpxchg8b16b { .. }) && !cmpxchg8b16b_ok {
+        return false;
+    }
+    if matches!(
+        op.kind,
+        OpKind::X86FxSave { .. }
+            | OpKind::X86FxRstor { .. }
+            | OpKind::X86XSave { .. }
+            | OpKind::X86XRstor { .. }
+    ) && !xsave_ok
+    {
         return false;
     }
     if matches!(op.kind, OpKind::X86CheckAlignment { .. }) && !alignment_ok {
@@ -512,7 +558,7 @@ pub(super) fn operation_is_clobber_safe(
     if matches!(op.kind, OpKind::X86LoadMxcsr { .. }) && !mxcsr_load_ok {
         return false;
     }
-    if !x86_x87_op_shape_valid(op) {
+    if !x86_x87_op_shape_valid(op, allow_mem) {
         return false;
     }
     if matches!(op.kind, OpKind::X86XGetBv { .. }) && !x86_xgetbv_shape_valid(&op.kind) {
@@ -672,17 +718,7 @@ pub(super) fn operation_is_clobber_safe(
     if matches!(op.kind, OpKind::X86Pkru { .. }) && !pkru_ok {
         return false;
     }
-    if let OpKind::Fence { kind } = &op.kind {
-        if !matches!(
-            *kind,
-            crate::smir::ir::types::FenceKind::LoadLoad
-                | crate::smir::ir::types::FenceKind::Full
-                | crate::smir::ir::types::FenceKind::StoreStore
-                | crate::smir::ir::types::FenceKind::InstructionSerialize
-        ) {
-            return false;
-        }
-    }
+    // All FenceKind variants are natively lowered (LFENCE/SFENCE/MFENCE/serialize).
     if matches!(
         op.kind,
         OpKind::Bt { .. } | OpKind::Bts { .. } | OpKind::Btr { .. } | OpKind::Btc { .. }

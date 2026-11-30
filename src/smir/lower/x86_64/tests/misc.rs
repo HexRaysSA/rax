@@ -4735,26 +4735,21 @@ fn lower_and_not_preserves_aliases_and_partial_flag_contracts() {
 #[test]
 fn lower_x86_fences_emits_exact_baseline_encodings() {
     for (kind, expected) in [
-        (FenceKind::LoadLoad, [0x0F, 0xAE, 0xE8]),
-        (FenceKind::Full, [0x0F, 0xAE, 0xF0]),
-        (FenceKind::StoreStore, [0x0F, 0xAE, 0xF8]),
+        (FenceKind::LoadLoad, &[0x0F, 0xAE, 0xE8][..]),
+        (FenceKind::LoadStore, &[0x0F, 0xAE, 0xF0][..]),
+        (FenceKind::StoreLoad, &[0x0F, 0xAE, 0xF0][..]),
+        (FenceKind::Full, &[0x0F, 0xAE, 0xF0][..]),
+        (FenceKind::DSync, &[0x0F, 0xAE, 0xF0][..]),
+        (FenceKind::StoreStore, &[0x0F, 0xAE, 0xF8][..]),
+        // ISync / InstructionSerialize emit the CPUID serialization sequence (0F A2).
+        (FenceKind::ISync, &[0x0F, 0xA2][..]),
+        (FenceKind::InstructionSerialize, &[0x0F, 0xA2][..]),
     ] {
         let code = lower_single_op(OpKind::Fence { kind });
         assert!(
             code.windows(expected.len()).any(|bytes| bytes == expected),
             "{kind:?}: missing {expected:02X?} in {code:02X?}"
         );
-    }
-    for kind in [
-        FenceKind::LoadStore,
-        FenceKind::StoreLoad,
-        FenceKind::ISync,
-        FenceKind::DSync,
-    ] {
-        assert!(matches!(
-            lower_single_op_err(OpKind::Fence { kind }),
-            LowerError::UnsupportedOp { .. }
-        ));
     }
 }
 #[test]

@@ -3119,6 +3119,12 @@ mod jit_cmpccxadd;
 use jit_cmpccxadd::rax_jit_cmpccxadd;
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+#[path = "cpu_jit_helper_ops.rs"]
+mod jit_helper_ops;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+use jit_helper_ops::{rax_jit_cache_control, rax_jit_cmpxchg8b16b, rax_jit_x87_op, rax_jit_xsave};
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[path = "cpu_jit_io.rs"]
 mod jit_io;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -3861,6 +3867,10 @@ impl X86_64Vcpu {
         // writes end the region immediately after this call.
         gr.control_write_fn = rax_jit_write_control as usize as u64;
         gr.control_read_fn = rax_jit_read_cr8 as usize as u64;
+        gr.x87_op_fn = rax_jit_x87_op as usize as u64;
+        gr.cmpxchg8b16b_fn = rax_jit_cmpxchg8b16b as usize as u64;
+        gr.xsave_fn = rax_jit_xsave as usize as u64;
+        gr.cache_control_fn = rax_jit_cache_control as usize as u64;
         gr.msr_fn = rax_jit_msr as usize as u64;
         gr.pmc_fn = rax_jit_pmc as usize as u64;
         gr.descriptor_store_fn = rax_jit_descriptor_table_store as usize as u64;

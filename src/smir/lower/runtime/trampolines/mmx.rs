@@ -711,8 +711,11 @@ pub fn uses_x86_x87_environment_state_excluding(
                         | X86X87DataKind::IncrementTop,
                     addr: None,
                     ..
-                }
-            )
+                } | OpKind::X86FxSave { .. }
+                    | OpKind::X86FxRstor { .. }
+                    | OpKind::X86XSave { .. }
+                    | OpKind::X86XRstor { .. }
+            ) || crate::smir::lower::x86_64::x86_x87_helper_shape_valid(op)
         })
 }
 

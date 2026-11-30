@@ -21,7 +21,12 @@ pub(crate) fn uses_x86_mxcsr_state_excluding(
         .any(|op| {
             matches!(
                 op.kind,
-                OpKind::X86LoadMxcsr { .. } | OpKind::X86StoreMxcsr { .. }
+                OpKind::X86LoadMxcsr { .. }
+                    | OpKind::X86StoreMxcsr { .. }
+                    | OpKind::X86FxSave { .. }
+                    | OpKind::X86FxRstor { .. }
+                    | OpKind::X86XSave { .. }
+                    | OpKind::X86XRstor { .. }
             )
         })
 }

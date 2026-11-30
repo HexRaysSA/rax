@@ -574,6 +574,9 @@ impl X86_64Lowerer {
                     op.guest_pc,
                 )
             }
+            OpKind::X86X87Control { .. } | OpKind::X86X87Data { .. } => {
+                self.emit_x86_x87_helper(op)
+            }
             _ => self.lower_op_fp(op),
         }
     }
