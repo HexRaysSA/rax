@@ -2783,10 +2783,20 @@ buffer. [Intel SDM Vol. 2A, CVTDQ2PS and CVTDQ2PD](https://cdrdv2-public.intel.c
 | Checkpoint replay retains the issuing controls and supports earlier packed-conversion records. | High | Freeze each device read before its reply, reconstruct the owner and compare the resumed result with the same instruction on Intel guest RAM. Rerun the historical wire-format check. |
 
 The baseline stopped before a device read for `0F 5B 07` because the
-metadata decoder did not cover the instruction. The portable MMIO suite
-passed 230 tests, including the historical packed-conversion wire-format
-check. The ISA oracle passed 102 tests and the pinned workflow suite
-passed 16. The new
-`packed-i32-to-fp` hosted Intel profile compares 73 device observations
-with the same operations on guest RAM, including 36 reconstructed owners.
-EVEX and physical Intel macOS qualification remain open.
+metadata decoder did not cover the instruction. All 400 portable tests
+passed across the MMIO, ISA oracle, pinned workflow, event injection, guest
+translation, run-loop and synchronous-exit suites. The 230 MMIO tests
+included the historical packed-conversion wire-format check.
+
+The `packed-i32-to-fp` profile at `9fcf74efd93d184cd2e007d0bb7533a798cb0ec0`
+matched Intel guest RAM in all 73 cases on nested macOS 15.7.9 (24G830,
+SDK 15.5). The cases included 36 reconstructed CPU owners, six `#XM`
+faults, six `#UD` faults and one legacy alignment `#GP(0)` before device
+access. [Hosted Intel run 46328327554](https://github.com/HexRaysSA/rax/actions/runs/46328327554)
+
+An independent integer-rounding calculation matched all vector images,
+MXCSR values and fault addresses. Both archive digests, the signed
+executable hash and the hashes of all 5,039 engine and 41 consumer inputs
+matched. The observation stream SHA-256 is
+`7f16a08ab9826c64c5913e5710a0326b1e0f26408276b308be2d2db9fa49690b`.
+EVEX and bare-metal Intel macOS qualification remain open.
