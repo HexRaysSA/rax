@@ -14,7 +14,7 @@ pub(super) struct Peer {
 }
 
 impl GuestSocket {
-    fn abstract_datagram(&self, name: LocalName) -> Result<Arc<OpenFile>, Errno> {
+    pub(crate) fn abstract_datagram(&self, name: LocalName) -> Result<Arc<OpenFile>, Errno> {
         self.pair
             .pool
             .socket_names
@@ -26,11 +26,14 @@ impl GuestSocket {
             .ok_or(Errno(ECONNREFUSED))
     }
 
-    pub(crate) fn connect_datagram(&self, name: Option<LocalName>) -> Result<(), Errno> {
-        let Some(name) = name else {
-            self.update_datagram_peer(None);
-            return Ok(());
-        };
+    pub(crate) fn disconnect_datagram(&self) {
+        self.update_datagram_peer(None);
+    }
+
+    pub(crate) fn connect_datagram(
+        &self,
+        resolve: impl FnOnce() -> Result<Arc<OpenFile>, Errno>,
+    ) -> Result<(), Errno> {
         let identity = {
             let mut state = self.pair.state.lock().unwrap();
             let end = &mut state.ends[self.side];
@@ -39,7 +42,7 @@ impl GuestSocket {
             }
             end.file.clone()
         };
-        let destination = self.abstract_datagram(name)?;
+        let destination = resolve()?;
         let receiver = as_socket(&destination);
         let next = {
             let mut state = receiver.pair.state.lock().unwrap();
@@ -95,7 +98,7 @@ impl GuestSocket {
     /// file open, so close and abstract-name reuse are visible to the send.
     pub(crate) fn datagram_destination(
         &self,
-        name: Option<LocalName>,
+        resolve: Option<impl FnOnce() -> Result<Arc<OpenFile>, Errno>>,
     ) -> Result<Arc<OpenFile>, Errno> {
         let mut state = self.pair.state.lock().unwrap();
         let end = &mut state.ends[self.side];
@@ -108,9 +111,9 @@ impl GuestSocket {
         if end.passcred && end.name.get().is_none() {
             self.bind_locked(end, None)?;
         }
-        if let Some(name) = name {
+        if let Some(resolve) = resolve {
             drop(state);
-            return self.abstract_datagram(name);
+            return resolve();
         }
         let peer = end.datagram_peer.as_ref().ok_or(Errno(ENOTCONN))?;
         match peer.file.upgrade() {

@@ -88,6 +88,7 @@ struct Budget {
 #[derive(Clone, Debug)]
 pub(super) enum Node {
     File(Arc<WorkspaceFile>),
+    Socket(Arc<WorkspaceSocket>),
     Symlink(Arc<WorkspaceSymlink>),
     Directory(Arc<Directory>),
 }
@@ -179,6 +180,7 @@ pub(in crate::user) enum Rename {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::user) enum EntryKind {
     File,
+    Socket,
     Symlink,
     Directory(u64),
 }
@@ -187,6 +189,7 @@ impl Node {
     fn entry_kind(&self) -> EntryKind {
         match self {
             Self::File(_) => EntryKind::File,
+            Self::Socket(_) => EntryKind::Socket,
             Self::Symlink(_) => EntryKind::Symlink,
             Self::Directory(directory) => EntryKind::Directory(directory.ino),
         }
@@ -282,6 +285,46 @@ impl Directory {
 pub struct WorkspaceFile {
     inode: Arc<RegularFile>,
     placement: Placement,
+}
+
+/// A Unix pathname socket inode. The live endpoint belongs to the personality.
+#[derive(Debug)]
+pub struct WorkspaceSocket {
+    inode: Arc<Inode>,
+    placement: Placement,
+}
+
+impl WorkspaceSocket {
+    pub(crate) fn ino(&self) -> u64 {
+        self.inode.ino
+    }
+
+    pub(super) fn device(&self) -> u64 {
+        self.inode.dev
+    }
+
+    pub(super) fn path(&self) -> Result<String, Error> {
+        self.placement.path(true)
+    }
+
+    pub(super) fn attributes(&self) -> &Attributes {
+        &self.inode.attributes
+    }
+
+    pub(super) fn link_count(&self) -> u32 {
+        self.inode.links.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn permits(&self, need: u32, ids: (u32, u32), groups: &[u32]) -> bool {
+        ids.0 == 0
+            || permitted(
+                self.attributes().mode(),
+                self.attributes().owner(),
+                need,
+                ids,
+                groups,
+            )
+    }
 }
 
 #[derive(Debug)]
@@ -745,6 +788,7 @@ impl Workspace {
             return match (exclusive, entry) {
                 (true, _) => Err(Error::Exists),
                 (false, Node::File(file)) => Ok((file.clone(), false)),
+                (false, Node::Socket(_)) => Err(Error::NotRegular),
                 (false, Node::Directory(_)) => Err(Error::IsDirectory),
                 (false, Node::Symlink(_)) => Err(Error::LinkLoop),
             };
@@ -768,6 +812,34 @@ impl Workspace {
             parent.links.fetch_add(1, Ordering::Relaxed);
         }
         Ok((file, true))
+    }
+
+    pub(super) fn create_socket(
+        &self,
+        parent: &Arc<Directory>,
+        name: &str,
+        mode: u32,
+        owner: (u32, u32),
+    ) -> Result<Arc<WorkspaceSocket>, Error> {
+        let mut namespace = self.namespace.lock().map_err(|_| Error::Io)?;
+        if namespace.directory(parent)?.contains_key(name) {
+            return Err(Error::Exists);
+        }
+        let ino = {
+            let mut budget = self.budget.lock().map_err(|_| Error::Io)?;
+            allocate_inode(&mut namespace, &mut budget)?
+        };
+        let socket = Arc::new(WorkspaceSocket {
+            inode: Arc::new(self.inode(ino, parent.device(), mode, owner)),
+            placement: Placement::new(self, parent, name),
+        });
+        namespace
+            .directory_mut(parent)
+            .insert(name.to_owned(), Node::Socket(socket.clone()));
+        if self.flavor == WorkspaceFlavor::Darwin {
+            parent.links.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(socket)
     }
 
     pub(super) fn create_detached(
@@ -915,6 +987,7 @@ impl Workspace {
                 )
             }
             Node::Directory(_) => return Err(Error::IsDirectory),
+            Node::Socket(_) => return Err(Error::NotRegular),
         };
         let (mode, times, values, extra_bytes) = attributes.clone_values()?;
         let charge = size + extra_bytes;
@@ -1024,6 +1097,10 @@ impl Workspace {
             })),
             Node::Symlink(link) => Node::Symlink(Arc::new(WorkspaceSymlink {
                 inode: link.inode.clone(),
+                placement: location,
+            })),
+            Node::Socket(socket) => Node::Socket(Arc::new(WorkspaceSocket {
+                inode: socket.inode.clone(),
                 placement: location,
             })),
             Node::Directory(_) => unreachable!("hard-link source is a leaf"),
@@ -1195,6 +1272,10 @@ impl Namespace {
                 file.placement.detach();
                 file.inode.metadata.links.fetch_sub(1, Ordering::Relaxed);
             }
+            Node::Socket(socket) => {
+                socket.placement.detach();
+                socket.inode.links.fetch_sub(1, Ordering::Relaxed);
+            }
             Node::Symlink(link) => {
                 link.placement.detach();
                 link.inode.metadata.links.fetch_sub(1, Ordering::Relaxed);
@@ -1229,6 +1310,7 @@ impl Node {
     fn uid(&self) -> u32 {
         match self {
             Self::File(file) => file.ownership().0,
+            Self::Socket(socket) => socket.attributes().owner().0,
             Self::Symlink(link) => link.owner().0,
             Self::Directory(directory) => directory.attributes.owner().0,
         }
@@ -1237,6 +1319,7 @@ impl Node {
     fn leaf(&self) -> Option<(&Inode, &Placement)> {
         match self {
             Self::File(file) => Some((&file.inode.metadata, &file.placement)),
+            Self::Socket(socket) => Some((&socket.inode, &socket.placement)),
             Self::Symlink(link) => Some((&link.inode.metadata, &link.placement)),
             Self::Directory(_) => None,
         }
@@ -1301,6 +1384,7 @@ impl Node {
                 file.placement.relocate(location);
                 file.note_darwin_alias();
             }
+            Self::Socket(socket) => socket.placement.relocate(location),
             Self::Symlink(link) => link.placement.relocate(location),
         }
     }

@@ -3,6 +3,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use crate::user::supplied_fs::WorkspaceSocket;
+
 use super::super::super::socket_control::Credentials;
 use super::super::super::syscall::ready::{Polled, ev};
 use super::{
@@ -46,6 +48,7 @@ pub(crate) type LocalName = Arc<[u8]>;
 pub(super) struct Names {
     next: u32,
     sockets: HashMap<(SocketKind, LocalName), Weak<OpenFile>>,
+    pathnames: HashMap<u64, Weak<OpenFile>>,
 }
 
 impl Names {
@@ -215,6 +218,7 @@ struct End {
     incoming: Stream,
     passcred: bool,
     name: Arc<OnceLock<LocalName>>,
+    pathname: Option<Arc<WorkspaceSocket>>,
     packets: Packets,
     datagram_peer: Option<datagram::Peer>,
     datagram_writers: HashMap<u64, Weak<OpenFile>>,
@@ -399,6 +403,41 @@ impl GuestSocket {
     pub(crate) fn bind_abstract(&self, name: Option<LocalName>) -> Result<(), Errno> {
         let mut state = self.pair.state.lock().unwrap();
         self.bind_locked(&mut state.ends[self.side], name)
+    }
+
+    pub(crate) fn bind_pathname(
+        &self,
+        name: LocalName,
+        create: impl FnOnce() -> Result<Arc<WorkspaceSocket>, Errno>,
+    ) -> Result<(), Errno> {
+        let mut state = self.pair.state.lock().unwrap();
+        let end = &mut state.ends[self.side];
+        if end.name.get().is_some() {
+            return Err(Errno(EINVAL));
+        }
+        let inode = create()?;
+        self.pair
+            .pool
+            .socket_names
+            .lock()
+            .unwrap()
+            .pathnames
+            .insert(inode.ino(), end.file.clone());
+        end.pathname = Some(inode);
+        end.name.set(name).unwrap();
+        Ok(())
+    }
+
+    pub(crate) fn pathname_socket(&self, inode: &WorkspaceSocket) -> Result<Arc<OpenFile>, Errno> {
+        self.pair
+            .pool
+            .socket_names
+            .lock()
+            .unwrap()
+            .pathnames
+            .get(&inode.ino())
+            .and_then(Weak::upgrade)
+            .ok_or(Errno(ECONNREFUSED))
     }
 
     fn bind_locked(&self, end: &mut End, name: Option<LocalName>) -> Result<(), Errno> {
@@ -614,7 +653,8 @@ impl GuestSocket {
 
     pub(crate) fn send_packet(&self, packet: Vec<u8>, source: &Sender) -> Result<usize, Errno> {
         if self.kind() == SocketKind::Datagram {
-            let destination = self.datagram_destination(None)?;
+            let destination =
+                self.datagram_destination(None::<fn() -> Result<Arc<OpenFile>, Errno>>)?;
             return self.send_datagram(packet, source, &destination);
         }
         debug_assert!(packet.len() <= MAX_PACKET_SIZE);
@@ -781,7 +821,16 @@ impl Drop for GuestSocket {
         let packets = std::mem::take(&mut end.packets);
         let writers = std::mem::take(&mut end.datagram_writers);
         let destination = end.datagram_peer.take();
-        if let Some(name) = end.name.get().cloned() {
+        let pathname = end.pathname.take();
+        if let Some(inode) = &pathname {
+            self.pair
+                .pool
+                .socket_names
+                .lock()
+                .unwrap()
+                .pathnames
+                .remove(&inode.ino());
+        } else if let Some(name) = end.name.get().cloned() {
             self.pair
                 .pool
                 .socket_names
@@ -797,7 +846,7 @@ impl Drop for GuestSocket {
         }
         let peer = state.changed(1 - self.side);
         drop(state);
-        drop((incoming, packets));
+        drop((incoming, packets, pathname));
         self.remove_writer(destination.as_ref());
         datagram::wake_writers(writers.into_values().collect());
         wake(

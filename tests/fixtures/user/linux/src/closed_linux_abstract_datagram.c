@@ -139,9 +139,15 @@ int main(void)
     CHECK(other >= 0);
     CHECK(bind(other, (const struct sockaddr *)&client, name_len) == 0);
     CHECK(connect(other, (const struct sockaddr *)&server, name_len) == 0);
-    for (int i = 0; i < 11; i++)
-        CHECK(write(other, "B", 1) == 1);
-    CHECK(write(other, "B", 1) == -1 && errno == EAGAIN);
+    // The native receive queue limit can vary with the host's sysctl.
+    int queued = 0;
+    ssize_t written;
+    do {
+        written = write(other, "B", 1);
+        if (written == 1)
+            queued++;
+    } while (written == 1 && queued < 65536);
+    CHECK(queued > 0 && written == -1 && errno == EAGAIN);
     struct pollfd pressure = { .fd = other, .events = POLLOUT };
     CHECK(poll(&pressure, 1, 0) == 0);
     int epoll = epoll_create1(EPOLL_CLOEXEC);
@@ -152,12 +158,19 @@ int main(void)
     struct iovec vector = { .iov_base = &value, .iov_len = 1 };
     struct msghdr message = { .msg_name = &sender, .msg_namelen = sizeof(sender),
                               .msg_iov = &vector, .msg_iovlen = 1 };
-    CHECK(recvmsg(receiver, &message, 0) == 1 && value == 'B');
-    CHECK(message.msg_namelen == name_len && memcmp(&sender, &client, name_len) == 0);
-    CHECK(poll(&pressure, 1, 0) == 1 && pressure.revents == POLLOUT);
+    int ready;
+    do {
+        CHECK(queued-- > 0);
+        message.msg_namelen = sizeof(sender);
+        CHECK(recvmsg(receiver, &message, 0) == 1 && value == 'B');
+        CHECK(message.msg_namelen == name_len && memcmp(&sender, &client, name_len) == 0);
+        ready = poll(&pressure, 1, 0);
+    } while (ready == 0);
+    CHECK(ready == 1 && pressure.revents == POLLOUT);
     CHECK(epoll_wait(epoll, &event, 1, 0) == 1 && event.events == EPOLLOUT && event.data.u64 == 17);
     CHECK(epoll_wait(epoll, &event, 1, 0) == 0);
     CHECK(close(epoll) == 0);
+    CHECK(write(other, "B", 1) == 1);
 
     const struct sockaddr unspecified = { .sa_family = AF_UNSPEC };
     CHECK(connect(other, &unspecified, sizeof(unspecified.sa_family)) == 0);

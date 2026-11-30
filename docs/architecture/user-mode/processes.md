@@ -176,8 +176,16 @@ writer observes receiver queue pressure through `poll` and `epoll`. Closing
 the bound socket releases its name. Existing connections cannot send to a
 later socket that binds that name.
 
-Pathname sockets, addressed streams and sequenced-packet listeners, and other
-ancillary message types remain outside this closed socket interface.
+Datagram sockets can also bind filenames in the writable guest workspace.
+The directory entry has socket type, ownership and permissions. Pathname
+send and connect follow symlinks and check write permission at the destination.
+Rename and hard links retain the endpoint's identity. Unlink removes a name
+without disconnecting existing peers. Close leaves any directory entry in
+place, where later sends fail until the guest removes or replaces it. Name
+queries continue to report the address supplied at bind time.
+
+Addressed streams and sequenced-packet listeners and other ancillary message
+types remain outside this closed socket interface.
 
 ## Restartable sequences
 

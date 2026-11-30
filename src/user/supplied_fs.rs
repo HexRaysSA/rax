@@ -23,7 +23,7 @@ pub(in crate::user) use workspace::{
     RESOURCE_FORK, SetTime as WorkspaceSetTime, SetXattr, TimeUpdate as WorkspaceTimeUpdate,
     Timestamp as WorkspaceTimestamp, Timestamps as WorkspaceTimestamps, Xattrs,
 };
-pub use workspace::{Directory as WorkspaceDirectory, WorkspaceFile};
+pub use workspace::{Directory as WorkspaceDirectory, WorkspaceFile, WorkspaceSocket};
 pub(super) use workspace::{Rename as WorkspaceRename, WorkspaceFlavor};
 
 const TEMP_DIRECTORY: &str = "/tmp";
@@ -124,6 +124,7 @@ pub enum Kind {
     Backed(Arc<HostFileSource>),
     /// A regular file created by this guest session.
     Workspace(Arc<WorkspaceFile>),
+    WorkspaceSocket(Arc<WorkspaceSocket>),
     WorkspaceSymlink(Arc<workspace::WorkspaceSymlink>),
     WorkspaceDirectory(Arc<WorkspaceDirectory>),
     Directory,
@@ -187,6 +188,13 @@ impl Entry {
         }
     }
 
+    pub(crate) fn workspace_socket(&self) -> Option<&WorkspaceSocket> {
+        match &self.kind {
+            Kind::WorkspaceSocket(socket) => Some(socket),
+            _ => None,
+        }
+    }
+
     pub(crate) fn workspace_directory(&self) -> Option<&Arc<WorkspaceDirectory>> {
         match &self.kind {
             Kind::WorkspaceDirectory(directory) => Some(directory),
@@ -198,6 +206,7 @@ impl Entry {
         let device = match &self.kind {
             Kind::WorkspaceDirectory(directory) => directory.device(),
             Kind::Workspace(file) => file.device(),
+            Kind::WorkspaceSocket(socket) => socket.device(),
             Kind::WorkspaceSymlink(link) => link.device(),
             _ => return false,
         };
@@ -208,6 +217,7 @@ impl Entry {
         match &self.kind {
             Kind::WorkspaceDirectory(directory) => directory.path().map(Some),
             Kind::Workspace(file) => file.path().map(Some),
+            Kind::WorkspaceSocket(socket) => socket.path().map(Some),
             Kind::WorkspaceSymlink(link) => link.path().map(Some),
             _ => Ok(None),
         }
@@ -217,6 +227,7 @@ impl Entry {
         match &self.kind {
             Kind::WorkspaceDirectory(directory) => Some(&directory.attributes),
             Kind::Workspace(file) => Some(file.attributes()),
+            Kind::WorkspaceSocket(socket) => Some(socket.attributes()),
             Kind::WorkspaceSymlink(link) => Some(link.attributes()),
             _ => None,
         }
@@ -284,6 +295,7 @@ impl Entry {
     pub(crate) fn workspace_leaf_links(&self) -> Option<u32> {
         match &self.kind {
             Kind::Workspace(file) => Some(file.link_count()),
+            Kind::WorkspaceSocket(socket) => Some(socket.link_count()),
             Kind::WorkspaceSymlink(link) => Some(link.link_count()),
             _ => None,
         }
@@ -322,7 +334,10 @@ impl Entry {
             Kind::Directory | Kind::DarwinDescriptorDirectory | Kind::WorkspaceDirectory(_) => {
                 Err(Error::IsDirectory)
             }
-            Kind::NullDevice | Kind::ZeroDevice | Kind::UrandomDevice => Err(Error::NotRegular),
+            Kind::WorkspaceSocket(_)
+            | Kind::NullDevice
+            | Kind::ZeroDevice
+            | Kind::UrandomDevice => Err(Error::NotRegular),
             Kind::Symlink(_) | Kind::WorkspaceSymlink(_) => Err(Error::LinkLoop),
         }
     }
@@ -336,6 +351,7 @@ impl Entry {
             Kind::Directory
             | Kind::DarwinDescriptorDirectory
             | Kind::WorkspaceDirectory(_)
+            | Kind::WorkspaceSocket(_)
             | Kind::NullDevice
             | Kind::ZeroDevice
             | Kind::UrandomDevice => 0,
@@ -374,7 +390,10 @@ impl Entry {
             Kind::Directory | Kind::DarwinDescriptorDirectory | Kind::WorkspaceDirectory(_) => {
                 return Err(Error::IsDirectory);
             }
-            Kind::NullDevice | Kind::ZeroDevice | Kind::UrandomDevice => {
+            Kind::WorkspaceSocket(_)
+            | Kind::NullDevice
+            | Kind::ZeroDevice
+            | Kind::UrandomDevice => {
                 return Err(Error::NotRegular);
             }
             Kind::Symlink(_) | Kind::WorkspaceSymlink(_) => return Err(Error::LinkLoop),
@@ -1141,6 +1160,33 @@ impl Files {
         ))
     }
 
+    pub(crate) fn create_workspace_socket(
+        &self,
+        path: &str,
+        mode: u32,
+        ids: (u32, u32),
+        groups: &[u32],
+    ) -> Result<Arc<WorkspaceSocket>, Error> {
+        validate(path)?;
+        let name = path.trim_end_matches('/');
+        match self.lookup_for_guest(
+            if name.is_empty() { path } else { name },
+            LinkPolicy::NoFollowLast,
+            ids,
+            groups,
+        ) {
+            Ok(_) => return Err(Error::Exists),
+            Err(Error::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        if path.ends_with('/') {
+            return Err(Error::NotFound);
+        }
+        let (workspace, path, directory) = self.workspace_destination(path, ids, groups)?;
+        let owner = directory.child_owner(workspace.flavor, ids);
+        workspace.create_socket(&directory, workspace_name(&path), mode, owner)
+    }
+
     pub(crate) fn create_workspace_directory(
         &self,
         path: &str,
@@ -1317,6 +1363,7 @@ impl Files {
     ) -> Result<(), Error> {
         let source = match source.kind {
             Kind::Workspace(file) => Node::File(file),
+            Kind::WorkspaceSocket(socket) => Node::Socket(socket),
             Kind::WorkspaceSymlink(link) => Node::Symlink(link),
             Kind::Directory | Kind::WorkspaceDirectory(_) => {
                 return Err(Error::PermissionDenied);
@@ -1512,6 +1559,10 @@ impl Files {
                 Node::File(file) => Entry {
                     ino: file.ino(),
                     kind: Kind::Workspace(file),
+                },
+                Node::Socket(socket) => Entry {
+                    ino: socket.ino(),
+                    kind: Kind::WorkspaceSocket(socket),
                 },
                 Node::Symlink(link) => Entry {
                     ino: link.ino(),

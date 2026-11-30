@@ -6,6 +6,7 @@ use super::super::abi::Sysno;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::O_NONBLOCK;
+use super::super::fs::Vfs;
 use super::super::fs::fd::{
     FileObject, GuestSocket, LocalName, OpenFile, Rights, SOCKET_BUFFER_SIZE,
     SOCKET_MAX_PACKET_SIZE, SocketKind, SocketSender, SocketWait, UNIX_FAMILY,
@@ -15,7 +16,7 @@ use super::super::socket_control::{
     self, Credentials, MAX_FDS, Out, SCM_CREDENTIALS, SCM_RIGHTS, SOL_SOCKET,
 };
 use super::iov::import_iovec;
-use super::{Ctx, Resume, SysResult, Wait, io, msghdr};
+use super::{Ctx, Resume, SysResult, Wait, io, msghdr, path};
 
 const AF_UNIX: i32 = 1;
 const SOCKADDR_UN_SIZE: usize = 110;
@@ -107,28 +108,95 @@ fn address_endpoint(c: &Ctx<'_>, fd: i32, address: u64, len: i32, number: Sysno)
     }
     let address = c.read_mem(address, len as usize)?;
     if number == Sysno::Bind {
-        let name = if address == UNIX_FAMILY {
-            None
+        if address == UNIX_FAMILY {
+            end.bind_abstract(None)?;
         } else {
-            Some(abstract_address(address)?)
-        };
-        end.bind_abstract(name)?;
+            match unix_address(address)? {
+                UnixAddress::Abstract(name) => end.bind_abstract(Some(name))?,
+                UnixAddress::Pathname(name) => {
+                    let path = socket_path(&name)?;
+                    end.bind_pathname(name, || create_socket_inode(c, &path))?;
+                }
+            }
+        }
     } else if address[..2] == [0, 0] {
-        end.connect_datagram(None)?;
+        end.disconnect_datagram();
     } else {
-        end.connect_datagram(Some(abstract_address(address)?))?;
+        let address = unix_address(address)?;
+        end.connect_datagram(|| resolve_address(c, end, address))?;
     }
     Ok(0)
 }
 
-fn abstract_address(address: Vec<u8>) -> Result<LocalName, Errno> {
+enum UnixAddress {
+    Abstract(LocalName),
+    Pathname(LocalName),
+}
+
+fn unix_address(mut address: Vec<u8>) -> Result<UnixAddress, Errno> {
     if !(3..=SOCKADDR_UN_SIZE).contains(&address.len()) || address[..2] != UNIX_FAMILY {
         return Err(Errno(EINVAL));
     }
-    if address[2] != 0 {
-        return Err(Errno(EPERM));
+    if address[2] == 0 {
+        return Ok(UnixAddress::Abstract(address.into()));
     }
-    Ok(address.into())
+    let path = &address[2..];
+    let len = path
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(path.len());
+    address.truncate(len + 2);
+    // Linux appends a NUL even when a 108-byte pathname fills sun_path.
+    address.push(0);
+    Ok(UnixAddress::Pathname(address.into()))
+}
+
+fn socket_path(name: &LocalName) -> Result<String, Errno> {
+    Vfs::path_str(&name[2..name.len() - 1])
+}
+
+fn create_socket_inode(
+    c: &Ctx<'_>,
+    path: &str,
+) -> Result<Arc<crate::user::supplied_fs::WorkspaceSocket>, Errno> {
+    let files = c.p.vfs.supplied().ok_or(Errno(EROFS))?;
+    let absolute = path::supplied_path_str(c, path::AT_FDCWD, path)?;
+    let mode = 0o777 & !c.p.file_creation_mask();
+    let ids = (c.p.creds.1, c.p.creds.3);
+    files
+        .create_workspace_socket(&absolute, mode, ids, &c.p.groups)
+        .map_err(|error| {
+            let errno = Errno::from(error);
+            if errno == Errno(EEXIST) {
+                Errno(EADDRINUSE)
+            } else {
+                errno
+            }
+        })
+}
+
+fn resolve_address(
+    c: &Ctx<'_>,
+    end: &GuestSocket,
+    address: UnixAddress,
+) -> Result<Arc<OpenFile>, Errno> {
+    match address {
+        UnixAddress::Abstract(name) => end.abstract_datagram(name),
+        UnixAddress::Pathname(name) => {
+            if c.p.vfs.supplied().is_none() {
+                return Err(Errno(ENOENT));
+            }
+            let path = socket_path(&name)?;
+            let path::Target::Supplied(entry, _) =
+                path::resolve_str(c, path::AT_FDCWD, &path, true)?
+            else {
+                return Err(Errno(ECONNREFUSED));
+            };
+            path::supplied_entry_access(c, &entry, 2, (c.p.creds.1, c.p.creds.3))?;
+            let inode = entry.workspace_socket().ok_or(Errno(ECONNREFUSED))?;
+            end.pathname_socket(inode)
+        }
+    }
 }
 
 fn pair(c: &mut Ctx<'_>, domain: i32, kind: i32, protocol: i32, sv: u64) -> SysResult {
@@ -271,7 +339,7 @@ fn send(c: &mut Ctx<'_>, fd: i32, a: [u64; 6]) -> SysResult {
         }
         match end.kind() {
             SocketKind::Stream => return Err(Errno(EISCONN)),
-            SocketKind::Datagram => Some(abstract_address(c.read_mem(a[4], len as usize)?)?),
+            SocketKind::Datagram => Some(unix_address(c.read_mem(a[4], len as usize)?)?),
             SocketKind::Seqpacket => {
                 c.read_mem(a[4], len as usize)?;
                 None
@@ -373,7 +441,7 @@ fn send_packet_from(
     end: &GuestSocket,
     vecs: &[(u64, u64)],
     source: SocketSender,
-    destination: Option<LocalName>,
+    destination: Option<UnixAddress>,
 ) -> SysResult {
     // Linux's Unix packet send path returns EPIPE without raising SIGPIPE.
     c.sigpipe_decided = true;
@@ -388,7 +456,10 @@ fn send_packet_from(
         }
     }
     let (result, wait) = if end.kind() == SocketKind::Datagram {
-        let destination = end.datagram_destination(destination)?;
+        let context = &*c;
+        let destination = end.datagram_destination(
+            destination.map(|address| move || resolve_address(context, end, address)),
+        )?;
         let wait = GuestSocket::datagram_wait(&destination);
         (end.send_datagram(packet, &source, &destination), wait)
     } else {
@@ -614,7 +685,7 @@ fn sendmsg(c: &mut Ctx<'_>, fd: i32, at: u64, flags: u32) -> SysResult {
     };
     let destination = match (end.kind(), name) {
         (SocketKind::Stream, Some(_)) => return Err(Errno(EISCONN)),
-        (SocketKind::Datagram, Some(address)) => Some(abstract_address(address)?),
+        (SocketKind::Datagram, Some(address)) => Some(unix_address(address)?),
         _ => None,
     };
     if flags & !(MSG_DONTWAIT | MSG_NOSIGNAL | MSG_EOR) != 0 {

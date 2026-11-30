@@ -175,6 +175,49 @@ fn abstract_datagrams_preserve_binary_names_and_queue_pressure() {
 }
 
 #[test]
+fn pathname_datagrams_require_write_permission_on_the_socket_inode() {
+    use crate::user::supplied_fs::{Files, WorkspaceFlavor};
+
+    each_abi(|abi| {
+        let files = Files::default().with_temp_workspace(WorkspaceFlavor::Linux);
+        let mut h = Harness::embedded_with_supplied(abi, files);
+        let address = h.scratch;
+        let stat = address + 0x100;
+        let name = b"\x01\0/tmp/owned.sock\0";
+        h.proc.state.space.write_raw(address, name).unwrap();
+        h.ok(Sysno::Umask, &[0o077]);
+        let receiver = h.ok(Sysno::Socket, &[1, 2 | 0x800, 0]);
+        let sender = h.ok(Sysno::Socket, &[1, 2 | 0x800, 0]);
+        h.ok(Sysno::Bind, &[receiver, address, name.len() as u64]);
+
+        let dirfd = (-100i64) as u64;
+        h.ok(Sysno::Statx, &[dirfd, address + 2, 0, 0x7ff, stat]);
+        let mut mode = [0; 2];
+        h.proc.state.space.read(stat + 28, &mut mode).unwrap();
+        assert_eq!(u16::from_le_bytes(mode), 0o140700);
+
+        h.proc.state.creds = (1001, 1001, 1001, 1001);
+        assert_eq!(
+            h.err(Sysno::Connect, &[sender, address, name.len() as u64]),
+            EACCES
+        );
+        assert_eq!(
+            h.err(
+                Sysno::Sendto,
+                &[sender, address, 1, 0, address, name.len() as u64]
+            ),
+            EACCES
+        );
+        h.proc.state.creds = (0, 0, 0, 0);
+        h.ok(Sysno::Fchmodat, &[dirfd, address + 2, 0o702]);
+        h.proc.state.creds = (1001, 1001, 1001, 1001);
+        h.ok(Sysno::Connect, &[sender, address, name.len() as u64]);
+        assert_eq!(h.ok(Sysno::Write, &[sender, address, 1]), 1);
+        assert_eq!(h.ok(Sysno::Read, &[receiver, stat, 1]), 1);
+    });
+}
+
+#[test]
 fn private_message_headers_use_the_guest_abi() {
     use crate::user::linux::abi::LinuxAbi;
 

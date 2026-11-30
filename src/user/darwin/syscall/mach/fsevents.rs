@@ -96,7 +96,7 @@ pub(in crate::user::darwin) struct Event<'a> {
 impl<'a> Event<'a> {
     fn new(path: &'a str, kind: WorkspaceEntryKind, change: u32) -> Self {
         let item = match kind {
-            WorkspaceEntryKind::File => IS_FILE,
+            WorkspaceEntryKind::File | WorkspaceEntryKind::Socket => IS_FILE,
             WorkspaceEntryKind::Symlink => IS_SYMLINK,
             WorkspaceEntryKind::Directory(_) => IS_DIRECTORY,
         };

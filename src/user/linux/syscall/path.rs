@@ -291,6 +291,9 @@ fn supplied_stat(entry: &Entry) -> Stat {
                 mode::S_IFDIR | entry.workspace_mode().unwrap_or(0o555)
             }
             crate::user::supplied_fs::Kind::Workspace(file) => mode::S_IFREG | file.mode(),
+            crate::user::supplied_fs::Kind::WorkspaceSocket(_) => {
+                mode::S_IFSOCK | entry.workspace_mode().expect("socket inode permissions")
+            }
             crate::user::supplied_fs::Kind::Symlink(_)
             | crate::user::supplied_fs::Kind::WorkspaceSymlink(_) => mode::S_IFLNK | 0o777,
             crate::user::supplied_fs::Kind::NullDevice
@@ -605,6 +608,15 @@ pub(super) fn open_target(
             if entry.link_target().is_some() && flags & O_PATH == 0 {
                 return Err(Errno(ELOOP));
             }
+            let socket = entry.workspace_socket().is_some();
+            if socket {
+                if flags & layout.directory != 0 {
+                    return Err(Errno(ENOTDIR));
+                }
+                if flags & O_PATH == 0 {
+                    return Err(Errno(ENXIO));
+                }
+            }
             if !device
                 && workspace.is_none()
                 && flags & O_PATH == 0
@@ -657,6 +669,8 @@ pub(super) fn open_target(
                 (object, FileType::Directory)
             } else if entry.link_target().is_some() {
                 (FileObject::Supplied(entry.clone()), FileType::Symlink)
+            } else if socket {
+                (FileObject::Supplied(entry.clone()), FileType::Socket)
             } else {
                 (FileObject::Supplied(entry.clone()), FileType::Regular)
             };
@@ -816,6 +830,14 @@ pub(super) fn open_target(
             let FileObject::Supplied(entry) = &file.object else {
                 return Err(Errno(ENOENT));
             };
+            if entry.workspace_socket().is_some() {
+                return open_target(
+                    c,
+                    Target::Supplied(entry.clone(), file.path.clone()),
+                    flags,
+                    create_mode,
+                );
+            }
             let mut writer = None;
             if flags & O_PATH == 0 {
                 let workspace = entry.workspace_file().expect("workspace descriptor");
@@ -1114,7 +1136,7 @@ pub(super) fn open_file(
         result => result?,
     };
     if let Target::Supplied(entry, _) = &target
-        && let Some(file) = entry.workspace_file()
+        && (entry.workspace_file().is_some() || entry.workspace_socket().is_some())
         && flags & O_PATH == 0
         && !exclusive
     {
@@ -1126,23 +1148,22 @@ pub(super) fn open_file(
         if flags & O_TRUNC != 0 {
             need |= 2;
         }
-        if !file.permits(need, (c.p.creds.1, c.p.creds.3), &c.p.groups) {
-            return Err(Errno(EACCES));
-        }
+        supplied_entry_access(c, entry, need, (c.p.creds.1, c.p.creds.3))?;
     }
     open_target(c, target, flags, create_mode)
 }
 
 fn supplied_path(c: &Ctx<'_>, dirfd: i32, address: u64) -> Result<String, Errno> {
     let raw = c.read_cstr_raw(address, fs::PATH_MAX - 1)?;
-    if raw.is_empty() {
-        return Err(Errno(ENOENT));
-    }
     let path = fs::Vfs::path_str(&raw)?;
+    supplied_path_str(c, dirfd, &path)
+}
+
+pub(super) fn supplied_path_str(c: &Ctx<'_>, dirfd: i32, path: &str) -> Result<String, Errno> {
     if path.starts_with('/') {
         return Ok(path.to_owned());
     }
-    let (absolute, retained) = supplied_relative_path(c, dirfd, &path, (c.p.creds.1, c.p.creds.3))?;
+    let (absolute, retained) = supplied_relative_path(c, dirfd, path, (c.p.creds.1, c.p.creds.3))?;
     if retained.is_some() {
         return Err(Errno(ENOENT));
     }
@@ -1338,7 +1359,7 @@ fn console_access(input: bool, amode: u32) -> SysResult {
     }
 }
 
-fn supplied_entry_access(
+pub(super) fn supplied_entry_access(
     c: &Ctx<'_>,
     entry: &crate::user::supplied_fs::Entry,
     amode: u32,
@@ -1346,6 +1367,8 @@ fn supplied_entry_access(
 ) -> SysResult {
     let allowed = if let Some(file) = entry.workspace_file() {
         file.permits(amode, ids, &c.p.groups)
+    } else if let Some(socket) = entry.workspace_socket() {
+        socket.permits(amode, ids, &c.p.groups)
     } else if let Some(directory) = entry.workspace_directory() {
         directory.permits(amode, ids, &c.p.groups)
     } else {
