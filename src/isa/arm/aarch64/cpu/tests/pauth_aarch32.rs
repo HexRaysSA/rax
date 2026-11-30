@@ -156,7 +156,10 @@ fn guest_hyp_eret_uses_the_enclosing_pe_return_bank() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn pauth_eret_aarch32_actual_native_handoff_matches_direct_and_continues() {
     let mut cases = 0;

@@ -1,6 +1,10 @@
 //! Scalar virtual accesses, split only at an actual mapping boundary.
 
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod tests;
 
 use crate::isa::arm::aarch64::cpu::AArch64Cpu;
@@ -119,7 +123,10 @@ impl AArch64Cpu {
         };
         result
             .map_err(|error| self.physical_memory_error(error, va, pa, width, AccessType::Write))?;
-        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
         self.note_data_write(va, width);
         Ok(())
     }
@@ -179,14 +186,20 @@ impl AArch64Cpu {
                 .map_err(|error| {
                     self.physical_memory_error(error, current, mapping.pa, count, AccessType::Write)
                 })?;
-            #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
             self.note_data_write(current, count);
             done += count;
         }
         Ok(())
     }
 
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     fn note_data_write(&mut self, va: u64, width: usize) {
         let start = self.effective_data_address(va, self.current_el);
         let end = self.effective_data_address(va.wrapping_add(width as u64 - 1), self.current_el);

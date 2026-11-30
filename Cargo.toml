@@ -52,6 +52,10 @@ name = "aarch64_smir_programs"
 path = "tests/suites/smir/jit/aarch64_programs.rs"
 
 [[test]]
+name = "aarch64_x86_jit"
+path = "tests/suites/smir/jit/aarch64_x86_64.rs"
+
+[[test]]
 name = "arm"
 path = "tests/suites/isa/arm/main.rs"
 

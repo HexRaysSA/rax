@@ -33,7 +33,7 @@ pub(crate) mod arm_pauth;
 mod arm_reciprocal;
 mod arm_round_integral;
 mod arm_selection;
-pub(crate) use arm_arithmetic::ArmFpOperation;
+pub(crate) use arm_arithmetic::{ArmFpOperation, rounding as arm_fp_rounding};
 mod execution;
 mod hexagon_packets;
 pub use execution::*;

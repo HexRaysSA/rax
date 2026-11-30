@@ -1,5 +1,40 @@
 //! Stable-prefix AArch64 native register-state ABI.
 
+/// Two-register return ABI for AArch64 scalar load and atomic RMW/CAS helpers:
+/// `value` in x0/RAX, `ok` (non-zero on success) in x1/RDX.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct A64LoadRet {
+    pub value: u64,
+    pub ok: u64,
+}
+
+/// Stack-passed parameter/result block for AArch64 `CasPair` helpers on
+/// cross-ISA hosts (`cas_pair_fn(ctx, addr, args_ptr, order) -> ok`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct A64CasPairArgs {
+    pub expected_lo: u64,
+    pub expected_hi: u64,
+    pub new_lo: u64,
+    pub new_hi: u64,
+    pub old_lo: u64,
+    pub old_hi: u64,
+    pub size: u64,
+    pub success: u64,
+}
+
+/// 64-byte stack-passed 128-bit operand/result block for cross-ISA AArch64
+/// SIMD helpers (`simd_op_fn(state, args_ptr, op_code, arg0, arg1) -> ok`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct A64SimdOpArgs {
+    pub dst: [u64; 2],
+    pub src1: [u64; 2],
+    pub src2: [u64; 2],
+    pub src3: [u64; 2],
+}
+
 /// AArch64-host identity-map register file.
 ///
 /// The native entry trampoline maps the architectural X/V register images into

@@ -20,7 +20,10 @@ fn pauth_data_processing_requires_its_feature() {
     assert_eq!(cpu.get_pc(), 0);
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn pauth_native_regions_decline_without_executing_a_prefix() {
     for word in [0xd71f_081f_u32, 0xd61f_081f, 0xf820_17e6, 0xd69f_0bff] {

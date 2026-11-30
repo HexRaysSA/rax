@@ -1,6 +1,9 @@
 //! Exact one-instruction PAuth admission for the EL0 embedder adapter.
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 use super::A64_JIT_HOT_THRESHOLD;
 use super::AArch64Cpu;
 use crate::isa::arm::common::cpu::{ArmError, CpuExit};
@@ -13,7 +16,10 @@ impl AArch64Cpu {
         if let Some(error) = self.execution.native_fault.take() {
             return Err(error);
         }
-        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
         {
             let eligible = allow_native
                 && !self.fp_traps_enabled()
@@ -46,7 +52,10 @@ impl AArch64Cpu {
         self.step_direct(false)
     }
 
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     fn sample_user_pauth_backedge(&mut self, pc_before: u64) {
         if self.execution.disabled
             || self.pc >= pc_before

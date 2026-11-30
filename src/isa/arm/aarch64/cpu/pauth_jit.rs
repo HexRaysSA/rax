@@ -9,7 +9,10 @@ use crate::smir::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::smir::lift::aarch64::Aarch64Lifter;
 use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
 use crate::smir::lower::SmirLowerer;
+#[cfg(target_arch = "aarch64")]
 use crate::smir::lower::aarch64::Aarch64Lowerer;
+#[cfg(target_arch = "x86_64")]
+use crate::smir::lower::cross::aarch64_guest_to_x86_64_host::Aarch64X86_64Lowerer;
 use crate::smir::lower::runtime::{Aarch64GuestRegs, Aarch64PauthRuntime, ExecMem};
 
 impl AArch64Cpu {
@@ -38,7 +41,10 @@ impl AArch64Cpu {
         crate::smir::ir::validate_aarch64_instructions(&block).ok()?;
         let mut function = SmirFunction::new(FunctionId(0), block.id, self.pc);
         function.add_block(block);
+        #[cfg(target_arch = "aarch64")]
         let mut lowerer = Aarch64Lowerer::new();
+        #[cfg(target_arch = "x86_64")]
+        let mut lowerer = Aarch64X86_64Lowerer::new();
         lowerer.set_pauth_helpers(true);
         let lowered = lowerer.lower_function(&function).ok()?;
         if !lowered.relocations.is_empty() {
@@ -118,9 +124,12 @@ impl AArch64Cpu {
             };
             runtime.instruction_limit = 1;
             let result = runtime.run(&mut Aarch64GuestRegs::default(), |registers| {
+                #[cfg(target_arch = "aarch64")]
                 region
                     .exec
                     .run_aarch64_identity(region.entry_offset, registers);
+                #[cfg(target_arch = "x86_64")]
+                region.exec.run_aarch64(region.entry_offset, registers);
             });
             (result, runtime.registers, runtime.retired)
         };

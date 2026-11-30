@@ -10,7 +10,10 @@ use vm_memory::GuestAddress;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const CODE: u64 = 0x4008_0000;
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[path = "aarch64_bounded_native_tests.rs"]
 mod bounded_native;
 #[path = "aarch64_counter_clock_tests.rs"]

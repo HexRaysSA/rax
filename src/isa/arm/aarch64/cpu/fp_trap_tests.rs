@@ -169,7 +169,10 @@ fn mixed_width_fp_status_and_enables_survive_a64_exception_delivery() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn previously_compiled_native_region_cannot_bypass_selected_fp_traps() {
     let mut cpu = configured(0x91000400, 1);

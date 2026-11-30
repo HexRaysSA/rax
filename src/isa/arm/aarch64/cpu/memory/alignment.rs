@@ -63,7 +63,11 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod native_tests {
     use super::*;
     use crate::isa::arm::aarch64::AArch64Config;

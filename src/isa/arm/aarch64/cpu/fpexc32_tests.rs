@@ -237,7 +237,10 @@ fn system_delivery_preserves_exact_fault_frame_and_retries_the_denied_transfer()
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn original_fpexc32_words_retain_managed_access_even_with_no_live_result() {
     use crate::smir::ir::ops::{OpKind, SmirOp};

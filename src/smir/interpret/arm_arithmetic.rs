@@ -14,7 +14,7 @@ pub(crate) enum ArmFpOperation {
     SquareRoot,
 }
 
-pub(super) fn rounding(control: u32) -> FpRoundMode {
+pub(crate) fn rounding(control: u32) -> FpRoundMode {
     match (control >> 22) & 3 {
         0 => FpRoundMode::RoundNearest,
         1 => FpRoundMode::RoundUp,

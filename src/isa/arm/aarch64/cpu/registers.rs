@@ -902,7 +902,10 @@ impl AArch64Cpu {
 
     /// Enable/disable JIT of memory-touching regions (Load/Store via helpers).
     /// Off by default (register-only regions); memory ops otherwise bail.
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub fn set_jit_mem(&mut self, on: bool) {
         self.execution.mem = on;
     }
@@ -910,7 +913,10 @@ impl AArch64Cpu {
     /// Enable/disable the JIT tier for this CPU instance (default enabled).
     /// Disabling forces pure interpretation — used to obtain a differential
     /// oracle without touching the process-global `RAX_NO_JIT`.
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub fn set_jit_enabled(&mut self, on: bool) {
         self.execution.disabled = !on;
     }
@@ -919,7 +925,11 @@ impl AArch64Cpu {
     /// V-register-marshaling trampoline; integer-only regions the cheaper one.
     /// Return false without changing architectural state when FP access must
     /// be interpreted. Callers then resume at the unchanged guest PC.
-    #[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        test,
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub(crate) fn jit_run_region(&mut self, region: &JitRegion) -> bool {
         if self.execution.native_fault.is_some()
             || self.fp_traps_enabled()
@@ -947,6 +957,7 @@ impl AArch64Cpu {
         }
         let mut gr = self.jit_marshal_to();
         gr.ctx = self as *mut AArch64Cpu as u64; // mutable ctx for the store helper
+        #[cfg(target_arch = "aarch64")]
         if region.uses_fp {
             region
                 .exec
@@ -956,6 +967,8 @@ impl AArch64Cpu {
                 .exec
                 .run_aarch64_identity(region.entry_offset, &mut gr);
         }
+        #[cfg(target_arch = "x86_64")]
+        region.exec.run_aarch64(region.entry_offset, &mut gr);
         self.jit_marshal_from(&gr);
         true
     }
@@ -963,7 +976,11 @@ impl AArch64Cpu {
     /// Lift+optimize+lower the region at the current PC. `None` if ineligible
     /// (lift/lower failure, no frontier, entry-is-frontier, clobber-unsafe, or
     /// a relocation slipped through).
-    #[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        test,
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub(crate) fn jit_compile_region(&mut self) -> Option<JitRegion> {
         if self.aarch32.is_some() {
             return None;
@@ -978,8 +995,16 @@ impl AArch64Cpu {
         use crate::smir::lift::aarch64::Aarch64Lifter;
         use crate::smir::lift::{LiftContext, MemoryReader, SmirLifter};
         use crate::smir::lower::SmirLowerer;
-        use crate::smir::lower::aarch64::{Aarch64Lowerer, uses_aarch64_fp_trampoline};
-        use crate::smir::lower::runtime::{ExecMem, is_aarch64_native_clobber_safe_excluding};
+        #[cfg(target_arch = "aarch64")]
+        use crate::smir::lower::aarch64::Aarch64Lowerer;
+        use crate::smir::lower::aarch64::uses_aarch64_fp_trampoline;
+        #[cfg(target_arch = "x86_64")]
+        use crate::smir::lower::cross::aarch64_guest_to_x86_64_host::Aarch64X86_64Lowerer;
+        use crate::smir::lower::runtime::ExecMem;
+        #[cfg(target_arch = "aarch64")]
+        use crate::smir::lower::runtime::is_aarch64_native_clobber_safe_excluding;
+        #[cfg(target_arch = "x86_64")]
+        use crate::smir::lower::runtime::is_aarch64_x86_64_native_safe_excluding;
         use crate::smir::optimize::{OptLevel, optimize_function};
 
         let entry = self.pc;
@@ -1051,9 +1076,6 @@ impl AArch64Cpu {
                 .iter()
                 .any(|op| op.kind.reads_memory() || op.kind.writes_memory())
         });
-        if !is_aarch64_native_clobber_safe_excluding(&func, &exits, allow_mem) {
-            return None;
-        }
 
         let uses_fp = uses_aarch64_fp_trampoline(&func);
         if !fp_access.permitted(self.fp_access_controls())
@@ -1062,19 +1084,39 @@ impl AArch64Cpu {
             return None;
         }
 
-        let mut lowerer = Aarch64Lowerer::new();
-        lowerer.set_native_exits(exits);
-        lowerer.set_mem_helpers(allow_mem);
-        let res = lowerer.lower_function(&func).ok()?;
-        if !res.relocations.is_empty() {
-            return None; // self-contained regions only (no external fixups)
-        }
-        let code = lowerer.finalize().ok()?;
+        #[cfg(target_arch = "aarch64")]
+        let (entry_offset, code) = {
+            if !is_aarch64_native_clobber_safe_excluding(&func, &exits, allow_mem) {
+                return None;
+            }
+            let mut lowerer = Aarch64Lowerer::new();
+            lowerer.set_native_exits(exits);
+            lowerer.set_mem_helpers(allow_mem);
+            let res = lowerer.lower_function(&func).ok()?;
+            if !res.relocations.is_empty() {
+                return None; // self-contained regions only (no external fixups)
+            }
+            (res.entry_offset, lowerer.finalize().ok()?)
+        };
+        #[cfg(target_arch = "x86_64")]
+        let (entry_offset, code) = {
+            if !is_aarch64_x86_64_native_safe_excluding(&func, &exits, allow_mem) {
+                return None;
+            }
+            let mut lowerer = Aarch64X86_64Lowerer::new();
+            lowerer.set_native_exits(exits);
+            lowerer.set_atomic_helpers(allow_mem);
+            let res = lowerer.lower_function(&func).ok()?;
+            if !res.relocations.is_empty() {
+                return None; // self-contained regions only (no external fixups)
+            }
+            (res.entry_offset, lowerer.finalize().ok()?)
+        };
         let exec = ExecMem::new(&code).ok()?;
 
         Some(JitRegion {
             exec,
-            entry_offset: res.entry_offset,
+            entry_offset,
             uses_fp,
             fp_access,
             fp_features,

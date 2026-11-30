@@ -5201,11 +5201,16 @@ fn smir_scratch_offset(addr: u64, size: usize) -> Option<usize> {
 }
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-unsafe extern "C" fn smir_a64_mem_load(ctx: u64, addr: u64, size: u64, signed: u64) -> u64 {
+unsafe extern "C" fn smir_a64_mem_load(
+    ctx: u64,
+    addr: u64,
+    size: u64,
+    signed: u64,
+) -> rax::smir::lower::A64LoadRet {
     let mem = unsafe { &*(ctx as *const SmirA64Mem) };
     let size = size as usize;
     let Some(off) = smir_scratch_offset(addr, size) else {
-        return 0;
+        return rax::smir::lower::A64LoadRet { value: 0, ok: 0 };
     };
     let mut value = 0u64;
     for idx in 0..size {
@@ -5218,7 +5223,7 @@ unsafe extern "C" fn smir_a64_mem_load(ctx: u64, addr: u64, size: u64, signed: u
             value |= u64::MAX << bits;
         }
     }
-    value
+    rax::smir::lower::A64LoadRet { value, ok: 1 }
 }
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -5230,6 +5235,131 @@ unsafe extern "C" fn smir_a64_mem_store(ctx: u64, addr: u64, value: u64, size: u
     };
     for idx in 0..size {
         mem.bytes[off + idx] = (value >> (idx * 8)) as u8;
+    }
+    1
+}
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+unsafe extern "C" fn smir_a64_atomic_rmw(
+    ctx: u64,
+    addr: u64,
+    src: u64,
+    op_code: u64,
+    size: u64,
+    _order_code: u64,
+) -> rax::smir::lower::A64LoadRet {
+    use rax::smir::ir::types::AtomicOp;
+    use rax::smir::lower::cross::aarch64_x86_abi::decode_atomic_op;
+
+    let Some(op) = decode_atomic_op(op_code) else {
+        return rax::smir::lower::A64LoadRet { value: 0, ok: 0 };
+    };
+    let mem = unsafe { &mut *(ctx as *mut SmirA64Mem) };
+    let sz = size as usize;
+    let Some(off) = smir_scratch_offset(addr, sz) else {
+        return rax::smir::lower::A64LoadRet { value: 0, ok: 0 };
+    };
+    let bits = (sz * 8) as u32;
+    let mask = if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let mut old = 0u64;
+    for idx in 0..sz {
+        old |= u64::from(mem.bytes[off + idx]) << (idx * 8);
+    }
+    old &= mask;
+    let o = src & mask;
+    let sext = |v: u64| -> i64 {
+        if bits >= 64 {
+            v as i64
+        } else {
+            ((v << (64 - bits)) as i64) >> (64 - bits)
+        }
+    };
+    let new = match op {
+        AtomicOp::Add => old.wrapping_add(o),
+        AtomicOp::Sub => old.wrapping_sub(o),
+        AtomicOp::Neg => 0u64.wrapping_sub(old),
+        AtomicOp::And => old & o,
+        AtomicOp::Or => old | o,
+        AtomicOp::Xor => old ^ o,
+        AtomicOp::Nand => !(old & o),
+        AtomicOp::Max => sext(old).max(sext(o)) as u64,
+        AtomicOp::Min => sext(old).min(sext(o)) as u64,
+        AtomicOp::Umax => old.max(o),
+        AtomicOp::Umin => old.min(o),
+        AtomicOp::Swap => o,
+    } & mask;
+    for idx in 0..sz {
+        mem.bytes[off + idx] = (new >> (idx * 8)) as u8;
+    }
+    rax::smir::lower::A64LoadRet { value: old, ok: 1 }
+}
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+unsafe extern "C" fn smir_a64_cas(
+    ctx: u64,
+    addr: u64,
+    expected: u64,
+    new_val: u64,
+    size: u64,
+    _order_code: u64,
+) -> rax::smir::lower::A64LoadRet {
+    let mem = unsafe { &mut *(ctx as *mut SmirA64Mem) };
+    let sz = size as usize;
+    let Some(off) = smir_scratch_offset(addr, sz) else {
+        return rax::smir::lower::A64LoadRet { value: 0, ok: 0 };
+    };
+    let bits = (sz * 8) as u32;
+    let mask = if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let mut old = 0u64;
+    for idx in 0..sz {
+        old |= u64::from(mem.bytes[off + idx]) << (idx * 8);
+    }
+    old &= mask;
+    if old == (expected & mask) {
+        let nv = new_val & mask;
+        for idx in 0..sz {
+            mem.bytes[off + idx] = (nv >> (idx * 8)) as u8;
+        }
+    }
+    rax::smir::lower::A64LoadRet { value: old, ok: 1 }
+}
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+unsafe extern "C" fn smir_a64_cas_pair(
+    ctx: u64,
+    addr: u64,
+    args: *mut rax::smir::lower::A64CasPairArgs,
+    _order_code: u64,
+) -> u64 {
+    let mem = unsafe { &mut *(ctx as *mut SmirA64Mem) };
+    let a = unsafe { &mut *args };
+    let sz = a.size as usize;
+    let Some(off) = smir_scratch_offset(addr, sz * 2) else {
+        return 0;
+    };
+    let mut lo = 0u64;
+    let mut hi = 0u64;
+    for idx in 0..sz {
+        lo |= u64::from(mem.bytes[off + idx]) << (idx * 8);
+        hi |= u64::from(mem.bytes[off + sz + idx]) << (idx * 8);
+    }
+    a.old_lo = lo;
+    a.old_hi = hi;
+    let matched = lo == a.expected_lo && hi == a.expected_hi;
+    a.success = u64::from(matched);
+    if matched {
+        for idx in 0..sz {
+            mem.bytes[off + idx] = (a.new_lo >> (idx * 8)) as u8;
+            mem.bytes[off + sz + idx] = (a.new_hi >> (idx * 8)) as u8;
+        }
     }
     1
 }
@@ -5292,6 +5422,7 @@ fn run_smir_aarch64_x86_mem_one(
     let func = builder.finish();
 
     let mut lowerer = Aarch64X86_64Lowerer::new();
+    lowerer.set_atomic_helpers(true);
     let result = lowerer
         .lower_function(&func)
         .map_err(|e| format!("lower failed: {e:?}"))?;
@@ -5305,6 +5436,9 @@ fn run_smir_aarch64_x86_mem_one(
     regs.ctx = &mut scratch as *mut SmirA64Mem as usize as u64;
     regs.load_fn = smir_a64_mem_load as *const () as usize as u64;
     regs.store_fn = smir_a64_mem_store as *const () as usize as u64;
+    regs.atomic_rmw_fn = smir_a64_atomic_rmw as *const () as usize as u64;
+    regs.cas_fn = smir_a64_cas as *const () as usize as u64;
+    regs.cas_pair_fn = smir_a64_cas_pair as *const () as usize as u64;
     mem.run_aarch64(result.entry_offset, &mut regs);
     Ok((regs, scratch.scratch_words()))
 }
@@ -5344,6 +5478,7 @@ fn run_smir_aarch64_x86_mem_pair(
     let func = builder.finish();
 
     let mut lowerer = Aarch64X86_64Lowerer::new();
+    lowerer.set_atomic_helpers(true);
     let result = lowerer
         .lower_function(&func)
         .map_err(|e| format!("lower failed: {e:?}"))?;
@@ -5357,6 +5492,9 @@ fn run_smir_aarch64_x86_mem_pair(
     regs.ctx = &mut scratch as *mut SmirA64Mem as usize as u64;
     regs.load_fn = smir_a64_mem_load as *const () as usize as u64;
     regs.store_fn = smir_a64_mem_store as *const () as usize as u64;
+    regs.atomic_rmw_fn = smir_a64_atomic_rmw as *const () as usize as u64;
+    regs.cas_fn = smir_a64_cas as *const () as usize as u64;
+    regs.cas_pair_fn = smir_a64_cas_pair as *const () as usize as u64;
     mem.run_aarch64(result.entry_offset, &mut regs);
     Ok((regs, scratch.scratch_words()))
 }
@@ -5407,6 +5545,7 @@ fn run_smir_aarch64_x86_mem_three(
     let func = builder.finish();
 
     let mut lowerer = Aarch64X86_64Lowerer::new();
+    lowerer.set_atomic_helpers(true);
     let result = lowerer
         .lower_function(&func)
         .map_err(|e| format!("lower failed: {e:?}"))?;
@@ -5420,6 +5559,9 @@ fn run_smir_aarch64_x86_mem_three(
     regs.ctx = &mut scratch as *mut SmirA64Mem as usize as u64;
     regs.load_fn = smir_a64_mem_load as *const () as usize as u64;
     regs.store_fn = smir_a64_mem_store as *const () as usize as u64;
+    regs.atomic_rmw_fn = smir_a64_atomic_rmw as *const () as usize as u64;
+    regs.cas_fn = smir_a64_cas as *const () as usize as u64;
+    regs.cas_pair_fn = smir_a64_cas_pair as *const () as usize as u64;
     mem.run_aarch64(result.entry_offset, &mut regs);
     Ok((regs, scratch.scratch_words()))
 }

@@ -157,7 +157,10 @@ fn pauth_entry_illegal_state_fault_prevents_any_instruction_effect() {
     assert!(!cpu.il);
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn pauth_entry_cached_native_code_cannot_bypass_il_or_incoming_btype() {
     let mut cpu = guarded_cpu(0x9100_0400, 1, true, false);

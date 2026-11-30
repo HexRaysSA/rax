@@ -65,7 +65,10 @@ impl AArch64Cpu {
         self.sysregs.hcr_el2 = controls.hcr_el2;
         self.sysregs.scr_el3 = controls.scr_el3;
         self.update_mmu_config();
-        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
         {
             self.jit.cache.clear();
             self.jit.hot.clear();
@@ -96,7 +99,10 @@ impl AArch64Cpu {
     pub fn configure_pauth(&mut self, config: PauthConfig) {
         self.config.pauth = config;
         self.update_pauth_id_registers();
-        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
         {
             self.jit.cache.clear();
             self.jit.hot.clear();

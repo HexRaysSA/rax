@@ -1,6 +1,7 @@
-//! Guest-register state offsets and scalar register transfers.
+//! Guest-register state offsets and scalar/vector register transfers.
 
 use super::*;
+use crate::smir::ir::types::DispSize;
 
 impl Aarch64X86_64Lowerer {
     pub(super) fn arm_offset(reg: ArmReg) -> Result<i32, LowerError> {
@@ -33,6 +34,19 @@ impl Aarch64X86_64Lowerer {
             })
     }
 
+    /// Resolve a 128-bit vector operand to `(base_reg, byte_offset)`.
+    pub(super) fn vec_storage(&self, vreg: VReg) -> Result<(PhysReg, i32), LowerError> {
+        match vreg {
+            VReg::Arch(ArchReg::Arm(ArmReg::V(n))) if n < 32 => {
+                Ok((STATE, A64_V_OFFSET + i32::from(n) * 16))
+            }
+            VReg::Virtual(id) => Ok((PhysReg::Rbp, self.virtual_slot(id)?)),
+            other => Err(LowerError::InvalidRegister(format!(
+                "invalid AArch64 vector register: {other:?}"
+            ))),
+        }
+    }
+
     pub(super) fn emit_mov_imm(&mut self, dst: PhysReg, imm: i64, width: OpWidth) {
         let mut e = X86Emitter::new(&mut self.code);
         if width == OpWidth::W64 {
@@ -40,6 +54,25 @@ impl Aarch64X86_64Lowerer {
         } else {
             e.emit_mov_ri(dst, imm, width);
         }
+    }
+
+    pub(super) fn emit_normalize_gpr_width(
+        &mut self,
+        reg: PhysReg,
+        width: OpWidth,
+    ) -> Result<(), LowerError> {
+        let mut e = X86Emitter::new(&mut self.code);
+        match width {
+            OpWidth::W8 | OpWidth::W16 => e.emit_movzx(reg, reg, width, OpWidth::W64),
+            OpWidth::W32 => e.emit_mov_rr(reg, reg, OpWidth::W32),
+            OpWidth::W64 => {}
+            OpWidth::W128 => {
+                return Err(LowerError::UnsupportedOp {
+                    op: "AArch64 scalar store width W128".into(),
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn load_vreg_to(
@@ -117,19 +150,26 @@ impl Aarch64X86_64Lowerer {
                 let off = self.virtual_slot(id)?;
                 let mut e = X86Emitter::new(&mut self.code);
                 e.emit_mov_mr(PhysReg::Rbp, off, src, OpWidth::W64);
+                e.emit_mov_mi_disp(PhysReg::Rbp, off + 8, DispSize::Auto, 0, OpWidth::W64);
             }
             VReg::Arch(ArchReg::Arm(reg)) => {
                 let off = Self::arm_offset(reg)?;
-                let store_width = if reg == ArmReg::Nzcv {
-                    OpWidth::W32
-                } else {
-                    match width {
-                        OpWidth::W32 | OpWidth::W64 => OpWidth::W64,
-                        other => other,
-                    }
-                };
                 let mut e = X86Emitter::new(&mut self.code);
-                e.emit_mov_mr(STATE, off, src, store_width);
+                if matches!(reg, ArmReg::V(_)) {
+                    // Scalar writes to an AArch64 V register zero-extend to 128 bits.
+                    e.emit_mov_mr(STATE, off, src, OpWidth::W64);
+                    e.emit_mov_mi_disp(STATE, off + 8, DispSize::Auto, 0, OpWidth::W64);
+                } else {
+                    let store_width = if reg == ArmReg::Nzcv {
+                        OpWidth::W32
+                    } else {
+                        match width {
+                            OpWidth::W32 | OpWidth::W64 => OpWidth::W64,
+                            other => other,
+                        }
+                    };
+                    e.emit_mov_mr(STATE, off, src, store_width);
+                }
             }
             VReg::Arch(other) => {
                 return Err(LowerError::InvalidRegister(format!(
@@ -137,6 +177,100 @@ impl Aarch64X86_64Lowerer {
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// Load a 128-bit vector value (or zero-extended 64-bit immediate) into an XMM register.
+    pub(super) fn load_vec_to_xmm(&mut self, vreg: VReg, xmm: PhysReg) -> Result<(), LowerError> {
+        match vreg {
+            VReg::Imm(0) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                // pxor xmm, xmm
+                e.emit_sse_mov_rr(Some(0x66), 0xEF, xmm, xmm);
+                Ok(())
+            }
+            VReg::Imm(val) => {
+                self.emit_mov_imm(ACC, val, OpWidth::W64);
+                let mut e = X86Emitter::new(&mut self.code);
+                // movq xmm, rax (66 REX.W 0F 6E /r)
+                e.emit_sse_fp_to_int_rr(0x66, 0x6E, xmm, ACC, OpWidth::W64);
+                Ok(())
+            }
+            _ => {
+                let (base, disp) = self.vec_storage(vreg)?;
+                let mut e = X86Emitter::new(&mut self.code);
+                // movdqu xmm, [base + disp]
+                e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, xmm, base, disp, DispSize::Auto);
+                Ok(())
+            }
+        }
+    }
+
+    /// Store a 128-bit XMM register into a vector slot; if `clear_high_64` is
+    /// set, writes only the low 64 bits and zeroes `[base + disp + 8]`.
+    pub(super) fn store_xmm_to_vec(
+        &mut self,
+        vreg: VReg,
+        xmm: PhysReg,
+        clear_high_64: bool,
+    ) -> Result<(), LowerError> {
+        if matches!(vreg, VReg::Imm(_)) {
+            return Ok(());
+        }
+        let (base, disp) = self.vec_storage(vreg)?;
+        let mut e = X86Emitter::new(&mut self.code);
+        if clear_high_64 {
+            // movq [base + disp], xmm (66 0F D6 /r)
+            e.emit_sse_mov_rm_disp(Some(0x66), 0xD6, xmm, base, disp, DispSize::Auto);
+            e.emit_mov_mi_disp(base, disp + 8, DispSize::Auto, 0, OpWidth::W64);
+        } else {
+            // movdqu [base + disp], xmm (F3 0F 7F /r)
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, xmm, base, disp, DispSize::Auto);
+        }
+        Ok(())
+    }
+
+    /// Copy a 128-bit vector operand (or zero-extended immediate) into `[rsp + rsp_disp]`.
+    pub(super) fn copy_vec_to_rsp_slot(
+        &mut self,
+        vreg: VReg,
+        rsp_disp: i32,
+    ) -> Result<(), LowerError> {
+        match vreg {
+            VReg::Imm(val) => {
+                self.emit_mov_imm(ACC, val, OpWidth::W64);
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_mr(PhysReg::Rsp, rsp_disp, ACC, OpWidth::W64);
+                e.emit_mov_mi_disp(PhysReg::Rsp, rsp_disp + 8, DispSize::Auto, 0, OpWidth::W64);
+                Ok(())
+            }
+            _ => {
+                let (base, disp) = self.vec_storage(vreg)?;
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(ACC, base, disp, OpWidth::W64);
+                e.emit_mov_mr(PhysReg::Rsp, rsp_disp, ACC, OpWidth::W64);
+                e.emit_mov_rm(ACC, base, disp + 8, OpWidth::W64);
+                e.emit_mov_mr(PhysReg::Rsp, rsp_disp + 8, ACC, OpWidth::W64);
+                Ok(())
+            }
+        }
+    }
+
+    /// Copy 128 bits from `[rsp + rsp_disp]` into a vector destination slot.
+    pub(super) fn copy_rsp_slot_to_vec(
+        &mut self,
+        rsp_disp: i32,
+        dst: VReg,
+    ) -> Result<(), LowerError> {
+        if matches!(dst, VReg::Imm(_)) {
+            return Ok(());
+        }
+        let (base, disp) = self.vec_storage(dst)?;
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_mov_rm(ACC, PhysReg::Rsp, rsp_disp, OpWidth::W64);
+        e.emit_mov_mr(base, disp, ACC, OpWidth::W64);
+        e.emit_mov_rm(ACC, PhysReg::Rsp, rsp_disp + 8, OpWidth::W64);
+        e.emit_mov_mr(base, disp + 8, ACC, OpWidth::W64);
         Ok(())
     }
 }

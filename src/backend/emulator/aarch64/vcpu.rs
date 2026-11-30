@@ -119,7 +119,11 @@ impl VCpu for Aarch64Vcpu {
         Ok(())
     }
 
-    #[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        test,
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     fn bounded_native_test_count(&self) -> u64 {
         self.cpu.bounded_native_runs()
     }

@@ -304,7 +304,10 @@ fn arm64_instruction_debug_host_context_uses_el2_context_id() {
     expect_break(&mut cpu, 2);
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn arm64_instruction_debug_cached_pauth_and_legacy_regions_defer() {
     let mut cpu = cpu(0);
@@ -333,7 +336,10 @@ fn arm64_instruction_debug_cached_pauth_and_legacy_regions_defer() {
     expect_break(&mut cpu, 1);
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn arm64_instruction_debug_warm_native_region_cannot_bypass_new_comparator() {
     let mut cpu = cpu(0);

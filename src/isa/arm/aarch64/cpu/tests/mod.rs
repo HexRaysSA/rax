@@ -8,30 +8,60 @@ mod branch;
 #[cfg(test)]
 mod data;
 mod el0_id;
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod jit_comparisons;
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod jit_fetch;
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod jit_permissions;
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod jit_resize;
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod jit_saturating;
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod jit_scalar_simd;
 #[cfg(test)]
 mod memory;
 #[cfg(test)]
 mod misc;
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod native_retirement;
 mod pauth;
 mod pauth_aarch32;
 mod pauth_descriptors;
 mod pauth_entry;
 mod pauth_eret;
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod pauth_jit;
 mod pauth_keyed;
 mod pauth_regime;
@@ -42,7 +72,10 @@ mod simd;
 mod sve;
 #[cfg(test)]
 mod system;
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod system_entry;
 mod undefined;
 use crate::isa::arm::common::memory::{ArmMemory, FlatMemory, MemResult, MmioHandler};

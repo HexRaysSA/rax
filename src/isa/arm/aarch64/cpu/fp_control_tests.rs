@@ -189,7 +189,10 @@ fn fp_sysreg_illegal_state_has_priority_over_access_checks() {
     assert_eq!((cpu.pc, cpu.insn_count), (0x100, 0));
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn cached_fp_sysreg_access_survives_dead_result_optimization() {
     for (name, instruction) in [
@@ -287,7 +290,10 @@ fn fp_sysreg_higher_controls_follow_security_and_implemented_vhe() {
     assert_eq!(no_vhe.step().unwrap(), CpuExit::Continue);
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn fp_sysreg_cached_and_cold_admission_follow_higher_control_transitions() {
     use std::sync::Arc;

@@ -190,7 +190,10 @@ fn architectural_id_writes_reject_before_modifying_private_register_storage() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn native_id_admission_cannot_bypass_the_architectural_fault() {
     for word in [

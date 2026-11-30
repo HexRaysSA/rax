@@ -743,7 +743,10 @@ fn test_f32_to_bf16_with_fpcr_rounding_modes() {
 // permission-check every byte (like the interpreter), so a vector access that
 // straddles a guest page boundary faults on the second page instead of reading/
 // writing adjacent physical memory. Here page 0x1000 is mapped but 0x2000 is not.
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn issue_45_vector_helper_translates_each_page() {
     use crate::smir::lower::runtime::Aarch64GuestRegs;

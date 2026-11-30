@@ -194,7 +194,10 @@ fn optional_complex_half_requires_both_independent_capabilities() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn optional_native_cache_keys_distinguish_all_feature_combinations_and_frames() {
     let mut cpu = configured(0, 0xd503_201f);
@@ -264,7 +267,10 @@ fn optional_independent_reserved_controls_preserve_base_fsqrt_and_frecpx() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn optional_native_metadata_guards_each_capability() {
     use std::sync::Arc;
@@ -308,7 +314,10 @@ fn optional_native_metadata_guards_each_capability() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn optional_native_instruction_frontiers_retain_original_dependencies() {
     let witnesses: serde_json::Value = serde_json::from_str(include_str!(concat!(

@@ -124,7 +124,10 @@ impl CoreCheckpoint {
         self.gic_present && !self.gic_shared
     }
     pub(crate) fn capture(cpu: &AArch64Cpu) -> Result<Self, ArmError> {
-        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
         if cpu.jit.bounded_active {
             return Err(ArmError::Configuration(
                 "cannot capture AArch64 state during a native instruction".into(),
@@ -183,7 +186,10 @@ impl CoreCheckpoint {
             watchpoints,
             memory: _,
             gic_irq_line: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
             jit,
         } = cpu;
         // A process personality owns this host callback and its kernel
@@ -195,7 +201,10 @@ impl CoreCheckpoint {
         }
         // These fields contain host code, compilation decisions and cache
         // invalidation bookkeeping. Restore reconstructs them cold.
-        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
         let Aarch64JitState {
             cache: _,
             hot: _,

@@ -129,7 +129,10 @@ fn reserved_top_bit_in_both_fhm_classes_is_undefined_before_access_traps() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn unsupported_native_fhm_resumes_at_the_exact_interpreter_frontier() {
     // The stateless lifter has no FHM implementation. Do not promote it merely

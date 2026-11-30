@@ -50,9 +50,15 @@ fn machine(isa: Isa, enabled: bool) -> AArch64Cpu {
     }
     cpu.write_memory(ENTRY, isa.bytes()).unwrap();
     cpu.set_pc(ENTRY);
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     cpu.set_jit_enabled(enabled);
-    #[cfg(not(all(feature = "smir-jit", target_arch = "aarch64")))]
+    #[cfg(not(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
     let _ = enabled;
     cpu.sysregs.cntpct_el0 = TICKS;
     cpu
@@ -162,7 +168,10 @@ fn restored_maximum_counters_do_not_charge_a_faulting_fetch() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn restored_hot_a64_counters_use_actual_native_entries_at_every_boundary() {
     for instructions in [0, u64::MAX - 1, u64::MAX] {

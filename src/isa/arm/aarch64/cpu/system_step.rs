@@ -47,7 +47,10 @@ impl AArch64Cpu {
         }
         // Drain any pending self-modifying-code invalidation before consulting
         // the region cache (never mid-region — writes during a run defer here).
-        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
         self.jit_drain_smc();
         self.tick_system(Self::TIMER_TICKS_PER_INSN)?;
 
@@ -85,7 +88,10 @@ impl AArch64Cpu {
         }
 
         if allow_native {
-            #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
             if self.jit_step_bounded() {
                 return if let Some(error) = self.execution.native_fault.take() {
                     if fault_exit {
@@ -331,7 +337,10 @@ impl AArch64Cpu {
     /// lands in a page covered by a cached region, flag the cache stale so the
     /// next `step_system` drains it (self-modifying-code correctness). The
     /// fast `is_empty()` guard keeps the common no-JIT-code-pages case cheap.
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub(crate) fn jit_note_write(&mut self, va: u64) {
         if !self.jit.code_pages.is_empty() && self.jit.code_pages.contains(&(va & !0xFFF)) {
             self.jit.smc_dirty = true;
@@ -341,7 +350,10 @@ impl AArch64Cpu {
     /// Cache-key discriminator: TTBR0 frame, EL, MMU enable, FPEN, SP policy
     /// and effective data/system FP permission. Denied cold-cache memos cannot
     /// suppress promotion after CPTR or host-control permissions are enabled.
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub(crate) fn jit_mode_tag(&self) -> JitModeTag {
         let fp = self.fp_access_controls();
         let translation_and_controls = (self.sysregs.el1.ttbr0 & !0xFFF)
@@ -371,7 +383,11 @@ impl AArch64Cpu {
 
     /// Read up to `max` bytes of guest instruction stream from `entry`, stopping
     /// at the first unmapped word (fault-free; tolerates a short mapped tail).
-    #[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        test,
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub(crate) fn jit_read_window(&self, entry: u64, max: usize) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(max);
         let mut a = entry;
@@ -388,13 +404,21 @@ impl AArch64Cpu {
     }
 
     /// Marshal live architectural state into the native register file.
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub(crate) fn jit_marshal_to(&self) -> crate::smir::lower::runtime::Aarch64GuestRegs {
         let mut gr = crate::smir::lower::runtime::Aarch64GuestRegs::default();
         gr.load_fn = rax_a64_mem_load as usize as u64;
         gr.store_fn = rax_a64_mem_store as usize as u64;
         gr.vec_load_fn = rax_a64_vec_load as usize as u64;
         gr.vec_store_fn = rax_a64_vec_store as usize as u64;
+        gr.atomic_rmw_fn = rax_a64_atomic_rmw as usize as u64;
+        gr.cas_fn = rax_a64_cas as usize as u64;
+        gr.cas_pair_fn = rax_a64_cas_pair as usize as u64;
+        gr.fp_op_fn = crate::smir::lower::runtime::aarch64_x86_fp_helper as usize as u64;
+        gr.simd_op_fn = crate::smir::lower::runtime::aarch64_x86_simd_helper as usize as u64;
         for i in 0..NUM_GPRS {
             gr.x[i] = self.x[i];
         }
@@ -411,7 +435,10 @@ impl AArch64Cpu {
     }
 
     /// Marshal the native register file back, resuming at the recorded PC.
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub(crate) fn jit_marshal_from(&mut self, gr: &crate::smir::lower::runtime::Aarch64GuestRegs) {
         for i in 0..NUM_GPRS {
             self.x[i] = gr.x[i];
@@ -427,7 +454,10 @@ impl AArch64Cpu {
     }
 
     /// Fast-path lookup: a runnable compiled region at `pc` in the current mode.
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub(crate) fn jit_lookup(&self, pc: u64) -> Option<std::sync::Arc<JitRegion>> {
         if self.execution.disabled || self.aarch32.is_some() {
             return None;

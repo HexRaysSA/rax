@@ -511,7 +511,10 @@ fn hot_system_counter_loop_keeps_the_selected_clock_under_bounded_native_executi
         / 3_000_000_000) as u64;
     assert_eq!(state.regs.x[0], wanted);
     assert_eq!(vm.coordinator.retired, 2049);
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     assert!(vm.vcpus[0].bounded_native_test_count() > 0);
 }
 

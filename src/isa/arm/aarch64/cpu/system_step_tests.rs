@@ -25,7 +25,10 @@ fn interpreted_step_preserves_test_region_for_explicit_native_execution() {
     cpu.set_pc(ENTRY);
     cpu.current_el = 1;
     cpu.sp_sel = true;
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     let (key, region, disabled) = {
         let region = std::sync::Arc::new(cpu.jit_compile_region().expect("runnable loop region"));
         let key = (ENTRY, cpu.jit_mode_tag());
@@ -46,7 +49,10 @@ fn interpreted_step_preserves_test_region_for_explicit_native_execution() {
         ),
         (ENTRY + 4, 1, 0, 1)
     );
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     {
         assert_eq!(cpu.execution.disabled, disabled);
         let cached = cpu.jit.cache.get(&key).unwrap().as_ref().unwrap();

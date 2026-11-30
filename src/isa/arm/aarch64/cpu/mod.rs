@@ -29,7 +29,10 @@ use crate::vm::vcpu::Aarch64SystemRegisters;
 
 // ---- module tree (auto-split) ----
 mod aarch32;
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod bounded_jit;
 mod branch;
 pub use branch::*;
@@ -61,7 +64,10 @@ mod interrupt_binding;
 mod interrupt_delivery;
 #[cfg(test)]
 mod interrupt_delivery_tests;
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod native_admission;
 mod native_execution;
 mod psci_entry;
@@ -78,7 +84,10 @@ pub use math::*;
 mod memory;
 pub use memory::*;
 mod pauth;
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod pauth_jit;
 mod pauth_user_jit;
 mod registers;
@@ -336,8 +345,11 @@ pub struct AArch64Cpu {
     execution: native_execution::NativeExecution,
 
     /// SMIR hot-block JIT tier state (region cache + hotness counters). Present
-    /// only on an aarch64 host with the `smir-jit` feature.
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    /// on aarch64 and x86_64 hosts with the `smir-jit` feature.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     jit: Aarch64JitState,
 
     /// CPU halted.
@@ -460,11 +472,17 @@ fn fsc_for_fault(fault_type: MemoryFaultType, level: u8) -> super::exceptions::F
 // ============================================================================
 
 /// Back-edge hits to a loop head before it is promoted (compiled).
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 const A64_JIT_HOT_THRESHOLD: u32 = 64;
 
 /// A compiled native AArch64 region: W^X executable code + its entry offset.
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 pub(crate) struct JitRegion {
     exec: crate::smir::lower::runtime::ExecMem,
     entry_offset: usize,
@@ -487,7 +505,10 @@ pub(crate) struct JitRegion {
 }
 
 /// Native translation/control state and selected FP/SIMD capabilities.
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct JitModeTag {
     translation_and_controls: u64,
@@ -497,7 +518,10 @@ pub(crate) struct JitModeTag {
 }
 
 /// Per-CPU JIT tier state.
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[derive(Default)]
 pub(crate) struct Aarch64JitState {
     /// Compiled regions keyed by (head guest PC, mode tag). `Some` ⇒ runnable;
@@ -520,13 +544,11 @@ pub(crate) struct Aarch64JitState {
     bounded_runs: u64,
 }
 
-/// AAPCS64 16-byte load-helper return: value in x0, ok in x1.
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
-#[repr(C)]
-struct A64LoadRet {
-    value: u64,
-    ok: u64,
-}
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+use crate::smir::lower::{A64CasPairArgs, A64LoadRet};
 
 /// JIT memory-load helper: MMU-translate + read through the vcpu. `ok == 0` on a
 /// fault. Legacy regions replay at the interpreter frontier; bounded entries
@@ -534,7 +556,10 @@ struct A64LoadRet {
 ///
 /// # Safety
 /// `ctx` must be the live `*mut AArch64Cpu` the JIT installed for this run.
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 unsafe extern "C" fn rax_a64_mem_load(
     ctx: *mut AArch64Cpu,
     addr: u64,
@@ -583,7 +608,10 @@ unsafe extern "C" fn rax_a64_mem_load(
 ///
 /// # Safety
 /// `ctx` must be the live `*mut AArch64Cpu` the JIT installed for this run.
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 unsafe extern "C" fn rax_a64_mem_store(
     ctx: *mut AArch64Cpu,
     addr: u64,
@@ -617,7 +645,10 @@ unsafe extern "C" fn rax_a64_mem_store(
 /// # Safety
 /// `state` must be the live state struct the JIT installed for this run, with a
 /// valid `ctx`.
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 unsafe extern "C" fn rax_a64_vec_load(
     state: *mut crate::smir::lower::runtime::Aarch64GuestRegs,
     addr: u64,
@@ -660,7 +691,10 @@ unsafe extern "C" fn rax_a64_vec_load(
 ///
 /// # Safety
 /// As [`rax_a64_vec_load`].
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 unsafe extern "C" fn rax_a64_vec_store(
     state: *mut crate::smir::lower::runtime::Aarch64GuestRegs,
     addr: u64,
@@ -686,6 +720,225 @@ unsafe extern "C" fn rax_a64_vec_store(
         }
     }
     1
+}
+
+/// JIT LSE atomic RMW helper (`LDADD`/`LDCLR`/`LDEOR`/`LDSET`/`LDSMAX`/
+/// `LDSMIN`/`LDUMAX`/`LDUMIN`/`SWP`).
+///
+/// # Safety
+/// `ctx` must be the live `*mut AArch64Cpu` installed for this native call.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+unsafe extern "C" fn rax_a64_atomic_rmw(
+    ctx: *mut AArch64Cpu,
+    addr: u64,
+    src: u64,
+    op_code: u64,
+    size: u32,
+    _order_code: u64,
+) -> A64LoadRet {
+    use crate::smir::ir::types::AtomicOp;
+    use crate::smir::lower::cross::aarch64_x86_abi::decode_atomic_op;
+
+    let cpu = unsafe { &mut *ctx };
+    let Some(op) = decode_atomic_op(op_code) else {
+        return A64LoadRet { value: 0, ok: 0 };
+    };
+    let bits = match size {
+        1 => 8u32,
+        2 => 16,
+        4 => 32,
+        8 => 64,
+        _ => return A64LoadRet { value: 0, ok: 0 },
+    };
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let read_res = match size {
+        1 => cpu.mem_read_u8(addr).map(u64::from),
+        2 => cpu.mem_read_u16(addr).map(u64::from),
+        4 => cpu.mem_read_u32(addr).map(u64::from),
+        _ => cpu.mem_read_u64(addr),
+    };
+    let old = match read_res {
+        Ok(v) => v & mask,
+        Err(error) => {
+            if cpu.jit.bounded_active {
+                cpu.execution.native_fault = Some(error);
+            }
+            return A64LoadRet { value: 0, ok: 0 };
+        }
+    };
+    let o = src & mask;
+    let sext = |v: u64| -> i64 {
+        if bits >= 64 {
+            v as i64
+        } else {
+            ((v << (64 - bits)) as i64) >> (64 - bits)
+        }
+    };
+    let new = match op {
+        AtomicOp::Add => old.wrapping_add(o),
+        AtomicOp::Sub => old.wrapping_sub(o),
+        AtomicOp::Neg => 0u64.wrapping_sub(old),
+        AtomicOp::And => old & o,
+        AtomicOp::Or => old | o,
+        AtomicOp::Xor => old ^ o,
+        AtomicOp::Nand => !(old & o),
+        AtomicOp::Max => sext(old).max(sext(o)) as u64,
+        AtomicOp::Min => sext(old).min(sext(o)) as u64,
+        AtomicOp::Umax => old.max(o),
+        AtomicOp::Umin => old.min(o),
+        AtomicOp::Swap => o,
+    } & mask;
+    let write_res = match size {
+        1 => cpu.mem_write_u8(addr, new as u8),
+        2 => cpu.mem_write_u16(addr, new as u16),
+        4 => cpu.mem_write_u32(addr, new as u32),
+        _ => cpu.mem_write_u64(addr, new),
+    };
+    match write_res {
+        Ok(()) => A64LoadRet { value: old, ok: 1 },
+        Err(error) => {
+            if cpu.jit.bounded_active {
+                cpu.execution.native_fault = Some(error);
+            }
+            A64LoadRet { value: 0, ok: 0 }
+        }
+    }
+}
+
+/// JIT LSE single compare-and-swap helper (`CAS`/`CASA`/`CASL`/`CASAL`).
+///
+/// # Safety
+/// `ctx` must be the live `*mut AArch64Cpu` installed for this native call.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+unsafe extern "C" fn rax_a64_cas(
+    ctx: *mut AArch64Cpu,
+    addr: u64,
+    expected: u64,
+    new_val: u64,
+    size: u32,
+    _order_code: u64,
+) -> A64LoadRet {
+    let cpu = unsafe { &mut *ctx };
+    let mask = match size {
+        1 => 0xffu64,
+        2 => 0xffff,
+        4 => 0xffff_ffff,
+        8 => u64::MAX,
+        _ => return A64LoadRet { value: 0, ok: 0 },
+    };
+    let read_res = match size {
+        1 => cpu.mem_read_u8(addr).map(u64::from),
+        2 => cpu.mem_read_u16(addr).map(u64::from),
+        4 => cpu.mem_read_u32(addr).map(u64::from),
+        _ => cpu.mem_read_u64(addr),
+    };
+    let old = match read_res {
+        Ok(v) => v & mask,
+        Err(error) => {
+            if cpu.jit.bounded_active {
+                cpu.execution.native_fault = Some(error);
+            }
+            return A64LoadRet { value: 0, ok: 0 };
+        }
+    };
+    if old == (expected & mask) {
+        let nv = new_val & mask;
+        let write_res = match size {
+            1 => cpu.mem_write_u8(addr, nv as u8),
+            2 => cpu.mem_write_u16(addr, nv as u16),
+            4 => cpu.mem_write_u32(addr, nv as u32),
+            _ => cpu.mem_write_u64(addr, nv),
+        };
+        if let Err(error) = write_res {
+            if cpu.jit.bounded_active {
+                cpu.execution.native_fault = Some(error);
+            }
+            return A64LoadRet { value: 0, ok: 0 };
+        }
+    }
+    A64LoadRet { value: old, ok: 1 }
+}
+
+/// JIT LSE compare-and-swap-pair helper (`CASP`/`CASPA`/`CASPL`/`CASPAL`).
+///
+/// # Safety
+/// `ctx` and `args` must point to live, exclusively borrowed structs for this
+/// synchronous native call.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+unsafe extern "C" fn rax_a64_cas_pair(
+    ctx: *mut AArch64Cpu,
+    addr: u64,
+    args: *mut A64CasPairArgs,
+    _order_code: u64,
+) -> u64 {
+    let cpu = unsafe { &mut *ctx };
+    let Some(a) = (unsafe { args.as_mut() }) else {
+        return 0;
+    };
+    if a.size == 8 && (addr & 0xF) != 0 {
+        if cpu.jit.bounded_active {
+            cpu.execution.native_fault = Some(ArmError::MemoryError(MemoryFaultInfo {
+                address: addr,
+                access: crate::isa::arm::common::cpu::AccessType::Write,
+                fault_type: MemoryFaultType::Alignment,
+                stage2: false,
+            }));
+        }
+        return 0;
+    }
+    let res: Result<(u64, u64, bool), ArmError> = (|| match a.size {
+        4 => {
+            let hi_addr = addr.wrapping_add(4);
+            let lo = u64::from(cpu.mem_read_u32(addr)?);
+            let hi = u64::from(cpu.mem_read_u32(hi_addr)?);
+            let matched =
+                lo == (a.expected_lo & 0xffff_ffff) && hi == (a.expected_hi & 0xffff_ffff);
+            if matched {
+                cpu.mem_write_u32(addr, a.new_lo as u32)?;
+                cpu.mem_write_u32(hi_addr, a.new_hi as u32)?;
+            }
+            Ok((lo, hi, matched))
+        }
+        8 => {
+            let hi_addr = addr.wrapping_add(8);
+            let lo = cpu.mem_read_u64(addr)?;
+            let hi = cpu.mem_read_u64(hi_addr)?;
+            let matched = lo == a.expected_lo && hi == a.expected_hi;
+            if matched {
+                cpu.mem_write_u64(addr, a.new_lo)?;
+                cpu.mem_write_u64(hi_addr, a.new_hi)?;
+            }
+            Ok((lo, hi, matched))
+        }
+        _ => Err(ArmError::Internal(format!("invalid CASP size {}", a.size))),
+    })();
+    match res {
+        Ok((lo, hi, matched)) => {
+            a.old_lo = lo;
+            a.old_hi = hi;
+            a.success = u64::from(matched);
+            1
+        }
+        Err(error) => {
+            if cpu.jit.bounded_active {
+                cpu.execution.native_fault = Some(error);
+            }
+            0
+        }
+    }
 }
 
 impl AArch64Cpu {

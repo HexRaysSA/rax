@@ -1,7 +1,11 @@
 //! Instruction stepping and diagnostic-fault translation for the AArch64 adapter.
 use super::*;
 
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[path = "aarch64_step/bounded_jit_tests.rs"]
 mod bounded_jit_tests;
 #[cfg(test)]
@@ -10,7 +14,11 @@ mod el0_id_tests;
 #[cfg(test)]
 #[path = "aarch64_step/fp_access_tests.rs"]
 mod fp_access_tests;
-#[cfg(all(test, feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[path = "aarch64_step/system_entry_tests.rs"]
 mod system_entry_tests;
 #[cfg(test)]

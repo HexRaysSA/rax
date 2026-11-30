@@ -222,7 +222,10 @@ fn half_legacy_conversion_storage_and_integer_vectors_need_no_fp16_arithmetic() 
     assert_eq!(instruction_features(0x1e63_4020), Some(ArmFeatures::BF16));
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn half_native_feature_metadata_is_checked_at_entry_and_in_cache_keys() {
     use std::sync::Arc;
@@ -264,7 +267,10 @@ fn half_native_feature_metadata_is_checked_at_entry_and_in_cache_keys() {
     assert_eq!((cpu.pc, cpu.x[0]), (0x100c, 2));
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn half_native_admission_retains_original_feature_dependencies() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(

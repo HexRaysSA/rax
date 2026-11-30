@@ -237,4 +237,105 @@ impl SmirInterpreter {
             control,
         )
     }
+
+    /// AArch64 scalar `FpToInt` for F16/F32/F64 into 16/32/64-bit integer.
+    pub(crate) fn arm_eval_scalar_fp_to_int(
+        raw: u64,
+        precision: crate::smir::ir::types::FpPrecision,
+        integer_bits: u32,
+        signed: bool,
+        mode: FpRoundMode,
+        control: u32,
+    ) -> (u64, u32) {
+        use crate::smir::ir::types::FpPrecision;
+        let (format, eff_control, masked_raw) = match precision {
+            FpPrecision::F16 => (
+                super::X86_SIMD_F16,
+                super::arm_format::half_control(control),
+                raw & 0xffff,
+            ),
+            FpPrecision::F32 => (X86_SIMD_F32, control, raw & 0xffff_ffff),
+            FpPrecision::F64 => (X86_SIMD_F64, control, raw),
+            _ => return (0, 0),
+        };
+        let eff_mode = match mode {
+            FpRoundMode::Dynamic => super::arm_arithmetic::rounding(control),
+            other => other,
+        };
+        Self::arm_eval_fp_to_fixed_format(
+            masked_raw,
+            format,
+            signed,
+            integer_bits,
+            0,
+            eff_mode,
+            eff_control,
+        )
+    }
+
+    /// AArch64 scalar `IntToFp` from 32-bit or 64-bit integer into F16/F32/F64.
+    pub(crate) fn arm_eval_scalar_int_to_fp(
+        raw: u64,
+        int_bits: u32,
+        signed: bool,
+        precision: crate::smir::ir::types::FpPrecision,
+        control: u32,
+    ) -> (u64, u32) {
+        use crate::smir::ir::types::FpPrecision;
+        let (format, eff_control) = match precision {
+            FpPrecision::F16 => (
+                super::X86_SIMD_F16,
+                super::arm_format::half_control(control),
+            ),
+            FpPrecision::F32 => (X86_SIMD_F32, control),
+            FpPrecision::F64 => (X86_SIMD_F64, control),
+            _ => return (0, 0),
+        };
+        let (negative, magnitude) = match int_bits {
+            8 => {
+                let v = raw as u8;
+                if signed {
+                    let s = v as i8;
+                    (s < 0, u128::from(s.unsigned_abs()))
+                } else {
+                    (false, u128::from(v))
+                }
+            }
+            16 => {
+                let v = raw as u16;
+                if signed {
+                    let s = v as i16;
+                    (s < 0, u128::from(s.unsigned_abs()))
+                } else {
+                    (false, u128::from(v))
+                }
+            }
+            32 => {
+                let v = raw as u32;
+                if signed {
+                    let s = v as i32;
+                    (s < 0, u128::from(s.unsigned_abs()))
+                } else {
+                    (false, u128::from(v))
+                }
+            }
+            _ => {
+                if signed {
+                    let s = raw as i64;
+                    (s < 0, u128::from(s.unsigned_abs()))
+                } else {
+                    (false, u128::from(raw))
+                }
+            }
+        };
+        Self::arm_round_arithmetic(
+            negative,
+            magnitude,
+            0,
+            false,
+            format,
+            super::arm_arithmetic::rounding(eff_control),
+            eff_control,
+        )
+    }
 }

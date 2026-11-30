@@ -349,7 +349,10 @@ fn legacy_core_record_reencodes_without_new_state_fields_or_tags() {
     assert_eq!(crate::codec::serialize(&state).unwrap(), bytes);
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn scalable_native_requirements_and_cache_keys_follow_dynamic_denials() {
     use crate::isa::arm::common::fp_access::{FpAccessClass, FpAccessRequirements};
@@ -376,7 +379,10 @@ fn scalable_native_requirements_and_cache_keys_follow_dynamic_denials() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn unsupported_scalable_native_regions_fall_back_at_the_same_fault_frontier() {
     for word in WORDS {

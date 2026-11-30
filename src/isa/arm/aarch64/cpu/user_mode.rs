@@ -168,7 +168,10 @@ impl AArch64Cpu {
     /// Discards every compiled region and its promotion state; code runs
     /// interpreted until it is hot again.
     pub fn clear_jit_cache(&mut self) {
-        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
         {
             self.jit.cache.clear();
             self.jit.hot.clear();

@@ -45,11 +45,13 @@ mod exec_mem;
 #[cfg(test)]
 mod jit_gate_tests;
 mod trampolines;
-pub use super::Aarch64GuestRegs;
+pub use super::{A64CasPairArgs, A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs};
 pub use exec_mem::{ExecMem, ExecMemError};
 pub use trampolines::*;
 mod aarch64_pauth;
 pub use aarch64_pauth::Aarch64PauthRuntime;
+mod aarch64_x86_helpers;
+pub use aarch64_x86_helpers::{aarch64_x86_fp_helper, aarch64_x86_simd_helper};
 mod x86_guest_regs;
 pub use x86_guest_regs::*;
 mod x86_atomic_rmw;

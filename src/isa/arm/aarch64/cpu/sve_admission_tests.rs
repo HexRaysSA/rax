@@ -195,7 +195,10 @@ fn conditional_streaming_predicate_access_uses_its_selected_access_policy() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn conditional_native_access_keeps_sve2p1_dependency_at_entry() {
     use crate::smir::ir::ops::{OpKind, SmirOp};
@@ -398,7 +401,10 @@ fn scalar_sme_length_values_replay_the_independent_qemu_results() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn native_admission_retains_original_optional_capabilities_before_optimization() {
     use crate::smir::ir::ops::{OpKind, SmirOp};
@@ -424,7 +430,10 @@ fn native_admission_retains_original_optional_capabilities_before_optimization()
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn optional_profile_changes_cannot_reuse_a_native_negative_cache_entry() {
     for (word, optional, removed) in CASES {

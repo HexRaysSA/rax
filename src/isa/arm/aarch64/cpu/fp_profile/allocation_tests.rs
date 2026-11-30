@@ -115,7 +115,10 @@ fn independent_reserved_words_retry_at_saturated_counters_then_replace_once() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn native_requirements_reject_reserved_original_words_before_optimization() {
     use crate::smir::ir::ops::{OpKind, SmirOp};
@@ -226,7 +229,10 @@ fn existing_fp8_version_policy_precedes_fp_access_for_all_operand_boundaries() {
     }
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn native_fp8_original_word_obeys_the_existing_version_policy() {
     use crate::smir::ir::ops::{OpKind, SmirOp};

@@ -11,8 +11,16 @@ use crate::smir::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::smir::lift::aarch64::Aarch64Lifter;
 use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
 use crate::smir::lower::SmirLowerer;
-use crate::smir::lower::aarch64::{Aarch64Lowerer, uses_aarch64_fp_trampoline};
-use crate::smir::lower::runtime::{ExecMem, is_aarch64_native_clobber_safe_excluding};
+#[cfg(target_arch = "aarch64")]
+use crate::smir::lower::aarch64::Aarch64Lowerer;
+use crate::smir::lower::aarch64::uses_aarch64_fp_trampoline;
+#[cfg(target_arch = "x86_64")]
+use crate::smir::lower::cross::aarch64_guest_to_x86_64_host::Aarch64X86_64Lowerer;
+use crate::smir::lower::runtime::ExecMem;
+#[cfg(target_arch = "aarch64")]
+use crate::smir::lower::runtime::is_aarch64_native_clobber_safe_excluding;
+#[cfg(target_arch = "x86_64")]
+use crate::smir::lower::runtime::is_aarch64_x86_64_native_safe_excluding;
 use crate::smir::optimize::{OptLevel, optimize_function};
 use std::collections::HashMap;
 
@@ -165,21 +173,38 @@ impl AArch64Cpu {
             .iter()
             .flat_map(|block| &block.ops)
             .any(|op| op.kind.reads_memory() || op.kind.writes_memory());
-        if !is_aarch64_native_clobber_safe_excluding(&function, &exits, allow_memory) {
-            return None;
-        }
-        let mut lowerer = Aarch64Lowerer::new();
-        lowerer.set_native_exits(exits);
-        lowerer.set_mem_helpers(allow_memory);
-        let lowered = lowerer.lower_function(&function).ok()?;
-        if !lowered.relocations.is_empty() {
-            return None;
-        }
-        let code = lowerer.finalize().ok()?;
+        #[cfg(target_arch = "aarch64")]
+        let (entry_offset, code) = {
+            if !is_aarch64_native_clobber_safe_excluding(&function, &exits, allow_memory) {
+                return None;
+            }
+            let mut lowerer = Aarch64Lowerer::new();
+            lowerer.set_native_exits(exits);
+            lowerer.set_mem_helpers(allow_memory);
+            let lowered = lowerer.lower_function(&function).ok()?;
+            if !lowered.relocations.is_empty() {
+                return None;
+            }
+            (lowered.entry_offset, lowerer.finalize().ok()?)
+        };
+        #[cfg(target_arch = "x86_64")]
+        let (entry_offset, code) = {
+            if !is_aarch64_x86_64_native_safe_excluding(&function, &exits, allow_memory) {
+                return None;
+            }
+            let mut lowerer = Aarch64X86_64Lowerer::new();
+            lowerer.set_native_exits(exits);
+            lowerer.set_atomic_helpers(allow_memory);
+            let lowered = lowerer.lower_function(&function).ok()?;
+            if !lowered.relocations.is_empty() {
+                return None;
+            }
+            (lowered.entry_offset, lowerer.finalize().ok()?)
+        };
         let page = self.pc & !0xfff;
         Some(JitRegion {
             exec: ExecMem::new(&code).ok()?,
-            entry_offset: lowered.entry_offset,
+            entry_offset,
             uses_fp: uses_aarch64_fp_trampoline(&function),
             fp_access,
             fp_features,
@@ -235,6 +260,7 @@ impl AArch64Cpu {
         let mut registers = self.jit_marshal_to();
         registers.ctx = self as *mut AArch64Cpu as u64;
         self.jit.bounded_active = true;
+        #[cfg(target_arch = "aarch64")]
         if region.uses_fp {
             region
                 .exec
@@ -244,6 +270,8 @@ impl AArch64Cpu {
                 .exec
                 .run_aarch64_identity(region.entry_offset, &mut registers);
         }
+        #[cfg(target_arch = "x86_64")]
+        region.exec.run_aarch64(region.entry_offset, &mut registers);
         self.jit.bounded_active = false;
         self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
         self.last_instruction_size = 4;

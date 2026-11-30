@@ -171,7 +171,10 @@ impl AArch64Cpu {
         !allocation::indexed_fp8_fma(insn) || self.config.version >= ArmVersion::V9_4A
     }
 
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     pub(super) fn fp_profile_key(&self) -> u64 {
         (self.selected_fp_features() | (self.config.features & super::sve::admission::FEATURES))
             .bits()
