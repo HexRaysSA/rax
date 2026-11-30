@@ -375,6 +375,9 @@ impl X86_64Vcpu {
             jit_mem,
             jit_call,
             jit_callout_exit,
+            jit_strict_host: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_step_undo_log: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 jit_mem_log: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]

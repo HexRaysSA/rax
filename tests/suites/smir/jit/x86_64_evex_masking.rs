@@ -277,38 +277,54 @@ fn hot_masked_evex_move_matches_host_admission_and_is_correct() {
     regs.k[1] = 0x5555; // dword lanes 0,2,4..14 selected; 1,3,..15 masked off
     vcpu.set_regs(&regs).unwrap();
 
-    // Exact native replay requires AVX-512F for the instruction and AVX-512BW
-    // for the full-width ZMM/K state bridge. Hosts without either feature must
-    // decline the same region and retain the interpreter path.
+    // Strict native replay requires AVX-512F for the instruction and AVX-512BW
+    // for the full-width ZMM/K state bridge. Under strict-host mode, hosts
+    // without either feature must decline the region and leave guest state at
+    // the loop head.
     let host_can_replay =
         std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw");
-    let jitted = vcpu.jit_try_block().expect("jit_try_block");
+    vcpu.set_jit_strict_host(true);
+    let strict_jitted = vcpu.jit_try_block().expect("strict jit_try_block");
     assert_eq!(
-        jitted, host_can_replay,
-        "masked EVEX packed-move admission must match host capabilities"
+        strict_jitted, host_can_replay,
+        "strict-host masked EVEX packed-move admission must match host capabilities"
     );
 
-    // `jit_try_block` compiles and executes an explicit region without inserting
-    // it into the auto-promotion cache counted by `jit_region_count`. Validate
-    // the native execution frontier directly; on a rejected host the probe must
-    // leave all execution state at the loop head for interpreter fallback.
-    let after_probe = vcpu.get_regs().unwrap();
+    let after_strict = vcpu.get_regs().unwrap();
     if host_can_replay {
-        assert_eq!(after_probe.rcx & 0xffff_ffff, 0, "native loop drained");
+        assert_eq!(after_strict.rcx & 0xffff_ffff, 0, "native loop drained");
         assert_eq!(
-            after_probe.rip,
+            after_strict.rip,
             LOAD_ADDR + 10,
             "native region must hand off at HLT"
         );
     } else {
         assert_eq!(
-            after_probe.rcx & 0xffff_ffff,
+            after_strict.rcx & 0xffff_ffff,
             200,
-            "declined JIT probe must not execute the loop"
+            "declined strict-host JIT probe must not execute the loop"
         );
         assert_eq!(
-            after_probe.rip, LOAD_ADDR,
-            "declined JIT probe must remain at the loop head"
+            after_strict.rip, LOAD_ADDR,
+            "declined strict-host JIT probe must remain at the loop head"
+        );
+        // With default per-instruction runtime fallback enabled, even a
+        // non-AVX-512 host compiles and drains the mixed loop natively!
+        vcpu.set_jit_strict_host(false);
+        assert!(
+            vcpu.jit_try_block().expect("fallback jit_try_block"),
+            "default per-op fallback must admit mixed EVEX+scalar loop on non-AVX-512 hosts"
+        );
+        let after_fallback = vcpu.get_regs().unwrap();
+        assert_eq!(
+            after_fallback.rcx & 0xffff_ffff,
+            0,
+            "fallback-enabled JIT loop drained"
+        );
+        assert_eq!(
+            after_fallback.rip,
+            LOAD_ADDR + 10,
+            "fallback-enabled JIT loop must hand off at HLT"
         );
     }
 

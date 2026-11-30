@@ -154,7 +154,10 @@ impl X86_64Lowerer {
         )?;
 
         let direct_destination = |index: u8| index < 16 && !matches!(index, 4 | 5);
-        if direct_destination(dst_lo_index) && direct_destination(dst_hi_index) {
+        if self.host_scalar_caps.bmi2
+            && direct_destination(dst_lo_index)
+            && direct_destination(dst_hi_index)
+        {
             let dst_lo_reg = self.get_dst_reg(dst_lo)?;
             let dst_hi_reg = self.get_dst_reg(dst_hi)?;
             let mut emitter = X86Emitter::new(&mut self.code);
@@ -177,6 +180,11 @@ impl X86_64Lowerer {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, 2 * 8, width);
                 emitter.emit_mov_rm(PhysReg::R8, PhysReg::Rsp, 8, width);
+            }
+            if !self.host_scalar_caps.bmi2 {
+                self.emit_sw_mulx(PhysReg::Rcx, PhysReg::Rdi, PhysReg::R8, width);
+            } else {
+                let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_vex_bmi_rr_pp(
                     0xF6,
                     X86SsePrefix::Repne,

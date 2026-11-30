@@ -360,6 +360,11 @@ pub struct GuestRegs {
     /// `CLFLUSH`/`CLFLUSHOPT`/`CLWB` canonicality and read permissions against
     /// guest memory. Zero deoptimizes cleanly at `guest_pc`. Append-only.
     pub cache_control_fn: u64,
+    /// Optional `extern "C" fn(state, guest_pc, expected_next_pc) -> ok`
+    /// executing one guest instruction via the direct interpreter when the host
+    /// lacks the required ISA extension. Returns `1` to resume native execution
+    /// at `expected_next_pc`, or `0` after publishing `exit_pc`. Append-only.
+    pub insn_fallback_fn: u64,
 }
 
 pub const X86_VECTOR_STATE_INACTIVE: u64 = 0;
@@ -478,6 +483,7 @@ impl Default for GuestRegs {
             cmpxchg8b16b_fn: 0,
             xsave_fn: 0,
             cache_control_fn: 0,
+            insn_fallback_fn: 0,
         }
     }
 }

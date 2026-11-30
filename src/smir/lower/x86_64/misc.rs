@@ -66,6 +66,8 @@ impl X86_64Lowerer {
             op_temp_regs: Vec::new(),
             op_slot_regs: Vec::new(),
             pending_dst_spills: Vec::new(),
+            host_scalar_caps: X86HostScalarCaps::all(),
+            fallback_blocks: HashMap::new(),
         }
     }
 

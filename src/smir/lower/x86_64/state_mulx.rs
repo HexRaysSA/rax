@@ -81,6 +81,11 @@ impl X86_64Lowerer {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, 2 * 8, width);
             emitter.emit_mov_rm(PhysReg::R8, PhysReg::Rax, i32::from(src2_idx) * 8, width);
+        }
+        if !self.host_scalar_caps.bmi2 {
+            self.emit_sw_mulx(PhysReg::Rcx, PhysReg::Rdi, PhysReg::R8, width);
+        } else {
+            let mut emitter = X86Emitter::new(&mut self.code);
             // MULX high, low, source; implicit multiplicand is EDX/RDX.
             emitter.emit_vex_bmi_rr_pp(
                 0xF6,

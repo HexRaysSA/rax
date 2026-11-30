@@ -65,6 +65,9 @@ mod cli;
 pub use cli::*;
 mod helper_ops;
 pub(crate) use helper_ops::*;
+mod insn_fallback;
+mod scalar_software;
+pub use scalar_software::X86HostScalarCaps;
 mod cmpxchg;
 pub use cmpxchg::*;
 #[cfg(feature = "smir-jit")]
@@ -1687,6 +1690,15 @@ pub struct X86_64Lowerer {
     /// Spilled destination writebacks `(phys_reg, rbp_slot)` flushed via
     /// flag-preserving `mov [rbp + slot], phys_reg` after the current op.
     pending_dst_spills: Vec<(PhysReg, i32)>,
+
+    /// Available host scalar ISA extensions (`BMI1`, `BMI2`, `LZCNT`, `POPCNT`,
+    /// `ADX`, `SSE4.2`). Defaults to [`X86HostScalarCaps::all()`] for standalone
+    /// lowering; `X86_64Vcpu` sets [`X86HostScalarCaps::detect_host()`].
+    host_scalar_caps: X86HostScalarCaps,
+
+    /// Single-instruction retirement blocks lowered via
+    /// `GuestRegs.insn_fallback_fn(state, guest_pc, expected_next_pc)`.
+    fallback_blocks: HashMap<BlockId, (u64, u64, BlockId)>,
 }
 
 impl Default for X86_64Lowerer {
@@ -1725,7 +1737,15 @@ impl SmirLowerer for X86_64Lowerer {
             });
         }
         self.regalloc.reset();
-        self.regalloc.prepare_function(func, &self.native_exits)?;
+        if self.fallback_blocks.is_empty() {
+            self.regalloc.prepare_function(func, &self.native_exits)?;
+        } else {
+            let mut regalloc_exits = self.native_exits.clone();
+            for (&block_id, &(guest_pc, _, _)) in &self.fallback_blocks {
+                regalloc_exits.entry(block_id).or_insert(guest_pc);
+            }
+            self.regalloc.prepare_function(func, &regalloc_exits)?;
+        }
         self.block_offsets.clear();
         self.relocations.clear();
         self.pending_jumps.clear();

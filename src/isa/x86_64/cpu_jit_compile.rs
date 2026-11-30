@@ -29,15 +29,17 @@ impl X86_64Vcpu {
             uses_x86_native_mmx_excluding, uses_x86_x87_environment_state_excluding,
             uses_x86_x87_tag_state_excluding, uses_x86_xmm_state_excluding,
             x86_jit_op_uses_mem_helper, x86_native_mmx_features_supported_excluding,
-            x86_native_mmx_pairs_valid_excluding, x86_native_scalar_features_supported_excluding,
+            x86_native_mmx_pairs_valid_excluding,
+            x86_native_scalar_features_supported_with_sw_excluding,
             x86_native_vector_mask_independent_excluding,
             x86_native_vector_mode_features_supported_excluding,
             x86_native_vector_state_mode_excluding,
         };
         #[cfg(target_arch = "x86_64")]
         use crate::smir::lower::x86_64::{
-            X86_64Lowerer, x86_far_call_terminal_shape_valid, x86_far_jump_terminal_shape_valid,
-            x86_far_return_terminal_shape_valid, x86_fast_system_transfer_terminal_shape_valid,
+            X86_64Lowerer, X86HostScalarCaps, x86_far_call_terminal_shape_valid,
+            x86_far_jump_terminal_shape_valid, x86_far_return_terminal_shape_valid,
+            x86_fast_system_transfer_terminal_shape_valid,
         };
         use crate::smir::optimize::{OptLevel, optimize_function};
         use std::collections::HashMap;
@@ -360,39 +362,100 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             let allow_mem = self.jit_mem;
             #[cfg(target_arch = "x86_64")]
-            let (uses_vector, vector_mode) = {
-                if !x86_native_scalar_features_supported_excluding(&func, &exits) {
-                    if jit_bail_log() {
-                        eprintln!("[JIT-BAIL] host-scalar-features @ {entry:#x} (call={cm})");
+            let (uses_vector, vector_mode, fallback_blocks, effective_exits, vsib_instructions) = {
+                let evaluate_native = |eff: &HashMap<_, u64>| {
+                    if !x86_native_scalar_features_supported_with_sw_excluding(&func, eff) {
+                        return Err("host-scalar-features");
                     }
-                    continue 'modes;
-                }
-                let vector_mode = x86_native_vector_state_mode_excluding(&func, &exits);
-                let uses_vector = vector_mode.is_active();
-                if uses_vector
-                    && !x86_native_vector_mode_features_supported_excluding(
-                        &func,
-                        &exits,
+                    let vector_mode = x86_native_vector_state_mode_excluding(&func, eff);
+                    let uses_vector = vector_mode.is_active();
+                    if uses_vector
+                        && !x86_native_vector_mode_features_supported_excluding(
+                            &func,
+                            eff,
+                            vector_mode,
+                        )
+                    {
+                        return Err("host-vector-features");
+                    }
+                    if uses_vector
+                        && !jit_mxcsr_masks_all_exceptions(self.mxcsr)
+                        && (!crate::smir::lower::runtime::x86_native_unmasked_mxcsr_supported()
+                            || !x86_native_vector_mask_independent_excluding(&func, eff))
+                    {
+                        return Err("unmasked-mxcsr");
+                    }
+                    let uses_mmx = uses_x86_native_mmx_excluding(&func, eff);
+                    if uses_mmx && !x86_native_mmx_features_supported_excluding(&func, eff) {
+                        return Err("host-mmx-features");
+                    }
+                    if !x86_native_mmx_pairs_valid_excluding(&func, eff) {
+                        return Err("mmx-state-pair");
+                    }
+                    let Some(vsib) = JitRegion::collect_vsib_instructions_excluding(&func, eff)
+                    else {
+                        return Err("vsib-metadata");
+                    };
+                    if !is_native_clobber_safe_excluding(&func, eff, allow_mem) {
+                        return Err("clobber-gate");
+                    }
+                    Ok((uses_vector, vector_mode, vsib))
+                };
+
+                match evaluate_native(&exits) {
+                    Ok((uses_vector, vector_mode, vsib)) => (
+                        uses_vector,
                         vector_mode,
-                    )
-                {
-                    if jit_bail_log() {
-                        eprintln!("[JIT-BAIL] host-vector-features @ {entry:#x} (call={cm})");
+                        HashMap::new(),
+                        exits.clone(),
+                        vsib,
+                    ),
+                    Err(reason) => {
+                        let planned = if allow_mem
+                            && self.sregs.cs.l
+                            && !self.jit_strict_host
+                            && jit_mxcsr_masks_all_exceptions(self.mxcsr)
+                        {
+                            plan_x86_fallback_blocks(&func, &exits, allow_mem)
+                        } else {
+                            None
+                        };
+                        let Some(planned) = planned else {
+                            if jit_bail_log() {
+                                if reason == "clobber-gate" {
+                                    eprintln!(
+                                        "[JIT-BAIL] gate:{} @ {:#x} (call={cm})",
+                                        jit_classify_bail(&func, &exits, allow_mem),
+                                        entry
+                                    );
+                                } else {
+                                    eprintln!("[JIT-BAIL] {reason} @ {entry:#x} (call={cm})");
+                                }
+                            }
+                            continue 'modes;
+                        };
+                        let mut eff = exits.clone();
+                        for (&block_id, &(guest_pc, _, _)) in &planned {
+                            eff.insert(block_id, guest_pc);
+                        }
+                        match evaluate_native(&eff) {
+                            Ok((uses_vector, vector_mode, vsib)) => {
+                                (uses_vector, vector_mode, planned, eff, vsib)
+                            }
+                            Err(post_reason) => {
+                                if jit_bail_log() {
+                                    eprintln!(
+                                        "[JIT-BAIL] fallback-{post_reason} @ {entry:#x} (call={cm})"
+                                    );
+                                }
+                                continue 'modes;
+                            }
+                        }
                     }
-                    continue 'modes;
                 }
-                if uses_vector
-                    && !jit_mxcsr_masks_all_exceptions(self.mxcsr)
-                    && (!crate::smir::lower::runtime::x86_native_unmasked_mxcsr_supported()
-                        || !x86_native_vector_mask_independent_excluding(&func, &exits))
-                {
-                    if jit_bail_log() {
-                        eprintln!("[JIT-BAIL] unmasked-mxcsr @ {entry:#x} (call={cm})");
-                    }
-                    continue 'modes;
-                }
-                (uses_vector, vector_mode)
             };
+            #[cfg(target_arch = "x86_64")]
+            let uses_fallback_insns = !fallback_blocks.is_empty();
             #[cfg(target_arch = "x86_64")]
             let sse_xmm16_vector_state = vector_mode == X86VectorStateMode::SseXmm16;
             #[cfg(target_arch = "x86_64")]
@@ -400,16 +463,16 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             let narrow_vector_opmasks = vector_mode == X86VectorStateMode::Avx512K16;
             #[cfg(target_arch = "x86_64")]
-            let uses_xmm_state = uses_x86_xmm_state_excluding(&func, &exits);
+            let uses_xmm_state = uses_x86_xmm_state_excluding(&func, &effective_exits);
             #[cfg(target_arch = "x86_64")]
-            let uses_mxcsr_state = uses_x86_mxcsr_state_excluding(&func, &exits);
+            let uses_mxcsr_state = uses_x86_mxcsr_state_excluding(&func, &effective_exits);
             #[cfg(target_arch = "x86_64")]
-            let uses_mmx = uses_x86_native_mmx_excluding(&func, &exits);
+            let uses_mmx = uses_x86_native_mmx_excluding(&func, &effective_exits);
             #[cfg(target_arch = "x86_64")]
-            let uses_x87_tag_state = uses_x86_x87_tag_state_excluding(&func, &exits);
+            let uses_x87_tag_state = uses_x86_x87_tag_state_excluding(&func, &effective_exits);
             #[cfg(target_arch = "x86_64")]
             let uses_x87_environment_state =
-                uses_x86_x87_environment_state_excluding(&func, &exits);
+                uses_x86_x87_environment_state_excluding(&func, &effective_exits);
             #[cfg(target_arch = "x86_64")]
             let uses_timestamp = func
                 .blocks
@@ -425,31 +488,11 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             let uses_io = JitRegion::uses_io_excluding(&func, &exits);
             #[cfg(target_arch = "x86_64")]
-            let Some(vsib_instructions) =
-                JitRegion::collect_vsib_instructions_excluding(&func, &exits)
-            else {
-                continue 'modes;
-            };
-            #[cfg(target_arch = "x86_64")]
-            if uses_mmx && !x86_native_mmx_features_supported_excluding(&func, &exits) {
-                if jit_bail_log() {
-                    eprintln!("[JIT-BAIL] host-mmx-features @ {entry:#x} (call={cm})");
-                }
-                continue 'modes;
-            }
-            #[cfg(target_arch = "x86_64")]
-            if !x86_native_mmx_pairs_valid_excluding(&func, &exits) {
-                if jit_bail_log() {
-                    eprintln!("[JIT-BAIL] mmx-state-pair @ {entry:#x} (call={cm})");
-                }
-                continue 'modes;
-            }
-            #[cfg(target_arch = "x86_64")]
             let uses_mem_helpers = allow_mem
                 && func
                     .blocks
                     .iter()
-                    .filter(|block| !exits.contains_key(&block.id))
+                    .filter(|block| !effective_exits.contains_key(&block.id))
                     .any(|block| {
                         block
                             .ops
@@ -461,19 +504,6 @@ impl X86_64Vcpu {
                                     if jit_call_target_uses_mem_helper(target)
                             )
                     });
-            #[cfg(target_arch = "x86_64")]
-            {
-                if !is_native_clobber_safe_excluding(&func, &exits, allow_mem) {
-                    if jit_bail_log() {
-                        eprintln!(
-                            "[JIT-BAIL] gate:{} @ {:#x} (call={cm})",
-                            jit_classify_bail(&func, &exits, allow_mem),
-                            entry
-                        );
-                    }
-                    continue 'modes;
-                }
-            }
             #[cfg(target_arch = "aarch64")]
             if !is_x86_aarch64_native_clobber_safe_excluding(&func, &exits) {
                 if jit_bail_log() {
@@ -488,6 +518,10 @@ impl X86_64Vcpu {
             lowerer.set_x86_guest_state_guards(true);
             #[cfg(target_arch = "x86_64")]
             let mut lowerer = X86_64Lowerer::new();
+            #[cfg(target_arch = "x86_64")]
+            lowerer.set_host_scalar_caps(X86HostScalarCaps::detect_host());
+            #[cfg(target_arch = "x86_64")]
+            lowerer.set_fallback_blocks(fallback_blocks);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_narrow_vector_opmask_helpers(narrow_vector_opmasks);
             #[cfg(target_arch = "x86_64")]
@@ -576,6 +610,8 @@ impl X86_64Vcpu {
                 yielded_backward_exit_pcs,
                 #[cfg(target_arch = "x86_64")]
                 callout_boundaries,
+                #[cfg(target_arch = "x86_64")]
+                uses_fallback_insns,
             }));
         }
         Ok(None)

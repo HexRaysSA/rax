@@ -279,7 +279,12 @@ fn sse4a_state_detection_layout_and_o2_retention_are_exact() {
         crate::smir::lower::X86_GUEST_CACHE_CONTROL_FN_OFFSET as usize
     );
     assert_eq!(GuestRegs::default().cache_control_fn, 0);
-    let field_end = std::mem::offset_of!(GuestRegs, cache_control_fn) + 8;
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, insn_fallback_fn),
+        crate::smir::lower::X86_GUEST_INSN_FALLBACK_FN_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().insn_fallback_fn, 0);
+    let field_end = std::mem::offset_of!(GuestRegs, insn_fallback_fn) + 8;
     assert!(field_end <= std::mem::size_of::<GuestRegs>());
     assert!(
         std::mem::size_of::<GuestRegs>() - field_end < std::mem::align_of::<GuestRegs>(),

@@ -317,6 +317,10 @@ impl X86_64Lowerer {
         let dst_reg = self.get_dst_reg(dst)?;
         let src_reg = self.get_reg(src)?;
         Self::ensure_flag_stack_operands_safe(op, &[dst_reg, src_reg])?;
+        if !self.host_scalar_caps.bmi1 {
+            self.emit_sw_x86_bls(dst_reg, src_reg, width, kind, defined_rflags_mask);
+            return Ok(());
+        }
         self.code.emit_u8(0x9C); // pushfq: old flags
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_vex_bls_rr(kind, dst_reg, src_reg, width);
@@ -412,13 +416,21 @@ impl X86_64Lowerer {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_push(scratch);
         }
-        self.code.emit_u8(0x9C); // pushfq
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_ri(control_reg, control, OpWidth::W64);
-            emitter.emit_vex_bmi_rr(0xF7, dst, src, control_reg, width);
+        if !self.host_scalar_caps.bmi1 {
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_mov_ri(control_reg, control, OpWidth::W64);
+            }
+            self.emit_sw_bextr(dst, src, control_reg, width, defined_rflags_mask)?;
+        } else {
+            self.code.emit_u8(0x9C); // pushfq
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_mov_ri(control_reg, control, OpWidth::W64);
+                emitter.emit_vex_bmi_rr(0xF7, dst, src, control_reg, width);
+            }
+            self.finish_bmi_flags(dst, defined_rflags_mask);
         }
-        self.finish_bmi_flags(dst, defined_rflags_mask);
         if let Some(scratch) = saved_scratch {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_pop(scratch);
@@ -495,6 +507,18 @@ impl X86_64Lowerer {
         let src2_reg = self.get_reg(src2)?;
         Self::ensure_flag_stack_operands_safe(op, &[dst_reg, src1_reg, src2_reg])?;
 
+        if !self.host_scalar_caps.adx {
+            self.emit_sw_x86_adx(
+                dst_reg,
+                src1_reg,
+                src2_reg,
+                width,
+                kind,
+                flags != FlagUpdate::None,
+            );
+            return Ok(());
+        }
+
         let mut emitter = X86Emitter::new(&mut self.code);
         if dst_reg == src2_reg && dst_reg != src1_reg {
             emitter.emit_push(src2_reg);
@@ -547,6 +571,14 @@ impl X86_64Lowerer {
         let dst_reg = self.get_dst_reg(dst)?;
         let src_reg = self.get_reg(src)?;
         Self::ensure_count_native_stack_safe(op, dst_reg, src_reg)?;
+        let host_has_count = match kind {
+            X86CountKind::Popcnt => self.host_scalar_caps.popcnt,
+            X86CountKind::Tzcnt => self.host_scalar_caps.bmi1,
+            X86CountKind::Lzcnt => self.host_scalar_caps.lzcnt,
+        };
+        if !host_has_count {
+            return self.emit_sw_x86_count(dst_reg, src_reg, width, kind, flags);
+        }
         let emit_count = |emitter: &mut X86Emitter<'_>| match kind {
             X86CountKind::Popcnt => emitter.emit_popcnt(dst_reg, src_reg, width),
             X86CountKind::Tzcnt => emitter.emit_tzcnt(dst_reg, src_reg, width),
@@ -806,6 +838,9 @@ impl X86_64Lowerer {
         let dst = self.get_dst_reg(dst)?;
         let data = self.get_reg(data)?;
         Self::ensure_flag_stack_operands_safe("Crc32C", &[dst, data])?;
+        if !self.host_scalar_caps.sse42 {
+            return self.emit_sw_crc32c(dst, data, data_width);
+        }
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_crc32_rr(dst, data, data_width);
         Ok(())

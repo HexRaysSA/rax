@@ -21,7 +21,7 @@ pub(super) fn jit_mxcsr_masks_all_exceptions(mxcsr: u32) -> bool {
 /// RFLAGS fields owned by native execution. Arithmetic operations materialize
 /// the six status flags, while CLD/STD commit DF through the GuestRegs shadow.
 #[cfg(target_arch = "x86_64")]
-const X86_NATIVE_RFLAGS_MASK: u64 = crate::isa::x86_64::flags::bits::CF
+pub(super) const X86_NATIVE_RFLAGS_MASK: u64 = crate::isa::x86_64::flags::bits::CF
     | crate::isa::x86_64::flags::bits::PF
     | crate::isa::x86_64::flags::bits::AF
     | crate::isa::x86_64::flags::bits::ZF
@@ -119,6 +119,12 @@ pub(super) struct JitRegion {
     /// the helper's own run-until-return contract.
     #[cfg(target_arch = "x86_64")]
     pub(super) callout_boundaries: Vec<(u64, u64)>,
+    /// Whether the region contains per-instruction runtime fallback blocks
+    /// lowered through `GuestRegs.insn_fallback_fn`. When true, entry/exit
+    /// marshals full ZMM0..31, K0..7, MXCSR, MM0..7, and x87 state so fallback
+    /// instructions observe and commit complete architectural state.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) uses_fallback_insns: bool,
     /// Sorted exact source encodings for admitted VSIB instructions. The
     /// verifier validates a partial-lane marker against these bytes and the
     /// independently reconstructed pre-instruction state before replaying it.
@@ -231,6 +237,7 @@ impl X86_64Vcpu {
             mode | (u64::from(self.jit_mem) << 2)
                 | (u64::from(self.jit_call) << 3)
                 | (u64::from(jit_mxcsr_masks_all_exceptions(self.mxcsr)) << 4)
+                | (u64::from(self.jit_strict_host) << 5)
         }
         #[cfg(target_arch = "aarch64")]
         {
@@ -375,6 +382,7 @@ mod tests {
             uses_io: false,
             yielded_backward_exit_pcs: Vec::new(),
             callout_boundaries: Vec::new(),
+            uses_fallback_insns: false,
             vsib_instructions: Vec::new(),
         };
         vcpu.jit_cache

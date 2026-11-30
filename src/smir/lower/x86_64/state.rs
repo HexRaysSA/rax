@@ -1323,60 +1323,69 @@ impl X86_64Lowerer {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, i32::from(src_idx) * 8, width);
         }
-        let emit_count = |emitter: &mut X86Emitter<'_>| match kind {
-            X86CountKind::Popcnt => emitter.emit_popcnt(PhysReg::Rdx, PhysReg::Rdx, width),
-            X86CountKind::Tzcnt => emitter.emit_tzcnt(PhysReg::Rdx, PhysReg::Rdx, width),
-            X86CountKind::Lzcnt => emitter.emit_lzcnt(PhysReg::Rdx, PhysReg::Rdx, width),
+        let host_has_count = match kind {
+            X86CountKind::Popcnt => self.host_scalar_caps.popcnt,
+            X86CountKind::Tzcnt => self.host_scalar_caps.bmi1,
+            X86CountKind::Lzcnt => self.host_scalar_caps.lzcnt,
         };
-
-        if requested.is_empty() {
-            self.code.emit_u8(0x9C); // pushfq: APX NF preserves every status flag
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emit_count(&mut emitter);
-            self.code.emit_u8(0x9D); // popfq
-        } else if kind == X86CountKind::Popcnt && requested == FlagSet::ALL_X86 {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emit_count(&mut emitter);
+        if !host_has_count {
+            self.emit_sw_x86_count(PhysReg::Rdx, PhysReg::Rdx, width, kind, flags)?;
         } else {
-            let rflags_mask = Self::x86_status_rflags_mask(requested);
-            self.code.emit_u8(0x9C); // pushfq (old)
-            {
+            let emit_count = |emitter: &mut X86Emitter<'_>| match kind {
+                X86CountKind::Popcnt => emitter.emit_popcnt(PhysReg::Rdx, PhysReg::Rdx, width),
+                X86CountKind::Tzcnt => emitter.emit_tzcnt(PhysReg::Rdx, PhysReg::Rdx, width),
+                X86CountKind::Lzcnt => emitter.emit_lzcnt(PhysReg::Rdx, PhysReg::Rdx, width),
+            };
+
+            if requested.is_empty() {
+                self.code.emit_u8(0x9C); // pushfq: APX NF preserves every status flag
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emit_count(&mut emitter);
-                emitter.emit_push(PhysReg::Rdx);
-            }
-            self.code.emit_u8(0x9C); // pushfq (new)
-            {
+                self.code.emit_u8(0x9D); // popfq
+            } else if kind == X86CountKind::Popcnt && requested == FlagSet::ALL_X86 {
                 let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_alu_mi_disp(
-                    4,
-                    PhysReg::Rsp,
-                    0,
-                    DispSize::Auto,
-                    rflags_mask,
-                    OpWidth::W64,
-                );
-                emitter.emit_pop(PhysReg::Rdx); // requested new status bits
-                emitter.emit_alu_mi_disp(
-                    4,
-                    PhysReg::Rsp,
-                    8,
-                    DispSize::Auto,
-                    !rflags_mask,
-                    OpWidth::W64,
-                );
-                emitter.emit_alu_mem_disp(
-                    0x08,
-                    PhysReg::Rdx,
-                    PhysReg::Rsp,
-                    8,
-                    DispSize::Auto,
-                    OpWidth::W64,
-                    X86AluEncoding::RmReg,
-                );
-                emitter.emit_pop(PhysReg::Rdx); // restore count result
+                emit_count(&mut emitter);
+            } else {
+                let rflags_mask = Self::x86_status_rflags_mask(requested);
+                self.code.emit_u8(0x9C); // pushfq (old)
+                {
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emit_count(&mut emitter);
+                    emitter.emit_push(PhysReg::Rdx);
+                }
+                self.code.emit_u8(0x9C); // pushfq (new)
+                {
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_alu_mi_disp(
+                        4,
+                        PhysReg::Rsp,
+                        0,
+                        DispSize::Auto,
+                        rflags_mask,
+                        OpWidth::W64,
+                    );
+                    emitter.emit_pop(PhysReg::Rdx); // requested new status bits
+                    emitter.emit_alu_mi_disp(
+                        4,
+                        PhysReg::Rsp,
+                        8,
+                        DispSize::Auto,
+                        !rflags_mask,
+                        OpWidth::W64,
+                    );
+                    emitter.emit_alu_mem_disp(
+                        0x08,
+                        PhysReg::Rdx,
+                        PhysReg::Rsp,
+                        8,
+                        DispSize::Auto,
+                        OpWidth::W64,
+                        X86AluEncoding::RmReg,
+                    );
+                    emitter.emit_pop(PhysReg::Rdx); // restore count result
+                }
+                self.code.emit_u8(0x9D); // popfq (merged)
             }
-            self.code.emit_u8(0x9D); // popfq (merged)
         }
 
         self.emit_store_gpr_slot_from_reg(dst_idx, PhysReg::Rdx, width)?;
@@ -1641,6 +1650,11 @@ impl X86_64Lowerer {
                 i32::from(data_idx) * 8,
                 data_width,
             );
+        }
+        if !self.host_scalar_caps.sse42 {
+            self.emit_sw_crc32c(PhysReg::Rdx, PhysReg::Rdi, data_width)?;
+        } else {
+            let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_crc32_rr(PhysReg::Rdx, PhysReg::Rdi, data_width);
         }
 
@@ -1781,18 +1795,38 @@ impl X86_64Lowerer {
                 );
             }
         }
-        self.code.emit_u8(0x9C); // pushfq: preserve undefined or all status flags
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_vex_bmi_rr(
-                if bzhi { 0xF5 } else { 0xF7 },
-                PhysReg::Rdx,
-                PhysReg::Rdi,
-                PhysReg::R8,
-                width,
-            );
+        if (bzhi && !self.host_scalar_caps.bmi2) || (!bzhi && !self.host_scalar_caps.bmi1) {
+            if bzhi {
+                self.emit_sw_bzhi(
+                    PhysReg::Rdx,
+                    PhysReg::Rdi,
+                    PhysReg::R8,
+                    width,
+                    defined_rflags_mask,
+                )?;
+            } else {
+                self.emit_sw_bextr(
+                    PhysReg::Rdx,
+                    PhysReg::Rdi,
+                    PhysReg::R8,
+                    width,
+                    defined_rflags_mask,
+                )?;
+            }
+        } else {
+            self.code.emit_u8(0x9C); // pushfq: preserve undefined or all status flags
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_vex_bmi_rr(
+                    if bzhi { 0xF5 } else { 0xF7 },
+                    PhysReg::Rdx,
+                    PhysReg::Rdi,
+                    PhysReg::R8,
+                    width,
+                );
+            }
+            self.finish_bmi_flags(PhysReg::Rdx, defined_rflags_mask);
         }
-        self.finish_bmi_flags(PhysReg::Rdx, defined_rflags_mask);
 
         self.emit_store_gpr_slot_from_reg(dst_idx, PhysReg::Rdx, width)?;
         if dst_idx == 5 {
@@ -1845,12 +1879,16 @@ impl X86_64Lowerer {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rm(PhysReg::Rdi, PhysReg::Rax, i32::from(src_idx) * 8, width);
         }
-        self.code.emit_u8(0x9C); // pushfq: preserve undefined or all status flags
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_vex_bls_rr(kind, PhysReg::Rdx, PhysReg::Rdi, width);
+        if !self.host_scalar_caps.bmi1 {
+            self.emit_sw_x86_bls(PhysReg::Rdx, PhysReg::Rdi, width, kind, defined_rflags_mask);
+        } else {
+            self.code.emit_u8(0x9C); // pushfq: preserve undefined or all status flags
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_vex_bls_rr(kind, PhysReg::Rdx, PhysReg::Rdi, width);
+            }
+            self.finish_bmi_flags(PhysReg::Rdx, defined_rflags_mask);
         }
-        self.finish_bmi_flags(PhysReg::Rdx, defined_rflags_mask);
 
         self.emit_store_gpr_slot_from_reg(dst_idx, PhysReg::Rdx, width)?;
         if dst_idx == 5 {
@@ -1910,12 +1948,23 @@ impl X86_64Lowerer {
             emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, i32::from(src1_idx) * 8, width);
             emitter.emit_mov_rm(PhysReg::Rdi, PhysReg::Rax, i32::from(src2_idx) * 8, width);
         }
-        self.code.emit_u8(0x9C); // pushfq: preserve non-output or every flag when suppressed
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_adx_rr(kind, PhysReg::Rdx, PhysReg::Rdi, width);
+        if !self.host_scalar_caps.adx {
+            self.emit_sw_x86_adx(
+                PhysReg::Rdx,
+                PhysReg::Rdx,
+                PhysReg::Rdi,
+                width,
+                kind,
+                output_rflags_mask.is_some(),
+            );
+        } else {
+            self.code.emit_u8(0x9C); // pushfq: preserve non-output or every flag when suppressed
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_adx_rr(kind, PhysReg::Rdx, PhysReg::Rdi, width);
+            }
+            self.finish_bmi_flags(PhysReg::Rdx, output_rflags_mask);
         }
-        self.finish_bmi_flags(PhysReg::Rdx, output_rflags_mask);
 
         self.emit_store_gpr_slot_from_reg(dst_idx, PhysReg::Rdx, width)?;
         if dst_idx == 5 {
@@ -1968,6 +2017,11 @@ impl X86_64Lowerer {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rm(PhysReg::Rdi, PhysReg::Rax, i32::from(src_idx) * 8, width);
             emitter.emit_mov_rm(PhysReg::R8, PhysReg::Rax, i32::from(mask_idx) * 8, width);
+        }
+        if !self.host_scalar_caps.bmi2 {
+            self.emit_sw_pdep_pext(PhysReg::Rdx, PhysReg::Rdi, PhysReg::R8, width, extract)?;
+        } else {
+            let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_vex_bmi_rr_pp(
                 0xF5,
                 if extract {

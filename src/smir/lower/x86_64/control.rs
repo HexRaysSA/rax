@@ -232,7 +232,11 @@ impl X86_64Lowerer {
         Ok(())
     }
 
-    fn emit_branch_edge(&mut self, source: BlockId, target: BlockId) -> Result<(), LowerError> {
+    pub(crate) fn emit_branch_edge(
+        &mut self,
+        source: BlockId,
+        target: BlockId,
+    ) -> Result<(), LowerError> {
         if let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) {
             self.emit_native_exit(resume_pc);
             return Ok(());
@@ -485,6 +489,14 @@ impl X86_64Lowerer {
         // executing this block's ops/terminator.
         if let Some(&resume_pc) = self.native_exits.get(&block.id) {
             self.emit_native_exit(resume_pc);
+            return Ok(());
+        }
+
+        // Per-instruction runtime fallback block for host-missing ISA extensions.
+        // The helper itself retires the instruction on success, so we bypass
+        // native op lowering and the block-end retirement increment.
+        if let Some(&(guest_pc, expected_next_pc, target)) = self.fallback_blocks.get(&block.id) {
+            self.emit_jit_insn_fallback(block.id, guest_pc, expected_next_pc, target)?;
             return Ok(());
         }
 

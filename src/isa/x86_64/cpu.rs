@@ -471,6 +471,15 @@ pub struct X86_64Vcpu {
     /// yields a VMM-bound exit (I/O, HLT, …): `jit_run_region_native` recovers it
     /// and propagates it so the run loop returns it to the VMM. `None` otherwise.
     jit_callout_exit: Option<VcpuExit>,
+    /// When true, disable per-instruction runtime fallback (`insn_fallback_fn`)
+    /// and require strict whole-region host ISA feature support. Controlled by
+    /// `RAX_JIT_STRICT_HOST=1` or [`X86_64Vcpu::set_jit_strict_host`].
+    jit_strict_host: bool,
+    /// True only while [`rax_jit_exec_fallback_insn`] executes `vcpu.step()`
+    /// under `RAX_JIT_VERIFY=1` so direct writes record undo entries in
+    /// `jit_mem_log` without double-logging ordinary MMU helpers.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_step_undo_log: bool,
     /// When `Some`, the memory-JIT store helper logs each store's `(addr, size,
     /// old_value)` here so verify mode can UNDO the region's writes and re-run
     /// the interpreter for a store-sound differential. `None` in normal use.
@@ -2218,6 +2227,29 @@ impl X86_64Vcpu {
         }
     }
 
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    fn record_jit_step_undo_scalar(&mut self, addr: u64, size: u8) -> Option<(u64, u8, u64)> {
+        if !self.jit_step_undo_log || self.jit_mem_log.is_none() {
+            return None;
+        }
+        let saved_trace = self.jit_mem_trace.take();
+        let old = match size {
+            1 => self.mmu.read_u8(addr, &self.sregs).map(u64::from),
+            2 => self.mmu.read_u16(addr, &self.sregs).map(u64::from),
+            4 => self.mmu.read_u32(addr, &self.sregs).map(u64::from),
+            8 => self.mmu.read_u64(addr, &self.sregs),
+            _ => Err(Error::Emulator(format!("invalid undo size {size}"))),
+        };
+        self.jit_mem_trace = saved_trace;
+        match old {
+            Ok(v) => Some((addr, size, v)),
+            Err(_) => {
+                self.jit_mem_log = None;
+                None
+            }
+        }
+    }
+
     #[inline(always)]
     pub(super) fn write_mem(&mut self, addr: u64, value: u64, size: u8) -> Result<()> {
         // Self-modifying-code is handled by the MMU's write journal (`note_smc`
@@ -2226,6 +2258,8 @@ impl X86_64Vcpu {
         // `check_smc` used to run a full decode-cache scan PER store; for code
         // pages that meant N redundant scans per multi-store instruction on top
         // of the drain's single deduplicated one. Removed — see `drain_smc`.)
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        let undo_entry = self.record_jit_step_undo_scalar(addr, size);
         let r = match size {
             1 => self.mmu.write_u8(addr, value as u8, &self.sregs),
             2 => self.mmu.write_u16(addr, value as u16, &self.sregs),
@@ -2238,6 +2272,9 @@ impl X86_64Vcpu {
         };
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
         if r.is_ok() {
+            if let Some(entry) = undo_entry {
+                self.push_jit_mem_log(entry);
+            }
             let mask = match size {
                 1 => 0xFFu64,
                 2 => 0xFFFF,
@@ -2255,11 +2292,21 @@ impl X86_64Vcpu {
     /// checking precede the complete physical write.
     #[inline]
     pub(super) fn write_mem_pair(&mut self, addr: u64, low: u64, high: u64) -> Result<()> {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        let undo_lo = self.record_jit_step_undo_scalar(addr, 8);
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        let undo_hi = self.record_jit_step_undo_scalar(addr.wrapping_add(8), 8);
         let result = self
             .mmu
             .write_aligned_u64_pair(addr, low, high, &self.sregs);
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
         if result.is_ok() {
+            if let Some(entry) = undo_lo {
+                self.push_jit_mem_log(entry);
+            }
+            if let Some(entry) = undo_hi {
+                self.push_jit_mem_log(entry);
+            }
             self.push_jit_mem_trace((1, addr, 8, low));
             self.push_jit_mem_trace((1, addr.wrapping_add(8), 8, high));
         }
@@ -2274,7 +2321,16 @@ impl X86_64Vcpu {
 
     #[inline(always)]
     pub(super) fn write_mem16(&mut self, addr: u64, value: u16) -> Result<()> {
-        self.mmu.write_u16(addr, value, &self.sregs)
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        let undo = self.record_jit_step_undo_scalar(addr, 2);
+        let r = self.mmu.write_u16(addr, value, &self.sregs);
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        if r.is_ok() {
+            if let Some(entry) = undo {
+                self.push_jit_mem_log(entry);
+            }
+        }
+        r
     }
 
     #[inline(always)]
@@ -2284,7 +2340,16 @@ impl X86_64Vcpu {
 
     #[inline(always)]
     pub(super) fn write_mem32(&mut self, addr: u64, value: u32) -> Result<()> {
-        self.mmu.write_u32(addr, value, &self.sregs)
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        let undo = self.record_jit_step_undo_scalar(addr, 4);
+        let r = self.mmu.write_u32(addr, value, &self.sregs);
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        if r.is_ok() {
+            if let Some(entry) = undo {
+                self.push_jit_mem_log(entry);
+            }
+        }
+        r
     }
 
     #[inline(always)]
@@ -2306,7 +2371,16 @@ impl X86_64Vcpu {
 
     #[inline(always)]
     pub(super) fn write_f32(&mut self, addr: u64, value: f32) -> Result<()> {
-        self.mmu.write_u32(addr, value.to_bits(), &self.sregs)
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        let undo = self.record_jit_step_undo_scalar(addr, 4);
+        let r = self.mmu.write_u32(addr, value.to_bits(), &self.sregs);
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        if r.is_ok() {
+            if let Some(entry) = undo {
+                self.push_jit_mem_log(entry);
+            }
+        }
+        r
     }
 
     #[inline(always)]
@@ -2317,7 +2391,16 @@ impl X86_64Vcpu {
 
     #[inline(always)]
     pub(super) fn write_f64(&mut self, addr: u64, value: f64) -> Result<()> {
-        self.mmu.write_u64(addr, value.to_bits(), &self.sregs)
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        let undo = self.record_jit_step_undo_scalar(addr, 8);
+        let r = self.mmu.write_u64(addr, value.to_bits(), &self.sregs);
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        if r.is_ok() {
+            if let Some(entry) = undo {
+                self.push_jit_mem_log(entry);
+            }
+        }
+        r
     }
 
     #[inline]
@@ -2329,7 +2412,46 @@ impl X86_64Vcpu {
 
     #[inline]
     pub(super) fn write_bytes(&mut self, addr: u64, data: &[u8]) -> Result<()> {
-        self.mmu.write(addr, data, &self.sregs)
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        let old_buf = if self.jit_step_undo_log && self.jit_mem_log.is_some() {
+            let mut buf = vec![0u8; data.len()];
+            if self.mmu.read(addr, &mut buf, &self.sregs).is_ok() {
+                Some(buf)
+            } else {
+                self.jit_mem_log = None;
+                None
+            }
+        } else {
+            None
+        };
+        let r = self.mmu.write(addr, data, &self.sregs);
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        if r.is_ok() {
+            if let Some(old) = old_buf {
+                let mut off = 0usize;
+                while off < old.len() {
+                    let rem = old.len() - off;
+                    let chunk = if rem >= 8 {
+                        8
+                    } else if rem >= 4 {
+                        4
+                    } else if rem >= 2 {
+                        2
+                    } else {
+                        1
+                    };
+                    let mut raw = [0u8; 8];
+                    raw[..chunk].copy_from_slice(&old[off..off + chunk]);
+                    self.push_jit_mem_log((
+                        addr.wrapping_add(off as u64),
+                        chunk as u8,
+                        u64::from_le_bytes(raw),
+                    ));
+                    off += chunk;
+                }
+            }
+        }
+        r
     }
 
     // Stack helpers
@@ -3161,6 +3283,12 @@ use jit_call::{
 };
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+#[path = "cpu_jit_fallback.rs"]
+mod jit_fallback;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+use jit_fallback::{jit_strict_host_enabled, plan_x86_fallback_blocks, rax_jit_exec_fallback_insn};
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[path = "cpu_jit_cpuid.rs"]
 mod jit_cpuid;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -3871,6 +3999,7 @@ impl X86_64Vcpu {
         gr.cmpxchg8b16b_fn = rax_jit_cmpxchg8b16b as usize as u64;
         gr.xsave_fn = rax_jit_xsave as usize as u64;
         gr.cache_control_fn = rax_jit_cache_control as usize as u64;
+        gr.insn_fallback_fn = rax_jit_exec_fallback_insn as usize as u64;
         gr.msr_fn = rax_jit_msr as usize as u64;
         gr.pmc_fn = rax_jit_pmc as usize as u64;
         gr.descriptor_store_fn = rax_jit_descriptor_table_store as usize as u64;
@@ -3970,7 +4099,7 @@ impl X86_64Vcpu {
             & crate::isa::x86_64::execute::system::X86_INTERRUPT_CONTROL_RFLAGS_MASK;
         gr.interrupt_inhibit = u64::from(self.interrupt_inhibit);
         gr.exit_pc = self.regs.rip; // fallback (an exit stub overwrites this)
-        if region.uses_vector || region.uses_xmm_state {
+        if region.uses_vector || region.uses_xmm_state || region.uses_fallback_insns {
             for index in 0..16 {
                 gr.set_zmm(
                     index,
@@ -3988,8 +4117,10 @@ impl X86_64Vcpu {
                 gr.set_zmm(index + 16, self.regs.zmm_ext[index]);
             }
         }
-        if region.uses_vector {
+        if region.uses_vector || region.uses_fallback_insns {
             gr.k = self.regs.k;
+        }
+        if region.uses_vector {
             gr.vector_active = if region.sse_xmm16_vector_state {
                 crate::smir::lower::runtime::X86_VECTOR_STATE_XMM16
             } else if region.avx_ymm16_vector_state {
@@ -4000,16 +4131,21 @@ impl X86_64Vcpu {
                 crate::smir::lower::runtime::X86_VECTOR_STATE_K64
             };
         }
-        if region.uses_vector || region.uses_mxcsr_state {
+        if region.uses_vector || region.uses_mxcsr_state || region.uses_fallback_insns {
             gr.mxcsr = self.mxcsr;
         }
-        gr.xmm_state_active = u64::from(region.uses_xmm_state);
-        gr.mxcsr_state_active = u64::from(region.uses_mxcsr_state);
-        if region.uses_mmx {
+        gr.xmm_state_active = u64::from(region.uses_xmm_state || region.uses_fallback_insns);
+        gr.mxcsr_state_active = u64::from(region.uses_mxcsr_state || region.uses_fallback_insns);
+        if region.uses_mmx || region.uses_fallback_insns {
             gr.mm = self.regs.mm;
+        }
+        if region.uses_mmx {
             gr.mmx_active = 1;
         }
-        if region.uses_x87_tag_state || region.uses_x87_environment_state {
+        if region.uses_x87_tag_state
+            || region.uses_x87_environment_state
+            || region.uses_fallback_insns
+        {
             self.marshal_x87_to_jit_entry(&mut gr);
         }
 
@@ -4099,7 +4235,7 @@ impl X86_64Vcpu {
         self.regs.r29 = gr.gpr[29];
         self.regs.r30 = gr.gpr[30];
         self.regs.r31 = gr.gpr[31];
-        if region.uses_vector || region.uses_xmm_state {
+        if region.uses_vector || region.uses_xmm_state || region.uses_fallback_insns {
             for index in 0..16 {
                 let low = gr.get_zmm(index);
                 self.regs.xmm[index] = [low[0], low[1]];
@@ -4107,17 +4243,20 @@ impl X86_64Vcpu {
                 self.regs.zmm_high[index] = [low[4], low[5], low[6], low[7]];
                 self.regs.zmm_ext[index] = gr.get_zmm(index + 16);
             }
-            if region.uses_vector {
+            if region.uses_vector || region.uses_fallback_insns {
                 self.regs.k = gr.k;
             }
         }
-        if region.uses_vector || region.uses_mxcsr_state {
+        if region.uses_vector || region.uses_mxcsr_state || region.uses_fallback_insns {
             self.mxcsr = gr.mxcsr;
         }
-        if region.uses_mmx {
+        if region.uses_mmx || region.uses_fallback_insns {
             self.regs.mm = gr.mm;
         }
-        if region.uses_x87_tag_state || region.uses_x87_environment_state {
+        if region.uses_x87_tag_state
+            || region.uses_x87_environment_state
+            || region.uses_fallback_insns
+        {
             self.marshal_x87_from_jit_exit(&gr);
         }
         // Merge status flags and DF from the host-safe native image, AC and
@@ -4406,6 +4545,14 @@ impl X86_64Vcpu {
         if on {
             self.jit_mem = true;
         }
+    }
+
+    /// Require strict whole-region host ISA feature support (disabling
+    /// per-instruction runtime fallback helpers). Equivalent to
+    /// `RAX_JIT_STRICT_HOST=1`.
+    #[cfg(target_arch = "x86_64")]
+    pub fn set_jit_strict_host(&mut self, strict: bool) {
+        self.jit_strict_host = strict;
     }
 }
 

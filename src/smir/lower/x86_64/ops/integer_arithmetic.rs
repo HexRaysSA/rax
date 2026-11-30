@@ -670,15 +670,19 @@ impl X86_64Lowerer {
                     // before either destination is committed, so every source/
                     // destination alias is natively safe. If both destinations
                     // alias, the ISA specifies that the upper half survives.
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_vex_bmi_rr_pp(
-                        0xF6,
-                        X86SsePrefix::Repne,
-                        dst_hi_reg,
-                        src2_reg,
-                        dst_lo_reg,
-                        *width,
-                    );
+                    if !self.host_scalar_caps.bmi2 {
+                        self.emit_sw_mulx(dst_lo_reg, dst_hi_reg, src2_reg, *width);
+                    } else {
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_vex_bmi_rr_pp(
+                            0xF6,
+                            X86SsePrefix::Repne,
+                            dst_hi_reg,
+                            src2_reg,
+                            dst_lo_reg,
+                            *width,
+                        );
+                    }
                 } else {
                     let preserve_flags = !flags.updates_any();
                     // Unsigned multiply always uses RAX

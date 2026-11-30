@@ -20,6 +20,8 @@ mod apx_reserved;
 mod cmpccxadd;
 #[path = "cmpxchg_register.rs"]
 mod cmpxchg_register;
+#[path = "fallback_ops.rs"]
+mod fallback_ops;
 #[path = "flag_control.rs"]
 mod flag_control;
 #[path = "group2_sal.rs"]

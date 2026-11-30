@@ -58,6 +58,40 @@ pub fn x86_native_scalar_features_supported_excluding(
             || needs_rdseed)
     }
 }
+
+/// Host feature check for scalar x86 operations when baseline x86-64 software
+/// lowering is enabled (`X86HostScalarCaps::detect_host()`).
+///
+/// `BMI1`, `BMI2`, `LZCNT`, `POPCNT`, `ADX`, and `SSE4.2` `CRC32` have exact
+/// baseline software lowerings in `scalar_software.rs`, so only hardware
+/// entropy instructions (`RDRAND`/`RDSEED`) still depend on host CPUID.
+pub fn x86_native_scalar_features_supported_with_sw_excluding(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+) -> bool {
+    let (needs_rdrand, needs_rdseed) = func
+        .blocks
+        .iter()
+        .filter(|block| !excluded.contains_key(&block.id))
+        .flat_map(|block| &block.ops)
+        .fold((false, false), |(rdrand, rdseed), op| match op.kind {
+            crate::smir::ir::ops::OpKind::X86Random { seed, .. } => {
+                (rdrand || !seed, rdseed || seed)
+            }
+            _ => (rdrand, rdseed),
+        });
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        (!needs_rdrand || std::is_x86_feature_detected!("rdrand"))
+            && (!needs_rdseed || std::is_x86_feature_detected!("rdseed"))
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        !(needs_rdrand || needs_rdseed)
+    }
+}
 pub(crate) fn x86_native_scalar_feature_requirements_excluding(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,

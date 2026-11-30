@@ -88,8 +88,12 @@ impl X86_64Lowerer {
         if dst_index <= 15 && !matches!(dst_index, 4 | 5) {
             let dst_reg = self.get_dst_reg(dst)?;
             Self::ensure_flag_stack_operands_safe("Crc32C memory", &[dst_reg])?;
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_crc32_rm(dst_reg, PhysReg::Rsp, 0, data_width);
+            if !self.host_scalar_caps.sse42 {
+                self.emit_sw_crc32c_from_rsp(dst_reg, 0, data_width)?;
+            } else {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_crc32_rm(dst_reg, PhysReg::Rsp, 0, data_width);
+            }
         } else {
             {
                 let mut emitter = X86Emitter::new(&mut self.code);
@@ -103,7 +107,9 @@ impl X86_64Lowerer {
                 i32::from(dst_index) * 8,
                 false,
             );
-            {
+            if !self.host_scalar_caps.sse42 {
+                self.emit_sw_crc32c_from_rsp(PhysReg::Rdx, 16, data_width)?;
+            } else {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_crc32_rm(PhysReg::Rdx, PhysReg::Rsp, 16, data_width);
             }

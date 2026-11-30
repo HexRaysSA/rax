@@ -565,10 +565,20 @@ impl X86_64Lowerer {
                         "Bextr",
                         &[dst_reg, src_reg, control_reg],
                     )?;
-                    self.code.emit_u8(0x9C); // pushfq
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_vex_bmi_rr(0xF7, dst_reg, src_reg, control_reg, *width);
-                    self.finish_bmi_flags(dst_reg, defined_rflags_mask);
+                    if !self.host_scalar_caps.bmi1 {
+                        self.emit_sw_bextr(
+                            dst_reg,
+                            src_reg,
+                            control_reg,
+                            *width,
+                            defined_rflags_mask,
+                        )?;
+                    } else {
+                        self.code.emit_u8(0x9C); // pushfq
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_vex_bmi_rr(0xF7, dst_reg, src_reg, control_reg, *width);
+                        self.finish_bmi_flags(dst_reg, defined_rflags_mask);
+                    }
                 }
             }
 
@@ -627,10 +637,14 @@ impl X86_64Lowerer {
                 let src_reg = self.get_reg(*src)?;
                 let index_reg = self.get_reg(*index)?;
                 Self::ensure_flag_stack_operands_safe("Bzhi", &[dst_reg, src_reg, index_reg])?;
-                self.code.emit_u8(0x9C); // pushfq
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_vex_bmi_rr(0xF5, dst_reg, src_reg, index_reg, *width);
-                self.finish_bmi_flags(dst_reg, defined_rflags_mask);
+                if !self.host_scalar_caps.bmi2 {
+                    self.emit_sw_bzhi(dst_reg, src_reg, index_reg, *width, defined_rflags_mask)?;
+                } else {
+                    self.code.emit_u8(0x9C); // pushfq
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_vex_bmi_rr(0xF5, dst_reg, src_reg, index_reg, *width);
+                    self.finish_bmi_flags(dst_reg, defined_rflags_mask);
+                }
             }
 
             OpKind::X86Bls {
@@ -767,17 +781,21 @@ impl X86_64Lowerer {
                 let mask_reg = self.get_reg(*mask)?;
                 Self::ensure_flag_stack_operands_safe("Pdep", &[dst_reg, src_reg, mask_reg])?;
 
-                self.code.emit_u8(0x9C); // pushfq
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_vex_bmi_rr_pp(
-                    0xF5,
-                    X86SsePrefix::Repne,
-                    dst_reg,
-                    mask_reg,
-                    src_reg,
-                    *width,
-                );
-                self.code.emit_u8(0x9D); // popfq
+                if !self.host_scalar_caps.bmi2 {
+                    self.emit_sw_pdep_pext(dst_reg, src_reg, mask_reg, *width, false)?;
+                } else {
+                    self.code.emit_u8(0x9C); // pushfq
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_vex_bmi_rr_pp(
+                        0xF5,
+                        X86SsePrefix::Repne,
+                        dst_reg,
+                        mask_reg,
+                        src_reg,
+                        *width,
+                    );
+                    self.code.emit_u8(0x9D); // popfq
+                }
             }
 
             OpKind::Pext {
@@ -805,47 +823,81 @@ impl X86_64Lowerer {
                 let mask_reg = self.get_reg(*mask)?;
                 Self::ensure_flag_stack_operands_safe("Pext", &[dst_reg, src_reg, mask_reg])?;
 
-                self.code.emit_u8(0x9C); // pushfq
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_vex_bmi_rr_pp(
-                    0xF5,
-                    X86SsePrefix::Rep,
-                    dst_reg,
-                    mask_reg,
-                    src_reg,
-                    *width,
-                );
-                self.code.emit_u8(0x9D); // popfq
+                if !self.host_scalar_caps.bmi2 {
+                    self.emit_sw_pdep_pext(dst_reg, src_reg, mask_reg, *width, true)?;
+                } else {
+                    self.code.emit_u8(0x9C); // pushfq
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_vex_bmi_rr_pp(
+                        0xF5,
+                        X86SsePrefix::Rep,
+                        dst_reg,
+                        mask_reg,
+                        src_reg,
+                        *width,
+                    );
+                    self.code.emit_u8(0x9D); // popfq
+                }
             }
 
             OpKind::Clz { dst, src, width } => {
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let src_reg = self.get_reg(*src)?;
                 Self::ensure_count_native_stack_safe("Clz", dst_reg, src_reg)?;
-                self.code.emit_u8(0x9C); // pushfq
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_lzcnt(dst_reg, src_reg, *width);
-                self.code.emit_u8(0x9D); // popfq
+                if !self.host_scalar_caps.lzcnt {
+                    self.emit_sw_x86_count(
+                        dst_reg,
+                        src_reg,
+                        *width,
+                        X86CountKind::Lzcnt,
+                        FlagUpdate::None,
+                    )?;
+                } else {
+                    self.code.emit_u8(0x9C); // pushfq
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_lzcnt(dst_reg, src_reg, *width);
+                    self.code.emit_u8(0x9D); // popfq
+                }
             }
 
             OpKind::Ctz { dst, src, width } => {
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let src_reg = self.get_reg(*src)?;
                 Self::ensure_count_native_stack_safe("Ctz", dst_reg, src_reg)?;
-                self.code.emit_u8(0x9C); // pushfq
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_tzcnt(dst_reg, src_reg, *width);
-                self.code.emit_u8(0x9D); // popfq
+                if !self.host_scalar_caps.bmi1 {
+                    self.emit_sw_x86_count(
+                        dst_reg,
+                        src_reg,
+                        *width,
+                        X86CountKind::Tzcnt,
+                        FlagUpdate::None,
+                    )?;
+                } else {
+                    self.code.emit_u8(0x9C); // pushfq
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_tzcnt(dst_reg, src_reg, *width);
+                    self.code.emit_u8(0x9D); // popfq
+                }
             }
 
             OpKind::Popcnt { dst, src, width } => {
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let src_reg = self.get_reg(*src)?;
                 Self::ensure_count_native_stack_safe("Popcnt", dst_reg, src_reg)?;
-                self.code.emit_u8(0x9C); // pushfq
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_popcnt(dst_reg, src_reg, *width);
-                self.code.emit_u8(0x9D); // popfq
+                if !self.host_scalar_caps.popcnt {
+                    self.emit_sw_x86_count(
+                        dst_reg,
+                        src_reg,
+                        *width,
+                        X86CountKind::Popcnt,
+                        FlagUpdate::None,
+                    )?;
+                } else {
+                    self.code.emit_u8(0x9C); // pushfq
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_popcnt(dst_reg, src_reg, *width);
+                    self.code.emit_u8(0x9D); // popfq
+                }
             }
 
             OpKind::X86Count {

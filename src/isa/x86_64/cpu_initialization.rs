@@ -4,7 +4,7 @@ use super::{
     execute,
 };
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-use super::{jit_call_enabled, jit_mem_enabled};
+use super::{jit_call_enabled, jit_mem_enabled, jit_strict_host_enabled};
 use crate::isa::x86_64::identity;
 use crate::vm::vcpu::{Registers, SystemRegisters};
 use std::sync::Arc;
@@ -114,6 +114,18 @@ impl X86_64Vcpu {
                 }
             },
             jit_callout_exit: None,
+            jit_strict_host: {
+                #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                {
+                    jit_strict_host_enabled()
+                }
+                #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+                {
+                    false
+                }
+            },
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_step_undo_log: false,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
             jit_mem_log: None,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]

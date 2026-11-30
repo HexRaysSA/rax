@@ -226,70 +226,137 @@ impl X86_64Lowerer {
             }
         }
 
-        self.code.emit_u8(0x9C); // pushfq: preserve undefined or all status flags
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
+        let use_sw = match kind {
+            JitMemBmiKind::Bls { .. } | JitMemBmiKind::Bextr { .. } => !self.host_scalar_caps.bmi1,
+            JitMemBmiKind::Bzhi { .. }
+            | JitMemBmiKind::Pdep { .. }
+            | JitMemBmiKind::Pext { .. } => !self.host_scalar_caps.bmi2,
+            JitMemBmiKind::AndNot { .. } | JitMemBmiKind::Rorx { .. } => false,
+        };
+        if use_sw {
             match kind {
-                JitMemBmiKind::AndNot { .. } => {
-                    emitter.emit_mov_rr(PhysReg::Rdx, PhysReg::R8, width);
-                    emitter.emit_not(PhysReg::Rdx, width);
-                    emitter.emit_and_rr(PhysReg::Rdx, PhysReg::Rdi, width);
+                JitMemBmiKind::Bls {
+                    kind,
+                    defined_rflags_mask,
+                } => {
+                    self.emit_sw_x86_bls(
+                        PhysReg::Rdx,
+                        PhysReg::Rdi,
+                        width,
+                        kind,
+                        defined_rflags_mask,
+                    );
                 }
-                JitMemBmiKind::Bls { kind, .. } => {
-                    emitter.emit_vex_bls_rr(kind, PhysReg::Rdx, PhysReg::Rdi, width);
+                JitMemBmiKind::Bzhi {
+                    defined_rflags_mask,
+                    ..
+                } => {
+                    self.emit_sw_bzhi(
+                        PhysReg::Rdx,
+                        PhysReg::Rdi,
+                        PhysReg::R8,
+                        width,
+                        defined_rflags_mask,
+                    )?;
                 }
-                JitMemBmiKind::Bzhi { .. } => {
-                    emitter.emit_vex_bmi_rr(0xF5, PhysReg::Rdx, PhysReg::Rdi, PhysReg::R8, width);
-                }
-                JitMemBmiKind::Bextr { .. } => {
-                    emitter.emit_vex_bmi_rr(0xF7, PhysReg::Rdx, PhysReg::Rdi, PhysReg::R8, width);
+                JitMemBmiKind::Bextr {
+                    defined_rflags_mask,
+                    ..
+                } => {
+                    self.emit_sw_bextr(
+                        PhysReg::Rdx,
+                        PhysReg::Rdi,
+                        PhysReg::R8,
+                        width,
+                        defined_rflags_mask,
+                    )?;
                 }
                 JitMemBmiKind::Pdep { .. } => {
-                    emitter.emit_vex_bmi_rr_pp(
-                        0xF5,
-                        X86SsePrefix::Repne,
-                        PhysReg::Rdx,
-                        PhysReg::R8,
-                        PhysReg::Rdi,
-                        width,
-                    );
+                    self.emit_sw_pdep_pext(PhysReg::Rdx, PhysReg::Rdi, PhysReg::R8, width, false)?;
                 }
                 JitMemBmiKind::Pext { .. } => {
-                    emitter.emit_vex_bmi_rr_pp(
-                        0xF5,
-                        X86SsePrefix::Rep,
-                        PhysReg::Rdx,
-                        PhysReg::R8,
-                        PhysReg::Rdi,
-                        width,
-                    );
+                    self.emit_sw_pdep_pext(PhysReg::Rdx, PhysReg::Rdi, PhysReg::R8, width, true)?;
                 }
-                JitMemBmiKind::Rorx { amount } => {
-                    emitter.emit_mov_rr(PhysReg::Rdx, PhysReg::Rdi, width);
-                    emitter.emit_ror_ri(PhysReg::Rdx, amount, width);
+                JitMemBmiKind::AndNot { .. } | JitMemBmiKind::Rorx { .. } => unreachable!(),
+            }
+        } else {
+            self.code.emit_u8(0x9C); // pushfq: preserve undefined or all status flags
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                match kind {
+                    JitMemBmiKind::AndNot { .. } => {
+                        emitter.emit_mov_rr(PhysReg::Rdx, PhysReg::R8, width);
+                        emitter.emit_not(PhysReg::Rdx, width);
+                        emitter.emit_and_rr(PhysReg::Rdx, PhysReg::Rdi, width);
+                    }
+                    JitMemBmiKind::Bls { kind, .. } => {
+                        emitter.emit_vex_bls_rr(kind, PhysReg::Rdx, PhysReg::Rdi, width);
+                    }
+                    JitMemBmiKind::Bzhi { .. } => {
+                        emitter.emit_vex_bmi_rr(
+                            0xF5,
+                            PhysReg::Rdx,
+                            PhysReg::Rdi,
+                            PhysReg::R8,
+                            width,
+                        );
+                    }
+                    JitMemBmiKind::Bextr { .. } => {
+                        emitter.emit_vex_bmi_rr(
+                            0xF7,
+                            PhysReg::Rdx,
+                            PhysReg::Rdi,
+                            PhysReg::R8,
+                            width,
+                        );
+                    }
+                    JitMemBmiKind::Pdep { .. } => {
+                        emitter.emit_vex_bmi_rr_pp(
+                            0xF5,
+                            X86SsePrefix::Repne,
+                            PhysReg::Rdx,
+                            PhysReg::R8,
+                            PhysReg::Rdi,
+                            width,
+                        );
+                    }
+                    JitMemBmiKind::Pext { .. } => {
+                        emitter.emit_vex_bmi_rr_pp(
+                            0xF5,
+                            X86SsePrefix::Rep,
+                            PhysReg::Rdx,
+                            PhysReg::R8,
+                            PhysReg::Rdi,
+                            width,
+                        );
+                    }
+                    JitMemBmiKind::Rorx { amount } => {
+                        emitter.emit_mov_rr(PhysReg::Rdx, PhysReg::Rdi, width);
+                        emitter.emit_ror_ri(PhysReg::Rdx, amount, width);
+                    }
                 }
             }
-        }
-        match kind {
-            JitMemBmiKind::AndNot {
-                defined_rflags_mask,
-                ..
+            match kind {
+                JitMemBmiKind::AndNot {
+                    defined_rflags_mask,
+                    ..
+                }
+                | JitMemBmiKind::Bls {
+                    defined_rflags_mask,
+                    ..
+                }
+                | JitMemBmiKind::Bzhi {
+                    defined_rflags_mask,
+                    ..
+                }
+                | JitMemBmiKind::Bextr {
+                    defined_rflags_mask,
+                    ..
+                } => self.finish_bmi_flags(PhysReg::Rdx, defined_rflags_mask),
+                JitMemBmiKind::Pdep { .. }
+                | JitMemBmiKind::Pext { .. }
+                | JitMemBmiKind::Rorx { .. } => self.code.emit_u8(0x9D),
             }
-            | JitMemBmiKind::Bls {
-                defined_rflags_mask,
-                ..
-            }
-            | JitMemBmiKind::Bzhi {
-                defined_rflags_mask,
-                ..
-            }
-            | JitMemBmiKind::Bextr {
-                defined_rflags_mask,
-                ..
-            } => self.finish_bmi_flags(PhysReg::Rdx, defined_rflags_mask),
-            JitMemBmiKind::Pdep { .. }
-            | JitMemBmiKind::Pext { .. }
-            | JitMemBmiKind::Rorx { .. } => self.code.emit_u8(0x9D),
         }
 
         self.emit_store_gpr_slot_from_reg(dst_index, PhysReg::Rdx, width)?;
