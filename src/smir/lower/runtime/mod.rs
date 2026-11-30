@@ -57,6 +57,8 @@ pub use x86_guest_regs::*;
 mod x86_atomic_rmw;
 pub use x86_atomic_rmw::*;
 #[cfg(target_arch = "x86_64")]
+mod x86_xmm_trampoline;
+#[cfg(target_arch = "x86_64")]
 mod x86_ymm_trampoline;
 
 /// Apple I-cache invalidation (libSystem). Required after writing a `MAP_JIT`
@@ -366,10 +368,11 @@ macro_rules! x86_enter_native_trampoline {
             // are installed, so its CMP cannot perturb architectural flags.
             "cmp qword ptr [rsi+2432], 0",
             "je 2f",
-            // Mode three delegates YMM0-YMM15 to the outer AVX-only wrapper.
-            // This trampoline still owns guest/host MXCSR switching.
+            // Modes three (AVX YMM0-YMM15) and four (SSE2 XMM0-XMM15) delegate
+            // vector register marshalling to their outer wrappers. This
+            // trampoline still owns guest/host MXCSR switching.
             "cmp qword ptr [rsi+2432], 3",
-            "je 9f",
+            "jae 9f",
             "vmovdqu64 zmm0,  [rsi+320]",
             "vmovdqu64 zmm1,  [rsi+384]",
             "vmovdqu64 zmm2,  [rsi+448]",
@@ -495,9 +498,10 @@ macro_rules! x86_enter_native_trampoline {
             // longer alter the state returned to the emulator.
             "cmp qword ptr [rax+2432], 0",
             "je 3f",
-            // The outer AVX-only wrapper exports YMM0-YMM15 after this call.
+            // The outer AVX-YMM16 (mode 3) or SSE2-XMM16 (mode 4) wrapper
+            // exports its vector subset after this call.
             "cmp qword ptr [rax+2432], 3",
-            "je 9f",
+            "jae 9f",
             "vmovdqu64 [rax+320],  zmm0",
             "vmovdqu64 [rax+384],  zmm1",
             "vmovdqu64 [rax+448],  zmm2",
@@ -898,6 +902,10 @@ impl ExecMem {
         if regs.vector_active == X86_VECTOR_STATE_YMM16 {
             unsafe {
                 x86_ymm_trampoline::enter_native_ymm16(entry, regs as *mut GuestRegs);
+            }
+        } else if regs.vector_active == X86_VECTOR_STATE_XMM16 {
+            unsafe {
+                x86_xmm_trampoline::enter_native_xmm16(entry, regs as *mut GuestRegs);
             }
         } else {
             unsafe { rax_smir_enter_native(entry, regs as *mut GuestRegs) };

@@ -3990,7 +3990,9 @@ impl X86_64Vcpu {
         }
         if region.uses_vector {
             gr.k = self.regs.k;
-            gr.vector_active = if region.avx_ymm16_vector_state {
+            gr.vector_active = if region.sse_xmm16_vector_state {
+                crate::smir::lower::runtime::X86_VECTOR_STATE_XMM16
+            } else if region.avx_ymm16_vector_state {
                 crate::smir::lower::runtime::X86_VECTOR_STATE_YMM16
             } else if region.narrow_vector_opmasks {
                 crate::smir::lower::runtime::X86_VECTOR_STATE_K16

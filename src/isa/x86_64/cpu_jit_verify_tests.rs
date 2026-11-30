@@ -34,6 +34,7 @@ fn fixture() -> (X86_64Vcpu, JitRegion, Arc<GuestMemoryMmap>) {
         uses_vector: true,
         uses_xmm_state: false,
         uses_mxcsr_state: false,
+        sse_xmm16_vector_state: false,
         avx_ymm16_vector_state: false,
         narrow_vector_opmasks: true,
         uses_mmx: false,

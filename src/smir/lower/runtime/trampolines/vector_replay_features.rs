@@ -20,6 +20,20 @@ mod span_features;
 pub(crate) use feature_probes::*;
 pub(crate) use feature_requirements::X86NativeReplayFeatureRequirements;
 
+/// Check whether a raw x86 instruction byte sequence uses strictly legacy SSE
+/// encoding (optional `66`/`F2`/`F3` prefixes + optional REX + `0F` escape,
+/// with no VEX `C4`/`C5`, EVEX `62`, or XOP `8F` prefix).
+pub(crate) fn x86_instruction_is_legacy_sse_bytes(bytes: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < bytes.len() && matches!(bytes[i], 0x66 | 0xF2 | 0xF3) {
+        i += 1;
+    }
+    if i < bytes.len() && (0x40..=0x4F).contains(&bytes[i]) {
+        i += 1;
+    }
+    bytes.get(i) == Some(&0x0F)
+}
+
 /// Accumulate the host features required by exact x86 native-replay spans and
 /// helper-backed x86 memory-source sequences in O(N) time and O(P + V)
 /// temporary space per block for N operations, P guest instruction addresses,
@@ -28,13 +42,32 @@ pub(crate) fn x86_native_replay_feature_requirements(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
 ) -> X86NativeReplayFeatureRequirements {
+    x86_native_replay_feature_requirements_with_sse_eligibility(func, excluded).0
+}
+
+/// Like [`x86_native_replay_feature_requirements`], and additionally returns
+/// whether every matched replay span is strictly a legacy SSE register replay
+/// (no VEX/EVEX/XOP bytes and no VEX/EVEX memory-source sequence) so it can
+/// execute under the baseline SSE2 `XMM16` trampoline without host AVX.
+pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+) -> (X86NativeReplayFeatureRequirements, bool) {
     let mut requirements = X86NativeReplayFeatureRequirements::default();
     let mut all_spans_support_avx_ymm16 = true;
+    let mut all_spans_support_sse_xmm16 = true;
     for block in func
         .blocks
         .iter()
         .filter(|block| !excluded.contains_key(&block.id))
     {
+        for span in crate::smir::ir::x86_native_replay_spans(block, &func.x86_instruction_bytes)
+            .into_values()
+        {
+            if !x86_instruction_is_legacy_sse_bytes(span.instruction.as_slice()) {
+                all_spans_support_sse_xmm16 = false;
+            }
+        }
         span_features::accumulate_x86_native_replay_span_requirements(
             block,
             &func.x86_instruction_bytes,
@@ -1502,7 +1535,9 @@ pub(crate) fn x86_native_replay_feature_requirements(
                 index += sequence.consumed;
             } else {
                 index += 1;
+                continue;
             }
+            all_spans_support_sse_xmm16 = false;
         }
     }
     requirements.all_spans_support_avx_ymm16 = requirements.any && all_spans_support_avx_ymm16;
@@ -1513,7 +1548,10 @@ pub(crate) fn x86_native_replay_feature_requirements(
         requirements.needs_avx = true;
         requirements.needs_avx512bw = false;
     }
-    requirements
+    (
+        requirements,
+        requirements.all_spans_support_avx_ymm16 && all_spans_support_sse_xmm16,
+    )
 }
 
 #[cfg(test)]

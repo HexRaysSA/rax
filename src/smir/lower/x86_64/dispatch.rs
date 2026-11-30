@@ -115,6 +115,132 @@ impl X86_64Lowerer {
         }
     }
 
+    /// Return the low architectural vector register index (`0..=15`) written by
+    /// a directly lowered VEX instruction whose execution under the AVX-YMM16
+    /// state bridge must zero its state-backed `ZMM[511:256]` upper half.
+    ///
+    /// Returns `None` for legacy SSE encodings (which architecturally preserve
+    /// upper ZMM lanes), EVEX encodings (which require the full ZMM bridge),
+    /// GPR/memory destinations, and helper-backed `VLoad` (whose Rust helper
+    /// already updates all 512 bits of `GuestRegs.zmm`).
+    fn x86_direct_op_vex_vector_dst(op: &SmirOp, mem_helpers: bool) -> Option<u8> {
+        let low_vec = |reg: VReg| match reg {
+            VReg::Arch(ArchReg::X86(X86Reg::Xmm(n) | X86Reg::Ymm(n))) if n < 16 => Some(n),
+            _ => None,
+        };
+        let is_vex_hint = matches!(op.x86_hint, Some(X86OpHint::VexOp { .. }));
+        let is_evex_hint = matches!(op.x86_hint, Some(X86OpHint::EvexOp { .. }));
+        if is_evex_hint {
+            return None;
+        }
+        let any_ymm = op
+            .kind
+            .dests()
+            .into_iter()
+            .chain(op.kind.source_vregs())
+            .any(|reg| matches!(reg, VReg::Arch(ArchReg::X86(X86Reg::Ymm(0..=15)))));
+        let unhinted_vex = op.x86_hint.is_none() && any_ymm;
+
+        match &op.kind {
+            OpKind::VLoad { dst, width, .. } => {
+                if mem_helpers {
+                    None
+                } else if is_vex_hint || (op.x86_hint.is_none() && *width == VecWidth::V256) {
+                    low_vec(*dst)
+                } else {
+                    None
+                }
+            }
+            OpKind::VMov { dst, width, .. } => {
+                if is_vex_hint || (op.x86_hint.is_none() && *width == VecWidth::V256) {
+                    low_vec(*dst)
+                } else {
+                    None
+                }
+            }
+            OpKind::X86MovdQ { dst, .. } => {
+                if is_vex_hint {
+                    low_vec(*dst)
+                } else {
+                    None
+                }
+            }
+            OpKind::X86Aes {
+                dst,
+                width: VecWidth::V128 | VecWidth::V256,
+                ..
+            }
+            | OpKind::X86Sha512Msg1 { dst, .. }
+            | OpKind::X86Sha512Msg2 { dst, .. }
+            | OpKind::X86Sha512Rounds2 { dst, .. }
+            | OpKind::X86Sm3Msg1 { dst, .. }
+            | OpKind::X86Sm3Msg2 { dst, .. }
+            | OpKind::X86Sm3Rounds2 { dst, .. }
+            | OpKind::X86Sm4 {
+                dst,
+                width: VecWidth::V128 | VecWidth::V256,
+                ..
+            }
+            | OpKind::FFma { dst, .. }
+            | OpKind::VFma { dst, .. } => low_vec(*dst),
+            OpKind::X86PackedShiftImm {
+                dst,
+                width: VecWidth::V128 | VecWidth::V256,
+                elem,
+                shift,
+                ..
+            }
+            | OpKind::X86PackedShift {
+                dst,
+                width: VecWidth::V128 | VecWidth::V256,
+                elem,
+                shift,
+                ..
+            } => {
+                if *elem == VecElementType::I64 && *shift == ShiftOp::Asr {
+                    None
+                } else {
+                    low_vec(*dst)
+                }
+            }
+            OpKind::VAdd { dst, .. }
+            | OpKind::VSub { dst, .. }
+            | OpKind::VAddSubSat { dst, .. }
+            | OpKind::VMax { dst, .. }
+            | OpKind::VMin { dst, .. }
+            | OpKind::VX86MinMax { dst, .. }
+            | OpKind::VDiv { dst, .. }
+            | OpKind::VMul { dst, .. }
+            | OpKind::VUnary { dst, .. }
+            | OpKind::VShift { dst, .. }
+            | OpKind::VAnd { dst, .. }
+            | OpKind::VAndNot { dst, .. }
+            | OpKind::VOr { dst, .. }
+            | OpKind::VXor { dst, .. }
+            | OpKind::VCmp { dst, .. }
+            | OpKind::VInterleave { dst, .. }
+            | OpKind::VPackSat { dst, .. }
+            | OpKind::VByteShuffle { dst, .. }
+            | OpKind::VHorizontalBin { dst, .. }
+            | OpKind::VMulShiftSat { dst, .. }
+            | OpKind::VLane { dst, .. }
+            | OpKind::VSadBytes { dst, .. }
+            | OpKind::X86Phminposuw { dst, .. }
+            | OpKind::VMpsadbw { dst, .. }
+            | OpKind::VDotProduct { dst, .. }
+            | OpKind::X86PackedFpConvert { dst, .. }
+            | OpKind::X86PackedIntToFp { dst, .. }
+            | OpKind::X86PackedFpToInt { dst, .. } => {
+                if is_vex_hint || unhinted_vex {
+                    low_vec(*dst)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Lower a single operation
     pub(crate) fn lower_op(&mut self, op: &crate::smir::ir::ops::SmirOp) -> Result<(), LowerError> {
         Self::ensure_scalar_op_widths(&op.kind)?;
@@ -125,6 +251,29 @@ impl X86_64Lowerer {
                 operand: format!("invalid hinted SMIR shape: {:?}", op.kind),
             });
         }
+        let vex_vector_dst = Self::x86_direct_op_vex_vector_dst(op, self.mem_helpers);
+        if self.sse_xmm16_vector_state
+            && (vex_vector_dst.is_some()
+                || matches!(
+                    op.x86_hint,
+                    Some(X86OpHint::VexOp { .. } | X86OpHint::EvexOp { .. })
+                ))
+        {
+            return Err(LowerError::UnsupportedOp {
+                op: "VEX/EVEX vector operation is ineligible for baseline SSE2 XMM16 lowering"
+                    .to_string(),
+            });
+        }
+        self.lower_op_inner(op)?;
+        if self.avx_ymm16_vector_state
+            && let Some(destination) = vex_vector_dst
+        {
+            self.emit_avx_ymm16_state_backed_upper_clear(destination);
+        }
+        Ok(())
+    }
+
+    fn lower_op_inner(&mut self, op: &crate::smir::ir::ops::SmirOp) -> Result<(), LowerError> {
         if self.try_lower_scalar_alu_immediate(op)? {
             return Ok(());
         }

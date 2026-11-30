@@ -1630,9 +1630,13 @@ pub struct X86_64Lowerer {
     preserve_vector_system_helpers: bool,
 
     /// Preserve only YMM0-YMM15 around helper calls for an AVX-YMM16-safe
-    /// replay region. Upper ZMM halves and K0-K7 remain authoritative in
-    /// `GuestRegs`.
+    /// region. Upper ZMM halves and K0-K7 remain authoritative in `GuestRegs`.
     avx_ymm16_vector_state: bool,
+
+    /// Preserve only XMM0-XMM15 around helper calls using baseline SSE2
+    /// `MOVDQU` for a legacy-SSE-only region (zero VEX/EVEX instructions).
+    /// Upper YMM/ZMM lanes and K0-K7 remain authoritative in `GuestRegs`.
+    sse_xmm16_vector_state: bool,
 
     /// Whether physical host vector registers also carry architectural state.
     /// State-backed vector operations synchronize their inputs and outputs at

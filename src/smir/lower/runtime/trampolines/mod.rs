@@ -155,6 +155,8 @@ mod vector;
 mod vector_memory_source;
 mod vector_replay_features;
 mod vector_rotate;
+mod vector_state_mode;
+pub use vector_state_mode::*;
 mod vex_alignr_memory_source;
 mod vex_broadcast_memory_source;
 mod vex_cross_lane_128_memory_source;

@@ -366,6 +366,7 @@ pub const X86_VECTOR_STATE_INACTIVE: u64 = 0;
 pub const X86_VECTOR_STATE_K64: u64 = 1;
 pub const X86_VECTOR_STATE_K16: u64 = 2;
 pub const X86_VECTOR_STATE_YMM16: u64 = 3;
+pub const X86_VECTOR_STATE_XMM16: u64 = 4;
 
 impl Default for GuestRegs {
     fn default() -> Self {

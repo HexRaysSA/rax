@@ -32,40 +32,40 @@ mod int3;
 mod legacy_0f38_terminal;
 #[path = "legacy_0f3a_reserved.rs"]
 mod legacy_0f3a_reserved;
+#[path = "legacy_alignr.rs"]
+mod legacy_alignr;
 #[path = "legacy_dot_product.rs"]
 mod legacy_dot_product;
 #[path = "legacy_fp_round.rs"]
 mod legacy_fp_round;
+#[path = "legacy_gfni.rs"]
+mod legacy_gfni;
 #[path = "legacy_high_byte.rs"]
 mod legacy_high_byte;
 #[path = "legacy_insertps.rs"]
 mod legacy_insertps;
-#[path = "legacy_alignr.rs"]
-mod legacy_alignr;
-#[path = "legacy_gfni.rs"]
-mod legacy_gfni;
 #[path = "legacy_lane_shuffle.rs"]
 mod legacy_lane_shuffle;
 #[path = "legacy_non_memory_prefix.rs"]
 mod legacy_non_memory_prefix;
+#[path = "legacy_packed_extend.rs"]
+mod legacy_packed_extend;
+#[path = "legacy_packed_fp_convert.rs"]
+mod legacy_packed_fp_convert;
+#[path = "legacy_packed_shift.rs"]
+mod legacy_packed_shift;
 #[path = "legacy_pclmulqdq.rs"]
 mod legacy_pclmulqdq;
 #[path = "legacy_ptest.rs"]
 mod legacy_ptest;
-#[path = "legacy_packed_extend.rs"]
-mod legacy_packed_extend;
-#[path = "legacy_packed_shift.rs"]
-mod legacy_packed_shift;
-#[path = "legacy_packed_fp_convert.rs"]
-mod legacy_packed_fp_convert;
-#[path = "legacy_scalar_fp_convert.rs"]
-mod legacy_scalar_fp_convert;
-#[path = "legacy_scalar_extract.rs"]
-mod legacy_scalar_extract;
-#[path = "legacy_scalar_insert.rs"]
-mod legacy_scalar_insert;
 #[path = "legacy_same_width_movx.rs"]
 mod legacy_same_width_movx;
+#[path = "legacy_scalar_extract.rs"]
+mod legacy_scalar_extract;
+#[path = "legacy_scalar_fp_convert.rs"]
+mod legacy_scalar_fp_convert;
+#[path = "legacy_scalar_insert.rs"]
+mod legacy_scalar_insert;
 #[path = "legacy_widening_dword_multiply.rs"]
 mod legacy_widening_dword_multiply;
 #[path = "mmx_xmm_transfer.rs"]
@@ -74,10 +74,10 @@ mod mmx_xmm_transfer;
 mod multiply_register;
 #[path = "ordinary_stack.rs"]
 mod ordinary_stack;
-#[path = "rdpid.rs"]
-mod rdpid;
 #[path = "random_state.rs"]
 mod random_state;
+#[path = "rdpid.rs"]
+mod rdpid;
 #[path = "smc.rs"]
 mod smc;
 #[path = "sse4a_bitfield.rs"]
@@ -86,6 +86,8 @@ mod sse4a_bitfield;
 mod tbm;
 #[path = "three_dnow_reserved.rs"]
 mod three_dnow_reserved;
+#[path = "vector_bridges.rs"]
+mod vector_bridges;
 #[path = "vector_legacy_prefix_reserved.rs"]
 mod vector_legacy_prefix_reserved;
 #[path = "vector_prefix_reserved.rs"]

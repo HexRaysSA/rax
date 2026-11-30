@@ -14,9 +14,34 @@ impl X86_64Lowerer {
         self.native_vector_state_active = on;
     }
 
-    /// Select the AVX-only helper boundary used by YMM16-safe replay regions.
+    /// Select the AVX-only helper boundary used by YMM16-safe regions.
     pub fn set_avx_ymm16_vector_state(&mut self, on: bool) {
         self.avx_ymm16_vector_state = on;
+    }
+
+    /// Select the baseline SSE2 helper boundary used by XMM16-safe regions.
+    pub fn set_sse_xmm16_vector_state(&mut self, on: bool) {
+        self.sse_xmm16_vector_state = on;
+    }
+
+    fn emit_sse2_unaligned_xmm_mem(
+        &mut self,
+        register: PhysReg,
+        base: PhysReg,
+        offset: i32,
+        disp: DispSize,
+        store: bool,
+    ) {
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.code.emit_u8(0xF3);
+        let r = register.vec_ext();
+        let b = base.vec_ext();
+        if r != 0 || b != 0 {
+            emitter.code.emit_u8(0x40 | (r << 2) | b);
+        }
+        emitter.code.emit_u8(0x0F);
+        emitter.code.emit_u8(if store { 0x7F } else { 0x6F });
+        emitter.emit_modrm_mem_disp(register, base, offset, disp);
     }
 
     pub(super) fn emit_unaligned_vector_load(
@@ -25,6 +50,17 @@ impl X86_64Lowerer {
         width: VecWidth,
         offset: i32,
     ) {
+        if self.sse_xmm16_vector_state {
+            debug_assert_eq!(width, VecWidth::V128);
+            self.emit_sse2_unaligned_xmm_mem(
+                register,
+                PhysReg::Rax,
+                offset,
+                DispSize::Disp32,
+                false,
+            );
+            return;
+        }
         let mut emitter = X86Emitter::new(&mut self.code);
         match width {
             VecWidth::V128 | VecWidth::V256 => {
@@ -66,6 +102,17 @@ impl X86_64Lowerer {
         width: VecWidth,
         offset: i32,
     ) {
+        if self.sse_xmm16_vector_state {
+            debug_assert_eq!(width, VecWidth::V128);
+            self.emit_sse2_unaligned_xmm_mem(
+                register,
+                PhysReg::Rax,
+                offset,
+                DispSize::Disp32,
+                true,
+            );
+            return;
+        }
         let mut emitter = X86Emitter::new(&mut self.code);
         match width {
             VecWidth::V128 | VecWidth::V256 => {
@@ -106,7 +153,9 @@ impl X86_64Lowerer {
     pub(crate) fn emit_state_backed_xmm_sync(&mut self, index: u8, store: bool) {
         debug_assert!(index < 16);
         let offset = X86_GUEST_ZMM_OFFSET + i32::from(index) * 64;
-        let (register, width) = if self.avx_ymm16_vector_state {
+        let (register, width) = if self.sse_xmm16_vector_state {
+            (PhysReg::Xmm(index), VecWidth::V128)
+        } else if self.avx_ymm16_vector_state {
             (PhysReg::Ymm(index), VecWidth::V256)
         } else {
             (PhysReg::Zmm(index), VecWidth::V512)
@@ -139,7 +188,9 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
         self.emit_jit_vector_scratch_load(scratch, VecWidth::V128);
-        {
+        if self.sse_xmm16_vector_state {
+            self.emit_sse2_unaligned_xmm_mem(scratch, PhysReg::Rsp, 8, DispSize::Disp8, true);
+        } else {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_vex_prefix(
                 X86VecMap::Map0F,
@@ -207,16 +258,25 @@ impl X86_64Lowerer {
         debug_assert!(matches!(register, PhysReg::Xmm(_)));
         debug_assert!(lane < 2);
         let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_vex_prefix(
-            X86VecMap::Map0F,
-            X86SsePrefix::None,
-            VecWidth::V128,
-            false,
-            register.vec_ext(),
-            0,
-            PhysReg::Rax.vec_ext(),
-            0,
-        );
+        if self.sse_xmm16_vector_state {
+            emitter.code.emit_u8(0x66);
+            let r = register.vec_ext();
+            if r != 0 {
+                emitter.code.emit_u8(0x40 | (r << 2));
+            }
+            emitter.code.emit_u8(0x0F);
+        } else {
+            emitter.emit_vex_prefix(
+                X86VecMap::Map0F,
+                X86SsePrefix::None,
+                VecWidth::V128,
+                false,
+                register.vec_ext(),
+                0,
+                PhysReg::Rax.vec_ext(),
+                0,
+            );
+        }
         emitter.code.emit_u8(if lane == 0 { 0x13 } else { 0x17 });
         emitter.emit_modrm_mem_disp(
             register,
@@ -239,16 +299,25 @@ impl X86_64Lowerer {
         debug_assert!(matches!(register, PhysReg::Xmm(_)));
         debug_assert!(matches!(width, OpWidth::W32 | OpWidth::W64));
         let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_vex_prefix(
-            X86VecMap::Map0F,
-            X86SsePrefix::OpSize,
-            VecWidth::V128,
-            width == OpWidth::W64,
-            register.vec_ext(),
-            0,
-            PhysReg::Rax.vec_ext(),
-            0,
-        );
+        if self.sse_xmm16_vector_state {
+            emitter.code.emit_u8(0x66);
+            let rex = (if width == OpWidth::W64 { 0x08 } else { 0 }) | (register.vec_ext() << 2);
+            if rex != 0 {
+                emitter.code.emit_u8(0x40 | rex);
+            }
+            emitter.code.emit_u8(0x0F);
+        } else {
+            emitter.emit_vex_prefix(
+                X86VecMap::Map0F,
+                X86SsePrefix::OpSize,
+                VecWidth::V128,
+                width == OpWidth::W64,
+                register.vec_ext(),
+                0,
+                PhysReg::Rax.vec_ext(),
+                0,
+            );
+        }
         emitter.code.emit_u8(if load { 0x6E } else { 0x7E });
         emitter.emit_modrm_mem_disp(
             register,
@@ -322,10 +391,16 @@ impl X86_64Lowerer {
     }
 
     /// Restore the complete architectural vector register borrowed as a
-    /// helper-result carrier. The AVX-only bridge owns YMM0-YMM15; the general
-    /// bridge owns complete ZMM state.
+    /// helper-result carrier. The SSE2 bridge owns XMM0-XMM15; the AVX-only
+    /// bridge owns YMM0-YMM15; the general bridge owns complete ZMM state.
     pub(crate) fn emit_jit_vector_scratch_restore(&mut self, index: u8) {
-        if self.avx_ymm16_vector_state {
+        if self.sse_xmm16_vector_state {
+            self.emit_unaligned_vector_load(
+                PhysReg::Xmm(index),
+                VecWidth::V128,
+                X86_GUEST_ZMM_OFFSET + i32::from(index) * 64,
+            );
+        } else if self.avx_ymm16_vector_state {
             self.emit_unaligned_vector_load(
                 PhysReg::Ymm(index),
                 VecWidth::V256,
@@ -344,10 +419,21 @@ impl X86_64Lowerer {
     /// through `GuestRegs`. `base` is RAX before a helper call and RCX after it.
     ///
     /// The general path preserves ZMM0-ZMM31 and K0-K7. The AVX-only path
-    /// preserves YMM0-YMM15; upper ZMM halves and opmasks never leave the
-    /// state-backed image and therefore cannot be clobbered by the host ABI.
+    /// preserves YMM0-YMM15; the baseline SSE2 path preserves XMM0-XMM15.
+    /// Unmapped upper vector lanes and opmasks never leave the state-backed
+    /// image and therefore cannot be clobbered by the host ABI.
     pub(crate) fn emit_helper_vector_state(&mut self, base: PhysReg, store: bool) {
-        if self.avx_ymm16_vector_state {
+        if self.sse_xmm16_vector_state {
+            for index in 0..16u8 {
+                self.emit_sse2_unaligned_xmm_mem(
+                    PhysReg::Xmm(index),
+                    base,
+                    X86_GUEST_ZMM_OFFSET + i32::from(index) * 64,
+                    DispSize::Disp32,
+                    store,
+                );
+            }
+        } else if self.avx_ymm16_vector_state {
             for index in 0..16u8 {
                 let reg = PhysReg::Ymm(index);
                 let mut emitter = X86Emitter::new(&mut self.code);
@@ -483,5 +569,39 @@ mod tests {
             &[0xC5, 0x7E, 0x6F, 0xB9, 0x00, 0x05, 0, 0]
         );
         assert!(!load.contains(&0x62), "AVX-only boundary emitted EVEX");
+    }
+
+    #[test]
+    fn sse_xmm16_helper_boundary_uses_only_sse2_moves_and_mxcsr_state() {
+        let mut store = X86_64Lowerer::new();
+        store.set_sse_xmm16_vector_state(true);
+        store.emit_helper_vector_state(PhysReg::Rax, true);
+        let store = store.code.as_slice();
+        // xmm0..xmm7: 8 bytes each (F3 0F 7F modrm disp32);
+        // xmm8..xmm15: 9 bytes each (F3 44 0F 7F modrm disp32);
+        // plus 14 bytes for stmxcsr + ldmxcsr.
+        assert_eq!(store.len(), 8 * 8 + 8 * 9 + 14);
+        assert_eq!(&store[..8], &[0xF3, 0x0F, 0x7F, 0x80, 0x40, 0x01, 0, 0]);
+        assert_eq!(
+            &store[8 * 8 + 7 * 9..8 * 8 + 8 * 9],
+            &[0xF3, 0x44, 0x0F, 0x7F, 0xB8, 0x00, 0x05, 0, 0]
+        );
+        assert!(!store.contains(&0x62), "SSE2 boundary emitted EVEX");
+        assert!(!store.contains(&0xC4), "SSE2 boundary emitted 3-byte VEX");
+        assert!(!store.contains(&0xC5), "SSE2 boundary emitted 2-byte VEX");
+
+        let mut load = X86_64Lowerer::new();
+        load.set_sse_xmm16_vector_state(true);
+        load.emit_helper_vector_state(PhysReg::Rcx, false);
+        let load = load.code.as_slice();
+        assert_eq!(load.len(), 8 * 8 + 8 * 9 + 7);
+        assert_eq!(&load[..8], &[0xF3, 0x0F, 0x6F, 0x81, 0x40, 0x01, 0, 0]);
+        assert_eq!(
+            &load[8 * 8 + 7 * 9..8 * 8 + 8 * 9],
+            &[0xF3, 0x44, 0x0F, 0x6F, 0xB9, 0x00, 0x05, 0, 0]
+        );
+        assert!(!load.contains(&0x62), "SSE2 boundary emitted EVEX");
+        assert!(!load.contains(&0xC4), "SSE2 boundary emitted 3-byte VEX");
+        assert!(!load.contains(&0xC5), "SSE2 boundary emitted 2-byte VEX");
     }
 }

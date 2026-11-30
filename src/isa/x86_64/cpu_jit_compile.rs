@@ -25,16 +25,14 @@ impl X86_64Vcpu {
         use crate::smir::lower::runtime::is_x86_aarch64_native_clobber_safe_excluding;
         #[cfg(target_arch = "x86_64")]
         use crate::smir::lower::runtime::{
-            is_native_clobber_safe_excluding, uses_x86_mxcsr_state_excluding,
-            uses_x86_native_mmx_excluding, uses_x86_native_vectors_excluding,
-            uses_x86_x87_environment_state_excluding, uses_x86_x87_tag_state_excluding,
-            uses_x86_xmm_state_excluding, x86_jit_op_uses_mem_helper,
-            x86_native_mmx_features_supported_excluding, x86_native_mmx_pairs_valid_excluding,
-            x86_native_scalar_features_supported_excluding,
-            x86_native_vector_features_supported_excluding,
+            X86VectorStateMode, is_native_clobber_safe_excluding, uses_x86_mxcsr_state_excluding,
+            uses_x86_native_mmx_excluding, uses_x86_x87_environment_state_excluding,
+            uses_x86_x87_tag_state_excluding, uses_x86_xmm_state_excluding,
+            x86_jit_op_uses_mem_helper, x86_native_mmx_features_supported_excluding,
+            x86_native_mmx_pairs_valid_excluding, x86_native_scalar_features_supported_excluding,
             x86_native_vector_mask_independent_excluding,
-            x86_native_vector_uses_avx_ymm16_only_excluding,
-            x86_native_vector_uses_k16_opmasks_excluding,
+            x86_native_vector_mode_features_supported_excluding,
+            x86_native_vector_state_mode_excluding,
         };
         #[cfg(target_arch = "x86_64")]
         use crate::smir::lower::x86_64::{
@@ -362,15 +360,22 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             let allow_mem = self.jit_mem;
             #[cfg(target_arch = "x86_64")]
-            let uses_vector = {
+            let (uses_vector, vector_mode) = {
                 if !x86_native_scalar_features_supported_excluding(&func, &exits) {
                     if jit_bail_log() {
                         eprintln!("[JIT-BAIL] host-scalar-features @ {entry:#x} (call={cm})");
                     }
                     continue 'modes;
                 }
-                let uses_vector = uses_x86_native_vectors_excluding(&func, &exits);
-                if uses_vector && !x86_native_vector_features_supported_excluding(&func, &exits) {
+                let vector_mode = x86_native_vector_state_mode_excluding(&func, &exits);
+                let uses_vector = vector_mode.is_active();
+                if uses_vector
+                    && !x86_native_vector_mode_features_supported_excluding(
+                        &func,
+                        &exits,
+                        vector_mode,
+                    )
+                {
                     if jit_bail_log() {
                         eprintln!("[JIT-BAIL] host-vector-features @ {entry:#x} (call={cm})");
                     }
@@ -386,15 +391,14 @@ impl X86_64Vcpu {
                     }
                     continue 'modes;
                 }
-                uses_vector
+                (uses_vector, vector_mode)
             };
             #[cfg(target_arch = "x86_64")]
-            let avx_ymm16_vector_state =
-                uses_vector && x86_native_vector_uses_avx_ymm16_only_excluding(&func, &exits);
+            let sse_xmm16_vector_state = vector_mode == X86VectorStateMode::SseXmm16;
             #[cfg(target_arch = "x86_64")]
-            let narrow_vector_opmasks = uses_vector
-                && !avx_ymm16_vector_state
-                && x86_native_vector_uses_k16_opmasks_excluding(&func, &exits);
+            let avx_ymm16_vector_state = vector_mode == X86VectorStateMode::AvxYmm16;
+            #[cfg(target_arch = "x86_64")]
+            let narrow_vector_opmasks = vector_mode == X86VectorStateMode::Avx512K16;
             #[cfg(target_arch = "x86_64")]
             let uses_xmm_state = uses_x86_xmm_state_excluding(&func, &exits);
             #[cfg(target_arch = "x86_64")]
@@ -487,6 +491,8 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             lowerer.set_narrow_vector_opmask_helpers(narrow_vector_opmasks);
             #[cfg(target_arch = "x86_64")]
+            lowerer.set_sse_xmm16_vector_state(sse_xmm16_vector_state);
+            #[cfg(target_arch = "x86_64")]
             lowerer.set_avx_ymm16_vector_state(avx_ymm16_vector_state);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_native_vector_state_active(uses_vector);
@@ -550,6 +556,8 @@ impl X86_64Vcpu {
                 uses_xmm_state,
                 #[cfg(target_arch = "x86_64")]
                 uses_mxcsr_state,
+                #[cfg(target_arch = "x86_64")]
+                sse_xmm16_vector_state,
                 #[cfg(target_arch = "x86_64")]
                 avx_ymm16_vector_state,
                 #[cfg(target_arch = "x86_64")]
