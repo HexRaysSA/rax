@@ -5,6 +5,15 @@ use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::types::{FpRoundMode, VReg, VecElementType};
 
 impl SmirInterpreter {
+    pub(super) fn x86_mxcsr_rounding(mxcsr: u32) -> FpRoundMode {
+        match (mxcsr >> 13) & 3 {
+            0 => FpRoundMode::RoundNearest,
+            1 => FpRoundMode::RoundDown,
+            2 => FpRoundMode::RoundUp,
+            _ => FpRoundMode::RoundTowardZero,
+        }
+    }
+
     /// Evaluate a binary32/binary64 conversion lane using the supplied MXCSR.
     /// The caller owns packed exception priority, guest state, and retirement.
     #[doc(hidden)]
@@ -14,12 +23,7 @@ impl SmirInterpreter {
         } else {
             (X86_SIMD_F64, X86_SIMD_F32)
         };
-        let mode = match (mxcsr >> 13) & 3 {
-            0 => FpRoundMode::RoundNearest,
-            1 => FpRoundMode::RoundDown,
-            2 => FpRoundMode::RoundUp,
-            _ => FpRoundMode::RoundTowardZero,
-        };
+        let mode = Self::x86_mxcsr_rounding(mxcsr);
         let result = Self::x86_simd_fp_convert_precision(bits, from, to, mode, mxcsr, false);
         let mut status = result.status;
         if status & !(mxcsr >> 7) & 0x18 != 0 {

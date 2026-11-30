@@ -325,6 +325,34 @@ pub(super) fn decode_0f(
             out.operands = packed_xmm_operands(ctx, address_bits, *branch_bits == 64, true)?;
             name
         }
+        0x2a | 0x5a
+            if !ctx.has_rex2()
+                && !ctx.operand_size_override
+                && matches!(ctx.rep_prefix, Some(0xf2 | 0xf3)) =>
+        {
+            let long_mode = *branch_bits == 64;
+            let integer = op == 0x2a;
+            let f2 = ctx.rep_prefix == Some(0xf2);
+            let wide = if integer {
+                long_mode && ctx.rex_w()
+            } else {
+                f2
+            };
+            out.operands = scalar_vector_conversion_operands(
+                ctx,
+                address_bits,
+                long_mode,
+                if wide { 8 } else { 4 },
+                integer,
+                None,
+            )?;
+            match (integer, f2) {
+                (true, false) => "cvtsi2ss",
+                (true, true) => "cvtsi2sd",
+                (false, false) => "cvtss2sd",
+                (false, true) => "cvtsd2ss",
+            }
+        }
         0x10..=0x13
         | 0x16
         | 0x17

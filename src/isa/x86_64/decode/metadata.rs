@@ -230,6 +230,35 @@ fn read_write(mut op: Operand, read: bool, write: bool) -> Operand {
     op
 }
 
+fn scalar_vector_conversion_operands(
+    ctx: &mut InsnContext,
+    address_bits: u32,
+    long_mode: bool,
+    size: u8,
+    integer: bool,
+    merge: Option<u8>,
+) -> Option<Vec<Operand>> {
+    let raw_rm = ctx.peek_u8().ok()? & 7;
+    let (group, _, mut source) = modrm(ctx, address_bits, size, long_mode)?;
+    let xmm = |index, read, write| Operand {
+        kind: OperandKind::Register,
+        reg: format!("xmm{index}"),
+        width_bits: 128,
+        read,
+        write,
+        ..Operand::default()
+    };
+    if !integer && source.kind == OperandKind::Register {
+        source = xmm(raw_rm | ctx.rex_b(), true, false);
+    }
+    let destination = xmm(group | ctx.rex_r(), merge.is_none(), true);
+    Some(if let Some(merge) = merge {
+        vec![destination, xmm(merge, true, false), source]
+    } else {
+        vec![destination, source]
+    })
+}
+
 fn mxcsr_operand(
     ctx: &mut InsnContext,
     address_bits: u32,

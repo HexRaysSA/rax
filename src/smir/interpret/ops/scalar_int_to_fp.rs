@@ -5,6 +5,32 @@ use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::types::{FpRoundMode, OpWidth, VReg, VecElementType};
 
 impl SmirInterpreter {
+    /// Round the complete signed source directly to the requested precision.
+    #[doc(hidden)]
+    pub fn x86_signed_integer_to_fp(value: i64, double: bool, mxcsr: u32) -> (u64, u32) {
+        let format = if double { X86_SIMD_F64 } else { X86_SIMD_F32 };
+        let mode = Self::x86_mxcsr_rounding(mxcsr);
+        let result = Self::x86_scalar_integer_to_fp(i128::from(value), format, mode, mxcsr);
+        (result.bits, result.status)
+    }
+
+    fn x86_scalar_integer_to_fp(
+        value: i128,
+        format: X86SimdFpFormat,
+        mode: FpRoundMode,
+        mxcsr: u32,
+    ) -> X86SimdFpResult {
+        Self::x86_simd_fp_round_exact(
+            value < 0,
+            value.unsigned_abs(),
+            0,
+            false,
+            format,
+            mode,
+            mxcsr,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_x86_int_to_fp(
         &self,
@@ -62,18 +88,11 @@ impl SmirInterpreter {
         } else {
             i128::from(raw)
         };
-        let negative = value < 0;
-        let magnitude = if negative {
-            (-value) as u128
-        } else {
-            value as u128
-        };
         let mxcsr = match &ctx.arch_regs {
             ArchRegState::X86_64(x86) => x86.mxcsr,
             _ => 0x1F80,
         };
-        let converted =
-            Self::x86_simd_fp_round_exact(negative, magnitude, 0, false, format, mode, mxcsr);
+        let converted = Self::x86_scalar_integer_to_fp(value, format, mode, mxcsr);
 
         let mut result = Self::read_vec(ctx, merge);
         Self::set_lane(&mut result, 0, format.total_bits, converted.bits);

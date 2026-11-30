@@ -1323,6 +1323,7 @@ impl run_loop::ExitHandler for HvfCore {
             mmio::Action::MxcsrRead { vex } | mmio::Action::MxcsrWrite { vex } => Some(*vex),
             mmio::Action::F16cRead(_) | mmio::Action::F16cWrite(_) => Some(true),
             mmio::Action::PackedConvert(target) => Some(target.encoding().needs_avx()),
+            mmio::Action::ScalarConvert(target) => Some(target.vex()),
             _ => None,
         };
         let osxmmexcpt = if let Some(vex) = fp_encoding {
@@ -1477,6 +1478,24 @@ impl run_loop::ExitHandler for HvfCore {
                         mxcsr: layout.read_mxcsr(&image)?,
                         osxmmexcpt,
                         data_causes: std::mem::take(&mut data_causes),
+                    })
+                    .map_err(Error::Emulator)?;
+                Ok(VcpuExit::MmioRead {
+                    addr: plan.physical,
+                    size: target.memory_size(),
+                })
+            }
+            mmio::Action::ScalarConvert(target) => {
+                let layout = &self.native_profile()?.xsave;
+                let image = intel_fp::read(self.vcpu_id, layout)?;
+                self.mmio_input
+                    .begin_scalar_convert(mmio::scalar_convert::Input {
+                        target,
+                        length: plan.length,
+                        mxcsr: layout.read_mxcsr(&image)?,
+                        osxmmexcpt,
+                        data_causes: std::mem::take(&mut data_causes),
+                        merge_value: layout.read_xmm(&image, target.source_register())?,
                     })
                     .map_err(Error::Emulator)?;
                 Ok(VcpuExit::MmioRead {

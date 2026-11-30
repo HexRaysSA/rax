@@ -49,6 +49,37 @@ pub(super) fn decode_xmm_transfer(
         return packed_string_compare(ctx, address_bits, bits, opcode, wide_lengths, true, out);
     }
     let pp = flags & 3;
+    if matches!((map, opcode, pp), (1, 0x2a | 0x5a, 2 | 3)) {
+        // Intel specifies LIG and cautions against L=1 across generations.
+        if flags & 4 != 0 {
+            return None;
+        }
+        let long_mode = bits == 64;
+        ctx.rex = long_mode.then_some(0x40 | extensions);
+        let integer = opcode == 0x2a;
+        let wide = if integer {
+            long_mode && flags & 0x80 != 0
+        } else {
+            pp == 3
+        };
+        let merge = (!flags >> 3) & if long_mode { 15 } else { 7 };
+        out.operands = scalar_vector_conversion_operands(
+            ctx,
+            address_bits,
+            long_mode,
+            if wide { 8 } else { 4 },
+            integer,
+            Some(merge),
+        )?;
+        out.mnemonic = match (integer, pp == 3) {
+            (true, false) => "vcvtsi2ss",
+            (true, true) => "vcvtsi2sd",
+            (false, false) => "vcvtss2sd",
+            (false, true) => "vcvtsd2ss",
+        }
+        .into();
+        return Some(());
+    }
     if matches!((map, opcode), (2, 0x13) | (3, 0x1d)) {
         // Intel SDM: VEX.W0, 66 and encoded vvvv=1111b. L selects
         // four or eight lanes. The half operand is m64/m128 or XMM.

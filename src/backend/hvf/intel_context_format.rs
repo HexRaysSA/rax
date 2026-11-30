@@ -689,6 +689,23 @@ impl Context {
                 ));
             }
         }
+        if let Some((input, reply)) = self.mmio_input.captured_scalar_convert() {
+            let layout = &self.profile.xsave;
+            if !self.mmio_debug_complete
+                || !mmio::mxcsr_enabled(input.target.vex(), cr0, cr4, xcr0, regs.rflags)
+                || !input.matches_cpu(
+                    code,
+                    layout.read_mxcsr(&self.fp)?,
+                    cr4,
+                    &layout.read_xmm(&self.fp, input.target.source_register())?,
+                    reply,
+                )
+            {
+                return Err(invalid(
+                    "native scalar conversion input differs from its saved CPU boundary",
+                ));
+            }
+        }
         let registers = [
             regs.rax, regs.rcx, regs.rdx, regs.rbx, regs.rsp, regs.rbp, regs.rsi, regs.rdi,
             regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15,

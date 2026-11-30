@@ -49,6 +49,8 @@ use divide::DivideInput;
 pub(crate) mod f16c;
 #[path = "mmio/packed_convert.rs"]
 pub(crate) mod packed_convert;
+#[path = "mmio/scalar_convert.rs"]
+pub(crate) mod scalar_convert;
 #[path = "mmio/string.rs"]
 mod string;
 pub(crate) use string::{Load as StringLoad, Progress as StringProgress};
@@ -330,6 +332,7 @@ pub(crate) enum Action {
     F16cRead(f16c::Vector),
     F16cWrite(f16c::Store),
     PackedConvert(packed_convert::Target),
+    ScalarConvert(scalar_convert::Target),
     XmmRead {
         input: XmmTransfer,
         zero_upper: bool,
@@ -391,6 +394,7 @@ impl Action {
             Action::F16cRead(target) => (target.memory_size(), false),
             Action::F16cWrite(store) => (store.source.memory_size(), true),
             Action::PackedConvert(target) => (target.memory_size(), false),
+            Action::ScalarConvert(target) => (target.memory_size(), false),
             Action::Write(data) | Action::StringStore { data, .. } => (data.len() as u8, true),
             Action::Rmw(input) => (input.size, true),
             Action::XmmRead { input, .. } => (input.size, false),
@@ -851,6 +855,9 @@ pub(crate) fn prepare<M: PhysicalMemory>(
     if let Some(plan) = packed_convert::prepare(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
+    if let Some(plan) = scalar_convert::prepare(context, memory, record, &instruction, read)? {
+        return Ok(plan);
+    }
     if let Some(plan) = xmm_lane::prepare(context, memory, record, &instruction, read)? {
         return Ok(plan);
     }
@@ -1219,6 +1226,7 @@ enum Pending {
     F16c(f16c::Input),
     #[serde(rename = "PackedI32")]
     PackedConvert(packed_convert::Input),
+    ScalarConvert(scalar_convert::Input),
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct InputState {
@@ -1260,6 +1268,7 @@ impl InputState {
             Pending::X87Control { .. } => (X87_WORD_BYTES, None),
             Pending::F16c(input) => (input.target.memory_size(), None),
             Pending::PackedConvert(input) => (input.target.memory_size(), None),
+            Pending::ScalarConvert(input) => (input.target.memory_size(), None),
         })
     }
     pub(crate) fn scalar_frontier_matches(
@@ -1345,6 +1354,7 @@ impl InputState {
             Some(Pending::X87Control { length }) => Self::default().begin_x87_control(*length)?,
             Some(Pending::F16c(input)) => input.validate()?,
             Some(Pending::PackedConvert(input)) => input.validate()?,
+            Some(Pending::ScalarConvert(input)) => input.validate()?,
             None => (),
         }
         if let Some(reply) = &self.reply {
@@ -1387,6 +1397,14 @@ impl InputState {
     ) -> Option<(&packed_convert::Input, Option<&[u8]>)> {
         match self.pending.as_ref() {
             Some(Pending::PackedConvert(input)) => Some((input, self.reply.as_deref())),
+            _ => None,
+        }
+    }
+    pub(crate) fn captured_scalar_convert(
+        &self,
+    ) -> Option<(&scalar_convert::Input, Option<&[u8]>)> {
+        match self.pending.as_ref() {
+            Some(Pending::ScalarConvert(input)) => Some((input, self.reply.as_deref())),
             _ => None,
         }
     }
@@ -1558,6 +1576,16 @@ impl InputState {
         Ok(())
     }
 
+    pub(crate) fn begin_scalar_convert(
+        &mut self,
+        input: scalar_convert::Input,
+    ) -> Result<(), String> {
+        self.ready().map_err(str::to_owned)?;
+        input.validate()?;
+        self.pending = Some(Pending::ScalarConvert(input));
+        Ok(())
+    }
+
     pub(crate) fn complete<T: CompletionAccess>(&mut self, host: &mut T, data: &[u8]) {
         if self.failure.is_some() {
             return;
@@ -1591,6 +1619,7 @@ impl InputState {
             Pending::Mxcsr(input) => input.effect(data),
             Pending::F16c(input) => input.effect(data),
             Pending::PackedConvert(input) => input.effect(data),
+            Pending::ScalarConvert(input) => input.effect(data),
             Pending::X87Control { length } => data
                 .try_into()
                 .map(|bytes| Effect::X87Control {

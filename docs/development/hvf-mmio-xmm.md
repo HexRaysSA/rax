@@ -2800,3 +2800,43 @@ executable hash and the hashes of all 5,039 engine and 41 consumer inputs
 matched. The observation stream SHA-256 is
 `7f16a08ab9826c64c5913e5710a0326b1e0f26408276b308be2d2db9fa49690b`.
 EVEX and bare-metal Intel macOS qualification remain open.
+
+### Scalar conversions with an XMM destination
+
+| Instructions | Device source | XMM result |
+| --- | --- | --- |
+| `CVTSI2SS`, `VCVTSI2SS` | Signed 32-bit or, in 64-bit code, signed 64-bit integer | Binary32 in bits 31:0 |
+| `CVTSI2SD`, `VCVTSI2SD` | Signed 32-bit or, in 64-bit code, signed 64-bit integer | Binary64 in bits 63:0 |
+| `CVTSS2SD`, `VCVTSS2SD` | 4 B binary32 | Binary64 in bits 63:0 |
+| `CVTSD2SS`, `VCVTSD2SS` | 8 B binary64 | Binary32 in bits 31:0 |
+
+Legacy SSE preserves the destination above the low scalar lane. VEX copies
+those XMM bits from its explicit merge operand and clears upper YMM. The
+retained MMIO descriptor saves the merge data, issuing MXCSR, exception
+control and data-breakpoint causes. Restore compares the consumed part of the
+merge operand, the FP execution controls and the accrued status with the
+saved CPU before completing input. The pending-input discriminator was
+appended after the existing records.
+
+Conversions take one 4 B or 8 B read. The integer path rounds its exact source
+in one step. For example, near `2^62` binary32 has spacing `2^39`, so
+`2^62 + 2^38 + 1` rounds to `2^62 + 2^39` in nearest-even mode. Rounding
+through binary64 would erase the final `+1` and select `2^62` on the second
+rounding. Scalar completion takes O(1) time and space. Precision conversion
+applies DAZ before arithmetic, observes FTZ on a tiny result, and prioritizes
+unmasked invalid and denormal exceptions. An unmasked exception accrues the
+relevant MXCSR status and leaves XMM, upper YMM and the instruction pointer at
+the fault frontier. The planner admits the portable VEX.L=0 forms. Intel
+cautions that VEX.L=1 can behave differently across processor generations.
+[Intel SDM Vol. 2A, CVTSD2SS, CVTSI2SD, CVTSI2SS and CVTSS2SD](https://cdrdv2-public.intel.com/835757/325383-sdm-vol-2abcd.pdf)
+
+| Assumption | Impact | Falsification probe |
+| --- | --- | --- |
+| The encoding determines source width and both vector register roles. | High | Exercise each legacy and VEX form, W=1 in compatibility code, and extended destination and merge registers. Use distinct vector sentinels in the hosted guest. |
+| Restored input uses the issuing precision and generates the same exception as native RAM. | High | Restore at a pending read. Vary rounding, NaN and denormal handling, exception masks and `CR4.OSXMMEXCPT`. Check destination, MXCSR, debug publication, and retirement or fault RIP. |
+| Historical MMIO checkpoint payloads remain readable. | Medium | Rerun the historical packed conversion wire-format check in the portable suite. Compare native saved frontiers before and after reconstructing the owner. |
+
+The baseline rejected `F3 0F 2A 07` before requesting device bytes. The
+`scalar-vector-convert` hosted profile compares 212 device observations with
+Intel guest RAM, including 106 reconstructed CPU owners. Scalar conversion to
+a GPR, EVEX, and bare-metal Intel macOS qualification remain open.

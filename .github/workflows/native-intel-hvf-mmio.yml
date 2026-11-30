@@ -84,6 +84,7 @@ on:
           - packed-double-i32
           - packed-precision
           - packed-i32-to-fp
+          - scalar-vector-convert
           - x87-control
           - entry-irq
           - irq-window

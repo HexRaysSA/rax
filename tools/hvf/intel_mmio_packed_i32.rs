@@ -1,6 +1,9 @@
 //! Compare SSE2/AVX device conversions and cold continuations against native guest RAM.
 use super::*;
 
+#[path = "intel_mmio_scalar_convert.rs"]
+mod scalar_convert;
+
 const DATA: u64 = 0xa040;
 const MXCSR: u64 = 0xa080;
 const HANDLER: u64 = 0xb000;
@@ -66,6 +69,7 @@ fn observe(
     before.sregs.idt.limit = 20 * 16 - 1;
     before.sregs.cr4 = (before.sregs.cr4 & !(1 << 10)) | (u64::from(profile.fault != 6) << 10);
     before.regs.xmm[0] = [SENTINEL, !SENTINEL];
+    before.regs.xmm[1] = [!SENTINEL, SENTINEL];
     before.regs.ymm_high[0] = [!SENTINEL, SENTINEL];
     cpu.set_state(&CpuState::X86_64(before)).unwrap();
 
@@ -165,7 +169,8 @@ pub(super) fn run_profile() -> bool {
         profile @ ("--packed-i32"
         | "--packed-double-i32"
         | "--packed-precision"
-        | "--packed-i32-to-fp"),
+        | "--packed-i32-to-fp"
+        | "--scalar-vector-convert"),
     ) = argument.as_ref().and_then(|arg| arg.to_str())
     else {
         return false;
@@ -174,6 +179,7 @@ pub(super) fn run_profile() -> bool {
     match profile {
         "--packed-precision" => run_precision(&output),
         "--packed-i32-to-fp" => run_i32_to_fp(&output),
+        "--scalar-vector-convert" => scalar_convert::run(&output),
         _ => run(&output, profile == "--packed-double-i32"),
     }
     true
