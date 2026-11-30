@@ -58,6 +58,7 @@ const RV_VSTART_OFFSET: u32 = RV_VTYPE_OFFSET + 8;
 const RV_VCSR_OFFSET: u32 = RV_VSTART_OFFSET + 8;
 const RV_VECTOR_FN_OFFSET: u32 = RV_VCSR_OFFSET + 8;
 const RV_JVT_OFFSET: u32 = RV_VECTOR_FN_OFFSET + 8;
+const RV_CBO_ZERO_FN_OFFSET: u32 = RV_JVT_OFFSET + 8;
 const RV_VLENB: i64 = 16;
 
 const EXIT_RETURN: i64 = 0;
@@ -454,13 +455,21 @@ impl RiscVAarch64Lowerer {
             }
             match &block.terminator {
                 Terminator::CondBranch { cond, .. }
-                | Terminator::IndirectBranch { target: cond, .. } => {
+                | Terminator::IndirectBranch { target: cond, .. }
+                | Terminator::Switch { index: cond, .. } => {
                     if let VReg::Virtual(id) = *cond {
                         ids.insert(id);
                     }
                 }
-                Terminator::Call { target, .. } | Terminator::TailCall { target, .. } => {
-                    for reg in target.regs() {
+                Terminator::IndirectBranchMem { addr, .. } => {
+                    for reg in addr.regs() {
+                        if let VReg::Virtual(id) = reg {
+                            ids.insert(id);
+                        }
+                    }
+                }
+                Terminator::Call { target, args, .. } | Terminator::TailCall { target, args } => {
+                    for reg in target.regs().into_iter().chain(args.iter().copied()) {
                         if let VReg::Virtual(id) = reg {
                             ids.insert(id);
                         }
@@ -635,6 +644,96 @@ impl RiscVAarch64Lowerer {
         kind: Shift,
     ) -> Result<(), LowerError> {
         Self::require_no_flags(flags, "shift")?;
+        if matches!(width, OpWidth::W8 | OpWidth::W16) {
+            let bits = width.bits();
+            let log2_minus_1 = if bits == 8 { 2 } else { 3 };
+            self.load_vreg_to(src, ACC, OpWidth::W32)?;
+            self.emit_bitfield(ACC, ACC, kind == Shift::Asr, 0, bits - 1, OpWidth::W32)?;
+            match amount {
+                SrcOperand::Imm(value) | SrcOperand::Imm64(value) => match kind {
+                    Shift::Lsl | Shift::Lsr | Shift::Asr => {
+                        let amt = (*value as u64 & 0x1f) as u32;
+                        if amt >= bits {
+                            if kind == Shift::Asr {
+                                self.emit_bitfield(ACC, ACC, true, 31, 31, OpWidth::W32)?;
+                            } else {
+                                self.emit_mov_imm(ACC, 0, OpWidth::W32)?;
+                            }
+                        } else if amt != 0 {
+                            match kind {
+                                Shift::Lsl => self.emit_bitfield(
+                                    ACC,
+                                    ACC,
+                                    false,
+                                    32 - amt,
+                                    31 - amt,
+                                    OpWidth::W32,
+                                )?,
+                                Shift::Lsr => {
+                                    self.emit_bitfield(ACC, ACC, false, amt, 31, OpWidth::W32)?
+                                }
+                                Shift::Asr => {
+                                    self.emit_bitfield(ACC, ACC, true, amt, 31, OpWidth::W32)?
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                    }
+                    Shift::Ror | Shift::Rol => {
+                        let mut amt = (*value as u64 & u64::from(bits - 1)) as u32;
+                        if kind == Shift::Rol {
+                            amt = (bits - amt) & (bits - 1);
+                        }
+                        if amt != 0 {
+                            self.emit_bitfield(TMP0, ACC, false, amt, 31, OpWidth::W32)?;
+                            let left = bits - amt;
+                            self.emit_bitfield(
+                                ACC,
+                                ACC,
+                                false,
+                                32 - left,
+                                31 - left,
+                                OpWidth::W32,
+                            )?;
+                            self.emit_logic_reg(ACC, ACC, TMP0, 0b01, false, OpWidth::W32)?;
+                        }
+                    }
+                },
+                SrcOperand::Reg(reg) => {
+                    self.load_vreg_to(*reg, RHS, OpWidth::W32)?;
+                    match kind {
+                        Shift::Lsl | Shift::Lsr | Shift::Asr => {
+                            self.emit_bitfield(RHS, RHS, false, 0, 4, OpWidth::W32)?;
+                            let opcode = match kind {
+                                Shift::Lsl => 0b1000,
+                                Shift::Lsr => 0b1001,
+                                Shift::Asr => 0b1010,
+                                _ => unreachable!(),
+                            };
+                            self.emit_dp2(ACC, ACC, RHS, opcode, OpWidth::W32)?;
+                        }
+                        Shift::Ror | Shift::Rol => {
+                            self.emit_bitfield(RHS, RHS, false, 0, log2_minus_1, OpWidth::W32)?;
+                            if kind == Shift::Rol {
+                                self.emit_addsub_reg(RHS, 31, RHS, true, false, OpWidth::W32)?;
+                                self.emit_bitfield(RHS, RHS, false, 0, log2_minus_1, OpWidth::W32)?;
+                            }
+                            self.emit_dp2(TMP0, ACC, RHS, 0b1001, OpWidth::W32)?;
+                            self.emit_mov_imm(TMP1, i64::from(bits), OpWidth::W32)?;
+                            self.emit_addsub_reg(TMP1, TMP1, RHS, true, false, OpWidth::W32)?;
+                            self.emit_dp2(ACC, ACC, TMP1, 0b1000, OpWidth::W32)?;
+                            self.emit_logic_reg(ACC, ACC, TMP0, 0b01, false, OpWidth::W32)?;
+                        }
+                    }
+                }
+                other => {
+                    return Err(LowerError::UnsupportedOp {
+                        op: format!("RISC-V AArch64 shift amount {other:?}"),
+                    });
+                }
+            }
+            return self.store_reg_to(dst, ACC, width);
+        }
         if !matches!(width, OpWidth::W32 | OpWidth::W64) {
             return Err(LowerError::UnsupportedOp {
                 op: format!("RISC-V AArch64 shift width {width:?}"),
@@ -955,6 +1054,18 @@ impl RiscVAarch64Lowerer {
         self.store_reg_to(dst, 0, OpWidth::W64)
     }
 
+    fn lower_cbo_zero(&mut self, addr: &Address, pc: u64) -> Result<(), LowerError> {
+        self.load_addr_to(addr, ADDR)?;
+        self.emit_ldst_unsigned(TARGET, STATE, true, RV_CBO_ZERO_FN_OFFSET);
+        self.emit_addsub_imm(31, TARGET, 0, true, true, OpWidth::W64)?;
+        let have_fn = self.emit_cond_branch_placeholder(1); // b.ne
+        self.emit_arch_exit(pc, EXIT_TRAP)?;
+        self.patch_cond_branch_to_current(have_fn, 1)?;
+        self.emit_ldst_unsigned(0, STATE, true, RV_CTX_OFFSET);
+        self.emit_blr(TARGET);
+        self.emit_trap_unless_one(0, pc)
+    }
+
     fn lower_store(
         &mut self,
         src: VReg,
@@ -962,6 +1073,14 @@ impl RiscVAarch64Lowerer {
         width: MemWidth,
         pc: u64,
     ) -> Result<(), LowerError> {
+        if width == MemWidth::B64 {
+            if src != VReg::Imm(0) {
+                return Err(LowerError::UnsupportedOp {
+                    op: "RISC-V AArch64 64-byte store requires zero source (cbo.zero)".into(),
+                });
+            }
+            return self.lower_cbo_zero(addr, pc);
+        }
         let op_width = width
             .to_op_width()
             .ok_or_else(|| LowerError::UnsupportedOp {
@@ -983,6 +1102,8 @@ impl RiscVAarch64Lowerer {
 
     fn scalar_atomic_width(width: MemWidth) -> Result<(OpWidth, u32), LowerError> {
         match width {
+            MemWidth::B1 => Ok((OpWidth::W8, 1)),
+            MemWidth::B2 => Ok((OpWidth::W16, 2)),
             MemWidth::B4 => Ok((OpWidth::W32, 4)),
             MemWidth::B8 => Ok((OpWidth::W64, 8)),
             _ => Err(LowerError::UnsupportedOp {
@@ -1421,6 +1542,17 @@ impl RiscVAarch64Lowerer {
                 self.emit_logic_reg(ACC, 31, ACC, 0b01, true, *width)?;
                 self.store_reg_to(*dst, ACC, *width)?;
             }
+            OpKind::Neg {
+                dst,
+                src,
+                width,
+                flags,
+            } => {
+                Self::require_no_flags(*flags, "Neg")?;
+                self.load_vreg_to(*src, ACC, *width)?;
+                self.emit_addsub_reg(ACC, 31, ACC, true, false, *width)?;
+                self.store_reg_to(*dst, ACC, *width)?;
+            }
             OpKind::Shl {
                 dst,
                 src,
@@ -1491,6 +1623,13 @@ impl RiscVAarch64Lowerer {
             OpKind::Cmp { src1, src2, width } => {
                 self.load_vreg_to(*src1, ACC, *width)?;
                 self.load_src_to(src2, RHS, *width)?;
+                if matches!(width, OpWidth::W8 | OpWidth::W16) {
+                    // Top-align narrow operands into W32 so SUBS produces exact
+                    // N, Z, C, and V flags for both signed and unsigned tests.
+                    let shift = 32 - width.bits();
+                    self.emit_bitfield(ACC, ACC, false, 32 - shift, 31 - shift, OpWidth::W32)?;
+                    self.emit_bitfield(RHS, RHS, false, 32 - shift, 31 - shift, OpWidth::W32)?;
+                }
                 self.emit_addsub_reg(31, ACC, RHS, true, true, *width)?;
             }
             OpKind::SetCC { dst, cond, .. } | OpKind::TestCondition { dst, cond } => {
@@ -1522,8 +1661,10 @@ impl RiscVAarch64Lowerer {
                 from_width,
                 to_width,
             } => {
+                Self::sf(*from_width)?;
+                Self::sf(*to_width)?;
                 self.load_vreg_to(*src, ACC, *to_width)?;
-                if *from_width != OpWidth::W64 {
+                if from_width.bits() < to_width.bits() {
                     self.emit_bitfield(ACC, ACC, false, 0, from_width.bits() - 1, *to_width)?;
                 }
                 self.store_reg_to(*dst, ACC, *to_width)?;
@@ -1534,18 +1675,41 @@ impl RiscVAarch64Lowerer {
                 from_width,
                 to_width,
             } => {
+                Self::sf(*from_width)?;
+                Self::sf(*to_width)?;
                 self.load_vreg_to(*src, ACC, *to_width)?;
-                if *from_width != OpWidth::W64 {
+                if from_width.bits() < to_width.bits() {
                     self.emit_bitfield(ACC, ACC, true, 0, from_width.bits() - 1, *to_width)?;
                 }
                 self.store_reg_to(*dst, ACC, *to_width)?;
             }
+            OpKind::Truncate {
+                dst,
+                src,
+                from_width,
+                to_width,
+            } => {
+                Self::sf(*from_width)?;
+                Self::sf(*to_width)?;
+                self.load_vreg_to(*src, ACC, *to_width)?;
+                self.store_reg_to(*dst, ACC, *to_width)?;
+            }
             OpKind::Clz { dst, src, width } => {
+                if !matches!(width, OpWidth::W32 | OpWidth::W64) {
+                    return Err(LowerError::UnsupportedOp {
+                        op: format!("RISC-V AArch64 CLZ width {width:?}"),
+                    });
+                }
                 self.load_vreg_to(*src, ACC, *width)?;
                 self.emit_dp1(ACC, ACC, 0b000100, *width)?;
                 self.store_reg_to(*dst, ACC, *width)?;
             }
             OpKind::Ctz { dst, src, width } => {
+                if !matches!(width, OpWidth::W32 | OpWidth::W64) {
+                    return Err(LowerError::UnsupportedOp {
+                        op: format!("RISC-V AArch64 CTZ width {width:?}"),
+                    });
+                }
                 self.load_vreg_to(*src, ACC, *width)?;
                 self.emit_dp1(ACC, ACC, 0b000000, *width)?;
                 self.emit_dp1(ACC, ACC, 0b000100, *width)?;
@@ -1572,6 +1736,11 @@ impl RiscVAarch64Lowerer {
                 self.store_reg_to(*dst, ACC, *width)?;
             }
             OpKind::Rbit { dst, src, width } => {
+                if !matches!(width, OpWidth::W32 | OpWidth::W64) {
+                    return Err(LowerError::UnsupportedOp {
+                        op: format!("RISC-V AArch64 RBIT width {width:?}"),
+                    });
+                }
                 self.load_vreg_to(*src, ACC, *width)?;
                 self.emit_dp1(ACC, ACC, 0b000000, *width)?;
                 self.store_reg_to(*dst, ACC, *width)?;
@@ -1733,6 +1902,48 @@ impl RiscVAarch64Lowerer {
                     nonzero_reg: None,
                 });
             }
+            Terminator::Switch {
+                index,
+                targets,
+                default,
+            } => {
+                self.load_vreg_to(*index, ACC, OpWidth::W64)?;
+                for (case_val, target) in targets.iter().enumerate() {
+                    self.emit_mov_imm(RHS, case_val as i64, OpWidth::W64)?;
+                    self.emit_addsub_reg(31, ACC, RHS, true, true, OpWidth::W64)?;
+                    let not_match = self.emit_cond_branch_placeholder(1); // b.ne
+                    let offset = self.code.position();
+                    self.emit(0x1400_0000);
+                    self.branch_fixups.push(BranchFixup {
+                        offset,
+                        target: *target,
+                        nonzero_reg: None,
+                    });
+                    self.patch_cond_branch_to_current(not_match, 1)?;
+                }
+                let offset = self.code.position();
+                self.emit(0x1400_0000);
+                self.branch_fixups.push(BranchFixup {
+                    offset,
+                    target: *default,
+                    nonzero_reg: None,
+                });
+            }
+            Terminator::Call { target, .. } | Terminator::TailCall { target, .. } => match target {
+                CallTarget::GuestAddr(addr) => self.emit_arch_exit(*addr, EXIT_RETURN)?,
+                CallTarget::Indirect(reg) => {
+                    self.load_vreg_to(*reg, ACC, OpWidth::W64)?;
+                    self.emit_mov_imm(RHS, EXIT_RETURN, OpWidth::W64)?;
+                    self.emit_ldst_unsigned(ACC, STATE, false, RV_PC_OFFSET);
+                    self.emit_ldst_unsigned(RHS, STATE, false, RV_EXIT_REASON_OFFSET);
+                    self.emit_epilogue()?;
+                }
+                other => {
+                    return Err(LowerError::UnsupportedOp {
+                        op: format!("RISC-V state-backed AArch64 call target {other:?}"),
+                    });
+                }
+            },
             Terminator::IndirectBranch { target, .. } => {
                 self.load_vreg_to(*target, ACC, OpWidth::W64)?;
                 self.emit_mov_imm(RHS, EXIT_RETURN, OpWidth::W64)?;

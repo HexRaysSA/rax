@@ -227,11 +227,11 @@ impl RiscVLifter {
             0x0F => self.lift_fence(insn, addr, ctx),
             0x73 => self.lift_system(insn, addr, ctx),
             0x2F if self.extensions.a || self.extensions.zacas => self.lift_atomic(insn, addr, ctx),
-            // FP load/store and OP-FP. Only the fflags/rounding-free ops (moves,
-            // sign-inject, load/store) are lifted; arithmetic/convert/compare are
-            // gaps until SMIR FP tracks fflags + NaN-boxing + frm.
-            0x07 if self.extensions.f => self.lift_fp_ldst(insn, addr, ctx),
-            0x27 if self.extensions.f => self.lift_fp_ldst(insn, addr, ctx),
+            // FP and RVV load/store share major opcodes 0x07 and 0x27. Gate on
+            // `f || v` matching the direct decoder so RVV memory ops lift even
+            // when F is disabled (while FP forms stay illegal without F).
+            0x07 if self.extensions.f || self.extensions.v => self.lift_fp_ldst(insn, addr, ctx),
+            0x27 if self.extensions.f || self.extensions.v => self.lift_fp_ldst(insn, addr, ctx),
             0x53 if self.extensions.f => self.lift_op_fp(insn, addr, ctx),
             // Fused multiply-add family (FMADD/FMSUB/FNMSUB/FNMADD .S/.D/.H).
             0x43 | 0x47 | 0x4b | 0x4f if self.extensions.f => self.lift_fp_fma(insn, addr, ctx),

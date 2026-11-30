@@ -127,7 +127,11 @@ fn step(hart: &mut RiscVVcpu, native: bool, level: crate::smir::optimize::OptLev
         !native,
         "native execution was requested on an unsupported build"
     );
-    assert!(hart.step_insn().unwrap().is_none());
+    let prev = hart.jit_enabled();
+    hart.set_jit_enabled(false);
+    let res = hart.step_insn().unwrap();
+    hart.set_jit_enabled(prev);
+    assert!(res.is_none());
 }
 
 #[test]

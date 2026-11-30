@@ -416,6 +416,16 @@ impl RiscVVcpu {
             physical_memory: _,
             exclusive,
             checkpoint_activation: _,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+                jit_enabled: _,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+                jit_opt_level: _,
         } = self;
         let events = pending
             .lock()
@@ -501,6 +511,14 @@ impl RiscVVcpu {
             ),
         };
         let reservation = context.reservation;
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            candidate.jit_enabled = self.jit_enabled;
+            candidate.jit_opt_level = self.jit_opt_level;
+        }
         candidate.install_context(context)?;
         candidate.checkpoint_activation = Some(PendingActivation {
             reservation,

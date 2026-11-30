@@ -60,6 +60,7 @@ const RV_VSTART_OFFSET: i32 = RV_VTYPE_OFFSET + 8;
 const RV_VCSR_OFFSET: i32 = RV_VSTART_OFFSET + 8;
 const RV_VECTOR_FN_OFFSET: i32 = RV_VCSR_OFFSET + 8;
 const RV_JVT_OFFSET: i32 = RV_VECTOR_FN_OFFSET + 8;
+const RV_CBO_ZERO_FN_OFFSET: i32 = RV_JVT_OFFSET + 8;
 /// `vlenb` is a read-only architectural constant for the 128-bit RVV state
 /// represented by [`RiscVGuestRegs`](crate::smir::lower::runtime::RiscVGuestRegs).
 const RV_VLENB: i64 = 16;
@@ -132,13 +133,21 @@ impl RiscVX86_64Lowerer {
             }
             match &block.terminator {
                 Terminator::CondBranch { cond, .. }
-                | Terminator::IndirectBranch { target: cond, .. } => {
+                | Terminator::IndirectBranch { target: cond, .. }
+                | Terminator::Switch { index: cond, .. } => {
                     if let VReg::Virtual(id) = *cond {
                         ids.insert(id);
                     }
                 }
-                Terminator::Call { target, .. } | Terminator::TailCall { target, .. } => {
-                    for reg in target.regs() {
+                Terminator::IndirectBranchMem { addr, .. } => {
+                    for reg in addr.regs() {
+                        if let VReg::Virtual(id) = reg {
+                            ids.insert(id);
+                        }
+                    }
+                }
+                Terminator::Call { target, args, .. } | Terminator::TailCall { target, args } => {
+                    for reg in target.regs().into_iter().chain(args.iter().copied()) {
                         if let VReg::Virtual(id) = reg {
                             ids.insert(id);
                         }
@@ -315,6 +324,19 @@ impl RiscVX86_64Lowerer {
         }
     }
 
+    fn require_scalar_width(width: OpWidth, op: &'static str) -> Result<(), LowerError> {
+        if matches!(
+            width,
+            OpWidth::W8 | OpWidth::W16 | OpWidth::W32 | OpWidth::W64
+        ) {
+            Ok(())
+        } else {
+            Err(LowerError::UnsupportedOp {
+                op: format!("RISC-V {op} width {width:?}"),
+            })
+        }
+    }
+
     fn lower_binop(
         &mut self,
         dst: VReg,
@@ -325,6 +347,7 @@ impl RiscVX86_64Lowerer {
         op: BinOp,
     ) -> Result<(), LowerError> {
         Self::require_no_flags(flags, "integer binop")?;
+        Self::require_scalar_width(width, "integer binop")?;
         self.load_vreg_to(src1, ACC, width)?;
         self.load_src_to(src2, RHS, width)?;
         {
@@ -404,6 +427,7 @@ impl RiscVX86_64Lowerer {
         left_rotate: bool,
     ) -> Result<(), LowerError> {
         Self::require_no_flags(flags, "shift")?;
+        Self::require_scalar_width(width, "shift")?;
         self.load_vreg_to(src, ACC, width)?;
         self.emit_shift(ACC, amount, width, kind, left_rotate)?;
         self.store_reg_to(dst, ACC, width)
@@ -819,6 +843,20 @@ impl RiscVX86_64Lowerer {
         self.store_reg_to(dst, ACC, OpWidth::W64)
     }
 
+    fn lower_cbo_zero(&mut self, addr: &Address, guest_pc: u64) -> Result<(), LowerError> {
+        self.load_addr_to(addr, ADDR)?;
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(TARGET, STATE, RV_CBO_ZERO_FN_OFFSET, OpWidth::W64);
+            e.emit_test_rr(TARGET, TARGET, OpWidth::W64);
+        }
+        let have_fn = self.emit_jcc_placeholder(X86Cond::Ne);
+        self.emit_arch_exit(guest_pc, EXIT_TRAP);
+        self.patch_rel32_to_current(have_fn)?;
+        self.emit_mem_helper_call(TARGET);
+        self.emit_trap_unless_one(ACC, guest_pc)
+    }
+
     fn lower_store(
         &mut self,
         src: VReg,
@@ -826,6 +864,14 @@ impl RiscVX86_64Lowerer {
         width: MemWidth,
         guest_pc: u64,
     ) -> Result<(), LowerError> {
+        if width == MemWidth::B64 {
+            if src != VReg::Imm(0) {
+                return Err(LowerError::UnsupportedOp {
+                    op: "RISC-V 64-byte store requires zero source (cbo.zero)".into(),
+                });
+            }
+            return self.lower_cbo_zero(addr, guest_pc);
+        }
         let (op_width, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, ADDR)?;
         self.load_vreg_to(src, HI, op_width)?;
@@ -1303,6 +1349,7 @@ impl RiscVX86_64Lowerer {
                 }
             }
             OpKind::Mov { dst, src, width } => {
+                Self::require_scalar_width(*width, "Mov")?;
                 self.load_src_to(src, ACC, *width)?;
                 self.store_reg_to(*dst, ACC, *width)?;
             }
@@ -1349,6 +1396,7 @@ impl RiscVX86_64Lowerer {
                 flags,
             } => {
                 Self::require_no_flags(*flags, "AndNot")?;
+                Self::require_scalar_width(*width, "AndNot")?;
                 self.load_vreg_to(*src1, ACC, *width)?;
                 self.load_src_to(src2, RHS, *width)?;
                 {
@@ -1359,10 +1407,26 @@ impl RiscVX86_64Lowerer {
                 self.store_reg_to(*dst, ACC, *width)?;
             }
             OpKind::Not { dst, src, width } => {
+                Self::require_scalar_width(*width, "Not")?;
                 self.load_vreg_to(*src, ACC, *width)?;
                 {
                     let mut e = X86Emitter::new(&mut self.code);
                     e.emit_not(ACC, *width);
+                }
+                self.store_reg_to(*dst, ACC, *width)?;
+            }
+            OpKind::Neg {
+                dst,
+                src,
+                width,
+                flags,
+            } => {
+                Self::require_no_flags(*flags, "Neg")?;
+                Self::require_scalar_width(*width, "Neg")?;
+                self.load_vreg_to(*src, ACC, *width)?;
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_neg(ACC, *width);
                 }
                 self.store_reg_to(*dst, ACC, *width)?;
             }
@@ -1434,6 +1498,7 @@ impl RiscVX86_64Lowerer {
                 flags,
             } => self.lower_div(*quot, *rem, *src1, src2, *width, *flags, true)?,
             OpKind::Cmp { src1, src2, width } => {
+                Self::require_scalar_width(*width, "Cmp")?;
                 self.load_vreg_to(*src1, ACC, *width)?;
                 self.load_src_to(src2, RHS, *width)?;
                 let mut e = X86Emitter::new(&mut self.code);
@@ -1456,6 +1521,7 @@ impl RiscVX86_64Lowerer {
                 src_false,
                 width,
             } => {
+                Self::require_scalar_width(*width, "Select")?;
                 self.load_vreg_to(*src_false, ACC, *width)?;
                 self.load_vreg_to(*src_true, RHS, *width)?;
                 self.load_vreg_to(*cond, TMP0, OpWidth::W64)?;
@@ -1477,8 +1543,10 @@ impl RiscVX86_64Lowerer {
                 from_width,
                 to_width,
             } => {
+                Self::require_scalar_width(*from_width, "ZeroExtend")?;
+                Self::require_scalar_width(*to_width, "ZeroExtend")?;
                 self.load_vreg_to(*src, ACC, *to_width)?;
-                {
+                if from_width.bits() < to_width.bits() {
                     let mut e = X86Emitter::new(&mut self.code);
                     match from_width {
                         OpWidth::W8 | OpWidth::W16 => {
@@ -1486,11 +1554,7 @@ impl RiscVX86_64Lowerer {
                         }
                         OpWidth::W32 => e.emit_mov_rr(ACC, ACC, OpWidth::W32),
                         OpWidth::W64 => {}
-                        OpWidth::W128 => {
-                            return Err(LowerError::UnsupportedOp {
-                                op: "RISC-V ZeroExtend from W128".into(),
-                            });
-                        }
+                        OpWidth::W128 => unreachable!("guarded above"),
                     }
                 }
                 self.store_reg_to(*dst, ACC, *to_width)?;
@@ -1501,27 +1565,41 @@ impl RiscVX86_64Lowerer {
                 from_width,
                 to_width,
             } => {
+                Self::require_scalar_width(*from_width, "SignExtend")?;
+                Self::require_scalar_width(*to_width, "SignExtend")?;
                 self.load_vreg_to(*src, ACC, *to_width)?;
-                {
+                if from_width.bits() < to_width.bits() {
                     let mut e = X86Emitter::new(&mut self.code);
                     match from_width {
                         OpWidth::W8 | OpWidth::W16 | OpWidth::W32 => {
                             e.emit_movsx(ACC, ACC, *from_width, *to_width)
                         }
                         OpWidth::W64 => {}
-                        OpWidth::W128 => {
-                            return Err(LowerError::UnsupportedOp {
-                                op: "RISC-V SignExtend from W128".into(),
-                            });
-                        }
+                        OpWidth::W128 => unreachable!("guarded above"),
                     }
                 }
+                self.store_reg_to(*dst, ACC, *to_width)?;
+            }
+            OpKind::Truncate {
+                dst,
+                src,
+                from_width,
+                to_width,
+            } => {
+                Self::require_scalar_width(*from_width, "Truncate")?;
+                Self::require_scalar_width(*to_width, "Truncate")?;
+                self.load_vreg_to(*src, ACC, *to_width)?;
                 self.store_reg_to(*dst, ACC, *to_width)?;
             }
             OpKind::Clz { dst, src, width } => self.lower_clz(*dst, *src, *width)?,
             OpKind::Ctz { dst, src, width } => self.lower_ctz(*dst, *src, *width)?,
             OpKind::Popcnt { dst, src, width } => self.lower_popcnt(*dst, *src, *width)?,
             OpKind::Bswap { dst, src, width } => {
+                if !matches!(width, OpWidth::W32 | OpWidth::W64) {
+                    return Err(LowerError::UnsupportedOp {
+                        op: format!("RISC-V BSWAP width {width:?}"),
+                    });
+                }
                 self.load_vreg_to(*src, ACC, *width)?;
                 {
                     let mut e = X86Emitter::new(&mut self.code);
@@ -1696,6 +1774,42 @@ impl RiscVX86_64Lowerer {
                 self.pending_jumps
                     .push((jmp + 1, *false_target, RelocKind::PcRel32));
             }
+            Terminator::Switch {
+                index,
+                targets,
+                default,
+            } => {
+                self.load_vreg_to(*index, ACC, OpWidth::W64)?;
+                for (case_val, target) in targets.iter().enumerate() {
+                    self.emit_mov_imm(RHS, case_val as i64, OpWidth::W64);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_cmp_rr(ACC, RHS, OpWidth::W64);
+                    }
+                    let jcc = self.emit_jcc_placeholder(X86Cond::E);
+                    self.pending_jumps.push((jcc, *target, RelocKind::PcRel32));
+                }
+                let jmp = self.emit_jmp_placeholder();
+                self.pending_jumps.push((jmp, *default, RelocKind::PcRel32));
+            }
+            Terminator::Call { target, .. } | Terminator::TailCall { target, .. } => match target {
+                CallTarget::GuestAddr(addr) => self.emit_arch_exit(*addr, EXIT_RETURN),
+                CallTarget::Indirect(reg) => {
+                    self.load_vreg_to(*reg, ACC, OpWidth::W64)?;
+                    self.emit_mov_imm(RHS, EXIT_RETURN, OpWidth::W64);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_mov_mr(STATE, RV_PC_OFFSET, ACC, OpWidth::W64);
+                        e.emit_mov_mr(STATE, RV_EXIT_REASON_OFFSET, RHS, OpWidth::W64);
+                    }
+                    self.emit_epilogue();
+                }
+                other => {
+                    return Err(LowerError::UnsupportedOp {
+                        op: format!("RISC-V state-backed call target {other:?}"),
+                    });
+                }
+            },
             Terminator::IndirectBranch { target, .. } => {
                 self.load_vreg_to(*target, ACC, OpWidth::W64)?;
                 self.emit_mov_imm(RHS, EXIT_RETURN, OpWidth::W64);

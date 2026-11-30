@@ -21,8 +21,12 @@ use super::sv39::Access;
 use super::*;
 use crate::isa::riscv::decode::decode_at;
 use crate::smir::RiscVLifter;
-use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{BlockId, FunctionId, OpId, SourceArch};
+use crate::smir::ir::flags::FlagUpdate;
+use crate::smir::ir::ops::{OpKind, SmirOp};
+use crate::smir::ir::types::{
+    Address, ArchReg, BlockId, FunctionId, MemWidth, OpId, OpWidth, RiscVReg, SourceArch,
+    SrcOperand, VReg,
+};
 use crate::smir::ir::{CallingConv, SmirBlock, SmirFunction, Terminator};
 use crate::smir::lift::riscv::RiscVExtensions;
 use crate::smir::lift::{ControlFlow, LiftContext, LiftResult, SmirLifter};
@@ -164,6 +168,41 @@ impl RiscVCpu {
         self.step_jit_region(level, 1).0
     }
 
+    /// Execute one bounded native region (1..=MAX_REGION_INSNS) using
+    /// architectural trap delivery, returning `(exit, consumed_steps)`.
+    pub(crate) fn step_jit_region_bounded(
+        &mut self,
+        level: OptLevel,
+        max_insns: usize,
+    ) -> (RiscVExit, u64) {
+        self.step_jit_region(level, max_insns.clamp(1, MAX_REGION_INSNS))
+    }
+
+    /// Single-instruction JIT step for process-mode emulation, reporting traps
+    /// through the machine trap frame expected by [`crate::backend::emulator::riscv::RiscVVcpu`].
+    pub(crate) fn step_jit_for_process(&mut self, level: OptLevel) -> RiscVExit {
+        self.step_jit_region_with_trap(level, 1, Self::enter_machine_trap, None)
+            .0
+    }
+
+    /// Bounded multi-instruction JIT region for process-mode emulation.
+    /// `clear_speculative_fault`, if provided, runs right after speculative
+    /// lookahead decode and before native/fallback execution so lookahead
+    /// page faults never leak into user-mode fault reporting.
+    pub(crate) fn step_jit_region_for_process(
+        &mut self,
+        level: OptLevel,
+        max_insns: usize,
+        clear_speculative_fault: Option<&dyn Fn()>,
+    ) -> (RiscVExit, u64) {
+        self.step_jit_region_with_trap(
+            level,
+            max_insns.clamp(1, MAX_REGION_INSNS),
+            Self::enter_machine_trap,
+            clear_speculative_fault,
+        )
+    }
+
     /// Run bounded straight-line native regions until a non-`Continue` exit or
     /// the architectural instruction budget is exhausted.
     ///
@@ -187,6 +226,16 @@ impl RiscVCpu {
     }
 
     fn step_jit_region(&mut self, level: OptLevel, max_insns: usize) -> (RiscVExit, u64) {
+        self.step_jit_region_with_trap(level, max_insns, Self::deliver_trap, None)
+    }
+
+    fn step_jit_region_with_trap(
+        &mut self,
+        level: OptLevel,
+        max_insns: usize,
+        deliver: fn(&mut Self, Trap, u64),
+        clear_speculative_fault: Option<&dyn Fn()>,
+    ) -> (RiscVExit, u64) {
         debug_assert!((1..=MAX_REGION_INSNS).contains(&max_insns));
         if self.take_pending_interrupt() {
             return (RiscVExit::Continue, 1);
@@ -196,14 +245,14 @@ impl RiscVCpu {
         let insn = match self.fetch_instruction(pc) {
             Ok(insn) => insn,
             Err(trap) => {
-                self.deliver_trap(trap, pc);
+                deliver(self, trap, pc);
                 return (RiscVExit::Trap(trap), 1);
             }
         };
         if self.active_translation(Access::Fetch).is_some()
             || self.active_translation(Access::Load).is_some()
         {
-            return (self.execute_jit_fallback(&insn, pc), 1);
+            return (self.execute_jit_fallback(&insn, pc, deliver), 1);
         }
         let region = prepare_native_region(
             self.cfg,
@@ -212,13 +261,16 @@ impl RiscVCpu {
             insn,
             max_insns.min(MAX_REGION_INSNS),
         );
+        if let Some(clear) = clear_speculative_fault {
+            clear();
+        }
         let key = JitKey::new(&region, level);
         let entry = self.jit.resolve(key, region, level);
         let CacheEntry::Native(block) = entry else {
-            return (self.execute_jit_fallback(&insn, pc), 1);
+            return (self.execute_jit_fallback(&insn, pc, deliver), 1);
         };
 
-        self.execute_native_region(&block, &insn, pc)
+        self.execute_native_region(&block, &insn, pc, deliver)
     }
 
     fn execute_native_region(
@@ -226,6 +278,7 @@ impl RiscVCpu {
         block: &NativeBlock,
         first_insn: &Insn,
         start_pc: u64,
+        deliver: fn(&mut Self, Trap, u64),
     ) -> (RiscVExit, u64) {
         let instruction_count = block.guest_pcs.len() as u64;
         let reservation_before = self.reservation;
@@ -235,6 +288,7 @@ impl RiscVCpu {
             memory,
             reservation,
             address_mask: self.xmask(),
+            cfg: self.cfg,
             fault: None,
         };
         let mut state = self.export_jit_state();
@@ -250,6 +304,7 @@ impl RiscVCpu {
         state.int_crypto_fn = jit_int_crypto as *const () as usize as u64;
         state.fp_fn = jit_scalar_fp as *const () as usize as u64;
         state.vector_fn = jit_vector as *const () as usize as u64;
+        state.cbo_zero_fn = jit_cbo_zero as *const () as usize as u64;
 
         block.executable.run_riscv(block.entry_offset, &mut state);
         self.jit.native_executions = self.jit.native_executions.wrapping_add(1);
@@ -295,7 +350,7 @@ impl RiscVCpu {
                 self.import_jit_state(&state);
                 self.cycle = self.cycle.wrapping_add(fault_index as u64 + 1);
                 self.instret = self.instret.wrapping_add(fault_index as u64);
-                self.deliver_trap(trap, fault_pc);
+                deliver(self, trap, fault_pc);
                 (RiscVExit::Trap(trap), fault_index as u64 + 1)
             }
             _ => {
@@ -308,7 +363,7 @@ impl RiscVCpu {
                     "a multi-instruction native region requested unsafe replay"
                 );
                 self.reservation = reservation_before;
-                (self.execute_jit_fallback(first_insn, start_pc), 1)
+                (self.execute_jit_fallback(first_insn, start_pc, deliver), 1)
             }
         }
     }
@@ -323,7 +378,12 @@ impl RiscVCpu {
         self.jit.clear();
     }
 
-    fn execute_jit_fallback(&mut self, insn: &Insn, pc: u64) -> RiscVExit {
+    fn execute_jit_fallback(
+        &mut self,
+        insn: &Insn,
+        pc: u64,
+        deliver: fn(&mut Self, Trap, u64),
+    ) -> RiscVExit {
         self.jit.interpreter_fallbacks = self.jit.interpreter_fallbacks.wrapping_add(1);
         self.cycle = self.cycle.wrapping_add(1);
         match self.execute(insn, pc) {
@@ -332,7 +392,7 @@ impl RiscVCpu {
                 exit
             }
             Err(trap) => {
-                self.deliver_trap(trap, pc);
+                deliver(self, trap, pc);
                 RiscVExit::Trap(trap)
             }
         }
@@ -428,9 +488,10 @@ fn prepare_native_region(
         }
         let raw = insn.raw.to_le_bytes();
         let bytes = &raw[..usize::from(insn.len)];
-        let Ok(lifted) = lifter.lift_insn(pc, bytes, &mut context) else {
+        let Ok(mut lifted) = lifter.lift_insn(pc, bytes, &mut context) else {
             break;
         };
+        rewrite_cbo_zero_for_jit(cfg, pc, &insn, &mut lifted, &mut context);
         if !admit_lifted_instruction(&insn, &lifted)
             || (!instructions.is_empty() && !safe_after_region_prefix(&lifted))
         {
@@ -584,15 +645,57 @@ fn function_for_region(
     Some((function, return_pcs))
 }
 
+fn rewrite_cbo_zero_for_jit(
+    cfg: RiscVConfig,
+    pc: u64,
+    insn: &Insn,
+    lifted: &mut LiftResult,
+    context: &mut LiftContext,
+) {
+    if insn.op != Op::CboZero {
+        return;
+    }
+    // Replace the 8x B8 SMIR expansion with a single atomic 64-byte zero store
+    // lowered through `cbo_zero_fn`, matching `RiscVCpu::zero_cache_block` with
+    // zero partial writes on fault.
+    let base = if insn.rs1 == 0 {
+        VReg::Imm(0)
+    } else {
+        VReg::Arch(ArchReg::RiscV(RiscVReg::X(insn.rs1)))
+    };
+    let width = match cfg.xlen {
+        Xlen::Rv32 => OpWidth::W32,
+        Xlen::Rv64 => OpWidth::W64,
+    };
+    let aligned = context.alloc_vreg();
+    lifted.ops = vec![
+        SmirOp::new(
+            context.next_op_id(),
+            pc,
+            OpKind::And {
+                dst: aligned,
+                src1: base,
+                src2: SrcOperand::Imm(!0x3f),
+                width,
+                flags: FlagUpdate::None,
+            },
+        ),
+        SmirOp::new(
+            context.next_op_id(),
+            pc,
+            OpKind::Store {
+                src: VReg::Imm(0),
+                addr: Address::Direct(aligned),
+                width: MemWidth::B64,
+            },
+        ),
+    ];
+}
+
 fn admit_lifted_instruction(insn: &Insn, lifted: &LiftResult) -> bool {
     let mut memory_accesses = 0usize;
     for op in &lifted.ops {
         match op.kind {
-            // OP-V arithmetic/configuration is transactionally executed by the
-            // vector helper without guest-memory access. Vector loads/stores
-            // remain interpreter-only because the generic Memory interface
-            // cannot roll back partial lane effects after a later fault.
-            OpKind::RvVector { insn, .. } if insn & 0x7f != 0x57 => return false,
             OpKind::Syscall { .. } | OpKind::Breakpoint => return false,
             OpKind::Load { .. }
             | OpKind::Store { .. }
@@ -738,6 +841,7 @@ struct JitContext {
     memory: *mut dyn Memory,
     reservation: *mut Option<u64>,
     address_mask: u64,
+    cfg: RiscVConfig,
     fault: Option<Trap>,
 }
 
@@ -896,6 +1000,49 @@ unsafe fn jit_scalar_fp_impl(
     }
 }
 
+unsafe fn jit_cbo_zero_impl(ctx: u64, addr: u64) -> u64 {
+    let Some(context) = (unsafe { JitContext::from_abi(ctx) }) else {
+        return 0;
+    };
+    let aligned = context.normalize_addr(addr) & !63u64;
+    if unsafe { context.memory() }
+        .write(aligned, &[0u8; 64])
+        .is_err()
+    {
+        context.record_fault(cause::STORE_ACCESS_FAULT, aligned);
+        return 0;
+    }
+    1
+}
+
+#[derive(Debug)]
+struct JitVectorMemory {
+    mem: *mut dyn Memory,
+    address_mask: u64,
+}
+
+// SAFETY: `JitVectorMemory` is constructed and dropped synchronously within a
+// single `jit_vector_impl` call on the executing hart thread while the parent
+// `RiscVCpu` holds an exclusive mutable borrow of its `Memory`.
+unsafe impl Send for JitVectorMemory {}
+
+impl Memory for JitVectorMemory {
+    fn read(&self, addr: u64, buf: &mut [u8]) -> crate::isa::riscv::MemResult<()> {
+        // SAFETY: `self.mem` remains live for the duration of `jit_vector_impl`.
+        unsafe { &*self.mem }.read(addr & self.address_mask, buf)
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) -> crate::isa::riscv::MemResult<()> {
+        // SAFETY: `self.mem` is exclusively borrowed by the active native call.
+        unsafe { &mut *self.mem }.write(addr & self.address_mask, data)
+    }
+
+    fn probe(&self, addr: u64, size: usize, write: bool) -> crate::isa::riscv::MemResult<()> {
+        // SAFETY: `self.mem` remains live for the duration of `jit_vector_impl`.
+        unsafe { &*self.mem }.probe(addr & self.address_mask, size, write)
+    }
+}
+
 unsafe fn jit_vector_impl(state: *mut RiscVGuestRegs, insn: u64, xlen: u64) -> u64 {
     let Some(state) = (unsafe { state.as_mut() }) else {
         return 0;
@@ -903,30 +1050,55 @@ unsafe fn jit_vector_impl(state: *mut RiscVGuestRegs, insn: u64, xlen: u64) -> u
     let Ok(insn) = u32::try_from(insn) else {
         return 0;
     };
-    // Only memory-free OP-V is admitted by the production dispatcher. Keep the
-    // helper independently fail-closed if malformed lowered IR calls it with a
-    // vector load/store or another opcode.
-    if insn & 0x7f != 0x57 {
+    let opcode = insn & 0x7f;
+    if !matches!(opcode, 0x57 | 0x07 | 0x27) {
         return 0;
     }
-    let (config, decode_xlen) = match xlen {
-        32 => (RiscVConfig::rv32(Isa::rv64gc()), Xlen::Rv32),
-        64 => (RiscVConfig::rv64gc(), Xlen::Rv64),
+    let is_mem_op = opcode != 0x57;
+    let context = unsafe { JitContext::from_abi(state.ctx) };
+    if is_mem_op && context.is_none() {
+        return 0;
+    }
+    let expected_xlen = match xlen {
+        32 => Xlen::Rv32,
+        64 => Xlen::Rv64,
         _ => return 0,
     };
-    let decoded = super::super::decode::decode(insn, decode_xlen, &config.isa);
-    if decoded.is_illegal() {
+    let config = match &context {
+        Some(ctx) => {
+            if ctx.cfg.xlen != expected_xlen {
+                return 0;
+            }
+            ctx.cfg
+        }
+        None => RiscVConfig {
+            xlen: expected_xlen,
+            isa: Isa::rv64gc(),
+        },
+    };
+    let decoded = super::super::decode::decode(insn, config.xlen, &config.isa);
+    if decoded.is_illegal()
+        || matches!(
+            decoded.op,
+            Op::Flw | Op::Fld | Op::Flh | Op::Fsw | Op::Fsd | Op::Fsh
+        )
+    {
         return 0;
     }
 
-    // Execute over an empty memory object: an admitted OP-V instruction must
-    // not observe or mutate guest memory. All architectural results remain in
-    // this transient hart until exact success, making a zero return fully
-    // transactional with respect to the caller's state ABI.
-    let mut cpu = RiscVCpu::new(
-        config,
-        Box::new(super::super::memory::FlatMemory::new(0, 0)),
-    );
+    // Memory-free OP-V executes over an empty memory object so malformed IR
+    // cannot observe or mutate guest memory. Vector loads/stores borrow the
+    // hart's live memory through `JitVectorMemory` with XLEN address masking.
+    let mem: Box<dyn Memory> = if is_mem_op {
+        let ctx = context.as_ref().expect("checked above");
+        Box::new(JitVectorMemory {
+            mem: ctx.memory,
+            address_mask: ctx.address_mask,
+        })
+    } else {
+        Box::new(super::super::memory::FlatMemory::new(0, 0))
+    };
+    let mut cpu = RiscVCpu::new(config, mem);
     cpu.set_pc(state.pc);
     for register in 1..32u8 {
         cpu.set_x(register, state.x[register as usize]);
@@ -940,27 +1112,48 @@ unsafe fn jit_vector_impl(state: *mut RiscVGuestRegs, insn: u64, xlen: u64) -> u
     cpu.set_vstart(state.vstart);
     cpu.set_vcsr(state.vcsr);
 
-    if !matches!(
-        cpu.execute_insn(&decoded, state.pc),
-        Ok(RiscVExit::Continue)
-    ) {
-        return 0;
+    match cpu.execute_insn(&decoded, state.pc) {
+        Ok(RiscVExit::Continue) => {
+            state.x[0] = 0;
+            for register in 1..32u8 {
+                state.x[register as usize] = cpu.x(register);
+            }
+            for register in 0..32u8 {
+                state.f[register as usize] = cpu.f(register);
+                state.v[register as usize] = cpu.vreg(register);
+            }
+            state.fcsr = u64::from(cpu.fcsr());
+            state.vl = cpu.vl();
+            state.vtype = cpu.vtype();
+            state.vstart = cpu.vstart();
+            state.vcsr = cpu.vcsr();
+            1
+        }
+        Err(trap)
+            if is_mem_op
+                && matches!(
+                    trap.cause,
+                    cause::LOAD_MISALIGNED
+                        | cause::LOAD_ACCESS_FAULT
+                        | cause::STORE_MISALIGNED
+                        | cause::STORE_ACCESS_FAULT
+                ) =>
+        {
+            // Precise vector-memory fault: publish partial v[] / vl / vstart
+            // into `state` and record the exact trap in `context` so
+            // `execute_native_region` delivers the trap WITHOUT replaying.
+            for register in 0..32u8 {
+                state.v[register as usize] = cpu.vreg(register);
+            }
+            state.vl = cpu.vl();
+            state.vstart = cpu.vstart();
+            if let Some(ctx) = context {
+                ctx.record_fault(trap.cause, trap.tval);
+            }
+            0
+        }
+        _ => 0,
     }
-
-    state.x[0] = 0;
-    for register in 1..32u8 {
-        state.x[register as usize] = cpu.x(register);
-    }
-    for register in 0..32u8 {
-        state.f[register as usize] = cpu.f(register);
-        state.v[register as usize] = cpu.vreg(register);
-    }
-    state.fcsr = u64::from(cpu.fcsr());
-    state.vl = cpu.vl();
-    state.vtype = cpu.vtype();
-    state.vstart = cpu.vstart();
-    state.vcsr = cpu.vcsr();
-    1
 }
 
 // The x86-64 code generator intentionally uses the SysV ABI even on targets
@@ -992,6 +1185,7 @@ define_jit_abi!(jit_clear_exclusive, jit_clear_exclusive_impl, (ctx: u64) -> ())
 define_jit_abi!(jit_int_crypto, jit_int_crypto_impl, (op_code: u64, src1: u64, src2: u64, imm: u64, xlen: u64) -> u64);
 define_jit_abi!(jit_scalar_fp, jit_scalar_fp_impl, (op_code: u64, rm_field: u64, fcsr: u64, a: u64, b: u64, c: u64) -> RiscVFpResult);
 define_jit_abi!(jit_vector, jit_vector_impl, (state: *mut RiscVGuestRegs, insn: u64, xlen: u64) -> u64);
+define_jit_abi!(jit_cbo_zero, jit_cbo_zero_impl, (ctx: u64, addr: u64) -> u64);
 
 #[cfg(test)]
 mod tests {

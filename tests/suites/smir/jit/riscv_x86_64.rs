@@ -27,6 +27,8 @@ const CODE: u64 = 0x1000;
 const DATA: u64 = 0x2000;
 const MEMORY_LEN: usize = 0x4000;
 
+#[path = "riscv_x86_64/track4.rs"]
+mod track4;
 #[path = "riscv_x86_64/vector_validation.rs"]
 mod vector_validation;
 
@@ -2241,9 +2243,9 @@ fn production_jit_matches_interpreter_for_helpers_and_native_op_v() {
 }
 
 #[test]
-fn production_jit_keeps_vector_memory_on_the_interpreter_boundary() {
+fn production_jit_executes_vector_memory_natively_with_exact_fault_precision() {
     const E32_M1: u64 = 0x10;
-    let instruction = (1 << 25) | (10 << 15) | (6 << 12) | (1 << 7) | 0x07; // vle32.v
+    let vle32 = (1 << 25) | (10 << 15) | (6 << 12) | (1 << 7) | 0x07; // vle32.v v1, (x10)
     let make_cpu = || {
         RiscVCpu::new(
             RiscVConfig::rv64gc(),
@@ -2253,7 +2255,7 @@ fn production_jit_keeps_vector_memory_on_the_interpreter_boundary() {
     let mut expected = make_cpu();
     let mut actual = make_cpu();
     for cpu in [&mut expected, &mut actual] {
-        write_production_code(cpu, &[instruction]);
+        write_production_code(cpu, &[vle32]);
         cpu.set_x(10, DATA);
         cpu.set_vl_vtype(2, E32_M1);
         cpu.write_memory(DATA, &0x1122_3344u32.to_le_bytes())
@@ -2266,8 +2268,8 @@ fn production_jit_keeps_vector_memory_on_the_interpreter_boundary() {
     assert_eq!(actual.step_jit(OptLevel::O2), RiscVExit::Continue);
     assert_production_cpu_equivalent(&actual, &expected);
     let stats = actual.jit_stats();
-    assert_eq!(stats.native_executions, 0);
-    assert_eq!(stats.interpreter_fallbacks, 1);
+    assert_eq!(stats.native_executions, 1);
+    assert_eq!(stats.interpreter_fallbacks, 0);
 }
 
 #[test]
@@ -2706,7 +2708,8 @@ fn runtime_layout_matches_codegen_offsets() {
     assert_eq!(RiscVGuestRegs::VCSR_OFFSET, 145 * 8);
     assert_eq!(RiscVGuestRegs::VECTOR_FN_OFFSET, 146 * 8);
     assert_eq!(RiscVGuestRegs::JVT_OFFSET, 147 * 8);
-    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 148 * 8);
+    assert_eq!(RiscVGuestRegs::CBO_ZERO_FN_OFFSET, 148 * 8);
+    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 149 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicCasResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVLoadResult>(), 2 * 8);

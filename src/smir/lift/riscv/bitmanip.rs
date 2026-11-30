@@ -178,6 +178,190 @@ impl RiscVLifter {
                     },
                 ));
             }
+            // Zbb `orc.b`: set each byte to 0xFF iff any bit in that byte is 1,
+            // else 0x00. Pure SWAR (6 virtuals, zero cross-byte carries/borrows):
+            //   lo  = x & 0x7f..7f
+            //   msb = ((lo + 0x7f..7f) | x) & 0x80..80
+            //   dst = (msb - (msb >> 7)) | msb
+            RvOp::Orcb => {
+                let (m7f, m80) = if self.xlen == 64 {
+                    (
+                        0x7f7f_7f7f_7f7f_7f7fu64 as i64,
+                        0x8080_8080_8080_8080u64 as i64,
+                    )
+                } else {
+                    (0x7f7f_7f7fu32 as i64, 0x8080_8080u32 as i64)
+                };
+                let lo = ctx.alloc_vreg();
+                ops.push(mk(
+                    ctx,
+                    OpKind::And {
+                        dst: lo,
+                        src1: rs1,
+                        src2: SrcOperand::Imm(m7f),
+                        width: w,
+                        flags: FlagUpdate::None,
+                    },
+                ));
+                let add7f = ctx.alloc_vreg();
+                ops.push(mk(
+                    ctx,
+                    OpKind::Add {
+                        dst: add7f,
+                        src1: lo,
+                        src2: SrcOperand::Imm(m7f),
+                        width: w,
+                        flags: FlagUpdate::None,
+                    },
+                ));
+                let any = ctx.alloc_vreg();
+                ops.push(mk(
+                    ctx,
+                    OpKind::Or {
+                        dst: any,
+                        src1: add7f,
+                        src2: SrcOperand::Reg(rs1),
+                        width: w,
+                        flags: FlagUpdate::None,
+                    },
+                ));
+                let msb = ctx.alloc_vreg();
+                ops.push(mk(
+                    ctx,
+                    OpKind::And {
+                        dst: msb,
+                        src1: any,
+                        src2: SrcOperand::Imm(m80),
+                        width: w,
+                        flags: FlagUpdate::None,
+                    },
+                ));
+                let lsb = ctx.alloc_vreg();
+                ops.push(mk(
+                    ctx,
+                    OpKind::Shr {
+                        dst: lsb,
+                        src: msb,
+                        amount: SrcOperand::Imm(7),
+                        width: w,
+                        flags: FlagUpdate::None,
+                    },
+                ));
+                let fill = ctx.alloc_vreg();
+                ops.push(mk(
+                    ctx,
+                    OpKind::Sub {
+                        dst: fill,
+                        src1: msb,
+                        src2: SrcOperand::Reg(lsb),
+                        width: w,
+                        flags: FlagUpdate::None,
+                    },
+                ));
+                ops.push(mk(
+                    ctx,
+                    OpKind::Or {
+                        dst,
+                        src1: fill,
+                        src2: SrcOperand::Reg(msb),
+                        width: w,
+                        flags: FlagUpdate::None,
+                    },
+                ));
+            }
+            // Zbkb RV32 `zip` / `unzip`: 4-stage SWAR bit-index delta-swap
+            // butterfly (outer perfect shuffle / unshuffle).
+            RvOp::Zip | RvOp::Unzip if self.xlen == 32 => {
+                let stages: [(i64, i64); 4] = if d.op == RvOp::Zip {
+                    [
+                        (8, 0x0000_FF00),
+                        (4, 0x00F0_00F0),
+                        (2, 0x0C0C_0C0C),
+                        (1, 0x2222_2222),
+                    ]
+                } else {
+                    [
+                        (1, 0x2222_2222),
+                        (2, 0x0C0C_0C0C),
+                        (4, 0x00F0_00F0),
+                        (8, 0x0000_FF00),
+                    ]
+                };
+                let mut cur = rs1;
+                for (index, (shift, mask)) in stages.into_iter().enumerate() {
+                    let shr = ctx.alloc_vreg();
+                    ops.push(mk(
+                        ctx,
+                        OpKind::Shr {
+                            dst: shr,
+                            src: cur,
+                            amount: SrcOperand::Imm(shift),
+                            width: OpWidth::W32,
+                            flags: FlagUpdate::None,
+                        },
+                    ));
+                    let diff = ctx.alloc_vreg();
+                    ops.push(mk(
+                        ctx,
+                        OpKind::Xor {
+                            dst: diff,
+                            src1: cur,
+                            src2: SrcOperand::Reg(shr),
+                            width: OpWidth::W32,
+                            flags: FlagUpdate::None,
+                        },
+                    ));
+                    let t = ctx.alloc_vreg();
+                    ops.push(mk(
+                        ctx,
+                        OpKind::And {
+                            dst: t,
+                            src1: diff,
+                            src2: SrcOperand::Imm(mask),
+                            width: OpWidth::W32,
+                            flags: FlagUpdate::None,
+                        },
+                    ));
+                    let t_shl = ctx.alloc_vreg();
+                    ops.push(mk(
+                        ctx,
+                        OpKind::Shl {
+                            dst: t_shl,
+                            src: t,
+                            amount: SrcOperand::Imm(shift),
+                            width: OpWidth::W32,
+                            flags: FlagUpdate::None,
+                        },
+                    ));
+                    let x1 = ctx.alloc_vreg();
+                    ops.push(mk(
+                        ctx,
+                        OpKind::Xor {
+                            dst: x1,
+                            src1: cur,
+                            src2: SrcOperand::Reg(t),
+                            width: OpWidth::W32,
+                            flags: FlagUpdate::None,
+                        },
+                    ));
+                    let next = if index == stages.len() - 1 {
+                        dst
+                    } else {
+                        ctx.alloc_vreg()
+                    };
+                    ops.push(mk(
+                        ctx,
+                        OpKind::Xor {
+                            dst: next,
+                            src1: x1,
+                            src2: SrcOperand::Reg(t_shl),
+                            width: OpWidth::W32,
+                            flags: FlagUpdate::None,
+                        },
+                    ));
+                    cur = next;
+                }
+            }
             // SHA / SM3: xor-folds of rotates and a logical shift. 32-bit ops
             // (sha256/sm3) sign-extend the W32 result; sha512 are native W64.
             RvOp::Sha256Sig0 => self.crypto_xor3(

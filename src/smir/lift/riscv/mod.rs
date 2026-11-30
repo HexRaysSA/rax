@@ -1375,4 +1375,170 @@ mod tests {
         assert_ne!(v0, v1);
         assert!(v0.is_virtual());
     }
+
+    #[test]
+    fn rvv_load_store_lifts_when_v_enabled_without_f() {
+        let mut ext = RiscVExtensions::rv64i();
+        ext.v = true;
+        ext.f = false;
+        let vle32: u32 = (1 << 25) | (10 << 15) | (6 << 12) | (1 << 7) | 0x07;
+        let vse32: u32 = (1 << 25) | (10 << 15) | (6 << 12) | (1 << 7) | 0x27;
+        let flw: u32 = (10 << 15) | (2 << 12) | (1 << 7) | 0x07;
+        let fsw: u32 = (1 << 20) | (10 << 15) | (2 << 12) | 0x27;
+
+        for insn in [vle32, vse32] {
+            let mut lifter = RiscVLifter::new_rv64(ext);
+            let mut ctx = test_ctx();
+            let lifted = lifter
+                .lift_insn(0x1000, &insn.to_le_bytes(), &mut ctx)
+                .expect("RVV load/store should lift when V is enabled without F");
+            assert!(matches!(lifted.ops[0].kind, OpKind::RvVector { .. }));
+        }
+        assert_invalid_lift(RiscVLifter::new_rv64(ext), flw);
+        assert_invalid_lift(RiscVLifter::new_rv64(ext), fsw);
+    }
+
+    #[test]
+    fn orcb_lifts_and_interprets_exact_rv32_and_rv64() {
+        let orcb = (0x287u32 << 20) | (10 << 15) | (0b101 << 12) | (11 << 7) | 0x13;
+        let cases: &[u64] = &[
+            0,
+            1,
+            0x7f,
+            0x80,
+            0x81,
+            0xff,
+            0x0100_8000_ff00_7f81,
+            0x8000_0000_0000_0000,
+            0x0080_0001_007f_0000,
+            u64::MAX,
+        ];
+        for (rv32, xlen, arch) in [
+            (false, crate::isa::riscv::Xlen::Rv64, SourceArch::RiscV64),
+            (true, crate::isa::riscv::Xlen::Rv32, SourceArch::RiscV32),
+        ] {
+            let mut lifter = if rv32 {
+                RiscVLifter::new_rv32(RiscVExtensions::rv64gc())
+            } else {
+                RiscVLifter::rv64gc()
+            };
+            let mut lift_ctx = LiftContext::new(arch);
+            let lifted = lifter
+                .lift_insn(0x1000, &orcb.to_le_bytes(), &mut lift_ctx)
+                .expect("orc.b should lift");
+            assert!(
+                lifted.ops.len() <= 8,
+                "orc.b should stay compact for AArch64 stack frames"
+            );
+            let mut ops = lifted.ops;
+            for (idx, op) in ops.iter_mut().enumerate() {
+                op.id = OpId(idx as u16);
+            }
+            let block = SmirBlock {
+                id: BlockId(0),
+                guest_pc: 0x1000,
+                phis: vec![],
+                ops,
+                terminator: Terminator::Trap {
+                    kind: crate::smir::TrapKind::Breakpoint,
+                },
+                exec_count: 0,
+            };
+            for &input in cases {
+                let mut cpu = crate::isa::riscv::RiscVCpu::new(
+                    crate::isa::riscv::RiscVConfig {
+                        xlen,
+                        isa: crate::isa::riscv::Isa::rv64gc(),
+                    },
+                    Box::new(crate::isa::riscv::FlatMemory::new(0, 0x2000)),
+                );
+                cpu.write_memory(0x1000, &orcb.to_le_bytes()).unwrap();
+                cpu.set_pc(0x1000);
+                cpu.set_x(10, input);
+                assert_eq!(cpu.step(), crate::isa::riscv::RiscVExit::Continue);
+
+                let mut ctx = crate::smir::SmirContext::new_riscv();
+                ctx.source_arch = arch;
+                ctx.write_vreg(
+                    VReg::Arch(ArchReg::RiscV(RiscVReg::X(10))),
+                    if rv32 { input & 0xffff_ffff } else { input },
+                );
+                let mut mem = crate::smir::FlatMemory::new(0x1000);
+                let _ =
+                    crate::smir::SmirInterpreter::new().execute_block(&mut ctx, &mut mem, &block);
+                let got = ctx.read_vreg(VReg::Arch(ArchReg::RiscV(RiscVReg::X(11))));
+                assert_eq!(got, cpu.x(11), "rv32={rv32} input={input:#018x}");
+            }
+        }
+    }
+
+    #[test]
+    fn zip_and_unzip_lift_and_interpret_exact_rv32() {
+        let zip = (0x08fu32 << 20) | (10 << 15) | (0b001 << 12) | (11 << 7) | 0x13;
+        let unzip = (0x08fu32 << 20) | (10 << 15) | (0b101 << 12) | (11 << 7) | 0x13;
+
+        // RV64 and RV32-without-Zbkb must reject zip/unzip.
+        assert_invalid_lift(RiscVLifter::rv64gc(), zip);
+        assert_invalid_lift(RiscVLifter::rv64gc(), unzip);
+        let mut no_zbkb = RiscVExtensions::rv64gc();
+        no_zbkb.zbkb = false;
+        assert_invalid_lift(RiscVLifter::new_rv32(no_zbkb), zip);
+        assert_invalid_lift(RiscVLifter::new_rv32(no_zbkb), unzip);
+
+        let mut inputs: Vec<u32> = (0..32).map(|bit| 1u32 << bit).collect();
+        inputs.extend([
+            0,
+            0xffff_0000,
+            0x0000_ffff,
+            0xaaaa_5555,
+            0x1234_5678,
+            0x89ab_cdef,
+            u32::MAX,
+        ]);
+
+        for word in [zip, unzip] {
+            let mut lifter = RiscVLifter::new_rv32(RiscVExtensions::rv64gc());
+            let mut lift_ctx = LiftContext::new(SourceArch::RiscV32);
+            let lifted = lifter
+                .lift_insn(0x1000, &word.to_le_bytes(), &mut lift_ctx)
+                .expect("RV32 zip/unzip should lift");
+            let mut ops = lifted.ops;
+            for (idx, op) in ops.iter_mut().enumerate() {
+                op.id = OpId(idx as u16);
+            }
+            let block = SmirBlock {
+                id: BlockId(0),
+                guest_pc: 0x1000,
+                phis: vec![],
+                ops,
+                terminator: Terminator::Trap {
+                    kind: crate::smir::TrapKind::Breakpoint,
+                },
+                exec_count: 0,
+            };
+
+            for &input in &inputs {
+                let mut cpu = crate::isa::riscv::RiscVCpu::new(
+                    crate::isa::riscv::RiscVConfig::rv32(crate::isa::riscv::Isa::rv64gc()),
+                    Box::new(crate::isa::riscv::FlatMemory::new(0, 0x2000)),
+                );
+                cpu.write_memory(0x1000, &word.to_le_bytes()).unwrap();
+                cpu.set_pc(0x1000);
+                cpu.set_x(10, u64::from(input));
+                assert_eq!(cpu.step(), crate::isa::riscv::RiscVExit::Continue);
+
+                let mut ctx = crate::smir::SmirContext::new_riscv();
+                ctx.source_arch = SourceArch::RiscV32;
+                ctx.write_vreg(
+                    VReg::Arch(ArchReg::RiscV(RiscVReg::X(10))),
+                    u64::from(input),
+                );
+                let mut mem = crate::smir::FlatMemory::new(0x1000);
+                let _ =
+                    crate::smir::SmirInterpreter::new().execute_block(&mut ctx, &mut mem, &block);
+                let got = ctx.read_vreg(VReg::Arch(ArchReg::RiscV(RiscVReg::X(11))));
+                assert_eq!(got, cpu.x(11), "word={word:#010x} input={input:#010x}");
+            }
+        }
+    }
 }

@@ -285,6 +285,7 @@ mod tests {
                         memory: &mut memory as &mut dyn Memory,
                         reservation: &mut reservation,
                         address_mask: u64::MAX,
+                        cfg: crate::isa::riscv::RiscVConfig::rv64gc(),
                         fault: None,
                     };
                     // SAFETY: the context and its two exclusive stack borrows

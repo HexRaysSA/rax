@@ -47,6 +47,8 @@ const LSR_OFFSET: u64 = 5;
 const LSR_THRE_TEMT: u8 = 0x60;
 /// Bound on instructions executed per `run()` call (keeps the loop responsive).
 const MAX_ITERS: u64 = 2_000_000;
+/// Maximum straight-line instructions fused into one native region during `run()`.
+const MAX_RUN_REGION_INSNS: usize = 16;
 
 /// Events remain ordered across a multi-access instruction and its terminal
 /// result. They are drained before the next instruction executes.
@@ -585,6 +587,18 @@ pub struct RiscVVcpu {
     physical_memory: Arc<GuestMemoryMmap>,
     exclusive: Monitor,
     checkpoint_activation: Option<context::PendingActivation>,
+    /// Derived host JIT execution switch (not part of architectural checkpoints).
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    jit_enabled: bool,
+    /// Derived host JIT optimization level (not part of architectural checkpoints).
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    jit_opt_level: crate::smir::optimize::OptLevel,
 }
 
 impl RiscVVcpu {
@@ -689,6 +703,16 @@ impl RiscVVcpu {
             physical_memory: mem,
             exclusive,
             checkpoint_activation: None,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            jit_enabled: std::env::var_os("RAX_NO_JIT").is_none(),
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            jit_opt_level: crate::smir::optimize::OptLevel::O1,
         }
     }
 
@@ -732,6 +756,16 @@ impl RiscVVcpu {
             physical_memory: mem,
             exclusive,
             checkpoint_activation: None,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            jit_enabled: std::env::var_os("RAX_NO_JIT").is_none(),
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            jit_opt_level: crate::smir::optimize::OptLevel::O1,
             user: Some(RvUser {
                 translation,
                 last_fault,
@@ -739,6 +773,92 @@ impl RiscVVcpu {
                 ecalls: 0,
             }),
         }
+    }
+
+    /// Enable or disable host-native SMIR JIT execution on this vCPU.
+    pub fn set_jit_enabled(&mut self, enabled: bool) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            self.jit_enabled = enabled;
+        }
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            let _ = enabled;
+        }
+    }
+
+    /// Whether host-native SMIR JIT execution is currently enabled on this vCPU.
+    pub fn jit_enabled(&self) -> bool {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            self.jit_enabled
+        }
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            false
+        }
+    }
+
+    /// Current host-native SMIR JIT cache and execution counters.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub fn jit_stats(&self) -> crate::isa::riscv::RiscVJitStats {
+        self.cpu.jit_stats()
+    }
+
+    fn exec_system_step(&mut self, max_insns: usize) -> (RiscVExit, u64) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if self.jit_enabled {
+            return if max_insns <= 1 {
+                (self.cpu.step_jit(self.jit_opt_level), 1)
+            } else {
+                self.cpu
+                    .step_jit_region_bounded(self.jit_opt_level, max_insns)
+            };
+        }
+        let _ = max_insns;
+        (self.cpu.step(), 1)
+    }
+
+    fn exec_user_step(
+        &mut self,
+        max_insns: usize,
+        last_fault: &Arc<Mutex<Option<GuestMemoryFault>>>,
+    ) -> (RiscVExit, u64) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if self.jit_enabled {
+            return if max_insns <= 1 {
+                (self.cpu.step_jit_for_process(self.jit_opt_level), 1)
+            } else {
+                let clear = || {
+                    *last_fault.lock().unwrap() = None;
+                };
+                self.cpu
+                    .step_jit_region_for_process(self.jit_opt_level, max_insns, Some(&clear))
+            };
+        }
+        let _ = (max_insns, last_fault);
+        (self.cpu.step_for_process(), 1)
     }
 
     /// Whether this hart executes in U-mode for a user-mode embedder.
@@ -751,32 +871,34 @@ impl RiscVVcpu {
         self.user.as_mut().and_then(|user| user.trap.take())
     }
 
-    /// Executes one U-mode instruction for a user-mode embedder.
-    fn step_user(&mut self) -> Result<Option<VcpuExit>> {
-        let Some(user) = self.user.as_mut() else {
+    /// Executes up to `max_insns` U-mode instructions for a user-mode embedder.
+    fn step_user(&mut self, max_insns: usize) -> Result<(Option<VcpuExit>, u64)> {
+        let Some(last_fault) = self.user.as_ref().map(|user| user.last_fault.clone()) else {
             return Err(Error::Emulator(
                 "RISC-V user-mode step on a system vCPU".to_string(),
             ));
         };
-        *user.last_fault.lock().unwrap() = None;
-        let pc = self.cpu.pc();
-        let exit = self.cpu.step_for_process();
+        *last_fault.lock().unwrap() = None;
+        let (exit, consumed) = self.exec_user_step(max_insns, &last_fault);
+        let post_pc = self.cpu.pc();
         match exit {
-            RiscVExit::Continue | RiscVExit::Wfi => Ok(None),
+            RiscVExit::Continue | RiscVExit::Wfi => Ok((None, consumed)),
             RiscVExit::Ecall => {
                 // The supervisor's return from the call resumes after it.
-                self.cpu.set_pc(pc.wrapping_add(4));
+                self.cpu.set_pc(post_pc.wrapping_add(4));
                 self.cpu.clear_reservation();
+                let user = self.user.as_mut().expect("checked above");
                 user.ecalls = user.ecalls.wrapping_add(1);
-                user.trap = Some(RvUserTrap::Ecall { pc });
-                Ok(Some(VcpuExit::SystemCall))
+                user.trap = Some(RvUserTrap::Ecall { pc: post_pc });
+                Ok((Some(VcpuExit::SystemCall), consumed))
             }
             RiscVExit::Ebreak => {
                 self.cpu.clear_reservation();
+                let user = self.user.as_mut().expect("checked above");
                 user.trap = Some(RvUserTrap::Exception {
                     cause: cause::BREAKPOINT,
-                    tval: pc,
-                    pc,
+                    tval: post_pc,
+                    pc: post_pc,
                 });
                 Err(Error::GuestEvent {
                     vector: cause::BREAKPOINT as u8,
@@ -784,11 +906,11 @@ impl RiscVVcpu {
             }
             RiscVExit::Trap(trap) => {
                 // Undo the M-mode trap entry: the embedder is the supervisor.
-                let epc = self.cpu.csr_read(0x341).unwrap_or(pc);
+                let epc = self.cpu.csr_read(0x341).unwrap_or(post_pc);
                 self.cpu.set_privilege(Priv::User);
                 self.cpu.set_pc(epc);
                 self.cpu.clear_reservation();
-                let recorded = user.last_fault.lock().unwrap().take();
+                let recorded = last_fault.lock().unwrap().take();
                 match trap.cause {
                     cause::INSTR_ACCESS_FAULT
                     | cause::LOAD_ACCESS_FAULT
@@ -805,6 +927,7 @@ impl RiscVVcpu {
                         Err(Error::GuestAccess(fault))
                     }
                     other => {
+                        let user = self.user.as_mut().expect("checked above");
                         user.trap = Some(RvUserTrap::Exception {
                             cause: other,
                             tval: trap.tval,
@@ -862,29 +985,33 @@ impl RiscVVcpu {
             .is_some_and(|platform| platform.shutdown())
     }
 
-    fn step_system(&mut self, refresh_after: bool) -> Result<Option<VcpuExit>> {
+    fn step_system(
+        &mut self,
+        refresh_after: bool,
+        max_insns: usize,
+    ) -> Result<(Option<VcpuExit>, u64)> {
         if self.platform_shutdown() {
-            return Ok(Some(VcpuExit::Shutdown));
+            return Ok((Some(VcpuExit::Shutdown), 1));
         }
         if self.halted {
-            return Ok(Some(VcpuExit::Hlt));
+            return Ok((Some(VcpuExit::Hlt), 1));
         }
         if let Some(exit) = self.pop_event()? {
-            return Ok(Some(exit));
+            return Ok((Some(exit), 1));
         }
         self.poll_vm_clock()?;
         if self.waiting_for_interrupt {
             if !self.cpu.locally_enabled_interrupt_pending() {
-                return Ok(Some(VcpuExit::Hlt));
+                return Ok((Some(VcpuExit::Hlt), 1));
             }
             self.waiting_for_interrupt = false;
         }
-        let exit = self.cpu.step();
+        let (exit, consumed) = self.exec_system_step(max_insns);
         if refresh_after {
             self.poll_vm_clock()?;
         }
         if self.platform_shutdown() {
-            return Ok(Some(VcpuExit::Shutdown));
+            return Ok((Some(VcpuExit::Shutdown), consumed));
         }
         let architectural_traps = || {
             self.platform
@@ -899,7 +1026,7 @@ impl RiscVVcpu {
                     .is_some_and(|p| p.supports_interrupt_wait(p.sv39_enabled())) =>
             {
                 self.waiting_for_interrupt = true;
-                return Ok(Some(VcpuExit::Hlt));
+                return Ok((Some(VcpuExit::Hlt), consumed));
             }
             RiscVExit::Continue | RiscVExit::Wfi => None,
             RiscVExit::Ecall if architectural_traps() => {
@@ -941,7 +1068,7 @@ impl RiscVVcpu {
                 .map_err(|_| Error::Emulator("RISC-V event queue poisoned".into()))?
                 .push_back(event);
         }
-        self.pop_event()
+        Ok((self.pop_event()?, consumed))
     }
 }
 
@@ -1085,6 +1212,14 @@ impl VCpu for RiscVVcpu {
                         self.platform.clone(),
                     ),
                 };
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                {
+                    candidate.jit_enabled = self.jit_enabled;
+                    candidate.jit_opt_level = self.jit_opt_level;
+                }
                 candidate.set_state(state)?;
                 candidate.set_emulator_state(emulator)?;
                 candidate.stage_without_reservation();
@@ -1136,20 +1271,27 @@ impl VCpu for RiscVVcpu {
 
     fn run(&mut self) -> Result<VcpuExit> {
         self.ensure_checkpoint_active()?;
+        let mut remaining = MAX_ITERS;
         if self.user.is_some() {
-            for _ in 0..MAX_ITERS {
-                if let Some(exit) = self.step_user()? {
+            while remaining != 0 {
+                let limit = remaining.min(MAX_RUN_REGION_INSNS as u64) as usize;
+                let (exit, consumed) = self.step_user(limit)?;
+                if let Some(exit) = exit {
                     return Ok(exit);
                 }
+                remaining = remaining.saturating_sub(consumed.max(1));
             }
             // The end of a batch; WFI completes as a hint in user mode, so
             // `Hlt` here never reports a halted hart.
             return Ok(VcpuExit::Hlt);
         }
-        for _ in 0..MAX_ITERS {
-            if let Some(exit) = self.step_system(true)? {
+        while remaining != 0 {
+            let limit = remaining.min(MAX_RUN_REGION_INSNS as u64) as usize;
+            let (exit, consumed) = self.step_system(true, limit)?;
+            if let Some(exit) = exit {
                 return Ok(exit);
             }
+            remaining = remaining.saturating_sub(consumed.max(1));
         }
         Ok(VcpuExit::Hlt)
     }
@@ -1190,6 +1332,11 @@ impl VCpu for RiscVVcpu {
 
     fn set_state(&mut self, state: &CpuState) -> Result<()> {
         self.apply_public_state(state)?;
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        self.cpu.clear_jit_cache();
         self.cpu.clear_reservation();
         self.wake();
         if let Some(user) = self.user.as_mut() {
@@ -1306,9 +1453,9 @@ impl VCpu for RiscVVcpu {
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
         self.ensure_checkpoint_active()?;
         if self.user.is_some() {
-            return self.step_user();
+            return Ok(self.step_user(1)?.0);
         }
-        self.step_system(true)
+        Ok(self.step_system(true, 1)?.0)
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
@@ -1321,7 +1468,7 @@ impl VCpu for RiscVVcpu {
         let mut result =
             budget::run_with_step(self, budget, ErrorRetirement::CounterDelta, |hart| {
                 hart.ensure_checkpoint_active()?;
-                hart.step_system(false)
+                Ok(hart.step_system(false, 1)?.0)
             })?;
         if !matches!(result.stop, RetirementStop::Fault(_))
             && let Err(error) = self.poll_vm_clock()
@@ -1384,3 +1531,11 @@ mod reservation_tests;
 #[cfg(test)]
 #[path = "cpu_platform_tests.rs"]
 mod platform_tests;
+
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "cpu_jit_tests.rs"]
+mod jit_tests;

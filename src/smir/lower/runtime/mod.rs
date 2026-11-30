@@ -270,6 +270,10 @@ pub struct RiscVGuestRegs {
     /// Zcmt jump-vector-table CSR. Bits 5:0 are the WARL mode field and are
     /// zero for the only currently defined mode.
     pub jvt: u64,
+    /// `extern "sysv64" fn(ctx, addr) -> success`; atomically zeroes the
+    /// 64-byte cache block containing `addr` (Zicboz `cbo.zero`), returning
+    /// 1 on success and 0 on fault without partial writes.
+    pub cbo_zero_fn: u64,
 }
 
 impl Default for RiscVGuestRegs {
@@ -298,6 +302,7 @@ impl Default for RiscVGuestRegs {
             vcsr: 0,
             vector_fn: 0,
             jvt: 0,
+            cbo_zero_fn: 0,
         }
     }
 }
@@ -326,6 +331,7 @@ impl RiscVGuestRegs {
     pub const VCSR_OFFSET: i32 = Self::VSTART_OFFSET + 8;
     pub const VECTOR_FN_OFFSET: i32 = Self::VCSR_OFFSET + 8;
     pub const JVT_OFFSET: i32 = Self::VECTOR_FN_OFFSET + 8;
+    pub const CBO_ZERO_FN_OFFSET: i32 = Self::JVT_OFFSET + 8;
 }
 
 // enter_native(rdi = entry ptr, rsi = *mut GuestRegs):
