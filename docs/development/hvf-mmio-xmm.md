@@ -2753,3 +2753,40 @@ addresses. Both archive digests, the signed consumer's executable hash, and
 the hashes of all 5,036 engine inputs and 41 consumer inputs matched. The
 observation stream SHA-256 is
 `e9cbb0195986b00a24fb995f7eeb3c9b41c1ae90618ec146e82ef748c8d42779`.
+
+### Packed signed dwords to binary32 and binary64
+
+| Instruction | Encoding | Device read | Result | Upper YMM |
+| --- | --- | --- | --- | --- |
+| `CVTDQ2PS` | SSE2 | 16 B, 16 B alignment | Four binary32 values in XMM | Preserved |
+| `VCVTDQ2PS` | VEX.128 | 16 B | Four binary32 values in XMM | Zeroed |
+| `VCVTDQ2PS` | VEX.256 | 32 B | Eight binary32 values in YMM | Four converted values |
+| `CVTDQ2PD` | SSE2 | 8 B | Two binary64 values in XMM | Preserved |
+| `VCVTDQ2PD` | VEX.128 | 8 B | Two binary64 values in XMM | Zeroed |
+| `VCVTDQ2PD` | VEX.256 | 16 B | Four binary64 values in YMM | Two converted values |
+
+Binary64 has 53 significand bits and exactly represents every signed 32-bit
+integer. The binary32 conversion rounds from that exact value with the saved
+MXCSR rounding mode. At the first positive tie, `2^24 + 1` is halfway
+between `2^24` and `2^24 + 2` in binary32. Round-to-nearest-even selects
+`2^24` and round-toward-positive selects `2^24 + 2`. Both set precision
+status. Binary64 conversion leaves MXCSR status intact. When precision is
+unmasked, binary32 conversion raises `#XM` or `#UD` according to
+`CR4.OSXMMEXCPT` before committing the destination or advancing RIP.
+Completion takes O(n) time for n source lanes and uses a fixed 32 B result
+buffer. [Intel SDM Vol. 2A, CVTDQ2PS and CVTDQ2PD](https://cdrdv2-public.intel.com/812383/253666-sdm-vol-2a.pdf)
+
+| Assumption | Impact | Falsification probe |
+| --- | --- | --- |
+| The instruction encoding fixes the read width independently of the result width. | High | Exercise all six forms with unaligned addresses where allowed, a misaligned SSE2 binary32 source, and upper-YMM sentinels. Reject register-only, reserved VEX.vvvv and EVEX forms in the device planner. |
+| Binary32 completion rounds once and reports only precision for an inexact lane. | High | Convert positive and negative ties and both signed endpoints with all four rounding modes. Unmask precision and check the exception vector, fault RIP and unchanged destination. Inexact input confined to the high half can affect only VEX.256. |
+| Checkpoint replay retains the issuing controls and supports earlier packed-conversion records. | High | Freeze each device read before its reply, reconstruct the owner and compare the resumed result with the same instruction on Intel guest RAM. Rerun the historical wire-format check. |
+
+The baseline stopped before a device read for `0F 5B 07` because the
+metadata decoder did not cover the instruction. The portable MMIO suite
+passed 230 tests, including the historical packed-conversion wire-format
+check. The ISA oracle passed 102 tests and the pinned workflow suite
+passed 16. The new
+`packed-i32-to-fp` hosted Intel profile compares 73 device observations
+with the same operations on guest RAM, including 36 reconstructed owners.
+EVEX and physical Intel macOS qualification remain open.

@@ -356,9 +356,11 @@ pub(super) fn decode_0f(
                 (0x10 | 0x11, false, Some(0xf2)) => (op == 0x10, 8, true),
                 (0x5a, false, None) => (true, 8, true),
                 (0x5a, true, None) => (true, 16, true),
-                (0x5b | 0xe6, true, None)
+                (0x5b, _, None)
+                | (0xe6, true, None)
                 | (0x5b, false, Some(0xf3))
                 | (0xe6, false, Some(0xf2)) => (true, 16, true),
+                (0xe6, false, Some(0xf3)) => (true, 8, true),
                 (0x6e | 0x7e, true, None) => (op == 0x6e, if ctx.rex_w() { 8 } else { 4 }, false),
                 (0x7e, false, Some(0xf3)) => (true, 8, true),
                 (0xd6, true, None) => (false, 8, true),
@@ -420,7 +422,9 @@ pub(super) fn decode_0f(
                 (0x5a, 8, false) => "cvtps2pd",
                 (0x5a, 16, true) => "cvtpd2ps",
                 (0x5b, 16, true) => "cvtps2dq",
+                (0x5b, 16, false) if ctx.rep_prefix.is_none() => "cvtdq2ps",
                 (0x5b, 16, false) => "cvttps2dq",
+                (0xe6, 8, false) => "cvtdq2pd",
                 (0xe6, 16, false) => "cvtpd2dq",
                 (0xe6, 16, true) => "cvttpd2dq",
                 (0xe7, 16, true) => "movntdq",

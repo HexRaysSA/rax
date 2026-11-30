@@ -29,15 +29,34 @@ enum Format {
     NarrowLegacy,
     NarrowVex128,
     NarrowVex256,
+    I32ToSingleLegacy,
+    I32ToSingleVex128,
+    I32ToSingleVex256,
+    I32ToDoubleLegacy,
+    I32ToDoubleVex128,
+    I32ToDoubleVex256,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Conversion {
+    ToI32,
+    Precision { widen: bool },
+    FromI32 { double: bool },
 }
 
 impl Format {
     fn encoding(self) -> Encoding {
         match self {
-            Self::SingleLegacy | Self::DoubleLegacy | Self::WidenLegacy | Self::NarrowLegacy => {
-                Encoding::Legacy
-            }
-            Self::SingleVex256 | Self::WidenVex256 => Encoding::Vex256,
+            Self::SingleLegacy
+            | Self::DoubleLegacy
+            | Self::WidenLegacy
+            | Self::NarrowLegacy
+            | Self::I32ToSingleLegacy
+            | Self::I32ToDoubleLegacy => Encoding::Legacy,
+            Self::SingleVex256
+            | Self::WidenVex256
+            | Self::I32ToSingleVex256
+            | Self::I32ToDoubleVex256 => Encoding::Vex256,
             _ => Encoding::Vex128,
         }
     }
@@ -49,23 +68,45 @@ impl Format {
             | Self::SingleVex256
             | Self::WidenLegacy
             | Self::WidenVex128
-            | Self::WidenVex256 => 4,
+            | Self::WidenVex256
+            | Self::I32ToSingleLegacy
+            | Self::I32ToSingleVex128
+            | Self::I32ToSingleVex256
+            | Self::I32ToDoubleLegacy
+            | Self::I32ToDoubleVex128
+            | Self::I32ToDoubleVex256 => 4,
             _ => 8,
         }
     }
 
-    fn precision(self) -> Option<bool> {
+    fn conversion(self) -> Conversion {
         match self {
-            Self::WidenLegacy | Self::WidenVex128 | Self::WidenVex256 => Some(true),
-            Self::NarrowLegacy | Self::NarrowVex128 | Self::NarrowVex256 => Some(false),
-            _ => None,
+            Self::WidenLegacy | Self::WidenVex128 | Self::WidenVex256 => {
+                Conversion::Precision { widen: true }
+            }
+            Self::NarrowLegacy | Self::NarrowVex128 | Self::NarrowVex256 => {
+                Conversion::Precision { widen: false }
+            }
+            Self::I32ToSingleLegacy | Self::I32ToSingleVex128 | Self::I32ToSingleVex256 => {
+                Conversion::FromI32 { double: false }
+            }
+            Self::I32ToDoubleLegacy | Self::I32ToDoubleVex128 | Self::I32ToDoubleVex256 => {
+                Conversion::FromI32 { double: true }
+            }
+            _ => Conversion::ToI32,
         }
     }
 
     fn memory_size(self) -> u8 {
         match self {
-            Self::WidenLegacy | Self::WidenVex128 => 8,
-            Self::SingleVex256 | Self::DoubleVex256 | Self::NarrowVex256 => 32,
+            Self::WidenLegacy
+            | Self::WidenVex128
+            | Self::I32ToDoubleLegacy
+            | Self::I32ToDoubleVex128 => 8,
+            Self::SingleVex256
+            | Self::DoubleVex256
+            | Self::NarrowVex256
+            | Self::I32ToSingleVex256 => 32,
             _ => 16,
         }
     }
@@ -104,14 +145,14 @@ pub(crate) struct Input {
 impl Input {
     pub(super) fn validate(&self) -> Result<(), String> {
         let format = self.target.format;
-        let min_len = if matches!(format, Format::WidenLegacy) {
+        let min_len = if matches!(format, Format::WidenLegacy | Format::I32ToSingleLegacy) {
             3
         } else {
             4
         };
         if !self.target.valid(64)
             || !(min_len..=15).contains(&self.length)
-            || (format.precision().is_some() && self.target.truncate)
+            || (format.conversion() != Conversion::ToI32 && self.target.truncate)
             || self.mxcsr & !0xffff != 0
         {
             return Err("invalid packed conversion MMIO input descriptor".into());
@@ -139,25 +180,23 @@ impl Input {
         if data.len() != usize::from(self.target.memory_size()) {
             return Err("packed conversion MMIO reply has the wrong width".into());
         }
-        let (value, mut status) = if let Some(widen) = self.target.format.precision() {
-            let mut value = [0; 32];
-            let mut status = 0;
-            let output_width = if widen { 8 } else { 4 };
-            for (source, dest) in data
-                .chunks_exact(self.target.format.lane_size())
-                .zip(value.chunks_exact_mut(output_width))
-            {
-                let (bits, flags) = SmirInterpreter::x86_fp32_fp64_conversion(
-                    read_element(source),
-                    widen,
-                    self.mxcsr,
-                );
-                dest.copy_from_slice(&bits.to_le_bytes()[..output_width]);
-                status |= flags;
+        let (value, mut status) = match self.target.format.conversion() {
+            Conversion::ToI32 => self.convert_i32(data),
+            Conversion::Precision { widen } => self.convert_fp(data, widen, |bits| {
+                SmirInterpreter::x86_fp32_fp64_conversion(bits, widen, self.mxcsr)
+            }),
+            Conversion::FromI32 { double } => {
+                self.convert_fp(data, double, |bits| {
+                    // Binary64 exactly represents every signed dword. Rounding
+                    // from that exact value to binary32 uses the issuing MXCSR.
+                    let exact = f64::from(bits as i32).to_bits();
+                    if double {
+                        (exact, 0)
+                    } else {
+                        SmirInterpreter::x86_fp32_fp64_conversion(exact, false, self.mxcsr)
+                    }
+                })
             }
-            (value, status)
-        } else {
-            self.convert_i32(data)
         };
         // An unmasked pre-computation exception stops the post-computation stage.
         let pre = status & (INVALID | DENORMAL);
@@ -165,6 +204,26 @@ impl Input {
             status = pre;
         }
         Ok((value, status))
+    }
+
+    fn convert_fp(
+        &self,
+        data: &[u8],
+        double: bool,
+        lane: impl Fn(u64) -> (u64, u32),
+    ) -> ([u8; 32], u32) {
+        let mut value = [0; 32];
+        let mut status = 0;
+        let output_width = if double { 8 } else { 4 };
+        for (source, dest) in data
+            .chunks_exact(self.target.format.lane_size())
+            .zip(value.chunks_exact_mut(output_width))
+        {
+            let (bits, flags) = lane(read_element(source));
+            dest.copy_from_slice(&bits.to_le_bytes()[..output_width]);
+            status |= flags;
+        }
+        (value, status)
     }
 
     fn convert_i32(&self, data: &[u8]) -> ([u8; 32], u32) {
@@ -290,6 +349,10 @@ pub(super) fn prepare<M: PhysicalMemory>(
         "vcvtps2pd" => (&[WidenVex128, WidenVex256], false),
         "cvtpd2ps" => (&[NarrowLegacy], false),
         "vcvtpd2ps" => (&[NarrowVex128, NarrowVex256], false),
+        "cvtdq2ps" => (&[I32ToSingleLegacy], false),
+        "vcvtdq2ps" => (&[I32ToSingleVex128, I32ToSingleVex256], false),
+        "cvtdq2pd" => (&[I32ToDoubleLegacy], false),
+        "vcvtdq2pd" => (&[I32ToDoubleVex128, I32ToDoubleVex256], false),
         _ => return Ok(None),
     };
     let [destination, source] = instruction.operands.as_slice() else {

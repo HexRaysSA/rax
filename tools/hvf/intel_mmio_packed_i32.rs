@@ -161,18 +161,114 @@ fn record(
 pub(super) fn run_profile() -> bool {
     let mut args = std::env::args_os().skip(1);
     let argument = args.next();
-    let Some(profile @ ("--packed-i32" | "--packed-double-i32" | "--packed-precision")) =
-        argument.as_ref().and_then(|arg| arg.to_str())
+    let Some(
+        profile @ ("--packed-i32"
+        | "--packed-double-i32"
+        | "--packed-precision"
+        | "--packed-i32-to-fp"),
+    ) = argument.as_ref().and_then(|arg| arg.to_str())
     else {
         return false;
     };
     let output = std::path::PathBuf::from(args.next().expect("observations path"));
-    if profile == "--packed-precision" {
-        run_precision(&output);
-    } else {
-        run(&output, profile == "--packed-double-i32");
+    match profile {
+        "--packed-precision" => run_precision(&output),
+        "--packed-i32-to-fp" => run_i32_to_fp(&output),
+        _ => run(&output, profile == "--packed-double-i32"),
     }
     true
+}
+
+fn run_i32_to_fp(output: &Path) {
+    const DEFAULT: u32 = 0x1f80;
+    const PM: u32 = 1 << 12;
+    const INEXACT: [i32; 8] = [16_777_217, -16_777_217, i32::MIN, i32::MAX, 3, -9, 0, -1];
+    const EXACT: [i32; 8] = [
+        0,
+        i32::MIN,
+        1 << 24,
+        -(1 << 24),
+        17,
+        -3,
+        1 << 30,
+        -(1 << 30),
+    ];
+    let single: [(&str, u8, u64, &[u8]); 3] = [
+        ("legacy-single", 16, 0, &[0x0f, 0x5b, 0x07]),
+        ("vex128-single", 16, 3, &[0xc5, 0xf8, 0x5b, 0x07]),
+        ("vex256-single", 32, 3, &[0xc5, 0xfc, 0x5b, 0x07]),
+    ];
+    let double: [(&str, u8, u64, &[u8]); 3] = [
+        ("legacy-double", 8, 3, &[0xf3, 0x0f, 0xe6, 0x07]),
+        ("vex128-double", 8, 3, &[0xc5, 0xfa, 0xe6, 0x07]),
+        ("vex256-double", 16, 3, &[0xc5, 0xfe, 0xe6, 0x07]),
+    ];
+    let single_cases = [
+        (INEXACT, DEFAULT | 4, 0),
+        (INEXACT, DEFAULT | (1 << 13), 0),
+        (INEXACT, DEFAULT | (2 << 13), 0),
+        (INEXACT, DEFAULT | (3 << 13) | (1 << 15) | (1 << 6), 0),
+        (EXACT, DEFAULT & !PM, 0),
+        (INEXACT, DEFAULT & !PM, 19),
+        (INEXACT, DEFAULT & !PM, 6),
+        ([0, 1, -1, i32::MIN, 16_777_217, 0, 0, 0], DEFAULT, 0),
+    ];
+    let double_cases = std::array::from_fn::<_, 4, _>(|round| {
+        (INEXACT, (DEFAULT & !PM) | (round as u32) << 13, 0)
+    });
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(output)
+        .unwrap();
+    let mut case = 0;
+    for (forms, cases) in [(single, single_cases.as_slice()), (double, &double_cases)] {
+        for (form, size, offset, code) in forms {
+            for &(lanes, controls, fault) in cases {
+                let data = lanes.map(i32::to_le_bytes).concat();
+                let profile = Profile { controls, fault };
+                let ram = observe(code, &data, size, offset, profile, false, false);
+                for cold in [false, true] {
+                    let device = observe(code, &data, size, offset, profile, true, cold);
+                    assert_eq!(
+                        device, ram,
+                        "{form} {controls:#06x} {fault} {cold} {lanes:?}"
+                    );
+                    record(
+                        &mut file,
+                        case,
+                        ("packed-i32-to-fp", form),
+                        false,
+                        profile,
+                        cold,
+                        &device,
+                    );
+                    case += 1;
+                }
+            }
+        }
+    }
+    let (form, size, _, code) = single[0];
+    let data = INEXACT.map(i32::to_le_bytes).concat();
+    let profile = Profile {
+        controls: DEFAULT,
+        fault: 13,
+    };
+    let ram = observe(code, &data, size, 3, profile, false, false);
+    let device = observe(code, &data, size, 3, profile, true, false);
+    assert_eq!(device, ram);
+    record(
+        &mut file,
+        case,
+        ("packed-i32-to-fp", form),
+        false,
+        profile,
+        false,
+        &device,
+    );
+    case += 1;
+    assert_eq!(case, 73);
+    println!("{{\"cases\":{case},\"failed\":0,\"guest_execution_performed\":true}}");
 }
 
 fn run(output: &Path, double: bool) {

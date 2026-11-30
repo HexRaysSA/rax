@@ -83,6 +83,7 @@ on:
           - packed-i32
           - packed-double-i32
           - packed-precision
+          - packed-i32-to-fp
           - x87-control
           - entry-irq
           - irq-window

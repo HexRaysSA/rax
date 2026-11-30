@@ -52,6 +52,49 @@ const NARROWING: &[(Encoding, u8, &[u8])] = &[
     (Encoding::Vex128, 32, &[0xc5, 0xfd, 0x5a, 0x07]),
 ];
 
+const I32_TO_SINGLE: &[(Encoding, u8, &[u8])] = &[
+    (Encoding::Legacy, 16, &[0x0f, 0x5b, 0x07]),
+    (Encoding::Vex128, 16, &[0xc5, 0xf8, 0x5b, 0x07]),
+    (Encoding::Vex256, 32, &[0xc5, 0xfc, 0x5b, 0x07]),
+];
+
+const I32_TO_DOUBLE: &[(Encoding, u8, &[u8])] = &[
+    (Encoding::Legacy, 8, &[0xf3, 0x0f, 0xe6, 0x07]),
+    (Encoding::Vex128, 8, &[0xc5, 0xfa, 0xe6, 0x07]),
+    (Encoding::Vex256, 16, &[0xc5, 0xfe, 0xe6, 0x07]),
+];
+
+#[test]
+fn packed_i32_to_fp_plans_exact_device_operand_widths() {
+    let extended = [
+        (Encoding::Legacy, 16, &[0x44, 0x0f, 0x5b, 0x3f][..]), // XMM15.
+        (Encoding::Vex256, 16, &[0xc4, 0x61, 0xfe, 0xe6, 0x3f][..]), // YMM15, WIG.
+    ];
+    for &(encoding, size, code) in I32_TO_SINGLE.iter().chain(I32_TO_DOUBLE).chain(&extended) {
+        let (mut context, mut ram, mut exit) = fixture(code);
+        let unaligned = encoding != Encoding::Legacy || size == 8;
+        let offset = u64::from(unaligned);
+        context.registers[7] += offset;
+        exit.linear += offset;
+        exit.physical += offset;
+        let plan = prepare(&context, &mut ram, exit)
+            .unwrap_or_else(|error| panic!("{code:02x?}: {error}"));
+        assert_eq!(plan.action.data_access(), (size, false));
+        assert_eq!(plan.length, code.len() as u64);
+        assert_eq!((plan.linear, plan.physical), (exit.linear, exit.physical));
+        if !unaligned {
+            context.registers[7] += 1;
+            exit.linear += 1;
+            exit.physical += 1;
+            assert!(
+                prepare(&context, &mut ram, exit)
+                    .unwrap_err()
+                    .contains("misaligned")
+            );
+        }
+    }
+}
+
 #[test]
 fn planner_reads_the_packed_memory_operand() {
     for (bytes, size, offset) in [
@@ -132,7 +175,7 @@ fn precision_conversion_rejects_reserved_or_non_mmio_encodings() {
 fn planner_rejects_wrong_access_forms() {
     for bytes in [
         &[0x66, 0x0f, 0x5b, 0xc7][..],         // Register source.
-        &[0x0f, 0x5b, 0x07],                   // CVTDQ2PS belongs to a different profile.
+        &[0x0f, 0x5b, 0xc7],                   // CVTDQ2PS with a register source.
         &[0xf2, 0x0f, 0x5b, 0x07],             // Unallocated prefix.
         &[0xf0, 0x66, 0x0f, 0x5b, 0x07],       // LOCK.
         &[0xc5, 0xf1, 0x5b, 0x07],             // Reserved VEX.vvvv.
@@ -140,7 +183,10 @@ fn planner_rejects_wrong_access_forms() {
         &[0x62, 0xf1, 0x7d, 0x08, 0x5b, 0x07], // EVEX has a separate profile.
         &[0xc5, 0xfd, 0xe6, 0xc7],             // Register source.
         &[0xc5, 0xf7, 0xe6, 0x07],             // Reserved VEX.vvvv.
-        &[0xc5, 0xfe, 0xe6, 0x07],             // VCVTDQ2PD has different semantics.
+        &[0xc5, 0xf6, 0xe6, 0x07],             // VCVTDQ2PD with a reserved vvvv value.
+        &[0xc5, 0xf4, 0x5b, 0x07],             // VCVTDQ2PS with a reserved vvvv value.
+        &[0x62, 0xf1, 0x7c, 0x28, 0x5b, 0x07], // Unmasked EVEX VCVTDQ2PS.
+        &[0x62, 0xf1, 0x7e, 0x28, 0xe6, 0x07], // Unmasked EVEX VCVTDQ2PD.
         &[0x62, 0xf1, 0xff, 0x28, 0xe6, 0x07], // EVEX has a separate profile.
     ] {
         let (context, mut ram, exit) = fixture(bytes);
@@ -256,6 +302,68 @@ fn restore(input: &mmio::InputState) -> mmio::InputState {
     let decoded: mmio::InputState = rax::codec::deserialize_strict(&record).unwrap();
     decoded.validate_checkpoint().unwrap();
     decoded
+}
+
+#[test]
+fn packed_i32_to_fp_resumes_with_the_issuing_rounding_and_precision_mask() {
+    let lanes = [16_777_217i32, -16_777_217, i32::MIN, i32::MAX, 3, -9, 0, -1];
+    let data = lanes.map(i32::to_le_bytes).concat();
+    const PRECISION: u32 = 1 << 5;
+    for &(encoding, size, code) in I32_TO_SINGLE.iter().chain(I32_TO_DOUBLE) {
+        let single = code[code.len() - 2] == 0x5b;
+        for round in 0..4 {
+            for (masked, osxmmexcpt) in [(true, true), (false, true), (false, false)] {
+                // DAZ, FTZ and the existing divide-by-zero status survive the read.
+                let controls = 0x8fc4 | (round << 13) | (u32::from(masked) << 12);
+                let mut state = restore(&pending(code, controls, osxmmexcpt));
+                assert_eq!(state.descriptor(), Some((size, None)));
+                let mut host = Host::default();
+                state.complete(&mut host, &data[..usize::from(size)]);
+                state.ready().unwrap();
+                let (write, csr) = host.update.unwrap();
+                assert_eq!(csr, controls | (u32::from(single) * PRECISION));
+                if single && !masked {
+                    assert!(write.is_none());
+                    assert_eq!(host.fault, Some(if osxmmexcpt { 19 } else { 6 }));
+                    assert_eq!(host.retired, None);
+                    assert_eq!(host.breakpoint_causes, 0);
+                    continue;
+                }
+                let vector = write.unwrap();
+                let mut expected = [0; 32];
+                if single {
+                    let bits = [
+                        0x4b80_0000 | u32::from(round == 2),
+                        0xcb80_0000 | u32::from(round == 1),
+                        0xcf00_0000,
+                        if matches!(round, 0 | 2) {
+                            0x4f00_0000
+                        } else {
+                            0x4eff_ffff
+                        },
+                        3.0f32.to_bits(),
+                        (-9.0f32).to_bits(),
+                        0,
+                        (-1.0f32).to_bits(),
+                    ];
+                    expected[..usize::from(size)]
+                        .copy_from_slice(&bits.map(u32::to_le_bytes).concat()[..usize::from(size)]);
+                } else {
+                    for (lane, output) in lanes[..usize::from(size) / 4]
+                        .iter()
+                        .zip(expected.chunks_exact_mut(8))
+                    {
+                        output.copy_from_slice(&f64::from(*lane).to_bits().to_le_bytes());
+                    }
+                }
+                assert_eq!(vector.value, expected, "{code:02x?}, MXCSR={controls:04x}");
+                assert_eq!(vector.encoding, encoding);
+                assert_eq!(host.retired, Some(code.len() as u64));
+                assert_eq!(host.breakpoint_causes, DEBUG_CAUSES);
+                assert_eq!(host.fault, None);
+            }
+        }
+    }
 }
 
 #[test]

@@ -16,7 +16,7 @@ PROFILE_CASES = {"mmio": 952, "coherence": 16, "combined": 968, "vmm-startup": 9
                  "adx": 32, "bmi1": 48, "bmi1-compat": 384, "bmi2-bit-selection": 40, "bmi2-shifts": 32, "mulx": 24, "crc32": 20, "cmov": 12, "popcnt": 12, "movbe": 12,
                  "cmpxchg8b": 12, "cmpxchg16b": 16, "entry-irq": 2, "bit-scan": 36, "bit-count": 48,
                  "implicit-multiply": 32, "implicit-divide": 80, "mxcsr": 14, "f16c": 20, "x87-control": 8, "irq-window": 3, "nmi-window": 3,
-                 "packed-i32": 86, "packed-double-i32": 134, "packed-precision": 103,
+                 "packed-i32": 86, "packed-double-i32": 134, "packed-precision": 103, "packed-i32-to-fp": 73,
                  "port-debug": 446, "halted-nmi-return": 10, "level-irq": 2, "irq-vectoring": 2, "real-mode-gp": 2,
                  "long-mode-events": 4, "long-mode-event-stack": 8,
                  "movnti": 8, "nmi-baseline": 1, "legacy-xmm": 50, "nmi-hot-entry": 1, "vex-xmm": 80,
