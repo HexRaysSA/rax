@@ -36,41 +36,6 @@ impl X86_64Lowerer {
         &mut self,
         op: &crate::smir::ir::ops::SmirOp,
     ) -> Result<(), LowerError> {
-        let is_non_accumulating_madd = matches!(
-            &op.kind,
-            OpKind::VDotProduct {
-                acc: VReg::Imm(0),
-                mask: None,
-                src_elem: VecElementType::I8,
-                acc_elem: VecElementType::I16,
-                src1_unsigned: true,
-                saturate: true,
-                zeroing: false,
-                ..
-            } | OpKind::VDotProduct {
-                acc: VReg::Imm(0),
-                mask: None,
-                src_elem: VecElementType::I16,
-                acc_elem: VecElementType::I32,
-                src1_unsigned: false,
-                saturate: false,
-                zeroing: false,
-                ..
-            }
-        );
-        let is_classic_mpsadbw = matches!(
-            (&op.kind, op.x86_hint),
-            (
-                OpKind::VMpsadbw { .. },
-                Some(X86OpHint::SseOp { .. } | X86OpHint::VexOp { .. })
-            )
-        );
-        if !is_non_accumulating_madd && !is_classic_mpsadbw {
-            if let Some(result) = avx10::Avx10Lowerer::new().try_lower(&op.kind, &mut self.code) {
-                return result;
-            }
-        }
-
         let alu_hint = match op.x86_hint {
             Some(X86OpHint::AluEncoding(enc)) => Some(enc),
             _ => None,
@@ -445,6 +410,39 @@ impl X86_64Lowerer {
                     let mut emitter = X86Emitter::new(&mut self.code);
                     emitter.emit_sse_mov_rr(prefix, opcode, dst_reg, src2_reg);
                 }
+            }
+
+            OpKind::VMin {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                signed,
+            } => {
+                return self.lower_op_vmin(op, *dst, *src1, *src2, *elem, *lanes, *signed);
+            }
+
+            OpKind::VFma {
+                dst,
+                src1,
+                src2,
+                acc,
+                elem,
+                lanes,
+                negate_product,
+                negate_acc,
+            } => {
+                return self.lower_op_vfma(
+                    *dst,
+                    *src1,
+                    *src2,
+                    *acc,
+                    *elem,
+                    *lanes,
+                    *negate_product,
+                    *negate_acc,
+                );
             }
 
             OpKind::VMax {
@@ -2397,62 +2395,9 @@ impl X86_64Lowerer {
                 src,
                 elem,
                 lanes,
-                op: VecUnaryOp::Abs,
-            } if matches!(
-                elem,
-                VecElementType::I8
-                    | VecElementType::I16
-                    | VecElementType::I32
-                    | VecElementType::I64
-            ) =>
-            {
-                let width = self.vec_width_from_lanes(*elem, *lanes).ok_or_else(|| {
-                    LowerError::UnsupportedOp {
-                        op: format!("VUnary Abs {:?}x{}", elem, lanes),
-                    }
-                })?;
-                let dst_reg = self.get_dst_reg(*dst)?;
-                let src_reg = self.get_reg(*src)?;
-                if !dst_reg.is_vec() || !src_reg.is_vec() {
-                    return Err(LowerError::InvalidOperand {
-                        op: "VUnary Abs".to_string(),
-                        operand: "requires vector registers".to_string(),
-                    });
-                }
-
-                if let Some(enc) = self.vec_hint(op.x86_hint) {
-                    self.emit_vec_rr(VecEncoding { width, ..enc }, dst_reg, src_reg, 0);
-                } else if matches!(op.x86_hint, Some(X86OpHint::SseOp { .. })) {
-                    if *elem == VecElementType::I64 || width != VecWidth::V128 {
-                        return Err(LowerError::UnsupportedOp {
-                            op: format!("legacy VUnary Abs {:?}x{}", elem, lanes),
-                        });
-                    }
-                    let prefix = self.sse_prefix(op.x86_hint).or(Some(0x66));
-                    let opcode = self.sse_opcode(
-                        op.x86_hint,
-                        match elem {
-                            VecElementType::I8 => 0x1C,
-                            VecElementType::I16 => 0x1D,
-                            VecElementType::I32 => 0x1E,
-                            _ => unreachable!(),
-                        },
-                    );
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_sse_op38_rr(prefix, opcode, dst_reg, src_reg);
-                } else {
-                    return Err(LowerError::UnsupportedOp {
-                        op: format!("unhinted VUnary Abs {:?}x{}", elem, lanes),
-                    });
-                }
-            }
-
-            OpKind::VUnary {
-                elem, lanes, op, ..
+                op: unary,
             } => {
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("VUnary {:?} {:?}x{} (x86)", op, elem, lanes),
-                });
+                return self.lower_op_vunary(op, *dst, *src, *elem, *lanes, *unary);
             }
 
             OpKind::VReduce {
@@ -2682,79 +2627,7 @@ impl X86_64Lowerer {
                 elem,
                 lanes,
             } => {
-                if *shift != ShiftOp::Lsl || *elem != VecElementType::I32 {
-                    return Err(LowerError::UnsupportedOp {
-                        op: format!("VShift {:?} {:?}x{}", shift, elem, lanes),
-                    });
-                }
-                let imm = match amount {
-                    SrcOperand::Imm(val) => {
-                        if *val < 0 || *val > u8::MAX as i64 {
-                            return Err(LowerError::InvalidOperand {
-                                op: "VShift".to_string(),
-                                operand: "imm out of range".to_string(),
-                            });
-                        }
-                        *val as u8
-                    }
-                    _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "VShift with non-imm".to_string(),
-                        });
-                    }
-                };
-
-                let width = self.vec_width_from_lanes(*elem, *lanes).ok_or_else(|| {
-                    LowerError::UnsupportedOp {
-                        op: format!("VShift {:?}x{}", elem, lanes),
-                    }
-                })?;
-                let dst_reg = self.get_dst_reg(*dst)?;
-                let src_reg = self.get_reg(*src)?;
-                if !dst_reg.is_vec() || !src_reg.is_vec() {
-                    return Err(LowerError::InvalidOperand {
-                        op: "VShift".to_string(),
-                        operand: "requires vector registers".to_string(),
-                    });
-                }
-
-                if let Some(enc_hint) = self.vec_hint(op.x86_hint) {
-                    let enc = self.coerce_vec_encoding(
-                        VecEncoding { width, ..enc_hint },
-                        &[dst_reg, src_reg],
-                    );
-                    self.emit_vec_shift_imm(enc, dst_reg, src_reg, imm);
-                } else if width != VecWidth::V128 || self.vec_requires_vex(&[dst_reg, src_reg]) {
-                    let kind = if self.vec_requires_evex(width, &[dst_reg, src_reg]) {
-                        VecEncodingKind::Evex
-                    } else {
-                        VecEncodingKind::Vex
-                    };
-                    let enc = VecEncoding {
-                        kind,
-                        map: X86VecMap::Map0F,
-                        pp: X86SsePrefix::OpSize,
-                        opcode: 0x72,
-                        width,
-                        w: false,
-                    };
-                    self.emit_vec_shift_imm(enc, dst_reg, src_reg, imm);
-                } else {
-                    let prefix = Some(0x66);
-                    if dst_reg != src_reg {
-                        let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_sse_mov_rr(prefix, 0x6F, dst_reg, src_reg);
-                    }
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    if let Some(prefix) = prefix {
-                        emitter.code.emit_u8(prefix);
-                    }
-                    emitter.emit_rex_for_xmm(dst_reg, dst_reg);
-                    emitter.code.emit_u8(0x0F);
-                    emitter.code.emit_u8(0x72);
-                    emitter.emit_modrm_digit(0b11, 6, dst_reg);
-                    emitter.code.emit_u8(imm);
-                }
+                return self.lower_op_vshift(op, *dst, *src, amount, *shift, *elem, *lanes);
             }
 
             OpKind::X86CheckAlignment { addr, alignment } => {

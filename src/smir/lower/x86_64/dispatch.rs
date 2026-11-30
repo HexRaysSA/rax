@@ -142,6 +142,40 @@ impl X86_64Lowerer {
         // legacy scalar lowering below. Keep this dispatch in the production
         // path so the dedicated encoder is exercised by normal JIT lowering,
         // not only by its module-local unit tests.
+        let is_non_accumulating_madd = matches!(
+            &op.kind,
+            OpKind::VDotProduct {
+                acc: VReg::Imm(0),
+                mask: None,
+                src_elem: VecElementType::I8,
+                acc_elem: VecElementType::I16,
+                src1_unsigned: true,
+                saturate: true,
+                zeroing: false,
+                ..
+            } | OpKind::VDotProduct {
+                acc: VReg::Imm(0),
+                mask: None,
+                src_elem: VecElementType::I16,
+                acc_elem: VecElementType::I32,
+                src1_unsigned: false,
+                saturate: false,
+                zeroing: false,
+                ..
+            }
+        );
+        let is_classic_mpsadbw = matches!(
+            (&op.kind, op.x86_hint),
+            (
+                OpKind::VMpsadbw { .. },
+                Some(X86OpHint::SseOp { .. } | X86OpHint::VexOp { .. })
+            )
+        );
+        if !is_non_accumulating_madd && !is_classic_mpsadbw {
+            if let Some(result) = avx10::Avx10Lowerer::new().try_lower(&op.kind, &mut self.code) {
+                return result;
+            }
+        }
         self.lower_op_data_movement(op)
     }
 }

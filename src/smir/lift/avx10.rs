@@ -285,13 +285,16 @@ impl Avx10Lifter {
             (2, 0x72, false) => Some(self.lift_vcvtneps2bf16(evex, bytes, pc, ctx)), // F3.0F38.W0
             (3, 0x72, false) => Some(self.lift_vcvtne2ps2bf16(evex, bytes, pc, ctx)), // F2.0F38.W0
 
-            // AVX10.2 media acceleration (byte variants)
-            (2, 0x50, false) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, true, true, false)),
-            (2, 0x51, false) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, true, true, true)),
-            (2, 0x50, true) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, true, false, false)),
-            (2, 0x51, true) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, true, false, true)),
-            (0, 0x50, true) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, false, false, false)),
-            (0, 0x51, true) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, false, false, true)),
+            // AVX10.2 media acceleration (byte variants, all W0):
+            //   VPDPBSSD(S): EVEX.F2.0F38.W0 50/51
+            //   VPDPBSUD(S): EVEX.F3.0F38.W0 50/51
+            //   VPDPBUUD(S): EVEX.NP.0F38.W0 50/51
+            (3, 0x50, false) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, true, true, false)),
+            (3, 0x51, false) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, true, true, true)),
+            (2, 0x50, false) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, true, false, false)),
+            (2, 0x51, false) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, true, false, true)),
+            (0, 0x50, false) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, false, false, false)),
+            (0, 0x51, false) => Some(self.lift_vpdpbssd(evex, bytes, pc, ctx, false, false, true)),
 
             // AVX10.2 media acceleration (word variants)
             (2, 0xD2, false) => Some(self.lift_vpdpwext(evex, bytes, pc, ctx, true, false, false)),
@@ -318,10 +321,14 @@ impl Avx10Lifter {
             // VMPSADBW
             (2, 0x42, false) => Some(self.lift_vmpsadbw(evex, bytes, pc, ctx)),
 
-            // VMINMAX
-            (0, 0x52, false) => Some(self.lift_vminmax(evex, bytes, pc, ctx, VecElementType::F32)),
+            // VMINMAX (EVEX.NP/66.0F3A.W0/W1 52/53)
+            (0, 0x52, false) => Some(self.lift_vminmax(evex, bytes, pc, ctx, VecElementType::F16)),
+            (1, 0x52, false) => Some(self.lift_vminmax(evex, bytes, pc, ctx, VecElementType::F32)),
             (1, 0x52, true) => Some(self.lift_vminmax(evex, bytes, pc, ctx, VecElementType::F64)),
             (0, 0x53, false) => {
+                Some(self.lift_vminmax_scalar(evex, bytes, pc, ctx, VecElementType::F16))
+            }
+            (1, 0x53, false) => {
                 Some(self.lift_vminmax_scalar(evex, bytes, pc, ctx, VecElementType::F32))
             }
             (1, 0x53, true) => {
@@ -342,10 +349,15 @@ impl Avx10Lifter {
         ctx: &mut LiftContext,
     ) -> Option<Result<LiftResult, LiftError>> {
         match (evex.pp, opcode, evex.w) {
+            (0, 0x51, false) => {
+                Some(self.lift_vfp16_arith(evex, bytes, pc, ctx, Avx10FP16Op::Sqrt))
+            }
             (0, 0x58, false) => Some(self.lift_vfp16_arith(evex, bytes, pc, ctx, Avx10FP16Op::Add)),
             (0, 0x59, false) => Some(self.lift_vfp16_arith(evex, bytes, pc, ctx, Avx10FP16Op::Mul)),
             (0, 0x5C, false) => Some(self.lift_vfp16_arith(evex, bytes, pc, ctx, Avx10FP16Op::Sub)),
+            (0, 0x5D, false) => Some(self.lift_vfp16_arith(evex, bytes, pc, ctx, Avx10FP16Op::Min)),
             (0, 0x5E, false) => Some(self.lift_vfp16_arith(evex, bytes, pc, ctx, Avx10FP16Op::Div)),
+            (0, 0x5F, false) => Some(self.lift_vfp16_arith(evex, bytes, pc, ctx, Avx10FP16Op::Max)),
             (pp @ (0 | 1 | 3), 0x68, false) => Some(self.lift_vcvt_fp_to_i8_sat(
                 evex,
                 bytes,
@@ -687,8 +699,10 @@ impl Avx10Lifter {
         let width = evex.vec_width();
 
         let dst = self.zmm(dst_reg);
-        let src1 = self.zmm(src1_reg);
-        let indices = self.zmm(src2_reg);
+        // Intel VPERMB dst, indices(vvvv), table(rm): vvvv holds the index vector
+        // and ModRM.rm holds the byte table.
+        let indices = self.zmm(src1_reg);
+        let src1 = self.zmm(src2_reg);
 
         let op = SmirOp::new(
             ctx.next_op_id(),
@@ -963,8 +977,18 @@ impl Avx10Lifter {
         };
 
         let dst = self.zmm(dst_reg);
-        let src1 = self.zmm(src1_reg);
         let src2 = self.zmm(src2_reg);
+        let src1 = if op_type == Avx10FP16Op::Sqrt {
+            if src1_reg != 0 {
+                return Err(LiftError::InvalidEncoding {
+                    addr: pc,
+                    bytes: bytes.to_vec(),
+                });
+            }
+            src2
+        } else {
+            self.zmm(src1_reg)
+        };
 
         let op = SmirOp::new(
             ctx.next_op_id(),

@@ -249,22 +249,22 @@ fn test_vpopcntq_zmm() {
 
 #[test]
 fn test_vpermb_zmm() {
-    // VPERMB zmm1, zmm2, zmm3: 62 F2 65 48 8D CB
-    let bytes = [0x62, 0xF2, 0x65, 0x48, 0x8D, 0xCB];
+    // VPERMB zmm1, zmm2, zmm3: 62 F2 6D 48 8D CB (llvm-mc verified)
+    let bytes = [0x62, 0xF2, 0x6D, 0x48, 0x8D, 0xCB];
     test_roundtrip(&bytes, "VPERMB zmm1, zmm2, zmm3");
 }
 
 #[test]
 fn test_vpermi2b_zmm() {
-    // VPERMI2B zmm1, zmm2, zmm3: 62 F2 65 48 75 CB
-    let bytes = [0x62, 0xF2, 0x65, 0x48, 0x75, 0xCB];
+    // VPERMI2B zmm1, zmm2, zmm3: 62 F2 6D 48 75 CB (llvm-mc verified)
+    let bytes = [0x62, 0xF2, 0x6D, 0x48, 0x75, 0xCB];
     test_roundtrip(&bytes, "VPERMI2B zmm1, zmm2, zmm3");
 }
 
 #[test]
 fn test_vpermt2b_zmm() {
-    // VPERMT2B zmm1, zmm2, zmm3: 62 F2 65 48 7D CB
-    let bytes = [0x62, 0xF2, 0x65, 0x48, 0x7D, 0xCB];
+    // VPERMT2B zmm1, zmm2, zmm3: 62 F2 6D 48 7D CB (llvm-mc verified)
+    let bytes = [0x62, 0xF2, 0x6D, 0x48, 0x7D, 0xCB];
     test_roundtrip(&bytes, "VPERMT2B zmm1, zmm2, zmm3");
 }
 
@@ -402,15 +402,22 @@ fn test_vcvttpd2uqqs_zmm() {
 // ============================================================================
 
 #[test]
+fn test_vminmaxph_zmm() {
+    // VMINMAXPH zmm1, zmm2, zmm3, 0x05: 62 F3 6C 48 52 CB 05 (llvm-mc verified)
+    let bytes = [0x62, 0xF3, 0x6C, 0x48, 0x52, 0xCB, 0x05];
+    test_roundtrip(&bytes, "VMINMAXPH zmm1, zmm2, zmm3, 5");
+}
+
+#[test]
 fn test_vminmaxps_zmm() {
-    // VMINMAXPS zmm1, zmm2, zmm3, 0x00: 62 F3 6C 48 52 CB 00
-    let bytes = [0x62, 0xF3, 0x6C, 0x48, 0x52, 0xCB, 0x00];
+    // VMINMAXPS zmm1, zmm2, zmm3, 0x00: 62 F3 6D 48 52 CB 00 (llvm-mc verified)
+    let bytes = [0x62, 0xF3, 0x6D, 0x48, 0x52, 0xCB, 0x00];
     test_roundtrip(&bytes, "VMINMAXPS zmm1, zmm2, zmm3, 0");
 }
 
 #[test]
 fn test_vminmaxpd_zmm() {
-    // VMINMAXPD zmm1, zmm2, zmm3, 0x01: 62 F3 ED 48 52 CB 01
+    // VMINMAXPD zmm1, zmm2, zmm3, 0x01: 62 F3 ED 48 52 CB 01 (llvm-mc verified)
     let bytes = [0x62, 0xF3, 0xED, 0x48, 0x52, 0xCB, 0x01];
     test_roundtrip(&bytes, "VMINMAXPD zmm1, zmm2, zmm3, 1");
 }
@@ -462,30 +469,30 @@ fn test_vmpsadbw_zmm() {
 
 #[test]
 fn test_vpdpbssd_zmm() {
-    // VPDPBSSD zmm1, zmm2, zmm3: 62 F2 66 48 50 CB
-    let bytes = [0x62, 0xF2, 0x66, 0x48, 0x50, 0xCB];
-    test_lift_only(&bytes, "VPDPBSSD zmm1, zmm2, zmm3", "VDotProductExt");
+    // VPDPBSSD zmm1, zmm2, zmm3: 62 F2 6F 48 50 CB (llvm-mc verified)
+    let bytes = [0x62, 0xF2, 0x6F, 0x48, 0x50, 0xCB];
+    test_roundtrip(&bytes, "VPDPBSSD zmm1, zmm2, zmm3");
 }
 
 #[test]
 fn test_vpdpbssds_zmm() {
-    // VPDPBSSDS zmm1, zmm2, zmm3: 62 F2 66 48 51 CB
-    let bytes = [0x62, 0xF2, 0x66, 0x48, 0x51, 0xCB];
-    test_lift_only(&bytes, "VPDPBSSDS zmm1, zmm2, zmm3", "VDotProductExt");
+    // VPDPBSSDS zmm1, zmm2, zmm3: 62 F2 6F 48 51 CB (llvm-mc verified)
+    let bytes = [0x62, 0xF2, 0x6F, 0x48, 0x51, 0xCB];
+    test_roundtrip(&bytes, "VPDPBSSDS zmm1, zmm2, zmm3");
 }
 
 #[test]
 fn test_vpdpbsud_zmm() {
-    // VPDPBSUD zmm1, zmm2, zmm3: 62 F2 E6 48 50 CB
-    let bytes = [0x62, 0xF2, 0xE6, 0x48, 0x50, 0xCB];
-    test_lift_only(&bytes, "VPDPBSUD zmm1, zmm2, zmm3", "VDotProductExt");
+    // VPDPBSUD zmm1, zmm2, zmm3: 62 F2 6E 48 50 CB (llvm-mc verified)
+    let bytes = [0x62, 0xF2, 0x6E, 0x48, 0x50, 0xCB];
+    test_roundtrip(&bytes, "VPDPBSUD zmm1, zmm2, zmm3");
 }
 
 #[test]
 fn test_vpdpbuud_zmm() {
-    // VPDPBUUD zmm1, zmm2, zmm3: 62 F2 EC 48 50 CB
-    let bytes = [0x62, 0xF2, 0xEC, 0x48, 0x50, 0xCB];
-    test_lift_only(&bytes, "VPDPBUUD zmm1, zmm2, zmm3", "VDotProductExt");
+    // VPDPBUUD zmm1, zmm2, zmm3: 62 F2 6C 48 50 CB (llvm-mc verified)
+    let bytes = [0x62, 0xF2, 0x6C, 0x48, 0x50, 0xCB];
+    test_roundtrip(&bytes, "VPDPBUUD zmm1, zmm2, zmm3");
 }
 
 // ============================================================================
@@ -494,23 +501,23 @@ fn test_vpdpbuud_zmm() {
 
 #[test]
 fn test_vpdpwsud_zmm() {
-    // VPDPWSUD zmm1, zmm2, zmm3: 62 F2 66 48 D2 CB
-    let bytes = [0x62, 0xF2, 0x66, 0x48, 0xD2, 0xCB];
-    test_lift_only(&bytes, "VPDPWSUD zmm1, zmm2, zmm3", "VDotProductExt");
+    // VPDPWSUD zmm1, zmm2, zmm3: 62 F2 6E 48 D2 CB (llvm-mc verified)
+    let bytes = [0x62, 0xF2, 0x6E, 0x48, 0xD2, 0xCB];
+    test_roundtrip(&bytes, "VPDPWSUD zmm1, zmm2, zmm3");
 }
 
 #[test]
 fn test_vpdpwusd_zmm() {
-    // VPDPWUSD zmm1, zmm2, zmm3: 62 F2 65 48 D2 CB
-    let bytes = [0x62, 0xF2, 0x65, 0x48, 0xD2, 0xCB];
-    test_lift_only(&bytes, "VPDPWUSD zmm1, zmm2, zmm3", "VDotProductExt");
+    // VPDPWUSD zmm1, zmm2, zmm3: 62 F2 6D 48 D2 CB (llvm-mc verified)
+    let bytes = [0x62, 0xF2, 0x6D, 0x48, 0xD2, 0xCB];
+    test_roundtrip(&bytes, "VPDPWUSD zmm1, zmm2, zmm3");
 }
 
 #[test]
 fn test_vpdpwuud_zmm() {
-    // VPDPWUUD zmm1, zmm2, zmm3: 62 F2 6C 48 D2 CB
+    // VPDPWUUD zmm1, zmm2, zmm3: 62 F2 6C 48 D2 CB (llvm-mc verified)
     let bytes = [0x62, 0xF2, 0x6C, 0x48, 0xD2, 0xCB];
-    test_lift_only(&bytes, "VPDPWUUD zmm1, zmm2, zmm3", "VDotProductExt");
+    test_roundtrip(&bytes, "VPDPWUUD zmm1, zmm2, zmm3");
 }
 
 // ============================================================================

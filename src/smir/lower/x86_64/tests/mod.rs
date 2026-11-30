@@ -143,6 +143,8 @@ mod vector_compare;
 #[cfg(all(test, feature = "smir-jit"))]
 mod vector_maskmov;
 #[cfg(test)]
+mod vector_tier1;
+#[cfg(test)]
 mod waitpkg;
 #[cfg(test)]
 mod write_control;

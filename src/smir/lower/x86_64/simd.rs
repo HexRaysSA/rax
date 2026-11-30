@@ -1099,6 +1099,17 @@ impl X86_64Lowerer {
         src: PhysReg,
         imm: u8,
     ) {
+        self.emit_vec_shift_imm_digit(encoding, dst, src, 6, imm);
+    }
+
+    pub(crate) fn emit_vec_shift_imm_digit(
+        &mut self,
+        encoding: VecEncoding,
+        dst: PhysReg,
+        src: PhysReg,
+        digit: u8,
+        imm: u8,
+    ) {
         let encoding = self.coerce_vec_encoding(encoding, &[dst, src]);
         let b = src.vec_ext();
         let b2 = src.vec_ext2();
@@ -1134,7 +1145,7 @@ impl X86_64Lowerer {
             }
         }
         emitter.code.emit_u8(encoding.opcode);
-        emitter.emit_modrm_digit(0b11, 6, src);
+        emitter.emit_modrm_digit(0b11, digit, src);
         emitter.code.emit_u8(imm);
     }
 }

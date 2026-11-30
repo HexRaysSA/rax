@@ -9,5 +9,6 @@ mod integer_arithmetic;
 mod memory;
 mod misc;
 mod shifts;
+mod vector;
 mod x87;
 pub(crate) use x87::x86_x87_state_shape_valid;
