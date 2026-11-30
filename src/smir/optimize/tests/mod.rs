@@ -4,6 +4,8 @@ use super::*;
 
 // ---- split test submodules ----
 #[cfg(test)]
+mod conditional_liveness;
+#[cfg(test)]
 mod constant;
 #[cfg(test)]
 mod dead_code;

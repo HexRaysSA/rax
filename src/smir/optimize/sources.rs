@@ -151,14 +151,19 @@ impl OpKind {
             | OpKind::Dec { src, .. }
             | OpKind::Not { src, .. }
             | OpKind::Cwd { src, .. }
-            | OpKind::Bsf { src, .. }
-            | OpKind::Bsr { src, .. }
             | OpKind::Clz { src, .. }
             | OpKind::Ctz { src, .. }
             | OpKind::Popcnt { src, .. }
             | OpKind::X86Count { src, .. }
             | OpKind::Bswap { src, .. }
             | OpKind::Rbit { src, .. } => {
+                result.push(*src);
+            }
+
+            // BSF/BSR leave `dst` unchanged when `src == 0` on x86-64 hardware
+            // and the direct interpreter, so `dst` is also a source.
+            OpKind::Bsf { dst, src, .. } | OpKind::Bsr { dst, src, .. } => {
+                result.push(*dst);
                 result.push(*src);
             }
 
@@ -239,7 +244,10 @@ impl OpKind {
                 }
             }
 
-            OpKind::CMove { src, .. } => {
+            // Conditional move preserves `dst` when the condition is false, so
+            // both `dst` and `src` are read.
+            OpKind::CMove { dst, src, .. } => {
+                result.push(*dst);
                 result.push(*src);
             }
 

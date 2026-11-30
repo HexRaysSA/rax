@@ -42,10 +42,7 @@ pub(super) fn op_out_width(kind: &OpKind) -> Option<OpWidth> {
         | OpKind::DivU { width, .. }
         | OpKind::DivS { width, .. }
         | OpKind::Mov { width, .. }
-        | OpKind::CMove { width, .. }
         | OpKind::Cwd { width, .. }
-        | OpKind::Bsf { width, .. }
-        | OpKind::Bsr { width, .. }
         | OpKind::Clz { width, .. }
         | OpKind::Ctz { width, .. }
         | OpKind::Popcnt { width, .. }
@@ -88,6 +85,16 @@ pub(super) fn op_fully_defines(kind: &OpKind) -> bool {
     let dests = kind.dests();
     if dests.is_empty() {
         return true;
+    }
+    // Conditional or input-dependent writes may preserve their prior
+    // destination value (CMOVcc when the condition is false; BSF/BSR when the
+    // source is zero on x86-64 hardware and the direct interpreter). Never
+    // treat them as killing an earlier definition of `dst`.
+    if matches!(
+        kind,
+        OpKind::CMove { .. } | OpKind::Bsf { .. } | OpKind::Bsr { .. }
+    ) {
+        return false;
     }
     // SSA virtual temporaries are defined in full by their (single) writer.
     if dests.iter().all(|d| matches!(d, VReg::Virtual(_))) {
