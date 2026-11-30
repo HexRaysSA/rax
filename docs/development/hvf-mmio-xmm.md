@@ -2836,10 +2836,15 @@ cautions that VEX.L=1 can behave differently across processor generations.
 | Restored input uses the issuing precision and generates the same exception as native RAM. | High | Restore at a pending read. Vary rounding, NaN and denormal handling, exception masks and `CR4.OSXMMEXCPT`. Check destination, MXCSR, debug publication, and retirement or fault RIP. |
 | Historical MMIO checkpoint payloads remain readable. | Medium | Rerun the historical packed conversion wire-format check in the portable suite. Compare native saved frontiers before and after reconstructing the owner. |
 
-The baseline rejected `F3 0F 2A 07` before requesting device bytes. The
-`scalar-vector-convert` hosted profile compares 212 device observations with
-Intel guest RAM, including 106 reconstructed CPU owners. EVEX and bare-metal
-Intel macOS qualification remain open.
+The baseline rejected `F3 0F 2A 07` before requesting device bytes.
+[Hosted Intel macOS run 46331221234](https://github.com/HexRaysSA/rax/actions/runs/46331221234)
+matched guest RAM for all 212 device observations at `2bdf4f78212ea`,
+including 106 reconstructed CPU owners, 36 `#XM` and 16 `#UD` outcomes.
+Independent arithmetic and state checks matched every observation. The signed
+executable, prepared inputs and both archive digests matched the dispatched
+revision. The observation stream SHA-256 is
+`cb74c6aad314f5c46b72f1d42dcfb7dc2ebdc969f1d501ab93df451f22847445`. The runner was virtualized. EVEX and bare-metal Intel macOS
+qualification remain open.
 
 ### Scalar conversions to a general-purpose register
 
