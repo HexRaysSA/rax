@@ -101,11 +101,76 @@ fn private_packet_pairs_preserve_records_on_each_guest_abi() {
             assert_eq!(&bytes, b"fir");
             assert_eq!(h.ok(Sysno::Recvfrom, &[4, 0, 0, 0x20, 0, 0]), 4);
             assert_eq!(h.err(Sysno::Read, &[4, output, 1]), EAGAIN);
-            assert_eq!(h.err(Sysno::Bind, &[3, sv, 2]), EPERM);
             if kind == 2 {
-                assert_eq!(h.err(Sysno::Sendto, &[3, input, 5, 0, sv, 2]), EPERM);
+                assert_eq!(h.err(Sysno::Bind, &[3, sv, 2]), EINVAL);
+                assert_eq!(h.err(Sysno::Sendto, &[3, input, 5, 0, sv, 2]), EINVAL);
+            } else {
+                assert_eq!(h.err(Sysno::Bind, &[3, sv, 2]), EPERM);
             }
         }
+    });
+}
+
+#[test]
+fn abstract_datagrams_preserve_binary_names_and_queue_pressure() {
+    each_abi(|abi| {
+        let mut h = Harness::embedded(abi);
+        let address = h.scratch;
+        let output = address + 0x80;
+        let size = output + 0x80;
+        let name = b"\x01\0\0name\0tail";
+        h.proc.state.space.write_raw(address, name).unwrap();
+        let receiver = h.ok(Sysno::Socket, &[1, 2 | 0x8_0000, 0]);
+        let sender = h.ok(Sysno::Socket, &[1, 2 | 0x800, 0]);
+        assert_eq!(h.ok(Sysno::Fcntl, &[receiver, 1]), 1);
+        let bind = [receiver, address, name.len() as u64];
+        h.ok(Sysno::Bind, &bind);
+        assert_eq!(h.err(Sysno::Bind, &bind), EINVAL);
+        assert_eq!(
+            h.err(Sysno::Bind, &[sender, address, name.len() as u64]),
+            EADDRINUSE
+        );
+        h.ok(Sysno::Bind, &[sender, address, 7]);
+        assert_eq!(h.err(Sysno::Write, &[sender, address, 1]), ENOTCONN);
+        h.ok(Sysno::Connect, &[sender, address, name.len() as u64]);
+        for _ in 0..11 {
+            assert_eq!(h.ok(Sysno::Write, &[sender, address, 1]), 1);
+        }
+        assert_eq!(h.err(Sysno::Write, &[sender, address, 1]), EAGAIN);
+        h.proc
+            .state
+            .space
+            .write_raw(size, &2u32.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            h.ok(
+                Sysno::Recvfrom,
+                &[receiver, output + 32, 1, 0, output, size]
+            ),
+            1
+        );
+        let mut short_name = [0; 2];
+        h.proc.state.space.read(output, &mut short_name).unwrap();
+        assert_eq!(&short_name, &name[..2]);
+        let mut length = [0; 4];
+        h.proc.state.space.read(size, &mut length).unwrap();
+        assert_eq!(u32::from_le_bytes(length), 7);
+        assert_eq!(h.ok(Sysno::Write, &[sender, address, 1]), 1);
+
+        h.ok(Sysno::Close, &[receiver]);
+        let replacement = h.ok(Sysno::Socket, &[1, 2 | 0x800, 0]);
+        h.ok(Sysno::Bind, &[replacement, address, name.len() as u64]);
+        assert_eq!(h.err(Sysno::Write, &[sender, address, 1]), ECONNREFUSED);
+        assert_eq!(h.err(Sysno::Write, &[sender, address, 1]), ENOTCONN);
+        assert_eq!(h.err(Sysno::Read, &[replacement, output, 1]), EAGAIN);
+        assert_eq!(
+            h.ok(
+                Sysno::Sendto,
+                &[sender, address, 1, 0, address, name.len() as u64]
+            ),
+            1
+        );
+        assert_eq!(h.ok(Sysno::Read, &[replacement, output, 1]), 1);
     });
 }
 

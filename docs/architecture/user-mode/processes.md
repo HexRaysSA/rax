@@ -168,8 +168,16 @@ Stream reads stop on the first descriptor-bearing message. Packet sockets can
 transfer descriptors in an empty record. The guest releases references held
 by unreachable cycles of sockets.
 
-Addressed socket creation and other ancillary message types are outside this
-closed socket interface.
+Closed Linux guests can create Unix datagram sockets and bind binary names
+in their family's abstract namespace. `connect` selects a default peer.
+`sendto` and `sendmsg` can name a destination, and `recvfrom` and `recvmsg`
+return the sender's address and full address length. A connected datagram
+writer observes receiver queue pressure through `poll` and `epoll`. Closing
+the bound socket releases its name. Existing connections cannot send to a
+later socket that binds that name.
+
+Pathname sockets, addressed streams and sequenced-packet listeners, and other
+ancillary message types remain outside this closed socket interface.
 
 ## Restartable sequences
 

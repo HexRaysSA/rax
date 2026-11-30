@@ -1,15 +1,17 @@
-//! The endpoints of a closed guest's unnamed Unix socket pair.
+//! Unix sockets in a closed guest family.
 
-use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Mutex, Weak};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use super::super::super::socket_control::Credentials;
 use super::super::super::syscall::ready::{Polled, ev};
 use super::{
-    EADDRINUSE, EAGAIN, ECONNREFUSED, ECONNRESET, EMSGSIZE, ENFILE, ENOTCONN, EPIPE, Errno,
-    FileObject, FileType, O_RDWR, OpenFile, Rights, pipe,
+    EADDRINUSE, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, EMSGSIZE, ENFILE, ENOTCONN, EPERM, EPIPE,
+    Errno, FileObject, FileType, O_RDWR, OpenFile, Rights, pipe,
     rights::{Registry, Ticket},
 };
+
+mod datagram;
 
 const PAGE: usize = 4096;
 // Space for the power-of-two allocations of a stream's bytes and identity
@@ -27,7 +29,7 @@ const READ: u8 = 1;
 const WRITE: u8 = 2;
 const BOTH: u8 = READ | WRITE;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub(crate) enum SocketKind {
     Stream = 1,
@@ -37,17 +39,32 @@ pub(crate) enum SocketKind {
 
 pub(crate) const UNIX_FAMILY: [u8; 2] = 1u16.to_le_bytes();
 
-/// The five hexadecimal digits of an automatically bound abstract name.
-pub(crate) type LocalName = [u8; 8];
+/// The wire address, including `sa_family`. Abstract names may contain NULs.
+pub(crate) type LocalName = Arc<[u8]>;
 
 #[derive(Debug, Default)]
 pub(super) struct Names {
     next: u32,
-    used: HashSet<LocalName>,
+    sockets: HashMap<(SocketKind, LocalName), Weak<OpenFile>>,
 }
 
 impl Names {
-    fn reserve(&mut self) -> Result<LocalName, Errno> {
+    fn bind(
+        &mut self,
+        kind: SocketKind,
+        name: LocalName,
+        file: Weak<OpenFile>,
+    ) -> Result<(), Errno> {
+        match self.sockets.entry((kind, name)) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(file);
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Occupied(_) => Err(Errno(EADDRINUSE)),
+        }
+    }
+
+    fn reserve(&mut self, kind: SocketKind, file: &Weak<OpenFile>) -> Result<LocalName, Errno> {
         const COUNT: u32 = 1 << 20;
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for _ in 0..COUNT {
@@ -58,15 +75,16 @@ impl Names {
             for (digit, byte) in name[3..].iter_mut().rev().enumerate() {
                 *byte = HEX[((number >> (4 * digit)) & 0xf) as usize];
             }
-            if self.used.insert(name) {
+            let name: LocalName = Arc::from(name);
+            if self.bind(kind, name.clone(), file.clone()).is_ok() {
                 return Ok(name);
             }
         }
         Err(Errno(EADDRINUSE))
     }
 
-    fn release(&mut self, name: LocalName) {
-        self.used.remove(&name);
+    fn release(&mut self, kind: SocketKind, name: LocalName) {
+        self.sockets.remove(&(kind, name));
     }
 }
 
@@ -138,6 +156,7 @@ struct Packet {
     bytes: Vec<u8>,
     credentials: Option<Credentials>,
     rights: Option<Ticket>,
+    sender_name: Arc<OnceLock<LocalName>>,
 }
 
 pub(crate) struct ReceivedPacket {
@@ -195,10 +214,10 @@ impl Packets {
 struct End {
     incoming: Stream,
     passcred: bool,
-    name: Option<LocalName>,
+    name: Arc<OnceLock<LocalName>>,
     packets: Packets,
-    closed: bool,
-    disconnected: bool,
+    datagram_peer: Option<datagram::Peer>,
+    datagram_writers: HashMap<u64, Weak<OpenFile>>,
     shut: u8,
     reset: bool,
     file: Weak<OpenFile>,
@@ -225,16 +244,12 @@ struct Pair {
     rights: Weak<Registry>,
     kind: SocketKind,
     slots: usize,
+    paired: bool,
 }
 
 impl Drop for Pair {
     fn drop(&mut self) {
-        let state = self.state.get_mut().unwrap();
-        let mut names = self.pool.socket_names.lock().unwrap();
-        for name in state.ends.iter().filter_map(|end| end.name) {
-            names.release(name);
-        }
-        self.pool.release(2 * self.slots);
+        self.pool.release(self.slots);
     }
 }
 
@@ -244,7 +259,7 @@ fn wake(file: Weak<OpenFile>, events: u32) {
     }
 }
 
-/// An anonymous Unix socket endpoint with immutable socket inode and peer identity.
+/// A Unix socket endpoint with immutable socket inode and owner identity.
 pub struct GuestSocket {
     pair: Arc<Pair>,
     side: usize,
@@ -279,26 +294,70 @@ pub(super) fn pair(
     kind: SocketKind,
     credentials: (i32, u32, u32),
 ) -> Result<[Arc<OpenFile>; 2], Errno> {
-    let slots = if kind == SocketKind::Stream {
-        STREAM_SLOTS
-    } else {
-        PACKET_SLOTS
-    };
-    if !pool.reserve(2 * slots) {
-        return Err(Errno(ENFILE));
+    let pair = Pair::allocate(pool, rights, kind, true)?;
+    let files = [0, 1].map(|side| pair.open_file(side, flags, credentials));
+    let mut state = pair.state.lock().unwrap();
+    let names = state.ends.each_ref().map(|end| end.name.clone());
+    for (side, end) in state.ends.iter_mut().enumerate() {
+        end.file = Arc::downgrade(&files[side]);
+        if kind == SocketKind::Datagram {
+            let remote = Arc::downgrade(&files[1 - side]);
+            end.datagram_peer = Some(datagram::Peer {
+                file: remote.clone(),
+                name: names[1 - side].clone(),
+            });
+            let other_inode = as_socket(&files[1 - side]).inode;
+            end.datagram_writers.insert(other_inode, remote);
+        }
     }
-    let pair = Arc::new(Pair {
-        state: Mutex::new(State::default()),
-        pool: pool.clone(),
-        rights: Arc::downgrade(rights),
-        kind,
-        slots,
-    });
-    let files = [0, 1].map(|side| {
-        let inode = pool.allocate_inode();
+    Ok(files)
+}
+
+pub(super) fn datagram(
+    pool: &Arc<pipe::PipePool>,
+    rights: &Arc<Registry>,
+    flags: u32,
+) -> Result<Arc<OpenFile>, Errno> {
+    let pair = Pair::allocate(pool, rights, SocketKind::Datagram, false)?;
+    let file = pair.open_file(0, flags, (0, u32::MAX, u32::MAX));
+    pair.state.lock().unwrap().ends[0].file = Arc::downgrade(&file);
+    Ok(file)
+}
+
+impl Pair {
+    fn allocate(
+        pool: &Arc<pipe::PipePool>,
+        rights: &Arc<Registry>,
+        kind: SocketKind,
+        paired: bool,
+    ) -> Result<Arc<Self>, Errno> {
+        let slots = match kind {
+            SocketKind::Stream => STREAM_SLOTS,
+            SocketKind::Datagram | SocketKind::Seqpacket => PACKET_SLOTS,
+        } * if paired { 2 } else { 1 };
+        if !pool.reserve(slots) {
+            return Err(Errno(ENFILE));
+        }
+        Ok(Arc::new(Self {
+            state: Mutex::new(State::default()),
+            pool: pool.clone(),
+            rights: Arc::downgrade(rights),
+            kind,
+            slots,
+            paired,
+        }))
+    }
+
+    fn open_file(
+        self: &Arc<Self>,
+        side: usize,
+        flags: u32,
+        credentials: (i32, u32, u32),
+    ) -> Arc<OpenFile> {
+        let inode = self.pool.allocate_inode();
         OpenFile::new(
             FileObject::GuestSocket(GuestSocket {
-                pair: pair.clone(),
+                pair: self.clone(),
                 side,
                 inode,
                 credentials,
@@ -308,12 +367,7 @@ pub(super) fn pair(
             None,
             O_RDWR | flags,
         )
-    });
-    pair.state.lock().unwrap().ends = files.each_ref().map(|file| End {
-        file: Arc::downgrade(file),
-        ..End::default()
-    });
-    Ok(files)
+    }
 }
 
 impl GuestSocket {
@@ -323,10 +377,48 @@ impl GuestSocket {
 
     pub(crate) fn name(&self, peer: bool) -> Result<Option<LocalName>, Errno> {
         let state = self.pair.state.lock().unwrap();
-        if peer && state.ends[self.side].disconnected {
-            return Err(Errno(ENOTCONN));
+        let end = &state.ends[self.side];
+        if !peer {
+            return Ok(end.name.get().cloned());
         }
-        Ok(state.ends[self.side ^ usize::from(peer)].name)
+        if self.kind() == SocketKind::Datagram {
+            let peer = end.datagram_peer.as_ref().ok_or(Errno(ENOTCONN))?;
+            return Ok(peer.name.get().cloned());
+        }
+        Ok(state.ends[1 - self.side].name.get().cloned())
+    }
+
+    pub(crate) fn peer_credentials(&self) -> (i32, u32, u32) {
+        if self.pair.paired {
+            self.credentials
+        } else {
+            (0, u32::MAX, u32::MAX)
+        }
+    }
+
+    pub(crate) fn bind_abstract(&self, name: Option<LocalName>) -> Result<(), Errno> {
+        let mut state = self.pair.state.lock().unwrap();
+        self.bind_locked(&mut state.ends[self.side], name)
+    }
+
+    fn bind_locked(&self, end: &mut End, name: Option<LocalName>) -> Result<(), Errno> {
+        if end.name.get().is_some() {
+            return if name.is_none() {
+                Ok(())
+            } else {
+                Err(Errno(EINVAL))
+            };
+        }
+        let mut names = self.pair.pool.socket_names.lock().unwrap();
+        let name = match name {
+            Some(name) => {
+                names.bind(self.kind(), name.clone(), end.file.clone())?;
+                name
+            }
+            None => names.reserve(self.kind(), &end.file)?,
+        };
+        end.name.set(name).unwrap();
+        Ok(())
     }
 
     pub(crate) fn passcred(&self) -> bool {
@@ -468,7 +560,6 @@ impl GuestSocket {
         blocking: bool,
     ) -> Result<ReceivedPacket, Errno> {
         let mut state = self.pair.state.lock().unwrap();
-        let name = state.ends[1 - self.side].name;
         let end = &mut state.ends[self.side];
         if std::mem::take(&mut end.reset) {
             return Err(Errno(ECONNRESET));
@@ -495,7 +586,7 @@ impl GuestSocket {
                 bytes: front.bytes[..len.min(size)].to_vec(),
                 full: len,
                 credentials,
-                name,
+                name: front.sender_name.get().cloned(),
                 rights: front
                     .rights
                     .as_ref()
@@ -504,24 +595,30 @@ impl GuestSocket {
         }
         let mut packet = end.packets.messages.pop_front().unwrap();
         end.packets.bytes -= len;
-        let sender = state.changed(1 - self.side);
+        let writers = end.datagram_writers.values().cloned().collect();
+        let changed = state.changed(1 - self.side);
         drop(state);
-        wake(sender, ev::OUT | ev::WRNORM | ev::WRBAND);
+        if self.kind() == SocketKind::Seqpacket {
+            wake(changed, ev::OUT | ev::WRNORM | ev::WRBAND);
+        }
+        datagram::wake_writers(writers);
         packet.bytes.truncate(size);
         Ok(ReceivedPacket {
             bytes: packet.bytes,
             full: len,
             credentials,
-            name,
+            name: packet.sender_name.get().cloned(),
             rights: packet.rights.map_or_else(Rights::default, Ticket::take),
         })
     }
 
     pub(crate) fn send_packet(&self, packet: Vec<u8>, source: &Sender) -> Result<usize, Errno> {
+        if self.kind() == SocketKind::Datagram {
+            let destination = self.datagram_destination(None)?;
+            return self.send_datagram(packet, source, &destination);
+        }
         debug_assert!(packet.len() <= MAX_PACKET_SIZE);
         let mut state = self.pair.state.lock().unwrap();
-        let peer_side = 1 - self.side;
-        let peer_closed = state.ends[peer_side].closed;
         let end = &mut state.ends[self.side];
         if std::mem::take(&mut end.reset) {
             return Err(Errno(ECONNRESET));
@@ -529,41 +626,44 @@ impl GuestSocket {
         if end.shut & WRITE != 0 {
             return Err(Errno(EPIPE));
         }
-        if peer_closed && self.kind() == SocketKind::Datagram {
-            if end.disconnected {
-                return Err(Errno(ENOTCONN));
-            }
-            end.disconnected = true;
-            let discarded = std::mem::take(&mut end.packets);
-            let local = state.changed(self.side);
-            drop(state);
-            drop(discarded);
-            wake(local, ev::IN | ev::RDNORM);
-            return Err(Errno(ECONNREFUSED));
-        }
         let local_passcred = end.passcred;
-        if local_passcred && end.name.is_none() {
-            end.name = Some(self.pair.pool.socket_names.lock().unwrap().reserve()?);
+        if local_passcred && end.name.get().is_none() {
+            self.bind_locked(end, None)?;
         }
-        let peer = &mut state.ends[peer_side];
-        if peer.shut & READ != 0 {
-            return Err(Errno(EPIPE));
-        }
-        let len = packet.len();
-        if peer.packets.used() + len + PACKET_OVERHEAD > PACKET_CAPACITY {
-            return Err(Errno(EAGAIN));
-        }
-        let credentials = source.capture(local_passcred || peer.passcred);
-        let rights = source.queue_rights(&self.pair.rights, peer)?;
-        peer.packets.messages.push_back(Packet {
-            bytes: packet,
-            credentials,
-            rights,
-        });
-        peer.packets.bytes += len;
+        let name = end.name.clone();
+        let peer_side = 1 - self.side;
+        let receiver = &mut state.ends[peer_side];
+        let len = self.enqueue_packet(receiver, packet, source, local_passcred, name)?;
         let receiver = state.changed(peer_side);
         drop(state);
         wake(receiver, ev::IN | ev::RDNORM);
+        Ok(len)
+    }
+
+    fn enqueue_packet(
+        &self,
+        receiver: &mut End,
+        bytes: Vec<u8>,
+        source: &Sender,
+        local_passcred: bool,
+        sender_name: Arc<OnceLock<LocalName>>,
+    ) -> Result<usize, Errno> {
+        if receiver.shut & READ != 0 {
+            return Err(Errno(EPIPE));
+        }
+        let len = bytes.len();
+        if receiver.packets.used() + len + PACKET_OVERHEAD > PACKET_CAPACITY {
+            return Err(Errno(EAGAIN));
+        }
+        let credentials = source.capture(local_passcred || receiver.passcred);
+        let rights = source.queue_rights(&self.pair.rights, receiver)?;
+        receiver.packets.messages.push_back(Packet {
+            bytes,
+            credentials,
+            rights,
+            sender_name,
+        });
+        receiver.packets.bytes += len;
         Ok(len)
     }
 
@@ -590,7 +690,7 @@ impl GuestSocket {
         }
     }
 
-    pub(crate) fn shutdown(&self, how: i32) {
+    pub(crate) fn shutdown(&self, how: i32) -> Result<(), Errno> {
         let flags = (how + 1) as u8;
         let peer_flags = (flags & READ) << 1 | (flags & WRITE) >> 1;
         let mut state = self.pair.state.lock().unwrap();
@@ -600,16 +700,30 @@ impl GuestSocket {
         }
         let local = state.changed(self.side);
         let remote = state.ends[1 - self.side].file.clone();
+        let writers = state.ends[self.side]
+            .datagram_writers
+            .values()
+            .cloned()
+            .collect();
+        let connected =
+            self.kind() != SocketKind::Datagram || state.ends[self.side].datagram_peer.is_some();
         drop(state);
         let mask = ev::IN | ev::RDNORM | ev::OUT | ev::WRNORM | ev::WRBAND | ev::HUP | ev::RDHUP;
         wake(local, mask);
         wake(remote, mask);
+        datagram::wake_writers(writers);
+        if connected {
+            Ok(())
+        } else {
+            Err(Errno(ENOTCONN))
+        }
     }
 
     pub(crate) fn poll(&self) -> (Polled, SocketWait) {
         let state = self.pair.state.lock().unwrap();
         let end = &state.ends[self.side];
         let peer = &state.ends[1 - self.side];
+        let datagram_peer = end.datagram_peer.clone();
         let (level, writable) = if self.kind() == SocketKind::Stream {
             (
                 end.incoming.bytes.len(),
@@ -634,13 +748,20 @@ impl GuestSocket {
         if end.reset {
             mask |= ev::ERR;
         }
-        if end.shut & WRITE != 0 || writable {
-            mask |= ev::OUT | ev::WRNORM | ev::WRBAND;
-        }
+        let shut_write = end.shut & WRITE != 0;
         let wait = SocketWait {
             pair: self.pair.clone(),
             generation: state.generation,
         };
+        drop(state);
+        let writable = if self.kind() == SocketKind::Datagram {
+            self.datagram_writable(datagram_peer.as_ref())
+        } else {
+            writable
+        };
+        if shut_write || writable {
+            mask |= ev::OUT | ev::WRNORM | ev::WRBAND;
+        }
         (
             Polled {
                 mask,
@@ -658,8 +779,17 @@ impl Drop for GuestSocket {
         let dropped = !end.incoming.bytes.is_empty() || !end.packets.messages.is_empty();
         let incoming = std::mem::take(&mut end.incoming);
         let packets = std::mem::take(&mut end.packets);
+        let writers = std::mem::take(&mut end.datagram_writers);
+        let destination = end.datagram_peer.take();
+        if let Some(name) = end.name.get().cloned() {
+            self.pair
+                .pool
+                .socket_names
+                .lock()
+                .unwrap()
+                .release(self.kind(), name);
+        }
         end.shut = BOTH;
-        end.closed = true;
         if self.kind() != SocketKind::Datagram {
             let peer = &mut state.ends[1 - self.side];
             peer.shut = BOTH;
@@ -668,9 +798,18 @@ impl Drop for GuestSocket {
         let peer = state.changed(1 - self.side);
         drop(state);
         drop((incoming, packets));
+        self.remove_writer(destination.as_ref());
+        datagram::wake_writers(writers.into_values().collect());
         wake(
             peer,
             ev::IN | ev::RDNORM | ev::OUT | ev::WRNORM | ev::WRBAND | ev::HUP | ev::RDHUP | ev::ERR,
         );
+    }
+}
+
+fn as_socket(file: &OpenFile) -> &GuestSocket {
+    match &file.object {
+        FileObject::GuestSocket(socket) => socket,
+        _ => unreachable!("private Unix registry holds only guest sockets"),
     }
 }

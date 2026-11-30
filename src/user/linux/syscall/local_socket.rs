@@ -1,4 +1,4 @@
-//! Socket system calls for private unnamed Unix endpoints.
+//! Socket system calls for private Unix endpoints.
 
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ use super::iov::import_iovec;
 use super::{Ctx, Resume, SysResult, Wait, io, msghdr};
 
 const AF_UNIX: i32 = 1;
+const SOCKADDR_UN_SIZE: usize = 110;
 const SOCK_NONBLOCK: i32 = 0x800;
 const SOCK_CLOEXEC: i32 = 0x80000;
 const MSG_PEEK: u32 = 2;
@@ -38,6 +39,8 @@ pub(super) fn call(c: &mut Ctx<'_>, number: Sysno, a: [u64; 6]) -> Option<SysRes
     use Sysno as S;
     let fd = a[0] as i32;
     Some(match number {
+        S::Socket => create(c, fd, a[1] as i32, a[2] as i32),
+        S::Bind | S::Connect => address_endpoint(c, fd, a[1], a[2] as i32, number),
         S::Socketpair => pair(c, fd, a[1] as i32, a[2] as i32, a[3]),
         S::Shutdown => shutdown(c, fd, a[1] as i32),
         S::Getsockname | S::Getpeername => name(c, fd, a[1], a[2], number == S::Getpeername),
@@ -51,7 +54,11 @@ pub(super) fn call(c: &mut Ctx<'_>, number: Sysno, a: [u64; 6]) -> Option<SysRes
     })
 }
 
-fn pair(c: &mut Ctx<'_>, domain: i32, kind: i32, protocol: i32, sv: u64) -> SysResult {
+fn socket_parameters(
+    domain: i32,
+    kind: i32,
+    protocol: i32,
+) -> Result<(SocketKind, u32, bool), Errno> {
     if kind & !(0xf | SOCK_NONBLOCK | SOCK_CLOEXEC) != 0 {
         return Err(Errno(EINVAL));
     }
@@ -72,7 +79,60 @@ fn pair(c: &mut Ctx<'_>, domain: i32, kind: i32, protocol: i32, sv: u64) -> SysR
     } else {
         0
     };
-    let cloexec = kind & SOCK_CLOEXEC != 0;
+    Ok((socket_kind, nonblock, kind & SOCK_CLOEXEC != 0))
+}
+
+fn create(c: &mut Ctx<'_>, domain: i32, kind: i32, protocol: i32) -> SysResult {
+    let (socket_kind, flags, cloexec) = socket_parameters(domain, kind, protocol)?;
+    if socket_kind != SocketKind::Datagram {
+        return Err(Errno(EPERM));
+    }
+    let limit = io::nofile(c);
+    let fd = c.p.fds.free_fds(1, limit)?[0];
+    let file = c.p.fds.guest_datagram(flags)?;
+    c.p.fds.install_at(fd, file, cloexec, limit)?;
+    Ok(fd as u64)
+}
+
+fn address_endpoint(c: &Ctx<'_>, fd: i32, address: u64, len: i32, number: Sysno) -> SysResult {
+    let file = socket(c, fd)?;
+    let FileObject::GuestSocket(end) = &file.object else {
+        unreachable!()
+    };
+    if end.kind() != SocketKind::Datagram {
+        return Err(Errno(EPERM));
+    }
+    if !(2..=128).contains(&len) {
+        return Err(Errno(EINVAL));
+    }
+    let address = c.read_mem(address, len as usize)?;
+    if number == Sysno::Bind {
+        let name = if address == UNIX_FAMILY {
+            None
+        } else {
+            Some(abstract_address(address)?)
+        };
+        end.bind_abstract(name)?;
+    } else if address[..2] == [0, 0] {
+        end.connect_datagram(None)?;
+    } else {
+        end.connect_datagram(Some(abstract_address(address)?))?;
+    }
+    Ok(0)
+}
+
+fn abstract_address(address: Vec<u8>) -> Result<LocalName, Errno> {
+    if !(3..=SOCKADDR_UN_SIZE).contains(&address.len()) || address[..2] != UNIX_FAMILY {
+        return Err(Errno(EINVAL));
+    }
+    if address[2] != 0 {
+        return Err(Errno(EPERM));
+    }
+    Ok(address.into())
+}
+
+fn pair(c: &mut Ctx<'_>, domain: i32, kind: i32, protocol: i32, sv: u64) -> SysResult {
+    let (socket_kind, nonblock, cloexec) = socket_parameters(domain, kind, protocol)?;
     let creds = (c.p.pid, c.p.creds.1, c.p.creds.3);
     let limit = io::nofile(c);
     let descriptors = c.p.fds.free_fds(2, limit)?;
@@ -102,7 +162,7 @@ fn shutdown(c: &Ctx<'_>, fd: i32, how: i32) -> SysResult {
     let FileObject::GuestSocket(end) = &file.object else {
         unreachable!()
     };
-    end.shutdown(how);
+    end.shutdown(how)?;
     Ok(0)
 }
 
@@ -112,9 +172,7 @@ fn name(c: &Ctx<'_>, fd: i32, address: u64, size: u64, peer: bool) -> SysResult 
         unreachable!()
     };
     let name = end.name(peer)?;
-    let address_bytes = name
-        .as_ref()
-        .map_or(UNIX_FAMILY.as_slice(), |name| name.as_slice());
+    let address_bytes = name.as_deref().unwrap_or(&UNIX_FAMILY);
     super::write_socket_addr(c, address_bytes, address, size)?;
     Ok(0)
 }
@@ -135,7 +193,7 @@ fn get_option(c: &Ctx<'_>, fd: i32, level: i32, option: i32, val: u64, size: u64
     let len = match option {
         // SO_PEERCRED: the credentials captured when the pair was created.
         17 => {
-            let (pid, uid, gid) = end.credentials;
+            let (pid, uid, gid) = end.peer_credentials();
             data[..4].copy_from_slice(&pid.to_le_bytes());
             data[4..8].copy_from_slice(&uid.to_le_bytes());
             data[8..].copy_from_slice(&gid.to_le_bytes());
@@ -206,26 +264,36 @@ fn send(c: &mut Ctx<'_>, fd: i32, a: [u64; 6]) -> SysResult {
         } else {
             MSG_EOR
         };
-    if a[4] != 0 && a[5] as i32 != 0 {
+    let destination = if a[4] != 0 && a[5] as i32 != 0 {
+        let len = a[5] as i32;
+        if !(0..=128).contains(&len) {
+            return Err(Errno(EINVAL));
+        }
         match end.kind() {
             SocketKind::Stream => return Err(Errno(EISCONN)),
-            SocketKind::Datagram => return Err(Errno(EPERM)),
+            SocketKind::Datagram => Some(abstract_address(c.read_mem(a[4], len as usize)?)?),
             SocketKind::Seqpacket => {
-                let len = a[5] as i32;
-                if !(0..=128).contains(&len) {
-                    return Err(Errno(EINVAL));
-                }
                 c.read_mem(a[4], len as usize)?;
+                None
             }
         }
-    }
+    } else {
+        None
+    };
     if flags & !allowed != 0 {
         return Err(Errno(EOPNOTSUPP));
     }
     c.nowait |= flags & MSG_DONTWAIT != 0;
     c.nosignal |= flags & MSG_NOSIGNAL != 0;
     if end.kind() != SocketKind::Stream {
-        return send_packet(c, &file, end, &[(a[1], a[2].min(io::MAX_RW_COUNT))]);
+        return send_packet_from(
+            c,
+            &file,
+            end,
+            &[(a[1], a[2].min(io::MAX_RW_COUNT))],
+            sender(c, None),
+            destination,
+        );
     }
     let n = if a[2] == 0 {
         file.write(&[]).map(|n| n as u64)
@@ -258,7 +326,7 @@ fn recv(c: &mut Ctx<'_>, fd: i32, a: [u64; 6]) -> SysResult {
         c.nowait |= flags & MSG_DONTWAIT != 0;
         let packet = receive_packet(c, &file, end, &[(a[1], a[2].min(io::MAX_RW_COUNT))], flags)?;
         if a[4] != 0 {
-            let address = packet.name.as_ref().map_or(&[][..], |name| name.as_slice());
+            let address = packet.name.as_deref().unwrap_or(&[]);
             super::write_socket_addr(c, address, a[4], a[5])?;
         }
         return Ok(packet.len);
@@ -296,7 +364,7 @@ pub(super) fn send_packet(
     end: &GuestSocket,
     vecs: &[(u64, u64)],
 ) -> SysResult {
-    send_packet_from(c, file, end, vecs, sender(c, None))
+    send_packet_from(c, file, end, vecs, sender(c, None), None)
 }
 
 fn send_packet_from(
@@ -305,6 +373,7 @@ fn send_packet_from(
     end: &GuestSocket,
     vecs: &[(u64, u64)],
     source: SocketSender,
+    destination: Option<LocalName>,
 ) -> SysResult {
     // Linux's Unix packet send path returns EPIPE without raising SIGPIPE.
     c.sigpipe_decided = true;
@@ -318,8 +387,15 @@ fn send_packet_from(
             packet.extend_from_slice(&c.read_mem(base, len as usize)?);
         }
     }
-    let (_, wait) = end.poll();
-    match end.send_packet(packet, &source) {
+    let (result, wait) = if end.kind() == SocketKind::Datagram {
+        let destination = end.datagram_destination(destination)?;
+        let wait = GuestSocket::datagram_wait(&destination);
+        (end.send_datagram(packet, &source, &destination), wait)
+    } else {
+        let (_, wait) = end.poll();
+        (end.send_packet(packet, &source), wait)
+    };
+    match result {
         Err(Errno(EAGAIN)) if io::may_block(file) && !c.nowait => {
             let resume = Resume::LocalSocketWrite {
                 done: 0,
@@ -536,22 +612,18 @@ fn sendmsg(c: &mut Ctx<'_>, fd: i32, at: u64, flags: u32) -> SysResult {
         ),
         _ => (0, send_control(c, &msg)?),
     };
-    if name.is_some() {
-        match end.kind() {
-            // The stream protocol rejects msg_name in sendmsg, while the
-            // sequenced-packet protocol ignores it after the address copy.
-            SocketKind::Stream => return Err(Errno(EISCONN)),
-            SocketKind::Datagram => return Err(Errno(EPERM)),
-            SocketKind::Seqpacket => {}
-        }
-    }
+    let destination = match (end.kind(), name) {
+        (SocketKind::Stream, Some(_)) => return Err(Errno(EISCONN)),
+        (SocketKind::Datagram, Some(address)) => Some(abstract_address(address)?),
+        _ => None,
+    };
     if flags & !(MSG_DONTWAIT | MSG_NOSIGNAL | MSG_EOR) != 0 {
         return Err(Errno(EOPNOTSUPP));
     }
     c.nowait |= flags & MSG_DONTWAIT != 0;
     c.nosignal |= flags & MSG_NOSIGNAL != 0;
     if end.kind() != SocketKind::Stream {
-        return send_packet_from(c, &file, end, &vecs, source);
+        return send_packet_from(c, &file, end, &vecs, source, destination);
     }
     let result = send_stream(c, &file, end, &mut vecs, done, source);
     if result == Err(Errno(EPIPE)) {
@@ -591,7 +663,7 @@ fn recvmsg(c: &mut Ctx<'_>, fd: i32, at: u64, flags: u32) -> SysResult {
         flags & MSG_CMSG_CLOEXEC != 0,
     );
     if msg.name != 0 {
-        let address = packet.name.as_ref().map_or(&[][..], |name| name.as_slice());
+        let address = packet.name.as_deref().unwrap_or(&[]);
         super::write_socket_addr(c, address, msg.name, at + msghdr::Layout::of(c).namelen)?;
     }
     msghdr::write_result(

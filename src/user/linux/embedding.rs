@@ -81,6 +81,9 @@ pub fn permits(s: Sysno) -> bool {
             | S::Dup3
             | S::Pipe
             | S::Pipe2
+            | S::Socket
+            | S::Bind
+            | S::Connect
             | S::Socketpair
             | S::Socketcall
             | S::Shutdown

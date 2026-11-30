@@ -2234,6 +2234,19 @@ fn installed_linux_socket_rights_match_native_through_closed_c_abi() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a locally compiled closed_linux_abstract_datagram.c fixture"]
+fn installed_linux_abstract_datagram_matches_native_through_closed_c_abi() {
+    let fixture = std::env::var("RAX_LINUX_INSTALLED_ABSTRACT_DATAGRAM")
+        .expect("path to the dynamically linked Linux abstract datagram fixture");
+    compare_installed_workspace_fixture(
+        &fixture,
+        "closed_linux_abstract_datagram",
+        Some(b"closed Unix abstract datagrams\n"),
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires a locally built closed_darwin_open_beneath.c fixture"]

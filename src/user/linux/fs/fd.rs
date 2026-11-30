@@ -959,6 +959,14 @@ impl FdTable {
         Ok(fd as i32)
     }
 
+    /// Allocate an unconnected Unix datagram description in the guest file pool.
+    pub(in crate::user::linux) fn guest_datagram(
+        &self,
+        flags: u32,
+    ) -> Result<Arc<OpenFile>, Errno> {
+        socket::datagram(&self.pipes, &self.rights, flags)
+    }
+
     /// Allocate two connected Unix socket descriptions in the guest file pool.
     pub(in crate::user::linux) fn guest_socket_pair(
         &self,

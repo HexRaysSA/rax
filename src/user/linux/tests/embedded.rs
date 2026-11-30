@@ -723,10 +723,20 @@ fn closed_linux_identity_console_and_external_service_denial_all_abis() {
             13
         );
         assert_eq!(&output, b"closed output");
+        const AF_INET: u32 = 2;
+        const SOCK_DGRAM: u32 = 2;
+        if abi.number(Sysno::Socket).is_some() {
+            assert_eq!(
+                h.err(
+                    Sysno::Socket,
+                    &[u64::from(AF_INET), u64::from(SOCK_DGRAM), 0]
+                ),
+                EPERM
+            );
+        }
         // Exercise each available ABI number; absence in an ABI is asserted by
         // its syscall table tests, not treated as runtime support here.
         for syscall in [
-            Sysno::Socket,
             Sysno::MqOpen,
             Sysno::InotifyInit1,
             Sysno::IoSetup,
@@ -745,8 +755,9 @@ fn closed_linux_identity_console_and_external_service_denial_all_abis() {
             }
         }
         if abi.number(Sysno::Socketcall).is_some() {
-            // The multiplexer accepts private pairs and rejects opening a host socket.
             const SYS_SOCKET: u64 = 1;
+            let args = [AF_INET, SOCK_DGRAM, 0].map(u32::to_le_bytes).concat();
+            h.proc.space().write_raw(at, &args).unwrap();
             assert_eq!(h.err(Sysno::Socketcall, &[SYS_SOCKET, at]), EPERM);
             assert_eq!(h.err(Sysno::Socketcall, &[0, at]), EINVAL);
         }
