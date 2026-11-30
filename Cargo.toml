@@ -212,8 +212,16 @@ name = "smir_jit_aarch32_aarch64"
 path = "tests/suites/smir/jit/aarch32_aarch64.rs"
 
 [[test]]
+name = "smir_jit_aarch32_x86_64"
+path = "tests/suites/smir/jit/aarch32_x86_64.rs"
+
+[[test]]
 name = "smir_jit_thumb_aarch64"
 path = "tests/suites/smir/jit/thumb_aarch64.rs"
+
+[[test]]
+name = "smir_jit_thumb_x86_64"
+path = "tests/suites/smir/jit/thumb_x86_64.rs"
 
 [[test]]
 name = "user_linux"

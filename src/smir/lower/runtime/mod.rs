@@ -1053,6 +1053,97 @@ impl ExecMem {
         }
     }
 
+    /// Execute an admitted register-only AArch32 / Thumb region on an x86-64 host.
+    ///
+    /// Reuses [`Aarch64GuestRegs`] and [`Self::run_aarch64`] through the
+    /// state-backed `extern "sysv64" fn(*mut Aarch64GuestRegs)` ABI, narrowing
+    /// architectural `r0..r14` to 32 bits and merging `CPSR.NZCV` (and
+    /// interworking `CPSR.T` when signaled).
+    #[cfg(target_arch = "x86_64")]
+    pub fn run_aarch32(&self, entry_offset: usize, regs: &mut Aarch32GuestRegs) {
+        let _ = self.run_aarch32_exit(entry_offset, regs);
+    }
+
+    /// Control-flow-aware form of [`Self::run_aarch32`]; returns the guest PC
+    /// recorded by a native exit (or zero if the region returned ordinarily).
+    #[cfg(target_arch = "x86_64")]
+    pub fn run_aarch32_until_exit(&self, entry_offset: usize, regs: &mut Aarch32GuestRegs) -> u64 {
+        self.run_aarch32_exit(entry_offset, regs).pc
+    }
+
+    /// Execute an admitted AArch32 / Thumb control-flow region on an x86-64
+    /// host and return an unambiguous [`Aarch32NativeExit`].
+    #[cfg(target_arch = "x86_64")]
+    pub fn run_aarch32_exit(
+        &self,
+        entry_offset: usize,
+        regs: &mut Aarch32GuestRegs,
+    ) -> Aarch32NativeExit {
+        self.run_aarch32_configured(entry_offset, regs, None)
+    }
+
+    /// Execute an admitted AArch32 / Thumb region with MMU memory-helper
+    /// call-outs on an x86-64 host, returning the recorded exit PC.
+    #[cfg(target_arch = "x86_64")]
+    pub fn run_aarch32_with_mem(
+        &self,
+        entry_offset: usize,
+        regs: &mut Aarch32GuestRegs,
+        helpers: Aarch32MemHelpers,
+    ) -> u64 {
+        self.run_aarch32_with_mem_exit(entry_offset, regs, helpers)
+            .pc
+    }
+
+    /// Execute an admitted AArch32 / Thumb region with MMU memory-helper
+    /// call-outs on an x86-64 host and return an unambiguous [`Aarch32NativeExit`].
+    #[cfg(target_arch = "x86_64")]
+    pub fn run_aarch32_with_mem_exit(
+        &self,
+        entry_offset: usize,
+        regs: &mut Aarch32GuestRegs,
+        helpers: Aarch32MemHelpers,
+    ) -> Aarch32NativeExit {
+        self.run_aarch32_configured(entry_offset, regs, Some(helpers))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn run_aarch32_configured(
+        &self,
+        entry_offset: usize,
+        regs: &mut Aarch32GuestRegs,
+        helpers: Option<Aarch32MemHelpers>,
+    ) -> Aarch32NativeExit {
+        const NZCV: u32 = 0xf000_0000;
+        const CPSR_T: u32 = 1 << 5;
+
+        let mut state = Aarch64GuestRegs::default();
+        for (dst, src) in state.x[..16].iter_mut().zip(regs.r) {
+            *dst = u64::from(src);
+        }
+        state.nzcv = u64::from(regs.cpsr & NZCV);
+        if let Some(helpers) = helpers {
+            state.ctx = helpers.ctx;
+            state.load_fn = helpers.load_fn;
+            state.store_fn = helpers.store_fn;
+        }
+        self.run_aarch64(entry_offset, &mut state);
+        for (dst, src) in regs.r.iter_mut().zip(state.x[..16].iter()) {
+            *dst = *src as u32;
+        }
+        regs.cpsr = (regs.cpsr & !NZCV) | (state.nzcv as u32 & NZCV);
+        if state.exit_flags & Aarch64GuestRegs::EXIT_AARCH32_T_VALID != 0 {
+            regs.cpsr &= !CPSR_T;
+            if state.exit_flags & Aarch64GuestRegs::EXIT_AARCH32_T != 0 {
+                regs.cpsr |= CPSR_T;
+            }
+        }
+        Aarch32NativeExit {
+            exited: state.exit_flags & Aarch64GuestRegs::EXIT_VALID != 0,
+            pc: state.pc,
+        }
+    }
+
     /// As [`Self::run_aarch64_identity`] but for a region that uses scalar FP /
     /// SIMD: additionally marshals V0-V31 + FPCR/FPSR through the FP trampoline.
     /// Used only for regions whose ops touch V registers (the integer path keeps

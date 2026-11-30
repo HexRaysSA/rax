@@ -1,6 +1,8 @@
 //! JIT runtime trampolines and guest-callout helper routines
 
 // ---- split submodules ----
+mod aarch32_x86_64;
+pub use aarch32_x86_64::*;
 mod aarch64;
 pub use aarch64::*;
 mod ah_flags;

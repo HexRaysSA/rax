@@ -335,6 +335,7 @@ impl Aarch32Vcpu {
         };
         self.insn_count = context.instruction_count;
         *self.bridge.state.borrow_mut() = BridgeState::default();
+        self.clear_jit_cache();
     }
 }
 

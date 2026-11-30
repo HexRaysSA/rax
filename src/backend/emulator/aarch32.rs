@@ -39,6 +39,8 @@ use crate::vm::vcpu::{
 
 pub(crate) mod context;
 pub(crate) mod exclusive;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod jit;
 
 #[cfg(test)]
 #[path = "aarch32/exclusive_tests.rs"]
@@ -301,6 +303,8 @@ pub struct Aarch32Vcpu {
     excl: ExclusiveMonitor,
     insn_count: u64,
     checkpoint_publication: Option<context::PreparedExclusive>,
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit: jit::Aarch32JitState,
 }
 
 impl Aarch32Vcpu {
@@ -321,6 +325,58 @@ impl Aarch32Vcpu {
             excl: ExclusiveMonitor::default(),
             insn_count: 0,
             checkpoint_publication: None,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit: jit::Aarch32JitState::new(),
+        }
+    }
+
+    /// Enable or disable the bounded x86-64 hot-instruction JIT.
+    pub fn set_jit_enabled(&mut self, on: bool) {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        self.jit.set_enabled(on);
+        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+        let _ = on;
+    }
+
+    /// Returns whether the bounded x86-64 hot-instruction JIT is enabled.
+    pub fn jit_enabled(&self) -> bool {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        {
+            self.jit.enabled()
+        }
+        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+        {
+            false
+        }
+    }
+
+    /// Invalidate all cached JIT translations and hotness counters.
+    pub fn clear_jit_cache(&mut self) {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        self.jit.clear();
+    }
+
+    /// Number of instructions retired natively via the bounded JIT.
+    pub fn jit_hits(&self) -> u64 {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        {
+            self.jit.hits()
+        }
+        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+        {
+            0
+        }
+    }
+
+    /// Number of instructions compiled into native code by the bounded JIT.
+    pub fn jit_compiles(&self) -> u64 {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        {
+            self.jit.compiles()
+        }
+        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+        {
+            0
         }
     }
 
@@ -421,6 +477,11 @@ impl Aarch32Vcpu {
             bytes = word.to_le_bytes();
             word
         };
+
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        if self.try_step_jit(pc, is_thumb, bytes, len as u8)? {
+            return Ok(None);
+        }
 
         self.decoder.set_state(if is_thumb {
             ExecutionState::Thumb
@@ -686,6 +747,7 @@ impl VCpu for Aarch32Vcpu {
             ));
         };
         apply_public_state(&mut self.cpu, state);
+        self.clear_jit_cache();
         Ok(())
     }
 
