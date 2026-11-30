@@ -31,6 +31,7 @@ impl Aarch64Lowerer {
             guest_indirect_exits: false,
             x86_guest_state_guards: false,
             mem_helpers: false,
+            mem_helper_fp_state: false,
             pauth_helpers: false,
             pauth_fp_helpers: false,
             mem_helper_addr_width: OpWidth::W64,
@@ -38,12 +39,92 @@ impl Aarch64Lowerer {
             flagm2_available: Self::detect_flagm2_available(),
             fp16_available: Self::detect_fp16_available(),
             crc_available: Self::detect_crc_available(),
+            lse_available: Self::detect_lse_available(),
+            dotprod_available: Self::detect_dotprod_available(),
+            i8mm_available: Self::detect_i8mm_available(),
+            bf16_available: Self::detect_bf16_available(),
+            pmull_available: Self::detect_pmull_available(),
         }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn detect_lse_available() -> bool {
+        std::arch::is_aarch64_feature_detected!("lse")
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    pub(crate) fn detect_lse_available() -> bool {
+        true
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn detect_dotprod_available() -> bool {
+        std::arch::is_aarch64_feature_detected!("dotprod")
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    pub(crate) fn detect_dotprod_available() -> bool {
+        true
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn detect_i8mm_available() -> bool {
+        std::arch::is_aarch64_feature_detected!("i8mm")
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    pub(crate) fn detect_i8mm_available() -> bool {
+        true
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn detect_bf16_available() -> bool {
+        std::arch::is_aarch64_feature_detected!("bf16")
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    pub(crate) fn detect_bf16_available() -> bool {
+        true
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn detect_pmull_available() -> bool {
+        std::arch::is_aarch64_feature_detected!("pmull")
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    pub(crate) fn detect_pmull_available() -> bool {
+        true
     }
 
     #[cfg(test)]
     pub(crate) fn set_crc_available_for_test(&mut self, available: bool) {
         self.crc_available = available;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_lse_available_for_test(&mut self, available: bool) {
+        self.lse_available = available;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_dotprod_available_for_test(&mut self, available: bool) {
+        self.dotprod_available = available;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_i8mm_available_for_test(&mut self, available: bool) {
+        self.i8mm_available = available;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_bf16_available_for_test(&mut self, available: bool) {
+        self.bf16_available = available;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_pmull_available_for_test(&mut self, available: bool) {
+        self.pmull_available = available;
     }
 
     /// Mark frontier blocks as native-exit stubs (block id → resume guest PC).
@@ -143,10 +224,24 @@ impl Aarch64Lowerer {
         match precision {
             FpPrecision::F32 => Ok(0b00),
             FpPrecision::F64 => Ok(0b01),
+            FpPrecision::F16 => Ok(0b11),
             other => Err(LowerError::UnsupportedOp {
                 op: format!("AArch64 native FP precision {other:?}"),
             }),
         }
+    }
+
+    pub(crate) fn fp_type_for_op(
+        &self,
+        precision: FpPrecision,
+        require_feat_fp16: bool,
+    ) -> Result<u32, LowerError> {
+        if precision == FpPrecision::F16 && require_feat_fp16 && !self.fp16_available {
+            return Err(LowerError::UnsupportedOp {
+                op: "AArch64 native scalar FP16 operation without host FEAT_FP16".into(),
+            });
+        }
+        Self::fp_type(precision)
     }
 
     pub(crate) fn base_gpr(vreg: VReg) -> Result<u8, LowerError> {
@@ -185,6 +280,7 @@ impl Aarch64Lowerer {
         match to {
             FpPrecision::F32 => Ok(0b00100),
             FpPrecision::F64 => Ok(0b00101),
+            FpPrecision::F16 => Ok(0b00111),
             other => Err(LowerError::UnsupportedOp {
                 op: format!("AArch64 native FP conversion destination {other:?}"),
             }),
@@ -671,18 +767,27 @@ impl Aarch64Lowerer {
         }
         let rd = Self::fp_reg(dst)?;
         let rn = Self::fp_reg(src1)?;
-        let rm = Self::fp_reg(src2)?;
         let q = Self::simd_fp16_shape(width)?;
+        if op == Avx10FP16Op::Sqrt {
+            // FSQRT Vd.{4H,8H}, Vn.{4H,8H}
+            self.emit(0x2ef9_f800 | (q << 30) | ((rn as u32) << 5) | (rd as u32));
+            return Ok(());
+        }
+        let rm = Self::fp_reg(src2)?;
         let (u, a, opcode) = match op {
             Avx10FP16Op::Add => (0, 0, 0b010),
             Avx10FP16Op::Sub => (0, 1, 0b010),
             Avx10FP16Op::Mul => (1, 0, 0b011),
             Avx10FP16Op::Div => (1, 0, 0b111),
-            other => {
+            // Intel VMINPH/VMAXPH select src2 bit-for-bit on unordered or equal
+            // operands, which differs from AArch64 FMIN/FMAX (NaN-propagating)
+            // and FMINNM/FMAXNM (numeric). Keep fail-closed.
+            Avx10FP16Op::Min | Avx10FP16Op::Max => {
                 return Err(LowerError::UnsupportedOp {
-                    op: format!("AArch64 native AVX10 FP16 operation {other:?}"),
+                    op: format!("AArch64 native AVX10 FP16 operation {op:?}"),
                 });
             }
+            Avx10FP16Op::Sqrt => unreachable!(),
         };
         self.emit_simd_fp16_three_same(rd, rn, rm, q, u, a, opcode);
         Ok(())
@@ -1023,7 +1128,11 @@ impl Aarch64Lowerer {
         let size = Self::mem_size(width)?;
         let (acquire, release) = Self::atomic_order_bits(order);
         let (scratches, rn) = self.lower_atomic_addr_to_base(&[rt, rs], addr)?;
-        self.emit_atomic_rmw(rt, rn, rs, size, acquire, release, 0, 0b001);
+        if self.lse_available {
+            self.emit_atomic_rmw(rt, rn, rs, size, acquire, release, 0, 0b001);
+        } else {
+            self.lower_ldclr_exclusive_loop(rt, rn, rs, width, size, acquire, release)?;
+        }
         self.emit_scratch_restore(&scratches);
         Ok(())
     }

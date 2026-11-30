@@ -62,11 +62,17 @@ pub fn is_x86_aarch64_native_clobber_safe_excluding(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
 ) -> bool {
+    if !func.locals.is_empty() {
+        return false;
+    }
     let flag_live_in = x86_flag_live_in(func, excluded);
     func.blocks
         .iter()
         .filter(|block| !excluded.contains_key(&block.id))
         .all(|block| {
+            if !block.phis.is_empty() {
+                return false;
+            }
             let flags_live_out = x86_block_flag_live_out(block, excluded, &flag_live_in);
             x86_aarch64_block_is_clobber_safe(block, flags_live_out)
         })
@@ -1248,32 +1254,30 @@ pub fn is_aarch64_native_clobber_safe_excluding(
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
     allow_mem: bool,
 ) -> bool {
+    if !func.locals.is_empty() {
+        return false;
+    }
     if !crate::smir::lower::aarch64::aarch64_neon_fusions_are_private(func) {
         return false;
     }
-    let blocks = func.blocks.iter().filter(|b| !excluded.contains_key(&b.id));
-    let mut uses_fp_trampoline = false;
-    let mut uses_mem_helper = false;
-    for block in blocks {
-        if !aarch64_block_is_clobber_safe(block, allow_mem) {
+    for block in func.blocks.iter().filter(|b| !excluded.contains_key(&b.id)) {
+        if !block.phis.is_empty() || !aarch64_block_is_clobber_safe(block, allow_mem) {
             return false;
         }
-        for op in &block.ops {
-            uses_fp_trampoline |= aarch64_op_needs_fp_trampoline(&op.kind);
-            uses_mem_helper |= allow_mem && aarch64_mem_helper_op(&op.kind);
-        }
     }
-    // The FP trampoline keeps guest V0-V31/FPCR/FPSR live in host SIMD/FP
-    // state for the whole region, while extern memory helpers may clobber the
-    // AAPCS64 caller-saved subset. Keep those paths separate.
-    !(uses_fp_trampoline && uses_mem_helper)
+    true
 }
 pub(crate) fn aarch64_mem_helper_op(op: &crate::smir::ir::ops::OpKind) -> bool {
     use crate::smir::ir::ops::OpKind;
 
     matches!(
         op,
-        OpKind::Load { .. } | OpKind::Store { .. } | OpKind::VLoad { .. } | OpKind::VStore { .. }
+        OpKind::Load { .. }
+            | OpKind::Store { .. }
+            | OpKind::LoadPair { .. }
+            | OpKind::StorePair { .. }
+            | OpKind::VLoad { .. }
+            | OpKind::VStore { .. }
     )
 }
 pub(crate) fn aarch64_fp_trampoline_vreg(vreg: &crate::smir::ir::types::VReg) -> bool {
@@ -1335,6 +1339,13 @@ pub(crate) fn aarch64_block_is_clobber_safe(
         )
     };
 
+    match &block.terminator {
+        Terminator::CondBranch { cond, .. } if touches_reserved(cond) => return false,
+        Terminator::Switch { index, .. } if touches_reserved(index) => return false,
+        Terminator::IndirectBranch { target, .. } if touches_reserved(target) => return false,
+        _ => {}
+    }
+
     let n = block.ops.len();
     let mut fusion_end = 0;
     for (i, op) in block.ops.iter().enumerate() {
@@ -1395,6 +1406,19 @@ pub(crate) fn aarch64_block_is_clobber_safe(
                 | OpKind::X86WriteDebug { .. }
                 | OpKind::X86X87Control { .. }
                 | OpKind::X86X87Data { .. }
+                | OpKind::X86Random { .. }
+                | OpKind::X86ReadPid { .. }
+                | OpKind::X86XGetBv { .. }
+                | OpKind::X86XSetBv { .. }
+                | OpKind::X86FsGsBase { .. }
+                | OpKind::X86SwapGs { .. }
+                | OpKind::X86MonitorMwait(..)
+                | OpKind::X86WaitPkg(..)
+                | OpKind::X86Pkru { .. }
+                | OpKind::X86ReadTsc(..)
+                | OpKind::X86ReadPmc(..)
+                | OpKind::X86Cpuid { .. }
+                | OpKind::X86Lea { .. }
         ) {
             return false;
         }
@@ -1409,28 +1433,38 @@ pub(crate) fn aarch64_block_is_clobber_safe(
             op.kind,
             OpKind::DivU { .. }
                 | OpKind::DivS { .. }
+                | OpKind::AndNot { .. }
+                | OpKind::MulAdd { .. }
+                | OpKind::MulSub { .. }
+                | OpKind::Select { .. }
+                | OpKind::Truncate { .. }
                 | OpKind::Clz { .. }
                 | OpKind::Rbit { .. }
                 | OpKind::Bswap { .. }
                 | OpKind::Bfx { .. }
                 | OpKind::Bfi { .. }
-                // IEEE-exact / correctly-rounded scalar FP: lower to the native
-                // f-ops and match the interpreter under default rounding (run via
-                // the FP trampoline which marshals V0-V31 + FPCR/FPSR). The
-                // directed-rounding/convert/min-max/fmov forms are deliberately
-                // excluded (the lowerer has documented rounding/fusion deviations).
+                // IEEE-exact / correctly-rounded scalar FP (run via the FP
+                // trampoline which marshals V0-V31 + FPCR/FPSR). Scalar FMin/FMax
+                // remain excluded because the lowerer emits FMINNM/FMAXNM.
                 | OpKind::FAdd { .. }
                 | OpKind::FSub { .. }
                 | OpKind::FMul { .. }
                 | OpKind::FDiv { .. }
+                | OpKind::FFma { .. }
                 | OpKind::FSqrt { .. }
                 | OpKind::FAbs { .. }
                 | OpKind::FNeg { .. }
+                | OpKind::FCmp { .. }
+                | OpKind::FConvert { .. }
+                | OpKind::IntToFp { .. }
+                | OpKind::FpToInt { .. }
+                | OpKind::FRound { .. }
                 // NEON three-same vector arithmetic/logic the lowerer emits
                 // natively (run via the V-register FP trampoline). Element-type/
                 // arrangement forms the lowerer can't handle bail at lower time.
                 | OpKind::VAdd { .. }
                 | OpKind::VSub { .. }
+                | OpKind::VAddSubSat { .. }
                 | OpKind::VMul { .. }
                 | OpKind::VDiv { .. }
                 | OpKind::VUnary { .. }
@@ -1438,11 +1472,17 @@ pub(crate) fn aarch64_block_is_clobber_safe(
                 | OpKind::VFMinMaxNm { .. }
                 | OpKind::VPermute2 { .. }
                 | OpKind::VTableLookup { .. }
+                | OpKind::VInterleave { .. }
+                | OpKind::VShuffle { .. }
+                | OpKind::VByteShuffle { .. }
+                | OpKind::VHorizontalBin { .. }
                 | OpKind::VMax { .. }
                 | OpKind::VMin { .. }
                 | OpKind::VAnd { .. }
+                | OpKind::VAndNot { .. }
                 | OpKind::VOr { .. }
                 | OpKind::VXor { .. }
+                | OpKind::VBitSelect { .. }
                 | OpKind::VFma { .. }
                 | OpKind::VLane {
                     set_ovf: false,

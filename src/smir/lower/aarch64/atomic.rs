@@ -241,7 +241,9 @@ impl Aarch64Lowerer {
             addr_avoid.push(src_reg);
         }
         let (addr_scratches, rn) = self.lower_atomic_addr_to_base(&addr_avoid, addr)?;
-        if let Ok((o3, opc)) = Self::atomic_rmw_op_encoding(op, src) {
+        if self.lse_available
+            && let Ok((o3, opc)) = Self::atomic_rmw_op_encoding(op, src)
+        {
             let rs = match Self::atomic_rmw_source_gpr(op, src) {
                 Ok(rs) => rs,
                 Err(err) => {
@@ -277,6 +279,61 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
+    pub(crate) fn lower_ldclr_exclusive_loop(
+        &mut self,
+        rt: u8,
+        rn: u8,
+        rs: u8,
+        width: MemWidth,
+        size: u32,
+        acquire: u32,
+        release: u32,
+    ) -> Result<(), LowerError> {
+        let op_width = match width {
+            MemWidth::B1 | MemWidth::B2 | MemWidth::B4 => OpWidth::W32,
+            MemWidth::B8 => OpWidth::W64,
+            other => {
+                return Err(LowerError::UnsupportedOp {
+                    op: format!("AArch64 native LDCLR width {other:?}"),
+                });
+            }
+        };
+        let need_base = rt == rn;
+        let need_operand = rs == rt;
+        let scratch_count = 2 + usize::from(need_base) + usize::from(need_operand);
+        let scratches = Self::scratch_regs(&[rt, rn, rs], scratch_count)?;
+        let mut idx = 0;
+        let work = scratches[idx];
+        idx += 1;
+        let status = scratches[idx];
+        idx += 1;
+        let base = if need_base {
+            let reg = scratches[idx];
+            idx += 1;
+            reg
+        } else {
+            rn
+        };
+        let operand = if need_operand { scratches[idx] } else { rs };
+
+        self.emit_scratch_save(&scratches);
+        if need_base {
+            self.emit_mov_reg(base, rn, OpWidth::W64)?;
+        }
+        if need_operand {
+            self.emit_mov_reg(operand, rs, op_width)?;
+        }
+
+        let loop_start = self.code.position();
+        self.emit_load_exclusive_ordered(rt, base, size, acquire);
+        // BIC work, rt, operand (rt & !operand)
+        self.emit_logic_shifted(work, rt, operand, 0b00, true, 0, 0, op_width)?;
+        self.emit_store_exclusive_ordered(status, work, base, size, release);
+        self.emit_compare_branch_to_offset(status, true, loop_start)?;
+        self.emit_scratch_restore(&scratches);
+        Ok(())
+    }
+
     pub(crate) fn lower_atomic_rmw_exclusive_loop(
         &mut self,
         rt: u8,
@@ -298,24 +355,31 @@ impl Aarch64Lowerer {
             }
         };
 
-        match op {
-            AtomicOp::And | AtomicOp::Sub | AtomicOp::Neg | AtomicOp::Nand => {}
-            other => {
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("AArch64 native atomic RMW op {other:?}"),
-                });
-            }
-        }
-
         let src_reg = match src {
             VReg::Imm(0) => Some(31),
             VReg::Imm(_) => None,
             other => Some(Self::gpr_arm_or_x86(other)?),
         };
 
+        let needs_flags = matches!(
+            op,
+            AtomicOp::Max | AtomicOp::Min | AtomicOp::Umax | AtomicOp::Umin
+        );
+        let needs_signed_subword = matches!(op, AtomicOp::Max | AtomicOp::Min)
+            && matches!(width, MemWidth::B1 | MemWidth::B2);
+        let needs_unsigned_subword = matches!(op, AtomicOp::Umax | AtomicOp::Umin)
+            && matches!(width, MemWidth::B1 | MemWidth::B2);
+
         let need_base = rt == rn;
-        let need_operand = src_reg.is_none() || src_reg == Some(rt);
-        let scratch_count = 2 + usize::from(need_base) + usize::from(need_operand);
+        let need_operand = src_reg.is_none()
+            || src_reg == Some(rt)
+            || needs_signed_subword
+            || needs_unsigned_subword;
+        let scratch_count = 2
+            + usize::from(need_base)
+            + usize::from(need_operand)
+            + usize::from(needs_flags)
+            + usize::from(needs_signed_subword);
         let mut avoid = vec![rt, rn];
         if let Some(src_reg) = src_reg {
             avoid.push(src_reg);
@@ -334,6 +398,20 @@ impl Aarch64Lowerer {
             rn
         };
         let operand = if need_operand {
+            let reg = scratches[scratch_index];
+            scratch_index += 1;
+            Some(reg)
+        } else {
+            None
+        };
+        let saved_flags = if needs_flags {
+            let reg = scratches[scratch_index];
+            scratch_index += 1;
+            Some(reg)
+        } else {
+            None
+        };
+        let lhs_sext = if needs_signed_subword {
             Some(scratches[scratch_index])
         } else {
             None
@@ -348,19 +426,37 @@ impl Aarch64Lowerer {
                 VReg::Imm(value) => self.emit_mov_imm(operand, value, op_width)?,
                 _ => self.emit_mov_reg(operand, src_reg.unwrap(), op_width)?,
             }
+            if needs_signed_subword {
+                let imms = if width == MemWidth::B1 { 7 } else { 15 };
+                self.emit_bitfield(operand, operand, 0b00, 0, imms, OpWidth::W32)?;
+            } else if needs_unsigned_subword {
+                self.emit_mask_cas_compare_value(operand, width)?;
+            }
             operand
         } else {
             src_reg.unwrap()
         };
+        if let Some(saved_flags) = saved_flags {
+            self.emit_sysreg(saved_flags, ArmReg::Nzcv, true)?;
+        }
 
         let loop_start = self.code.position();
         self.emit_load_exclusive_ordered(rt, base, size, acquire);
         match op {
-            AtomicOp::And => {
-                self.emit_logic_shifted(work, rt, operand, 0b00, false, 0, 0, op_width)?;
+            AtomicOp::Add => {
+                self.emit_addsub_reg(work, rt, operand, false, false, op_width)?;
             }
             AtomicOp::Sub => {
                 self.emit_addsub_reg(work, rt, operand, true, false, op_width)?;
+            }
+            AtomicOp::And => {
+                self.emit_logic_shifted(work, rt, operand, 0b00, false, 0, 0, op_width)?;
+            }
+            AtomicOp::Or => {
+                self.emit_logic_shifted(work, rt, operand, 0b01, false, 0, 0, op_width)?;
+            }
+            AtomicOp::Xor => {
+                self.emit_logic_shifted(work, rt, operand, 0b10, false, 0, 0, op_width)?;
             }
             AtomicOp::Neg => {
                 self.emit_addsub_reg(work, 31, rt, true, false, op_width)?;
@@ -369,10 +465,33 @@ impl Aarch64Lowerer {
                 self.emit_logic_shifted(work, rt, operand, 0b00, false, 0, 0, op_width)?;
                 self.emit_logic_shifted(work, 31, work, 0b01, true, 0, 0, op_width)?;
             }
-            _ => unreachable!(),
+            AtomicOp::Swap => {
+                self.emit_mov_reg(work, operand, op_width)?;
+            }
+            AtomicOp::Max | AtomicOp::Min | AtomicOp::Umax | AtomicOp::Umin => {
+                let lhs = if let Some(lhs_sext) = lhs_sext {
+                    let imms = if width == MemWidth::B1 { 7 } else { 15 };
+                    self.emit_bitfield(lhs_sext, rt, 0b00, 0, imms, OpWidth::W32)?;
+                    lhs_sext
+                } else {
+                    rt
+                };
+                self.emit_addsub_reg(31, lhs, operand, true, true, op_width)?;
+                let cond = match op {
+                    AtomicOp::Max => Self::arm_cond_code(Condition::Sgt)?,
+                    AtomicOp::Min => Self::arm_cond_code(Condition::Slt)?,
+                    AtomicOp::Umax => Self::arm_cond_code(Condition::Ugt)?,
+                    AtomicOp::Umin => Self::arm_cond_code(Condition::Ult)?,
+                    _ => unreachable!(),
+                };
+                self.emit_cond_select(work, lhs, operand, cond, 0, 0, op_width)?;
+            }
         }
         self.emit_store_exclusive_ordered(status, work, base, size, release);
         self.emit_compare_branch_to_offset(status, true, loop_start)?;
+        if let Some(saved_flags) = saved_flags {
+            self.emit_sysreg(saved_flags, ArmReg::Nzcv, false)?;
+        }
         self.emit_scratch_restore(&scratches);
         Ok(())
     }
@@ -430,6 +549,23 @@ impl Aarch64Lowerer {
             addr_avoid.push(success_reg);
         }
         let (addr_scratches, rn) = self.lower_atomic_addr_to_base(&addr_avoid, addr)?;
+
+        if !self.lse_available {
+            self.lower_cas_exclusive_loop(
+                dst_reg,
+                success_reg,
+                rn,
+                expected_reg,
+                new_reg,
+                width,
+                size,
+                compare_width,
+                acquire,
+                release,
+            )?;
+            self.emit_scratch_restore(&addr_scratches);
+            return Ok(());
+        }
 
         if dst == expected && success_reg.is_none() {
             self.emit_cas(dst_reg, new_reg, rn, size, acquire, release);
@@ -519,6 +655,237 @@ impl Aarch64Lowerer {
             self.lower_test_condition(Self::arm_x_reg(success_reg), Condition::Eq)?;
             self.emit_sysreg(saved_flags, ArmReg::Nzcv, false)?;
         }
+        self.emit_scratch_restore(&scratches);
+        self.emit_scratch_restore(&addr_scratches);
+        Ok(())
+    }
+
+    pub(crate) fn lower_cas_exclusive_loop(
+        &mut self,
+        dst_reg: u8,
+        success_reg: Option<u8>,
+        rn: u8,
+        expected_reg: u8,
+        new_reg: u8,
+        width: MemWidth,
+        size: u32,
+        compare_width: OpWidth,
+        acquire: u32,
+        release: u32,
+    ) -> Result<(), LowerError> {
+        let need_mask_expected = matches!(width, MemWidth::B1 | MemWidth::B2);
+        let scratch_count = 2 + usize::from(need_mask_expected);
+        let mut avoid = vec![dst_reg, rn, expected_reg, new_reg];
+        if let Some(sreg) = success_reg {
+            avoid.push(sreg);
+        }
+        let scratches = Self::scratch_regs(&avoid, scratch_count)?;
+        let old_val = scratches[0];
+        let status_or_diff = scratches[1];
+        let exp_masked = need_mask_expected.then(|| scratches[2]);
+
+        self.emit_scratch_save(&scratches);
+        let cmp_expected = if let Some(exp_masked) = exp_masked {
+            self.emit_mov_reg(exp_masked, expected_reg, OpWidth::W32)?;
+            self.emit_mask_cas_compare_value(exp_masked, width)?;
+            exp_masked
+        } else {
+            expected_reg
+        };
+
+        let loop_start = self.code.position();
+        self.emit_load_exclusive_ordered(old_val, rn, size, acquire);
+        // NZCV-clean comparison: EOR produces 0 iff equal (32-bit EOR zero-extends to 64-bit).
+        self.emit_logic_shifted(
+            status_or_diff,
+            old_val,
+            cmp_expected,
+            0b10,
+            false,
+            0,
+            0,
+            compare_width,
+        )?;
+        let mismatch_branch = self.code.position();
+        self.emit(0xb500_0000 | u32::from(status_or_diff)); // cbnz status_or_diff, mismatch
+        self.emit_store_exclusive_ordered(status_or_diff, new_reg, rn, size, release);
+        self.emit_compare_branch_to_offset(status_or_diff, true, loop_start)?;
+
+        // Match & store succeeded.
+        self.emit_mov_reg(dst_reg, old_val, compare_width)?;
+        if let Some(sreg) = success_reg {
+            self.emit_mov_imm(sreg, 1, OpWidth::W32)?;
+        }
+        let done_branch = self.code.position();
+        self.emit(0x1400_0000); // b done
+
+        // Mismatch: clear monitor, write observed value and success = 0.
+        self.patch_compare_branch_to_current(mismatch_branch, status_or_diff, true)?;
+        self.emit(0xd503_3f5f); // clrex
+        self.emit_mov_reg(dst_reg, old_val, compare_width)?;
+        if let Some(sreg) = success_reg {
+            self.emit_mov_imm(sreg, 0, OpWidth::W32)?;
+        }
+
+        self.patch_branch_to_current(done_branch)?;
+        self.emit_scratch_restore(&scratches);
+        Ok(())
+    }
+
+    pub(crate) fn emit_casp(&mut self, rs: u8, rt: u8, rn: u8, acquire: u32, release: u32) {
+        self.emit(
+            0x4820_7c00
+                | (acquire << 22)
+                | (u32::from(rs) << 16)
+                | (release << 15)
+                | (u32::from(rn) << 5)
+                | u32::from(rt),
+        );
+    }
+
+    pub(crate) fn emit_ldxp_ordered(&mut self, rt1: u8, rt2: u8, rn: u8, acquire: u32) {
+        self.emit(
+            0xc87f_0000
+                | (acquire << 15)
+                | (u32::from(rt2) << 10)
+                | (u32::from(rn) << 5)
+                | u32::from(rt1),
+        );
+    }
+
+    pub(crate) fn emit_stxp_ordered(&mut self, rs: u8, rt1: u8, rt2: u8, rn: u8, release: u32) {
+        self.emit(
+            0xc820_0000
+                | (u32::from(rs) << 16)
+                | (release << 15)
+                | (u32::from(rt2) << 10)
+                | (u32::from(rn) << 5)
+                | u32::from(rt1),
+        );
+    }
+
+    /// Lower 128-bit double-register compare-and-swap (`CasPair`).
+    /// Uses LSE `CASP` when available for even/odd non-overlapping pairs with
+    /// discarded `success`; otherwise emits baseline ARMv8.0-A NZCV-clean
+    /// `LDXP`/`LDAXP` + `STXP`/`STLXP` + `CLREX`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_cas_pair(
+        &mut self,
+        dst_lo: VReg,
+        dst_hi: VReg,
+        success: VReg,
+        addr: &Address,
+        expected_lo: VReg,
+        expected_hi: VReg,
+        new_lo: VReg,
+        new_hi: VReg,
+        order: MemoryOrder,
+        _failure_order: MemoryOrder,
+    ) -> Result<(), LowerError> {
+        let dst_lo_reg = Self::dst_gpr_arm_or_x86(dst_lo)?;
+        let dst_hi_reg = Self::dst_gpr_arm_or_x86(dst_hi)?;
+        if dst_lo_reg == dst_hi_reg {
+            return Err(LowerError::InvalidOperand {
+                op: "AArch64 native CasPair".into(),
+                operand: format!("aliased destinations X{dst_lo_reg}"),
+            });
+        }
+        let exp_lo_reg = Self::gpr_arm_or_x86(expected_lo)?;
+        let exp_hi_reg = Self::gpr_arm_or_x86(expected_hi)?;
+        let new_lo_reg = Self::gpr_arm_or_x86(new_lo)?;
+        let new_hi_reg = Self::gpr_arm_or_x86(new_hi)?;
+        let success_reg = match success {
+            VReg::Virtual(_) => None,
+            other => Some(Self::dst_gpr_arm_or_x86(other)?),
+        };
+        let (acquire, release) = Self::atomic_order_bits(order);
+
+        let mut addr_avoid = vec![
+            dst_lo_reg, dst_hi_reg, exp_lo_reg, exp_hi_reg, new_lo_reg, new_hi_reg,
+        ];
+        if let Some(sreg) = success_reg {
+            addr_avoid.push(sreg);
+        }
+        let (addr_scratches, rn) = self.lower_atomic_addr_to_base(&addr_avoid, addr)?;
+
+        if self.lse_available
+            && success_reg.is_none()
+            && exp_lo_reg.is_multiple_of(2)
+            && exp_hi_reg == exp_lo_reg + 1
+            && new_lo_reg.is_multiple_of(2)
+            && new_hi_reg == new_lo_reg + 1
+            && dst_lo_reg == exp_lo_reg
+            && dst_hi_reg == exp_hi_reg
+            && exp_lo_reg != new_lo_reg
+        {
+            self.emit_casp(exp_lo_reg, new_lo_reg, rn, acquire, release);
+            self.emit_scratch_restore(&addr_scratches);
+            return Ok(());
+        }
+
+        let mut avoid = addr_avoid;
+        avoid.push(rn);
+        let scratches = Self::scratch_regs(&avoid, 4)?;
+        let old_lo = scratches[0];
+        let old_hi = scratches[1];
+        let diff_or_status = scratches[2];
+        let tmp_diff = scratches[3];
+
+        self.emit_scratch_save(&scratches);
+        let loop_start = self.code.position();
+        self.emit_ldxp_ordered(old_lo, old_hi, rn, acquire);
+        self.emit_logic_shifted(
+            diff_or_status,
+            old_lo,
+            exp_lo_reg,
+            0b10,
+            false,
+            0,
+            0,
+            OpWidth::W64,
+        )?;
+        self.emit_logic_shifted(
+            tmp_diff,
+            old_hi,
+            exp_hi_reg,
+            0b10,
+            false,
+            0,
+            0,
+            OpWidth::W64,
+        )?;
+        self.emit_logic_shifted(
+            diff_or_status,
+            diff_or_status,
+            tmp_diff,
+            0b01,
+            false,
+            0,
+            0,
+            OpWidth::W64,
+        )?;
+        let mismatch_branch = self.code.position();
+        self.emit(0xb500_0000 | u32::from(diff_or_status)); // cbnz diff_or_status, mismatch
+        self.emit_stxp_ordered(diff_or_status, new_lo_reg, new_hi_reg, rn, release);
+        self.emit_compare_branch_to_offset(diff_or_status, true, loop_start)?;
+
+        self.emit_mov_reg(dst_lo_reg, old_lo, OpWidth::W64)?;
+        self.emit_mov_reg(dst_hi_reg, old_hi, OpWidth::W64)?;
+        if let Some(sreg) = success_reg {
+            self.emit_mov_imm(sreg, 1, OpWidth::W32)?;
+        }
+        let done_branch = self.code.position();
+        self.emit(0x1400_0000); // b done
+
+        self.patch_compare_branch_to_current(mismatch_branch, diff_or_status, true)?;
+        self.emit(0xd503_3f5f); // clrex
+        self.emit_mov_reg(dst_lo_reg, old_lo, OpWidth::W64)?;
+        self.emit_mov_reg(dst_hi_reg, old_hi, OpWidth::W64)?;
+        if let Some(sreg) = success_reg {
+            self.emit_mov_imm(sreg, 0, OpWidth::W32)?;
+        }
+
+        self.patch_branch_to_current(done_branch)?;
         self.emit_scratch_restore(&scratches);
         self.emit_scratch_restore(&addr_scratches);
         Ok(())

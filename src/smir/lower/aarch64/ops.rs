@@ -298,6 +298,15 @@ impl Aarch64Lowerer {
                 elem,
                 lanes,
             } => self.lower_varith(*dst, *src1, *src2, *elem, *lanes, SimdArithmeticOp::Sub),
+            OpKind::VAddSubSat {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                subtract,
+                signed,
+            } => self.lower_vaddsub_sat(*dst, *src1, *src2, *elem, *lanes, *subtract, *signed),
             OpKind::VMul {
                 dst,
                 src1,
@@ -518,9 +527,49 @@ impl Aarch64Lowerer {
                 op: "x86 AVX10.2 saturating conversion requires MXCSR, opmask, and x86 lane-layout semantics"
                     .into(),
             }),
-            OpKind::VInterleave { .. } => Err(LowerError::UnsupportedOp {
-                op: "x86 lane-block integer interleave".into(),
-            }),
+            OpKind::VInterleave {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                block_lanes,
+                high,
+            } => self.lower_vinterleave(*dst, *src1, *src2, *elem, *lanes, *block_lanes, *high),
+            OpKind::VShuffle {
+                dst,
+                src1,
+                src2,
+                indices,
+                elem,
+                lanes,
+            } => self.lower_vshuffle(*dst, *src1, *src2, *indices, *elem, *lanes),
+            OpKind::VByteShuffle {
+                dst,
+                src,
+                control,
+                lanes,
+                block_lanes,
+            } => self.lower_vbyte_shuffle(*dst, *src, *control, *lanes, *block_lanes),
+            OpKind::VHorizontalBin {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                block_lanes,
+                subtract,
+                saturating,
+            } => self.lower_vhorizontal_bin(
+                *dst,
+                *src1,
+                *src2,
+                *elem,
+                *lanes,
+                *block_lanes,
+                *subtract,
+                *saturating,
+            ),
             OpKind::VShuffleBitQM { .. } => Err(LowerError::UnsupportedOp {
                 op: "VShuffleBitQM requires x86 opmask K-register state".into(),
             }),
@@ -690,6 +739,12 @@ impl Aarch64Lowerer {
                 src2,
                 width,
             } => self.lower_vlogic(*dst, *src1, *src2, *width, SimdLogicOp::And),
+            OpKind::VAndNot {
+                dst,
+                src1,
+                src2,
+                width,
+            } => self.lower_vlogic(*dst, *src2, *src1, *width, SimdLogicOp::AndNot),
             OpKind::VOr {
                 dst,
                 src1,
@@ -810,6 +865,29 @@ impl Aarch64Lowerer {
                 width,
                 order,
             } => self.lower_cas(*dst, *success, addr, *expected, *new_val, *width, *order),
+            OpKind::CasPair {
+                dst_lo,
+                dst_hi,
+                success,
+                addr,
+                expected_lo,
+                expected_hi,
+                new_lo,
+                new_hi,
+                order,
+                failure_order,
+            } => self.lower_cas_pair(
+                *dst_lo,
+                *dst_hi,
+                *success,
+                addr,
+                *expected_lo,
+                *expected_hi,
+                *new_lo,
+                *new_hi,
+                *order,
+                *failure_order,
+            ),
             OpKind::AtomicCmpXadd {
                 dst_old,
                 addr,
@@ -1162,6 +1240,7 @@ impl Aarch64Lowerer {
 
     pub(crate) fn lower_switch(
         &mut self,
+        source: BlockId,
         index: VReg,
         targets: &[BlockId],
         default: BlockId,
@@ -1172,8 +1251,7 @@ impl Aarch64Lowerer {
             } else {
                 default
             };
-            self.emit_branch_placeholder(target);
-            return Ok(());
+            return self.lower_branch_edge(source, target);
         }
 
         let index = Self::gpr_arm_or_x86(index)?;
@@ -1183,27 +1261,35 @@ impl Aarch64Lowerer {
         // saved scratch (no flags) and branch on zero via CBZ/CBNZ. The scratch is
         // restored on every exit path so neither NZCV nor any guest register is
         // clobbered. (#20)
-        let scratch = Self::scratch_regs(&[index], 1)?[0];
-        self.emit_scratch_save(&[scratch]); // str scratch, [sp, #-16]!
+        let needs_large_imm = targets.len() > 4096;
+        let scratches = Self::scratch_regs(&[index], if needs_large_imm { 2 } else { 1 })?;
+        let scratch = scratches[0];
+        let case_reg = needs_large_imm.then(|| scratches[1]);
+        self.emit_scratch_save(&scratches);
         for (case, target) in targets.iter().enumerate() {
             let case = i64::try_from(case).map_err(|_| LowerError::InvalidOperand {
                 op: "AArch64 native switch case".into(),
                 operand: format!("case index {case}"),
             })?;
             // scratch = index - case  (no flags).
-            self.emit_addsub_imm(scratch, index, case, true, false, OpWidth::W64)?;
+            if (0..=0xfff).contains(&case) {
+                self.emit_addsub_imm(scratch, index, case, true, false, OpWidth::W64)?;
+            } else {
+                let case_reg = case_reg.expect("large switch allocates case scratch");
+                self.emit_mov_imm(case_reg, case, OpWidth::W64)?;
+                self.emit_addsub_reg(scratch, index, case_reg, true, false, OpWidth::W64)?;
+            }
             // CBNZ scratch, <skip>: if index != case, fall through to the next case.
             let skip = self.code.position();
             self.emit(0xb500_0000 | (scratch as u32));
-            // Match path: restore the scratch (and SP) before branching to the case.
-            self.emit_scratch_restore(&[scratch]); // ldr scratch, [sp], #16
-            self.emit_branch_placeholder(*target);
+            // Match path: restore scratches (and SP) before branching to the case.
+            self.emit_scratch_restore(&scratches);
+            self.lower_branch_edge(source, *target)?;
             self.patch_compare_branch_to_current(skip, scratch, true)?;
         }
-        // No case matched: restore the scratch and take the default edge.
-        self.emit_scratch_restore(&[scratch]);
-        self.emit_branch_placeholder(default);
-        Ok(())
+        // No case matched: restore scratches and take the default edge.
+        self.emit_scratch_restore(&scratches);
+        self.lower_branch_edge(source, default)
     }
 
     pub(crate) fn lower_terminator(
@@ -1226,7 +1312,7 @@ impl Aarch64Lowerer {
                 index,
                 targets,
                 default,
-            } => self.lower_switch(*index, targets, *default),
+            } => self.lower_switch(block.id, *index, targets, *default),
             Terminator::IndirectBranch {
                 target,
                 possible_targets,

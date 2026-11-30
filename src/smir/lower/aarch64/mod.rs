@@ -77,6 +77,7 @@ mod sysreg;
 pub use sysreg::*;
 #[cfg(test)]
 mod tests;
+mod vector_extra;
 
 const NZCV_N: i64 = 1_i64 << 31;
 const NZCV_Z: i64 = 1_i64 << 30;
@@ -160,6 +161,11 @@ pub struct Aarch64Lowerer {
     /// instead of inline native LDR/STR against the raw guest address. Set via
     /// [`Self::set_mem_helpers`].
     mem_helpers: bool,
+    /// True during `lower_function` when `mem_helpers` is enabled on a region
+    /// using the FP/SIMD trampoline (`uses_aarch64_fp_trampoline`). Causes
+    /// memory helpers to spill/reload `V0–V31` and guest `FPCR`/`FPSR` around
+    /// every helper call.
+    mem_helper_fp_state: bool,
     /// Scoped full-state PAuth helper ABI; disabled for legacy trampolines.
     pauth_helpers: bool,
     pauth_fp_helpers: bool,
@@ -175,6 +181,17 @@ pub struct Aarch64Lowerer {
     fp16_available: bool,
     /// Host support for FEAT_CRC32 (CRC32C scalar instructions).
     crc_available: bool,
+    /// Host support for FEAT_LSE (`CAS*`, `LDADD*`, `SWP*`, `CASP*`).
+    lse_available: bool,
+    /// Host support for FEAT_DotProd (`SDOT`/`UDOT`).
+    dotprod_available: bool,
+    /// Host support for FEAT_I8MM (`USDOT`). Kept separate from `dotprod` so
+    /// ARMv8.2–8.5 CPUs without I8MM fail closed rather than SIGILL.
+    i8mm_available: bool,
+    /// Host support for FEAT_BF16 (`BFDOT`/`BFCVTN[2]`).
+    bf16_available: bool,
+    /// Host support for FEAT_PMULL (`PMULL` 64x64->128 polynomial multiply).
+    pmull_available: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -300,6 +317,20 @@ impl SmirLowerer for Aarch64Lowerer {
     }
 
     fn lower_function(&mut self, func: &SmirFunction) -> Result<LowerResult, LowerError> {
+        if !func.locals.is_empty() {
+            return Err(LowerError::UnsupportedOp {
+                op: "AArch64 identity lowerer does not allocate function locals".to_string(),
+            });
+        }
+        if func
+            .blocks
+            .iter()
+            .any(|block| !self.native_exits.contains_key(&block.id) && !block.phis.is_empty())
+        {
+            return Err(LowerError::UnsupportedOp {
+                op: "AArch64 identity lowerer does not lower SSA phi nodes".to_string(),
+            });
+        }
         crate::smir::ir::validate_x86_retirement(func, &self.native_exits)
             .map_err(|error| LowerError::UnsupportedOp { op: error.into() })?;
         self.x86_instruction_retirement = func.attrs.x86_instruction_retirement;
@@ -308,7 +339,9 @@ impl SmirLowerer for Aarch64Lowerer {
                 op: "escaping AdvSIMD temporary".to_string(),
             });
         }
-        self.pauth_fp_helpers = self.pauth_helpers && uses_aarch64_fp_trampoline(func);
+        let uses_fp = uses_aarch64_fp_trampoline(func);
+        self.mem_helper_fp_state = self.mem_helpers && uses_fp;
+        self.pauth_fp_helpers = self.pauth_helpers && uses_fp;
         self.code.clear();
         self.block_offsets.clear();
         self.branch_fixups.clear();

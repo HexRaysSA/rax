@@ -77,6 +77,24 @@ pub struct Aarch64GuestRegs {
     pub pauth_fn: u64,
     /// Absolute wrapping x86 guest retirement count for the native bridge.
     pub x86_retired_count: u64,
+    /// Host FPCR saved by `rax_a64_enter_native_fp` so memory and PAuth helpers
+    /// restore the exact host floating-point control state before calling Rust.
+    pub host_fpcr: u64,
+    /// LSE AtomicRmw helper for cross-ISA AArch64 lowering:
+    /// `extern "C" fn(ctx, addr, src, op, size, order) -> A64LoadRet`.
+    pub atomic_rmw_fn: u64,
+    /// LSE CAS helper for cross-ISA AArch64 lowering:
+    /// `extern "C" fn(ctx, addr, expected, new_val, size, order) -> A64LoadRet`.
+    pub cas_fn: u64,
+    /// LSE CASP helper for cross-ISA AArch64 lowering:
+    /// `extern "C" fn(ctx, addr, args_ptr, order) -> ok`.
+    pub cas_pair_fn: u64,
+    /// Scalar FP helper (exact FPCR/FPSR/NaN/AHP/rounding) for cross-ISA lowering:
+    /// `extern "C" fn(state, desc, a, b, c) -> result`.
+    pub fp_op_fn: u64,
+    /// Vector FP / saturating / resize / table helper for cross-ISA lowering:
+    /// `extern "C" fn(state, opcode, arg0, arg1, arg2) -> ok`.
+    pub simd_op_fn: u64,
 }
 
 impl Default for Aarch64GuestRegs {
@@ -104,6 +122,12 @@ impl Default for Aarch64GuestRegs {
             pauth_context: 0,
             pauth_fn: 0,
             x86_retired_count: 0,
+            host_fpcr: 0,
+            atomic_rmw_fn: 0,
+            cas_fn: 0,
+            cas_pair_fn: 0,
+            fp_op_fn: 0,
+            simd_op_fn: 0,
         }
     }
 }
@@ -132,6 +156,12 @@ impl Aarch64GuestRegs {
     pub const PAUTH_CONTEXT_OFFSET: i32 = Self::X86_TBM_MODE_VALID_OFFSET + 8;
     pub const PAUTH_FN_OFFSET: i32 = Self::PAUTH_CONTEXT_OFFSET + 8;
     pub const X86_RETIRED_COUNT_OFFSET: i32 = Self::PAUTH_FN_OFFSET + 8;
+    pub const HOST_FPCR_OFFSET: i32 = Self::X86_RETIRED_COUNT_OFFSET + 8;
+    pub const ATOMIC_RMW_FN_OFFSET: i32 = Self::HOST_FPCR_OFFSET + 8;
+    pub const CAS_FN_OFFSET: i32 = Self::ATOMIC_RMW_FN_OFFSET + 8;
+    pub const CAS_PAIR_FN_OFFSET: i32 = Self::CAS_FN_OFFSET + 8;
+    pub const FP_OP_FN_OFFSET: i32 = Self::CAS_PAIR_FN_OFFSET + 8;
+    pub const SIMD_OP_FN_OFFSET: i32 = Self::FP_OP_FN_OFFSET + 8;
 
     /// A native exit, rather than an ordinary `Return`, recorded `pc`.
     pub const EXIT_VALID: u64 = 1 << 0;

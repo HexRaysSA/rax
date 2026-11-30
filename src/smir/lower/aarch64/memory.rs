@@ -47,27 +47,84 @@ impl Aarch64Lowerer {
         }
     }
 
-    /// Spill the live guest GPRs a C helper may clobber (x0–x17 caller-saved,
-    /// x29) plus NZCV into the state struct, so they survive a `blr`. x18/x28/
-    /// x30 are reserved (never live guest state in a region body); x19–x27 are
-    /// AAPCS64 callee-saved and survive a compliant helper. Spilling to the
-    /// struct (not the host stack) keeps SP exactly 16-aligned for the call.
+    /// Spill the live guest GPRs (`x0–x17`, `x19–x27`, `x29`) plus `NZCV` (and
+    /// when `mem_helper_fp_state` is set, `V0–V31` plus guest `FPCR`/`FPSR`
+    /// while restoring host `FPCR`) into `Aarch64GuestRegs` so helpers both
+    /// observe up-to-date guest operands/destinations (including `x19–x27`) and
+    /// never clobber live SIMD/FP state. Spilling to the struct keeps SP
+    /// 16-aligned for the `blr`.
     pub(crate) fn emit_mem_helper_spill(&mut self) -> Result<(), LowerError> {
         for r in 0u8..=17 {
+            self.emit_ldst_unsigned(r, A64_STATE_REG, 3, 0b00, r as u32);
+        }
+        for r in 19u8..=27 {
             self.emit_ldst_unsigned(r, A64_STATE_REG, 3, 0b00, r as u32);
         }
         self.emit_ldst_unsigned(29, A64_STATE_REG, 3, 0b00, 29);
         self.emit_sysreg(9, ArmReg::Nzcv, true)?; // mrs x9, nzcv (x9 already spilled)
         self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b00, A64_GUEST_NZCV_OFFSET / 8);
+        if self.mem_helper_fp_state {
+            self.emit_simd_spill_all();
+            self.emit_sysreg(9, ArmReg::Fpcr, true)?;
+            self.emit_ldst_unsigned(
+                9,
+                A64_STATE_REG,
+                3,
+                0b00,
+                crate::smir::lower::Aarch64GuestRegs::FPCR_OFFSET as u32 / 8,
+            );
+            self.emit_sysreg(9, ArmReg::Fpsr, true)?;
+            self.emit_ldst_unsigned(
+                9,
+                A64_STATE_REG,
+                3,
+                0b00,
+                crate::smir::lower::Aarch64GuestRegs::FPSR_OFFSET as u32 / 8,
+            );
+            // Restore host FPCR and clear host FPSR before calling Rust helpers.
+            self.emit_ldst_unsigned(
+                9,
+                A64_STATE_REG,
+                3,
+                0b01,
+                crate::smir::lower::Aarch64GuestRegs::HOST_FPCR_OFFSET as u32 / 8,
+            );
+            self.emit_sysreg(9, ArmReg::Fpcr, false)?;
+            self.emit_mov_imm(9, 0, OpWidth::W64)?;
+            self.emit_sysreg(9, ArmReg::Fpsr, false)?;
+        }
         Ok(())
     }
 
-    /// Reverse of [`Self::emit_mem_helper_spill`]: restore NZCV (via x9, before
-    /// x9 itself is reloaded) then x0–x17,x29 from the struct.
+    /// Reverse of [`Self::emit_mem_helper_spill`]: restore `V0–V31` and guest
+    /// `FPCR`/`FPSR` (when `mem_helper_fp_state` is set), then `NZCV` (via x9,
+    /// before x9 itself is reloaded), then `x0–x17`, `x19–x27`, and `x29`.
     pub(crate) fn emit_mem_helper_reload(&mut self) -> Result<(), LowerError> {
+        if self.mem_helper_fp_state {
+            self.emit_simd_reload_all();
+            self.emit_ldst_unsigned(
+                9,
+                A64_STATE_REG,
+                3,
+                0b01,
+                crate::smir::lower::Aarch64GuestRegs::FPCR_OFFSET as u32 / 8,
+            );
+            self.emit_sysreg(9, ArmReg::Fpcr, false)?;
+            self.emit_ldst_unsigned(
+                9,
+                A64_STATE_REG,
+                3,
+                0b01,
+                crate::smir::lower::Aarch64GuestRegs::FPSR_OFFSET as u32 / 8,
+            );
+            self.emit_sysreg(9, ArmReg::Fpsr, false)?;
+        }
         self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, A64_GUEST_NZCV_OFFSET / 8);
         self.emit_sysreg(9, ArmReg::Nzcv, false)?; // msr nzcv, x9
         for r in 0u8..=17 {
+            self.emit_ldst_unsigned(r, A64_STATE_REG, 3, 0b01, r as u32);
+        }
+        for r in 19u8..=27 {
             self.emit_ldst_unsigned(r, A64_STATE_REG, 3, 0b01, r as u32);
         }
         self.emit_ldst_unsigned(29, A64_STATE_REG, 3, 0b01, 29);

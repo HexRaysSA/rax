@@ -42,7 +42,19 @@ fn aarch64_guest_state_layout_matches_native_exit_offsets() {
         912
     );
     assert_eq!(Aarch64GuestRegs::X86_RETIRED_COUNT_OFFSET, 912);
-    assert_eq!(std::mem::size_of::<Aarch64GuestRegs>(), 920);
+    assert_eq!(std::mem::offset_of!(Aarch64GuestRegs, host_fpcr), 920);
+    assert_eq!(std::mem::offset_of!(Aarch64GuestRegs, atomic_rmw_fn), 928);
+    assert_eq!(std::mem::offset_of!(Aarch64GuestRegs, cas_fn), 936);
+    assert_eq!(std::mem::offset_of!(Aarch64GuestRegs, cas_pair_fn), 944);
+    assert_eq!(std::mem::offset_of!(Aarch64GuestRegs, fp_op_fn), 952);
+    assert_eq!(std::mem::offset_of!(Aarch64GuestRegs, simd_op_fn), 960);
+    assert_eq!(Aarch64GuestRegs::HOST_FPCR_OFFSET, 920);
+    assert_eq!(Aarch64GuestRegs::ATOMIC_RMW_FN_OFFSET, 928);
+    assert_eq!(Aarch64GuestRegs::CAS_FN_OFFSET, 936);
+    assert_eq!(Aarch64GuestRegs::CAS_PAIR_FN_OFFSET, 944);
+    assert_eq!(Aarch64GuestRegs::FP_OP_FN_OFFSET, 952);
+    assert_eq!(Aarch64GuestRegs::SIMD_OP_FN_OFFSET, 960);
+    assert_eq!(std::mem::size_of::<Aarch64GuestRegs>(), 968);
     assert_eq!(Aarch64GuestRegs::EXIT_VALID, 1);
     assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T, 2);
     assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T_VALID, 4);
@@ -1857,7 +1869,7 @@ fn x86_aarch64_gate_accepts_sub64_multiply_contracts_and_partial_writes() {
     }
 }
 #[test]
-fn aarch64_clobber_gate_rejects_fp_mixed_with_mem_helpers() {
+fn aarch64_clobber_gate_admits_fp_mixed_with_mem_helpers_and_rejects_hazards() {
     let fp_add = OpKind::FAdd {
         dst: arm_v(0),
         src1: arm_v(1),
@@ -1869,6 +1881,11 @@ fn aarch64_clobber_gate_rejects_fp_mixed_with_mem_helpers() {
         addr: Address::Direct(arm_x(1)),
         width: MemWidth::B8,
         sign: SignExtend::Zero,
+    };
+    let vload = OpKind::VLoad {
+        dst: arm_v(3),
+        addr: Address::Direct(arm_x(2)),
+        width: VecWidth::V128,
     };
 
     assert!(
@@ -1884,7 +1901,70 @@ fn aarch64_clobber_gate_rejects_fp_mixed_with_mem_helpers() {
         "memory ops still require the memory-helper gate"
     );
     assert!(
-        !aarch64_gate(vec![fp_add, load], true),
-        "helper-call regions must not run with live guest SIMD state"
+        aarch64_gate(vec![fp_add.clone(), load.clone()], true),
+        "mixed FP + scalar mem-helper blocks spill V0-V31 and FPCR/FPSR safely"
     );
+    assert!(
+        aarch64_gate(vec![vload.clone()], true),
+        "vector loads are admitted when memory helpers are enabled"
+    );
+    assert!(
+        !aarch64_gate(vec![vload], false),
+        "vector loads still require allow_mem"
+    );
+    assert!(
+        !aarch64_gate(
+            vec![OpKind::X86Cpuid {
+                dst_eax: arm_x(0),
+                dst_ebx: arm_x(2),
+                dst_ecx: arm_x(1),
+                dst_edx: arm_x(3),
+                leaf: arm_x(0),
+                subleaf: arm_x(1),
+            }],
+            false
+        ),
+        "x86-only is_jit_safe ops must be rejected by the AArch64 gate"
+    );
+
+    // Non-empty locals and phis must fail closed.
+    let mut with_local = FunctionBuilder::new(FunctionId(0), 0x1000);
+    with_local.push_op(0x1000, OpKind::Nop);
+    with_local.set_terminator(Terminator::Return { values: Vec::new() });
+    let mut func = with_local.finish();
+    func.locals.push(LocalSlot {
+        id: LocalId(0),
+        size: 8,
+        align: 8,
+    });
+    assert!(!is_aarch64_native_clobber_safe_excluding(
+        &func,
+        &std::collections::HashMap::new(),
+        false,
+    ));
+    func.locals.clear();
+    func.blocks[0].phis.push(PhiNode {
+        dst: VReg::Virtual(VirtualId(0)),
+        sources: vec![(BlockId(0), arm_x(0))],
+    });
+    assert!(!is_aarch64_native_clobber_safe_excluding(
+        &func,
+        &std::collections::HashMap::new(),
+        false,
+    ));
+
+    let mut with_reserved_switch = FunctionBuilder::new(FunctionId(0), 0x1000);
+    let target = with_reserved_switch.create_block(0x1004);
+    with_reserved_switch.set_terminator(Terminator::Switch {
+        index: arm_x(28),
+        targets: vec![target],
+        default: target,
+    });
+    with_reserved_switch.switch_to_block(target);
+    with_reserved_switch.set_terminator(Terminator::Return { values: Vec::new() });
+    assert!(!is_aarch64_native_clobber_safe_excluding(
+        &with_reserved_switch.finish(),
+        &std::collections::HashMap::new(),
+        false,
+    ));
 }

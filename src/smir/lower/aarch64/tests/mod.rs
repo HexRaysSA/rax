@@ -38,6 +38,8 @@ mod shift;
 #[cfg(test)]
 mod tbm;
 #[cfg(test)]
+mod track3_expansions;
+#[cfg(test)]
 mod vector;
 #[cfg(test)]
 mod xchg;
@@ -126,6 +128,11 @@ fn lower_ops(kinds: Vec<OpKind>) -> Vec<u8> {
     let func = builder.finish();
 
     let mut lowerer = Aarch64Lowerer::new();
+    lowerer.set_lse_available_for_test(true);
+    lowerer.set_dotprod_available_for_test(true);
+    lowerer.set_i8mm_available_for_test(true);
+    lowerer.set_bf16_available_for_test(true);
+    lowerer.set_pmull_available_for_test(true);
     lowerer.lower_function(&func).unwrap();
     lowerer.finalize().unwrap()
 }

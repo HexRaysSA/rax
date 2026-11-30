@@ -227,9 +227,11 @@ impl Aarch64Lowerer {
             self.emit(0x5ef1_b800 | (u32::from(rn) << 5) | u32::from(rd));
             return Ok(());
         }
-        // FP reductions: across-lanes, U=1 (the f32 .4S form), opcode 01100 (NM)
-        // / 01111, with a = size<1> selecting max (0) vs min (1). For f32 the
-        // sz bit (size<0>) is 0.
+        // FP reductions:
+        // - `.4S` (`q=1, sz=0`) lowers to across-lanes `FMAXV/FMINV/FMAXNMV/FMINNMV`.
+        // - `.2S` (`q=0, sz=0`) and `.2D` (`q=1, sz=1`) lower to baseline ARMv8.0-A
+        //   scalar pairwise `FMAXP/FMINP/FMAXNMP/FMINNMP {S,D}d, Vn.{2S,2D}` because
+        //   across-lanes `Q=0` is unallocated and `sz=1` does not exist in across-lanes.
         if let Some((opcode, min)) = match op {
             VecReduceOp::FMax => Some((0b01111, false)),
             VecReduceOp::FMin => Some((0b01111, true)),
@@ -237,9 +239,20 @@ impl Aarch64Lowerer {
             VecReduceOp::FMinNm => Some((0b01100, true)),
             _ => None,
         } {
-            let (q, _sz) = Self::simd_float_shape(elem, lanes)?;
-            let size = if min { 0b10 } else { 0b00 };
-            self.emit_simd_across_lanes(rd, rn, q, 1, size, opcode);
+            let (q, sz) = Self::simd_float_shape(elem, lanes)?;
+            if q == 1 && sz == 0 {
+                let size = if min { 0b10 } else { 0b00 };
+                self.emit_simd_across_lanes(rd, rn, 1, 1, size, opcode);
+            } else {
+                let size = (u32::from(min) << 1) | sz;
+                self.emit(
+                    0x7e30_0800
+                        | (size << 22)
+                        | (opcode << 12)
+                        | (u32::from(rn) << 5)
+                        | u32::from(rd),
+                );
+            }
             return Ok(());
         }
         let (q, size) = Self::simd_integer_shape(elem, lanes)?;

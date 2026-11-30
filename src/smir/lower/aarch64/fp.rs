@@ -40,7 +40,7 @@ impl Aarch64Lowerer {
         opcode: u32,
         precision: FpPrecision,
     ) -> Result<(), LowerError> {
-        let fp_type = Self::fp_type(precision)?;
+        let fp_type = self.fp_type_for_op(precision, true)?;
         self.emit(
             (0b00011110 << 24)
                 | (fp_type << 22)
@@ -54,14 +54,15 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
-    pub(crate) fn emit_fp_one_source(
+    pub(crate) fn emit_fp_one_source_with_feat(
         &mut self,
         rd: u8,
         rn: u8,
         opcode: u32,
         precision: FpPrecision,
+        require_feat_fp16: bool,
     ) -> Result<(), LowerError> {
-        let fp_type = Self::fp_type(precision)?;
+        let fp_type = self.fp_type_for_op(precision, require_feat_fp16)?;
         self.emit(
             (0b00011110 << 24)
                 | (fp_type << 22)
@@ -74,13 +75,23 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
+    pub(crate) fn emit_fp_one_source(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        opcode: u32,
+        precision: FpPrecision,
+    ) -> Result<(), LowerError> {
+        self.emit_fp_one_source_with_feat(rd, rn, opcode, precision, true)
+    }
+
     pub(crate) fn emit_fp_compare(
         &mut self,
         rn: u8,
         rm: u8,
         precision: FpPrecision,
     ) -> Result<(), LowerError> {
-        let fp_type = Self::fp_type(precision)?;
+        let fp_type = self.fp_type_for_op(precision, true)?;
         self.emit(
             (0b00011110 << 24)
                 | (fp_type << 22)
@@ -102,7 +113,7 @@ impl Aarch64Lowerer {
         o0: u32,
         precision: FpPrecision,
     ) -> Result<(), LowerError> {
-        let fp_type = Self::fp_type(precision)?;
+        let fp_type = self.fp_type_for_op(precision, true)?;
         self.emit(
             (0b00011111 << 24)
                 | (fp_type << 22)
@@ -125,7 +136,7 @@ impl Aarch64Lowerer {
         signed: bool,
     ) -> Result<(), LowerError> {
         let sf = Self::sf(int_width)?;
-        let ptype = Self::fp_type(fp_precision)?;
+        let ptype = self.fp_type_for_op(fp_precision, true)?;
         let opcode = if signed { 0b010 } else { 0b011 };
         self.emit(
             (sf << 31)
@@ -149,7 +160,7 @@ impl Aarch64Lowerer {
         round: FpRoundMode,
     ) -> Result<(), LowerError> {
         let sf = Self::sf(int_width)?;
-        let ptype = Self::fp_type(fp_precision)?;
+        let ptype = self.fp_type_for_op(fp_precision, true)?;
         let (rmode, opcode) = if round == FpRoundMode::RoundNearestTiesAway {
             (0b00, if signed { 0b100 } else { 0b101 })
         } else {
@@ -257,10 +268,12 @@ impl Aarch64Lowerer {
         let rd = Self::fp_reg(dst)?;
         let rn = Self::fp_reg(src)?;
         if from == to {
-            self.emit_fp_one_source(rd, rn, 0, from)
+            // Same-precision FMOV requires FEAT_FP16 for F16.
+            self.emit_fp_one_source_with_feat(rd, rn, 0, from, true)
         } else {
+            // Precision conversion FCVT between F16/F32/F64 is baseline ARMv8.0-A.
             let opcode = Self::fp_convert_opcode(to)?;
-            self.emit_fp_one_source(rd, rn, opcode, from)
+            self.emit_fp_one_source_with_feat(rd, rn, opcode, from, false)
         }
     }
 
@@ -344,7 +357,7 @@ impl Aarch64Lowerer {
         int_width: OpWidth,
         signed: bool,
     ) -> Result<(), LowerError> {
-        Self::fp_type(fp_precision)?;
+        self.fp_type_for_op(fp_precision, true)?;
         Self::sf(int_width)?;
 
         let scratches = Self::scratch_regs(&[rd], 1)?;

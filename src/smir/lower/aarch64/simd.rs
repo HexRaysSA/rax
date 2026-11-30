@@ -674,6 +674,16 @@ impl Aarch64Lowerer {
         src1_unsigned: bool,
         saturate: bool,
     ) -> Result<(), LowerError> {
+        if src1_unsigned && !self.i8mm_available {
+            return Err(LowerError::UnsupportedOp {
+                op: "AArch64 native vector USDOT requires FEAT_I8MM".to_string(),
+            });
+        }
+        if !src1_unsigned && !self.dotprod_available {
+            return Err(LowerError::UnsupportedOp {
+                op: "AArch64 native vector SDOT requires FEAT_DotProd".to_string(),
+            });
+        }
         if src_elem != VecElementType::I8 || acc_elem != VecElementType::I32 || saturate {
             return Err(LowerError::UnsupportedOp {
                 op: format!(
@@ -742,6 +752,17 @@ impl Aarch64Lowerer {
         } else {
             (rn, rm, src1_signed, src2_signed)
         };
+        if dot_rn_signed != dot_rm_signed {
+            if !self.i8mm_available {
+                return Err(LowerError::UnsupportedOp {
+                    op: "AArch64 native vector USDOT requires FEAT_I8MM".to_string(),
+                });
+            }
+        } else if !self.dotprod_available {
+            return Err(LowerError::UnsupportedOp {
+                op: "AArch64 native vector SDOT/UDOT requires FEAT_DotProd".to_string(),
+            });
+        }
         self.emit_simd_i8_dot_kind(rd, dot_rn, dot_rm, q, dot_rn_signed, dot_rm_signed)
     }
 
@@ -753,6 +774,11 @@ impl Aarch64Lowerer {
         src2: VReg,
         width: VecWidth,
     ) -> Result<(), LowerError> {
+        if !self.bf16_available {
+            return Err(LowerError::UnsupportedOp {
+                op: "AArch64 native vector BFDOT requires FEAT_BF16".to_string(),
+            });
+        }
         let q = Self::simd_vec_q(width)?;
         let rd = Self::fp_reg(dst)?;
         let ra = Self::fp_reg(acc)?;
@@ -777,6 +803,11 @@ impl Aarch64Lowerer {
         src2: Option<VReg>,
         width: VecWidth,
     ) -> Result<(), LowerError> {
+        if !self.bf16_available {
+            return Err(LowerError::UnsupportedOp {
+                op: "AArch64 native vector BFCVTN requires FEAT_BF16".to_string(),
+            });
+        }
         if width != VecWidth::V128 {
             return Err(LowerError::UnsupportedOp {
                 op: format!("AArch64 native FP32-to-BF16 vector width {width:?}"),
@@ -1089,22 +1120,27 @@ impl Aarch64Lowerer {
         }
     }
 
+    pub(crate) fn emit_clmul_operand_width(
+        &mut self,
+        dst: u8,
+        src: &SrcOperand,
+        width: OpWidth,
+    ) -> Result<(), LowerError> {
+        match src {
+            SrcOperand::Reg(reg) => self.emit_mov_reg(dst, Self::gpr_arm_or_x86(*reg)?, width),
+            SrcOperand::Imm(imm) | SrcOperand::Imm64(imm) => self.emit_mov_imm(dst, *imm, width),
+            other => Err(LowerError::UnsupportedOp {
+                op: format!("AArch64 native ClMul source {other:?}"),
+            }),
+        }
+    }
+
     pub(crate) fn emit_clmul_operand(
         &mut self,
         dst: u8,
         src: &SrcOperand,
     ) -> Result<(), LowerError> {
-        match src {
-            SrcOperand::Reg(reg) => {
-                self.emit_mov_reg(dst, Self::gpr_arm_or_x86(*reg)?, OpWidth::W32)
-            }
-            SrcOperand::Imm(imm) | SrcOperand::Imm64(imm) => {
-                self.emit_mov_imm(dst, *imm, OpWidth::W32)
-            }
-            other => Err(LowerError::UnsupportedOp {
-                op: format!("AArch64 native ClMul source {other:?}"),
-            }),
-        }
+        self.emit_clmul_operand_width(dst, src, OpWidth::W32)
     }
 
     pub(crate) fn lower_clmul_product(
@@ -1125,17 +1161,50 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
+    pub(crate) fn lower_clmul64_product_gpr(
+        &mut self,
+        lo: u8,
+        hi: u8,
+        lhs: u8,
+        rhs: u8,
+    ) -> Result<(), LowerError> {
+        self.emit_mov_imm(lo, 0, OpWidth::W64)?;
+        self.emit_mov_imm(hi, 0, OpWidth::W64)?;
+        for bit in 0..64u32 {
+            let skip = self.code.position();
+            self.emit_test_branch(rhs, bit, false, 0)?;
+            // EOR lo, lo, lhs, LSL #bit
+            self.emit_logic_shifted(lo, lo, lhs, 0b10, false, 0, bit, OpWidth::W64)?;
+            if bit > 0 {
+                // EOR hi, hi, lhs, LSR #(64 - bit)
+                self.emit_logic_shifted(hi, hi, lhs, 0b10, false, 1, 64 - bit, OpWidth::W64)?;
+            }
+            self.patch_test_branch_to_current(skip, rhs, bit, false)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn emit_finish_clmul_word_width(
+        &mut self,
+        dst: u8,
+        value: u8,
+        acc: bool,
+        width: OpWidth,
+    ) -> Result<(), LowerError> {
+        if acc {
+            self.emit_logic_shifted(dst, dst, value, 0b10, false, 0, 0, width)
+        } else {
+            self.emit_mov_reg(dst, value, width)
+        }
+    }
+
     pub(crate) fn emit_finish_clmul_word(
         &mut self,
         dst: u8,
         value: u8,
         acc: bool,
     ) -> Result<(), LowerError> {
-        if acc {
-            self.emit_logic_shifted(dst, dst, value, 0b10, false, 0, 0, OpWidth::W32)
-        } else {
-            self.emit_mov_reg(dst, value, OpWidth::W32)
-        }
+        self.emit_finish_clmul_word_width(dst, value, acc, OpWidth::W32)
     }
 
     pub(crate) fn lower_clmul(
@@ -1149,7 +1218,7 @@ impl Aarch64Lowerer {
         acc: bool,
     ) -> Result<(), LowerError> {
         match (elem_bits, lanes) {
-            (32, 1) | (16, 2) => {}
+            (64, 1) | (32, 1) | (16, 2) => {}
             other => {
                 return Err(LowerError::UnsupportedOp {
                     op: format!("AArch64 native ClMul shape {other:?}"),
@@ -1170,6 +1239,40 @@ impl Aarch64Lowerer {
         }
         if let Some(src2) = src2_reg {
             avoid.push(src2);
+        }
+
+        if elem_bits == 64 {
+            let scratches = Self::scratch_regs(&avoid, 4)?;
+            self.emit_scratch_save(&scratches);
+            let prod_lo = scratches[0];
+            let prod_hi = scratches[1];
+            let lhs = scratches[2];
+            let rhs = scratches[3];
+            self.emit_clmul_operand_width(lhs, src1, OpWidth::W64)?;
+            self.emit_clmul_operand_width(rhs, src2, OpWidth::W64)?;
+            if self.pmull_available {
+                // Save V30/V31 on the stack so GPR-only regions never clobber host SIMD state.
+                const V0: u8 = 30;
+                const V1: u8 = 31;
+                self.emit_simd_scratch_save(&[V0, V1]);
+                self.emit(0x9e67_0000 | (u32::from(lhs) << 5) | u32::from(V0)); // fmov d30, lhs
+                self.emit(0x9e67_0000 | (u32::from(rhs) << 5) | u32::from(V1)); // fmov d31, rhs
+                // pmull v30.1q, v30.1d, v31.1d
+                self.emit(
+                    0x0ee0_e000 | (u32::from(V1) << 16) | (u32::from(V0) << 5) | u32::from(V0),
+                );
+                self.emit_simd_umov(prod_lo, V0, 0b01000, true);
+                self.emit_simd_umov(prod_hi, V0, 0b11000, true);
+                self.emit_simd_scratch_restore(&[V0, V1]);
+            } else {
+                self.lower_clmul64_product_gpr(prod_lo, prod_hi, lhs, rhs)?;
+            }
+            self.emit_finish_clmul_word_width(dst, prod_lo, acc, OpWidth::W64)?;
+            if let Some(dst_hi) = dst_hi {
+                self.emit_finish_clmul_word_width(dst_hi, prod_hi, acc, OpWidth::W64)?;
+            }
+            self.emit_scratch_restore(&scratches);
+            return Ok(());
         }
 
         let scratch_count = if lanes == 1 { 3 } else { 5 };

@@ -740,9 +740,10 @@ core::arch::global_asm!(
     "stp d14, d15, [sp, #168]",
     "mrs x9, fpcr", // save host FPCR/FPSR
     "str x9, [sp, #104]",
-    "mrs x9, fpsr",
-    "str x9, [sp, #112]",
+    "mrs x10, fpsr",
+    "str x10, [sp, #112]",
     "mov x28, x1",         // x28 = regs ptr
+    "str x9, [x28, #920]", // expose host FPCR to mem/PAuth helpers
     "ldr w9, [x28, #272]", // guest FPCR -> host (honor guest rounding)
     "msr fpcr, x9",
     "ldr w9, [x28, #280]", // guest FPSR

@@ -137,7 +137,9 @@ impl Aarch64Lowerer {
         let size = Self::vec_width_bytes(width)?;
 
         self.emit_mem_helper_spill()?;
-        self.emit_simd_spill_all(); // V regs survive the call; helper overwrites dst slot
+        if !self.mem_helper_fp_state {
+            self.emit_simd_spill_all(); // V regs survive the call; helper overwrites dst slot
+        }
         self.emit_push_scratch(30);
         self.emit_mem_helper_addr(addr)?; // x1 = addr
         self.emit_mov_reg(0, A64_STATE_REG, OpWidth::W64)?; // x0 = state ptr
@@ -150,12 +152,16 @@ impl Aarch64Lowerer {
         let cbz_off = self.code.position();
         self.emit(0xb400_0000); // cbz x0, <fault>
         self.emit_mem_helper_reload()?;
-        self.emit_simd_reload_all(); // dst = loaded vector; all others restored
+        if !self.mem_helper_fp_state {
+            self.emit_simd_reload_all(); // dst = loaded vector; all others restored
+        }
         let done_off = self.code.position();
         self.emit(0x1400_0000); // b <done>
         self.patch_compare_branch_to_current(cbz_off, 0, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_simd_reload_all();
+        if !self.mem_helper_fp_state {
+            self.emit_simd_reload_all();
+        }
         self.emit_native_exit(guest_pc)?;
         self.patch_branch_to_current(done_off)?;
         Ok(())
@@ -175,7 +181,9 @@ impl Aarch64Lowerer {
         let size = Self::vec_width_bytes(width)?;
 
         self.emit_mem_helper_spill()?;
-        self.emit_simd_spill_all(); // publishes V_src to its slot + preserves all V
+        if !self.mem_helper_fp_state {
+            self.emit_simd_spill_all(); // publishes V_src to its slot + preserves all V
+        }
         self.emit_push_scratch(30);
         self.emit_mem_helper_addr(addr)?; // x1 = addr
         self.emit_mov_reg(0, A64_STATE_REG, OpWidth::W64)?; // x0 = state ptr
@@ -188,12 +196,16 @@ impl Aarch64Lowerer {
         let cbz_off = self.code.position();
         self.emit(0xb400_0000); // cbz x0, <fault>
         self.emit_mem_helper_reload()?;
-        self.emit_simd_reload_all();
+        if !self.mem_helper_fp_state {
+            self.emit_simd_reload_all();
+        }
         let done_off = self.code.position();
         self.emit(0x1400_0000); // b <done>
         self.patch_compare_branch_to_current(cbz_off, 0, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_simd_reload_all();
+        if !self.mem_helper_fp_state {
+            self.emit_simd_reload_all();
+        }
         self.emit_native_exit(guest_pc)?;
         self.patch_branch_to_current(done_off)?;
         Ok(())
@@ -349,9 +361,11 @@ impl Aarch64Lowerer {
     }
 
     pub(crate) fn scratch_regs(avoid: &[u8], count: usize) -> Result<Vec<u8>, LowerError> {
-        const CANDIDATES: [u8; 31] = [
-            16, 17, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 18, 19, 20, 21, 22, 23,
-            24, 25, 26, 27, 28, 29, 30,
+        // Never allocate reserved trampoline registers: x18 (platform),
+        // x28 (A64_STATE_REG), or x30 (trampoline LR).
+        const CANDIDATES: [u8; 28] = [
+            16, 17, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 19, 20, 21, 22, 23, 24,
+            25, 26, 27, 29,
         ];
 
         let mut regs = Vec::with_capacity(count);
