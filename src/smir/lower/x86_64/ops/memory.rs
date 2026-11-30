@@ -2795,8 +2795,18 @@ impl X86_64Lowerer {
                         0,
                     );
                 }
+                let op_width = match *width {
+                    MemWidth::B1 => OpWidth::W8,
+                    MemWidth::B2 => OpWidth::W16,
+                    MemWidth::B4 => OpWidth::W32,
+                    MemWidth::B8 => OpWidth::W64,
+                    other => {
+                        return Err(LowerError::UnsupportedOp {
+                            op: format!("scalar Load width {other:?}"),
+                        });
+                    }
+                };
                 let dst_reg = self.get_dst_reg(*dst)?;
-                let op_width = width.to_op_width().unwrap_or(OpWidth::W64);
                 let preserve_x86_partial = matches!(dst, VReg::Arch(ArchReg::X86(_)))
                     && matches!(op_width, OpWidth::W8 | OpWidth::W16)
                     && matches!(sign, SignExtend::Zero);
@@ -3004,7 +3014,17 @@ impl X86_64Lowerer {
                         0,
                     );
                 }
-                let op_width = width.to_op_width().unwrap_or(OpWidth::W64);
+                let op_width = match *width {
+                    MemWidth::B1 => OpWidth::W8,
+                    MemWidth::B2 => OpWidth::W16,
+                    MemWidth::B4 => OpWidth::W32,
+                    MemWidth::B8 => OpWidth::W64,
+                    other => {
+                        return Err(LowerError::UnsupportedOp {
+                            op: format!("scalar Store width {other:?}"),
+                        });
+                    }
+                };
 
                 if let VReg::Imm(imm) = src {
                     let imm_ok = match op_width {
@@ -3217,6 +3237,7 @@ impl X86_64Lowerer {
                     },
                 );
                 self.lower_op(&load)?;
+                self.flush_op_spills();
                 self.patch_rel32_to_current(skip)?;
                 self.code.emit_u8(0x9D); // popfq
             }

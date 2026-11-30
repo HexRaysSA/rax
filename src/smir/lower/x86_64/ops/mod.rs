@@ -4,6 +4,7 @@ mod bitwise;
 mod comparisons;
 mod data_movement;
 mod extensions;
+mod fp;
 mod integer_arithmetic;
 mod memory;
 mod misc;

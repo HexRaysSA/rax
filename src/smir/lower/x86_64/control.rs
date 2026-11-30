@@ -95,6 +95,191 @@ impl X86_64Lowerer {
         }
     }
 
+    /// Copy a 64-bit value between arbitrary `RegLocation`s without modifying
+    /// RFLAGS or clobbering any live register.
+    fn emit_loc_copy(&mut self, dst: RegLocation, src: RegLocation) -> Result<(), LowerError> {
+        if dst == src {
+            return Ok(());
+        }
+        match (dst, src) {
+            (RegLocation::Register(d), RegLocation::Register(s)) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rr(d, s, OpWidth::W64);
+            }
+            (RegLocation::Register(d), RegLocation::Stack(off)) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(d, PhysReg::Rbp, off, OpWidth::W64);
+            }
+            (RegLocation::Register(d), RegLocation::Constant(val)) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                if i32::try_from(val).is_ok() {
+                    e.emit_mov_ri(d, val, OpWidth::W64);
+                } else {
+                    e.emit_mov_ri_imm64(d, val);
+                }
+            }
+            (RegLocation::Stack(off), RegLocation::Register(s)) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_mr(PhysReg::Rbp, off, s, OpWidth::W64);
+            }
+            (RegLocation::Stack(dst_off), RegLocation::Stack(src_off)) => {
+                if let Some(tmp) = self.regalloc.try_alloc_temp_excluding(&self.op_locked_regs) {
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_mov_rm(tmp, PhysReg::Rbp, src_off, OpWidth::W64);
+                        e.emit_mov_mr(PhysReg::Rbp, dst_off, tmp, OpWidth::W64);
+                    }
+                    self.regalloc.free_temp(tmp);
+                } else {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_push(PhysReg::Rax);
+                    e.emit_mov_rm(PhysReg::Rax, PhysReg::Rbp, src_off, OpWidth::W64);
+                    e.emit_mov_mr(PhysReg::Rbp, dst_off, PhysReg::Rax, OpWidth::W64);
+                    e.emit_pop(PhysReg::Rax);
+                }
+            }
+            (RegLocation::Stack(dst_off), RegLocation::Constant(val)) => {
+                if let Some(tmp) = self.regalloc.try_alloc_temp_excluding(&self.op_locked_regs) {
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        if i32::try_from(val).is_ok() {
+                            e.emit_mov_ri(tmp, val, OpWidth::W64);
+                        } else {
+                            e.emit_mov_ri_imm64(tmp, val);
+                        }
+                        e.emit_mov_mr(PhysReg::Rbp, dst_off, tmp, OpWidth::W64);
+                    }
+                    self.regalloc.free_temp(tmp);
+                } else {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_push(PhysReg::Rax);
+                    if i32::try_from(val).is_ok() {
+                        e.emit_mov_ri(PhysReg::Rax, val, OpWidth::W64);
+                    } else {
+                        e.emit_mov_ri_imm64(PhysReg::Rax, val);
+                    }
+                    e.emit_mov_mr(PhysReg::Rbp, dst_off, PhysReg::Rax, OpWidth::W64);
+                    e.emit_pop(PhysReg::Rax);
+                }
+            }
+            (dst_loc, src_loc) => {
+                return Err(LowerError::InvalidOperand {
+                    op: "phi copy".to_string(),
+                    operand: format!("{dst_loc:?} <- {src_loc:?}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn target_has_phis(&self, target: BlockId) -> bool {
+        self.block_phis
+            .get(&target)
+            .is_some_and(|phis| !phis.is_empty())
+    }
+
+    /// Emit parallel phi-node edge copies along CFG edge `source -> target`.
+    /// Preserves RFLAGS and handles register/stack cycles cleanly.
+    fn emit_phi_edge_copies(&mut self, source: BlockId, target: BlockId) -> Result<(), LowerError> {
+        let Some(phis) = self.block_phis.get(&target).cloned() else {
+            return Ok(());
+        };
+        if phis.is_empty() {
+            return Ok(());
+        }
+
+        let mut moves: Vec<(RegLocation, RegLocation)> = Vec::with_capacity(phis.len());
+        for phi in &phis {
+            let Some(&(_, src_vreg)) = phi.sources.iter().find(|&&(pred, _)| pred == source) else {
+                return Err(LowerError::InvalidOperand {
+                    op: "PhiNode".to_string(),
+                    operand: format!(
+                        "block {:?} phi {:?} missing incoming edge from {:?}",
+                        target, phi.dst, source
+                    ),
+                });
+            };
+            Self::ensure_native_stack_dst_safe(phi.dst)?;
+            let dst_loc = self.regalloc.alloc_vreg(phi.dst)?;
+            let src_loc = self.regalloc.alloc_vreg(src_vreg)?;
+            if dst_loc != src_loc {
+                moves.push((dst_loc, src_loc));
+            }
+        }
+
+        // Parallel move scheduling with cycle-breaking via a dedicated stack slot.
+        while !moves.is_empty() {
+            let ready = moves
+                .iter()
+                .position(|&(dst, _)| !moves.iter().any(|&(_, s)| s == dst));
+            if let Some(pos) = ready {
+                let (dst, src) = moves.remove(pos);
+                self.emit_loc_copy(dst, src)?;
+            } else {
+                // Every remaining move is part of a cycle: save moves[0].0 into
+                // the lazy phi scratch slot and redirect all reads of moves[0].0.
+                let cycle_loc = moves[0].0;
+                let scratch = RegLocation::Stack(self.regalloc.alloc_phi_scratch_slot());
+                self.emit_loc_copy(scratch, cycle_loc)?;
+                for &mut (_, ref mut src) in &mut moves {
+                    if *src == cycle_loc {
+                        *src = scratch;
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn emit_branch_edge(&mut self, source: BlockId, target: BlockId) -> Result<(), LowerError> {
+        if let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) {
+            self.emit_native_exit(resume_pc);
+            return Ok(());
+        }
+        self.emit_phi_edge_copies(source, target)?;
+        let jump_offset = self.code.position();
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_jmp_rel32(0); // Placeholder
+        self.pending_jumps
+            .push((jump_offset + 1, target, RelocKind::PcRel32));
+        Ok(())
+    }
+
+    fn emit_cond_branch_edge(
+        &mut self,
+        source: BlockId,
+        cond: X86Cond,
+        target: BlockId,
+    ) -> Result<(), LowerError> {
+        if let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) {
+            let skip_exit = self.emit_jcc_placeholder(cond.invert());
+            self.emit_native_exit(resume_pc);
+            return self.patch_rel32_to_current(skip_exit);
+        }
+        if self.target_has_phis(target) {
+            // Split the critical edge inline so phi copies run only when taken.
+            let skip_edge = self.emit_jcc_placeholder(cond.invert());
+            self.emit_phi_edge_copies(source, target)?;
+            let jump_offset = self.code.position();
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_jmp_rel32(0);
+            }
+            self.pending_jumps
+                .push((jump_offset + 1, target, RelocKind::PcRel32));
+            return self.patch_rel32_to_current(skip_edge);
+        }
+        let jcc_offset = self.code.position();
+        {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_jcc_rel32(cond, 0); // Placeholder
+        }
+        self.pending_jumps
+            .push((jcc_offset + 2, target, RelocKind::PcRel32));
+        Ok(())
+    }
+
     /// Lower a block terminator
     pub(crate) fn lower_terminator(
         &mut self,
@@ -103,16 +288,7 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         match term {
             Terminator::Branch { target } => {
-                if let Some(&resume_pc) = self.native_exit_edges.get(&(source, *target)) {
-                    self.emit_native_exit(resume_pc);
-                } else {
-                    // Record jump to fix up later
-                    let jump_offset = self.code.position();
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_jmp_rel32(0); // Placeholder
-                    self.pending_jumps
-                        .push((jump_offset + 1, *target, RelocKind::PcRel32));
-                }
+                self.emit_branch_edge(source, *target)?;
             }
 
             Terminator::CondBranch {
@@ -134,35 +310,46 @@ impl X86_64Lowerer {
                     X86Cond::Ne
                 };
 
-                if let Some(&resume_pc) = self.native_exit_edges.get(&(source, *true_target)) {
-                    // If the true edge exits, invert the branch to skip over the
-                    // inline exit stub when the condition is false.
-                    let skip_exit = self.emit_jcc_placeholder(taken.invert());
-                    self.emit_native_exit(resume_pc);
-                    self.patch_rel32_to_current(skip_exit)?;
-                } else {
-                    // Jcc<taken> true_target
-                    let jnz_offset = self.code.position();
-                    {
-                        let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_jcc_rel32(taken, 0); // Placeholder
-                    }
-                    self.pending_jumps
-                        .push((jnz_offset + 2, *true_target, RelocKind::PcRel32));
-                }
+                self.emit_cond_branch_edge(source, taken, *true_target)?;
+                self.emit_branch_edge(source, *false_target)?;
+            }
 
-                if let Some(&resume_pc) = self.native_exit_edges.get(&(source, *false_target)) {
-                    self.emit_native_exit(resume_pc);
-                } else {
-                    // JMP false_target
-                    let jmp_offset = self.code.position();
-                    {
+            Terminator::Switch {
+                index,
+                targets,
+                default,
+            } => {
+                let idx_reg = self.get_reg(*index)?;
+                for (case_idx, &target) in targets.iter().enumerate() {
+                    let case_val = case_idx as u64;
+                    if let Ok(imm32) = i32::try_from(case_val as i64) {
                         let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_jmp_rel32(0); // Placeholder
+                        emitter.emit_cmp_ri(idx_reg, i64::from(imm32), OpWidth::W64);
+                    } else if let Some(tmp) =
+                        self.regalloc.try_alloc_temp_excluding(&self.op_locked_regs)
+                    {
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_mov_ri_imm64(tmp, case_val as i64);
+                            emitter.emit_cmp_rr(idx_reg, tmp, OpWidth::W64);
+                        }
+                        self.regalloc.free_temp(tmp);
+                    } else {
+                        let scratch = if idx_reg == PhysReg::Rax {
+                            PhysReg::Rcx
+                        } else {
+                            PhysReg::Rax
+                        };
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_push(scratch);
+                        emitter.emit_mov_ri_imm64(scratch, case_val as i64);
+                        emitter.emit_cmp_rr(idx_reg, scratch, OpWidth::W64);
+                        // POP does not modify RFLAGS.
+                        emitter.emit_pop(scratch);
                     }
-                    self.pending_jumps
-                        .push((jmp_offset + 1, *false_target, RelocKind::PcRel32));
+                    self.emit_cond_branch_edge(source, X86Cond::E, target)?;
                 }
+                self.emit_branch_edge(source, *default)?;
             }
 
             Terminator::IndirectBranch { target, .. } => {
@@ -264,18 +451,28 @@ impl X86_64Lowerer {
                 }
             },
 
+            Terminator::Trap { .. } => {
+                if self.jit_fault_deopt_guards || !self.native_exits.is_empty() {
+                    let trap_pc = self
+                        .block_guest_pcs
+                        .get(&source)
+                        .copied()
+                        .unwrap_or(self.guest_base);
+                    self.emit_native_exit(trap_pc);
+                } else {
+                    return Err(LowerError::UnsupportedOp {
+                        op: format!("Terminator: {:?}", term),
+                    });
+                }
+            }
+
             Terminator::Unreachable => {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_ud2();
             }
-
-            _ => {
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("Terminator: {:?}", term),
-                });
-            }
         }
 
+        self.flush_op_spills();
         Ok(())
     }
 
@@ -943,7 +1140,11 @@ impl X86_64Lowerer {
                     cond: guest_cond,
                 } = &block.ops[end_idx - 1].kind
                 {
-                    if dst == cond {
+                    if dst == cond
+                        && matches!(dst, VReg::Virtual(_))
+                        && virtual_uses.get(dst).copied().unwrap_or(0) == 0
+                        && !self.regalloc.is_cross_block_virtual(*dst)
+                    {
                         self.pending_cond = Some(*guest_cond);
                         end_idx -= 1;
                     }
@@ -1788,6 +1989,7 @@ impl X86_64Lowerer {
                 continue;
             }
             self.lower_op(&block.ops[idx])?;
+            self.flush_op_spills();
             idx += 1;
         }
 

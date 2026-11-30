@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{ArchReg, OpId, VReg, VirtualId, X86Reg};
-use crate::smir::ir::{SmirBlock, SmirFunction};
+use crate::smir::ir::types::{Address, ArchReg, BlockId, OpId, VReg, VirtualId, X86Reg};
+use crate::smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 
 use super::LowerError;
 
@@ -300,9 +300,78 @@ pub struct LiveRange {
     pub is_def: bool,
 }
 
-/// Compute live ranges for all virtual registers in a block
+fn push_address_vregs(addr: &Address, out: &mut Vec<VReg>) {
+    match addr {
+        Address::Direct(r) | Address::BaseOffset { base: r, .. } => out.push(*r),
+        Address::BaseIndexScale { base, index, .. } => {
+            if let Some(b) = base {
+                out.push(*b);
+            }
+            out.push(*index);
+        }
+        Address::X86Addr32(inner) => push_address_vregs(inner, out),
+        Address::SegmentRel {
+            segment,
+            base,
+            index,
+            ..
+        } => {
+            out.push(*segment);
+            if let Some(b) = base {
+                out.push(*b);
+            }
+            if let Some(i) = index {
+                out.push(*i);
+            }
+        }
+        Address::Absolute(_) | Address::PcRel { .. } | Address::GpRel { .. } => {}
+    }
+}
+
+fn collect_terminator_vregs(term: &Terminator, out: &mut Vec<VReg>) {
+    match term {
+        Terminator::CondBranch { cond, .. } => out.push(*cond),
+        Terminator::Switch { index, .. } => out.push(*index),
+        Terminator::IndirectBranch { target, .. } => out.push(*target),
+        Terminator::IndirectBranchMem { addr, .. } => push_address_vregs(addr, out),
+        Terminator::Call { target, args, .. } | Terminator::TailCall { target, args } => {
+            match target {
+                CallTarget::Indirect(r) | CallTarget::IndirectInterworking(r) => out.push(*r),
+                CallTarget::IndirectMem(addr) | CallTarget::X86IndirectMemAddr32(addr) => {
+                    push_address_vregs(addr, out)
+                }
+                CallTarget::Direct(_)
+                | CallTarget::GuestAddr(_)
+                | CallTarget::GuestAddrInterworking { .. }
+                | CallTarget::Runtime(_) => {}
+            }
+            out.extend(args.iter().copied());
+        }
+        Terminator::Return { values } => out.extend(values.iter().copied()),
+        Terminator::Branch { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
+    }
+}
+
+/// Compute live ranges for all virtual registers in a block, including
+/// phi definitions (at index 0) and terminator uses (at index `block.ops.len()`).
 pub fn compute_live_ranges(block: &SmirBlock) -> HashMap<VirtualId, LiveRange> {
     let mut ranges: HashMap<VirtualId, LiveRange> = HashMap::new();
+
+    for phi in &block.phis {
+        if let VReg::Virtual(id) = phi.dst {
+            ranges
+                .entry(id)
+                .and_modify(|r| {
+                    r.start = 0;
+                    r.is_def = true;
+                })
+                .or_insert(LiveRange {
+                    start: 0,
+                    end: 0,
+                    is_def: true,
+                });
+        }
+    }
 
     for (idx, op) in block.ops.iter().enumerate() {
         // Get destinations (definitions)
@@ -340,6 +409,25 @@ pub fn compute_live_ranges(block: &SmirBlock) -> HashMap<VirtualId, LiveRange> {
         }
     }
 
+    let term_idx = block.ops.len();
+    let mut term_vregs = Vec::new();
+    collect_terminator_vregs(&block.terminator, &mut term_vregs);
+    for vreg in term_vregs {
+        if let VReg::Virtual(id) = vreg {
+            ranges
+                .entry(id)
+                .and_modify(|r| {
+                    r.start = r.start.min(term_idx);
+                    r.end = r.end.max(term_idx);
+                })
+                .or_insert(LiveRange {
+                    start: term_idx,
+                    end: term_idx,
+                    is_def: false,
+                });
+        }
+    }
+
     ranges
 }
 
@@ -354,6 +442,17 @@ pub struct RegAlloc {
 
     /// Mapping from arch register to location
     arch_locations: HashMap<ArchReg, RegLocation>,
+
+    /// Architectural x86 GPRs referenced anywhere in the current function.
+    /// Virtual registers and scratch temporaries never alias these registers.
+    pinned_arch: HashSet<PhysReg>,
+
+    /// Virtual registers live across basic-block boundaries (or participating
+    /// in phi nodes). Their locations remain fixed for the entire function.
+    cross_block_virtuals: HashSet<VirtualId>,
+
+    /// Lazy 8-byte stack slot used to break cycles in parallel phi copies.
+    phi_scratch_slot: Option<i32>,
 
     /// Which physical registers are currently free
     free_regs: Vec<PhysReg>,
@@ -385,6 +484,9 @@ impl RegAlloc {
         RegAlloc {
             vreg_locations: HashMap::new(),
             arch_locations: HashMap::new(),
+            pinned_arch: HashSet::new(),
+            cross_block_virtuals: HashSet::new(),
+            phi_scratch_slot: None,
             free_regs,
             used_regs: HashSet::new(),
             callee_saved_used: Vec::new(),
@@ -392,6 +494,129 @@ impl RegAlloc {
             spill_slots: Vec::new(),
             live_ranges: HashMap::new(),
             current_idx: 0,
+        }
+    }
+
+    /// Analyze a function before lowering any block:
+    /// 1. Pin all architectural x86 GPRs touched in non-exit blocks so virtual
+    ///    registers never alias live architectural registers.
+    /// 2. Identify cross-block virtuals and phi operands/destinations so they
+    ///    receive stable locations across the entire function.
+    pub fn prepare_function(
+        &mut self,
+        func: &SmirFunction,
+        native_exits: &HashMap<BlockId, u64>,
+    ) -> Result<(), LowerError> {
+        let mut virtual_blocks: HashMap<VirtualId, HashSet<BlockId>> = HashMap::new();
+        let mut phi_virtuals: HashSet<VirtualId> = HashSet::new();
+        let mut pinned = HashSet::new();
+
+        let record_vreg = |vreg: VReg,
+                           block_id: BlockId,
+                           virtual_blocks: &mut HashMap<VirtualId, HashSet<BlockId>>,
+                           pinned: &mut HashSet<PhysReg>| {
+            match vreg {
+                VReg::Virtual(id) => {
+                    virtual_blocks.entry(id).or_default().insert(block_id);
+                }
+                VReg::Arch(ArchReg::X86(x86_reg)) => {
+                    if let Some(phys) = PhysReg::from_x86_reg(x86_reg) {
+                        if PhysReg::ALLOCATABLE.contains(&phys) {
+                            pinned.insert(phys);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        };
+
+        let mut term_vregs = Vec::new();
+        for block in &func.blocks {
+            if native_exits.contains_key(&block.id) {
+                continue;
+            }
+            for phi in &block.phis {
+                record_vreg(phi.dst, block.id, &mut virtual_blocks, &mut pinned);
+                if let VReg::Virtual(id) = phi.dst {
+                    phi_virtuals.insert(id);
+                }
+                for &(pred_id, src) in &phi.sources {
+                    record_vreg(src, pred_id, &mut virtual_blocks, &mut pinned);
+                    if let VReg::Virtual(id) = src {
+                        phi_virtuals.insert(id);
+                    }
+                }
+            }
+            for op in &block.ops {
+                for dst in op.kind.dests() {
+                    record_vreg(dst, block.id, &mut virtual_blocks, &mut pinned);
+                }
+                for src in op.kind.source_vregs() {
+                    record_vreg(src, block.id, &mut virtual_blocks, &mut pinned);
+                }
+            }
+            term_vregs.clear();
+            collect_terminator_vregs(&block.terminator, &mut term_vregs);
+            for &vreg in &term_vregs {
+                record_vreg(vreg, block.id, &mut virtual_blocks, &mut pinned);
+            }
+        }
+
+        // Pin architectural registers without perturbing `callee_saved_used`
+        // (existing frame-size calculations for non-spilling blocks stay exact).
+        for phys in pinned {
+            self.pinned_arch.insert(phys);
+            if let Some(pos) = self.free_regs.iter().position(|&r| r == phys) {
+                self.free_regs.remove(pos);
+            }
+        }
+
+        let total_virtuals = virtual_blocks.len();
+        let mut cross: Vec<VirtualId> = virtual_blocks
+            .into_iter()
+            .filter(|(id, blocks)| blocks.len() > 1 || phi_virtuals.contains(id))
+            .map(|(id, _)| id)
+            .collect();
+        cross.sort_by_key(|id| id.0);
+        // If total virtual pressure exceeds available non-pinned GPRs, keep up
+        // to 3 scratch GPRs unallocated by cross-block virtuals so spilled
+        // stack operands always have scratch registers without ever moving a
+        // cross-block virtual's location mid-function.
+        let scratch_reserve = if total_virtuals > self.free_regs.len() {
+            3.min(self.free_regs.len())
+        } else {
+            0
+        };
+        for id in cross {
+            self.cross_block_virtuals.insert(id);
+            if self.free_regs.len() > scratch_reserve {
+                self.alloc_vreg(VReg::Virtual(id))?;
+            } else {
+                let slot = self.alloc_stack_slot();
+                self.vreg_locations.insert(id, RegLocation::Stack(slot));
+            }
+        }
+        Ok(())
+    }
+
+    /// True if `vreg` is a cross-block or phi-participating virtual register.
+    pub fn is_cross_block_virtual(&self, vreg: VReg) -> bool {
+        matches!(vreg, VReg::Virtual(id) if self.cross_block_virtuals.contains(&id))
+    }
+
+    /// True if `phys` is pinned to a live architectural register in this function.
+    pub fn is_pinned_arch(&self, phys: PhysReg) -> bool {
+        self.pinned_arch.contains(&phys)
+    }
+
+    /// Allocate (or reuse) an 8-byte stack slot for cycle-breaking phi copies.
+    pub fn alloc_phi_scratch_slot(&mut self) -> i32 {
+        if let Some(slot) = self.phi_scratch_slot {
+            slot
+        } else {
+            let slot = self.alloc_stack_slot();
+            self.phi_scratch_slot = Some(slot);
+            slot
         }
     }
 
@@ -405,9 +630,12 @@ impl RegAlloc {
     pub fn set_current_idx(&mut self, idx: usize) {
         self.current_idx = idx;
 
-        // Free registers for values that are no longer live
+        // Free registers for block-local values that are no longer live.
         let mut to_free = Vec::new();
         for (&vid, &loc) in &self.vreg_locations {
+            if self.cross_block_virtuals.contains(&vid) {
+                continue;
+            }
             if let Some(range) = self.live_ranges.get(&vid) {
                 if range.end < idx {
                     if let RegLocation::Register(r) = loc {
@@ -500,26 +728,74 @@ impl RegAlloc {
             })
     }
 
+    /// Try to allocate a temporary register without spilling, excluding `locked`.
+    pub fn try_alloc_temp_excluding(&mut self, locked: &[PhysReg]) -> Option<PhysReg> {
+        self.alloc_phys_reg_excluding(locked)
+    }
+
     /// Free a temporary register
     pub fn free_temp(&mut self, reg: PhysReg) {
         self.free_reg(reg);
     }
 
+    /// Allocate a scratch register not in `locked` and never aliasing a pinned
+    /// architectural register. If no free register exists, spills the virtual
+    /// register with the furthest live-range end and returns
+    /// `(reg, Some(spill_slot))` so the caller emits `mov [rbp + slot], reg`
+    /// before overwriting `reg`.
+    pub fn alloc_scratch_excluding(
+        &mut self,
+        locked: &[PhysReg],
+    ) -> Result<(PhysReg, Option<i32>), LowerError> {
+        if let Some(reg) = self.alloc_phys_reg_excluding(locked) {
+            return Ok((reg, None));
+        }
+
+        // Select a spill victim among non-locked, non-pinned, block-local
+        // virtuals (never move cross-block virtuals mid-function because
+        // loop headers and predecessors depend on their fixed locations).
+        let victim = self
+            .vreg_locations
+            .iter()
+            .filter_map(|(&vid, &loc)| {
+                let RegLocation::Register(reg) = loc else {
+                    return None;
+                };
+                if locked.contains(&reg)
+                    || self.pinned_arch.contains(&reg)
+                    || self.cross_block_virtuals.contains(&vid)
+                {
+                    return None;
+                }
+                let end = self.live_ranges.get(&vid).map_or(usize::MAX, |r| r.end);
+                Some((end, vid.0, vid, reg))
+            })
+            .max_by_key(|&(end, id_key, _, _)| (end, id_key));
+
+        let Some((_, _, vid, reg)) = victim else {
+            return Err(LowerError::RegisterAllocationFailed {
+                reason: "no free or spillable register available without clobbering pinned or cross-block registers".to_string(),
+            });
+        };
+
+        let slot = self.alloc_stack_slot();
+        self.vreg_locations.insert(vid, RegLocation::Stack(slot));
+        self.used_regs.insert(reg);
+        Ok((reg, Some(slot)))
+    }
+
     /// Get a scratch register (spill if needed)
     pub fn get_scratch(&mut self) -> Result<PhysReg, LowerError> {
-        if let Some(reg) = self.alloc_phys_reg() {
-            Ok(reg)
-        } else {
-            // Need to spill something
-            // For simplicity, spill RAX
-            // A better implementation would pick the register with the furthest next use
-            self.spill_reg(PhysReg::Rax)?;
-            Ok(PhysReg::Rax)
-        }
+        self.alloc_scratch_excluding(&[]).map(|(reg, _)| reg)
     }
 
     /// Spill a register to stack
     pub fn spill_reg(&mut self, reg: PhysReg) -> Result<i32, LowerError> {
+        if self.pinned_arch.contains(&reg) {
+            return Err(LowerError::RegisterAllocationFailed {
+                reason: format!("cannot spill pinned architectural register {reg:?}"),
+            });
+        }
         // Find which vreg is in this register
         let mut vreg_to_spill = None;
         for (&vid, &loc) in &self.vreg_locations {
@@ -543,8 +819,15 @@ impl RegAlloc {
 
     /// Allocate a physical register from the free list
     fn alloc_phys_reg(&mut self) -> Option<PhysReg> {
+        self.alloc_phys_reg_excluding(&[])
+    }
+
+    fn alloc_phys_reg_excluding(&mut self, locked: &[PhysReg]) -> Option<PhysReg> {
         // Prefer caller-saved registers first
         for &reg in &PhysReg::CALLER_SAVED {
+            if locked.contains(&reg) || self.pinned_arch.contains(&reg) {
+                continue;
+            }
             if let Some(pos) = self.free_regs.iter().position(|&r| r == reg) {
                 self.free_regs.remove(pos);
                 self.used_regs.insert(reg);
@@ -553,7 +836,12 @@ impl RegAlloc {
         }
 
         // Then try callee-saved
-        if let Some(reg) = self.free_regs.pop() {
+        for pos in (0..self.free_regs.len()).rev() {
+            let reg = self.free_regs[pos];
+            if locked.contains(&reg) || self.pinned_arch.contains(&reg) {
+                continue;
+            }
+            self.free_regs.remove(pos);
             self.used_regs.insert(reg);
 
             // Track callee-saved usage
@@ -581,6 +869,9 @@ impl RegAlloc {
 
     /// Free a physical register
     fn free_reg(&mut self, reg: PhysReg) {
+        if self.pinned_arch.contains(&reg) {
+            return;
+        }
         if self.used_regs.remove(&reg) && PhysReg::ALLOCATABLE.contains(&reg) {
             self.free_regs.push(reg);
         }
@@ -617,6 +908,9 @@ impl RegAlloc {
     pub fn reset(&mut self) {
         self.vreg_locations.clear();
         self.arch_locations.clear();
+        self.pinned_arch.clear();
+        self.cross_block_virtuals.clear();
+        self.phi_scratch_slot = None;
         self.free_regs = PhysReg::ALLOCATABLE.into_iter().collect();
         self.used_regs.clear();
         self.callee_saved_used.clear();
@@ -730,5 +1024,63 @@ mod tests {
         let frame_size = alloc.frame_size();
         assert!(frame_size > 0);
         assert_eq!(frame_size % 16, 0); // Must be 16-byte aligned
+    }
+
+    #[test]
+    fn live_ranges_span_phis_and_terminators_and_pin_arch_regs() {
+        use crate::smir::ir::types::{BlockId, FunctionId, OpWidth, SrcOperand};
+        use crate::smir::ir::{FunctionBuilder, PhiNode, Terminator};
+
+        let mut b = FunctionBuilder::new(FunctionId(99), 0x1000);
+        let entry = b.current_block();
+        let target = b.create_block(0x1010);
+        let v_phi = b.alloc_vreg();
+        let v_idx = b.alloc_vreg();
+        b.push_op(
+            0x1000,
+            OpKind::Mov {
+                dst: v_idx,
+                src: SrcOperand::Reg(VReg::Arch(ArchReg::X86(X86Reg::Rax))),
+                width: OpWidth::W64,
+            },
+        );
+        b.push_op(0x1004, OpKind::Nop);
+        b.set_terminator(Terminator::Switch {
+            index: v_idx,
+            targets: vec![target],
+            default: target,
+        });
+        b.switch_to_block(target);
+        b.set_terminator(Terminator::Return { values: Vec::new() });
+        let mut func = b.finish();
+        func.get_block_mut(target).unwrap().phis.push(PhiNode {
+            dst: v_phi,
+            sources: vec![(entry, v_idx)],
+        });
+
+        let ranges = compute_live_ranges(&func.blocks[0]);
+        let VReg::Virtual(idx_id) = v_idx else {
+            unreachable!()
+        };
+        // Live from op 0 all the way through terminator at index block.ops.len() == 2!
+        assert_eq!(ranges[&idx_id].start, 0);
+        assert_eq!(ranges[&idx_id].end, 2);
+
+        let mut alloc = RegAlloc::new();
+        alloc
+            .prepare_function(&func, &HashMap::new())
+            .expect("prepare_function");
+        assert!(alloc.is_pinned_arch(PhysReg::Rax));
+        // Virtual must NEVER be assigned the pinned architectural register RAX!
+        assert_ne!(
+            alloc.get_vreg_location(v_idx),
+            Some(RegLocation::Register(PhysReg::Rax))
+        );
+        assert_ne!(
+            alloc.get_vreg_location(v_phi),
+            Some(RegLocation::Register(PhysReg::Rax))
+        );
+        assert!(alloc.is_cross_block_virtual(v_idx));
+        assert!(alloc.is_cross_block_virtual(v_phi));
     }
 }

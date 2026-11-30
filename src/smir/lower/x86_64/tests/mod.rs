@@ -27,6 +27,8 @@ mod clts;
 #[cfg(all(test, feature = "smir-jit"))]
 mod cmpxchg;
 #[cfg(test)]
+mod core_expansion;
+#[cfg(test)]
 mod cpuid;
 #[cfg(test)]
 mod descriptor_table;

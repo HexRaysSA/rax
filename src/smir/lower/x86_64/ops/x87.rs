@@ -574,7 +574,7 @@ impl X86_64Lowerer {
                     op.guest_pc,
                 )
             }
-            _ => self.lower_op_misc(op),
+            _ => self.lower_op_fp(op),
         }
     }
 }

@@ -1661,6 +1661,26 @@ pub struct X86_64Lowerer {
     /// with the final frame size after lowering. Using the frame size (not the
     /// guest-clobberable RBP) keeps the host return path off guest control.
     epilogue_stack_patches: Vec<usize>,
+
+    /// Target block phi nodes keyed by block ID for edge-copy lowering.
+    block_phis: HashMap<BlockId, Vec<crate::smir::ir::PhiNode>>,
+
+    /// Physical registers locked during the current operation so subsequent
+    /// operand reloads do not evict an operand already loaded for the same op.
+    op_locked_regs: Vec<PhysReg>,
+
+    /// Scratch registers allocated during the current operation to be freed
+    /// once the operation (and any destination spill stores) finish.
+    op_temp_regs: Vec<PhysReg>,
+
+    /// Stack slots already materialized into a scratch register during the
+    /// current operation, avoiding duplicate reloads when an op aliases a
+    /// spilled virtual across multiple operands.
+    op_slot_regs: Vec<(i32, PhysReg)>,
+
+    /// Spilled destination writebacks `(phys_reg, rbp_slot)` flushed via
+    /// flag-preserving `mov [rbp + slot], phys_reg` after the current op.
+    pending_dst_spills: Vec<(PhysReg, i32)>,
 }
 
 impl Default for X86_64Lowerer {
@@ -1699,12 +1719,23 @@ impl SmirLowerer for X86_64Lowerer {
             });
         }
         self.regalloc.reset();
+        self.regalloc.prepare_function(func, &self.native_exits)?;
         self.block_offsets.clear();
         self.relocations.clear();
         self.pending_jumps.clear();
         self.guest_base = func.guest_range.0;
         self.pending_cond = None;
         self.epilogue_stack_patches.clear();
+        self.op_locked_regs.clear();
+        self.op_temp_regs.clear();
+        self.op_slot_regs.clear();
+        self.pending_dst_spills.clear();
+        self.block_phis = func
+            .blocks
+            .iter()
+            .filter(|block| !self.native_exits.contains_key(&block.id) && !block.phis.is_empty())
+            .map(|block| (block.id, block.phis.clone()))
+            .collect();
         self.block_guest_pcs = func
             .blocks
             .iter()

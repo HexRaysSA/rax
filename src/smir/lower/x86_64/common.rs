@@ -47,23 +47,76 @@ impl X86_64Lowerer {
         self.guest_pcrel_lea_immediates = on;
     }
 
+    /// Allocate a scratch GPR for the current operation, emitting a real
+    /// flag-preserving stack spill (`mov [rbp + slot], reg`) if a block-local
+    /// virtual must be evicted.
+    pub(crate) fn alloc_scratch_with_spill(&mut self) -> Result<PhysReg, LowerError> {
+        let (reg, spilled_slot) = self
+            .regalloc
+            .alloc_scratch_excluding(&self.op_locked_regs)?;
+        if let Some(slot) = spilled_slot {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_mr(PhysReg::Rbp, slot, reg, OpWidth::W64);
+        }
+        if !self.op_locked_regs.contains(&reg) {
+            self.op_locked_regs.push(reg);
+        }
+        if !self.op_temp_regs.contains(&reg) {
+            self.op_temp_regs.push(reg);
+        }
+        Ok(reg)
+    }
+
+    /// Flush any pending spilled destination writebacks (using flag-preserving
+    /// `MOV`) and release per-operation scratch locks/temps.
+    pub(crate) fn flush_op_spills(&mut self) {
+        if !self.pending_dst_spills.is_empty() {
+            let spills: Vec<(PhysReg, i32)> = self.pending_dst_spills.drain(..).collect();
+            let mut emitter = X86Emitter::new(&mut self.code);
+            for (reg, slot) in spills {
+                emitter.emit_mov_mr(PhysReg::Rbp, slot, reg, OpWidth::W64);
+            }
+        }
+        let temps: Vec<PhysReg> = self.op_temp_regs.drain(..).collect();
+        for reg in temps {
+            self.regalloc.free_temp(reg);
+        }
+        self.op_locked_regs.clear();
+        self.op_slot_regs.clear();
+    }
+
     /// Get a physical register for a VReg, loading from stack if needed
     pub(crate) fn get_reg(&mut self, vreg: VReg) -> Result<PhysReg, LowerError> {
         let loc = self.regalloc.alloc_vreg(vreg)?;
         match loc {
-            RegLocation::Register(r) => Ok(r),
+            RegLocation::Register(r) => {
+                if !self.op_locked_regs.contains(&r) {
+                    self.op_locked_regs.push(r);
+                }
+                Ok(r)
+            }
             RegLocation::Stack(offset) => {
-                // Load from stack into a temp register
-                let temp = self.regalloc.get_scratch()?;
+                if let Some(&(_, existing)) =
+                    self.op_slot_regs.iter().find(|&&(off, _)| off == offset)
+                {
+                    return Ok(existing);
+                }
+                // Load from stack into a scratch register (spilling cleanly if needed).
+                let temp = self.alloc_scratch_with_spill()?;
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_mov_rm(temp, PhysReg::Rbp, offset, OpWidth::W64);
+                self.op_slot_regs.push((offset, temp));
                 Ok(temp)
             }
             RegLocation::Constant(val) => {
-                // Load constant into a register
-                let temp = self.regalloc.get_scratch()?;
+                // Load constant into a scratch register.
+                let temp = self.alloc_scratch_with_spill()?;
                 let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_ri(temp, val, OpWidth::W64);
+                if i32::try_from(val).is_ok() {
+                    emitter.emit_mov_ri(temp, val, OpWidth::W64);
+                } else {
+                    emitter.emit_mov_ri_imm64(temp, val);
+                }
                 Ok(temp)
             }
             RegLocation::Unallocated => Err(LowerError::RegisterAllocationFailed {
@@ -72,7 +125,8 @@ impl X86_64Lowerer {
         }
     }
 
-    /// Get the destination register for a VReg
+    /// Get the destination register for a VReg, supporting spilled stack slots
+    /// via a scratch register written back at the end of the operation.
     pub(crate) fn get_dst_reg(&mut self, vreg: VReg) -> Result<PhysReg, LowerError> {
         // Reject non-state-backed guest writes to architectural RSP/RBP: a
         // lowered block runs on the HOST stack, so mapping either destination
@@ -80,10 +134,38 @@ impl X86_64Lowerer {
         Self::ensure_native_stack_dst_safe(vreg)?;
         let loc = self.regalloc.alloc_vreg(vreg)?;
         match loc {
-            RegLocation::Register(r) => Ok(r),
-            RegLocation::Stack(_) | RegLocation::Constant(_) | RegLocation::Unallocated => {
+            RegLocation::Register(r) => {
+                if !self.op_locked_regs.contains(&r) {
+                    self.op_locked_regs.push(r);
+                }
+                Ok(r)
+            }
+            RegLocation::Stack(offset) => {
+                let temp = if let Some(&(_, existing)) =
+                    self.op_slot_regs.iter().find(|&&(off, _)| off == offset)
+                {
+                    existing
+                } else {
+                    let temp = self.alloc_scratch_with_spill()?;
+                    // Preload existing slot value (flag-preserving) so partial
+                    // writes and conditional moves preserve untouched bits.
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_mov_rm(temp, PhysReg::Rbp, offset, OpWidth::W64);
+                    self.op_slot_regs.push((offset, temp));
+                    temp
+                };
+                if !self
+                    .pending_dst_spills
+                    .iter()
+                    .any(|&(_, off)| off == offset)
+                {
+                    self.pending_dst_spills.push((temp, offset));
+                }
+                Ok(temp)
+            }
+            RegLocation::Constant(_) | RegLocation::Unallocated => {
                 Err(LowerError::RegisterAllocationFailed {
-                    reason: "destination must be a register".to_string(),
+                    reason: "destination must be a register or stack slot".to_string(),
                 })
             }
         }

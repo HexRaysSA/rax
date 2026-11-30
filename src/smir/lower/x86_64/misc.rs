@@ -60,6 +60,11 @@ impl X86_64Lowerer {
             narrow_vector_opmask_helpers: false,
             call_helpers: false,
             epilogue_stack_patches: Vec::new(),
+            block_phis: HashMap::new(),
+            op_locked_regs: Vec::new(),
+            op_temp_regs: Vec::new(),
+            op_slot_regs: Vec::new(),
+            pending_dst_spills: Vec::new(),
         }
     }
 

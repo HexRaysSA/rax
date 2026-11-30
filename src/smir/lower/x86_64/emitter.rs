@@ -657,6 +657,9 @@ impl<'a> X86Emitter<'a> {
         disp_size: DispSize,
         width: OpWidth,
     ) {
+        if width == OpWidth::W16 {
+            self.code.emit_u8(0x66);
+        }
         // REX prefix - use index for the rm extension bit since it's in the SIB
         let base_for_rex = base.unwrap_or(PhysReg::Rax);
         let w = width == OpWidth::W64;
@@ -726,6 +729,9 @@ impl<'a> X86Emitter<'a> {
         src: PhysReg,
         width: OpWidth,
     ) {
+        if width == OpWidth::W16 {
+            self.code.emit_u8(0x66);
+        }
         let base_for_rex = base.unwrap_or(PhysReg::Rax);
         let w = width == OpWidth::W64;
         if width == OpWidth::W8

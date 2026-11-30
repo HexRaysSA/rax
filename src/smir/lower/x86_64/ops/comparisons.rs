@@ -135,6 +135,14 @@ impl X86_64Lowerer {
                 }
             }
 
+            OpKind::TestCondition { dst, cond } => {
+                let dst_reg = self.get_dst_reg(*dst)?;
+                let x86_cond = X86Cond::from_condition(*cond);
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_setcc(x86_cond, dst_reg);
+                emitter.emit_movzx(dst_reg, dst_reg, OpWidth::W8, OpWidth::W64);
+            }
+
             OpKind::SetCC { dst, cond, width } => {
                 if x86_state_backed_gpr_setcc_candidate(op) {
                     if !x86_state_backed_gpr_setcc_valid(op) {

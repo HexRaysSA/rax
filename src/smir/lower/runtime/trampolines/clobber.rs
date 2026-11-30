@@ -118,10 +118,12 @@ pub(crate) fn block_is_clobber_safe(
     // guest exit. Frontier blocks explicitly listed in `excluded` never reach
     // this function, so rejecting terminal traps here does not constrain the
     // existing native-exit mechanism.
-    if matches!(
-        block.terminator,
-        Terminator::Trap { .. } | Terminator::Unreachable
-    ) {
+    if !block.phis.is_empty()
+        || matches!(
+            block.terminator,
+            Terminator::Trap { .. } | Terminator::Unreachable
+        )
+    {
         return false;
     }
 
