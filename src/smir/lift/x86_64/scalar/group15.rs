@@ -40,6 +40,9 @@ impl X86_64Lifter {
         }
 
         if !modrm.is_memory && matches!(group, 0..=3) && prefix.rep_prefix == Some(0xF3) {
+            if prefix.mode == X86LiftMode::Mode32 {
+                return Ok(Some(Self::group15_invalid_opcode(prefix, modrm)));
+            }
             // FSGSBASE has only W32 and W64 forms. A 66h prefix without W=1
             // requests the nonexistent W16 form and is therefore #UD.
             if prefix.operand_size_override && !prefix.rex_w() {
@@ -93,11 +96,7 @@ impl X86_64Lifter {
                 scale: 1,
                 disp: 0,
                 rip_relative: false,
-                address_width: if prefix.address_size_override {
-                    OpWidth::W32
-                } else {
-                    OpWidth::W64
-                },
+                address_width: prefix.address_width(),
                 disp_size: DispSize::Auto,
                 segment: match prefix.segment_override {
                     Some(0x64) => Some(X86Reg::FsBase),
@@ -106,7 +105,7 @@ impl X86_64Lifter {
                 },
             };
             let next_pc = pc + prefix.cursor as u64 + modrm.bytes_consumed as u64;
-            let addr = if prefix.address_size_override {
+            let addr = if prefix.effective_addr32() {
                 Address::X86Addr32(Box::new(self.x86_addr32_state_address(&x86_addr, next_pc)))
             } else {
                 let (addr, pre_ops) = self.x86_addr_to_smir(&x86_addr, next_pc, ctx);

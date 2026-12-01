@@ -38,9 +38,11 @@ impl X86_64Lifter {
         }
 
         if bytes[0] == 0x62 {
-            let is_apx_map4 = bytes.get(1).map_or(false, |p0| (p0 & 0x07) == 4);
-            if is_apx_map4 || bytes.len() < 2 {
-                return self.lift_apx_evex_map4(pc, bytes, ctx);
+            if self.mode == X86LiftMode::Mode64 {
+                let is_apx_map4 = bytes.get(1).map_or(false, |p0| (p0 & 0x07) == 4);
+                if is_apx_map4 || bytes.len() < 2 {
+                    return self.lift_apx_evex_map4(pc, bytes, ctx);
+                }
             }
             return self.lift_vex_evex(pc, bytes, ctx);
         }
@@ -50,7 +52,7 @@ impl X86_64Lifter {
         }
 
         // Decode prefixes
-        let prefix = decode_prefixes(bytes)?;
+        let prefix = decode_prefixes_in_mode(bytes, self.mode)?;
         let opcode_bytes = &bytes[prefix.cursor..];
 
         if opcode_bytes.is_empty() {
@@ -58,6 +60,15 @@ impl X86_64Lifter {
                 addr: pc,
                 have: bytes.len(),
                 need: prefix.cursor + 1,
+            });
+        }
+
+        // In 32-bit mode, 67h selects 16-bit addressing (`[bx+si]`), which
+        // stays an exact interpreter frontier rather than mis-decoding as 32-bit.
+        if self.mode == X86LiftMode::Mode32 && prefix.address_size_override {
+            return Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: "Mode32 16-bit address-size override (67h)".to_string(),
             });
         }
 
@@ -82,13 +93,30 @@ impl X86_64Lifter {
             });
         }
 
-        let prefixed_vec = prefix.rex2.is_none() && matches!(opcode_bytes[0], 0x62 | 0xC4 | 0xC5);
+        let prefixed_vec = prefix.rex2.is_none()
+            && matches!(opcode_bytes[0], 0x62 | 0xC4 | 0xC5)
+            && (self.mode == X86LiftMode::Mode64
+                || opcode_bytes.get(1).is_some_and(|&b1| (b1 & 0xC0) == 0xC0));
         if prefixed_vec {
             return self.lift_prefixed_vec(pc, bytes, &prefix, ctx);
         }
 
         if prefix.rex2_m() {
             let result = self.lift_0f_opcode(opcode_bytes, &prefix, pc, ctx, 1)?;
+            if prefix.lock
+                && !matches!(
+                    result.control_flow,
+                    ControlFlow::Trap {
+                        kind: TrapKind::InvalidOpcode
+                    }
+                )
+                && !Self::x86_lock_is_legal(true, opcode_bytes[0], &opcode_bytes[1..])
+            {
+                return Err(LiftError::InvalidEncoding {
+                    addr: pc,
+                    bytes: bytes[..result.bytes_consumed.min(bytes.len())].to_vec(),
+                });
+            }
             return Ok(self.retain_rex2_apx_requirement(&prefix, pc, result));
         }
 
@@ -295,8 +323,28 @@ impl X86_64Lifter {
                 branch_targets: vec![],
             }),
 
-            // Instructions architecturally invalid in 64-bit mode. Model the
-            // guaranteed #UD explicitly rather than reporting missing support.
+            // Instructions architecturally invalid in 64-bit mode, but valid
+            // legacy opcodes in 32-bit compatibility/protected mode.
+            0x82 if self.mode == X86LiftMode::Mode32 => self.lift_group1_imm(
+                0x80,
+                after_opcode,
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
+            0x06 | 0x0E | 0x16 | 0x1E // PUSH ES/CS/SS/DS
+            | 0x07 | 0x17 | 0x1F      // POP ES/SS/DS
+            | 0x27 | 0x2F | 0x37 | 0x3F // DAA/DAS/AAA/AAS
+            | 0x60 | 0x61             // PUSHA/POPA
+            | 0x9A | 0xEA             // far CALL/JMP immediate
+            | 0xCE                    // INTO
+            | 0xD4 | 0xD6 if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: format!("Mode32 legacy opcode {opcode:#04x}"),
+            }),
             0x06 | 0x0E | 0x16 | 0x1E // PUSH ES/CS/SS/DS
             | 0x07 | 0x17 | 0x1F      // POP ES/SS/DS
             | 0x27 | 0x2F | 0x37 | 0x3F // DAA/DAS/AAA/AAS
@@ -304,7 +352,7 @@ impl X86_64Lifter {
             | 0x82                    // legacy Group-1 alias
             | 0x9A | 0xEA             // far CALL/JMP immediate
             | 0xCE                    // INTO
-            | 0xD4 | 0xD6 => Ok(LiftResult { // AAM/SALC (D5 is APX REX2 in this decoder)
+            | 0xD4 | 0xD6 => Ok(LiftResult { // AAM/SALC (D5 is APX REX2 in 64-bit mode)
                 ops: vec![],
                 bytes_consumed: prefix.cursor + 1,
                 control_flow: ControlFlow::Trap {
@@ -312,6 +360,46 @@ impl X86_64Lifter {
                 },
                 branch_targets: vec![],
             }),
+            // 32-bit single-byte INC r32/r16 (0x40..=0x47) and DEC r32/r16 (0x48..=0x4F)
+            0x40..=0x47 if self.mode == X86LiftMode::Mode32 => {
+                let reg = self.gpr(opcode & 0x07);
+                Ok(LiftResult::fallthrough(
+                    vec![SmirOp::new(
+                        OpId(0),
+                        pc,
+                        OpKind::Inc {
+                            dst: reg,
+                            src: reg,
+                            width: prefix.op_width(),
+                            flags: FlagUpdate::All,
+                        },
+                    )],
+                    prefix.cursor + 1,
+                ))
+            }
+            0x48..=0x4F if self.mode == X86LiftMode::Mode32 => {
+                let reg = self.gpr(opcode & 0x07);
+                Ok(LiftResult::fallthrough(
+                    vec![SmirOp::new(
+                        OpId(0),
+                        pc,
+                        OpKind::Dec {
+                            dst: reg,
+                            src: reg,
+                            width: prefix.op_width(),
+                            flags: FlagUpdate::All,
+                        },
+                    )],
+                    prefix.cursor + 1,
+                ))
+            }
+            // Mode32 BOUND / LES / LDS / AAD (only reached when not decoded as VEX/EVEX)
+            0x62 | 0xC4 | 0xC5 | 0xD5 if self.mode == X86LiftMode::Mode32 => {
+                Err(LiftError::Unsupported {
+                    addr: pc,
+                    mnemonic: format!("Mode32 legacy opcode {opcode:#04x}"),
+                })
+            }
 
             // Two-byte opcode prefix
             0x0F => self.lift_0f_opcode(after_opcode, &prefix, pc, ctx, 2),
@@ -370,6 +458,10 @@ impl X86_64Lifter {
                 },
                 pc,
             ),
+            0xC8 if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: "Mode32 ENTER".to_string(),
+            }),
             0xC8 => self.lift_enter(
                 after_opcode,
                 &X86Prefix {
@@ -379,6 +471,10 @@ impl X86_64Lifter {
                 pc,
                 ctx,
             ),
+            0xC9 if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: "Mode32 LEAVE".to_string(),
+            }),
             0xC9 => self.lift_leave(
                 &X86Prefix {
                     cursor: prefix.cursor + 1,
@@ -400,6 +496,10 @@ impl X86_64Lifter {
                 },
                 pc,
             ),
+            0x9C | 0x9D if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: "Mode32 PUSHF/POPF".to_string(),
+            }),
             0x9C | 0x9D => self.lift_stack_flags(
                 opcode,
                 &X86Prefix {
@@ -543,6 +643,10 @@ impl X86_64Lifter {
                 pc,
                 ctx,
             ),
+            0x63 if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: "Mode32 ARPL".to_string(),
+            }),
             0x63 => self.lift_movsxd(
                 after_opcode,
                 &X86Prefix {
@@ -857,6 +961,31 @@ impl X86_64Lifter {
                 unreachable!("prefix or vector lead reached legacy primary dispatch")
             }
         }?;
+        // Centralized architectural LOCK (0xF0) legality check matching the
+        // direct decoder (`decode/mod.rs::lock_is_legal`). Preserves handlers
+        // that already emitted an explicit InvalidOpcode trap.
+        if prefix.lock
+            && !matches!(
+                result.control_flow,
+                ControlFlow::Trap {
+                    kind: TrapKind::InvalidOpcode
+                }
+            )
+        {
+            let lock_ok = if opcode == 0x0F {
+                after_opcode
+                    .first()
+                    .is_some_and(|&op2| Self::x86_lock_is_legal(true, op2, &after_opcode[1..]))
+            } else {
+                Self::x86_lock_is_legal(false, opcode, after_opcode)
+            };
+            if !lock_ok {
+                return Err(LiftError::InvalidEncoding {
+                    addr: pc,
+                    bytes: bytes[..result.bytes_consumed.min(bytes.len())].to_vec(),
+                });
+            }
+        }
         Ok(self.retain_rex2_apx_requirement(&prefix, pc, result))
     }
 }

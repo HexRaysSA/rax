@@ -29,8 +29,8 @@ impl X86_64Lifter {
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
         let decoded = match bytes.first().copied() {
-            Some(0x62) => decode_evex_prefix(bytes, pc)?,
-            _ => decode_vex_prefix(bytes, pc)?,
+            Some(0x62) => decode_evex_prefix_in_mode(bytes, pc, self.mode)?,
+            _ => decode_vex_prefix_in_mode(bytes, pc, self.mode)?,
         };
         let prefix = match decoded {
             VecPrefixDecode::Prefix(prefix) => prefix,

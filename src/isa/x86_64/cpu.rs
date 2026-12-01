@@ -4424,9 +4424,13 @@ impl X86_64Vcpu {
     /// compiles exactly there. Ineligible heads are cached as `None` so they are
     /// never retried.
     fn jit_sample_backedge(&mut self, rip_before: u64) {
-        // User-mode compatibility code stays in the interpreter: the lifter
-        // decodes 64-bit mode (`set_user_compat`).
-        if self.interrupt_inhibit || self.jit_disabled_for_debugger() || self.user_compat() {
+        // Defer when interrupts are inhibited, the debugger is active, or the
+        // current CPU mode (16-bit real/protected/VM86 or non-flat segments) is
+        // outside the JIT's Mode64/Mode32 envelope.
+        if self.interrupt_inhibit
+            || self.jit_disabled_for_debugger()
+            || self.jit_execution_mode().is_none()
+        {
             return;
         }
 

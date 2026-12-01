@@ -108,6 +108,22 @@ impl X86_64Lifter {
             return Ok(result);
         }
 
+        let is_apx_promoted = (prefix.map == X86VecMap::Map0F38
+            && matches!(
+                bytes.get(prefix.bytes),
+                Some(0xE0..=0xEF | 0xF2 | 0xF3 | 0xF5 | 0xF6 | 0xF7)
+            ))
+            || (prefix.map == X86VecMap::Map0F3A && bytes.get(prefix.bytes) == Some(&0xF0));
+        if !modrm.is_memory && !is_apx_promoted {
+            // Intel SDM / APX 355828-007US: for non-APX EVEX register-operand
+            // encodings, P0[3] (B4) must be 0 and P1[2] (U) must be 1; setting
+            // either raises #UD, matching direct `execute/data/frame.rs`.
+            return Err(LiftError::InvalidEncoding {
+                addr: pc,
+                bytes: bytes[..result.bytes_consumed.min(bytes.len())].to_vec(),
+            });
+        }
+
         if prefix.map == X86VecMap::Map0F38
             && matches!(bytes.get(prefix.bytes), Some(0x90..=0x93 | 0xA0..=0xA3))
         {
@@ -191,12 +207,71 @@ impl X86_64Lifter {
                     } | TrapKind::X86InterruptReturn {
                         requires_apx: true,
                         ..
+                    } | TrapKind::X86Sysret {
+                        requires_apx: true,
+                        ..
                     } | TrapKind::X86StringIo {
                         requires_apx: true,
                         ..
                     }
                 }
             )
+    }
+
+    /// Architectural `LOCK` (`0xF0`) prefix legality table matching the direct
+    /// decoder (`src/isa/x86_64/decode/mod.rs::lock_is_legal`).
+    pub(crate) fn x86_lock_is_legal(is_0f: bool, eff_opcode: u8, after_eff_opcode: &[u8]) -> bool {
+        let Some(&modrm) = after_eff_opcode.first() else {
+            return false;
+        };
+        let mem_dest = (modrm >> 6) != 3;
+        let reg_field = (modrm >> 3) & 0x07;
+        if is_0f {
+            match eff_opcode {
+                // CMPXCHG / XADD / BTS / BTR / BTC
+                0xB0 | 0xB1 | 0xC0 | 0xC1 | 0xAB | 0xB3 | 0xBB => mem_dest,
+                // Group 8 (0F BA) /5 BTS, /6 BTR, /7 BTC (/4 BT is not lockable)
+                0xBA => mem_dest && matches!(reg_field, 5 | 6 | 7),
+                // Group 9 (0F C7) /1 CMPXCHG8B / CMPXCHG16B
+                0xC7 => mem_dest && reg_field == 1,
+                _ => false,
+            }
+        } else {
+            match eff_opcode {
+                // ADD/OR/ADC/SBB/AND/SUB/XOR r/m, r
+                0x00 | 0x01 | 0x08 | 0x09 | 0x10 | 0x11 | 0x18 | 0x19 | 0x20 | 0x21 | 0x28
+                | 0x29 | 0x30 | 0x31 => mem_dest,
+                // XCHG r/m, r
+                0x86 | 0x87 => mem_dest,
+                // Group 1 (0x80/81/82/83) except /7 CMP
+                0x80 | 0x81 | 0x82 | 0x83 => mem_dest && reg_field != 7,
+                // Group 3 (0xF6/F7): /2 NOT, /3 NEG
+                0xF6 | 0xF7 => mem_dest && matches!(reg_field, 2 | 3),
+                // Group 4 (0xFE) & Group 5 (0xFF): /0 INC, /1 DEC
+                0xFE | 0xFF => mem_dest && matches!(reg_field, 0 | 1),
+                _ => false,
+            }
+        }
+    }
+
+    /// Stack memory address for PUSH/POP/CALL/RET in the active mode.
+    #[inline]
+    pub(crate) fn stack_address(&self, prefix: &X86Prefix) -> Address {
+        if prefix.mode == X86LiftMode::Mode32 {
+            Address::X86Addr32(Box::new(Address::Direct(self.rsp())))
+        } else {
+            Address::Direct(self.rsp())
+        }
+    }
+
+    /// Stack pointer arithmetic width (`W32` in flat 32-bit mode, `W64` in 64-bit mode).
+    #[inline]
+    pub(crate) fn stack_pointer_width(&self, prefix: &X86Prefix) -> OpWidth {
+        if prefix.mode == X86LiftMode::Mode32 {
+            OpWidth::W32
+        } else {
+            OpWidth::W64
+        }
     }
 
     /// Convert x86 register number to VReg

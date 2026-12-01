@@ -200,6 +200,8 @@ mod swapgs;
 #[cfg(test)]
 mod three_dnow;
 #[cfg(test)]
+mod track_e_parity_mode32;
+#[cfg(test)]
 mod tsx;
 #[cfg(test)]
 mod vector_legacy_prefix_reserved;

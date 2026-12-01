@@ -54,10 +54,15 @@ impl X86_64Lowerer {
             SignExtend::Zero,
             32,
         )?;
-        let destination = Address::BaseOffset {
+        let base_off = Address::BaseOffset {
             base: rsp,
             offset: -sequence.delta,
             disp_size: DispSize::Auto,
+        };
+        let destination = if sequence.stack_width == OpWidth::W32 {
+            Address::X86Addr32(Box::new(base_off))
+        } else {
+            base_off
         };
         self.emit_jit_mem_op(
             sequence.guest_pc,
@@ -81,7 +86,7 @@ impl X86_64Lowerer {
             rsp,
             rsp,
             &SrcOperand::Imm(sequence.delta),
-            OpWidth::W64,
+            sequence.stack_width,
             FlagUpdate::None,
         )?;
         Ok(Some(3))

@@ -29,15 +29,14 @@ pub(super) unsafe extern "C" fn rax_jit_mem_atomic_rmw(
     let Some(operation) = X86AtomicRmwOp::from_raw(operation) else {
         return X86AtomicRmwRet::default();
     };
+    let Some(vcpu) = (unsafe { ctx.as_mut() }) else {
+        return X86AtomicRmwRet::default();
+    };
+    let addr = vcpu.jit_normalize_linear(addr);
     let Some(last) = (match size {
         1 | 2 | 4 | 8 => addr.checked_add(u64::from(size) - 1),
         _ => None,
     }) else {
-        return X86AtomicRmwRet::default();
-    };
-    // SAFETY: the native bridge supplies the live exclusive vCPU borrow;
-    // null is explicitly treated as a failed transaction.
-    let Some(vcpu) = (unsafe { ctx.as_mut() }) else {
         return X86AtomicRmwRet::default();
     };
     if vcpu.mmu.is_code_page(addr)

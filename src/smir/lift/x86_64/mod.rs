@@ -72,8 +72,22 @@ const APX_CCMP_FLAGS_MASK: i64 = 0x8D5; // CF, PF, AF, ZF, SF, OF
 // x86_64 Lifter
 // ============================================================================
 
+/// Architectural execution mode for x86 instruction lifting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum X86LiftMode {
+    /// 64-bit long mode (`CS.L = 1`).
+    #[default]
+    Mode64,
+    /// 32-bit compatibility or flat 32-bit protected mode (`CR0.PE = 1`,
+    /// `!CS.L`, `CS.DB = 1`, `SS.DB = 1`, `!RFLAGS.VM`, zero bases for
+    /// CS/DS/ES/SS).
+    Mode32,
+}
+
 /// x86_64 instruction lifter
 pub struct X86_64Lifter {
+    /// Architectural decode/lift mode (`Mode64` or `Mode32`).
+    mode: X86LiftMode,
     /// Whether to use strict mode (fail on unsupported instructions)
     strict: bool,
     /// End a partially lifted block at an explicit interpreter frontier when
@@ -110,6 +124,7 @@ impl X86_64Lifter {
     /// Create a new x86_64 lifter
     pub fn new() -> Self {
         X86_64Lifter {
+            mode: X86LiftMode::Mode64,
             strict: false,
             interpreter_frontiers: false,
             lift_through_calls: false,
@@ -122,6 +137,7 @@ impl X86_64Lifter {
     /// Create a lifter in strict mode
     pub fn strict() -> Self {
         X86_64Lifter {
+            mode: X86LiftMode::Mode64,
             strict: true,
             interpreter_frontiers: false,
             lift_through_calls: false,
@@ -129,6 +145,16 @@ impl X86_64Lifter {
             lifted_instruction_bytes: HashMap::new(),
             instruction_retirement: false,
         }
+    }
+
+    /// Select the architectural execution mode (`Mode64` or `Mode32`).
+    pub fn set_mode(&mut self, mode: X86LiftMode) {
+        self.mode = mode;
+    }
+
+    /// Return the currently configured architectural execution mode.
+    pub fn mode(&self) -> X86LiftMode {
+        self.mode
     }
 
     /// Retain a supported region prefix when a later instruction must execute

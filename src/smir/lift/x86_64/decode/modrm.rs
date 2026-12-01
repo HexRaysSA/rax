@@ -124,11 +124,7 @@ pub(crate) fn decode_modrm(
         scale: 1,
         disp: 0,
         rip_relative: false,
-        address_width: if prefix.address_size_override {
-            OpWidth::W32
-        } else {
-            OpWidth::W64
-        },
+        address_width: prefix.address_width(),
         disp_size: DispSize::Auto,
         segment,
     };
@@ -183,8 +179,8 @@ pub(crate) fn decode_modrm(
         }
     } else if rm_field == 5 && mod_bits == 0 {
         // In 64-bit mode this encoding is RIP-relative independently of the
-        // address-size prefix. A 67h override truncates the computed
-        // RIP+disp32 offset to 32 bits; it does not select absolute disp32.
+        // address-size prefix (67h truncates the computed RIP+disp32 offset to
+        // 32 bits). In 32-bit mode it is an absolute disp32 offset.
         if bytes.len() < 5 {
             return Err(LiftError::Incomplete {
                 addr,
@@ -195,7 +191,7 @@ pub(crate) fn decode_modrm(
         let disp = i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as i64;
         consumed += 4;
         x86_addr.disp = disp;
-        x86_addr.rip_relative = true;
+        x86_addr.rip_relative = prefix.mode == X86LiftMode::Mode64;
         x86_addr.disp_size = DispSize::Disp32;
     } else {
         // Regular register indirect

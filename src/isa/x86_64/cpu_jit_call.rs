@@ -138,11 +138,19 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     if gr.retirement_active != 0 {
         vcpu.insn_count = gr.retired_count;
     }
-    let mut ok = if vcpu.push64(return_pc).is_ok() {
+    let (pushed, effective_target) = if vcpu.sregs.cs.l {
+        (vcpu.push64(return_pc).is_ok(), target_pc)
+    } else {
+        (
+            vcpu.push32(return_pc as u32).is_ok(),
+            target_pc & 0xFFFF_FFFF,
+        )
+    };
+    let mut ok = if pushed {
         if gr.retirement_active != 0 {
             vcpu.insn_count = vcpu.insn_count.wrapping_add(1);
         }
-        vcpu.regs.rip = target_pc;
+        vcpu.regs.rip = effective_target;
         1
     } else {
         vcpu.regs.rip = call_pc;
@@ -343,14 +351,21 @@ pub(super) fn jit_call_enabled() -> bool {
 pub(super) fn jit_call_target_supported(
     target: &crate::smir::ir::CallTarget,
     mem_helpers: bool,
+    long_mode: bool,
 ) -> bool {
     use crate::smir::ir::CallTarget;
+    use crate::smir::ir::types::{ArchReg, VReg};
 
     match target {
-        CallTarget::GuestAddr(_) | CallTarget::Indirect(_) => true,
-        CallTarget::IndirectMem(addr) => mem_helpers && addr.is_x86_state_backed_shape(),
+        CallTarget::GuestAddr(_) => true,
+        CallTarget::Indirect(reg) => {
+            matches!(reg, VReg::Arch(ArchReg::X86(x)) if x.gpr_index().is_some())
+        }
+        CallTarget::IndirectMem(addr) => {
+            long_mode && mem_helpers && addr.is_x86_state_backed_shape()
+        }
         CallTarget::X86IndirectMemAddr32(addr) => {
-            mem_helpers && addr.is_x86_addr32_state_backed_shape()
+            long_mode && mem_helpers && addr.is_x86_addr32_state_backed_shape()
         }
         _ => false,
     }

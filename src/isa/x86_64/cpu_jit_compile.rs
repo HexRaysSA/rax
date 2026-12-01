@@ -44,6 +44,9 @@ impl X86_64Vcpu {
         use crate::smir::optimize::{OptLevel, optimize_function};
         use std::collections::HashMap;
 
+        let Some(lift_mode) = self.jit_execution_mode() else {
+            return Ok(None);
+        };
         if self.jit_requires_protected_paging_fallback() {
             return Ok(None);
         }
@@ -80,15 +83,16 @@ impl X86_64Vcpu {
         // region). This makes lift-through-calls STRICTLY ADDITIVE — never worse
         // than the baseline mem/register JIT coverage.
         #[cfg(target_arch = "x86_64")]
-        // The callout helper implements the 64-bit near-CALL contract: an
-        // 8-byte return-address push and a 64-bit target. Compatibility-mode
-        // CALL widths remain exact interpreter frontiers.
-        let want_call = self.jit_call && self.sregs.cs.l;
+        // The callout helper supports both 64-bit (`push64`) and flat 32-bit
+        // (`push32`) near-CALL contracts; 16-bit (`66h`) near CALLs do not emit
+        // `Terminator::Call` and stay fault-precise.
+        let want_call = self.jit_call;
         #[cfg(target_arch = "aarch64")]
         let want_call = false;
         let modes: &[bool] = if want_call { &[true, false] } else { &[false] };
         'modes: for &cm in modes {
             let mut lifter = X86_64Lifter::strict();
+            lifter.set_mode(lift_mode);
             lifter.set_interpreter_frontiers(true);
             lifter.set_instruction_retirement(true);
             if cm {
@@ -170,7 +174,8 @@ impl X86_64Vcpu {
                         ..
                     } => {
                         #[cfg(target_arch = "x86_64")]
-                        let target_ok = jit_call_target_supported(target, self.jit_mem);
+                        let target_ok =
+                            jit_call_target_supported(target, self.jit_mem, self.sregs.cs.l);
                         #[cfg(target_arch = "aarch64")]
                         let target_ok = false;
                         !(cm && target_ok && lifted.contains(continuation))
@@ -218,7 +223,7 @@ impl X86_64Vcpu {
                     else {
                         continue;
                     };
-                    if !jit_call_target_supported(target, self.jit_mem)
+                    if !jit_call_target_supported(target, self.jit_mem, self.sregs.cs.l)
                         || !lifted.contains(continuation)
                     {
                         continue;

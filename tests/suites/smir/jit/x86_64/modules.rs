@@ -76,6 +76,8 @@ mod legacy_sse_mem_vectors;
 mod legacy_widening_dword_multiply;
 #[path = "mmx_xmm_transfer.rs"]
 mod mmx_xmm_transfer;
+#[path = "mode32_and_parity.rs"]
+mod mode32_and_parity;
 #[path = "multiply_register.rs"]
 mod multiply_register;
 #[path = "ordinary_stack.rs"]

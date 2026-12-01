@@ -200,8 +200,8 @@ impl X86_64Vcpu {
     /// Switches user-mode code between 64-bit mode and 32-bit compatibility
     /// mode: CS becomes `__USER32_CS` (L = 0, D = 1) or `__USER_CS`, as
     /// `start_thread_ia32` and `start_thread` load it at `execve`. Without
-    /// user mode it does nothing. Compatibility-mode code stays in the
-    /// interpreter, which decodes by mode; the lifter decodes 64-bit mode.
+    /// user mode it does nothing. Compatibility-mode code lifts and executes
+    /// via `X86LiftMode::Mode32` in the JIT alongside the direct interpreter.
     pub fn set_user_compat(&mut self, compat: bool) {
         let Some(user) = self.user.as_mut() else {
             return;

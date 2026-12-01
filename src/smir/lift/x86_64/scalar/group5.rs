@@ -168,6 +168,139 @@ impl X86_64Lifter {
             });
         }
 
+        if group == 2 || group == 4 {
+            let near_size = prefix.near_branch_op_size();
+            if near_size == 2 {
+                // 16-bit near CALL / JMP (`66 FF /2`, `66 FF /4`): read 16-bit
+                // target zero-extended (wraps IP to 16 bits); for CALL, push
+                // 2-byte return address fault-precisely before branching.
+                let target = if modrm.is_memory {
+                    let x86_addr = modrm.addr.as_ref().unwrap();
+                    let (addr, pre_ops) = self.x86_addr_to_smir(x86_addr, next_pc, ctx);
+                    ops.extend(pre_ops);
+                    let tmp = ctx.alloc_vreg();
+                    ops.push(SmirOp::new(
+                        OpId(ops.len() as u16),
+                        pc,
+                        OpKind::Load {
+                            dst: tmp,
+                            addr,
+                            width: MemWidth::B2,
+                            sign: SignExtend::Zero,
+                        },
+                    ));
+                    tmp
+                } else {
+                    let tmp = ctx.alloc_vreg();
+                    ops.push(SmirOp::new(
+                        OpId(ops.len() as u16),
+                        pc,
+                        OpKind::ZeroExtend {
+                            dst: tmp,
+                            src: self.gpr(modrm.rm),
+                            from_width: OpWidth::W16,
+                            to_width: OpWidth::W64,
+                        },
+                    ));
+                    tmp
+                };
+                if group == 2 {
+                    let stack_w = self.stack_pointer_width(prefix);
+                    let new_rsp = ctx.alloc_vreg();
+                    let push_addr = if prefix.mode == X86LiftMode::Mode32 {
+                        Address::X86Addr32(Box::new(Address::Direct(new_rsp)))
+                    } else {
+                        Address::Direct(new_rsp)
+                    };
+                    ops.push(SmirOp::new(
+                        OpId(ops.len() as u16),
+                        pc,
+                        OpKind::Sub {
+                            dst: new_rsp,
+                            src1: self.rsp(),
+                            src2: SrcOperand::Imm(2),
+                            width: stack_w,
+                            flags: FlagUpdate::None,
+                        },
+                    ));
+                    ops.push(SmirOp::new(
+                        OpId(ops.len() as u16),
+                        pc,
+                        OpKind::Store {
+                            src: VReg::Imm((next_pc & 0xFFFF) as i64),
+                            addr: push_addr,
+                            width: MemWidth::B2,
+                        },
+                    ));
+                    ops.push(SmirOp::new(
+                        OpId(ops.len() as u16),
+                        pc,
+                        OpKind::Mov {
+                            dst: self.rsp(),
+                            src: SrcOperand::Reg(new_rsp),
+                            width: stack_w,
+                        },
+                    ));
+                }
+                return Ok(LiftResult {
+                    ops,
+                    bytes_consumed: prefix.cursor + modrm.bytes_consumed,
+                    control_flow: ControlFlow::IndirectBranch { target },
+                    branch_targets: vec![],
+                });
+            }
+            if near_size == 4 && modrm.is_memory {
+                // 32-bit near CALL / JMP memory-indirect (`FF /2`, `FF /4` in Mode32):
+                // load 4-byte zero-extended target explicitly (avoiding 8-byte IndirectMem).
+                let x86_addr = modrm.addr.as_ref().unwrap();
+                let (addr, pre_ops) = self.x86_addr_to_smir(x86_addr, next_pc, ctx);
+                ops.extend(pre_ops);
+                let target = ctx.alloc_vreg();
+                ops.push(SmirOp::new(
+                    OpId(ops.len() as u16),
+                    pc,
+                    OpKind::Load {
+                        dst: target,
+                        addr,
+                        width: MemWidth::B4,
+                        sign: SignExtend::Zero,
+                    },
+                ));
+                let control_flow = if group == 2 {
+                    ControlFlow::Call {
+                        target: CallTarget::Indirect(target),
+                    }
+                } else {
+                    ControlFlow::IndirectBranch { target }
+                };
+                return Ok(LiftResult {
+                    ops,
+                    bytes_consumed: prefix.cursor + modrm.bytes_consumed,
+                    control_flow,
+                    branch_targets: vec![],
+                });
+            }
+            if near_size == 4 && !modrm.is_memory && group == 4 {
+                let target = ctx.alloc_vreg();
+                ops.push(SmirOp::new(
+                    OpId(ops.len() as u16),
+                    pc,
+                    OpKind::ZeroExtend {
+                        dst: target,
+                        src: self.gpr(modrm.rm),
+                        from_width: OpWidth::W32,
+                        to_width: OpWidth::W64,
+                    },
+                ));
+                return Ok(LiftResult {
+                    ops,
+                    bytes_consumed: prefix.cursor + modrm.bytes_consumed,
+                    control_flow: ControlFlow::IndirectBranch { target },
+                    branch_targets: vec![],
+                });
+            }
+        }
+
         if modrm.is_memory && (group == 2 || group == 4) {
             let x86_addr = modrm.addr.as_ref().unwrap();
             if group == 2 && x86_addr.address_width == OpWidth::W32 {
@@ -331,6 +464,7 @@ impl X86_64Lifter {
                 branch_targets: vec![],
             }),
             6 => {
+                let stack_w = self.stack_pointer_width(prefix);
                 let source = if addr.is_none() && operand == self.rsp() {
                     let old_rsp = ctx.alloc_vreg();
                     ops.push(SmirOp::new(
@@ -353,7 +487,7 @@ impl X86_64Lifter {
                         dst: self.rsp(),
                         src1: self.rsp(),
                         src2: SrcOperand::Imm(i64::from(op_size)),
-                        width: OpWidth::W64,
+                        width: stack_w,
                         flags: FlagUpdate::None,
                     },
                 ));
@@ -362,7 +496,7 @@ impl X86_64Lifter {
                     pc,
                     OpKind::Store {
                         src: source,
-                        addr: Address::Direct(self.rsp()),
+                        addr: self.stack_address(prefix),
                         width: mem_width,
                     },
                 ));

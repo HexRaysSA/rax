@@ -95,11 +95,7 @@ impl X86_64Lifter {
                 kind: TrapKind::X86StringIo {
                     kind,
                     width,
-                    address_width: if prefix.address_size_override {
-                        OpWidth::W32
-                    } else {
-                        OpWidth::W64
-                    },
+                    address_width: prefix.address_width(),
                     repeated: prefix.rep_prefix.is_some(),
                     memory_segment,
                     fault_pc: pc,
@@ -169,11 +165,7 @@ impl X86_64Lifter {
             count: self.gpr(1),
             src_segment,
             width,
-            address_width: if prefix.address_size_override {
-                OpWidth::W32
-            } else {
-                OpWidth::W64
-            },
+            address_width: prefix.address_width(),
         };
         Ok(LiftResult::fallthrough(
             vec![SmirOp::new(OpId(0), pc, op)],

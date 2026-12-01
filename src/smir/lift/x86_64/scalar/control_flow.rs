@@ -21,27 +21,88 @@ use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
 };
 
+/// Truncate a near branch/call/return target IP to the architectural operand width.
+#[inline]
+pub(crate) fn mask_near_ip(ip: u64, op_size: u8) -> u64 {
+    match op_size {
+        2 => ip & 0xFFFF,
+        4 => ip & 0xFFFF_FFFF,
+        _ => ip,
+    }
+}
+
 impl X86_64Lifter {
-    /// Lift CALL rel32 (E8)
+    /// Lift CALL rel16/rel32 (E8)
     pub(crate) fn lift_call_rel32(
         &self,
         bytes: &[u8],
         prefix: &X86Prefix,
         pc: u64,
-        _ctx: &mut LiftContext,
+        ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if bytes.len() < 4 {
+        let op_size = prefix.near_branch_op_size();
+        let disp_len = if op_size == 2 { 2 } else { 4 };
+        if bytes.len() < disp_len {
             return Err(LiftError::Incomplete {
                 addr: pc,
                 have: bytes.len(),
-                need: 4,
+                need: disp_len,
             });
         }
 
-        let rel = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as i64;
-        let insn_len = prefix.cursor + 4;
-        let next_rip = pc + insn_len as u64;
-        let target = (next_rip as i64 + rel) as u64;
+        let rel = if op_size == 2 {
+            i16::from_le_bytes([bytes[0], bytes[1]]) as i64
+        } else {
+            i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as i64
+        };
+        let insn_len = prefix.cursor + disp_len;
+        let next_rip = pc.wrapping_add(insn_len as u64);
+        let target = mask_near_ip(next_rip.wrapping_add_signed(rel), op_size);
+
+        if op_size == 2 {
+            // 16-bit near CALL (`66 E8 rel16`): fault-precise 2-byte stack push
+            // followed by 16-bit IP wrap. Kept distinct from `ControlFlow::Call`
+            // so the 64/32-bit callout ABI never mis-pushes 8 or 4 bytes.
+            let stack_w = self.stack_pointer_width(prefix);
+            let new_rsp = ctx.alloc_vreg();
+            let push_addr = if prefix.mode == X86LiftMode::Mode32 {
+                Address::X86Addr32(Box::new(Address::Direct(new_rsp)))
+            } else {
+                Address::Direct(new_rsp)
+            };
+            let ops = vec![
+                SmirOp::new(
+                    OpId(0),
+                    pc,
+                    OpKind::Sub {
+                        dst: new_rsp,
+                        src1: self.rsp(),
+                        src2: SrcOperand::Imm(2),
+                        width: stack_w,
+                        flags: FlagUpdate::None,
+                    },
+                ),
+                SmirOp::new(
+                    OpId(1),
+                    pc,
+                    OpKind::Store {
+                        src: VReg::Imm((next_rip & 0xFFFF) as i64),
+                        addr: push_addr,
+                        width: MemWidth::B2,
+                    },
+                ),
+                SmirOp::new(
+                    OpId(2),
+                    pc,
+                    OpKind::Mov {
+                        dst: self.rsp(),
+                        src: SrcOperand::Reg(new_rsp),
+                        width: stack_w,
+                    },
+                ),
+            ];
+            return Ok(LiftResult::branch(ops, insn_len, target));
+        }
 
         Ok(LiftResult {
             ops: vec![],
@@ -60,30 +121,33 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
+        let op_size = prefix.near_branch_op_size();
+        let mem_width = self.size_to_memwidth(op_size);
+        let stack_w = self.stack_pointer_width(prefix);
         let mut ops = Vec::new();
         let ret_addr = ctx.alloc_vreg();
 
-        // Load return address
+        // Load return address (zero-extended, which masks 16/32-bit IP)
         ops.push(SmirOp::new(
             OpId(0),
             pc,
             OpKind::Load {
                 dst: ret_addr,
-                addr: Address::Direct(self.rsp()),
-                width: MemWidth::B8,
+                addr: self.stack_address(prefix),
+                width: mem_width,
                 sign: SignExtend::Zero,
             },
         ));
 
-        // RSP += 8
+        // RSP/ESP += op_size
         ops.push(SmirOp::new(
             OpId(1),
             pc,
             OpKind::Add {
                 dst: self.rsp(),
                 src1: self.rsp(),
-                src2: SrcOperand::Imm(8),
-                width: OpWidth::W64,
+                src2: SrcOperand::Imm(i64::from(op_size)),
+                width: stack_w,
                 flags: FlagUpdate::None,
             },
         ));
@@ -107,6 +171,9 @@ impl X86_64Lifter {
             });
         }
 
+        let op_size = prefix.near_branch_op_size();
+        let mem_width = self.size_to_memwidth(op_size);
+        let stack_w = self.stack_pointer_width(prefix);
         let imm = u16::from_le_bytes([bytes[0], bytes[1]]) as i64;
         let mut ops = Vec::new();
         let ret_addr = ctx.alloc_vreg();
@@ -116,8 +183,8 @@ impl X86_64Lifter {
             pc,
             OpKind::Load {
                 dst: ret_addr,
-                addr: Address::Direct(self.rsp()),
-                width: MemWidth::B8,
+                addr: self.stack_address(prefix),
+                width: mem_width,
                 sign: SignExtend::Zero,
             },
         ));
@@ -128,8 +195,8 @@ impl X86_64Lifter {
             OpKind::Add {
                 dst: self.rsp(),
                 src1: self.rsp(),
-                src2: SrcOperand::Imm(8 + imm),
-                width: OpWidth::W64,
+                src2: SrcOperand::Imm(i64::from(op_size) + imm),
+                width: stack_w,
                 flags: FlagUpdate::None,
             },
         ));
@@ -207,14 +274,18 @@ impl X86_64Lifter {
             });
         }
 
+        let op_size = prefix.near_branch_op_size();
         let rel = bytes[0] as i8 as i64;
         let insn_len = prefix.cursor + 1;
-        let target = (pc as i64 + insn_len as i64 + rel) as u64;
+        let target = mask_near_ip(
+            pc.wrapping_add(insn_len as u64).wrapping_add_signed(rel),
+            op_size,
+        );
 
         Ok(LiftResult::branch(vec![], insn_len, target))
     }
 
-    /// Lift JMP rel32 (E9)
+    /// Lift JMP rel16/rel32 (E9)
     pub(crate) fn lift_jmp_rel32(
         &self,
         bytes: &[u8],
@@ -222,17 +293,26 @@ impl X86_64Lifter {
         pc: u64,
         _ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if bytes.len() < 4 {
+        let op_size = prefix.near_branch_op_size();
+        let disp_len = if op_size == 2 { 2 } else { 4 };
+        if bytes.len() < disp_len {
             return Err(LiftError::Incomplete {
                 addr: pc,
                 have: bytes.len(),
-                need: 4,
+                need: disp_len,
             });
         }
 
-        let rel = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as i64;
-        let insn_len = prefix.cursor + 4;
-        let target = (pc as i64 + insn_len as i64 + rel) as u64;
+        let rel = if op_size == 2 {
+            i16::from_le_bytes([bytes[0], bytes[1]]) as i64
+        } else {
+            i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as i64
+        };
+        let insn_len = prefix.cursor + disp_len;
+        let target = mask_near_ip(
+            pc.wrapping_add(insn_len as u64).wrapping_add_signed(rel),
+            op_size,
+        );
 
         Ok(LiftResult::branch(vec![], insn_len, target))
     }
@@ -275,12 +355,14 @@ impl X86_64Lifter {
             });
         }
 
+        let op_size = prefix.near_branch_op_size();
         let cc = opcode & 0x0F;
         let cond = self.x86_cond(cc);
         let rel = bytes[0] as i8 as i64;
         let insn_len = prefix.cursor + 1;
-        let next_pc = pc + insn_len as u64;
-        let target = (next_pc as i64 + rel) as u64;
+        let raw_next_pc = pc.wrapping_add(insn_len as u64);
+        let next_pc = mask_near_ip(raw_next_pc, op_size);
+        let target = mask_near_ip(raw_next_pc.wrapping_add_signed(rel), op_size);
 
         Ok(LiftResult::cond_branch(
             vec![],
@@ -291,9 +373,9 @@ impl X86_64Lifter {
         ))
     }
 
-    /// Lift LOOPNZ/LOOPZ/LOOP/JRCXZ (E0-E3) in 64-bit mode. Counter width
-    /// follows address size (RCX normally, ECX under 67h); internal comparisons
-    /// restore RFLAGS because these instructions do not modify flags.
+    /// Lift LOOPNZ/LOOPZ/LOOP/JRCXZ/JECXZ (E0-E3). Counter width follows
+    /// address size (RCX/ECX in 64-bit mode, ECX in 32-bit mode); internal
+    /// comparisons restore RFLAGS because these instructions do not modify flags.
     pub(crate) fn lift_loop_rel8(
         &self,
         opcode: u8,
@@ -316,14 +398,19 @@ impl X86_64Lifter {
             });
         }
 
-        let width = if prefix.address_size_override {
-            OpWidth::W32
-        } else {
-            OpWidth::W64
-        };
+        let width = prefix.address_width();
         let insn_len = prefix.cursor + 1;
-        let next_pc = pc + insn_len as u64;
-        let target = (next_pc as i64 + bytes[0] as i8 as i64) as u64;
+        let raw_next_pc = pc.wrapping_add(insn_len as u64);
+        let ip_width = if prefix.mode == X86LiftMode::Mode32 {
+            4
+        } else {
+            8
+        };
+        let next_pc = mask_near_ip(raw_next_pc, ip_width);
+        let target = mask_near_ip(
+            raw_next_pc.wrapping_add_signed(bytes[0] as i8 as i64),
+            ip_width,
+        );
         let mut ops = Vec::new();
         let saved_flags = ctx.alloc_vreg();
         ops.push(SmirOp::new(

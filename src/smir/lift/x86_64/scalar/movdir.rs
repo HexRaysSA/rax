@@ -199,7 +199,7 @@ impl X86_64Lifter {
             }
         }
         let destination_offset = Address::Direct(self.gpr(modrm.reg));
-        let destination_addr = if prefix.address_size_override {
+        let destination_addr = if prefix.effective_addr32() {
             Address::X86Addr32(Box::new(destination_offset))
         } else {
             destination_offset

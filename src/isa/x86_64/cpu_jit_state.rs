@@ -5,6 +5,7 @@
 mod paging_tests;
 
 use super::X86_64Vcpu;
+use crate::isa::x86_64::flags;
 use crate::smir::ir::SmirFunction;
 
 /// MXCSR exception-mask bits IM..PM (bits 7..=12). Native vector execution
@@ -202,10 +203,51 @@ impl X86_64Vcpu {
             && self.sregs.cr4 & ((1 << 21) | (1 << 22)) != 0
     }
 
+    /// Determine the architectural JIT lifting mode for the current vCPU state.
+    ///
+    /// - 64-bit mode (`CS.L = 1`, `!RFLAGS.VM`): [`X86LiftMode::Mode64`].
+    /// - Flat 32-bit compatibility or protected mode (`CR0.PE = 1`, `!CS.L`,
+    ///   `CS.DB = 1`, `SS.DB = 1`, `!RFLAGS.VM`, zero bases for CS/DS/ES/SS):
+    ///   [`X86LiftMode::Mode32`].
+    /// - 16-bit real/protected/VM86 modes and non-flat segments fail closed (`None`).
+    #[inline]
+    pub(super) fn jit_execution_mode(&self) -> Option<crate::smir::lift::x86_64::X86LiftMode> {
+        if self.sregs.cs.l {
+            return Some(crate::smir::lift::x86_64::X86LiftMode::Mode64);
+        }
+        let vm86 = (self.regs.rflags & flags::bits::VM) != 0;
+        let pe = (self.sregs.cr0 & 1) != 0;
+        if pe
+            && !vm86
+            && self.sregs.cs.db
+            && self.sregs.ss.db
+            && self.sregs.cs.base == 0
+            && self.sregs.ds.base == 0
+            && self.sregs.es.base == 0
+            && self.sregs.ss.base == 0
+        {
+            Some(crate::smir::lift::x86_64::X86LiftMode::Mode32)
+        } else {
+            None
+        }
+    }
+
+    /// Normalize a guest linear address for the current execution mode: 64-bit
+    /// in long mode, 32-bit wrapped modulo 2^32 in 32-bit compatibility or
+    /// protected mode (matching `X86_64Vcpu::segment_linear`).
+    #[inline(always)]
+    pub(super) fn jit_normalize_linear(&self, addr: u64) -> u64 {
+        if self.sregs.cs.l {
+            addr
+        } else {
+            addr & 0xFFFF_FFFF
+        }
+    }
+
     /// A denied page may belong to an untaken branch. Defer to the interpreter
     /// rather than injecting a speculative fetch fault for the whole region.
     pub(super) fn jit_source_pages_accessible(&mut self, region: &JitRegion) -> bool {
-        if self.jit_requires_protected_paging_fallback() {
+        if self.jit_execution_mode().is_none() || self.jit_requires_protected_paging_fallback() {
             return false;
         }
         region.source_pages.iter().all(|&page| {
@@ -220,14 +262,30 @@ impl X86_64Vcpu {
     }
 
     /// The JIT cache key discriminator: address space (CR3), CPU mode (CS.L
-    /// long-mode, CS.DB default-size), and every mutable runtime capability that
-    /// changes region eligibility or lowering. A compiled region or ineligible
-    /// memo can therefore never be reused after memory-helper, call-through, or
+    /// long-mode, CS.DB default-size, CR0.PE, EFER.LMA, flat-segment/SS.DB/VM86),
+    /// and every mutable runtime capability that changes region eligibility or
+    /// lowering. A compiled region or ineligible memo can therefore never be
+    /// reused after mode, segmentation, memory-helper, call-through, or
     /// native-vector MXCSR policy changes.
     #[inline]
     pub(super) fn jit_mode_tag(&self) -> u64 {
-        let mode =
-            (self.sregs.cr3 & !0xFFF) | (self.sregs.cs.l as u64) | ((self.sregs.cs.db as u64) << 1);
+        let pe = u64::from(self.sregs.cs.l || (self.sregs.cr0 & 1) != 0);
+        let lma = u64::from((self.sregs.efer & (1 << 10)) != 0);
+        let flat_no_vm_ss_db = u64::from(
+            self.sregs.cs.l
+                || ((self.regs.rflags & flags::bits::VM) == 0
+                    && self.sregs.cs.base == 0
+                    && self.sregs.ds.base == 0
+                    && self.sregs.es.base == 0
+                    && self.sregs.ss.base == 0
+                    && self.sregs.ss.db),
+        );
+        let mode = (self.sregs.cr3 & !0xFFF)
+            | (self.sregs.cs.l as u64)
+            | ((self.sregs.cs.db as u64) << 1)
+            | (pe << 9)
+            | (lma << 10)
+            | (flat_no_vm_ss_db << 11);
 
         // CR3's page-offset bits are masked above and are available as tag-only
         // discriminators. These fields exist only for the native x86-64 JIT;
@@ -360,9 +418,48 @@ mod tests {
         vcpu.set_jit_call(false);
         vcpu.set_jit_mem(false);
         let register_only = vcpu.jit_mode_tag();
-        assert_eq!(register_only & !0x1F, 0x1234_5000);
+        assert_eq!(register_only & !0xFFF, 0x1234_5000);
         assert_eq!(register_only & 0x3, 0x3);
         assert_ne!(register_only & (1 << 4), 0);
+
+        // Verify bits 9..=11 separate CR0.PE, EFER.LMA, and flat-32/VM86/SS.DB state.
+        let mut mode32 = vcpu.sregs.clone();
+        mode32.cs.l = false;
+        mode32.cs.db = true;
+        mode32.ss.db = true;
+        mode32.cr0 = 1;
+        mode32.efer = 1 << 10;
+        let saved_sregs = vcpu.sregs.clone();
+        vcpu.sregs = mode32;
+        let tag_flat32_lma = vcpu.jit_mode_tag();
+        vcpu.sregs.cr0 = 0;
+        assert_ne!(
+            vcpu.jit_mode_tag(),
+            tag_flat32_lma,
+            "CR0.PE must separate tag"
+        );
+        vcpu.sregs.cr0 = 1;
+        vcpu.sregs.efer = 0;
+        assert_ne!(
+            vcpu.jit_mode_tag(),
+            tag_flat32_lma,
+            "EFER.LMA must separate tag"
+        );
+        vcpu.sregs.efer = 1 << 10;
+        vcpu.sregs.ds.base = 0x1000;
+        assert_ne!(
+            vcpu.jit_mode_tag(),
+            tag_flat32_lma,
+            "non-flat DS.base must separate tag"
+        );
+        vcpu.sregs.ds.base = 0;
+        vcpu.sregs.ss.db = false;
+        assert_ne!(
+            vcpu.jit_mode_tag(),
+            tag_flat32_lma,
+            "SS.DB must separate tag"
+        );
+        vcpu.sregs = saved_sregs;
 
         // Model both kinds of stale entry under the original policy. Enabling
         // helpers must select a disjoint key without scanning or clearing either

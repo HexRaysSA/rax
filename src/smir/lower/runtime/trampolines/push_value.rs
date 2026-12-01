@@ -7,7 +7,7 @@
 //! helper-backed store and state-backed RSP update handle it.
 
 use crate::smir::ir::SmirBlock;
-use crate::smir::ir::types::{Address, MemWidth, VReg};
+use crate::smir::ir::types::{Address, MemWidth, OpWidth, VReg};
 
 /// One validated memory-operand push.
 pub(crate) struct X86JitPushMemory<'a> {
@@ -19,6 +19,8 @@ pub(crate) struct X86JitPushMemory<'a> {
     /// Architectural stack decrement, and therefore the pushed width.
     pub(crate) delta: i64,
     pub(crate) push_width: MemWidth,
+    /// Architectural stack pointer update width (`W64` in 64-bit mode, `W32` in Mode32).
+    pub(crate) stack_width: OpWidth,
 }
 
 /// Recognize `Load v,[mem]; SUB RSP,n; Store v,[RSP]`.
@@ -64,36 +66,57 @@ pub(crate) fn x86_jit_push_memory_sequence<'a>(
     if sub.guest_pc != load.guest_pc || store.guest_pc != load.guest_pc {
         return None;
     }
-    let OpKind::Sub {
-        dst,
-        src1,
-        src2: SrcOperand::Imm(delta @ (2 | 8)),
-        width: OpWidth::W64,
-        flags: FlagUpdate::None,
-    } = &sub.kind
-    else {
-        return None;
+    let (delta, stack_width) = match &sub.kind {
+        OpKind::Sub {
+            dst,
+            src1,
+            src2: SrcOperand::Imm(delta @ (2 | 8)),
+            width: OpWidth::W64,
+            flags: FlagUpdate::None,
+        } if *dst == rsp && *src1 == rsp => (*delta, OpWidth::W64),
+        OpKind::Sub {
+            dst,
+            src1,
+            src2: SrcOperand::Imm(delta @ (2 | 4)),
+            width: OpWidth::W32,
+            flags: FlagUpdate::None,
+        } if *dst == rsp && *src1 == rsp => (*delta, OpWidth::W32),
+        _ => return None,
     };
-    if *dst != rsp || *src1 != rsp {
-        return None;
-    }
-    let push_width = if *delta == 2 {
-        MemWidth::B2
-    } else {
-        MemWidth::B8
+    let push_width = match delta {
+        2 => MemWidth::B2,
+        4 => MemWidth::B4,
+        _ => MemWidth::B8,
     };
     if source_width.bytes() > push_width.bytes() {
         return None;
     }
-    let OpKind::Store {
-        src,
-        addr: Address::Direct(base),
-        width,
-    } = &store.kind
-    else {
-        return None;
+    let store_ok = match &store.kind {
+        OpKind::Store {
+            src,
+            addr: Address::Direct(base),
+            width,
+        } if stack_width == OpWidth::W64
+            && src == temporary
+            && *base == rsp
+            && *width == push_width =>
+        {
+            true
+        }
+        OpKind::Store {
+            src,
+            addr: Address::X86Addr32(inner),
+            width,
+        } if stack_width == OpWidth::W32
+            && src == temporary
+            && matches!(inner.as_ref(), Address::Direct(base) if *base == rsp)
+            && *width == push_width =>
+        {
+            true
+        }
+        _ => false,
     };
-    if src != temporary || *base != rsp || *width != push_width {
+    if !store_ok {
         return None;
     }
 
@@ -101,8 +124,9 @@ pub(crate) fn x86_jit_push_memory_sequence<'a>(
         guest_pc: load.guest_pc,
         source,
         source_width: *source_width,
-        delta: *delta,
+        delta,
         push_width,
+        stack_width,
     })
 }
 

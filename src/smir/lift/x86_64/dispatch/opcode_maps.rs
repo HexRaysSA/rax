@@ -209,7 +209,8 @@ impl X86_64Lifter {
         // segment overrides are legal before an APX MAP4 instruction.  Route
         // MAP4 before the vector decoder rejects the previously reserved map;
         // the APX decoder below preserves both effective-address attributes.
-        if bytes.get(legacy.cursor) == Some(&0x62)
+        if self.mode == X86LiftMode::Mode64
+            && bytes.get(legacy.cursor) == Some(&0x62)
             && bytes
                 .get(legacy.cursor + 1)
                 .is_some_and(|p0| p0 & 0x07 == 4)
@@ -218,8 +219,8 @@ impl X86_64Lifter {
         }
 
         let decoded = (match bytes.get(legacy.cursor) {
-            Some(0x62) => decode_evex_prefix(&bytes[legacy.cursor..], pc),
-            _ => decode_vex_prefix(&bytes[legacy.cursor..], pc),
+            Some(0x62) => decode_evex_prefix_in_mode(&bytes[legacy.cursor..], pc, self.mode),
+            _ => decode_vex_prefix_in_mode(&bytes[legacy.cursor..], pc, self.mode),
         })
         .map_err(|error| match error {
             LiftError::Incomplete { addr, have, need } => LiftError::Incomplete {
@@ -597,28 +598,35 @@ impl X86_64Lifter {
                 }
             }
 
-            // Jcc rel32 (0F 80 - 0F 8F)
+            // Jcc rel16/rel32 (0F 80 - 0F 8F)
             0x80..=0x8F => {
-                if after_opcode.len() < 4 {
+                let op_size = prefix2.near_branch_op_size();
+                let disp_len = if op_size == 2 { 2 } else { 4 };
+                if after_opcode.len() < disp_len {
                     return Err(LiftError::Incomplete {
                         addr: pc,
                         have: prefix2.cursor + after_opcode.len(),
-                        need: prefix2.cursor + 4,
+                        need: prefix2.cursor + disp_len,
                     });
                 }
 
                 let cc = opcode2 & 0x0F;
                 let cond = self.x86_cond(cc);
-                let rel = i32::from_le_bytes([
-                    after_opcode[0],
-                    after_opcode[1],
-                    after_opcode[2],
-                    after_opcode[3],
-                ]) as i64;
+                let rel = if op_size == 2 {
+                    i16::from_le_bytes([after_opcode[0], after_opcode[1]]) as i64
+                } else {
+                    i32::from_le_bytes([
+                        after_opcode[0],
+                        after_opcode[1],
+                        after_opcode[2],
+                        after_opcode[3],
+                    ]) as i64
+                };
 
-                let insn_len = prefix2.cursor + 4;
-                let next_pc = pc + insn_len as u64;
-                let target = (next_pc as i64 + rel) as u64;
+                let insn_len = prefix2.cursor + disp_len;
+                let raw_next_pc = pc.wrapping_add(insn_len as u64);
+                let target = mask_near_ip(raw_next_pc.wrapping_add_signed(rel), op_size);
+                let next_pc = mask_near_ip(raw_next_pc, op_size);
 
                 Ok(LiftResult::cond_branch(
                     vec![],
@@ -1412,10 +1420,43 @@ impl X86_64Lifter {
                 branch_targets: vec![],
             }),
 
-            // SYSRET (0F 07)
+            // SYSRET (0F 07): privileged 64-bit-mode fast system-call return.
+            // Privilege/EFER/canonical-RCX validation and STAR segment reloads
+            // stay in the direct interpreter boundary. Outside 64-bit mode
+            // SYSRET is architecturally #UD.
             0x07 => {
-                // Treat as return for lifting purposes
-                Ok(LiftResult::ret(vec![], prefix2.cursor))
+                if prefix2.lock {
+                    return Err(LiftError::InvalidEncoding {
+                        addr: pc,
+                        bytes: bytes[..1.min(bytes.len())].to_vec(),
+                    });
+                }
+                if self.mode == X86LiftMode::Mode32 {
+                    return Ok(LiftResult {
+                        ops: vec![],
+                        bytes_consumed: prefix2.cursor,
+                        control_flow: ControlFlow::Trap {
+                            kind: TrapKind::InvalidOpcode,
+                        },
+                        branch_targets: vec![],
+                    });
+                }
+                Ok(LiftResult {
+                    ops: vec![],
+                    bytes_consumed: prefix2.cursor,
+                    control_flow: ControlFlow::Trap {
+                        kind: TrapKind::X86Sysret {
+                            width: if prefix2.rex_w() {
+                                OpWidth::W64
+                            } else {
+                                OpWidth::W32
+                            },
+                            fault_pc: pc,
+                            requires_apx: prefix2.rex2.is_some(),
+                        },
+                    },
+                    branch_targets: vec![],
+                })
             }
 
             // Every architecturally assigned legacy-map encoding admitted by

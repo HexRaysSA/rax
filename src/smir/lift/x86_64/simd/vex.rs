@@ -322,7 +322,7 @@ impl X86_64Lifter {
             self.xmm(modrm.reg),
             self.xmm(modrm.rm),
             16,
-            prefix.address_size_override,
+            prefix.mode == X86LiftMode::Mode32 || prefix.address_size_override,
             prefix.segment_override,
             pc,
             ctx,

@@ -228,7 +228,7 @@ impl X86_64Lifter {
                 self.xmm(modrm.rm)
             },
             if mmx { 8 } else { 16 },
-            prefix.address_size_override,
+            prefix.effective_addr32(),
             prefix.segment_override,
             pc,
             ctx,

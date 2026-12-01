@@ -2325,18 +2325,35 @@ impl X86_64Lowerer {
             Some(op) => op,
             None => return Ok(None),
         };
-        let (popped, mem_width, delta) = match load.kind {
+        let (popped, mem_width, delta, stack_width) = match &load.kind {
             OpKind::Load {
                 dst,
                 addr: Address::Direct(base),
                 width: mem_width @ (MemWidth::B2 | MemWidth::B8),
                 sign: SignExtend::Zero,
-            } if base == rsp => (
+            } if *base == rsp => (
+                *dst,
+                *mem_width,
+                if *mem_width == MemWidth::B2 { 2 } else { 8 },
+                OpWidth::W64,
+            ),
+            OpKind::Load {
                 dst,
-                mem_width,
-                if mem_width == MemWidth::B2 { 2 } else { 8 },
+                addr: Address::X86Addr32(inner),
+                width: mem_width @ (MemWidth::B2 | MemWidth::B4),
+                sign: SignExtend::Zero,
+            } if matches!(inner.as_ref(), Address::Direct(base) if *base == rsp) => (
+                *dst,
+                *mem_width,
+                if *mem_width == MemWidth::B2 { 2 } else { 4 },
+                OpWidth::W32,
             ),
             _ => return Ok(None),
+        };
+        let stack_addr = if stack_width == OpWidth::W32 {
+            Address::X86Addr32(Box::new(Address::Direct(rsp)))
+        } else {
+            Address::Direct(rsp)
         };
 
         if let VReg::Arch(ArchReg::X86(reg)) = popped {
@@ -2353,9 +2370,9 @@ impl X86_64Lowerer {
                     dst,
                     src1,
                     src2: SrcOperand::Imm(amount),
-                    width: OpWidth::W64,
+                    width,
                     flags: FlagUpdate::None,
-                } if dst == rsp && src1 == rsp && amount == delta
+                } if dst == rsp && src1 == rsp && amount == delta && width == stack_width
             ) {
                 return Ok(None);
             }
@@ -2368,7 +2385,7 @@ impl X86_64Lowerer {
                 None,
                 None,
                 None,
-                &Address::Direct(rsp),
+                &stack_addr,
                 mem_width,
                 SignExtend::Zero,
                 0,
@@ -2389,7 +2406,7 @@ impl X86_64Lowerer {
                 rsp,
                 rsp,
                 &SrcOperand::Imm(delta),
-                OpWidth::W64,
+                stack_width,
                 FlagUpdate::None,
             )?;
             return Ok(Some(2));
@@ -2402,7 +2419,9 @@ impl X86_64Lowerer {
             return Ok(None);
         }
 
-        if mem_width == MemWidth::B8 {
+        if (stack_width == OpWidth::W64 && mem_width == MemWidth::B8)
+            || (stack_width == OpWidth::W32 && mem_width == MemWidth::B4)
+        {
             let commit = match ops.get(idx + 1) {
                 Some(op) if op.guest_pc == load.guest_pc => op,
                 _ => return Ok(None),
@@ -2412,8 +2431,8 @@ impl X86_64Lowerer {
                 OpKind::Mov {
                     dst,
                     src: SrcOperand::Reg(src),
-                    width: OpWidth::W64,
-                } if dst == rsp && src == popped
+                    width,
+                } if dst == rsp && src == popped && width == stack_width
             ) {
                 return Ok(None);
             }
@@ -2425,8 +2444,8 @@ impl X86_64Lowerer {
                 None,
                 None,
                 None,
-                &Address::Direct(rsp),
-                MemWidth::B8,
+                &stack_addr,
+                mem_width,
                 SignExtend::Zero,
                 0,
             )?;
@@ -2442,9 +2461,9 @@ impl X86_64Lowerer {
                 dst: temporary @ VReg::Virtual(_),
                 src1,
                 src2: SrcOperand::Imm(2),
-                width: OpWidth::W64,
+                width,
                 flags: FlagUpdate::None,
-            } if src1 == rsp => temporary,
+            } if src1 == rsp && width == stack_width => temporary,
             _ => return Ok(None),
         };
         if virtual_definitions.get(&incremented) != Some(&1)
@@ -2465,8 +2484,8 @@ impl X86_64Lowerer {
             OpKind::Mov {
                 dst,
                 src: SrcOperand::Reg(src),
-                width: OpWidth::W64,
-            } if dst == rsp && src == incremented
+                width,
+            } if dst == rsp && src == incremented && width == stack_width
         ) || !matches!(
             low_commit.kind,
             OpKind::Mov {
@@ -2493,7 +2512,7 @@ impl X86_64Lowerer {
             None,
             None,
             None,
-            &Address::Direct(rsp),
+            &stack_addr,
             MemWidth::B2,
             SignExtend::Zero,
             16,
@@ -2503,7 +2522,7 @@ impl X86_64Lowerer {
             rsp,
             rsp,
             &SrcOperand::Imm(2),
-            OpWidth::W64,
+            stack_width,
             FlagUpdate::None,
         )?;
 
@@ -2542,7 +2561,7 @@ impl X86_64Lowerer {
             Some(OpKind::Mov {
                 dst: temporary @ VReg::Virtual(_),
                 src: SrcOperand::Reg(source),
-                width: OpWidth::W16 | OpWidth::W64,
+                width: OpWidth::W16 | OpWidth::W32 | OpWidth::W64,
             }) if *source == rsp => (idx + 1, idx + 2, Some(*temporary)),
             _ => (idx, idx + 1, None),
         };
@@ -2550,14 +2569,21 @@ impl X86_64Lowerer {
             Some(op) => op,
             None => return Ok(None),
         };
-        let delta = match sub.kind {
+        let (delta, stack_width) = match sub.kind {
             OpKind::Sub {
                 dst,
                 src1,
                 src2: SrcOperand::Imm(delta @ (2 | 8)),
                 width: OpWidth::W64,
                 flags: FlagUpdate::None,
-            } if dst == rsp && src1 == rsp => delta,
+            } if dst == rsp && src1 == rsp => (delta, OpWidth::W64),
+            OpKind::Sub {
+                dst,
+                src1,
+                src2: SrcOperand::Imm(delta @ (2 | 4)),
+                width: OpWidth::W32,
+                flags: FlagUpdate::None,
+            } if dst == rsp && src1 == rsp => (delta, OpWidth::W32),
             _ => return Ok(None),
         };
         let store = match ops.get(store_index) {
@@ -2567,24 +2593,34 @@ impl X86_64Lowerer {
         if snapshot.is_some_and(|_| ops[idx].guest_pc != sub.guest_pc) {
             return Ok(None);
         }
-        let expected_width = if delta == 2 {
-            MemWidth::B2
-        } else {
-            MemWidth::B8
+        let expected_width = match delta {
+            2 => MemWidth::B2,
+            4 => MemWidth::B4,
+            _ => MemWidth::B8,
         };
         let store_source = match &store.kind {
             OpKind::Store {
                 src,
                 addr: Address::Direct(base),
                 width,
-            } if *base == rsp && *width == expected_width => *src,
+            } if stack_width == OpWidth::W64 && *base == rsp && *width == expected_width => *src,
+            OpKind::Store {
+                src,
+                addr: Address::X86Addr32(inner),
+                width,
+            } if stack_width == OpWidth::W32
+                && matches!(inner.as_ref(), Address::Direct(base) if *base == rsp)
+                && *width == expected_width =>
+            {
+                *src
+            }
             _ => return Ok(None),
         };
         let (source, consumed) = if let Some(temporary) = snapshot {
-            let expected_snapshot_width = if delta == 2 {
-                OpWidth::W16
-            } else {
-                OpWidth::W64
+            let expected_snapshot_width = match delta {
+                2 => OpWidth::W16,
+                4 => OpWidth::W32,
+                _ => OpWidth::W64,
             };
             if store_source != temporary
                 || !matches!(ops[idx].kind, OpKind::Mov { width, .. } if width == expected_snapshot_width)
@@ -2603,10 +2639,15 @@ impl X86_64Lowerer {
             (store_source, 2)
         };
 
-        let address = Address::BaseOffset {
+        let base_off = Address::BaseOffset {
             base: rsp,
             offset: -delta,
             disp_size: DispSize::Auto,
+        };
+        let address = if stack_width == OpWidth::W32 {
+            Address::X86Addr32(Box::new(base_off))
+        } else {
+            base_off
         };
         let (source_reg, source_imm) = match source {
             VReg::Imm(value) => (None, Some(value)),
@@ -2630,7 +2671,7 @@ impl X86_64Lowerer {
             rsp,
             rsp,
             &SrcOperand::Imm(delta),
-            OpWidth::W64,
+            stack_width,
             FlagUpdate::None,
         )?;
         Ok(Some(consumed))

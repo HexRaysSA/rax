@@ -306,11 +306,11 @@ impl X86_64Lifter {
             });
         }
 
-        let (stack_bytes, width, mem_width) = if prefix.stack_op_size() == 2 {
-            (2, OpWidth::W16, MemWidth::B2)
-        } else {
-            (8, OpWidth::W64, MemWidth::B8)
-        };
+        let stack_bytes = i64::from(prefix.stack_op_size());
+        let width = self.size_to_width(prefix.stack_op_size());
+        let mem_width = self.size_to_memwidth(prefix.stack_op_size());
+        let stack_w = self.stack_pointer_width(prefix);
+        let stack_addr = self.stack_address(prefix);
 
         if !modrm.is_memory {
             let destination = self.gpr(modrm.rm);
@@ -324,7 +324,7 @@ impl X86_64Lifter {
                     pc,
                     OpKind::Load {
                         dst: destination,
-                        addr: Address::Direct(self.rsp()),
+                        addr: stack_addr,
                         width: mem_width,
                         sign: SignExtend::Zero,
                     },
@@ -336,7 +336,7 @@ impl X86_64Lifter {
                         dst: self.rsp(),
                         src1: self.rsp(),
                         src2: SrcOperand::Imm(stack_bytes),
-                        width: OpWidth::W64,
+                        width: stack_w,
                         flags: FlagUpdate::None,
                     },
                 ));
@@ -347,7 +347,7 @@ impl X86_64Lifter {
                     pc,
                     OpKind::Load {
                         dst: popped,
-                        addr: Address::Direct(self.rsp()),
+                        addr: stack_addr,
                         width: mem_width,
                         sign: SignExtend::Zero,
                     },
@@ -361,7 +361,7 @@ impl X86_64Lifter {
                             dst: incremented_rsp,
                             src1: self.rsp(),
                             src2: SrcOperand::Imm(stack_bytes),
-                            width: OpWidth::W64,
+                            width: stack_w,
                             flags: FlagUpdate::None,
                         },
                     ));
@@ -371,11 +371,11 @@ impl X86_64Lifter {
                         OpKind::Mov {
                             dst: self.rsp(),
                             src: SrcOperand::Reg(incremented_rsp),
-                            width: OpWidth::W64,
+                            width: stack_w,
                         },
                     ));
                 }
-                // POP RSP discards the otherwise implicit increment. POP SP
+                // POP RSP/ESP discards the otherwise implicit increment. POP SP
                 // first retains its carry, then replaces only the low 16 bits.
                 ops.push(SmirOp::new(
                     OpId(ops.len() as u16),
@@ -404,7 +404,7 @@ impl X86_64Lifter {
             pc,
             OpKind::Load {
                 dst: popped,
-                addr: Address::Direct(self.rsp()),
+                addr: stack_addr,
                 width: mem_width,
                 sign: SignExtend::Zero,
             },
@@ -417,7 +417,7 @@ impl X86_64Lifter {
                 dst: incremented_rsp,
                 src1: self.rsp(),
                 src2: SrcOperand::Imm(stack_bytes),
-                width: OpWidth::W64,
+                width: stack_w,
                 flags: FlagUpdate::None,
             },
         ));
@@ -459,7 +459,7 @@ impl X86_64Lifter {
             OpKind::Mov {
                 dst: self.rsp(),
                 src: SrcOperand::Reg(incremented_rsp),
-                width: OpWidth::W64,
+                width: stack_w,
             },
         ));
 
@@ -483,7 +483,7 @@ impl X86_64Lifter {
                 bytes: vec![opcode],
             });
         }
-        let addr_bytes = if prefix.address_size_override { 4 } else { 8 };
+        let addr_bytes = if prefix.effective_addr32() { 4 } else { 8 };
         if bytes.len() < addr_bytes {
             return Err(LiftError::Incomplete {
                 addr: pc,
@@ -669,7 +669,7 @@ impl X86_64Lifter {
         Ok(LiftResult::fallthrough(ops, prefix.cursor + 1))
     }
 
-    /// Lift PUSH r64 (50-57)
+    /// Lift PUSH r16/r32/r64 (50-57)
     pub(crate) fn lift_push_r64(
         &self,
         opcode: u8,
@@ -678,14 +678,14 @@ impl X86_64Lifter {
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
         let reg = (opcode & 0x07) | prefix.rex_b();
-        let (width, mem_width, stack_bytes) = if prefix.stack_op_size() == 2 {
-            (OpWidth::W16, MemWidth::B2, 2)
-        } else {
-            (OpWidth::W64, MemWidth::B8, 8)
-        };
+        let stack_size = prefix.stack_op_size();
+        let width = self.size_to_width(stack_size);
+        let mem_width = self.size_to_memwidth(stack_size);
+        let stack_bytes = i64::from(stack_size);
+        let stack_w = self.stack_pointer_width(prefix);
         let mut ops = Vec::new();
 
-        // Intel defines PUSH RSP/PUSH SP to store the source value as it
+        // Intel defines PUSH RSP/ESP/SP to store the source value as it
         // existed before the stack-pointer decrement. Preserve that ordering
         // explicitly for the interpreter and for helper-backed JIT fusion.
         let source = if self.gpr(reg) == self.rsp() {
@@ -704,7 +704,7 @@ impl X86_64Lifter {
             self.gpr(reg)
         };
 
-        // RSP -= operand width
+        // RSP/ESP -= operand width
         ops.push(SmirOp::new(
             OpId(ops.len() as u16),
             pc,
@@ -712,18 +712,18 @@ impl X86_64Lifter {
                 dst: self.rsp(),
                 src1: self.rsp(),
                 src2: SrcOperand::Imm(stack_bytes),
-                width: OpWidth::W64,
+                width: stack_w,
                 flags: FlagUpdate::None,
             },
         ));
 
-        // [RSP] = reg
+        // [RSP/ESP] = reg
         ops.push(SmirOp::new(
             OpId(ops.len() as u16),
             pc,
             OpKind::Store {
                 src: source,
-                addr: Address::Direct(self.rsp()),
+                addr: self.stack_address(prefix),
                 width: mem_width,
             },
         ));
@@ -731,7 +731,7 @@ impl X86_64Lifter {
         Ok(LiftResult::fallthrough(ops, prefix.cursor))
     }
 
-    /// Lift POP r64 (58-5F)
+    /// Lift POP r16/r32/r64 (58-5F)
     pub(crate) fn lift_pop_r64(
         &self,
         opcode: u8,
@@ -740,11 +740,12 @@ impl X86_64Lifter {
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
         let reg = (opcode & 0x07) | prefix.rex_b();
-        let (width, mem_width, stack_bytes) = if prefix.stack_op_size() == 2 {
-            (OpWidth::W16, MemWidth::B2, 2)
-        } else {
-            (OpWidth::W64, MemWidth::B8, 8)
-        };
+        let stack_size = prefix.stack_op_size();
+        let width = self.size_to_width(stack_size);
+        let mem_width = self.size_to_memwidth(stack_size);
+        let stack_bytes = i64::from(stack_size);
+        let stack_w = self.stack_pointer_width(prefix);
+        let stack_addr = self.stack_address(prefix);
         let mut ops = Vec::new();
 
         if self.gpr(reg) == self.rsp() {
@@ -754,7 +755,7 @@ impl X86_64Lifter {
                 pc,
                 OpKind::Load {
                     dst: popped,
-                    addr: Address::Direct(self.rsp()),
+                    addr: stack_addr,
                     width: mem_width,
                     sign: SignExtend::Zero,
                 },
@@ -768,7 +769,7 @@ impl X86_64Lifter {
                         dst: incremented,
                         src1: self.rsp(),
                         src2: SrcOperand::Imm(stack_bytes),
-                        width: OpWidth::W64,
+                        width: stack_w,
                         flags: FlagUpdate::None,
                     },
                 ));
@@ -778,7 +779,7 @@ impl X86_64Lifter {
                     OpKind::Mov {
                         dst: self.rsp(),
                         src: SrcOperand::Reg(incremented),
-                        width: OpWidth::W64,
+                        width: stack_w,
                     },
                 ));
             }
@@ -794,19 +795,19 @@ impl X86_64Lifter {
             return Ok(LiftResult::fallthrough(ops, prefix.cursor));
         }
 
-        // reg = [RSP]
+        // reg = [RSP/ESP]
         ops.push(SmirOp::new(
             OpId(0),
             pc,
             OpKind::Load {
                 dst: self.gpr(reg),
-                addr: Address::Direct(self.rsp()),
+                addr: stack_addr,
                 width: mem_width,
                 sign: SignExtend::Zero,
             },
         ));
 
-        // RSP += operand width
+        // RSP/ESP += operand width
         ops.push(SmirOp::new(
             OpId(1),
             pc,
@@ -814,7 +815,7 @@ impl X86_64Lifter {
                 dst: self.rsp(),
                 src1: self.rsp(),
                 src2: SrcOperand::Imm(stack_bytes),
-                width: OpWidth::W64,
+                width: stack_w,
                 flags: FlagUpdate::None,
             },
         ));
@@ -923,11 +924,8 @@ impl X86_64Lifter {
             4 => X86OpHint::PushImm32,
             _ => unreachable!(),
         };
-        let mem_width = if stack_bytes == 2 {
-            MemWidth::B2
-        } else {
-            MemWidth::B8
-        };
+        let mem_width = self.size_to_memwidth(stack_bytes);
+        let stack_w = self.stack_pointer_width(prefix);
 
         let mut ops = Vec::new();
         ops.push(SmirOp::new(
@@ -937,7 +935,7 @@ impl X86_64Lifter {
                 dst: self.rsp(),
                 src1: self.rsp(),
                 src2: SrcOperand::Imm(i64::from(stack_bytes)),
-                width: OpWidth::W64,
+                width: stack_w,
                 flags: FlagUpdate::None,
             },
         ));
@@ -947,7 +945,7 @@ impl X86_64Lifter {
             pc,
             OpKind::Store {
                 src: VReg::Imm(imm),
-                addr: Address::Direct(self.rsp()),
+                addr: self.stack_address(prefix),
                 width: mem_width,
             },
             hint,
@@ -1060,6 +1058,43 @@ impl X86_64Lifter {
         // SegmentRel that wrongly adds the FS/GS base.
         let mut lea_addr = modrm.addr.as_ref().unwrap().clone();
         lea_addr.segment = None;
+        let dst_width = prefix.op_width();
+        if prefix.mode == X86LiftMode::Mode32 {
+            // In 32-bit mode, output width is W16 or W32 (both divide 2^32), so
+            // modulo-2^32 address wrap is mathematically identical to truncating
+            // the native LEA result to W16/W32 without intermediate virtual ops.
+            if lea_addr.base.is_none() && lea_addr.index.is_none() {
+                let ops = vec![SmirOp::new(
+                    OpId(0),
+                    pc,
+                    OpKind::Mov {
+                        dst: self.gpr(modrm.reg),
+                        src: SrcOperand::Imm(lea_addr.disp as u32 as i64),
+                        width: dst_width,
+                    },
+                )];
+                return Ok(LiftResult::fallthrough(
+                    ops,
+                    prefix.cursor + modrm.bytes_consumed,
+                ));
+            }
+            lea_addr.address_width = OpWidth::W64;
+            let (addr, mut ops) = self.x86_addr_to_smir(&lea_addr, next_pc, ctx);
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::X86Lea {
+                    dst: self.gpr(modrm.reg),
+                    addr,
+                    width: dst_width,
+                },
+            ));
+            return Ok(LiftResult::fallthrough(
+                ops,
+                prefix.cursor + modrm.bytes_consumed,
+            ));
+        }
+
         // LEA's addr32 result is an integer destination rather than a memory
         // address. Keep its explicit W32 computation in ordinary SMIR ops;
         // `Address::X86Addr32` is reserved for memory consumers whose helper
@@ -1076,7 +1111,7 @@ impl X86_64Lifter {
             OpKind::X86Lea {
                 dst: self.gpr(modrm.reg),
                 addr,
-                width: prefix.op_width(),
+                width: dst_width,
             },
         ));
 
@@ -1100,11 +1135,7 @@ impl X86_64Lifter {
             });
         }
 
-        let address_width = if prefix.address_size_override {
-            OpWidth::W32
-        } else {
-            OpWidth::W64
-        };
+        let address_width = prefix.address_width();
         let al = ctx.alloc_vreg();
         let offset = ctx.alloc_vreg();
         let value = ctx.alloc_vreg();

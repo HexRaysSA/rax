@@ -4,7 +4,8 @@ use crate::smir::ir::flags::{FlagSet, FlagUpdate};
 use crate::smir::ir::ops::{OpKind, SmirOp, X86BlsKind, X86SsePrefix};
 use crate::smir::ir::types::{MemWidth, OpId, OpWidth, SignExtend, SrcOperand, VReg, VecWidth};
 use crate::smir::lift::x86_64::{
-    ModRm, VecEncodingKind, VecPrefix, X86_64Lifter, x86_bextr_flags, x86_bls_flags, x86_bzhi_flags,
+    ModRm, VecEncodingKind, VecPrefix, X86_64Lifter, X86LiftMode, x86_bextr_flags, x86_bls_flags,
+    x86_bzhi_flags,
 };
 use crate::smir::lift::{LiftContext, LiftError, LiftResult};
 
@@ -60,8 +61,9 @@ impl X86_64Lifter {
             });
         }
 
-        let width = if prefix.w { OpWidth::W64 } else { OpWidth::W32 };
-        let mem_width = if prefix.w { MemWidth::B8 } else { MemWidth::B4 };
+        let is_w64 = prefix.w && prefix.mode == X86LiftMode::Mode64;
+        let width = if is_w64 { OpWidth::W64 } else { OpWidth::W32 };
+        let mem_width = if is_w64 { MemWidth::B8 } else { MemWidth::B4 };
         let next_pc = pc + prefix.bytes as u64 + 1 + modrm.bytes_consumed as u64;
         let mut ops = Vec::new();
         let src2 = self.vex_bmi_source(&modrm, mem_width, next_pc, pc, ctx, &mut ops);
@@ -107,8 +109,9 @@ impl X86_64Lifter {
             });
         }
 
-        let width = if prefix.w { OpWidth::W64 } else { OpWidth::W32 };
-        let mem_width = if prefix.w { MemWidth::B8 } else { MemWidth::B4 };
+        let is_w64 = prefix.w && prefix.mode == X86LiftMode::Mode64;
+        let width = if is_w64 { OpWidth::W64 } else { OpWidth::W32 };
+        let mem_width = if is_w64 { MemWidth::B8 } else { MemWidth::B4 };
         let kind = match (modrm.byte >> 3) & 0x07 {
             1 => X86BlsKind::Blsr,
             2 => X86BlsKind::Blsmsk,
@@ -161,8 +164,9 @@ impl X86_64Lifter {
             });
         }
 
-        let width = if prefix.w { OpWidth::W64 } else { OpWidth::W32 };
-        let mem_width = if prefix.w { MemWidth::B8 } else { MemWidth::B4 };
+        let is_w64 = prefix.w && prefix.mode == X86LiftMode::Mode64;
+        let width = if is_w64 { OpWidth::W64 } else { OpWidth::W32 };
+        let mem_width = if is_w64 { MemWidth::B8 } else { MemWidth::B4 };
         let next_pc = pc + prefix.bytes as u64 + 1 + modrm.bytes_consumed as u64;
         let mut ops = Vec::new();
         let src = self.vex_bmi_source(&modrm, mem_width, next_pc, pc, ctx, &mut ops);
@@ -212,8 +216,9 @@ impl X86_64Lifter {
             });
         }
 
-        let width = if prefix.w { OpWidth::W64 } else { OpWidth::W32 };
-        let mem_width = if prefix.w { MemWidth::B8 } else { MemWidth::B4 };
+        let is_w64 = prefix.w && prefix.mode == X86LiftMode::Mode64;
+        let width = if is_w64 { OpWidth::W64 } else { OpWidth::W32 };
+        let mem_width = if is_w64 { MemWidth::B8 } else { MemWidth::B4 };
         let next_pc = pc + prefix.bytes as u64 + 1 + modrm.bytes_consumed as u64;
         let mut ops = Vec::new();
         let mask = self.vex_bmi_source(&modrm, mem_width, next_pc, pc, ctx, &mut ops);
@@ -264,8 +269,9 @@ impl X86_64Lifter {
             });
         }
 
-        let width = if prefix.w { OpWidth::W64 } else { OpWidth::W32 };
-        let mem_width = if prefix.w { MemWidth::B8 } else { MemWidth::B4 };
+        let is_w64 = prefix.w && prefix.mode == X86LiftMode::Mode64;
+        let width = if is_w64 { OpWidth::W64 } else { OpWidth::W32 };
+        let mem_width = if is_w64 { MemWidth::B8 } else { MemWidth::B4 };
         let next_pc = pc + prefix.bytes as u64 + 1 + modrm.bytes_consumed as u64;
         let mut ops = Vec::new();
         let src = self.vex_bmi_source(&modrm, mem_width, next_pc, pc, ctx, &mut ops);
@@ -328,8 +334,9 @@ impl X86_64Lifter {
             });
         }
 
-        let width = if prefix.w { OpWidth::W64 } else { OpWidth::W32 };
-        let mem_width = if prefix.w { MemWidth::B8 } else { MemWidth::B4 };
+        let is_w64 = prefix.w && prefix.mode == X86LiftMode::Mode64;
+        let width = if is_w64 { OpWidth::W64 } else { OpWidth::W32 };
+        let mem_width = if is_w64 { MemWidth::B8 } else { MemWidth::B4 };
         let imm_offset = prefix.bytes + 1 + modrm.bytes_consumed;
         if bytes.len() <= imm_offset {
             return Err(LiftError::Incomplete {

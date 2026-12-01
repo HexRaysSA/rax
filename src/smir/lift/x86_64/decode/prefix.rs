@@ -110,6 +110,8 @@ pub struct X86Prefix {
     pub(crate) evex_mem_base_high: bool,
     /// Fifth EVEX memory-index bit (Intel APX EVEX.X4 = !EVEX.U).
     pub(crate) evex_mem_index_high: bool,
+    /// Architectural decode/lift mode (`Mode64` or `Mode32`).
+    pub mode: X86LiftMode,
     /// Cursor position after prefixes
     pub cursor: usize,
 }
@@ -140,6 +142,7 @@ pub(crate) struct VecPrefix {
     pub(crate) v_high: bool,
     pub(crate) address_size_override: bool,
     pub(crate) segment_override: Option<u8>,
+    pub(crate) mode: X86LiftMode,
     pub(crate) bytes: usize,
 }
 
@@ -151,6 +154,7 @@ impl VecPrefix {
             segment_override: self.segment_override,
             evex_mem_base_high: self.mem_base_high,
             evex_mem_index_high: self.mem_index_high,
+            mode: self.mode,
             cursor,
             ..X86Prefix::default()
         }
@@ -300,10 +304,30 @@ impl X86Prefix {
         self.rex2.map_or(false, |r| r.m)
     }
 
-    /// Compute operand size for 64-bit mode
+    /// Whether effective addressing uses 32-bit modulo arithmetic.
+    /// In `Mode32` this is always true (16-bit `67h` overrides fail closed);
+    /// in `Mode64` it is selected by `67h`.
+    #[inline]
+    pub fn effective_addr32(&self) -> bool {
+        self.mode == X86LiftMode::Mode32 || self.address_size_override
+    }
+
+    /// Effective address width for SMIR memory / string / loop / XLAT ops.
+    #[inline]
+    pub fn address_width(&self) -> OpWidth {
+        if self.effective_addr32() {
+            OpWidth::W32
+        } else {
+            OpWidth::W64
+        }
+    }
+
+    /// Compute operand size for the active mode (`Mode64` or `Mode32`).
     #[inline]
     pub fn op_size(&self) -> u8 {
-        if self.rex_w() {
+        if self.mode == X86LiftMode::Mode32 {
+            if self.operand_size_override { 2 } else { 4 }
+        } else if self.rex_w() {
             8
         } else if self.operand_size_override {
             2
@@ -312,13 +336,31 @@ impl X86Prefix {
         }
     }
 
-    /// Compute the operand size of an ordinary stack PUSH/POP in 64-bit mode.
+    /// Compute the operand size of an ordinary stack PUSH/POP.
     ///
-    /// These instructions default to 64 bits rather than the generic 32-bit
-    /// operand size. An effective REX.W or REX2.W takes precedence over 66H.
+    /// In 64-bit mode these default to 64 bits (narrowed to 16 bits by `66h`
+    /// unless overridden by `REX.W`/`REX2.W`). In 32-bit mode they default
+    /// to 32 bits (narrowed to 16 bits by `66h`).
     #[inline]
     pub(crate) fn stack_op_size(&self) -> u8 {
-        if self.operand_size_override && !self.rex_w() {
+        if self.mode == X86LiftMode::Mode32 {
+            if self.operand_size_override { 2 } else { 4 }
+        } else if self.operand_size_override && !self.rex_w() {
+            2
+        } else {
+            8
+        }
+    }
+
+    /// Compute operand size for near control-flow instructions (`CALL`, `RET`,
+    /// `JMP`, `Jcc`). Matches direct `execute/control/call.rs::near_branch_op_size`:
+    /// in 64-bit mode `REX.W` is ignored and only `66h` narrows 8 -> 2; in
+    /// 32-bit mode `66h` narrows 4 -> 2.
+    #[inline]
+    pub(crate) fn near_branch_op_size(&self) -> u8 {
+        if self.mode == X86LiftMode::Mode32 {
+            if self.operand_size_override { 2 } else { 4 }
+        } else if self.operand_size_override {
             2
         } else {
             8
@@ -338,8 +380,16 @@ impl X86Prefix {
     }
 }
 
-/// Decode instruction prefixes
+/// Decode instruction prefixes in 64-bit mode
 pub(crate) fn decode_prefixes(bytes: &[u8]) -> Result<X86Prefix, LiftError> {
+    decode_prefixes_in_mode(bytes, X86LiftMode::Mode64)
+}
+
+/// Decode instruction prefixes in the given architectural mode (`Mode64` or `Mode32`).
+pub(crate) fn decode_prefixes_in_mode(
+    bytes: &[u8],
+    mode: X86LiftMode,
+) -> Result<X86Prefix, LiftError> {
     if bytes.is_empty() {
         return Err(LiftError::Incomplete {
             addr: 0,
@@ -348,12 +398,19 @@ pub(crate) fn decode_prefixes(bytes: &[u8]) -> Result<X86Prefix, LiftError> {
         });
     }
 
-    let mut prefix = X86Prefix::default();
+    let mut prefix = X86Prefix {
+        mode,
+        ..X86Prefix::default()
+    };
     let mut cursor = 0;
 
     while cursor < bytes.len() {
         let b = bytes[cursor];
         if PREFIX_LUT[b as usize] == 0 {
+            break;
+        }
+        // In 32-bit mode, 0x40..=0x4F are INC/DEC r32 and 0xD5 is AAD imm8.
+        if mode == X86LiftMode::Mode32 && (matches!(b, 0x40..=0x4F) || b == 0xD5) {
             break;
         }
 
@@ -458,6 +515,14 @@ pub(crate) fn build_rex(r: u8, x: u8, b: u8, w: bool) -> Option<u8> {
 }
 
 pub(crate) fn decode_vex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDecode, LiftError> {
+    decode_vex_prefix_in_mode(bytes, addr, X86LiftMode::Mode64)
+}
+
+pub(crate) fn decode_vex_prefix_in_mode(
+    bytes: &[u8],
+    addr: u64,
+    mode: X86LiftMode,
+) -> Result<VecPrefixDecode, LiftError> {
     if bytes.is_empty() {
         return Err(LiftError::Incomplete {
             addr,
@@ -465,6 +530,8 @@ pub(crate) fn decode_vex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDeco
             need: 1,
         });
     }
+
+    let mode32 = mode == X86LiftMode::Mode32;
 
     match bytes[0] {
         0xC5 => {
@@ -476,8 +543,16 @@ pub(crate) fn decode_vex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDeco
                 });
             }
             let b1 = bytes[1];
-            let r = ((b1 >> 7) & 1) ^ 1;
-            let vvvv = (!b1 >> 3) & 0x0F;
+            if mode32 && (b1 & 0xC0) != 0xC0 {
+                // In 32-bit mode, C5 with ModR/M mod != 3 is legacy LDS.
+                return Err(LiftError::Unsupported {
+                    addr,
+                    mnemonic: "Mode32 LDS (0xC5)".to_string(),
+                });
+            }
+            let r = if mode32 { 0 } else { ((b1 >> 7) & 1) ^ 1 };
+            let raw_vvvv = (!b1 >> 3) & 0x0F;
+            let vvvv = if mode32 { raw_vvvv & 0x07 } else { raw_vvvv };
             let l = (b1 >> 2) & 1;
             let pp = vex_pp_to_prefix(b1 & 0x3);
 
@@ -504,10 +579,19 @@ pub(crate) fn decode_vex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDeco
                 v_high: false,
                 address_size_override: false,
                 segment_override: None,
+                mode,
                 bytes: 2,
             }))
         }
         0xC4 => {
+            if mode32 && bytes.len() >= 2 && (bytes[1] & 0xC0) != 0xC0 {
+                // In 32-bit mode, C4 with ModR/M mod != 3 is legacy LES
+                // (which can be as short as 2 bytes, e.g. `C4 00`).
+                return Err(LiftError::Unsupported {
+                    addr,
+                    mnemonic: "Mode32 LES (0xC4)".to_string(),
+                });
+            }
             if bytes.len() < 3 {
                 return Err(LiftError::Incomplete {
                     addr,
@@ -517,9 +601,9 @@ pub(crate) fn decode_vex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDeco
             }
             let b1 = bytes[1];
             let b2 = bytes[2];
-            let r = ((b1 >> 7) & 1) ^ 1;
-            let x = ((b1 >> 6) & 1) ^ 1;
-            let b = ((b1 >> 5) & 1) ^ 1;
+            let r = if mode32 { 0 } else { ((b1 >> 7) & 1) ^ 1 };
+            let x = if mode32 { 0 } else { ((b1 >> 6) & 1) ^ 1 };
+            let b = if mode32 { 0 } else { ((b1 >> 5) & 1) ^ 1 };
             let map_bits = b1 & 0x1F;
             let Some(map) = vex_map_from_bits(map_bits) else {
                 // Intel SDM Vol. 2A Table 2-10 assigns VEX maps 1, 2, and 3.
@@ -537,7 +621,8 @@ pub(crate) fn decode_vex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDeco
                 return Ok(VecPrefixDecode::InvalidOpcode { bytes_consumed: 4 });
             };
             let w = (b2 >> 7) & 1 != 0;
-            let vvvv = (!b2 >> 3) & 0x0F;
+            let raw_vvvv = (!b2 >> 3) & 0x0F;
+            let vvvv = if mode32 { raw_vvvv & 0x07 } else { raw_vvvv };
             let l = (b2 >> 2) & 1;
             let pp = vex_pp_to_prefix(b2 & 0x3);
 
@@ -553,7 +638,7 @@ pub(crate) fn decode_vex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDeco
                 l_bits: l,
                 w,
                 vvvv,
-                rex: build_rex(r, x, b, w),
+                rex: build_rex(r, x, b, w && !mode32),
                 aaa: 0,
                 zeroing: false,
                 b: false,
@@ -564,6 +649,7 @@ pub(crate) fn decode_vex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDeco
                 v_high: false,
                 address_size_override: false,
                 segment_override: None,
+                mode,
                 bytes: 3,
             }))
         }
@@ -575,6 +661,22 @@ pub(crate) fn decode_vex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDeco
 }
 
 pub(crate) fn decode_evex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDecode, LiftError> {
+    decode_evex_prefix_in_mode(bytes, addr, X86LiftMode::Mode64)
+}
+
+pub(crate) fn decode_evex_prefix_in_mode(
+    bytes: &[u8],
+    addr: u64,
+    mode: X86LiftMode,
+) -> Result<VecPrefixDecode, LiftError> {
+    let mode32 = mode == X86LiftMode::Mode32;
+    if mode32 && bytes.len() >= 2 && (bytes[1] & 0xC0) != 0xC0 {
+        // In 32-bit mode, 0x62 with ModR/M mod != 3 is legacy BOUND.
+        return Err(LiftError::Unsupported {
+            addr,
+            mnemonic: "Mode32 BOUND (0x62)".to_string(),
+        });
+    }
     if bytes.len() < 4 {
         return Err(LiftError::Incomplete {
             addr,
@@ -587,14 +689,19 @@ pub(crate) fn decode_evex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDec
     let b2 = bytes[2];
     let b3 = bytes[3];
 
+    if mode32 && ((b1 & 0x07) == 4 || (b1 & 0x08) != 0 || (b2 & 0x04) == 0) {
+        // APX / extended EVEX encodings are 64-bit-only.
+        return Ok(VecPrefixDecode::InvalidOpcode { bytes_consumed: 4 });
+    }
+
     // EVEX prefix decoding is structural. Opcode-family lifters consume or
     // reject write masks, zeroing, broadcast, SAE, and embedded rounding so
     // adding a family does not require a second semantic opcode allowlist.
 
-    let r = ((b1 >> 7) & 1) ^ 1;
-    let r_prime = ((b1 >> 4) & 1) ^ 1;
-    let x = ((b1 >> 6) & 1) ^ 1;
-    let b = ((b1 >> 5) & 1) ^ 1;
+    let r = if mode32 { 0 } else { ((b1 >> 7) & 1) ^ 1 };
+    let r_prime = if mode32 { 0 } else { ((b1 >> 4) & 1) ^ 1 };
+    let x = if mode32 { 0 } else { ((b1 >> 6) & 1) ^ 1 };
+    let b = if mode32 { 0 } else { ((b1 >> 5) & 1) ^ 1 };
     let map_bits = b1 & 0x07;
     if map_bits == 4 {
         // Both entry paths route APX MAP4 before invoking the ordinary EVEX
@@ -626,8 +733,9 @@ pub(crate) fn decode_evex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDec
     };
 
     let w = (b2 >> 7) & 1 != 0;
-    let vvvv = (!b2 >> 3) & 0x0F;
-    let v_prime = ((b3 >> 3) & 1) ^ 1;
+    let raw_vvvv = (!b2 >> 3) & 0x0F;
+    let vvvv = if mode32 { raw_vvvv & 0x07 } else { raw_vvvv };
+    let v_prime = if mode32 { 0 } else { ((b3 >> 3) & 1) ^ 1 };
     let pp = vex_pp_to_prefix(b2 & 0x3);
 
     let l_bits = (b3 >> 5) & 0x3;
@@ -646,7 +754,7 @@ pub(crate) fn decode_evex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDec
         l_bits,
         w,
         vvvv,
-        rex: build_rex(r, x, b, w),
+        rex: build_rex(r, x, b, w && !mode32),
         aaa: b3 & 0x07,
         zeroing: b3 & 0x80 != 0,
         b: b3 & 0x10 != 0,
@@ -655,11 +763,12 @@ pub(crate) fn decode_evex_prefix(bytes: &[u8], addr: u64) -> Result<VecPrefixDec
         // Intel APX reuses the formerly reserved payload-byte-0 bit as
         // EVEX.B4 and the fixed EVEX.U bit with inverted polarity as X4 for
         // memory addressing by existing EVEX instructions.
-        mem_base_high: b1 & 0x08 != 0,
-        mem_index_high: b2 & 0x04 == 0,
+        mem_base_high: !mode32 && (b1 & 0x08 != 0),
+        mem_index_high: !mode32 && (b2 & 0x04 == 0),
         v_high: v_prime != 0,
         address_size_override: false,
         segment_override: None,
+        mode,
         bytes: 4,
     }))
 }

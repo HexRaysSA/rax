@@ -1761,16 +1761,28 @@ pub(crate) fn x86_jit_pop_sequence_len(
     }
     let rsp = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
     let load = block.ops.get(index)?;
-    let (popped, mem_width, delta) = match load.kind {
+    let (popped, mem_width, delta, stack_width) = match &load.kind {
         OpKind::Load {
             dst,
             addr: Address::Direct(base),
             width: mem_width @ (MemWidth::B2 | MemWidth::B8),
             sign: SignExtend::Zero,
-        } if base == rsp => (
+        } if *base == rsp => (
+            *dst,
+            *mem_width,
+            if *mem_width == MemWidth::B2 { 2 } else { 8 },
+            OpWidth::W64,
+        ),
+        OpKind::Load {
             dst,
-            mem_width,
-            if mem_width == MemWidth::B2 { 2 } else { 8 },
+            addr: Address::X86Addr32(inner),
+            width: mem_width @ (MemWidth::B2 | MemWidth::B4),
+            sign: SignExtend::Zero,
+        } if matches!(inner.as_ref(), Address::Direct(base) if *base == rsp) => (
+            *dst,
+            *mem_width,
+            if *mem_width == MemWidth::B2 { 2 } else { 4 },
+            OpWidth::W32,
         ),
         _ => return None,
     };
@@ -1791,9 +1803,9 @@ pub(crate) fn x86_jit_pop_sequence_len(
                     dst,
                     src1,
                     src2: SrcOperand::Imm(amount),
-                    width: OpWidth::W64,
+                    width,
                     flags: FlagUpdate::None,
-                } if dst == rsp && src1 == rsp && amount == delta
+                } if dst == rsp && src1 == rsp && amount == delta && width == stack_width
             )
         {
             return Some(2);
@@ -1808,7 +1820,9 @@ pub(crate) fn x86_jit_pop_sequence_len(
         return None;
     }
 
-    if mem_width == MemWidth::B8 {
+    if (stack_width == OpWidth::W64 && mem_width == MemWidth::B8)
+        || (stack_width == OpWidth::W32 && mem_width == MemWidth::B4)
+    {
         let commit = block.ops.get(index + 1)?;
         return (same_pc(1)
             && matches!(
@@ -1816,8 +1830,8 @@ pub(crate) fn x86_jit_pop_sequence_len(
                 OpKind::Mov {
                     dst,
                     src: SrcOperand::Reg(src),
-                    width: OpWidth::W64,
-                } if dst == rsp && src == popped
+                    width,
+                } if dst == rsp && src == popped && width == stack_width
             ))
         .then_some(2);
     }
@@ -1828,9 +1842,11 @@ pub(crate) fn x86_jit_pop_sequence_len(
             dst: temporary @ VReg::Virtual(_),
             src1,
             src2: SrcOperand::Imm(2),
-            width: OpWidth::W64,
+            width,
             flags: FlagUpdate::None,
-        } if src1 == rsp && increment.guest_pc == load.guest_pc => temporary,
+        } if src1 == rsp && width == stack_width && increment.guest_pc == load.guest_pc => {
+            temporary
+        }
         _ => return None,
     };
     if virtual_definitions.get(&incremented) != Some(&1)
@@ -1847,8 +1863,8 @@ pub(crate) fn x86_jit_pop_sequence_len(
         OpKind::Mov {
             dst,
             src: SrcOperand::Reg(src),
-            width: OpWidth::W64,
-        } if dst == rsp && src == incremented
+            width,
+        } if dst == rsp && src == incremented && width == stack_width
     ) && matches!(
         low_commit.kind,
         OpKind::Mov {
@@ -1870,15 +1886,22 @@ pub(crate) fn x86_jit_pop_candidate(block: &crate::smir::ir::SmirBlock, index: u
     let Some(load) = block.ops.get(index) else {
         return false;
     };
-    if !matches!(
-        load.kind,
+    let is_stack_load = match &load.kind {
         OpKind::Load {
             addr: Address::Direct(base),
             width: MemWidth::B2 | MemWidth::B8,
             sign: SignExtend::Zero,
             ..
-        } if base == rsp
-    ) {
+        } if *base == rsp => true,
+        OpKind::Load {
+            addr: Address::X86Addr32(inner),
+            width: MemWidth::B2 | MemWidth::B4,
+            sign: SignExtend::Zero,
+            ..
+        } if matches!(inner.as_ref(), Address::Direct(base) if *base == rsp) => true,
+        _ => false,
+    };
+    if !is_stack_load {
         return false;
     }
     matches!(
@@ -1914,19 +1937,26 @@ pub(crate) fn x86_jit_push_sequence_len(
         Some(OpKind::Mov {
             dst: temporary @ VReg::Virtual(_),
             src: SrcOperand::Reg(source),
-            width: OpWidth::W16 | OpWidth::W64,
+            width: OpWidth::W16 | OpWidth::W32 | OpWidth::W64,
         }) if *source == rsp => (index + 1, index + 2, Some(*temporary)),
         _ => (index, index + 1, None),
     };
     let sub = block.ops.get(sub_index)?;
-    let delta = match sub.kind {
+    let (delta, stack_width) = match sub.kind {
         OpKind::Sub {
             dst,
             src1,
             src2: SrcOperand::Imm(delta @ (2 | 8)),
             width: OpWidth::W64,
             flags: FlagUpdate::None,
-        } if dst == rsp && src1 == rsp => delta,
+        } if dst == rsp && src1 == rsp => (delta, OpWidth::W64),
+        OpKind::Sub {
+            dst,
+            src1,
+            src2: SrcOperand::Imm(delta @ (2 | 4)),
+            width: OpWidth::W32,
+            flags: FlagUpdate::None,
+        } if dst == rsp && src1 == rsp => (delta, OpWidth::W32),
         _ => return None,
     };
     let store = block.ops.get(store_index)?;
@@ -1939,26 +1969,36 @@ pub(crate) fn x86_jit_push_sequence_len(
         matches!(source, VReg::Imm(_))
             || matches!(source, VReg::Arch(ArchReg::X86(reg)) if reg.gpr_index().is_some())
     };
-    let expected_width = if delta == 2 {
-        MemWidth::B2
-    } else {
-        MemWidth::B8
+    let expected_width = match delta {
+        2 => MemWidth::B2,
+        4 => MemWidth::B4,
+        _ => MemWidth::B8,
     };
     let store_source = match &store.kind {
         OpKind::Store {
             src,
             addr: Address::Direct(base),
             width,
-        } if *base == rsp && *width == expected_width => *src,
+        } if stack_width == OpWidth::W64 && *base == rsp && *width == expected_width => *src,
+        OpKind::Store {
+            src,
+            addr: Address::X86Addr32(inner),
+            width,
+        } if stack_width == OpWidth::W32
+            && matches!(inner.as_ref(), Address::Direct(base) if *base == rsp)
+            && *width == expected_width =>
+        {
+            *src
+        }
         _ => return None,
     };
 
     match snapshot {
         Some(temporary) => {
-            let expected_snapshot_width = if delta == 2 {
-                OpWidth::W16
-            } else {
-                OpWidth::W64
+            let expected_snapshot_width = match delta {
+                2 => OpWidth::W16,
+                4 => OpWidth::W32,
+                _ => OpWidth::W64,
             };
             if store_source != temporary
                 || !matches!(block.ops[index].kind, OpKind::Mov { width, .. } if width == expected_snapshot_width)
@@ -1986,29 +2026,39 @@ pub(crate) fn x86_jit_push_candidate(block: &crate::smir::ir::SmirBlock, index: 
     let Some(sub) = block.ops.get(index) else {
         return false;
     };
-    let delta = match sub.kind {
+    let (delta, stack_width) = match sub.kind {
         OpKind::Sub {
             dst,
             src1,
             src2: SrcOperand::Imm(delta @ (2 | 8)),
             width: OpWidth::W64,
             flags: FlagUpdate::None,
-        } if dst == rsp && src1 == rsp => delta,
+        } if dst == rsp && src1 == rsp => (delta, OpWidth::W64),
+        OpKind::Sub {
+            dst,
+            src1,
+            src2: SrcOperand::Imm(delta @ (2 | 4)),
+            width: OpWidth::W32,
+            flags: FlagUpdate::None,
+        } if dst == rsp && src1 == rsp => (delta, OpWidth::W32),
         _ => return false,
+    };
+    let expected_width = match delta {
+        2 => MemWidth::B2,
+        4 => MemWidth::B4,
+        _ => MemWidth::B8,
     };
     matches!(
         block.ops.get(index + 1),
         Some(crate::smir::ir::ops::SmirOp {
             guest_pc,
-            kind: OpKind::Store {
-                addr: Address::Direct(base),
-                width,
-                ..
-            },
+            kind: OpKind::Store { addr, width, .. },
             ..
         }) if *guest_pc == sub.guest_pc
-            && *base == rsp
-            && *width == if delta == 2 { MemWidth::B2 } else { MemWidth::B8 }
+            && *width == expected_width
+            && ((stack_width == OpWidth::W64 && matches!(addr, Address::Direct(base) if *base == rsp))
+                || (stack_width == OpWidth::W32
+                    && matches!(addr, Address::X86Addr32(inner) if matches!(inner.as_ref(), Address::Direct(base) if *base == rsp))))
     )
 }
 pub(crate) fn x86_bit_scan_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {

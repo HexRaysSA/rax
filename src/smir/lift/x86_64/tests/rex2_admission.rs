@@ -49,6 +49,9 @@ fn result_retains_apx_requirement(result: &LiftResult) -> bool {
                 } | TrapKind::X86InterruptReturn {
                     requires_apx: true,
                     ..
+                } | TrapKind::X86Sysret {
+                    requires_apx: true,
+                    ..
                 } | TrapKind::X86StringIo {
                     requires_apx: true,
                     ..

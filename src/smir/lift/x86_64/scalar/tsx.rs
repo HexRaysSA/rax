@@ -145,11 +145,7 @@ impl X86_64Lifter {
                     scale: 1,
                     disp: 0,
                     rip_relative: false,
-                    address_width: if prefix.address_size_override {
-                        OpWidth::W32
-                    } else {
-                        OpWidth::W64
-                    },
+                    address_width: prefix.address_width(),
                     disp_size: DispSize::Auto,
                     segment: match prefix.segment_override {
                         Some(0x64) => Some(X86Reg::FsBase),
@@ -158,7 +154,7 @@ impl X86_64Lifter {
                     },
                 };
                 let next_rip = pc + prefix.cursor as u64 + 1;
-                if prefix.address_size_override {
+                if prefix.effective_addr32() {
                     Some(Address::X86Addr32(Box::new(
                         self.x86_addr32_state_address(&x86_addr, next_rip),
                     )))
@@ -272,6 +268,16 @@ impl X86_64Lifter {
                 pkru: VReg::Arch(ArchReg::X86(X86Reg::Pkru)),
                 write: modrm == 0xEF,
             },
+            0xF8 if prefix.mode == X86LiftMode::Mode32 => {
+                return Ok(LiftResult {
+                    ops: Vec::new(),
+                    bytes_consumed: prefix.cursor + 1,
+                    control_flow: ControlFlow::Trap {
+                        kind: TrapKind::InvalidOpcode,
+                    },
+                    branch_targets: Vec::new(),
+                });
+            }
             0xF8 => OpKind::X86SwapGs {
                 gs_base: VReg::Arch(ArchReg::X86(X86Reg::GsBase)),
                 kernel_gs_base: VReg::Arch(ArchReg::X86(X86Reg::KernelGsBase)),
