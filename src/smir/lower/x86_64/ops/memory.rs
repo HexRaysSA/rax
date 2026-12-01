@@ -2827,6 +2827,7 @@ impl X86_64Lowerer {
                     }
                     Address::Absolute(abs_addr) => {
                         let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.check_abs_disp32(*abs_addr)?;
                         emitter.emit_mov_rm_abs(dst_reg, *abs_addr, op_width);
 
                         if needs_extend {
@@ -3000,6 +3001,7 @@ impl X86_64Lowerer {
                             }
                             Address::Absolute(abs_addr) => {
                                 let mut emitter = X86Emitter::new(&mut self.code);
+                                emitter.check_abs_disp32(*abs_addr)?;
                                 emitter.emit_mov_mi_abs(*abs_addr, *imm, op_width);
                                 return Ok(());
                             }
@@ -3088,6 +3090,7 @@ impl X86_64Lowerer {
                     }
                     Address::Absolute(abs_addr) => {
                         let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.check_abs_disp32(*abs_addr)?;
                         emitter.emit_mov_mr_abs(*abs_addr, src_reg, op_width);
                     }
                     Address::BaseIndexScale {
@@ -3178,7 +3181,7 @@ impl X86_64Lowerer {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 match width {
                     MemWidth::B1 | MemWidth::B2 | MemWidth::B4 | MemWidth::B8 => {
-                        emitter.emit_rep_stos(*width);
+                        emitter.try_emit_rep_stos(*width)?;
                     }
                     _ => {
                         return Err(LowerError::UnsupportedOp {
@@ -3208,7 +3211,7 @@ impl X86_64Lowerer {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 match width {
                     MemWidth::B1 | MemWidth::B2 | MemWidth::B4 | MemWidth::B8 => {
-                        emitter.emit_rep_movs(*width);
+                        emitter.try_emit_rep_movs(*width)?;
                     }
                     _ => {
                         return Err(LowerError::UnsupportedOp {

@@ -151,6 +151,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_sse_mov_rm_abs(prefix, opcode, reg, *addr);
             }
             _ => {
@@ -248,6 +249,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_sse_op38_rm_abs(prefix, opcode, reg, *addr);
             }
             _ => {
@@ -477,6 +479,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 match encoding.kind {
                     VecEncodingKind::Vex => {
                         emitter.emit_vex_prefix(
@@ -604,6 +607,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_movzx_rm_abs(dst, *addr, src_width, dst_width);
             }
             _ => {
@@ -701,6 +705,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_movsx_rm_abs(dst, *addr, src_width, dst_width);
             }
             _ => {
@@ -808,6 +813,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_alu_mem_abs(opcode, reg, *addr, width, encoding);
             }
             _ => {
@@ -898,6 +904,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_alu_mi_abs(digit, *addr, imm, width);
             }
             _ => {
@@ -987,6 +994,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_test_mr_abs(*addr, reg, width);
             }
             _ => {
@@ -1076,6 +1084,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_test_mi_abs(*addr, imm, width);
             }
             _ => {
@@ -1165,6 +1174,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_group3_m_abs(digit, *addr, width);
             }
             _ => {
@@ -1262,6 +1272,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_shift_m_abs(digit, *addr, width, count);
             }
             _ => {
@@ -1345,6 +1356,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_group5_m_abs(digit, *addr);
             }
             _ => {
@@ -1435,6 +1447,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_shld_mr_abs(*addr, src, amount, width);
             }
             _ => {
@@ -1525,6 +1538,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_shrd_mr_abs(*addr, src, amount, width);
             }
             _ => {
@@ -1624,6 +1638,7 @@ impl X86_64Lowerer {
             }
             Address::Absolute(addr) => {
                 let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.check_abs_disp32(*addr)?;
                 emitter.emit_imul_rmi_abs(dst, *addr, imm, width, use_imm8);
             }
             _ => {

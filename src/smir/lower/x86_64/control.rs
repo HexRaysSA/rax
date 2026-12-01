@@ -28,6 +28,12 @@ use crate::smir::lower::{
     X86_HOST_MXCSR_OFFSET, X86_STATE_PTR_AT_RBP,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PhiLoc {
+    Loc(RegLocation),
+    Mask(u8),
+}
+
 impl X86_64Lowerer {
     /// Emit function prologue
     pub(crate) fn emit_prologue(&mut self) {
@@ -95,22 +101,180 @@ impl X86_64Lowerer {
         }
     }
 
-    /// Copy a 64-bit value between arbitrary `RegLocation`s without modifying
-    /// RFLAGS or clobbering any live register.
+    /// Copy a value between arbitrary phi locations (GPR, stack, constant,
+    /// MMX, XMM/YMM/ZMM, or AVX-512 opmask K0..K7) without modifying RFLAGS or
+    /// clobbering any live register.
+    fn emit_phi_loc_copy(&mut self, dst: PhiLoc, src: PhiLoc) -> Result<(), LowerError> {
+        if dst == src {
+            return Ok(());
+        }
+        match (dst, src) {
+            (PhiLoc::Mask(d), PhiLoc::Mask(s)) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_kmovq_rr(d, s);
+                Ok(())
+            }
+            (PhiLoc::Mask(d), PhiLoc::Loc(RegLocation::Stack(off))) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_kmovq_rm_disp(d, PhysReg::Rbp, off, DispSize::Auto);
+                Ok(())
+            }
+            (PhiLoc::Loc(RegLocation::Stack(off)), PhiLoc::Mask(s)) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_kmovq_mr_disp(PhysReg::Rbp, off, DispSize::Auto, s);
+                Ok(())
+            }
+            (PhiLoc::Loc(d), PhiLoc::Loc(s)) => self.emit_loc_copy(d, s),
+            (d, s) => Err(LowerError::InvalidOperand {
+                op: "phi copy".to_string(),
+                operand: format!("{d:?} <- {s:?}"),
+            }),
+        }
+    }
+
+    /// Copy a 64-bit GPR or vector/MMX value between `RegLocation`s without
+    /// modifying RFLAGS or clobbering any live register.
     fn emit_loc_copy(&mut self, dst: RegLocation, src: RegLocation) -> Result<(), LowerError> {
         if dst == src {
             return Ok(());
         }
         match (dst, src) {
-            (RegLocation::Register(d), RegLocation::Register(s)) => {
+            (RegLocation::Register(PhysReg::Xmm(dn)), RegLocation::Register(PhysReg::Xmm(sn))) => {
+                let d = PhysReg::Xmm(dn);
+                let s = PhysReg::Xmm(sn);
+                let mut e = X86Emitter::new(&mut self.code);
+                if dn >= 16 || sn >= 16 {
+                    e.emit_evex_vmovdqu64_rr(VecWidth::V128, d, s);
+                } else {
+                    e.emit_sse_mov_rr(Some(0xF3), 0x6F, d, s);
+                }
+            }
+            (RegLocation::Register(PhysReg::Ymm(dn)), RegLocation::Register(PhysReg::Ymm(sn))) => {
+                let d = PhysReg::Ymm(dn);
+                let s = PhysReg::Ymm(sn);
+                let mut e = X86Emitter::new(&mut self.code);
+                if dn >= 16 || sn >= 16 {
+                    e.emit_evex_vmovdqu64_rr(VecWidth::V256, d, s);
+                } else {
+                    e.emit_vex_prefix(
+                        X86VecMap::Map0F,
+                        X86SsePrefix::Rep,
+                        VecWidth::V256,
+                        false,
+                        d.vec_ext(),
+                        0,
+                        s.vec_ext(),
+                        0,
+                    );
+                    e.code.emit_u8(0x6F);
+                    e.emit_modrm_rr(d, s);
+                }
+            }
+            (RegLocation::Register(PhysReg::Zmm(dn)), RegLocation::Register(PhysReg::Zmm(sn))) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_evex_vmovdqu64_rr(VecWidth::V512, PhysReg::Zmm(dn), PhysReg::Zmm(sn));
+            }
+            (RegLocation::Register(PhysReg::Mm(dn)), RegLocation::Register(PhysReg::Mm(sn))) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mmx_movq_rr(PhysReg::Mm(dn), PhysReg::Mm(sn));
+            }
+            (RegLocation::Register(PhysReg::Xmm(dn)), RegLocation::Stack(off)) => {
+                let d = PhysReg::Xmm(dn);
+                let mut e = X86Emitter::new(&mut self.code);
+                if dn >= 16 {
+                    e.emit_evex_vmovdqu64_rm_disp32(VecWidth::V128, d, PhysReg::Rbp, off);
+                } else {
+                    e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, d, PhysReg::Rbp, off, DispSize::Auto);
+                }
+            }
+            (RegLocation::Stack(off), RegLocation::Register(PhysReg::Xmm(sn))) => {
+                let s = PhysReg::Xmm(sn);
+                let mut e = X86Emitter::new(&mut self.code);
+                if sn >= 16 {
+                    e.emit_evex_vmovdqu64_mr_disp32(VecWidth::V128, PhysReg::Rbp, off, s);
+                } else {
+                    e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, s, PhysReg::Rbp, off, DispSize::Auto);
+                }
+            }
+            (RegLocation::Register(PhysReg::Ymm(dn)), RegLocation::Stack(off)) => {
+                let d = PhysReg::Ymm(dn);
+                let mut e = X86Emitter::new(&mut self.code);
+                if dn >= 16 {
+                    e.emit_evex_vmovdqu64_rm_disp32(VecWidth::V256, d, PhysReg::Rbp, off);
+                } else {
+                    e.emit_vex_rm_disp(
+                        X86VecMap::Map0F,
+                        X86SsePrefix::Rep,
+                        VecWidth::V256,
+                        false,
+                        0x6F,
+                        d,
+                        0,
+                        PhysReg::Rbp,
+                        off,
+                        DispSize::Auto,
+                    );
+                }
+            }
+            (RegLocation::Stack(off), RegLocation::Register(PhysReg::Ymm(sn))) => {
+                let s = PhysReg::Ymm(sn);
+                let mut e = X86Emitter::new(&mut self.code);
+                if sn >= 16 {
+                    e.emit_evex_vmovdqu64_mr_disp32(VecWidth::V256, PhysReg::Rbp, off, s);
+                } else {
+                    e.emit_vex_rm_disp(
+                        X86VecMap::Map0F,
+                        X86SsePrefix::Rep,
+                        VecWidth::V256,
+                        false,
+                        0x7F,
+                        s,
+                        0,
+                        PhysReg::Rbp,
+                        off,
+                        DispSize::Auto,
+                    );
+                }
+            }
+            (RegLocation::Register(PhysReg::Zmm(dn)), RegLocation::Stack(off)) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_evex_vmovdqu64_rm_disp32(
+                    VecWidth::V512,
+                    PhysReg::Zmm(dn),
+                    PhysReg::Rbp,
+                    off,
+                );
+            }
+            (RegLocation::Stack(off), RegLocation::Register(PhysReg::Zmm(sn))) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_evex_vmovdqu64_mr_disp32(
+                    VecWidth::V512,
+                    PhysReg::Rbp,
+                    off,
+                    PhysReg::Zmm(sn),
+                );
+            }
+            (RegLocation::Register(PhysReg::Mm(dn)), RegLocation::Stack(off)) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mmx_movq_rm_disp(PhysReg::Mm(dn), PhysReg::Rbp, off, DispSize::Auto);
+            }
+            (RegLocation::Stack(off), RegLocation::Register(PhysReg::Mm(sn))) => {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mmx_movq_mr_disp(PhysReg::Rbp, off, DispSize::Auto, PhysReg::Mm(sn));
+            }
+            (RegLocation::Register(d), RegLocation::Register(s))
+                if !d.is_vec() && !d.is_mmx() && !s.is_vec() && !s.is_mmx() =>
+            {
                 let mut e = X86Emitter::new(&mut self.code);
                 e.emit_mov_rr(d, s, OpWidth::W64);
             }
-            (RegLocation::Register(d), RegLocation::Stack(off)) => {
+            (RegLocation::Register(d), RegLocation::Stack(off)) if !d.is_vec() && !d.is_mmx() => {
                 let mut e = X86Emitter::new(&mut self.code);
                 e.emit_mov_rm(d, PhysReg::Rbp, off, OpWidth::W64);
             }
-            (RegLocation::Register(d), RegLocation::Constant(val)) => {
+            (RegLocation::Register(d), RegLocation::Constant(val))
+                if !d.is_vec() && !d.is_mmx() =>
+            {
                 let mut e = X86Emitter::new(&mut self.code);
                 if i32::try_from(val).is_ok() {
                     e.emit_mov_ri(d, val, OpWidth::W64);
@@ -118,7 +282,7 @@ impl X86_64Lowerer {
                     e.emit_mov_ri_imm64(d, val);
                 }
             }
-            (RegLocation::Stack(off), RegLocation::Register(s)) => {
+            (RegLocation::Stack(off), RegLocation::Register(s)) if !s.is_vec() && !s.is_mmx() => {
                 let mut e = X86Emitter::new(&mut self.code);
                 e.emit_mov_mr(PhysReg::Rbp, off, s, OpWidth::W64);
             }
@@ -172,6 +336,19 @@ impl X86_64Lowerer {
         Ok(())
     }
 
+    fn resolve_phi_loc(&mut self, vreg: VReg) -> Result<PhiLoc, LowerError> {
+        if let VReg::Arch(ArchReg::X86(X86Reg::K(k))) = vreg {
+            if k < 8 {
+                return Ok(PhiLoc::Mask(k));
+            }
+            return Err(LowerError::InvalidOperand {
+                op: "PhiNode".to_string(),
+                operand: format!("invalid opmask k{k}"),
+            });
+        }
+        Ok(PhiLoc::Loc(self.regalloc.alloc_vreg(vreg)?))
+    }
+
     fn target_has_phis(&self, target: BlockId) -> bool {
         self.block_phis
             .get(&target)
@@ -179,7 +356,7 @@ impl X86_64Lowerer {
     }
 
     /// Emit parallel phi-node edge copies along CFG edge `source -> target`.
-    /// Preserves RFLAGS and handles register/stack cycles cleanly.
+    /// Preserves RFLAGS and handles register/vector/opmask/stack cycles cleanly.
     fn emit_phi_edge_copies(&mut self, source: BlockId, target: BlockId) -> Result<(), LowerError> {
         let Some(phis) = self.block_phis.get(&target).cloned() else {
             return Ok(());
@@ -188,7 +365,7 @@ impl X86_64Lowerer {
             return Ok(());
         }
 
-        let mut moves: Vec<(RegLocation, RegLocation)> = Vec::with_capacity(phis.len());
+        let mut moves: Vec<(PhiLoc, PhiLoc)> = Vec::with_capacity(phis.len());
         for phi in &phis {
             let Some(&(_, src_vreg)) = phi.sources.iter().find(|&&(pred, _)| pred == source) else {
                 return Err(LowerError::InvalidOperand {
@@ -200,27 +377,34 @@ impl X86_64Lowerer {
                 });
             };
             Self::ensure_native_stack_dst_safe(phi.dst)?;
-            let dst_loc = self.regalloc.alloc_vreg(phi.dst)?;
-            let src_loc = self.regalloc.alloc_vreg(src_vreg)?;
+            let dst_loc = self.resolve_phi_loc(phi.dst)?;
+            let src_loc = self.resolve_phi_loc(src_vreg)?;
             if dst_loc != src_loc {
                 moves.push((dst_loc, src_loc));
             }
         }
 
-        // Parallel move scheduling with cycle-breaking via a dedicated stack slot.
+        // Parallel move scheduling with cycle-breaking via a dedicated stack slot
+        // (8-byte for GPR/opmask cycles, 64-byte for vector/MMX cycles).
         while !moves.is_empty() {
             let ready = moves
                 .iter()
                 .position(|&(dst, _)| !moves.iter().any(|&(_, s)| s == dst));
             if let Some(pos) = ready {
                 let (dst, src) = moves.remove(pos);
-                self.emit_loc_copy(dst, src)?;
+                self.emit_phi_loc_copy(dst, src)?;
             } else {
                 // Every remaining move is part of a cycle: save moves[0].0 into
                 // the lazy phi scratch slot and redirect all reads of moves[0].0.
                 let cycle_loc = moves[0].0;
-                let scratch = RegLocation::Stack(self.regalloc.alloc_phi_scratch_slot());
-                self.emit_loc_copy(scratch, cycle_loc)?;
+                let scratch_slot = match cycle_loc {
+                    PhiLoc::Loc(RegLocation::Register(r)) if r.is_vec() || r.is_mmx() => {
+                        self.regalloc.alloc_vec_phi_scratch_slot()
+                    }
+                    _ => self.regalloc.alloc_phi_scratch_slot(),
+                };
+                let scratch = PhiLoc::Loc(RegLocation::Stack(scratch_slot));
+                self.emit_phi_loc_copy(scratch, cycle_loc)?;
                 for &mut (_, ref mut src) in &mut moves {
                     if *src == cycle_loc {
                         *src = scratch;

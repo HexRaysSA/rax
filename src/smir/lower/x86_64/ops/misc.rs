@@ -144,13 +144,15 @@ impl X86_64Lowerer {
                 emitter.emit_ud2();
             }
 
+            // Generic scalar/bitfield/atomic/pair lowering (Track D)
+            _ if self.try_lower_generic_ext(op)? => {}
+
             // Unimplemented ops
             _ => {
                 return Err(LowerError::UnsupportedOp {
                     op: format!("{:?}", op.kind),
                 });
             }
-            _ => unreachable!("lower_op: unhandled OpKind"),
         }
 
         Ok(())

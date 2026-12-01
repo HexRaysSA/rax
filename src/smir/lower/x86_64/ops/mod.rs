@@ -5,6 +5,7 @@ mod comparisons;
 mod data_movement;
 mod extensions;
 mod fp;
+mod generic_ext;
 mod integer_arithmetic;
 mod memory;
 mod misc;

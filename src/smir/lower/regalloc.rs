@@ -454,6 +454,9 @@ pub struct RegAlloc {
     /// Lazy 8-byte stack slot used to break cycles in parallel phi copies.
     phi_scratch_slot: Option<i32>,
 
+    /// Lazy 64-byte stack slot used to break cycles in parallel vector phi copies.
+    vec_phi_scratch_slot: Option<i32>,
+
     /// Which physical registers are currently free
     free_regs: Vec<PhysReg>,
 
@@ -487,6 +490,7 @@ impl RegAlloc {
             pinned_arch: HashSet::new(),
             cross_block_virtuals: HashSet::new(),
             phi_scratch_slot: None,
+            vec_phi_scratch_slot: None,
             free_regs,
             used_regs: HashSet::new(),
             callee_saved_used: Vec::new(),
@@ -616,6 +620,22 @@ impl RegAlloc {
         } else {
             let slot = self.alloc_stack_slot();
             self.phi_scratch_slot = Some(slot);
+            slot
+        }
+    }
+
+    /// Allocate (or reuse) a 64-byte stack slot for cycle-breaking vector phi copies.
+    /// The returned negative `RBP` offset points to the lowest byte of `[rbp + slot .. rbp + slot + 64]`.
+    pub fn alloc_vec_phi_scratch_slot(&mut self) -> i32 {
+        if let Some(slot) = self.vec_phi_scratch_slot {
+            slot
+        } else {
+            // `next_stack_slot + 8` is the exclusive upper bound of free stack
+            // below all previously allocated slots.
+            let slot = self.next_stack_slot + 8 - 64;
+            self.next_stack_slot = slot - 8;
+            self.spill_slots.push(slot);
+            self.vec_phi_scratch_slot = Some(slot);
             slot
         }
     }
@@ -887,7 +907,7 @@ impl RegAlloc {
 
     /// Get total stack space needed for spills
     pub fn spill_stack_size(&self) -> usize {
-        self.spill_slots.len() * 8
+        (-self.next_stack_slot - 8).max(0) as usize
     }
 
     /// Get callee-saved registers that were used
@@ -911,6 +931,7 @@ impl RegAlloc {
         self.pinned_arch.clear();
         self.cross_block_virtuals.clear();
         self.phi_scratch_slot = None;
+        self.vec_phi_scratch_slot = None;
         self.free_regs = PhysReg::ALLOCATABLE.into_iter().collect();
         self.used_regs.clear();
         self.callee_saved_used.clear();

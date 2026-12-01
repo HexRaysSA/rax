@@ -674,16 +674,6 @@ fn lower_flag_stack_ops_reject_native_stack_operands() {
     for (name, kind) in [
         ("readflags rsp", OpKind::ReadFlags { dst: rsp }),
         ("writeflags rbp", OpKind::WriteFlags { src: rbp }),
-        (
-            "select rsp",
-            OpKind::Select {
-                dst: rax,
-                cond: rsp,
-                src_true: rax,
-                src_false: rbp,
-                width: OpWidth::W64,
-            },
-        ),
     ] {
         let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
         builder.push_op(0x1000, kind);
@@ -692,6 +682,23 @@ fn lower_flag_stack_ops_reject_native_stack_operands() {
         let mut lowerer = X86_64Lowerer::new();
         assert!(lowerer.lower_function(&func).is_err(), "{name}");
     }
+
+    // State-backed `Select` handles RSP/RBP safely through `GuestRegs`.
+    let mut builder = FunctionBuilder::new(FunctionId(1), 0x1000);
+    builder.push_op(
+        0x1000,
+        OpKind::Select {
+            dst: rax,
+            cond: rsp,
+            src_true: rax,
+            src_false: rbp,
+            width: OpWidth::W64,
+        },
+    );
+    builder.set_terminator(Terminator::Return { values: vec![] });
+    let func = builder.finish();
+    let mut lowerer = X86_64Lowerer::new();
+    assert!(lowerer.lower_function(&func).is_ok());
 }
 #[test]
 fn lower_count_ops_reject_native_stack_operands() {

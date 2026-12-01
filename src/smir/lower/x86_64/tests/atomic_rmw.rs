@@ -146,10 +146,11 @@ fn locked_xadd_writes_the_pre_operation_value_back_after_the_transaction() {
         },
     ]);
     assert_one_atomic_call(&bytes);
-    // `mov ecx, [rsp]` delivers the pre-operation memory value, zero-extended.
+    // `mov [rcx + 8], rax` commits the zero-extended pre-operation memory value
+    // into `GuestRegs.gpr[1]` (RCX) before reloading all GPRs.
     assert!(
-        bytes.windows(4).any(|b| b == [0x8B, 0x0C, 0x24, 0x48]),
-        "must write the loaded value back into ECX before releasing the frame: {bytes:02X?}"
+        bytes.windows(4).any(|b| b == [0x48, 0x89, 0x41, 0x08]),
+        "must commit the loaded value into GuestRegs.gpr[RCX] before reload: {bytes:02X?}"
     );
     // The write-back is flag neutral: no PUSHFQ/POPFQ pair is added for it.
     assert_eq!(

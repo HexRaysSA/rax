@@ -794,21 +794,18 @@ impl<'a> X86Emitter<'a> {
 
     /// REP STOS (store AL/AX/EAX/RAX to [RDI])
     pub fn emit_rep_stos(&mut self, width: MemWidth) {
-        self.code.emit_u8(0xF3); // REP prefix
         match width {
             MemWidth::B1 => {
-                self.code.emit_u8(0xAA); // STOSB
+                self.code.emit_bytes(&[0xF3, 0xAA]); // REP STOSB
             }
             MemWidth::B2 => {
-                self.code.emit_u8(0x66); // Operand size override
-                self.code.emit_u8(0xAB); // STOSW
+                self.code.emit_bytes(&[0xF3, 0x66, 0xAB]); // REP STOSW
             }
             MemWidth::B4 => {
-                self.code.emit_u8(0xAB); // STOSD
+                self.code.emit_bytes(&[0xF3, 0xAB]); // REP STOSD
             }
             MemWidth::B8 => {
-                self.code.emit_u8(0x48); // REX.W
-                self.code.emit_u8(0xAB); // STOSQ
+                self.code.emit_bytes(&[0xF3, 0x48, 0xAB]); // REP STOSQ
             }
             MemWidth::B16 | MemWidth::B32 | MemWidth::B64 => {}
         }
@@ -816,21 +813,18 @@ impl<'a> X86Emitter<'a> {
 
     /// REP MOVS (move [RSI] -> [RDI])
     pub fn emit_rep_movs(&mut self, width: MemWidth) {
-        self.code.emit_u8(0xF3); // REP prefix
         match width {
             MemWidth::B1 => {
-                self.code.emit_u8(0xA4); // MOVSB
+                self.code.emit_bytes(&[0xF3, 0xA4]); // REP MOVSB
             }
             MemWidth::B2 => {
-                self.code.emit_u8(0x66); // Operand size override
-                self.code.emit_u8(0xA5); // MOVSW
+                self.code.emit_bytes(&[0xF3, 0x66, 0xA5]); // REP MOVSW
             }
             MemWidth::B4 => {
-                self.code.emit_u8(0xA5); // MOVSD
+                self.code.emit_bytes(&[0xF3, 0xA5]); // REP MOVSD
             }
             MemWidth::B8 => {
-                self.code.emit_u8(0x48); // REX.W
-                self.code.emit_u8(0xA5); // MOVSQ
+                self.code.emit_bytes(&[0xF3, 0x48, 0xA5]); // REP MOVSQ
             }
             MemWidth::B16 | MemWidth::B32 | MemWidth::B64 => {}
         }

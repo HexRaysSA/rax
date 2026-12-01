@@ -85,6 +85,8 @@ mod stack_flags;
 #[cfg(feature = "smir-jit")]
 pub(crate) use stack_flags::*;
 mod cpuid;
+mod emitter_ext;
+pub use emitter_ext::*;
 mod state_backed_replay;
 mod state_vec_gpr;
 pub(crate) use state_vec_gpr::*;
@@ -1719,6 +1721,11 @@ impl SmirLowerer for X86_64Lowerer {
     }
 
     fn lower_function(&mut self, func: &SmirFunction) -> Result<LowerResult, LowerError> {
+        if !func.locals.is_empty() {
+            return Err(LowerError::UnsupportedOp {
+                op: "local stack slots not supported in x86-64 lowerer".into(),
+            });
+        }
         crate::smir::ir::validate_x86_retirement(func, &self.native_exits)
             .map_err(|error| LowerError::UnsupportedOp { op: error.into() })?;
         self.x86_instruction_retirement = func.attrs.x86_instruction_retirement;
