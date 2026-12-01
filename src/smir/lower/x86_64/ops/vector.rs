@@ -7,19 +7,178 @@ use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::x86_64::{VecEncoding, VecEncodingKind, X86_64Lowerer, X86Emitter};
 
 impl X86_64Lowerer {
+    /// Choose `N` distinct low vector scratch registers (`0..=7`) distinct from `excluded`.
+    pub(super) fn pick_vec_scratches<const N: usize>(
+        width: VecWidth,
+        excluded: &[PhysReg],
+    ) -> [PhysReg; N] {
+        let mut out = [PhysReg::Xmm(0); N];
+        let mut count = 0usize;
+        for idx in 0u8..=7 {
+            if excluded.iter().any(|r| r.encoding() == idx) {
+                continue;
+            }
+            out[count] = match width {
+                VecWidth::V128 | VecWidth::V64 => PhysReg::Xmm(idx),
+                VecWidth::V256 => PhysReg::Ymm(idx),
+                VecWidth::V512 => PhysReg::Zmm(idx),
+            };
+            count += 1;
+            if count == N {
+                break;
+            }
+        }
+        debug_assert_eq!(count, N);
+        out
+    }
+
     /// Choose a low vector scratch register (`0..=2`) distinct from `a` and `b`.
     pub(super) fn pick_vec_scratch(width: VecWidth, a: PhysReg, b: PhysReg) -> PhysReg {
-        let a_idx = a.encoding();
-        let b_idx = b.encoding();
-        let idx = (0u8..=2)
-            .find(|&cand| cand != a_idx && cand != b_idx)
-            .unwrap_or(2);
-        match width {
-            VecWidth::V128 => PhysReg::Xmm(idx),
-            VecWidth::V256 => PhysReg::Ymm(idx),
-            VecWidth::V512 => PhysReg::Zmm(idx),
-            VecWidth::V64 => PhysReg::Xmm(idx),
+        Self::pick_vec_scratches::<1>(width, &[a, b])[0]
+    }
+
+    /// Emit 128/256-bit `I64` `VMin`/`VMax` (signed or unsigned) using pure AVX2
+    /// (`VPCMPGTQ` + `VPBLENDVB`, flipping bit 63 for unsigned) so non-AVX-512
+    /// hosts never execute EVEX `VPMINSQ`/`VPMINUQ`/`VPMAXSQ`/`VPMAXUQ`.
+    pub(super) fn emit_vec_i64_minmax_avx2(
+        &mut self,
+        dst_reg: PhysReg,
+        src1_reg: PhysReg,
+        src2_reg: PhysReg,
+        width: VecWidth,
+        is_min: bool,
+        signed: bool,
+    ) {
+        let vex = |map: X86VecMap, opcode: u8| VecEncoding {
+            kind: VecEncodingKind::Vex,
+            map,
+            pp: X86SsePrefix::OpSize,
+            opcode,
+            width,
+            w: false,
+        };
+        if signed {
+            let [t1] = Self::pick_vec_scratches::<1>(width, &[dst_reg, src1_reg, src2_reg]);
+            let s1 = self.emit_vec_scratch_push(t1, false, true);
+            // t1 = (src1 >_s src2) ? -1 : 0
+            self.emit_vec_rrr(vex(X86VecMap::Map0F38, 0x37), t1, src1_reg, src2_reg);
+            // VPBLENDVB dst, false_src, true_src, t1
+            let (false_src, true_src) = if is_min {
+                (src1_reg, src2_reg)
+            } else {
+                (src2_reg, src1_reg)
+            };
+            self.emit_vec_rrr_imm(
+                vex(X86VecMap::Map0F3A, 0x4C),
+                dst_reg,
+                false_src,
+                true_src,
+                t1.encoding() << 4,
+            );
+            self.emit_vec_scratch_pop(t1, s1);
+        } else {
+            let [t1, t2] = Self::pick_vec_scratches::<2>(width, &[dst_reg, src1_reg, src2_reg]);
+            let s1 = self.emit_vec_scratch_push(t1, false, true);
+            let s2 = self.emit_vec_scratch_push(t2, false, true);
+            // t1 = 0x8000_0000_0000_0000 in each 64-bit lane
+            self.emit_vec_rrr(vex(X86VecMap::Map0F, 0x76), t1, t1, t1); // vpcmpeqd all-1s
+            self.emit_vec_shift_imm_digit(vex(X86VecMap::Map0F, 0x73), t1, t1, 6, 63); // vpsllq 63
+            // Flip sign bits: t2 = src2 ^ sign_bit, t1 = src1 ^ sign_bit
+            self.emit_vec_rrr(vex(X86VecMap::Map0F, 0xEF), t2, src2_reg, t1);
+            self.emit_vec_rrr(vex(X86VecMap::Map0F, 0xEF), t1, src1_reg, t1);
+            // t1 = (src1 >_u src2) ? -1 : 0
+            self.emit_vec_rrr(vex(X86VecMap::Map0F38, 0x37), t1, t1, t2);
+            let (false_src, true_src) = if is_min {
+                (src1_reg, src2_reg)
+            } else {
+                (src2_reg, src1_reg)
+            };
+            self.emit_vec_rrr_imm(
+                vex(X86VecMap::Map0F3A, 0x4C),
+                dst_reg,
+                false_src,
+                true_src,
+                t1.encoding() << 4,
+            );
+            self.emit_vec_scratch_pop(t2, s2);
+            self.emit_vec_scratch_pop(t1, s1);
         }
+    }
+
+    /// Emit 128/256-bit wrapping `I8` vector multiply (`dst[i] = src1[i].wrapping_mul(src2[i])`)
+    /// using pure AVX2 (`VPMULLW` + shifts + `VPOR`) with zero memory loads or EVEX ops.
+    pub(crate) fn emit_vec_mul_i8_avx2(
+        &mut self,
+        dst_reg: PhysReg,
+        src1_reg: PhysReg,
+        src2_reg: PhysReg,
+        width: VecWidth,
+    ) {
+        let [t1, t2, t3] = Self::pick_vec_scratches::<3>(width, &[dst_reg, src1_reg, src2_reg]);
+        let s1 = self.emit_vec_scratch_push(t1, false, true);
+        let s2 = self.emit_vec_scratch_push(t2, false, true);
+        let s3 = self.emit_vec_scratch_push(t3, false, true);
+        let vex = |opcode: u8| VecEncoding {
+            kind: VecEncodingKind::Vex,
+            map: X86VecMap::Map0F,
+            pp: X86SsePrefix::OpSize,
+            opcode,
+            width,
+            w: false,
+        };
+        // Even bytes: (src1 * src2) mod 256 isolated into low byte of each 16-bit lane.
+        self.emit_vec_rrr(vex(0xD5), t1, src1_reg, src2_reg); // vpmullw t1, src1, src2
+        self.emit_vec_shift_imm_digit(vex(0x71), t1, t1, 6, 8); // vpsllw t1, t1, 8
+        self.emit_vec_shift_imm_digit(vex(0x71), t1, t1, 2, 8); // vpsrlw t1, t1, 8
+        // Odd bytes: shift down by 8, multiply, shift back up by 8.
+        self.emit_vec_shift_imm_digit(vex(0x71), t2, src1_reg, 2, 8); // vpsrlw t2, src1, 8
+        self.emit_vec_shift_imm_digit(vex(0x71), t3, src2_reg, 2, 8); // vpsrlw t3, src2, 8
+        self.emit_vec_rrr(vex(0xD5), t2, t2, t3); // vpmullw t2, t2, t3
+        self.emit_vec_shift_imm_digit(vex(0x71), t2, t2, 6, 8); // vpsllw t2, t2, 8
+        // Combine even and odd lanes into dst_reg.
+        self.emit_vec_rrr(vex(0xEB), dst_reg, t1, t2); // vpor dst, t1, t2
+        self.emit_vec_scratch_pop(t3, s3);
+        self.emit_vec_scratch_pop(t2, s2);
+        self.emit_vec_scratch_pop(t1, s1);
+    }
+
+    /// Emit 128/256-bit wrapping `I64` vector multiply using pure AVX2 `VPMULUDQ`
+    /// decomposition so non-AVX-512DQ hosts never execute EVEX `VPMULLQ`.
+    pub(crate) fn emit_vec_mul_i64_avx2(
+        &mut self,
+        dst_reg: PhysReg,
+        src1_reg: PhysReg,
+        src2_reg: PhysReg,
+        width: VecWidth,
+    ) {
+        let [t1, t2, t3] = Self::pick_vec_scratches::<3>(width, &[dst_reg, src1_reg, src2_reg]);
+        let s1 = self.emit_vec_scratch_push(t1, false, true);
+        let s2 = self.emit_vec_scratch_push(t2, false, true);
+        let s3 = self.emit_vec_scratch_push(t3, false, true);
+        let vex = |opcode: u8| VecEncoding {
+            kind: VecEncodingKind::Vex,
+            map: X86VecMap::Map0F,
+            pp: X86SsePrefix::OpSize,
+            opcode,
+            width,
+            w: false,
+        };
+        // t1 = (src1 >> 32) * low32(src2)
+        self.emit_vec_shift_imm_digit(vex(0x73), t1, src1_reg, 2, 32); // vpsrlq t1, src1, 32
+        self.emit_vec_rrr(vex(0xF4), t1, t1, src2_reg); // vpmuludq t1, t1, src2
+        // t2 = (src2 >> 32) * low32(src1)
+        self.emit_vec_shift_imm_digit(vex(0x73), t2, src2_reg, 2, 32); // vpsrlq t2, src2, 32
+        self.emit_vec_rrr(vex(0xF4), t2, t2, src1_reg); // vpmuludq t2, t2, src1
+        // t1 = (t1 + t2) << 32
+        self.emit_vec_rrr(vex(0xD4), t1, t1, t2); // vpaddq t1, t1, t2
+        self.emit_vec_shift_imm_digit(vex(0x73), t1, t1, 6, 32); // vpsllq t1, t1, 32
+        // t3 = low32(src1) * low32(src2) (full 64-bit unsigned product)
+        self.emit_vec_rrr(vex(0xF4), t3, src1_reg, src2_reg); // vpmuludq t3, src1, src2
+        // dst = t3 + t1
+        self.emit_vec_rrr(vex(0xD4), dst_reg, t3, t1); // vpaddq dst, t3, t1
+        self.emit_vec_scratch_pop(t3, s3);
+        self.emit_vec_scratch_pop(t2, s2);
+        self.emit_vec_scratch_pop(t1, s1);
     }
 
     /// Save a low vector register (`idx < 8`) onto the stack without touching RFLAGS.
@@ -119,6 +278,15 @@ impl X86_64Lowerer {
             return Ok(());
         }
 
+        if elem == VecElementType::I64
+            && matches!(width, VecWidth::V128 | VecWidth::V256)
+            && !self.vec_requires_evex(width, &[dst_reg, src1_reg, src2_reg])
+            && !(self.host_vector_caps.avx512f && self.host_vector_caps.avx512vl)
+        {
+            self.emit_vec_i64_minmax_avx2(dst_reg, src1_reg, src2_reg, width, true, signed);
+            return Ok(());
+        }
+
         let (map, pp, opcode, evex_only, evex_w) = match (elem, signed) {
             (VecElementType::F32, _) => (X86VecMap::Map0F, X86SsePrefix::None, 0x5D, false, false),
             (VecElementType::F64, _) => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0x5D, false, true),
@@ -208,6 +376,122 @@ impl X86_64Lowerer {
             X86VecMap::Map0F3A | X86VecMap::Map5 | X86VecMap::Map6 => {
                 return Err(LowerError::UnsupportedOp {
                     op: format!("VMin map {:?}", map),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Emit `OpKind::VMax` across FP (`F32`/`F64`) and unsigned integer
+    /// (`I8`/`I16`/`I32`/`I64`, matching `SmirInterpreter::vec_binary_op`)
+    /// elements for 128/256/512-bit vectors.
+    pub(crate) fn lower_op_vmax(
+        &mut self,
+        op: &SmirOp,
+        dst: VReg,
+        src1: VReg,
+        src2: VReg,
+        elem: VecElementType,
+        lanes: u8,
+    ) -> Result<(), LowerError> {
+        let width =
+            self.vec_width_from_lanes(elem, lanes)
+                .ok_or_else(|| LowerError::UnsupportedOp {
+                    op: format!("VMax {:?}x{}", elem, lanes),
+                })?;
+        let dst_reg = self.get_dst_reg(dst)?;
+        let src1_reg = self.get_reg(src1)?;
+        let src2_reg = self.get_reg(src2)?;
+        if !dst_reg.is_vec() || !src1_reg.is_vec() || !src2_reg.is_vec() {
+            return Err(LowerError::InvalidOperand {
+                op: "VMax".to_string(),
+                operand: "requires vector registers".to_string(),
+            });
+        }
+
+        if let Some(enc_hint) = self.vec_hint(op.x86_hint) {
+            let enc = self.coerce_vec_encoding(
+                VecEncoding { width, ..enc_hint },
+                &[dst_reg, src1_reg, src2_reg],
+            );
+            self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
+            return Ok(());
+        }
+
+        if elem == VecElementType::I64
+            && matches!(width, VecWidth::V128 | VecWidth::V256)
+            && !self.vec_requires_evex(width, &[dst_reg, src1_reg, src2_reg])
+            && !(self.host_vector_caps.avx512f && self.host_vector_caps.avx512vl)
+        {
+            self.emit_vec_i64_minmax_avx2(dst_reg, src1_reg, src2_reg, width, false, false);
+            return Ok(());
+        }
+
+        let (map, pp, opcode, evex_only, evex_w) = match elem {
+            VecElementType::F32 => (X86VecMap::Map0F, X86SsePrefix::None, 0x5F, false, false),
+            VecElementType::F64 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0x5F, false, true),
+            VecElementType::I8 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0xDE, false, false),
+            VecElementType::I16 => (X86VecMap::Map0F38, X86SsePrefix::OpSize, 0x3E, false, false),
+            VecElementType::I32 => (X86VecMap::Map0F38, X86SsePrefix::OpSize, 0x3F, false, false),
+            VecElementType::I64 => (X86VecMap::Map0F38, X86SsePrefix::OpSize, 0x3F, true, true),
+            _ => {
+                return Err(LowerError::UnsupportedOp {
+                    op: format!("VMax {:?}x{}", elem, lanes),
+                });
+            }
+        };
+
+        let needs_evex = evex_only || self.vec_requires_evex(width, &[dst_reg, src1_reg, src2_reg]);
+        let fp_alias_needs_vex = matches!(elem, VecElementType::F32 | VecElementType::F64)
+            && dst_reg.encoding() == src2_reg.encoding()
+            && dst_reg.encoding() != src1_reg.encoding();
+        let needs_vex = width != VecWidth::V128
+            || self.vec_requires_vex(&[dst_reg, src1_reg, src2_reg])
+            || fp_alias_needs_vex;
+
+        if needs_evex || needs_vex {
+            let kind = if needs_evex {
+                VecEncodingKind::Evex
+            } else {
+                VecEncodingKind::Vex
+            };
+            let enc = VecEncoding {
+                kind,
+                map,
+                pp,
+                opcode,
+                width,
+                w: needs_evex && evex_w,
+            };
+            self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
+            return Ok(());
+        }
+
+        let (lhs, rhs) = if dst_reg.encoding() == src2_reg.encoding()
+            && dst_reg.encoding() != src1_reg.encoding()
+        {
+            (src2_reg, src1_reg)
+        } else {
+            (src1_reg, src2_reg)
+        };
+        let prefix = match pp {
+            X86SsePrefix::None => None,
+            X86SsePrefix::OpSize => Some(0x66),
+            X86SsePrefix::Rep => Some(0xF3),
+            X86SsePrefix::Repne => Some(0xF2),
+        };
+        if dst_reg.encoding() != lhs.encoding() {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            let mov_opcode = if prefix.is_none() { 0x28 } else { 0x6F };
+            emitter.emit_sse_mov_rr(prefix, mov_opcode, dst_reg, lhs);
+        }
+        let mut emitter = X86Emitter::new(&mut self.code);
+        match map {
+            X86VecMap::Map0F => emitter.emit_sse_mov_rr(prefix, opcode, dst_reg, rhs),
+            X86VecMap::Map0F38 => emitter.emit_sse_op38_rr(prefix, opcode, dst_reg, rhs),
+            X86VecMap::Map0F3A | X86VecMap::Map5 | X86VecMap::Map6 => {
+                return Err(LowerError::UnsupportedOp {
+                    op: format!("VMax map {:?}", map),
                 });
             }
         }
@@ -390,6 +674,30 @@ impl X86_64Lowerer {
                     );
                     let mut emitter = X86Emitter::new(&mut self.code);
                     emitter.emit_sse_op38_rr(prefix, opcode, dst_reg, src_reg);
+                    return Ok(());
+                }
+
+                if elem == VecElementType::I64
+                    && matches!(width, VecWidth::V128 | VecWidth::V256)
+                    && !self.vec_requires_evex(width, &[dst_reg, src_reg])
+                    && !(self.host_vector_caps.avx512f && self.host_vector_caps.avx512vl)
+                {
+                    let [t1] = Self::pick_vec_scratches::<1>(width, &[dst_reg, src_reg]);
+                    let s1 = self.emit_vec_scratch_push(t1, false, true);
+                    let vex = |map: X86VecMap, opcode: u8| VecEncoding {
+                        kind: VecEncodingKind::Vex,
+                        map,
+                        pp: X86SsePrefix::OpSize,
+                        opcode,
+                        width,
+                        w: false,
+                    };
+                    // t1 = (0 >_s src) ? -1 : 0; dst = (src ^ t1) - t1
+                    self.emit_vec_rrr(vex(X86VecMap::Map0F, 0xEF), t1, t1, t1);
+                    self.emit_vec_rrr(vex(X86VecMap::Map0F38, 0x37), t1, t1, src_reg);
+                    self.emit_vec_rrr(vex(X86VecMap::Map0F, 0xEF), dst_reg, src_reg, t1);
+                    self.emit_vec_rrr(vex(X86VecMap::Map0F, 0xFB), dst_reg, dst_reg, t1);
+                    self.emit_vec_scratch_pop(t1, s1);
                     return Ok(());
                 }
 
@@ -776,6 +1084,42 @@ impl X86_64Lowerer {
             let enc =
                 self.coerce_vec_encoding(VecEncoding { width, ..enc_hint }, &[dst_reg, src_reg]);
             self.emit_vec_shift_imm_digit(enc, dst_reg, src_reg, digit, imm);
+            return Ok(());
+        }
+
+        if elem == VecElementType::I64
+            && shift == ShiftOp::Asr
+            && matches!(width, VecWidth::V128 | VecWidth::V256)
+            && !self.vec_requires_evex(width, &[dst_reg, src_reg])
+            && !(self.host_vector_caps.avx512f && self.host_vector_caps.avx512vl)
+        {
+            let vex = |map: X86VecMap, opcode: u8| VecEncoding {
+                kind: VecEncodingKind::Vex,
+                map,
+                pp: X86SsePrefix::OpSize,
+                opcode,
+                width,
+                w: false,
+            };
+            if imm == 0 {
+                self.emit_vec_rr(vex(X86VecMap::Map0F, 0x6F), dst_reg, src_reg, 0);
+            } else {
+                let [t1] = Self::pick_vec_scratches::<1>(width, &[dst_reg, src_reg]);
+                let s1 = self.emit_vec_scratch_push(t1, false, true);
+                // sign = (0 >_s src) ? -1 : 0; fill = sign << (64 - imm); dst = (src >>_u imm) | fill
+                self.emit_vec_rrr(vex(X86VecMap::Map0F, 0xEF), t1, t1, t1);
+                self.emit_vec_rrr(vex(X86VecMap::Map0F38, 0x37), t1, t1, src_reg);
+                self.emit_vec_shift_imm_digit(vex(X86VecMap::Map0F, 0x73), t1, t1, 6, 64 - imm);
+                self.emit_vec_shift_imm_digit(
+                    vex(X86VecMap::Map0F, 0x73),
+                    dst_reg,
+                    src_reg,
+                    2,
+                    imm,
+                );
+                self.emit_vec_rrr(vex(X86VecMap::Map0F, 0xEB), dst_reg, dst_reg, t1);
+                self.emit_vec_scratch_pop(t1, s1);
+            }
             return Ok(());
         }
 

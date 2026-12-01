@@ -162,6 +162,12 @@ impl X86_64Lowerer {
                     (Some(b), Some(idx)) => {
                         let base_phys = self.get_reg(*b)?;
                         let idx_phys = self.get_reg(*idx)?;
+                        if idx_phys == PhysReg::Rsp {
+                            return Err(LowerError::InvalidOperand {
+                                op: "Lea".to_string(),
+                                operand: "RSP cannot be encoded as SIB index".to_string(),
+                            });
+                        }
                         let disp32 = i32::try_from(*disp).unwrap_or(0);
                         let mut emitter = X86Emitter::new(&mut self.code);
                         emitter.emit_lea_sib_disp_width(
@@ -222,6 +228,12 @@ impl X86_64Lowerer {
                     }
                     (None, Some(idx)) => {
                         let idx_phys = self.get_reg(*idx)?;
+                        if idx_phys == PhysReg::Rsp {
+                            return Err(LowerError::InvalidOperand {
+                                op: "Lea".to_string(),
+                                operand: "RSP cannot be encoded as SIB index".to_string(),
+                            });
+                        }
                         let disp32 = i32::try_from(*disp).unwrap_or(0);
                         let mut emitter = X86Emitter::new(&mut self.code);
                         emitter.emit_lea_sib_disp_width(

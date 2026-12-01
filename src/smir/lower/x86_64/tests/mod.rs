@@ -139,6 +139,8 @@ mod timing;
 #[cfg(test)]
 mod track4a_core_closure;
 #[cfg(test)]
+mod track4b_vector_closure;
+#[cfg(test)]
 mod tsx;
 #[cfg(test)]
 mod vbit_select;

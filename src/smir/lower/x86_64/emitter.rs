@@ -262,7 +262,9 @@ impl<'a> X86Emitter<'a> {
             OpWidth::W16 => self.code.emit_u16(imm as u16),
             OpWidth::W32 => self.code.emit_u32(imm as u32),
             OpWidth::W64 => self.code.emit_i32(imm as i32),
-            OpWidth::W128 => {}
+            OpWidth::W128 => {
+                debug_assert!(false, "x86 immediate cannot be emitted with OpWidth::W128");
+            }
         }
     }
 
@@ -398,6 +400,11 @@ impl<'a> X86Emitter<'a> {
             None => (0b00, PhysReg::Rbp, 4), // disp32 only mode
         };
 
+        debug_assert_ne!(
+            index,
+            PhysReg::Rsp,
+            "PhysReg::Rsp cannot be encoded as a SIB index register"
+        );
         self.emit_modrm(mode, reg, PhysReg::Rsp); // rm=100 signals SIB
         self.emit_sib(scale, index, base_reg);
 
@@ -3584,7 +3591,12 @@ impl<'a> X86Emitter<'a> {
                 self.code.emit_u8(0x0F);
                 self.code.emit_u8(0xC8 + reg.low3());
             }
-            _ => {} // BSWAP only works on 32/64-bit
+            _ => {
+                debug_assert!(
+                    false,
+                    "BSWAP only supports W32 and W64; callers must use try_emit_bswap"
+                );
+            }
         }
     }
 

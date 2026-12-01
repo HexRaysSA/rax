@@ -204,7 +204,10 @@ impl X86_64Lowerer {
                     || self.vec_requires_vex(&[dst_reg, src1_reg, src2_reg])
                 {
                     let (map, pp, opcode) = match elem {
+                        VecElementType::I8 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0xFC),
+                        VecElementType::I16 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0xFD),
                         VecElementType::I32 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0xFE),
+                        VecElementType::I64 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0xD4),
                         VecElementType::F32 => (X86VecMap::Map0F, X86SsePrefix::None, 0x58),
                         VecElementType::F64 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0x58),
                         _ => {
@@ -224,7 +227,8 @@ impl X86_64Lowerer {
                         pp,
                         opcode,
                         width,
-                        w: *elem == VecElementType::F64,
+                        w: matches!(kind, VecEncodingKind::Evex)
+                            && matches!(elem, VecElementType::I64 | VecElementType::F64),
                     };
                     self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
                 } else {
@@ -241,12 +245,18 @@ impl X86_64Lowerer {
                             });
                         }
                     };
-                    if dst_reg != src1_reg {
+                    let (lhs, rhs) = if dst_reg == src2_reg && dst_reg != src1_reg {
+                        (src2_reg, src1_reg)
+                    } else {
+                        (src1_reg, src2_reg)
+                    };
+                    if dst_reg != lhs {
+                        let mov_opcode = if prefix.is_none() { 0x28 } else { 0x6F };
                         let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_sse_mov_rr(prefix, 0x6F, dst_reg, src1_reg);
+                        emitter.emit_sse_mov_rr(prefix, mov_opcode, dst_reg, lhs);
                     }
                     let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_sse_mov_rr(prefix, opcode, dst_reg, src2_reg);
+                    emitter.emit_sse_mov_rr(prefix, opcode, dst_reg, rhs);
                 }
             }
 
@@ -272,6 +282,8 @@ impl X86_64Lowerer {
                     });
                 }
 
+                let sub_alias_needs_vex =
+                    dst_reg == src2_reg && dst_reg != src1_reg && op.x86_hint.is_none();
                 if let Some(enc_hint) = self.vec_hint(op.x86_hint) {
                     let enc = self.coerce_vec_encoding(
                         VecEncoding { width, ..enc_hint },
@@ -280,9 +292,13 @@ impl X86_64Lowerer {
                     self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
                 } else if width != VecWidth::V128
                     || self.vec_requires_vex(&[dst_reg, src1_reg, src2_reg])
+                    || sub_alias_needs_vex
                 {
                     let (map, pp, opcode) = match elem {
+                        VecElementType::I8 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0xF8),
+                        VecElementType::I16 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0xF9),
                         VecElementType::I32 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0xFA),
+                        VecElementType::I64 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0xFB),
                         VecElementType::F32 => (X86VecMap::Map0F, X86SsePrefix::None, 0x5C),
                         VecElementType::F64 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0x5C),
                         _ => {
@@ -302,7 +318,8 @@ impl X86_64Lowerer {
                         pp,
                         opcode,
                         width,
-                        w: *elem == VecElementType::F64,
+                        w: matches!(kind, VecEncodingKind::Evex)
+                            && matches!(elem, VecElementType::I64 | VecElementType::F64),
                     };
                     self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
                 } else {
@@ -320,8 +337,9 @@ impl X86_64Lowerer {
                         }
                     };
                     if dst_reg != src1_reg {
+                        let mov_opcode = if prefix.is_none() { 0x28 } else { 0x6F };
                         let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_sse_mov_rr(prefix, 0x6F, dst_reg, src1_reg);
+                        emitter.emit_sse_mov_rr(prefix, mov_opcode, dst_reg, src1_reg);
                     }
                     let mut emitter = X86Emitter::new(&mut self.code);
                     emitter.emit_sse_mov_rr(prefix, opcode, dst_reg, src2_reg);
@@ -373,6 +391,10 @@ impl X86_64Lowerer {
                     });
                 }
 
+                let sub_sat_alias_needs_vex = *subtract
+                    && dst_reg == src2_reg
+                    && dst_reg != src1_reg
+                    && op.x86_hint.is_none();
                 if let Some(enc_hint) = self.vec_hint(op.x86_hint) {
                     let enc = self.coerce_vec_encoding(
                         VecEncoding { width, ..enc_hint },
@@ -381,6 +403,7 @@ impl X86_64Lowerer {
                     self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
                 } else if width != VecWidth::V128
                     || self.vec_requires_vex(&[dst_reg, src1_reg, src2_reg])
+                    || sub_sat_alias_needs_vex
                 {
                     let kind = if self.vec_requires_evex(width, &[dst_reg, src1_reg, src2_reg]) {
                         VecEncodingKind::Evex
@@ -403,12 +426,18 @@ impl X86_64Lowerer {
                 } else {
                     let prefix = self.sse_prefix(op.x86_hint).or(Some(0x66));
                     let opcode = self.sse_opcode(op.x86_hint, opcode);
-                    if dst_reg != src1_reg {
+                    let (lhs, rhs) = if !*subtract && dst_reg == src2_reg && dst_reg != src1_reg {
+                        (src2_reg, src1_reg)
+                    } else {
+                        (src1_reg, src2_reg)
+                    };
+                    if dst_reg != lhs {
+                        let mov_opcode = if prefix.is_none() { 0x28 } else { 0x6F };
                         let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_sse_mov_rr(prefix, 0x6F, dst_reg, src1_reg);
+                        emitter.emit_sse_mov_rr(prefix, mov_opcode, dst_reg, lhs);
                     }
                     let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_sse_mov_rr(prefix, opcode, dst_reg, src2_reg);
+                    emitter.emit_sse_mov_rr(prefix, opcode, dst_reg, rhs);
                 }
             }
 
@@ -452,70 +481,7 @@ impl X86_64Lowerer {
                 elem,
                 lanes,
             } => {
-                let width = self.vec_width_from_lanes(*elem, *lanes).ok_or_else(|| {
-                    LowerError::UnsupportedOp {
-                        op: format!("VMax {:?}x{}", elem, lanes),
-                    }
-                })?;
-                let dst_reg = self.get_dst_reg(*dst)?;
-                let src1_reg = self.get_reg(*src1)?;
-                let src2_reg = self.get_reg(*src2)?;
-                if !dst_reg.is_vec() || !src1_reg.is_vec() || !src2_reg.is_vec() {
-                    return Err(LowerError::InvalidOperand {
-                        op: "VMax".to_string(),
-                        operand: "requires vector registers".to_string(),
-                    });
-                }
-
-                if let Some(enc_hint) = self.vec_hint(op.x86_hint) {
-                    let enc = self.coerce_vec_encoding(
-                        VecEncoding { width, ..enc_hint },
-                        &[dst_reg, src1_reg, src2_reg],
-                    );
-                    self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
-                } else if width != VecWidth::V128
-                    || self.vec_requires_vex(&[dst_reg, src1_reg, src2_reg])
-                {
-                    let (map, pp, opcode) = match elem {
-                        VecElementType::F32 => (X86VecMap::Map0F, X86SsePrefix::None, 0x5F),
-                        VecElementType::F64 => (X86VecMap::Map0F, X86SsePrefix::OpSize, 0x5F),
-                        _ => {
-                            return Err(LowerError::UnsupportedOp {
-                                op: format!("VMax {:?}x{}", elem, lanes),
-                            });
-                        }
-                    };
-                    let kind = if self.vec_requires_evex(width, &[dst_reg, src1_reg, src2_reg]) {
-                        VecEncodingKind::Evex
-                    } else {
-                        VecEncodingKind::Vex
-                    };
-                    let enc = VecEncoding {
-                        kind,
-                        map,
-                        pp,
-                        opcode,
-                        width,
-                        w: *elem == VecElementType::F64,
-                    };
-                    self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
-                } else {
-                    let (prefix, opcode) = match elem {
-                        VecElementType::F32 => (None, 0x5F),
-                        VecElementType::F64 => (Some(0x66), 0x5F),
-                        _ => {
-                            return Err(LowerError::UnsupportedOp {
-                                op: format!("VMax {:?}x{}", elem, lanes),
-                            });
-                        }
-                    };
-                    if dst_reg != src1_reg {
-                        let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_sse_mov_rr(prefix, 0x6F, dst_reg, src1_reg);
-                    }
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_sse_mov_rr(prefix, opcode, dst_reg, src2_reg);
-                }
+                return self.lower_op_vmax(op, *dst, *src1, *src2, *elem, *lanes);
             }
 
             OpKind::VX86MinMax {
@@ -559,6 +525,8 @@ impl X86_64Lowerer {
                     }
                 };
 
+                let minmax_alias_needs_vex =
+                    dst_reg == src2_reg && dst_reg != src1_reg && op.x86_hint.is_none();
                 if let Some(enc_hint) = self.vec_hint(op.x86_hint) {
                     let enc = self.coerce_vec_encoding(
                         VecEncoding {
@@ -571,6 +539,7 @@ impl X86_64Lowerer {
                     self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
                 } else if width != VecWidth::V128
                     || self.vec_requires_vex(&[dst_reg, src1_reg, src2_reg])
+                    || minmax_alias_needs_vex
                 {
                     let kind = if self.vec_requires_evex(width, &[dst_reg, src1_reg, src2_reg]) {
                         VecEncodingKind::Evex
@@ -584,7 +553,8 @@ impl X86_64Lowerer {
                             pp,
                             opcode,
                             width,
-                            w: *elem == VecElementType::F64,
+                            w: matches!(kind, VecEncodingKind::Evex)
+                                && *elem == VecElementType::F64,
                         },
                         dst_reg,
                         src1_reg,
@@ -628,6 +598,8 @@ impl X86_64Lowerer {
                     });
                 }
 
+                let div_alias_needs_vex =
+                    dst_reg == src2_reg && dst_reg != src1_reg && op.x86_hint.is_none();
                 if let Some(enc_hint) = self.vec_hint(op.x86_hint) {
                     let enc = self.coerce_vec_encoding(
                         VecEncoding { width, ..enc_hint },
@@ -636,6 +608,7 @@ impl X86_64Lowerer {
                     self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
                 } else if width != VecWidth::V128
                     || self.vec_requires_vex(&[dst_reg, src1_reg, src2_reg])
+                    || div_alias_needs_vex
                 {
                     let pp = match elem {
                         VecElementType::F32 => X86SsePrefix::None,
@@ -658,7 +631,8 @@ impl X86_64Lowerer {
                             pp,
                             opcode: 0x5E,
                             width,
-                            w: *elem == VecElementType::F64,
+                            w: matches!(kind, VecEncodingKind::Evex)
+                                && *elem == VecElementType::F64,
                         },
                         dst_reg,
                         src1_reg,
@@ -675,8 +649,9 @@ impl X86_64Lowerer {
                         }
                     };
                     if dst_reg != src1_reg {
+                        let mov_opcode = if prefix.is_none() { 0x28 } else { 0x6F };
                         let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_sse_mov_rr(prefix, 0x6F, dst_reg, src1_reg);
+                        emitter.emit_sse_mov_rr(prefix, mov_opcode, dst_reg, src1_reg);
                     }
                     let mut emitter = X86Emitter::new(&mut self.code);
                     emitter.emit_sse_mov_rr(prefix, 0x5E, dst_reg, src2_reg);
@@ -2484,6 +2459,17 @@ impl X86_64Lowerer {
                         &[dst_reg, src1_reg, src2_reg],
                     );
                     self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
+                } else if *elem == VecElementType::I8
+                    && matches!(width, VecWidth::V128 | VecWidth::V256)
+                    && !self.vec_requires_evex(width, &[dst_reg, src1_reg, src2_reg])
+                {
+                    self.emit_vec_mul_i8_avx2(dst_reg, src1_reg, src2_reg, width);
+                } else if *elem == VecElementType::I64
+                    && matches!(width, VecWidth::V128 | VecWidth::V256)
+                    && !self.vec_requires_evex(width, &[dst_reg, src1_reg, src2_reg])
+                    && !(self.host_vector_caps.avx512dq && self.host_vector_caps.avx512vl)
+                {
+                    self.emit_vec_mul_i64_avx2(dst_reg, src1_reg, src2_reg, width);
                 } else if *elem == VecElementType::I64
                     || width != VecWidth::V128
                     || self.vec_requires_vex(&[dst_reg, src1_reg, src2_reg])
@@ -2513,26 +2499,32 @@ impl X86_64Lowerer {
                         pp,
                         opcode,
                         width,
-                        w: matches!(elem, VecElementType::I64 | VecElementType::F64),
+                        w: matches!(kind, VecEncodingKind::Evex)
+                            && matches!(elem, VecElementType::I64 | VecElementType::F64),
                     };
                     self.emit_vec_rrr(enc, dst_reg, src1_reg, src2_reg);
                 } else {
+                    let (lhs, rhs) = if dst_reg == src2_reg && dst_reg != src1_reg {
+                        (src2_reg, src1_reg)
+                    } else {
+                        (src1_reg, src2_reg)
+                    };
                     match elem {
                         VecElementType::I16 => {
-                            if dst_reg != src1_reg {
+                            if dst_reg != lhs {
                                 let mut emitter = X86Emitter::new(&mut self.code);
-                                emitter.emit_sse_mov_rr(Some(0x66), 0x6F, dst_reg, src1_reg);
+                                emitter.emit_sse_mov_rr(Some(0x66), 0x6F, dst_reg, lhs);
                             }
                             let mut emitter = X86Emitter::new(&mut self.code);
-                            emitter.emit_sse_mov_rr(Some(0x66), 0xD5, dst_reg, src2_reg);
+                            emitter.emit_sse_mov_rr(Some(0x66), 0xD5, dst_reg, rhs);
                         }
                         VecElementType::I32 => {
-                            if dst_reg != src1_reg {
+                            if dst_reg != lhs {
                                 let mut emitter = X86Emitter::new(&mut self.code);
-                                emitter.emit_sse_mov_rr(Some(0x66), 0x6F, dst_reg, src1_reg);
+                                emitter.emit_sse_mov_rr(Some(0x66), 0x6F, dst_reg, lhs);
                             }
                             let mut emitter = X86Emitter::new(&mut self.code);
-                            emitter.emit_sse_op38_rr(Some(0x66), 0x40, dst_reg, src2_reg);
+                            emitter.emit_sse_op38_rr(Some(0x66), 0x40, dst_reg, rhs);
                         }
                         VecElementType::F32 | VecElementType::F64 => {
                             let prefix = if matches!(elem, VecElementType::F64) {
@@ -2540,12 +2532,13 @@ impl X86_64Lowerer {
                             } else {
                                 None
                             };
-                            if dst_reg != src1_reg {
+                            if dst_reg != lhs {
+                                let mov_opcode = if prefix.is_none() { 0x28 } else { 0x6F };
                                 let mut emitter = X86Emitter::new(&mut self.code);
-                                emitter.emit_sse_mov_rr(prefix, 0x6F, dst_reg, src1_reg);
+                                emitter.emit_sse_mov_rr(prefix, mov_opcode, dst_reg, lhs);
                             }
                             let mut emitter = X86Emitter::new(&mut self.code);
-                            emitter.emit_sse_mov_rr(prefix, 0x59, dst_reg, src2_reg);
+                            emitter.emit_sse_mov_rr(prefix, 0x59, dst_reg, rhs);
                         }
                         _ => {
                             return Err(LowerError::UnsupportedOp {
