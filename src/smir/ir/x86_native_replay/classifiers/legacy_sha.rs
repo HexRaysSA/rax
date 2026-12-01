@@ -1,6 +1,7 @@
 //! Exact register-only legacy SHA-NI replay classification and semantic graph
 //! validation.
 
+use super::super::X86LegacyShaMemoryEncoding;
 use super::X86InstructionBytes;
 use crate::smir::ir::ops::{OpKind, SmirOp, X86Sha32Op};
 use crate::smir::ir::types::{ArchReg, SignExtend, VReg, VecElementType, X86Reg};
@@ -174,6 +175,116 @@ impl X86InstructionBytes {
             source,
             op,
             immediate,
+        })
+    }
+
+    /// Decode an exact legacy SHA-NI memory-source instruction and rewrite it
+    /// to an exact register-only SHA-NI instruction consuming a borrowed low
+    /// XMM scratch register (avoiding `destination` and, for `SHA256RNDS2`,
+    /// implicit `XMM0`).
+    pub(crate) fn legacy_memory_sha_encoding(&self) -> Option<X86LegacyShaMemoryEncoding> {
+        let bytes = self.as_slice();
+        let mut cursor = 0usize;
+        while cursor < bytes.len()
+            && matches!(
+                bytes[cursor],
+                0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x67
+            )
+        {
+            cursor += 1;
+        }
+        let rex = bytes
+            .get(cursor)
+            .copied()
+            .filter(|byte| (0x40..=0x4F).contains(byte));
+        cursor += usize::from(rex.is_some());
+        let extension = rex.unwrap_or(0);
+
+        let (map_byte, opcode, modrm_index, has_imm) = match bytes.get(cursor..cursor + 3)? {
+            [0x0F, 0x38, op @ 0xC8..=0xCD] => (0x38u8, *op, cursor + 3, false),
+            [0x0F, 0x3A, 0xCC] => (0x3Au8, 0xCCu8, cursor + 3, true),
+            _ => return None,
+        };
+        let modrm = *bytes.get(modrm_index)?;
+        let mode = modrm >> 6;
+        if mode == 3 {
+            return None;
+        }
+        let rm = modrm & 7;
+        let mut end = modrm_index + 1;
+        let sib_base = if rm == 4 {
+            let sib = *bytes.get(end)?;
+            end += 1;
+            Some(sib & 7)
+        } else {
+            None
+        };
+        let disp = match mode {
+            0 if rm == 5 || sib_base == Some(5) => 4,
+            0 => 0,
+            1 => 1,
+            2 => 4,
+            _ => return None,
+        };
+        end = end.checked_add(disp)?;
+        let immediate = if has_imm {
+            if end.checked_add(1) != Some(bytes.len()) {
+                return None;
+            }
+            bytes[end]
+        } else {
+            if end != bytes.len() {
+                return None;
+            }
+            0
+        };
+
+        let destination = ((modrm >> 3) & 7) | ((extension & 0x04) << 1);
+        let op = match (map_byte, opcode) {
+            (0x38, 0xC8) => X86Sha32Op::Sha1Nexte,
+            (0x38, 0xC9) => X86Sha32Op::Sha1Msg1,
+            (0x38, 0xCA) => X86Sha32Op::Sha1Msg2,
+            (0x38, 0xCB) => X86Sha32Op::Sha256Rounds2,
+            (0x38, 0xCC) => X86Sha32Op::Sha256Msg1,
+            (0x38, 0xCD) => X86Sha32Op::Sha256Msg2,
+            (0x3A, 0xCC) => X86Sha32Op::Sha1Rounds4,
+            _ => return None,
+        };
+        let scratch = (0..16u8)
+            .find(|c| *c != destination && (op != X86Sha32Op::Sha256Rounds2 || *c != 0))
+            .expect("at most two reserved XMM registers leave at least fourteen scratch choices");
+
+        let mut reg_bytes = [0u8; 6];
+        let mut len = 0usize;
+        let out_rex = ((destination >> 3) << 2) | (scratch >> 3);
+        if out_rex != 0 {
+            reg_bytes[len] = 0x40 | out_rex;
+            len += 1;
+        }
+        reg_bytes[len] = 0x0F;
+        reg_bytes[len + 1] = map_byte;
+        reg_bytes[len + 2] = opcode;
+        reg_bytes[len + 3] = 0xC0 | ((destination & 7) << 3) | (scratch & 7);
+        len += 4;
+        if has_imm {
+            reg_bytes[len] = immediate;
+            len += 1;
+        }
+        let register_instruction = X86InstructionBytes::new(&reg_bytes[..len])?;
+        let verified = register_instruction.legacy_register_sha_replay()?;
+        if verified.destination != destination
+            || verified.source != scratch
+            || verified.op != op
+            || verified.immediate != immediate
+        {
+            return None;
+        }
+        Some(X86LegacyShaMemoryEncoding {
+            destination,
+            scratch,
+            op,
+            immediate,
+            register_instruction,
         })
     }
 }

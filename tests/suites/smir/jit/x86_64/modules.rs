@@ -68,6 +68,8 @@ mod legacy_scalar_extract;
 mod legacy_scalar_fp_convert;
 #[path = "legacy_scalar_insert.rs"]
 mod legacy_scalar_insert;
+#[path = "legacy_sse_mem_vectors.rs"]
+mod legacy_sse_mem_vectors;
 #[path = "legacy_widening_dword_multiply.rs"]
 mod legacy_widening_dword_multiply;
 #[path = "mmx_xmm_transfer.rs"]

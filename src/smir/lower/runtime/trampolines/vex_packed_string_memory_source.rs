@@ -55,9 +55,10 @@ pub(crate) fn x86_jit_vex_packed_string_memory_sequence(
         return None;
     }
 
-    let encoding = instruction_bytes
-        .get(&(block.id, load.guest_pc))?
-        .vex_packed_string_memory_encoding()?;
+    let bytes = instruction_bytes.get(&(block.id, load.guest_pc))?;
+    let encoding = bytes
+        .vex_packed_string_memory_encoding()
+        .or_else(|| bytes.legacy_packed_string_memory_encoding())?;
     let loaded = match &load.kind {
         OpKind::VLoad {
             dst,
@@ -115,7 +116,7 @@ pub(crate) fn x86_jit_vex_packed_string_memory_sequence(
         || *length_width != encoding.length_width
         || *kind != encoding.kind
         || *imm != encoding.immediate
-        || *zero_upper != encoding.kind.returns_mask()
+        || *zero_upper != (!encoding.is_legacy_sse && encoding.kind.returns_mask())
     {
         return None;
     }

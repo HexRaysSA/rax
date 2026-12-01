@@ -58,6 +58,8 @@ mod clts;
 pub(crate) use cache_maintenance::x86_cache_maintenance_shape_valid;
 mod legacy_high_byte_replay;
 #[cfg(feature = "smir-jit")]
+mod legacy_sha_memory_source;
+#[cfg(feature = "smir-jit")]
 mod narrow_vector_leaf;
 mod native_replay;
 pub use clts::*;

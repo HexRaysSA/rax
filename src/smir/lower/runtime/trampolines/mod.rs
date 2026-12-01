@@ -119,6 +119,8 @@ mod jit_mul;
 pub use jit_mul::*;
 mod jit_shift;
 pub use jit_shift::*;
+mod legacy_sha_memory_source;
+pub(crate) use legacy_sha_memory_source::*;
 mod maskmov;
 pub use maskmov::*;
 mod mem_state_compare;

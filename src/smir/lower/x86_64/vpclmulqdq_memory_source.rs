@@ -48,9 +48,16 @@ impl X86_64Lowerer {
                     .to_string(),
             });
         }
-        let address = match &block.ops[index].kind {
+        let load_index = if sequence.encoding.is_legacy_sse {
+            // Legacy SSE PCLMULQDQ enforces 16-byte alignment before memory read.
+            self.lower_op(&block.ops[index])?;
+            index + 1
+        } else {
+            index
+        };
+        let address = match &block.ops[load_index].kind {
             OpKind::VLoad { addr, .. } => addr,
-            _ => unreachable!("validated VPCLMULQDQ sequence starts with VLoad"),
+            _ => unreachable!("validated VPCLMULQDQ sequence has VLoad at load_index"),
         };
         self.emit_jit_vector_mem_helper(
             block.ops[index].guest_pc,
@@ -72,7 +79,7 @@ impl X86_64Lowerer {
         self.emit_jit_vector_scratch_restore(sequence.encoding.scratch);
         self.code.emit_u8(0x58); // pop guest RAX
 
-        if self.avx_ymm16_vector_state {
+        if !sequence.encoding.is_legacy_sse && self.avx_ymm16_vector_state {
             self.emit_avx_ymm16_state_backed_upper_clear(sequence.encoding.destination);
         }
         Ok(Some(sequence.consumed))

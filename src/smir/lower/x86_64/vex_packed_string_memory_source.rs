@@ -64,7 +64,7 @@ impl X86_64Lowerer {
         self.emit_jit_vector_scratch_restore(encoding.scratch);
         self.code.emit_u8(0x58); // pop guest RAX
 
-        if encoding.kind.returns_mask() && self.avx_ymm16_vector_state {
+        if !encoding.is_legacy_sse && encoding.kind.returns_mask() && self.avx_ymm16_vector_state {
             self.emit_avx_ymm16_state_backed_upper_clear(0);
         }
         Ok(Some(sequence.consumed))

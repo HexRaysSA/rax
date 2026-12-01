@@ -114,6 +114,7 @@ impl X86_64Lowerer {
         try_replay!(try_lower_jit_vex_fma4_memory_source);
         try_replay!(try_lower_jit_vex_vpermil2_memory_source);
         try_replay!(try_lower_jit_vex_sm3_sm4_memory_source);
+        try_replay!(try_lower_jit_legacy_sha_memory_source);
         try_replay!(try_lower_jit_vex_packed_string_memory_source);
         try_replay!(try_lower_jit_vex_masked_memory);
         try_replay!(try_lower_jit_vpclmulqdq_memory_source);

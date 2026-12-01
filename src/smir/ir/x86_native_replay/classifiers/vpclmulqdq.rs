@@ -211,10 +211,88 @@ impl X86InstructionBytes {
             scratch,
             immediate,
             register_instruction,
+            is_legacy_sse: false,
             needs_pclmulqdq: vex && width == VecWidth::V128,
             needs_vpclmulqdq: !vex || width == VecWidth::V256,
             needs_avx512vl: !vex && width != VecWidth::V512,
             supports_avx_ymm16: vex,
+        })
+    }
+
+    /// Validate one legacy SSE `PCLMULQDQ xmm, m128, imm8` (`66 [REX] 0F 3A 44`)
+    /// memory encoding and rewrite it to a register-only `PCLMULQDQ` using a
+    /// borrowed low XMM scratch register distinct from `destination`.
+    pub(crate) fn legacy_pclmulqdq_memory_encoding(&self) -> Option<X86VpclmulqdqMemoryEncoding> {
+        let bytes = self.as_slice();
+        let mut cursor = 0usize;
+        let mut saw_66 = false;
+        while cursor < bytes.len() {
+            match bytes[cursor] {
+                0x66 => {
+                    saw_66 = true;
+                    cursor += 1;
+                }
+                0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x67 => {
+                    cursor += 1;
+                }
+                _ => break,
+            }
+        }
+        if !saw_66 {
+            return None;
+        }
+        let rex = bytes
+            .get(cursor)
+            .copied()
+            .filter(|byte| (0x40..=0x4F).contains(byte));
+        cursor += usize::from(rex.is_some());
+        if bytes.get(cursor..cursor + 3) != Some(&[0x0F, 0x3A, 0x44]) {
+            return None;
+        }
+        let modrm_index = cursor + 3;
+        let modrm = *bytes.get(modrm_index)?;
+        if modrm >> 6 == 3 {
+            return None;
+        }
+        let operand_end = memory_operand_end(bytes, modrm_index)?;
+        if operand_end.checked_add(1) != Some(bytes.len()) {
+            return None;
+        }
+        let immediate = bytes[operand_end];
+        let extension = rex.unwrap_or(0);
+        let destination = ((modrm >> 3) & 7) | ((extension & 0x04) << 1);
+        let scratch = (0..16u8)
+            .find(|candidate| *candidate != destination)
+            .expect("one destination leaves fifteen scratch XMM choices");
+
+        let mut reg_bytes = [0u8; 7];
+        let mut len = 0usize;
+        reg_bytes[len] = 0x66;
+        len += 1;
+        let out_rex = ((destination >> 3) << 2) | (scratch >> 3);
+        if out_rex != 0 {
+            reg_bytes[len] = 0x40 | out_rex;
+            len += 1;
+        }
+        reg_bytes[len] = 0x0F;
+        reg_bytes[len + 1] = 0x3A;
+        reg_bytes[len + 2] = 0x44;
+        reg_bytes[len + 3] = 0xC0 | ((destination & 7) << 3) | (scratch & 7);
+        reg_bytes[len + 4] = immediate;
+        len += 5;
+        let register_instruction = X86InstructionBytes::new(&reg_bytes[..len])?;
+        Some(X86VpclmulqdqMemoryEncoding {
+            width: VecWidth::V128,
+            destination,
+            source1: destination,
+            scratch,
+            immediate,
+            register_instruction,
+            is_legacy_sse: true,
+            needs_pclmulqdq: true,
+            needs_vpclmulqdq: false,
+            needs_avx512vl: false,
+            supports_avx_ymm16: true,
         })
     }
 }

@@ -1080,6 +1080,18 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
                 requirements.needs_sm3 |= sequence.encoding.kind.needs_sm3();
                 requirements.needs_sm4 |= sequence.encoding.kind.needs_sm4();
                 index += sequence.consumed;
+            } else if let Some(sequence) = super::x86_jit_legacy_sha_memory_sequence(
+                block,
+                index,
+                true,
+                &func.x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                requirements.any = true;
+                requirements.needs_sha = true;
+                index += sequence.consumed;
+                continue;
             } else if let Some(sequence) = super::x86_jit_vex_packed_string_memory_sequence(
                 block,
                 index,
@@ -1089,8 +1101,12 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
                 &virtual_uses,
             ) {
                 requirements.any = true;
-                requirements.needs_avx = true;
                 index += sequence.consumed;
+                if sequence.encoding.is_legacy_sse {
+                    requirements.needs_sse42 = true;
+                    continue;
+                }
+                requirements.needs_avx = true;
             } else if let Some(sequence) = super::x86_jit_vex_masked_memory_sequence(
                 block,
                 index,
@@ -1113,13 +1129,17 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
                 &virtual_uses,
             ) {
                 requirements.any = true;
+                index += sequence.consumed;
+                if sequence.encoding.is_legacy_sse {
+                    requirements.needs_pclmulqdq = true;
+                    continue;
+                }
                 requirements.needs_avx = true;
                 requirements.needs_avx512bw |= !sequence.encoding.supports_avx_ymm16;
                 requirements.needs_avx512vl |= sequence.encoding.needs_avx512vl;
                 requirements.needs_pclmulqdq |= sequence.encoding.needs_pclmulqdq;
                 requirements.needs_vpclmulqdq |= sequence.encoding.needs_vpclmulqdq;
                 all_spans_support_avx_ymm16 &= sequence.encoding.supports_avx_ymm16;
-                index += sequence.consumed;
             } else if let Some(sequence) = super::x86_jit_vex_gfni_memory_sequence(
                 block,
                 index,

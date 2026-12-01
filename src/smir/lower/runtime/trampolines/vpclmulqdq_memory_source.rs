@@ -62,9 +62,10 @@ fn local_virtual_counts_match(
             .all(|(reg, count)| virtual_uses.get(reg) == Some(count))
 }
 
-/// Validate the complete 9-, 14-, or 24-op decomposition emitted for one
-/// unmasked VEX/EVEX VPCLMULQDQ memory source. Exact instruction provenance
-/// binds widths, architectural operands, immediate selectors, and the native
+/// Validate one complete legacy SSE `PCLMULQDQ` (14 ops with 16-byte alignment
+/// guard and legacy lane merge) or unmasked VEX/EVEX `VPCLMULQDQ` (9, 14, or
+/// 24 ops) memory-source decomposition. Exact instruction provenance binds
+/// widths, architectural operands, immediate selectors, and the native
 /// register-source rewrite. Every temporary defined inside the sequence must
 /// have exactly the definitions and uses visible inside it.
 ///
@@ -83,7 +84,204 @@ pub(crate) fn x86_jit_vpclmulqdq_memory_sequence(
     if !allow_mem {
         return None;
     }
-    let load = block.ops.get(index)?;
+    let first = block.ops.get(index)?;
+    let guest_pc = first.guest_pc;
+    let provenance = instruction_bytes.get(&(block.id, guest_pc))?;
+
+    if let Some(encoding) = provenance.legacy_pclmulqdq_memory_encoding() {
+        const LEGACY_CONSUMED: usize = 14;
+        if index
+            .checked_sub(1)
+            .and_then(|prev| block.ops.get(prev))
+            .is_some_and(|op| op.guest_pc == guest_pc)
+        {
+            return None;
+        }
+        let sequence = block.ops.get(index..index.checked_add(LEGACY_CONSUMED)?)?;
+        if sequence.iter().any(|op| op.guest_pc != guest_pc)
+            || block
+                .ops
+                .get(index + LEGACY_CONSUMED)
+                .is_some_and(|op| op.guest_pc == guest_pc)
+        {
+            return None;
+        }
+        let align_op = &sequence[0];
+        let load_op = &sequence[1];
+        if align_op.x86_hint.is_some()
+            || !matches!(
+                load_op.x86_hint,
+                None | Some(X86OpHint::VecAlign(
+                    X86VecAlign::Aligned | X86VecAlign::Unaligned
+                ))
+            )
+            || sequence[2..].iter().any(|op| op.x86_hint.is_some())
+        {
+            return None;
+        }
+        let OpKind::X86CheckAlignment {
+            addr: align_addr,
+            alignment: 16,
+        } = &align_op.kind
+        else {
+            return None;
+        };
+        let OpKind::VLoad {
+            dst: loaded,
+            addr: load_addr,
+            width: VecWidth::V128,
+        } = &load_op.kind
+        else {
+            return None;
+        };
+        if load_addr != align_addr || !x86_jit_mem_address_shape_valid(load_addr) {
+            return None;
+        }
+        let destination = VReg::Arch(ArchReg::X86(X86Reg::Xmm(encoding.destination)));
+        let mut seen = HashSet::new();
+        let loaded = unique_virtual(*loaded, &mut seen)?;
+
+        let OpKind::VExtractLane {
+            dst: lhs,
+            vec: lhs_vec,
+            lane: lhs_lane,
+            elem: VecElementType::I64,
+            sign: SignExtend::Zero,
+        } = sequence[2].kind
+        else {
+            return None;
+        };
+        let lhs = unique_virtual(lhs, &mut seen)?;
+        if lhs_vec != destination || lhs_lane != (encoding.immediate & 1) {
+            return None;
+        }
+        let OpKind::VExtractLane {
+            dst: rhs,
+            vec: rhs_vec,
+            lane: rhs_lane,
+            elem: VecElementType::I64,
+            sign: SignExtend::Zero,
+        } = sequence[3].kind
+        else {
+            return None;
+        };
+        let rhs = unique_virtual(rhs, &mut seen)?;
+        if rhs_vec != loaded || rhs_lane != ((encoding.immediate >> 4) & 1) {
+            return None;
+        }
+        let OpKind::ClMul {
+            dst: low,
+            dst_hi: Some(high),
+            src1: SrcOperand::Reg(product_lhs),
+            src2: SrcOperand::Reg(product_rhs),
+            elem_bits: 64,
+            lanes: 1,
+            acc: false,
+        } = sequence[4].kind
+        else {
+            return None;
+        };
+        let low = unique_virtual(low, &mut seen)?;
+        let high = unique_virtual(high, &mut seen)?;
+        if product_lhs != lhs || product_rhs != rhs {
+            return None;
+        }
+        let OpKind::Mov {
+            dst: zero,
+            src: SrcOperand::Imm(0),
+            width: OpWidth::W64,
+        } = sequence[5].kind
+        else {
+            return None;
+        };
+        let zero = unique_virtual(zero, &mut seen)?;
+        let OpKind::VBroadcast {
+            dst: output,
+            scalar,
+            elem: VecElementType::I64,
+            lanes: 2,
+        } = sequence[6].kind
+        else {
+            return None;
+        };
+        let output = unique_virtual(output, &mut seen)?;
+        if scalar != zero {
+            return None;
+        }
+        for (offset, product) in [(0u8, low), (1, high)] {
+            let OpKind::VInsertLane {
+                dst,
+                vec,
+                scalar,
+                lane,
+                elem: VecElementType::I64,
+            } = sequence[7 + usize::from(offset)].kind
+            else {
+                return None;
+            };
+            if dst != output || vec != output || scalar != product || lane != offset {
+                return None;
+            }
+        }
+        let OpKind::VMov {
+            dst: raw,
+            src,
+            width: VecWidth::V128,
+        } = sequence[9].kind
+        else {
+            return None;
+        };
+        let raw = unique_virtual(raw, &mut seen)?;
+        if src != output {
+            return None;
+        }
+        let mut merged = [VReg::Imm(0); 2];
+        for lane in 0..2u8 {
+            let OpKind::VExtractLane {
+                dst,
+                vec,
+                lane: actual_lane,
+                elem: VecElementType::I64,
+                sign: SignExtend::Zero,
+            } = sequence[10 + usize::from(lane)].kind
+            else {
+                return None;
+            };
+            if vec != raw || actual_lane != lane {
+                return None;
+            }
+            merged[usize::from(lane)] = unique_virtual(dst, &mut seen)?;
+        }
+        for lane in 0..2u8 {
+            let OpKind::VInsertLane {
+                dst,
+                vec,
+                scalar,
+                lane: actual_lane,
+                elem: VecElementType::I64,
+            } = sequence[12 + usize::from(lane)].kind
+            else {
+                return None;
+            };
+            if dst != destination
+                || vec != destination
+                || scalar != merged[usize::from(lane)]
+                || actual_lane != lane
+            {
+                return None;
+            }
+        }
+        if !local_virtual_counts_match(sequence, virtual_definitions, virtual_uses) {
+            return None;
+        }
+        return Some(X86JitVpclmulqdqMemorySequence {
+            consumed: LEGACY_CONSUMED,
+            memory_size: 16,
+            encoding,
+        });
+    }
+
+    let load = first;
     let (loaded, width) = match &load.kind {
         OpKind::VLoad { dst, addr, width }
             if load.x86_hint == Some(X86OpHint::VecAlign(X86VecAlign::Unaligned))
@@ -95,9 +293,7 @@ pub(crate) fn x86_jit_vpclmulqdq_memory_sequence(
         }
         _ => return None,
     };
-    let encoding = instruction_bytes
-        .get(&(block.id, load.guest_pc))?
-        .vpclmulqdq_memory_encoding()?;
+    let encoding = provenance.vpclmulqdq_memory_encoding()?;
     if encoding.width != width {
         return None;
     }

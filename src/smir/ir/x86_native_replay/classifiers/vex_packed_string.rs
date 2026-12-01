@@ -4,8 +4,8 @@ use super::X86InstructionBytes;
 use crate::smir::ir::ops::{OpKind, SmirOp, X86PackedStringKind};
 use crate::smir::ir::types::{ArchReg, OpWidth, VReg, X86Reg};
 
-/// One complete VEX packed-string memory encoding rewritten to consume a
-/// helper-loaded value from a nonarchitectural low XMM register.
+/// One complete legacy SSE4.2 or VEX packed-string memory encoding rewritten to
+/// consume a helper-loaded value from a nonarchitectural low XMM register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct X86VexPackedStringMemoryEncoding {
     pub(crate) kind: X86PackedStringKind,
@@ -14,6 +14,7 @@ pub(crate) struct X86VexPackedStringMemoryEncoding {
     pub(crate) immediate: u8,
     pub(crate) length_width: OpWidth,
     pub(crate) memory_size: u32,
+    pub(crate) is_legacy_sse: bool,
     pub(crate) register_instruction: X86InstructionBytes,
 }
 
@@ -195,6 +196,121 @@ impl X86InstructionBytes {
             immediate,
             length_width,
             memory_size: 16,
+            is_legacy_sse: false,
+            register_instruction,
+        })
+    }
+
+    /// Validate one complete legacy SSE4.2 `PCMPxSTRx xmm, m128, imm8`
+    /// (`66 [REX] 0F 3A 60..63 /r ib`) memory encoding and rewrite only its
+    /// ModR/M r/m operand to a borrowed non-zero low XMM register.
+    pub(crate) fn legacy_packed_string_memory_encoding(
+        &self,
+    ) -> Option<X86VexPackedStringMemoryEncoding> {
+        let bytes = self.as_slice();
+        let mut cursor = 0usize;
+        let mut saw_66 = false;
+        while cursor < bytes.len() {
+            match bytes[cursor] {
+                0x66 => {
+                    saw_66 = true;
+                    cursor += 1;
+                }
+                0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x67 => {
+                    cursor += 1;
+                }
+                _ => break,
+            }
+        }
+        if !saw_66 {
+            return None;
+        }
+        let rex = bytes
+            .get(cursor)
+            .copied()
+            .filter(|byte| (0x40..=0x4F).contains(byte));
+        cursor += usize::from(rex.is_some());
+        let [0x0F, 0x3A, opcode @ 0x60..=0x63] = bytes.get(cursor..cursor + 3)? else {
+            return None;
+        };
+        let modrm_index = cursor + 3;
+        let modrm = *bytes.get(modrm_index)?;
+        let mode = modrm >> 6;
+        if mode == 3 {
+            return None;
+        }
+        let rm = modrm & 7;
+        let mut end = modrm_index + 1;
+        let sib_base = if rm == 4 {
+            let sib = *bytes.get(end)?;
+            end += 1;
+            Some(sib & 7)
+        } else {
+            None
+        };
+        let disp = match mode {
+            0 if rm == 5 || sib_base == Some(5) => 4,
+            0 => 0,
+            1 => 1,
+            2 => 4,
+            _ => return None,
+        };
+        end = end.checked_add(disp)?;
+        if end.checked_add(1) != Some(bytes.len()) {
+            return None;
+        }
+        let immediate = bytes[end];
+        let extension = rex.unwrap_or(0);
+        let source1 = ((modrm >> 3) & 7) | ((extension & 0x04) << 1);
+        let kind = match opcode {
+            0x60 => X86PackedStringKind::ExplicitMask,
+            0x61 => X86PackedStringKind::ExplicitIndex,
+            0x62 => X86PackedStringKind::ImplicitMask,
+            0x63 => X86PackedStringKind::ImplicitIndex,
+            _ => unreachable!(),
+        };
+        let length_width = if kind.is_explicit() && extension & 0x08 != 0 {
+            OpWidth::W64
+        } else {
+            OpWidth::W32
+        };
+        let scratch = (1..16u8)
+            .find(|candidate| *candidate != source1)
+            .expect("one source cannot consume every nonzero low XMM register");
+
+        let mut reg_bytes = [0u8; 7];
+        let mut len = 0usize;
+        reg_bytes[len] = 0x66;
+        len += 1;
+        let out_rex = (extension & 0x08) | ((source1 >> 3) << 2) | (scratch >> 3);
+        if out_rex != 0 {
+            reg_bytes[len] = 0x40 | out_rex;
+            len += 1;
+        }
+        reg_bytes[len] = 0x0F;
+        reg_bytes[len + 1] = 0x3A;
+        reg_bytes[len + 2] = *opcode;
+        reg_bytes[len + 3] = 0xC0 | ((source1 & 7) << 3) | (scratch & 7);
+        reg_bytes[len + 4] = immediate;
+        len += 5;
+        let register_instruction = X86InstructionBytes::new(&reg_bytes[..len])?;
+        let verified = register_instruction.legacy_register_packed_string_encoding()?;
+        if verified.kind != kind
+            || verified.source1 != source1
+            || verified.source2 != scratch
+            || verified.immediate != immediate
+            || verified.length_width != length_width
+        {
+            return None;
+        }
+        Some(X86VexPackedStringMemoryEncoding {
+            kind,
+            source1,
+            scratch,
+            immediate,
+            length_width,
+            memory_size: 16,
+            is_legacy_sse: true,
             register_instruction,
         })
     }

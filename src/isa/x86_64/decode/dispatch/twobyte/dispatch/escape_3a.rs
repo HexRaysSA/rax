@@ -779,6 +779,10 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
+                    if addr & 0xF != 0 {
+                        self.inject_exception(13, Some(0))?;
+                        return Ok(None);
+                    }
                     (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
