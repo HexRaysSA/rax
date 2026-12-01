@@ -11,5 +11,7 @@ mod memory;
 mod misc;
 mod shifts;
 mod vector;
+mod vector_ext;
+mod x86_vec_direct;
 mod x87;
 pub(crate) use x87::x86_x87_state_shape_valid;

@@ -205,7 +205,7 @@ fn admission_fails_closed_for_semantic_metadata_memory_and_extra_op_mismatches()
 
     let memory = function(&[0x66, 0x0F, 0x3A, 0x60, 0x00, 0xA5], OptLevel::O2, false);
     assert!(!is_native_clobber_safe(&memory));
-    assert!(!is_native_clobber_safe_excluding(
+    assert!(is_native_clobber_safe_excluding(
         &memory,
         &std::collections::HashMap::new(),
         true,

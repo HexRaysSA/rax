@@ -1786,7 +1786,7 @@ fn x86_mov_mask_gate_validates_shapes_encodings_wig_and_features() {
         assert!(is_native_clobber_safe(&function), "{smir_op:?}");
     }
 
-    for malformed in [
+    for state_gpr in [
         mov_mask(
             x86(X86Reg::Rsp),
             xmm(1),
@@ -1801,6 +1801,12 @@ fn x86_mov_mask_gate_validates_shapes_encodings_wig_and_features() {
             4,
             OpWidth::W32,
         ),
+    ] {
+        assert!(x86_mov_mask_shape_valid(&state_gpr), "{state_gpr:?}");
+        assert!(is_x86_native_vector_op(&state_gpr), "{state_gpr:?}");
+    }
+
+    for malformed in [
         mov_mask(
             VReg::Virtual(VirtualId(63)),
             xmm(1),

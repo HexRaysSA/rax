@@ -90,9 +90,15 @@ fn x86_movd_q_gate_validates_direction_width_upper_state_and_encoding() {
         assert!(is_native_clobber_safe(&function), "{smir_op:?}");
     }
 
-    for malformed in [
+    for state_gpr in [
         movd_q(xmm(1), gpr(X86Reg::Rsp), OpWidth::W32, false),
         movd_q(gpr(X86Reg::Rbp), xmm(1), OpWidth::W64, false),
+    ] {
+        assert!(x86_movd_q_shape_valid(&state_gpr), "{state_gpr:?}");
+        assert!(is_x86_native_vector_op(&state_gpr), "{state_gpr:?}");
+    }
+
+    for malformed in [
         movd_q(VReg::Virtual(VirtualId(63)), xmm(1), OpWidth::W32, false),
         movd_q(xmm(1), x86(X86Reg::Ymm(2)), OpWidth::W32, true),
         movd_q(gpr(X86Reg::Rax), xmm(1), OpWidth::W32, true),

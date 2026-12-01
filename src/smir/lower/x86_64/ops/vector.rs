@@ -8,7 +8,7 @@ use crate::smir::lower::x86_64::{VecEncoding, VecEncodingKind, X86_64Lowerer, X8
 
 impl X86_64Lowerer {
     /// Choose a low vector scratch register (`0..=2`) distinct from `a` and `b`.
-    fn pick_vec_scratch(width: VecWidth, a: PhysReg, b: PhysReg) -> PhysReg {
+    pub(super) fn pick_vec_scratch(width: VecWidth, a: PhysReg, b: PhysReg) -> PhysReg {
         let a_idx = a.encoding();
         let b_idx = b.encoding();
         let idx = (0u8..=2)
@@ -24,7 +24,12 @@ impl X86_64Lowerer {
 
     /// Save a low vector register (`idx < 8`) onto the stack without touching RFLAGS.
     /// Returns the number of stack bytes reserved (16 for SSE, 32 for VEX, 64 for EVEX).
-    fn emit_vec_scratch_push(&mut self, reg: PhysReg, use_evex: bool, use_vex: bool) -> i8 {
+    pub(super) fn emit_vec_scratch_push(
+        &mut self,
+        reg: PhysReg,
+        use_evex: bool,
+        use_vex: bool,
+    ) -> i8 {
         let idx = reg.encoding();
         debug_assert!(idx < 8);
         let modrm = (idx << 3) | 0x04; // mod=00, reg=idx, rm=100 (SIB)
@@ -51,7 +56,7 @@ impl X86_64Lowerer {
     }
 
     /// Restore a previously pushed low vector register (`idx < 8`) without touching RFLAGS.
-    fn emit_vec_scratch_pop(&mut self, reg: PhysReg, bytes: i8) {
+    pub(super) fn emit_vec_scratch_pop(&mut self, reg: PhysReg, bytes: i8) {
         let idx = reg.encoding();
         debug_assert!(idx < 8);
         let modrm = (idx << 3) | 0x04;
@@ -326,11 +331,6 @@ impl X86_64Lowerer {
         lanes: u8,
         unary: VecUnaryOp,
     ) -> Result<(), LowerError> {
-        let width =
-            self.vec_width_from_lanes(elem, lanes)
-                .ok_or_else(|| LowerError::UnsupportedOp {
-                    op: format!("VUnary {:?} {:?}x{} (x86)", unary, elem, lanes),
-                })?;
         let dst_reg = self.get_dst_reg(dst)?;
         let src_reg = self.get_reg(src)?;
         if !dst_reg.is_vec() || !src_reg.is_vec() {
@@ -339,6 +339,24 @@ impl X86_64Lowerer {
                 operand: "requires vector registers".to_string(),
             });
         }
+        if matches!(
+            unary,
+            VecUnaryOp::Not
+                | VecUnaryOp::Cnt
+                | VecUnaryOp::Clz
+                | VecUnaryOp::Cls
+                | VecUnaryOp::Rbit
+                | VecUnaryOp::Rev16
+                | VecUnaryOp::Rev32
+                | VecUnaryOp::Rev64
+        ) {
+            return self.lower_op_vunary_ext(dst_reg, src_reg, elem, lanes, unary);
+        }
+        let width =
+            self.vec_width_from_lanes(elem, lanes)
+                .ok_or_else(|| LowerError::UnsupportedOp {
+                    op: format!("VUnary {:?} {:?}x{} (x86)", unary, elem, lanes),
+                })?;
 
         match unary {
             VecUnaryOp::Abs
@@ -686,6 +704,17 @@ impl X86_64Lowerer {
         elem: VecElementType,
         lanes: u8,
     ) -> Result<(), LowerError> {
+        if elem == VecElementType::I8 || matches!(amount, SrcOperand::Reg(_)) {
+            let dst_reg = self.get_dst_reg(dst)?;
+            let src_reg = self.get_reg(src)?;
+            if !dst_reg.is_vec() || !src_reg.is_vec() {
+                return Err(LowerError::InvalidOperand {
+                    op: "VShift".to_string(),
+                    operand: "requires vector registers".to_string(),
+                });
+            }
+            return self.lower_op_vshift_ext(dst_reg, src_reg, amount, shift, elem, lanes, false);
+        }
         let (opcode, digit, evex_only, evex_w) = match (elem, shift) {
             (VecElementType::I16, ShiftOp::Lsl) => (0x71, 6, false, false),
             (VecElementType::I16, ShiftOp::Lsr) => (0x71, 2, false, false),

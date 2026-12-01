@@ -161,7 +161,8 @@ fn lower_x86_fp_to_int_emits_width_and_rounding_native_opcodes() {
     });
     assert!(matches!(unsigned, LowerError::UnsupportedOp { .. }));
 
-    let sqrt_er = lower_single_op_err(OpKind::X86Sqrt {
+    // Standalone X86Sqrt with EVEX embedded rounding emits `VSQRTSD xmm1, xmm1, xmm1, {rd-sae}`.
+    let sqrt_er = lower_single_op(OpKind::X86Sqrt {
         dst: xmm1,
         src: xmm1,
         elem: VecElementType::F64,
@@ -169,7 +170,12 @@ fn lower_x86_fp_to_int_emits_width_and_rounding_native_opcodes() {
         round: FpRoundMode::RoundDown,
         suppress_exceptions: true,
     });
-    assert!(matches!(sqrt_er, LowerError::UnsupportedOp { .. }));
+    assert!(
+        sqrt_er
+            .windows(6)
+            .any(|w| w == [0x62, 0xF1, 0xF7, 0x38, 0x51, 0xC9]),
+        "missing EVEX VSQRTSD {{rd-sae}}: {sqrt_er:02X?}"
+    );
 }
 #[test]
 fn lower_x86_int_to_fp_emits_source_width_native_opcodes() {

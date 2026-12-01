@@ -595,13 +595,21 @@ fn missing_or_nonregister_provenance_leaves_embedded_control_fail_closed() {
     };
     let function = function(&case.bytes());
 
+    // V512 VFP16Arith with embedded rounding is natively lowered by Avx10Lowerer
+    // without requiring replay provenance, while replay-only classification
+    // rejects missing or memory-form provenance.
     let mut missing = function.clone();
     missing.x86_instruction_bytes.clear();
     for level in LEVELS {
         let missing = optimized(missing.clone(), level);
-        assert!(!is_native_clobber_safe(&missing), "{level:?}");
+        assert!(is_native_clobber_safe(&missing), "{level:?}");
+        assert!(
+            !x86_native_replay_feature_requirements(&missing, &std::collections::HashMap::new())
+                .any,
+            "{level:?}"
+        );
         let mut lowerer = X86_64Lowerer::new();
-        assert!(lowerer.lower_function(&missing).is_err(), "{level:?}");
+        assert!(lowerer.lower_function(&missing).is_ok(), "{level:?}");
     }
 
     let mut memory = case.bytes();
@@ -612,9 +620,14 @@ fn missing_or_nonregister_provenance_leaves_embedded_control_fail_closed() {
         .insert((BlockId(0), PC), X86InstructionBytes::new(&memory).unwrap());
     for level in LEVELS {
         let wrong_shape = optimized(wrong_shape.clone(), level);
-        assert!(!is_native_clobber_safe(&wrong_shape), "{level:?}");
-        let mut lowerer = X86_64Lowerer::new();
-        assert!(lowerer.lower_function(&wrong_shape).is_err(), "{level:?}");
+        assert!(
+            !x86_native_replay_feature_requirements(
+                &wrong_shape,
+                &std::collections::HashMap::new(),
+            )
+            .any,
+            "{level:?}"
+        );
     }
 }
 

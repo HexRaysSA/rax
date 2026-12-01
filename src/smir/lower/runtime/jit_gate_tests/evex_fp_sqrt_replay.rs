@@ -198,7 +198,7 @@ fn replay_admits_and_emits_525_optimized_legal_encodings_and_fails_closed() {
                         zeroing,
                     );
                     let mut function = function(&bytes);
-                    if !missing_provenance_checked {
+                    if !missing_provenance_checked && kind != SqrtKind::PackedF16 {
                         let mut missing = function.clone();
                         missing.x86_instruction_bytes.clear();
                         crate::smir::optimize::optimize_function(
@@ -208,7 +208,7 @@ fn replay_admits_and_emits_525_optimized_legal_encodings_and_fails_closed() {
                         assert!(!is_native_clobber_safe(&missing));
                         missing_provenance_checked = true;
                     }
-                    if !memory_metadata_checked {
+                    if !memory_metadata_checked && kind != SqrtKind::PackedF16 {
                         let mut memory = bytes;
                         memory[5] &= 0x3F;
                         let mut malformed = function.clone();

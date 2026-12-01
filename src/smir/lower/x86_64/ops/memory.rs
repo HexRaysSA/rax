@@ -2407,41 +2407,53 @@ impl X86_64Lowerer {
             }
 
             OpKind::VReduce {
-                elem, lanes, op, ..
+                dst,
+                src,
+                elem,
+                lanes,
+                op,
             } => {
-                // Vector across-lanes reduction (ADDV/SMAXV/…) is emitted only
-                // by the AArch64 lifter; not implemented in the x86 lowerer.
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("VReduce {:?} {:?}x{} (x86)", op, elem, lanes),
-                });
+                return self.lower_op_vreduce(*dst, *src, *elem, *lanes, *op);
             }
 
-            OpKind::VFMinMaxNm { elem, lanes, .. } => {
-                // FP numeric min/max (FMAXNM/FMINNM) is emitted only by the
-                // AArch64 lifter; not implemented in the x86 lowerer.
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("VFMinMaxNm {:?}x{} (x86)", elem, lanes),
-                });
+            OpKind::VFMinMaxNm {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                min,
+            } => {
+                return self.lower_op_vfminmaxnm(*dst, *src1, *src2, *elem, *lanes, *min);
             }
 
             OpKind::VPermute2 {
-                elem, lanes, kind, ..
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                kind,
             } => {
-                // Vector permute (ZIP/UZP/TRN) is emitted only by the AArch64
-                // lifter; not implemented in the x86 lowerer.
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("VPermute2 {:?} {:?}x{} (x86)", kind, elem, lanes),
-                });
+                return self.lower_op_vpermute2(*dst, *src1, *src2, *elem, *lanes, *kind);
             }
 
             OpKind::VTableLookup {
-                num_tables, lanes, ..
+                dst,
+                table,
+                num_tables,
+                index,
+                lanes,
+                is_tbx,
             } => {
-                // Vector table lookup (TBL/TBX) is emitted only by the AArch64
-                // lifter; not implemented in the x86 lowerer.
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("VTableLookup {num_tables}-table x{lanes} (x86)"),
-                });
+                return self.lower_op_vtable_lookup(
+                    *dst,
+                    *table,
+                    *num_tables,
+                    *index,
+                    *lanes,
+                    *is_tbx,
+                );
             }
 
             OpKind::VMul {

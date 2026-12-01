@@ -189,12 +189,14 @@ fn admission_fails_closed_for_missing_mismatched_memory_and_prefixed_provenance(
     let memory = function(&memory_bytes, OptLevel::O2, false);
     assert!(!is_native_clobber_safe(&memory), "memory source");
     assert!(
-        !is_native_clobber_safe_excluding(&memory, &std::collections::HashMap::new(), true,),
+        is_native_clobber_safe_excluding(&memory, &std::collections::HashMap::new(), true,),
         "memory source with helper admission"
     );
+    let memory_req =
+        x86_native_replay_feature_requirements(&memory, &std::collections::HashMap::new());
     assert!(
-        !x86_native_replay_feature_requirements(&memory, &std::collections::HashMap::new()).any,
-        "memory source replay requirements"
+        memory_req.any && memory_req.needs_pclmulqdq,
+        "memory source replay requires PCLMULQDQ: {memory_req:?}"
     );
 }
 

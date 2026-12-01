@@ -20,6 +20,20 @@ impl X86_64Lowerer {
         }
     }
 
+    pub(crate) fn require_any_xmm(
+        op_name: &'static str,
+        reg: PhysReg,
+    ) -> Result<PhysReg, LowerError> {
+        if reg.is_xmm() && reg.encoding() < 32 {
+            Ok(reg)
+        } else {
+            Err(LowerError::InvalidOperand {
+                op: op_name.to_string(),
+                operand: format!("requires XMM0-XMM31 register, got {reg:?}"),
+            })
+        }
+    }
+
     pub(crate) fn require_legacy_xmm(
         op_name: &'static str,
         reg: PhysReg,
@@ -31,6 +45,54 @@ impl X86_64Lowerer {
                 op: op_name.to_string(),
                 operand: format!("requires XMM0-XMM15 register, got {reg:?}"),
             })
+        }
+    }
+
+    fn emit_scalar_evex_rrr(
+        &mut self,
+        is_f64: bool,
+        map: X86VecMap,
+        pp: X86SsePrefix,
+        opcode: u8,
+        dst: PhysReg,
+        src1: PhysReg,
+        src2: PhysReg,
+    ) {
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_evex_prefix_full(
+            map,
+            pp,
+            VecWidth::V128,
+            is_f64,
+            dst.vec_ext(),
+            0,
+            src2.vec_ext(),
+            dst.vec_ext2(),
+            0,
+            src2.vec_ext2(),
+            src1.encoding(),
+            0,
+            false,
+            false,
+        );
+        e.code.emit_u8(opcode);
+        e.emit_modrm_rr(dst, src2);
+    }
+
+    fn emit_scalar_mov(&mut self, prefix: u8, is_f64: bool, dst: PhysReg, src: PhysReg) {
+        if dst == src {
+            return;
+        }
+        if dst.encoding() >= 16 || src.encoding() >= 16 {
+            let pp = if is_f64 {
+                X86SsePrefix::Repne
+            } else {
+                X86SsePrefix::Rep
+            };
+            self.emit_scalar_evex_rrr(is_f64, X86VecMap::Map0F, pp, 0x10, dst, dst, src);
+        } else {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sse_mov_rr(Some(prefix), 0x10, dst, src);
         }
     }
 
@@ -71,10 +133,28 @@ impl X86_64Lowerer {
         opcode: u8,
         commutative: bool,
     ) -> Result<(), LowerError> {
-        let (prefix, _) = Self::fp_precision_prefix(op_name, precision)?;
-        let dst_reg = Self::require_legacy_xmm(op_name, self.get_dst_reg(dst)?)?;
-        let src1_reg = Self::require_legacy_xmm(op_name, self.get_reg(src1)?)?;
-        let src2_reg = Self::require_legacy_xmm(op_name, self.get_reg(src2)?)?;
+        let (prefix, is_f64) = Self::fp_precision_prefix(op_name, precision)?;
+        let dst_reg = Self::require_any_xmm(op_name, self.get_dst_reg(dst)?)?;
+        let src1_reg = Self::require_any_xmm(op_name, self.get_reg(src1)?)?;
+        let src2_reg = Self::require_any_xmm(op_name, self.get_reg(src2)?)?;
+
+        if dst_reg.encoding() >= 16 || src1_reg.encoding() >= 16 || src2_reg.encoding() >= 16 {
+            let pp = if is_f64 {
+                X86SsePrefix::Repne
+            } else {
+                X86SsePrefix::Rep
+            };
+            self.emit_scalar_evex_rrr(
+                is_f64,
+                X86VecMap::Map0F,
+                pp,
+                opcode,
+                dst_reg,
+                src1_reg,
+                src2_reg,
+            );
+            return Ok(());
+        }
 
         let mut e = X86Emitter::new(&mut self.code);
         if dst_reg == src1_reg {
@@ -107,6 +187,106 @@ impl X86_64Lowerer {
             e.emit_sse_mov_rr(Some(prefix), 0x10, dst_reg, src1_reg);
             e.emit_sse_mov_rr(Some(prefix), opcode, dst_reg, src2_reg);
         }
+        Ok(())
+    }
+
+    /// Lower IEEE 754 `minNum`/`maxNum` (`FMin`/`FMax`), matching
+    /// `SmirInterpreter`'s `a.min(b)` / `a.max(b)`:
+    /// - if `src1` is NaN, return `src2`;
+    /// - else if `src2` is NaN, return `src1`;
+    /// - else combine `MIN(a,b)` & `MIN(b,a)` with OR (`-0.0 < +0.0`) or
+    ///   `MAX(a,b)` & `MAX(b,a)` with AND (`+0.0 > -0.0`).
+    fn emit_ieee_scalar_minmax(
+        &mut self,
+        op_name: &'static str,
+        dst: VReg,
+        src1: VReg,
+        src2: VReg,
+        precision: FpPrecision,
+        is_min: bool,
+    ) -> Result<(), LowerError> {
+        let (prefix, is_f64) = Self::fp_precision_prefix(op_name, precision)?;
+        let dst_reg = Self::require_any_xmm(op_name, self.get_dst_reg(dst)?)?;
+        let src1_reg = Self::require_any_xmm(op_name, self.get_reg(src1)?)?;
+        let src2_reg = Self::require_any_xmm(op_name, self.get_reg(src2)?)?;
+
+        // Use two stack-saved low XMM temporaries so any aliasing (and XMM16..31) works cleanly.
+        let t1 = (0u8..=3)
+            .map(PhysReg::Xmm)
+            .find(|&r| r != dst_reg && r != src1_reg && r != src2_reg)
+            .unwrap_or(PhysReg::Xmm(0));
+        let t2 = (0u8..=3)
+            .map(PhysReg::Xmm)
+            .find(|&r| r != t1 && r != dst_reg && r != src1_reg && r != src2_reg)
+            .unwrap_or(PhysReg::Xmm(1));
+        let cmp_prefix = if is_f64 { Some(0x66) } else { None };
+        let minmax_op = if is_min { 0x5D } else { 0x5F };
+        let combine_op = if is_min { 0x56 } else { 0x54 }; // ORPS/ORPD vs ANDPS/ANDPD
+
+        self.code.emit_u8(0x9C); // pushfq
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -32);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, t1, PhysReg::Rsp, 0, DispSize::Auto);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, t2, PhysReg::Rsp, 16, DispSize::Auto);
+        }
+        // Snapshot scalar lanes of src1 -> t1 and src2 -> t2 before touching dst.
+        self.emit_scalar_mov(prefix, is_f64, t1, src1_reg);
+        self.emit_scalar_mov(prefix, is_f64, t2, src2_reg);
+
+        // If src1 (t1) is NaN -> return t2 (matches Rust `a.min(b)`/`a.max(b)`).
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sse_mov_rr(cmp_prefix, 0x2E, t1, t1); // ucomiss/sd t1, t1
+        }
+        let src1_nan = self.emit_jcc_placeholder(X86Cond::P);
+
+        // If src2 (t2) is NaN -> return t1.
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sse_mov_rr(cmp_prefix, 0x2E, t2, t2); // ucomiss/sd t2, t2
+        }
+        let src2_nan = self.emit_jcc_placeholder(X86Cond::P);
+
+        // Neither is NaN: compute both operand orders to handle -0.0 vs +0.0.
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            // Save t1 into [rsp - 16] temporarily? We already have t1=a, t2=b:
+            // Actually `min(a,b)` overwrites t1, so save a to dst first or spill 16B:
+            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
+            e.emit_sse_mov_rm_disp(Some(prefix), 0x11, t1, PhysReg::Rsp, 0, DispSize::Auto);
+            e.emit_sse_mov_rr(Some(prefix), minmax_op, t1, t2); // t1 = minmax(a, b)
+            e.emit_sse_mov_rm_disp(Some(prefix), minmax_op, t2, PhysReg::Rsp, 0, DispSize::Auto); // t2 = minmax(b, a)
+            e.emit_sse_mov_rr(cmp_prefix, combine_op, t1, t2); // t1 = t1 | t2 (min) or t1 & t2 (max)
+            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+        }
+        let done_from_t1 = {
+            let off = self.code.position();
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_jmp_rel32(0);
+            off + 1
+        };
+
+        // src1 is NaN -> result is t2
+        self.patch_rel32_to_current(src1_nan)?;
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sse_mov_rr(Some(prefix), 0x10, t1, t2);
+        }
+
+        // src2 is NaN -> result is already in t1
+        self.patch_rel32_to_current(src2_nan)?;
+        self.patch_rel32_to_current(done_from_t1)?;
+
+        // Write scalar lane of t1 into dst_reg (preserving dst_reg upper lanes).
+        self.emit_scalar_mov(prefix, is_f64, dst_reg, t1);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, t2, PhysReg::Rsp, 16, DispSize::Auto);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, t1, PhysReg::Rsp, 0, DispSize::Auto);
+            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 32);
+        }
+        self.code.emit_u8(0x9D); // popfq
         Ok(())
     }
 
@@ -302,10 +482,22 @@ impl X86_64Lowerer {
         let (prefix, is_f64) = Self::fp_precision_prefix("FpToInt", fp_precision)?;
         let round_imm = Self::sse41_round_imm("FpToInt", round)?;
 
-        if !matches!(int_width, OpWidth::W32 | OpWidth::W64) {
+        if !matches!(
+            int_width,
+            OpWidth::W8 | OpWidth::W16 | OpWidth::W32 | OpWidth::W64
+        ) {
             return Err(LowerError::UnsupportedOp {
                 op: format!("FpToInt int_width {int_width:?}"),
             });
+        }
+
+        // Sub-word W8/W16: convert to W32 (signed or unsigned) then zero-extend
+        // the low 8/16 bits into 64-bit dst, matching `SmirInterpreter`.
+        if matches!(int_width, OpWidth::W8 | OpWidth::W16) {
+            self.lower_fp_to_int_regs(dst_reg, src_reg, fp_precision, OpWidth::W32, signed, round)?;
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_movzx(dst_reg, dst_reg, int_width, OpWidth::W64);
+            return Ok(());
         }
 
         // Helper: apply ROUNDSS/ROUNDSD into a saved scratch XMM when explicit
@@ -485,14 +677,14 @@ impl X86_64Lowerer {
                 src1,
                 src2,
                 precision,
-            } => self.emit_sse_scalar_binop("FMin", *dst, *src1, *src2, *precision, 0x5D, false),
+            } => self.emit_ieee_scalar_minmax("FMin", *dst, *src1, *src2, *precision, true),
 
             OpKind::FMax {
                 dst,
                 src1,
                 src2,
                 precision,
-            } => self.emit_sse_scalar_binop("FMax", *dst, *src1, *src2, *precision, 0x5F, false),
+            } => self.emit_ieee_scalar_minmax("FMax", *dst, *src1, *src2, *precision, false),
 
             OpKind::FFma {
                 dst,
@@ -600,25 +792,115 @@ impl X86_64Lowerer {
             }
 
             OpKind::FConvert { dst, src, from, to } => {
-                let dst_reg = Self::require_legacy_xmm("FConvert", self.get_dst_reg(*dst)?)?;
-                let src_reg = Self::require_legacy_xmm("FConvert", self.get_reg(*src)?)?;
-                let mut e = X86Emitter::new(&mut self.code);
+                let dst_reg = Self::require_any_xmm("FConvert", self.get_dst_reg(*dst)?)?;
+                let src_reg = Self::require_any_xmm("FConvert", self.get_reg(*src)?)?;
+                let needs_evex = dst_reg.encoding() >= 16 || src_reg.encoding() >= 16;
                 match (from, to) {
                     (FpPrecision::F32, FpPrecision::F64) => {
-                        e.emit_sse_mov_rr(Some(0xF3), 0x5A, dst_reg, src_reg);
+                        if needs_evex {
+                            self.emit_scalar_evex_rrr(
+                                false,
+                                X86VecMap::Map0F,
+                                X86SsePrefix::Rep,
+                                0x5A,
+                                dst_reg,
+                                dst_reg,
+                                src_reg,
+                            );
+                        } else {
+                            let mut e = X86Emitter::new(&mut self.code);
+                            e.emit_sse_mov_rr(Some(0xF3), 0x5A, dst_reg, src_reg);
+                        }
                     }
                     (FpPrecision::F64, FpPrecision::F32) => {
+                        if needs_evex {
+                            self.emit_scalar_evex_rrr(
+                                true,
+                                X86VecMap::Map0F,
+                                X86SsePrefix::Repne,
+                                0x5A,
+                                dst_reg,
+                                dst_reg,
+                                src_reg,
+                            );
+                        } else {
+                            let mut e = X86Emitter::new(&mut self.code);
+                            e.emit_sse_mov_rr(Some(0xF2), 0x5A, dst_reg, src_reg);
+                        }
+                    }
+                    (FpPrecision::F16, FpPrecision::F32) if !needs_evex => {
+                        // F16C VCVTPH2PS xmm_dst, xmm_src (`VEX.128.66.0F38.W0 13 /r`)
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_vex_prefix(
+                            X86VecMap::Map0F38,
+                            X86SsePrefix::OpSize,
+                            VecWidth::V128,
+                            false,
+                            dst_reg.vec_ext(),
+                            0,
+                            src_reg.vec_ext(),
+                            0,
+                        );
+                        e.code.emit_u8(0x13);
+                        e.emit_modrm_rr(dst_reg, src_reg);
+                    }
+                    (FpPrecision::F32, FpPrecision::F16) if !needs_evex => {
+                        // F16C VCVTPS2PH xmm_dst, xmm_src, 0x04 (`VEX.128.66.0F3A.W0 1D /r ib`, MR order!)
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_vex_rr_imm(
+                            X86VecMap::Map0F3A,
+                            X86SsePrefix::OpSize,
+                            VecWidth::V128,
+                            false,
+                            0x1D,
+                            src_reg,
+                            dst_reg,
+                            0x04,
+                        );
+                    }
+                    (FpPrecision::F16, FpPrecision::F64) if !needs_evex => {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_vex_prefix(
+                            X86VecMap::Map0F38,
+                            X86SsePrefix::OpSize,
+                            VecWidth::V128,
+                            false,
+                            dst_reg.vec_ext(),
+                            0,
+                            src_reg.vec_ext(),
+                            0,
+                        );
+                        e.code.emit_u8(0x13);
+                        e.emit_modrm_rr(dst_reg, src_reg);
+                        e.emit_sse_mov_rr(Some(0xF3), 0x5A, dst_reg, dst_reg);
+                    }
+                    (FpPrecision::F64, FpPrecision::F16) if !needs_evex => {
+                        let mut e = X86Emitter::new(&mut self.code);
                         e.emit_sse_mov_rr(Some(0xF2), 0x5A, dst_reg, src_reg);
+                        e.emit_vex_rr_imm(
+                            X86VecMap::Map0F3A,
+                            X86SsePrefix::OpSize,
+                            VecWidth::V128,
+                            false,
+                            0x1D,
+                            dst_reg,
+                            dst_reg,
+                            0x04,
+                        );
+                    }
+                    (FpPrecision::F16, FpPrecision::F16) => {
+                        if dst_reg != src_reg && !needs_evex {
+                            let mut e = X86Emitter::new(&mut self.code);
+                            e.emit_sse_mov_rr(Some(0xF3), 0x10, dst_reg, src_reg);
+                        } else if dst_reg != src_reg {
+                            self.emit_scalar_mov(0xF3, false, dst_reg, src_reg);
+                        }
                     }
                     (FpPrecision::F32, FpPrecision::F32) => {
-                        if dst_reg != src_reg {
-                            e.emit_sse_mov_rr(Some(0xF3), 0x10, dst_reg, src_reg);
-                        }
+                        self.emit_scalar_mov(0xF3, false, dst_reg, src_reg);
                     }
                     (FpPrecision::F64, FpPrecision::F64) => {
-                        if dst_reg != src_reg {
-                            e.emit_sse_mov_rr(Some(0xF2), 0x10, dst_reg, src_reg);
-                        }
+                        self.emit_scalar_mov(0xF2, true, dst_reg, src_reg);
                     }
                     _ => {
                         return Err(LowerError::UnsupportedOp {

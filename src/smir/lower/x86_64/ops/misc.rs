@@ -144,8 +144,10 @@ impl X86_64Lowerer {
                 emitter.emit_ud2();
             }
 
-            // Generic scalar/bitfield/atomic/pair lowering (Track D)
+            // Generic scalar/bitfield/atomic/pair and direct vector lowering (Track D)
             _ if self.try_lower_generic_ext(op)? => {}
+            _ if self.try_lower_vector_ext(op)? => {}
+            _ if self.try_lower_x86_vec_direct(op)? => {}
 
             // Unimplemented ops
             _ => {

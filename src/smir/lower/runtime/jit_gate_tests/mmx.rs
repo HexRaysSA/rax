@@ -991,8 +991,24 @@ fn x86_mmx_movemask_gate_accepts_only_exact_safe_gpr_form() {
         &std::collections::HashMap::new()
     ));
 
+    let state_rbp_movemask = crate::smir::ir::ops::SmirOp::with_hint(
+        crate::smir::ir::types::OpId(0),
+        0xA400,
+        OpKind::X86MovMask {
+            dst: VReg::Arch(ArchReg::X86(X86Reg::Rbp)),
+            src: mm(1),
+            elem: VecElementType::I8,
+            lanes: 8,
+            dst_width: OpWidth::W64,
+        },
+        X86OpHint::SseOp {
+            prefix: X86SsePrefix::None,
+            opcode: 0xD7,
+        },
+    );
+    assert!(is_x86_native_mmx_op(&state_rbp_movemask));
+
     for (dst, lanes, prefix) in [
-        (VReg::Arch(ArchReg::X86(X86Reg::Rbp)), 8, X86SsePrefix::None),
         (VReg::Arch(ArchReg::X86(X86Reg::R8)), 16, X86SsePrefix::None),
         (
             VReg::Arch(ArchReg::X86(X86Reg::R8)),
@@ -1266,21 +1282,23 @@ fn x86_mmx_movd_q_gate_accepts_exact_bidirectional_register_transfers() {
         ));
     }
 
+    let state_rsp_movdq = crate::smir::ir::ops::SmirOp::with_hint(
+        crate::smir::ir::types::OpId(0),
+        0xA500,
+        OpKind::X86MovdQ {
+            dst: mm(1),
+            src: gpr(X86Reg::Rsp),
+            width: OpWidth::W64,
+            zero_upper: false,
+        },
+        X86OpHint::SseOp {
+            prefix: X86SsePrefix::None,
+            opcode: 0x6E,
+        },
+    );
+    assert!(is_x86_native_mmx_op(&state_rsp_movdq));
+
     for malformed in [
-        crate::smir::ir::ops::SmirOp::with_hint(
-            crate::smir::ir::types::OpId(0),
-            0xA500,
-            OpKind::X86MovdQ {
-                dst: mm(1),
-                src: gpr(X86Reg::Rsp),
-                width: OpWidth::W64,
-                zero_upper: false,
-            },
-            X86OpHint::SseOp {
-                prefix: X86SsePrefix::None,
-                opcode: 0x6E,
-            },
-        ),
         crate::smir::ir::ops::SmirOp::with_hint(
             crate::smir::ir::types::OpId(1),
             0xA500,
