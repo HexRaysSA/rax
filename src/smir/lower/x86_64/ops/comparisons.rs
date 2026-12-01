@@ -683,7 +683,7 @@ impl X86_64Lowerer {
                     *mask_zeroing,
                     *suppress_exceptions,
                     *imm,
-                );
+                )?;
             }
 
             OpKind::X86FixupImm {
@@ -772,7 +772,7 @@ impl X86_64Lowerer {
                     *mask_zeroing,
                     *suppress_exceptions,
                     *imm,
-                );
+                )?;
             }
 
             OpKind::X86Exp2 {
@@ -1261,7 +1261,7 @@ impl X86_64Lowerer {
                     *mask_zeroing,
                     *round,
                     *suppress_exceptions,
-                );
+                )?;
             }
 
             OpKind::X86FP16Complex {
@@ -1363,7 +1363,7 @@ impl X86_64Lowerer {
                     *mask_zeroing,
                     *round,
                     embedded_rounding,
-                );
+                )?;
             }
 
             OpKind::X86FpToInt {

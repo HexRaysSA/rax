@@ -15,15 +15,17 @@ pub(super) fn operation_is_clobber_safe(
     if crate::smir::lower::x86_64::x86_scalar_alu_immediate_candidate(op) {
         return crate::smir::lower::x86_64::x86_scalar_alu_immediate_valid(op);
     }
-    // The native trampoline runs the region on the HOST stack: guest RSP is
-    // never loaded into the host RSP, and the lowerer's prologue repurposes RBP
-    // as the frame pointer. Validated MOV forms use GuestRegs slots and keep the
-    // prologue's saved guest RBP coherent; other RSP/RBP operations would still
-    // compute against host stack state and therefore remain ineligible.
-    let touches_sp_bp = |v: &VReg| {
+    // The native trampoline runs the region on the HOST stack: guest RSP/RBP
+    // and APX EGPRs (R16..R31) live in `GuestRegs.gpr[]`, never in host GPRs.
+    // Any op touching a state-backed GPR must be handled by an explicit
+    // state-backed lowering or fail closed here.
+    let touches_state_gpr = |v: &VReg| {
         matches!(
             v,
-            VReg::Arch(ArchReg::X86(X86Reg::Rsp)) | VReg::Arch(ArchReg::X86(X86Reg::Rbp))
+            VReg::Arch(ArchReg::X86(x86))
+                if x86
+                    .gpr_index()
+                    .is_some_and(|index| index >= 16 || matches!(index, 4 | 5))
         )
     };
 
@@ -833,13 +835,13 @@ pub(super) fn operation_is_clobber_safe(
     // X86CheckAlignment snapshots live GPRs and computes from GuestRegs.
     // Any OTHER op reading RSP/RBP would use the host frame pointer / host
     // stack (wrong) → bail.
-    if !stack_state_ok && op.kind.dests().iter().any(touches_sp_bp) {
+    if !stack_state_ok && op.kind.dests().iter().any(touches_state_gpr) {
         return false;
     }
     if !mem_ok
         && !stack_state_ok
         && !guarded_div_ok
-        && op.kind.source_vregs().iter().any(touches_sp_bp)
+        && op.kind.source_vregs().iter().any(touches_state_gpr)
     {
         return false;
     }

@@ -129,8 +129,7 @@ pub(crate) fn block_is_clobber_safe(
     if let Terminator::Switch { index, .. } = &block.terminator {
         let index_ok = matches!(
             index,
-            VReg::Arch(ArchReg::X86(reg))
-                if reg.gpr_index().is_some_and(|enc| enc < 16 && enc != 4 && enc != 5)
+            VReg::Arch(ArchReg::X86(reg)) if reg.gpr_index().is_some()
         );
         if !index_ok {
             return false;

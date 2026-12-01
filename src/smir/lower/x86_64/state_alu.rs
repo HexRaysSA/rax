@@ -50,8 +50,8 @@ fn gpr_index(reg: &VReg) -> Option<u8> {
     }
 }
 
-fn is_stack(reg: &VReg) -> bool {
-    gpr_index(reg).is_some_and(|index| matches!(index, 4 | 5))
+fn is_state_backed(reg: &VReg) -> bool {
+    gpr_index(reg).is_some_and(|index| index >= 16 || matches!(index, 4 | 5))
 }
 
 /// Decode `kind` into the exact state-backed Group-1 shape, or `None` when it
@@ -173,9 +173,9 @@ pub(crate) fn x86_state_backed_stack_group1(kind: &OpKind) -> Option<X86StateGro
         }
         _ => return None,
     }
-    if !(dst.is_some_and(|dst| is_stack(&dst))
-        || is_stack(&src1)
-        || matches!(src2, SrcOperand::Reg(src2) if is_stack(src2)))
+    if !(dst.is_some_and(|dst| is_state_backed(&dst))
+        || is_state_backed(&src1)
+        || matches!(src2, SrcOperand::Reg(src2) if is_state_backed(src2)))
     {
         return None;
     }
@@ -213,9 +213,9 @@ pub(crate) fn x86_state_backed_stack_group1_candidate(op: &SmirOp) -> bool {
         OpKind::Cmp { src1, src2, .. } | OpKind::Test { src1, src2, .. } => (None, *src1, src2),
         _ => return false,
     };
-    dst.is_some_and(|dst| is_stack(&dst))
-        || is_stack(&src1)
-        || matches!(src2, SrcOperand::Reg(src2) if is_stack(src2))
+    dst.is_some_and(|dst| is_state_backed(&dst))
+        || is_state_backed(&src1)
+        || matches!(src2, SrcOperand::Reg(src2) if is_state_backed(src2))
 }
 
 /// Whether `op` is an admitted state-backed Group-1 shape. Encoding-direction

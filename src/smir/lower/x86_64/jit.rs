@@ -2056,6 +2056,21 @@ impl X86_64Lowerer {
             16,
         )?;
 
+        let host_has_count = match kind {
+            X86CountKind::Popcnt => self.host_scalar_caps.popcnt,
+            X86CountKind::Tzcnt => self.host_scalar_caps.bmi1,
+            X86CountKind::Lzcnt => self.host_scalar_caps.lzcnt,
+        };
+        if !host_has_count {
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_mov_rm(dst_reg, PhysReg::Rsp, 0, width);
+                emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+            }
+            self.emit_sw_x86_count(dst_reg, dst_reg, width, kind, flags)?;
+            return Ok(Some(consumed));
+        }
+
         let requested = flags.as_set();
         if requested.is_empty() {
             self.code.emit_u8(0x9C); // pushfq: APX NF/preserved status

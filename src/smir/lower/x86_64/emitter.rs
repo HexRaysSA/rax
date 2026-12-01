@@ -1705,7 +1705,7 @@ impl<'a> X86Emitter<'a> {
         zeroing: bool,
         round: FpRoundMode,
         suppress_exceptions: bool,
-    ) {
+    ) -> Result<(), LowerError> {
         let r_inv = u8::from(dst.vec_ext() == 0);
         let r2_inv = u8::from(dst.vec_ext2() == 0);
         let b_inv = u8::from(src2.vec_ext() == 0);
@@ -1725,7 +1725,14 @@ impl<'a> X86Emitter<'a> {
                 FpRoundMode::RoundDown => 1,
                 FpRoundMode::RoundUp => 2,
                 FpRoundMode::RoundTowardZero => 3,
-                _ => unreachable!("validated VSCALEF embedded rounding mode"),
+                other => {
+                    return Err(LowerError::InvalidOperand {
+                        op: "EVEX FP".to_string(),
+                        operand: format!(
+                            "unsupported embedded rounding mode {other:?} with suppress_exceptions"
+                        ),
+                    });
+                }
             }
         } else {
             match width {
@@ -1745,6 +1752,7 @@ impl<'a> X86Emitter<'a> {
         self.code.emit_u8(byte4);
         self.code.emit_u8(opcode);
         self.emit_modrm_rr(dst, src2);
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1762,7 +1770,7 @@ impl<'a> X86Emitter<'a> {
         zeroing: bool,
         suppress_exceptions: bool,
         imm: u8,
-    ) {
+    ) -> Result<(), LowerError> {
         // VRANGE and VFIXUPIMM use EVEX.b as SAE without embedded rounding
         // control; the architectural encoding requires L'L=00 with SAE.
         self.emit_evex_fp_rrr(
@@ -1778,8 +1786,9 @@ impl<'a> X86Emitter<'a> {
             zeroing,
             FpRoundMode::RoundNearest,
             suppress_exceptions,
-        );
+        )?;
         self.code.emit_u8(imm);
+        Ok(())
     }
 
     pub fn emit_vex_rrr(

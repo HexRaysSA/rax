@@ -79,6 +79,7 @@ impl X86_64Vcpu {
             0x66 if !ndd || nf || evex.z || !matches!(evex.pp, 1 | 2) => {
                 self.inject_invalid_opcode()
             }
+            0x66 => self.execute_apx_adx(ctx),
 
             // APX-promoted POPCNT, with optional NF.
             0x88 => self.execute_apx_count(ctx, opcode),
@@ -254,6 +255,53 @@ impl X86_64Vcpu {
                 _ => self.update_flags_alu(result, src1, src2, op_size, alu_op),
             }
         }
+
+        self.regs.rip += ctx.cursor as u64;
+        Ok(None)
+    }
+
+    /// APX EVEX MAP4 `0x66` NDD `ADCX` (`pp=1`, `66`) and `ADOX` (`pp=2`, `F3`).
+    pub(crate) fn execute_apx_adx(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+        let evex = ctx
+            .evex
+            .ok_or_else(|| Error::Emulator("EVEX context missing".to_string()))?;
+        let op_size = if evex.w { 8 } else { 4 };
+        let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
+        let reg = reg | ctx.evex_dest_reg();
+        let src1 = self.get_reg(reg, op_size);
+        let src2 = if is_memory {
+            self.read_mem(addr, op_size)?
+        } else {
+            let rm = rm | ctx.evex_rm_reg();
+            self.get_reg(rm, op_size)
+        };
+        let dst = ctx.evex_vvvv();
+        let flag_bit = if evex.pp == 1 {
+            flags::bits::CF
+        } else {
+            flags::bits::OF
+        };
+
+        self.materialize_flags();
+        let carry_in = (self.regs.rflags & flag_bit) != 0;
+        let (result, carry_out) = if op_size == 8 {
+            let (s1, c1) = src1.overflowing_add(src2);
+            let (s2, c2) = s1.overflowing_add(u64::from(carry_in));
+            (s2, c1 || c2)
+        } else {
+            let a = src1 as u32;
+            let b = src2 as u32;
+            let (s1, c1) = a.overflowing_add(b);
+            let (s2, c2) = s1.overflowing_add(u32::from(carry_in));
+            (u64::from(s2), c1 || c2)
+        };
+        self.set_reg(dst, result, op_size);
+        if carry_out {
+            self.regs.rflags |= flag_bit;
+        } else {
+            self.regs.rflags &= !flag_bit;
+        }
+        self.clear_lazy_flags();
 
         self.regs.rip += ctx.cursor as u64;
         Ok(None)

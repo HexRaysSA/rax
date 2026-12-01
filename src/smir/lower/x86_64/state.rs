@@ -99,7 +99,7 @@ impl X86_64Lowerer {
                         SrcOperand::Reg(src2) => Some(*src2),
                         _ => None,
                     })
-                    .any(|reg| Self::x86_gpr_index(reg).is_some_and(|index| matches!(index, 4 | 5)))
+                    .any(Self::x86_state_backed_gpr)
         };
 
         match kind {

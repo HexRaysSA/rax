@@ -18,6 +18,8 @@ mod apx_push2_pop2;
 mod apx_reserved;
 #[path = "avx10_2_pipeline.rs"]
 mod avx10_2_pipeline;
+#[path = "bailout_p0_fixes.rs"]
+mod bailout_p0_fixes;
 #[path = "cmpccxadd.rs"]
 mod cmpccxadd;
 #[path = "cmpxchg_register.rs"]

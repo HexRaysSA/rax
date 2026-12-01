@@ -138,8 +138,8 @@ pub fn group1_rm8_imm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<O
         return group1_rm8_imm8_mem(vcpu, ctx, modrm_start, op);
     }
 
-    let has_rex = ctx.rex.is_some();
-    let rm = (modrm & 0x07) | ctx.rex_b();
+    let has_rex = ctx.has_any_rex();
+    let rm = (modrm & 0x07) | ctx.any_rex_b();
     let dst = vcpu.get_reg8(rm, has_rex);
     let imm = ctx.consume_u8()? as u64;
 
@@ -192,7 +192,7 @@ pub fn group1_rm_imm32(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<O
         return group1_rm_imm32_mem(vcpu, ctx, modrm_start, op, op_size, imm_size);
     }
 
-    let rm = (modrm & 0x07) | ctx.rex_b();
+    let rm = (modrm & 0x07) | ctx.any_rex_b();
     let dst = vcpu.get_reg(rm, op_size);
 
     let imm = ctx.consume_imm(imm_size)?;
@@ -223,7 +223,7 @@ pub fn group1_rm_imm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
         return group1_rm_imm8_mem(vcpu, ctx, modrm_start, op, op_size);
     }
 
-    let rm = (modrm & 0x07) | ctx.rex_b();
+    let rm = (modrm & 0x07) | ctx.any_rex_b();
     let dst = vcpu.get_reg(rm, op_size);
     let imm = ctx.consume_u8()? as i8 as i64 as u64;
 

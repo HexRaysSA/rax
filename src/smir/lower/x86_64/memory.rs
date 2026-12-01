@@ -2370,20 +2370,11 @@ impl X86_64Lowerer {
         self.code.emit_u32(off as u32);
     }
 
-    /// `add rsi, imm` (REX.W 81 /0 id) when `v` fits i32; else bail.
+    /// Add a signed 64-bit displacement to RSI (uses `add rsi, imm32` when `v`
+    /// fits in `i32`, otherwise `movabs rdi, v; add rsi, rdi`). All JIT address
+    /// callers treat RDI as scratch.
     pub(crate) fn emit_add_rsi_imm(&mut self, v: i64) -> Result<(), LowerError> {
-        if v == 0 {
-            return Ok(());
-        }
-        if v < i32::MIN as i64 || v > i32::MAX as i64 {
-            return Err(LowerError::UnsupportedOp {
-                op: "jit-mem: disp out of i32 range".to_string(),
-            });
-        }
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x81);
-        self.code.emit_u8(0xC6); // /0, rm=rsi(6)
-        self.code.emit_u32(v as u32);
+        self.emit_add_rsi_wrapping_i64(v);
         Ok(())
     }
 

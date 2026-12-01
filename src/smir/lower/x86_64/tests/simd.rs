@@ -4492,3 +4492,32 @@ fn lower_helper_backed_vector_memory_uses_state_abi_and_rejects_malformed_ir() {
         );
     }
 }
+
+#[test]
+fn emit_evex_fp_rrr_rejects_unsupported_sae_rounding_without_panicking() {
+    use crate::smir::ir::types::FpRoundMode;
+    use crate::smir::lower::CodeBuffer;
+
+    for bad_round in [FpRoundMode::RoundNearestTiesAway, FpRoundMode::Dynamic] {
+        let mut buf = CodeBuffer::new();
+        let mut emitter = X86Emitter::new(&mut buf);
+        let err = emitter.emit_evex_fp_rrr(
+            X86VecMap::Map0F,
+            X86SsePrefix::None,
+            VecWidth::V512,
+            false,
+            0x58,
+            PhysReg::Zmm(0),
+            PhysReg::Zmm(1),
+            PhysReg::Zmm(2),
+            0,
+            false,
+            bad_round,
+            true,
+        );
+        assert!(
+            matches!(err, Err(LowerError::InvalidOperand { .. })),
+            "expected InvalidOperand for {bad_round:?} with suppress_exceptions, got {err:?}"
+        );
+    }
+}

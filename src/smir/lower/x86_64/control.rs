@@ -519,7 +519,28 @@ impl X86_64Lowerer {
                 targets,
                 default,
             } => {
-                let idx_reg = self.get_reg(*index)?;
+                let state_backed_index = Self::x86_state_backed_gpr(*index)
+                    .then(|| Self::x86_gpr_index(*index))
+                    .flatten();
+                let idx_reg = if let Some(enc) = state_backed_index {
+                    // Preserve guest RAX on the stack and load the state-backed
+                    // RSP/RBP/R16..R31 index from `GuestRegs.gpr[enc]` before
+                    // pushing guest RFLAGS.
+                    self.code.emit_u8(0x50); // push guest RAX
+                    self.emit_load_state_ptr_rax();
+                    {
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_mov_rm(
+                            PhysReg::Rax,
+                            PhysReg::Rax,
+                            i32::from(enc) * 8,
+                            OpWidth::W64,
+                        );
+                    }
+                    PhysReg::Rax
+                } else {
+                    self.get_reg(*index)?
+                };
                 // Preserve live guest RFLAGS across the case CMP chain.
                 self.code.emit_u8(0x9C); // pushfq
                 for (case_idx, &target) in targets.iter().enumerate() {
@@ -527,8 +548,9 @@ impl X86_64Lowerer {
                     if let Ok(imm32) = i32::try_from(case_val as i64) {
                         let mut emitter = X86Emitter::new(&mut self.code);
                         emitter.emit_cmp_ri(idx_reg, i64::from(imm32), OpWidth::W64);
-                    } else if let Some(tmp) =
-                        self.regalloc.try_alloc_temp_excluding(&self.op_locked_regs)
+                    } else if state_backed_index.is_none()
+                        && let Some(tmp) =
+                            self.regalloc.try_alloc_temp_excluding(&self.op_locked_regs)
                     {
                         {
                             let mut emitter = X86Emitter::new(&mut self.code);
@@ -551,10 +573,16 @@ impl X86_64Lowerer {
                     }
                     let skip_case = self.emit_jcc_placeholder(X86Cond::Ne);
                     self.code.emit_u8(0x9D); // popfq
+                    if state_backed_index.is_some() {
+                        self.code.emit_u8(0x58); // pop guest RAX (flag-neutral)
+                    }
                     self.emit_branch_edge(source, target)?;
                     self.patch_rel32_to_current(skip_case)?;
                 }
                 self.code.emit_u8(0x9D); // popfq
+                if state_backed_index.is_some() {
+                    self.code.emit_u8(0x58); // pop guest RAX (flag-neutral)
+                }
                 self.emit_branch_edge(source, *default)?;
             }
 

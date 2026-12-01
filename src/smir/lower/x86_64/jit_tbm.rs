@@ -67,7 +67,7 @@ impl X86_64Lowerer {
             16,
         )?;
 
-        let state_backed = matches!(dst_index, 4 | 5);
+        let state_backed = dst_index >= 16 || matches!(dst_index, 4 | 5);
         let result_reg = if state_backed {
             PhysReg::Rdx
         } else {

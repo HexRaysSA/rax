@@ -26,7 +26,8 @@ pub(crate) fn x86_state_backed_stack_mov_valid(op: &crate::smir::ir::ops::OpKind
         VReg::Arch(ArchReg::X86(x86)) => x86.gpr_index(),
         _ => None,
     };
-    let is_stack = |reg: &VReg| gpr_index(reg).is_some_and(|index| matches!(index, 4 | 5));
+    let is_state_backed =
+        |reg: &VReg| gpr_index(reg).is_some_and(|index| index >= 16 || matches!(index, 4 | 5));
 
     matches!(
         op,
@@ -36,14 +37,14 @@ pub(crate) fn x86_state_backed_stack_mov_valid(op: &crate::smir::ir::ops::OpKind
             width: OpWidth::W8 | OpWidth::W16 | OpWidth::W32 | OpWidth::W64,
         } if gpr_index(dst).is_some()
             && gpr_index(src).is_some()
-            && (is_stack(dst) || is_stack(src))
+            && (is_state_backed(dst) || is_state_backed(src))
     ) || matches!(
         op,
         OpKind::Mov {
             dst,
             src: SrcOperand::Imm(_) | SrcOperand::Imm64(_),
             width: OpWidth::W8 | OpWidth::W16 | OpWidth::W32 | OpWidth::W64,
-        } if is_stack(dst)
+        } if is_state_backed(dst)
     )
 }
 pub(crate) fn x86_state_backed_stack_alu_valid(op: &crate::smir::ir::ops::OpKind) -> bool {
@@ -54,7 +55,8 @@ pub(crate) fn x86_state_backed_stack_alu_valid(op: &crate::smir::ir::ops::OpKind
         VReg::Arch(ArchReg::X86(x86)) => x86.gpr_index(),
         _ => None,
     };
-    let is_stack = |reg: &VReg| gpr_index(reg).is_some_and(|index| matches!(index, 4 | 5));
+    let is_state_backed =
+        |reg: &VReg| gpr_index(reg).is_some_and(|index| index >= 16 || matches!(index, 4 | 5));
     let valid = |dst: &VReg, src1: &VReg, src2: &SrcOperand, width: &OpWidth| {
         matches!(
             width,
@@ -66,9 +68,9 @@ pub(crate) fn x86_state_backed_stack_alu_valid(op: &crate::smir::ir::ops::OpKind
                 SrcOperand::Imm(value) => *width != OpWidth::W64 || i32::try_from(*value).is_ok(),
                 _ => false,
             }
-            && (is_stack(dst)
-                || is_stack(src1)
-                || matches!(src2, SrcOperand::Reg(src2) if is_stack(src2)))
+            && (is_state_backed(dst)
+                || is_state_backed(src1)
+                || matches!(src2, SrcOperand::Reg(src2) if is_state_backed(src2)))
     };
 
     match op {
