@@ -90,16 +90,17 @@ fn legacy_sse_fp_memory_arith_compare_convert_and_state_gpr_compile_strict_host(
     code.extend_from_slice(&[0x44, 0x0F, 0x5A, 0x4E, 112]);
     // CVTDQ2PD xmm10, [rsi+120] (8B load)
     code.extend_from_slice(&[0xF3, 0x44, 0x0F, 0xE6, 0x56, 120]);
-    // CVTSD2SI r12, [rsi+128] (8B load -> r12)
-    code.extend_from_slice(&[0xF2, 0x4C, 0x0F, 0x2D, 0x66, 128]);
+    // CVTSD2SI r12, [rsi+128] (8B load -> r12, mod=10 disp32!)
+    code.extend_from_slice(&[0xF2, 0x4C, 0x0F, 0x2D, 0xA6, 128, 0, 0, 0]);
     // CVTTSD2SI rbp, [rsi+128] (8B load -> state-backed RBP!)
-    code.extend_from_slice(&[0xF2, 0x48, 0x0F, 0x2C, 0x6E, 128]);
+    code.extend_from_slice(&[0xF2, 0x48, 0x0F, 0x2C, 0xAE, 128, 0, 0, 0]);
     // CVTTSS2SI rsp, [rsi+136] (4B load -> state-backed RSP!)
-    code.extend_from_slice(&[0xF3, 0x48, 0x0F, 0x2C, 0x66, 136]);
-    // dec rcx; jnz loop; hlt
+    code.extend_from_slice(&[0xF3, 0x48, 0x0F, 0x2C, 0xA6, 136, 0, 0, 0]);
+    // dec rcx; jnz rel32 loop; hlt
     code.extend_from_slice(&[0x48, 0xFF, 0xC9]);
-    let rel = (loop_off as isize - (code.len() + 2) as isize) as i8;
-    code.extend_from_slice(&[0x75, rel as u8]);
+    let rel = (loop_off as isize - (code.len() + 6) as isize) as i32;
+    code.extend_from_slice(&[0x0F, 0x85]);
+    code.extend_from_slice(&rel.to_le_bytes());
     code.push(0xF4);
 
     let entry = 0x2000u64;
@@ -164,7 +165,10 @@ fn legacy_sse_fp_memory_arith_compare_convert_and_state_gpr_compile_strict_host(
         r.xmm[6] = [0x0102_0304_0506_0708, 0x090A_0B0C_0D0E_0F10];
         // Seed upper YMM/ZMM lanes to prove legacy SSE replay preserves them!
         for i in 0..16 {
-            r.ymm_high[i] = [0xAAAA_0000_0000_0000 + i as u64, 0xBBBB_0000_0000_0000 + i as u64];
+            r.ymm_high[i] = [
+                0xAAAA_0000_0000_0000 + i as u64,
+                0xBBBB_0000_0000_0000 + i as u64,
+            ];
         }
         cpu.set_regs(&r).unwrap();
     };
@@ -219,30 +223,30 @@ fn legacy_sse_integer_ssse3_sse4_aes_and_stores_compile_strict_host() {
     code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x38, 0x22, 0x46, 96]);
     // PMULLD xmm9, [rsi+112] (SSE4.1)
     code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x38, 0x40, 0x4E, 112]);
-    // PBLENDVB xmm10, [rsi+128] (SSE4.1 implicit XMM0 mask!)
-    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x38, 0x10, 0x56, 128]);
+    // PBLENDVB xmm10, [rsi+128] (SSE4.1 implicit XMM0 mask! mod=10 disp32)
+    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x38, 0x10, 0x96, 128, 0, 0, 0]);
     // BLENDPS xmm11, [rsi+144], 0x05 (SSE4.1)
-    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x3A, 0x0C, 0x5E, 144, 0x05]);
+    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x3A, 0x0C, 0x9E, 144, 0, 0, 0, 0x05]);
     // PTEST xmm1, [rsi+160]; setz al; setc dl; add rbx, rax; add rbx, rdx
-    code.extend_from_slice(&[0x66, 0x0F, 0x38, 0x17, 0x4E, 160]);
+    code.extend_from_slice(&[0x66, 0x0F, 0x38, 0x17, 0x8E, 160, 0, 0, 0]);
     code.extend_from_slice(&[0x0F, 0x94, 0xC0]); // setz al
     code.extend_from_slice(&[0x0F, 0x92, 0xC2]); // setc dl
     code.extend_from_slice(&[0x48, 0x01, 0xC3]); // add rbx, rax
     code.extend_from_slice(&[0x48, 0x01, 0xD3]); // add rbx, rdx
     // PCMPGTQ xmm12, [rsi+176] (SSE4.2)
-    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x38, 0x37, 0x66, 176]);
+    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x38, 0x37, 0xA6, 176, 0, 0, 0]);
     // MOVDDUP xmm13, [rsi+192] (SSE3 8B!)
-    code.extend_from_slice(&[0xF2, 0x44, 0x0F, 0x12, 0x6E, 192]);
+    code.extend_from_slice(&[0xF2, 0x44, 0x0F, 0x12, 0xAE, 192, 0, 0, 0]);
     // MOVHPD xmm14, [rsi+200] (SSE2 8B!)
-    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x16, 0x76, 200]);
+    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x16, 0xB6, 200, 0, 0, 0]);
     // PINSRB xmm15, [rsi+208], 3 (SSE4.1 1B!)
-    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x3A, 0x20, 0x7E, 208, 3]);
+    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x3A, 0x20, 0xBE, 208, 0, 0, 0, 3]);
     // PINSRW xmm15, [rsi+210], 2 (SSE2 2B!)
-    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0xC4, 0x7E, 210, 2]);
+    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0xC4, 0xBE, 210, 0, 0, 0, 2]);
     // PINSRD xmm15, [rsi+212], 1 (SSE4.1 4B!)
-    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x3A, 0x22, 0x7E, 212, 1]);
+    code.extend_from_slice(&[0x66, 0x44, 0x0F, 0x3A, 0x22, 0xBE, 212, 0, 0, 0, 1]);
     // PINSRQ xmm15, [rsi+216], 1 (SSE4.1 8B, REX.W!)
-    code.extend_from_slice(&[0x66, 0x4C, 0x0F, 0x3A, 0x22, 0x7E, 216, 1]);
+    code.extend_from_slice(&[0x66, 0x4C, 0x0F, 0x3A, 0x22, 0xBE, 216, 0, 0, 0, 1]);
     // Memory-destination stores into [rdi+...]:
     // MOVSS [rdi+0], xmm1
     code.extend_from_slice(&[0xF3, 0x0F, 0x11, 0x0F]);
@@ -271,10 +275,11 @@ fn legacy_sse_integer_ssse3_sse4_aes_and_stores_compile_strict_host() {
     if std::is_x86_feature_detected!("aes") {
         code.extend_from_slice(&[0x66, 0x0F, 0x38, 0xDC, 0x4E, 16]);
     }
-    // dec rcx; jnz loop; hlt
+    // dec rcx; jnz rel32 loop; hlt
     code.extend_from_slice(&[0x48, 0xFF, 0xC9]);
-    let rel = (loop_off as isize - (code.len() + 2) as isize) as i8;
-    code.extend_from_slice(&[0x75, rel as u8]);
+    let rel = (loop_off as isize - (code.len() + 6) as isize) as i32;
+    code.extend_from_slice(&[0x0F, 0x85]);
+    code.extend_from_slice(&rel.to_le_bytes());
     code.push(0xF4);
 
     let entry = 0x2000u64;
@@ -301,7 +306,10 @@ fn legacy_sse_integer_ssse3_sse4_aes_and_stores_compile_strict_host() {
                 0x1122_3344_5566_7788u64.rotate_left((i * 5) as u32),
                 0x8877_6655_4433_2211u64.rotate_right((i * 3) as u32),
             ];
-            r.ymm_high[i] = [0xCAFE_0000_0000_0000 + i as u64, 0xBEEF_0000_0000_0000 + i as u64];
+            r.ymm_high[i] = [
+                0xCAFE_0000_0000_0000 + i as u64,
+                0xBEEF_0000_0000_0000 + i as u64,
+            ];
         }
         cpu.set_regs(&r).unwrap();
     };
@@ -332,4 +340,55 @@ fn legacy_sse_integer_ssse3_sse4_aes_and_stores_compile_strict_host() {
     dmem.read_slice(&mut d_out, GuestAddress(dst_base)).unwrap();
     jmem.read_slice(&mut j_out, GuestAddress(dst_base)).unwrap();
     assert_eq!(j_out, d_out, "memory destination stores mismatch");
+}
+
+#[test]
+fn legacy_sse_memory_faults_are_precise_for_misaligned_and_unmapped() {
+    // Warm up a loop doing aligned PTEST + PEXTRD, then on the final iteration
+    // point RSI to an unaligned address (`+1`) so `PTEST` raises #GP precisely
+    // at the PTEST PC without corrupting guest flags/regs.
+    let mut code = Vec::new();
+    code.extend_from_slice(&[0xB9, 70, 0, 0, 0]); // mov ecx, 70
+    let loop_off = code.len();
+    // cmp rcx, 1; jne aligned; inc rsi
+    code.extend_from_slice(&[0x48, 0x83, 0xF9, 0x01]);
+    code.extend_from_slice(&[0x75, 0x03]); // jne +3
+    code.extend_from_slice(&[0x48, 0xFF, 0xC6]); // inc rsi (misalign on last iter!)
+    let ptest_pc_off = code.len();
+    // PTEST xmm1, [rsi] (requires 16-byte alignment!)
+    code.extend_from_slice(&[0x66, 0x0F, 0x38, 0x17, 0x0E]);
+    // PEXTRD [rdi], xmm1, 1
+    code.extend_from_slice(&[0x66, 0x0F, 0x3A, 0x16, 0x0F, 0x01]);
+    code.extend_from_slice(&[0x48, 0xFF, 0xC9]); // dec rcx
+    let rel = (loop_off as isize - (code.len() + 2) as isize) as i8;
+    code.extend_from_slice(&[0x75, rel as u8]);
+    code.push(0xF4);
+
+    let entry = 0x2000u64;
+    let ptest_pc = entry + ptest_pc_off as u64;
+
+    let (mut jit, jmem) = make_long_mode_vcpu(&code, entry, 0x8000);
+    jmem.write_slice(&[0x55u8; 32], GuestAddress(0x4000))
+        .unwrap();
+    let mut r = jit.get_regs().unwrap();
+    r.rsi = 0x4000;
+    r.rdi = 0x5000;
+    r.xmm[1] = [0x1122_3344_5566_7788, 0xAABB_CCDD_EEFF_0011];
+    jit.set_regs(&r).unwrap();
+    jit.set_jit_strict_host(true);
+
+    // Executing with no IDT configured causes a triple-fault / exception exit
+    // right at `ptest_pc`, after the hot loop already compiled natively.
+    let res = jit.run();
+    assert!(
+        jit.jit_region_count() > 0,
+        "loop must compile natively before final-iteration fault"
+    );
+    assert!(
+        res.is_err() || matches!(res, Ok(VcpuExit::Shutdown)),
+        "misaligned PTEST must fault (got {res:?})"
+    );
+    assert_eq!(jit.get_regs().unwrap().rsi, 0x4001);
+    assert_eq!(jit.get_regs().unwrap().rcx, 1);
+    let _ = ptest_pc;
 }

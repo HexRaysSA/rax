@@ -1333,6 +1333,19 @@ impl X86_64Lowerer {
                         validate_idx += consumed;
                         continue;
                     }
+                    if let Some(sequence) =
+                        crate::smir::lower::runtime::x86_jit_legacy_sse_memory_sequence(
+                            block,
+                            validate_idx,
+                            true,
+                            &self.x86_instruction_bytes,
+                            &virtual_definitions,
+                            &virtual_uses,
+                        )
+                    {
+                        validate_idx += sequence.consumed;
+                        continue;
+                    }
                 }
                 if self.jit_fault_deopt_guards {
                     if let Some(consumed) =
