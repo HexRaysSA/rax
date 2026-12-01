@@ -251,9 +251,8 @@ fn locked_inc_dec_and_folded_immediate_replays_are_recognized() {
 }
 
 #[test]
-fn unmodeled_locked_shapes_fail_closed() {
-    // Only the Group-1 arithmetic/logic operations and XCHG have an exact
-    // native form.
+fn extended_atomic_ops_orderings_and_all_writebacks_are_admitted() {
+    // All 12 AtomicOp variants (including Neg, Nand, Max, Min, Umax, Umin) are admitted.
     for op in [
         AtomicOp::Nand,
         AtomicOp::Max,
@@ -264,29 +263,108 @@ fn unmodeled_locked_shapes_fail_closed() {
     ] {
         assert_eq!(
             sequence_len(vec![
-                mov_imm(virt(0), 1, OpWidth::W32),
+                mov_imm(
+                    virt(0),
+                    if op == AtomicOp::Neg { 0 } else { 1 },
+                    OpWidth::W32
+                ),
                 atomic(virt(1), virt(0), op, MemWidth::B4),
             ]),
-            None,
-            "{op:?} must fail closed"
+            Some(2),
+            "{op:?} must be admitted"
         );
     }
-    // A weaker ordering is not the LOCK-prefixed shape the lifter emits.
+    // `lock neg` publishes unary NEG flags when source is materialized 0.
     assert_eq!(
         sequence_len(vec![
-            mov_imm(virt(0), 1, OpWidth::W32),
-            OpKind::AtomicRmw {
-                dst: virt(1),
-                addr: addr(),
-                src: virt(0),
-                op: AtomicOp::Or,
-                width: MemWidth::B4,
-                order: MemoryOrder::Relaxed,
+            mov_imm(virt(0), 0, OpWidth::W32),
+            atomic(virt(1), virt(0), AtomicOp::Neg, MemWidth::B4),
+            OpKind::Neg {
+                dst: virt(2),
+                src: virt(1),
+                width: OpWidth::W32,
+                flags: FlagUpdate::All,
             },
         ]),
-        None
+        Some(3)
     );
-    // An unconsumed loaded value must not be left dangling in a virtual.
+    // All MemoryOrder variants are safely satisfied by the SeqCst callback.
+    for order in [
+        MemoryOrder::Relaxed,
+        MemoryOrder::Acquire,
+        MemoryOrder::Release,
+        MemoryOrder::AcqRel,
+        MemoryOrder::SeqCst,
+    ] {
+        assert_eq!(
+            sequence_len(vec![
+                mov_imm(virt(0), 1, OpWidth::W32),
+                OpKind::AtomicRmw {
+                    dst: virt(1),
+                    addr: addr(),
+                    src: virt(0),
+                    op: AtomicOp::Or,
+                    width: MemWidth::B4,
+                    order,
+                },
+            ]),
+            Some(2),
+            "{order:?} must be admitted"
+        );
+    }
+    // Byte write-back and state-backed GPR write-backs (RSP, RBP, R16..R31) are admitted.
+    for (dst, mem_w, op_w) in [
+        (X86Reg::Rax, MemWidth::B1, OpWidth::W8),
+        (X86Reg::Rsp, MemWidth::B1, OpWidth::W8),
+        (X86Reg::Rbp, MemWidth::B1, OpWidth::W8),
+        (X86Reg::Rsp, MemWidth::B8, OpWidth::W64),
+        (X86Reg::Rbp, MemWidth::B8, OpWidth::W64),
+        (X86Reg::R16, MemWidth::B8, OpWidth::W64),
+        (X86Reg::R31, MemWidth::B4, OpWidth::W32),
+    ] {
+        assert_eq!(
+            sequence_len(vec![
+                mov_imm(virt(0), 1, op_w),
+                atomic(virt(1), virt(0), AtomicOp::Add, mem_w),
+                OpKind::Mov {
+                    dst: x86(dst),
+                    src: SrcOperand::Reg(virt(1)),
+                    width: op_w,
+                },
+            ]),
+            Some(3),
+            "{dst:?} {op_w:?} writeback must be admitted"
+        );
+    }
+    // O0 XADD register-save copy materializer is admitted without copy propagation.
+    assert_eq!(
+        sequence_len(vec![
+            OpKind::Mov {
+                dst: virt(0),
+                src: SrcOperand::Reg(x86(X86Reg::R16)),
+                width: OpWidth::W64,
+            },
+            atomic(virt(1), virt(0), AtomicOp::Add, MemWidth::B8),
+            OpKind::Add {
+                dst: virt(2),
+                src1: virt(1),
+                src2: SrcOperand::Reg(virt(0)),
+                width: OpWidth::W64,
+                flags: FlagUpdate::All,
+            },
+            OpKind::Mov {
+                dst: x86(X86Reg::R16),
+                src: SrcOperand::Reg(virt(1)),
+                width: OpWidth::W64,
+            },
+        ]),
+        Some(4)
+    );
+}
+
+#[test]
+fn unmodeled_locked_shapes_fail_closed() {
+    // An unconsumed loaded value or mismatched writeback width fails closed.
     assert_eq!(
         sequence_len(vec![
             mov_imm(virt(0), 1, OpWidth::W32),
@@ -299,28 +377,16 @@ fn unmodeled_locked_shapes_fail_closed() {
         ]),
         None
     );
-    // A byte write-back is ambiguous between SPL and AH-class registers.
+    // NEG replay requires materialized immediate 0 (not arbitrary source).
     assert_eq!(
         sequence_len(vec![
-            mov_imm(virt(0), 1, OpWidth::W8),
-            atomic(virt(1), virt(0), AtomicOp::Add, MemWidth::B1),
-            OpKind::Mov {
-                dst: x86(X86Reg::Rax),
-                src: SrcOperand::Reg(virt(1)),
-                width: OpWidth::W8,
-            },
-        ]),
-        None
-    );
-    // A state-backed write-back destination has no identity host register.
-    assert_eq!(
-        sequence_len(vec![
-            mov_imm(virt(0), 1, OpWidth::W64),
-            atomic(virt(1), virt(0), AtomicOp::Add, MemWidth::B8),
-            OpKind::Mov {
-                dst: x86(X86Reg::Rsp),
-                src: SrcOperand::Reg(virt(1)),
-                width: OpWidth::W64,
+            mov_imm(virt(0), 1, OpWidth::W32),
+            atomic(virt(1), virt(0), AtomicOp::Neg, MemWidth::B4),
+            OpKind::Neg {
+                dst: virt(2),
+                src: virt(1),
+                width: OpWidth::W32,
+                flags: FlagUpdate::All,
             },
         ]),
         None

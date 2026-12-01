@@ -336,6 +336,53 @@ fn append_only_helper_offset_matches_the_guest_register_layout() {
 }
 
 #[test]
+fn apx_evex_cmpccxadd_egpr_and_state_backed_forms_are_admitted_and_lowered() {
+    for (name, bytes) in [
+        (
+            "EGPR cmp/add/base/index W32",
+            &[0x62, 0xEA, 0x61, 0x00, 0xE2, 0x44, 0x91, 0x20][..],
+        ),
+        (
+            "EGPR cmp/base + legacy add W32",
+            &[0x62, 0xEA, 0x65, 0x08, 0xE2, 0x08][..],
+        ),
+        (
+            "EGPR cmp/base + legacy add W64",
+            &[0x62, 0xEA, 0xE5, 0x08, 0xE5, 0x08][..],
+        ),
+    ] {
+        for level in LEVELS {
+            let mut function = lift(bytes);
+            crate::smir::optimize::optimize_function(&mut function, level);
+            assert!(recognize(&function, true), "{name} {level:?}");
+            assert!(
+                !recognize(&function, false),
+                "{name} {level:?} allow_mem=false"
+            );
+            assert!(
+                is_native_clobber_safe_excluding(&function, &HashMap::new(), true),
+                "{name} {level:?}"
+            );
+            let code = lower(&function);
+            let helper_call = host_c_helper_reference(X86_GUEST_CMPCCXADD_FN_OFFSET);
+            assert!(
+                code.windows(helper_call.len())
+                    .any(|window| window == helper_call),
+                "{name} {level:?}: missing CMPccXADD helper call"
+            );
+        }
+    }
+
+    // Mismatched VEX provenance on 3-op APX IR must still fail closed.
+    let mut mismatched = lift(&[0x62, 0xEA, 0x65, 0x08, 0xE2, 0x08]);
+    mismatched.x86_instruction_bytes.insert(
+        (BlockId(0), PC),
+        X86InstructionBytes::new(&instruction(1, 3, 0, MemWidth::B4, 2)).unwrap(),
+    );
+    assert!(!recognize(&mismatched, true));
+}
+
+#[test]
 fn x86_aarch64_bridge_retains_the_translated_memory_frontier() {
     let function = lift(&instruction(9, 10, 3, MemWidth::B8, 5));
     assert!(

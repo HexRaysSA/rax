@@ -49,6 +49,32 @@ impl X86_64Lowerer {
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
         self.emit_jit_mem_effective_address(sequence.addr, false)?;
 
+        // APX-promoted EVEX CMPccXADD requires dynamic APX_F enablement (#UD
+        // first) and unconditional natural alignment (#GP(0)/#SS(0) at any CPL).
+        // Bail non-committingly to direct replay before entering the helper so
+        // exact exception class and priority are preserved.
+        let mut apx_guard_faults = Vec::new();
+        if sequence.requires_apx {
+            let align_mask = i64::from(sequence.encoding.width.bytes() as u8 - 1);
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_mov_rr(PhysReg::Rcx, PhysReg::Rax, OpWidth::W64);
+                emitter.emit_mov_rm(
+                    PhysReg::Rdx,
+                    PhysReg::Rax,
+                    X86_GUEST_APX_ENABLED_OFFSET,
+                    OpWidth::W64,
+                );
+                emitter.emit_test_rr(PhysReg::Rdx, PhysReg::Rdx, OpWidth::W64);
+            }
+            apx_guard_faults.push(self.emit_jcc_placeholder(X86Cond::E));
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_test_ri(PhysReg::Rsi, align_mask, OpWidth::W32);
+            }
+            apx_guard_faults.push(self.emit_jcc_placeholder(X86Cond::Ne));
+        }
+
         // SysV arguments: RDI=state, RSI=address, EDX=cmp register,
         // ECX=add register, R8D=size, R9D=condition code.
         {
@@ -100,6 +126,9 @@ impl X86_64Lowerer {
 
         // The helper is non-committing on zero. Restore native register files
         // and the exact pre-operation flags before direct replay.
+        for guard_fault in apx_guard_faults {
+            self.patch_rel32_to_current(guard_fault)?;
+        }
         self.patch_rel32_to_current(fault)?;
         self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
         self.emit_reload_all(PhysReg::Rcx);

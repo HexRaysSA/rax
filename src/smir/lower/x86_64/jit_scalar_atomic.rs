@@ -1,7 +1,6 @@
 //! One callback transaction per admitted scalar AtomicRmw.
 
 use super::*;
-use crate::smir::lower::runtime::X86AtomicRmwOp;
 use crate::smir::lower::{X86_GUEST_ATOMIC_RMW_FN_OFFSET, X86_GUEST_CTX_OFFSET};
 use std::collections::HashMap;
 
@@ -25,29 +24,14 @@ impl X86_64Lowerer {
         ) else {
             return Ok(None);
         };
-        let operation = if sequence.swap {
-            X86AtomicRmwOp::Swap
-        } else {
-            match sequence.digit {
-                0 => X86AtomicRmwOp::Add,
-                1 => X86AtomicRmwOp::Or,
-                4 => X86AtomicRmwOp::And,
-                5 => X86AtomicRmwOp::Sub,
-                6 => X86AtomicRmwOp::Xor,
-                _ => {
-                    return Err(LowerError::UnsupportedOp {
-                        op: "scalar AtomicRmw callback operation".to_string(),
-                    });
-                }
-            }
-        };
+        let operation = sequence.rmw_op;
         let source_index = sequence
             .source_reg
             .map(|source| self.jit_arch_enc(source))
             .transpose()?;
-        let writeback = sequence
+        let writeback_index = sequence
             .writeback
-            .map(|dst| self.get_dst_reg(dst))
+            .map(|dst| self.jit_arch_enc(dst))
             .transpose()?;
 
         // Caller frame (32 bytes): old element +0, reserved +8, source +16,
@@ -116,6 +100,34 @@ impl X86_64Lowerer {
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_mr(PhysReg::Rsp, 16, PhysReg::Rax, OpWidth::W64);
+            // Commit XADD/XCHG writeback directly into GuestRegs before reload,
+            // uniformly covering W8/W16/W32/W64 and all 32 GPRs (including RSP,
+            // RBP, and R16..R31) without touching flags after flag replay.
+            if let Some(dst_idx) = writeback_index {
+                let off = i32::from(dst_idx) * 8;
+                match sequence.width {
+                    OpWidth::W8 | OpWidth::W16 => {
+                        emitter.emit_mov_mr(PhysReg::Rcx, off, PhysReg::Rax, sequence.width);
+                    }
+                    OpWidth::W32 | OpWidth::W64 => {
+                        // Helper returns zero-extended old_value in RAX.
+                        emitter.emit_mov_mr(PhysReg::Rcx, off, PhysReg::Rax, OpWidth::W64);
+                    }
+                    OpWidth::W128 => {
+                        return Err(LowerError::UnsupportedOp {
+                            op: "scalar AtomicRmw 128-bit writeback".to_string(),
+                        });
+                    }
+                }
+                if dst_idx == 5 {
+                    emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rcx, off, OpWidth::W64);
+                    emitter.emit_mov_mr(PhysReg::Rbp, 0, PhysReg::Rdx, OpWidth::W64);
+                } else if dst_idx == 0 {
+                    // Refresh saved post-replay RAX slot ([rsp+40] -> [rsp+24] after popfq+lea).
+                    emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rcx, 0, OpWidth::W64);
+                    emitter.emit_mov_mr(PhysReg::Rsp, 40, PhysReg::Rdx, OpWidth::W64);
+                }
+            }
         }
         self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
         self.emit_reload_all(PhysReg::Rcx);
@@ -126,6 +138,7 @@ impl X86_64Lowerer {
             if sequence.replay {
                 emitter.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 0, sequence.width);
                 match sequence.replay_unary {
+                    Some(0) => emitter.emit_neg(PhysReg::Rax, sequence.width),
                     Some(1) => emitter.emit_inc(PhysReg::Rax, sequence.width),
                     Some(2) => emitter.emit_dec(PhysReg::Rax, sequence.width),
                     None => emitter.emit_alu_mem_disp(
@@ -145,9 +158,6 @@ impl X86_64Lowerer {
                 }
             }
             emitter.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 24, OpWidth::W64);
-            if let Some(destination) = writeback {
-                emitter.emit_mov_rm(destination, PhysReg::Rsp, 0, sequence.width);
-            }
             emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 32);
         }
         self.code.emit_u8(0xE9);

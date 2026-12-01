@@ -2732,12 +2732,31 @@ fn lower_mmx_movemask_emits_width_exact_gpr_encoding_and_rejects_unsafe_dst() {
         );
     }
 
+    // State-backed GPR destinations (`RSP`, `RBP`, `R16`) now lower cleanly for MMX PMOVMSKB.
+    for dst_reg in [X86Reg::Rsp, X86Reg::Rbp, X86Reg::R16] {
+        let code = lower_single_hinted_op(
+            OpKind::X86MovMask {
+                dst: VReg::Arch(ArchReg::X86(dst_reg)),
+                src: mm1,
+                elem: VecElementType::I8,
+                lanes: 8,
+                dst_width: OpWidth::W64,
+            },
+            X86OpHint::SseOp {
+                prefix: X86SsePrefix::None,
+                opcode: 0xD7,
+            },
+        );
+        assert!(!code.is_empty());
+    }
+
+    // Wrong lane count still fails closed.
     let error = lower_single_hinted_op_err(
         OpKind::X86MovMask {
             dst: VReg::Arch(ArchReg::X86(X86Reg::Rbp)),
             src: mm1,
             elem: VecElementType::I8,
-            lanes: 8,
+            lanes: 16,
             dst_width: OpWidth::W64,
         },
         X86OpHint::SseOp {

@@ -37,7 +37,7 @@ fn low_xmm_index(reg: VReg) -> Option<u8> {
 }
 
 fn safe_gpr(reg: VReg) -> bool {
-    matches!(reg, VReg::Arch(ArchReg::X86(x86)) if x86.gpr_index().is_some_and(|index| index <= 15 && !matches!(index, 4 | 5)))
+    matches!(reg, VReg::Arch(ArchReg::X86(x86)) if x86.gpr_index().is_some())
 }
 
 fn x86_native_mmx_movd_q_encoding(op: &SmirOp) -> Option<X86NativeMmxMovdQEncoding> {
@@ -144,6 +144,9 @@ impl X86_64Lowerer {
                 opcode,
                 width,
             } => {
+                if super::x86_state_backed_gpr_movd_q_candidate(op) {
+                    return self.lower_state_backed_gpr_movd_q(op);
+                }
                 let mm_reg = self.get_reg(mm)?;
                 let gpr_reg = self.get_reg(gpr)?;
                 let mut emitter = X86Emitter::new(&mut self.code);

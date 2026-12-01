@@ -15,16 +15,24 @@ fn atomic_callback_abi_is_append_only_and_rejects_unknown_tags_and_sizes() {
     assert_eq!(GuestRegs::default().atomic_rmw_fn, 0);
     assert_eq!(std::mem::size_of::<X86AtomicRmwRet>(), 16);
     assert_eq!(std::mem::offset_of!(X86AtomicRmwRet, ok), 8);
-    for raw in [6, 7, 0x8000_0000, u32::MAX] {
+    for raw in [12, 13, 0x8000_0000, u32::MAX] {
         assert_eq!(X86AtomicRmwOp::from_raw(raw), None);
     }
-    for raw in 0..6 {
+    for raw in 0..12 {
         let op = X86AtomicRmwOp::from_raw(raw).unwrap();
         assert_eq!(op as u32, raw);
         for size in [0, 3, 5, 7, 9, 16, u32::MAX] {
             assert_eq!(op.apply(u64::MAX, 1, size), None);
         }
     }
+    // Verify extended RMW arithmetic across byte/word/dword/qword widths.
+    assert_eq!(X86AtomicRmwOp::Neg.apply(0x80, 0, 1), Some(0x80));
+    assert_eq!(X86AtomicRmwOp::Neg.apply(1, 0, 1), Some(0xFF));
+    assert_eq!(X86AtomicRmwOp::Nand.apply(0xF0, 0xFF, 1), Some(0x0F));
+    assert_eq!(X86AtomicRmwOp::Max.apply(0xFF, 1, 1), Some(1)); // -1 vs +1
+    assert_eq!(X86AtomicRmwOp::Min.apply(0xFF, 1, 1), Some(0xFF)); // -1 vs +1
+    assert_eq!(X86AtomicRmwOp::Umax.apply(0xFF, 1, 1), Some(0xFF)); // 255 vs 1
+    assert_eq!(X86AtomicRmwOp::Umin.apply(0xFF, 1, 1), Some(1)); // 255 vs 1
 }
 
 #[cfg(target_arch = "x86_64")]

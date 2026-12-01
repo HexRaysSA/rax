@@ -30,6 +30,97 @@ impl X86InstructionBytes {
             stack_segment: fields.stack_segment,
         })
     }
+
+    /// Validate one complete Intel APX-promoted
+    /// `EVEX.128.66.0F38.W{0,1} E0+cc /r` `CMPccXADD` instruction.
+    ///
+    /// APX revision 5.0 exception class `APX-EVEX-CMPCCXADD` permits only
+    /// segment and address-size overrides before `62h`, requires `mm = 2`,
+    /// `pp = 1`, `E0..=EF`, memory ModR/M, and allows only `V4'` (bit 3) to
+    /// vary in EVEX payload byte 2 (`z = 0`, `L'L = 00`, `ND/b = 0`, `NF = 0`,
+    /// `aaa = 000`). Both `cmp` and `add` span all 32 GPRs (`0..=31`).
+    /// Runtime and auxiliary space are O(1).
+    pub(crate) fn evex_cmpccxadd_memory_encoding(&self) -> Option<X86VexCmpccxaddMemoryEncoding> {
+        let bytes = self.as_slice();
+        let mut evex_offset = 0usize;
+        let mut segment_override = None;
+        while bytes
+            .get(evex_offset)
+            .is_some_and(|byte| matches!(byte, 0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x67))
+        {
+            if matches!(bytes[evex_offset], 0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65) {
+                segment_override = Some(bytes[evex_offset]);
+            }
+            evex_offset += 1;
+        }
+        if bytes.get(evex_offset) != Some(&0x62) {
+            return None;
+        }
+        let p0 = *bytes.get(evex_offset + 1)?;
+        let p1 = *bytes.get(evex_offset + 2)?;
+        let p2 = *bytes.get(evex_offset + 3)?;
+        let opcode = *bytes.get(evex_offset + 4)?;
+        let modrm_offset = evex_offset + 5;
+        let modrm = *bytes.get(modrm_offset)?;
+
+        let map = p0 & 0x07;
+        let pp = p1 & 0x03;
+        if map != 2
+            || pp != 1
+            || p2 & !0x08 != 0
+            || !matches!(opcode, 0xE0..=0xEF)
+            || modrm >> 6 == 3
+        {
+            return None;
+        }
+
+        let mode = modrm >> 6;
+        let rm = modrm & 7;
+        let mut end = modrm_offset + 1;
+        let default_stack_segment;
+        if rm == 4 {
+            let sib = *bytes.get(end)?;
+            end += 1;
+            let base = sib & 7;
+            let has_base = !(mode == 0 && base == 5);
+            default_stack_segment = has_base && matches!(base, 4 | 5);
+            if !has_base {
+                end += 4;
+            }
+        } else if mode == 0 && rm == 5 {
+            default_stack_segment = false;
+            end += 4;
+        } else {
+            default_stack_segment = matches!(rm, 4 | 5);
+        }
+        end += match mode {
+            1 => 1,
+            2 => 4,
+            _ => 0,
+        };
+        if end != bytes.len() {
+            return None;
+        }
+
+        let cmp =
+            ((modrm >> 3) & 7) | (u8::from(p0 & 0x80 == 0) << 3) | (u8::from(p0 & 0x10 == 0) << 4);
+        let add = ((!p1 >> 3) & 0x0F) | (u8::from(p2 & 0x08 == 0) << 4);
+        Some(X86VexCmpccxaddMemoryEncoding {
+            cmp,
+            add,
+            condition_code: opcode & 0x0F,
+            width: if p1 & 0x80 != 0 {
+                MemWidth::B8
+            } else {
+                MemWidth::B4
+            },
+            stack_segment: match segment_override {
+                Some(0x36) => true,
+                Some(_) => false,
+                None => default_stack_segment,
+            },
+        })
+    }
 }
 
 #[cfg(test)]

@@ -1376,6 +1376,9 @@ impl X86_64Lowerer {
                 round,
                 suppress_exceptions,
             } => {
+                if x86_state_backed_gpr_scalar_fp_int_candidate(op) {
+                    return self.lower_state_backed_gpr_x86_fp_to_int(op);
+                }
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let src_reg = self.get_reg(*src)?;
                 if dst_reg.is_vec() || !src_reg.is_vec() || src_reg.vec_ext2() != 0 {
@@ -1425,6 +1428,9 @@ impl X86_64Lowerer {
                 suppress_exceptions,
                 zero_upper,
             } => {
+                if x86_state_backed_gpr_scalar_fp_int_candidate(op) {
+                    return self.lower_state_backed_gpr_x86_int_to_fp(op);
+                }
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let merge_reg = self.get_reg(*merge)?;
                 let src_reg = self.get_reg(*src)?;

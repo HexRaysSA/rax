@@ -943,17 +943,20 @@ fn clobber_gate_admits_only_architectural_native_vector_operands() {
     assert!(!scalar_saturating_conversion.is_jit_safe());
     assert!(x86_gate(scalar_saturating_conversion));
 
-    // Stack/state-backed GPR destination stays fail-closed until Track C6.
-    let stack_scalar_sat = OpKind::X86ScalarFpToIntSat {
-        dst: x86(X86Reg::Rsp),
-        src: xmm2,
-        elem: VecElementType::F64,
-        int_width: OpWidth::W64,
-        signed: true,
-        suppress_exceptions: true,
-    };
-    assert!(!is_x86_native_vector_op(&stack_scalar_sat));
-    assert!(!x86_gate(stack_scalar_sat));
+    // Stack/state-backed GPR destinations (`RSP`, `RBP`, `R16..R31`) are now
+    // lowered through the state-backed scratch bridge and admitted natively.
+    for dst_reg in [X86Reg::Rsp, X86Reg::Rbp, X86Reg::R16, X86Reg::R31] {
+        let state_scalar_sat = OpKind::X86ScalarFpToIntSat {
+            dst: x86(dst_reg),
+            src: xmm2,
+            elem: VecElementType::F64,
+            int_width: OpWidth::W64,
+            signed: true,
+            suppress_exceptions: true,
+        };
+        assert!(is_x86_native_vector_op(&state_scalar_sat), "{dst_reg:?}");
+        assert!(x86_gate(state_scalar_sat), "{dst_reg:?}");
+    }
 
     let saturating_conversion = OpKind::VCvtFpToIntSat {
         dst: zmm1,

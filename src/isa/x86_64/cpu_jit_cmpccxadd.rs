@@ -18,7 +18,7 @@ pub(super) unsafe extern "C" fn rax_jit_cmpccxadd(
     let Some(state) = (unsafe { state.as_mut() }) else {
         return 0;
     };
-    if cmp_register >= 16 || add_register >= 16 || !matches!(size, 4 | 8) || condition_code >= 16 {
+    if cmp_register >= 32 || add_register >= 32 || !matches!(size, 4 | 8) || condition_code >= 16 {
         return 0;
     }
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
@@ -261,7 +261,7 @@ mod tests {
                 "invalid register",
                 ADDRESS,
                 0,
-                (16_u32, 2_u32, 4_u32, 4_u32),
+                (32_u32, 2_u32, 4_u32, 4_u32),
             ),
             ("invalid width", ADDRESS, 0, (1_u32, 2_u32, 2_u32, 4_u32)),
             (

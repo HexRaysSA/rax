@@ -510,7 +510,7 @@ fn code_page_guard_and_reserved_forms_retain_the_exact_direct_frontier() {
 }
 
 #[test]
-fn apx_promoted_evex_executes_egpr_and_legacy_addend_forms_but_is_not_native_admitted() {
+fn apx_promoted_evex_executes_egpr_and_legacy_addend_forms_in_native_jit() {
     for (name, instruction, address, configure, expected_destination) in [
         (
             "EGPR comparison addend base and index",
@@ -529,46 +529,57 @@ fn apx_promoted_evex_executes_egpr_and_legacy_addend_forms_but_is_not_native_adm
     ] {
         let mut code = instruction.to_vec();
         code.extend_from_slice(&[0xEB, 0x00, 0xF4]);
-        let memory = memory(&code, address, 5, 4);
-        let mut direct = vcpu(memory.clone());
-        direct.set_apx_enabled(true);
-        match configure {
-            0 => {
-                direct.regs.r16 = 0xFFFF_FFFF_0000_000A;
-                direct.regs.r17 = DATA - 0x20;
-                direct.regs.r18 = 0;
-                direct.regs.r19 = 7;
+        let setup = |cpu: &mut X86_64Vcpu| {
+            cpu.set_apx_enabled(true);
+            match configure {
+                0 => {
+                    cpu.regs.r16 = 0xFFFF_FFFF_0000_000A;
+                    cpu.regs.r17 = DATA - 0x20;
+                    cpu.regs.r18 = 0;
+                    cpu.regs.r19 = 7;
+                }
+                1 => {
+                    cpu.regs.r16 = DATA;
+                    cpu.regs.r17 = 0xFFFF_FFFF_0000_000A;
+                    cpu.regs.rbx = 7;
+                }
+                _ => unreachable!(),
             }
-            1 => {
-                direct.regs.r16 = DATA;
-                direct.regs.r17 = 0xFFFF_FFFF_0000_000A;
-                direct.regs.rbx = 7;
-            }
-            _ => unreachable!(),
-        }
+        };
 
-        assert!(
-            direct
-                .jit_compile_region()
-                .unwrap_or_else(|error| panic!("{name}: {error}"))
-                .is_none(),
-            "{name}: APX-promoted EVEX must not enter the original-VEX native replay"
-        );
+        let direct_memory = memory(&code, address, 5, 4);
+        let mut direct = vcpu(direct_memory.clone());
+        setup(&mut direct);
         assert!(direct.step().expect(name).is_none(), "{name}");
-        assert_eq!(direct.regs.rip, instruction.len() as u64, "{name}: RIP");
+        assert!(direct.step().expect("direct jmp").is_none(), "{name}");
+
+        let jit_memory = memory(&code, address, 5, 4);
+        let mut jit = vcpu(jit_memory.clone());
+        setup(&mut jit);
+        assert!(
+            jit.jit_compile_region()
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+                .is_some(),
+            "{name}: APX-promoted EVEX CMPccXADD must enter native JIT"
+        );
+        assert!(jit.jit_try_block().expect(name), "{name}: native run");
+
+        assert_eq!(jit.regs.rip, direct.regs.rip, "{name}: RIP");
+        assert_eq!(gprs(&jit.regs), gprs(&direct.regs), "{name}: all 32 GPRs");
+        assert_eq!(jit.regs.rflags, direct.regs.rflags, "{name}: RFLAGS");
         assert_eq!(
-            direct.get_reg(expected_destination, 8),
+            jit.get_reg(expected_destination, 8),
             5,
             "{name}: comparison destination"
         );
         assert_eq!(
-            memory.read_obj::<u32>(GuestAddress(address)).unwrap(),
+            jit_memory.read_obj::<u32>(GuestAddress(address)).unwrap(),
             12,
             "{name}: conditional locked add"
         );
-        assert_ne!(direct.regs.rflags & flags::bits::CF, 0, "{name}: 5 < 10");
+        assert_ne!(jit.regs.rflags & flags::bits::CF, 0, "{name}: 5 < 10");
         assert_ne!(
-            direct.regs.rflags & flags::bits::DF,
+            jit.regs.rflags & flags::bits::DF,
             0,
             "{name}: non-status flags"
         );

@@ -4,7 +4,7 @@ use crate::smir::ir::ops::{OpKind, SmirOp, X86SsePrefix, X86VecMap};
 use crate::smir::ir::types::{DispSize, FpPrecision, FpRoundMode, OpWidth, VReg, VecWidth};
 use crate::smir::lower::LowerError;
 use crate::smir::lower::regalloc::PhysReg;
-use crate::smir::lower::x86_64::{X86_64Lowerer, X86Cond, X86Emitter};
+use crate::smir::lower::x86_64::{X86_64Lowerer, X86Cond, X86Emitter, x86_state_backed_arch_gpr};
 
 impl X86_64Lowerer {
     fn fp_precision_prefix(
@@ -20,7 +20,10 @@ impl X86_64Lowerer {
         }
     }
 
-    fn require_legacy_xmm(op_name: &'static str, reg: PhysReg) -> Result<PhysReg, LowerError> {
+    pub(crate) fn require_legacy_xmm(
+        op_name: &'static str,
+        reg: PhysReg,
+    ) -> Result<PhysReg, LowerError> {
         if reg.is_xmm() && reg.encoding() < 16 {
             Ok(reg)
         } else {
@@ -157,9 +160,29 @@ impl X86_64Lowerer {
         fp_precision: FpPrecision,
         signed: bool,
     ) -> Result<(), LowerError> {
-        let (prefix, _) = Self::fp_precision_prefix("IntToFp", fp_precision)?;
+        if x86_state_backed_arch_gpr(&src) {
+            return self.lower_state_backed_gpr_int_to_fp(
+                dst,
+                src,
+                int_width,
+                fp_precision,
+                signed,
+            );
+        }
         let dst_reg = Self::require_legacy_xmm("IntToFp", self.get_dst_reg(dst)?)?;
         let src_reg = Self::require_gpr("IntToFp", self.get_reg(src)?)?;
+        self.lower_int_to_fp_regs(dst_reg, src_reg, int_width, fp_precision, signed)
+    }
+
+    pub(crate) fn lower_int_to_fp_regs(
+        &mut self,
+        dst_reg: PhysReg,
+        src_reg: PhysReg,
+        int_width: OpWidth,
+        fp_precision: FpPrecision,
+        signed: bool,
+    ) -> Result<(), LowerError> {
+        let (prefix, _) = Self::fp_precision_prefix("IntToFp", fp_precision)?;
 
         match (signed, int_width) {
             (true, OpWidth::W32 | OpWidth::W64) => {
@@ -252,9 +275,31 @@ impl X86_64Lowerer {
         signed: bool,
         round: FpRoundMode,
     ) -> Result<(), LowerError> {
-        let (prefix, is_f64) = Self::fp_precision_prefix("FpToInt", fp_precision)?;
+        if x86_state_backed_arch_gpr(&dst) {
+            return self.lower_state_backed_gpr_fp_to_int(
+                dst,
+                src,
+                fp_precision,
+                int_width,
+                signed,
+                round,
+            );
+        }
         let dst_reg = Self::require_gpr("FpToInt", self.get_dst_reg(dst)?)?;
         let src_reg = Self::require_legacy_xmm("FpToInt", self.get_reg(src)?)?;
+        self.lower_fp_to_int_regs(dst_reg, src_reg, fp_precision, int_width, signed, round)
+    }
+
+    pub(crate) fn lower_fp_to_int_regs(
+        &mut self,
+        dst_reg: PhysReg,
+        src_reg: PhysReg,
+        fp_precision: FpPrecision,
+        int_width: OpWidth,
+        signed: bool,
+        round: FpRoundMode,
+    ) -> Result<(), LowerError> {
+        let (prefix, is_f64) = Self::fp_precision_prefix("FpToInt", fp_precision)?;
         let round_imm = Self::sse41_round_imm("FpToInt", round)?;
 
         if !matches!(int_width, OpWidth::W32 | OpWidth::W64) {

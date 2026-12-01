@@ -1970,6 +1970,9 @@ impl X86_64Lowerer {
                 lanes,
                 dst_width,
             } => {
+                if x86_state_backed_gpr_mov_mask_candidate(op) {
+                    return self.lower_state_backed_gpr_mov_mask(op);
+                }
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let src_reg = self.get_reg(*src)?;
                 let valid_gpr = matches!(
@@ -2080,6 +2083,9 @@ impl X86_64Lowerer {
                 width,
                 zero_upper,
             } => {
+                if x86_state_backed_gpr_movd_q_candidate(op) {
+                    return self.lower_state_backed_gpr_movd_q(op);
+                }
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let src_reg = self.get_reg(*src)?;
                 let safe_gpr = |reg: PhysReg| {

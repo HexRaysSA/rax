@@ -86,6 +86,8 @@ mod stack_flags;
 pub(crate) use stack_flags::*;
 mod cpuid;
 mod state_backed_replay;
+mod state_vec_gpr;
+pub(crate) use state_vec_gpr::*;
 mod xadd;
 pub use cpuid::*;
 pub(crate) use xadd::*;

@@ -246,6 +246,10 @@ impl X86_64Lowerer {
         {
             let src_is_mm = matches!(src, VReg::Arch(ArchReg::X86(X86Reg::Mm(0..=7))));
             if src_is_mm {
+                if x86_state_backed_gpr_mov_mask_candidate(op) {
+                    self.lower_state_backed_gpr_mov_mask(op)?;
+                    return Ok(true);
+                }
                 let safe_gpr_vreg = matches!(
                     dst,
                     VReg::Arch(ArchReg::X86(

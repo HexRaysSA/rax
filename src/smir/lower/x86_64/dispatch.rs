@@ -320,6 +320,11 @@ impl X86_64Lowerer {
                 Some(X86OpHint::SseOp { .. } | X86OpHint::VexOp { .. })
             )
         );
+        if matches!(&op.kind, OpKind::X86ScalarFpToIntSat { .. })
+            && x86_state_backed_gpr_scalar_fp_int_candidate(op)
+        {
+            return self.lower_state_backed_gpr_scalar_fp_to_int_sat(op);
+        }
         if !is_non_accumulating_madd && !is_classic_mpsadbw {
             if let Some(result) = avx10::Avx10Lowerer::new().try_lower(&op.kind, &mut self.code) {
                 return result;

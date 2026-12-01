@@ -306,23 +306,40 @@ fn replay_fails_closed_without_matching_bytes_marker_and_semantic_graph() {
         let mut missing_hint = base.clone();
         missing_hint.blocks[0].ops.last_mut().unwrap().x86_hint = None;
 
-        let mut nonmatching = vec![
-            missing,
-            ordinary_metadata,
-            memory_metadata,
-            wrong_lanes,
-            missing_hint,
-        ];
-        if kind.mmx() {
-            let mut wrong_marker = base;
-            wrong_marker.blocks[0].ops[0].kind = OpKind::Nop;
-            nonmatching.push(wrong_marker);
+        for replay_only in [missing, ordinary_metadata, memory_metadata] {
+            assert!(
+                !x86_native_replay_feature_requirements(
+                    &replay_only,
+                    &std::collections::HashMap::new()
+                )
+                .any,
+                "{kind:?}"
+            );
         }
-        for nonmatching in nonmatching {
+        for nonmatching in [wrong_lanes, missing_hint] {
             assert!(!is_native_clobber_safe(&nonmatching), "{kind:?}");
             assert!(
                 !x86_native_replay_feature_requirements(
                     &nonmatching,
+                    &std::collections::HashMap::new()
+                )
+                .any,
+                "{kind:?}"
+            );
+        }
+        if kind.mmx() {
+            let mut wrong_marker = base;
+            wrong_marker.blocks[0].ops[0].kind = OpKind::Nop;
+            assert!(
+                !x86_native_mmx_pairs_valid_excluding(
+                    &wrong_marker,
+                    &std::collections::HashMap::new()
+                ),
+                "{kind:?}: missing EnterMmx marker must fail MMX pair gate"
+            );
+            assert!(
+                !x86_native_replay_feature_requirements(
+                    &wrong_marker,
                     &std::collections::HashMap::new()
                 )
                 .any,

@@ -1708,9 +1708,7 @@ pub fn is_x86_native_vector_op(op: &crate::smir::ir::ops::OpKind) -> bool {
     {
         let valid_gpr = matches!(
             dst,
-            VReg::Arch(ArchReg::X86(reg))
-                if reg.gpr_index().is_some_and(|i| i < 16)
-                    && !matches!(reg, X86Reg::Rsp | X86Reg::Rbp)
+            VReg::Arch(ArchReg::X86(reg)) if reg.gpr_index().is_some()
         );
         if !valid_gpr
             || !matches!(src, VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=31))))
@@ -2907,22 +2905,7 @@ pub fn is_x86_native_mmx_op(op: &crate::smir::ir::ops::SmirOp) -> bool {
     {
         let safe_gpr = matches!(
             dst,
-            VReg::Arch(ArchReg::X86(
-                X86Reg::Rax
-                    | X86Reg::Rcx
-                    | X86Reg::Rdx
-                    | X86Reg::Rbx
-                    | X86Reg::Rsi
-                    | X86Reg::Rdi
-                    | X86Reg::R8
-                    | X86Reg::R9
-                    | X86Reg::R10
-                    | X86Reg::R11
-                    | X86Reg::R12
-                    | X86Reg::R13
-                    | X86Reg::R14
-                    | X86Reg::R15
-            ))
+            VReg::Arch(ArchReg::X86(reg)) if reg.gpr_index().is_some()
         );
         let mm = matches!(src, VReg::Arch(ArchReg::X86(X86Reg::Mm(0..=7))));
         if mm {

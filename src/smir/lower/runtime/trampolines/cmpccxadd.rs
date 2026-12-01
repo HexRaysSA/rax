@@ -1,4 +1,4 @@
-//! Fail-closed original-VEX `CMPccXADD` native admission.
+//! Fail-closed original-VEX and APX-promoted EVEX `CMPccXADD` native admission.
 
 use std::collections::HashMap;
 
@@ -8,14 +8,15 @@ use crate::smir::ir::types::{
 };
 use crate::smir::ir::{SmirBlock, X86InstructionBytes, X86VexCmpccxaddMemoryEncoding};
 
-/// One exact original-VEX `CMPccXADD` transaction consumed by the helper-backed
-/// x86-64 lowerer.
+/// One exact original-VEX or APX-promoted EVEX `CMPccXADD` transaction
+/// consumed by the helper-backed x86-64 lowerer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct X86JitCmpccxadd<'a> {
     pub(crate) consumed: usize,
     pub(crate) guest_pc: u64,
     pub(crate) addr: &'a Address,
     pub(crate) encoding: X86VexCmpccxaddMemoryEncoding,
+    pub(crate) requires_apx: bool,
 }
 
 fn x86_condition_code(condition: Condition) -> Option<u8> {
@@ -44,17 +45,19 @@ fn x86_gpr_index(reg: VReg) -> Option<u8> {
     let VReg::Arch(ArchReg::X86(reg)) = reg else {
         return None;
     };
-    reg.gpr_index().filter(|index| *index < 16)
+    reg.gpr_index().filter(|index| *index < 32)
 }
 
-/// Validate one complete original-VEX `CMPccXADD` instruction.
+/// Validate one complete original-VEX or APX-promoted EVEX `CMPccXADD`
+/// instruction.
 ///
-/// Exact source provenance prevents the semantically identical APX-promoted
-/// EVEX IR from entering this VEX-only native path. The instruction must be an
-/// isolated, unhinted `X86CheckAlignmentAc`/`AtomicCmpXadd` pair whose
-/// architectural operands, fault metadata, condition, width, order, and
-/// state-backed address all agree with the complete bytes. Runtime and
-/// auxiliary space are O(1).
+/// Exact source provenance pairs the 2-op original-VEX shape
+/// (`X86CheckAlignmentAc { natural_alignment: false }` + `AtomicCmpXadd`) with
+/// original VEX bytes, and the 3-op APX-promoted EVEX shape (`X86RequireApx` +
+/// `X86CheckAlignmentAc { natural_alignment: true }` + `AtomicCmpXadd`) with
+/// APX EVEX bytes. Architectural operands, fault metadata, condition, width,
+/// order, and state-backed address must all agree with the complete bytes.
+/// Runtime and auxiliary space are O(1).
 pub(crate) fn x86_jit_cmpccxadd_sequence<'a>(
     block: &'a SmirBlock,
     index: usize,
@@ -64,23 +67,41 @@ pub(crate) fn x86_jit_cmpccxadd_sequence<'a>(
     if !allow_mem {
         return None;
     }
-    let alignment_op = block.ops.get(index)?;
-    if index != 0 && block.ops[index - 1].guest_pc == alignment_op.guest_pc {
+    let first_op = block.ops.get(index)?;
+    let guest_pc = first_op.guest_pc;
+    if index != 0 && block.ops[index - 1].guest_pc == guest_pc {
         return None;
     }
-    let op = block.ops.get(index + 1)?;
-    if op.guest_pc != alignment_op.guest_pc {
+
+    let (requires_apx, alignment_op, op, consumed) =
+        if matches!(first_op.kind, OpKind::X86RequireApx) {
+            if first_op.x86_hint.is_some() {
+                return None;
+            }
+            let alignment_op = block.ops.get(index + 1)?;
+            let op = block.ops.get(index + 2)?;
+            (true, alignment_op, op, 3)
+        } else {
+            let op = block.ops.get(index + 1)?;
+            (false, first_op, op, 2)
+        };
+
+    if alignment_op.guest_pc != guest_pc || op.guest_pc != guest_pc {
         return None;
     }
     if block
         .ops
-        .get(index + 2)
-        .is_some_and(|next| next.guest_pc == op.guest_pc)
+        .get(index + consumed)
+        .is_some_and(|next| next.guest_pc == guest_pc)
     {
         return None;
     }
-    let instruction = instruction_bytes.get(&(block.id, op.guest_pc))?;
-    let encoding = instruction.vex_cmpccxadd_memory_encoding()?;
+    let instruction = instruction_bytes.get(&(block.id, guest_pc))?;
+    let encoding = if requires_apx {
+        instruction.evex_cmpccxadd_memory_encoding()?
+    } else {
+        instruction.vex_cmpccxadd_memory_encoding()?
+    };
 
     let OpKind::AtomicCmpXadd {
         dst_old,
@@ -99,13 +120,14 @@ pub(crate) fn x86_jit_cmpccxadd_sequence<'a>(
         access_size,
         alignment,
         stack_segment,
-        natural_alignment: false,
+        natural_alignment,
     } = &alignment_op.kind
     else {
         return None;
     };
     if alignment_op.x86_hint.is_some()
         || op.x86_hint.is_some()
+        || *natural_alignment != requires_apx
         || checked_addr != addr
         || *access_size != width.bytes() as u8
         || *alignment != width.bytes() as u8
@@ -122,10 +144,11 @@ pub(crate) fn x86_jit_cmpccxadd_sequence<'a>(
     }
 
     Some(X86JitCmpccxadd {
-        consumed: 2,
-        guest_pc: op.guest_pc,
+        consumed,
+        guest_pc,
         addr,
         encoding,
+        requires_apx,
     })
 }
 

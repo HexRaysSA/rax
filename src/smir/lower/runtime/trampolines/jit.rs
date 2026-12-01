@@ -166,22 +166,7 @@ pub(crate) fn x86_mov_mask_shape_valid(op: &crate::smir::ir::ops::OpKind) -> boo
     };
     let gpr = matches!(
         dst,
-        VReg::Arch(ArchReg::X86(
-            X86Reg::Rax
-                | X86Reg::Rcx
-                | X86Reg::Rdx
-                | X86Reg::Rbx
-                | X86Reg::Rsi
-                | X86Reg::Rdi
-                | X86Reg::R8
-                | X86Reg::R9
-                | X86Reg::R10
-                | X86Reg::R11
-                | X86Reg::R12
-                | X86Reg::R13
-                | X86Reg::R14
-                | X86Reg::R15
-        ))
+        VReg::Arch(ArchReg::X86(reg)) if reg.gpr_index().is_some()
     );
     let source = match (elem, lanes, src) {
         (VecElementType::I8, 16, VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=15))))
@@ -212,7 +197,8 @@ pub(crate) fn x86_movd_q_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool 
     else {
         return false;
     };
-    let gpr = |reg: &VReg| matches!(reg, VReg::Arch(ArchReg::X86(x86)) if x86.gpr_index().is_some_and(|index| index <= 15 && !matches!(index, 4 | 5)));
+    let gpr =
+        |reg: &VReg| matches!(reg, VReg::Arch(ArchReg::X86(x86)) if x86.gpr_index().is_some());
     let xmm = |reg: &VReg| matches!(reg, VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=31))));
     let vector_dst = xmm(dst) && gpr(src);
     let gpr_dst = gpr(dst) && xmm(src);

@@ -316,7 +316,7 @@ mod tests {
             let (mut cpu, memory) = fixture();
             assert_rejected(&mut cpu, &memory, ADDRESS, size, 0);
         }
-        for op in [6, 7, u32::MAX] {
+        for op in [12, 13, u32::MAX] {
             let (mut cpu, memory) = fixture();
             assert_rejected(&mut cpu, &memory, ADDRESS, 8, op);
         }
@@ -575,7 +575,9 @@ mod tests {
                 if kind == 6 { 0x43 } else { 0x4B },
                 8,
             ]),
-            8 => bytes.extend_from_slice(&[0x0F, 0xC1, 0x4B, 8]),
+            8 => bytes.extend_from_slice(&[0x0F, if size == 1 { 0xC0 } else { 0xC1 }, 0x4B, 8]),
+            9 => bytes.extend_from_slice(&[if size == 1 { 0xF6 } else { 0xF7 }, 0x5B, 8]), // LOCK NEG [rbx+8]
+            10 => bytes.extend_from_slice(&[if size == 1 { 0xF6 } else { 0xF7 }, 0x53, 8]), // LOCK NOT [rbx+8]
             _ => panic!("native test operation"),
         }
         bytes
@@ -584,33 +586,37 @@ mod tests {
     #[test]
     fn atomic_callback_native_cpu_entry_matches_direct_and_commits_exactly_once() {
         let mut native_cases = 0;
-        let mut refused_cases = 0;
-        for kind in 0..9 {
+        for kind in 0..11 {
             for size in [1, 2, 4, 8] {
-                // Live byte XADD writeback is outside the existing matcher.
-                if kind == 8 && size == 1 {
-                    continue;
-                }
                 let mask = ((1u128 << (size * 8)) - 1) as u64;
                 let sign = 1u64 << (size * 8 - 1);
                 for sample in [mask, sign - 1, sign, 0] {
                     let old = match kind {
                         1 if sample == mask => mask ^ 1,
                         2 if sample == 0 => mask ^ 1,
+                        9 if sample == 0 || sample == sign => 3, // avoid fixed points 0 and MIN_INT
                         _ => sample,
                     };
-                    let operand = if kind == 1 { !old & mask } else { 1 };
-                    let source = if kind == 8 {
-                        (0xDEAD_0000 & !mask) | operand
+                    let operand = if kind == 1 {
+                        !old & mask
+                    } else if kind == 10 {
+                        mask
                     } else {
-                        (0xA5A5_5A5A_DEAD_BEEF & !mask) | operand
+                        1
                     };
-                    let operation = match kind {
-                        6 | 8 => 0,
-                        7 => 3,
-                        _ => kind,
+                    let source = (0xA5A5_5A5A_DEAD_BEEF & !mask) | operand;
+                    let new = match kind {
+                        9 => 0u64.wrapping_sub(old) & mask,
+                        10 => (!old) & mask,
+                        _ => {
+                            let operation = match kind {
+                                6 | 8 => 0,
+                                7 => 3,
+                                _ => kind,
+                            };
+                            expected(old, operand, size, operation).1
+                        }
                     };
-                    let (_, new) = expected(old, operand, size, operation);
                     // Every sample changes memory: a missing callback cannot
                     // pass merely because jit_try_block reports a native run.
                     assert_ne!(new, old, "kind={kind}, size={size}, sample={sample:#x}");
@@ -619,56 +625,6 @@ mod tests {
                             "kind={kind}, size={size}, old={old:#x}, source={source:#x}, CF={carry}"
                         );
                         let mut code = native_instruction(kind, size);
-                        if matches!(kind, 5 | 6 | 7) && size == 1 {
-                            let overwrite_modes: &[bool] =
-                                if kind == 5 { &[false, true] } else { &[false] };
-                            for &overwrite in overwrite_modes {
-                                let mut byte_code = code.clone();
-                                if overwrite {
-                                    byte_code.extend_from_slice(&[0xB9, 0x44, 0x33, 0x22, 0x11]);
-                                }
-                                byte_code.extend_from_slice(&[0xEB, 0, 0xF4]);
-                                let (mut refused, memory) =
-                                    native_fixture(&byte_code, old, source, carry);
-                                let before = architectural_state(&refused);
-                                let before_memory = memory_bytes(&memory);
-                                // Existing byte XCHG writeback is unsupported,
-                                // including before an overwrite retained by
-                                // conservative DCE. Byte INC/DEC instead reuse
-                                // the old virtual as the flag-result dst, so
-                                // their two definitions fail the exact matcher.
-                                assert!(
-                                    !refused.jit_try_block().unwrap(),
-                                    "byte refusal overwrite={overwrite}: {label}"
-                                );
-                                assert_eq!(architectural_state(&refused), before, "{label}");
-                                assert_eq!(memory_bytes(&memory), before_memory, "{label}");
-                                assert_eq!(
-                                    refused.jit_mem_trace,
-                                    Some(vec![PREFIX_TRACE]),
-                                    "{label}"
-                                );
-                                assert_eq!(refused.jit_mem_log, Some(vec![PREFIX_LOG]), "{label}");
-                                assert_eq!(
-                                    refused.insn_count, 0,
-                                    "refusal does not execute: {label}"
-                                );
-                                refused_cases += 1;
-                            }
-                            continue;
-                        }
-                        if kind == 8 {
-                            // The current lifter saves XADD's register source
-                            // into a virtual which copy propagation does not
-                            // rewrite through AtomicRmw. MOV ECX,imm32 supplies
-                            // a tracked constant (unlike MOVABS's Imm64), so O2
-                            // reaches the existing immediate materializer. W16
-                            // still verifies preservation of source[31:16].
-                            let mut setup = vec![0xB9]; // MOV ECX,source.
-                            setup.extend_from_slice(&(source as u32).to_le_bytes());
-                            setup.extend_from_slice(&code);
-                            code = setup;
-                        }
                         code.extend_from_slice(&[0xEB, 0, 0xF4]); // JMP next; HLT frontier.
                         let frontier = 0x1000 + code.len() as u64 - 1;
                         // Separate RAM images are essential: the direct oracle
@@ -678,7 +634,7 @@ mod tests {
                         let mut expected_memory = memory_bytes(&native_memory);
                         expected_memory[ADDRESS as usize + 8..ADDRESS as usize + 8 + size as usize]
                             .copy_from_slice(&new.to_le_bytes()[..size as usize]);
-                        for _ in 0..if kind == 8 { 3 } else { 2 } {
+                        for _ in 0..2 {
                             assert!(direct.step().unwrap().is_none(), "direct {label}");
                         }
                         direct.materialize_flags();
@@ -705,7 +661,7 @@ mod tests {
                         );
                         if kind == 5 || kind == 8 {
                             let writeback = match size {
-                                2 => (source & !mask) | old,
+                                1 | 2 => (source & !mask) | old,
                                 _ => old, // W32 zero-extends; W64 replaces all bits.
                             };
                             assert_eq!(direct.regs.rcx, writeback, "direct writeback {label}");
@@ -753,9 +709,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((native_cases, refused_cases), (256, 32));
-        eprintln!(
-            "executed {native_cases} native CPU atomic transactions and {refused_cases} byte-form refusals"
-        );
+        assert_eq!(native_cases, 11 * 4 * 4 * 2);
+        eprintln!("executed {native_cases} native CPU atomic transactions (0 refusals)");
     }
 }

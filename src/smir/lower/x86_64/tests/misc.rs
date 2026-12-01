@@ -1092,6 +1092,8 @@ fn lower_movd_q_register_forms_emit_exact_bytes_and_reject_malformed() {
         LowerError::UnsupportedOp { .. }
     ));
 
+    // State-backed GPR forms (`RSP`, `RBP`, `R16..R31`) now lower through the
+    // state-backed scratch bridge instead of rejecting.
     for (kind, hint) in [
         (
             movd_q(xmm(1), gpr(X86Reg::Rsp), OpWidth::W32, false),
@@ -1100,6 +1102,32 @@ fn lower_movd_q_register_forms_emit_exact_bytes_and_reject_malformed() {
                 opcode: 0x6E,
             },
         ),
+        (
+            movd_q(gpr(X86Reg::Rbp), xmm(1), OpWidth::W64, false),
+            X86OpHint::VexOp {
+                map: X86VecMap::Map0F,
+                pp: X86SsePrefix::OpSize,
+                opcode: 0x7E,
+                width: VecWidth::V128,
+                w: true,
+            },
+        ),
+        (
+            movd_q(xmm(16), gpr(X86Reg::R17), OpWidth::W64, true),
+            X86OpHint::EvexOp {
+                map: X86VecMap::Map0F,
+                pp: X86SsePrefix::OpSize,
+                opcode: 0x6E,
+                width: VecWidth::V128,
+                w: true,
+            },
+        ),
+    ] {
+        let code = lower_single_hinted_op(kind, hint);
+        assert!(!code.is_empty());
+    }
+
+    for (kind, hint) in [
         (
             movd_q(xmm(16), gpr(X86Reg::Rax), OpWidth::W32, false),
             X86OpHint::SseOp {
@@ -1315,20 +1343,19 @@ fn lower_mov_mask_family_emits_exact_bytes_canonicalizes_wig_and_rejects_malform
         LowerError::UnsupportedOp { .. }
     ));
 
-    for (kind, hint) in [
-        (
-            mov_mask(
-                gpr(X86Reg::Rsp),
-                xmm(1),
-                VecElementType::F32,
-                4,
-                OpWidth::W32,
-            ),
+    // State-backed GPR destinations (`RSP`, `RBP`, `R16..R31`) now lower cleanly.
+    for dst_reg in [X86Reg::Rsp, X86Reg::Rbp, X86Reg::R16] {
+        let code = lower_single_hinted_op(
+            mov_mask(gpr(dst_reg), xmm(1), VecElementType::F32, 4, OpWidth::W32),
             X86OpHint::SseOp {
                 prefix: X86SsePrefix::None,
                 opcode: 0x50,
             },
-        ),
+        );
+        assert!(!code.is_empty());
+    }
+
+    for (kind, hint) in [
         (
             mov_mask(
                 gpr(X86Reg::Rax),

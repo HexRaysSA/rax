@@ -336,24 +336,45 @@ fn replay_fails_closed_without_matching_bytes_marker_and_semantic_graph() {
         let mut missing_hint = base.clone();
         missing_hint.blocks[0].ops.last_mut().unwrap().x86_hint = None;
 
-        let mut nonmatching = vec![
-            missing,
-            ordinary_metadata,
-            memory_metadata,
-            wrong_width,
-            wrong_zero_upper,
-            missing_hint,
-        ];
-        if kind.mmx() {
-            let mut wrong_marker = base;
-            wrong_marker.blocks[0].ops[0].kind = OpKind::Nop;
-            nonmatching.push(wrong_marker);
+        let replay_only_rejected = vec![missing, ordinary_metadata, memory_metadata, wrong_width];
+        for nonmatching in replay_only_rejected {
+            // Replay provenance classifier still fails closed when bytes do not
+            // match, even though direct state-backed lowering now admits valid
+            // RSP/RBP MOVD/MOVQ IR without replay provenance.
+            assert!(
+                !x86_native_replay_feature_requirements(
+                    &nonmatching,
+                    &std::collections::HashMap::new()
+                )
+                .any,
+                "{kind:?}"
+            );
         }
-        for nonmatching in nonmatching {
+        let malformed = vec![wrong_zero_upper, missing_hint];
+        for nonmatching in malformed {
             assert!(!is_native_clobber_safe(&nonmatching), "{kind:?}");
             assert!(
                 !x86_native_replay_feature_requirements(
                     &nonmatching,
+                    &std::collections::HashMap::new()
+                )
+                .any,
+                "{kind:?}"
+            );
+        }
+        if kind.mmx() {
+            let mut wrong_marker = base;
+            wrong_marker.blocks[0].ops[0].kind = OpKind::Nop;
+            assert!(
+                !x86_native_mmx_pairs_valid_excluding(
+                    &wrong_marker,
+                    &std::collections::HashMap::new()
+                ),
+                "{kind:?}: missing EnterMmx marker must fail MMX pair gate"
+            );
+            assert!(
+                !x86_native_replay_feature_requirements(
+                    &wrong_marker,
                     &std::collections::HashMap::new()
                 )
                 .any,

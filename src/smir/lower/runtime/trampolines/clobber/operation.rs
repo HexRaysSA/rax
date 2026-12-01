@@ -148,6 +148,11 @@ pub(super) fn operation_is_clobber_safe(
     let state_random_ok = crate::smir::lower::x86_64::x86_state_random_valid(op);
     let state_bswap_ok = crate::smir::lower::x86_64::x86_state_backed_gpr_bswap_valid(op);
     let state_xchg_ok = crate::smir::lower::x86_64::x86_state_backed_gpr_xchg_valid(op);
+    let state_select_ok = crate::smir::lower::x86_64::x86_state_backed_gpr_select_valid(op);
+    let state_mov_mask_ok = crate::smir::lower::x86_64::x86_state_backed_gpr_mov_mask_valid(op);
+    let state_movd_q_ok = crate::smir::lower::x86_64::x86_state_backed_gpr_movd_q_valid(op);
+    let state_scalar_fp_int_ok =
+        crate::smir::lower::x86_64::x86_state_backed_gpr_scalar_fp_int_valid(op);
     let xadd_ok = crate::smir::lower::x86_64::x86_xadd_shape_valid(op);
     let cmpxchg_ok = crate::smir::lower::x86_64::x86_cmpxchg_shape_valid(op);
     let fsgsbase_ok = crate::smir::lower::x86_64::x86_fsgsbase_shape_valid(&op.kind);
@@ -322,6 +327,10 @@ pub(super) fn operation_is_clobber_safe(
         || state_random_ok
         || state_bswap_ok
         || state_xchg_ok
+        || state_select_ok
+        || state_mov_mask_ok
+        || state_movd_q_ok
+        || state_scalar_fp_int_ok
         || xadd_ok
         || cmpxchg_ok
         || mxcsr_store_ok
@@ -387,6 +396,14 @@ pub(super) fn operation_is_clobber_safe(
         || (crate::smir::lower::x86_64::x86_state_random_candidate(op) && !state_random_ok)
         || (crate::smir::lower::x86_64::x86_state_backed_gpr_bswap_candidate(op) && !state_bswap_ok)
         || (crate::smir::lower::x86_64::x86_state_backed_gpr_xchg_candidate(op) && !state_xchg_ok)
+        || (crate::smir::lower::x86_64::x86_state_backed_gpr_select_candidate(op)
+            && !state_select_ok)
+        || (crate::smir::lower::x86_64::x86_state_backed_gpr_mov_mask_candidate(op)
+            && !state_mov_mask_ok)
+        || (crate::smir::lower::x86_64::x86_state_backed_gpr_movd_q_candidate(op)
+            && !state_movd_q_ok)
+        || (crate::smir::lower::x86_64::x86_state_backed_gpr_scalar_fp_int_candidate(op)
+            && !state_scalar_fp_int_ok)
     {
         return false;
     }

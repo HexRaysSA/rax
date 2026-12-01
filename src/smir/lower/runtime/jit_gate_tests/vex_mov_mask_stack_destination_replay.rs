@@ -288,14 +288,16 @@ fn replay_fails_closed_without_exact_stack_destination_provenance() {
     let mut missing_hint = function(&encoding(case));
     missing_hint.blocks[0].ops[0].x86_hint = None;
 
-    for nonmatching in [
-        missing,
-        ordinary_metadata,
-        vvvv_metadata,
-        memory_metadata,
-        wrong_lanes,
-        missing_hint,
-    ] {
+    for replay_only in [missing, ordinary_metadata, vvvv_metadata, memory_metadata] {
+        assert!(
+            !x86_native_replay_feature_requirements(
+                &replay_only,
+                &std::collections::HashMap::new()
+            )
+            .any
+        );
+    }
+    for nonmatching in [wrong_lanes, missing_hint] {
         assert!(!is_native_clobber_safe(&nonmatching));
         assert!(
             !x86_native_replay_feature_requirements(

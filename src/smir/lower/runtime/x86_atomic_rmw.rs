@@ -11,6 +11,12 @@ pub enum X86AtomicRmwOp {
     Sub = 3,
     Xor = 4,
     Swap = 5,
+    Neg = 6,
+    Nand = 7,
+    Max = 8,
+    Min = 9,
+    Umax = 10,
+    Umin = 11,
 }
 
 impl X86AtomicRmwOp {
@@ -22,27 +28,69 @@ impl X86AtomicRmwOp {
             3 => Some(Self::Sub),
             4 => Some(Self::Xor),
             5 => Some(Self::Swap),
+            6 => Some(Self::Neg),
+            7 => Some(Self::Nand),
+            8 => Some(Self::Max),
+            9 => Some(Self::Min),
+            10 => Some(Self::Umax),
+            11 => Some(Self::Umin),
             _ => None,
         }
+    }
+
+    const fn sign_extend(value: u64, shift: u32) -> i64 {
+        ((value << shift) as i64) >> shift
     }
 
     /// Compute a replacement element modulo 2^(8 * size), with `size` in
     /// bytes. This pure arithmetic helper supplies no synchronization itself.
     pub const fn apply(self, old: u64, operand: u64, size: u32) -> Option<u64> {
-        let mask = match size {
-            1 => u8::MAX as u64,
-            2 => u16::MAX as u64,
-            4 => u32::MAX as u64,
-            8 => u64::MAX,
+        let (mask, shift) = match size {
+            1 => (u8::MAX as u64, 56u32),
+            2 => (u16::MAX as u64, 48u32),
+            4 => (u32::MAX as u64, 32u32),
+            8 => (u64::MAX, 0u32),
             _ => return None,
         };
+        let old_m = old & mask;
+        let op_m = operand & mask;
         let value = match self {
-            Self::Add => old.wrapping_add(operand),
-            Self::Or => old | operand,
-            Self::And => old & operand,
-            Self::Sub => old.wrapping_sub(operand),
-            Self::Xor => old ^ operand,
-            Self::Swap => operand,
+            Self::Add => old_m.wrapping_add(op_m),
+            Self::Or => old_m | op_m,
+            Self::And => old_m & op_m,
+            Self::Sub => old_m.wrapping_sub(op_m),
+            Self::Xor => old_m ^ op_m,
+            Self::Swap => op_m,
+            Self::Neg => 0u64.wrapping_sub(old_m),
+            Self::Nand => !(old_m & op_m),
+            Self::Max => {
+                if Self::sign_extend(old_m, shift) >= Self::sign_extend(op_m, shift) {
+                    old_m
+                } else {
+                    op_m
+                }
+            }
+            Self::Min => {
+                if Self::sign_extend(old_m, shift) <= Self::sign_extend(op_m, shift) {
+                    old_m
+                } else {
+                    op_m
+                }
+            }
+            Self::Umax => {
+                if old_m >= op_m {
+                    old_m
+                } else {
+                    op_m
+                }
+            }
+            Self::Umin => {
+                if old_m <= op_m {
+                    old_m
+                } else {
+                    op_m
+                }
+            }
         };
         Some(value & mask)
     }

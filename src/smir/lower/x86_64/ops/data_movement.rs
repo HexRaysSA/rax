@@ -258,6 +258,16 @@ impl X86_64Lowerer {
                 src_false,
                 width,
             } => {
+                if x86_state_backed_gpr_select_candidate(op) {
+                    if !x86_state_backed_gpr_select_valid(op) {
+                        return Err(LowerError::InvalidOperand {
+                            op: "state-backed Select".to_string(),
+                            operand: format!("invalid x86 GPR select {width:?}"),
+                        });
+                    }
+                    return self
+                        .lower_state_backed_gpr_select(*dst, *cond, *src_true, *src_false, *width);
+                }
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let cond_reg = self.get_reg(*cond)?;
                 let true_reg = self.get_reg(*src_true)?;
