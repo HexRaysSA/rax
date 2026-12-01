@@ -141,6 +141,7 @@ pub(super) unsafe extern "C" fn rax_jit_invpcid(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     // A zero return replays the instruction at its original guest PC. Any
     // speculative descriptor trace must therefore roll back with the helper;
     // the eventual direct execution owns the architecturally observed read.

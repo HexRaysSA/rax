@@ -32,6 +32,7 @@ pub(super) unsafe extern "C" fn rax_jit_mem_atomic_rmw(
     let Some(vcpu) = (unsafe { ctx.as_mut() }) else {
         return X86AtomicRmwRet::default();
     };
+    vcpu.sync_paging_controls_from_active_jit();
     let addr = vcpu.jit_normalize_linear(addr);
     let Some(last) = (match size {
         1 | 2 | 4 | 8 => addr.checked_add(u64::from(size) - 1),

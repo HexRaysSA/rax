@@ -14,6 +14,8 @@ impl X86_64Vcpu {
             return true;
         }
         self.jit_disabled_by_embedder
+            || (self.regs.rflags & flags::bits::TF) != 0
+            || (self.sregs.dr7 & 0xFF) != 0
             || self.user_single_step_enabled()
             || self.user_instruction_breakpoints_enabled()
     }

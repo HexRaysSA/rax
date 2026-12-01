@@ -134,9 +134,11 @@ impl X86_64Vcpu {
 
         // 1) Run natively with store-logging (to UNDO writes) and an access
         //    trace (to diff against the interpreter's access sequence).
+        //    Verify single-iteration backedge slices (`loop_budget = 1`) so
+        //    backward-edge replay matches `expects_backward_exit` exactly.
         self.jit_mem_log = Some(Vec::new());
         self.jit_mem_trace = Some(Vec::new());
-        let (vsib_frontier, vsib_ordinal) = self.jit_run_region_native(region);
+        let (vsib_frontier, vsib_ordinal) = self.jit_run_region_native_with_budget(region, 1);
         let jit_insn_count = self.insn_count;
         let jit = self.regs.clone();
         let jit_fpu = self.fpu.clone();
@@ -198,7 +200,11 @@ impl X86_64Vcpu {
         };
         // Capture the native final value at each written address, then UNDO the
         // region's writes (reverse order handles overlapping stores) so the
-        // interpreter re-runs from the original memory image.
+        // interpreter re-runs from the original memory image. Temporarily lift
+        // SMAP/PKRU data restrictions so writes made under an earlier STAC or
+        // WRPKRU can still be observed and rolled back after CLAC/WRPKRU.
+        self.mmu
+            .set_data_access_state(self.regs.rflags | flags::bits::AC, 0);
         let mut native_writes: Vec<(u64, u8, u64)> = Vec::with_capacity(log.len());
         for &(addr, size, _old) in &log {
             if let Ok(v) = self.read_mem(addr, size) {
@@ -256,6 +262,7 @@ impl X86_64Vcpu {
         // the direct interpreter. The verification replay must not reuse TLB
         // entries created under the native run's CR0/CR3/CR4 state.
         self.mmu.flush_tlb();
+        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         self.jit_mem_trace = Some(Vec::new());
         let cap = 50_000_000u64;
         let mut steps = 0u64;
@@ -551,7 +558,10 @@ impl X86_64Vcpu {
                 }
             }
             // Memory: compare the interpreter's final value at each address the
-            // native region wrote.
+            // native region wrote. Temporarily allow supervisor/PKU reads so
+            // post-CLAC / post-WRPKRU writes remain observable for diffing.
+            self.mmu
+                .set_data_access_state(self.regs.rflags | flags::bits::AC, 0);
             for &(addr, size, native_v) in &native_writes {
                 if let Ok(interp_v) = self.read_mem(addr, size) {
                     if interp_v != native_v {
@@ -561,6 +571,7 @@ impl X86_64Vcpu {
                     }
                 }
             }
+            self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
             if !diffs.is_empty() {
                 let code = self.read_bytes(entry_pc, 256).unwrap_or_default();
                 eprintln!(
@@ -693,5 +704,6 @@ impl X86_64Vcpu {
         self.interrupt_inhibit = jit_interrupt_inhibit;
         jit_descriptor_state.restore(self);
         self.mmu.flush_tlb();
+        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
     }
 }

@@ -357,7 +357,11 @@ impl X86_64Lowerer {
 
     /// Emit parallel phi-node edge copies along CFG edge `source -> target`.
     /// Preserves RFLAGS and handles register/vector/opmask/stack cycles cleanly.
-    fn emit_phi_edge_copies(&mut self, source: BlockId, target: BlockId) -> Result<(), LowerError> {
+    pub(crate) fn emit_phi_edge_copies(
+        &mut self,
+        source: BlockId,
+        target: BlockId,
+    ) -> Result<(), LowerError> {
         let Some(phis) = self.block_phis.get(&target).cloned() else {
             return Ok(());
         };
@@ -422,7 +426,11 @@ impl X86_64Lowerer {
         target: BlockId,
     ) -> Result<(), LowerError> {
         if let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) {
-            self.emit_native_exit(resume_pc);
+            if self.budgeted_native_exit_edges {
+                self.emit_budgeted_backedge_exit(source, target, resume_pc)?;
+            } else {
+                self.emit_native_exit(resume_pc);
+            }
             return Ok(());
         }
         self.emit_phi_edge_copies(source, target)?;
@@ -442,7 +450,11 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         if let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) {
             let skip_exit = self.emit_jcc_placeholder(cond.invert());
-            self.emit_native_exit(resume_pc);
+            if self.budgeted_native_exit_edges {
+                self.emit_budgeted_backedge_exit(source, target, resume_pc)?;
+            } else {
+                self.emit_native_exit(resume_pc);
+            }
             return self.patch_rel32_to_current(skip_exit);
         }
         if self.target_has_phis(target) {
@@ -508,6 +520,8 @@ impl X86_64Lowerer {
                 default,
             } => {
                 let idx_reg = self.get_reg(*index)?;
+                // Preserve live guest RFLAGS across the case CMP chain.
+                self.code.emit_u8(0x9C); // pushfq
                 for (case_idx, &target) in targets.iter().enumerate() {
                     let case_val = case_idx as u64;
                     if let Ok(imm32) = i32::try_from(case_val as i64) {
@@ -535,8 +549,12 @@ impl X86_64Lowerer {
                         // POP does not modify RFLAGS.
                         emitter.emit_pop(scratch);
                     }
-                    self.emit_cond_branch_edge(source, X86Cond::E, target)?;
+                    let skip_case = self.emit_jcc_placeholder(X86Cond::Ne);
+                    self.code.emit_u8(0x9D); // popfq
+                    self.emit_branch_edge(source, target)?;
+                    self.patch_rel32_to_current(skip_case)?;
                 }
+                self.code.emit_u8(0x9D); // popfq
                 self.emit_branch_edge(source, *default)?;
             }
 

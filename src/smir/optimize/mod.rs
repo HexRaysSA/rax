@@ -20,6 +20,8 @@ use crate::smir::ir::types::{
 use crate::smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 
 // ---- module tree (auto-split) ----
+mod cfg;
+pub use cfg::{block_merging, branch_folding};
 mod hexagon_packets;
 mod redundant_loads;
 pub use redundant_loads::redundant_load_elimination;
@@ -1056,7 +1058,7 @@ pub fn strength_reduction(block: &mut SmirBlock) -> usize {
 /// (Shld/Shrd dst, Xchg, CMove dst, accumulators) are intentionally left
 /// untouched: a missed rewrite only forgoes an optimization, never changes
 /// semantics.
-fn rewrite_pure_src_vregs(kind: &mut OpKind, f: &dyn Fn(VReg) -> VReg) -> usize {
+fn rewrite_pure_src_vregs(op: &mut SmirOp, f: &dyn Fn(VReg) -> VReg) -> usize {
     let mut n = 0usize;
     let mut do_v = |v: &mut VReg, n: &mut usize| {
         let nv = f(*v);
@@ -1074,7 +1076,11 @@ fn rewrite_pure_src_vregs(kind: &mut OpKind, f: &dyn Fn(VReg) -> VReg) -> usize 
             }
         }
     };
-    match kind {
+    let x86_rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
+    let x86_rcx = VReg::Arch(ArchReg::X86(X86Reg::Rcx));
+    let x86_rdx = VReg::Arch(ArchReg::X86(X86Reg::Rdx));
+    let hint = op.x86_hint;
+    match &mut op.kind {
         OpKind::Add { src1, src2, .. }
         | OpKind::Sub { src1, src2, .. }
         | OpKind::Adc { src1, src2, .. }
@@ -1085,20 +1091,57 @@ fn rewrite_pure_src_vregs(kind: &mut OpKind, f: &dyn Fn(VReg) -> VReg) -> usize 
         | OpKind::AndNot { src1, src2, .. }
         | OpKind::Cmp { src1, src2, .. }
         | OpKind::Cmn { src1, src2, .. }
-        | OpKind::Test { src1, src2, .. }
-        | OpKind::MulU { src1, src2, .. }
-        | OpKind::MulS { src1, src2, .. }
-        | OpKind::DivU { src1, src2, .. }
-        | OpKind::DivS { src1, src2, .. } => {
+        | OpKind::Test { src1, src2, .. } => {
             do_v(src1, &mut n);
             do_s(src2, &mut n);
         }
+        // Preserve x86 implicit-operand shapes: MULX requires `src1 == RDX`,
+        // and full-width x86 MUL/IMUL (`RAX` / `RDX:RAX`) requires `src1 == RAX`.
+        OpKind::MulU {
+            dst_lo,
+            dst_hi,
+            src1,
+            src2,
+            width,
+            ..
+        }
+        | OpKind::MulS {
+            dst_lo,
+            dst_hi,
+            src1,
+            src2,
+            width,
+            ..
+        } => {
+            let implicit_mulx = matches!(hint, Some(X86OpHint::Mulx)) && *src1 == x86_rdx;
+            let implicit_rax = *src1 == x86_rax
+                && *dst_lo == x86_rax
+                && (*dst_hi == Some(x86_rdx) || *width == OpWidth::W8);
+            if !implicit_mulx && !implicit_rax {
+                do_v(src1, &mut n);
+            }
+            do_s(src2, &mut n);
+        }
+        // Preserve x86 implicit `RDX:RAX` / `AX` dividend contract: rewriting
+        // `src1` away from `RAX` breaks W8 interpretation, standalone
+        // `x86_implicit` detection, and guarded native DIV/IDIV admission.
+        OpKind::DivU { src1, src2, .. } | OpKind::DivS { src1, src2, .. } => {
+            if *src1 != x86_rax {
+                do_v(src1, &mut n);
+            }
+            do_s(src2, &mut n);
+        }
         OpKind::Mov { src, .. } => do_s(src, &mut n),
+        // Preserve x86 `CWD`/`CDQ`/`CQO` (`RAX -> RDX`) implicit source.
+        OpKind::Cwd { dst, src, .. } => {
+            if !(*dst == x86_rdx && *src == x86_rax) {
+                do_v(src, &mut n);
+            }
+        }
         OpKind::Neg { src, .. }
         | OpKind::Inc { src, .. }
         | OpKind::Dec { src, .. }
         | OpKind::Not { src, .. }
-        | OpKind::Cwd { src, .. }
         | OpKind::Bsf { src, .. }
         | OpKind::Bsr { src, .. }
         | OpKind::Clz { src, .. }
@@ -1120,18 +1163,22 @@ fn rewrite_pure_src_vregs(kind: &mut OpKind, f: &dyn Fn(VReg) -> VReg) -> usize 
             do_v(src, &mut n);
             do_s(amount, &mut n);
         }
-        // Shld/Shrd: `dst` is read-modify-write (skip); `src` and `amount` are
-        // pure sources.
+        // Shld/Shrd: `dst` is read-modify-write (skip); variable counts on x86
+        // require `CL` (`RCX`), so preserve `Reg(Rcx)`.
         OpKind::Shld { src, amount, .. } | OpKind::Shrd { src, amount, .. } => {
             do_v(src, &mut n);
-            do_s(amount, &mut n);
+            if !matches!(amount, SrcOperand::Reg(r) if *r == x86_rcx) {
+                do_s(amount, &mut n);
+            }
         }
         OpKind::X86NddDoubleShift {
             base, fill, amount, ..
         } => {
             do_v(base, &mut n);
             do_v(fill, &mut n);
-            do_s(amount, &mut n);
+            if !matches!(amount, SrcOperand::Reg(r) if *r == x86_rcx) {
+                do_s(amount, &mut n);
+            }
         }
         OpKind::CMove { src, .. } => do_v(src, &mut n),
         OpKind::Bt { src, index, .. }
@@ -1158,21 +1205,11 @@ fn rewrite_pure_src_vregs(kind: &mut OpKind, f: &dyn Fn(VReg) -> VReg) -> usize 
                 do_v(wk, &mut n);
             }
         }
-        OpKind::X86PackedStringCompare {
-            src1,
-            src2,
-            len1,
-            len2,
-            ..
-        } => {
+        // Explicit `PCMPESTRM`/`PCMPESTRI` forms require `len1 == RAX` and
+        // `len2 == RDX`; only rewrite the vector sources.
+        OpKind::X86PackedStringCompare { src1, src2, .. } => {
             do_v(src1, &mut n);
             do_v(src2, &mut n);
-            if let Some(len1) = len1 {
-                do_v(len1, &mut n);
-            }
-            if let Some(len2) = len2 {
-                do_v(len2, &mut n);
-            }
         }
         // XGETBV, XSETBV, and CPUID expose their implicit architectural
         // operands in `source_vregs()` for liveness, but native helper ABIs
@@ -1199,7 +1236,7 @@ pub fn copy_propagation(block: &mut SmirBlock) -> usize {
         // 1) Rewrite pure-source uses through the copy map.
         if !copies.is_empty() {
             let map = &copies;
-            count += rewrite_pure_src_vregs(&mut op.kind, &|v| map.get(&v).copied().unwrap_or(v));
+            count += rewrite_pure_src_vregs(op, &|v| map.get(&v).copied().unwrap_or(v));
         }
 
         // 2) Invalidate copies killed by this op's destinations.
@@ -1229,217 +1266,6 @@ pub fn copy_propagation(block: &mut SmirBlock) -> usize {
     }
 
     count
-}
-
-// ============================================================================
-// Branch Folding
-// ============================================================================
-
-/// Fold degenerate conditional branches and drop unreachable blocks.
-///
-/// - A `CondBranch` whose two targets are identical becomes an unconditional
-///   `Branch` (the condition no longer matters).
-/// - Blocks not reachable from the entry are removed (they can arise after
-///   constant folding / block merging).
-///
-/// Returns the number of transformations applied.
-pub fn branch_folding(func: &mut SmirFunction) -> usize {
-    let mut changes = 0;
-
-    // Same-target conditional branches -> unconditional.
-    for block in &mut func.blocks {
-        if let Terminator::CondBranch {
-            true_target,
-            false_target,
-            ..
-        } = &block.terminator
-        {
-            if true_target == false_target {
-                let target = *true_target;
-                block.set_terminator(Terminator::Branch { target });
-                changes += 1;
-            }
-        }
-    }
-
-    // Reachability from the entry.
-    let mut reachable: HashSet<BlockId> = HashSet::new();
-    let mut stack = vec![func.entry];
-    // Syscalls are host frontiers with an eBPF guest continuation. Keep that
-    // continuation even though Trap has no generic CFG successor.
-    let ebpf = func
-        .blocks
-        .iter()
-        .flat_map(|b| &b.ops)
-        .any(|op| matches!(op.kind, OpKind::EbpfInstruction { .. }));
-    if ebpf {
-        for block in &func.blocks {
-            if matches!(
-                block.terminator,
-                Terminator::Trap {
-                    kind: crate::smir::ir::TrapKind::SystemCall
-                }
-            ) && let Some(last) = block.ops.last()
-            {
-                let continuation = last.guest_pc.wrapping_add(8);
-                stack.extend(
-                    func.blocks
-                        .iter()
-                        .filter(|b| b.guest_pc == continuation)
-                        .map(|b| b.id),
-                );
-            }
-        }
-    }
-    while let Some(id) = stack.pop() {
-        if !reachable.insert(id) {
-            continue;
-        }
-        if let Some(b) = func.blocks.iter().find(|b| b.id == id) {
-            for s in b.terminator.successors() {
-                if !reachable.contains(&s) {
-                    stack.push(s);
-                }
-            }
-        }
-    }
-    let before = func.blocks.len();
-    func.blocks.retain(|b| reachable.contains(&b.id));
-    changes += before - func.blocks.len();
-
-    changes
-}
-
-// ============================================================================
-// Block Merging
-// ============================================================================
-
-/// Merge adjacent blocks with unconditional jumps.
-///
-/// When a block ends with an unconditional branch to a block with only one
-/// predecessor, merge them together.
-///
-/// Returns the number of blocks merged.
-pub fn block_merging(func: &mut SmirFunction) -> usize {
-    if func.attrs.x86_instruction_retirement || func.blocks.len() < 2 {
-        return 0;
-    }
-
-    let interpreter_frontiers: HashSet<BlockId> = if func.attrs.preserve_interpreter_frontiers {
-        func.blocks
-            .iter()
-            .filter(|block| {
-                block.ops.is_empty()
-                    && matches!(
-                        &block.terminator,
-                        Terminator::Return { values } if values.is_empty()
-                    )
-            })
-            .map(|block| block.id)
-            .collect()
-    } else {
-        HashSet::new()
-    };
-    let mut merged_count = 0;
-    loop {
-        // Recompute predecessors after every merge. Selecting every pair from a
-        // single stale snapshot is unsound for A->B->C chains: merging A<-B and
-        // then B<-C leaves A targeting a removed C while resurrecting the now
-        // unreachable B. One-at-a-time contraction keeps each chosen edge and
-        // its single-predecessor proof valid.
-        let mut pred_count: HashMap<BlockId, usize> = HashMap::new();
-        for block in &func.blocks {
-            match &block.terminator {
-                Terminator::Branch { target } => {
-                    *pred_count.entry(*target).or_default() += 1;
-                }
-                Terminator::CondBranch {
-                    true_target,
-                    false_target,
-                    ..
-                } => {
-                    *pred_count.entry(*true_target).or_default() += 1;
-                    *pred_count.entry(*false_target).or_default() += 1;
-                }
-                Terminator::Switch {
-                    targets, default, ..
-                } => {
-                    for target in targets {
-                        *pred_count.entry(*target).or_default() += 1;
-                    }
-                    *pred_count.entry(*default).or_default() += 1;
-                }
-                _ => {}
-            }
-        }
-
-        let merge_pair = func.blocks.iter().find_map(|block| {
-            let Terminator::Branch { target } = &block.terminator else {
-                return None;
-            };
-            // The entry block also has the function's implicit external
-            // predecessor (the caller), which `pred_count` does not see; it
-            // is never a single-predecessor merge target.
-            (pred_count.get(target) == Some(&1)
-                && *target != block.id
-                && *target != func.entry
-                && !interpreter_frontiers.contains(target))
-            .then_some((block.id, *target))
-        });
-        let Some((from, to)) = merge_pair else {
-            break;
-        };
-
-        let from_idx = func.blocks.iter().position(|b| b.id == from);
-        let to_idx = func.blocks.iter().position(|b| b.id == to);
-
-        if let (Some(from_idx), Some(to_idx)) = (from_idx, to_idx) {
-            // Get ops and terminator from target block
-            let to_ops = func.blocks[to_idx].ops.clone();
-            let to_term = func.blocks[to_idx].terminator.clone();
-
-            // Instruction provenance follows operations across a merge. A
-            // duplicate `(destination block, guest PC)` is ambiguous and is
-            // removed fail-closed instead of allowing either instruction to
-            // claim the combined semantic group.
-            let moved_provenance = func
-                .x86_instruction_bytes
-                .iter()
-                .filter_map(|(&(block, guest_pc), &instruction)| {
-                    (block == to).then_some((guest_pc, instruction))
-                })
-                .collect::<Vec<_>>();
-            for (guest_pc, instruction) in moved_provenance {
-                func.x86_instruction_bytes.remove(&(to, guest_pc));
-                if func
-                    .x86_instruction_bytes
-                    .insert((from, guest_pc), instruction)
-                    .is_some()
-                {
-                    func.x86_instruction_bytes.remove(&(from, guest_pc));
-                }
-            }
-
-            // Append to source block
-            func.blocks[from_idx].ops.extend(to_ops);
-            func.blocks[from_idx].terminator = to_term;
-
-            // Mark target block for removal
-            func.blocks[to_idx].ops.clear();
-            func.blocks[to_idx].terminator = Terminator::Unreachable;
-            merged_count += 1;
-        }
-
-        // Remove the consumed target immediately so the next predecessor proof
-        // is computed from the contracted graph.
-        func.blocks.retain(|b| {
-            b.id == func.entry
-                || !b.ops.is_empty()
-                || !matches!(b.terminator, Terminator::Unreachable)
-        });
-    }
-
-    merged_count
 }
 
 // ============================================================================

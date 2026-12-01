@@ -1,10 +1,16 @@
 //! Software CPU run loop, including exact native-to-direct handoffs.
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use super::JIT_DEFAULT_LOOP_BUDGET;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 use super::maybe_spawn_mips_reporter;
 use super::{
     Error, LAPIC_POLL_STRIDE, Result, VCpu, VcpuExit, X86_64Vcpu, publish_instruction_count,
 };
+use crate::vm::vcpu::{RetirementRun, RetirementStop};
 
 impl X86_64Vcpu {
     pub(super) fn run_loop(&mut self) -> Result<VcpuExit> {
@@ -19,8 +25,9 @@ impl X86_64Vcpu {
         loop {
             // Periodic housekeeping on a stride keeps the per-instruction path
             // free of clock reads, RefCell borrows and 64-bit division.
-            batch = batch.wrapping_add(1);
-            if batch % LAPIC_POLL_STRIDE == 0 {
+            batch = batch.saturating_add(1);
+            if batch >= LAPIC_POLL_STRIDE {
+                batch = 0;
                 // Yield to the VMM (~1ms wall-clock slices) so timers/IRQs get
                 // serviced. Real-time paced: the guest clock (TSC, elapsed_nanos)
                 // tracks host wall time, so delays and timers complete in real
@@ -84,12 +91,19 @@ impl X86_64Vcpu {
                         if let Some(region) =
                             slot.filter(|region| self.jit_source_pages_accessible(region))
                         {
-                            self.jit_run_region(&region);
+                            let before_insns = self.insn_count;
+                            self.jit_run_region_with_budget(&region, JIT_DEFAULT_LOOP_BUDGET);
+                            let delta = self.insn_count.wrapping_sub(before_insns);
+                            batch = batch.saturating_add(delta);
                             // A lift-through-calls call-out may have bailed with a
                             // VMM-bound exit (I/O, HLT, …) from a callee — propagate it.
                             if let Some(exit) = self.jit_callout_exit.take() {
                                 publish_instruction_count(self.insn_count);
                                 return Ok(exit);
+                            }
+                            if let Some(vector) = self.user_trap_pending() {
+                                publish_instruction_count(self.insn_count);
+                                return Err(Error::GuestEvent { vector });
                             }
                             continue;
                         }
@@ -125,6 +139,10 @@ impl X86_64Vcpu {
                         if let Some(exit) = self.jit_callout_exit.take() {
                             publish_instruction_count(self.insn_count);
                             return Ok(exit);
+                        }
+                        if let Some(vector) = self.user_trap_pending() {
+                            publish_instruction_count(self.insn_count);
+                            return Err(Error::GuestEvent { vector });
                         }
                     }
                     // Check for single-step mode (GDB debugging)
@@ -203,6 +221,144 @@ impl X86_64Vcpu {
                     return Err(e);
                 }
             }
+        }
+    }
+
+    /// Execute at most `budget` retired guest instructions, using bounded
+    /// native JIT regions when `budget > 1` while guaranteeing `retired <= budget`
+    /// and exact `TimingContext::record_retirement` accounting.
+    pub(super) fn run_retirement_budget_inner(&mut self, budget: u64) -> Result<RetirementRun> {
+        use crate::vm::vcpu::budget::{self, ErrorRetirement};
+
+        if budget == 0 {
+            return Ok(RetirementRun {
+                retired: 0,
+                stop: RetirementStop::BudgetExhausted,
+            });
+        }
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            return budget::run(self, budget, ErrorRetirement::NoRetirement);
+        }
+
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            #[cfg(feature = "debug")]
+            let debug_stepping = self.single_step || !self.debug_breakpoints.is_empty();
+            #[cfg(not(feature = "debug"))]
+            let debug_stepping = false;
+
+            if budget == 1
+                || debug_stepping
+                || self.jit_disabled_for_debugger()
+                || self.mmu.mem_rec_on()
+            {
+                return budget::run(self, budget, ErrorRetirement::NoRetirement);
+            }
+
+            let mut retired: u64 = 0;
+            let stop = loop {
+                if retired >= budget {
+                    break RetirementStop::BudgetExhausted;
+                }
+                if let Some(exit) = self.jit_callout_exit.take() {
+                    break RetirementStop::Exit(exit);
+                }
+                if self.halted {
+                    break RetirementStop::Exit(VcpuExit::Hlt);
+                }
+
+                self.drain_smc();
+
+                // Bounded native JIT fast path: admit only regions whose exact
+                // acyclic slice bound `max_slice_insns` fits within `remaining`,
+                // capping `loop_budget` to `remaining / max_slice_insns` so the
+                // invocation can never overshoot `budget`.
+                if !self.interrupt_inhibit
+                    && !self.jit_disabled_for_debugger()
+                    && !self.mmu.mem_rec_on()
+                    && !self.jit_cache.is_empty()
+                {
+                    let rip = self.regs.rip;
+                    let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
+                    if !direct_vsib_restart {
+                        let key = (rip, self.jit_mode_tag());
+                        if let Some(Some(region)) = self.jit_cache.get(&key).cloned() {
+                            let remaining = budget - retired;
+                            #[cfg(target_arch = "x86_64")]
+                            let retired_tsc_conflict = region.uses_timestamp
+                                && crate::vm::timing::retired_counter().is_some();
+                            #[cfg(target_arch = "aarch64")]
+                            let retired_tsc_conflict = false;
+
+                            if !retired_tsc_conflict
+                                && let Some(max_slice) = region.max_slice_insns
+                                && max_slice > 0
+                                && remaining >= max_slice
+                                && self.jit_source_pages_accessible(&region)
+                            {
+                                let max_iters =
+                                    (remaining / max_slice).clamp(1, JIT_DEFAULT_LOOP_BUDGET);
+                                let before = self.insn_count;
+                                self.jit_run_region_with_budget(&region, max_iters);
+                                let delta = self.insn_count.wrapping_sub(before);
+                                if delta > 0 {
+                                    crate::vm::timing::record_retirement(delta);
+                                    retired += delta;
+                                }
+                                if let Some(exit) = self.jit_callout_exit.take() {
+                                    break RetirementStop::Exit(exit);
+                                }
+                                if let Some(vector) = self.user_trap_pending() {
+                                    break RetirementStop::Fault(Error::GuestEvent { vector });
+                                }
+                                if delta > 0 {
+                                    continue;
+                                }
+                                // Immediate entry deopt (`delta == 0`): fall
+                                // through to a single interpreter step so a
+                                // faulting/MMIO/SMC entry always makes progress.
+                            }
+                        }
+                    }
+                }
+
+                let rip_before = self.regs.rip;
+                let before = self.insn_count;
+                let exit = match self.step_with_faults() {
+                    Ok(exit) => exit,
+                    Err(error) => break RetirementStop::Fault(error),
+                };
+                let delta = self.insn_count.wrapping_sub(before);
+                if delta > 1 {
+                    break RetirementStop::Fault(Error::Emulator(format!(
+                        "single step reported {delta} retired units; expected at most one"
+                    )));
+                }
+                crate::vm::timing::record_retirement(delta);
+                retired += delta;
+                if let Some(exit) = exit {
+                    break RetirementStop::Exit(exit);
+                }
+                if delta == 0 {
+                    break RetirementStop::StateChange;
+                }
+                if !self.jit_disabled_for_debugger() {
+                    self.jit_sample_backedge_compile_only(rip_before);
+                }
+            };
+
+            // Canonicalize lazy flags at the batched retirement boundary so
+            // snapshots and private emulator state are invariant to whether
+            // the final instruction ran natively or in the interpreter.
+            self.materialize_flags();
+            Ok(RetirementRun { retired, stop })
         }
     }
 }

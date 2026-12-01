@@ -10,11 +10,11 @@ impl X86_64Vcpu {
         &mut self,
         yield_backward_edges: bool,
     ) -> Result<Option<JitRegion>> {
-        use crate::smir::ir::Terminator;
         use crate::smir::ir::memory::MemoryError;
         #[cfg(target_arch = "x86_64")]
         use crate::smir::ir::ops::OpKind;
         use crate::smir::ir::types::SourceArch;
+        use crate::smir::ir::{SmirFunction, Terminator};
         use crate::smir::lift::x86_64::X86_64Lifter;
         use crate::smir::lift::{LiftContext, MemoryReader, SmirLifter};
         use crate::smir::lower::SmirLowerer;
@@ -47,15 +47,12 @@ impl X86_64Vcpu {
         let Some(lift_mode) = self.jit_execution_mode() else {
             return Ok(None);
         };
-        if self.jit_requires_protected_paging_fallback() {
-            return Ok(None);
-        }
         let entry = self.regs.rip;
 
         // Snapshot the largest readable prefix of a bounded guest-code window.
-        // 512 B covers typical hot loops; an unmapped suffix becomes an explicit
-        // interpreter frontier instead of rejecting an otherwise liftable
-        // prefix.
+        // 4 KiB covers large functions and multi-branch loops; an unmapped
+        // suffix becomes an explicit interpreter frontier instead of rejecting
+        // an otherwise liftable prefix.
         let bytes = match self.jit_read_lift_window(entry, JIT_LIFT_WINDOW) {
             Some(bytes) => bytes,
             None => return Ok(None),
@@ -96,7 +93,7 @@ impl X86_64Vcpu {
             lifter.set_interpreter_frontiers(true);
             lifter.set_instruction_retirement(true);
             if cm {
-                lifter.set_lift_through_calls(512);
+                lifter.set_lift_through_calls(1024);
             }
             let mut lctx = LiftContext::new(SourceArch::X86_64);
             let mut func = match lifter.lift_function(entry, &reader, &mut lctx) {
@@ -124,6 +121,7 @@ impl X86_64Vcpu {
             // graph includes NOPs and merged branches whose semantic ops vanish.
             let retirement_graph = func.clone();
             func.attrs.x86_instruction_retirement = false;
+            func.attrs.yield_backward_edges = yield_backward_edges;
 
             // Optimize before computing exits / lowering (frontier-aware, see note).
             if std::env::var_os("RAX_JIT_NO_OPT").is_none() {
@@ -138,147 +136,193 @@ impl X86_64Vcpu {
                 continue 'modes;
             }
 
-            // Mark every frontier terminal as a native-exit stub (records guest
-            // PC); internal Branch/CondBranch edges stay native (loops, if/else).
-            let mut exits: HashMap<_, u64> = HashMap::new();
-            // Block ids present in the lifted function — to validate a CALL's
-            // continuation was lifted before lowering it as a call-out.
-            let lifted: std::collections::HashSet<_> = func.blocks.iter().map(|b| b.id).collect();
-            for b in &func.blocks {
-                let frontier = match &b.terminator {
-                    Terminator::Trap { .. }
-                    | Terminator::Return { .. }
-                    | Terminator::TailCall { .. }
-                    | Terminator::IndirectBranchMem { .. }
-                    | Terminator::Switch { .. } => true,
-                    Terminator::IndirectBranch { .. } => {
-                        #[cfg(target_arch = "x86_64")]
-                        {
-                            !(x86_far_jump_terminal_shape_valid(b)
-                                || x86_far_call_terminal_shape_valid(b)
-                                || x86_far_return_terminal_shape_valid(b)
-                                || x86_fast_system_transfer_terminal_shape_valid(b))
+            // Compute frontier exits, backward exit edges, and callout
+            // boundaries for a candidate function (used for both the O2 fast
+            // path and the unoptimized per-instruction fallback path).
+            struct RegionCfg {
+                exits: HashMap<crate::smir::ir::types::BlockId, u64>,
+                lifted: std::collections::HashSet<crate::smir::ir::types::BlockId>,
+                edge_exits: HashMap<
+                    (
+                        crate::smir::ir::types::BlockId,
+                        crate::smir::ir::types::BlockId,
+                    ),
+                    u64,
+                >,
+                #[cfg(target_arch = "x86_64")]
+                yielded_backward_exit_pcs: Vec<u64>,
+                #[cfg(target_arch = "x86_64")]
+                callout_boundaries: Vec<(u64, u64)>,
+                #[cfg(target_arch = "x86_64")]
+                metadata_complete: bool,
+                has_native_terminal: bool,
+            }
+            let compute_region_cfg = |candidate: &SmirFunction| -> RegionCfg {
+                let mut exits: HashMap<_, u64> = HashMap::new();
+                let lifted: std::collections::HashSet<_> =
+                    candidate.blocks.iter().map(|b| b.id).collect();
+                for b in &candidate.blocks {
+                    let frontier = match &b.terminator {
+                        Terminator::Trap { .. }
+                        | Terminator::Return { .. }
+                        | Terminator::TailCall { .. }
+                        | Terminator::IndirectBranchMem { .. } => true,
+                        Terminator::Switch {
+                            targets, default, ..
+                        } => {
+                            #[cfg(target_arch = "x86_64")]
+                            {
+                                !(lifted.contains(default)
+                                    && targets.iter().all(|target| lifted.contains(target)))
+                            }
+                            #[cfg(target_arch = "aarch64")]
+                            {
+                                true
+                            }
                         }
-                        #[cfg(target_arch = "aarch64")]
-                        {
-                            true
+                        Terminator::IndirectBranch { .. } => {
+                            #[cfg(target_arch = "x86_64")]
+                            {
+                                !(x86_far_jump_terminal_shape_valid(b)
+                                    || x86_far_call_terminal_shape_valid(b)
+                                    || x86_far_return_terminal_shape_valid(b)
+                                    || x86_fast_system_transfer_terminal_shape_valid(b))
+                            }
+                            #[cfg(target_arch = "aarch64")]
+                            {
+                                true
+                            }
                         }
+                        Terminator::Call {
+                            target,
+                            continuation,
+                            ..
+                        } => {
+                            #[cfg(target_arch = "x86_64")]
+                            let target_ok =
+                                jit_call_target_supported(target, self.jit_mem, self.sregs.cs.l);
+                            #[cfg(target_arch = "aarch64")]
+                            let target_ok = false;
+                            !(cm && target_ok && lifted.contains(continuation))
+                        }
+                        _ => false,
+                    };
+                    if frontier {
+                        exits.insert(b.id, b.guest_pc);
                     }
-                    // Lift-through-calls: a CALL is NOT a frontier when call-mode
-                    // is on, the continuation was lifted, and the target form is
-                    // supported — it lowers to a runtime call-out and continues
-                    // natively at `continuation`.
-                    Terminator::Call {
-                        target,
-                        continuation,
-                        ..
-                    } => {
-                        #[cfg(target_arch = "x86_64")]
-                        let target_ok =
-                            jit_call_target_supported(target, self.jit_mem, self.sregs.cs.l);
-                        #[cfg(target_arch = "aarch64")]
-                        let target_ok = false;
-                        !(cm && target_ok && lifted.contains(continuation))
-                    }
-                    _ => false,
-                };
-                if frontier {
-                    exits.insert(b.id, b.guest_pc);
                 }
-            }
-            // Auto-promotion bounds every invocation by converting internal
-            // backward edges into native exits. This also makes a closed loop
-            // eligible even when it has no terminal frontier: the run loop
-            // regains control at each iteration for SMC/interrupt housekeeping.
-            // Explicit `jit_try_block` compilation does not request edge exits,
-            // so a frontier-less loop still declines instead of running forever.
-            let edge_exits = if yield_backward_edges {
-                Self::jit_backward_native_exit_edges(&func, &exits)
-            } else {
-                HashMap::new()
-            };
-            #[cfg(target_arch = "x86_64")]
-            let mut yielded_backward_exit_pcs: Vec<u64> = edge_exits.values().copied().collect();
-            #[cfg(target_arch = "x86_64")]
-            {
-                yielded_backward_exit_pcs.sort_unstable();
-                yielded_backward_exit_pcs.dedup();
-            }
-            #[cfg(target_arch = "x86_64")]
-            let mut callout_boundaries = Vec::new();
-            #[cfg(target_arch = "x86_64")]
-            if cm {
-                let block_pcs: HashMap<_, _> = func
+                let edge_exits = if yield_backward_edges {
+                    Self::jit_backward_native_exit_edges(candidate, &exits)
+                } else {
+                    HashMap::new()
+                };
+                #[cfg(target_arch = "x86_64")]
+                let mut yielded_backward_exit_pcs: Vec<u64> =
+                    edge_exits.values().copied().collect();
+                #[cfg(target_arch = "x86_64")]
+                {
+                    yielded_backward_exit_pcs.sort_unstable();
+                    yielded_backward_exit_pcs.dedup();
+                }
+                #[cfg(target_arch = "x86_64")]
+                let mut callout_boundaries = Vec::new();
+                #[cfg(target_arch = "x86_64")]
+                let mut metadata_complete = true;
+                #[cfg(target_arch = "x86_64")]
+                if cm {
+                    let block_pcs: HashMap<_, _> = candidate
+                        .blocks
+                        .iter()
+                        .map(|block| (block.id, block.guest_pc))
+                        .collect();
+                    let mut insns_by_block: HashMap<_, Vec<(u64, u64)>> = HashMap::new();
+                    for (&(instruction_block, pc), instruction) in &candidate.x86_instruction_bytes
+                    {
+                        insns_by_block
+                            .entry(instruction_block)
+                            .or_default()
+                            .push((pc, instruction.as_slice().len() as u64));
+                    }
+                    for block in &candidate.blocks {
+                        let Terminator::Call {
+                            target,
+                            continuation,
+                            ..
+                        } = &block.terminator
+                        else {
+                            continue;
+                        };
+                        if !jit_call_target_supported(target, self.jit_mem, self.sregs.cs.l)
+                            || !lifted.contains(continuation)
+                        {
+                            continue;
+                        }
+                        let Some(&return_pc) = block_pcs.get(continuation) else {
+                            metadata_complete = false;
+                            break;
+                        };
+                        let mut sites = insns_by_block
+                            .get(&block.id)
+                            .into_iter()
+                            .flat_map(|v| v.iter())
+                            .filter_map(|&(pc, len)| {
+                                (pc.checked_add(len) == Some(return_pc)).then_some(pc)
+                            });
+                        let Some(call_pc) = sites.next() else {
+                            metadata_complete = false;
+                            break;
+                        };
+                        if sites.next().is_some() {
+                            metadata_complete = false;
+                            break;
+                        }
+                        callout_boundaries.push((call_pc, return_pc));
+                    }
+                    callout_boundaries.sort_unstable();
+                }
+                #[cfg(target_arch = "x86_64")]
+                let has_native_terminal = candidate
                     .blocks
                     .iter()
-                    .map(|block| (block.id, block.guest_pc))
-                    .collect();
-                let mut metadata_complete = true;
-                for block in &func.blocks {
-                    let Terminator::Call {
-                        target,
-                        continuation,
-                        ..
-                    } = &block.terminator
-                    else {
-                        continue;
-                    };
-                    if !jit_call_target_supported(target, self.jit_mem, self.sregs.cs.l)
-                        || !lifted.contains(continuation)
-                    {
-                        continue;
-                    }
-                    let Some(&return_pc) = block_pcs.get(continuation) else {
-                        metadata_complete = false;
-                        break;
-                    };
-                    let mut sites = func.x86_instruction_bytes.iter().filter_map(
-                        |(&(instruction_block, pc), instruction)| {
-                            (instruction_block == block.id
-                                && pc.checked_add(instruction.as_slice().len() as u64)
-                                    == Some(return_pc))
-                            .then_some(pc)
-                        },
-                    );
-                    let Some(call_pc) = sites.next() else {
-                        metadata_complete = false;
-                        break;
-                    };
-                    if sites.next().is_some() {
-                        metadata_complete = false;
-                        break;
-                    }
-                    callout_boundaries.push((call_pc, return_pc));
+                    .filter(|block| !exits.contains_key(&block.id))
+                    .any(|block| {
+                        x86_far_jump_terminal_shape_valid(block)
+                            || x86_far_call_terminal_shape_valid(block)
+                            || x86_far_return_terminal_shape_valid(block)
+                            || x86_fast_system_transfer_terminal_shape_valid(block)
+                    });
+                #[cfg(target_arch = "aarch64")]
+                let has_native_terminal = false;
+                RegionCfg {
+                    exits,
+                    lifted,
+                    edge_exits,
+                    #[cfg(target_arch = "x86_64")]
+                    yielded_backward_exit_pcs,
+                    #[cfg(target_arch = "x86_64")]
+                    callout_boundaries,
+                    #[cfg(target_arch = "x86_64")]
+                    metadata_complete,
+                    has_native_terminal,
                 }
-                if !metadata_complete {
-                    // The lowerer also rejects missing/ambiguous CALL
-                    // provenance. Fail this mode before producing unverifiable
-                    // runtime metadata and retry the call-as-frontier mode.
-                    continue 'modes;
-                }
-                callout_boundaries.sort_unstable();
-            }
+            };
+
+            let mut cfg = compute_region_cfg(&func);
             #[cfg(target_arch = "x86_64")]
-            let has_native_terminal = func
-                .blocks
-                .iter()
-                .filter(|block| !exits.contains_key(&block.id))
-                .any(|block| {
-                    x86_far_jump_terminal_shape_valid(block)
-                        || x86_far_call_terminal_shape_valid(block)
-                        || x86_far_return_terminal_shape_valid(block)
-                        || x86_fast_system_transfer_terminal_shape_valid(block)
-                });
-            #[cfg(target_arch = "aarch64")]
-            let has_native_terminal = false;
-            if exits.is_empty() && edge_exits.is_empty() && !has_native_terminal {
+            if !cfg.metadata_complete {
+                // The lowerer also rejects missing/ambiguous CALL
+                // provenance. Fail this mode before producing unverifiable
+                // runtime metadata and retry the call-as-frontier mode.
+                continue 'modes;
+            }
+            if cfg.exits.is_empty() && cfg.edge_exits.is_empty() && !cfg.has_native_terminal {
                 if jit_bail_log() {
                     eprintln!("[JIT-BAIL] no-frontier @ {entry:#x} (call={cm})");
                 }
                 continue 'modes;
             }
             // Entry block is itself a frontier ⇒ no native work.
-            if exits.contains_key(&func.entry) {
+            if cfg.exits.contains_key(&func.entry) {
                 if jit_bail_log() {
                     // Diagnostic: WHY is the entry a frontier? Print the entry
                     // terminator's shape (and, for a Call, why it stayed a
@@ -300,7 +344,10 @@ impl X86_64Vcpu {
                                 ..
                             } => {
                                 let tk = target.kind_name();
-                                format!("Call/{tk}(lifted-cont={})", lifted.contains(continuation))
+                                format!(
+                                    "Call/{tk}(lifted-cont={})",
+                                    cfg.lifted.contains(continuation)
+                                )
                             }
                             _ => "other".to_string(),
                         })
@@ -320,7 +367,7 @@ impl X86_64Vcpu {
                 && func
                     .blocks
                     .iter()
-                    .filter(|block| !exits.contains_key(&block.id))
+                    .filter(|block| !cfg.exits.contains_key(&block.id))
                     .flat_map(|block| &block.ops)
                     .any(|op| {
                         matches!(
@@ -368,15 +415,15 @@ impl X86_64Vcpu {
             let allow_mem = self.jit_mem;
             #[cfg(target_arch = "x86_64")]
             let (uses_vector, vector_mode, fallback_blocks, effective_exits, vsib_instructions) = {
-                let evaluate_native = |eff: &HashMap<_, u64>| {
-                    if !x86_native_scalar_features_supported_with_sw_excluding(&func, eff) {
+                let evaluate_native = |candidate: &SmirFunction, eff: &HashMap<_, u64>| {
+                    if !x86_native_scalar_features_supported_with_sw_excluding(candidate, eff) {
                         return Err("host-scalar-features");
                     }
-                    let vector_mode = x86_native_vector_state_mode_excluding(&func, eff);
+                    let vector_mode = x86_native_vector_state_mode_excluding(candidate, eff);
                     let uses_vector = vector_mode.is_active();
                     if uses_vector
                         && !x86_native_vector_mode_features_supported_excluding(
-                            &func,
+                            candidate,
                             eff,
                             vector_mode,
                         )
@@ -386,25 +433,25 @@ impl X86_64Vcpu {
                     if uses_vector
                         && !jit_mxcsr_masks_all_exceptions(self.mxcsr)
                         && (!crate::smir::lower::runtime::x86_native_unmasked_mxcsr_supported()
-                            || !x86_native_vector_mask_independent_excluding(&func, eff))
+                            || !x86_native_vector_mask_independent_excluding(candidate, eff))
                     {
                         return Err("unmasked-mxcsr");
                     }
-                    let uses_mmx = uses_x86_native_mmx_excluding(&func, eff);
-                    if uses_mmx && !x86_native_mmx_features_supported_excluding(&func, eff) {
+                    let uses_mmx = uses_x86_native_mmx_excluding(candidate, eff);
+                    if uses_mmx && !x86_native_mmx_features_supported_excluding(candidate, eff) {
                         return Err("host-mmx-features");
                     }
-                    if !x86_native_mmx_pairs_valid_excluding(&func, eff) {
+                    if !x86_native_mmx_pairs_valid_excluding(candidate, eff) {
                         return Err("mmx-state-pair");
                     }
-                    let Some(vsib) = JitRegion::collect_vsib_instructions_excluding(&func, eff)
+                    let Some(vsib) = JitRegion::collect_vsib_instructions_excluding(candidate, eff)
                     else {
                         return Err("vsib-metadata");
                     };
-                    if !is_native_clobber_safe_excluding(&func, eff, allow_mem) {
+                    if !is_native_clobber_safe_excluding(candidate, eff, allow_mem) {
                         return Err("clobber-gate");
                     }
-                    let guest_avx10_disabled = func
+                    let guest_avx10_disabled = candidate
                         .blocks
                         .iter()
                         .filter(|b| !eff.contains_key(&b.id))
@@ -431,35 +478,51 @@ impl X86_64Vcpu {
                     Ok((uses_vector, vector_mode, vsib))
                 };
 
-                match evaluate_native(&exits) {
+                match evaluate_native(&func, &cfg.exits) {
                     Ok((uses_vector, vector_mode, vsib)) => (
                         uses_vector,
                         vector_mode,
                         HashMap::new(),
-                        exits.clone(),
+                        cfg.exits.clone(),
                         vsib,
                     ),
                     Err(reason) => {
-                        let planned = if allow_mem
+                        // Plan per-instruction fallback on the unoptimized
+                        // `retirement_graph` so O2 copy-propagation, DCE, and
+                        // dead-flag elimination can never stale architectural
+                        // registers or flags before `rax_jit_exec_fallback_insn`
+                        // executes the raw guest instruction bytes.
+                        let fallback_candidate = if allow_mem
                             && self.sregs.cs.l
                             && !self.jit_strict_host
                             && jit_mxcsr_masks_all_exceptions(self.mxcsr)
                         {
-                            plan_x86_fallback_blocks(
-                                &func,
-                                &exits,
-                                allow_mem,
-                                (self.avx10_media, self.avx10_vminmax, self.avx10_sat_convert),
-                            )
+                            let fb_cfg = compute_region_cfg(&retirement_graph);
+                            if fb_cfg.metadata_complete
+                                && (!fb_cfg.exits.is_empty()
+                                    || !fb_cfg.edge_exits.is_empty()
+                                    || fb_cfg.has_native_terminal)
+                                && !fb_cfg.exits.contains_key(&retirement_graph.entry)
+                            {
+                                plan_x86_fallback_blocks(
+                                    &retirement_graph,
+                                    &fb_cfg.exits,
+                                    allow_mem,
+                                    (self.avx10_media, self.avx10_vminmax, self.avx10_sat_convert),
+                                )
+                                .map(|planned| (planned, fb_cfg))
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         };
-                        let Some(planned) = planned else {
+                        let Some((planned, fb_cfg)) = fallback_candidate else {
                             if jit_bail_log() {
                                 if reason == "clobber-gate" {
                                     eprintln!(
                                         "[JIT-BAIL] gate:{} @ {:#x} (call={cm})",
-                                        jit_classify_bail(&func, &exits, allow_mem),
+                                        jit_classify_bail(&func, &cfg.exits, allow_mem),
                                         entry
                                     );
                                 } else {
@@ -468,12 +531,14 @@ impl X86_64Vcpu {
                             }
                             continue 'modes;
                         };
-                        let mut eff = exits.clone();
+                        let mut eff = fb_cfg.exits.clone();
                         for (&block_id, &(guest_pc, _, _)) in &planned {
                             eff.insert(block_id, guest_pc);
                         }
-                        match evaluate_native(&eff) {
+                        match evaluate_native(&retirement_graph, &eff) {
                             Ok((uses_vector, vector_mode, vsib)) => {
+                                func = retirement_graph;
+                                cfg = fb_cfg;
                                 (uses_vector, vector_mode, planned, eff, vsib)
                             }
                             Err(post_reason) => {
@@ -488,6 +553,12 @@ impl X86_64Vcpu {
                     }
                 }
             };
+            let exits = cfg.exits;
+            let edge_exits = cfg.edge_exits;
+            #[cfg(target_arch = "x86_64")]
+            let yielded_backward_exit_pcs = cfg.yielded_backward_exit_pcs;
+            #[cfg(target_arch = "x86_64")]
+            let callout_boundaries = cfg.callout_boundaries;
             #[cfg(target_arch = "x86_64")]
             let uses_fallback_insns = !fallback_blocks.is_empty();
             #[cfg(target_arch = "x86_64")]
@@ -572,8 +643,24 @@ impl X86_64Vcpu {
             lowerer.set_preserve_mmx_helpers(uses_mmx);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_preserve_vector_system_helpers(uses_vector);
+            #[cfg(target_arch = "x86_64")]
+            let max_slice_insns = JitRegion::compute_max_slice_insns(
+                &func,
+                &exits,
+                &edge_exits,
+                !callout_boundaries.is_empty(),
+            );
+            #[cfg(target_arch = "aarch64")]
+            let max_slice_insns =
+                JitRegion::compute_max_slice_insns(&func, &exits, &edge_exits, false);
+            #[cfg(target_arch = "x86_64")]
+            let native_block_pcs = JitRegion::collect_native_block_pcs(&func, &exits);
+            #[cfg(target_arch = "x86_64")]
+            let has_budgeted_edges = !edge_exits.is_empty();
             lowerer.set_native_exits(exits);
             lowerer.set_native_exit_edges(edge_exits);
+            #[cfg(target_arch = "x86_64")]
+            lowerer.set_budgeted_native_exit_edges(has_budgeted_edges);
             #[cfg(target_arch = "x86_64")]
             if allow_mem {
                 lowerer.set_mem_helpers(true);
@@ -616,6 +703,9 @@ impl X86_64Vcpu {
                 exec,
                 entry_offset: res.entry_offset,
                 source_pages,
+                max_slice_insns,
+                #[cfg(target_arch = "x86_64")]
+                native_block_pcs,
                 #[cfg(target_arch = "x86_64")]
                 vsib_instructions,
                 #[cfg(target_arch = "x86_64")]

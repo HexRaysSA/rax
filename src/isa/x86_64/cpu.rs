@@ -460,6 +460,22 @@ pub struct X86_64Vcpu {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     jit_active_region_stale: bool,
+    /// Enclosing `(source_range, stale)` frames saved across nested JIT-aware
+    /// `rax_jit_call` invocations so SMC inside a callee invalidates outer
+    /// caller regions too.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    jit_active_frames: Vec<((u64, u64), bool)>,
+    /// Live stack-allocated `GuestRegs` pointer for the innermost executing
+    /// x86-64 native region so `ctx`-only memory helpers can synchronize live
+    /// `RFLAGS.AC` and `PKRU` under `CR4.SMAP`/`CR4.PKE`.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_active_guest_regs: ActiveGuestRegsPtr,
+    /// Current nesting depth of JIT-aware `rax_jit_call` callee execution.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_call_depth: u8,
     /// JIT of memory-touching regions (Load/Store via MMU helper calls). Enabled
     /// by default; `RAX_JIT_NO_MEM` disables it. Independently settable in tests.
     jit_mem: bool,
@@ -2217,6 +2233,11 @@ impl X86_64Vcpu {
             {
                 self.jit_active_region_stale = true;
             }
+            for &mut ((first, last), ref mut stale) in &mut self.jit_active_frames {
+                if page_base >= first && page_base <= last {
+                    *stale = true;
+                }
+            }
             let prev_page = page_base.wrapping_sub(0x1000);
             let overlaps = |rip: u64| {
                 let p = rip & !0xFFF;
@@ -3163,20 +3184,45 @@ pub fn publish_instruction_count(count: u64) {
 ))]
 const JIT_HOT_THRESHOLD: u32 = 64;
 
-/// Maximum guest-code prefix examined for one JIT region and retained for an
-/// exact ineligibility memo. The 8192-entry memo cap therefore bounds snapshot
-/// payload to 8192 * 512 B = 4,194,304 B, excluding map/vector metadata.
+/// Non-sequential forward jump/call target hits before promoting straight-line
+/// or DAG functions without an explicit backward loop edge.
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-const JIT_LIFT_WINDOW: usize = 512;
+const JIT_FORWARD_HOT_THRESHOLD: u32 = 128;
+
+/// Soft cap on pending hotness counters so long-running guests with many cold
+/// forward targets cannot grow `jit_hot` without bound.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+const JIT_HOT_CAP: usize = 16_384;
+
+/// Default per-invocation backward-edge iteration budget for free-running loops
+/// in `run_loop` and `rax_jit_call`. Bounds each native slice so housekeeping,
+/// interrupts, and SMC drains remain responsive while amortizing trampoline cost.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(super) const JIT_DEFAULT_LOOP_BUDGET: u64 = 4096;
+
+/// Maximum guest-code prefix examined for one JIT region and retained for an
+/// exact ineligibility memo. At 4096 B, every region spans at most two 4 KiB
+/// virtual pages, keeping conservative page-level SMC overlap tests exact.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+const JIT_LIFT_WINDOW: usize = 4096;
 
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-const JIT_INELIGIBLE_CAP: usize = 8192;
+const JIT_INELIGIBLE_CAP: usize = 2048;
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64", not(test)))]
 const JIT_VERIFY_MEM_LOG_LIMIT: usize = 1_000_000;
@@ -3216,7 +3262,7 @@ mod jit_retirement_tests;
 ))]
 use jit_state::JitRegion;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-use jit_state::{jit_mxcsr_masks_all_exceptions, merge_native_rflags};
+use jit_state::{ActiveGuestRegsPtr, jit_mxcsr_masks_all_exceptions, merge_native_rflags};
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[path = "cpu_jit_verify.rs"]
@@ -3556,6 +3602,7 @@ unsafe extern "C" fn rax_jit_pair_load(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let Ok((low, high)) = vcpu.read_mem_pair(rsp) else {
         return 0;
     };
@@ -3588,6 +3635,7 @@ unsafe extern "C" fn rax_jit_pair_store(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let new_rsp = old_rsp.wrapping_sub(16);
     if vcpu.mmu.is_code_page(new_rsp) || vcpu.mmu.is_code_page(new_rsp.wrapping_add(15)) {
         return 0;
@@ -3896,6 +3944,14 @@ impl X86_64Vcpu {
                     add_backward_edge(*true_target);
                     add_backward_edge(*false_target);
                 }
+                Terminator::Switch {
+                    targets, default, ..
+                } => {
+                    for &target in targets {
+                        add_backward_edge(target);
+                    }
+                    add_backward_edge(*default);
+                }
                 _ => {}
             }
         }
@@ -3909,13 +3965,13 @@ impl X86_64Vcpu {
     /// and bridges the result back. The trampoline never loads guest RSP into
     /// hardware RSP; admitted RSP updates occur through `GuestRegs`.
     pub(super) fn jit_run_region(&mut self, region: &JitRegion) {
-        // Self-verifying mode (RAX_JIT_VERIFY=1): run the region natively, then
-        // re-run the INTERPRETER from the identical entry state up to the JIT's
-        // exit PC and diff the architectural state. On the first divergence,
-        // dump the region (entry/exit PC, code bytes, lifted+optimized ops, and
-        // the diverging registers) and abort — this pinpoints a miscompiled hot
-        // region on a live boot. Register-only regions touch no guest memory,
-        // so re-executing the interpreter from the snapshot is side-effect-free.
+        self.jit_run_region_with_budget(region, 1);
+    }
+
+    /// Execute a compiled region with an explicit per-invocation backward-edge
+    /// iteration budget (`loop_budget >= 1`). Under `RAX_JIT_VERIFY=1`, each
+    /// region runs with single-iteration backedge verification (`loop_budget = 1`).
+    pub(super) fn jit_run_region_with_budget(&mut self, region: &JitRegion, loop_budget: u64) {
         #[cfg(target_arch = "x86_64")]
         {
             use std::sync::OnceLock;
@@ -3924,13 +3980,29 @@ impl X86_64Vcpu {
                 self.jit_run_region_verified(region);
                 return;
             }
+            self.jit_run_region_native_with_budget(region, loop_budget);
         }
-        self.jit_run_region_native(region);
+        #[cfg(target_arch = "aarch64")]
+        {
+            let _ = loop_budget;
+            self.jit_run_region_native(region);
+        }
     }
 
-    /// Native-only execution of a compiled region (the production path).
+    /// Native-only execution of a compiled region (single-iteration backedge budget).
     #[cfg(target_arch = "x86_64")]
     pub(super) fn jit_run_region_native(&mut self, region: &JitRegion) -> (u64, u64) {
+        self.jit_run_region_native_with_budget(region, 1)
+    }
+
+    /// Native-only execution of a compiled region with an explicit backward-edge
+    /// iteration budget (`loop_budget >= 1`).
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn jit_run_region_native_with_budget(
+        &mut self,
+        region: &JitRegion,
+        loop_budget: u64,
+    ) -> (u64, u64) {
         use crate::smir::lower::runtime::GuestRegs;
 
         self.jit_vsib_resume_pc = None;
@@ -4058,7 +4130,10 @@ impl X86_64Vcpu {
         gr.cr3 = self.sregs.cr3;
         gr.cr8 = match self.mmu.task_priority() {
             Ok(tpr) => u64::from(tpr >> 4),
-            Err(_) => return (0, 0),
+            Err(_) => {
+                self.jit_leave_region();
+                return (0, 0);
+            }
         };
         gr.dr0 = self.sregs.dr0;
         gr.dr1 = self.sregs.dr1;
@@ -4168,7 +4243,18 @@ impl X86_64Vcpu {
             self.marshal_x87_to_jit_entry(&mut gr);
         }
 
-        region.exec.run(region.entry_offset, &mut gr);
+        gr.loop_budget = loop_budget.max(1);
+        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
+        let gr_ptr: *mut GuestRegs = &mut gr;
+        let prev_guest_regs = self.jit_active_guest_regs;
+        self.jit_active_guest_regs = ActiveGuestRegsPtr::from_ptr(gr_ptr);
+        // SAFETY: `gr_ptr` points to the uniquely owned stack-allocated
+        // `GuestRegs` frame alive for the entire synchronous native execution;
+        // `jit_active_guest_regs` is restored immediately upon return.
+        unsafe {
+            region.exec.run_ptr(region.entry_offset, gr_ptr);
+        }
+        self.jit_active_guest_regs = prev_guest_regs;
         self.insn_count = gr.retired_count;
 
         // Lift-through-calls: if a call-out bailed (a callee yielded a VMM-bound
@@ -4286,6 +4372,7 @@ impl X86_64Vcpu {
         } else {
             merge_native_rflags(pre_rflags, gr.rflags, gr.ac_flag != 0, gr.interrupt_flags)
         };
+        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         self.interrupt_inhibit = gr.interrupt_inhibit != 0;
         self.regs.rip = gr.exit_pc;
         let vsib_guard_deferred = region
@@ -4415,15 +4502,25 @@ impl X86_64Vcpu {
         s
     }
 
-    /// Loop-head hotness sampling: called after an interpreted instruction. If
-    /// the instruction was a BACKWARD branch (rip decreased) — i.e. a loop
-    /// back-edge to `rip` — bump that head's counter and, once hot, compile +
-    /// cache the region (and run it immediately). Auto-promoted regions lower
-    /// internal backward edges as exits, so native execution returns to the run
-    /// loop before another loop iteration. RIP now equals the head, so the JIT
-    /// compiles exactly there. Ineligible heads are cached as `None` so they are
-    /// never retried.
-    fn jit_sample_backedge(&mut self, rip_before: u64) {
+    /// Loop-head and non-sequential target hotness sampling: called after an
+    /// interpreted instruction. Backward branches promote after
+    /// `JIT_HOT_THRESHOLD` hits; non-sequential forward jump/call targets
+    /// (`head > rip_before + MAX_INSN_LEN`) promote after
+    /// `JIT_FORWARD_HOT_THRESHOLD` hits. Runs the newly promoted region
+    /// immediately (with single-iteration backedge budget on promotion).
+    pub(super) fn jit_sample_backedge(&mut self, rip_before: u64) {
+        self.jit_sample_backedge_inner(rip_before, true);
+    }
+
+    /// Hotness sampling for budgeted/nested loops (`run_retirement_budget` and
+    /// `rax_jit_call`): compiles and caches hot targets without immediately
+    /// executing them, so the caller's loop fast path enforces exact budget and
+    /// `return_pc` bounds.
+    pub(super) fn jit_sample_backedge_compile_only(&mut self, rip_before: u64) {
+        self.jit_sample_backedge_inner(rip_before, false);
+    }
+
+    fn jit_sample_backedge_inner(&mut self, rip_before: u64, run_immediately: bool) {
         // Defer when interrupts are inhibited, the debugger is active, or the
         // current CPU mode (16-bit real/protected/VM86 or non-flat segments) is
         // outside the JIT's Mode64/Mode32 envelope.
@@ -4436,7 +4533,7 @@ impl X86_64Vcpu {
 
         // Diagnostic kill-switch: RAX_NO_JIT disables hot-region promotion so the
         // interpreter handles everything (isolates JIT-codegen bugs from the
-        // sampling/SMC infrastructure). Cached once — back-edges are hot.
+        // sampling/SMC infrastructure). Cached once — branches are hot.
         {
             use std::sync::OnceLock;
             static OFF: OnceLock<bool> = OnceLock::new();
@@ -4445,9 +4542,13 @@ impl X86_64Vcpu {
             }
         }
         let head = self.regs.rip;
-        if head >= rip_before {
-            return; // forward/fallthrough — not a loop back-edge
-        }
+        let threshold = if head < rip_before {
+            JIT_HOT_THRESHOLD
+        } else if head > rip_before.saturating_add(MAX_INSN_LEN as u64) {
+            JIT_FORWARD_HOT_THRESHOLD
+        } else {
+            return; // sequential fallthrough or trivial short forward step
+        };
         let mt = self.jit_mode_tag();
         if self.jit_cache.contains_key(&(head, mt)) {
             return; // already promoted (runnable) this session
@@ -4460,17 +4561,18 @@ impl X86_64Vcpu {
             static ON: OnceLock<bool> = OnceLock::new();
             *ON.get_or_init(|| std::env::var_os("RAX_JIT_NOMEMO").is_none())
         };
-        if memo_on {
-            if self.jit_ineligible_unchanged((head, mt)) {
-                return;
-            }
+        if memo_on && self.jit_ineligible_unchanged((head, mt)) {
+            return;
+        }
+        if self.jit_hot.len() >= JIT_HOT_CAP && !self.jit_hot.contains_key(&head) {
+            self.jit_hot.clear();
         }
         let hot = {
             let c = self.jit_hot.entry(head).or_insert(0);
             *c = c.saturating_add(1);
             *c
         };
-        if hot < JIT_HOT_THRESHOLD {
+        if hot < threshold {
             return;
         }
         self.jit_hot.remove(&head);
@@ -4493,7 +4595,9 @@ impl X86_64Vcpu {
             Some(r) => {
                 let r = r.clone();
                 self.jit_cache.insert((head, mt), region);
-                self.jit_run_region(&r);
+                if run_immediately {
+                    self.jit_run_region(&r);
+                }
             }
             None => {
                 if memo_on {
@@ -4750,7 +4854,7 @@ mod decode_cache_invalidation_tests {
     #[test]
     fn ineligible_jit_memo_tracks_exact_lift_window_after_smc() {
         let (mut vcpu, mem) = test_vcpu_with_mem();
-        let head = 0x2000;
+        let head = 0x2800;
         let key = (head, vcpu.jit_mode_tag());
         let original = vcpu.jit_code_snapshot(head);
         assert_eq!(original.len(), JIT_LIFT_WINDOW);
@@ -4769,20 +4873,20 @@ mod decode_cache_invalidation_tests {
         assert!(!vcpu.jit_ineligible.contains_key(&key));
         assert!(!vcpu.jit_ineligible_dirty.contains(&key));
 
-        // A same-page write outside [head, head + 512) dirties the conservative
-        // page-level candidate but retains it after one exact comparison.
+        // A same-page write before `head` (outside [head, head + JIT_LIFT_WINDOW))
+        // dirties the conservative page-level candidate but retains it after one
+        // exact comparison.
         let unchanged_snapshot = vcpu.jit_code_snapshot(head);
         vcpu.jit_ineligible.insert(key, unchanged_snapshot);
-        mem.write_slice(&[0x5A], GuestAddress(head + 0x800))
-            .unwrap();
+        mem.write_slice(&[0x5A], GuestAddress(0x2100)).unwrap();
         vcpu.invalidate_code_page(head & !0xFFF);
         assert!(vcpu.jit_ineligible_dirty.contains(&key));
         assert!(vcpu.jit_ineligible_unchanged(key));
         assert!(vcpu.jit_ineligible.contains_key(&key));
         assert!(!vcpu.jit_ineligible_dirty.contains(&key));
 
-        // A head in the final 512 B of page P overlaps P+1; invalidating P+1
-        // must compare and reject a snapshot changed across that boundary.
+        // A head in the second page overlaps P+1; invalidating P+1 must compare
+        // and reject a snapshot changed across that boundary.
         vcpu.jit_ineligible.clear();
         vcpu.jit_ineligible_dirty.clear();
         let crossing_head = 0x2F00;

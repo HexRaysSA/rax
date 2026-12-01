@@ -234,6 +234,12 @@ pub struct FunctionAttrs {
     /// Native execution charges it after successful completion. Block merging
     /// must preserve these observable retirement boundaries, including NOPs.
     pub x86_instruction_retirement: bool,
+    /// Internal backward CFG edges may exit natively to the interpreter/VMM
+    /// (for example when a bounded loop budget expires). Liveness must treat
+    /// every backward edge as observing the full architectural register and
+    /// status-flag image so O2 cannot eliminate writes or flag updates visible
+    /// at that exit boundary.
+    pub yield_backward_edges: bool,
 }
 
 // ============================================================================

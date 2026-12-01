@@ -23,6 +23,7 @@ pub(super) unsafe extern "C" fn rax_jit_mem_load(
     signed: u32,
 ) -> JitLoadRet {
     let vcpu = unsafe { &mut *ctx };
+    vcpu.sync_paging_controls_from_active_jit();
     let addr = vcpu.jit_normalize_linear(addr);
     if !matches!(size, 1 | 2 | 4 | 8)
         || !vcpu

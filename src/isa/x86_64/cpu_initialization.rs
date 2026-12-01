@@ -93,6 +93,15 @@ impl X86_64Vcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             jit_active_region_stale: false,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            jit_active_frames: Vec::new(),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_active_guest_regs: Default::default(),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_call_depth: 0,
             jit_mem: {
                 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 {
@@ -182,6 +191,13 @@ impl X86_64Vcpu {
             self.jit_hot.clear();
             self.jit_ineligible.clear();
             self.jit_ineligible_dirty.clear();
+            self.jit_active_source_range = None;
+            self.jit_active_region_stale = false;
+            self.jit_active_frames.clear();
+            #[cfg(target_arch = "x86_64")]
+            {
+                self.jit_call_depth = 0;
+            }
         }
     }
 }

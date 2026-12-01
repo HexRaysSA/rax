@@ -82,6 +82,11 @@ impl X86_64Vcpu {
             self.jit_callout_exit = None;
             self.jit_active_source_range = None;
             self.jit_active_region_stale = false;
+            self.jit_active_frames.clear();
+            #[cfg(target_arch = "x86_64")]
+            {
+                self.jit_call_depth = 0;
+            }
             self.jit_cache.clear();
             self.jit_hot.clear();
             self.jit_ineligible.clear();

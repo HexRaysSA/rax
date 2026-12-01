@@ -172,6 +172,7 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
     if !vcpu.sregs.cs.l {
         return 0;
     }
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
 
     let size = width.bytes() as u8;
     let stride = u64::from(size);

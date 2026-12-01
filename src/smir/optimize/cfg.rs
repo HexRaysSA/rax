@@ -1,0 +1,232 @@
+//! CFG simplification passes (branch folding and single-predecessor block merging).
+
+use std::collections::{HashMap, HashSet};
+
+use crate::smir::ir::ops::OpKind;
+use crate::smir::ir::types::BlockId;
+use crate::smir::ir::{SmirFunction, Terminator};
+
+/// Fold degenerate conditional branches and drop unreachable blocks.
+///
+/// - A `CondBranch` whose two targets are identical becomes an unconditional
+///   `Branch` (the condition no longer matters).
+/// - Blocks not reachable from the entry are removed (they can arise after
+///   constant folding / block merging).
+///
+/// Runs in O(B + E) time. Returns the number of transformations applied.
+pub fn branch_folding(func: &mut SmirFunction) -> usize {
+    let mut changes = 0;
+
+    // Same-target conditional branches -> unconditional.
+    for block in &mut func.blocks {
+        if let Terminator::CondBranch {
+            true_target,
+            false_target,
+            ..
+        } = &block.terminator
+        {
+            if true_target == false_target {
+                let target = *true_target;
+                block.set_terminator(Terminator::Branch { target });
+                changes += 1;
+            }
+        }
+    }
+
+    // Reachability from the entry.
+    let mut reachable: HashSet<BlockId> = HashSet::new();
+    let mut stack = vec![func.entry];
+    // Syscalls are host frontiers with an eBPF guest continuation. Keep that
+    // continuation even though Trap has no generic CFG successor.
+    let ebpf = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .any(|op| matches!(op.kind, OpKind::EbpfInstruction { .. }));
+    if ebpf {
+        for block in &func.blocks {
+            if matches!(
+                block.terminator,
+                Terminator::Trap {
+                    kind: crate::smir::ir::TrapKind::SystemCall
+                }
+            ) && let Some(last) = block.ops.last()
+            {
+                let continuation = last.guest_pc.wrapping_add(8);
+                stack.extend(
+                    func.blocks
+                        .iter()
+                        .filter(|b| b.guest_pc == continuation)
+                        .map(|b| b.id),
+                );
+            }
+        }
+    }
+    let id_to_idx: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(idx, b)| (b.id, idx))
+        .collect();
+    while let Some(id) = stack.pop() {
+        if !reachable.insert(id) {
+            continue;
+        }
+        if let Some(&idx) = id_to_idx.get(&id) {
+            for s in func.blocks[idx].terminator.successors() {
+                if !reachable.contains(&s) {
+                    stack.push(s);
+                }
+            }
+        }
+    }
+    let before = func.blocks.len();
+    func.blocks.retain(|b| reachable.contains(&b.id));
+    changes += before - func.blocks.len();
+
+    changes
+}
+
+/// Merge adjacent blocks with unconditional jumps.
+///
+/// When a block ends with an unconditional branch to a block with only one
+/// predecessor, merge them together. Runs in O(B + P) time where B is the
+/// block count and P is the provenance map size.
+///
+/// Returns the number of blocks merged.
+pub fn block_merging(func: &mut SmirFunction) -> usize {
+    if func.attrs.x86_instruction_retirement || func.blocks.len() < 2 {
+        return 0;
+    }
+
+    let interpreter_frontiers: HashSet<BlockId> = if func.attrs.preserve_interpreter_frontiers {
+        func.blocks
+            .iter()
+            .filter(|block| {
+                block.ops.is_empty()
+                    && matches!(
+                        &block.terminator,
+                        Terminator::Return { values } if values.is_empty()
+                    )
+            })
+            .map(|block| block.id)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
+    let num_blocks = func.blocks.len();
+    let id_to_idx: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(idx, b)| (b.id, idx))
+        .collect();
+
+    let mut pred_count: Vec<usize> = vec![0; num_blocks];
+    for block in &func.blocks {
+        for succ in block.terminator.successors() {
+            if let Some(&idx) = id_to_idx.get(&succ) {
+                pred_count[idx] += 1;
+            }
+        }
+    }
+
+    // Group instruction provenance by owning block once so chain merges move
+    // provenance in O(1) amortized instead of scanning the whole map per merge.
+    let mut prov_by_block: HashMap<
+        BlockId,
+        HashMap<u64, Option<crate::smir::ir::X86InstructionBytes>>,
+    > = HashMap::new();
+    if !func.x86_instruction_bytes.is_empty() {
+        for (&(block_id, guest_pc), &insn) in &func.x86_instruction_bytes {
+            prov_by_block
+                .entry(block_id)
+                .or_default()
+                .insert(guest_pc, Some(insn));
+        }
+    }
+
+    let mut dead = vec![false; num_blocks];
+    let mut merged_count = 0usize;
+
+    for from_idx in 0..num_blocks {
+        if dead[from_idx] {
+            continue;
+        }
+        let from_id = func.blocks[from_idx].id;
+        loop {
+            let Terminator::Branch { target } = func.blocks[from_idx].terminator else {
+                break;
+            };
+            let Some(&to_idx) = id_to_idx.get(&target) else {
+                break;
+            };
+            // The entry block has an implicit external predecessor (the caller)
+            // and is never a single-predecessor merge target.
+            if dead[to_idx]
+                || pred_count[to_idx] != 1
+                || to_idx == from_idx
+                || target == func.entry
+                || interpreter_frontiers.contains(&target)
+            {
+                break;
+            }
+
+            let to_ops = std::mem::take(&mut func.blocks[to_idx].ops);
+            let to_term =
+                std::mem::replace(&mut func.blocks[to_idx].terminator, Terminator::Unreachable);
+            dead[to_idx] = true;
+
+            // Instruction provenance follows operations across a merge. A
+            // duplicate `(destination block, guest PC)` is ambiguous and is
+            // poisoned fail-closed instead of allowing either instruction to
+            // claim the combined semantic group.
+            if let Some(moved) = prov_by_block.remove(&target) {
+                let dst_map = prov_by_block.entry(from_id).or_default();
+                for (guest_pc, insn) in moved {
+                    match dst_map.entry(guest_pc) {
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            slot.insert(insn);
+                        }
+                        std::collections::hash_map::Entry::Occupied(mut slot) => {
+                            slot.insert(None);
+                        }
+                    }
+                }
+            }
+
+            func.blocks[from_idx].ops.extend(to_ops);
+            func.blocks[from_idx].terminator = to_term;
+            merged_count += 1;
+        }
+    }
+
+    if merged_count > 0 {
+        if !func.x86_instruction_bytes.is_empty() {
+            let mut rebuilt = HashMap::with_capacity(func.x86_instruction_bytes.len());
+            for (idx, block) in func.blocks.iter().enumerate() {
+                if dead[idx] {
+                    continue;
+                }
+                if let Some(entries) = prov_by_block.remove(&block.id) {
+                    for (guest_pc, insn) in entries {
+                        if let Some(insn) = insn {
+                            rebuilt.insert((block.id, guest_pc), insn);
+                        }
+                    }
+                }
+            }
+            func.x86_instruction_bytes = rebuilt;
+        }
+
+        let mut keep_idx = 0usize;
+        func.blocks.retain(|_| {
+            let keep = !dead[keep_idx];
+            keep_idx += 1;
+            keep
+        });
+    }
+
+    merged_count
+}

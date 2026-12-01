@@ -13,6 +13,7 @@ pub(super) unsafe extern "C" fn rax_jit_mem_store(
     // SAFETY: the native bridge supplies its live, exclusively borrowed vCPU;
     // no Rust reference to it is used concurrently across this callback.
     let vcpu = unsafe { &mut *ctx };
+    vcpu.sync_paging_controls_from_active_jit();
     let addr = vcpu.jit_normalize_linear(addr);
     let Some(last) = (match size {
         1 | 2 | 4 | 8 => addr.checked_add(u64::from(size) - 1),

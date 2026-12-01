@@ -1590,6 +1590,10 @@ pub struct X86_64Lowerer {
     /// turn the selected terminator edge into an exit stub, so another path can
     /// still enter and execute the same target block normally.
     native_exit_edges: std::collections::HashMap<(BlockId, BlockId), u64>,
+    /// When set, edges in `native_exit_edges` check `GuestRegs::loop_budget`
+    /// and branch natively while `loop_budget > 1` (decrementing in place),
+    /// exiting only when the budget reaches `<= 1`.
+    budgeted_native_exit_edges: bool,
 
     /// Folded condition for the current block's `CondBranch` terminator.
     /// Set by `lower_block` when the block's last op is a `TestCondition`

@@ -28,6 +28,7 @@ pub(super) unsafe extern "C" fn rax_jit_io(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let permission = IoPermissionState {
         cr0: state.cr0,
         cr3: state.cr3,

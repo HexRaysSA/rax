@@ -370,6 +370,10 @@ pub struct GuestRegs {
     /// optional `REP`/`REPE`/`REPNE`). Commits partial progress before deopt on
     /// fault or code-page collision. Append-only.
     pub string_op_fn: u64,
+    /// Per-invocation backward-edge iteration budget for budgeted native loops.
+    /// Zero or one exits at the first guarded backward edge; values `> 1`
+    /// decrement in place and branch natively until reaching one. Append-only.
+    pub loop_budget: u64,
 }
 
 pub const X86_VECTOR_STATE_INACTIVE: u64 = 0;
@@ -490,6 +494,7 @@ impl Default for GuestRegs {
             cache_control_fn: 0,
             insn_fallback_fn: 0,
             string_op_fn: 0,
+            loop_budget: 0,
         }
     }
 }

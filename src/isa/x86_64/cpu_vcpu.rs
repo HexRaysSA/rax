@@ -232,7 +232,21 @@ impl VCpu for X86_64Vcpu {
             e.rip = 0;
             e.bytes_len = 0;
         });
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            self.jit_cache.clear();
+            self.jit_hot.clear();
+            self.jit_ineligible.clear();
+            self.jit_ineligible_dirty.clear();
+        }
         Ok(())
+    }
+
+    fn run_retirement_budget(&mut self, budget: u64) -> Result<crate::vm::vcpu::RetirementRun> {
+        self.run_retirement_budget_inner(budget)
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
@@ -558,6 +572,9 @@ impl VCpu for X86_64Vcpu {
         ))]
         {
             self.jit_active_region_stale = true;
+            for &mut (_, ref mut stale) in &mut self.jit_active_frames {
+                *stale = true;
+            }
         }
         Ok(())
     }

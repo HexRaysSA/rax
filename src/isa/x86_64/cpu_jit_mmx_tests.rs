@@ -31,6 +31,8 @@ fn jit_native_region_synchronizes_mmx_values_and_precise_guest_tags() {
         exec: crate::smir::lower::runtime::ExecMem::new(&code).expect("map MMX region"),
         entry_offset: 0,
         source_pages: Vec::new(),
+        max_slice_insns: Some(1),
+        native_block_pcs: Vec::new(),
         uses_vector: false,
         uses_xmm_state: false,
         uses_mxcsr_state: false,

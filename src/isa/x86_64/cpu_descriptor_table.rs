@@ -228,6 +228,7 @@ pub(super) unsafe extern "C" fn rax_jit_descriptor_table_store(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     if !vcpu.sregs.cs.l {
         return 0;
     }
@@ -281,6 +282,7 @@ pub(super) unsafe extern "C" fn rax_jit_descriptor_table_load(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     if !vcpu.sregs.cs.l || addr.checked_add(9).is_none() || table > 1 {
         return 0;
     }
@@ -344,6 +346,7 @@ pub(super) unsafe extern "C" fn rax_jit_system_selector_load(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let query = encoding & !X86_SELECTOR_QUERY_HELPER_OPTION_MASK == X86_SELECTOR_QUERY_HELPER_TAG;
     if query {
         let memory_source = encoding & X86_SELECTOR_QUERY_HELPER_MEMORY != 0;

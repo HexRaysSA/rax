@@ -33,6 +33,7 @@ pub(super) unsafe extern "C" fn rax_jit_vec_load(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let addr = vcpu.jit_normalize_linear(addr);
     let Ok(bytes) = vcpu.read_bytes(addr, size as usize) else {
         return 0;
@@ -93,6 +94,7 @@ pub(super) unsafe extern "C" fn rax_jit_vec_store(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let addr = vcpu.jit_normalize_linear(addr);
     let source = if src_idx >= X86_JIT_VECTOR_SCRATCH_INDEX {
         &state.vector_scratch

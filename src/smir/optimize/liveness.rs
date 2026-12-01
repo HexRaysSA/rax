@@ -149,8 +149,8 @@ pub(crate) fn terminator_reg_uses(term: &Terminator) -> Vec<VReg> {
 /// Does this terminator hand control out of the region (back to the
 /// interpreter, a callee, or an unknown target)? Anything that is not an
 /// internal branch whose every target is a block present in `func`.
-fn terminator_is_exit(func: &SmirFunction, term: &Terminator) -> bool {
-    let in_func = |id: BlockId| func.blocks.iter().any(|b| b.id == id);
+fn terminator_is_exit(block_index: &HashMap<BlockId, usize>, term: &Terminator) -> bool {
+    let in_func = |id: BlockId| block_index.contains_key(&id);
     match term {
         Terminator::Branch { target } => !in_func(*target),
         Terminator::CondBranch {
@@ -173,106 +173,198 @@ pub(super) struct FuncLiveness {
     pub(super) flag_out: HashMap<BlockId, FlagSet>,
 }
 
-/// Backward transfer through one block: given the live-out reg/flag sets,
-/// returns the live-in sets. Handles x86 partial-register RMW and conditional
-/// deoptimization edges.
-fn block_transfer(
-    block: &SmirBlock,
-    universe: &HashSet<VReg>,
-    mut rlive: HashSet<VReg>,
-    mut flive: FlagSet,
-) -> (HashSet<VReg>, FlagSet) {
-    for op in block.ops.iter().rev() {
-        let full = op_fully_defines(&op.kind);
-        let dests = op.kind.dests();
-        if full {
-            for d in &dests {
-                rlive.remove(d);
-            }
-        }
-        for s in op.kind.source_vregs() {
-            rlive.insert(s);
-        }
-        if !full {
-            // Partial-width write reads the destination it merges into.
-            for d in &dests {
-                rlive.insert(*d);
-            }
-        }
-        flive = flive
-            .difference(op.kind.flags_must_write())
-            .union(op.kind.flags_read());
-
-        // A disabled dynamic guard exits before the next operation. State at
-        // this exact instruction boundary is therefore live even when the
-        // successful continuation overwrites it later in the same region.
-        if op_has_precise_deopt_edge(&op.kind) {
-            rlive.extend(universe.iter().copied());
-            flive = flive.union(FlagSet::ALL_X86);
-        }
-    }
-    (rlive, flive)
-}
-
 /// Compute per-block register + flag live-out for a function, with all
 /// architectural state live at frontier exits.
+///
+/// Precomputes affine per-block register/flag `(gen, kill)` summaries over a
+/// dense bitset encoding of referenced `VReg`s and sweeps blocks in reverse
+/// order so straight-line and mostly-acyclic CFGs converge in O(B + E) bitset
+/// operations instead of repeated per-op `HashSet` traversals.
 pub(super) fn compute_liveness(func: &SmirFunction) -> FuncLiveness {
-    // Universe of architectural registers touched anywhere in the function —
-    // the set that is live-out at any region exit or conditional deopt edge.
-    let mut universe: HashSet<VReg> = HashSet::new();
-    let note = |v: VReg, set: &mut HashSet<VReg>| {
-        if matches!(v, VReg::Arch(_)) {
-            set.insert(v);
+    let num_blocks = func.blocks.len();
+    if num_blocks == 0 {
+        return FuncLiveness {
+            reg_out: HashMap::new(),
+            flag_out: HashMap::new(),
+        };
+    }
+
+    // Assign dense bit positions to every VReg referenced anywhere in `func`,
+    // and track the bitmask of architectural registers (`universe`) live at
+    // region exits and precise deoptimization edges.
+    let mut vreg_to_bit: HashMap<VReg, usize> = HashMap::new();
+    let mut bit_to_vreg: Vec<VReg> = Vec::new();
+    let mut intern = |v: VReg| -> usize {
+        if let Some(&idx) = vreg_to_bit.get(&v) {
+            idx
+        } else {
+            let idx = bit_to_vreg.len();
+            bit_to_vreg.push(v);
+            vreg_to_bit.insert(v, idx);
+            idx
         }
     };
+
+    let mut term_use_bits: Vec<Vec<usize>> = Vec::with_capacity(num_blocks);
     for block in &func.blocks {
         for op in &block.ops {
             for d in op.kind.dests() {
-                note(d, &mut universe);
+                intern(d);
             }
             for s in op.kind.source_vregs() {
-                note(s, &mut universe);
+                intern(s);
             }
         }
-        for u in terminator_reg_uses(&block.terminator) {
-            note(u, &mut universe);
+        let uses = terminator_reg_uses(&block.terminator)
+            .into_iter()
+            .map(&mut intern)
+            .collect();
+        term_use_bits.push(uses);
+    }
+
+    let words = bit_to_vreg.len().div_ceil(64);
+    let mut universe_bits = vec![0u64; words];
+    for (idx, vreg) in bit_to_vreg.iter().enumerate() {
+        if matches!(vreg, VReg::Arch(_)) {
+            universe_bits[idx / 64] |= 1u64 << (idx % 64);
         }
     }
 
-    let mut reg_in: HashMap<BlockId, HashSet<VReg>> =
-        func.blocks.iter().map(|b| (b.id, HashSet::new())).collect();
-    let mut flag_in: HashMap<BlockId, FlagSet> =
-        func.blocks.iter().map(|b| (b.id, FlagSet::EMPTY)).collect();
+    let block_index: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(idx, b)| (b.id, idx))
+        .collect();
 
-    // Iterate to fixpoint (live sets grow monotonically).
-    let max_iters = func.blocks.len() + 2;
+    let mut is_exit: Vec<bool> = Vec::with_capacity(num_blocks);
+    let mut succs: Vec<Vec<usize>> = Vec::with_capacity(num_blocks);
+    for block in &func.blocks {
+        let raw_succs = block.terminator.successors();
+        let has_yielded_backedge = if func.attrs.yield_backward_edges {
+            let terminator_pc = block
+                .ops
+                .last()
+                .map(|op| op.guest_pc)
+                .unwrap_or(block.guest_pc);
+            raw_succs.iter().any(|&s| {
+                s == block.id
+                    || block_index
+                        .get(&s)
+                        .is_some_and(|&si| func.blocks[si].guest_pc < terminator_pc)
+            })
+        } else {
+            false
+        };
+        is_exit.push(terminator_is_exit(&block_index, &block.terminator) || has_yielded_backedge);
+        succs.push(
+            raw_succs
+                .into_iter()
+                .filter_map(|s| block_index.get(&s).copied())
+                .collect(),
+        );
+    }
+
+    // Precompute affine block transfer summaries:
+    //   rin = (rout & !r_kill) | r_gen
+    //   fin = (fout \ f_kill) | f_gen
+    // Walking ops forward matches the backward transfer in `block_transfer`:
+    // a deopt edge makes `universe` / `ALL_X86` live before the op executes
+    // (masked only by earlier full kills in the same block).
+    let mut r_gen: Vec<Vec<u64>> = Vec::with_capacity(num_blocks);
+    let mut r_kill: Vec<Vec<u64>> = Vec::with_capacity(num_blocks);
+    let mut f_gen: Vec<FlagSet> = Vec::with_capacity(num_blocks);
+    let mut f_kill: Vec<FlagSet> = Vec::with_capacity(num_blocks);
+
+    for block in &func.blocks {
+        let mut rg = vec![0u64; words];
+        let mut rk = vec![0u64; words];
+        let mut fg = FlagSet::EMPTY;
+        let mut fk = FlagSet::EMPTY;
+
+        for op in &block.ops {
+            if op_has_precise_deopt_edge(&op.kind) {
+                for w in 0..words {
+                    rg[w] |= universe_bits[w] & !rk[w];
+                }
+                fg = fg.union(FlagSet::ALL_X86.difference(fk));
+            }
+            let full = op_fully_defines(&op.kind);
+            let dests = op.kind.dests();
+            for s in op.kind.source_vregs() {
+                let bit = vreg_to_bit[&s];
+                let mask = 1u64 << (bit % 64);
+                if (rk[bit / 64] & mask) == 0 {
+                    rg[bit / 64] |= mask;
+                }
+            }
+            if !full {
+                for d in &dests {
+                    let bit = vreg_to_bit[d];
+                    let mask = 1u64 << (bit % 64);
+                    if (rk[bit / 64] & mask) == 0 {
+                        rg[bit / 64] |= mask;
+                    }
+                }
+            } else {
+                for d in &dests {
+                    let bit = vreg_to_bit[d];
+                    rk[bit / 64] |= 1u64 << (bit % 64);
+                }
+            }
+            fg = fg.union(op.kind.flags_read().difference(fk));
+            fk = fk.union(op.kind.flags_must_write());
+        }
+
+        r_gen.push(rg);
+        r_kill.push(rk);
+        f_gen.push(fg);
+        f_kill.push(fk);
+    }
+
+    let mut reg_in: Vec<Vec<u64>> = (0..num_blocks).map(|_| vec![0u64; words]).collect();
+    let mut flag_in: Vec<FlagSet> = vec![FlagSet::EMPTY; num_blocks];
+    let mut rout_scratch = vec![0u64; words];
+
+    // Iterate to fixpoint in reverse block order (live sets grow monotonically).
+    let max_iters = num_blocks + 2;
     for _ in 0..max_iters {
         let mut changed = false;
-        for block in &func.blocks {
-            let mut rout: HashSet<VReg> = HashSet::new();
-            let mut fout = FlagSet::EMPTY;
-            if terminator_is_exit(func, &block.terminator) {
-                rout.extend(universe.iter().copied());
-                fout = FlagSet::ALL_X86;
+        for idx in (0..num_blocks).rev() {
+            if is_exit[idx] {
+                rout_scratch.copy_from_slice(&universe_bits);
+            } else {
+                rout_scratch.fill(0);
             }
-            for s in block.terminator.successors() {
-                if let Some(ri) = reg_in.get(&s) {
-                    rout.extend(ri.iter().copied());
+            let mut fout = if is_exit[idx] {
+                FlagSet::ALL_X86
+            } else {
+                FlagSet::EMPTY
+            };
+            for &si in &succs[idx] {
+                let s_rin = &reg_in[si];
+                for w in 0..words {
+                    rout_scratch[w] |= s_rin[w];
                 }
-                if let Some(fi) = flag_in.get(&s) {
-                    fout = fout.union(*fi);
+                fout = fout.union(flag_in[si]);
+            }
+            for &bit in &term_use_bits[idx] {
+                rout_scratch[bit / 64] |= 1u64 << (bit % 64);
+            }
+
+            let rg = &r_gen[idx];
+            let rk = &r_kill[idx];
+            let dst_rin = &mut reg_in[idx];
+            for w in 0..words {
+                let next_word = (rout_scratch[w] & !rk[w]) | rg[w];
+                if dst_rin[w] != next_word {
+                    dst_rin[w] = next_word;
+                    changed = true;
                 }
             }
-            for u in terminator_reg_uses(&block.terminator) {
-                rout.insert(u);
-            }
-            let (rin, fin) = block_transfer(block, &universe, rout, fout);
-            if reg_in[&block.id] != rin {
-                reg_in.insert(block.id, rin);
-                changed = true;
-            }
-            if flag_in[&block.id] != fin {
-                flag_in.insert(block.id, fin);
+            let next_fin = fout.difference(f_kill[idx]).union(f_gen[idx]);
+            if flag_in[idx] != next_fin {
+                flag_in[idx] = next_fin;
                 changed = true;
             }
         }
@@ -282,27 +374,40 @@ pub(super) fn compute_liveness(func: &SmirFunction) -> FuncLiveness {
     }
 
     // Materialize live-out per block from the converged live-in sets.
-    let mut reg_out = HashMap::new();
-    let mut flag_out = HashMap::new();
-    for block in &func.blocks {
-        let mut rout: HashSet<VReg> = HashSet::new();
-        let mut fout = FlagSet::EMPTY;
-        if terminator_is_exit(func, &block.terminator) {
-            rout.extend(universe.iter().copied());
-            fout = FlagSet::ALL_X86;
+    let mut reg_out = HashMap::with_capacity(num_blocks);
+    let mut flag_out = HashMap::with_capacity(num_blocks);
+    for (idx, block) in func.blocks.iter().enumerate() {
+        if is_exit[idx] {
+            rout_scratch.copy_from_slice(&universe_bits);
+        } else {
+            rout_scratch.fill(0);
         }
-        for s in block.terminator.successors() {
-            if let Some(ri) = reg_in.get(&s) {
-                rout.extend(ri.iter().copied());
+        let mut fout = if is_exit[idx] {
+            FlagSet::ALL_X86
+        } else {
+            FlagSet::EMPTY
+        };
+        for &si in &succs[idx] {
+            let s_rin = &reg_in[si];
+            for w in 0..words {
+                rout_scratch[w] |= s_rin[w];
             }
-            if let Some(fi) = flag_in.get(&s) {
-                fout = fout.union(*fi);
+            fout = fout.union(flag_in[si]);
+        }
+        for &bit in &term_use_bits[idx] {
+            rout_scratch[bit / 64] |= 1u64 << (bit % 64);
+        }
+
+        let mut set = HashSet::new();
+        for (w, &bits) in rout_scratch.iter().enumerate() {
+            let mut remaining = bits;
+            while remaining != 0 {
+                let tz = remaining.trailing_zeros() as usize;
+                set.insert(bit_to_vreg[w * 64 + tz]);
+                remaining &= remaining - 1;
             }
         }
-        for u in terminator_reg_uses(&block.terminator) {
-            rout.insert(u);
-        }
-        reg_out.insert(block.id, rout);
+        reg_out.insert(block.id, set);
         flag_out.insert(block.id, fout);
     }
 

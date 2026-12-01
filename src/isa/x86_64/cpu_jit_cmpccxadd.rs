@@ -24,6 +24,7 @@ pub(super) unsafe extern "C" fn rax_jit_cmpccxadd(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
 
     const CR0_AM: u64 = 1 << 18;
     if address & u64::from(size - 1) != 0

@@ -50,6 +50,43 @@ pub(super) fn merge_native_rflags(
         }
 }
 
+/// Thread-safe handle to the currently active stack-allocated [`GuestRegs`]
+/// frame while a native x86-64 JIT region is executing on the owning thread.
+///
+/// The pointer is non-null ONLY during synchronous execution of
+/// `ExecMem::run_ptr` inside `jit_run_region_native_with_budget` and is always
+/// restored to null before returning, so moving `X86_64Vcpu` across threads
+/// while idle never transfers a dangling stack pointer.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ActiveGuestRegsPtr(*mut crate::smir::lower::runtime::GuestRegs);
+
+#[cfg(target_arch = "x86_64")]
+impl Default for ActiveGuestRegsPtr {
+    fn default() -> Self {
+        Self(std::ptr::null_mut())
+    }
+}
+
+// SAFETY: `ActiveGuestRegsPtr` is always null whenever `X86_64Vcpu` is not
+// actively executing inside `jit_run_region_native_with_budget` on the current
+// thread, and `X86_64Vcpu` requires `&mut self` to execute.
+#[cfg(target_arch = "x86_64")]
+unsafe impl Send for ActiveGuestRegsPtr {}
+
+#[cfg(target_arch = "x86_64")]
+impl ActiveGuestRegsPtr {
+    #[inline]
+    pub(super) fn from_ptr(ptr: *mut crate::smir::lower::runtime::GuestRegs) -> Self {
+        Self(ptr)
+    }
+
+    #[inline]
+    pub(super) fn as_const_ptr(self) -> *const crate::smir::lower::runtime::GuestRegs {
+        self.0 as *const crate::smir::lower::runtime::GuestRegs
+    }
+}
+
 /// A compiled native hot-block region. The lowered code is register-state
 /// independent (it marshals guest state in/out per run), so one `JitRegion` is
 /// cached by (RIP, mode_tag) and re-run for every later entry to that RIP until
@@ -58,11 +95,21 @@ pub(super) struct JitRegion {
     pub(super) exec: crate::smir::lower::runtime::ExecMem,
     pub(super) entry_offset: usize,
     /// Sorted, deduplicated 4 KiB virtual pages containing every instruction
-    /// byte executed by this region. Compilation reads at most 512 contiguous
-    /// bytes, so this is currently one or two pages. Keeping the complete set
+    /// byte executed by this region. Compilation reads at most 4096 contiguous
+    /// bytes, so this is at most two pages. Keeping the complete set
     /// makes execution-time SMC protection independent of prior interpreter
     /// fetches and keeps cache invalidation exact if the lift window changes.
     pub(super) source_pages: Vec<u64>,
+    /// Exact upper bound on retired guest instructions in one acyclic slice
+    /// (before exiting or crossing a `loop_budget`-guarded backward edge).
+    /// `None` when the region contains runtime callouts (`rax_jit_call`) or
+    /// unyielded internal cycles.
+    pub(super) max_slice_insns: Option<u64>,
+    /// Sorted, deduplicated guest PCs of all non-exit blocks in this region.
+    /// Used by JIT-aware `rax_jit_call` to guarantee a callee region cannot
+    /// skip past the caller's `return_pc`.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) native_block_pcs: Vec<u64>,
     /// Whether the entry trampoline must marshal native vector state.
     #[cfg(target_arch = "x86_64")]
     pub(super) uses_vector: bool,
@@ -192,15 +239,165 @@ impl JitRegion {
         pages.dedup();
         (!pages.is_empty()).then_some(pages)
     }
+
+    /// Collect sorted, deduplicated guest PCs of every non-exit block in `func`.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn collect_native_block_pcs(
+        func: &SmirFunction,
+        exits: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    ) -> Vec<u64> {
+        let mut pcs: Vec<u64> = func
+            .blocks
+            .iter()
+            .filter(|block| !exits.contains_key(&block.id))
+            .map(|block| block.guest_pc)
+            .collect();
+        pcs.sort_unstable();
+        pcs.dedup();
+        pcs
+    }
+
+    /// Compute an exact upper bound on retired guest instructions in one
+    /// acyclic slice of `func` (after `split_x86_retirement`, where every
+    /// non-exit block retires at most one x86 instruction).
+    ///
+    /// Returns `None` when the region lowers any `Terminator::Call` callout
+    /// (unbounded callee retirement) or contains an unguarded internal cycle.
+    /// Complexity: O(B + E) time and O(B) space.
+    pub(super) fn compute_max_slice_insns(
+        func: &SmirFunction,
+        exits: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+        edge_exits: &std::collections::HashMap<
+            (
+                crate::smir::ir::types::BlockId,
+                crate::smir::ir::types::BlockId,
+            ),
+            u64,
+        >,
+        has_callouts: bool,
+    ) -> Option<u64> {
+        use crate::smir::ir::Terminator;
+        use crate::smir::ir::types::BlockId;
+        use std::collections::HashMap;
+
+        if has_callouts {
+            return None;
+        }
+        let blocks: HashMap<BlockId, &crate::smir::ir::SmirBlock> =
+            func.blocks.iter().map(|b| (b.id, b)).collect();
+        // 0 = unvisited, 1 = visiting (active stack), 2 = done
+        let mut state: HashMap<BlockId, u8> = HashMap::with_capacity(func.blocks.len());
+        let mut memo: HashMap<BlockId, u64> = HashMap::with_capacity(func.blocks.len());
+
+        fn dfs(
+            id: BlockId,
+            blocks: &HashMap<BlockId, &crate::smir::ir::SmirBlock>,
+            exits: &HashMap<BlockId, u64>,
+            edge_exits: &HashMap<(BlockId, BlockId), u64>,
+            state: &mut HashMap<BlockId, u8>,
+            memo: &mut HashMap<BlockId, u64>,
+        ) -> Option<u64> {
+            if exits.contains_key(&id) {
+                return Some(0);
+            }
+            match state.get(&id).copied().unwrap_or(0) {
+                1 => return None, // unguarded cycle
+                2 => return memo.get(&id).copied(),
+                _ => {}
+            }
+            state.insert(id, 1);
+            let block = blocks.get(&id)?;
+            let mut max_succ = 0u64;
+            let mut visit_edge = |target: BlockId| -> Option<()> {
+                if edge_exits.contains_key(&(id, target)) {
+                    return Some(());
+                }
+                let child = dfs(target, blocks, exits, edge_exits, state, memo)?;
+                max_succ = max_succ.max(child);
+                Some(())
+            };
+            match &block.terminator {
+                Terminator::Branch { target } => visit_edge(*target)?,
+                Terminator::CondBranch {
+                    true_target,
+                    false_target,
+                    ..
+                } => {
+                    visit_edge(*true_target)?;
+                    visit_edge(*false_target)?;
+                }
+                Terminator::Switch {
+                    targets, default, ..
+                } => {
+                    for &target in targets {
+                        visit_edge(target)?;
+                    }
+                    visit_edge(*default)?;
+                }
+                Terminator::Call { .. } => return None,
+                Terminator::IndirectBranch { .. }
+                | Terminator::IndirectBranchMem { .. }
+                | Terminator::Return { .. }
+                | Terminator::TailCall { .. }
+                | Terminator::Trap { .. }
+                | Terminator::Unreachable => {}
+            }
+            let total = 1u64.checked_add(max_succ)?;
+            state.insert(id, 2);
+            memo.insert(id, total);
+            Some(total)
+        }
+
+        let mut overall_max = 0u64;
+        for block in &func.blocks {
+            if exits.contains_key(&block.id) {
+                continue;
+            }
+            let len = dfs(block.id, &blocks, exits, edge_exits, &mut state, &mut memo)?;
+            overall_max = overall_max.max(len);
+        }
+        (overall_max > 0).then_some(overall_max)
+    }
 }
 
 impl X86_64Vcpu {
-    /// Memory helper callbacks do not carry live native AC/PKRU changes.
-    /// Protected system paging therefore stays at direct instruction boundaries.
-    pub(super) fn jit_requires_protected_paging_fallback(&self) -> bool {
-        self.sregs.cr0 & (1 << 31) != 0
-            && !self.mmu.has_flat_translation()
-            && self.sregs.cr4 & ((1 << 21) | (1 << 22)) != 0
+    /// Synchronize live native `RFLAGS.AC` and `PKRU` into the MMU's data-access
+    /// protection state before a JIT memory helper translates a guest address.
+    ///
+    /// Fast path: when neither `CR4.SMAP` (bit 21) nor `CR4.PKE` (bit 22) is
+    /// enabled, neither control affects translation; return immediately.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    pub(super) fn sync_paging_controls_from_values(&mut self, ac_flag: bool, pkru: u32) {
+        if self.sregs.cr4 & ((1 << 21) | (1 << 22)) == 0 {
+            return;
+        }
+        let rflags = if ac_flag {
+            self.regs.rflags | flags::bits::AC
+        } else {
+            self.regs.rflags & !flags::bits::AC
+        };
+        self.mmu.set_data_access_state(rflags, pkru);
+    }
+
+    /// Synchronize live native `RFLAGS.AC` and `PKRU` from the active
+    /// `GuestRegs` frame (used by helpers whose ABI passes only `*mut X86_64Vcpu`).
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    pub(super) fn sync_paging_controls_from_active_jit(&mut self) {
+        if self.sregs.cr4 & ((1 << 21) | (1 << 22)) == 0 {
+            return;
+        }
+        let ptr = self.jit_active_guest_regs.as_const_ptr();
+        if ptr.is_null() {
+            self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
+            return;
+        }
+        // SAFETY: `jit_active_guest_regs` points to the live stack-allocated
+        // `GuestRegs` frame of the currently executing native region on this
+        // thread, and no `&mut GuestRegs` exists inside `ctx`-only helpers.
+        let (ac_flag, pkru) = unsafe { ((*ptr).ac_flag != 0, (*ptr).pkru) };
+        self.sync_paging_controls_from_values(ac_flag, pkru);
     }
 
     /// Determine the architectural JIT lifting mode for the current vCPU state.
@@ -247,7 +444,7 @@ impl X86_64Vcpu {
     /// A denied page may belong to an untaken branch. Defer to the interpreter
     /// rather than injecting a speculative fetch fault for the whole region.
     pub(super) fn jit_source_pages_accessible(&mut self, region: &JitRegion) -> bool {
-        if self.jit_execution_mode().is_none() || self.jit_requires_protected_paging_fallback() {
+        if self.jit_execution_mode().is_none() {
             return false;
         }
         region.source_pages.iter().all(|&page| {
@@ -308,8 +505,13 @@ impl X86_64Vcpu {
 
     /// Establish the active native region before any helper can access guest
     /// memory. Marking is idempotent and costs O(P), where P is the number of
-    /// source pages (currently P <= 2 for the 512-byte lift window).
+    /// source pages (P <= 2 for the 4 KiB lift window). Supports nesting for
+    /// JIT-aware lift-through-call callees while preserving outer SMC tracking.
     pub(super) fn jit_enter_region(&mut self, region: &JitRegion) {
+        if let Some(outer_range) = self.jit_active_source_range {
+            self.jit_active_frames
+                .push((outer_range, self.jit_active_region_stale));
+        }
         self.jit_active_source_range = region
             .source_pages
             .first()
@@ -322,10 +524,16 @@ impl X86_64Vcpu {
     }
 
     /// Clear transient active-region state after the native trampoline has
-    /// returned and all architectural state has been imported.
+    /// returned and all architectural state has been imported, restoring any
+    /// enclosing caller frame.
     pub(super) fn jit_leave_region(&mut self) {
-        self.jit_active_source_range = None;
-        self.jit_active_region_stale = false;
+        if let Some((outer_range, outer_stale)) = self.jit_active_frames.pop() {
+            self.jit_active_source_range = Some(outer_range);
+            self.jit_active_region_stale = outer_stale;
+        } else {
+            self.jit_active_source_range = None;
+            self.jit_active_region_stale = false;
+        }
     }
 }
 
@@ -469,6 +677,8 @@ mod tests {
             exec: crate::smir::lower::runtime::ExecMem::new(&[0xC3]).unwrap(),
             entry_offset: 0,
             source_pages: vec![head & !0xFFF],
+            max_slice_insns: Some(1),
+            native_block_pcs: vec![head],
             uses_vector: false,
             uses_xmm_state: false,
             uses_mxcsr_state: false,

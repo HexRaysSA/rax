@@ -372,6 +372,15 @@ impl X86_64Vcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
                 jit_active_region_stale: _,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+                jit_active_frames: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_active_guest_regs: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_call_depth: _,
             jit_mem,
             jit_call,
             jit_callout_exit,

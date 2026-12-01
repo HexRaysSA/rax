@@ -332,6 +332,7 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
             vcpu.mxcsr = pre_mxcsr;
             vcpu.sregs.cr2 = pre_cr2;
             vcpu.insn_count = pre_insn_count;
+            let _ = vcpu.take_user_trap();
             if let (Some(prev_len), Some(log)) = (pre_log_len, vcpu.jit_mem_log.as_mut()) {
                 let extra: Vec<_> = log.drain(prev_len..).collect();
                 for (addr, size, old) in extra.into_iter().rev() {
@@ -429,8 +430,7 @@ pub(super) fn plan_x86_fallback_blocks(
         }
     }
 
-    let all_block_exits: HashMap<BlockId, u64> =
-        func.blocks.iter().map(|b| (b.id, b.guest_pc)).collect();
+    let empty_exits: HashMap<BlockId, u64> = HashMap::new();
     let mut fallback_blocks: HashMap<BlockId, (u64, u64, BlockId)> = HashMap::new();
     let mut genuine_native_blocks = 0usize;
 
@@ -438,24 +438,35 @@ pub(super) fn plan_x86_fallback_blocks(
         if exits.contains_key(&block.id) {
             continue;
         }
-        let mut only_this_excluded = all_block_exits.clone();
-        only_this_excluded.remove(&block.id);
+        // Check this single block in isolation in O(1) instead of scanning the
+        // entire function for every block (O(B^2)). The caller validates the
+        // full combined function with `evaluate_native(&eff)` afterwards.
+        let mut single_func = SmirFunction::new(func.id, block.id, block.guest_pc);
+        single_func.attrs = func.attrs;
+        single_func.blocks.push(block.clone());
+        if let Some(&(pc, _)) = sources.get(&block.id)
+            && let Some(&insn) = func.x86_instruction_bytes.get(&(block.id, pc))
+        {
+            single_func
+                .x86_instruction_bytes
+                .insert((block.id, pc), insn);
+        }
 
-        let block_clobber_ok = is_native_clobber_safe_excluding(func, &only_this_excluded, true);
+        let block_clobber_ok = is_native_clobber_safe_excluding(&single_func, &empty_exits, true);
         let block_scalar_ok =
-            x86_native_scalar_features_supported_with_sw_excluding(func, &only_this_excluded);
-        let block_vec_mode = x86_native_vector_state_mode_excluding(func, &only_this_excluded);
+            x86_native_scalar_features_supported_with_sw_excluding(&single_func, &empty_exits);
+        let block_vec_mode = x86_native_vector_state_mode_excluding(&single_func, &empty_exits);
         let block_vec_ok = !block_vec_mode.is_active()
             || x86_native_vector_mode_features_supported_excluding(
-                func,
-                &only_this_excluded,
+                &single_func,
+                &empty_exits,
                 block_vec_mode,
             );
-        let block_mmx_ok = (!uses_x86_native_mmx_excluding(func, &only_this_excluded)
-            || x86_native_mmx_features_supported_excluding(func, &only_this_excluded))
-            && x86_native_mmx_pairs_valid_excluding(func, &only_this_excluded);
+        let block_mmx_ok = (!uses_x86_native_mmx_excluding(&single_func, &empty_exits)
+            || x86_native_mmx_features_supported_excluding(&single_func, &empty_exits))
+            && x86_native_mmx_pairs_valid_excluding(&single_func, &empty_exits);
         let block_vsib_ok =
-            JitRegion::collect_vsib_instructions_excluding(func, &only_this_excluded).is_some();
+            JitRegion::collect_vsib_instructions_excluding(&single_func, &empty_exits).is_some();
         let (avx10_media, avx10_vminmax, avx10_sat_convert) = avx10_guest_caps;
         let block_avx10_ok = !block.ops.iter().any(|op| match &op.kind {
             OpKind::VMinMax { .. } => !avx10_vminmax,

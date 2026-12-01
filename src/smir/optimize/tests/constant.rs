@@ -625,6 +625,178 @@ fn test_copy_propagation_w32_not_recorded() {
     assert_eq!(n, 0); // not propagated
 }
 #[test]
+fn test_copy_propagation_preserves_x86_implicit_operands() {
+    use crate::smir::ir::ops::{X86OpHint, X86PackedStringKind};
+
+    let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
+    let rcx = VReg::Arch(ArchReg::X86(X86Reg::Rcx));
+    let rdx = VReg::Arch(ArchReg::X86(X86Reg::Rdx));
+    let rsi = VReg::Arch(ArchReg::X86(X86Reg::Rsi));
+    let rdi = VReg::Arch(ArchReg::X86(X86Reg::Rdi));
+    let r8 = VReg::Arch(ArchReg::X86(X86Reg::R8));
+    let xmm0 = VReg::Arch(ArchReg::X86(X86Reg::Xmm(0)));
+    let xmm1 = VReg::Arch(ArchReg::X86(X86Reg::Xmm(1)));
+
+    // 1) `mov rax, rsi; div rcx` must keep `DivU.src1 == Rax` so native guarded
+    //    DIV admission, W8 interpretation, and standalone x86_implicit lowering
+    //    never lose the implicit dividend register.
+    let mut div_block = SmirBlock::new(BlockId(0), 0x1000);
+    div_block.push_op(make_op(
+        0,
+        OpKind::Mov {
+            dst: rax,
+            src: SrcOperand::Reg(rsi),
+            width: OpWidth::W64,
+        },
+    ));
+    div_block.push_op(make_op(
+        1,
+        OpKind::DivU {
+            quot: rax,
+            rem: Some(rdx),
+            src1: rax,
+            src2: SrcOperand::Reg(rcx),
+            width: OpWidth::W64,
+            flags: FlagUpdate::All,
+        },
+    ));
+    div_block.set_terminator(Terminator::Return { values: vec![] });
+    assert_eq!(copy_propagation(&mut div_block), 0);
+    assert!(matches!(
+        div_block.ops[1].kind,
+        OpKind::DivU { src1, .. } if src1 == rax
+    ));
+
+    // 2) `mov rdx, rsi; mulx r8, rdi, rcx` must keep `src1 == Rdx`.
+    let mut mulx_block = SmirBlock::new(BlockId(0), 0x1000);
+    mulx_block.push_op(make_op(
+        0,
+        OpKind::Mov {
+            dst: rdx,
+            src: SrcOperand::Reg(rsi),
+            width: OpWidth::W64,
+        },
+    ));
+    let mut mulx = make_op(
+        1,
+        OpKind::MulU {
+            dst_lo: rdi,
+            dst_hi: Some(r8),
+            src1: rdx,
+            src2: SrcOperand::Reg(rcx),
+            width: OpWidth::W64,
+            flags: FlagUpdate::None,
+        },
+    );
+    mulx.x86_hint = Some(X86OpHint::Mulx);
+    mulx_block.push_op(mulx);
+    mulx_block.set_terminator(Terminator::Return { values: vec![] });
+    assert_eq!(copy_propagation(&mut mulx_block), 0);
+    assert!(matches!(
+        mulx_block.ops[1].kind,
+        OpKind::MulU { src1, .. } if src1 == rdx
+    ));
+
+    // 3) `mov rax, rsi; cqo` must keep `Cwd.src == Rax`.
+    let mut cwd_block = SmirBlock::new(BlockId(0), 0x1000);
+    cwd_block.push_op(make_op(
+        0,
+        OpKind::Mov {
+            dst: rax,
+            src: SrcOperand::Reg(rsi),
+            width: OpWidth::W64,
+        },
+    ));
+    cwd_block.push_op(make_op(
+        1,
+        OpKind::Cwd {
+            dst: rdx,
+            src: rax,
+            width: OpWidth::W64,
+        },
+    ));
+    cwd_block.set_terminator(Terminator::Return { values: vec![] });
+    assert_eq!(copy_propagation(&mut cwd_block), 0);
+    assert!(matches!(
+        cwd_block.ops[1].kind,
+        OpKind::Cwd { src, .. } if src == rax
+    ));
+
+    // 4) `mov rcx, rsi; shld rax, rdx, cl` must keep `amount == Reg(Rcx)`.
+    let mut shld_block = SmirBlock::new(BlockId(0), 0x1000);
+    shld_block.push_op(make_op(
+        0,
+        OpKind::Mov {
+            dst: rcx,
+            src: SrcOperand::Reg(rsi),
+            width: OpWidth::W64,
+        },
+    ));
+    shld_block.push_op(make_op(
+        1,
+        OpKind::Shld {
+            dst: rax,
+            src: rdx,
+            amount: SrcOperand::Reg(rcx),
+            width: OpWidth::W64,
+            flags: FlagUpdate::All,
+        },
+    ));
+    shld_block.set_terminator(Terminator::Return { values: vec![] });
+    assert_eq!(copy_propagation(&mut shld_block), 0);
+    assert!(matches!(
+        shld_block.ops[1].kind,
+        OpKind::Shld {
+            amount: SrcOperand::Reg(r),
+            ..
+        } if r == rcx
+    ));
+
+    // 5) `mov rax, rsi; mov rdx, rdi; pcmpestri xmm0, xmm1, 0` must keep
+    //    explicit length operands `len1 == Some(Rax)` and `len2 == Some(Rdx)`.
+    let mut pcmp_block = SmirBlock::new(BlockId(0), 0x1000);
+    pcmp_block.push_op(make_op(
+        0,
+        OpKind::Mov {
+            dst: rax,
+            src: SrcOperand::Reg(rsi),
+            width: OpWidth::W64,
+        },
+    ));
+    pcmp_block.push_op(make_op(
+        1,
+        OpKind::Mov {
+            dst: rdx,
+            src: SrcOperand::Reg(rdi),
+            width: OpWidth::W64,
+        },
+    ));
+    pcmp_block.push_op(make_op(
+        2,
+        OpKind::X86PackedStringCompare {
+            dst: rcx,
+            src1: xmm0,
+            src2: xmm1,
+            len1: Some(rax),
+            len2: Some(rdx),
+            length_width: OpWidth::W32,
+            kind: X86PackedStringKind::ExplicitIndex,
+            imm: 0,
+            zero_upper: false,
+        },
+    ));
+    pcmp_block.set_terminator(Terminator::Return { values: vec![] });
+    assert_eq!(copy_propagation(&mut pcmp_block), 0);
+    assert!(matches!(
+        pcmp_block.ops[2].kind,
+        OpKind::X86PackedStringCompare {
+            len1: Some(l1),
+            len2: Some(l2),
+            ..
+        } if l1 == rax && l2 == rdx
+    ));
+}
+#[test]
 fn test_branch_folding_same_target_and_unreachable() {
     use crate::smir::ir::types::FunctionId;
     let b0 = BlockId(0);

@@ -627,15 +627,15 @@ fn jit_callout_rejects_legacy_operand_size_override_until_widths_are_unified() {
 fn jit_verifier_ignores_region_exit_pc_visited_inside_a_callout() {
     let (mut vcpu, memory) = test_vcpu_with_mem();
     // Caller: call 100h; inc eax; jmp 400h. Address 400h lies outside the
-    // 512-byte lift window and is therefore the region's native exit. The
-    // callee deliberately visits 400h on its way to RET, before the caller
+    // 4096-byte lift window and is therefore the region's native exit. The
+    // callee deliberately visits 1400h on its way to RET, before the caller
     // later reaches the same PC as the real region handoff.
     memory
         .write_slice(
             &[
                 0xE8, 0xFB, 0x00, 0x00, 0x00, // call 100h
                 0xFF, 0xC0, // inc eax
-                0xE9, 0xF4, 0x03, 0x00, 0x00, // jmp 400h
+                0xE9, 0xF4, 0x13, 0x00, 0x00, // jmp 1400h (rel = 0x1400 - 0x0c = 0x13f4)
             ],
             GuestAddress(0),
         )
@@ -643,7 +643,8 @@ fn jit_verifier_ignores_region_exit_pc_visited_inside_a_callout() {
     memory
         .write_slice(
             &[
-                0xE9, 0xFB, 0x02, 0x00, 0x00, // 100h: jmp 400h
+                0xE9, 0xFB, 0x12, 0x00,
+                0x00, // 100h: jmp 1400h (rel = 0x1400 - 0x105 = 0x12fb)
                 0xC3, // 105h: ret
             ],
             GuestAddress(0x100),
@@ -651,8 +652,8 @@ fn jit_verifier_ignores_region_exit_pc_visited_inside_a_callout() {
         .unwrap();
     memory
         .write_slice(
-            &[0xE9, 0x00, 0xFD, 0xFF, 0xFF], // 400h: jmp 105h
-            GuestAddress(0x400),
+            &[0xE9, 0x00, 0xED, 0xFF, 0xFF], // 1400h: jmp 105h (rel = 0x105 - 0x1405 = -0x1300)
+            GuestAddress(0x1400),
         )
         .unwrap();
     configure_long_mode_jit(&mut vcpu);
@@ -668,5 +669,5 @@ fn jit_verifier_ignores_region_exit_pc_visited_inside_a_callout() {
 
     assert_eq!(vcpu.regs.rax, 42);
     assert_eq!(vcpu.regs.rsp, 0x8000);
-    assert_eq!(vcpu.regs.rip, 0x400);
+    assert_eq!(vcpu.regs.rip, 0x1400);
 }

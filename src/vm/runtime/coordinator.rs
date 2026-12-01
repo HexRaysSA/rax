@@ -233,15 +233,25 @@ impl Vmm {
         }
         // RV64 refreshes the executing hart's CLINT/PLIC inputs on each step.
         // Peer inputs only need publication at the frontier of each batch.
+        // Wall-clock software x86-64 similarly batches up to the retirement
+        // quantum (unlocking bounded native JIT in `run_retirement_budget`)
+        // while keeping retired-clock PC interrupt timing and GDB single-step
+        // exact at instruction granularity.
         let batch_riscv = self.checkpoint_config.arch == ArchKind::Riscv64
             && self
                 .vm
                 .as_any()
                 .downcast_ref::<crate::backend::emulator::EmulatorVm>()
                 .is_some_and(crate::backend::emulator::EmulatorVm::boots_all_riscv_harts);
+        #[cfg(feature = "debug")]
+        let x86_single_step = self.vcpus[index].is_single_step();
+        #[cfg(not(feature = "debug"))]
+        let x86_single_step = false;
+        let batch_x86 =
+            self.checkpoint_config.arch == ArchKind::X86_64 && !retired_pc && !x86_single_step;
         let mut remaining = DEFAULT_RETIREMENT_QUANTUM;
         while remaining > 0 {
-            let budget = if batch_riscv {
+            let budget = if batch_riscv || batch_x86 {
                 let before_wrap = (u64::MAX - self.coordinator.retired).saturating_add(1);
                 let before_snapshot =
                     snapshot_at.map_or(u64::MAX, |next| next - self.coordinator.retired);

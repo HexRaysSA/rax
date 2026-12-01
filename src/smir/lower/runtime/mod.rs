@@ -896,20 +896,33 @@ impl ExecMem {
     /// The caller must guarantee that the code was produced by a trusted lowerer
     /// for an identity-register-mapped block that does not require a guest stack
     /// (RSP is not loaded — the block runs on the host stack).
+    /// Execute via a raw `GuestRegs` pointer so runtime helpers invoked by the
+    /// native code may observe live fields without aliasing an active Rust `&mut`.
+    ///
+    /// # Safety
+    /// `regs` must point to a valid, exclusively owned `GuestRegs` alive for
+    /// the duration of the call, and the mapped code must satisfy [`Self::run`].
     #[cfg(target_arch = "x86_64")]
-    pub fn run(&self, entry_offset: usize, regs: &mut GuestRegs) {
+    pub unsafe fn run_ptr(&self, entry_offset: usize, regs: *mut GuestRegs) {
         let entry = unsafe { self.ptr.add(entry_offset) } as *const u8;
-        if regs.vector_active == X86_VECTOR_STATE_YMM16 {
+        let vector_active = unsafe { (*regs).vector_active };
+        if vector_active == X86_VECTOR_STATE_YMM16 {
             unsafe {
-                x86_ymm_trampoline::enter_native_ymm16(entry, regs as *mut GuestRegs);
+                x86_ymm_trampoline::enter_native_ymm16(entry, regs);
             }
-        } else if regs.vector_active == X86_VECTOR_STATE_XMM16 {
+        } else if vector_active == X86_VECTOR_STATE_XMM16 {
             unsafe {
-                x86_xmm_trampoline::enter_native_xmm16(entry, regs as *mut GuestRegs);
+                x86_xmm_trampoline::enter_native_xmm16(entry, regs);
             }
         } else {
-            unsafe { rax_smir_enter_native(entry, regs as *mut GuestRegs) };
+            unsafe { rax_smir_enter_native(entry, regs) };
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub fn run(&self, entry_offset: usize, regs: &mut GuestRegs) {
+        // SAFETY: `regs` is exclusively borrowed for the duration of this call.
+        unsafe { self.run_ptr(entry_offset, regs as *mut GuestRegs) }
     }
 
     /// Execute a state-backed AArch64-on-x86 lowered block.

@@ -180,6 +180,7 @@ pub(super) unsafe extern "C" fn rax_jit_cache_control(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     if !range_is_canonical(vcpu, addr, 1) || !vcpu.mmu.read_range_is_plain_ram(addr, 1, &vcpu.sregs)
     {
         return 0;
@@ -203,6 +204,7 @@ pub(super) unsafe extern "C" fn rax_jit_cmpxchg8b16b(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let wide = (flags_arg & 1) != 0;
     let size: usize = if wide { 16 } else { 8 };
 
@@ -302,6 +304,7 @@ pub(super) unsafe extern "C" fn rax_jit_x87_op(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let Some(decoded) = decode_x87_op_tag(op_tag) else {
         return 0;
     };
@@ -575,6 +578,7 @@ pub(super) unsafe extern "C" fn rax_jit_xsave(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     if state.cr0 & (CR0_EM | CR0_TS) != 0 {
         return 0;
     }

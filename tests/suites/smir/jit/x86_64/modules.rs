@@ -86,6 +86,8 @@ mod ordinary_stack;
 mod random_state;
 #[path = "rdpid.rs"]
 mod rdpid;
+#[path = "runtime_cliffs.rs"]
+mod runtime_cliffs;
 #[path = "smc.rs"]
 mod smc;
 #[path = "sse4a_bitfield.rs"]

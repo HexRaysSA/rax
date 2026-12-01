@@ -96,6 +96,7 @@ fn mode32_jit_executes_inc_dec_disp32_stack_lea_gs_wrap_call_and_matches_direct(
     let jnz_rel = (loop_off as i8) - ((jnz_off + 2) as i8);
     code.extend_from_slice(&[0x75, jnz_rel as u8]);
     code.push(0xF4); // hlt
+    let hlt_end = 0x2000 + code.len() as u64;
     code.resize(0x60, 0x90);
 
     // Helper @ offset 0x40 (guest 0x2040)
@@ -119,8 +120,14 @@ fn mode32_jit_executes_inc_dec_disp32_stack_lea_gs_wrap_call_and_matches_direct(
                 }
             }
         } else {
-            let exit = vcpu.run().unwrap();
-            assert!(matches!(exit, VcpuExit::Hlt), "unexpected exit: {exit:?}");
+            for _ in 0..1024 {
+                let exit = vcpu.run().unwrap();
+                assert!(matches!(exit, VcpuExit::Hlt), "unexpected exit: {exit:?}");
+                if vcpu.current_pc() == hlt_end {
+                    break;
+                }
+            }
+            assert_eq!(vcpu.current_pc(), hlt_end, "did not reach HLT");
             assert!(
                 vcpu.jit_region_count() > 0,
                 "expected Mode32 hot loop to compile and execute natively in JIT"

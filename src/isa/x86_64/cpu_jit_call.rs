@@ -135,9 +135,12 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     // The target operand, if memory-indirect, has already been read by the
     // lowered MMU helper. The architectural return-address push is next. push64
     // updates RSP only after a successful write, so its error path is precise.
+    vcpu.mmu.set_data_access_state(vcpu.regs.rflags, vcpu.pkru);
     if gr.retirement_active != 0 {
         vcpu.insn_count = gr.retired_count;
     }
+    let prev_step_undo = vcpu.jit_step_undo_log;
+    vcpu.jit_step_undo_log = vcpu.jit_mem_log.is_some();
     let (pushed, effective_target) = if vcpu.sregs.cs.l {
         (vcpu.push64(return_pc).is_ok(), target_pc)
     } else {
@@ -158,35 +161,93 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     };
 
     if ok != 0 {
-        // Run the callee to completion. The step cap is a runaway backstop;
-        // normal run-loop scheduling is retained by the periodic yield check.
+        const MAX_JIT_CALL_DEPTH: u8 = 16;
+        // Run the callee to completion. Hot callees execute cached native
+        // regions up to `MAX_JIT_CALL_DEPTH` while preserving outer SMC checks
+        // and caller `return_pc` stop precision.
         let start_time = crate::host::time::Instant::now();
         let mut steps: u64 = 0;
+        let mut next_poll: u64 = LAPIC_POLL_STRIDE;
         loop {
             // The CALL push or previous callee instruction may have written a
             // source page of the active native region. Drain before recognizing
             // return_pc so CALL $+5 and a final store cannot bypass the stale-
             // region escape. Unrelated code-page writes leave this region live.
             vcpu.drain_smc();
-            if vcpu.jit_active_region_stale {
+            if vcpu.jit_active_region_stale || vcpu.user_trap_pending().is_some() {
                 ok = 0;
                 break;
             }
             if vcpu.regs.rip == return_pc {
                 break;
             }
-            steps += 1;
-            if steps > 500_000_000 {
+            if steps >= 500_000_000 {
                 ok = 0;
                 break;
             }
-            if vcpu.jit_callout_should_yield(&start_time, steps) {
-                vcpu.jit_callout_exit = Some(VcpuExit::Hlt);
-                ok = 0;
-                break;
+            if steps >= next_poll {
+                next_poll = steps.saturating_add(LAPIC_POLL_STRIDE);
+                if vcpu.poll_periodic_housekeeping(&start_time) {
+                    vcpu.jit_callout_exit = Some(VcpuExit::Hlt);
+                    ok = 0;
+                    break;
+                }
             }
+            // Callee JIT fast path: run cached native callee regions when
+            // depth/mode/debugger allow and the callee cannot fly past
+            // `return_pc` (skipped under outer `RAX_JIT_VERIFY=1` undo logging).
+            if vcpu.jit_call_depth < MAX_JIT_CALL_DEPTH
+                && !vcpu.interrupt_inhibit
+                && !vcpu.jit_disabled_for_debugger()
+                && vcpu.jit_mem_log.is_none()
+                && !vcpu.jit_cache.is_empty()
+            {
+                let rip = vcpu.regs.rip;
+                let direct_vsib_restart = vcpu.jit_vsib_resume_pc.take() == Some(rip);
+                if !direct_vsib_restart {
+                    let key = (rip, vcpu.jit_mode_tag());
+                    if let Some(Some(region)) = vcpu.jit_cache.get(&key).cloned() {
+                        if region.native_block_pcs.binary_search(&return_pc).is_err()
+                            && vcpu.jit_source_pages_accessible(&region)
+                        {
+                            let before_insns = vcpu.insn_count;
+                            vcpu.jit_call_depth += 1;
+                            vcpu.jit_run_region_native_with_budget(
+                                &region,
+                                JIT_DEFAULT_LOOP_BUDGET,
+                            );
+                            vcpu.jit_call_depth -= 1;
+                            let delta = vcpu.insn_count.wrapping_sub(before_insns);
+                            steps = steps.saturating_add(delta.max(1));
+                            if vcpu.jit_callout_exit.is_some() || vcpu.user_trap_pending().is_some()
+                            {
+                                ok = 0;
+                                break;
+                            }
+                            if delta > 0 {
+                                continue;
+                            }
+                            // Immediate entry deopt: fall through to one interpreter step.
+                        }
+                    }
+                }
+            }
+            steps = steps.saturating_add(1);
+            let rip_before = vcpu.regs.rip;
             match vcpu.step() {
-                Ok(None) => {}
+                Ok(None) => {
+                    if vcpu.user_trap_pending().is_some() {
+                        ok = 0;
+                        break;
+                    }
+                    if vcpu.jit_call_depth < MAX_JIT_CALL_DEPTH
+                        && vcpu.jit_mem_log.is_none()
+                        && !vcpu.jit_disabled_for_debugger()
+                        && vcpu.regs.rip != return_pc
+                    {
+                        vcpu.jit_sample_backedge_compile_only(rip_before);
+                    }
+                }
                 Ok(Some(exit)) => {
                     vcpu.jit_callout_exit = Some(exit);
                     ok = 0;
@@ -199,6 +260,7 @@ pub(super) unsafe extern "C" fn rax_jit_call(
             }
         }
     }
+    vcpu.jit_step_undo_log = prev_step_undo;
 
     // A vector call-through region entered with all SIMD exceptions masked,
     // but its interpreted callee may execute LDMXCSR. Native continuation

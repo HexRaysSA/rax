@@ -18,6 +18,7 @@ pub(super) unsafe extern "C" fn rax_jit_far_return(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     if encoding & !0xFFFF_0007 != 0
         || !vcpu.sregs.cs.l
         || vcpu.sregs.efer & (1 << 10) == 0
