@@ -866,7 +866,7 @@ impl X86_64Lowerer {
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(test, feature = "smir-jit", target_arch = "x86_64", unix))]
 mod tests {
     use super::*;
     use crate::smir::ir::ops::{OpKind, SmirOp, X86OpHint};
