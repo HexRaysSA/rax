@@ -1100,12 +1100,14 @@ fn vdotproductext_input_definitions_survive_dead_code_elimination() {
             acc,
             src1,
             src2,
+            mask: None,
             src_elem: VecElementType::I8,
             acc_elem: VecElementType::I32,
             width: VecWidth::V128,
             src1_signed: true,
             src2_signed: false,
             saturate: true,
+            zeroing: false,
         },
     ));
     block.set_terminator(Terminator::Return { values: vec![dst] });

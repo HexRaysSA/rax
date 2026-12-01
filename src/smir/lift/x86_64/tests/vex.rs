@@ -2863,11 +2863,41 @@ fn lift_avx_vnni_int8_int16_covers_all_signedness_saturation_widths_and_invalids
         )));
     }
 
+    // AVX10.2 Media Acceleration promotes all 12 VNNI-INT8/INT16 opcodes to EVEX
+    // with ZMM0..31, masking/zeroing, and 32-bit broadcast memory operands.
+    for (bytes, expected_elem, expected_width) in [
+        (
+            &[0x62, 0xF2, 0x6F, 0x08, 0x50, 0xCB][..],
+            VecElementType::I8,
+            VecWidth::V128,
+        ),
+        (
+            &[0x62, 0xF2, 0x6E, 0x48, 0xD2, 0xCB][..],
+            VecElementType::I16,
+            VecWidth::V512,
+        ),
+    ] {
+        let evex = lift_single(bytes).expect("AVX10.2 EVEX VNNI-INT8/INT16 must lift");
+        assert!(matches!(
+            evex.ops.as_slice(),
+            [op] if matches!(
+                op.kind,
+                OpKind::VDotProductExt {
+                    src_elem,
+                    width,
+                    ..
+                } if src_elem == expected_elem && width == expected_width
+            ) && matches!(op.x86_hint, Some(X86OpHint::EvexOp { .. }))
+        ));
+    }
+
     for bytes in [
-        &[0xC4, 0xE2, 0xE8, 0x50, 0xCB][..],       // W=1 is reserved
-        &[0xC4, 0xE2, 0x6B, 0xD2, 0xCB][..],       // no F2 word form
-        &[0x62, 0xF2, 0x6B, 0x08, 0x50, 0xCB][..], // no EVEX byte form
-        &[0x62, 0xF2, 0x6A, 0x08, 0xD2, 0xCB][..], // no EVEX word form
+        &[0xC4, 0xE2, 0xE8, 0x50, 0xCB][..],       // VEX W=1 is reserved
+        &[0xC4, 0xE2, 0x6B, 0xD2, 0xCB][..],       // VEX no F2 word form
+        &[0x62, 0xF2, 0xEF, 0x08, 0x50, 0xCB][..], // EVEX W=1 is reserved
+        &[0x62, 0xF2, 0x6F, 0x08, 0xD2, 0xCB][..], // EVEX no F2 word form
+        &[0x62, 0xF2, 0x6F, 0x88, 0x50, 0xCB][..], // EVEX zeroing without mask
+        &[0x62, 0xF2, 0x6F, 0x18, 0x50, 0xCB][..], // EVEX broadcast on register form
     ] {
         assert!(matches!(
             lift_single(bytes),

@@ -225,12 +225,14 @@ fn rejects_vector_unsupported_widths() {
         acc: v(0),
         src1: v(1),
         src2: v(2),
+        mask: None,
         src_elem: VecElementType::I8,
         acc_elem: VecElementType::I32,
         width: VecWidth::V256,
         src1_signed: true,
         src2_signed: true,
         saturate: false,
+        zeroing: false,
     });
 
     assert_unsupported(OpKind::VDotProductExt {
@@ -238,12 +240,14 @@ fn rejects_vector_unsupported_widths() {
         acc: v(0),
         src1: v(1),
         src2: v(2),
+        mask: None,
         src_elem: VecElementType::I16,
         acc_elem: VecElementType::I32,
         width: VecWidth::V128,
         src1_signed: true,
         src2_signed: false,
         saturate: false,
+        zeroing: false,
     });
 
     assert_unsupported(OpKind::VDotProductExt {
@@ -251,12 +255,14 @@ fn rejects_vector_unsupported_widths() {
         acc: v(0),
         src1: v(1),
         src2: v(2),
+        mask: None,
         src_elem: VecElementType::I8,
         acc_elem: VecElementType::I32,
         width: VecWidth::V128,
         src1_signed: true,
         src2_signed: true,
         saturate: true,
+        zeroing: false,
     });
 
     assert_unsupported(OpKind::VDotProductExt {
@@ -264,12 +270,14 @@ fn rejects_vector_unsupported_widths() {
         acc: v(0),
         src1: v(1),
         src2: v(2),
+        mask: None,
         src_elem: VecElementType::I8,
         acc_elem: VecElementType::I32,
         width: VecWidth::V128,
         src1_signed: false,
         src2_signed: false,
         saturate: false,
+        zeroing: false,
     });
 
     assert_unsupported(OpKind::VDotProductBF16 {
@@ -481,18 +489,26 @@ fn rejects_vector_unsupported_widths() {
         dst: v(0),
         src1: v(1),
         src2: v(2),
+        mask: None,
         elem: VecElementType::F32,
         width: VecWidth::V256,
         imm: 0,
+        zeroing: false,
+        scalar: false,
+        suppress_exceptions: false,
     });
 
     assert_unsupported(OpKind::VMinMax {
         dst: v(0),
         src1: v(1),
         src2: v(2),
+        mask: None,
         elem: VecElementType::I32,
         width: VecWidth::V128,
         imm: 0,
+        zeroing: false,
+        scalar: false,
+        suppress_exceptions: false,
     });
 
     assert_unsupported(OpKind::VPermute {

@@ -199,3 +199,60 @@ pub(crate) fn x86_host_has_leaf7_subleaf1_edx_feature(feature_mask: u32) -> bool
         )
     }
 }
+
+/// Pure architectural Intel AVX10 converged vector ISA enumeration predicate:
+/// - `CPUID.07H.01H:EDX[19]` (`AVX10`) == 1
+/// - `CPUID.24H.00H:EBX[7:0]` (AVX10 version) >= `min_version`
+/// - OS-enabled XCR0 state includes SSE (bit 1), AVX (bit 2), OPMASK (bit 5),
+///   ZMM_Hi256 (bit 6), and Hi16_ZMM (bit 7) (`0xE6`).
+pub(crate) fn cpuid_enumerates_avx10_version(
+    max_basic_leaf: u32,
+    max_structured_subleaf: u32,
+    leaf7_subleaf1_edx: u32,
+    leaf24_subleaf0_ebx: u32,
+    xcr0: u64,
+    min_version: u8,
+) -> bool {
+    const XCR0_AVX512_MASK: u64 = (1 << 1) | (1 << 2) | (1 << 5) | (1 << 6) | (1 << 7);
+    max_basic_leaf >= 0x24
+        && max_structured_subleaf >= 1
+        && (leaf7_subleaf1_edx & (1 << 19)) != 0
+        && ((leaf24_subleaf0_ebx & 0xFF) as u8) >= min_version
+        && (xcr0 & XCR0_AVX512_MASK) == XCR0_AVX512_MASK
+}
+
+/// Probe host Intel AVX10.2 converged vector ISA support via raw CPUID leaves
+/// `07H.01H:EDX[19]` + `24H.00H:EBX[7:0] >= 2` and OSXSAVE `XCR0` validation.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn x86_host_has_avx10_2() -> bool {
+    // SAFETY: CPUID is architecturally available on x86-64; leaf/subleaf bounds
+    // and OSXSAVE (`CPUID.01H:ECX[27]`) are verified before calling `_xgetbv`.
+    unsafe {
+        let max_basic_leaf = std::arch::x86_64::__cpuid(0).eax;
+        if max_basic_leaf < 0x24 {
+            return false;
+        }
+        let leaf1_ecx = std::arch::x86_64::__cpuid(1).ecx;
+        if (leaf1_ecx & (1 << 27)) == 0 {
+            return false;
+        }
+        let max_structured_subleaf = std::arch::x86_64::__cpuid_count(7, 0).eax;
+        if max_structured_subleaf < 1 {
+            return false;
+        }
+        let subleaf1_edx = std::arch::x86_64::__cpuid_count(7, 1).edx;
+        if (subleaf1_edx & (1 << 19)) == 0 {
+            return false;
+        }
+        let leaf24_ebx = std::arch::x86_64::__cpuid_count(0x24, 0).ebx;
+        let xcr0 = std::arch::x86_64::_xgetbv(0);
+        cpuid_enumerates_avx10_version(
+            max_basic_leaf,
+            max_structured_subleaf,
+            subleaf1_edx,
+            leaf24_ebx,
+            xcr0,
+            2,
+        )
+    }
+}

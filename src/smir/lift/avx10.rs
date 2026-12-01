@@ -1013,14 +1013,15 @@ impl Avx10Lifter {
     // AVX10.2 VMINMAX
     // ========================================================================
 
-    /// Lift VMINMAXPS/VMINMAXPD
-    fn lift_vminmax(
+    /// Lift VMINMAXPH/PS/PD (packed) or VMINMAXSH/SS/SD (scalar)
+    fn lift_vminmax_impl(
         &self,
         evex: &EvexPrefix,
         bytes: &[u8],
         pc: u64,
         ctx: &mut LiftContext,
         elem: VecElementType,
+        scalar: bool,
     ) -> Result<LiftResult, LiftError> {
         let (modrm, consumed) = self.decode_modrm(bytes, pc)?;
 
@@ -1036,11 +1037,19 @@ impl Avx10Lifter {
         let dst_reg = evex.dest_reg(modrm.reg);
         let src1_reg = evex.src1_reg();
         let src2_reg = evex.rm_reg(modrm.rm);
-        let width = evex.vec_width();
+        let suppress_exceptions = evex.b && !modrm.is_memory;
+        let width = if scalar {
+            VecWidth::V128
+        } else if suppress_exceptions {
+            VecWidth::V512
+        } else {
+            evex.vec_width()
+        };
 
         let dst = self.zmm(dst_reg);
         let src1 = self.zmm(src1_reg);
         let src2 = self.zmm(src2_reg);
+        let mask = (evex.aaa != 0).then_some(VReg::Arch(ArchReg::X86(X86Reg::K(evex.aaa))));
 
         let op = SmirOp::new(
             ctx.next_op_id(),
@@ -1049,9 +1058,13 @@ impl Avx10Lifter {
                 dst,
                 src1,
                 src2,
+                mask,
                 elem,
                 width,
                 imm,
+                zeroing: evex.z,
+                scalar,
+                suppress_exceptions,
             },
         );
 
@@ -1059,6 +1072,18 @@ impl Avx10Lifter {
             vec![op],
             evex.bytes + 1 + consumed + 1,
         ))
+    }
+
+    /// Lift VMINMAXPS/VMINMAXPD
+    fn lift_vminmax(
+        &self,
+        evex: &EvexPrefix,
+        bytes: &[u8],
+        pc: u64,
+        ctx: &mut LiftContext,
+        elem: VecElementType,
+    ) -> Result<LiftResult, LiftError> {
+        self.lift_vminmax_impl(evex, bytes, pc, ctx, elem, false)
     }
 
     /// Lift VMINMAXSS/VMINMAXSD (scalar)
@@ -1070,8 +1095,7 @@ impl Avx10Lifter {
         ctx: &mut LiftContext,
         elem: VecElementType,
     ) -> Result<LiftResult, LiftError> {
-        // Same as packed but only operates on lowest element
-        self.lift_vminmax(evex, bytes, pc, ctx, elem)
+        self.lift_vminmax_impl(evex, bytes, pc, ctx, elem, true)
     }
 
     // ========================================================================
@@ -1182,6 +1206,7 @@ impl Avx10Lifter {
         let src1 = self.zmm(src1_reg);
         let src2 = self.zmm(src2_reg);
 
+        let mask = (evex.aaa != 0).then_some(VReg::Arch(ArchReg::X86(X86Reg::K(evex.aaa))));
         let op = SmirOp::new(
             ctx.next_op_id(),
             pc,
@@ -1190,12 +1215,14 @@ impl Avx10Lifter {
                 acc,
                 src1,
                 src2,
+                mask,
                 src_elem: VecElementType::I8,
                 acc_elem: VecElementType::I32,
                 width,
                 src1_signed,
                 src2_signed,
                 saturate,
+                zeroing: evex.z,
             },
         );
 
@@ -1229,6 +1256,7 @@ impl Avx10Lifter {
         let src1 = self.zmm(src1_reg);
         let src2 = self.zmm(src2_reg);
 
+        let mask = (evex.aaa != 0).then_some(VReg::Arch(ArchReg::X86(X86Reg::K(evex.aaa))));
         let op = SmirOp::new(
             ctx.next_op_id(),
             pc,
@@ -1237,12 +1265,14 @@ impl Avx10Lifter {
                 acc,
                 src1,
                 src2,
+                mask,
                 src_elem: VecElementType::I16,
                 acc_elem: VecElementType::I32,
                 width,
                 src1_signed,
                 src2_signed,
                 saturate,
+                zeroing: evex.z,
             },
         );
 

@@ -238,6 +238,9 @@ impl X86_64Vcpu {
                 | (u64::from(self.jit_call) << 3)
                 | (u64::from(jit_mxcsr_masks_all_exceptions(self.mxcsr)) << 4)
                 | (u64::from(self.jit_strict_host) << 5)
+                | (u64::from(self.avx10_media) << 6)
+                | (u64::from(self.avx10_vminmax) << 7)
+                | (u64::from(self.avx10_sat_convert) << 8)
         }
         #[cfg(target_arch = "aarch64")]
         {

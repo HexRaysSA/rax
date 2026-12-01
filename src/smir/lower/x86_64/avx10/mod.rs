@@ -483,10 +483,6 @@ impl Avx10Lowerer {
                     Some(Err(LowerError::UnsupportedOperation(
                         "partial-lane FP16 arithmetic requires exact source replay".to_string(),
                     )))
-                } else if *round != FpRoundMode::Dynamic {
-                    Some(Err(LowerError::UnsupportedOperation(
-                        "packed FP16 embedded rounding / SAE is not lowered natively".to_string(),
-                    )))
                 } else {
                     Some(self.lower_vfp16_arith(
                         code,
@@ -495,6 +491,7 @@ impl Avx10Lowerer {
                         src2,
                         mask.as_ref(),
                         *op,
+                        *round,
                         *width,
                         *zeroing,
                     ))
@@ -552,10 +549,26 @@ impl Avx10Lowerer {
                 dst,
                 src1,
                 src2,
+                mask,
                 elem,
                 width,
                 imm,
-            } => Some(self.lower_vminmax(code, dst, src1, src2, *elem, *width, *imm)),
+                zeroing,
+                scalar,
+                suppress_exceptions,
+            } => Some(self.lower_vminmax(
+                code,
+                dst,
+                src1,
+                src2,
+                mask.as_ref(),
+                *elem,
+                *width,
+                *imm,
+                *zeroing,
+                *scalar,
+                *suppress_exceptions,
+            )),
 
             OpKind::X86PackedShiftVariable {
                 dst,
@@ -692,25 +705,28 @@ impl Avx10Lowerer {
                 acc,
                 src1,
                 src2,
+                mask,
                 src_elem,
                 acc_elem,
                 width,
                 src1_signed,
                 src2_signed,
                 saturate,
-                ..
+                zeroing,
             } => Some(self.lower_vdotproduct_ext(
                 code,
                 dst,
                 acc,
                 src1,
                 src2,
+                mask.as_ref(),
                 *src_elem,
                 *acc_elem,
                 *width,
                 *src1_signed,
                 *src2_signed,
                 *saturate,
+                *zeroing,
             )),
 
             _ => None,

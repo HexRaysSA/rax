@@ -70,6 +70,9 @@ impl X86_64Lifter {
             0x50 | 0x51 if prefix.encoding == VecEncodingKind::Evex => {
                 self.lift_evex_range(prefix, opcode, bytes, pc, ctx)
             }
+            0x52 | 0x53 if prefix.encoding == VecEncodingKind::Evex => {
+                self.lift_evex_vminmax(prefix, opcode, bytes, pc, ctx)
+            }
             0x54 | 0x55 if prefix.encoding == VecEncodingKind::Evex => {
                 self.lift_evex_fixup_imm(prefix, opcode, bytes, pc, ctx)
             }

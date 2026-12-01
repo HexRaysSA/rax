@@ -70,12 +70,14 @@ pub(crate) fn x86_jit_vex_integer_dot_ext_memory_sequence(
         acc,
         src1,
         src2,
+        mask: None,
         src_elem,
         acc_elem: VecElementType::I32,
         width: consumer_width,
         src1_signed,
         src2_signed,
         saturate,
+        zeroing: false,
     } = &consumer.kind
     else {
         return None;

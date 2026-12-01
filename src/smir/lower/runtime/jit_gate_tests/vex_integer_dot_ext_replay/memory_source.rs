@@ -208,12 +208,14 @@ fn assert_exact_chain(ops: &[SmirOp], case: MemoryCase) {
         acc,
         src1,
         src2,
+        mask: None,
         src_elem,
         acc_elem,
         width,
         src1_signed: actual_src1_signed,
         src2_signed: actual_src2_signed,
         saturate,
+        zeroing: false,
     } = &consumer.kind
     else {
         panic!("{case:?}: expected VDotProductExt, got {consumer:?}")
@@ -537,12 +539,14 @@ fn sib_rip_relative_segment_absolute_and_addr32_forms_are_admitted_and_lowered()
                 acc,
                 src1: consumer_src1,
                 src2,
+                mask: None,
                 src_elem: VecElementType::I8,
                 acc_elem: VecElementType::I32,
                 width: VecWidth::V128,
                 src1_signed: true,
                 src2_signed: true,
                 saturate: false,
+                zeroing: false,
             } = &consumer.kind
             else {
                 panic!("{level:?} {bytes:02X?}: wrong consumer {consumer:?}")

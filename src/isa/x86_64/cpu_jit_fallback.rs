@@ -371,6 +371,7 @@ pub(super) fn plan_x86_fallback_blocks(
     func: &SmirFunction,
     exits: &HashMap<BlockId, u64>,
     allow_mem: bool,
+    avx10_guest_caps: (bool, bool, bool),
 ) -> Option<HashMap<BlockId, (u64, u64, BlockId)>> {
     use crate::smir::ir::ops::OpKind;
     use crate::smir::lower::runtime::{
@@ -455,8 +456,30 @@ pub(super) fn plan_x86_fallback_blocks(
             && x86_native_mmx_pairs_valid_excluding(func, &only_this_excluded);
         let block_vsib_ok =
             JitRegion::collect_vsib_instructions_excluding(func, &only_this_excluded).is_some();
+        let (avx10_media, avx10_vminmax, avx10_sat_convert) = avx10_guest_caps;
+        let block_avx10_ok = !block.ops.iter().any(|op| match &op.kind {
+            OpKind::VMinMax { .. } => !avx10_vminmax,
+            OpKind::VDotProductExt { .. }
+                if matches!(
+                    op.x86_hint,
+                    Some(crate::smir::ir::ops::X86OpHint::EvexOp { .. })
+                ) =>
+            {
+                !avx10_media
+            }
+            OpKind::VCvtFpToIntSat { .. } | OpKind::X86ScalarFpToIntSat { .. } => {
+                !avx10_sat_convert
+            }
+            _ => false,
+        });
 
-        if block_clobber_ok && block_scalar_ok && block_vec_ok && block_mmx_ok && block_vsib_ok {
+        if block_clobber_ok
+            && block_scalar_ok
+            && block_vec_ok
+            && block_mmx_ok
+            && block_vsib_ok
+            && block_avx10_ok
+        {
             if !block.ops.is_empty() {
                 genuine_native_blocks += 1;
             }

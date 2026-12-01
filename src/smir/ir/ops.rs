@@ -3609,10 +3609,14 @@ pub enum OpKind {
         dst: VReg,
         src1: VReg,
         src2: VReg,
+        mask: Option<VReg>,
         elem: VecElementType,
         width: VecWidth,
         /// Immediate encoding the min/max selection
         imm: u8,
+        zeroing: bool,
+        scalar: bool,
+        suppress_exceptions: bool,
     },
 
     /// Multiple packed sum of absolute differences
@@ -3928,6 +3932,7 @@ pub enum OpKind {
         acc: VReg,
         src1: VReg,
         src2: VReg,
+        mask: Option<VReg>,
         src_elem: VecElementType,
         acc_elem: VecElementType,
         width: VecWidth,
@@ -3936,6 +3941,7 @@ pub enum OpKind {
         /// src2 signedness: true=signed, false=unsigned
         src2_signed: bool,
         saturate: bool,
+        zeroing: bool,
     },
 
     // ========================================================================

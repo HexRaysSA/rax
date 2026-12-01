@@ -186,12 +186,14 @@ fn destructive_avx_accumulators_must_alias_destinations() {
             acc: zmm4,
             src1: zmm2,
             src2: zmm3,
+            mask: None,
             src_elem: VecElementType::I8,
             acc_elem: VecElementType::I32,
             width: VecWidth::V512,
             src1_signed: true,
             src2_signed: true,
             saturate: false,
+            zeroing: false,
         },
     ] {
         let mut code = CodeBuffer::new();

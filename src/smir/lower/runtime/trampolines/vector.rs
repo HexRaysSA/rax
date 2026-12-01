@@ -618,9 +618,13 @@ pub fn is_x86_native_vector_op(op: &crate::smir::ir::ops::OpKind) -> bool {
             | OpKind::X86PackedShiftImm { .. }
             | OpKind::X86PackedShift { .. }
             | OpKind::VDotProduct { .. }
+            | OpKind::VDotProductExt { .. }
             | OpKind::VDotProductBF16 { .. }
             | OpKind::VCvtFP32ToBF16 { .. }
             | OpKind::VFP16Arith { .. }
+            | OpKind::VCvtFpToIntSat { .. }
+            | OpKind::X86ScalarFpToIntSat { .. }
+            | OpKind::VMinMax { .. }
             | OpKind::X86GetExponent { .. }
             | OpKind::X86GetMantissa { .. }
             | OpKind::X86RoundScale { .. }
@@ -1612,19 +1616,205 @@ pub fn is_x86_native_vector_op(op: &crate::smir::ir::ops::OpKind) -> bool {
                 )
             )
         };
+        let round_valid = match round {
+            crate::smir::ir::types::FpRoundMode::Dynamic => true,
+            crate::smir::ir::types::FpRoundMode::RoundNearest => {
+                *width == crate::smir::ir::types::VecWidth::V512
+            }
+            crate::smir::ir::types::FpRoundMode::RoundDown
+            | crate::smir::ir::types::FpRoundMode::RoundUp
+            | crate::smir::ir::types::FpRoundMode::RoundTowardZero => {
+                *width == crate::smir::ir::types::VecWidth::V512
+                    && !matches!(
+                        op,
+                        crate::smir::ir::types::Avx10FP16Op::Min
+                            | crate::smir::ir::types::Avx10FP16Op::Max
+                    )
+            }
+            crate::smir::ir::types::FpRoundMode::RoundNearestTiesAway => false,
+        };
         if ![dst, src1, src2].into_iter().all(valid_vector)
-            || !matches!(
-                op,
-                crate::smir::ir::types::Avx10FP16Op::Add
-                    | crate::smir::ir::types::Avx10FP16Op::Sub
-                    | crate::smir::ir::types::Avx10FP16Op::Mul
-                    | crate::smir::ir::types::Avx10FP16Op::Div
-                    | crate::smir::ir::types::Avx10FP16Op::Min
-                    | crate::smir::ir::types::Avx10FP16Op::Max
-            )
+            || (*op == crate::smir::ir::types::Avx10FP16Op::Sqrt && src1 != src2)
             || *width == crate::smir::ir::types::VecWidth::V64
             || u32::from(*lanes) != width.lanes(crate::smir::ir::types::VecElementType::F16)
-            || *round != crate::smir::ir::types::FpRoundMode::Dynamic
+            || !round_valid
+            || (*zeroing && mask.is_none())
+            || mask.is_some_and(|mask| !matches!(mask, VReg::Arch(ArchReg::X86(X86Reg::K(1..=7)))))
+        {
+            return false;
+        }
+    }
+
+    if let OpKind::VCvtFpToIntSat {
+        dst,
+        src,
+        mask,
+        fp_elem,
+        int_elem,
+        width,
+        signed: _,
+        truncate,
+        round,
+        zeroing,
+        suppress_exceptions,
+    } = op
+    {
+        let vector_matches = |reg: &VReg, w: VecWidth| {
+            matches!(
+                (reg, w),
+                (VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=31))), VecWidth::V64)
+                    | (
+                        VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=31))),
+                        VecWidth::V128
+                    )
+                    | (
+                        VReg::Arch(ArchReg::X86(X86Reg::Ymm(0..=31))),
+                        VecWidth::V256
+                    )
+                    | (
+                        VReg::Arch(ArchReg::X86(X86Reg::Zmm(0..=31))),
+                        VecWidth::V512
+                    )
+            )
+        };
+        let Some((src_width, encoded_width)) =
+            crate::smir::ir::ops::x86_sat_fp_to_int_widths(*fp_elem, *int_elem, *width, *truncate)
+        else {
+            return false;
+        };
+        if !vector_matches(dst, *width)
+            || !vector_matches(src, src_width)
+            || (*zeroing && mask.is_none())
+            || mask.is_some_and(|mask| !matches!(mask, VReg::Arch(ArchReg::X86(X86Reg::K(1..=7)))))
+            || !crate::smir::ir::ops::x86_sat_fp_to_int_controls(
+                *fp_elem,
+                *truncate,
+                *round,
+                *suppress_exceptions,
+                encoded_width,
+            )
+        {
+            return false;
+        }
+    }
+
+    if let OpKind::X86ScalarFpToIntSat {
+        dst,
+        src,
+        elem,
+        int_width,
+        ..
+    } = op
+    {
+        let valid_gpr = matches!(
+            dst,
+            VReg::Arch(ArchReg::X86(reg))
+                if reg.gpr_index().is_some_and(|i| i < 16)
+                    && !matches!(reg, X86Reg::Rsp | X86Reg::Rbp)
+        );
+        if !valid_gpr
+            || !matches!(src, VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=31))))
+            || !matches!(
+                elem,
+                crate::smir::ir::types::VecElementType::F32
+                    | crate::smir::ir::types::VecElementType::F64
+            )
+            || !matches!(
+                int_width,
+                crate::smir::ir::types::OpWidth::W32 | crate::smir::ir::types::OpWidth::W64
+            )
+        {
+            return false;
+        }
+    }
+
+    if let OpKind::VMinMax {
+        dst,
+        src1,
+        src2,
+        mask,
+        elem,
+        width,
+        zeroing,
+        scalar,
+        suppress_exceptions,
+        ..
+    } = op
+    {
+        let valid_vector = |reg: &VReg| {
+            matches!(
+                (reg, width),
+                (
+                    VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=31))),
+                    VecWidth::V128
+                ) | (
+                    VReg::Arch(ArchReg::X86(X86Reg::Ymm(0..=31))),
+                    VecWidth::V256
+                ) | (
+                    VReg::Arch(ArchReg::X86(X86Reg::Zmm(0..=31))),
+                    VecWidth::V512
+                )
+            )
+        };
+        if ![dst, src1, src2].into_iter().all(valid_vector)
+            || !matches!(
+                elem,
+                crate::smir::ir::types::VecElementType::F16
+                    | crate::smir::ir::types::VecElementType::F32
+                    | crate::smir::ir::types::VecElementType::F64
+            )
+            || *width == VecWidth::V64
+            || (*scalar && *width != VecWidth::V128)
+            || (!*scalar && *suppress_exceptions && *width != VecWidth::V512)
+            || (*zeroing && mask.is_none())
+            || mask.is_some_and(|mask| !matches!(mask, VReg::Arch(ArchReg::X86(X86Reg::K(1..=7)))))
+        {
+            return false;
+        }
+    }
+
+    if let OpKind::VDotProductExt {
+        dst,
+        acc,
+        src1,
+        src2,
+        mask,
+        src_elem,
+        acc_elem,
+        width,
+        src1_signed,
+        src2_signed,
+        zeroing,
+        ..
+    } = op
+    {
+        let valid_vector = |reg: &VReg| {
+            matches!(
+                (reg, width),
+                (
+                    VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=31))),
+                    VecWidth::V128
+                ) | (
+                    VReg::Arch(ArchReg::X86(X86Reg::Ymm(0..=31))),
+                    VecWidth::V256
+                ) | (
+                    VReg::Arch(ArchReg::X86(X86Reg::Zmm(0..=31))),
+                    VecWidth::V512
+                )
+            )
+        };
+        let valid_types = matches!(
+            (src_elem, src1_signed, src2_signed),
+            (crate::smir::ir::types::VecElementType::I8, _, _)
+                | (crate::smir::ir::types::VecElementType::I16, true, false)
+                | (crate::smir::ir::types::VecElementType::I16, false, true)
+                | (crate::smir::ir::types::VecElementType::I16, false, false)
+        );
+        if dst != acc
+            || *acc_elem != crate::smir::ir::types::VecElementType::I32
+            || *width == VecWidth::V64
+            || !valid_types
+            || ![dst, src1, src2].into_iter().all(valid_vector)
             || (*zeroing && mask.is_none())
             || mask.is_some_and(|mask| !matches!(mask, VReg::Arch(ArchReg::X86(X86Reg::K(1..=7)))))
         {
@@ -2557,7 +2747,10 @@ pub fn is_x86_native_vector_op(op: &crate::smir::ir::ops::OpKind) -> bool {
 
     let non_accumulating_madd =
         x86_vector_integer_maddubs_shape_valid(op) || x86_vector_integer_maddwd_shape_valid(op);
-    if matches!(op, OpKind::X86MovMask { .. } | OpKind::X86MovdQ { .. }) {
+    if matches!(
+        op,
+        OpKind::X86MovMask { .. } | OpKind::X86MovdQ { .. } | OpKind::X86ScalarFpToIntSat { .. }
+    ) {
         // Shape validation above already checked the scalar GPR destination
         // or source and the vector counterpart; the generic vector-only
         // register filter below intentionally cannot describe mixed families.
@@ -3521,6 +3714,70 @@ pub(crate) fn x86_native_vector_smir_op(op: &crate::smir::ir::ops::SmirOp) -> bo
             ))
         )
     };
+
+    if let OpKind::VDotProductExt {
+        src_elem,
+        width,
+        src1_signed,
+        src2_signed,
+        saturate,
+        ..
+    } = &op.kind
+    {
+        // Only EVEX-hinted AVX10.2 Media Acceleration ops enter direct EVEX
+        // lowering; unhinted VEX `VDotProductExt` ops stay on VEX replay.
+        let expected_pp = match (src_elem, src1_signed, src2_signed) {
+            (crate::smir::ir::types::VecElementType::I8, true, true) => {
+                crate::smir::ir::ops::X86SsePrefix::Repne
+            }
+            (crate::smir::ir::types::VecElementType::I8, true, false) => {
+                crate::smir::ir::ops::X86SsePrefix::Rep
+            }
+            (crate::smir::ir::types::VecElementType::I8, false, true) => {
+                crate::smir::ir::ops::X86SsePrefix::OpSize
+            }
+            (crate::smir::ir::types::VecElementType::I8, false, false) => {
+                crate::smir::ir::ops::X86SsePrefix::None
+            }
+            (crate::smir::ir::types::VecElementType::I16, true, false) => {
+                crate::smir::ir::ops::X86SsePrefix::Rep
+            }
+            (crate::smir::ir::types::VecElementType::I16, false, true) => {
+                crate::smir::ir::ops::X86SsePrefix::OpSize
+            }
+            (crate::smir::ir::types::VecElementType::I16, false, false) => {
+                crate::smir::ir::ops::X86SsePrefix::None
+            }
+            _ => return false,
+        };
+        let expected_opcode = match (src_elem, *saturate) {
+            (crate::smir::ir::types::VecElementType::I8, false) => 0x50,
+            (crate::smir::ir::types::VecElementType::I8, true) => 0x51,
+            (crate::smir::ir::types::VecElementType::I16, false) => 0xD2,
+            (crate::smir::ir::types::VecElementType::I16, true) => 0xD3,
+            _ => return false,
+        };
+        if !matches!(
+            op.x86_hint,
+            Some(X86OpHint::EvexOp {
+                map: X86VecMap::Map0F38,
+                pp,
+                opcode,
+                width: encoded_width,
+                w: false,
+            }) if pp == expected_pp && opcode == expected_opcode && encoded_width == *width
+        ) {
+            return false;
+        }
+    }
+
+    if matches!(
+        op.kind,
+        OpKind::VCvtFpToIntSat { .. } | OpKind::X86ScalarFpToIntSat { .. } | OpKind::VMinMax { .. }
+    ) && op.x86_hint.is_some()
+    {
+        return false;
+    }
 
     if let OpKind::X86GetExponent {
         elem,
@@ -5935,6 +6192,7 @@ pub fn x86_native_vector_features_supported_excluding(
     let mut needs_cd = replay.needs_avx512cd;
     let mut needs_fp16 = replay.needs_avx512fp16;
     let mut needs_er = replay.needs_avx512er;
+    let mut needs_avx10_2 = false;
     let mut needs_aes = replay.needs_aes;
     let mut needs_vaes = replay.needs_vaes;
     let mut needs_sha512 = false;
@@ -6036,10 +6294,23 @@ pub fn x86_native_vector_features_supported_excluding(
             | OpKind::VSadBytes { width, .. }
             | OpKind::VMpsadbw { width, .. }
             | OpKind::VDotProduct { width, .. }
+            | OpKind::VDotProductExt { width, .. }
             | OpKind::VDotProductBF16 { width, .. }
             | OpKind::VCvtFP32ToBF16 { width, .. }
             | OpKind::VFP16Arith { width, .. }
-            | OpKind::X86GetExponent { width, .. }
+            | OpKind::VMinMax { width, .. } => *width,
+            OpKind::VCvtFpToIntSat {
+                fp_elem,
+                int_elem,
+                width,
+                truncate,
+                ..
+            } => crate::smir::ir::ops::x86_sat_fp_to_int_widths(
+                *fp_elem, *int_elem, *width, *truncate,
+            )
+            .map_or(*width, |(_, encoded_width)| encoded_width),
+            OpKind::X86ScalarFpToIntSat { .. } => VecWidth::V128,
+            OpKind::X86GetExponent { width, .. }
             | OpKind::X86GetMantissa { width, .. }
             | OpKind::X86RoundScale { width, .. }
             | OpKind::X86Reduce { width, .. }
@@ -6206,7 +6477,11 @@ pub fn x86_native_vector_features_supported_excluding(
             OpKind::X86RecipFp16 { scalar, .. } | OpKind::X86RsqrtFp16 { scalar, .. } => {
                 !*scalar && width != VecWidth::V512
             }
-            OpKind::X86Exp2 { .. } | OpKind::X86Recip28 { .. } | OpKind::X86Rsqrt28 { .. } => false,
+            OpKind::X86Exp2 { .. }
+            | OpKind::X86Recip28 { .. }
+            | OpKind::X86Rsqrt28 { .. }
+            | OpKind::X86ScalarFpToIntSat { .. } => false,
+            OpKind::VMinMax { scalar, .. } => !*scalar && width != VecWidth::V512,
             OpKind::X86Aes { .. } => aes_vl,
             OpKind::X86PackedShiftImm { .. } => shift_vl,
             OpKind::X86PackedShift { .. } => count_vl,
@@ -6295,6 +6570,13 @@ pub fn x86_native_vector_features_supported_excluding(
         needs_er |= matches!(
             kind,
             OpKind::X86Exp2 { .. } | OpKind::X86Recip28 { .. } | OpKind::X86Rsqrt28 { .. }
+        );
+        needs_avx10_2 |= matches!(
+            kind,
+            OpKind::VCvtFpToIntSat { .. }
+                | OpKind::X86ScalarFpToIntSat { .. }
+                | OpKind::VMinMax { .. }
+                | OpKind::VDotProductExt { .. }
         );
         needs_aes |= aes;
         needs_vaes |= vaes;
@@ -6391,6 +6673,7 @@ pub fn x86_native_vector_features_supported_excluding(
             && (!needs_fp16 || std::is_x86_feature_detected!("avx512fp16"))
             && replay.x86_host_supported()
             && (!needs_er || x86_host_has_avx512er())
+            && (!needs_avx10_2 || x86_host_has_avx10_2())
             && (!(needs_dq || needs_mul_dq) || std::is_x86_feature_detected!("avx512dq"))
             && (!needs_aes || std::is_x86_feature_detected!("aes"))
             && (!needs_vaes || std::is_x86_feature_detected!("vaes"))

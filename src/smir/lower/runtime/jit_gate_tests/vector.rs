@@ -897,8 +897,22 @@ fn clobber_gate_admits_only_architectural_native_vector_operands() {
         lanes: 32,
         zeroing: false,
     };
-    assert!(!is_x86_native_vector_op(&embedded_rounding));
-    assert!(!x86_gate(embedded_rounding));
+    assert!(is_x86_native_vector_op(&embedded_rounding));
+    assert!(x86_gate(embedded_rounding));
+
+    let embedded_rounding_256 = OpKind::VFP16Arith {
+        dst: x86(X86Reg::Ymm(1)),
+        src1: x86(X86Reg::Ymm(2)),
+        src2: x86(X86Reg::Ymm(3)),
+        mask: None,
+        op: crate::smir::ir::types::Avx10FP16Op::Add,
+        round: crate::smir::ir::types::FpRoundMode::RoundNearest,
+        width: VecWidth::V256,
+        lanes: 16,
+        zeroing: false,
+    };
+    assert!(!is_x86_native_vector_op(&embedded_rounding_256));
+    assert!(!x86_gate(embedded_rounding_256));
 
     let partial_lanes = OpKind::VFP16Arith {
         dst: x86(X86Reg::Xmm(1)),
@@ -914,9 +928,9 @@ fn clobber_gate_admits_only_architectural_native_vector_operands() {
     assert!(!is_x86_native_vector_op(&partial_lanes));
     assert!(!x86_gate(partial_lanes));
 
-    // The byte encoder knows the AVX10.2 MAP5 form, but runtime admission
-    // remains fail-closed until an AVX10.2 host feature probe and MXCSR replay
-    // contract are available.
+    // AVX10.2 MAP5 saturating conversions are now admitted when well-formed
+    // and gated at runtime on `x86_host_has_avx10_2()` (and `avx512vl` for
+    // 128/256-bit forms).
     let scalar_saturating_conversion = OpKind::X86ScalarFpToIntSat {
         dst: x86(X86Reg::Rax),
         src: xmm2,
@@ -925,9 +939,21 @@ fn clobber_gate_admits_only_architectural_native_vector_operands() {
         signed: true,
         suppress_exceptions: true,
     };
-    assert!(!is_x86_native_vector_op(&scalar_saturating_conversion));
+    assert!(is_x86_native_vector_op(&scalar_saturating_conversion));
     assert!(!scalar_saturating_conversion.is_jit_safe());
-    assert!(!x86_gate(scalar_saturating_conversion));
+    assert!(x86_gate(scalar_saturating_conversion));
+
+    // Stack/state-backed GPR destination stays fail-closed until Track C6.
+    let stack_scalar_sat = OpKind::X86ScalarFpToIntSat {
+        dst: x86(X86Reg::Rsp),
+        src: xmm2,
+        elem: VecElementType::F64,
+        int_width: OpWidth::W64,
+        signed: true,
+        suppress_exceptions: true,
+    };
+    assert!(!is_x86_native_vector_op(&stack_scalar_sat));
+    assert!(!x86_gate(stack_scalar_sat));
 
     let saturating_conversion = OpKind::VCvtFpToIntSat {
         dst: zmm1,
@@ -942,8 +968,8 @@ fn clobber_gate_admits_only_architectural_native_vector_operands() {
         zeroing: true,
         suppress_exceptions: false,
     };
-    assert!(!is_x86_native_vector_op(&saturating_conversion));
-    assert!(!x86_gate(saturating_conversion));
+    assert!(is_x86_native_vector_op(&saturating_conversion));
+    assert!(x86_gate(saturating_conversion));
 
     let rounded_saturating_conversion = OpKind::VCvtFpToIntSat {
         dst: zmm1,
@@ -958,8 +984,8 @@ fn clobber_gate_admits_only_architectural_native_vector_operands() {
         zeroing: true,
         suppress_exceptions: true,
     };
-    assert!(!is_x86_native_vector_op(&rounded_saturating_conversion));
-    assert!(!x86_gate(rounded_saturating_conversion));
+    assert!(is_x86_native_vector_op(&rounded_saturating_conversion));
+    assert!(x86_gate(rounded_saturating_conversion));
 
     let widening_saturating_conversion = OpKind::VCvtFpToIntSat {
         dst: zmm1,
@@ -974,8 +1000,8 @@ fn clobber_gate_admits_only_architectural_native_vector_operands() {
         zeroing: false,
         suppress_exceptions: false,
     };
-    assert!(!is_x86_native_vector_op(&widening_saturating_conversion));
-    assert!(!x86_gate(widening_saturating_conversion));
+    assert!(is_x86_native_vector_op(&widening_saturating_conversion));
+    assert!(x86_gate(widening_saturating_conversion));
 
     let bf16_saturating_conversion = OpKind::VCvtFpToIntSat {
         dst: zmm1,
@@ -990,8 +1016,76 @@ fn clobber_gate_admits_only_architectural_native_vector_operands() {
         zeroing: false,
         suppress_exceptions: false,
     };
-    assert!(!is_x86_native_vector_op(&bf16_saturating_conversion));
-    assert!(!x86_gate(bf16_saturating_conversion));
+    assert!(is_x86_native_vector_op(&bf16_saturating_conversion));
+    assert!(x86_gate(bf16_saturating_conversion));
+
+    // AVX10.2 VMINMAX packed + scalar + SAE admission and fail-closed checks.
+    let vminmax_packed = OpKind::VMinMax {
+        dst: zmm1,
+        src1: zmm2,
+        src2: zmm3,
+        mask: Some(k4),
+        elem: VecElementType::F32,
+        width: VecWidth::V512,
+        imm: 0x05,
+        zeroing: true,
+        scalar: false,
+        suppress_exceptions: true,
+    };
+    assert!(is_x86_native_vector_op(&vminmax_packed));
+    assert!(x86_gate(vminmax_packed));
+
+    let vminmax_bad_sae_width = OpKind::VMinMax {
+        dst: ymm1,
+        src1: ymm2,
+        src2: ymm3,
+        mask: None,
+        elem: VecElementType::F32,
+        width: VecWidth::V256,
+        imm: 0x00,
+        zeroing: false,
+        scalar: false,
+        suppress_exceptions: true,
+    };
+    assert!(!is_x86_native_vector_op(&vminmax_bad_sae_width));
+    assert!(!x86_gate(vminmax_bad_sae_width));
+
+    // Pure CPUID AVX10 version probe validation.
+    assert!(super::cpuid_enumerates_avx10_version(
+        0x24,
+        1,
+        1 << 19,
+        2,
+        0xE6,
+        2
+    ));
+    assert!(!super::cpuid_enumerates_avx10_version(
+        0x23,
+        1,
+        1 << 19,
+        2,
+        0xE6,
+        2
+    ));
+    assert!(!super::cpuid_enumerates_avx10_version(
+        0x24,
+        1,
+        1 << 19,
+        1,
+        0xE6,
+        2
+    ));
+    assert!(!super::cpuid_enumerates_avx10_version(
+        0x24, 1, 0, 2, 0xE6, 2
+    ));
+    assert!(!super::cpuid_enumerates_avx10_version(
+        0x24,
+        1,
+        1 << 19,
+        2,
+        0x06,
+        2
+    ));
 
     let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
     builder.push_op(0x1000, native_ops[0].clone());

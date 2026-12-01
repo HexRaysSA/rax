@@ -201,7 +201,23 @@ impl OpKind {
                 }
             }
 
-            OpKind::VMinMax { src1, src2, .. } | OpKind::VSadBytes { src1, src2, .. } => {
+            OpKind::VMinMax {
+                dst,
+                src1,
+                src2,
+                mask,
+                zeroing,
+                ..
+            } => {
+                result.push(*src1);
+                result.push(*src2);
+                result.extend(mask.iter().copied());
+                if mask.is_some() && !zeroing {
+                    result.push(*dst);
+                }
+            }
+
+            OpKind::VSadBytes { src1, src2, .. } => {
                 result.push(*src1);
                 result.push(*src2);
             }
@@ -415,11 +431,21 @@ impl OpKind {
             }
 
             OpKind::VDotProductExt {
-                acc, src1, src2, ..
+                dst,
+                acc,
+                src1,
+                src2,
+                mask,
+                zeroing,
+                ..
             } => {
                 result.push(*acc);
                 result.push(*src1);
                 result.push(*src2);
+                result.extend(mask.iter().copied());
+                if mask.is_some() && !zeroing && dst != acc {
+                    result.push(*dst);
+                }
             }
 
             // Carry-less multiply: src1/src2 are SrcOperands; the `_acc` forms

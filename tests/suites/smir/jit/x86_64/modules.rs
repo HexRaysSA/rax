@@ -16,6 +16,8 @@ mod apx_nf_reserved;
 mod apx_push2_pop2;
 #[path = "apx_reserved.rs"]
 mod apx_reserved;
+#[path = "avx10_2_pipeline.rs"]
+mod avx10_2_pipeline;
 #[path = "cmpccxadd.rs"]
 mod cmpccxadd;
 #[path = "cmpxchg_register.rs"]

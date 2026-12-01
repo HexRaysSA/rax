@@ -150,62 +150,143 @@ impl X86_64Lifter {
                 bytes: bytes.to_vec(),
             });
         };
-        if prefix.encoding != VecEncodingKind::Vex || prefix.w {
+        if !matches!(
+            prefix.encoding,
+            VecEncodingKind::Vex | VecEncodingKind::Evex
+        ) || prefix.w
+            || (prefix.encoding == VecEncodingKind::Evex
+                && ((prefix.zeroing && prefix.aaa == 0) || prefix.l_bits == 3))
+        {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
             });
         }
 
+        let is_evex = prefix.encoding == VecEncodingKind::Evex;
         let cursor = prefix.bytes + 1;
         let modrm_prefix = X86Prefix {
             operand_size_override: prefix.pp == X86SsePrefix::OpSize,
             ..prefix.modrm_prefix(cursor)
         };
         let modrm = decode_modrm(&bytes[cursor..], &modrm_prefix, pc)?;
+        if is_evex && prefix.b && !modrm.is_memory {
+            return Err(LiftError::InvalidEncoding {
+                addr: pc,
+                bytes: bytes.to_vec(),
+            });
+        }
         let next_pc = pc + cursor as u64 + modrm.bytes_consumed as u64;
+        let mask = if is_evex && prefix.aaa != 0 {
+            Some(VReg::Arch(ArchReg::X86(X86Reg::K(prefix.aaa))))
+        } else {
+            None
+        };
         let mut ops = Vec::new();
         let src2 = if modrm.is_memory {
+            let broadcast = is_evex && prefix.b;
             let (addr, pre_ops) = self.vec_disp8_addr_to_smir(
                 prefix,
                 modrm.addr.as_ref().unwrap(),
                 next_pc,
-                prefix.width.bytes(),
+                if broadcast { 4 } else { prefix.width.bytes() },
                 ctx,
             );
             ops.extend(pre_ops);
-            let loaded = ctx.alloc_vreg();
-            ops.push(SmirOp::new(
+            if is_evex {
+                match (mask, broadcast) {
+                    (Some(mask), true) => self.append_masked_broadcast_memory_source(
+                        addr,
+                        VecElementType::I32,
+                        prefix.width,
+                        mask,
+                        pc,
+                        ctx,
+                        &mut ops,
+                    ),
+                    (Some(mask), false) => self.append_evex_masked_vector_source(
+                        addr,
+                        VecElementType::I32,
+                        prefix.width,
+                        false,
+                        mask,
+                        pc,
+                        ctx,
+                        &mut ops,
+                    ),
+                    (None, true) => self.append_broadcast_memory_source(
+                        addr,
+                        VecElementType::I32,
+                        prefix.width,
+                        pc,
+                        ctx,
+                        &mut ops,
+                    ),
+                    (None, false) => {
+                        let loaded = ctx.alloc_vreg();
+                        ops.push(SmirOp::new(
+                            OpId(ops.len() as u16),
+                            pc,
+                            OpKind::VLoad {
+                                dst: loaded,
+                                addr,
+                                width: prefix.width,
+                            },
+                        ));
+                        loaded
+                    }
+                }
+            } else {
+                let loaded = ctx.alloc_vreg();
+                ops.push(SmirOp::new(
+                    OpId(ops.len() as u16),
+                    pc,
+                    OpKind::VLoad {
+                        dst: loaded,
+                        addr,
+                        width: prefix.width,
+                    },
+                ));
+                loaded
+            }
+        } else {
+            let rm_reg = modrm.rm + if is_evex && prefix.rm_high { 16 } else { 0 };
+            self.vec_reg(rm_reg, prefix.width)
+        };
+        let dst_reg = modrm.reg + if is_evex && prefix.reg_high { 16 } else { 0 };
+        let src1_reg = prefix.vvvv + if is_evex && prefix.v_high { 16 } else { 0 };
+        let dst = self.vec_reg(dst_reg, prefix.width);
+        let src1 = self.vec_reg(src1_reg, prefix.width);
+        let kind = OpKind::VDotProductExt {
+            dst,
+            acc: dst,
+            src1,
+            src2,
+            mask,
+            src_elem,
+            acc_elem: VecElementType::I32,
+            width: prefix.width,
+            src1_signed,
+            src2_signed,
+            saturate: opcode & 1 != 0,
+            zeroing: is_evex && prefix.zeroing,
+        };
+        if is_evex {
+            ops.push(SmirOp::with_hint(
                 OpId(ops.len() as u16),
                 pc,
-                OpKind::VLoad {
-                    dst: loaded,
-                    addr,
+                kind,
+                X86OpHint::EvexOp {
+                    map: X86VecMap::Map0F38,
+                    pp: prefix.pp,
+                    opcode,
                     width: prefix.width,
+                    w: false,
                 },
             ));
-            loaded
         } else {
-            self.vec_reg(modrm.rm, prefix.width)
-        };
-        let dst = self.vec_reg(modrm.reg, prefix.width);
-        let src1 = self.vec_reg(prefix.vvvv, prefix.width);
-        ops.push(SmirOp::new(
-            OpId(ops.len() as u16),
-            pc,
-            OpKind::VDotProductExt {
-                dst,
-                acc: dst,
-                src1,
-                src2,
-                src_elem,
-                acc_elem: VecElementType::I32,
-                width: prefix.width,
-                src1_signed,
-                src2_signed,
-                saturate: opcode & 1 != 0,
-            },
-        ));
+            ops.push(SmirOp::new(OpId(ops.len() as u16), pc, kind));
+        }
         Ok(LiftResult::fallthrough(ops, cursor + modrm.bytes_consumed))
     }
 

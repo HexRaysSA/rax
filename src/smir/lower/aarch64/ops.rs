@@ -436,24 +436,34 @@ impl Aarch64Lowerer {
                 acc,
                 src1,
                 src2,
+                mask,
                 src_elem,
                 acc_elem,
                 width,
                 src1_signed,
                 src2_signed,
                 saturate,
-            } => self.lower_vdotproduct_ext(
-                *dst,
-                *acc,
-                *src1,
-                *src2,
-                *src_elem,
-                *acc_elem,
-                *width,
-                *src1_signed,
-                *src2_signed,
-                *saturate,
-            ),
+                zeroing,
+            } => {
+                if mask.is_some() || *zeroing {
+                    Err(LowerError::UnsupportedOp {
+                        op: "masked x86 VDotProductExt on AArch64".into(),
+                    })
+                } else {
+                    self.lower_vdotproduct_ext(
+                        *dst,
+                        *acc,
+                        *src1,
+                        *src2,
+                        *src_elem,
+                        *acc_elem,
+                        *width,
+                        *src1_signed,
+                        *src2_signed,
+                        *saturate,
+                    )
+                }
+            }
             OpKind::VDotProductBF16 {
                 dst,
                 acc,
@@ -637,10 +647,22 @@ impl Aarch64Lowerer {
                 dst,
                 src1,
                 src2,
+                mask,
                 elem,
                 width,
                 imm,
-            } => self.lower_vminmax(*dst, *src1, *src2, *elem, *width, *imm),
+                zeroing,
+                scalar,
+                suppress_exceptions,
+            } => {
+                if mask.is_some() || *zeroing || *scalar || *suppress_exceptions {
+                    Err(LowerError::UnsupportedOp {
+                        op: "masked/scalar/SAE x86 VMinMax on AArch64".into(),
+                    })
+                } else {
+                    self.lower_vminmax(*dst, *src1, *src2, *elem, *width, *imm)
+                }
+            }
             OpKind::VPermute {
                 dst,
                 src1,

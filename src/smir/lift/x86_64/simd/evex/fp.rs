@@ -1188,6 +1188,98 @@ impl X86_64Lifter {
         Ok(LiftResult::fallthrough(ops, imm_offset + 1))
     }
 
+    /// Lift AVX10.2 `VMINMAXPH`/`VMINMAXPS`/`VMINMAXPD` (`0x52`) and scalar
+    /// `VMINMAXSH`/`VMINMAXSS`/`VMINMAXSD` (`0x53`) with full `ZMM0..31`,
+    /// masking/zeroing, `{1toN}` broadcast, and `{sae}` support.
+    pub(crate) fn lift_evex_vminmax(
+        &self,
+        prefix: VecPrefix,
+        opcode: u8,
+        bytes: &[u8],
+        pc: u64,
+        ctx: &mut LiftContext,
+    ) -> Result<LiftResult, LiftError> {
+        let scalar = opcode == 0x53;
+        let elem = match (prefix.pp, prefix.w) {
+            (X86SsePrefix::None, false) => VecElementType::F16,
+            (X86SsePrefix::OpSize, false) => VecElementType::F32,
+            (X86SsePrefix::OpSize, true) => VecElementType::F64,
+            _ => {
+                return Err(LiftError::InvalidEncoding {
+                    addr: pc,
+                    bytes: bytes.to_vec(),
+                });
+            }
+        };
+        if prefix.encoding != VecEncodingKind::Evex
+            || prefix.map != X86VecMap::Map0F3A
+            || !matches!(opcode, 0x52 | 0x53)
+            || (prefix.zeroing && prefix.aaa == 0)
+        {
+            return Err(LiftError::InvalidEncoding {
+                addr: pc,
+                bytes: bytes.to_vec(),
+            });
+        }
+
+        let cursor = prefix.bytes + 1;
+        let modrm_prefix = X86Prefix {
+            operand_size_override: prefix.pp == X86SsePrefix::OpSize,
+            ..prefix.modrm_prefix(cursor)
+        };
+        let modrm = decode_modrm(&bytes[cursor..], &modrm_prefix, pc)?;
+        let imm_offset = cursor + modrm.bytes_consumed;
+        let Some(&imm) = bytes.get(imm_offset) else {
+            return Err(LiftError::Incomplete {
+                addr: pc,
+                have: bytes.len(),
+                need: imm_offset + 1,
+            });
+        };
+        let embedded_sae = prefix.b && !modrm.is_memory;
+        if (scalar && prefix.b && modrm.is_memory)
+            || (embedded_sae && prefix.l_bits != 0)
+            || (!scalar && !embedded_sae && prefix.l_bits == 3)
+        {
+            return Err(LiftError::InvalidEncoding {
+                addr: pc,
+                bytes: bytes.to_vec(),
+            });
+        }
+
+        let width = if scalar {
+            VecWidth::V128
+        } else if embedded_sae {
+            VecWidth::V512
+        } else {
+            prefix.width
+        };
+        let mask = (prefix.aaa != 0).then_some(VReg::Arch(ArchReg::X86(X86Reg::K(prefix.aaa))));
+        let next_pc = pc + imm_offset as u64 + 1;
+        let (src2, mut ops) = self.materialize_evex_unary_fp_source(
+            prefix, &modrm, next_pc, elem, width, scalar, mask, pc, ctx,
+        );
+        let dst = self.vec_reg(modrm.reg + if prefix.reg_high { 16 } else { 0 }, width);
+        let src1 = self.vec_reg(prefix.vvvv + if prefix.v_high { 16 } else { 0 }, width);
+        ops.push(SmirOp::new(
+            OpId(ops.len() as u16),
+            pc,
+            OpKind::VMinMax {
+                dst,
+                src1,
+                src2,
+                mask,
+                elem,
+                width,
+                imm,
+                zeroing: prefix.zeroing,
+                scalar,
+                suppress_exceptions: embedded_sae,
+            },
+        ));
+        Ok(LiftResult::fallthrough(ops, imm_offset + 1))
+    }
+
     pub(crate) fn lift_evex_exp2(
         &self,
         prefix: VecPrefix,

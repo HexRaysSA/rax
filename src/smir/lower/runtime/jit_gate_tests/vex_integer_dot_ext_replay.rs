@@ -204,12 +204,14 @@ fn strict_lift_and_replay_cover_all_196_608_defined_register_images() {
                                         acc,
                                         src1,
                                         src2,
+                                        mask: None,
                                         src_elem,
                                         acc_elem: VecElementType::I32,
                                         width,
                                         src1_signed: actual_src1_signed,
                                         src2_signed: actual_src2_signed,
                                         saturate: actual_saturate,
+                                        zeroing: false,
                                     } if dst == vector(destination)
                                         && acc == dst
                                         && src1 == vector(source1)

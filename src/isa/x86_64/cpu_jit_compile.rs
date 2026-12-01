@@ -399,6 +399,30 @@ impl X86_64Vcpu {
                     if !is_native_clobber_safe_excluding(&func, eff, allow_mem) {
                         return Err("clobber-gate");
                     }
+                    let guest_avx10_disabled = func
+                        .blocks
+                        .iter()
+                        .filter(|b| !eff.contains_key(&b.id))
+                        .flat_map(|b| &b.ops)
+                        .any(|op| match &op.kind {
+                            crate::smir::ir::ops::OpKind::VMinMax { .. } => !self.avx10_vminmax,
+                            crate::smir::ir::ops::OpKind::VDotProductExt { .. }
+                                if matches!(
+                                    op.x86_hint,
+                                    Some(crate::smir::ir::ops::X86OpHint::EvexOp { .. })
+                                ) =>
+                            {
+                                !self.avx10_media
+                            }
+                            crate::smir::ir::ops::OpKind::VCvtFpToIntSat { .. }
+                            | crate::smir::ir::ops::OpKind::X86ScalarFpToIntSat { .. } => {
+                                !self.avx10_sat_convert
+                            }
+                            _ => false,
+                        });
+                    if guest_avx10_disabled {
+                        return Err("guest-avx10-disabled");
+                    }
                     Ok((uses_vector, vector_mode, vsib))
                 };
 
@@ -416,7 +440,12 @@ impl X86_64Vcpu {
                             && !self.jit_strict_host
                             && jit_mxcsr_masks_all_exceptions(self.mxcsr)
                         {
-                            plan_x86_fallback_blocks(&func, &exits, allow_mem)
+                            plan_x86_fallback_blocks(
+                                &func,
+                                &exits,
+                                allow_mem,
+                                (self.avx10_media, self.avx10_vminmax, self.avx10_sat_convert),
+                            )
                         } else {
                             None
                         };

@@ -915,22 +915,33 @@ impl SmirInterpreter {
                 acc,
                 src1,
                 src2,
+                mask,
                 src_elem,
                 acc_elem,
                 width,
                 src1_signed,
                 src2_signed,
                 saturate,
+                zeroing,
             } => {
                 debug_assert!(matches!(src_elem, VecElementType::I8 | VecElementType::I16));
                 debug_assert_eq!(*acc_elem, VecElementType::I32);
+                if *zeroing && mask.is_none() {
+                    ctx.request_exit(ExitReason::Undefined {
+                        addr: ctx.pc,
+                        opcode: 0,
+                    });
+                    return Ok(());
+                }
 
                 // Snapshot all operands before the architectural accumulator is
-                // overwritten. VEX dot products permit dst to alias either
+                // overwritten. VEX/EVEX dot products permit dst to alias either
                 // multiplicand as well as the implicit accumulator.
+                let old = Self::read_vec(ctx, *dst);
                 let accumulator = Self::read_vec(ctx, *acc);
                 let first = Self::read_vec(ctx, *src1);
                 let second = Self::read_vec(ctx, *src2);
+                let mask_bits = mask.map(|mask| ctx.read_vreg(mask));
                 let src_bits = src_elem.bytes() * 8;
                 let terms = 32 / src_bits;
                 let lanes = width.lanes(VecElementType::I32) as u8;
@@ -943,6 +954,12 @@ impl SmirInterpreter {
                 let mut result = [0u64; 16];
 
                 for lane in 0..lanes {
+                    if mask_bits.is_some_and(|bits| bits & (1u64 << lane) == 0) {
+                        if !*zeroing {
+                            Self::set_lane(&mut result, lane, 32, Self::get_lane(&old, lane, 32));
+                        }
+                        continue;
+                    }
                     let acc_raw = Self::get_lane(&accumulator, lane, 32) as u32;
                     let mut sum = if unsigned_result {
                         i128::from(acc_raw)
@@ -1348,11 +1365,17 @@ impl SmirInterpreter {
                 dst,
                 src1,
                 src2,
+                mask,
                 elem,
                 width,
                 imm,
+                zeroing,
+                scalar,
+                suppress_exceptions: _,
             } => {
                 if *width == VecWidth::V64
+                    || (*scalar && *width != VecWidth::V128)
+                    || (*zeroing && mask.is_none())
                     || !matches!(
                         elem,
                         VecElementType::F16 | VecElementType::F32 | VecElementType::F64
@@ -1364,8 +1387,10 @@ impl SmirInterpreter {
                     });
                     return Ok(());
                 }
+                let old = Self::read_vec(ctx, *dst);
                 let lhs = Self::read_vec(ctx, *src1);
                 let rhs = Self::read_vec(ctx, *src2);
+                let mask_bits = mask.map(|mask| ctx.read_vreg(mask));
                 let lanes = width.lanes(*elem) as u8;
                 let bits = elem.bytes() * 8;
                 let op_sel = imm & 0x03;
@@ -1464,6 +1489,22 @@ impl SmirInterpreter {
                 };
 
                 for lane in 0..lanes {
+                    if *scalar && lane > 0 {
+                        // Scalar VMINMAXSH/SS/SD copies upper XMM lanes from src1.
+                        Self::set_lane(&mut result, lane, bits, Self::get_lane(&lhs, lane, bits));
+                        continue;
+                    }
+                    if mask_bits.is_some_and(|m| m & (1u64 << lane) == 0) {
+                        if !*zeroing {
+                            Self::set_lane(
+                                &mut result,
+                                lane,
+                                bits,
+                                Self::get_lane(&old, lane, bits),
+                            );
+                        }
+                        continue;
+                    }
                     let a_raw = Self::get_lane(&lhs, lane, bits);
                     let b_raw = Self::get_lane(&rhs, lane, bits);
                     let out_bits = match elem {
