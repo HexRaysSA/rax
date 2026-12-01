@@ -150,6 +150,21 @@ pub(crate) fn x86_direct_vector_op_state_mode(op: &SmirOp) -> X86VectorStateMode
             X86VectorStateMode::SseXmm16
         };
     }
+    if crate::smir::lower::x86_64::avx10::x86_avx10_sw_bridge_eligible(op) {
+        return if crate::smir::lower::x86_64::avx10::X86HostVectorCaps::detect_host()
+            .supports_native_avx10_op(&op.kind, op.x86_hint)
+        {
+            if matches!(op.x86_hint, Some(X86OpHint::VexOp { .. })) {
+                X86VectorStateMode::AvxYmm16
+            } else {
+                X86VectorStateMode::Avx512K64
+            }
+        } else {
+            // Software AVX-512 / AVX10 / VNNI bridge marshals touched ZMM/K/MXCSR
+            // slots through `GuestRegs` using baseline x86-64 + SSE2.
+            X86VectorStateMode::SseXmm16
+        };
+    }
     if matches!(op.x86_hint, Some(X86OpHint::EvexOp { .. })) {
         return X86VectorStateMode::Avx512K64;
     }
@@ -380,7 +395,12 @@ fn collect_direct_native_vector_ops<'a>(
         }
         let mut index = 0usize;
         while index < block.ops.len() {
-            if let Some(span) = replay.get(&index) {
+            if let Some(span) = replay.get(&index)
+                && !(span.end == index + 1
+                    && crate::smir::lower::x86_64::avx10::x86_avx10_sw_bridge_active_on_host(
+                        &block.ops[index],
+                    ))
+            {
                 index = span.end;
                 continue;
             }
@@ -543,6 +563,9 @@ pub fn x86_native_vector_mode_features_supported_excluding(
                 let mut needs_sm4 = false;
 
                 for op in collect_direct_native_vector_ops(func, excluded) {
+                    if crate::smir::lower::x86_64::avx10::x86_avx10_sw_bridge_active_on_host(op) {
+                        continue;
+                    }
                     let kind = &op.kind;
                     let (aes, vaes, _) = x86_aes_feature_requirements(kind);
                     let (shift_avx, shift_avx2, _) =

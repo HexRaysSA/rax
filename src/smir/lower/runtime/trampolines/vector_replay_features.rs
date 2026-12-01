@@ -53,7 +53,7 @@ pub(crate) fn x86_native_replay_feature_requirements(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
 ) -> X86NativeReplayFeatureRequirements {
-    x86_native_replay_mode_info(func, excluded).requirements
+    x86_native_replay_mode_info_inner(func, excluded, false).requirements
 }
 
 /// Like [`x86_native_replay_feature_requirements`], and additionally returns
@@ -64,14 +64,23 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
 ) -> (X86NativeReplayFeatureRequirements, bool) {
-    let info = x86_native_replay_mode_info(func, excluded);
+    let info = x86_native_replay_mode_info_inner(func, excluded, false);
     (info.requirements, info.all_spans_support_sse_xmm16)
 }
 
-/// Accumulate replay requirements plus software-EVEX-VSIB bridge eligibility.
+/// Accumulate replay requirements plus software-EVEX-VSIB and software-AVX10
+/// bridge eligibility for host-adaptive mode selection.
 pub(crate) fn x86_native_replay_mode_info(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+) -> X86NativeReplayModeInfo {
+    x86_native_replay_mode_info_inner(func, excluded, true)
+}
+
+fn x86_native_replay_mode_info_inner(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    skip_sw_avx10_bridge: bool,
 ) -> X86NativeReplayModeInfo {
     let mut requirements = X86NativeReplayFeatureRequirements::default();
     let mut all_spans_support_avx_ymm16 = true;
@@ -83,9 +92,17 @@ pub(crate) fn x86_native_replay_mode_info(
         .iter()
         .filter(|block| !excluded.contains_key(&block.id))
     {
-        for span in crate::smir::ir::x86_native_replay_spans(block, &func.x86_instruction_bytes)
-            .into_values()
+        for (start, span) in
+            crate::smir::ir::x86_native_replay_spans(block, &func.x86_instruction_bytes)
         {
+            if skip_sw_avx10_bridge
+                && span.end == start + 1
+                && block.ops.get(start).is_some_and(
+                    crate::smir::lower::x86_64::avx10::x86_avx10_sw_bridge_active_on_host,
+                )
+            {
+                continue;
+            }
             if !x86_instruction_is_legacy_sse_bytes(span.instruction.as_slice()) {
                 all_spans_support_sse_xmm16 = false;
                 has_non_sse16_other_than_evex_vsib = true;
@@ -96,6 +113,7 @@ pub(crate) fn x86_native_replay_mode_info(
             &func.x86_instruction_bytes,
             &mut requirements,
             &mut all_spans_support_avx_ymm16,
+            skip_sw_avx10_bridge,
         );
 
         let mut virtual_definitions = std::collections::HashMap::new();

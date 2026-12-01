@@ -166,12 +166,21 @@ fn admission_fails_closed_for_missing_mismatched_memory_and_prefixed_provenance(
     let memory = function(&memory_bytes, OptLevel::O2, false);
     assert!(!is_native_clobber_safe(&memory), "memory source");
     assert!(
-        !is_native_clobber_safe_excluding(&memory, &std::collections::HashMap::new(), true),
-        "memory source with helper admission"
+        crate::smir::ir::x86_native_replay_spans(&memory.blocks[0], &memory.x86_instruction_bytes)
+            .is_empty(),
+        "register-only replay classifier must still reject memory source"
     );
+    // Unified helper-backed legacy SSE memory-source lowering now admits
+    // `PTEST xmm0, [rax]` when memory helpers are enabled.
     assert!(
-        !x86_native_replay_feature_requirements(&memory, &std::collections::HashMap::new()).any,
-        "memory source replay requirements"
+        is_native_clobber_safe_excluding(&memory, &std::collections::HashMap::new(), true),
+        "memory source admitted via unified legacy SSE memory-source helper"
+    );
+    let mem_reqs =
+        x86_native_replay_feature_requirements(&memory, &std::collections::HashMap::new());
+    assert!(
+        mem_reqs.any && mem_reqs.needs_sse41,
+        "PTEST memory SSE4.1 requirement"
     );
 }
 

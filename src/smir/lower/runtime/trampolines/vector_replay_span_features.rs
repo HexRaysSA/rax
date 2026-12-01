@@ -10,8 +10,18 @@ pub(super) fn accumulate_x86_native_replay_span_requirements(
     instruction_bytes: &std::collections::HashMap<(BlockId, GuestAddr), X86InstructionBytes>,
     requirements: &mut X86NativeReplayFeatureRequirements,
     all_spans_support_avx_ymm16: &mut bool,
+    skip_sw_avx10_bridge: bool,
 ) {
-    for span in crate::smir::ir::x86_native_replay_spans(block, instruction_bytes).into_values() {
+    for (start, span) in crate::smir::ir::x86_native_replay_spans(block, instruction_bytes) {
+        if skip_sw_avx10_bridge
+            && span.end == start + 1
+            && block
+                .ops
+                .get(start)
+                .is_some_and(crate::smir::lower::x86_64::avx10::x86_avx10_sw_bridge_active_on_host)
+        {
+            continue;
+        }
         // Scalar high-byte replay needs no vector-state marshalling. CRC32's
         // SSE4.2 requirement remains enforced by the scalar host-feature gate,
         // including state-backed ESP/EBP forms.

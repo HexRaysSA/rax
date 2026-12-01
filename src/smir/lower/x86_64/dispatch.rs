@@ -251,8 +251,14 @@ impl X86_64Lowerer {
                 operand: format!("invalid hinted SMIR shape: {:?}", op.kind),
             });
         }
-        let vex_vector_dst = Self::x86_direct_op_vex_vector_dst(op, self.mem_helpers);
-        if self.sse_xmm16_vector_state
+        let uses_avx10_sw_bridge = self.will_lower_avx10_sw_bridge(op);
+        let vex_vector_dst = if uses_avx10_sw_bridge {
+            None
+        } else {
+            Self::x86_direct_op_vex_vector_dst(op, self.mem_helpers)
+        };
+        if !uses_avx10_sw_bridge
+            && self.sse_xmm16_vector_state
             && (vex_vector_dst.is_some()
                 || matches!(
                     op.x86_hint,
@@ -323,6 +329,9 @@ impl X86_64Lowerer {
                 Some(X86OpHint::SseOp { .. } | X86OpHint::VexOp { .. })
             )
         );
+        if self.try_lower_avx10_sw_bridge(op)? {
+            return Ok(());
+        }
         if matches!(&op.kind, OpKind::X86ScalarFpToIntSat { .. })
             && x86_state_backed_gpr_scalar_fp_int_candidate(op)
         {

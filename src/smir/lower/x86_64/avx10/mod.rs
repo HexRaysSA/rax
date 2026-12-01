@@ -9,6 +9,10 @@ use crate::smir::lower::{CodeBuffer, LowerError};
 mod ops_fp;
 mod ops_int;
 mod saturating_convert;
+mod sw_bridge;
+mod sw_bridge_codec;
+pub use sw_bridge::X86HostVectorCaps;
+pub(crate) use sw_bridge::{x86_avx10_sw_bridge_active_on_host, x86_avx10_sw_bridge_eligible};
 #[cfg(test)]
 mod tests_part1;
 #[cfg(test)]

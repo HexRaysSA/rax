@@ -638,6 +638,12 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             lowerer.set_host_scalar_caps(X86HostScalarCaps::detect_host());
             #[cfg(target_arch = "x86_64")]
+            lowerer.set_host_vector_caps(
+                crate::smir::lower::x86_64::avx10::X86HostVectorCaps::detect_host(),
+            );
+            #[cfg(target_arch = "x86_64")]
+            lowerer.set_avx10_sw_bridge(uses_vector);
+            #[cfg(target_arch = "x86_64")]
             lowerer.set_fallback_blocks(fallback_blocks);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_narrow_vector_opmask_helpers(narrow_vector_opmasks);

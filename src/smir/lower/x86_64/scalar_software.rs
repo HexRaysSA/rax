@@ -27,6 +27,8 @@ pub struct X86HostScalarCaps {
     pub popcnt: bool,
     pub adx: bool,
     pub sse42: bool,
+    pub rdrand: bool,
+    pub rdseed: bool,
 }
 
 impl X86HostScalarCaps {
@@ -39,6 +41,8 @@ impl X86HostScalarCaps {
             popcnt: true,
             adx: true,
             sse42: true,
+            rdrand: true,
+            rdseed: true,
         }
     }
 
@@ -51,6 +55,8 @@ impl X86HostScalarCaps {
             popcnt: false,
             adx: false,
             sse42: false,
+            rdrand: false,
+            rdseed: false,
         }
     }
 
@@ -65,6 +71,8 @@ impl X86HostScalarCaps {
                 popcnt: std::is_x86_feature_detected!("popcnt"),
                 adx: std::is_x86_feature_detected!("adx"),
                 sse42: std::is_x86_feature_detected!("sse4.2"),
+                rdrand: std::is_x86_feature_detected!("rdrand"),
+                rdseed: std::is_x86_feature_detected!("rdseed"),
             }
         }
         #[cfg(not(target_arch = "x86_64"))]

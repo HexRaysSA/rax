@@ -3762,9 +3762,110 @@ pub(crate) fn x86_native_vector_smir_op(op: &crate::smir::ir::ops::SmirOp) -> bo
         }
     }
 
+    if let OpKind::VCvtFpToIntSat {
+        fp_elem,
+        int_elem,
+        width,
+        signed,
+        truncate,
+        ..
+    } = &op.kind
+    {
+        if let Some(hint) = op.x86_hint {
+            use crate::smir::ir::ops::{X86SatFpFormat, X86SsePrefix, x86_sat_fp_to_int_widths};
+            use crate::smir::ir::types::VecElementType;
+            let Some((_, expected_encoded_width)) =
+                x86_sat_fp_to_int_widths(*fp_elem, *int_elem, *width, *truncate)
+            else {
+                return false;
+            };
+            let expected = match (fp_elem, int_elem, *signed, *truncate) {
+                (X86SatFpFormat::F16, VecElementType::I8, true, true) => {
+                    Some((X86SsePrefix::None, 0x68u8, false))
+                }
+                (X86SatFpFormat::F16, VecElementType::I8, true, false) => {
+                    Some((X86SsePrefix::None, 0x69, false))
+                }
+                (X86SatFpFormat::F16, VecElementType::I8, false, true) => {
+                    Some((X86SsePrefix::None, 0x6A, false))
+                }
+                (X86SatFpFormat::F16, VecElementType::I8, false, false) => {
+                    Some((X86SsePrefix::None, 0x6B, false))
+                }
+                (X86SatFpFormat::F32, VecElementType::I8, true, true) => {
+                    Some((X86SsePrefix::OpSize, 0x68, false))
+                }
+                (X86SatFpFormat::F32, VecElementType::I8, true, false) => {
+                    Some((X86SsePrefix::OpSize, 0x69, false))
+                }
+                (X86SatFpFormat::F32, VecElementType::I8, false, true) => {
+                    Some((X86SsePrefix::OpSize, 0x6A, false))
+                }
+                (X86SatFpFormat::F32, VecElementType::I8, false, false) => {
+                    Some((X86SsePrefix::OpSize, 0x6B, false))
+                }
+                (X86SatFpFormat::BF16, VecElementType::I8, true, true) => {
+                    Some((X86SsePrefix::Repne, 0x68, false))
+                }
+                (X86SatFpFormat::BF16, VecElementType::I8, true, false) => {
+                    Some((X86SsePrefix::Repne, 0x69, false))
+                }
+                (X86SatFpFormat::BF16, VecElementType::I8, false, true) => {
+                    Some((X86SsePrefix::Repne, 0x6A, false))
+                }
+                (X86SatFpFormat::BF16, VecElementType::I8, false, false) => {
+                    Some((X86SsePrefix::Repne, 0x6B, false))
+                }
+                (X86SatFpFormat::F32, VecElementType::I32, true, true) => {
+                    Some((X86SsePrefix::None, 0x6D, false))
+                }
+                (X86SatFpFormat::F32, VecElementType::I32, false, true) => {
+                    Some((X86SsePrefix::None, 0x6C, false))
+                }
+                (X86SatFpFormat::F32, VecElementType::I64, true, true) => {
+                    Some((X86SsePrefix::OpSize, 0x6D, false))
+                }
+                (X86SatFpFormat::F32, VecElementType::I64, false, true) => {
+                    Some((X86SsePrefix::OpSize, 0x6C, false))
+                }
+                (X86SatFpFormat::F64, VecElementType::I32, true, true) => {
+                    Some((X86SsePrefix::None, 0x6D, true))
+                }
+                (X86SatFpFormat::F64, VecElementType::I32, false, true) => {
+                    Some((X86SsePrefix::None, 0x6C, true))
+                }
+                (X86SatFpFormat::F64, VecElementType::I64, true, true) => {
+                    Some((X86SsePrefix::OpSize, 0x6D, true))
+                }
+                (X86SatFpFormat::F64, VecElementType::I64, false, true) => {
+                    Some((X86SsePrefix::OpSize, 0x6C, true))
+                }
+                _ => None,
+            };
+            let Some((expected_pp, expected_opcode, expected_w)) = expected else {
+                return false;
+            };
+            if !matches!(
+                hint,
+                X86OpHint::EvexOp {
+                    map: X86VecMap::Map5,
+                    pp,
+                    opcode,
+                    width: encoded_width,
+                    w,
+                } if pp == expected_pp
+                    && opcode == expected_opcode
+                    && encoded_width == expected_encoded_width
+                    && w == expected_w
+            ) {
+                return false;
+            }
+        }
+    }
+
     if matches!(
         op.kind,
-        OpKind::VCvtFpToIntSat { .. } | OpKind::X86ScalarFpToIntSat { .. } | OpKind::VMinMax { .. }
+        OpKind::X86ScalarFpToIntSat { .. } | OpKind::VMinMax { .. }
     ) && op.x86_hint.is_some()
     {
         return false;

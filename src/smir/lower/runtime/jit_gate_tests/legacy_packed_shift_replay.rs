@@ -265,12 +265,19 @@ fn admission_fails_closed_for_missing_mismatched_memory_and_noncanonical_provena
     let memory = function(&[0x66, 0x0F, 0xF2, 0x0A], OptLevel::O2, false);
     assert!(!is_native_clobber_safe(&memory), "memory source");
     assert!(
-        !is_native_clobber_safe_excluding(&memory, &Default::default(), true),
-        "memory source with helper admission"
+        crate::smir::ir::x86_native_replay_spans(&memory.blocks[0], &memory.x86_instruction_bytes)
+            .is_empty(),
+        "register-only replay classifier must still reject memory source"
+    );
+    // Unified helper-backed legacy SSE memory-source lowering now admits
+    // `PSLLD xmm1, [rdx]` when memory helpers are enabled.
+    assert!(
+        is_native_clobber_safe_excluding(&memory, &Default::default(), true),
+        "memory source admitted via unified legacy SSE memory-source helper"
     );
     assert!(
-        !x86_native_replay_feature_requirements(&memory, &Default::default()).any,
-        "memory-source replay requirements"
+        x86_native_replay_feature_requirements(&memory, &Default::default()).any,
+        "memory-source replay requirements reported for unified helper path"
     );
 
     // Prefix-free MMX forms already use their independent direct lowerer and

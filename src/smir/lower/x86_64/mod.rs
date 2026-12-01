@@ -1718,9 +1718,18 @@ pub struct X86_64Lowerer {
     pending_dst_spills: Vec<(PhysReg, i32)>,
 
     /// Available host scalar ISA extensions (`BMI1`, `BMI2`, `LZCNT`, `POPCNT`,
-    /// `ADX`, `SSE4.2`). Defaults to [`X86HostScalarCaps::all()`] for standalone
-    /// lowering; `X86_64Vcpu` sets [`X86HostScalarCaps::detect_host()`].
+    /// `ADX`, `SSE4.2`, `RDRAND`, `RDSEED`). Defaults to [`X86HostScalarCaps::all()`]
+    /// for standalone lowering; `X86_64Vcpu` sets [`X86HostScalarCaps::detect_host()`].
     host_scalar_caps: X86HostScalarCaps,
+
+    /// Available host AVX-512 / AVX10 vector extensions. Defaults to
+    /// [`avx10::X86HostVectorCaps::all()`] so standalone encoding tests keep
+    /// emitting canonical EVEX bytes.
+    host_vector_caps: avx10::X86HostVectorCaps,
+
+    /// When enabled, register-only AVX-512 / AVX10 / VNNI ops absent from
+    /// `host_vector_caps` lower through the canonical software bridge.
+    avx10_sw_bridge_enabled: bool,
 
     /// Single-instruction retirement blocks lowered via
     /// `GuestRegs.insn_fallback_fn(state, guest_pc, expected_next_pc)`.

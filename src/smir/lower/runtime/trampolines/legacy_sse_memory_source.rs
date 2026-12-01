@@ -53,6 +53,15 @@ fn local_virtual_counts_match(
 
 fn op_is_forbidden_in_legacy_sse_span(op: &SmirOp) -> bool {
     if matches!(
+        op.x86_hint,
+        Some(
+            crate::smir::ir::ops::X86OpHint::VexOp { .. }
+                | crate::smir::ir::ops::X86OpHint::EvexOp { .. }
+        )
+    ) {
+        return true;
+    }
+    if matches!(
         op.kind,
         OpKind::X86X87Control { .. }
             | OpKind::Syscall { .. }
@@ -114,6 +123,29 @@ fn span_is_trivial_direct_vmem(span: &[SmirOp]) -> bool {
                     src: VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=15))),
                     width: VecWidth::V128,
                     ..
+                },
+                ..
+            }
+        ] | [
+            // VEX/EVEX `VMOVNTDQA` 3-op decomposition (`VMov` zeroes upper YMM/ZMM
+            // lanes, which legacy `MOVNTDQA` never does).
+            SmirOp {
+                kind: OpKind::X86CheckAlignment { alignment: 16, .. },
+                ..
+            },
+            SmirOp {
+                kind: OpKind::VLoad {
+                    dst: VReg::Virtual(_),
+                    width: VecWidth::V128,
+                    ..
+                },
+                ..
+            },
+            SmirOp {
+                kind: OpKind::VMov {
+                    dst: VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=15))),
+                    src: VReg::Virtual(_),
+                    width: VecWidth::V128,
                 },
                 ..
             }
@@ -255,11 +287,7 @@ pub(crate) fn x86_jit_legacy_sse_memory_sequence(
         .legacy_sse_memory_encoding()?;
 
     let mut end = index + 1;
-    while block
-        .ops
-        .get(end)
-        .is_some_and(|op| op.guest_pc == guest_pc)
-    {
+    while block.ops.get(end).is_some_and(|op| op.guest_pc == guest_pc) {
         end += 1;
     }
     let span = &block.ops[index..end];

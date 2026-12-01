@@ -69,6 +69,8 @@ impl X86_64Lowerer {
             op_slot_regs: Vec::new(),
             pending_dst_spills: Vec::new(),
             host_scalar_caps: X86HostScalarCaps::all(),
+            host_vector_caps: avx10::X86HostVectorCaps::all(),
+            avx10_sw_bridge_enabled: false,
             fallback_blocks: HashMap::new(),
         }
     }

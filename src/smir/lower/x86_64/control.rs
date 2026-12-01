@@ -1423,7 +1423,9 @@ impl X86_64Lowerer {
         let mut idx = 0;
         while idx < end_idx {
             self.regalloc.set_current_idx(idx);
-            if let Some(span) = native_replay_spans.get(&idx) {
+            if let Some(span) = native_replay_spans.get(&idx)
+                && !(span.end == idx + 1 && self.will_lower_avx10_sw_bridge(&block.ops[idx]))
+            {
                 self.emit_native_replay_span(span)?;
                 idx = span.end;
                 continue;
