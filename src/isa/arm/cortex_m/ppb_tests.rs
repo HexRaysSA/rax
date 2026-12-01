@@ -61,6 +61,29 @@ fn mapped_ppb_reaches_the_nvic_scb_and_cpacr() {
 }
 
 #[test]
+fn mapped_ppb_reaches_systick() {
+    let mut cpu = m7(&[]);
+    cpu.map_private_peripheral_bus(true);
+    // SYST_RVR keeps 24 bits
+    assert_eq!(
+        store_load(&mut cpu, 0xE000_E014, u32::MAX).unwrap(),
+        0x00FF_FFFF
+    );
+    assert_eq!(store_load(&mut cpu, 0xE000_E014, 999).unwrap(), 999);
+    assert_eq!(cpu.systick().read_rvr(), 999);
+    // SYST_CSR: ENABLE, TICKINT, CLKSOURCE
+    assert_eq!(store_load(&mut cpu, 0xE000_E010, 7).unwrap(), 7);
+    assert!(cpu.systick().is_enabled() && cpu.systick().is_interrupt_enabled());
+    // a write of SYST_CVR clears it
+    cpu.systick_mut().tick(1);
+    assert_eq!(cpu.systick().read_cvr(), 998);
+    assert_eq!(store_load(&mut cpu, 0xE000_E018, 5).unwrap(), 0);
+    // SYST_CALIB is read-only
+    let calib = cpu.systick().read_calib();
+    assert_eq!(store_load(&mut cpu, 0xE000_E01C, !calib).unwrap(), calib);
+}
+
+#[test]
 fn narrow_stores_keep_neighbouring_priorities_and_enables() {
     let mut cpu = m7(&[]);
     cpu.map_private_peripheral_bus(true);

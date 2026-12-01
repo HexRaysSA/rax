@@ -210,7 +210,7 @@ impl CortexMCpu {
             // ICTR: INTLINESNUM, interrupt lines in blocks of 32, minus one.
             0xE000_E004 => (self.nvic().num_interrupts().div_ceil(32) as u32).saturating_sub(1),
             0xE000_E008 => self.ppb.actlr,
-            0xE000_E010..=0xE000_E01C => self.systick_mut().read(address - 0xE000_E000),
+            0xE000_E010..=0xE000_E01C => self.systick_mut().read(address - 0xE000_E010),
             0xE000_E100..=0xE000_E4EC => self.nvic().read(address - 0xE000_E100),
             0xE000_ED18..=0xE000_ED20 => self
                 .nvic()
@@ -262,7 +262,7 @@ impl CortexMCpu {
                 self.ppb.cyccnt = value;
             }
             0xE000_E008 => self.ppb.actlr = value,
-            0xE000_E010..=0xE000_E01C => self.systick_mut().write(address - 0xE000_E000, value),
+            0xE000_E010..=0xE000_E01C => self.systick_mut().write(address - 0xE000_E010, value),
             0xE000_E100..=0xE000_E4EC => self.nvic_mut().write(address - 0xE000_E100, value),
             0xE000_ED18..=0xE000_ED20 => {
                 self.nvic_mut()
