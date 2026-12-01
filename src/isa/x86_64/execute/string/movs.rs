@@ -94,6 +94,7 @@ fn movs_common(
     if is_rep
         && !vcpu.user_single_step_enabled()
         && !vcpu.mmu.mem_rec_on()
+        && !vcpu.jit_mem_trace_active()
         && src_base == 0
         && dst_base == 0
         && addr_size == StringAddressSize::Addr64

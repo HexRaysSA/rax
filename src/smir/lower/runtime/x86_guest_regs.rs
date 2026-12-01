@@ -365,6 +365,11 @@ pub struct GuestRegs {
     /// lacks the required ISA extension. Returns `1` to resume native execution
     /// at `expected_next_pc`, or `0` after publishing `exit_pc`. Append-only.
     pub insn_fallback_fn: u64,
+    /// Optional `extern "C" fn(state, tag) -> ok` executing one fault-precise,
+    /// SMC-safe `MOVS`/`STOS`/`LODS`/`SCAS`/`CMPS` string operation (with
+    /// optional `REP`/`REPE`/`REPNE`). Commits partial progress before deopt on
+    /// fault or code-page collision. Append-only.
+    pub string_op_fn: u64,
 }
 
 pub const X86_VECTOR_STATE_INACTIVE: u64 = 0;
@@ -484,6 +489,7 @@ impl Default for GuestRegs {
             xsave_fn: 0,
             cache_control_fn: 0,
             insn_fallback_fn: 0,
+            string_op_fn: 0,
         }
     }
 }

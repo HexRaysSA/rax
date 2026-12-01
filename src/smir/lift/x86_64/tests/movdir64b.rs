@@ -326,7 +326,7 @@ fn legacy_movdir64b_interpreter_preserves_fault_priority_and_direction() {
 
 #[cfg(feature = "smir-jit")]
 #[test]
-fn legacy_movdir64b_native_gate_remains_fail_closed_for_the_buffered_temporary() {
+fn legacy_movdir64b_native_gate_requires_memory_helpers_for_the_buffered_transfer() {
     let mut block = block_for(&[0x66, 0x0F, 0x38, 0xF8, 0x08]);
     block.set_terminator(Terminator::Return { values: vec![] });
     let mut function = SmirFunction::new(FunctionId(0), block.id, 0x1000);
@@ -337,7 +337,7 @@ fn legacy_movdir64b_native_gate_remains_fail_closed_for_the_buffered_temporary()
         !crate::smir::lower::runtime::is_native_clobber_safe_excluding(&function, &excluded, false,)
     );
     assert!(
-        !crate::smir::lower::runtime::is_native_clobber_safe_excluding(&function, &excluded, true,)
+        crate::smir::lower::runtime::is_native_clobber_safe_excluding(&function, &excluded, true,)
     );
 }
 
@@ -517,7 +517,7 @@ fn apx_movdir64b_dynamic_guard_precedes_alignment_and_memory_faults() {
 
 #[cfg(feature = "smir-jit")]
 #[test]
-fn apx_movdir64b_native_gate_remains_fail_closed_for_buffered_512_bit_transfer() {
+fn apx_movdir64b_native_gate_requires_memory_helpers_for_buffered_512_bit_transfer() {
     let mut block = block_for(&[0x62, 0xEC, 0x7D, 0x08, 0xF8, 0x01]);
     block.set_terminator(Terminator::Return { values: vec![] });
     let mut function = SmirFunction::new(FunctionId(0), block.id, 0x1000);
@@ -528,6 +528,6 @@ fn apx_movdir64b_native_gate_remains_fail_closed_for_buffered_512_bit_transfer()
         !crate::smir::lower::runtime::is_native_clobber_safe_excluding(&function, &excluded, false,)
     );
     assert!(
-        !crate::smir::lower::runtime::is_native_clobber_safe_excluding(&function, &excluded, true,)
+        crate::smir::lower::runtime::is_native_clobber_safe_excluding(&function, &excluded, true,)
     );
 }

@@ -61,6 +61,7 @@ fn stos_common(
     if is_rep
         && !vcpu.user_single_step_enabled()
         && !vcpu.mmu.mem_rec_on()
+        && !vcpu.jit_mem_trace_active()
         && addr_size == StringAddressSize::Addr64
         && (vcpu.regs.rflags & flags::bits::DF) == 0
         && vcpu.regs.rcx > 1

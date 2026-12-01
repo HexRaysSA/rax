@@ -2107,6 +2107,18 @@ impl X86_64Vcpu {
         }
     }
 
+    #[inline(always)]
+    pub(in crate::isa::x86_64) fn jit_mem_trace_active(&self) -> bool {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        {
+            self.jit_mem_trace.is_some()
+        }
+        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+        {
+            false
+        }
+    }
+
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     #[inline(always)]
     pub(super) fn push_jit_mem_log(&mut self, access: (u64, u8, u64)) {
@@ -3289,6 +3301,12 @@ mod jit_fallback;
 use jit_fallback::{jit_strict_host_enabled, plan_x86_fallback_blocks, rax_jit_exec_fallback_insn};
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+#[path = "cpu_jit_string.rs"]
+mod jit_string;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+use jit_string::rax_jit_string_op;
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[path = "cpu_jit_cpuid.rs"]
 mod jit_cpuid;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -4000,6 +4018,7 @@ impl X86_64Vcpu {
         gr.xsave_fn = rax_jit_xsave as usize as u64;
         gr.cache_control_fn = rax_jit_cache_control as usize as u64;
         gr.insn_fallback_fn = rax_jit_exec_fallback_insn as usize as u64;
+        gr.string_op_fn = rax_jit_string_op as usize as u64;
         gr.msr_fn = rax_jit_msr as usize as u64;
         gr.pmc_fn = rax_jit_pmc as usize as u64;
         gr.descriptor_store_fn = rax_jit_descriptor_table_store as usize as u64;

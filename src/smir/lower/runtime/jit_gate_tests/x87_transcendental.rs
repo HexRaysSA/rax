@@ -27,7 +27,23 @@ fn every_x87_transcendental_remains_interpreter_only_without_native_x87_state_ma
         assert!(op.dests().is_empty(), "{kind:?}");
         assert!(op.source_vregs().is_empty(), "{kind:?}");
         assert!(!op.is_jit_safe(), "{kind:?}");
-        assert!(!x86_gate(op.clone()), "x86-64 gate admitted {kind:?}");
+        assert!(
+            !x86_gate(op.clone()),
+            "x86-64 non-helper gate admitted {kind:?}"
+        );
+        let mut b = FunctionBuilder::new(FunctionId(0), 0x1000);
+        b.push_op(0x1000, op.clone());
+        b.set_terminator(Terminator::Return { values: vec![] });
+        let func = b.finish();
+        let excluded = std::collections::HashMap::new();
+        assert!(
+            is_native_clobber_safe_excluding(&func, &excluded, true),
+            "x86-64 helper-backed gate rejected {kind:?}"
+        );
+        assert!(
+            uses_x86_x87_environment_state_excluding(&func, &excluded),
+            "x86-64 x87 state marshalling missed {kind:?}"
+        );
         assert!(
             !aarch64_gate(vec![op], false),
             "AArch64 gate admitted {kind:?}"

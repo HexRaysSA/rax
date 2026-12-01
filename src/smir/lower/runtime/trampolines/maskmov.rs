@@ -312,6 +312,7 @@ pub(crate) fn x86_jit_op_uses_mem_helper(op: &OpKind) -> bool {
             | OpKind::X86XRstor { .. }
             | OpKind::X86X87Control { addr: Some(_), .. }
             | OpKind::X86X87Data { addr: Some(_), .. }
+            | OpKind::X86String { .. }
             | OpKind::X86DescriptorTableStore(..)
             | OpKind::X86DescriptorTableLoad(..)
             | OpKind::X86Invpcid(..)

@@ -3223,6 +3223,10 @@ impl X86_64Lowerer {
                 width,
                 address_width,
             } => {
+                if self.mem_helpers && self.jit_fault_deopt_guards {
+                    self.emit_x86_string_helper(op)?;
+                    return Ok(());
+                }
                 let require = |actual: PhysReg, expected: PhysReg, role: &str| {
                     if actual == expected {
                         Ok(())

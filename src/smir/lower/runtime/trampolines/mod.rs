@@ -127,6 +127,8 @@ mod misc;
 pub use misc::*;
 mod movbe;
 pub use movbe::*;
+mod movdir64b;
+pub(crate) use movdir64b::*;
 mod movrs;
 pub use movrs::*;
 mod mxcsr;

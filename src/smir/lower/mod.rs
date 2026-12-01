@@ -297,6 +297,9 @@ pub const X86_GUEST_CACHE_CONTROL_FN_OFFSET: i32 = X86_GUEST_XSAVE_FN_OFFSET + 8
 /// Append-only single-instruction direct-interpreter fallback callback for
 /// host-missing ISA extensions and unlowered operations.
 pub const X86_GUEST_INSN_FALLBACK_FN_OFFSET: i32 = X86_GUEST_CACHE_CONTROL_FN_OFFSET + 8;
+/// Append-only fault-precise `X86String` (`MOVS`/`STOS`/`LODS`/`SCAS`/`CMPS`)
+/// helper callback.
+pub const X86_GUEST_STRING_OP_FN_OFFSET: i32 = X86_GUEST_INSN_FALLBACK_FN_OFFSET + 8;
 /// Internal `vec_load_fn` destination namespace for
 /// [`runtime::GuestRegs::vector_scratch`]. Architectural ZMM indices remain
 /// exactly 0..=31. For `vec_store_fn`, this tag names an unmasked scratch

@@ -3,16 +3,16 @@
 //! `XRSTOR*`, and non-inline x87 control/data operations.
 
 use crate::smir::ir::ops::{
-    OpKind, SmirOp, X86CacheControlKind, X86X87ArithmeticDestination, X86X87ArithmeticSource,
-    X86X87CompareSource, X86X87Constant, X86X87ControlKind, X86X87DataKind, X86X87EnvWidth,
-    X86X87FloatWidth, X86X87IntWidth, X86XSaveKind,
+    OpKind, SmirOp, X86CacheControlKind, X86RepMode, X86StringKind, X86X87ArithmeticDestination,
+    X86X87ArithmeticSource, X86X87CompareSource, X86X87Constant, X86X87ControlKind, X86X87DataKind,
+    X86X87EnvWidth, X86X87FloatWidth, X86X87IntWidth, X86X87TranscendentalKind, X86XSaveKind,
 };
-use crate::smir::ir::types::{Address, ArchReg, Condition, OpWidth, VReg, X86Reg};
+use crate::smir::ir::types::{Address, ArchReg, Condition, MemWidth, OpWidth, VReg, X86Reg};
 use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::{
     LowerError, X86_GUEST_CACHE_CONTROL_FN_OFFSET, X86_GUEST_CMPXCHG8B16B_FN_OFFSET,
-    X86_GUEST_RFLAGS_OFFSET, X86_GUEST_X87_OP_FN_OFFSET, X86_GUEST_XSAVE_FN_OFFSET,
-    X86_STATE_PTR_AT_RBP,
+    X86_GUEST_RFLAGS_OFFSET, X86_GUEST_STRING_OP_FN_OFFSET, X86_GUEST_X87_OP_FN_OFFSET,
+    X86_GUEST_XSAVE_FN_OFFSET, X86_STATE_PTR_AT_RBP,
 };
 
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
@@ -255,6 +255,16 @@ pub(crate) fn encode_x87_data_tag(kind: X86X87DataKind, has_addr: bool) -> Optio
             25 | (w << 8) | (u64::from(pop) << 24)
         }
         X86X87DataKind::StoreBcd => 26,
+        X86X87DataKind::Transcendental(t) => match t {
+            X86X87TranscendentalKind::Exp2MinusOne => 0x20,
+            X86X87TranscendentalKind::YLog2X => 0x21,
+            X86X87TranscendentalKind::Tangent => 0x22,
+            X86X87TranscendentalKind::Arctangent => 0x23,
+            X86X87TranscendentalKind::YLog2Xp1 => 0x24,
+            X86X87TranscendentalKind::SineCosine => 0x25,
+            X86X87TranscendentalKind::Sine => 0x26,
+            X86X87TranscendentalKind::Cosine => 0x27,
+        },
         _ => return None,
     };
     tag |= payload;
@@ -349,6 +359,14 @@ pub(crate) fn decode_x87_op_tag(tag: u64) -> Option<X87HelperOp> {
             pop: (flags & 1) != 0,
         },
         26 => X86X87DataKind::StoreBcd,
+        0x20 => X86X87DataKind::Transcendental(X86X87TranscendentalKind::Exp2MinusOne),
+        0x21 => X86X87DataKind::Transcendental(X86X87TranscendentalKind::YLog2X),
+        0x22 => X86X87DataKind::Transcendental(X86X87TranscendentalKind::Tangent),
+        0x23 => X86X87DataKind::Transcendental(X86X87TranscendentalKind::Arctangent),
+        0x24 => X86X87DataKind::Transcendental(X86X87TranscendentalKind::YLog2Xp1),
+        0x25 => X86X87DataKind::Transcendental(X86X87TranscendentalKind::SineCosine),
+        0x26 => X86X87DataKind::Transcendental(X86X87TranscendentalKind::Sine),
+        0x27 => X86X87DataKind::Transcendental(X86X87TranscendentalKind::Cosine),
         _ => return None,
     };
     Some(X87HelperOp::Data { kind, has_addr })
@@ -430,8 +448,8 @@ pub(crate) fn x86_xsave_family_shape_valid(op: &SmirOp) -> bool {
 }
 
 /// Whether `op` is a valid helper-backed x87 operation (non-inline `X86X87Control`
-/// with a state-backed memory operand, or non-inline non-transcendental `X86X87Data`
-/// with matching address presence and `st < 8`).
+/// with a state-backed memory operand, or non-inline `X86X87Data` including
+/// transcendentals, with matching address presence and `st < 8`).
 pub(crate) fn x86_x87_helper_shape_valid(op: &SmirOp) -> bool {
     if op.x86_hint.is_some() {
         return false;
@@ -839,4 +857,200 @@ impl X86_64Lowerer {
         self.patch_rel32_to_current(done)?;
         Ok(())
     }
+
+    /// Lower `OpKind::X86String` (`MOVS`/`STOS`/`LODS`/`SCAS`/`CMPS` + `REP*`)
+    /// through `GuestRegs.string_op_fn(state, tag)`.
+    pub(crate) fn emit_x86_string_helper(&mut self, op: &SmirOp) -> Result<(), LowerError> {
+        if !self.jit_fault_deopt_guards {
+            return Err(LowerError::UnsupportedOp {
+                op: "X86String helper requires JIT fault-deoptimization guards".to_string(),
+            });
+        }
+        let Some(tag) = x86_string_helper_tag(op) else {
+            return Err(LowerError::InvalidOperand {
+                op: "X86String".to_string(),
+                operand: "requires unhinted architectural RAX/RCX/RSI/RDI operands".to_string(),
+            });
+        };
+
+        self.code.emit_u8(0x50); // push guest RAX
+        self.emit_load_state_ptr_rax();
+        self.code.emit_u8(0x9C); // pushfq
+        self.emit_spill_legacy_gprs_to_state_from_rax(8);
+        // Publish live guest RFLAGS (DF + status flags) for string direction & preservation.
+        {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rsp, 0, OpWidth::W64);
+            emitter.emit_mov_mr(
+                PhysReg::Rax,
+                X86_GUEST_RFLAGS_OFFSET,
+                PhysReg::Rdx,
+                OpWidth::W64,
+            );
+        }
+        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
+        // SysV args: RDI = state, RSI = tag.
+        {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rr(PhysReg::Rdi, PhysReg::Rax, OpWidth::W64);
+            emitter.emit_mov_ri(PhysReg::Rsi, tag as i64, OpWidth::W32);
+        }
+        self.emit_checked_host_c_helper_call(X86_GUEST_STRING_OP_FN_OFFSET as u32)?;
+
+        self.code.emit_bytes(&[0x48, 0x8B, 0x4D]);
+        self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8); // mov rcx, [rbp+state_ptr]
+        self.code.emit_bytes(&[0x48, 0x85, 0xC0]); // test rax, rax
+        let fault = self.emit_jcc_placeholder(X86Cond::E);
+
+        // Success: reload updated RFLAGS (SCAS/CMPS) + RAX/RCX/RSI/RDI + vector/MMX state.
+        {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rm(
+                PhysReg::Rdx,
+                PhysReg::Rcx,
+                X86_GUEST_RFLAGS_OFFSET,
+                OpWidth::W64,
+            );
+            emitter.emit_mov_mr(PhysReg::Rsp, 0, PhysReg::Rdx, OpWidth::W64);
+        }
+        self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
+        self.emit_reload_all(PhysReg::Rcx);
+        self.code.emit_u8(0x9D); // popfq
+        self.emit_flag_preserving_stack_pop8();
+        self.code.emit_u8(0xE9);
+        let done = self.code.position();
+        self.code.emit_u32(0);
+
+        // Fault / partial-progress / code-page deopt: reload committed progress
+        // (RAX/RCX/RSI/RDI) and original flags, then exit at `op.guest_pc`.
+        self.patch_rel32_to_current(fault)?;
+        self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
+        self.emit_reload_all(PhysReg::Rcx);
+        self.code.emit_u8(0x9D); // popfq (original flags preserved on fault)
+        self.emit_flag_preserving_stack_pop8();
+        self.emit_native_exit(op.guest_pc);
+
+        self.patch_rel32_to_current(done)?;
+        Ok(())
+    }
+}
+
+/// Encode `OpKind::X86String` metadata into the packed `tag` passed to
+/// `GuestRegs.string_op_fn(state, tag)`.
+pub(crate) fn encode_x86_string_tag(
+    kind: X86StringKind,
+    rep: X86RepMode,
+    width: MemWidth,
+    address_width: OpWidth,
+    src_segment: Option<VReg>,
+) -> Option<u64> {
+    let kind_bits: u64 = match kind {
+        X86StringKind::Movs => 0,
+        X86StringKind::Stos => 1,
+        X86StringKind::Lods => 2,
+        X86StringKind::Scas => 3,
+        X86StringKind::Cmps => 4,
+    };
+    let rep_bits: u64 = match rep {
+        X86RepMode::None => 0,
+        X86RepMode::Rep => 1,
+        X86RepMode::Repe => 2,
+        X86RepMode::Repne => 3,
+    };
+    let width_bits: u64 = match width {
+        MemWidth::B1 => 0,
+        MemWidth::B2 => 1,
+        MemWidth::B4 => 2,
+        MemWidth::B8 => 3,
+        _ => return None,
+    };
+    let addr_bit: u64 = match address_width {
+        OpWidth::W64 => 0,
+        OpWidth::W32 => 1,
+        _ => return None,
+    };
+    let seg_bits: u64 = match src_segment {
+        None => 0,
+        Some(VReg::Arch(ArchReg::X86(X86Reg::FsBase))) => 1,
+        Some(VReg::Arch(ArchReg::X86(X86Reg::GsBase))) => 2,
+        Some(_) => return None,
+    };
+    Some(kind_bits | (rep_bits << 3) | (width_bits << 5) | (addr_bit << 7) | (seg_bits << 8))
+}
+
+/// Decode the packed `tag` passed to `GuestRegs.string_op_fn(state, tag)`.
+pub(crate) fn decode_x86_string_tag(
+    tag: u64,
+) -> Option<(X86StringKind, X86RepMode, MemWidth, OpWidth, Option<u8>)> {
+    if tag & !0x3FF != 0 {
+        return None;
+    }
+    let kind = match tag & 0x7 {
+        0 => X86StringKind::Movs,
+        1 => X86StringKind::Stos,
+        2 => X86StringKind::Lods,
+        3 => X86StringKind::Scas,
+        4 => X86StringKind::Cmps,
+        _ => return None,
+    };
+    let rep = match (tag >> 3) & 0x3 {
+        0 => X86RepMode::None,
+        1 => X86RepMode::Rep,
+        2 => X86RepMode::Repe,
+        3 => X86RepMode::Repne,
+        _ => return None,
+    };
+    let width = match (tag >> 5) & 0x3 {
+        0 => MemWidth::B1,
+        1 => MemWidth::B2,
+        2 => MemWidth::B4,
+        3 => MemWidth::B8,
+        _ => return None,
+    };
+    let address_width = if (tag >> 7) & 1 == 0 {
+        OpWidth::W64
+    } else {
+        OpWidth::W32
+    };
+    let src_seg = match (tag >> 8) & 0x3 {
+        0 => None,
+        1 => Some(0u8),
+        2 => Some(1u8),
+        _ => return None,
+    };
+    Some((kind, rep, width, address_width, src_seg))
+}
+
+fn x86_string_helper_tag(op: &SmirOp) -> Option<u64> {
+    if op.x86_hint.is_some() {
+        return None;
+    }
+    let OpKind::X86String {
+        kind,
+        rep,
+        accumulator,
+        src_index,
+        dst_index,
+        count,
+        src_segment,
+        width,
+        address_width,
+    } = &op.kind
+    else {
+        return None;
+    };
+    let is_reg =
+        |v: &VReg, expected: X86Reg| matches!(v, VReg::Arch(ArchReg::X86(r)) if *r == expected);
+    if !is_reg(accumulator, X86Reg::Rax)
+        || !is_reg(src_index, X86Reg::Rsi)
+        || !is_reg(dst_index, X86Reg::Rdi)
+        || !is_reg(count, X86Reg::Rcx)
+    {
+        return None;
+    }
+    encode_x86_string_tag(*kind, *rep, *width, *address_width, *src_segment)
+}
+
+pub(crate) fn x86_string_helper_shape_valid(op: &SmirOp) -> bool {
+    x86_string_helper_tag(op).is_some()
 }

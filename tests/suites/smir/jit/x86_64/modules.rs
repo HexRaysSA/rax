@@ -84,6 +84,8 @@ mod rdpid;
 mod smc;
 #[path = "sse4a_bitfield.rs"]
 mod sse4a_bitfield;
+#[path = "string_x87_movdir64b.rs"]
+mod string_x87_movdir64b;
 #[path = "tbm.rs"]
 mod tbm;
 #[path = "three_dnow_reserved.rs"]

@@ -130,14 +130,27 @@ fn x87_helper_tag_codec_roundtrips_every_supported_control_and_data_variant() {
         );
     }
 
-    // Transcendentals intentionally remain outside the helper-backed JIT codec.
-    assert!(
-        encode_x87_data_tag(
-            X86X87DataKind::Transcendental(X86X87TranscendentalKind::Sine),
-            false
-        )
-        .is_none()
-    );
+    // All 8 x87 transcendentals round-trip through the helper-backed JIT codec.
+    for t in [
+        X86X87TranscendentalKind::Exp2MinusOne,
+        X86X87TranscendentalKind::YLog2X,
+        X86X87TranscendentalKind::Tangent,
+        X86X87TranscendentalKind::Arctangent,
+        X86X87TranscendentalKind::YLog2Xp1,
+        X86X87TranscendentalKind::SineCosine,
+        X86X87TranscendentalKind::Sine,
+        X86X87TranscendentalKind::Cosine,
+    ] {
+        let kind = X86X87DataKind::Transcendental(t);
+        let tag = encode_x87_data_tag(kind, false).expect("transcendental tag");
+        assert_eq!(
+            decode_x87_op_tag(tag),
+            Some(X87HelperOp::Data {
+                kind,
+                has_addr: false,
+            })
+        );
+    }
 }
 
 #[test]

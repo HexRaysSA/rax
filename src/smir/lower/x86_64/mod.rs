@@ -74,6 +74,8 @@ pub use cmpxchg::*;
 mod cmpccxadd;
 #[cfg(feature = "smir-jit")]
 pub use cmpccxadd::*;
+#[cfg(feature = "smir-jit")]
+mod movdir64b;
 mod sti;
 pub use sti::*;
 #[cfg(feature = "smir-jit")]

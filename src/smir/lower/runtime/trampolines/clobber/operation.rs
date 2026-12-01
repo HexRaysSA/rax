@@ -64,6 +64,7 @@ pub(super) fn operation_is_clobber_safe(
             }
             _ => false,
         };
+    let string_op_ok = allow_mem && crate::smir::lower::x86_64::x86_string_helper_shape_valid(op);
     let alignment_ok = matches!(
         &op.kind,
         OpKind::X86CheckAlignment { addr, alignment }
@@ -398,6 +399,7 @@ pub(super) fn operation_is_clobber_safe(
         || cmpxchg8b16b_ok
         || xsave_ok
         || x87_helper_ok
+        || string_op_ok
         || alignment_ok
         || alignment_ac_ok
         || opmask_mem_ok
@@ -559,6 +561,9 @@ pub(super) fn operation_is_clobber_safe(
         return false;
     }
     if !x86_x87_op_shape_valid(op, allow_mem) {
+        return false;
+    }
+    if matches!(op.kind, OpKind::X86String { .. }) && !string_op_ok {
         return false;
     }
     if matches!(op.kind, OpKind::X86XGetBv { .. }) && !x86_xgetbv_shape_valid(&op.kind) {
