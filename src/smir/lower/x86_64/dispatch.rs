@@ -287,6 +287,9 @@ impl X86_64Lowerer {
         if self.lower_mmx_rr(op)? {
             return Ok(());
         }
+        if self.lower_three_dnow(op)? {
+            return Ok(());
+        }
         // AVX10 owns the EVEX-native vector operations that do not have a
         // legacy scalar lowering below. Keep this dispatch in the production
         // path so the dedicated encoder is exercised by normal JIT lowering,

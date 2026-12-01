@@ -54,7 +54,10 @@ pub(crate) fn x86_jit_vsib_function_virtuals_closed(function: &SmirFunction) -> 
             if !function
                 .x86_instruction_bytes
                 .get(&(block.id, op.guest_pc))
-                .is_some_and(|bytes| bytes.evex_vsib_memory_encoding().is_some())
+                .is_some_and(|bytes| {
+                    bytes.evex_vsib_memory_encoding().is_some()
+                        || bytes.vex_vsib_memory_encoding().is_some()
+                })
             {
                 continue;
             }

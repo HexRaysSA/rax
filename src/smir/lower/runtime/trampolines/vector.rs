@@ -2774,6 +2774,14 @@ pub fn is_x86_native_mmx_op(op: &crate::smir::ir::ops::SmirOp) -> bool {
         VecUnaryOp, VecWidth, X86Reg,
     };
 
+    if let OpKind::X86ThreeDNow {
+        dst, src1, src2, ..
+    } = &op.kind
+    {
+        let mm = |reg: &VReg| matches!(reg, VReg::Arch(ArchReg::X86(X86Reg::Mm(0..=7))));
+        return dst == src1 && mm(dst) && mm(src2) && op.x86_hint.is_none();
+    }
+
     if let OpKind::VMov { dst, src, width } = &op.kind {
         let mm = |reg: &VReg| matches!(reg, VReg::Arch(ArchReg::X86(X86Reg::Mm(0..=7))));
         if mm(dst) || mm(src) {

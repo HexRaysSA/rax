@@ -24,6 +24,12 @@ impl X86_64Lowerer {
         self.sse_xmm16_vector_state = on;
     }
 
+    /// Lower `OpKind::X86Opmask` and EVEX VSIB mask/vector state using
+    /// baseline GPR operations on `GuestRegs.k[]`/`GuestRegs.zmm[]`.
+    pub fn set_software_opmask_state(&mut self, on: bool) {
+        self.software_opmask_state = on;
+    }
+
     fn emit_sse2_unaligned_xmm_mem(
         &mut self,
         register: PhysReg,

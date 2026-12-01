@@ -68,8 +68,8 @@ impl X86_64Vcpu {
                     let offset = (indices[i] as i128 * scale as i128) as i64;
                     let addr = effective_addr(self, base_addr, offset);
                     dest[i] = self.read_mem(addr, 4)? as u32;
-                    mask[i] = 0;
                 }
+                mask[i] = 0;
             }
             if index_size > data_size {
                 for i in elem_count..full_count {
@@ -87,8 +87,8 @@ impl X86_64Vcpu {
                     let offset = (indices[i] as i128 * scale as i128) as i64;
                     let addr = effective_addr(self, base_addr, offset);
                     dest[i] = self.read_mem(addr, 8)?;
-                    mask[i] = 0;
                 }
+                mask[i] = 0;
             }
             if index_size > data_size {
                 for i in elem_count..full_count {
@@ -137,7 +137,7 @@ impl X86_64Vcpu {
             None => self.get_segment_base(None),
         };
 
-        let mut base = if base_reg == 5 && mod_bits == 0 {
+        let mut base = if no_base {
             0
         } else {
             self.get_reg(base_reg, base_size) as i64
@@ -145,7 +145,7 @@ impl X86_64Vcpu {
 
         match mod_bits {
             0 => {
-                if base_reg == 5 {
+                if no_base {
                     let disp = ctx.consume_u32()? as i32 as i64;
                     base = base.wrapping_add(disp);
                 }
@@ -229,6 +229,7 @@ impl X86_64Vcpu {
             self.regs.ymm_high[reg][0] = 0;
             self.regs.ymm_high[reg][1] = 0;
         }
+        self.regs.zmm_high[reg] = [0; 4];
     }
 
     fn read_qwords(&self, reg: usize, vex_l: u8) -> [u64; 4] {
@@ -252,6 +253,7 @@ impl X86_64Vcpu {
             self.regs.ymm_high[reg][0] = 0;
             self.regs.ymm_high[reg][1] = 0;
         }
+        self.regs.zmm_high[reg] = [0; 4];
     }
 
     fn read_mask_dwords(&self, reg: usize, vex_l: u8) -> [u32; 8] {

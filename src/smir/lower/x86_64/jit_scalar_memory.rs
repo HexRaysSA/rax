@@ -457,7 +457,9 @@ impl X86_64Lowerer {
         let fault = self.code.position();
         self.code
             .patch_i32(jz_pos, (fault as i64 - (jz_pos as i64 + 4)) as i32);
-        if let Some(lane) = vsib_lane {
+        if let Some(lane) = vsib_lane
+            && !lane.vex_staging
+        {
             // Internal verification metadata, not architectural state. A
             // failed/deferred helper identifies the independently replayable
             // prefix without inferring completion from native K results.

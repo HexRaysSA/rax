@@ -34,6 +34,17 @@ pub(crate) fn x86_instruction_is_legacy_sse_bytes(bytes: &[u8]) -> bool {
     bytes.get(i) == Some(&0x0F)
 }
 
+/// Extended replay mode metadata used by [`super::vector_state_mode`] to choose
+/// between `SseXmm16`, `AvxYmm16`, and `Avx512*` without mutating the legacy
+/// `X86NativeReplayFeatureRequirements` contract for EVEX VSIB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct X86NativeReplayModeInfo {
+    pub(crate) requirements: X86NativeReplayFeatureRequirements,
+    pub(crate) all_spans_support_sse_xmm16: bool,
+    pub(crate) all_spans_support_sse_xmm16_with_sw_evex_vsib: bool,
+    pub(crate) all_spans_support_avx_ymm16_with_sw_evex_vsib: bool,
+}
+
 /// Accumulate the host features required by exact x86 native-replay spans and
 /// helper-backed x86 memory-source sequences in O(N) time and O(P + V)
 /// temporary space per block for N operations, P guest instruction addresses,
@@ -42,7 +53,7 @@ pub(crate) fn x86_native_replay_feature_requirements(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
 ) -> X86NativeReplayFeatureRequirements {
-    x86_native_replay_feature_requirements_with_sse_eligibility(func, excluded).0
+    x86_native_replay_mode_info(func, excluded).requirements
 }
 
 /// Like [`x86_native_replay_feature_requirements`], and additionally returns
@@ -53,9 +64,20 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
 ) -> (X86NativeReplayFeatureRequirements, bool) {
+    let info = x86_native_replay_mode_info(func, excluded);
+    (info.requirements, info.all_spans_support_sse_xmm16)
+}
+
+/// Accumulate replay requirements plus software-EVEX-VSIB bridge eligibility.
+pub(crate) fn x86_native_replay_mode_info(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+) -> X86NativeReplayModeInfo {
     let mut requirements = X86NativeReplayFeatureRequirements::default();
     let mut all_spans_support_avx_ymm16 = true;
     let mut all_spans_support_sse_xmm16 = true;
+    let mut has_evex_vsib = false;
+    let mut has_non_sse16_other_than_evex_vsib = false;
     for block in func
         .blocks
         .iter()
@@ -66,6 +88,7 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
         {
             if !x86_instruction_is_legacy_sse_bytes(span.instruction.as_slice()) {
                 all_spans_support_sse_xmm16 = false;
+                has_non_sse16_other_than_evex_vsib = true;
             }
         }
         span_features::accumulate_x86_native_replay_span_requirements(
@@ -98,11 +121,28 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
                 requirements.any = true;
                 requirements.needs_avx = true;
                 // Native VSIB uses scalar MMU helpers and full ZMM moves,
-                // never a host gather/scatter. Only AVX512F is required,
-                // including narrow-width and qword guest encodings.
+                // never a host gather/scatter. On AVX-512 hosts it uses the
+                // K16 bridge; on non-AVX-512 hosts `vector_state_mode` routes
+                // it through the software-opmask `SseXmm16`/`AvxYmm16` bridge.
                 requirements.has_k16_opmask_span = true;
-                all_spans_support_avx_ymm16 = false;
+                has_evex_vsib = true;
+                all_spans_support_sse_xmm16 = false;
                 index += sequence.consumed;
+                continue;
+            } else if let Some(sequence) = super::x86_jit_vex_vsib_memory_sequence(
+                block,
+                index,
+                true,
+                &func.x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                // Staged VEX VSIB gathers use scalar MMU helpers and
+                // `GuestRegs.vector_scratch` with zero host AVX/AVX2
+                // instructions, so they are eligible for `SseXmm16` and up.
+                requirements.any = true;
+                index += sequence.consumed;
+                continue;
             } else if let Some(consumed) =
                 super::evex_broadcast_memory_features::accumulate_evex_broadcast_memory_requirements(
                     block,
@@ -1578,9 +1618,15 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
                 continue;
             }
             all_spans_support_sse_xmm16 = false;
+            has_non_sse16_other_than_evex_vsib = true;
         }
     }
-    requirements.all_spans_support_avx_ymm16 = requirements.any && all_spans_support_avx_ymm16;
+    let all_spans_support_avx_ymm16_with_sw_evex_vsib =
+        requirements.any && all_spans_support_avx_ymm16;
+    let all_spans_support_sse_xmm16_with_sw_evex_vsib =
+        all_spans_support_avx_ymm16_with_sw_evex_vsib && !has_non_sse16_other_than_evex_vsib;
+    requirements.all_spans_support_avx_ymm16 =
+        requirements.any && all_spans_support_avx_ymm16 && !has_evex_vsib;
     if requirements.all_spans_support_avx_ymm16 {
         // These replay families address only YMM0-YMM15 and no opmask state.
         // Their dedicated state bridge itself requires AVX even when every
@@ -1588,10 +1634,13 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
         requirements.needs_avx = true;
         requirements.needs_avx512bw = false;
     }
-    (
+    X86NativeReplayModeInfo {
+        all_spans_support_sse_xmm16: requirements.all_spans_support_avx_ymm16
+            && all_spans_support_sse_xmm16,
+        all_spans_support_sse_xmm16_with_sw_evex_vsib,
+        all_spans_support_avx_ymm16_with_sw_evex_vsib,
         requirements,
-        requirements.all_spans_support_avx_ymm16 && all_spans_support_sse_xmm16,
-    )
+    }
 }
 
 #[cfg(test)]

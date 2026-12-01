@@ -98,6 +98,10 @@ impl X86_64Lowerer {
                 operand: format!("invalid architectural operand shape: {opmask:?}"),
             });
         }
+        if self.software_opmask_state {
+            self.lower_opmask_software(op.guest_pc, opmask)?;
+            return Ok(true);
+        }
 
         match opmask {
             X86OpmaskOp::MoveToMask { dst, src, width } => {
@@ -479,7 +483,7 @@ impl X86_64Lowerer {
             .emit_u8((u8::from(w) << 7) | (((!vvvv) & 0x0F) << 3) | (u8::from(l) << 2) | pp);
     }
 
-    fn opmask_index(reg: VReg) -> Option<u8> {
+    pub(super) fn opmask_index(reg: VReg) -> Option<u8> {
         match reg {
             VReg::Arch(ArchReg::X86(X86Reg::K(index @ 0..=7))) => Some(index),
             _ => None,

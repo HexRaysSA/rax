@@ -74,6 +74,25 @@ pub(crate) fn x86_native_vector_mask_independent_excluding(
                     return false;
                 }
                 index = span.end;
+            } else if let Some(sequence) = super::x86_jit_evex_vsib_memory_sequence(
+                block,
+                index,
+                true,
+                &function.x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                // VSIB gathers/scatters do not raise SIMD floating-point exceptions.
+                index += sequence.consumed;
+            } else if let Some(sequence) = super::x86_jit_vex_vsib_memory_sequence(
+                block,
+                index,
+                true,
+                &function.x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                index += sequence.consumed;
             } else if let Some(sequence) = super::x86_jit_legacy_sse_memory_sequence(
                 block,
                 index,
@@ -88,6 +107,11 @@ pub(crate) fn x86_native_vector_mask_independent_excluding(
                 index += sequence.consumed;
             } else {
                 let op = &block.ops[index];
+                if matches!(op.kind, crate::smir::ir::ops::OpKind::X86Opmask(_)) {
+                    // Opmask instructions do not observe or modify MXCSR.
+                    index += 1;
+                    continue;
+                }
                 let touches_vector_register = op
                     .kind
                     .source_vregs()

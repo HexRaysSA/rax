@@ -283,6 +283,10 @@ mod mxcsr;
 pub use mxcsr::*;
 mod opmask;
 pub use opmask::*;
+mod opmask_software;
+mod three_dnow;
+#[cfg(feature = "smir-jit")]
+pub(crate) use three_dnow::x86_jit_three_dnow_memory_sequence_len;
 mod waitpkg;
 pub use waitpkg::*;
 mod msr;
@@ -501,6 +505,8 @@ mod vex_variable_blend_memory_source;
 mod vex_variable_permute_memory_source;
 #[cfg(feature = "smir-jit")]
 mod vex_vpermil2_memory_source;
+#[cfg(feature = "smir-jit")]
+mod vex_vsib_memory;
 #[cfg(feature = "smir-jit")]
 mod vpclmulqdq_memory_source;
 #[cfg(feature = "smir-jit")]
@@ -1669,6 +1675,12 @@ pub struct X86_64Lowerer {
     /// only for admitted AVX512ER regions whose masks contain at most 16
     /// observable bits; partial stores preserve upper architectural K bits.
     narrow_vector_opmask_helpers: bool,
+
+    /// Lower `OpKind::X86Opmask` and EVEX VSIB mask/vector operations via
+    /// baseline GPR instructions on `GuestRegs.k[]`/`GuestRegs.zmm[]` instead
+    /// of emitting AVX-512 `K*`/`VMOVDQU64` instructions. Enabled on non-AVX-512
+    /// hosts under the `SseXmm16` and `AvxYmm16` vector-state bridges.
+    software_opmask_state: bool,
 
     /// When set, a `Terminator::Call` lowers to a runtime call-out (the
     /// `GuestRegs.call_fn` helper) that runs the callee in the interpreter and

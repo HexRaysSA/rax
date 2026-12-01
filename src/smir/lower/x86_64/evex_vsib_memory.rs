@@ -10,7 +10,8 @@ use crate::smir::ir::{SmirBlock, X86EvexVsibMemoryEncoding};
 use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::{
     LowerError, X86_GUEST_CS_L_OFFSET, X86_GUEST_FS_BASE_OFFSET, X86_GUEST_GS_BASE_OFFSET,
-    X86_GUEST_K_OFFSET, X86_GUEST_VSIB_INSTRUCTION_ORDINAL_OFFSET, X86_GUEST_ZMM_OFFSET,
+    X86_GUEST_K_OFFSET, X86_GUEST_VECTOR_SCRATCH_OFFSET, X86_GUEST_VSIB_INSTRUCTION_ORDINAL_OFFSET,
+    X86_GUEST_ZMM_OFFSET,
 };
 
 /// One architecturally selected VSIB lane. This descriptor is generated only
@@ -19,6 +20,10 @@ use crate::smir::lower::{
 pub(super) struct X86JitVsibLane {
     pub encoding: X86EvexVsibMemoryEncoding,
     pub lane: u8,
+    /// When set, lane loads commit into `GuestRegs.vector_scratch` instead of
+    /// directly into `GuestRegs.zmm[data_register]` and do not touch
+    /// `GuestRegs.k[]` (used by staged VEX AVX2 gathers).
+    pub vex_staging: bool,
 }
 
 impl X86JitVsibLane {
@@ -72,10 +77,45 @@ impl X86JitVsibLane {
 }
 
 impl X86_64Lowerer {
+    /// Sync one architectural vector register between its live host carrier
+    /// (`XMM0..15`, `YMM0..15`, or `ZMM0..31`) and `GuestRegs.zmm[reg]`
+    /// according to the active vector-state bridge.
+    pub(super) fn emit_jit_vsib_sync_vec_reg(&mut self, reg: u8, store: bool) {
+        if !self.native_vector_state_active {
+            return;
+        }
+        let offset = X86_GUEST_ZMM_OFFSET + i32::from(reg) * 64;
+        if self.sse_xmm16_vector_state {
+            if reg < 16 {
+                if store {
+                    self.emit_unaligned_vector_store(PhysReg::Xmm(reg), VecWidth::V128, offset);
+                } else {
+                    self.emit_unaligned_vector_load(PhysReg::Xmm(reg), VecWidth::V128, offset);
+                }
+            }
+        } else if self.avx_ymm16_vector_state {
+            if reg < 16 {
+                if store {
+                    self.emit_unaligned_vector_store(PhysReg::Ymm(reg), VecWidth::V256, offset);
+                } else {
+                    self.emit_unaligned_vector_load(PhysReg::Ymm(reg), VecWidth::V256, offset);
+                }
+            }
+        } else if store {
+            self.emit_unaligned_vector_store(PhysReg::Zmm(reg), VecWidth::V512, offset);
+        } else {
+            self.emit_unaligned_vector_load(PhysReg::Zmm(reg), VecWidth::V512, offset);
+        }
+    }
+
     /// The graph and byte classifier describe 64-bit code. Compatibility-mode
     /// vector-register extensions and address-size defaults differ, so exit
     /// at this instruction before even a zero-mask completion changes state.
-    fn emit_jit_vsib_long_mode_guard(&mut self, guest_pc: u64) -> Result<(), LowerError> {
+    pub(super) fn emit_jit_vsib_long_mode_guard(
+        &mut self,
+        guest_pc: u64,
+        increment_ordinal: bool,
+    ) -> Result<(), LowerError> {
         self.code.emit_u8(0x9C); // pushfq
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
@@ -87,12 +127,14 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x9D);
         self.emit_native_exit(guest_pc);
         self.patch_rel32_to_current(enabled)?;
-        // One dynamic VSIB occurrence, including zero-mask completion. This
-        // internal ordinal distinguishes repeated visits to the same guest PC
-        // when a native backedge executes before a later lane fault.
-        self.code.emit_bytes(&[0x48, 0xFF, 0x80]); // inc qword [rax+ordinal]
-        self.code
-            .emit_u32(X86_GUEST_VSIB_INSTRUCTION_ORDINAL_OFFSET as u32);
+        if increment_ordinal {
+            // One dynamic EVEX VSIB occurrence, including zero-mask completion.
+            // This internal ordinal distinguishes repeated visits to the same
+            // guest PC when a native backedge executes before a later lane fault.
+            self.code.emit_bytes(&[0x48, 0xFF, 0x80]); // inc qword [rax+ordinal]
+            self.code
+                .emit_u32(X86_GUEST_VSIB_INSTRUCTION_ORDINAL_OFFSET as u32);
+        }
         self.code.emit_u8(0x58);
         self.code.emit_u8(0x9D);
         Ok(())
@@ -179,6 +221,17 @@ impl X86_64Lowerer {
     /// carriers, so every subsequent helper fault exposes completed lanes.
     pub(super) fn emit_jit_vsib_lane_commit(&mut self, lane: X86JitVsibLane) {
         let mut emitter = X86Emitter::new(&mut self.code);
+        if lane.vex_staging {
+            let scratch_offset = X86_GUEST_VECTOR_SCRATCH_OFFSET
+                + i32::from(lane.lane) * lane.encoding.data_elem.bytes() as i32;
+            emitter.emit_mov_mr(
+                PhysReg::Rcx,
+                scratch_offset,
+                PhysReg::Rax,
+                lane.data_width(),
+            );
+            return;
+        }
         if !lane.encoding.scatter {
             emitter.emit_mov_mr(
                 PhysReg::Rcx,
@@ -200,9 +253,19 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         self.code.emit_u8(0x9C); // pushfq
         self.code.emit_u8(0x50); // push guest RAX
-        // At most 16 lanes exist. KMOVW requires AVX512F, not AVX512BW.
-        self.emit_opmask_mask_to_rax16(lane.encoding.writemask);
-        {
+        if self.software_opmask_state {
+            self.emit_load_state_ptr_rax();
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rm(
+                PhysReg::Rax,
+                PhysReg::Rax,
+                X86_GUEST_K_OFFSET + i32::from(lane.encoding.writemask) * 8,
+                OpWidth::W64,
+            );
+            emitter.emit_test_ri(PhysReg::Rax, 1i64 << lane.lane, OpWidth::W32);
+        } else {
+            // At most 16 lanes exist. KMOVW requires AVX512F, not AVX512BW.
+            self.emit_opmask_mask_to_rax16(lane.encoding.writemask);
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_test_ri(PhysReg::Rax, 1i64 << lane.lane, OpWidth::W32);
         }
@@ -246,10 +309,17 @@ impl X86_64Lowerer {
         self.emit_load_state_ptr_rax();
         if !encoding.scatter {
             let offset = X86_GUEST_ZMM_OFFSET + i32::from(encoding.data_register) * 64;
-            let register = PhysReg::Zmm(encoding.data_register);
             // A zero-mask instruction may follow a native vector producer;
             // publish its current carrier before retaining inactive low lanes.
-            self.emit_unaligned_vector_store(register, VecWidth::V512, offset);
+            if self.software_opmask_state {
+                self.emit_jit_vsib_sync_vec_reg(encoding.data_register, true);
+            } else {
+                self.emit_unaligned_vector_store(
+                    PhysReg::Zmm(encoding.data_register),
+                    VecWidth::V512,
+                    offset,
+                );
+            }
             {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 let used = i32::from(encoding.lanes) * encoding.data_elem.bytes() as i32;
@@ -263,7 +333,15 @@ impl X86_64Lowerer {
                     );
                 }
             }
-            self.emit_unaligned_vector_load(register, VecWidth::V512, offset);
+            if self.software_opmask_state {
+                self.emit_jit_vsib_sync_vec_reg(encoding.data_register, false);
+            } else {
+                self.emit_unaligned_vector_load(
+                    PhysReg::Zmm(encoding.data_register),
+                    VecWidth::V512,
+                    offset,
+                );
+            }
         }
         {
             let mut emitter = X86Emitter::new(&mut self.code);
@@ -274,10 +352,14 @@ impl X86_64Lowerer {
                 0,
                 OpWidth::W64,
             );
-            emitter.emit_mov_ri(PhysReg::Rax, 0, OpWidth::W32);
+            if !self.software_opmask_state {
+                emitter.emit_mov_ri(PhysReg::Rax, 0, OpWidth::W32);
+            }
         }
-        self.code
-            .emit_bytes(&[0xC5, 0xF8, 0x92, 0xC0 | (encoding.writemask << 3)]); // KMOVW k,eax
+        if !self.software_opmask_state {
+            self.code
+                .emit_bytes(&[0xC5, 0xF8, 0x92, 0xC0 | (encoding.writemask << 3)]); // KMOVW k,eax
+        }
         self.code.emit_u8(0x58);
     }
 
@@ -303,22 +385,25 @@ impl X86_64Lowerer {
         ) else {
             return Ok(None);
         };
-        if self.avx_ymm16_vector_state
+        if (!self.software_opmask_state && self.avx_ymm16_vector_state)
             || !self.native_vector_state_active
             || !self.preserve_vector_mem_helpers
         {
             return Err(LowerError::InvalidOperand {
                 op: "EVEX VSIB memory".to_string(),
-                operand: "full AVX512F vector/mask helper state bridge is required".to_string(),
+                operand:
+                    "full AVX512F or software-opmask vector/mask helper state bridge is required"
+                        .to_string(),
             });
         }
-        self.emit_jit_vsib_long_mode_guard(block.ops[index].guest_pc)?;
+        self.emit_jit_vsib_long_mode_guard(block.ops[index].guest_pc, true)?;
         for lane in 0..sequence.encoding.lanes {
             self.emit_guarded_jit_vsib_lane(
                 block.ops[index].guest_pc,
                 X86JitVsibLane {
                     encoding: sequence.encoding,
                     lane,
+                    vex_staging: false,
                 },
             )?;
         }

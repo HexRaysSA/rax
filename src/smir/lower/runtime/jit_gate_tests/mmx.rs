@@ -105,9 +105,27 @@ fn x86_mmx_region_discriminator_tracks_precise_enter_state_and_exits() {
         &three_d_now,
         &std::collections::HashMap::new()
     ));
-    assert!(!is_native_clobber_safe(&three_d_now));
-    assert!(!x86_native_mmx_pairs_valid_excluding(
+    assert!(is_native_clobber_safe(&three_d_now));
+    assert!(x86_native_mmx_pairs_valid_excluding(
         &three_d_now,
+        &std::collections::HashMap::new()
+    ));
+
+    // Bare 3DNow! without its paired EnterMmx state marker must still be rejected.
+    let mut bare_three_d_now = FunctionBuilder::new(FunctionId(4), 0x4100);
+    bare_three_d_now.push_op(
+        0x4100,
+        OpKind::X86ThreeDNow {
+            dst: mm(0),
+            src1: mm(0),
+            src2: mm(1),
+            kind: X86ThreeDNowKind::PfAdd,
+        },
+    );
+    bare_three_d_now.set_terminator(Terminator::Return { values: vec![] });
+    let bare_three_d_now = bare_three_d_now.finish();
+    assert!(!x86_native_mmx_pairs_valid_excluding(
+        &bare_three_d_now,
         &std::collections::HashMap::new()
     ));
 }

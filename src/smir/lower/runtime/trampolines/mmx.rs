@@ -915,6 +915,18 @@ pub fn x86_native_mmx_pairs_valid_excluding(
                     index += consumed;
                     continue;
                 }
+                if let Some(consumed) =
+                    crate::smir::lower::x86_64::x86_jit_three_dnow_memory_sequence_len(
+                        block,
+                        index,
+                        true,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )
+                {
+                    index += consumed;
+                    continue;
+                }
                 let first = &block.ops[index];
                 let first_is_native_mmx = super::is_x86_native_mmx_op(first);
                 let first_is_mmx_memory = super::x86_jit_mmx_mem_shape_valid(first);

@@ -451,6 +451,15 @@ impl X86_64Vcpu {
                     if !is_native_clobber_safe_excluding(candidate, eff, allow_mem) {
                         return Err("clobber-gate");
                     }
+                    let guest_3dnow_disabled = candidate
+                        .blocks
+                        .iter()
+                        .filter(|b| !eff.contains_key(&b.id))
+                        .flat_map(|b| &b.ops)
+                        .any(|op| matches!(op.kind, OpKind::X86ThreeDNow { .. }));
+                    if guest_3dnow_disabled {
+                        return Err("guest-3dnow-disabled");
+                    }
                     let guest_avx10_disabled = candidate
                         .blocks
                         .iter()
@@ -566,6 +575,9 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             let avx_ymm16_vector_state = vector_mode == X86VectorStateMode::AvxYmm16;
             #[cfg(target_arch = "x86_64")]
+            let software_opmask_state =
+                uses_vector && (sse_xmm16_vector_state || avx_ymm16_vector_state);
+            #[cfg(target_arch = "x86_64")]
             let narrow_vector_opmasks = vector_mode == X86VectorStateMode::Avx512K16;
             #[cfg(target_arch = "x86_64")]
             let uses_xmm_state = uses_x86_xmm_state_excluding(&func, &effective_exits);
@@ -633,6 +645,8 @@ impl X86_64Vcpu {
             lowerer.set_sse_xmm16_vector_state(sse_xmm16_vector_state);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_avx_ymm16_vector_state(avx_ymm16_vector_state);
+            #[cfg(target_arch = "x86_64")]
+            lowerer.set_software_opmask_state(software_opmask_state);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_native_vector_state_active(uses_vector);
             #[cfg(target_arch = "x86_64")]

@@ -169,6 +169,7 @@ mod vex_variable_blend;
 mod vex_variable_permute;
 mod vex_variable_shift;
 mod vex_vpermil2;
+mod vex_vsib_memory;
 mod vex_widening_dword_multiply;
 mod vex_zero;
 mod vp2intersect;
@@ -367,6 +368,7 @@ pub(crate) use vex_sm3_sm4::{X86VexSm3Sm4MemoryEncoding, X86VexSm3Sm4MemoryKind}
 pub(crate) use vex_variable_blend::X86VexVariableBlendMemoryEncoding;
 pub(crate) use vex_variable_permute::X86VexVariablePermuteMemoryEncoding;
 pub(crate) use vex_vpermil2::X86VexVpermil2MemoryEncoding;
+pub(crate) use vex_vsib_memory::X86VexVsibMemoryEncoding;
 pub(crate) use vp2intersect::{X86EvexVp2IntersectMemoryEncoding, X86EvexVp2IntersectMemoryReplay};
 
 impl X86InstructionBytes {

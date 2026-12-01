@@ -20,8 +20,6 @@ mod apx_reserved;
 mod avx10_2_pipeline;
 #[path = "bailout_p0_fixes.rs"]
 mod bailout_p0_fixes;
-#[path = "legacy_sse_mem_unified.rs"]
-mod legacy_sse_mem_unified;
 #[path = "cmpccxadd.rs"]
 mod cmpccxadd;
 #[path = "cmpxchg_register.rs"]
@@ -74,6 +72,8 @@ mod legacy_scalar_extract;
 mod legacy_scalar_fp_convert;
 #[path = "legacy_scalar_insert.rs"]
 mod legacy_scalar_insert;
+#[path = "legacy_sse_mem_unified.rs"]
+mod legacy_sse_mem_unified;
 #[path = "legacy_sse_mem_vectors.rs"]
 mod legacy_sse_mem_vectors;
 #[path = "legacy_widening_dword_multiply.rs"]
@@ -84,6 +84,8 @@ mod mmx_xmm_transfer;
 mod mode32_and_parity;
 #[path = "multiply_register.rs"]
 mod multiply_register;
+#[path = "non_avx512_opmask_vsib_3dnow.rs"]
+mod non_avx512_opmask_vsib_3dnow;
 #[path = "ordinary_stack.rs"]
 mod ordinary_stack;
 #[path = "random_state.rs"]

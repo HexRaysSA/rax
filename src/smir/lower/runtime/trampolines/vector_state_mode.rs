@@ -15,15 +15,16 @@
 //!   `Avx512K16` or `Avx512K64`.
 
 use super::{
-    x86_aes_feature_requirements, x86_jit_legacy_sse_memory_sequence,
-    x86_jit_movdir64b_sequence_len, x86_jit_vector_mem_shape_valid,
-    x86_jit_vex_masked_memory_sequence, x86_mov_mask_feature_requirements,
-    x86_native_replay_feature_requirements_with_sse_eligibility,
-    x86_native_vector_features_supported_excluding, x86_native_vector_smir_op,
-    x86_native_vector_uses_k16_opmasks_excluding, x86_packed_shift_feature_requirements,
-    x86_packed_shift_imm_feature_requirements, x86_phminposuw_feature_requirements,
-    x86_sha512_feature_required, x86_sm3_feature_required, x86_sm4_feature_required,
-    x86_vector_byte_shuffle_feature_requirements, x86_vector_integer_abs_feature_requirements,
+    x86_aes_feature_requirements, x86_jit_evex_vsib_memory_sequence,
+    x86_jit_legacy_sse_memory_sequence, x86_jit_movdir64b_sequence_len,
+    x86_jit_vector_mem_shape_valid, x86_jit_vex_masked_memory_sequence,
+    x86_jit_vex_vsib_memory_sequence, x86_mov_mask_feature_requirements,
+    x86_native_replay_mode_info, x86_native_vector_features_supported_excluding,
+    x86_native_vector_smir_op, x86_native_vector_uses_k16_opmasks_excluding,
+    x86_packed_shift_feature_requirements, x86_packed_shift_imm_feature_requirements,
+    x86_phminposuw_feature_requirements, x86_sha512_feature_required, x86_sm3_feature_required,
+    x86_sm4_feature_required, x86_vector_byte_shuffle_feature_requirements,
+    x86_vector_integer_abs_feature_requirements,
     x86_vector_integer_arithmetic_feature_requirements,
     x86_vector_integer_average_feature_requirements,
     x86_vector_integer_compare_feature_requirements,
@@ -109,10 +110,46 @@ fn op_vector_regs_all(op: &SmirOp, pred: fn(VReg) -> bool) -> bool {
         .all(pred)
 }
 
+fn x86_host_supports_avx512_opmask(opmask: &crate::smir::ir::ops::X86OpmaskOp) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512bw")
+            && (!crate::smir::lower::x86_64::x86_opmask_needs_avx512dq(opmask)
+                || std::is_x86_feature_detected!("avx512dq"))
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = opmask;
+        false
+    }
+}
+
+fn x86_host_has_avx512f() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx512f")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
 /// Classify the narrowest host vector bridge that can execute a single directly
 /// lowered SMIR vector operation (assuming it passed `x86_native_vector_smir_op`
 /// or `x86_jit_vector_mem_shape_valid`).
 pub(crate) fn x86_direct_vector_op_state_mode(op: &SmirOp) -> X86VectorStateMode {
+    if let OpKind::X86Opmask(opmask) = &op.kind {
+        return if x86_host_supports_avx512_opmask(opmask) {
+            X86VectorStateMode::Avx512K64
+        } else {
+            // Software GPR opmask lowering operates directly on `GuestRegs.k[]`
+            // and requires zero AVX/AVX-512 silicon; `SseXmm16` activates
+            // `uses_vector` so `X86_64Vcpu` marshals `GuestRegs.k[0..8]`.
+            X86VectorStateMode::SseXmm16
+        };
+    }
     if matches!(op.x86_hint, Some(X86OpHint::EvexOp { .. })) {
         return X86VectorStateMode::Avx512K64;
     }
@@ -347,6 +384,28 @@ fn collect_direct_native_vector_ops<'a>(
                 index = span.end;
                 continue;
             }
+            if let Some(sequence) = x86_jit_evex_vsib_memory_sequence(
+                block,
+                index,
+                true,
+                &func.x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                index += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_vsib_memory_sequence(
+                block,
+                index,
+                true,
+                &func.x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                index += sequence.consumed;
+                continue;
+            }
             if let Some(sequence) = x86_jit_vex_masked_memory_sequence(
                 block,
                 index,
@@ -394,18 +453,23 @@ pub fn x86_native_vector_state_mode_excluding(
     func: &SmirFunction,
     excluded: &HashMap<BlockId, u64>,
 ) -> X86VectorStateMode {
-    let (replay, replay_sse_xmm16) =
-        x86_native_replay_feature_requirements_with_sse_eligibility(func, excluded);
+    let info = x86_native_replay_mode_info(func, excluded);
+    let replay = info.requirements;
     let direct_ops = collect_direct_native_vector_ops(func, excluded);
 
     if !replay.any && direct_ops.is_empty() {
         return X86VectorStateMode::Inactive;
     }
 
+    let allow_sw_evex_vsib = !x86_host_has_avx512f();
     let mut mode = if replay.any {
-        if replay_sse_xmm16 {
+        if info.all_spans_support_sse_xmm16
+            || (allow_sw_evex_vsib && info.all_spans_support_sse_xmm16_with_sw_evex_vsib)
+        {
             X86VectorStateMode::SseXmm16
-        } else if replay.all_spans_support_avx_ymm16 {
+        } else if replay.all_spans_support_avx_ymm16
+            || (allow_sw_evex_vsib && info.all_spans_support_avx_ymm16_with_sw_evex_vsib)
+        {
             X86VectorStateMode::AvxYmm16
         } else {
             X86VectorStateMode::Avx512K64
@@ -456,12 +520,11 @@ pub fn x86_native_vector_mode_features_supported_excluding(
             }
             #[cfg(target_arch = "x86_64")]
             {
-                let (mut replay, _) =
-                    x86_native_replay_feature_requirements_with_sse_eligibility(func, excluded);
+                let mut replay = x86_native_replay_mode_info(func, excluded).requirements;
                 if mode == X86VectorStateMode::SseXmm16 {
-                    // Legacy SSE register replay spans mark `needs_avx = true`
-                    // for the historical YMM16-only bridge; clear that bridge
-                    // bit when running under the SSE2 XMM16 bridge.
+                    // Legacy SSE register replay spans and EVEX VSIB spans mark
+                    // `needs_avx = true` for the historical YMM16/AVX-512
+                    // bridges; clear that bridge bit when running under `SseXmm16`.
                     replay.needs_avx = false;
                 }
                 if replay.any && !replay.x86_host_supported() {

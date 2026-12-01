@@ -284,6 +284,16 @@ pub(crate) fn block_is_clobber_safe(
             i += consumed;
             continue;
         }
+        if let Some(consumed) = crate::smir::lower::x86_64::x86_jit_three_dnow_memory_sequence_len(
+            block,
+            i,
+            allow_mem,
+            &virtual_definitions,
+            &virtual_uses,
+        ) {
+            i += consumed;
+            continue;
+        }
         if let Some(sequence) =
             x86_jit_aes_memory_sequence(block, i, allow_mem, &virtual_definitions, &virtual_uses)
         {

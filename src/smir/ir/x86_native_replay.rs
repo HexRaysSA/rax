@@ -185,7 +185,7 @@ pub(crate) use classifiers::{
     X86VexScalarInsertMemoryFields, X86VexScalarInsertMemoryKind,
     X86VexScalarIntegerMemoryEncoding, X86VexScalarIntegerMemoryKind, X86VexSm3Sm4MemoryEncoding,
     X86VexSm3Sm4MemoryKind, X86VexVariableBlendMemoryEncoding, X86VexVariablePermuteMemoryEncoding,
-    X86VexVpermil2MemoryEncoding,
+    X86VexVpermil2MemoryEncoding, X86VexVsibMemoryEncoding,
 };
 pub(crate) use classifiers::{
     X86EvexMovntdqaMemoryEncoding, X86LegacyAesReplay, X86LegacyAlignrReplay, X86LegacyBlendReplay,

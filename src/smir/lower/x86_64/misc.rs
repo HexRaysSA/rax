@@ -60,6 +60,7 @@ impl X86_64Lowerer {
             native_vector_state_active: false,
             preserve_mmx_helpers: false,
             narrow_vector_opmask_helpers: false,
+            software_opmask_state: false,
             call_helpers: false,
             epilogue_stack_patches: Vec::new(),
             block_phis: HashMap::new(),
