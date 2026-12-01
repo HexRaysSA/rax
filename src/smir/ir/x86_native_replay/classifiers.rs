@@ -103,6 +103,7 @@ mod legacy_scalar_fp_convert;
 mod legacy_scalar_insert;
 mod legacy_scalar_xmm_movq;
 mod legacy_sha;
+mod legacy_sse_memory;
 mod legacy_widening_dword_multiply;
 mod non_memory_prefix;
 mod packed_extend;

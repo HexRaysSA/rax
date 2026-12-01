@@ -53,6 +53,20 @@ pub(crate) fn x86_native_vector_mask_independent_excluding(
     {
         let spans =
             crate::smir::ir::x86_native_replay_spans(block, &function.x86_instruction_bytes);
+        let mut virtual_definitions = HashMap::new();
+        let mut virtual_uses = HashMap::new();
+        for op in &block.ops {
+            for reg in op.kind.dests() {
+                if matches!(reg, VReg::Virtual(_)) {
+                    *virtual_definitions.entry(reg).or_insert(0usize) += 1;
+                }
+            }
+            for reg in op.kind.source_vregs() {
+                if matches!(reg, VReg::Virtual(_)) {
+                    *virtual_uses.entry(reg).or_insert(0usize) += 1;
+                }
+            }
+        }
         let mut index = 0;
         while index < block.ops.len() {
             if let Some(span) = spans.get(&index) {
@@ -60,6 +74,18 @@ pub(crate) fn x86_native_vector_mask_independent_excluding(
                     return false;
                 }
                 index = span.end;
+            } else if let Some(sequence) = super::x86_jit_legacy_sse_memory_sequence(
+                block,
+                index,
+                true,
+                &function.x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                if !sequence.encoding.mxcsr_mask_independent {
+                    return false;
+                }
+                index += sequence.consumed;
             } else {
                 let op = &block.ops[index];
                 let touches_vector_register = op

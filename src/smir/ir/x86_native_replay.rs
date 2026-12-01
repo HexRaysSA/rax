@@ -107,6 +107,9 @@ impl X86InstructionBytes {
 
 mod aggregate;
 mod classifiers;
+pub(crate) use classifiers::{
+    X86LegacySseMemoryEncoding, X86LegacySseMemoryFeatures, X86LegacySseMemorySpecial,
+};
 mod family_spans;
 mod grouping;
 

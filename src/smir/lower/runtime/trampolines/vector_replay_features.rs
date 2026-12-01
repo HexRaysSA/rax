@@ -1140,6 +1140,26 @@ pub(crate) fn x86_native_replay_feature_requirements_with_sse_eligibility(
                 requirements.needs_pclmulqdq |= sequence.encoding.needs_pclmulqdq;
                 requirements.needs_vpclmulqdq |= sequence.encoding.needs_vpclmulqdq;
                 all_spans_support_avx_ymm16 &= sequence.encoding.supports_avx_ymm16;
+            } else if let Some(sequence) = super::x86_jit_legacy_sse_memory_sequence(
+                block,
+                index,
+                true,
+                &func.x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                let f = sequence.encoding.features;
+                requirements.any = true;
+                requirements.needs_sse3 |= f.needs_sse3;
+                requirements.needs_ssse3 |= f.needs_ssse3;
+                requirements.needs_sse41 |= f.needs_sse41;
+                requirements.needs_sse42 |= f.needs_sse42;
+                requirements.needs_aes |= f.needs_aes;
+                requirements.needs_gfni |= f.needs_gfni;
+                index += sequence.consumed;
+                // Strictly legacy SSE `[rsp]` replay: eligible for BOTH `SseXmm16`
+                // and `AvxYmm16` bridges (zero host AVX or AVX-512 needed).
+                continue;
             } else if let Some(sequence) = super::x86_jit_vex_gfni_memory_sequence(
                 block,
                 index,

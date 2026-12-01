@@ -54,6 +54,9 @@ pub(crate) use super::legacy_scalar_xmm_movq::{
     X86LegacyScalarXmmMovqReplay, x86_legacy_scalar_xmm_movq_shape_virtual_requirements,
 };
 pub(crate) use super::legacy_sha::{X86LegacyShaReplay, x86_legacy_sha_shape_virtual_requirements};
+pub(crate) use super::legacy_sse_memory::{
+    X86LegacySseMemoryEncoding, X86LegacySseMemoryFeatures, X86LegacySseMemorySpecial,
+};
 pub(crate) use super::legacy_widening_dword_multiply::{
     X86LegacyWideningDwordMultiplyReplay,
     x86_legacy_widening_dword_multiply_shape_virtual_requirements,

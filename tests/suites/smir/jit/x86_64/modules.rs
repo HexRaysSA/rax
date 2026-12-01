@@ -20,6 +20,8 @@ mod apx_reserved;
 mod avx10_2_pipeline;
 #[path = "bailout_p0_fixes.rs"]
 mod bailout_p0_fixes;
+#[path = "legacy_sse_mem_unified.rs"]
+mod legacy_sse_mem_unified;
 #[path = "cmpccxadd.rs"]
 mod cmpccxadd;
 #[path = "cmpxchg_register.rs"]

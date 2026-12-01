@@ -15,7 +15,8 @@
 //!   `Avx512K16` or `Avx512K64`.
 
 use super::{
-    x86_aes_feature_requirements, x86_jit_movdir64b_sequence_len, x86_jit_vector_mem_shape_valid,
+    x86_aes_feature_requirements, x86_jit_legacy_sse_memory_sequence,
+    x86_jit_movdir64b_sequence_len, x86_jit_vector_mem_shape_valid,
     x86_jit_vex_masked_memory_sequence, x86_mov_mask_feature_requirements,
     x86_native_replay_feature_requirements_with_sse_eligibility,
     x86_native_vector_features_supported_excluding, x86_native_vector_smir_op,
@@ -347,6 +348,17 @@ fn collect_direct_native_vector_ops<'a>(
                 continue;
             }
             if let Some(sequence) = x86_jit_vex_masked_memory_sequence(
+                block,
+                index,
+                true,
+                &func.x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                index += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_legacy_sse_memory_sequence(
                 block,
                 index,
                 true,
