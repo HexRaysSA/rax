@@ -258,7 +258,9 @@ impl HexagonLifter {
                 base: *base,
             },
             // Hexagon never produces x86-specific address forms.
-            Address::X86Addr32(_) | Address::SegmentRel { .. } => addr.clone(),
+            Address::X86Addr16(_) | Address::X86Addr32(_) | Address::SegmentRel { .. } => {
+                addr.clone()
+            }
         }
     }
 

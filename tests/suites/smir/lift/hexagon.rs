@@ -909,7 +909,9 @@ fn cf_terminator(control_flow: &ControlFlow, fallthrough_pc: u64) -> Option<Term
             continuation: bid(fallthrough_pc),
         },
         ControlFlow::Return => Terminator::Return { values: vec![] },
-        ControlFlow::Trap { kind } => Terminator::Trap { kind: *kind },
+        ControlFlow::Trap { kind } | ControlFlow::CondTrap { kind, .. } => {
+            Terminator::Trap { kind: *kind }
+        }
         ControlFlow::Syscall => Terminator::Trap {
             kind: TrapKind::SystemCall,
         },

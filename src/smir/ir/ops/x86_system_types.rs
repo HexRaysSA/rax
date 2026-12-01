@@ -16,12 +16,13 @@ pub struct X86EnterOp {
     pub next_pc: u64,
 }
 
-/// Operand width of x86 `LEAVE` in 64-bit mode. The architecture permits only
-/// the default 64-bit form and the `66H`-selected 16-bit form; a 32-bit form is
-/// not encodable.
+/// Operand width of x86 `LEAVE`. In 64-bit mode only `W16` (`66H`) and `W64`
+/// (default) are encodable; in 32-bit mode only `W16` (`66H`) and `W32`
+/// (default) are encodable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum X86LeaveWidth {
     W16,
+    W32,
     W64,
 }
 
@@ -29,6 +30,7 @@ impl X86LeaveWidth {
     pub const fn bytes(self) -> u8 {
         match self {
             Self::W16 => 2,
+            Self::W32 => 4,
             Self::W64 => 8,
         }
     }
@@ -36,6 +38,7 @@ impl X86LeaveWidth {
     pub const fn mem_width(self) -> MemWidth {
         match self {
             Self::W16 => MemWidth::B2,
+            Self::W32 => MemWidth::B4,
             Self::W64 => MemWidth::B8,
         }
     }

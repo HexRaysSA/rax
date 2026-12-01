@@ -51,7 +51,11 @@ impl X86_64Lowerer {
                 disp: i32,
             },
         }
-        let shape = match addr {
+        let (addr_16, inner_addr) = match addr {
+            Address::X86Addr16(inner) => (true, inner.as_ref()),
+            other => (false, other),
+        };
+        let shape = match inner_addr {
             Address::Direct(base) => Shape::BaseDisp {
                 base: gpr_index(*base)?,
                 disp: 0,
@@ -88,6 +92,7 @@ impl X86_64Lowerer {
         self.emit_load_state_ptr_rax();
         self.emit_spill_legacy_gprs_to_state_from_rax(0);
 
+        let lea_width = if addr_16 { OpWidth::W32 } else { width };
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             match shape {
@@ -107,7 +112,7 @@ impl X86_64Lowerer {
                         PhysReg::Rdx,
                         disp,
                         crate::smir::ir::types::DispSize::Auto,
-                        width,
+                        lea_width,
                     );
                 }
                 Shape::BaseIndex {
@@ -137,9 +142,13 @@ impl X86_64Lowerer {
                         scale,
                         disp,
                         crate::smir::ir::types::DispSize::Auto,
-                        width,
+                        lea_width,
                     );
                 }
+            }
+            if addr_16 && width != OpWidth::W16 {
+                // Flag-preserving 16-bit wrap + zero-extension: movzx edx, dx
+                emitter.emit_movzx(PhysReg::Rdx, PhysReg::Rdx, OpWidth::W16, OpWidth::W32);
             }
         }
 

@@ -276,6 +276,10 @@ fn addr(a: &Address, pc: u64) -> Checked<RaxSmirAddress> {
             out.scale = *scale as u32;
             out.displacement = *disp as u64;
         }
+        Address::X86Addr16(inner) => {
+            out = addr(inner, pc)?;
+            out.address_bits = 16;
+        }
         Address::X86Addr32(inner) => {
             out = addr(inner, pc)?;
             out.address_bits = 32;
@@ -791,6 +795,7 @@ fn flow(f: &ControlFlow, pc: u64, out: &mut RaxSmirInstruction) -> Checked<()> {
         ControlFlow::Return => out.flow = 9,
         ControlFlow::Trap { .. } => out.flow = 10,
         ControlFlow::Syscall => out.flow = 11,
+        ControlFlow::CondTrap { .. } => return Err(()),
     }
     Ok(())
 }

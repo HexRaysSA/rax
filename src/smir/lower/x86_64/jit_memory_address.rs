@@ -11,6 +11,15 @@ impl X86_64Lowerer {
         addr: &Address,
         address_size_32: bool,
     ) -> Result<(), LowerError> {
+        if let Address::X86Addr16(inner) = addr {
+            if address_size_32 {
+                return Err(LowerError::InvalidOperand {
+                    op: "jit-mem addr16".to_string(),
+                    operand: "nested explicit addr16 address".to_string(),
+                });
+            }
+            return self.emit_jit_mem_effective_address_addr16_general(inner);
+        }
         if let Address::X86Addr32(inner) = addr {
             if address_size_32 {
                 return Err(LowerError::InvalidOperand {
@@ -182,6 +191,79 @@ impl X86_64Lowerer {
         Ok(())
     }
 
+    /// General state-backed x86 addr16 builder: evaluates offset modulo 2^16
+    /// into RSI (zero-extended to 64 bits), then adds optional FS/GS base.
+    fn emit_jit_mem_effective_address_addr16_general(
+        &mut self,
+        addr: &Address,
+    ) -> Result<(), LowerError> {
+        let mask_esi_u16 = |this: &mut Self| {
+            // and esi, 0xFFFF (81 E6 FF FF 00 00) — zero-extends low 16 bits to RSI
+            this.code.emit_u8(0x81);
+            this.code.emit_u8(0xE6);
+            this.code.emit_u32(0xFFFF);
+        };
+        match addr {
+            Address::X86Addr16(_) | Address::X86Addr32(_) => {
+                return Err(LowerError::InvalidOperand {
+                    op: "jit-mem addr16".to_string(),
+                    operand: "nested explicit addr16/addr32 address".to_string(),
+                });
+            }
+            Address::Direct(base) => {
+                self.emit_jit_addr32_offset(Some(*base), None, 1, 0)?;
+                mask_esi_u16(self);
+            }
+            Address::BaseOffset { base, offset, .. } => {
+                self.emit_jit_addr32_offset(Some(*base), None, 1, *offset)?;
+                mask_esi_u16(self);
+            }
+            Address::BaseIndexScale {
+                base,
+                index,
+                scale,
+                disp,
+                ..
+            } => {
+                self.emit_jit_addr32_offset(*base, Some(*index), *scale, i64::from(*disp))?;
+                mask_esi_u16(self);
+            }
+            Address::Absolute(offset) => {
+                self.code.emit_u8(0xBE); // mov esi, imm32
+                self.code.emit_u32(u32::from(*offset as u16));
+            }
+            Address::SegmentRel {
+                segment,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let segment_offset = match segment {
+                    VReg::Arch(ArchReg::X86(X86Reg::FsBase)) => X86_GUEST_FS_BASE_OFFSET,
+                    VReg::Arch(ArchReg::X86(X86Reg::GsBase)) => X86_GUEST_GS_BASE_OFFSET,
+                    _ => {
+                        return Err(LowerError::UnsupportedOp {
+                            op: "jit-mem addr16: non-FS/GS segment".to_string(),
+                        });
+                    }
+                };
+                self.emit_jit_addr32_offset(*base, *index, *scale, *disp)?;
+                mask_esi_u16(self);
+                self.emit_struct_mov(PhysReg::Rax, 7, segment_offset, false);
+                self.code.emit_u8(0x48);
+                self.code.emit_u8(0x01);
+                self.code.emit_u8(0xFE); // add rsi, rdi after 16-bit wrap
+            }
+            Address::PcRel { .. } | Address::GpRel { .. } => {
+                return Err(LowerError::UnsupportedOp {
+                    op: "jit-mem addr16: unsupported address form".to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// General state-backed x86 addr32 builder. The special RDI-only cases in
     /// `emit_jit_mem_effective_address` retain their established byte sequences;
     /// this path covers every other architectural GPR, SIB shape, absolute
@@ -191,7 +273,7 @@ impl X86_64Lowerer {
         addr: &Address,
     ) -> Result<(), LowerError> {
         match addr {
-            Address::X86Addr32(_) => {
+            Address::X86Addr16(_) | Address::X86Addr32(_) => {
                 return Err(LowerError::InvalidOperand {
                     op: "jit-mem addr32".to_string(),
                     operand: "nested explicit addr32 address".to_string(),

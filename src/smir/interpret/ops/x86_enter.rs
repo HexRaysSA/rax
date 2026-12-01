@@ -45,15 +45,32 @@ impl SmirInterpreter {
 
         let valid_shape = op.x86_hint.is_none()
             && enter.nesting_level < 32
-            && matches!(enter.width, OpWidth::W16 | OpWidth::W64)
+            && matches!(enter.width, OpWidth::W16 | OpWidth::W32 | OpWidth::W64)
             && matches!(enter.next_pc.checked_sub(op.guest_pc), Some(4..=15));
-        let (old_rsp, old_rbp, valid_mode) = match &ctx.arch_regs {
-            ArchRegState::X86_64(x86) => (
-                x86.gpr[4],
-                x86.gpr[5],
-                x86.efer & (1 << 10) != 0 && x86.cs_l && (!enter.requires_apx || x86.apx_enabled),
-            ),
-            _ => (0, 0, false),
+        let (old_rsp, old_rbp, long_mode, valid_mode) = match &ctx.arch_regs {
+            ArchRegState::X86_64(x86) => {
+                let lm = x86.efer & (1 << 10) != 0 && x86.cs_l;
+                let width_ok = if lm {
+                    matches!(enter.width, OpWidth::W16 | OpWidth::W64)
+                } else {
+                    matches!(enter.width, OpWidth::W16 | OpWidth::W32) && !enter.requires_apx
+                };
+                (
+                    if lm {
+                        x86.gpr[4]
+                    } else {
+                        x86.gpr[4] & 0xFFFF_FFFF
+                    },
+                    if lm {
+                        x86.gpr[5]
+                    } else {
+                        x86.gpr[5] & 0xFFFF_FFFF
+                    },
+                    lm,
+                    width_ok && (!enter.requires_apx || x86.apx_enabled),
+                )
+            }
+            _ => (0, 0, false, false),
         };
         if !valid_shape || !valid_mode {
             ctx.request_exit(ExitReason::Undefined {
@@ -63,10 +80,17 @@ impl SmirInterpreter {
             return Ok(());
         }
 
+        let sp_sub = |sp: u64, d: u64| -> u64 {
+            if long_mode {
+                sp.wrapping_sub(d)
+            } else {
+                (sp as u32).wrapping_sub(d as u32) as u64
+            }
+        };
         let size = enter.width.bits() as usize / 8;
         let delta = size as u64;
-        let mut stack_pointer = old_rsp.wrapping_sub(delta);
-        if !canonical_range(stack_pointer, size) {
+        let mut stack_pointer = sp_sub(old_rsp, delta);
+        if long_mode && !canonical_range(stack_pointer, size) {
             ctx.request_exit(ExitReason::StackSegment {
                 addr: op.guest_pc,
                 error_code: 0,
@@ -77,8 +101,8 @@ impl SmirInterpreter {
         let frame_pointer = stack_pointer;
 
         for index in 1..enter.nesting_level {
-            let parent_address = old_rbp.wrapping_sub(u64::from(index) * delta);
-            if !canonical_range(parent_address, size) {
+            let parent_address = sp_sub(old_rbp, u64::from(index) * delta);
+            if long_mode && !canonical_range(parent_address, size) {
                 ctx.request_exit(ExitReason::StackSegment {
                     addr: op.guest_pc,
                     error_code: 0,
@@ -86,8 +110,8 @@ impl SmirInterpreter {
                 return Ok(());
             }
             let parent = read_little_endian(memory, parent_address, size)?;
-            stack_pointer = stack_pointer.wrapping_sub(delta);
-            if !canonical_range(stack_pointer, size) {
+            stack_pointer = sp_sub(stack_pointer, delta);
+            if long_mode && !canonical_range(stack_pointer, size) {
                 ctx.request_exit(ExitReason::StackSegment {
                     addr: op.guest_pc,
                     error_code: 0,
@@ -98,8 +122,8 @@ impl SmirInterpreter {
         }
 
         if enter.nesting_level != 0 {
-            stack_pointer = stack_pointer.wrapping_sub(delta);
-            if !canonical_range(stack_pointer, size) {
+            stack_pointer = sp_sub(stack_pointer, delta);
+            if long_mode && !canonical_range(stack_pointer, size) {
                 ctx.request_exit(ExitReason::StackSegment {
                     addr: op.guest_pc,
                     error_code: 0,
@@ -109,8 +133,8 @@ impl SmirInterpreter {
             write_little_endian(memory, stack_pointer, frame_pointer, size)?;
         }
 
-        let final_rsp = stack_pointer.wrapping_sub(u64::from(enter.allocation_size));
-        if !canonical_range(final_rsp, 1) {
+        let final_rsp = sp_sub(stack_pointer, u64::from(enter.allocation_size));
+        if long_mode && !canonical_range(final_rsp, 1) {
             ctx.request_exit(ExitReason::StackSegment {
                 addr: op.guest_pc,
                 error_code: 0,
@@ -126,7 +150,8 @@ impl SmirInterpreter {
         };
         x86.gpr[4] = final_rsp;
         x86.gpr[5] = match enter.width {
-            OpWidth::W16 => (old_rbp & !0xFFFF) | (frame_pointer & 0xFFFF),
+            OpWidth::W16 => (x86.gpr[5] & !0xFFFF) | (frame_pointer & 0xFFFF),
+            OpWidth::W32 => frame_pointer & 0xFFFF_FFFF,
             OpWidth::W64 => frame_pointer,
             _ => unreachable!("validated ENTER width changed"),
         };

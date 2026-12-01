@@ -224,7 +224,8 @@ fn address_low_zero_bits(address: &Address, facts: &LowZeroBits) -> Option<u32> 
         // These require architectural address-size/segment/GP proofs not
         // represented by the local generic facts. An unknown PC is likewise
         // not inferred from the containing block's guest address.
-        Address::X86Addr32(_)
+        Address::X86Addr16(_)
+        | Address::X86Addr32(_)
         | Address::SegmentRel { .. }
         | Address::GpRel { .. }
         | Address::PcRel { base: None, .. } => None,

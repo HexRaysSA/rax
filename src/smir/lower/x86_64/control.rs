@@ -693,22 +693,45 @@ impl X86_64Lowerer {
                 true_target,
                 false_target,
             } => {
+                // If `true_target` is a same-PC fault/trap exit (e.g. `BOUND` or `INTO`),
+                // `lower_block` deferred retirement so the trapping path exits without
+                // over-retiring, and only the non-trapping `false_target` retires.
+                let retire_false_only = self
+                    .block_guest_pcs
+                    .get(&source)
+                    .copied()
+                    .is_some_and(|pc| self.native_exits.get(true_target) == Some(&pc));
+
                 // Determine the native condition for the taken branch. If
                 // `lower_block` folded a trailing `TestCondition` (the common
                 // guest-Jcc shape), branch directly off the live guest flags
                 // with the guest condition — no register is touched. Otherwise
-                // fall back to materializing the cond vreg and `test`ing it.
-                let taken = if let Some(c) = self.pending_cond.take() {
-                    X86Cond::from_condition(c)
+                // test `cond` while preserving guest RFLAGS (required for
+                // `LOOP`/`JCXZ`/`BOUND`).
+                if let Some(c) = self.pending_cond.take() {
+                    let taken = X86Cond::from_condition(c);
+                    self.emit_cond_branch_edge(source, taken, *true_target)?;
+                    if retire_false_only {
+                        self.emit_x86_retirement();
+                    }
+                    self.emit_branch_edge(source, *false_target)?;
                 } else {
                     let cond_reg = self.get_reg(*cond)?;
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_test_rr(cond_reg, cond_reg, OpWidth::W64);
-                    X86Cond::Ne
-                };
-
-                self.emit_cond_branch_edge(source, taken, *true_target)?;
-                self.emit_branch_edge(source, *false_target)?;
+                    self.code.emit_u8(0x9C); // pushfq
+                    {
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_test_rr(cond_reg, cond_reg, OpWidth::W64);
+                    }
+                    let taken_stub = self.emit_jcc_placeholder(X86Cond::Ne);
+                    self.code.emit_u8(0x9D); // popfq (false path)
+                    if retire_false_only {
+                        self.emit_x86_retirement();
+                    }
+                    self.emit_branch_edge(source, *false_target)?;
+                    self.patch_rel32_to_current(taken_stub)?;
+                    self.code.emit_u8(0x9D); // popfq (true path)
+                    self.emit_branch_edge(source, *true_target)?;
+                }
             }
 
             Terminator::Switch {
@@ -2477,7 +2500,14 @@ impl X86_64Lowerer {
         }
 
         // CALL retires in its helper only after the return-address push.
-        if !matches!(block.terminator, Terminator::Call { .. }) {
+        // Same-PC conditional traps (`BOUND`/`INTO`) retire only on the
+        // non-trapping `false_target` edge inside `lower_terminator`.
+        let defer_cond_trap_retirement = matches!(
+            &block.terminator,
+            Terminator::CondBranch { true_target, .. }
+                if self.native_exits.get(true_target) == Some(&block.guest_pc)
+        );
+        if !matches!(block.terminator, Terminator::Call { .. }) && !defer_cond_trap_retirement {
             self.emit_x86_retirement();
         }
         // Lower terminator

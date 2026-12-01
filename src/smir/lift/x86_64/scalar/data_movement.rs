@@ -483,7 +483,11 @@ impl X86_64Lifter {
                 bytes: vec![opcode],
             });
         }
-        let addr_bytes = if prefix.effective_addr32() { 4 } else { 8 };
+        let addr_bytes = match prefix.address_width() {
+            OpWidth::W16 => 2,
+            OpWidth::W32 => 4,
+            _ => 8,
+        };
         if bytes.len() < addr_bytes {
             return Err(LiftError::Incomplete {
                 addr: pc,
@@ -491,10 +495,10 @@ impl X86_64Lifter {
                 need: addr_bytes,
             });
         }
-        let offset = if addr_bytes == 4 {
-            u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64
-        } else {
-            u64::from_le_bytes(bytes[..8].try_into().unwrap())
+        let offset = match addr_bytes {
+            2 => u16::from_le_bytes(bytes[..2].try_into().unwrap()) as u64,
+            4 => u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64,
+            _ => u64::from_le_bytes(bytes[..8].try_into().unwrap()),
         };
         let addr = match prefix.segment_override {
             Some(0x64) => Address::SegmentRel {
@@ -968,7 +972,13 @@ impl X86_64Lifter {
                     addr: pc,
                     bytes: vec![0xC9],
                 })?;
-        let width = if prefix.operand_size_override && !prefix.rex_w() {
+        let width = if prefix.mode == X86LiftMode::Mode32 {
+            if prefix.operand_size_override {
+                X86LeaveWidth::W16
+            } else {
+                X86LeaveWidth::W32
+            }
+        } else if prefix.operand_size_override && !prefix.rex_w() {
             X86LeaveWidth::W16
         } else {
             X86LeaveWidth::W64
@@ -1010,7 +1020,13 @@ impl X86_64Lifter {
 
         let allocation_size = u16::from_le_bytes([bytes[0], bytes[1]]);
         let nesting = bytes[2] & 0x1F;
-        let width = if prefix.operand_size_override && !prefix.rex_w() {
+        let width = if prefix.mode == X86LiftMode::Mode32 {
+            if prefix.operand_size_override {
+                OpWidth::W16
+            } else {
+                OpWidth::W32
+            }
+        } else if prefix.operand_size_override && !prefix.rex_w() {
             OpWidth::W16
         } else {
             OpWidth::W64
@@ -1060,6 +1076,39 @@ impl X86_64Lifter {
         lea_addr.segment = None;
         let dst_width = prefix.op_width();
         if prefix.mode == X86LiftMode::Mode32 {
+            if lea_addr.address_width == OpWidth::W16 {
+                // 16-bit addressing in Mode32 (`67h LEA`): wrap EA modulo 2^16,
+                // zero-extended when dst_width is W32 or truncated when W16.
+                if lea_addr.base.is_none() && lea_addr.index.is_none() {
+                    let ops = vec![SmirOp::new(
+                        OpId(0),
+                        pc,
+                        OpKind::Mov {
+                            dst: self.gpr(modrm.reg),
+                            src: SrcOperand::Imm(i64::from(lea_addr.disp as u16)),
+                            width: dst_width,
+                        },
+                    )];
+                    return Ok(LiftResult::fallthrough(
+                        ops,
+                        prefix.cursor + modrm.bytes_consumed,
+                    ));
+                }
+                let (addr, mut ops) = self.x86_addr_to_smir(&lea_addr, next_pc, ctx);
+                ops.push(SmirOp::new(
+                    OpId(ops.len() as u16),
+                    pc,
+                    OpKind::X86Lea {
+                        dst: self.gpr(modrm.reg),
+                        addr,
+                        width: dst_width,
+                    },
+                ));
+                return Ok(LiftResult::fallthrough(
+                    ops,
+                    prefix.cursor + modrm.bytes_consumed,
+                ));
+            }
             // In 32-bit mode, output width is W16 or W32 (both divide 2^32), so
             // modulo-2^32 address wrap is mathematically identical to truncating
             // the native LEA result to W16/W32 without intermediate virtual ops.
@@ -1151,16 +1200,37 @@ impl X86_64Lifter {
             },
         )];
         ops.push(SmirOp::new(
-            OpId(1),
+            OpId(ops.len() as u16),
             pc,
             OpKind::Add {
                 dst: offset,
                 src1: self.gpr(3),
                 src2: SrcOperand::Reg(al),
-                width: address_width,
+                width: if address_width == OpWidth::W16 {
+                    OpWidth::W64
+                } else {
+                    address_width
+                },
                 flags: FlagUpdate::None,
             },
         ));
+        let offset = if address_width == OpWidth::W16 {
+            let masked = ctx.alloc_vreg();
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::And {
+                    dst: masked,
+                    src1: offset,
+                    src2: SrcOperand::Imm(0xFFFF),
+                    width: OpWidth::W64,
+                    flags: FlagUpdate::None,
+                },
+            ));
+            masked
+        } else {
+            offset
+        };
 
         let addr = match prefix.segment_override {
             Some(0x64) => Address::SegmentRel {

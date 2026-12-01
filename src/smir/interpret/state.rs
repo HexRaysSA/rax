@@ -93,6 +93,7 @@ impl SmirInterpreter {
     /// Compute effective address
     pub(crate) fn compute_address(&self, ctx: &SmirContext, addr: &Address) -> GuestAddr {
         match addr {
+            Address::X86Addr16(inner) => self.compute_x86_addr16(ctx, inner),
             Address::X86Addr32(inner) => self.compute_x86_addr32(ctx, inner),
             Address::Direct(r) => ctx.read_vreg(*r),
             Address::BaseOffset { base, offset, .. } => {
@@ -142,11 +143,38 @@ impl SmirInterpreter {
         }
     }
 
+    /// Compute an x86 16-bit effective address (`67h` in 32-bit mode, or
+    /// default in 16-bit mode). Offset components wrap modulo 2^16 and are
+    /// zero-extended; an optional segment base is added only afterwards.
+    pub(crate) fn compute_x86_addr16(&self, ctx: &SmirContext, addr: &Address) -> GuestAddr {
+        match addr {
+            Address::X86Addr16(inner) | Address::X86Addr32(inner) => {
+                self.compute_x86_addr16(ctx, inner)
+            }
+            Address::SegmentRel {
+                segment,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let base = base.map(|reg| ctx.read_vreg(reg) as u16).unwrap_or(0);
+                let index = index.map(|reg| ctx.read_vreg(reg) as u16).unwrap_or(0);
+                let offset = base
+                    .wrapping_add(index.wrapping_mul(u16::from(*scale)))
+                    .wrapping_add(*disp as u16);
+                ctx.read_vreg(*segment).wrapping_add(u64::from(offset))
+            }
+            _ => u64::from(self.compute_address(ctx, addr) as u16),
+        }
+    }
+
     /// Compute an x86-64 effective address under a 32-bit address-size
     /// override. Offset components wrap modulo 2^32 and are zero-extended;
     /// FS/GS is then added as a full 64-bit segment base.
     pub(crate) fn compute_x86_addr32(&self, ctx: &SmirContext, addr: &Address) -> GuestAddr {
         match addr {
+            Address::X86Addr16(inner) => self.compute_x86_addr16(ctx, inner),
             Address::X86Addr32(inner) => self.compute_x86_addr32(ctx, inner),
             Address::SegmentRel {
                 segment,

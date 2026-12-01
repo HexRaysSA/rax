@@ -41,8 +41,15 @@ fn selector_load_shape_valid(op: &SmirOp, load: &X86SystemSelectorLoadOp) -> boo
     );
     let ordinary = ordinary_target(load.selector).is_some();
     let instruction_len = load.next_pc.checked_sub(op.guest_pc);
+    let legacy_1b_pop = matches!(load.source, X86SystemSelectorSource::Stack { .. })
+        && matches!(
+            load.selector,
+            X86SystemSelector::Es | X86SystemSelector::Ss | X86SystemSelector::Ds
+        );
     let length_valid = if system {
         matches!(instruction_len, Some(3..=15))
+    } else if legacy_1b_pop {
+        matches!(instruction_len, Some(1..=15))
     } else {
         matches!(instruction_len, Some(2..=15))
     };
@@ -68,10 +75,23 @@ fn selector_load_shape_valid(op: &SmirOp, load: &X86SystemSelectorLoadOp) -> boo
             stack_pointer,
             width,
         } => {
-            let minimum_len = 2 + u64::from(load.requires_apx) + u64::from(*width == MemWidth::B2);
+            let legacy_1b = matches!(
+                load.selector,
+                X86SystemSelector::Es | X86SystemSelector::Ss | X86SystemSelector::Ds
+            );
+            let minimum_len = if legacy_1b { 1 } else { 2 }
+                + u64::from(load.requires_apx)
+                + u64::from(*width == MemWidth::B2);
             *stack_pointer == VReg::Arch(ArchReg::X86(crate::smir::ir::types::X86Reg::Rsp))
-                && matches!(width, MemWidth::B2 | MemWidth::B8)
-                && matches!(load.selector, X86SystemSelector::Fs | X86SystemSelector::Gs)
+                && matches!(width, MemWidth::B2 | MemWidth::B4 | MemWidth::B8)
+                && matches!(
+                    load.selector,
+                    X86SystemSelector::Es
+                        | X86SystemSelector::Ss
+                        | X86SystemSelector::Ds
+                        | X86SystemSelector::Fs
+                        | X86SystemSelector::Gs
+                )
                 && instruction_len.is_some_and(|length| (minimum_len..=15).contains(&length))
         }
         X86SystemSelectorSource::FarPointer {
@@ -90,7 +110,8 @@ fn selector_load_shape_valid(op: &SmirOp, load: &X86SystemSelectorLoadOp) -> boo
             }) else {
                 return false;
             };
-            let minimum_len = 3
+            let legacy_1b = matches!(load.selector, X86SystemSelector::Es | X86SystemSelector::Ds);
+            let minimum_len = if legacy_1b { 2 } else { 3 }
                 + u64::from(load.requires_apx)
                 + u64::from(*offset_width == OpWidth::W16)
                 + u64::from(*offset_width == OpWidth::W64 && !load.requires_apx);
@@ -99,7 +120,11 @@ fn selector_load_shape_valid(op: &SmirOp, load: &X86SystemSelectorLoadOp) -> boo
                 && matches!(offset_width, OpWidth::W16 | OpWidth::W32 | OpWidth::W64)
                 && matches!(
                     load.selector,
-                    X86SystemSelector::Ss | X86SystemSelector::Fs | X86SystemSelector::Gs
+                    X86SystemSelector::Es
+                        | X86SystemSelector::Ss
+                        | X86SystemSelector::Ds
+                        | X86SystemSelector::Fs
+                        | X86SystemSelector::Gs
                 )
                 && instruction_len.is_some_and(|length| (minimum_len..=15).contains(&length))
         }
@@ -533,28 +558,52 @@ impl SmirInterpreter {
                 stack_pointer,
                 width,
             } => {
-                if !protected || virtual_8086 || !ia32e_active || !long_mode {
+                let mode_ok = if long_mode {
+                    protected
+                        && !virtual_8086
+                        && ia32e_active
+                        && matches!(width, MemWidth::B2 | MemWidth::B8)
+                        && matches!(load.selector, X86SystemSelector::Fs | X86SystemSelector::Gs)
+                } else {
+                    protected
+                        && !virtual_8086
+                        && !load.requires_apx
+                        && matches!(width, MemWidth::B2 | MemWidth::B4)
+                };
+                if !mode_ok {
                     ctx.request_exit(ExitReason::Undefined {
                         addr: op.guest_pc,
                         opcode: 0,
                     });
                     return Ok(());
                 }
-                let rsp = ctx.read_vreg(*stack_pointer);
+                let raw_rsp = ctx.read_vreg(*stack_pointer);
+                let rsp = if long_mode {
+                    raw_rsp
+                } else {
+                    raw_rsp & 0xFFFF_FFFF
+                };
                 let width_bytes = u64::from(width.bytes());
-                let canonical = rsp
-                    .checked_add(width_bytes - 1)
-                    .is_some_and(|last| is_canonical_48(rsp) && is_canonical_48(last));
-                if !canonical {
-                    ctx.request_exit(ExitReason::StackSegment {
-                        addr: op.guest_pc,
-                        error_code: 0,
-                    });
-                    return Ok(());
+                if long_mode {
+                    let canonical = rsp
+                        .checked_add(width_bytes - 1)
+                        .is_some_and(|last| is_canonical_48(rsp) && is_canonical_48(last));
+                    if !canonical {
+                        ctx.request_exit(ExitReason::StackSegment {
+                            addr: op.guest_pc,
+                            error_code: 0,
+                        });
+                        return Ok(());
+                    }
                 }
+                let new_rsp = if long_mode {
+                    rsp.wrapping_add(width_bytes)
+                } else {
+                    (rsp as u32).wrapping_add(width_bytes as u32) as u64
+                };
                 (
                     self.load_memory(memory, rsp, *width, SignExtend::Zero)? as u16,
-                    Some((*stack_pointer, rsp.wrapping_add(width_bytes))),
+                    Some((*stack_pointer, new_rsp)),
                     None,
                 )
             }
@@ -564,7 +613,22 @@ impl SmirInterpreter {
                 offset_width,
                 stack_segment,
             } => {
-                if !protected || virtual_8086 || !ia32e_active || !long_mode {
+                let mode_ok = if long_mode {
+                    protected
+                        && !virtual_8086
+                        && ia32e_active
+                        && matches!(
+                            load.selector,
+                            X86SystemSelector::Ss | X86SystemSelector::Fs | X86SystemSelector::Gs
+                        )
+                } else {
+                    protected
+                        && !virtual_8086
+                        && !load.requires_apx
+                        && matches!(offset_width, OpWidth::W16 | OpWidth::W32)
+                        && matches!(addr, Address::X86Addr32(_) | Address::X86Addr16(_))
+                };
+                if !mode_ok {
                     ctx.request_exit(ExitReason::Undefined {
                         addr: op.guest_pc,
                         opcode: 0,
@@ -574,22 +638,27 @@ impl SmirInterpreter {
                 let effective_addr = self.compute_address(ctx, addr);
                 let offset_bytes = u64::from(offset_width.bytes());
                 let pointer_bytes = offset_bytes + 2;
-                let canonical = effective_addr
-                    .checked_add(pointer_bytes - 1)
-                    .is_some_and(|last| is_canonical_48(effective_addr) && is_canonical_48(last));
-                if !canonical {
-                    ctx.request_exit(if *stack_segment {
-                        ExitReason::StackSegment {
-                            addr: op.guest_pc,
-                            error_code: 0,
-                        }
-                    } else {
-                        ExitReason::GeneralProtection {
-                            addr: op.guest_pc,
-                            error_code: 0,
-                        }
-                    });
-                    return Ok(());
+                if long_mode {
+                    let canonical =
+                        effective_addr
+                            .checked_add(pointer_bytes - 1)
+                            .is_some_and(|last| {
+                                is_canonical_48(effective_addr) && is_canonical_48(last)
+                            });
+                    if !canonical {
+                        ctx.request_exit(if *stack_segment {
+                            ExitReason::StackSegment {
+                                addr: op.guest_pc,
+                                error_code: 0,
+                            }
+                        } else {
+                            ExitReason::GeneralProtection {
+                                addr: op.guest_pc,
+                                error_code: 0,
+                            }
+                        });
+                        return Ok(());
+                    }
                 }
                 let offset = self.load_memory(
                     memory,

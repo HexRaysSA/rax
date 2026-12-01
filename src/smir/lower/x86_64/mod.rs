@@ -1359,7 +1359,11 @@ pub(crate) fn x86_state_backed_gpr_lea_valid(op: &SmirOp) -> bool {
     if !gpr(dst) {
         return false;
     }
-    match addr {
+    let inner = match addr {
+        Address::X86Addr16(inner) => inner.as_ref(),
+        other => other,
+    };
+    match inner {
         Address::Direct(base) => gpr(base),
         Address::BaseOffset { base, offset, .. } => gpr(base) && i32::try_from(*offset).is_ok(),
         Address::BaseIndexScale {

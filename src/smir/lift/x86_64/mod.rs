@@ -112,6 +112,9 @@ pub struct X86_64Lifter {
     lifted_instruction_bytes: HashMap<(BlockId, GuestAddr), X86InstructionBytes>,
     /// Preserve one guest instruction per block for native retirement.
     instruction_retirement: bool,
+    /// Synthetic trap blocks emitted by `ControlFlow::CondTrap` (e.g. `BOUND`/`INTO`)
+    /// awaiting insertion into the lifted `SmirFunction`.
+    pending_trap_blocks: Vec<SmirBlock>,
 }
 
 impl Default for X86_64Lifter {
@@ -131,6 +134,7 @@ impl X86_64Lifter {
             max_blocks: 0,
             lifted_instruction_bytes: HashMap::new(),
             instruction_retirement: false,
+            pending_trap_blocks: Vec::new(),
         }
     }
 
@@ -144,6 +148,7 @@ impl X86_64Lifter {
             max_blocks: 0,
             lifted_instruction_bytes: HashMap::new(),
             instruction_retirement: false,
+            pending_trap_blocks: Vec::new(),
         }
     }
 
@@ -427,6 +432,22 @@ impl SmirLifter for X86_64Lifter {
                     block.terminator = Terminator::Trap { kind };
                     break;
                 }
+                ControlFlow::CondTrap {
+                    cond,
+                    kind,
+                    fallthrough,
+                } => {
+                    let trap_id = ctx.alloc_block();
+                    let mut trap_block = SmirBlock::new(trap_id, instruction_pc);
+                    trap_block.set_terminator(Terminator::Trap { kind });
+                    self.pending_trap_blocks.push(trap_block);
+                    block.terminator = Terminator::CondBranch {
+                        cond,
+                        true_target: trap_id,
+                        false_target: ctx.get_or_create_block(fallthrough),
+                    };
+                    break;
+                }
                 ControlFlow::Syscall => {
                     // For syscall, we'll use a TailCall to the syscall runtime
                     block.terminator = Terminator::TailCall {
@@ -448,6 +469,7 @@ impl SmirLifter for X86_64Lifter {
         ctx: &mut LiftContext,
     ) -> Result<SmirFunction, LiftError> {
         self.lifted_instruction_bytes.clear();
+        self.pending_trap_blocks.clear();
         let entry_block = ctx.get_or_create_block(entry);
         let mut func = SmirFunction::new(FunctionId(entry as u32), entry_block, entry);
         func.attrs.preserve_interpreter_frontiers =
@@ -523,6 +545,9 @@ impl SmirLifter for X86_64Lifter {
             }
 
             func.add_block(block);
+            for trap_block in self.pending_trap_blocks.drain(..) {
+                func.add_block(trap_block);
+            }
         }
 
         func.x86_instruction_bytes = std::mem::take(&mut self.lifted_instruction_bytes);

@@ -186,6 +186,7 @@ impl X86_64Lowerer {
     fn emit_x86_leave_staged_rbp_commit(&mut self, width: X86LeaveWidth) -> Result<(), LowerError> {
         let width = match width {
             X86LeaveWidth::W16 => OpWidth::W16,
+            X86LeaveWidth::W32 => OpWidth::W32,
             X86LeaveWidth::W64 => OpWidth::W64,
         };
         self.code.emit_u8(0x50); // push guest RAX

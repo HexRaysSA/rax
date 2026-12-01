@@ -309,7 +309,7 @@ fn push_address_vregs(addr: &Address, out: &mut Vec<VReg>) {
             }
             out.push(*index);
         }
-        Address::X86Addr32(inner) => push_address_vregs(inner, out),
+        Address::X86Addr16(inner) | Address::X86Addr32(inner) => push_address_vregs(inner, out),
         Address::SegmentRel {
             segment,
             base,

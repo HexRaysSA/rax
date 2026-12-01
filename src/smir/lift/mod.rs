@@ -158,6 +158,13 @@ pub enum ControlFlow {
     Return,
     /// Trap (exception, undefined)
     Trap { kind: TrapKind },
+    /// Conditional trap: if `cond != 0`, trap with `kind` at the current
+    /// instruction PC; otherwise fall through to `fallthrough`.
+    CondTrap {
+        cond: VReg,
+        kind: TrapKind,
+        fallthrough: GuestAddr,
+    },
     /// System call
     Syscall,
 }
@@ -188,6 +195,7 @@ impl ControlFlow {
             ControlFlow::CondBranchReg {
                 taken, not_taken, ..
             } => vec![*taken, *not_taken],
+            ControlFlow::CondTrap { fallthrough, .. } => vec![*fallthrough],
             _ => vec![],
         }
     }

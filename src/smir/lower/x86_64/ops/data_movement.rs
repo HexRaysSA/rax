@@ -131,6 +131,17 @@ impl X86_64Lowerer {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_mov_ri(dst_reg, *addr as i64, width);
             }
+            Address::X86Addr16(inner) => {
+                // Evaluate inner EA modulo 2^16; if destination width is W32 or
+                // W64, zero-extend the low 16 bits without touching RFLAGS.
+                if width == OpWidth::W16 {
+                    self.lower_lea_width(dst, inner, OpWidth::W16)?;
+                } else {
+                    self.lower_lea_width(dst, inner, OpWidth::W32)?;
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_movzx(dst_reg, dst_reg, OpWidth::W16, OpWidth::W32);
+                }
+            }
             Address::X86Addr32(inner) => {
                 // Evaluate inner EA at 32-bit width (modulo 2^32, zero-extended to 64 bits),
                 // then truncate to W16 if `width == W16`.

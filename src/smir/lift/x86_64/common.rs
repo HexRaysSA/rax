@@ -478,7 +478,10 @@ impl X86_64Lifter {
         ctx: &mut LiftContext,
         gpr_override: Option<(u8, VReg)>,
     ) -> (Address, Vec<SmirOp>) {
-        debug_assert_eq!(x86_addr.address_width, OpWidth::W32);
+        debug_assert!(matches!(
+            x86_addr.address_width,
+            OpWidth::W16 | OpWidth::W32
+        ));
 
         let mut pre_ops = Vec::new();
         let pc = ctx.guest_pc;
@@ -624,7 +627,10 @@ impl X86_64Lifter {
     /// W32 arithmetic contract, so no virtual materialization operations are
     /// required. RIP-relative input is folded to its exact low-32-bit offset.
     pub(crate) fn x86_addr32_state_address(&self, x86_addr: &X86Address, next_rip: u64) -> Address {
-        debug_assert_eq!(x86_addr.address_width, OpWidth::W32);
+        debug_assert!(matches!(
+            x86_addr.address_width,
+            OpWidth::W16 | OpWidth::W32
+        ));
         debug_assert!(matches!(x86_addr.scale, 1 | 2 | 4 | 8));
         debug_assert!(
             !x86_addr.rip_relative || (x86_addr.base.is_none() && x86_addr.index.is_none())
@@ -679,6 +685,14 @@ impl X86_64Lifter {
         if x86_addr.address_width == OpWidth::W32 {
             return (
                 Address::X86Addr32(Box::new(self.x86_addr32_state_address(x86_addr, next_rip))),
+                Vec::new(),
+            );
+        }
+        if x86_addr.address_width == OpWidth::W16 {
+            let mut inner = x86_addr.clone();
+            inner.disp = i64::from(inner.disp as u16);
+            return (
+                Address::X86Addr16(Box::new(self.x86_addr32_state_address(&inner, next_rip))),
                 Vec::new(),
             );
         }
@@ -938,6 +952,12 @@ impl X86_64Lifter {
     pub(crate) fn replace_address_reg(addr: Address, from: VReg, to: VReg) -> Address {
         let replace = |reg: VReg| if reg == from { to } else { reg };
         match addr {
+            Address::X86Addr16(inner) => {
+                Address::X86Addr16(Box::new(Self::replace_address_reg(*inner, from, to)))
+            }
+            Address::X86Addr32(inner) => {
+                Address::X86Addr32(Box::new(Self::replace_address_reg(*inner, from, to)))
+            }
             Address::Direct(reg) => Address::Direct(replace(reg)),
             Address::BaseOffset {
                 base,

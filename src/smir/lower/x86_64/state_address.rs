@@ -11,7 +11,7 @@ impl X86_64Lowerer {
     /// wrap modulo 2^64; explicit addr32 addresses wrap their offset modulo
     /// 2^32 and add an optional full-width FS/GS base afterwards.
     pub(crate) fn emit_x86_state_address_rsi(&mut self, addr: &Address) -> Result<(), LowerError> {
-        if matches!(addr, Address::X86Addr32(_)) {
+        if matches!(addr, Address::X86Addr16(_) | Address::X86Addr32(_)) {
             return self.emit_jit_mem_effective_address(addr, false);
         }
 
@@ -50,7 +50,7 @@ impl X86_64Lowerer {
         };
 
         match addr {
-            Address::X86Addr32(_) => {
+            Address::X86Addr16(_) | Address::X86Addr32(_) => {
                 return Err(LowerError::InvalidOperand {
                     op: "X86CheckAlignment".to_string(),
                     operand: "nested explicit addr32 address".to_string(),

@@ -278,6 +278,7 @@ fn compile_single_insn(pc: u32, thumb: bool, raw_bytes: [u8; 4], len: u8) -> Opt
         }
         ControlFlow::Return
         | ControlFlow::Trap { .. }
+        | ControlFlow::CondTrap { .. }
         | ControlFlow::Syscall
         | ControlFlow::IndirectBranchMem { .. } => return None,
     };

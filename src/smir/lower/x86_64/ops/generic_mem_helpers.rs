@@ -723,6 +723,11 @@ impl X86_64Lowerer {
                     );
                 }
             }
+            Address::X86Addr16(inner) => {
+                self.emit_eval_addr_to_rsi(inner, saved)?;
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_movzx(PhysReg::Rsi, PhysReg::Rsi, OpWidth::W16, OpWidth::W32);
+            }
             Address::X86Addr32(inner) => {
                 self.emit_eval_addr_to_rsi(inner, saved)?;
                 let mut e = X86Emitter::new(&mut self.code);

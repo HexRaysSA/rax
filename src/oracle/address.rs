@@ -5,6 +5,13 @@ use super::{Address, OracleJson, Value, hex_u64, json};
 impl OracleJson for Address {
     fn oracle_json(&self) -> Value {
         match self {
+            Address::X86Addr16(inner) => {
+                let mut value = inner.oracle_json();
+                if let Value::Object(object) = &mut value {
+                    object.insert("address_size_bits".to_string(), json!(16));
+                }
+                value
+            }
             Address::X86Addr32(inner) => {
                 let mut value = inner.oracle_json();
                 if let Value::Object(object) = &mut value {

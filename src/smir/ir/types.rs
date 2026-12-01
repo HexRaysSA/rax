@@ -552,6 +552,12 @@ pub enum Address {
     /// 64-bit FS/GS base is added only after that zero-extension. A lifter must
     /// fold EIP-relative input to an `Absolute` low-32-bit offset before
     /// constructing this variant.
+    /// Explicit x86 16-bit effective address (`67h` in 32-bit mode, or default
+    /// in 16-bit Real/Protected mode). Non-segment components wrap modulo 2^16
+    /// and are zero-extended to 64 bits; for `SegmentRel`, the segment base is
+    /// added only after that 16-bit wrap.
+    X86Addr16(Box<Address>),
+
     X86Addr32(Box<Address>),
 
     /// Simple register indirect: [reg]
@@ -582,7 +588,9 @@ pub enum Address {
     },
 
     /// GP-relative (Hexagon): [GP + offset]
-    GpRel { offset: i32 },
+    GpRel {
+        offset: i32,
+    },
 
     /// Absolute address (for MMIO, fixed addresses)
     Absolute(u64),
@@ -633,7 +641,7 @@ impl Address {
     /// Get all registers used in this address
     pub fn regs(&self) -> Vec<VReg> {
         match self {
-            Address::X86Addr32(inner) => inner.regs(),
+            Address::X86Addr16(inner) | Address::X86Addr32(inner) => inner.regs(),
             Address::Direct(r) => vec![*r],
             Address::BaseOffset { base, .. } => vec![*base],
             Address::BaseIndexScale { base, index, .. } => {
@@ -667,10 +675,10 @@ impl Address {
     /// predicate before accepting an address: virtual operands would otherwise
     /// require an allocator-owned temporary that can alias live guest state.
     pub(crate) fn is_x86_state_backed_shape(&self) -> bool {
-        if let Address::X86Addr32(inner) = self {
+        if let Address::X86Addr16(inner) | Address::X86Addr32(inner) = self {
             return !matches!(
                 inner.as_ref(),
-                Address::X86Addr32(_) | Address::PcRel { .. }
+                Address::X86Addr16(_) | Address::X86Addr32(_) | Address::PcRel { .. }
             ) && inner.is_x86_state_backed_shape();
         }
 
@@ -679,7 +687,7 @@ impl Address {
         let valid_scale = |scale: &u8| matches!(scale, 1 | 2 | 4 | 8);
 
         match self {
-            Address::X86Addr32(_) => false,
+            Address::X86Addr16(_) | Address::X86Addr32(_) => false,
             Address::Direct(base) | Address::BaseOffset { base, .. } => state_gpr(base),
             Address::BaseIndexScale {
                 base, index, scale, ..
@@ -710,10 +718,10 @@ impl Address {
     /// address-size rule remains explicit in the enclosing call target.
     pub(crate) fn is_x86_addr32_state_backed_shape(&self) -> bool {
         match self {
-            Address::X86Addr32(inner) => {
+            Address::X86Addr16(inner) | Address::X86Addr32(inner) => {
                 !matches!(
                     inner.as_ref(),
-                    Address::X86Addr32(_) | Address::PcRel { .. }
+                    Address::X86Addr16(_) | Address::X86Addr32(_) | Address::PcRel { .. }
                 ) && inner.is_x86_state_backed_shape()
             }
             _ => self.is_x86_state_backed_shape() && !matches!(self, Address::PcRel { .. }),

@@ -1381,7 +1381,9 @@ impl SmirLifter for Aarch32Lifter {
                     target,
                     possible_targets: Vec::new(),
                 },
-                ControlFlow::Trap { kind } => Terminator::Trap { kind },
+                ControlFlow::Trap { kind } | ControlFlow::CondTrap { kind, .. } => {
+                    Terminator::Trap { kind }
+                }
                 ControlFlow::Syscall => Terminator::Trap {
                     kind: TrapKind::SystemCall,
                 },

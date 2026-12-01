@@ -305,20 +305,34 @@ impl X86Prefix {
     }
 
     /// Whether effective addressing uses 32-bit modulo arithmetic.
-    /// In `Mode32` this is always true (16-bit `67h` overrides fail closed);
-    /// in `Mode64` it is selected by `67h`.
+    /// In `Mode32`, default is 32-bit and `67h` selects 16-bit addressing;
+    /// in `Mode64`, default is 64-bit and `67h` selects 32-bit addressing.
     #[inline]
     pub fn effective_addr32(&self) -> bool {
-        self.mode == X86LiftMode::Mode32 || self.address_size_override
+        match self.mode {
+            X86LiftMode::Mode32 => !self.address_size_override,
+            X86LiftMode::Mode64 => self.address_size_override,
+        }
     }
 
     /// Effective address width for SMIR memory / string / loop / XLAT ops.
     #[inline]
     pub fn address_width(&self) -> OpWidth {
-        if self.effective_addr32() {
-            OpWidth::W32
-        } else {
-            OpWidth::W64
+        match self.mode {
+            X86LiftMode::Mode32 => {
+                if self.address_size_override {
+                    OpWidth::W16
+                } else {
+                    OpWidth::W32
+                }
+            }
+            X86LiftMode::Mode64 => {
+                if self.address_size_override {
+                    OpWidth::W32
+                } else {
+                    OpWidth::W64
+                }
+            }
         }
     }
 

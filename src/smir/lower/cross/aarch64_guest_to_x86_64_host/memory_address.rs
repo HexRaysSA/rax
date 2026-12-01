@@ -58,7 +58,10 @@ impl Aarch64X86_64Lowerer {
                 let addr = base.unwrap_or(guest_pc).wrapping_add(*offset as u64);
                 self.emit_mov_imm(dst, addr as i64, OpWidth::W64);
             }
-            Address::X86Addr32(_) | Address::GpRel { .. } | Address::SegmentRel { .. } => {
+            Address::X86Addr16(_)
+            | Address::X86Addr32(_)
+            | Address::GpRel { .. }
+            | Address::SegmentRel { .. } => {
                 return Err(LowerError::UnsupportedOp {
                     op: format!("AArch64 memory address {addr:?}"),
                 });

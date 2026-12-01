@@ -69,10 +69,18 @@ impl X86_64Lifter {
             return Ok(Self::xop_invalid(opcode_end));
         }
 
-        let w = p1 & 0x80 != 0;
+        let raw_w = p1 & 0x80 != 0;
         let vvvv = ((p1 >> 3) & 0x0f) ^ 0x0f;
         let l = (p1 >> 2) & 1;
         let pp = p1 & 3;
+
+        // Match direct `decode/dispatch/xop.rs`: in 32-bit compatibility/protected
+        // mode XOP.R/X must be 1 (`p0 & 0xC0 == 0xC0`) and `vvvv` must be < 8.
+        let long_mode = self.mode == crate::smir::lift::x86_64::X86LiftMode::Mode64;
+        if !long_mode && (p0 & 0xC0 != 0xC0 || vvvv >= 8) {
+            return Ok(Self::xop_invalid(opcode_end));
+        }
+        let w = raw_w;
         let scalar_tbm =
             (map == 9 && matches!(opcode, 0x01 | 0x02)) || (map == 10 && opcode == 0x10);
         let packed_bit = (map == 8 && matches!(opcode, 0xC0..=0xC3))
@@ -95,14 +103,22 @@ impl X86_64Lifter {
             return Ok(Self::xop_invalid(opcode_end));
         }
 
-        let r = ((p0 >> 7) & 1) ^ 1;
-        let x = ((p0 >> 6) & 1) ^ 1;
-        let b = ((p0 >> 5) & 1) ^ 1;
+        let (r, x, b) = if long_mode {
+            (
+                ((p0 >> 7) & 1) ^ 1,
+                ((p0 >> 6) & 1) ^ 1,
+                ((p0 >> 5) & 1) ^ 1,
+            )
+        } else {
+            (0, 0, 0)
+        };
+        let eff_w = long_mode && w;
         let modrm_offset = opcode_end;
         let modrm_prefix = X86Prefix {
-            rex: build_rex(r, x, b, w),
+            rex: build_rex(r, x, b, eff_w),
             address_size_override: legacy.address_size_override,
             segment_override: legacy.segment_override,
+            mode: self.mode,
             cursor: modrm_offset,
             ..X86Prefix::default()
         };
@@ -146,8 +162,8 @@ impl X86_64Lifter {
             });
         }
         let next_pc = pc.wrapping_add(bytes_consumed as u64);
-        let width = if w { OpWidth::W64 } else { OpWidth::W32 };
-        let mem_width = if w { MemWidth::B8 } else { MemWidth::B4 };
+        let width = if eff_w { OpWidth::W64 } else { OpWidth::W32 };
+        let mem_width = if eff_w { MemWidth::B8 } else { MemWidth::B4 };
 
         // The dynamic feature guard must remain before address-generation ops
         // and the Load so disabled TBM deoptimizes to the direct #UD path

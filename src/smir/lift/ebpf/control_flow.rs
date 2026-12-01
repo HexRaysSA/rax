@@ -157,7 +157,9 @@ impl EbpfLifter {
                         continuation: ctx.get_or_create_block(current_addr),
                     },
                     ControlFlow::Return => Terminator::Return { values: vec![] },
-                    ControlFlow::Trap { kind } => Terminator::Trap { kind },
+                    ControlFlow::Trap { kind } | ControlFlow::CondTrap { kind, .. } => {
+                        Terminator::Trap { kind }
+                    }
                     ControlFlow::Syscall => Terminator::Trap {
                         kind: TrapKind::SystemCall,
                     },

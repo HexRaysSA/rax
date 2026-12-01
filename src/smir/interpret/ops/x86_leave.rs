@@ -42,12 +42,27 @@ impl SmirInterpreter {
                 .next_pc
                 .checked_sub(op.guest_pc)
                 .is_some_and(|len| (minimum_len..=15).contains(&len));
-        let (frame, valid_mode) = match &ctx.arch_regs {
-            ArchRegState::X86_64(x86) => (
-                x86.gpr[5],
-                x86.efer & (1 << 10) != 0 && x86.cs_l && (!leave.requires_apx || x86.apx_enabled),
-            ),
-            _ => (0, false),
+        let (frame, long_mode, valid_mode) = match &ctx.arch_regs {
+            ArchRegState::X86_64(x86) => {
+                let lm = x86.efer & (1 << 10) != 0 && x86.cs_l;
+                let width_ok = if lm {
+                    matches!(leave.width, X86LeaveWidth::W16 | X86LeaveWidth::W64)
+                } else {
+                    matches!(leave.width, X86LeaveWidth::W16 | X86LeaveWidth::W32)
+                        && !leave.requires_apx
+                };
+                let frame = if lm {
+                    x86.gpr[5]
+                } else {
+                    x86.gpr[5] & 0xFFFF_FFFF
+                };
+                (
+                    frame,
+                    lm,
+                    width_ok && (!leave.requires_apx || x86.apx_enabled),
+                )
+            }
+            _ => (0, false, false),
         };
         if !valid_shape || !valid_mode {
             ctx.request_exit(ExitReason::Undefined {
@@ -58,7 +73,7 @@ impl SmirInterpreter {
         }
 
         let size = usize::from(leave.width.bytes());
-        if !canonical_range(frame, size) {
+        if long_mode && !canonical_range(frame, size) {
             ctx.request_exit(ExitReason::StackSegment {
                 addr: op.guest_pc,
                 error_code: 0,
@@ -68,7 +83,8 @@ impl SmirInterpreter {
         let ArchRegState::X86_64(x86) = &ctx.arch_regs else {
             unreachable!("validated x86 LEAVE context changed")
         };
-        if frame & (size as u64 - 1) != 0
+        if long_mode
+            && frame & (size as u64 - 1) != 0
             && x86.cr0 & CR0_AM != 0
             && x86.rflags & flags::bits::AC != 0
             && x86.cpl == 3
@@ -81,9 +97,14 @@ impl SmirInterpreter {
         let ArchRegState::X86_64(x86) = &mut ctx.arch_regs else {
             unreachable!("validated x86 LEAVE context changed")
         };
-        x86.gpr[4] = frame.wrapping_add(size as u64);
+        x86.gpr[4] = if long_mode {
+            frame.wrapping_add(size as u64)
+        } else {
+            (frame as u32).wrapping_add(size as u32) as u64
+        };
         x86.gpr[5] = match leave.width {
-            X86LeaveWidth::W16 => (frame & !0xFFFF) | (value & 0xFFFF),
+            X86LeaveWidth::W16 => (x86.gpr[5] & !0xFFFF) | (value & 0xFFFF),
+            X86LeaveWidth::W32 => value & 0xFFFF_FFFF,
             X86LeaveWidth::W64 => value,
         };
         Ok(())

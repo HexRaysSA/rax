@@ -5002,6 +5002,17 @@ fn control_flow_json(cf: &ControlFlow) -> Value {
         ControlFlow::Call { target } => json!({"kind": "call", "target": call_target_json(target)}),
         ControlFlow::Return => json!({"kind": "return"}),
         ControlFlow::Trap { kind } => json!({"kind": "trap", "trap": format!("{kind:?}")}),
+        ControlFlow::CondTrap {
+            cond,
+            kind,
+            fallthrough,
+        } => json!({
+            "kind": "cond_trap",
+            "cond": format!("{cond:?}"),
+            "cond_value": cond.oracle_json(),
+            "trap": format!("{kind:?}"),
+            "fallthrough": hex_u64(*fallthrough),
+        }),
         ControlFlow::Syscall => json!({"kind": "syscall"}),
     }
 }

@@ -53,7 +53,7 @@ impl SmirInterpreter {
 
         let minimum_len = if stack.requires_apx { 3 } else { 1 };
         let valid_shape = op.x86_hint.is_none()
-            && matches!(stack.width, OpWidth::W16 | OpWidth::W64)
+            && matches!(stack.width, OpWidth::W16 | OpWidth::W32 | OpWidth::W64)
             && stack
                 .next_pc
                 .checked_sub(op.guest_pc)
@@ -68,21 +68,30 @@ impl SmirInterpreter {
 
         ctx.flags.materialize_all();
         let materialized = ctx.flags.materialized.to_rflags();
-        let (old_rsp, state, valid_mode) = match &ctx.arch_regs {
+        let (old_rsp, state, long_mode, valid_mode) = match &ctx.arch_regs {
             ArchRegState::X86_64(x86) => {
                 let rflags = (x86.rflags & !MATERIALIZED_RFLAGS_MASK)
                     | (materialized & MATERIALIZED_RFLAGS_MASK);
+                let lm = x86.efer & (1 << 10) != 0 && x86.cs_l;
+                let width_ok = if lm {
+                    matches!(stack.width, OpWidth::W16 | OpWidth::W64)
+                } else {
+                    matches!(stack.width, OpWidth::W16 | OpWidth::W32) && !stack.requires_apx
+                };
                 (
-                    x86.gpr[4],
+                    if lm {
+                        x86.gpr[4]
+                    } else {
+                        x86.gpr[4] & 0xFFFF_FFFF
+                    },
                     X86StackFlagsState {
                         cr0: x86.cr0,
                         cr4: x86.cr4,
                         rflags,
                         cpl: x86.cpl,
                     },
-                    x86.efer & (1 << 10) != 0
-                        && x86.cs_l
-                        && (!stack.requires_apx || x86.apx_enabled),
+                    lm,
+                    width_ok && (!stack.requires_apx || x86.apx_enabled),
                 )
             }
             _ => (
@@ -93,6 +102,7 @@ impl SmirInterpreter {
                     rflags: 0,
                     cpl: 0,
                 },
+                false,
                 false,
             ),
         };
@@ -118,17 +128,24 @@ impl SmirInterpreter {
         }
 
         let address = match stack.kind {
-            X86StackFlagsKind::Push => old_rsp.wrapping_sub(size as u64),
+            X86StackFlagsKind::Push => {
+                if long_mode {
+                    old_rsp.wrapping_sub(size as u64)
+                } else {
+                    (old_rsp as u32).wrapping_sub(size as u32) as u64
+                }
+            }
             X86StackFlagsKind::Pop => old_rsp,
         };
-        if !canonical_range(address, size) {
+        if long_mode && !canonical_range(address, size) {
             ctx.request_exit(ExitReason::StackSegment {
                 addr: op.guest_pc,
                 error_code: 0,
             });
             return Ok(());
         }
-        if address & (size as u64 - 1) != 0
+        if long_mode
+            && address & (size as u64 - 1) != 0
             && state.cr0 & CR0_AM != 0
             && state.rflags & flags::bits::AC != 0
             && state.cpl == 3
@@ -165,7 +182,11 @@ impl SmirInterpreter {
                 let ArchRegState::X86_64(x86) = &mut ctx.arch_regs else {
                     unreachable!("validated x86 POPF context changed")
                 };
-                x86.gpr[4] = old_rsp.wrapping_add(size as u64);
+                x86.gpr[4] = if long_mode {
+                    old_rsp.wrapping_add(size as u64)
+                } else {
+                    (old_rsp as u32).wrapping_add(size as u32) as u64
+                };
                 x86.rflags = new_rflags;
                 ctx.flags.materialized = MaterializedFlags::from_rflags(new_rflags);
                 ctx.flags.lazy = None;

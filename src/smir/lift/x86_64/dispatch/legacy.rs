@@ -43,11 +43,17 @@ impl X86_64Lifter {
                 if is_apx_map4 || bytes.len() < 2 {
                     return self.lift_apx_evex_map4(pc, bytes, ctx);
                 }
+                return self.lift_vex_evex(pc, bytes, ctx);
             }
-            return self.lift_vex_evex(pc, bytes, ctx);
+            if bytes.get(1).is_some_and(|&b1| (b1 & 0xC0) == 0xC0) {
+                return self.lift_vex_evex(pc, bytes, ctx);
+            }
         }
 
-        if matches!(bytes[0], 0xC4 | 0xC5) {
+        if matches!(bytes[0], 0xC4 | 0xC5)
+            && (self.mode == X86LiftMode::Mode64
+                || bytes.get(1).is_some_and(|&b1| (b1 & 0xC0) == 0xC0))
+        {
             return self.lift_vex_evex(pc, bytes, ctx);
         }
 
@@ -60,15 +66,6 @@ impl X86_64Lifter {
                 addr: pc,
                 have: bytes.len(),
                 need: prefix.cursor + 1,
-            });
-        }
-
-        // In 32-bit mode, 67h selects 16-bit addressing (`[bx+si]`), which
-        // stays an exact interpreter frontier rather than mis-decoding as 32-bit.
-        if self.mode == X86LiftMode::Mode32 && prefix.address_size_override {
-            return Err(LiftError::Unsupported {
-                addr: pc,
-                mnemonic: "Mode32 16-bit address-size override (67h)".to_string(),
             });
         }
 
@@ -335,15 +332,81 @@ impl X86_64Lifter {
                 pc,
                 ctx,
             ),
-            0x06 | 0x0E | 0x16 | 0x1E // PUSH ES/CS/SS/DS
-            | 0x07 | 0x17 | 0x1F      // POP ES/SS/DS
-            | 0x27 | 0x2F | 0x37 | 0x3F // DAA/DAS/AAA/AAS
-            | 0x60 | 0x61             // PUSHA/POPA
-            | 0x9A | 0xEA             // far CALL/JMP immediate
-            | 0xCE                    // INTO
-            | 0xD4 | 0xD6 if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
+            0x06 | 0x0E | 0x16 | 0x1E if self.mode == X86LiftMode::Mode32 => {
+                self.lift_push_legacy_segment(
+                    opcode,
+                    &X86Prefix {
+                        cursor: prefix.cursor + 1,
+                        ..prefix
+                    },
+                    pc,
+                )
+            }
+            0x07 | 0x17 | 0x1F if self.mode == X86LiftMode::Mode32 => {
+                self.lift_pop_legacy_segment(
+                    opcode,
+                    &X86Prefix {
+                        cursor: prefix.cursor + 1,
+                        ..prefix
+                    },
+                    pc,
+                )
+            }
+            0x27 | 0x2F if self.mode == X86LiftMode::Mode32 => self.lift_daa_das(
+                opcode == 0x2F,
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
+            0x37 | 0x3F if self.mode == X86LiftMode::Mode32 => self.lift_aaa_aas(
+                opcode == 0x3F,
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
+            0x60 if self.mode == X86LiftMode::Mode32 => self.lift_pusha(
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+            ),
+            0x61 if self.mode == X86LiftMode::Mode32 => self.lift_popa(
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
+            0xCE if self.mode == X86LiftMode::Mode32 => self.lift_into(
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
+            0xD4 if self.mode == X86LiftMode::Mode32 => self.lift_aam(
+                after_opcode,
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
+            // Direct far CALL/JMP immediate (`9A`/`EA`): serializing cross-segment
+            // boundary kept as an exact interpreter frontier in Mode32.
+            0x9A | 0xEA if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
                 addr: pc,
-                mnemonic: format!("Mode32 legacy opcode {opcode:#04x}"),
+                mnemonic: format!("Mode32 far transfer opcode {opcode:#04x}"),
             }),
             0x06 | 0x0E | 0x16 | 0x1E // PUSH ES/CS/SS/DS
             | 0x07 | 0x17 | 0x1F      // POP ES/SS/DS
@@ -352,7 +415,7 @@ impl X86_64Lifter {
             | 0x82                    // legacy Group-1 alias
             | 0x9A | 0xEA             // far CALL/JMP immediate
             | 0xCE                    // INTO
-            | 0xD4 | 0xD6 => Ok(LiftResult { // AAM/SALC (D5 is APX REX2 in 64-bit mode)
+            | 0xD4 | 0xD6 => Ok(LiftResult { // AAM/SALC (#UD in direct decoder in both modes for 0xD6)
                 ops: vec![],
                 bytes_consumed: prefix.cursor + 1,
                 control_flow: ControlFlow::Trap {
@@ -394,12 +457,34 @@ impl X86_64Lifter {
                 ))
             }
             // Mode32 BOUND / LES / LDS / AAD (only reached when not decoded as VEX/EVEX)
-            0x62 | 0xC4 | 0xC5 | 0xD5 if self.mode == X86LiftMode::Mode32 => {
-                Err(LiftError::Unsupported {
-                    addr: pc,
-                    mnemonic: format!("Mode32 legacy opcode {opcode:#04x}"),
-                })
-            }
+            0x62 if self.mode == X86LiftMode::Mode32 => self.lift_bound(
+                after_opcode,
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
+            0xC4 | 0xC5 if self.mode == X86LiftMode::Mode32 => self.lift_lds_les(
+                opcode,
+                after_opcode,
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
+            0xD5 if self.mode == X86LiftMode::Mode32 => self.lift_aad(
+                after_opcode,
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
 
             // Two-byte opcode prefix
             0x0F => self.lift_0f_opcode(after_opcode, &prefix, pc, ctx, 2),
@@ -458,10 +543,6 @@ impl X86_64Lifter {
                 },
                 pc,
             ),
-            0xC8 if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
-                addr: pc,
-                mnemonic: "Mode32 ENTER".to_string(),
-            }),
             0xC8 => self.lift_enter(
                 after_opcode,
                 &X86Prefix {
@@ -471,10 +552,6 @@ impl X86_64Lifter {
                 pc,
                 ctx,
             ),
-            0xC9 if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
-                addr: pc,
-                mnemonic: "Mode32 LEAVE".to_string(),
-            }),
             0xC9 => self.lift_leave(
                 &X86Prefix {
                     cursor: prefix.cursor + 1,
@@ -496,10 +573,6 @@ impl X86_64Lifter {
                 },
                 pc,
             ),
-            0x9C | 0x9D if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
-                addr: pc,
-                mnemonic: "Mode32 PUSHF/POPF".to_string(),
-            }),
             0x9C | 0x9D => self.lift_stack_flags(
                 opcode,
                 &X86Prefix {
@@ -643,10 +716,15 @@ impl X86_64Lifter {
                 pc,
                 ctx,
             ),
-            0x63 if self.mode == X86LiftMode::Mode32 => Err(LiftError::Unsupported {
-                addr: pc,
-                mnemonic: "Mode32 ARPL".to_string(),
-            }),
+            0x63 if self.mode == X86LiftMode::Mode32 => self.lift_arpl(
+                after_opcode,
+                &X86Prefix {
+                    cursor: prefix.cursor + 1,
+                    ..prefix
+                },
+                pc,
+                ctx,
+            ),
             0x63 => self.lift_movsxd(
                 after_opcode,
                 &X86Prefix {

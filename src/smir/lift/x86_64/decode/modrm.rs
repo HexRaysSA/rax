@@ -116,7 +116,7 @@ pub(crate) fn decode_modrm(
         _ => None,
     };
 
-    // Memory operand - decode SIB and displacement
+    // Memory operand - decode 16-bit ModR/M (Table 2-1, no SIB) or 32/64-bit ModR/M+SIB.
     let mut consumed = 1;
     let mut x86_addr = X86Address {
         base: None,
@@ -128,6 +128,72 @@ pub(crate) fn decode_modrm(
         disp_size: DispSize::Auto,
         segment,
     };
+
+    if x86_addr.address_width == OpWidth::W16 {
+        // Intel SDM Vol. 2A Table 2-1: 16-bit addressing forms (no SIB byte).
+        if mod_bits == 0 && rm_field == 6 {
+            if bytes.len() < 3 {
+                return Err(LiftError::Incomplete {
+                    addr,
+                    have: bytes.len(),
+                    need: 3,
+                });
+            }
+            x86_addr.disp = u16::from_le_bytes([bytes[1], bytes[2]]) as i64;
+            x86_addr.disp_size = DispSize::Auto;
+            consumed = 3;
+        } else {
+            let (base, index) = match rm_field {
+                0 => (Some(3), Some(6)), // [bx + si]
+                1 => (Some(3), Some(7)), // [bx + di]
+                2 => (Some(5), Some(6)), // [bp + si]
+                3 => (Some(5), Some(7)), // [bp + di]
+                4 => (Some(6), None),    // [si]
+                5 => (Some(7), None),    // [di]
+                6 => (Some(5), None),    // [bp + disp] (mod = 1 or 2)
+                7 => (Some(3), None),    // [bx]
+                _ => unreachable!("rm_field is 3 bits"),
+            };
+            x86_addr.base = base;
+            x86_addr.index = index;
+            match mod_bits {
+                1 => {
+                    if bytes.len() < 2 {
+                        return Err(LiftError::Incomplete {
+                            addr,
+                            have: bytes.len(),
+                            need: 2,
+                        });
+                    }
+                    x86_addr.disp = bytes[1] as i8 as i64;
+                    x86_addr.disp_size = DispSize::Disp8;
+                    consumed = 2;
+                }
+                2 => {
+                    if bytes.len() < 3 {
+                        return Err(LiftError::Incomplete {
+                            addr,
+                            have: bytes.len(),
+                            need: 3,
+                        });
+                    }
+                    x86_addr.disp = i16::from_le_bytes([bytes[1], bytes[2]]) as i64;
+                    x86_addr.disp_size = DispSize::Auto;
+                    consumed = 3;
+                }
+                _ => {}
+            }
+        }
+        return Ok(ModRm {
+            byte: modrm,
+            mod_bits,
+            reg,
+            rm,
+            is_memory: true,
+            addr: Some(x86_addr),
+            bytes_consumed: consumed,
+        });
+    }
 
     if rm_field == 4 {
         // SIB byte follows

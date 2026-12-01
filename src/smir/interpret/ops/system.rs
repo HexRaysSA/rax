@@ -469,10 +469,15 @@ impl SmirInterpreter {
                         width,
                     } => {
                         matches!(stack_pointer, VReg::Arch(ArchReg::X86(X86Reg::Rsp)))
-                            && matches!(width, MemWidth::B2 | MemWidth::B8)
+                            && matches!(width, MemWidth::B2 | MemWidth::B4 | MemWidth::B8)
                             && matches!(
                                 store.selector,
-                                X86SystemSelector::Fs | X86SystemSelector::Gs
+                                X86SystemSelector::Es
+                                    | X86SystemSelector::Cs
+                                    | X86SystemSelector::Ss
+                                    | X86SystemSelector::Ds
+                                    | X86SystemSelector::Fs
+                                    | X86SystemSelector::Gs
                             )
                     }
                 };
@@ -553,9 +558,34 @@ impl SmirInterpreter {
                         )?;
                     }
                     X86SystemSelectorTarget::Stack { width, .. } => {
-                        let initial_rsp = match &ctx.arch_regs {
-                            ArchRegState::X86_64(x86) if x86.efer & (1 << 10) != 0 && x86.cs_l => {
-                                x86.gpr[4]
+                        let (initial_rsp, long_mode) = match &ctx.arch_regs {
+                            ArchRegState::X86_64(x86) => {
+                                let lm = x86.efer & (1 << 10) != 0 && x86.cs_l;
+                                let ok = if lm {
+                                    matches!(width, MemWidth::B2 | MemWidth::B8)
+                                        && matches!(
+                                            store.selector,
+                                            X86SystemSelector::Fs | X86SystemSelector::Gs
+                                        )
+                                } else {
+                                    matches!(width, MemWidth::B2 | MemWidth::B4)
+                                        && !store.requires_apx
+                                };
+                                if !ok {
+                                    ctx.request_exit(ExitReason::Undefined {
+                                        addr: op.guest_pc,
+                                        opcode: 0,
+                                    });
+                                    return Ok(());
+                                }
+                                (
+                                    if lm {
+                                        x86.gpr[4]
+                                    } else {
+                                        x86.gpr[4] & 0xFFFF_FFFF
+                                    },
+                                    lm,
+                                )
                             }
                             _ => {
                                 ctx.request_exit(ExitReason::Undefined {
@@ -566,17 +596,26 @@ impl SmirInterpreter {
                             }
                         };
                         let width_bytes = width.bytes() as u64;
-                        let new_rsp = initial_rsp.wrapping_sub(width_bytes);
-                        let canonical = new_rsp.checked_add(width_bytes - 1).is_some_and(|last| {
-                            crate::isa::x86_64::execute::system::is_canonical_48(new_rsp)
-                                && crate::isa::x86_64::execute::system::is_canonical_48(last)
-                        });
-                        if !canonical {
-                            ctx.request_exit(ExitReason::StackSegment {
-                                addr: op.guest_pc,
-                                error_code: 0,
-                            });
-                            return Ok(());
+                        let new_rsp = if long_mode {
+                            initial_rsp.wrapping_sub(width_bytes)
+                        } else {
+                            (initial_rsp as u32).wrapping_sub(width_bytes as u32) as u64
+                        };
+                        if long_mode {
+                            let canonical =
+                                new_rsp.checked_add(width_bytes - 1).is_some_and(|last| {
+                                    crate::isa::x86_64::execute::system::is_canonical_48(new_rsp)
+                                        && crate::isa::x86_64::execute::system::is_canonical_48(
+                                            last,
+                                        )
+                                });
+                            if !canonical {
+                                ctx.request_exit(ExitReason::StackSegment {
+                                    addr: op.guest_pc,
+                                    error_code: 0,
+                                });
+                                return Ok(());
+                            }
                         }
 
                         // Commit RSP only after the complete stack write. This

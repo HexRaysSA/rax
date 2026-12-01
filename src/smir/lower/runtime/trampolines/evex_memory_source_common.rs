@@ -786,7 +786,7 @@ fn apx_extended_gpr(register: VReg) -> bool {
 
 fn evex_address_requires_apx(address: &Address) -> bool {
     match address {
-        Address::X86Addr32(inner) => evex_address_requires_apx(inner),
+        Address::X86Addr16(inner) | Address::X86Addr32(inner) => evex_address_requires_apx(inner),
         Address::Direct(register) => apx_extended_gpr(*register),
         Address::BaseOffset { base, .. } => apx_extended_gpr(*base),
         Address::BaseIndexScale { base, index, .. } => {

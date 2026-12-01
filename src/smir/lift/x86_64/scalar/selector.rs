@@ -35,7 +35,13 @@ impl X86_64Lifter {
             0xA8 => X86SystemSelector::Gs,
             _ => unreachable!("PUSH-segment dispatcher admitted another opcode"),
         };
-        let width = if prefix.operand_size_override && !prefix.rex_w() {
+        let width = if prefix.mode == crate::smir::lift::x86_64::X86LiftMode::Mode32 {
+            if prefix.operand_size_override {
+                MemWidth::B2
+            } else {
+                MemWidth::B4
+            }
+        } else if prefix.operand_size_override && !prefix.rex_w() {
             MemWidth::B2
         } else {
             MemWidth::B8
@@ -81,7 +87,13 @@ impl X86_64Lifter {
             0xA9 => X86SystemSelector::Gs,
             _ => unreachable!("POP-segment dispatcher admitted another opcode"),
         };
-        let width = if prefix.operand_size_override && !prefix.rex_w() {
+        let width = if prefix.mode == crate::smir::lift::x86_64::X86LiftMode::Mode32 {
+            if prefix.operand_size_override {
+                MemWidth::B2
+            } else {
+                MemWidth::B4
+            }
+        } else if prefix.operand_size_override && !prefix.rex_w() {
             MemWidth::B2
         } else {
             MemWidth::B8
@@ -172,6 +184,152 @@ impl X86_64Lifter {
             }),
         ));
 
+        Ok(LiftResult::fallthrough(ops, bytes_consumed))
+    }
+
+    /// Lift Mode32 `PUSH ES/CS/SS/DS` (`06`/`0E`/`16`/`1E`).
+    pub(crate) fn lift_push_legacy_segment(
+        &self,
+        opcode: u8,
+        prefix: &X86Prefix,
+        pc: u64,
+    ) -> Result<LiftResult, LiftError> {
+        if prefix.lock {
+            return Err(LiftError::InvalidEncoding {
+                addr: pc,
+                bytes: vec![opcode],
+            });
+        }
+        let selector = match opcode {
+            0x06 => X86SystemSelector::Es,
+            0x0E => X86SystemSelector::Cs,
+            0x16 => X86SystemSelector::Ss,
+            0x1E => X86SystemSelector::Ds,
+            _ => unreachable!("legacy PUSH-segment dispatcher admitted another opcode"),
+        };
+        let width = if prefix.operand_size_override {
+            MemWidth::B2
+        } else {
+            MemWidth::B4
+        };
+        Ok(LiftResult::fallthrough(
+            vec![SmirOp::new(
+                OpId(0),
+                pc,
+                OpKind::X86SystemSelectorStore(X86SystemSelectorStoreOp {
+                    selector,
+                    target: X86SystemSelectorTarget::Stack {
+                        stack_pointer: self.rsp(),
+                        width,
+                    },
+                    requires_apx: false,
+                }),
+            )],
+            prefix.cursor,
+        ))
+    }
+
+    /// Lift Mode32 `POP ES/SS/DS` (`07`/`17`/`1F`).
+    pub(crate) fn lift_pop_legacy_segment(
+        &self,
+        opcode: u8,
+        prefix: &X86Prefix,
+        pc: u64,
+    ) -> Result<LiftResult, LiftError> {
+        if prefix.lock {
+            return Err(LiftError::InvalidEncoding {
+                addr: pc,
+                bytes: vec![opcode],
+            });
+        }
+        let selector = match opcode {
+            0x07 => X86SystemSelector::Es,
+            0x17 => X86SystemSelector::Ss,
+            0x1F => X86SystemSelector::Ds,
+            _ => unreachable!("legacy POP-segment dispatcher admitted another opcode"),
+        };
+        let width = if prefix.operand_size_override {
+            MemWidth::B2
+        } else {
+            MemWidth::B4
+        };
+        let next_pc = pc.wrapping_add(prefix.cursor as u64);
+        Ok(LiftResult::fallthrough(
+            vec![SmirOp::new(
+                OpId(0),
+                pc,
+                OpKind::X86SystemSelectorLoad(X86SystemSelectorLoadOp {
+                    selector,
+                    source: X86SystemSelectorSource::Stack {
+                        stack_pointer: self.rsp(),
+                        width,
+                    },
+                    requires_apx: false,
+                    next_pc,
+                }),
+            )],
+            prefix.cursor,
+        ))
+    }
+
+    /// Lift Mode32 `LES r16/32, m16:16/32` (`C4 /r`) and `LDS r16/32, m16:16/32` (`C5 /r`).
+    pub(crate) fn lift_lds_les(
+        &self,
+        opcode: u8,
+        bytes: &[u8],
+        prefix: &X86Prefix,
+        pc: u64,
+        ctx: &mut LiftContext,
+    ) -> Result<LiftResult, LiftError> {
+        if prefix.lock {
+            return Err(LiftError::InvalidEncoding {
+                addr: pc,
+                bytes: vec![opcode],
+            });
+        }
+        let modrm = decode_modrm(bytes, prefix, pc)?;
+        let bytes_consumed = prefix.cursor + modrm.bytes_consumed;
+        if !modrm.is_memory {
+            return Ok(LiftResult {
+                ops: vec![],
+                bytes_consumed,
+                control_flow: ControlFlow::Trap {
+                    kind: TrapKind::InvalidOpcode,
+                },
+                branch_targets: vec![],
+            });
+        }
+        let selector = match opcode {
+            0xC4 => X86SystemSelector::Es,
+            0xC5 => X86SystemSelector::Ds,
+            _ => unreachable!("LDS/LES dispatcher admitted another opcode"),
+        };
+        let x86_addr = modrm
+            .addr
+            .as_ref()
+            .expect("validated LDS/LES memory operand");
+        let next_pc = pc.wrapping_add(bytes_consumed as u64);
+        let (addr, mut ops) = self.x86_addr_to_smir(x86_addr, next_pc, ctx);
+        let stack_segment = match prefix.segment_override {
+            Some(0x36) => true,
+            Some(_) => false,
+            None => x86_addr.base.is_some_and(|base| matches!(base & 7, 4 | 5)),
+        };
+        ops.push(SmirOp::new(
+            OpId(ops.len() as u16),
+            pc,
+            OpKind::X86SystemSelectorLoad(X86SystemSelectorLoadOp {
+                selector,
+                source: X86SystemSelectorSource::FarPointer {
+                    addr,
+                    dst: self.gpr(modrm.reg),
+                    offset_width: prefix.op_width(),
+                    stack_segment,
+                },
+                requires_apx: false,
+                next_pc,
+            }),
+        ));
         Ok(LiftResult::fallthrough(ops, bytes_consumed))
     }
 

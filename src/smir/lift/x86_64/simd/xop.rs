@@ -58,13 +58,21 @@ impl X86_64Lifter {
             0xEF => (VecElementType::I64, false),
             _ => unreachable!("VPCOM dispatch validated opcode"),
         };
-        let r = ((p0 >> 7) & 1) ^ 1;
-        let x = ((p0 >> 6) & 1) ^ 1;
-        let b = ((p0 >> 5) & 1) ^ 1;
+        let long_mode = self.mode == crate::smir::lift::x86_64::X86LiftMode::Mode64;
+        let (r, x, b) = if long_mode {
+            (
+                ((p0 >> 7) & 1) ^ 1,
+                ((p0 >> 6) & 1) ^ 1,
+                ((p0 >> 5) & 1) ^ 1,
+            )
+        } else {
+            (0, 0, 0)
+        };
         let modrm_prefix = X86Prefix {
             rex: build_rex(r, x, b, false),
             address_size_override: legacy.address_size_override,
             segment_override: legacy.segment_override,
+            mode: self.mode,
             cursor: opcode_end,
             ..X86Prefix::default()
         };
@@ -176,13 +184,21 @@ impl X86_64Lifter {
             return Ok(Self::xop_invalid(opcode_end));
         }
 
-        let r = ((p0 >> 7) & 1) ^ 1;
-        let x = ((p0 >> 6) & 1) ^ 1;
-        let b = ((p0 >> 5) & 1) ^ 1;
+        let long_mode = self.mode == crate::smir::lift::x86_64::X86LiftMode::Mode64;
+        let (r, x, b) = if long_mode {
+            (
+                ((p0 >> 7) & 1) ^ 1,
+                ((p0 >> 6) & 1) ^ 1,
+                ((p0 >> 5) & 1) ^ 1,
+            )
+        } else {
+            (0, 0, 0)
+        };
         let modrm_prefix = X86Prefix {
-            rex: build_rex(r, x, b, w),
+            rex: build_rex(r, x, b, long_mode && w),
             address_size_override: legacy.address_size_override,
             segment_override: legacy.segment_override,
+            mode: self.mode,
             cursor: opcode_end,
             ..X86Prefix::default()
         };
@@ -252,7 +268,15 @@ impl X86_64Lifter {
             self.vec_reg(modrm.rm, width)
         };
 
-        let selected = self.vec_reg(bytes[bytes_consumed - 1] >> 4, width);
+        let selected_idx = bytes[bytes_consumed - 1] >> 4;
+        let selected = self.vec_reg(
+            if long_mode {
+                selected_idx
+            } else {
+                selected_idx & 7
+            },
+            width,
+        );
         let (src_false, mask) = if w {
             (selected, rm_operand)
         } else {
@@ -296,13 +320,21 @@ impl X86_64Lifter {
             return Ok(Self::xop_invalid(opcode_end));
         }
 
-        let r = ((p0 >> 7) & 1) ^ 1;
-        let x = ((p0 >> 6) & 1) ^ 1;
-        let b = ((p0 >> 5) & 1) ^ 1;
+        let long_mode = self.mode == crate::smir::lift::x86_64::X86LiftMode::Mode64;
+        let (r, x, b) = if long_mode {
+            (
+                ((p0 >> 7) & 1) ^ 1,
+                ((p0 >> 6) & 1) ^ 1,
+                ((p0 >> 5) & 1) ^ 1,
+            )
+        } else {
+            (0, 0, 0)
+        };
         let modrm_prefix = X86Prefix {
-            rex: build_rex(r, x, b, w),
+            rex: build_rex(r, x, b, long_mode && w),
             address_size_override: legacy.address_size_override,
             segment_override: legacy.segment_override,
+            mode: self.mode,
             cursor: opcode_end,
             ..X86Prefix::default()
         };

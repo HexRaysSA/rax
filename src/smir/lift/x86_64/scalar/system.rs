@@ -1074,7 +1074,13 @@ impl X86_64Lifter {
                 bytes: vec![opcode],
             });
         }
-        let width = if prefix.operand_size_override && !prefix.rex_w() {
+        let width = if prefix.mode == X86LiftMode::Mode32 {
+            if prefix.operand_size_override {
+                OpWidth::W16
+            } else {
+                OpWidth::W32
+            }
+        } else if prefix.operand_size_override && !prefix.rex_w() {
             OpWidth::W16
         } else {
             OpWidth::W64
