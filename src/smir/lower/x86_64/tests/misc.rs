@@ -4582,7 +4582,7 @@ fn lower_cwd_cdq_cqo_emits_exact_encodings_and_rejects_malformed_shapes() {
             OpKind::Cwd {
                 dst: gpr(X86Reg::Rdx),
                 src: gpr(X86Reg::Rax),
-                width: OpWidth::W8,
+                width: OpWidth::W128,
             },
         ),
     ] {
@@ -4850,7 +4850,7 @@ fn lower_xgetbv_requires_architectural_implicit_registers() {
     }
 }
 #[test]
-fn lower_egpr_add_bails_instead_of_allocating_host_alias() {
+fn lower_egpr_add_uses_state_slot_and_unsupported_egpr_op_bails() {
     let r16 = VReg::Arch(ArchReg::X86(X86Reg::R16));
     let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
     let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
@@ -4868,9 +4868,43 @@ fn lower_egpr_add_bails_instead_of_allocating_host_alias() {
     let func = builder.finish();
 
     let mut lowerer = X86_64Lowerer::new();
+    let lowered = lowerer
+        .lower_function(&func)
+        .expect("state-backed EGPR Add must lower through GuestRegs.gpr[16]");
+    assert!(lowered.code_size > 0);
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    {
+        let code = lowerer.finalize().expect("finalize");
+        let exec = crate::smir::lower::runtime::ExecMem::new(&code).expect("ExecMem");
+        let mut regs = crate::smir::lower::runtime::GuestRegs::default();
+        regs.gpr[0] = 0x0000_0000_0000_0025;
+        regs.gpr[16] = 0x0000_0000_0000_0010;
+        regs.rflags = 0x246;
+        exec.run(lowered.entry_offset, &mut regs);
+        assert_eq!(regs.gpr[16], 0x35, "R16 must receive R16 + RAX");
+        assert_eq!(regs.gpr[0], 0x25, "RAX must not be aliased by R16");
+        assert_eq!(regs.rflags, 0x246, "FlagUpdate::None must preserve RFLAGS");
+    }
+
+    // Unsupported EGPR op (e.g. generic MulAdd) must still fail closed rather than
+    // aliasing a legacy host GPR.
+    let mut bad_builder = FunctionBuilder::new(FunctionId(1), 0x1000);
+    bad_builder.push_op(
+        0x1000,
+        OpKind::MulAdd {
+            dst: r16,
+            acc: r16,
+            src1: rax,
+            src2: rax,
+            width: OpWidth::W64,
+        },
+    );
+    bad_builder.set_terminator(Terminator::Return { values: vec![] });
+    let bad_func = bad_builder.finish();
+    let mut bad_lowerer = X86_64Lowerer::new();
     assert!(
-        lowerer.lower_function(&func).is_err(),
-        "unsupported EGPR ALU must bail rather than alias a legacy host GPR"
+        bad_lowerer.lower_function(&bad_func).is_err(),
+        "unsupported EGPR op must bail rather than alias a legacy host GPR"
     );
 }
 #[test]

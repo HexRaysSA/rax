@@ -161,11 +161,38 @@ impl X86_64Lowerer {
                     });
                 }
 
-                let mut emitter = X86Emitter::new(&mut self.code);
                 match width {
-                    OpWidth::W16 => emitter.emit_cwd(),
-                    OpWidth::W32 => emitter.emit_cdq(),
-                    OpWidth::W64 => emitter.emit_cqo(),
+                    OpWidth::W8 => {
+                        // Match SmirInterpreter: DL = if (AL & 0x80) != 0 { 0xFF } else { 0x00 },
+                        // preserving RFLAGS and upper 56 bits of RDX.
+                        self.code.emit_u8(0x9C); // pushfq
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_push(PhysReg::Rcx);
+                            emitter.emit_movsx(
+                                PhysReg::Rcx,
+                                PhysReg::Rax,
+                                OpWidth::W8,
+                                OpWidth::W32,
+                            );
+                            emitter.emit_sar_ri(PhysReg::Rcx, 8, OpWidth::W32);
+                            emitter.emit_mov_rr(PhysReg::Rdx, PhysReg::Rcx, OpWidth::W8);
+                            emitter.emit_pop(PhysReg::Rcx);
+                        }
+                        self.code.emit_u8(0x9D); // popfq
+                    }
+                    OpWidth::W16 => {
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_cwd();
+                    }
+                    OpWidth::W32 => {
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_cdq();
+                    }
+                    OpWidth::W64 => {
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_cqo();
+                    }
                     _ => {
                         return Err(LowerError::UnsupportedOp {
                             op: format!("Cwd width {:?}", width),

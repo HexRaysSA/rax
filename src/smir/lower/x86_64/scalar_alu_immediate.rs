@@ -272,11 +272,12 @@ impl X86_64Lowerer {
             return Ok(());
         }
 
-        // At most the two explicit scalar operands are excluded. Saving a
-        // mapped scratch keeps every other guest GPR intact even with no free
-        // register in the identity map. RSP/RBP never participate as scratch.
+        // At most the two explicit scalar operands are excluded. Prefer
+        // R11/R10/R9 for byte stability, then fall back to any other
+        // allocatable GPR so the 14-register pool never exhausts.
         let scratch = [PhysReg::R11, PhysReg::R10, PhysReg::R9]
             .into_iter()
+            .chain(PhysReg::ALLOCATABLE)
             .find(|candidate| *candidate != lhs && !excluded.contains(candidate))
             .ok_or_else(|| LowerError::RegisterAllocationFailed {
                 reason: "no nonaliasing scalar immediate scratch".to_string(),

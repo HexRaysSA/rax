@@ -2054,17 +2054,18 @@ impl X86_64Lowerer {
         odd: bool,
         broadcast: bool,
     ) -> Result<(), LowerError> {
-        if !matches!(width, VecWidth::V128 | VecWidth::V256) {
+        if !matches!(width, VecWidth::V128 | VecWidth::V256 | VecWidth::V512) {
             return Err(LowerError::UnsupportedOp {
                 op: format!("X86Convert16ToFp32 width {width:?}"),
             });
         }
         let dst_reg = self.get_dst_reg(dst)?;
         let src_reg = self.get_reg(src)?;
-        if !dst_reg.is_vec() || dst_reg.encoding() >= 16 {
+        let max_dst_idx = if width == VecWidth::V512 { 32 } else { 16 };
+        if !dst_reg.is_vec() || dst_reg.encoding() >= max_dst_idx {
             return Err(LowerError::InvalidOperand {
                 op: "X86Convert16ToFp32".to_string(),
-                operand: "requires XMM/YMM0..15 destination".to_string(),
+                operand: "requires valid vector destination".to_string(),
             });
         }
         if !broadcast && !src_reg.is_vec() {
@@ -2184,19 +2185,41 @@ impl X86_64Lowerer {
                         );
                     }
                 }
-                // VCVTPH2PS dst_reg, [rsp + 64] (`VEX.{128|256}.66.0F38.W0 13 /r`)
-                e.emit_vex_rm_disp(
-                    X86VecMap::Map0F38,
-                    X86SsePrefix::OpSize,
-                    width,
-                    false,
-                    0x13,
-                    dst_reg,
-                    0,
-                    PhysReg::Rsp,
-                    64,
-                    DispSize::Auto,
-                );
+                if width == VecWidth::V512 {
+                    // EVEX.512.66.0F38.W0 13 /r: VCVTPH2PS zmm_dst, [rsp + 64]
+                    e.emit_evex_prefix_full(
+                        X86VecMap::Map0F38,
+                        X86SsePrefix::OpSize,
+                        VecWidth::V512,
+                        false,
+                        dst_reg.vec_ext(),
+                        0,
+                        0,
+                        dst_reg.vec_ext2(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        false,
+                        false,
+                    );
+                    e.code.emit_u8(0x13);
+                    e.emit_modrm_mem_disp(dst_reg, PhysReg::Rsp, 64, DispSize::Disp32);
+                } else {
+                    // VCVTPH2PS dst_reg, [rsp + 64] (`VEX.{128|256}.66.0F38.W0 13 /r`)
+                    e.emit_vex_rm_disp(
+                        X86VecMap::Map0F38,
+                        X86SsePrefix::OpSize,
+                        width,
+                        false,
+                        0x13,
+                        dst_reg,
+                        0,
+                        PhysReg::Rsp,
+                        64,
+                        DispSize::Auto,
+                    );
+                }
             }
         }
 

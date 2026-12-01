@@ -32,6 +32,90 @@ use crate::smir::lower::{
 };
 
 impl X86_64Lowerer {
+    /// Emit `SHLD`/`SHRD dst, src, amt_reg` for any count GPR while preserving
+    /// `RCX` (when `amt_reg != RCX` and `dst != RCX`) and output `RFLAGS`.
+    fn emit_double_shift_by_gpr(
+        &mut self,
+        dst_reg: PhysReg,
+        src_reg: PhysReg,
+        amt_reg: PhysReg,
+        width: OpWidth,
+        left: bool,
+    ) -> Result<(), LowerError> {
+        let emit_shift = |e: &mut X86Emitter<'_>, d: PhysReg, s: PhysReg| {
+            if left {
+                e.emit_shld_rr_cl(d, s, width);
+            } else {
+                e.emit_shrd_rr_cl(d, s, width);
+            }
+        };
+        if amt_reg == PhysReg::Rcx {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emit_shift(&mut emitter, dst_reg, src_reg);
+            return Ok(());
+        }
+        if dst_reg != PhysReg::Rcx && src_reg != PhysReg::Rcx {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_push(PhysReg::Rcx);
+            emitter.emit_mov_rr(PhysReg::Rcx, amt_reg, OpWidth::W64);
+            emit_shift(&mut emitter, dst_reg, src_reg);
+            emitter.emit_pop(PhysReg::Rcx);
+            return Ok(());
+        }
+        // Handle dst == RCX and/or src == RCX via non-RCX scratch registers.
+        let mut ex = vec![PhysReg::Rcx, dst_reg, src_reg, amt_reg];
+        let d_scratch = if dst_reg == PhysReg::Rcx {
+            let (reg, pushed) = self.acquire_scratch_gpr(&ex)?;
+            ex.push(reg);
+            Some((reg, pushed))
+        } else {
+            None
+        };
+        let s_scratch = if src_reg == PhysReg::Rcx {
+            if let Some((d_reg, _)) = d_scratch {
+                // dst == src == RCX: share the same moved copy!
+                Some((d_reg, false, true))
+            } else {
+                let (reg, pushed) = self.acquire_scratch_gpr(&ex)?;
+                Some((reg, pushed, false))
+            }
+        } else {
+            None
+        };
+        let eff_dst = d_scratch.map_or(dst_reg, |(r, _)| r);
+        let eff_src = s_scratch.map_or(src_reg, |(r, _, _)| r);
+        {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            if let Some((d_reg, _)) = d_scratch {
+                emitter.emit_mov_rr(d_reg, PhysReg::Rcx, OpWidth::W64);
+            }
+            if let Some((s_reg, _, shared)) = s_scratch {
+                if !shared {
+                    emitter.emit_mov_rr(s_reg, PhysReg::Rcx, OpWidth::W64);
+                }
+            }
+            if dst_reg != PhysReg::Rcx {
+                emitter.emit_push(PhysReg::Rcx);
+            }
+            emitter.emit_mov_rr(PhysReg::Rcx, amt_reg, OpWidth::W64);
+            emit_shift(&mut emitter, eff_dst, eff_src);
+            if dst_reg == PhysReg::Rcx {
+                emitter.emit_mov_rr(PhysReg::Rcx, eff_dst, width);
+            } else {
+                emitter.emit_pop(PhysReg::Rcx);
+            }
+        }
+        if let Some((s_reg, s_pushed, shared)) = s_scratch {
+            if !shared {
+                self.release_materialized_src(s_reg, s_pushed);
+            }
+        }
+        if let Some((d_reg, d_pushed)) = d_scratch {
+            self.release_materialized_src(d_reg, d_pushed);
+        }
+        Ok(())
+    }
+
     pub(crate) fn lower_op_shifts(
         &mut self,
         op: &crate::smir::ir::ops::SmirOp,
@@ -252,19 +336,16 @@ impl X86_64Lowerer {
                     }
                     SrcOperand::Reg(r) => {
                         let amt_reg = self.get_reg(*r)?;
-                        if amt_reg != PhysReg::Rcx {
-                            return Err(LowerError::InvalidOperand {
-                                op: "Shld".to_string(),
-                                operand: "requires CL".to_string(),
-                            });
-                        }
-                        let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_shld_rr_cl(dst_reg, src_reg, *width);
+                        self.emit_double_shift_by_gpr(dst_reg, src_reg, amt_reg, *width, true)?;
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Shld with shifted operand".to_string(),
-                        });
+                        let (amt_reg, pushed) = self.materialize_src_operand(
+                            amount,
+                            OpWidth::W64,
+                            &[dst_reg, src_reg],
+                        )?;
+                        self.emit_double_shift_by_gpr(dst_reg, src_reg, amt_reg, *width, true)?;
+                        self.release_materialized_src(amt_reg, pushed);
                     }
                 }
             }
@@ -299,19 +380,16 @@ impl X86_64Lowerer {
                     }
                     SrcOperand::Reg(r) => {
                         let amt_reg = self.get_reg(*r)?;
-                        if amt_reg != PhysReg::Rcx {
-                            return Err(LowerError::InvalidOperand {
-                                op: "Shrd".to_string(),
-                                operand: "requires CL".to_string(),
-                            });
-                        }
-                        let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_shrd_rr_cl(dst_reg, src_reg, *width);
+                        self.emit_double_shift_by_gpr(dst_reg, src_reg, amt_reg, *width, false)?;
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Shrd with shifted operand".to_string(),
-                        });
+                        let (amt_reg, pushed) = self.materialize_src_operand(
+                            amount,
+                            OpWidth::W64,
+                            &[dst_reg, src_reg],
+                        )?;
+                        self.emit_double_shift_by_gpr(dst_reg, src_reg, amt_reg, *width, false)?;
+                        self.release_materialized_src(amt_reg, pushed);
                     }
                 }
             }

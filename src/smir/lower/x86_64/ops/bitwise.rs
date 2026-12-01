@@ -111,9 +111,29 @@ impl X86_64Lowerer {
                         }
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "And with shifted operand".to_string(),
-                        });
+                        let (src2_reg, pushed) =
+                            self.materialize_src_operand(src2, *width, &[dst_reg, src1_reg])?;
+                        if preserve_flags {
+                            Self::ensure_flag_stack_operands_safe(
+                                "And",
+                                &[dst_reg, src1_reg, src2_reg],
+                            )?;
+                        }
+                        if dst_reg != src1_reg {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_mov_rr(dst_reg, src1_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9C);
+                        }
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_and_rr(dst_reg, src2_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9D);
+                        }
+                        self.release_materialized_src(src2_reg, pushed);
                     }
                 }
             }
@@ -217,9 +237,29 @@ impl X86_64Lowerer {
                         }
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Or with shifted operand".to_string(),
-                        });
+                        let (src2_reg, pushed) =
+                            self.materialize_src_operand(src2, *width, &[dst_reg, src1_reg])?;
+                        if preserve_flags {
+                            Self::ensure_flag_stack_operands_safe(
+                                "Or",
+                                &[dst_reg, src1_reg, src2_reg],
+                            )?;
+                        }
+                        if dst_reg != src1_reg {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_mov_rr(dst_reg, src1_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9C);
+                        }
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_or_rr(dst_reg, src2_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9D);
+                        }
+                        self.release_materialized_src(src2_reg, pushed);
                     }
                 }
             }
@@ -290,9 +330,29 @@ impl X86_64Lowerer {
                         }
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Xor with shifted operand".to_string(),
-                        });
+                        let (src2_reg, pushed) =
+                            self.materialize_src_operand(src2, *width, &[dst_reg, src1_reg])?;
+                        if preserve_flags {
+                            Self::ensure_flag_stack_operands_safe(
+                                "Xor",
+                                &[dst_reg, src1_reg, src2_reg],
+                            )?;
+                        }
+                        if dst_reg != src1_reg {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_mov_rr(dst_reg, src1_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9C);
+                        }
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_xor_rr(dst_reg, src2_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9D);
+                        }
+                        self.release_materialized_src(src2_reg, pushed);
                     }
                 }
             }

@@ -69,9 +69,14 @@ impl X86_64Lowerer {
                         }
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Cmp with shifted operand".to_string(),
-                        });
+                        let (src2_reg, pushed) =
+                            self.materialize_src_operand(src2, *width, &[src1_reg])?;
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            let encoding = alu_hint.unwrap_or(X86AluEncoding::RmReg);
+                            emitter.emit_alu_rr_dir(0x38, src1_reg, src2_reg, *width, encoding);
+                        }
+                        self.release_materialized_src(src2_reg, pushed);
                     }
                 }
             }
@@ -93,9 +98,13 @@ impl X86_64Lowerer {
                         emitter.emit_test_ri(src1_reg, *val, *width);
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Test with shifted operand".to_string(),
-                        });
+                        let (src2_reg, pushed) =
+                            self.materialize_src_operand(src2, *width, &[src1_reg])?;
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_test_rr(src1_reg, src2_reg, *width);
+                        }
+                        self.release_materialized_src(src2_reg, pushed);
                     }
                 }
             }

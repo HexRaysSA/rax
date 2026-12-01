@@ -885,7 +885,7 @@ impl<'a> X86Emitter<'a> {
         Ok(())
     }
 
-    /// MOVZX r64, r/m8 or r/m16
+    /// MOVZX r64, r/m8 or r/m16 (and MOV r32, r32 for W32->W64 / same-width).
     pub fn emit_movzx(
         &mut self,
         dst: PhysReg,
@@ -893,23 +893,45 @@ impl<'a> X86Emitter<'a> {
         src_width: OpWidth,
         dst_width: OpWidth,
     ) {
-        self.emit_rex_ext(dst_width, src_width, dst, src);
-
         match src_width {
             OpWidth::W8 => {
+                if dst_width == OpWidth::W8 {
+                    if dst != src {
+                        self.emit_mov_rr(dst, src, OpWidth::W8);
+                    }
+                    return;
+                }
+                self.emit_rex_ext(dst_width, src_width, dst, src);
                 self.code.emit_u8(0x0F);
                 self.code.emit_u8(0xB6);
+                self.emit_modrm_rr(dst, src);
             }
             OpWidth::W16 => {
+                if dst_width == OpWidth::W16 {
+                    if dst != src {
+                        self.emit_mov_rr(dst, src, OpWidth::W16);
+                    }
+                    return;
+                }
+                self.emit_rex_ext(dst_width, src_width, dst, src);
                 self.code.emit_u8(0x0F);
                 self.code.emit_u8(0xB7);
+                self.emit_modrm_rr(dst, src);
             }
-            _ => {} // 32-bit zero-extends automatically to 64-bit
+            OpWidth::W32 => {
+                // 32-bit MOV zero-extends automatically to 64-bit.
+                self.emit_mov_rr(dst, src, OpWidth::W32);
+            }
+            OpWidth::W64 => {
+                if dst != src {
+                    self.emit_mov_rr(dst, src, OpWidth::W64);
+                }
+            }
+            OpWidth::W128 => {}
         }
-        self.emit_modrm_rr(dst, src);
     }
 
-    /// MOVSX r64, r/m8 or r/m16 or r/m32
+    /// MOVSX r64, r/m8 or r/m16 or r/m32 (and MOV for same-width).
     pub fn emit_movsx(
         &mut self,
         dst: PhysReg,
@@ -917,24 +939,48 @@ impl<'a> X86Emitter<'a> {
         src_width: OpWidth,
         dst_width: OpWidth,
     ) {
-        self.emit_rex_ext(dst_width, src_width, dst, src);
-
         match src_width {
             OpWidth::W8 => {
+                if dst_width == OpWidth::W8 {
+                    if dst != src {
+                        self.emit_mov_rr(dst, src, OpWidth::W8);
+                    }
+                    return;
+                }
+                self.emit_rex_ext(dst_width, src_width, dst, src);
                 self.code.emit_u8(0x0F);
                 self.code.emit_u8(0xBE);
+                self.emit_modrm_rr(dst, src);
             }
             OpWidth::W16 => {
+                if dst_width == OpWidth::W16 {
+                    if dst != src {
+                        self.emit_mov_rr(dst, src, OpWidth::W16);
+                    }
+                    return;
+                }
+                self.emit_rex_ext(dst_width, src_width, dst, src);
                 self.code.emit_u8(0x0F);
                 self.code.emit_u8(0xBF);
+                self.emit_modrm_rr(dst, src);
             }
             OpWidth::W32 => {
+                if dst_width == OpWidth::W32 {
+                    self.emit_mov_rr(dst, src, OpWidth::W32);
+                    return;
+                }
                 // MOVSXD r64, r/m32
+                self.emit_rex_ext(dst_width, src_width, dst, src);
                 self.code.emit_u8(0x63);
+                self.emit_modrm_rr(dst, src);
             }
-            _ => {}
+            OpWidth::W64 => {
+                if dst != src {
+                    self.emit_mov_rr(dst, src, OpWidth::W64);
+                }
+            }
+            OpWidth::W128 => {}
         }
-        self.emit_modrm_rr(dst, src);
     }
 
     pub fn emit_movzx_rm_disp(

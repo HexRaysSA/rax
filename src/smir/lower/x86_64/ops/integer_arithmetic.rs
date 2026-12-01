@@ -115,9 +115,29 @@ impl X86_64Lowerer {
                         }
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Add with shifted operand".to_string(),
-                        });
+                        let (src2_reg, pushed) =
+                            self.materialize_src_operand(src2, *width, &[dst_reg, src1_reg])?;
+                        if preserve_flags {
+                            Self::ensure_flag_stack_operands_safe(
+                                "Add",
+                                &[dst_reg, src1_reg, src2_reg],
+                            )?;
+                        }
+                        if dst_reg != src1_reg {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_mov_rr(dst_reg, src1_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9C);
+                        }
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_add_rr(dst_reg, src2_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9D);
+                        }
+                        self.release_materialized_src(src2_reg, pushed);
                     }
                 }
             }
@@ -194,9 +214,29 @@ impl X86_64Lowerer {
                         }
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Sub with shifted operand".to_string(),
-                        });
+                        let (src2_reg, pushed) =
+                            self.materialize_src_operand(src2, *width, &[dst_reg, src1_reg])?;
+                        if preserve_flags {
+                            Self::ensure_flag_stack_operands_safe(
+                                "Sub",
+                                &[dst_reg, src1_reg, src2_reg],
+                            )?;
+                        }
+                        if dst_reg != src1_reg {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_mov_rr(dst_reg, src1_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9C);
+                        }
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_sub_rr(dst_reg, src2_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9D);
+                        }
+                        self.release_materialized_src(src2_reg, pushed);
                     }
                 }
             }
@@ -246,9 +286,17 @@ impl X86_64Lowerer {
                         }
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Adc with shifted operand".to_string(),
-                        });
+                        let (src2_reg, pushed) =
+                            self.materialize_src_operand(src2, *width, &[dst_reg, src1_reg])?;
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            if dst_reg != src1_reg {
+                                emitter.emit_mov_rr(dst_reg, src1_reg, *width);
+                            }
+                            let encoding = alu_hint.unwrap_or(X86AluEncoding::RmReg);
+                            emitter.emit_alu_rr_dir(0x10, dst_reg, src2_reg, *width, encoding);
+                        }
+                        self.release_materialized_src(src2_reg, pushed);
                     }
                 }
             }
@@ -301,9 +349,17 @@ impl X86_64Lowerer {
                         }
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Sbb with shifted operand".to_string(),
-                        });
+                        let (src2_reg, pushed) =
+                            self.materialize_src_operand(src2, *width, &[dst_reg, src1_reg])?;
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            if dst_reg != src1_reg {
+                                emitter.emit_mov_rr(dst_reg, src1_reg, *width);
+                            }
+                            let encoding = alu_hint.unwrap_or(X86AluEncoding::RmReg);
+                            emitter.emit_alu_rr_dir(0x18, dst_reg, src2_reg, *width, encoding);
+                        }
+                        self.release_materialized_src(src2_reg, pushed);
                     }
                 }
             }
@@ -497,9 +553,29 @@ impl X86_64Lowerer {
                             self.regalloc.free_temp(temp);
                         }
                         _ => {
-                            return Err(LowerError::UnsupportedOp {
-                                op: "MulS with shifted operand".to_string(),
-                            });
+                            let (temp, pushed) = self.materialize_src_operand(
+                                src2,
+                                *width,
+                                &[PhysReg::Rax, PhysReg::Rdx, src1_reg],
+                            )?;
+                            if preserve_flags {
+                                Self::ensure_flag_stack_operands_safe("MulS", &[src1_reg, temp])?;
+                            }
+                            if src1_reg != PhysReg::Rax {
+                                let mut emitter = X86Emitter::new(&mut self.code);
+                                emitter.emit_mov_rr(PhysReg::Rax, src1_reg, *width);
+                            }
+                            if preserve_flags {
+                                self.code.emit_u8(0x9C);
+                            }
+                            {
+                                let mut emitter = X86Emitter::new(&mut self.code);
+                                emitter.emit_imul(temp, *width);
+                            }
+                            if preserve_flags {
+                                self.code.emit_u8(0x9D);
+                            }
+                            self.release_materialized_src(temp, pushed);
                         }
                     }
 
@@ -594,9 +670,29 @@ impl X86_64Lowerer {
                             }
                         }
                         _ => {
-                            return Err(LowerError::UnsupportedOp {
-                                op: "MulS with shifted operand".to_string(),
-                            });
+                            let (src2_reg, pushed) =
+                                self.materialize_src_operand(src2, *width, &[dst_reg, src1_reg])?;
+                            if preserve_flags {
+                                Self::ensure_flag_stack_operands_safe(
+                                    "MulS",
+                                    &[dst_reg, src1_reg, src2_reg],
+                                )?;
+                            }
+                            if dst_reg != src1_reg {
+                                let mut emitter = X86Emitter::new(&mut self.code);
+                                emitter.emit_mov_rr(dst_reg, src1_reg, *width);
+                            }
+                            if preserve_flags {
+                                self.code.emit_u8(0x9C);
+                            }
+                            {
+                                let mut emitter = X86Emitter::new(&mut self.code);
+                                emitter.emit_imul_rr(dst_reg, src2_reg, *width);
+                            }
+                            if preserve_flags {
+                                self.code.emit_u8(0x9D);
+                            }
+                            self.release_materialized_src(src2_reg, pushed);
                         }
                     }
                 }
@@ -735,9 +831,29 @@ impl X86_64Lowerer {
                             self.regalloc.free_temp(temp);
                         }
                         _ => {
-                            return Err(LowerError::UnsupportedOp {
-                                op: "MulU with shifted operand".to_string(),
-                            });
+                            let (temp, pushed) = self.materialize_src_operand(
+                                src2,
+                                *width,
+                                &[PhysReg::Rax, PhysReg::Rdx, src1_reg],
+                            )?;
+                            if preserve_flags {
+                                Self::ensure_flag_stack_operands_safe("MulU", &[src1_reg, temp])?;
+                            }
+                            if src1_reg != PhysReg::Rax {
+                                let mut emitter = X86Emitter::new(&mut self.code);
+                                emitter.emit_mov_rr(PhysReg::Rax, src1_reg, *width);
+                            }
+                            if preserve_flags {
+                                self.code.emit_u8(0x9C);
+                            }
+                            {
+                                let mut emitter = X86Emitter::new(&mut self.code);
+                                emitter.emit_mul(temp, *width);
+                            }
+                            if preserve_flags {
+                                self.code.emit_u8(0x9D);
+                            }
+                            self.release_materialized_src(temp, pushed);
                         }
                     }
 
@@ -839,9 +955,33 @@ impl X86_64Lowerer {
                         self.regalloc.free_temp(temp);
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "DivU with shifted operand".to_string(),
-                        });
+                        let (temp, pushed) = self.materialize_src_operand(
+                            src2,
+                            *width,
+                            &[PhysReg::Rax, PhysReg::Rdx, src1_reg],
+                        )?;
+                        if preserve_flags {
+                            Self::ensure_flag_stack_operands_safe("DivU", &[src1_reg, temp])?;
+                        }
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_mov_rr(PhysReg::Rax, src1_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9C);
+                        }
+                        if !x86_implicit {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_zero_rdx();
+                        }
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_div(temp, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9D);
+                        }
+                        self.release_materialized_src(temp, pushed);
                     }
                 }
 
@@ -958,9 +1098,37 @@ impl X86_64Lowerer {
                         self.regalloc.free_temp(temp);
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "DivS with shifted operand".to_string(),
-                        });
+                        let (temp, pushed) = self.materialize_src_operand(
+                            src2,
+                            *width,
+                            &[PhysReg::Rax, PhysReg::Rdx, src1_reg],
+                        )?;
+                        if preserve_flags {
+                            Self::ensure_flag_stack_operands_safe("DivS", &[src1_reg, temp])?;
+                        }
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_mov_rr(PhysReg::Rax, src1_reg, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9C);
+                        }
+                        if !x86_implicit {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            match width {
+                                OpWidth::W64 => emitter.emit_cqo(),
+                                OpWidth::W32 => emitter.emit_cdq(),
+                                _ => emitter.emit_cdq(),
+                            }
+                        }
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_idiv(temp, *width);
+                        }
+                        if preserve_flags {
+                            self.code.emit_u8(0x9D);
+                        }
+                        self.release_materialized_src(temp, pushed);
                     }
                 }
 

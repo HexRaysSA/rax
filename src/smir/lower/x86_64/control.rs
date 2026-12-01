@@ -32,6 +32,9 @@ use crate::smir::lower::{
 enum PhiLoc {
     Loc(RegLocation),
     Mask(u8),
+    StateMask(u8),
+    StateGpr(u8),
+    StateVec(u8, VecWidth),
 }
 
 impl X86_64Lowerer {
@@ -101,9 +104,162 @@ impl X86_64Lowerer {
         }
     }
 
-    /// Copy a value between arbitrary phi locations (GPR, stack, constant,
-    /// MMX, XMM/YMM/ZMM, or AVX-512 opmask K0..K7) without modifying RFLAGS or
-    /// clobbering any live register.
+    fn emit_phi_state_scalar_copy(&mut self, dst: PhiLoc, src: PhiLoc) -> Result<(), LowerError> {
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_push(PhysReg::Rax);
+            e.emit_push(PhysReg::Rcx);
+            e.emit_mov_rm(
+                PhysReg::Rcx,
+                PhysReg::Rbp,
+                X86_STATE_PTR_AT_RBP,
+                OpWidth::W64,
+            );
+            match src {
+                PhiLoc::StateGpr(5) => {
+                    e.emit_mov_rm(PhysReg::Rax, PhysReg::Rbp, 0, OpWidth::W64);
+                }
+                PhiLoc::StateGpr(s) => {
+                    e.emit_mov_rm(PhysReg::Rax, PhysReg::Rcx, i32::from(s) * 8, OpWidth::W64);
+                }
+                PhiLoc::StateMask(s) => {
+                    e.emit_mov_rm(
+                        PhysReg::Rax,
+                        PhysReg::Rcx,
+                        X86_GUEST_K_OFFSET + i32::from(s) * 8,
+                        OpWidth::W64,
+                    );
+                }
+                PhiLoc::Loc(RegLocation::Stack(off)) => {
+                    e.emit_mov_rm(PhysReg::Rax, PhysReg::Rbp, off, OpWidth::W64);
+                }
+                PhiLoc::Loc(RegLocation::Constant(val)) => {
+                    if i32::try_from(val).is_ok() {
+                        e.emit_mov_ri(PhysReg::Rax, val, OpWidth::W64);
+                    } else {
+                        e.emit_mov_ri_imm64(PhysReg::Rax, val);
+                    }
+                }
+                PhiLoc::Loc(RegLocation::Register(PhysReg::Rax)) => {
+                    e.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 8, OpWidth::W64);
+                }
+                PhiLoc::Loc(RegLocation::Register(PhysReg::Rcx)) => {
+                    e.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 0, OpWidth::W64);
+                }
+                PhiLoc::Loc(RegLocation::Register(r)) if !r.is_vec() && !r.is_mmx() => {
+                    e.emit_mov_rr(PhysReg::Rax, r, OpWidth::W64);
+                }
+                other => {
+                    return Err(LowerError::InvalidOperand {
+                        op: "state-backed phi copy".to_string(),
+                        operand: format!("unsupported source {other:?}"),
+                    });
+                }
+            }
+            match dst {
+                PhiLoc::StateGpr(d) => {
+                    e.emit_mov_mr(PhysReg::Rcx, i32::from(d) * 8, PhysReg::Rax, OpWidth::W64);
+                    if d == 5 {
+                        e.emit_mov_mr(PhysReg::Rbp, 0, PhysReg::Rax, OpWidth::W64);
+                    }
+                }
+                PhiLoc::StateMask(d) => {
+                    e.emit_mov_mr(
+                        PhysReg::Rcx,
+                        X86_GUEST_K_OFFSET + i32::from(d) * 8,
+                        PhysReg::Rax,
+                        OpWidth::W64,
+                    );
+                }
+                PhiLoc::Loc(RegLocation::Stack(off)) => {
+                    e.emit_mov_mr(PhysReg::Rbp, off, PhysReg::Rax, OpWidth::W64);
+                }
+                PhiLoc::Loc(RegLocation::Register(PhysReg::Rax)) => {
+                    e.emit_mov_mr(PhysReg::Rsp, 8, PhysReg::Rax, OpWidth::W64);
+                }
+                PhiLoc::Loc(RegLocation::Register(PhysReg::Rcx)) => {
+                    e.emit_mov_mr(PhysReg::Rsp, 0, PhysReg::Rax, OpWidth::W64);
+                }
+                PhiLoc::Loc(RegLocation::Register(r)) if !r.is_vec() && !r.is_mmx() => {
+                    e.emit_mov_rr(r, PhysReg::Rax, OpWidth::W64);
+                }
+                other => {
+                    return Err(LowerError::InvalidOperand {
+                        op: "state-backed phi copy".to_string(),
+                        operand: format!("unsupported destination {other:?}"),
+                    });
+                }
+            }
+            e.emit_pop(PhysReg::Rcx);
+            e.emit_pop(PhysReg::Rax);
+        }
+        Ok(())
+    }
+
+    fn emit_phi_state_vec_copy(
+        &mut self,
+        dst: PhiLoc,
+        src: PhiLoc,
+        width: VecWidth,
+    ) -> Result<(), LowerError> {
+        let qwords = (width.bytes() / 8) as i32;
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_push(PhysReg::Rax);
+        e.emit_push(PhysReg::Rcx);
+        e.emit_mov_rm(
+            PhysReg::Rcx,
+            PhysReg::Rbp,
+            X86_STATE_PTR_AT_RBP,
+            OpWidth::W64,
+        );
+        for q in 0..qwords {
+            match src {
+                PhiLoc::StateVec(s, _) => {
+                    e.emit_mov_rm(
+                        PhysReg::Rax,
+                        PhysReg::Rcx,
+                        X86_GUEST_ZMM_OFFSET + i32::from(s) * 64 + q * 8,
+                        OpWidth::W64,
+                    );
+                }
+                PhiLoc::Loc(RegLocation::Stack(off)) => {
+                    e.emit_mov_rm(PhysReg::Rax, PhysReg::Rbp, off + q * 8, OpWidth::W64);
+                }
+                other => {
+                    return Err(LowerError::InvalidOperand {
+                        op: "state-backed vector phi copy".to_string(),
+                        operand: format!("unsupported source {other:?}"),
+                    });
+                }
+            }
+            match dst {
+                PhiLoc::StateVec(d, _) => {
+                    e.emit_mov_mr(
+                        PhysReg::Rcx,
+                        X86_GUEST_ZMM_OFFSET + i32::from(d) * 64 + q * 8,
+                        PhysReg::Rax,
+                        OpWidth::W64,
+                    );
+                }
+                PhiLoc::Loc(RegLocation::Stack(off)) => {
+                    e.emit_mov_mr(PhysReg::Rbp, off + q * 8, PhysReg::Rax, OpWidth::W64);
+                }
+                other => {
+                    return Err(LowerError::InvalidOperand {
+                        op: "state-backed vector phi copy".to_string(),
+                        operand: format!("unsupported destination {other:?}"),
+                    });
+                }
+            }
+        }
+        e.emit_pop(PhysReg::Rcx);
+        e.emit_pop(PhysReg::Rax);
+        Ok(())
+    }
+
+    /// Copy a value between arbitrary phi locations (GPR, state-backed GPR,
+    /// stack, constant, MMX, XMM/YMM/ZMM, or AVX-512 / software opmask K0..K7)
+    /// without modifying RFLAGS or clobbering any live register.
     fn emit_phi_loc_copy(&mut self, dst: PhiLoc, src: PhiLoc) -> Result<(), LowerError> {
         if dst == src {
             return Ok(());
@@ -123,6 +279,19 @@ impl X86_64Lowerer {
                 let mut e = X86Emitter::new(&mut self.code);
                 e.emit_kmovq_mr_disp(PhysReg::Rbp, off, DispSize::Auto, s);
                 Ok(())
+            }
+            (PhiLoc::StateMask(_), PhiLoc::StateMask(_))
+            | (PhiLoc::StateMask(_), PhiLoc::Loc(RegLocation::Stack(_)))
+            | (PhiLoc::Loc(RegLocation::Stack(_)), PhiLoc::StateMask(_))
+            | (PhiLoc::StateGpr(_), PhiLoc::StateGpr(_))
+            | (PhiLoc::StateGpr(_), PhiLoc::Loc(_))
+            | (PhiLoc::Loc(_), PhiLoc::StateGpr(_)) => self.emit_phi_state_scalar_copy(dst, src),
+            (PhiLoc::StateVec(_, dw), PhiLoc::StateVec(_, sw)) if dw == sw => {
+                self.emit_phi_state_vec_copy(dst, src, dw)
+            }
+            (PhiLoc::StateVec(_, w), PhiLoc::Loc(RegLocation::Stack(_)))
+            | (PhiLoc::Loc(RegLocation::Stack(_)), PhiLoc::StateVec(_, w)) => {
+                self.emit_phi_state_vec_copy(dst, src, w)
             }
             (PhiLoc::Loc(d), PhiLoc::Loc(s)) => self.emit_loc_copy(d, s),
             (d, s) => Err(LowerError::InvalidOperand {
@@ -339,12 +508,37 @@ impl X86_64Lowerer {
     fn resolve_phi_loc(&mut self, vreg: VReg) -> Result<PhiLoc, LowerError> {
         if let VReg::Arch(ArchReg::X86(X86Reg::K(k))) = vreg {
             if k < 8 {
-                return Ok(PhiLoc::Mask(k));
+                return Ok(if self.software_opmask_state {
+                    PhiLoc::StateMask(k)
+                } else {
+                    PhiLoc::Mask(k)
+                });
             }
             return Err(LowerError::InvalidOperand {
                 op: "PhiNode".to_string(),
                 operand: format!("invalid opmask k{k}"),
             });
+        }
+        if x86_state_backed_arch_gpr(&vreg) {
+            if let Some(idx) = Self::x86_gpr_index(vreg) {
+                return Ok(PhiLoc::StateGpr(idx));
+            }
+        }
+        if self.avx10_sw_bridge_enabled && !self.host_vector_caps.avx512f {
+            match vreg {
+                VReg::Arch(ArchReg::X86(X86Reg::Zmm(n))) if n < 32 => {
+                    return Ok(PhiLoc::StateVec(n, VecWidth::V512));
+                }
+                VReg::Arch(ArchReg::X86(X86Reg::Ymm(n)))
+                    if n < 32 && (n >= 16 || self.sse_xmm16_vector_state) =>
+                {
+                    return Ok(PhiLoc::StateVec(n, VecWidth::V256));
+                }
+                VReg::Arch(ArchReg::X86(X86Reg::Xmm(n))) if (16..32).contains(&n) => {
+                    return Ok(PhiLoc::StateVec(n, VecWidth::V128));
+                }
+                _ => {}
+            }
         }
         Ok(PhiLoc::Loc(self.regalloc.alloc_vreg(vreg)?))
     }
@@ -380,8 +574,10 @@ impl X86_64Lowerer {
                     ),
                 });
             };
-            Self::ensure_native_stack_dst_safe(phi.dst)?;
             let dst_loc = self.resolve_phi_loc(phi.dst)?;
+            if !matches!(dst_loc, PhiLoc::StateGpr(_)) {
+                Self::ensure_native_stack_dst_safe(phi.dst)?;
+            }
             let src_loc = self.resolve_phi_loc(src_vreg)?;
             if dst_loc != src_loc {
                 moves.push((dst_loc, src_loc));
@@ -402,6 +598,7 @@ impl X86_64Lowerer {
                 // the lazy phi scratch slot and redirect all reads of moves[0].0.
                 let cycle_loc = moves[0].0;
                 let scratch_slot = match cycle_loc {
+                    PhiLoc::StateVec(_, _) => self.regalloc.alloc_vec_phi_scratch_slot(),
                     PhiLoc::Loc(RegLocation::Register(r)) if r.is_vec() || r.is_mmx() => {
                         self.regalloc.alloc_vec_phi_scratch_slot()
                     }

@@ -117,17 +117,17 @@ fn fail_closed_scalar_width_guards_reject_w128_invalid_extends_and_wide_mem() {
         });
     }
 
-    // Unsupported FP precisions / rounding modes fail closed
+    // Unsupported FP precisions (F80) fail closed
     let _ = lower_single_op_err(OpKind::FAdd {
         dst: gpr(X86Reg::Xmm(0)),
         src1: gpr(X86Reg::Xmm(0)),
         src2: gpr(X86Reg::Xmm(1)),
-        precision: FpPrecision::F16,
+        precision: FpPrecision::F80,
     });
     let _ = lower_single_op_err(OpKind::FRound {
         dst: gpr(X86Reg::Xmm(0)),
         src: gpr(X86Reg::Xmm(1)),
-        precision: FpPrecision::F64,
+        precision: FpPrecision::F80,
         mode: FpRoundMode::RoundNearestTiesAway,
     });
 }

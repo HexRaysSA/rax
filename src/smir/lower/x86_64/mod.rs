@@ -1748,11 +1748,6 @@ impl SmirLowerer for X86_64Lowerer {
     }
 
     fn lower_function(&mut self, func: &SmirFunction) -> Result<LowerResult, LowerError> {
-        if !func.locals.is_empty() {
-            return Err(LowerError::UnsupportedOp {
-                op: "local stack slots not supported in x86-64 lowerer".into(),
-            });
-        }
         crate::smir::ir::validate_x86_retirement(func, &self.native_exits)
             .map_err(|error| LowerError::UnsupportedOp { op: error.into() })?;
         self.x86_instruction_retirement = func.attrs.x86_instruction_retirement;
@@ -1777,6 +1772,7 @@ impl SmirLowerer for X86_64Lowerer {
             });
         }
         self.regalloc.reset();
+        self.regalloc.reserve_locals(&func.locals)?;
         if self.fallback_blocks.is_empty() {
             self.regalloc.prepare_function(func, &self.native_exits)?;
         } else {
@@ -1854,10 +1850,17 @@ impl SmirLowerer for X86_64Lowerer {
         // block owns all GPRs; the enter_native shim preserves host state), so
         // guest writes to RBX/R12-R15 survive the call.
         {
+            let frame = self.regalloc.frame_size();
+            let frame_limit = (i32::MAX as usize) - 4096;
+            if frame > frame_limit {
+                return Err(LowerError::StackOverflow {
+                    required: frame,
+                    limit: frame_limit,
+                });
+            }
             let mut tmp = CodeBuffer::new();
             {
                 let mut e = X86Emitter::new(&mut tmp);
-                let frame = self.regalloc.frame_size();
                 if frame > 0 {
                     // Flag-preserving frame allocation: LEA, not SUB. The entry
                     // shim sets the guest's RFLAGS (incl. CF) before the block;

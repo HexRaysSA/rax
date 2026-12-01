@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{Address, ArchReg, BlockId, OpId, VReg, VirtualId, X86Reg};
-use crate::smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
+use crate::smir::ir::types::{Address, ArchReg, BlockId, LocalId, OpId, VReg, VirtualId, X86Reg};
+use crate::smir::ir::{CallTarget, LocalSlot, SmirBlock, SmirFunction, Terminator};
 
 use super::LowerError;
 
@@ -472,6 +472,9 @@ pub struct RegAlloc {
     /// Stack slots used for spills
     spill_slots: Vec<i32>,
 
+    /// Aligned RBP-relative stack offsets reserved for `SmirFunction.locals`.
+    local_slots: HashMap<LocalId, i32>,
+
     /// Live ranges (computed once per block)
     live_ranges: HashMap<VirtualId, LiveRange>,
 
@@ -496,9 +499,58 @@ impl RegAlloc {
             callee_saved_used: Vec::new(),
             next_stack_slot: -8, // First slot at [RBP-8]
             spill_slots: Vec::new(),
+            local_slots: HashMap::new(),
             live_ranges: HashMap::new(),
             current_idx: 0,
         }
+    }
+
+    /// Reserve aligned `[rbp - off]` frame slots for all function locals.
+    /// Fails closed with [`LowerError::StackOverflow`] on invalid alignments
+    /// or frame sizes exceeding the disp32 prologue/epilogue envelope.
+    pub fn reserve_locals(&mut self, locals: &[LocalSlot]) -> Result<(), LowerError> {
+        const MAX_FRAME_BYTES: i64 = (i32::MAX as i64) - 4096;
+        let limit = MAX_FRAME_BYTES as usize;
+        for local in locals {
+            let align = local.align.max(8);
+            if !align.is_power_of_two() || align > (1 << 20) {
+                return Err(LowerError::StackOverflow {
+                    required: local.align as usize,
+                    limit: 1 << 20,
+                });
+            }
+            let size = i64::from(local.size.max(1));
+            let align_i64 = i64::from(align);
+            let cur_depth = i64::from(-self.next_stack_slot - 8);
+            let raw_end = cur_depth
+                .checked_add(size)
+                .ok_or(LowerError::StackOverflow {
+                    required: usize::MAX,
+                    limit,
+                })?;
+            let aligned_end = raw_end
+                .checked_add(align_i64 - 1)
+                .map(|v| v & !(align_i64 - 1))
+                .ok_or(LowerError::StackOverflow {
+                    required: usize::MAX,
+                    limit,
+                })?;
+            if aligned_end > MAX_FRAME_BYTES {
+                return Err(LowerError::StackOverflow {
+                    required: aligned_end as usize,
+                    limit,
+                });
+            }
+            let slot_off = -(aligned_end as i32);
+            self.local_slots.insert(local.id, slot_off);
+            self.next_stack_slot = slot_off - 8;
+        }
+        Ok(())
+    }
+
+    /// Look up the reserved RBP-relative stack offset for a function local.
+    pub fn local_offset(&self, id: LocalId) -> Option<i32> {
+        self.local_slots.get(&id).copied()
     }
 
     /// Analyze a function before lowering any block:
@@ -937,6 +989,7 @@ impl RegAlloc {
         self.callee_saved_used.clear();
         self.next_stack_slot = -8;
         self.spill_slots.clear();
+        self.local_slots.clear();
         self.live_ranges.clear();
         self.current_idx = 0;
     }

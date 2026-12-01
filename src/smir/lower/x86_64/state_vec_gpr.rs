@@ -271,7 +271,10 @@ pub(crate) fn x86_state_backed_gpr_scalar_fp_int_valid(op: &SmirOp) -> bool {
             x86_state_backed_arch_gpr(src)
                 && is_arch_gpr(src)
                 && matches!(dst, VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=15))))
-                && matches!(fp_precision, FpPrecision::F32 | FpPrecision::F64)
+                && matches!(
+                    fp_precision,
+                    FpPrecision::F16 | FpPrecision::F32 | FpPrecision::F64
+                )
                 && matches!(
                     int_width,
                     OpWidth::W8 | OpWidth::W16 | OpWidth::W32 | OpWidth::W64
@@ -282,15 +285,19 @@ pub(crate) fn x86_state_backed_gpr_scalar_fp_int_valid(op: &SmirOp) -> bool {
             src,
             fp_precision,
             int_width,
-            round,
             ..
         } => {
             x86_state_backed_arch_gpr(dst)
                 && is_arch_gpr(dst)
                 && matches!(src, VReg::Arch(ArchReg::X86(X86Reg::Xmm(0..=15))))
-                && matches!(fp_precision, FpPrecision::F32 | FpPrecision::F64)
-                && matches!(int_width, OpWidth::W32 | OpWidth::W64)
-                && !matches!(round, FpRoundMode::RoundNearestTiesAway)
+                && matches!(
+                    fp_precision,
+                    FpPrecision::F16 | FpPrecision::F32 | FpPrecision::F64
+                )
+                && matches!(
+                    int_width,
+                    OpWidth::W8 | OpWidth::W16 | OpWidth::W32 | OpWidth::W64
+                )
         }
         OpKind::X86ScalarFpToIntSat {
             dst,

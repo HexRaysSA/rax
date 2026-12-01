@@ -131,6 +131,149 @@ impl X86_64Lowerer {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_mov_ri(dst_reg, *addr as i64, width);
             }
+            Address::X86Addr32(inner) => {
+                // Evaluate inner EA at 32-bit width (modulo 2^32, zero-extended to 64 bits),
+                // then truncate to W16 if `width == W16`.
+                let inner_width = if width == OpWidth::W16 {
+                    OpWidth::W16
+                } else {
+                    OpWidth::W32
+                };
+                self.lower_lea_width(dst, inner, inner_width)?;
+            }
+            Address::SegmentRel {
+                segment,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let seg_off = match segment {
+                    VReg::Arch(ArchReg::X86(X86Reg::FsBase)) => X86_GUEST_FS_BASE_OFFSET,
+                    VReg::Arch(ArchReg::X86(X86Reg::GsBase)) => X86_GUEST_GS_BASE_OFFSET,
+                    _ => {
+                        return Err(LowerError::UnsupportedOp {
+                            op: format!("Lea with SegmentRel segment {segment:?}"),
+                        });
+                    }
+                };
+                // Compute base + index*scale + disp into dst_reg first (without touching flags).
+                match (base, index) {
+                    (Some(b), Some(idx)) => {
+                        let base_phys = self.get_reg(*b)?;
+                        let idx_phys = self.get_reg(*idx)?;
+                        let disp32 = i32::try_from(*disp).unwrap_or(0);
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_lea_sib_disp_width(
+                            dst_reg,
+                            Some(base_phys),
+                            idx_phys,
+                            *scale,
+                            disp32,
+                            DispSize::Auto,
+                            OpWidth::W64,
+                        );
+                        if i32::try_from(*disp).is_err() {
+                            let (tmp, pushed) = self.acquire_scratch_gpr(&[dst_reg])?;
+                            {
+                                let mut e = X86Emitter::new(&mut self.code);
+                                e.emit_mov_ri_imm64(tmp, *disp);
+                                e.emit_lea_sib_disp_width(
+                                    dst_reg,
+                                    Some(dst_reg),
+                                    tmp,
+                                    1,
+                                    0,
+                                    DispSize::Auto,
+                                    OpWidth::W64,
+                                );
+                            }
+                            self.release_materialized_src(tmp, pushed);
+                        }
+                    }
+                    (Some(b), None) => {
+                        let base_phys = self.get_reg(*b)?;
+                        if let Ok(d32) = i32::try_from(*disp) {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_lea_disp_width(
+                                dst_reg,
+                                base_phys,
+                                d32,
+                                DispSize::Auto,
+                                OpWidth::W64,
+                            );
+                        } else {
+                            let (tmp, pushed) = self.acquire_scratch_gpr(&[dst_reg, base_phys])?;
+                            {
+                                let mut e = X86Emitter::new(&mut self.code);
+                                e.emit_mov_ri_imm64(tmp, *disp);
+                                e.emit_lea_sib_disp_width(
+                                    dst_reg,
+                                    Some(base_phys),
+                                    tmp,
+                                    1,
+                                    0,
+                                    DispSize::Auto,
+                                    OpWidth::W64,
+                                );
+                            }
+                            self.release_materialized_src(tmp, pushed);
+                        }
+                    }
+                    (None, Some(idx)) => {
+                        let idx_phys = self.get_reg(*idx)?;
+                        let disp32 = i32::try_from(*disp).unwrap_or(0);
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_lea_sib_disp_width(
+                            dst_reg,
+                            None,
+                            idx_phys,
+                            *scale,
+                            disp32,
+                            DispSize::Auto,
+                            OpWidth::W64,
+                        );
+                        if i32::try_from(*disp).is_err() {
+                            let (tmp, pushed) = self.acquire_scratch_gpr(&[dst_reg])?;
+                            {
+                                let mut e = X86Emitter::new(&mut self.code);
+                                e.emit_mov_ri_imm64(tmp, *disp);
+                                e.emit_lea_sib_disp_width(
+                                    dst_reg,
+                                    Some(dst_reg),
+                                    tmp,
+                                    1,
+                                    0,
+                                    DispSize::Auto,
+                                    OpWidth::W64,
+                                );
+                            }
+                            self.release_materialized_src(tmp, pushed);
+                        }
+                    }
+                    (None, None) => {
+                        let mut emitter = X86Emitter::new(&mut self.code);
+                        emitter.emit_mov_ri(dst_reg, *disp, OpWidth::W64);
+                    }
+                }
+                // Add GuestRegs.{fs,gs}_base via flag-preserving LEA.
+                let (seg_tmp, pushed) = self.acquire_scratch_gpr(&[dst_reg])?;
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mov_rm(seg_tmp, PhysReg::Rbp, X86_STATE_PTR_AT_RBP, OpWidth::W64);
+                    e.emit_mov_rm(seg_tmp, seg_tmp, seg_off, OpWidth::W64);
+                    e.emit_lea_sib_disp_width(
+                        dst_reg,
+                        Some(dst_reg),
+                        seg_tmp,
+                        1,
+                        0,
+                        DispSize::Auto,
+                        width,
+                    );
+                }
+                self.release_materialized_src(seg_tmp, pushed);
+            }
             _ => {
                 return Err(LowerError::UnsupportedOp {
                     op: format!("Lea with {addr:?} address"),
@@ -138,6 +281,130 @@ impl X86_64Lowerer {
             }
         }
         Ok(())
+    }
+
+    /// Acquire a scratch GPR not in `excluded`. If the allocator has a free
+    /// register, borrows it; otherwise pushes a non-excluded allocatable GPR
+    /// onto the stack (flag-neutral) and returns `(reg, true)`.
+    pub(crate) fn acquire_scratch_gpr(
+        &mut self,
+        excluded: &[PhysReg],
+    ) -> Result<(PhysReg, bool), LowerError> {
+        if let Some(reg) = self.regalloc.try_alloc_temp_excluding(excluded) {
+            return Ok((reg, false));
+        }
+        let reg = [PhysReg::R11, PhysReg::R10, PhysReg::R9]
+            .into_iter()
+            .chain(PhysReg::ALLOCATABLE)
+            .find(|r| !excluded.contains(r))
+            .ok_or_else(|| LowerError::RegisterAllocationFailed {
+                reason: "no non-excluded allocatable GPR for scratch".to_string(),
+            })?;
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_push(reg);
+        Ok((reg, true))
+    }
+
+    /// Release a scratch GPR returned by [`Self::acquire_scratch_gpr`] or
+    /// [`Self::materialize_src_operand`] without modifying `RFLAGS`.
+    pub(crate) fn release_materialized_src(&mut self, reg: PhysReg, pushed: bool) {
+        if pushed {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_pop(reg);
+        } else {
+            self.regalloc.free_temp(reg);
+        }
+    }
+
+    /// Materialize a `SrcOperand::Shifted`, `SrcOperand::Extended`, or
+    /// `SrcOperand::Imm64` into a dedicated scratch register while preserving
+    /// `RFLAGS` (including incoming `CF` for `ShiftOp::Rrx` and `Adc`/`Sbb`).
+    pub(crate) fn materialize_src_operand(
+        &mut self,
+        src: &SrcOperand,
+        width: OpWidth,
+        excluded: &[PhysReg],
+    ) -> Result<(PhysReg, bool), LowerError> {
+        match src {
+            SrcOperand::Shifted { reg, shift, amount } => {
+                let src_reg = self.get_reg(*reg)?;
+                let mut ex = excluded.to_vec();
+                if !ex.contains(&src_reg) {
+                    ex.push(src_reg);
+                }
+                let (scratch, pushed) = self.acquire_scratch_gpr(&ex)?;
+                self.code.emit_u8(0x9C); // pushfq (preserves incoming CF for Rrx too!)
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mov_rr(scratch, src_reg, OpWidth::W64);
+                    match shift {
+                        ShiftOp::Rrx => e.emit_rcr_ri(scratch, 1, width),
+                        _ if *amount == 0 => {}
+                        ShiftOp::Lsl => e.emit_shl_ri(scratch, *amount, width),
+                        ShiftOp::Lsr => e.emit_shr_ri(scratch, *amount, width),
+                        ShiftOp::Asr => e.emit_sar_ri(scratch, *amount, width),
+                        ShiftOp::Ror => e.emit_ror_ri(scratch, *amount, width),
+                    }
+                }
+                self.code.emit_u8(0x9D); // popfq
+                Ok((scratch, pushed))
+            }
+            SrcOperand::Extended { reg, extend, shift } => {
+                use crate::smir::ir::types::ExtendOp;
+                let src_reg = self.get_reg(*reg)?;
+                let mut ex = excluded.to_vec();
+                if !ex.contains(&src_reg) {
+                    ex.push(src_reg);
+                }
+                let (scratch, pushed) = self.acquire_scratch_gpr(&ex)?;
+                self.code.emit_u8(0x9C); // pushfq
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    match extend {
+                        ExtendOp::Uxtb => e.emit_movzx(scratch, src_reg, OpWidth::W8, OpWidth::W64),
+                        ExtendOp::Uxth => {
+                            e.emit_movzx(scratch, src_reg, OpWidth::W16, OpWidth::W64)
+                        }
+                        ExtendOp::Uxtw => e.emit_mov_rr(scratch, src_reg, OpWidth::W32),
+                        ExtendOp::Uxtx => e.emit_mov_rr(scratch, src_reg, OpWidth::W64),
+                        ExtendOp::Sxtb => e.emit_movsx(scratch, src_reg, OpWidth::W8, OpWidth::W64),
+                        ExtendOp::Sxth => {
+                            e.emit_movsx(scratch, src_reg, OpWidth::W16, OpWidth::W64)
+                        }
+                        ExtendOp::Sxtw => {
+                            e.emit_movsx(scratch, src_reg, OpWidth::W32, OpWidth::W64)
+                        }
+                        ExtendOp::Sxtx => e.emit_mov_rr(scratch, src_reg, OpWidth::W64),
+                    }
+                    if *shift != 0 {
+                        e.emit_shl_ri(scratch, *shift, width);
+                    }
+                }
+                self.code.emit_u8(0x9D); // popfq
+                Ok((scratch, pushed))
+            }
+            SrcOperand::Imm64(val) | SrcOperand::Imm(val) => {
+                let (scratch, pushed) = self.acquire_scratch_gpr(excluded)?;
+                let mut e = X86Emitter::new(&mut self.code);
+                if i32::try_from(*val).is_ok() {
+                    e.emit_mov_ri(scratch, *val, OpWidth::W64);
+                } else {
+                    e.emit_mov_ri_imm64(scratch, *val);
+                }
+                Ok((scratch, pushed))
+            }
+            SrcOperand::Reg(r) => {
+                let src_reg = self.get_reg(*r)?;
+                let mut ex = excluded.to_vec();
+                if !ex.contains(&src_reg) {
+                    ex.push(src_reg);
+                }
+                let (scratch, pushed) = self.acquire_scratch_gpr(&ex)?;
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rr(scratch, src_reg, OpWidth::W64);
+                Ok((scratch, pushed))
+            }
+        }
     }
 
     pub(crate) fn lower_op_data_movement(
@@ -182,9 +449,13 @@ impl X86_64Lowerer {
                         }
                     }
                     _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: "Mov with shifted/extended operand".to_string(),
-                        });
+                        let (src_reg, pushed) =
+                            self.materialize_src_operand(src, *width, &[dst_reg])?;
+                        {
+                            let mut emitter = X86Emitter::new(&mut self.code);
+                            emitter.emit_mov_rr(dst_reg, src_reg, *width);
+                        }
+                        self.release_materialized_src(src_reg, pushed);
                     }
                 }
             }

@@ -60,6 +60,10 @@ impl X86_64Lowerer {
                 emitter.emit_nop();
             }
 
+            OpKind::CheckMemoryAlignment {
+                addr, width, cond, ..
+            } => self.lower_check_memory_alignment(op.guest_pc, addr, *width, *cond)?,
+
             OpKind::X86LoadMxcsr { .. } => self.emit_x86_load_mxcsr(op)?,
             OpKind::X86RequireApx => self.emit_x86_require_apx(op)?,
             OpKind::X86RequireSse4a => self.emit_x86_require_sse4a(op)?,

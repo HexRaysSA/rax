@@ -6,6 +6,7 @@ mod data_movement;
 mod extensions;
 mod fp;
 mod generic_ext;
+mod generic_mem_helpers;
 mod integer_arithmetic;
 mod memory;
 mod misc;

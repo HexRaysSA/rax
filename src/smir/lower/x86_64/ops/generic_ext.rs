@@ -84,7 +84,11 @@ impl X86_64Lowerer {
                 addr,
                 width,
             } => {
-                self.lower_load_pair(*dst1, *dst2, addr, *width)?;
+                if self.mem_helpers {
+                    self.lower_load_pair_mem_helpers(op.guest_pc, *dst1, *dst2, addr, *width)?;
+                } else {
+                    self.lower_load_pair(*dst1, *dst2, addr, *width)?;
+                }
                 Ok(true)
             }
             OpKind::StorePair {
@@ -93,7 +97,11 @@ impl X86_64Lowerer {
                 addr,
                 width,
             } => {
-                self.lower_store_pair(*src1, *src2, addr, *width)?;
+                if self.mem_helpers {
+                    self.lower_store_pair_mem_helpers(op.guest_pc, *src1, *src2, addr, *width)?;
+                } else {
+                    self.lower_store_pair(*src1, *src2, addr, *width)?;
+                }
                 Ok(true)
             }
             OpKind::AtomicLoad {
@@ -102,7 +110,11 @@ impl X86_64Lowerer {
                 width,
                 order,
             } => {
-                self.lower_atomic_load(*dst, addr, *width, *order)?;
+                if self.mem_helpers {
+                    self.lower_atomic_load_mem_helpers(op.guest_pc, *dst, addr, *width, *order)?;
+                } else {
+                    self.lower_atomic_load(*dst, addr, *width, *order)?;
+                }
                 Ok(true)
             }
             OpKind::AtomicStore {
@@ -111,7 +123,11 @@ impl X86_64Lowerer {
                 width,
                 order,
             } => {
-                self.lower_atomic_store(*src, addr, *width, *order)?;
+                if self.mem_helpers {
+                    self.lower_atomic_store_mem_helpers(op.guest_pc, *src, addr, *width, *order)?;
+                } else {
+                    self.lower_atomic_store(*src, addr, *width, *order)?;
+                }
                 Ok(true)
             }
             OpKind::AtomicRmw {
@@ -134,7 +150,20 @@ impl X86_64Lowerer {
                 width,
                 order,
             } => {
-                self.lower_cas(*dst, *success, addr, *expected, *new_val, *width, *order)?;
+                if self.mem_helpers {
+                    self.lower_cas_mem_helpers(
+                        op.guest_pc,
+                        *dst,
+                        *success,
+                        addr,
+                        *expected,
+                        *new_val,
+                        *width,
+                        *order,
+                    )?;
+                } else {
+                    self.lower_cas(*dst, *success, addr, *expected, *new_val, *width, *order)?;
+                }
                 Ok(true)
             }
             OpKind::CasPair {
@@ -149,17 +178,32 @@ impl X86_64Lowerer {
                 order,
                 failure_order: _,
             } => {
-                self.lower_cas_pair(
-                    *dst_lo,
-                    *dst_hi,
-                    *success,
-                    addr,
-                    *expected_lo,
-                    *expected_hi,
-                    *new_lo,
-                    *new_hi,
-                    *order,
-                )?;
+                if self.mem_helpers {
+                    self.lower_cas_pair_mem_helpers(
+                        op.guest_pc,
+                        *dst_lo,
+                        *dst_hi,
+                        *success,
+                        addr,
+                        *expected_lo,
+                        *expected_hi,
+                        *new_lo,
+                        *new_hi,
+                        *order,
+                    )?;
+                } else {
+                    self.lower_cas_pair(
+                        *dst_lo,
+                        *dst_hi,
+                        *success,
+                        addr,
+                        *expected_lo,
+                        *expected_hi,
+                        *new_lo,
+                        *new_hi,
+                        *order,
+                    )?;
+                }
                 Ok(true)
             }
             OpKind::Prefetch { addr, write } => {
@@ -433,17 +477,15 @@ impl X86_64Lowerer {
                 self.emit_load_from_saved(PhysReg::Rcx, src2_reg.unwrap(), &saved);
                 let mut e = X86Emitter::new(&mut self.code);
                 let amt = *amount;
-                if amt != 0 {
+                if *shift == ShiftOp::Rrx {
+                    e.emit_rcr_ri(PhysReg::Rcx, 1, width);
+                } else if amt != 0 {
                     match shift {
                         ShiftOp::Lsl => e.emit_shl_ri(PhysReg::Rcx, amt, width),
                         ShiftOp::Lsr => e.emit_shr_ri(PhysReg::Rcx, amt, width),
                         ShiftOp::Asr => e.emit_sar_ri(PhysReg::Rcx, amt, width),
                         ShiftOp::Ror => e.emit_ror_ri(PhysReg::Rcx, amt, width),
-                        ShiftOp::Rrx => {
-                            return Err(LowerError::UnsupportedOp {
-                                op: "Cmn with RRX shifted operand".to_string(),
-                            });
-                        }
+                        ShiftOp::Rrx => unreachable!(),
                     }
                 }
                 e.emit_add_rr(PhysReg::Rax, PhysReg::Rcx, width);
@@ -1148,7 +1190,7 @@ mod tests {
     }
 
     #[test]
-    fn fail_closed_on_non_empty_func_locals() {
+    fn func_locals_reserves_aligned_stack_frame_and_rejects_overflow() {
         let mut block = SmirBlock::new(BlockId(0), 0x1000);
         block.set_terminator(Terminator::Return { values: vec![] });
         let mut func = SmirFunction::new(FunctionId(0), block.id, 0x1000);
@@ -1157,13 +1199,41 @@ mod tests {
             size: 16,
             align: 16,
         });
+        func.locals.push(LocalSlot {
+            id: LocalId(1),
+            size: 24,
+            align: 32,
+        });
         func.add_block(block);
 
         let mut lowerer = X86_64Lowerer::new();
-        let err = lowerer
+        let lowered = lowerer
             .lower_function(&func)
-            .expect_err("non-empty func.locals must fail closed");
-        assert!(matches!(err, LowerError::UnsupportedOp { .. }));
+            .expect("valid func.locals should reserve stack frame");
+        assert!(
+            lowered.stack_size >= 64 && lowered.stack_size % 16 == 0,
+            "expected aligned stack frame >= 64 bytes, got {}",
+            lowered.stack_size
+        );
+
+        // Oversized local slot must fail closed with StackOverflow.
+        let mut bad_block = SmirBlock::new(BlockId(0), 0x1000);
+        bad_block.set_terminator(Terminator::Return { values: vec![] });
+        let mut bad_func = SmirFunction::new(FunctionId(1), bad_block.id, 0x1000);
+        bad_func.locals.push(LocalSlot {
+            id: LocalId(0),
+            size: u32::MAX,
+            align: 16,
+        });
+        bad_func.add_block(bad_block);
+        let mut bad_lowerer = X86_64Lowerer::new();
+        let err = bad_lowerer
+            .lower_function(&bad_func)
+            .expect_err("oversized func.locals must fail closed");
+        assert!(
+            matches!(err, LowerError::StackOverflow { .. }),
+            "expected StackOverflow, got {err:?}"
+        );
     }
 
     #[test]

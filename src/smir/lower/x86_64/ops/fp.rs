@@ -120,6 +120,192 @@ impl X86_64Lowerer {
         }
     }
 
+    /// Emit F16C `VCVTPH2PS xmm_dst, xmm_src` (converts low F16 to F32).
+    fn emit_f16_to_f32_xmm(&mut self, dst: PhysReg, src: PhysReg) {
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_vex_prefix(
+            X86VecMap::Map0F38,
+            X86SsePrefix::OpSize,
+            VecWidth::V128,
+            false,
+            dst.vec_ext(),
+            0,
+            src.vec_ext(),
+            0,
+        );
+        e.code.emit_u8(0x13);
+        e.emit_modrm_rr(dst, src);
+    }
+
+    /// Emit F16C `VCVTPS2PH xmm_dst, xmm_src, 0x04` (converts low F32 to F16,
+    /// using current MXCSR rounding mode).
+    fn emit_f32_to_f16_xmm(&mut self, dst: PhysReg, src: PhysReg) {
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_vex_rr_imm(
+            X86VecMap::Map0F3A,
+            X86SsePrefix::OpSize,
+            VecWidth::V128,
+            false,
+            0x1D,
+            src,
+            dst,
+            0x04,
+        );
+    }
+
+    /// Pick two low XMM scratch registers (`Xmm(0..=3)`) distinct from `used`.
+    fn pick_two_xmm_scratch(used: &[PhysReg]) -> (PhysReg, PhysReg) {
+        let t1 = (0u8..=5)
+            .map(PhysReg::Xmm)
+            .find(|r| !used.contains(r))
+            .unwrap_or(PhysReg::Xmm(0));
+        let t2 = (0u8..=5)
+            .map(PhysReg::Xmm)
+            .find(|r| *r != t1 && !used.contains(r))
+            .unwrap_or(PhysReg::Xmm(1));
+        (t1, t2)
+    }
+
+    /// Emit exact IEEE-754 round-to-nearest, ties away from zero (`FRound` /
+    /// `FpToInt` `RoundNearestTiesAway`) into `dst` from `src` (legacy XMM0..15),
+    /// preserving all other registers and `RFLAGS` under every MXCSR rounding mode:
+    /// 1. `t1 = trunc(src)` (exact via `ROUNDSS`/`ROUNDSD imm=0x03`)
+    /// 2. `t2 = |src - t1|` (exact fractional part by Sterbenz's lemma)
+    /// 3. If `!unordered(t2, 0.5) && t2 >= 0.5`: `t1 += copysign(1.0, src)`
+    fn emit_round_nearest_ties_away(
+        &mut self,
+        dst: PhysReg,
+        src: PhysReg,
+        is_f64: bool,
+    ) -> Result<(), LowerError> {
+        let (t1, t2) = Self::pick_two_xmm_scratch(&[dst, src]);
+        let prefix = if is_f64 { 0xF2 } else { 0xF3 };
+        let cmp_prefix = if is_f64 { Some(0x66) } else { None };
+        let round_op = if is_f64 { 0x0B } else { 0x0A };
+
+        // Stack layout (64 bytes):
+        //   [rsp+0..16]  saved t1
+        //   [rsp+16..32] saved t2
+        //   [rsp+32..40] scratch scalar slot (for sign-bit clear / copysign)
+        //   [rsp+40..48] 0.5 constant
+        //   [rsp+48..56] 1.0 constant
+        //   [rsp+56..64] saved src scalar bits
+        self.code.emit_u8(0x9C); // pushfq
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -64);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, t1, PhysReg::Rsp, 0, DispSize::Auto);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, t2, PhysReg::Rsp, 16, DispSize::Auto);
+            e.emit_sse_mov_rm_disp(Some(prefix), 0x11, src, PhysReg::Rsp, 56, DispSize::Auto);
+
+            // t1 = trunc(src), t2 = src - t1
+            e.emit_sse_op3a_rr_imm(Some(0x66), round_op, t1, src, 0x03);
+            e.emit_sse_mov_rr(Some(prefix), 0x10, t2, src);
+            e.emit_sse_mov_rr(Some(prefix), 0x5C, t2, t1); // subss/subsd t2, t1
+
+            // t2 = |t2| via stack slot [rsp+32]
+            e.emit_sse_mov_rm_disp(Some(prefix), 0x11, t2, PhysReg::Rsp, 32, DispSize::Auto);
+            if is_f64 {
+                // and dword [rsp+36], 0x7FFF_FFFF
+                e.code
+                    .emit_bytes(&[0x81, 0x64, 0x24, 36, 0xFF, 0xFF, 0xFF, 0x7F]);
+                // [rsp+40..48] = 0.5f64 (0x3FE0_0000_0000_0000)
+                e.emit_mov_mi_disp(PhysReg::Rsp, 40, DispSize::Auto, 0, OpWidth::W32);
+                e.emit_mov_mi_disp(
+                    PhysReg::Rsp,
+                    44,
+                    DispSize::Auto,
+                    0x3FE0_0000_u32 as i32 as i64,
+                    OpWidth::W32,
+                );
+            } else {
+                // and dword [rsp+32], 0x7FFF_FFFF
+                e.code
+                    .emit_bytes(&[0x81, 0x64, 0x24, 32, 0xFF, 0xFF, 0xFF, 0x7F]);
+                // [rsp+40..44] = 0.5f32 (0x3F00_0000)
+                e.emit_mov_mi_disp(
+                    PhysReg::Rsp,
+                    40,
+                    DispSize::Auto,
+                    0x3F00_0000_u32 as i32 as i64,
+                    OpWidth::W32,
+                );
+            }
+            e.emit_sse_mov_rm_disp(Some(prefix), 0x10, t2, PhysReg::Rsp, 32, DispSize::Auto);
+            // ucomiss/ucomisd t2, [rsp+40] (0.5)
+            e.emit_sse_mov_rm_disp(cmp_prefix, 0x2E, t2, PhysReg::Rsp, 40, DispSize::Auto);
+        }
+        let skip_unordered = self.emit_jcc_placeholder(X86Cond::P);
+        let skip_lt_half = self.emit_jcc_placeholder(X86Cond::B);
+        {
+            // Build copysign(1.0, src) in [rsp+48] using a stack-saved RAX.
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_push(PhysReg::Rax); // shifts frame offsets by +8
+            if is_f64 {
+                e.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 56 + 8, OpWidth::W64);
+                e.emit_shr_ri(PhysReg::Rax, 63, OpWidth::W64);
+                e.emit_shl_ri(PhysReg::Rax, 63, OpWidth::W64);
+                e.emit_mov_mr(PhysReg::Rsp, 48 + 8, PhysReg::Rax, OpWidth::W64);
+                // or dword [rsp + 52 + 8], 0x3FF0_0000
+                e.code
+                    .emit_bytes(&[0x81, 0x4C, 0x24, 60, 0x00, 0x00, 0xF0, 0x3F]);
+            } else {
+                e.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 56 + 8, OpWidth::W32);
+                e.emit_and_ri(PhysReg::Rax, 0x8000_0000_u32 as i32 as i64, OpWidth::W32);
+                e.emit_or_ri(PhysReg::Rax, 0x3F80_0000_u32 as i32 as i64, OpWidth::W32);
+                e.emit_mov_mr(PhysReg::Rsp, 48 + 8, PhysReg::Rax, OpWidth::W32);
+            }
+            e.emit_pop(PhysReg::Rax);
+            e.emit_sse_mov_rm_disp(Some(prefix), 0x58, t1, PhysReg::Rsp, 48, DispSize::Auto); // addss/addsd t1, [rsp+48]
+        }
+        self.patch_rel32_to_current(skip_unordered)?;
+        self.patch_rel32_to_current(skip_lt_half)?;
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sse_mov_rr(Some(prefix), 0x10, dst, t1);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, t2, PhysReg::Rsp, 16, DispSize::Auto);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, t1, PhysReg::Rsp, 0, DispSize::Auto);
+            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 64);
+        }
+        self.code.emit_u8(0x9D); // popfq
+        Ok(())
+    }
+
+    /// Lower a scalar `FpPrecision::F16` binary op via F16C `VCVTPH2PS` -> F32 op -> `VCVTPS2PH`.
+    fn emit_f16_scalar_binop(
+        &mut self,
+        op_name: &'static str,
+        dst: VReg,
+        src1: VReg,
+        src2: VReg,
+        opcode: u8,
+    ) -> Result<(), LowerError> {
+        let dst_reg = Self::require_legacy_xmm(op_name, self.get_dst_reg(dst)?)?;
+        let src1_reg = Self::require_legacy_xmm(op_name, self.get_reg(src1)?)?;
+        let src2_reg = Self::require_legacy_xmm(op_name, self.get_reg(src2)?)?;
+        let (t1, t2) = Self::pick_two_xmm_scratch(&[dst_reg, src1_reg, src2_reg]);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -32);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, t1, PhysReg::Rsp, 0, DispSize::Auto);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, t2, PhysReg::Rsp, 16, DispSize::Auto);
+        }
+        self.emit_f16_to_f32_xmm(t1, src1_reg);
+        self.emit_f16_to_f32_xmm(t2, src2_reg);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sse_mov_rr(Some(0xF3), opcode, t1, t2);
+        }
+        self.emit_f32_to_f16_xmm(dst_reg, t1);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, t2, PhysReg::Rsp, 16, DispSize::Auto);
+            e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, t1, PhysReg::Rsp, 0, DispSize::Auto);
+            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 32);
+        }
+        Ok(())
+    }
+
     /// Lower a 2-operand SSE2 scalar FP binary op (`ADD`/`SUB`/`MUL`/`DIV`/`MIN`/`MAX`),
     /// handling destructive aliasing (`dst == src2 && dst != src1`) without clobbering
     /// any live XMM or GPR register or RFLAGS.
@@ -133,6 +319,9 @@ impl X86_64Lowerer {
         opcode: u8,
         commutative: bool,
     ) -> Result<(), LowerError> {
+        if precision == FpPrecision::F16 {
+            return self.emit_f16_scalar_binop(op_name, dst, src1, src2, opcode);
+        }
         let (prefix, is_f64) = Self::fp_precision_prefix(op_name, precision)?;
         let dst_reg = Self::require_any_xmm(op_name, self.get_dst_reg(dst)?)?;
         let src1_reg = Self::require_any_xmm(op_name, self.get_reg(src1)?)?;
@@ -205,20 +394,30 @@ impl X86_64Lowerer {
         precision: FpPrecision,
         is_min: bool,
     ) -> Result<(), LowerError> {
-        let (prefix, is_f64) = Self::fp_precision_prefix(op_name, precision)?;
-        let dst_reg = Self::require_any_xmm(op_name, self.get_dst_reg(dst)?)?;
-        let src1_reg = Self::require_any_xmm(op_name, self.get_reg(src1)?)?;
-        let src2_reg = Self::require_any_xmm(op_name, self.get_reg(src2)?)?;
+        let is_f16 = precision == FpPrecision::F16;
+        let (prefix, is_f64) = if is_f16 {
+            (0xF3, false)
+        } else {
+            Self::fp_precision_prefix(op_name, precision)?
+        };
+        let dst_reg = if is_f16 {
+            Self::require_legacy_xmm(op_name, self.get_dst_reg(dst)?)?
+        } else {
+            Self::require_any_xmm(op_name, self.get_dst_reg(dst)?)?
+        };
+        let src1_reg = if is_f16 {
+            Self::require_legacy_xmm(op_name, self.get_reg(src1)?)?
+        } else {
+            Self::require_any_xmm(op_name, self.get_reg(src1)?)?
+        };
+        let src2_reg = if is_f16 {
+            Self::require_legacy_xmm(op_name, self.get_reg(src2)?)?
+        } else {
+            Self::require_any_xmm(op_name, self.get_reg(src2)?)?
+        };
 
         // Use two stack-saved low XMM temporaries so any aliasing (and XMM16..31) works cleanly.
-        let t1 = (0u8..=3)
-            .map(PhysReg::Xmm)
-            .find(|&r| r != dst_reg && r != src1_reg && r != src2_reg)
-            .unwrap_or(PhysReg::Xmm(0));
-        let t2 = (0u8..=3)
-            .map(PhysReg::Xmm)
-            .find(|&r| r != t1 && r != dst_reg && r != src1_reg && r != src2_reg)
-            .unwrap_or(PhysReg::Xmm(1));
+        let (t1, t2) = Self::pick_two_xmm_scratch(&[dst_reg, src1_reg, src2_reg]);
         let cmp_prefix = if is_f64 { Some(0x66) } else { None };
         let minmax_op = if is_min { 0x5D } else { 0x5F };
         let combine_op = if is_min { 0x56 } else { 0x54 }; // ORPS/ORPD vs ANDPS/ANDPD
@@ -231,8 +430,13 @@ impl X86_64Lowerer {
             e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, t2, PhysReg::Rsp, 16, DispSize::Auto);
         }
         // Snapshot scalar lanes of src1 -> t1 and src2 -> t2 before touching dst.
-        self.emit_scalar_mov(prefix, is_f64, t1, src1_reg);
-        self.emit_scalar_mov(prefix, is_f64, t2, src2_reg);
+        if is_f16 {
+            self.emit_f16_to_f32_xmm(t1, src1_reg);
+            self.emit_f16_to_f32_xmm(t2, src2_reg);
+        } else {
+            self.emit_scalar_mov(prefix, is_f64, t1, src1_reg);
+            self.emit_scalar_mov(prefix, is_f64, t2, src2_reg);
+        }
 
         // If src1 (t1) is NaN -> return t2 (matches Rust `a.min(b)`/`a.max(b)`).
         {
@@ -279,7 +483,11 @@ impl X86_64Lowerer {
         self.patch_rel32_to_current(done_from_t1)?;
 
         // Write scalar lane of t1 into dst_reg (preserving dst_reg upper lanes).
-        self.emit_scalar_mov(prefix, is_f64, dst_reg, t1);
+        if is_f16 {
+            self.emit_f32_to_f16_xmm(dst_reg, t1);
+        } else {
+            self.emit_scalar_mov(prefix, is_f64, dst_reg, t1);
+        }
         {
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, t2, PhysReg::Rsp, 16, DispSize::Auto);
@@ -298,6 +506,32 @@ impl X86_64Lowerer {
         precision: FpPrecision,
         negate: bool,
     ) -> Result<(), LowerError> {
+        if precision == FpPrecision::F16 {
+            let dst_reg = Self::require_legacy_xmm(op_name, self.get_dst_reg(dst)?)?;
+            let src_reg = Self::require_legacy_xmm(op_name, self.get_reg(src)?)?;
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
+                e.emit_sse_mov_rm_disp(Some(0xF3), 0x11, src_reg, PhysReg::Rsp, 0, DispSize::Auto);
+            }
+            self.code.emit_u8(0x9C); // pushfq
+            if negate {
+                // xor word [rsp+8], 0x8000
+                self.code
+                    .emit_bytes(&[0x66, 0x81, 0x74, 0x24, 0x08, 0x00, 0x80]);
+            } else {
+                // and word [rsp+8], 0x7FFF
+                self.code
+                    .emit_bytes(&[0x66, 0x81, 0x64, 0x24, 0x08, 0xFF, 0x7F]);
+            }
+            self.code.emit_u8(0x9D); // popfq
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_sse_mov_rm_disp(Some(0xF3), 0x10, dst_reg, PhysReg::Rsp, 0, DispSize::Auto);
+                e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+            }
+            return Ok(());
+        }
         let (prefix, is_f64) = Self::fp_precision_prefix(op_name, precision)?;
         let dst_reg = Self::require_legacy_xmm(op_name, self.get_dst_reg(dst)?)?;
         let src_reg = Self::require_legacy_xmm(op_name, self.get_reg(src)?)?;
@@ -362,6 +596,11 @@ impl X86_64Lowerer {
         fp_precision: FpPrecision,
         signed: bool,
     ) -> Result<(), LowerError> {
+        if fp_precision == FpPrecision::F16 {
+            self.lower_int_to_fp_regs(dst_reg, src_reg, int_width, FpPrecision::F32, signed)?;
+            self.emit_f32_to_f16_xmm(dst_reg, dst_reg);
+            return Ok(());
+        }
         let (prefix, _) = Self::fp_precision_prefix("IntToFp", fp_precision)?;
 
         match (signed, int_width) {
@@ -479,8 +718,36 @@ impl X86_64Lowerer {
         signed: bool,
         round: FpRoundMode,
     ) -> Result<(), LowerError> {
+        if fp_precision == FpPrecision::F16 {
+            let (tmp_xmm, _) = Self::pick_two_xmm_scratch(&[src_reg]);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
+                e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto);
+            }
+            self.emit_f16_to_f32_xmm(tmp_xmm, src_reg);
+            self.lower_fp_to_int_regs(
+                dst_reg,
+                tmp_xmm,
+                FpPrecision::F32,
+                int_width,
+                signed,
+                round,
+            )?;
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto);
+                e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+            }
+            return Ok(());
+        }
         let (prefix, is_f64) = Self::fp_precision_prefix("FpToInt", fp_precision)?;
-        let round_imm = Self::sse41_round_imm("FpToInt", round)?;
+        let ties_away = round == FpRoundMode::RoundNearestTiesAway;
+        let round_imm = if ties_away {
+            0x03
+        } else {
+            Self::sse41_round_imm("FpToInt", round)?
+        };
 
         if !matches!(
             int_width,
@@ -520,13 +787,23 @@ impl X86_64Lowerer {
                 PhysReg::Xmm(0)
             };
             let round_op = if is_f64 { 0x0B } else { 0x0A };
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
-            e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto); // movdqu [rsp], tmp
-            e.emit_sse_op3a_rr_imm(Some(0x66), round_op, tmp_xmm, src_reg, round_imm);
-            e.emit_sse_fp_to_int_rr(prefix, 0x2C, dst_reg, tmp_xmm, int_width);
-            e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto); // movdqu tmp, [rsp]
-            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
+                e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto); // movdqu [rsp], tmp
+            }
+            if ties_away {
+                self.emit_round_nearest_ties_away(tmp_xmm, src_reg, is_f64)?;
+            } else {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_sse_op3a_rr_imm(Some(0x66), round_op, tmp_xmm, src_reg, round_imm);
+            }
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_sse_fp_to_int_rr(prefix, 0x2C, dst_reg, tmp_xmm, int_width);
+                e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto); // movdqu tmp, [rsp]
+                e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+            }
             return Ok(());
         }
 
@@ -545,14 +822,24 @@ impl X86_64Lowerer {
                 PhysReg::Xmm(0)
             };
             let round_op = if is_f64 { 0x0B } else { 0x0A };
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
-            e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto);
-            e.emit_sse_op3a_rr_imm(Some(0x66), round_op, tmp_xmm, src_reg, round_imm);
-            e.emit_sse_fp_to_int_rr(prefix, 0x2C, dst_reg, tmp_xmm, OpWidth::W64);
-            e.emit_mov_rr(dst_reg, dst_reg, OpWidth::W32);
-            e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto);
-            e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
+                e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto);
+            }
+            if ties_away {
+                self.emit_round_nearest_ties_away(tmp_xmm, src_reg, is_f64)?;
+            } else {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_sse_op3a_rr_imm(Some(0x66), round_op, tmp_xmm, src_reg, round_imm);
+            }
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_sse_fp_to_int_rr(prefix, 0x2C, dst_reg, tmp_xmm, OpWidth::W64);
+                e.emit_mov_rr(dst_reg, dst_reg, OpWidth::W32);
+                e.emit_sse_mov_rm_disp(Some(0xF3), 0x6F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto);
+                e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+            }
             return Ok(());
         }
 
@@ -577,11 +864,19 @@ impl X86_64Lowerer {
             // Stack layout: [rsp..rsp+16] = saved tmp_xmm, [rsp+16..rsp+24] = 2^63 constant.
             e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -32);
             e.emit_sse_mov_rm_disp(Some(0xF3), 0x7F, tmp_xmm, PhysReg::Rsp, 0, DispSize::Auto);
+        }
+        if ties_away {
+            self.emit_round_nearest_ties_away(tmp_xmm, src_reg, is_f64)?;
+        } else {
+            let mut e = X86Emitter::new(&mut self.code);
             if round == FpRoundMode::RoundTowardZero {
                 e.emit_sse_mov_rr(Some(prefix), 0x10, tmp_xmm, src_reg);
             } else {
                 e.emit_sse_op3a_rr_imm(Some(0x66), round_op, tmp_xmm, src_reg, round_imm);
             }
+        }
+        {
+            let mut e = X86Emitter::new(&mut self.code);
             if is_f64 {
                 // 2^63 as f64 = 0x43e0_0000_0000_0000
                 e.emit_mov_mi_disp(PhysReg::Rsp, 16, DispSize::Auto, 0, OpWidth::W32);
@@ -693,6 +988,92 @@ impl X86_64Lowerer {
                 src3,
                 precision,
             } => {
+                if *precision == FpPrecision::F16 {
+                    let dst_reg = Self::require_legacy_xmm("FFma", self.get_dst_reg(*dst)?)?;
+                    let src1_reg = Self::require_legacy_xmm("FFma", self.get_reg(*src1)?)?;
+                    let src2_reg = Self::require_legacy_xmm("FFma", self.get_reg(*src2)?)?;
+                    let src3_reg = Self::require_legacy_xmm("FFma", self.get_reg(*src3)?)?;
+                    let used = [dst_reg, src1_reg, src2_reg, src3_reg];
+                    let mut temps = (0u8..=7).map(PhysReg::Xmm).filter(|r| !used.contains(r));
+                    let t1 = temps.next().unwrap_or(PhysReg::Xmm(0));
+                    let t2 = temps.next().unwrap_or(PhysReg::Xmm(1));
+                    let t3 = temps.next().unwrap_or(PhysReg::Xmm(2));
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -48);
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x7F,
+                            t1,
+                            PhysReg::Rsp,
+                            0,
+                            DispSize::Auto,
+                        );
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x7F,
+                            t2,
+                            PhysReg::Rsp,
+                            16,
+                            DispSize::Auto,
+                        );
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x7F,
+                            t3,
+                            PhysReg::Rsp,
+                            32,
+                            DispSize::Auto,
+                        );
+                    }
+                    self.emit_f16_to_f32_xmm(t1, src1_reg);
+                    self.emit_f16_to_f32_xmm(t2, src2_reg);
+                    self.emit_f16_to_f32_xmm(t3, src3_reg);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        // VFMADD231SS t3, t1, t2 => t3 = t1 * t2 + t3
+                        e.emit_vex_rrr(
+                            X86VecMap::Map0F38,
+                            X86SsePrefix::OpSize,
+                            VecWidth::V128,
+                            false,
+                            0xB9,
+                            t3,
+                            t1,
+                            t2,
+                        );
+                    }
+                    self.emit_f32_to_f16_xmm(dst_reg, t3);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x6F,
+                            t3,
+                            PhysReg::Rsp,
+                            32,
+                            DispSize::Auto,
+                        );
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x6F,
+                            t2,
+                            PhysReg::Rsp,
+                            16,
+                            DispSize::Auto,
+                        );
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x6F,
+                            t1,
+                            PhysReg::Rsp,
+                            0,
+                            DispSize::Auto,
+                        );
+                        e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 48);
+                    }
+                    return Ok(());
+                }
                 let (prefix, is_f64) = Self::fp_precision_prefix("FFma", *precision)?;
                 let dst_reg = Self::require_legacy_xmm("FFma", self.get_dst_reg(*dst)?)?;
                 let src1_reg = Self::require_legacy_xmm("FFma", self.get_reg(*src1)?)?;
@@ -757,6 +1138,42 @@ impl X86_64Lowerer {
                 src,
                 precision,
             } => {
+                if *precision == FpPrecision::F16 {
+                    let dst_reg = Self::require_legacy_xmm("FSqrt", self.get_dst_reg(*dst)?)?;
+                    let src_reg = Self::require_legacy_xmm("FSqrt", self.get_reg(*src)?)?;
+                    let (t1, _) = Self::pick_two_xmm_scratch(&[dst_reg, src_reg]);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x7F,
+                            t1,
+                            PhysReg::Rsp,
+                            0,
+                            DispSize::Auto,
+                        );
+                    }
+                    self.emit_f16_to_f32_xmm(t1, src_reg);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_sse_mov_rr(Some(0xF3), 0x51, t1, t1);
+                    }
+                    self.emit_f32_to_f16_xmm(dst_reg, t1);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x6F,
+                            t1,
+                            PhysReg::Rsp,
+                            0,
+                            DispSize::Auto,
+                        );
+                        e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+                    }
+                    return Ok(());
+                }
                 let (prefix, _) = Self::fp_precision_prefix("FSqrt", *precision)?;
                 let dst_reg = Self::require_legacy_xmm("FSqrt", self.get_dst_reg(*dst)?)?;
                 let src_reg = Self::require_legacy_xmm("FSqrt", self.get_reg(*src)?)?;
@@ -782,6 +1199,55 @@ impl X86_64Lowerer {
                 src2,
                 precision,
             } => {
+                if *precision == FpPrecision::F16 {
+                    let src1_reg = Self::require_legacy_xmm("FCmp", self.get_reg(*src1)?)?;
+                    let src2_reg = Self::require_legacy_xmm("FCmp", self.get_reg(*src2)?)?;
+                    let (t1, t2) = Self::pick_two_xmm_scratch(&[src1_reg, src2_reg]);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -32);
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x7F,
+                            t1,
+                            PhysReg::Rsp,
+                            0,
+                            DispSize::Auto,
+                        );
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x7F,
+                            t2,
+                            PhysReg::Rsp,
+                            16,
+                            DispSize::Auto,
+                        );
+                    }
+                    self.emit_f16_to_f32_xmm(t1, src1_reg);
+                    self.emit_f16_to_f32_xmm(t2, src2_reg);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_sse_mov_rr(None, 0x2E, t1, t2); // ucomiss t1, t2 (sets flags!)
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x6F,
+                            t2,
+                            PhysReg::Rsp,
+                            16,
+                            DispSize::Auto,
+                        );
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x6F,
+                            t1,
+                            PhysReg::Rsp,
+                            0,
+                            DispSize::Auto,
+                        );
+                        e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 32);
+                    }
+                    return Ok(());
+                }
                 let (_, is_f64) = Self::fp_precision_prefix("FCmp", *precision)?;
                 let src1_reg = Self::require_legacy_xmm("FCmp", self.get_reg(*src1)?)?;
                 let src2_reg = Self::require_legacy_xmm("FCmp", self.get_reg(*src2)?)?;
@@ -934,9 +1400,49 @@ impl X86_64Lowerer {
                 precision,
                 mode,
             } => {
-                let (_, is_f64) = Self::fp_precision_prefix("FRound", *precision)?;
                 let dst_reg = Self::require_legacy_xmm("FRound", self.get_dst_reg(*dst)?)?;
                 let src_reg = Self::require_legacy_xmm("FRound", self.get_reg(*src)?)?;
+                if *precision == FpPrecision::F16 {
+                    let (t1, _) = Self::pick_two_xmm_scratch(&[dst_reg, src_reg]);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x7F,
+                            t1,
+                            PhysReg::Rsp,
+                            0,
+                            DispSize::Auto,
+                        );
+                    }
+                    self.emit_f16_to_f32_xmm(t1, src_reg);
+                    if *mode == FpRoundMode::RoundNearestTiesAway {
+                        self.emit_round_nearest_ties_away(t1, t1, false)?;
+                    } else {
+                        let imm = Self::sse41_round_imm("FRound", *mode)?;
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_sse_op3a_rr_imm(Some(0x66), 0x0A, t1, t1, imm);
+                    }
+                    self.emit_f32_to_f16_xmm(dst_reg, t1);
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_sse_mov_rm_disp(
+                            Some(0xF3),
+                            0x6F,
+                            t1,
+                            PhysReg::Rsp,
+                            0,
+                            DispSize::Auto,
+                        );
+                        e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+                    }
+                    return Ok(());
+                }
+                let (_, is_f64) = Self::fp_precision_prefix("FRound", *precision)?;
+                if *mode == FpRoundMode::RoundNearestTiesAway {
+                    return self.emit_round_nearest_ties_away(dst_reg, src_reg, is_f64);
+                }
                 let imm = Self::sse41_round_imm("FRound", *mode)?;
                 let opcode = if is_f64 { 0x0B } else { 0x0A };
                 let mut e = X86Emitter::new(&mut self.code);
