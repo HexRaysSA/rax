@@ -126,7 +126,8 @@ pub fn ret_imm16(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
     let op_size = near_branch_op_size(vcpu, ctx);
     let imm = ctx.consume_u16()?;
     let ret_addr = pop_by_size(vcpu, op_size)?;
-    vcpu.regs.rsp = vcpu.regs.rsp.wrapping_add(imm as u64);
+    let new_rsp = vcpu.stack_pointer_wrapping_add(u64::from(imm));
+    vcpu.set_stack_pointer_offset(new_rsp);
     vcpu.regs.rip = mask_ip(ret_addr, op_size);
     Ok(None)
 }

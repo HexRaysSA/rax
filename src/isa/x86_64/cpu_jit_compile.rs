@@ -40,6 +40,8 @@ impl X86_64Vcpu {
             X86_64Lowerer, X86HostScalarCaps, x86_far_call_terminal_shape_valid,
             x86_far_jump_terminal_shape_valid, x86_far_return_terminal_shape_valid,
             x86_fast_system_transfer_terminal_shape_valid,
+            x86_near_indirect_branch_mem_terminal_shape_valid,
+            x86_near_indirect_branch_terminal_shape_valid, x86_near_return_terminal_shape_valid,
         };
         use crate::smir::optimize::{OptLevel, optimize_function};
         use std::collections::HashMap;
@@ -86,12 +88,21 @@ impl X86_64Vcpu {
         let want_call = self.jit_call;
         #[cfg(target_arch = "aarch64")]
         let want_call = false;
+        #[cfg(target_arch = "x86_64")]
+        let native_near_ret = yield_backward_edges && self.jit_mem;
+        #[cfg(target_arch = "x86_64")]
+        let mode32 = !self.sregs.cs.l;
         let modes: &[bool] = if want_call { &[true, false] } else { &[false] };
         'modes: for &cm in modes {
             let mut lifter = X86_64Lifter::strict();
             lifter.set_mode(lift_mode);
             lifter.set_interpreter_frontiers(true);
             lifter.set_instruction_retirement(true);
+            #[cfg(target_arch = "x86_64")]
+            {
+                lifter.set_native_indirect_branch(true, self.jit_mem);
+                lifter.set_native_near_return(native_near_ret);
+            }
             if cm {
                 lifter.set_lift_through_calls(1024);
             }
@@ -163,10 +174,38 @@ impl X86_64Vcpu {
                     candidate.blocks.iter().map(|b| b.id).collect();
                 for b in &candidate.blocks {
                     let frontier = match &b.terminator {
-                        Terminator::Trap { .. }
-                        | Terminator::Return { .. }
-                        | Terminator::TailCall { .. }
-                        | Terminator::IndirectBranchMem { .. } => true,
+                        Terminator::Trap { .. } | Terminator::TailCall { .. } => true,
+                        Terminator::Return { .. } => {
+                            #[cfg(target_arch = "x86_64")]
+                            {
+                                !(native_near_ret
+                                    && x86_near_return_terminal_shape_valid(
+                                        b,
+                                        &candidate.x86_instruction_bytes,
+                                        mode32,
+                                    )
+                                    .is_some())
+                            }
+                            #[cfg(target_arch = "aarch64")]
+                            {
+                                true
+                            }
+                        }
+                        Terminator::IndirectBranchMem { .. } => {
+                            #[cfg(target_arch = "x86_64")]
+                            {
+                                !(self.jit_mem
+                                    && x86_near_indirect_branch_mem_terminal_shape_valid(
+                                        b,
+                                        &candidate.x86_instruction_bytes,
+                                        mode32,
+                                    ))
+                            }
+                            #[cfg(target_arch = "aarch64")]
+                            {
+                                true
+                            }
+                        }
                         Terminator::Switch {
                             targets, default, ..
                         } => {
@@ -186,7 +225,12 @@ impl X86_64Vcpu {
                                 !(x86_far_jump_terminal_shape_valid(b)
                                     || x86_far_call_terminal_shape_valid(b)
                                     || x86_far_return_terminal_shape_valid(b)
-                                    || x86_fast_system_transfer_terminal_shape_valid(b))
+                                    || x86_fast_system_transfer_terminal_shape_valid(b)
+                                    || x86_near_indirect_branch_terminal_shape_valid(
+                                        b,
+                                        &candidate.x86_instruction_bytes,
+                                        mode32,
+                                    ))
                             }
                             #[cfg(target_arch = "aarch64")]
                             {
@@ -290,6 +334,24 @@ impl X86_64Vcpu {
                             || x86_far_call_terminal_shape_valid(block)
                             || x86_far_return_terminal_shape_valid(block)
                             || x86_fast_system_transfer_terminal_shape_valid(block)
+                            || (native_near_ret
+                                && x86_near_return_terminal_shape_valid(
+                                    block,
+                                    &candidate.x86_instruction_bytes,
+                                    mode32,
+                                )
+                                .is_some())
+                            || x86_near_indirect_branch_terminal_shape_valid(
+                                block,
+                                &candidate.x86_instruction_bytes,
+                                mode32,
+                            )
+                            || (self.jit_mem
+                                && x86_near_indirect_branch_mem_terminal_shape_valid(
+                                    block,
+                                    &candidate.x86_instruction_bytes,
+                                    mode32,
+                                ))
                     });
                 #[cfg(target_arch = "aarch64")]
                 let has_native_terminal = false;
@@ -457,10 +519,7 @@ impl X86_64Vcpu {
                         // dead-flag elimination can never stale architectural
                         // registers or flags before `rax_jit_exec_fallback_insn`
                         // executes the raw guest instruction bytes.
-                        let fallback_candidate = if allow_mem
-                            && !self.jit_strict_host
-                            && jit_mxcsr_masks_all_exceptions(self.mxcsr)
-                        {
+                        let fallback_candidate = if allow_mem && !self.jit_strict_host {
                             let fb_cfg = compute_region_cfg(&retirement_graph);
                             if fb_cfg.metadata_complete
                                 && (!fb_cfg.exits.is_empty()
@@ -473,6 +532,7 @@ impl X86_64Vcpu {
                                     &fb_cfg.exits,
                                     allow_mem,
                                     self.sregs.cs.l,
+                                    jit_mxcsr_masks_all_exceptions(self.mxcsr),
                                     (self.avx10_media, self.avx10_vminmax, self.avx10_sat_convert),
                                 )
                                 .map(|planned| (planned, fb_cfg))
@@ -497,8 +557,8 @@ impl X86_64Vcpu {
                             continue 'modes;
                         };
                         let mut eff = fb_cfg.exits.clone();
-                        for (&block_id, &(guest_pc, _, _)) in &planned {
-                            eff.insert(block_id, guest_pc);
+                        for (&block_id, desc) in &planned {
+                            eff.insert(block_id, desc.guest_pc);
                         }
                         match evaluate_native(&retirement_graph, &eff) {
                             Ok((uses_vector, vector_mode, vsib)) => {
@@ -555,7 +615,10 @@ impl X86_64Vcpu {
                 .any(|op| {
                     matches!(
                         op.kind,
-                        OpKind::X86ReadTsc(..) | OpKind::X86ReadPmc(..) | OpKind::X86Msr(..)
+                        OpKind::X86ReadTsc(..)
+                            | OpKind::X86ReadPmc(..)
+                            | OpKind::X86Msr(..)
+                            | OpKind::X86Random { .. }
                     )
                 });
             #[cfg(target_arch = "x86_64")]
@@ -575,6 +638,10 @@ impl X86_64Vcpu {
                                 &block.terminator,
                                 Terminator::Call { target, .. }
                                     if jit_call_target_uses_mem_helper(target)
+                            )
+                            || matches!(
+                                &block.terminator,
+                                Terminator::Return { .. } | Terminator::IndirectBranchMem { .. }
                             )
                     });
             #[cfg(target_arch = "aarch64")]
@@ -712,6 +779,8 @@ impl X86_64Vcpu {
                 callout_boundaries,
                 #[cfg(target_arch = "x86_64")]
                 uses_fallback_insns,
+                #[cfg(target_arch = "x86_64")]
+                has_dynamic_terminal: cfg.has_native_terminal,
             }));
         }
         Ok(None)

@@ -70,6 +70,9 @@ pub use cli::*;
 mod helper_ops;
 pub(crate) use helper_ops::*;
 mod insn_fallback;
+pub use insn_fallback::X86FallbackBlock;
+mod near_control;
+pub(crate) use near_control::*;
 mod scalar_software;
 pub use scalar_software::X86HostScalarCaps;
 mod cmpxchg;
@@ -1738,8 +1741,8 @@ pub struct X86_64Lowerer {
     avx10_sw_bridge_enabled: bool,
 
     /// Single-instruction retirement blocks lowered via
-    /// `GuestRegs.insn_fallback_fn(state, guest_pc, expected_next_pc)`.
-    fallback_blocks: HashMap<BlockId, (u64, u64, BlockId)>,
+    /// `GuestRegs.insn_fallback_fn(state, guest_pc, expected_next_pc, alt_next_pc, has_alt)`.
+    fallback_blocks: HashMap<BlockId, X86FallbackBlock>,
 }
 
 impl Default for X86_64Lowerer {
@@ -1784,8 +1787,8 @@ impl SmirLowerer for X86_64Lowerer {
             self.regalloc.prepare_function(func, &self.native_exits)?;
         } else {
             let mut regalloc_exits = self.native_exits.clone();
-            for (&block_id, &(guest_pc, _, _)) in &self.fallback_blocks {
-                regalloc_exits.entry(block_id).or_insert(guest_pc);
+            for (&block_id, desc) in &self.fallback_blocks {
+                regalloc_exits.entry(block_id).or_insert(desc.guest_pc);
             }
             self.regalloc.prepare_function(func, &regalloc_exits)?;
         }

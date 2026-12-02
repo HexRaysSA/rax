@@ -47,6 +47,7 @@ fn fixture() -> (X86_64Vcpu, JitRegion, Arc<GuestMemoryMmap>) {
         yielded_backward_exit_pcs: Vec::new(),
         callout_boundaries: Vec::new(),
         uses_fallback_insns: false,
+        has_dynamic_terminal: false,
         vsib_instructions: vec![(0, X86InstructionBytes::new(&BYTES).unwrap())],
     };
     (cpu, region, memory)

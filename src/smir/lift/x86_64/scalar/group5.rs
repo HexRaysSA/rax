@@ -251,56 +251,33 @@ impl X86_64Lifter {
             }
             if near_size == 4 && modrm.is_memory {
                 // 32-bit near CALL / JMP memory-indirect (`FF /2`, `FF /4` in Mode32):
-                // CALL uses state-backed `CallTarget::IndirectMem(addr)` (with
-                // X86Addr32/X86Addr16) so lift-through-calls lowers a fault-precise
-                // 4-byte target load directly; JMP loads 4 bytes explicitly.
+                // both use state-backed memory terminators (with X86Addr32/X86Addr16)
+                // so the JIT lowerer and SMIR interpreter perform a fault-precise
+                // 4-byte target load directly without escaping virtual temps.
                 let x86_addr = modrm.addr.as_ref().unwrap();
                 let (addr, pre_ops) = self.x86_addr_to_smir(x86_addr, next_pc, ctx);
                 ops.extend(pre_ops);
-                if group == 2 {
-                    return Ok(LiftResult {
-                        ops,
-                        bytes_consumed: prefix.cursor + modrm.bytes_consumed,
-                        control_flow: ControlFlow::Call {
-                            target: CallTarget::IndirectMem(addr),
-                        },
-                        branch_targets: vec![],
-                    });
-                }
-                let target = ctx.alloc_vreg();
-                ops.push(SmirOp::new(
-                    OpId(ops.len() as u16),
-                    pc,
-                    OpKind::Load {
-                        dst: target,
-                        addr,
-                        width: MemWidth::B4,
-                        sign: SignExtend::Zero,
-                    },
-                ));
+                let control_flow = if group == 2 {
+                    ControlFlow::Call {
+                        target: CallTarget::IndirectMem(addr),
+                    }
+                } else {
+                    ControlFlow::IndirectBranchMem { addr }
+                };
                 return Ok(LiftResult {
                     ops,
                     bytes_consumed: prefix.cursor + modrm.bytes_consumed,
-                    control_flow: ControlFlow::IndirectBranch { target },
+                    control_flow,
                     branch_targets: vec![],
                 });
             }
             if near_size == 4 && !modrm.is_memory && group == 4 {
-                let target = ctx.alloc_vreg();
-                ops.push(SmirOp::new(
-                    OpId(ops.len() as u16),
-                    pc,
-                    OpKind::ZeroExtend {
-                        dst: target,
-                        src: self.gpr(modrm.rm),
-                        from_width: OpWidth::W32,
-                        to_width: OpWidth::W64,
-                    },
-                ));
                 return Ok(LiftResult {
                     ops,
                     bytes_consumed: prefix.cursor + modrm.bytes_consumed,
-                    control_flow: ControlFlow::IndirectBranch { target },
+                    control_flow: ControlFlow::IndirectBranch {
+                        target: self.gpr(modrm.rm),
+                    },
                     branch_targets: vec![],
                 });
             }

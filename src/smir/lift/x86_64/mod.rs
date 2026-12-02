@@ -112,6 +112,16 @@ pub struct X86_64Lifter {
     lifted_instruction_bytes: HashMap<(BlockId, GuestAddr), X86InstructionBytes>,
     /// Preserve one guest instruction per block for native retirement.
     instruction_retirement: bool,
+    /// When set under `interpreter_frontiers`, keep near register-indirect
+    /// `JMP r` (`FF /4`) inside the lifted CFG for native dynamic-exit lowering.
+    native_indirect_branch: bool,
+    /// When set under `interpreter_frontiers`, keep near memory-indirect
+    /// `JMP [mem]` (`FF /4`) inside the lifted CFG for native dynamic-exit lowering.
+    native_indirect_branch_mem: bool,
+    /// When set under `interpreter_frontiers`, keep near `RET` (`C3`/`C2 imm16`,
+    /// 64/32-bit operand width) inside the lifted CFG for native dynamic-exit
+    /// lowering instead of terminating before `RET`.
+    native_near_return: bool,
     /// Synthetic trap blocks emitted by `ControlFlow::CondTrap` (e.g. `BOUND`/`INTO`)
     /// awaiting insertion into the lifted `SmirFunction`.
     pending_trap_blocks: Vec<SmirBlock>,
@@ -134,6 +144,9 @@ impl X86_64Lifter {
             max_blocks: 0,
             lifted_instruction_bytes: HashMap::new(),
             instruction_retirement: false,
+            native_indirect_branch: false,
+            native_indirect_branch_mem: false,
+            native_near_return: false,
             pending_trap_blocks: Vec::new(),
         }
     }
@@ -148,6 +161,9 @@ impl X86_64Lifter {
             max_blocks: 0,
             lifted_instruction_bytes: HashMap::new(),
             instruction_retirement: false,
+            native_indirect_branch: false,
+            native_indirect_branch_mem: false,
+            native_near_return: false,
             pending_trap_blocks: Vec::new(),
         }
     }
@@ -181,6 +197,20 @@ impl X86_64Lifter {
         self.lift_through_calls = true;
         self.max_blocks = max_blocks;
     }
+
+    /// Admit near indirect `JMP r/m` (`FF /4`) into the lifted CFG under
+    /// `interpreter_frontiers` so the native x86-64 lowerer can execute them
+    /// as dynamic-target exits.
+    pub fn set_native_indirect_branch(&mut self, reg: bool, mem: bool) {
+        self.native_indirect_branch = reg;
+        self.native_indirect_branch_mem = mem;
+    }
+
+    /// Admit near `RET` (`C3`/`C2 imm16`, 64/32-bit operand width) into the
+    /// lifted CFG under `interpreter_frontiers` for native dynamic-exit lowering.
+    pub fn set_native_near_return(&mut self, enabled: bool) {
+        self.native_near_return = enabled;
+    }
 }
 
 // ============================================================================
@@ -197,7 +227,13 @@ fn x86_interpreter_frontier_error(error: &LiftError) -> bool {
     )
 }
 
-fn x86_interpreter_frontier_control_flow(result: &LiftResult, lift_through_calls: bool) -> bool {
+fn x86_interpreter_frontier_control_flow(
+    result: &LiftResult,
+    lift_through_calls: bool,
+    native_indirect_branch: bool,
+    native_indirect_branch_mem: bool,
+    native_near_return: bool,
+) -> bool {
     match &result.control_flow {
         ControlFlow::IndirectBranch { target }
             if matches!(
@@ -225,6 +261,45 @@ fn x86_interpreter_frontier_control_flow(result: &LiftResult, lift_through_calls
                     ..
                 }) if transfer.target == *target
             ) =>
+        {
+            false
+        }
+        ControlFlow::IndirectBranch { target }
+            if native_indirect_branch
+                && result.ops.is_empty()
+                && matches!(target, VReg::Arch(ArchReg::X86(reg)) if reg.gpr_index().is_some()) =>
+        {
+            false
+        }
+        ControlFlow::IndirectBranchMem { addr }
+            if native_indirect_branch_mem
+                && result.ops.is_empty()
+                && addr.is_x86_state_backed_shape() =>
+        {
+            false
+        }
+        ControlFlow::Return
+            if native_near_return
+                && result.ops.len() == 2
+                && matches!(
+                    &result.ops[0].kind,
+                    OpKind::Load {
+                        dst: VReg::Virtual(_),
+                        width: MemWidth::B8 | MemWidth::B4,
+                        sign: SignExtend::Zero,
+                        ..
+                    }
+                )
+                && matches!(
+                    &result.ops[1].kind,
+                    OpKind::Add {
+                        dst: VReg::Arch(ArchReg::X86(X86Reg::Rsp)),
+                        src1: VReg::Arch(ArchReg::X86(X86Reg::Rsp)),
+                        src2: SrcOperand::Imm(_),
+                        width: OpWidth::W64 | OpWidth::W32,
+                        flags: FlagUpdate::None,
+                    }
+                ) =>
         {
             false
         }
@@ -330,7 +405,13 @@ impl SmirLifter for X86_64Lifter {
             // re-executed by the interpreter. Supported callout forms remain in
             // the native block when lift-through-calls is enabled.
             if self.interpreter_frontiers
-                && x86_interpreter_frontier_control_flow(&result, self.lift_through_calls)
+                && x86_interpreter_frontier_control_flow(
+                    &result,
+                    self.lift_through_calls,
+                    self.native_indirect_branch,
+                    self.native_indirect_branch_mem,
+                    self.native_near_return,
+                )
             {
                 terminate_at_interpreter_frontier(&mut block, addr, pc, ctx);
                 break;

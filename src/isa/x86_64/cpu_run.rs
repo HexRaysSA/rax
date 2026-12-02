@@ -70,47 +70,84 @@ impl X86_64Vcpu {
             }
 
             // SMIR hot-block JIT fast path: if the region at RIP has been
-            // compiled, run it natively until a frontier/yield exit and continue.
-            // Cheap O(1) guard keeps the interpreter path untouched until any
-            // region has actually been promoted. `_jit_rip_before` snapshots RIP
-            // so the post-step back-edge sampler can spot loop heads.
+            // compiled, run it natively and fast-chain across up to
+            // `MAX_JIT_CHAIN_HOPS` consecutive cached regions (e.g. after native
+            // `RET`, indirect `JMP`, or call returns) before re-entering the
+            // outer loop. If a region deopts immediately at its entry PC
+            // (`delta == 0 && rip unchanged`), fall through directly to one
+            // interpreter step so faulting/MMIO/SMC entries always make progress.
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             let _jit_rip_before = {
-                let rip = self.regs.rip;
-                let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
-                if !self.interrupt_inhibit
-                    && !direct_vsib_restart
-                    && !self.jit_disabled_for_debugger()
-                    && !self.jit_cache.is_empty()
-                {
-                    let key = (rip, self.jit_mode_tag());
-                    if let Some(slot) = self.jit_cache.get(&key).cloned() {
-                        if let Some(region) =
-                            slot.filter(|region| self.jit_source_pages_accessible(region))
-                        {
-                            let before_insns = self.insn_count;
-                            self.jit_run_region_with_budget(&region, JIT_DEFAULT_LOOP_BUDGET);
-                            let delta = self.insn_count.wrapping_sub(before_insns);
-                            batch = batch.saturating_add(delta);
-                            // A lift-through-calls call-out may have bailed with a
-                            // VMM-bound exit (I/O, HLT, …) from a callee — propagate it.
-                            if let Some(exit) = self.jit_callout_exit.take() {
-                                publish_instruction_count(self.insn_count);
-                                return Ok(exit);
-                            }
-                            if let Some(vector) = self.user_trap_pending() {
-                                publish_instruction_count(self.insn_count);
-                                return Err(Error::GuestEvent { vector });
-                            }
-                            continue;
-                        }
-                        // Ineligible or fetch permissions denied: interpret at the current RIP.
+                const MAX_JIT_CHAIN_HOPS: usize = 16;
+                let mut chained = false;
+                let mut deopted_at_current_rip = false;
+                let mut missed_chain_target = false;
+                for _hop in 0..MAX_JIT_CHAIN_HOPS {
+                    if self.halted
+                        || self.interrupt_inhibit
+                        || self.jit_disabled_for_debugger()
+                        || self.jit_cache.is_empty()
+                    {
+                        break;
                     }
+                    if chained {
+                        if batch >= LAPIC_POLL_STRIDE {
+                            break;
+                        }
+                        self.drain_smc();
+                        #[cfg(feature = "debug")]
+                        if !self.single_step && self.debug_breakpoint_at_current_rip().is_some() {
+                            break;
+                        }
+                    }
+                    let rip = self.regs.rip;
+                    let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
+                    if direct_vsib_restart {
+                        break;
+                    }
+                    let key = (rip, self.jit_mode_tag());
+                    let Some(region) = self
+                        .jit_cache
+                        .get(&key)
+                        .cloned()
+                        .flatten()
+                        .filter(|region| self.jit_source_pages_accessible(region))
+                    else {
+                        if chained {
+                            missed_chain_target = true;
+                        }
+                        break;
+                    };
+                    let before_insns = self.insn_count;
+                    self.jit_run_region_with_budget(&region, JIT_DEFAULT_LOOP_BUDGET);
+                    let delta = self.insn_count.wrapping_sub(before_insns);
+                    batch = batch.saturating_add(delta);
+                    // A lift-through-calls call-out or fallback helper may have
+                    // bailed with a VMM-bound exit (I/O, HLT, …) — propagate it.
+                    if let Some(exit) = self.jit_callout_exit.take() {
+                        publish_instruction_count(self.insn_count);
+                        return Ok(exit);
+                    }
+                    if let Some(vector) = self.user_trap_pending() {
+                        publish_instruction_count(self.insn_count);
+                        return Err(Error::GuestEvent { vector });
+                    }
+                    if delta == 0 && self.regs.rip == rip {
+                        deopted_at_current_rip = true;
+                        break;
+                    }
+                    chained = true;
                 }
-                rip
+                if missed_chain_target {
+                    self.jit_sample_native_exit_target();
+                }
+                if chained && !deopted_at_current_rip {
+                    continue;
+                }
+                self.regs.rip
             };
 
             #[cfg(feature = "debug")]

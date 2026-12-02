@@ -460,14 +460,21 @@ impl SmirInterpreter {
             }
 
             Terminator::IndirectBranch { target, .. } => {
-                let addr = ctx.read_vreg(*target);
+                let mut addr = ctx.read_vreg(*target);
+                if matches!(&ctx.arch_regs, ArchRegState::X86_64(x86) if !x86.cs_l) {
+                    addr &= 0xFFFF_FFFF;
+                }
                 BlockResult::Continue(addr)
             }
 
             Terminator::IndirectBranchMem { addr, .. } => {
+                let mem_w = match &ctx.arch_regs {
+                    ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
+                    _ => MemWidth::B8,
+                };
                 let target_addr = self.compute_address(ctx, addr);
                 let val = self
-                    .load_memory(memory, target_addr, MemWidth::B8, SignExtend::Zero)
+                    .load_memory(memory, target_addr, mem_w, SignExtend::Zero)
                     .unwrap_or(0);
                 BlockResult::Continue(val)
             }

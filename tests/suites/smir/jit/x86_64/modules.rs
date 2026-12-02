@@ -108,6 +108,8 @@ mod string_x87_movdir64b;
 mod tbm;
 #[path = "three_dnow_reserved.rs"]
 mod three_dnow_reserved;
+#[path = "track6_control_fallback_string.rs"]
+mod track6_control_fallback_string;
 #[path = "vector_bridges.rs"]
 mod vector_bridges;
 #[path = "vector_legacy_prefix_reserved.rs"]

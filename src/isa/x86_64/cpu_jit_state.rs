@@ -173,6 +173,12 @@ pub(super) struct JitRegion {
     /// instructions observe and commit complete architectural state.
     #[cfg(target_arch = "x86_64")]
     pub(super) uses_fallback_insns: bool,
+    /// Whether the region contains a native dynamic-target terminal (`RET`,
+    /// indirect `JMP r/m`, or far/fast system transfer). Under `RAX_JIT_VERIFY`,
+    /// a dynamic terminal can jump back to `entry_pc` or an internal block PC,
+    /// so replay waits until `insn_count` catches up to the native retirement count.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) has_dynamic_terminal: bool,
     /// Sorted exact source encodings for admitted VSIB instructions. The
     /// verifier validates a partial-lane marker against these bytes and the
     /// independently reconstructed pre-instruction state before replaying it.
@@ -693,6 +699,7 @@ mod tests {
             yielded_backward_exit_pcs: Vec::new(),
             callout_boundaries: Vec::new(),
             uses_fallback_insns: false,
+            has_dynamic_terminal: false,
             vsib_instructions: Vec::new(),
         };
         vcpu.jit_cache

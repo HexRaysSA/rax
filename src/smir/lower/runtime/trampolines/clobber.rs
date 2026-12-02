@@ -13,11 +13,12 @@ use crate::smir::lower::x86_64::{
     x86_far_return_terminal_shape_valid, x86_fast_system_transfer_shape_valid,
     x86_fast_system_transfer_terminal_shape_valid, x86_invlpg_shape_valid, x86_invpcid_shape_valid,
     x86_io_encoding, x86_leave_encoding_for_mode, x86_lmsw_shape_valid, x86_load_mxcsr_shape_valid,
-    x86_rdpid_shape_valid, x86_read_control_shape_valid, x86_read_debug_shape_valid,
-    x86_selector_query_shape_valid, x86_selector_verify_shape_valid, x86_smsw_shape_valid,
-    x86_stack_flags_encoding_for_mode, x86_sti_shape_valid, x86_store_mxcsr_shape_valid,
-    x86_system_selector_load_shape_valid, x86_system_selector_store_shape_valid,
-    x86_waitpkg_shape_valid, x86_write_control_shape_valid, x86_write_debug_shape_valid,
+    x86_near_return_terminal_shape_valid, x86_rdpid_shape_valid, x86_read_control_shape_valid,
+    x86_read_debug_shape_valid, x86_selector_query_shape_valid, x86_selector_verify_shape_valid,
+    x86_smsw_shape_valid, x86_stack_flags_encoding_for_mode, x86_sti_shape_valid,
+    x86_store_mxcsr_shape_valid, x86_system_selector_load_shape_valid,
+    x86_system_selector_store_shape_valid, x86_waitpkg_shape_valid, x86_write_control_shape_valid,
+    x86_write_debug_shape_valid,
 };
 
 #[path = "clobber/flags.rs"]
@@ -143,6 +144,12 @@ pub(crate) fn block_is_clobber_safe(
         }
     }
 
+    if allow_mem
+        && x86_near_return_terminal_shape_valid(block, x86_instruction_bytes, mode32).is_some()
+    {
+        return true;
+    }
+
     let n = block.ops.len();
     let terminal_control_count = block
         .ops
@@ -165,6 +172,21 @@ pub(crate) fn block_is_clobber_safe(
                 || x86_fast_system_transfer_terminal_shape_valid(block)))
     {
         return false;
+    }
+    if terminal_control_count == 0 {
+        match &block.terminator {
+            Terminator::IndirectBranch { target, .. } => {
+                if !matches!(target, VReg::Arch(ArchReg::X86(reg)) if reg.gpr_index().is_some()) {
+                    return false;
+                }
+            }
+            Terminator::IndirectBranchMem { addr, .. } => {
+                if !allow_mem || !addr.is_x86_state_backed_shape() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
     }
     let native_replay_spans =
         crate::smir::ir::x86_native_replay_spans(block, x86_instruction_bytes);

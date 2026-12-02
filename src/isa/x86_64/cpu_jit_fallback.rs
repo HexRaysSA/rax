@@ -60,18 +60,16 @@ pub(super) fn jit_strict_host_enabled() -> bool {
 /// Execute exactly one guest instruction at `guest_pc` via the direct
 /// interpreter on behalf of a compiled native region.
 ///
-/// Returns `1` when the instruction retired cleanly, landed at
-/// `expected_next_pc`, preserved mode/MXCSR/RFLAGS-control invariants, and did
-/// not modify any source page of the active native region.
-///
-/// Returns `0` after publishing `gr.exit_pc` when:
-/// - the instruction faulted (restoring pre-instruction state and setting
-///   `gr.exit_pc = guest_pc` so the run loop delivers the exact fault),
-/// - the instruction yielded a VMM-bound exit (stashed in `jit_callout_exit`),
-/// - the instruction branched away from `expected_next_pc`, modified a source
-///   page (SMC), unmasked MXCSR exceptions while native vectors are active,
-///   changed paging/mode/non-native RFLAGS bits, set `TF`, set interrupt
-///   inhibit, or recorded a pending user trap.
+/// Returns:
+/// - `1` when the instruction retired cleanly, landed at `expected_next_pc`,
+///   and preserved all native mode/MXCSR/RFLAGS-control/SMC invariants;
+/// - `2` when `has_alt != 0`, the instruction retired cleanly, landed at
+///   `alt_next_pc`, and preserved all invariants (conditional-branch fallback);
+/// - `0` after publishing `gr.exit_pc` when the instruction faulted, yielded a
+///   VMM-bound exit, branched elsewhere, modified a source page (SMC),
+///   unmasked MXCSR exceptions while mask-dependent native vectors are active,
+///   changed paging/mode/segment/non-native RFLAGS bits, set `TF`, set
+///   interrupt inhibit, or recorded a pending user trap.
 ///
 /// # Safety
 ///
@@ -81,6 +79,8 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
     gr: *mut crate::smir::lower::runtime::GuestRegs,
     guest_pc: u64,
     expected_next_pc: u64,
+    alt_next_pc: u64,
+    has_alt: u64,
 ) -> u64 {
     // SAFETY: Caller emitted by `X86_64Lowerer::emit_jit_insn_fallback` passes
     // the live `GuestRegs` pointer whose `ctx` points to the active `X86_64Vcpu`.
@@ -368,9 +368,10 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
                     vcpu.sregs.ss.db,
                     vcpu.sregs.ss.selector,
                 ) != pre_ss;
-            let mxcsr_unsafe = gr.vector_active != 0 && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr);
-            let can_continue = !vcpu.jit_active_region_stale
-                && vcpu.regs.rip == expected_next_pc
+            let mxcsr_unsafe = gr.vector_active != 0
+                && jit_mxcsr_masks_all_exceptions(pre_mxcsr)
+                && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr);
+            let invariants_ok = !vcpu.jit_active_region_stale
                 && !extra_rflags_changed
                 && !mode_changed
                 && !mxcsr_unsafe
@@ -378,8 +379,10 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
                 && vcpu.user_trap_pending().is_none()
                 && (vcpu.regs.rflags & flags::bits::TF) == 0;
 
-            if can_continue {
+            if invariants_ok && vcpu.regs.rip == expected_next_pc {
                 1
+            } else if invariants_ok && has_alt != 0 && vcpu.regs.rip == alt_next_pc {
+                2
             } else {
                 gr.stack_flags_rflags = vcpu.regs.rflags;
                 gr.stack_flags_rflags_valid = 1;
@@ -433,11 +436,12 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
 /// Plan per-instruction runtime fallback blocks for a lifted x86-64 region
 /// when strict native-only compilation failed on the current host.
 ///
-/// Returns `Some(fallback_blocks)` mapping each fallback `BlockId` to
-/// `(guest_pc, expected_next_pc, target_block)` when:
+/// Returns `Some(fallback_blocks)` mapping each fallback `BlockId` to its
+/// [`crate::smir::lower::x86_64::X86FallbackBlock`] descriptor when:
 /// 1. Every failing non-exit block is a self-contained single-instruction
-///    straight-line retirement block with no escaping `VReg::Virtual`s and no
-///    `OpKind::X86ThreeDNow`.
+///    retirement block (straight-line `Branch`, conditional trap, or general
+///    two-way `CondBranch` without target phis) with no escaping
+///    `VReg::Virtual`s and no `OpKind::X86ThreeDNow`.
 /// 2. At least one non-exit, non-fallback block has genuine native ops
 ///    (`!block.ops.is_empty()`), so single-instruction unsupported blocks are
 ///    not wrapped in unnecessary JIT trampoline overhead.
@@ -446,16 +450,19 @@ pub(super) fn plan_x86_fallback_blocks(
     exits: &HashMap<BlockId, u64>,
     allow_mem: bool,
     long_mode: bool,
+    mxcsr_masks_all: bool,
     avx10_guest_caps: (bool, bool, bool),
-) -> Option<HashMap<BlockId, (u64, u64, BlockId)>> {
+) -> Option<HashMap<BlockId, crate::smir::lower::x86_64::X86FallbackBlock>> {
     use crate::smir::ir::ops::OpKind;
     use crate::smir::lower::runtime::{
         is_native_clobber_safe_excluding, uses_x86_native_mmx_excluding,
         x86_native_mmx_features_supported_excluding, x86_native_mmx_pairs_valid_excluding,
         x86_native_scalar_features_supported_with_sw_excluding,
+        x86_native_unmasked_mxcsr_supported, x86_native_vector_mask_independent_excluding,
         x86_native_vector_mode_features_supported_excluding,
         x86_native_vector_state_mode_excluding,
     };
+    use crate::smir::lower::x86_64::X86FallbackBlock;
 
     if !allow_mem {
         return None;
@@ -505,7 +512,7 @@ pub(super) fn plan_x86_fallback_blocks(
     }
 
     let empty_exits: HashMap<BlockId, u64> = HashMap::new();
-    let mut fallback_blocks: HashMap<BlockId, (u64, u64, BlockId)> = HashMap::new();
+    let mut fallback_blocks: HashMap<BlockId, X86FallbackBlock> = HashMap::new();
     let mut genuine_native_blocks = 0usize;
 
     for block in &func.blocks {
@@ -536,6 +543,10 @@ pub(super) fn plan_x86_fallback_blocks(
                 &empty_exits,
                 block_vec_mode,
             );
+        let block_mxcsr_ok = !block_vec_mode.is_active()
+            || mxcsr_masks_all
+            || (x86_native_unmasked_mxcsr_supported()
+                && x86_native_vector_mask_independent_excluding(&single_func, &empty_exits));
         let block_mmx_ok = (!uses_x86_native_mmx_excluding(&single_func, &empty_exits)
             || x86_native_mmx_features_supported_excluding(&single_func, &empty_exits))
             && x86_native_mmx_pairs_valid_excluding(&single_func, &empty_exits);
@@ -567,6 +578,7 @@ pub(super) fn plan_x86_fallback_blocks(
         if block_clobber_ok
             && block_scalar_ok
             && block_vec_ok
+            && block_mxcsr_ok
             && block_mmx_ok
             && block_vsib_ok
             && block_avx10_ok
@@ -579,30 +591,46 @@ pub(super) fn plan_x86_fallback_blocks(
         }
 
         // Check whether this single-instruction block can safely execute via
-        // `rax_jit_exec_fallback_insn`. Admit both straight-line `Branch`
-        // blocks and conditional-trap (`CondBranch` where `true_target` is a
-        // same-PC trap exit and `false_target` is `next_pc`, e.g. `BOUND`).
-        let &(pc, next_pc) = sources.get(&block.id)?;
-        let target = match block.terminator {
-            Terminator::Branch { target } => target,
+        // `rax_jit_exec_fallback_insn`. Admit straight-line / direct `Branch`,
+        // conditional-trap (`CondBranch` where `true_target` is a same-PC trap
+        // exit and `false_target` is `next_pc`, e.g. `BOUND`/`INTO`), and
+        // general two-way `CondBranch` blocks whose targets have no phis.
+        let &(pc, fallthrough_pc) = sources.get(&block.id)?;
+        let (expected_next_pc, next_target, alt_target) = match block.terminator {
+            Terminator::Branch { target } => {
+                let target_pc = block_pcs.get(&target).copied()?;
+                (target_pc, target, None)
+            }
             Terminator::CondBranch {
                 true_target,
                 false_target,
                 ..
             } if exits.get(&true_target) == Some(&pc)
-                && block_pcs.get(&false_target) == Some(&next_pc) =>
+                && block_pcs.get(&false_target) == Some(&fallthrough_pc) =>
             {
-                false_target
+                (fallthrough_pc, false_target, None)
+            }
+            Terminator::CondBranch {
+                true_target,
+                false_target,
+                ..
+            } => {
+                let false_pc = block_pcs.get(&false_target).copied()?;
+                let true_pc = block_pcs.get(&true_target).copied()?;
+                if block_has_phis.get(&true_target).copied().unwrap_or(true) {
+                    return None;
+                }
+                (false_pc, false_target, Some((true_pc, true_target)))
             }
             _ => return None,
         };
         if block.ops.is_empty()
             || !block.phis.is_empty()
-            || block_has_phis.get(&target).copied().unwrap_or(true)
+            || block_has_phis.get(&next_target).copied().unwrap_or(true)
         {
             return None;
         }
-        if pc != block.guest_pc || block_pcs.get(&target).copied() != Some(next_pc) {
+        if pc != block.guest_pc {
             return None;
         }
         if block
@@ -625,7 +653,15 @@ pub(super) fn plan_x86_fallback_blocks(
             return None;
         }
 
-        fallback_blocks.insert(block.id, (pc, next_pc, target));
+        fallback_blocks.insert(
+            block.id,
+            X86FallbackBlock {
+                guest_pc: pc,
+                next_pc: expected_next_pc,
+                next_target,
+                alt_target,
+            },
+        );
     }
 
     if fallback_blocks.is_empty() || genuine_native_blocks == 0 {

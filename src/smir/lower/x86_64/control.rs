@@ -807,13 +807,31 @@ impl X86_64Lowerer {
             }
 
             Terminator::IndirectBranch { target, .. } => {
-                let target_reg = self.get_reg(*target)?;
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_jmp_reg(target_reg);
+                if self.jit_fault_deopt_guards {
+                    let jmp_pc = self
+                        .block_guest_pcs
+                        .get(&source)
+                        .copied()
+                        .unwrap_or(self.guest_base);
+                    self.emit_x86_near_indirect_branch(jmp_pc, *target)?;
+                } else {
+                    let target_reg = self.get_reg(*target)?;
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_jmp_reg(target_reg);
+                }
             }
 
             Terminator::IndirectBranchMem { addr, .. } => {
-                self.emit_group5_mem(4, addr)?;
+                if self.jit_fault_deopt_guards {
+                    let jmp_pc = self
+                        .block_guest_pcs
+                        .get(&source)
+                        .copied()
+                        .unwrap_or(self.guest_base);
+                    self.emit_x86_near_indirect_branch_mem(jmp_pc, addr)?;
+                } else {
+                    self.emit_group5_mem(4, addr)?;
+                }
             }
 
             Terminator::Return { .. } => {
@@ -942,12 +960,28 @@ impl X86_64Lowerer {
             return Ok(());
         }
 
-        // Per-instruction runtime fallback block for host-missing ISA extensions.
+        // Per-instruction runtime fallback block for host-missing ISA extensions,
+        // unmasked-MXCSR FP ops, or Mode32 long-mode-only system ops.
         // The helper itself retires the instruction on success, so we bypass
         // native op lowering and the block-end retirement increment.
-        if let Some(&(guest_pc, expected_next_pc, target)) = self.fallback_blocks.get(&block.id) {
-            self.emit_jit_insn_fallback(block.id, guest_pc, expected_next_pc, target)?;
+        if let Some(&desc) = self.fallback_blocks.get(&block.id) {
+            self.emit_jit_insn_fallback(block.id, desc)?;
             return Ok(());
+        }
+
+        // Validated near `RET` (`C3` / `C2 imm16`) block: perform the stack load,
+        // Mode64 canonicality guard, `RSP` commit, dynamic `exit_pc` write, and
+        // retirement atomically so any fault deoptimizes cleanly before `RSP`
+        // changes.
+        if self.jit_fault_deopt_guards
+            && self.mem_helpers
+            && let Some(shape) = x86_near_return_terminal_shape_valid(
+                block,
+                &self.x86_instruction_bytes,
+                self.x86_mode32,
+            )
+        {
+            return self.emit_x86_near_return(&shape);
         }
 
         // Initialize register allocator for this block
@@ -2502,12 +2536,22 @@ impl X86_64Lowerer {
         // CALL retires in its helper only after the return-address push.
         // Same-PC conditional traps (`BOUND`/`INTO`) retire only on the
         // non-trapping `false_target` edge inside `lower_terminator`.
+        // JIT near indirect JMPs (`FF /4`) retire only after target load and
+        // canonicality checks succeed inside `lower_terminator`.
         let defer_cond_trap_retirement = matches!(
             &block.terminator,
             Terminator::CondBranch { true_target, .. }
                 if self.native_exits.get(true_target) == Some(&block.guest_pc)
         );
-        if !matches!(block.terminator, Terminator::Call { .. }) && !defer_cond_trap_retirement {
+        let defer_indirect_jmp_retirement = self.jit_fault_deopt_guards
+            && matches!(
+                block.terminator,
+                Terminator::IndirectBranch { .. } | Terminator::IndirectBranchMem { .. }
+            );
+        if !matches!(block.terminator, Terminator::Call { .. })
+            && !defer_cond_trap_retirement
+            && !defer_indirect_jmp_retirement
+        {
             self.emit_x86_retirement();
         }
         // Lower terminator

@@ -2547,7 +2547,7 @@ impl X86_64Vcpu {
     }
 
     #[inline(always)]
-    fn stack_pointer_wrapping_add(&self, delta: u64) -> u64 {
+    pub(super) fn stack_pointer_wrapping_add(&self, delta: u64) -> u64 {
         match self.stack_address_size() {
             2 => u64::from((self.stack_pointer_offset() as u16).wrapping_add(delta as u16)),
             4 => u64::from((self.stack_pointer_offset() as u32).wrapping_add(delta as u32)),
@@ -4523,7 +4523,26 @@ impl X86_64Vcpu {
         self.jit_sample_backedge_inner(rip_before, false);
     }
 
+    /// Hotness sampling for an uncached target reached upon exiting a native
+    /// region (e.g., via native `RET` or indirect `JMP r/m`), allowing hot
+    /// downstream targets to promote and chain natively.
+    pub(super) fn jit_sample_native_exit_target(&mut self) {
+        self.jit_sample_target_with_threshold(JIT_FORWARD_HOT_THRESHOLD, false);
+    }
+
     fn jit_sample_backedge_inner(&mut self, rip_before: u64, run_immediately: bool) {
+        let head = self.regs.rip;
+        let threshold = if head < rip_before {
+            JIT_HOT_THRESHOLD
+        } else if head > rip_before.saturating_add(MAX_INSN_LEN as u64) {
+            JIT_FORWARD_HOT_THRESHOLD
+        } else {
+            return; // sequential fallthrough or trivial short forward step
+        };
+        self.jit_sample_target_with_threshold(threshold, run_immediately);
+    }
+
+    fn jit_sample_target_with_threshold(&mut self, threshold: u32, run_immediately: bool) {
         // Defer when interrupts are inhibited, the debugger is active, or the
         // current CPU mode (16-bit real/protected/VM86 or non-flat segments) is
         // outside the JIT's Mode64/Mode32 envelope.
@@ -4545,13 +4564,6 @@ impl X86_64Vcpu {
             }
         }
         let head = self.regs.rip;
-        let threshold = if head < rip_before {
-            JIT_HOT_THRESHOLD
-        } else if head > rip_before.saturating_add(MAX_INSN_LEN as u64) {
-            JIT_FORWARD_HOT_THRESHOLD
-        } else {
-            return; // sequential fallthrough or trivial short forward step
-        };
         let mt = self.jit_mode_tag();
         if self.jit_cache.contains_key(&(head, mt)) {
             return; // already promoted (runnable) this session

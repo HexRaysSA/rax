@@ -131,6 +131,7 @@ impl X86_64Vcpu {
         let snap_dr7 = self.sregs.dr7;
         let snap_descriptor_state = self.descriptor_state_snapshot();
         let snap_interrupt_inhibit = self.interrupt_inhibit;
+        let snap_halted = self.halted;
 
         // 1) Run natively with store-logging (to UNDO writes) and an access
         //    trace (to diff against the interpreter's access sequence).
@@ -175,6 +176,7 @@ impl X86_64Vcpu {
         let jit_dr7 = self.sregs.dr7;
         let jit_descriptor_state = self.descriptor_state_snapshot();
         let jit_interrupt_inhibit = self.interrupt_inhibit;
+        let jit_halted = self.halted;
         let jit_rflags = self.regs.rflags; // already materialized by the native bridge
         let exit_pc = self.regs.rip;
         // Take the native trace NOW, before the undo/re-read loops add to it.
@@ -257,6 +259,7 @@ impl X86_64Vcpu {
         self.sregs.dr6 = snap_dr6;
         self.sregs.dr7 = snap_dr7;
         self.interrupt_inhibit = snap_interrupt_inhibit;
+        self.halted = snap_halted;
         snap_descriptor_state.restore(self);
         // A lift-through-call callee can update translation controls through
         // the direct interpreter. The verification replay must not reuse TLB
@@ -282,8 +285,10 @@ impl X86_64Vcpu {
         // transition (including a self-edge) before comparing state.
         while self.regs.rip != exit_pc
             || (expects_backward_exit && !observed_backward_exit)
-            || active_callout_return.is_some()
+            || (active_callout_return.is_some()
+                && !(self.regs.rip == exit_pc && self.insn_count == jit_insn_count))
             || (vsib_frontier != 0 && completed_vsib != vsib_ordinal - 1)
+            || (region.has_dynamic_terminal && self.insn_count < jit_insn_count)
         {
             if steps >= cap || (vsib_frontier != 0 && completed_vsib >= vsib_ordinal) {
                 reached = false;
@@ -702,6 +707,7 @@ impl X86_64Vcpu {
         self.sregs.dr6 = jit_dr6;
         self.sregs.dr7 = jit_dr7;
         self.interrupt_inhibit = jit_interrupt_inhibit;
+        self.halted = jit_halted;
         jit_descriptor_state.restore(self);
         self.mmu.flush_tlb();
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
