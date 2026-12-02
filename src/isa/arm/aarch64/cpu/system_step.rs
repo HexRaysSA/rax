@@ -409,6 +409,17 @@ impl AArch64Cpu {
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     pub(crate) fn jit_marshal_to(&self) -> crate::smir::lower::runtime::Aarch64GuestRegs {
+        self.jit_marshal_with_fp(true)
+    }
+
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(super) fn jit_marshal_with_fp(
+        &self,
+        include_fp: bool,
+    ) -> crate::smir::lower::runtime::Aarch64GuestRegs {
         let mut gr = crate::smir::lower::runtime::Aarch64GuestRegs::default();
         gr.load_fn = rax_a64_mem_load as usize as u64;
         gr.store_fn = rax_a64_mem_store as usize as u64;
@@ -425,11 +436,13 @@ impl AArch64Cpu {
         gr.sp = self.current_sp();
         gr.pc = self.pc; // fallback resume PC; a native-exit stub overwrites it
         gr.nzcv = ((self.nzcv as u64) & 0xF) << 28; // u8 [N,Z,C,V] -> PSTATE 31:28
-        gr.fpcr = mask_fpcr(self.fpcr) as u64;
-        gr.fpsr = mask_fpsr(self.fpsr) as u64;
-        for i in 0..NUM_SIMD_REGS {
-            gr.v[2 * i] = self.v[i] as u64;
-            gr.v[2 * i + 1] = (self.v[i] >> 64) as u64;
+        if include_fp {
+            gr.fpcr = mask_fpcr(self.fpcr) as u64;
+            gr.fpsr = mask_fpsr(self.fpsr) as u64;
+            for i in 0..NUM_SIMD_REGS {
+                gr.v[2 * i] = self.v[i] as u64;
+                gr.v[2 * i + 1] = (self.v[i] >> 64) as u64;
+            }
         }
         gr
     }
@@ -440,15 +453,29 @@ impl AArch64Cpu {
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     pub(crate) fn jit_marshal_from(&mut self, gr: &crate::smir::lower::runtime::Aarch64GuestRegs) {
+        self.jit_publish_with_fp(gr, true);
+    }
+
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(super) fn jit_publish_with_fp(
+        &mut self,
+        gr: &crate::smir::lower::runtime::Aarch64GuestRegs,
+        include_fp: bool,
+    ) {
         for i in 0..NUM_GPRS {
             self.x[i] = gr.x[i];
         }
         self.set_current_sp(gr.sp);
         self.nzcv = ((gr.nzcv >> 28) & 0xF) as u8;
-        self.fpcr = mask_fpcr(gr.fpcr as u32);
-        self.fpsr = mask_fpsr(gr.fpsr as u32);
-        for i in 0..NUM_SIMD_REGS {
-            self.v[i] = (gr.v[2 * i] as u128) | ((gr.v[2 * i + 1] as u128) << 64);
+        if include_fp {
+            self.fpcr = mask_fpcr(gr.fpcr as u32);
+            self.fpsr = mask_fpsr(gr.fpsr as u32);
+            for i in 0..NUM_SIMD_REGS {
+                self.v[i] = (gr.v[2 * i] as u128) | ((gr.v[2 * i + 1] as u128) << 64);
+            }
         }
         self.pc = gr.pc;
     }

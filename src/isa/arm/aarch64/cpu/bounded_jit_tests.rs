@@ -3,12 +3,13 @@ use super::*;
 use crate::isa::arm::common::memory::{FlatMemory, MemResult, MemoryError, MmioHandler};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 #[derive(Debug, Default)]
 struct Observations {
     fail_second: AtomicBool,
+    fetches: AtomicU32,
     calls: Mutex<Vec<(bool, u64, usize)>>,
 }
 
@@ -19,6 +20,11 @@ struct Memory {
 }
 
 impl ArmMemory for Memory {
+    fn fetch(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
+        self.observations.fetches.fetch_add(1, Ordering::Relaxed);
+        self.ram.fetch(address, bytes)
+    }
+
     fn read(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
         if (0x800..0x810).contains(&address) {
             self.observations
@@ -84,6 +90,31 @@ fn machine(word: u32) -> (AArch64Cpu, Arc<Observations>) {
     cpu.set_x(2, 0xbbbb);
     cpu.set_jit_mem(true);
     (cpu, observations)
+}
+
+#[test]
+fn scalar_native_promotion_reuses_the_fetch_and_preserves_vector_state() {
+    let (mut cpu, observations) = machine(0x9100_0400); // ADD X0,X0,#1
+    cpu.set_jit_mem(false);
+    cpu.set_simd(0, u128::MAX);
+    cpu.set_simd(31, 0x1234_5678);
+    cpu.set_fpcr_value(1 << 22);
+    cpu.set_fpsr_value(1 << 27);
+    cpu.jit.hot.insert(0x100, A64_JIT_HOT_THRESHOLD - 1);
+    for (count, value) in [(1, 0xaaab), (2, 0xaaac)] {
+        cpu.set_pc(0x100);
+        assert!(matches!(
+            cpu.step_system_bounded(true),
+            Ok(CpuExit::Continue)
+        ));
+        assert_eq!(cpu.bounded_native_runs(), u64::from(count));
+        assert_eq!(observations.fetches.load(Ordering::Relaxed), count);
+        assert_eq!(cpu.get_x(0), value);
+        assert_eq!(cpu.get_simd(0), u128::MAX);
+        assert_eq!(cpu.get_simd(31), 0x1234_5678);
+        assert_eq!(cpu.fpcr_value(), 1 << 22);
+        assert_eq!(cpu.fpsr_value(), 1 << 27);
+    }
 }
 
 #[test]

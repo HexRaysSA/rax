@@ -36,8 +36,12 @@ impl AArch64Cpu {
 
     /// Fetch an aligned A64 instruction independently of data byte order.
     pub(crate) fn read_instruction_word(&self, va: u64) -> Result<u32, ArmError> {
+        self.read_instruction_word_with_pa(va).map(|(word, _)| word)
+    }
+
+    pub(super) fn read_instruction_word_with_pa(&self, va: u64) -> Result<(u32, u64), ArmError> {
         let pa = self.translate_address(va, false, true)?;
-        self.memory.fetch_u32(pa).map_err(|error| {
+        let word = self.memory.fetch_u32(pa).map_err(|error| {
             self.physical_memory_error(
                 error,
                 va,
@@ -45,7 +49,8 @@ impl AArch64Cpu {
                 4,
                 crate::isa::arm::common::cpu::AccessType::InstructionFetch,
             )
-        })
+        })?;
+        Ok((word, pa))
     }
 
     /// Read byte from memory (with MMU translation).

@@ -24,6 +24,13 @@ use crate::smir::lower::runtime::is_aarch64_x86_64_native_safe_excluding;
 use crate::smir::optimize::{OptLevel, optimize_function};
 use std::collections::HashMap;
 
+pub(super) struct InstructionGraph {
+    pub(super) function: SmirFunction,
+    pub(super) exits: HashMap<BlockId, u64>,
+    pub(super) fp_access: crate::isa::arm::common::fp_access::FpAccessRequirements,
+    pub(super) fp_features: ArmFeatures,
+}
+
 #[cfg(test)]
 #[path = "bounded_jit_tests.rs"]
 mod fault_tests;
@@ -47,126 +54,56 @@ impl AArch64Cpu {
         }
         // Existing EL0/system PAuth caches contain exactly one checked
         // instruction. Ordinary legacy regions must never enter a system step.
-        if let Some(region) = self.jit_lookup(self.pc)
-            && region.pauth_instruction.is_some()
-        {
-            return self.jit_run_bounded(&region);
-        }
         let mut mode = self.jit_mode_tag();
+        if let Some(Some(region)) = self.jit.cache.get(&(self.pc, mode))
+            && region.pauth_instruction.is_some()
+            && region.fp_access.permitted(self.fp_access_controls())
+            && self.config.features.contains(region.fp_features)
+        {
+            return self.jit_run_bounded(&region.clone());
+        }
         mode.bounded = true;
         let key = (self.pc, mode);
-        let cached = self.jit.cache.get(&key).cloned();
-        let region = match cached {
-            Some(region) => region,
-            None => {
-                let hot = self.jit.hot.entry(self.pc).or_insert(0);
-                *hot = hot.saturating_add(1);
-                if *hot < A64_JIT_HOT_THRESHOLD {
-                    return false;
-                }
-                self.jit.hot.remove(&self.pc);
-                let region = self.jit_compile_bounded().map(std::sync::Arc::new);
-                if self.jit.cache.len() >= 16384 {
-                    self.clear_jit_cache();
-                }
-                self.jit.cache.insert(key, region.clone());
-                if region.is_some() {
-                    self.jit.code_pages.insert(self.pc & !0xfff);
-                }
-                region
-            }
-        };
-        region.is_some_and(|region| self.jit_run_bounded(&region))
+        if let Some(region) = self.jit.cache.get(&key).cloned() {
+            return region.is_some_and(|region| self.jit_run_bounded(&region));
+        }
+        let hot = self.jit.hot.entry(self.pc).or_insert(0);
+        *hot = hot.saturating_add(1);
+        if *hot < A64_JIT_HOT_THRESHOLD {
+            return false;
+        }
+        self.jit.hot.remove(&self.pc);
+        self.clear_bounded_fetch_metadata();
+        let fetch = self.read_instruction_word_with_pa(self.pc).ok();
+        let region = fetch
+            .and_then(|(raw, pa)| self.jit_compile_bounded_word(raw, pa))
+            .map(std::sync::Arc::new);
+        if self.jit.cache.len() >= 16384 {
+            self.clear_jit_cache();
+        }
+        self.jit.cache.insert(key, region.clone());
+        if region.is_some() {
+            self.jit.code_pages.insert(self.pc & !0xfff);
+        }
+        region.is_some_and(|region| self.jit_run_bounded_inner(&region, fetch))
     }
 
+    #[cfg(test)]
     fn jit_compile_bounded(&mut self) -> Option<JitRegion> {
-        let raw = self.fetch_instruction().ok()?;
+        let (raw, pa) = self.read_instruction_word_with_pa(self.pc).ok()?;
+        self.jit_compile_bounded_word(raw, pa)
+    }
+
+    fn jit_compile_bounded_word(&mut self, raw: u32, pa: u64) -> Option<JitRegion> {
         if crate::isa::arm::aarch64::pauth_instruction::PauthInstruction::decode(raw).is_some() {
             return self.jit_compile_pauth_instruction(raw);
         }
-        let mut context = LiftContext::new(SourceArch::Aarch64);
-        context.aarch64_features = Some(self.config.features);
-        let lifted = Aarch64Lifter::strict()
-            .lift_insn(self.pc, &raw.to_le_bytes(), &mut context)
-            .ok()?;
-        let mut block = SmirBlock::new(BlockId(0), self.pc);
-        block.ops = lifted.ops;
-        let mut exits = HashMap::new();
-        let mut exit = |pc| {
-            let id = BlockId(exits.len() as u32 + 1);
-            exits.insert(id, pc);
-            id
-        };
-        block.terminator = match lifted.control_flow {
-            ControlFlow::NextInsn | ControlFlow::Fallthrough => Terminator::Branch {
-                target: exit(self.pc.wrapping_add(4)),
-            },
-            ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
-                Terminator::Branch {
-                    target: exit(target),
-                }
-            }
-            ControlFlow::CondBranch {
-                cond,
-                target,
-                fallthrough,
-            } => {
-                let value = context.alloc_vreg();
-                let index = block.ops.len().checked_sub(1)?;
-                block.ops.insert(
-                    index,
-                    SmirOp::new(
-                        context.next_op_id(),
-                        self.pc,
-                        OpKind::TestCondition { dst: value, cond },
-                    ),
-                );
-                Terminator::CondBranch {
-                    cond: value,
-                    true_target: exit(target),
-                    false_target: exit(fallthrough),
-                }
-            }
-            ControlFlow::CondBranchReg {
-                cond,
-                taken,
-                not_taken,
-            } => Terminator::CondBranch {
-                cond,
-                true_target: exit(taken),
-                false_target: exit(not_taken),
-            },
-            // Calls, returns, system operations and indirect transfers retain
-            // their existing interpreter semantics and architectural exits.
-            _ => return None,
-        };
-        let mut function = SmirFunction::new(FunctionId(0), block.id, self.pc);
-        function.attrs.preserve_interpreter_frontiers = true;
-        function.add_block(block);
-        for (&id, &pc) in &exits {
-            let mut frontier = SmirBlock::new(id, pc);
-            frontier.terminator = Terminator::Return { values: vec![] };
-            function.add_block(frontier);
-        }
-        let (fp_access, fp_features) =
-            self.native_requirements(&function, self.pc, &raw.to_le_bytes())?;
-        // The CPU owns entry and successful retirement for this one source
-        // word. Remove framing only after its original feature requirements
-        // have been captured, so O2 can fuse ordinary address calculations.
-        for block in &mut function.blocks {
-            if !exits.contains_key(&block.id) {
-                crate::smir::ir::validate_aarch64_instructions(block).ok()?;
-            }
-            block.ops.retain(|op| {
-                !matches!(
-                    op.kind,
-                    OpKind::ArmInstructionBegin { .. } | OpKind::ArmInstructionCommit { .. }
-                )
-            });
-        }
-        if std::env::var_os("RAX_JIT_NO_OPT").is_none() {
-            optimize_function(&mut function, OptLevel::O2);
-        }
+        let InstructionGraph {
+            function,
+            exits,
+            fp_access,
+            fp_features,
+        } = self.lift_native_instruction(self.pc, raw)?;
         let allow_memory = self.execution.mem && !self.sp_alignment_enabled();
         let uses_memory = function
             .blocks
@@ -209,13 +146,115 @@ impl AArch64Cpu {
             fp_access,
             fp_features,
             uses_memory,
-            source_pages: vec![(page, self.translate_address(page, false, true).ok()?)],
+            source_pages: vec![(page, pa & !0xfff)],
             pauth_instruction: None,
             bounded_instruction: Some(raw),
         })
     }
 
+    pub(super) fn lift_native_instruction(&self, pc: u64, raw: u32) -> Option<InstructionGraph> {
+        let mut context = LiftContext::new(SourceArch::Aarch64);
+        context.aarch64_features = Some(self.config.features);
+        let lifted = Aarch64Lifter::strict()
+            .lift_insn(pc, &raw.to_le_bytes(), &mut context)
+            .ok()?;
+        let mut block = SmirBlock::new(BlockId(0), pc);
+        block.ops = lifted.ops;
+        let mut exits = HashMap::new();
+        let mut exit = |pc| {
+            let id = BlockId(exits.len() as u32 + 1);
+            exits.insert(id, pc);
+            id
+        };
+        block.terminator = match lifted.control_flow {
+            ControlFlow::NextInsn | ControlFlow::Fallthrough => Terminator::Branch {
+                target: exit(pc.wrapping_add(4)),
+            },
+            ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
+                Terminator::Branch {
+                    target: exit(target),
+                }
+            }
+            ControlFlow::CondBranch {
+                cond,
+                target,
+                fallthrough,
+            } => {
+                let value = context.alloc_vreg();
+                let index = block.ops.len().checked_sub(1)?;
+                block.ops.insert(
+                    index,
+                    SmirOp::new(
+                        context.next_op_id(),
+                        pc,
+                        OpKind::TestCondition { dst: value, cond },
+                    ),
+                );
+                Terminator::CondBranch {
+                    cond: value,
+                    true_target: exit(target),
+                    false_target: exit(fallthrough),
+                }
+            }
+            ControlFlow::CondBranchReg {
+                cond,
+                taken,
+                not_taken,
+            } => Terminator::CondBranch {
+                cond,
+                true_target: exit(taken),
+                false_target: exit(not_taken),
+            },
+            // Calls, returns, system operations and indirect transfers retain
+            // their existing interpreter semantics and architectural exits.
+            _ => return None,
+        };
+        let mut function = SmirFunction::new(FunctionId(0), block.id, pc);
+        function.attrs.preserve_interpreter_frontiers = true;
+        function.add_block(block);
+        for (&id, &pc) in &exits {
+            let mut frontier = SmirBlock::new(id, pc);
+            frontier.terminator = Terminator::Return { values: vec![] };
+            function.add_block(frontier);
+        }
+        let (fp_access, fp_features) =
+            self.native_requirements(&function, pc, &raw.to_le_bytes())?;
+        // The CPU owns entry and successful retirement for this one source
+        // word. Remove framing only after its original feature requirements
+        // have been captured, so O2 can fuse ordinary address calculations.
+        for block in &mut function.blocks {
+            if !exits.contains_key(&block.id) {
+                crate::smir::ir::validate_aarch64_instructions(block).ok()?;
+            }
+            block.ops.retain(|op| {
+                !matches!(
+                    op.kind,
+                    OpKind::ArmInstructionBegin { .. } | OpKind::ArmInstructionCommit { .. }
+                )
+            });
+        }
+        if std::env::var_os("RAX_JIT_NO_OPT").is_none() {
+            optimize_function(&mut function, OptLevel::O2);
+        }
+        Some(InstructionGraph {
+            function,
+            exits,
+            fp_access,
+            fp_features,
+        })
+    }
+
     fn jit_run_bounded(&mut self, region: &JitRegion) -> bool {
+        self.jit_run_bounded_inner(region, None)
+    }
+
+    pub(super) fn clear_bounded_fetch_metadata(&self) {
+        self.tbi_tag.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.last_fault_level
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn jit_run_bounded_inner(&mut self, region: &JitRegion, fetch: Option<(u32, u64)>) -> bool {
         if self.fp_traps_enabled() {
             return false;
         }
@@ -241,23 +280,23 @@ impl AArch64Cpu {
         {
             return false;
         }
-        self.tbi_tag.store(0, std::sync::atomic::Ordering::Relaxed);
-        self.last_fault_level
-            .store(0, std::sync::atomic::Ordering::Relaxed);
-        if self.fetch_instruction().ok() != Some(raw) {
+        let actual = fetch.or_else(|| {
+            self.clear_bounded_fetch_metadata();
+            self.read_instruction_word_with_pa(self.pc).ok()
+        });
+        let Some((_, pa)) = actual.filter(|(word, _)| *word == raw) else {
             self.clear_jit_cache();
             return false;
-        }
+        };
         if self.check_instruction_entry(raw).is_err() {
             return false;
         }
-        for &(va, pa) in &region.source_pages {
-            if self.translate_address(va, false, true).ok() != Some(pa) {
-                return false;
-            }
+        if region.source_pages.as_slice() != [(self.pc & !0xfff, pa & !0xfff)] {
+            return false;
         }
         let pc = self.pc;
-        let mut registers = self.jit_marshal_to();
+        let include_fp = region.uses_fp || region.uses_memory;
+        let mut registers = self.jit_marshal_with_fp(include_fp);
         registers.ctx = self as *mut AArch64Cpu as u64;
         self.jit.bounded_active = true;
         #[cfg(target_arch = "aarch64")]
@@ -284,7 +323,7 @@ impl AArch64Cpu {
             // holds its original registers: discard partially completed loads
             // and writeback without replaying a completed store/device access.
         } else {
-            self.jit_marshal_from(&registers);
+            self.jit_publish_with_fp(&registers, include_fp);
             self.btype = 0;
             self.insn_count = self.insn_count.wrapping_add(1);
             self.cycle_count = self.cycle_count.wrapping_add(1);
@@ -293,7 +332,7 @@ impl AArch64Cpu {
         true
     }
 
-    fn note_bounded_pc(&mut self, pc: u64) {
+    pub(super) fn note_bounded_pc(&mut self, pc: u64) {
         self.pc_ring[self.pc_ring_idx] = pc;
         self.pc_ring_idx = (self.pc_ring_idx + 1) % self.pc_ring.len();
     }
