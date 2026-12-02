@@ -66,6 +66,7 @@ impl X86_64Lowerer {
     }
 
     pub(crate) fn emit_epilogue_with_ret(&mut self, ret_imm: Option<u16>) {
+        self.publish_frame_retirement();
         // Deallocate the frame with `lea rsp, [rsp + frame]` rather than
         // `mov rsp, rbp`. The block body is guest-controlled and owns all GPRs,
         // so it can overwrite RBP (`mov rbp, imm`, `lea rbp, ...`); restoring

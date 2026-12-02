@@ -80,6 +80,17 @@ impl X86_64Lowerer {
         Ok(())
     }
 
+    pub(super) fn can_keep_retirement_in_frame(&self, func: &SmirFunction) -> bool {
+        self.x86_instruction_retirement
+            && self.jit_fault_deopt_guards
+            && self.budgeted_native_exit_edges
+            && !self.native_exit_edges.is_empty()
+            && func.blocks.iter().all(|block| {
+                self.native_exits.contains_key(&block.id)
+                    || (block.phis.is_empty() && self.can_batch_retirement(block))
+            })
+    }
+
     fn can_batch_retirement(&self, block: &SmirBlock) -> bool {
         if self.native_exits.contains_key(&block.id) || self.fallback_blocks.contains_key(&block.id)
         {
@@ -106,6 +117,8 @@ impl X86_64Lowerer {
                     | OpKind::Adc { .. }
                     | OpKind::Sub { .. }
                     | OpKind::Sbb { .. }
+                    | OpKind::Inc { .. }
+                    | OpKind::Dec { .. }
                     | OpKind::And { .. }
                     | OpKind::Or { .. }
                     | OpKind::Xor { .. }
@@ -125,6 +138,7 @@ impl X86_64Lowerer {
         }
         match bytes {
             [0x90] | [0x3c | 0x3d | 0xa8 | 0xa9 | 0xb0..=0xbf, ..] => true,
+            [0xfe | 0xff, modrm] => *modrm >= 0xc0 && (*modrm >> 3) & 7 <= 1,
             [op, modrm, ..] if *modrm >= 0xc0 => matches!(op,
                 0x00..=0x03 | 0x08..=0x0b | 0x10..=0x13 | 0x18..=0x1b |
                 0x20..=0x23 | 0x28..=0x2b | 0x30..=0x33 | 0x38..=0x3b |
@@ -146,6 +160,13 @@ impl X86_64Lowerer {
         let offset = crate::smir::lower::X86_GUEST_RETIRED_COUNT_OFFSET;
         let mut e = X86Emitter::new(&mut self.code);
         e.emit_push(PhysReg::Rax);
+        if let Some((retired, _)) = self.local_retirement {
+            e.emit_mov_rm(PhysReg::Rax, PhysReg::Rbp, retired, OpWidth::W64);
+            e.emit_lea(PhysReg::Rax, PhysReg::Rax, count);
+            e.emit_mov_mr(PhysReg::Rbp, retired, PhysReg::Rax, OpWidth::W64);
+            e.emit_pop(PhysReg::Rax);
+            return;
+        }
         e.emit_push(PhysReg::Rcx);
         e.emit_mov_rm(
             PhysReg::Rax,
@@ -156,6 +177,67 @@ impl X86_64Lowerer {
         e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rax, offset, OpWidth::W64);
         e.emit_lea(PhysReg::Rcx, PhysReg::Rcx, count);
         e.emit_mov_mr(PhysReg::Rax, offset, PhysReg::Rcx, OpWidth::W64);
+        e.emit_pop(PhysReg::Rcx);
+        e.emit_pop(PhysReg::Rax);
+    }
+
+    pub(super) fn initialize_frame_retirement(&mut self) {
+        let Some((retired, budget)) = self.local_retirement else {
+            return;
+        };
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_mov_mi_disp(PhysReg::Rbp, retired, DispSize::Auto, 0, OpWidth::W64);
+        e.emit_push(PhysReg::Rax);
+        e.emit_mov_rm(
+            PhysReg::Rax,
+            PhysReg::Rbp,
+            X86_STATE_PTR_AT_RBP,
+            OpWidth::W64,
+        );
+        e.emit_mov_rm(
+            PhysReg::Rax,
+            PhysReg::Rax,
+            crate::smir::lower::X86_GUEST_LOOP_BUDGET_OFFSET,
+            OpWidth::W64,
+        );
+        e.emit_mov_mr(PhysReg::Rbp, budget, PhysReg::Rax, OpWidth::W64);
+        e.emit_pop(PhysReg::Rax);
+    }
+
+    pub(super) fn publish_frame_retirement(&mut self) {
+        let Some((retired, budget)) = self.local_retirement else {
+            return;
+        };
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_push(PhysReg::Rax);
+        e.emit_push(PhysReg::Rcx);
+        self.code.emit_u8(0x9c); // pushfq
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_mov_rm(
+            PhysReg::Rax,
+            PhysReg::Rbp,
+            X86_STATE_PTR_AT_RBP,
+            OpWidth::W64,
+        );
+        e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rbp, retired, OpWidth::W64);
+        e.emit_alu_mem_disp(
+            0x00,
+            PhysReg::Rcx,
+            PhysReg::Rax,
+            crate::smir::lower::X86_GUEST_RETIRED_COUNT_OFFSET,
+            DispSize::Auto,
+            OpWidth::W64,
+            X86AluEncoding::RmReg,
+        );
+        e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rbp, budget, OpWidth::W64);
+        e.emit_mov_mr(
+            PhysReg::Rax,
+            crate::smir::lower::X86_GUEST_LOOP_BUDGET_OFFSET,
+            PhysReg::Rcx,
+            OpWidth::W64,
+        );
+        self.code.emit_u8(0x9d); // popfq
+        let mut e = X86Emitter::new(&mut self.code);
         e.emit_pop(PhysReg::Rcx);
         e.emit_pop(PhysReg::Rax);
     }
@@ -174,15 +256,23 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         let budget_off = crate::smir::lower::X86_GUEST_LOOP_BUDGET_OFFSET;
         let mut e = X86Emitter::new(&mut self.code);
-        e.emit_push(PhysReg::Rax);
+        let local = self.local_retirement.map(|(_, budget)| budget);
+        if local.is_none() {
+            e.emit_push(PhysReg::Rax);
+        }
         e.emit_push(PhysReg::Rcx);
-        e.emit_mov_rm(
-            PhysReg::Rax,
-            PhysReg::Rbp,
-            X86_STATE_PTR_AT_RBP,
-            OpWidth::W64,
-        );
-        e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rax, budget_off, OpWidth::W64);
+        let (base, budget) = if let Some(budget) = local {
+            (PhysReg::Rbp, budget)
+        } else {
+            e.emit_mov_rm(
+                PhysReg::Rax,
+                PhysReg::Rbp,
+                X86_STATE_PTR_AT_RBP,
+                OpWidth::W64,
+            );
+            (PhysReg::Rax, budget_off)
+        };
+        e.emit_mov_rm(PhysReg::Rcx, base, budget, OpWidth::W64);
         // Both zero (standalone) and one (last iteration) exit without
         // updating the budget. JRCXZ and LEA leave guest flags live.
         self.code.emit_bytes(&[0xe3, 0]);
@@ -191,9 +281,11 @@ impl X86_64Lowerer {
         self.code.emit_bytes(&[0xe3, 0]);
         let one = self.code.position() - 1;
         let mut e = X86Emitter::new(&mut self.code);
-        e.emit_mov_mr(PhysReg::Rax, budget_off, PhysReg::Rcx, OpWidth::W64);
+        e.emit_mov_mr(base, budget, PhysReg::Rcx, OpWidth::W64);
         e.emit_pop(PhysReg::Rcx);
-        e.emit_pop(PhysReg::Rax);
+        if local.is_none() {
+            e.emit_pop(PhysReg::Rax);
+        }
         // Stage potentially large phi copies beyond both short branches.
         let jump_offset = self.code.position();
         X86Emitter::new(&mut self.code).emit_jmp_rel32(0);
@@ -205,7 +297,10 @@ impl X86_64Lowerer {
                     target: cold,
                 })? as u8;
         }
-        self.code.emit_bytes(&[0x59, 0x58]); // pop rcx; pop rax
+        self.code.emit_u8(0x59); // pop rcx
+        if local.is_none() {
+            self.code.emit_u8(0x58); // pop rax
+        }
         self.emit_native_exit(resume_pc);
         if self.target_has_phis(target) {
             self.patch_rel32_to_current(jump_offset + 1)?;

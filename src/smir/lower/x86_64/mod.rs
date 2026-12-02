@@ -1603,6 +1603,7 @@ pub struct X86_64Lowerer {
     native_exits: std::collections::HashMap<BlockId, u64>,
     /// Emit one count update after each validated guest instruction block.
     x86_instruction_retirement: bool,
+    local_retirement: Option<(i32, i32)>,
     next_layout_block: Option<BlockId>,
     block_retirement_count: i32,
     fallthrough_retirement_count: i32,
@@ -1826,6 +1827,14 @@ impl X86_64Lowerer {
             });
         }
         self.regalloc.reset();
+        self.x86_instruction_bytes = func.x86_instruction_bytes.clone();
+        self.local_retirement = None;
+        if self.can_keep_retirement_in_frame(func) {
+            self.local_retirement = Some((
+                self.regalloc.alloc_stack_slot(),
+                self.regalloc.alloc_stack_slot(),
+            ));
+        }
         self.regalloc.reserve_locals(&func.locals)?;
         if self.fallback_blocks.is_empty() {
             self.regalloc.prepare_function(func, &self.native_exits)?;
@@ -1857,8 +1866,6 @@ impl X86_64Lowerer {
             .iter()
             .map(|block| (block.id, block.guest_pc))
             .collect();
-        self.x86_instruction_bytes = func.x86_instruction_bytes.clone();
-
         let entry_offset = self.code.position();
 
         // A fixed-width displacement lets us install the final spill-frame size
@@ -1870,6 +1877,7 @@ impl X86_64Lowerer {
             emitter.emit_lea_disp(PhysReg::Rsp, PhysReg::Rsp, 0, DispSize::Disp32);
         }
         let prologue_disp = self.code.position() - 4;
+        self.initialize_frame_retirement();
 
         // Lower entry block first, then remaining blocks, collecting cold
         // fast-TLB slow paths out-of-line to keep hot blocks compact in L1i.

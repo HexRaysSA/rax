@@ -40,6 +40,43 @@ fn public_native_loop_counts_nops_and_every_dynamic_branch_once() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn native_frame_retirement_matches_direct_execution_at_both_loop_exits() {
+    // INC EBX; DEC ECX; JNZ back to INC; HLT.
+    let code = [0xff, 0xc3, 0xff, 0xc9, 0x75, 0xfa, 0xf4];
+    for (budget, iterations, expected_pc) in [(1, 1, 0x100), (3, 3, 0x100), (8, 5, 0x106)] {
+        let mut native = cpu(&code);
+        let mut direct = cpu(&code);
+        for vcpu in [&mut native, &mut direct] {
+            vcpu.regs.rbx = 0x7fff_fffe;
+            vcpu.regs.rcx = 5;
+            vcpu.regs.rflags |= flags::bits::CF;
+            vcpu.insn_count = u64::MAX - 2;
+        }
+        let region = native
+            .jit_compile_region_with_edge_exits(true)
+            .unwrap()
+            .expect("native scalar loop");
+        native.jit_run_region_native_with_budget(&region, budget);
+        for _ in 0..(iterations * 3) {
+            assert!(direct.step().unwrap().is_none());
+        }
+        let native_regs = native.get_regs().unwrap();
+        let direct_regs = direct.get_regs().unwrap();
+        assert_eq!(native_regs.rip, expected_pc);
+        assert_eq!(native_regs.rip, direct_regs.rip);
+        assert_eq!(native_regs.rbx, direct_regs.rbx);
+        assert_eq!(native_regs.rcx, direct_regs.rcx);
+        assert_eq!(native_regs.rflags, direct_regs.rflags);
+        assert_eq!(native.insn_count, direct.insn_count);
+        assert_eq!(
+            native.jit_guest_regs_pool.last().unwrap().loop_budget,
+            budget - (iterations - 1)
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn faulting_native_load_counts_only_the_completed_prefix() {
     let mut cpu = cpu(&[0x90, 0x8b, 0x03, 0xf4]);
     cpu.regs.rbx = 0x20000;

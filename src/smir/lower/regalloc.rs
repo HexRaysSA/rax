@@ -972,7 +972,7 @@ impl RegAlloc {
     }
 
     /// Allocate a stack slot
-    fn alloc_stack_slot(&mut self) -> i32 {
+    pub(super) fn alloc_stack_slot(&mut self) -> i32 {
         let slot = self.next_stack_slot;
         self.next_stack_slot -= 8; // 8-byte slots
         self.spill_slots.push(slot);
