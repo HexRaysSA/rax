@@ -12,6 +12,45 @@ use crate::smir::ir::types::{BlockId, VReg, VirtualId};
 use crate::smir::ir::{SmirFunction, Terminator};
 use std::collections::{HashMap, HashSet};
 
+/// System / long-mode-only operations whose dedicated lowerers assume `CS.L=1`
+/// (64-bit operand/descriptor widths or 64-bit-only semantics). In Mode32
+/// (`CS.L=0`), a single-instruction region containing only these ops fails
+/// closed, while a multi-instruction region delegates just the individual
+/// retirement block through `rax_jit_exec_fallback_insn`.
+pub(super) fn is_x86_mode32_long_mode_only_system_op(kind: &crate::smir::ir::ops::OpKind) -> bool {
+    use crate::smir::ir::ops::OpKind;
+    matches!(
+        kind,
+        OpKind::AtomicCmpXadd { .. }
+            | OpKind::X86CacheMaintenance { .. }
+            | OpKind::X86FsGsBase { .. }
+            | OpKind::X86SwapGs { .. }
+            | OpKind::X86MonitorMwait(..)
+            | OpKind::X86WaitPkg(..)
+            | OpKind::X86LoadMxcsr { .. }
+            | OpKind::X86StoreMxcsr { .. }
+            | OpKind::X86Msr(..)
+            | OpKind::X86ReadControl { .. }
+            | OpKind::X86Smsw(..)
+            | OpKind::X86Lmsw(..)
+            | OpKind::X86DescriptorTableStore(..)
+            | OpKind::X86DescriptorTableLoad(..)
+            | OpKind::X86Invlpg(..)
+            | OpKind::X86Invpcid(..)
+            | OpKind::X86SystemSelectorStore(..)
+            | OpKind::X86SystemSelectorLoad(..)
+            | OpKind::X86SelectorVerify(..)
+            | OpKind::X86SelectorQuery(..)
+            | OpKind::X86FarJump(..)
+            | OpKind::X86FarCall(..)
+            | OpKind::X86FarReturn(..)
+            | OpKind::X86FastSystemTransfer(..)
+            | OpKind::X86WriteControl { .. }
+            | OpKind::X86ReadDebug { .. }
+            | OpKind::X86WriteDebug { .. }
+    )
+}
+
 /// Whether strict whole-region host-feature rejection is enabled by default
 /// (`RAX_JIT_STRICT_HOST=1`).
 pub(super) fn jit_strict_host_enabled() -> bool {
@@ -162,6 +201,23 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
     let pre_efer = vcpu.sregs.efer;
     let pre_cs_l = vcpu.sregs.cs.l;
     let pre_cs_db = vcpu.sregs.cs.db;
+    let pre_cs_base = vcpu.sregs.cs.base;
+    let pre_ds = (
+        vcpu.sregs.ds.base,
+        vcpu.sregs.ds.limit,
+        vcpu.sregs.ds.selector,
+    );
+    let pre_es = (
+        vcpu.sregs.es.base,
+        vcpu.sregs.es.limit,
+        vcpu.sregs.es.selector,
+    );
+    let pre_ss = (
+        vcpu.sregs.ss.base,
+        vcpu.sregs.ss.limit,
+        vcpu.sregs.ss.db,
+        vcpu.sregs.ss.selector,
+    );
     let pre_rflags = vcpu.regs.rflags;
     let pre_insn_count = vcpu.insn_count;
     let pre_log_len = vcpu.jit_mem_log.as_ref().map(Vec::len);
@@ -294,7 +350,24 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
                 || vcpu.sregs.cr4 != pre_cr4
                 || vcpu.sregs.efer != pre_efer
                 || vcpu.sregs.cs.l != pre_cs_l
-                || vcpu.sregs.cs.db != pre_cs_db;
+                || vcpu.sregs.cs.db != pre_cs_db
+                || vcpu.sregs.cs.base != pre_cs_base
+                || (
+                    vcpu.sregs.ds.base,
+                    vcpu.sregs.ds.limit,
+                    vcpu.sregs.ds.selector,
+                ) != pre_ds
+                || (
+                    vcpu.sregs.es.base,
+                    vcpu.sregs.es.limit,
+                    vcpu.sregs.es.selector,
+                ) != pre_es
+                || (
+                    vcpu.sregs.ss.base,
+                    vcpu.sregs.ss.limit,
+                    vcpu.sregs.ss.db,
+                    vcpu.sregs.ss.selector,
+                ) != pre_ss;
             let mxcsr_unsafe = gr.vector_active != 0 && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr);
             let can_continue = !vcpu.jit_active_region_stale
                 && vcpu.regs.rip == expected_next_pc
@@ -372,6 +445,7 @@ pub(super) fn plan_x86_fallback_blocks(
     func: &SmirFunction,
     exits: &HashMap<BlockId, u64>,
     allow_mem: bool,
+    long_mode: bool,
     avx10_guest_caps: (bool, bool, bool),
 ) -> Option<HashMap<BlockId, (u64, u64, BlockId)>> {
     use crate::smir::ir::ops::OpKind;
@@ -484,12 +558,19 @@ pub(super) fn plan_x86_fallback_blocks(
             _ => false,
         });
 
+        let block_mode32_ok = long_mode
+            || !block
+                .ops
+                .iter()
+                .any(|op| is_x86_mode32_long_mode_only_system_op(&op.kind));
+
         if block_clobber_ok
             && block_scalar_ok
             && block_vec_ok
             && block_mmx_ok
             && block_vsib_ok
             && block_avx10_ok
+            && block_mode32_ok
         {
             if !block.ops.is_empty() {
                 genuine_native_blocks += 1;
@@ -498,9 +579,22 @@ pub(super) fn plan_x86_fallback_blocks(
         }
 
         // Check whether this single-instruction block can safely execute via
-        // `rax_jit_exec_fallback_insn`.
-        let Terminator::Branch { target } = block.terminator else {
-            return None;
+        // `rax_jit_exec_fallback_insn`. Admit both straight-line `Branch`
+        // blocks and conditional-trap (`CondBranch` where `true_target` is a
+        // same-PC trap exit and `false_target` is `next_pc`, e.g. `BOUND`).
+        let &(pc, next_pc) = sources.get(&block.id)?;
+        let target = match block.terminator {
+            Terminator::Branch { target } => target,
+            Terminator::CondBranch {
+                true_target,
+                false_target,
+                ..
+            } if exits.get(&true_target) == Some(&pc)
+                && block_pcs.get(&false_target) == Some(&next_pc) =>
+            {
+                false_target
+            }
+            _ => return None,
         };
         if block.ops.is_empty()
             || !block.phis.is_empty()
@@ -508,7 +602,6 @@ pub(super) fn plan_x86_fallback_blocks(
         {
             return None;
         }
-        let &(pc, next_pc) = sources.get(&block.id)?;
         if pc != block.guest_pc || block_pcs.get(&target).copied() != Some(next_pc) {
             return None;
         }

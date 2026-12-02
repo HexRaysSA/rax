@@ -32,12 +32,16 @@ pub(super) unsafe extern "C" fn rax_jit_stack_flags(
     let Some(state) = (unsafe { state.as_mut() }) else {
         return 0;
     };
+    let long_mode = state.cs_l != 0;
+    let width_ok = if long_mode {
+        matches!(width, 2 | 8) && (state.efer & (1 << 10) != 0)
+    } else {
+        matches!(width, 2 | 4) && requires_apx == 0 && (state.cr0 & 1 != 0)
+    };
     if kind > 1
-        || !matches!(width, 2 | 8)
+        || !width_ok
         || requires_apx > 1
         || state.cpl > 3
-        || state.efer & (1 << 10) == 0
-        || state.cs_l == 0
         || state.stack_flags_rflags_valid != 0
         || (requires_apx != 0 && state.apx_enabled == 0)
     {
@@ -47,10 +51,17 @@ pub(super) unsafe extern "C" fn rax_jit_stack_flags(
         return 0;
     };
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
-    if vcpu.sregs.efer & (1 << 10) == 0
-        || !vcpu.sregs.cs.l
-        || (requires_apx != 0 && !vcpu.apx_enabled())
-    {
+    let vcpu_mode_ok = if long_mode {
+        vcpu.sregs.efer & (1 << 10) != 0 && vcpu.sregs.cs.l
+    } else {
+        !vcpu.sregs.cs.l
+            && (vcpu.sregs.cr0 & 1) != 0
+            && vcpu.sregs.cs.db
+            && vcpu.sregs.ss.db
+            && vcpu.sregs.ss.base == 0
+            && vcpu.sregs.ss.limit == 0xFFFF_FFFF
+    };
+    if !vcpu_mode_ok || (requires_apx != 0 && !vcpu.apx_enabled()) {
         return 0;
     }
 
@@ -60,6 +71,9 @@ pub(super) unsafe extern "C" fn rax_jit_stack_flags(
         state.ac_flag != 0,
         state.interrupt_flags,
     );
+    if !long_mode && (current_rflags & flags::bits::VM) != 0 {
+        return 0;
+    }
     let architectural = X86StackFlagsState {
         cr0: state.cr0,
         cr4: state.cr4,
@@ -70,13 +84,21 @@ pub(super) unsafe extern "C" fn rax_jit_stack_flags(
         return 0;
     }
 
-    let old_rsp = state.gpr[4];
+    let old_rsp = if long_mode {
+        state.gpr[4]
+    } else {
+        state.gpr[4] & 0xFFFF_FFFF
+    };
     let address = if kind == 0 {
-        old_rsp.wrapping_sub(u64::from(width))
+        if long_mode {
+            old_rsp.wrapping_sub(u64::from(width))
+        } else {
+            u64::from((old_rsp as u32).wrapping_sub(width))
+        }
     } else {
         old_rsp
     };
-    if !canonical_range(address, width) {
+    if long_mode && !canonical_range(address, width) {
         return 0;
     }
     if address & (u64::from(width) - 1) != 0
@@ -138,7 +160,11 @@ pub(super) unsafe extern "C" fn rax_jit_stack_flags(
     }
     vcpu.push_jit_mem_trace((0, address, width as u8, popped));
 
-    state.gpr[4] = old_rsp.wrapping_add(u64::from(width));
+    state.gpr[4] = if long_mode {
+        old_rsp.wrapping_add(u64::from(width))
+    } else {
+        u64::from((old_rsp as u32).wrapping_add(width))
+    };
     state.rflags = new_rflags & !flags::bits::AC;
     state.ac_flag = u64::from(new_rflags & flags::bits::AC != 0);
     state.interrupt_flags = new_rflags & X86_INTERRUPT_CONTROL_RFLAGS_MASK;

@@ -424,10 +424,12 @@ pub(super) fn jit_call_target_supported(
             matches!(reg, VReg::Arch(ArchReg::X86(x)) if x.gpr_index().is_some())
         }
         CallTarget::IndirectMem(addr) => {
-            long_mode && mem_helpers && addr.is_x86_state_backed_shape()
+            let _ = long_mode;
+            mem_helpers && addr.is_x86_state_backed_shape()
         }
         CallTarget::X86IndirectMemAddr32(addr) => {
-            long_mode && mem_helpers && addr.is_x86_addr32_state_backed_shape()
+            let _ = long_mode;
+            mem_helpers && addr.is_x86_addr32_state_backed_shape()
         }
         _ => false,
     }

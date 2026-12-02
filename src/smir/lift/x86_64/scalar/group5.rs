@@ -251,10 +251,22 @@ impl X86_64Lifter {
             }
             if near_size == 4 && modrm.is_memory {
                 // 32-bit near CALL / JMP memory-indirect (`FF /2`, `FF /4` in Mode32):
-                // load 4-byte zero-extended target explicitly (avoiding 8-byte IndirectMem).
+                // CALL uses state-backed `CallTarget::IndirectMem(addr)` (with
+                // X86Addr32/X86Addr16) so lift-through-calls lowers a fault-precise
+                // 4-byte target load directly; JMP loads 4 bytes explicitly.
                 let x86_addr = modrm.addr.as_ref().unwrap();
                 let (addr, pre_ops) = self.x86_addr_to_smir(x86_addr, next_pc, ctx);
                 ops.extend(pre_ops);
+                if group == 2 {
+                    return Ok(LiftResult {
+                        ops,
+                        bytes_consumed: prefix.cursor + modrm.bytes_consumed,
+                        control_flow: ControlFlow::Call {
+                            target: CallTarget::IndirectMem(addr),
+                        },
+                        branch_targets: vec![],
+                    });
+                }
                 let target = ctx.alloc_vreg();
                 ops.push(SmirOp::new(
                     OpId(ops.len() as u16),
@@ -266,17 +278,10 @@ impl X86_64Lifter {
                         sign: SignExtend::Zero,
                     },
                 ));
-                let control_flow = if group == 2 {
-                    ControlFlow::Call {
-                        target: CallTarget::Indirect(target),
-                    }
-                } else {
-                    ControlFlow::IndirectBranch { target }
-                };
                 return Ok(LiftResult {
                     ops,
                     bytes_consumed: prefix.cursor + modrm.bytes_consumed,
-                    control_flow,
+                    control_flow: ControlFlow::IndirectBranch { target },
                     branch_targets: vec![],
                 });
             }

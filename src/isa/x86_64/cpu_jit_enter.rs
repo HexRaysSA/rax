@@ -136,12 +136,16 @@ pub(super) unsafe extern "C" fn rax_jit_enter(
     let Some(state) = (unsafe { state.as_mut() }) else {
         return 0;
     };
+    let long_mode = state.cs_l != 0;
+    let width_ok = if long_mode {
+        matches!(width, 2 | 8) && (state.efer & (1 << 10) != 0)
+    } else {
+        matches!(width, 2 | 4) && requires_apx == 0 && (state.cr0 & 1 != 0)
+    };
     if allocation_size > u32::from(u16::MAX)
         || nesting_level >= 32
-        || !matches!(width, 2 | 8)
+        || !width_ok
         || requires_apx > 1
-        || state.efer & (1 << 10) == 0
-        || state.cs_l == 0
         || (requires_apx != 0 && state.apx_enabled == 0)
     {
         return 0;
@@ -150,43 +154,63 @@ pub(super) unsafe extern "C" fn rax_jit_enter(
         return 0;
     };
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
-    if vcpu.sregs.efer & (1 << 10) == 0
-        || !vcpu.sregs.cs.l
+    let vcpu_mode_ok = if long_mode {
+        vcpu.sregs.efer & (1 << 10) != 0 && vcpu.sregs.cs.l
+    } else {
+        !vcpu.sregs.cs.l
+            && (vcpu.sregs.cr0 & 1) != 0
+            && (state.rflags & crate::isa::x86_64::flags::bits::VM) == 0
+            && vcpu.sregs.cs.db
+            && vcpu.sregs.ss.db
+            && vcpu.sregs.ss.base == 0
+            && vcpu.sregs.ss.limit == 0xFFFF_FFFF
+    };
+    if !vcpu_mode_ok
         || (requires_apx != 0 && !vcpu.apx_enabled())
         || !observation_buffers_have_capacity(vcpu, nesting_level)
     {
         return 0;
     }
 
-    let old_rsp = state.gpr[4];
-    let old_rbp = state.gpr[5];
+    let mask_stack = |v: u64| -> u64 { if long_mode { v } else { v & 0xFFFF_FFFF } };
+    let sub_stack = |v: u64, d: u64| -> u64 {
+        if long_mode {
+            v.wrapping_sub(d)
+        } else {
+            u64::from((v as u32).wrapping_sub(d as u32))
+        }
+    };
+    let check_canon = |addr: u64, sz: u32| -> bool { !long_mode || canonical_range(addr, sz) };
+
+    let old_rsp = mask_stack(state.gpr[4]);
+    let old_rbp = mask_stack(state.gpr[5]);
     let delta = u64::from(width);
-    let mut stack_pointer = old_rsp.wrapping_sub(delta);
+    let mut stack_pointer = sub_stack(old_rsp, delta);
 
     // Validate every deterministic linear range without translating it. Each
     // access is revalidated against current page tables immediately before it
     // occurs; a later failure rolls physical RAM back before direct replay.
-    if !canonical_range(stack_pointer, width) || code_range(vcpu, stack_pointer, width) {
+    if !check_canon(stack_pointer, width) || code_range(vcpu, stack_pointer, width) {
         return 0;
     }
     for index in 1..nesting_level {
-        let parent = old_rbp.wrapping_sub(u64::from(index) * delta);
-        if !canonical_range(parent, width) {
+        let parent = sub_stack(old_rbp, u64::from(index) * delta);
+        if !check_canon(parent, width) {
             return 0;
         }
-        stack_pointer = stack_pointer.wrapping_sub(delta);
-        if !canonical_range(stack_pointer, width) || code_range(vcpu, stack_pointer, width) {
+        stack_pointer = sub_stack(stack_pointer, delta);
+        if !check_canon(stack_pointer, width) || code_range(vcpu, stack_pointer, width) {
             return 0;
         }
     }
     if nesting_level != 0 {
-        stack_pointer = stack_pointer.wrapping_sub(delta);
-        if !canonical_range(stack_pointer, width) || code_range(vcpu, stack_pointer, width) {
+        stack_pointer = sub_stack(stack_pointer, delta);
+        if !check_canon(stack_pointer, width) || code_range(vcpu, stack_pointer, width) {
             return 0;
         }
     }
-    let final_rsp = stack_pointer.wrapping_sub(u64::from(allocation_size));
-    if !canonical_range(final_rsp, 1) {
+    let final_rsp = sub_stack(stack_pointer, u64::from(allocation_size));
+    if !check_canon(final_rsp, 1) {
         return 0;
     }
 
@@ -194,7 +218,7 @@ pub(super) unsafe extern "C" fn rax_jit_enter(
     let log_checkpoint = vcpu.jit_mem_log.as_ref().map(Vec::len);
     let mem_record_checkpoint = vcpu.mmu.mem_record_checkpoint();
     let mut undo = Vec::with_capacity(nesting_level as usize + 1);
-    stack_pointer = old_rsp.wrapping_sub(delta);
+    stack_pointer = sub_stack(old_rsp, delta);
     if !enter_store(vcpu, &mut undo, stack_pointer, old_rbp, width) {
         rollback_enter(
             vcpu,
@@ -208,7 +232,7 @@ pub(super) unsafe extern "C" fn rax_jit_enter(
     let frame_pointer = stack_pointer;
 
     for index in 1..nesting_level {
-        let parent_address = old_rbp.wrapping_sub(u64::from(index) * delta);
+        let parent_address = sub_stack(old_rbp, u64::from(index) * delta);
         if !vcpu
             .mmu
             .read_range_is_plain_ram(parent_address, width as usize, &vcpu.sregs)
@@ -232,7 +256,7 @@ pub(super) unsafe extern "C" fn rax_jit_enter(
             );
             return 0;
         };
-        stack_pointer = stack_pointer.wrapping_sub(delta);
+        stack_pointer = sub_stack(stack_pointer, delta);
         if !enter_store(vcpu, &mut undo, stack_pointer, parent, width) {
             rollback_enter(
                 vcpu,
@@ -245,7 +269,7 @@ pub(super) unsafe extern "C" fn rax_jit_enter(
         }
     }
     if nesting_level != 0 {
-        stack_pointer = stack_pointer.wrapping_sub(delta);
+        stack_pointer = sub_stack(stack_pointer, delta);
         if !enter_store(vcpu, &mut undo, stack_pointer, frame_pointer, width) {
             rollback_enter(
                 vcpu,
@@ -278,7 +302,9 @@ pub(super) unsafe extern "C" fn rax_jit_enter(
 
     state.gpr[4] = final_rsp;
     state.gpr[5] = if width == 2 {
-        (old_rbp & !0xFFFF) | (frame_pointer & 0xFFFF)
+        (state.gpr[5] & !0xFFFF) | (frame_pointer & 0xFFFF)
+    } else if width == 4 {
+        frame_pointer & 0xFFFF_FFFF
     } else {
         frame_pointer
     };

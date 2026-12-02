@@ -964,9 +964,10 @@ pub(crate) fn encode_x86_string_tag(
         MemWidth::B8 => 3,
         _ => return None,
     };
-    let addr_bit: u64 = match address_width {
-        OpWidth::W64 => 0,
-        OpWidth::W32 => 1,
+    let (addr_bit, addr16_bit): (u64, u64) = match address_width {
+        OpWidth::W64 => (0, 0),
+        OpWidth::W32 => (1, 0),
+        OpWidth::W16 => (0, 1),
         _ => return None,
     };
     let seg_bits: u64 = match src_segment {
@@ -975,14 +976,21 @@ pub(crate) fn encode_x86_string_tag(
         Some(VReg::Arch(ArchReg::X86(X86Reg::GsBase))) => 2,
         Some(_) => return None,
     };
-    Some(kind_bits | (rep_bits << 3) | (width_bits << 5) | (addr_bit << 7) | (seg_bits << 8))
+    Some(
+        kind_bits
+            | (rep_bits << 3)
+            | (width_bits << 5)
+            | (addr_bit << 7)
+            | (seg_bits << 8)
+            | (addr16_bit << 10),
+    )
 }
 
 /// Decode the packed `tag` passed to `GuestRegs.string_op_fn(state, tag)`.
 pub(crate) fn decode_x86_string_tag(
     tag: u64,
 ) -> Option<(X86StringKind, X86RepMode, MemWidth, OpWidth, Option<u8>)> {
-    if tag & !0x3FF != 0 {
+    if tag & !0x7FF != 0 {
         return None;
     }
     let kind = match tag & 0x7 {
@@ -1007,10 +1015,11 @@ pub(crate) fn decode_x86_string_tag(
         3 => MemWidth::B8,
         _ => return None,
     };
-    let address_width = if (tag >> 7) & 1 == 0 {
-        OpWidth::W64
-    } else {
-        OpWidth::W32
+    let address_width = match ((tag >> 10) & 1, (tag >> 7) & 1) {
+        (0, 0) => OpWidth::W64,
+        (0, 1) => OpWidth::W32,
+        (1, 0) => OpWidth::W16,
+        _ => return None,
     };
     let src_seg = match (tag >> 8) & 0x3 {
         0 => None,

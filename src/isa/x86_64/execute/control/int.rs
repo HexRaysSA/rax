@@ -109,7 +109,9 @@ pub fn into(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
         return Ok(None);
     }
 
-    // Check overflow flag
+    // Check overflow flag (materialize lazy flags first so arithmetic
+    // instructions immediately preceding INTO are observed accurately).
+    vcpu.materialize_flags();
     if vcpu.regs.rflags & flags::bits::OF != 0 {
         // OF=1: Generate INT 4 (overflow exception)
         let fault_rip = vcpu.regs.rip;

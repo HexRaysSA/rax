@@ -370,10 +370,14 @@ fn native_rex2_leave_guard_precedes_rsp_commit_and_compatibility_is_rejected() {
     compatibility.sregs.cs.l = false;
     compatibility.sregs.cs.db = true;
     compatibility.sregs.ss.db = true;
-    assert!(
-        compatibility.jit_compile_region().unwrap().is_none(),
-        "compatibility-mode LEAVE must remain on the direct path"
-    );
+    let compat_region = compatibility
+        .jit_compile_region()
+        .expect("compile compatibility-mode LEAVE")
+        .expect("flat 32-bit compatibility-mode LEAVE must be native eligible");
+    compatibility.jit_run_region_verified(&compat_region);
+    assert_eq!(compatibility.regs.rsp, 0x7004);
+    assert_eq!(compatibility.regs.rbp, 0x89AB_CDEF);
+    assert_eq!(compatibility.regs.rip, 1);
 
     let mut dynamic = test_vcpu(compatibility_memory);
     let region = dynamic

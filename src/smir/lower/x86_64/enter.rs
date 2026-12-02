@@ -28,6 +28,18 @@ pub(crate) fn x86_enter_encoding(
     op_index: usize,
     instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
 ) -> Option<X86EnterEncoding> {
+    x86_enter_encoding_for_mode(block, op_index, instruction_bytes, false)
+}
+
+/// Recover and validate one exact ENTER source encoding and its dedicated SMIR
+/// payload for either 64-bit mode (`mode32 == false`) or 32-bit compatibility /
+/// flat protected mode (`mode32 == true`).
+pub(crate) fn x86_enter_encoding_for_mode(
+    block: &SmirBlock,
+    op_index: usize,
+    instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
+    mode32: bool,
+) -> Option<X86EnterEncoding> {
     let op = block.ops.get(op_index)?;
     let OpKind::X86Enter(X86EnterOp {
         allocation_size,
@@ -44,8 +56,20 @@ pub(crate) fn x86_enter_encoding(
     }
     let source = instruction_bytes.get(&(block.id, op.guest_pc))?;
     let bytes = source.as_slice();
-    let prefix = decode_prefixes(bytes).ok()?;
-    if prefix.lock || prefix.rex2_m() || bytes.get(prefix.cursor) != Some(&0xC8) {
+    let prefix = if mode32 {
+        crate::smir::lift::x86_64::decode_prefixes_in_mode(
+            bytes,
+            crate::smir::lift::x86_64::X86LiftMode::Mode32,
+        )
+        .ok()?
+    } else {
+        decode_prefixes(bytes).ok()?
+    };
+    if prefix.lock
+        || prefix.rex2_m()
+        || (mode32 && (prefix.rex.is_some() || prefix.rex2.is_some()))
+        || bytes.get(prefix.cursor) != Some(&0xC8)
+    {
         return None;
     }
     let expected_len = prefix.cursor.checked_add(4)?;
@@ -55,12 +79,18 @@ pub(crate) fn x86_enter_encoding(
     let encoded_allocation =
         u16::from_le_bytes([bytes[prefix.cursor + 1], bytes[prefix.cursor + 2]]);
     let encoded_nesting = bytes[prefix.cursor + 3] & 0x1F;
-    let encoded_width = if prefix.operand_size_override && !prefix.rex_w() {
+    let encoded_width = if mode32 {
+        if prefix.operand_size_override {
+            OpWidth::W16
+        } else {
+            OpWidth::W32
+        }
+    } else if prefix.operand_size_override && !prefix.rex_w() {
         OpWidth::W16
     } else {
         OpWidth::W64
     };
-    let encoded_apx = prefix.rex2.is_some();
+    let encoded_apx = !mode32 && prefix.rex2.is_some();
     let encoded_next_pc = op.guest_pc.checked_add(bytes.len() as u64)?;
     if block.ops.iter().enumerate().any(|(index, candidate)| {
         index != op_index
@@ -98,11 +128,16 @@ impl X86_64Lowerer {
                 op: "ENTER requires JIT MMU helpers and precise deoptimization guards".into(),
             });
         }
-        let encoding = x86_enter_encoding(block, op_index, &self.x86_instruction_bytes)
-            .ok_or_else(|| LowerError::InvalidOperand {
-                op: "X86Enter".into(),
-                operand: "requires exact C8 iw ib provenance and matching masked payload".into(),
-            })?;
+        let encoding = x86_enter_encoding_for_mode(
+            block,
+            op_index,
+            &self.x86_instruction_bytes,
+            self.x86_mode32,
+        )
+        .ok_or_else(|| LowerError::InvalidOperand {
+            op: "X86Enter".into(),
+            operand: "requires exact C8 iw ib provenance and matching masked payload".into(),
+        })?;
 
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();

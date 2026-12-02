@@ -521,13 +521,21 @@ impl SmirInterpreter {
                         u64::from(ctx.read_vreg(*reg) as u32) & !1
                     }
                     CallTarget::IndirectMem(addr) => {
+                        let mem_w = match &ctx.arch_regs {
+                            ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
+                            _ => MemWidth::B8,
+                        };
                         let target_addr = self.compute_address(ctx, addr);
-                        self.load_memory(memory, target_addr, MemWidth::B8, SignExtend::Zero)
+                        self.load_memory(memory, target_addr, mem_w, SignExtend::Zero)
                             .unwrap_or(0)
                     }
                     CallTarget::X86IndirectMemAddr32(addr) => {
+                        let mem_w = match &ctx.arch_regs {
+                            ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
+                            _ => MemWidth::B8,
+                        };
                         let target_addr = self.compute_x86_addr32(ctx, addr);
-                        self.load_memory(memory, target_addr, MemWidth::B8, SignExtend::Zero)
+                        self.load_memory(memory, target_addr, mem_w, SignExtend::Zero)
                             .unwrap_or(0)
                     }
                     CallTarget::Runtime(_) => {
@@ -595,13 +603,21 @@ impl SmirInterpreter {
                         u64::from(ctx.read_vreg(*reg) as u32) & !1
                     }
                     CallTarget::IndirectMem(addr) => {
+                        let mem_w = match &ctx.arch_regs {
+                            ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
+                            _ => MemWidth::B8,
+                        };
                         let target_addr = self.compute_address(ctx, addr);
-                        self.load_memory(memory, target_addr, MemWidth::B8, SignExtend::Zero)
+                        self.load_memory(memory, target_addr, mem_w, SignExtend::Zero)
                             .unwrap_or(0)
                     }
                     CallTarget::X86IndirectMemAddr32(addr) => {
+                        let mem_w = match &ctx.arch_regs {
+                            ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
+                            _ => MemWidth::B8,
+                        };
                         let target_addr = self.compute_x86_addr32(ctx, addr);
-                        self.load_memory(memory, target_addr, MemWidth::B8, SignExtend::Zero)
+                        self.load_memory(memory, target_addr, mem_w, SignExtend::Zero)
                             .unwrap_or(0)
                     }
                     CallTarget::Runtime(_) => 0,

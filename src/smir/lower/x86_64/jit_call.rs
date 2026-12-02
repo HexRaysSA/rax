@@ -122,6 +122,11 @@ impl X86_64Lowerer {
             Stack,
         }
 
+        let call_mem_width = if self.x86_mode32 {
+            MemWidth::B4
+        } else {
+            MemWidth::B8
+        };
         let (target_source, caller_stack_bytes) = match target {
             CallTarget::GuestAddr(address) => (TargetSource::Direct(*address), 0i32),
             CallTarget::Indirect(reg) => (TargetSource::Reg(self.jit_arch_enc(*reg)?), 0),
@@ -145,7 +150,7 @@ impl X86_64Lowerer {
                     None,
                     None,
                     addr,
-                    MemWidth::B8,
+                    call_mem_width,
                     SignExtend::Zero,
                     16,
                 )?;
@@ -170,7 +175,7 @@ impl X86_64Lowerer {
                     None,
                     None,
                     addr,
-                    MemWidth::B8,
+                    call_mem_width,
                     SignExtend::Zero,
                     16,
                 )?;

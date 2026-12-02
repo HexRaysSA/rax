@@ -550,6 +550,7 @@ impl SmirLifter for X86_64Lifter {
             }
         }
 
+        func.attrs.x86_mode32 = self.mode == X86LiftMode::Mode32;
         func.x86_instruction_bytes = std::mem::take(&mut self.lifted_instruction_bytes);
         Ok(func)
     }

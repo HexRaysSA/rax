@@ -49,6 +49,7 @@ impl X86_64Lowerer {
             pending_cond: None,
             native_exits: std::collections::HashMap::new(),
             x86_instruction_retirement: false,
+            x86_mode32: false,
             native_exit_edges: std::collections::HashMap::new(),
             budgeted_native_exit_edges: false,
             mem_helpers: false,

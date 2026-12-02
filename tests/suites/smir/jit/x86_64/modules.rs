@@ -84,6 +84,8 @@ mod legacy_widening_dword_multiply;
 mod mmx_xmm_transfer;
 #[path = "mode32_and_parity.rs"]
 mod mode32_and_parity;
+#[path = "mode32_complete.rs"]
+mod mode32_complete;
 #[path = "multiply_register.rs"]
 mod multiply_register;
 #[path = "non_avx512_opmask_vsib_3dnow.rs"]

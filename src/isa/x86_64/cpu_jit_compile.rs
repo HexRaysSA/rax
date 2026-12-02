@@ -356,66 +356,22 @@ impl X86_64Vcpu {
                 }
                 continue 'modes;
             }
-            // Standalone x86-64 SMIR models original-VEX CMPccXADD plus the
-            // 64-bit FSGSBASE/SWAPGS and MONITOR/MWAIT/WAITPKG contracts, but
-            // this CPU can also compile compatibility-mode regions. Reject
-            // these mode-dependent ops before native admission and let the
-            // direct decoder apply compatibility-mode operand/address and
-            // exception rules. CS.L is in the JIT cache tag.
-            #[cfg(target_arch = "x86_64")]
-            if !self.sregs.cs.l
-                && func
-                    .blocks
-                    .iter()
-                    .filter(|block| !cfg.exits.contains_key(&block.id))
-                    .flat_map(|block| &block.ops)
-                    .any(|op| {
-                        matches!(
-                            op.kind,
-                            OpKind::AtomicCmpXadd { .. }
-                                | OpKind::X86CacheMaintenance { .. }
-                                | OpKind::X86FsGsBase { .. }
-                                | OpKind::X86SwapGs { .. }
-                                | OpKind::X86MonitorMwait(..)
-                                | OpKind::X86WaitPkg(..)
-                                | OpKind::X86LoadMxcsr { .. }
-                                | OpKind::X86StoreMxcsr { .. }
-                                | OpKind::X86Msr(..)
-                                | OpKind::X86ReadControl { .. }
-                                | OpKind::X86Smsw(..)
-                                | OpKind::X86Lmsw(..)
-                                | OpKind::X86DescriptorTableStore(..)
-                                | OpKind::X86DescriptorTableLoad(..)
-                                | OpKind::X86Invlpg(..)
-                                | OpKind::X86Invpcid(..)
-                                | OpKind::X86SystemSelectorStore(..)
-                                | OpKind::X86SystemSelectorLoad(..)
-                                | OpKind::X86SelectorVerify(..)
-                                | OpKind::X86SelectorQuery(..)
-                                | OpKind::X86FarJump(..)
-                                | OpKind::X86FarCall(..)
-                                | OpKind::X86FarReturn(..)
-                                | OpKind::X86Enter(..)
-                                | OpKind::X86Leave(..)
-                                | OpKind::X86StackFlags(..)
-                                | OpKind::X86FastSystemTransfer(..)
-                                | OpKind::X86WriteControl { .. }
-                                | OpKind::X86ReadDebug { .. }
-                                | OpKind::X86WriteDebug { .. }
-                        )
-                    })
-            {
-                if jit_bail_log() {
-                    eprintln!("[JIT-BAIL] long-mode-system-op @ {entry:#x}");
-                }
-                continue 'modes;
-            }
             // Fail-safe gate over the EXECUTED (non-exit) blocks.
             #[cfg(target_arch = "x86_64")]
             let allow_mem = self.jit_mem;
             #[cfg(target_arch = "x86_64")]
             let (uses_vector, vector_mode, fallback_blocks, effective_exits, vsib_instructions) = {
                 let evaluate_native = |candidate: &SmirFunction, eff: &HashMap<_, u64>| {
+                    if !self.sregs.cs.l
+                        && candidate
+                            .blocks
+                            .iter()
+                            .filter(|block| !eff.contains_key(&block.id))
+                            .flat_map(|block| &block.ops)
+                            .any(|op| is_x86_mode32_long_mode_only_system_op(&op.kind))
+                    {
+                        return Err("long-mode-system-op");
+                    }
                     if !x86_native_scalar_features_supported_with_sw_excluding(candidate, eff) {
                         return Err("host-scalar-features");
                     }
@@ -502,7 +458,6 @@ impl X86_64Vcpu {
                         // registers or flags before `rax_jit_exec_fallback_insn`
                         // executes the raw guest instruction bytes.
                         let fallback_candidate = if allow_mem
-                            && self.sregs.cs.l
                             && !self.jit_strict_host
                             && jit_mxcsr_masks_all_exceptions(self.mxcsr)
                         {
@@ -517,6 +472,7 @@ impl X86_64Vcpu {
                                     &retirement_graph,
                                     &fb_cfg.exits,
                                     allow_mem,
+                                    self.sregs.cs.l,
                                     (self.avx10_media, self.avx10_vminmax, self.avx10_sat_convert),
                                 )
                                 .map(|planned| (planned, fb_cfg))

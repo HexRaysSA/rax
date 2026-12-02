@@ -31,12 +31,18 @@ fn string_linear_span(
     let len = usize::try_from(total_bytes).ok()?;
     let last_step = count.checked_sub(1)?.checked_mul(stride)?;
     let off_start = if forward {
+        if address_width == OpWidth::W16 && start_off.checked_add(total_bytes)? > (1u64 << 16) {
+            return None;
+        }
         if address_width == OpWidth::W32 && start_off.checked_add(total_bytes)? > (1u64 << 32) {
             return None;
         }
         start_off.checked_add(total_bytes.checked_sub(1)?)?;
         start_off
     } else {
+        if address_width == OpWidth::W16 && start_off.checked_add(stride)? > (1u64 << 16) {
+            return None;
+        }
         if address_width == OpWidth::W32 && start_off.checked_add(stride)? > (1u64 << 32) {
             return None;
         }
@@ -54,7 +60,10 @@ fn is_canonical_48(addr: u64) -> bool {
 
 #[inline]
 fn range_is_canonical(vcpu: &X86_64Vcpu, addr: u64, len: usize) -> bool {
-    if vcpu.sregs.efer & (EFER_LME | EFER_LMA) != (EFER_LME | EFER_LMA) || len == 0 {
+    if !vcpu.sregs.cs.l
+        || vcpu.sregs.efer & (EFER_LME | EFER_LMA) != (EFER_LME | EFER_LMA)
+        || len == 0
+    {
         return true;
     }
     let Some(last) = u64::try_from(len - 1)
@@ -168,18 +177,45 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
-    // Defer non-64-bit segment base/limit handling to the direct engine.
+    // Outside 64-bit mode, admit only flat protected 32-bit segments (base=0,
+    // full 4 GiB limit, CS.D=1, SS.D=1, VM=0); non-flat/16-bit/VM86 deopt to
+    // the direct engine for exact segment base/limit checks.
     if !vcpu.sregs.cs.l {
-        return 0;
+        let flat_mode32 = (vcpu.sregs.cr0 & 1) != 0
+            && (state.rflags & flags::bits::VM) == 0
+            && vcpu.sregs.cs.db
+            && vcpu.sregs.ss.db
+            && vcpu.sregs.ds.base == 0
+            && vcpu.sregs.es.base == 0
+            && vcpu.sregs.ds.limit == 0xFFFF_FFFF
+            && vcpu.sregs.es.limit == 0xFFFF_FFFF
+            && match src_seg {
+                None => true,
+                Some(0) => vcpu.sregs.fs.limit == 0xFFFF_FFFF,
+                Some(1) => vcpu.sregs.gs.limit == 0xFFFF_FFFF,
+                _ => false,
+            };
+        if !flat_mode32 || width == MemWidth::B8 || address_width == OpWidth::W64 {
+            return 0;
+        }
     }
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
 
     let size = width.bytes() as u8;
     let stride = u64::from(size);
     let addr_mask = match address_width {
+        OpWidth::W16 => u16::MAX as u64,
         OpWidth::W32 => u32::MAX as u64,
         OpWidth::W64 => u64::MAX,
         _ => return 0,
+    };
+    let write_addr_reg = |orig: u64, val: u64| -> u64 {
+        match address_width {
+            OpWidth::W16 => (orig & !0xFFFF) | (val & 0xFFFF),
+            OpWidth::W32 => val & 0xFFFF_FFFF,
+            OpWidth::W64 => val,
+            _ => val,
+        }
     };
     let val_mask = match width {
         MemWidth::B1 => 0xFFu64,
@@ -205,7 +241,7 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
 
     let mut remaining = if repeated { rcx & addr_mask } else { 1 };
     if repeated && remaining == 0 {
-        state.gpr[1] = rcx & addr_mask;
+        state.gpr[1] = write_addr_reg(rcx, 0);
         if address_width == OpWidth::W32 {
             if kind == X86StringKind::Movs {
                 state.gpr[6] = rsi & addr_mask;
@@ -343,18 +379,18 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
             kind,
             X86StringKind::Movs | X86StringKind::Lods | X86StringKind::Cmps
         ) {
-            rsi = advance(src_off);
+            rsi = write_addr_reg(rsi, advance(src_off));
         }
         if matches!(
             kind,
             X86StringKind::Movs | X86StringKind::Stos | X86StringKind::Scas | X86StringKind::Cmps
         ) {
-            rdi = advance(dst_off);
+            rdi = write_addr_reg(rdi, advance(dst_off));
         }
 
         if repeated {
             remaining = remaining.wrapping_sub(1) & addr_mask;
-            rcx = remaining;
+            rcx = write_addr_reg(rcx, remaining);
         } else {
             remaining = 0;
         }

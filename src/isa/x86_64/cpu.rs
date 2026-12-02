@@ -3344,7 +3344,10 @@ use jit_call::{
 #[path = "cpu_jit_fallback.rs"]
 mod jit_fallback;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-use jit_fallback::{jit_strict_host_enabled, plan_x86_fallback_blocks, rax_jit_exec_fallback_insn};
+use jit_fallback::{
+    is_x86_mode32_long_mode_only_system_op, jit_strict_host_enabled, plan_x86_fallback_blocks,
+    rax_jit_exec_fallback_insn,
+};
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[path = "cpu_jit_string.rs"]

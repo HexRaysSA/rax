@@ -32,6 +32,18 @@ pub(crate) fn x86_leave_encoding(
     op_index: usize,
     instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
 ) -> Option<X86LeaveEncoding> {
+    x86_leave_encoding_for_mode(block, op_index, instruction_bytes, false)
+}
+
+/// Recover and validate one exact `C9` source encoding and its dedicated SMIR
+/// payload for either 64-bit mode (`mode32 == false`) or 32-bit compatibility /
+/// flat protected mode (`mode32 == true`).
+pub(crate) fn x86_leave_encoding_for_mode(
+    block: &SmirBlock,
+    op_index: usize,
+    instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
+    mode32: bool,
+) -> Option<X86LeaveEncoding> {
     let op = block.ops.get(op_index)?;
     let OpKind::X86Leave(X86LeaveOp {
         width,
@@ -46,10 +58,19 @@ pub(crate) fn x86_leave_encoding(
     }
     let source = instruction_bytes.get(&(block.id, op.guest_pc))?;
     let bytes = source.as_slice();
-    let prefix = decode_prefixes(bytes).ok()?;
+    let prefix = if mode32 {
+        crate::smir::lift::x86_64::decode_prefixes_in_mode(
+            bytes,
+            crate::smir::lift::x86_64::X86LiftMode::Mode32,
+        )
+        .ok()?
+    } else {
+        decode_prefixes(bytes).ok()?
+    };
     if prefix.lock
         || prefix.rex2_m()
         || prefix.rex.is_some() && prefix.rex2.is_some()
+        || (mode32 && (prefix.rex.is_some() || prefix.rex2.is_some()))
         || bytes.get(prefix.cursor) != Some(&0xC9)
     {
         return None;
@@ -58,12 +79,18 @@ pub(crate) fn x86_leave_encoding(
     if bytes.len() != expected_len || bytes.len() > 15 {
         return None;
     }
-    let encoded_width = if prefix.operand_size_override && !prefix.rex_w() {
+    let encoded_width = if mode32 {
+        if prefix.operand_size_override {
+            X86LeaveWidth::W16
+        } else {
+            X86LeaveWidth::W32
+        }
+    } else if prefix.operand_size_override && !prefix.rex_w() {
         X86LeaveWidth::W16
     } else {
         X86LeaveWidth::W64
     };
-    let encoded_apx = prefix.rex2.is_some();
+    let encoded_apx = !mode32 && prefix.rex2.is_some();
     let encoded_next_pc = op.guest_pc.checked_add(bytes.len() as u64)?;
     if block.ops.iter().enumerate().any(|(index, candidate)| {
         index != op_index
@@ -81,15 +108,44 @@ pub(crate) fn x86_leave_encoding(
 }
 
 impl X86_64Lowerer {
-    /// Continue only in 64-bit mode. A cached region is keyed by CS.L, but the
-    /// dynamic guard also makes direct lowerer use and stale-region execution
-    /// fail closed before LEAVE commits `RSP := RBP`.
-    fn emit_x86_leave_long_mode_guard(&mut self, guest_pc: u64) -> Result<(), LowerError> {
+    /// Continue only in the expected execution mode (64-bit `EFER.LMA && CS.L`
+    /// for Mode64, or protected 32-bit `CR0.PE && !CS.L` for Mode32). A cached
+    /// region is keyed by CS.L, but the dynamic guard also makes direct lowerer
+    /// use and stale-region execution fail closed before LEAVE commits `RSP := RBP`.
+    fn emit_x86_leave_mode_guard(&mut self, guest_pc: u64, mode32: bool) -> Result<(), LowerError> {
         const EFER_LMA: i64 = 1 << 10;
+        const CR0_PE: i64 = 1;
 
         self.code.emit_u8(0x9C); // pushfq
         self.code.emit_u8(0x50); // push rax
         self.emit_load_state_ptr_rax();
+        if mode32 {
+            {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_test_mi_disp(
+                    crate::smir::lower::regalloc::PhysReg::Rax,
+                    X86_GUEST_CR0_OFFSET,
+                    DispSize::Auto,
+                    CR0_PE,
+                    OpWidth::W64,
+                );
+            }
+            let pe_disabled = self.emit_jcc_placeholder(X86Cond::E);
+            self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cs_l],0
+            self.code.emit_u32(X86_GUEST_CS_L_OFFSET as u32);
+            self.code.emit_u8(0);
+            let enabled = self.emit_jcc_placeholder(X86Cond::E);
+
+            self.patch_rel32_to_current(pe_disabled)?;
+            self.code.emit_u8(0x58); // pop rax
+            self.code.emit_u8(0x9D); // popfq
+            self.emit_native_exit(guest_pc);
+
+            self.patch_rel32_to_current(enabled)?;
+            self.code.emit_u8(0x58); // pop rax
+            self.code.emit_u8(0x9D); // popfq
+            return Ok(());
+        }
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_test_mi_disp(
@@ -184,21 +240,23 @@ impl X86_64Lowerer {
     /// Commit the helper-staged frame-pointer value without changing flags or
     /// any unrelated guest register. The caller's staged qword is at [RSP].
     fn emit_x86_leave_staged_rbp_commit(&mut self, width: X86LeaveWidth) -> Result<(), LowerError> {
-        let width = match width {
-            X86LeaveWidth::W16 => OpWidth::W16,
-            X86LeaveWidth::W32 => OpWidth::W32,
-            X86LeaveWidth::W64 => OpWidth::W64,
+        let (load_width, store_width) = match width {
+            X86LeaveWidth::W16 => (OpWidth::W16, OpWidth::W16),
+            // 32-bit `mov ecx, [rsp+16]` zero-extends RCX to 64 bits; store all
+            // 64 bits so upper 32 bits of guest RBP are architecturally cleared.
+            X86LeaveWidth::W32 => (OpWidth::W32, OpWidth::W64),
+            X86LeaveWidth::W64 => (OpWidth::W64, OpWidth::W64),
         };
         self.code.emit_u8(0x50); // push guest RAX
         self.code.emit_u8(0x51); // push guest RCX; staged value is now [rsp+16]
         self.emit_load_state_ptr_rax();
         {
             let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(PhysReg::Rcx, PhysReg::Rsp, 16, width);
-            emitter.emit_mov_mr(PhysReg::Rax, 5 * 8, PhysReg::Rcx, width);
+            emitter.emit_mov_rm(PhysReg::Rcx, PhysReg::Rsp, 16, load_width);
+            emitter.emit_mov_mr(PhysReg::Rax, 5 * 8, PhysReg::Rcx, store_width);
             // Native RBP is the region frame pointer. Its saved guest word is
             // the value restored by the block epilogue.
-            emitter.emit_mov_mr(PhysReg::Rbp, 0, PhysReg::Rcx, width);
+            emitter.emit_mov_mr(PhysReg::Rbp, 0, PhysReg::Rcx, store_width);
         }
         self.code.emit_u8(0x59); // pop guest RCX
         self.code.emit_u8(0x58); // pop guest RAX
@@ -220,13 +278,15 @@ impl X86_64Lowerer {
                 op: "LEAVE requires JIT MMU helpers and precise deoptimization guards".into(),
             });
         }
-        let encoding = x86_leave_encoding(block, op_index, &self.x86_instruction_bytes)
-            .ok_or_else(|| LowerError::InvalidOperand {
-                op: "X86Leave".into(),
-                operand: "requires exact C9 provenance and matching payload".into(),
-            })?;
+        let mode32 = self.x86_mode32;
+        let encoding =
+            x86_leave_encoding_for_mode(block, op_index, &self.x86_instruction_bytes, mode32)
+                .ok_or_else(|| LowerError::InvalidOperand {
+                    op: "X86Leave".into(),
+                    operand: "requires exact C9 provenance and matching payload".into(),
+                })?;
         let guest_pc = block.ops[op_index].guest_pc;
-        self.emit_x86_leave_long_mode_guard(guest_pc)?;
+        self.emit_x86_leave_mode_guard(guest_pc, mode32)?;
         if encoding.requires_apx {
             self.emit_x86_require_apx_guard(guest_pc)?;
         }
@@ -234,6 +294,12 @@ impl X86_64Lowerer {
         self.emit_x86_leave_alignment_guard(guest_pc, encoding.width)?;
         let rsp = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
         let rbp = VReg::Arch(ArchReg::X86(X86Reg::Rbp));
+        let stack_addr = if mode32 {
+            Address::X86Addr32(Box::new(Address::Direct(rbp)))
+        } else {
+            Address::Direct(rbp)
+        };
+        let sp_width = if mode32 { OpWidth::W32 } else { OpWidth::W64 };
         // Stage the popped value in private host-stack space. The helper fault
         // path releases this frame before exiting, with GuestRegs untouched.
         {
@@ -248,18 +314,18 @@ impl X86_64Lowerer {
             None,
             None,
             None,
-            &Address::Direct(rbp),
+            &stack_addr,
             encoding.width.mem_width(),
             SignExtend::Zero,
             32,
         )?;
-        self.lower_state_backed_gpr_mov(rsp, &SrcOperand::Reg(rbp), OpWidth::W64)?;
+        self.lower_state_backed_gpr_mov(rsp, &SrcOperand::Reg(rbp), sp_width)?;
         self.lower_state_backed_stack_gpr_alu(
             false,
             rsp,
             rsp,
             &SrcOperand::Imm(i64::from(encoding.width.bytes())),
-            OpWidth::W64,
+            sp_width,
             FlagUpdate::None,
         )?;
         self.emit_x86_leave_staged_rbp_commit(encoding.width)?;

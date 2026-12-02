@@ -7,17 +7,17 @@ use crate::smir::ir::ops::{
 };
 use crate::smir::lower::runtime::*;
 use crate::smir::lower::x86_64::{
-    x86_cli_shape_valid, x86_clts_shape_valid, x86_enter_encoding, x86_far_call_shape_valid,
-    x86_far_call_terminal_shape_valid, x86_far_jump_shape_valid, x86_far_jump_terminal_shape_valid,
-    x86_far_return_shape_valid, x86_far_return_terminal_shape_valid,
-    x86_fast_system_transfer_shape_valid, x86_fast_system_transfer_terminal_shape_valid,
-    x86_invlpg_shape_valid, x86_invpcid_shape_valid, x86_io_encoding, x86_leave_encoding,
-    x86_lmsw_shape_valid, x86_load_mxcsr_shape_valid, x86_rdpid_shape_valid,
-    x86_read_control_shape_valid, x86_read_debug_shape_valid, x86_selector_query_shape_valid,
-    x86_selector_verify_shape_valid, x86_smsw_shape_valid, x86_stack_flags_encoding,
-    x86_sti_shape_valid, x86_store_mxcsr_shape_valid, x86_system_selector_load_shape_valid,
-    x86_system_selector_store_shape_valid, x86_waitpkg_shape_valid, x86_write_control_shape_valid,
-    x86_write_debug_shape_valid,
+    x86_cli_shape_valid, x86_clts_shape_valid, x86_enter_encoding_for_mode,
+    x86_far_call_shape_valid, x86_far_call_terminal_shape_valid, x86_far_jump_shape_valid,
+    x86_far_jump_terminal_shape_valid, x86_far_return_shape_valid,
+    x86_far_return_terminal_shape_valid, x86_fast_system_transfer_shape_valid,
+    x86_fast_system_transfer_terminal_shape_valid, x86_invlpg_shape_valid, x86_invpcid_shape_valid,
+    x86_io_encoding, x86_leave_encoding_for_mode, x86_lmsw_shape_valid, x86_load_mxcsr_shape_valid,
+    x86_rdpid_shape_valid, x86_read_control_shape_valid, x86_read_debug_shape_valid,
+    x86_selector_query_shape_valid, x86_selector_verify_shape_valid, x86_smsw_shape_valid,
+    x86_stack_flags_encoding_for_mode, x86_sti_shape_valid, x86_store_mxcsr_shape_valid,
+    x86_system_selector_load_shape_valid, x86_system_selector_store_shape_valid,
+    x86_waitpkg_shape_valid, x86_write_control_shape_valid, x86_write_debug_shape_valid,
 };
 
 #[path = "clobber/flags.rs"]
@@ -74,7 +74,13 @@ pub fn is_native_clobber_safe_excluding(
         .filter(|b| !excluded.contains_key(&b.id))
         .all(|b| {
             let flags_live_out = x86_block_flag_live_out(b, excluded, &flag_live_in);
-            block_is_clobber_safe(b, &func.x86_instruction_bytes, allow_mem, flags_live_out)
+            block_is_clobber_safe(
+                b,
+                &func.x86_instruction_bytes,
+                allow_mem,
+                flags_live_out,
+                func.attrs.x86_mode32,
+            )
         })
 }
 /// True if every op in `block` is safe to execute natively under the JIT:
@@ -97,6 +103,7 @@ pub(crate) fn block_is_clobber_safe(
     >,
     allow_mem: bool,
     flags_live_out: crate::smir::ir::flags::FlagSet,
+    mode32: bool,
 ) -> bool {
     use crate::smir::ir::Terminator;
     use crate::smir::ir::ops::{OpKind, X86OpHint};
@@ -1254,10 +1261,12 @@ pub(crate) fn block_is_clobber_safe(
         }
         let op = &block.ops[i];
         let io_ok = x86_io_encoding(block, i, x86_instruction_bytes).is_some();
-        let enter_ok = allow_mem && x86_enter_encoding(block, i, x86_instruction_bytes).is_some();
-        let leave_ok = allow_mem && x86_leave_encoding(block, i, x86_instruction_bytes).is_some();
-        let stack_flags_ok =
-            allow_mem && x86_stack_flags_encoding(block, i, x86_instruction_bytes).is_some();
+        let enter_ok = allow_mem
+            && x86_enter_encoding_for_mode(block, i, x86_instruction_bytes, mode32).is_some();
+        let leave_ok = allow_mem
+            && x86_leave_encoding_for_mode(block, i, x86_instruction_bytes, mode32).is_some();
+        let stack_flags_ok = allow_mem
+            && x86_stack_flags_encoding_for_mode(block, i, x86_instruction_bytes, mode32).is_some();
         if i + 1 == n {
             if let (Terminator::CondBranch { cond, .. }, OpKind::TestCondition { dst, .. }) =
                 (&block.terminator, &op.kind)

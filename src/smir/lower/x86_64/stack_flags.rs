@@ -26,6 +26,17 @@ pub(crate) fn x86_stack_flags_encoding(
     op_index: usize,
     instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
 ) -> Option<X86StackFlagsEncoding> {
+    x86_stack_flags_encoding_for_mode(block, op_index, instruction_bytes, false)
+}
+
+/// Recover and validate one exact 9C/9D source encoding for either 64-bit mode
+/// (`mode32 == false`) or 32-bit compatibility / flat protected mode (`mode32 == true`).
+pub(crate) fn x86_stack_flags_encoding_for_mode(
+    block: &SmirBlock,
+    op_index: usize,
+    instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
+    mode32: bool,
+) -> Option<X86StackFlagsEncoding> {
     let op = block.ops.get(op_index)?;
     let OpKind::X86StackFlags(X86StackFlagsOp {
         kind,
@@ -42,8 +53,17 @@ pub(crate) fn x86_stack_flags_encoding(
 
     let source = instruction_bytes.get(&(block.id, op.guest_pc))?;
     let bytes = source.as_slice();
-    let prefix = decode_prefixes(bytes).ok()?;
-    if prefix.lock || prefix.rex2_m() {
+    let prefix = if mode32 {
+        crate::smir::lift::x86_64::decode_prefixes_in_mode(
+            bytes,
+            crate::smir::lift::x86_64::X86LiftMode::Mode32,
+        )
+        .ok()?
+    } else {
+        decode_prefixes(bytes).ok()?
+    };
+    if prefix.lock || prefix.rex2_m() || (mode32 && (prefix.rex.is_some() || prefix.rex2.is_some()))
+    {
         return None;
     }
     let opcode = *bytes.get(prefix.cursor)?;
@@ -56,12 +76,18 @@ pub(crate) fn x86_stack_flags_encoding(
     if bytes.len() != expected_len || bytes.len() > 15 {
         return None;
     }
-    let encoded_width = if prefix.operand_size_override && !prefix.rex_w() {
+    let encoded_width = if mode32 {
+        if prefix.operand_size_override {
+            OpWidth::W16
+        } else {
+            OpWidth::W32
+        }
+    } else if prefix.operand_size_override && !prefix.rex_w() {
         OpWidth::W16
     } else {
         OpWidth::W64
     };
-    let encoded_apx = prefix.rex2.is_some();
+    let encoded_apx = !mode32 && prefix.rex2.is_some();
     let encoded_next_pc = op.guest_pc.checked_add(bytes.len() as u64)?;
     if block.ops.iter().enumerate().any(|(index, candidate)| {
         index != op_index
@@ -98,11 +124,16 @@ impl X86_64Lowerer {
                 op: "PUSHF/POPF requires JIT MMU helpers and precise deoptimization guards".into(),
             });
         }
-        let encoding = x86_stack_flags_encoding(block, op_index, &self.x86_instruction_bytes)
-            .ok_or_else(|| LowerError::InvalidOperand {
-                op: "X86StackFlags".into(),
-                operand: "requires exact 9C/9D provenance and a matching structured payload".into(),
-            })?;
+        let encoding = x86_stack_flags_encoding_for_mode(
+            block,
+            op_index,
+            &self.x86_instruction_bytes,
+            self.x86_mode32,
+        )
+        .ok_or_else(|| LowerError::InvalidOperand {
+            op: "X86StackFlags".into(),
+            operand: "requires exact 9C/9D provenance and a matching structured payload".into(),
+        })?;
 
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
