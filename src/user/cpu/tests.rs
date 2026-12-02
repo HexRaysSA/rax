@@ -347,6 +347,70 @@ fn a64_budget_bounds_a_run() {
     assert_eq!(cpu.pc(), CODE);
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+#[test]
+fn a64_user_native_slice_stops_at_budget_and_revalidates_later_words() {
+    use vm_memory::{Bytes, GuestAddress};
+
+    let mut cpu = a64(&[
+        0x9100_0400, // ADD X0,X0,#1
+        0x9100_0421, // ADD X1,X1,#1
+        0x17ff_fffe, // B CODE
+    ]);
+    assert_eq!(cpu.run_linux(1001, true), A64Exit::Yield);
+    assert!(cpu.core().bounded_native_runs() > 0);
+    assert_eq!(
+        (cpu.pc(), cpu.core().get_x(0), cpu.core().get_x(1)),
+        (CODE + 8, 334, 334)
+    );
+    assert_eq!(cpu.core().instruction_count(), 1001);
+
+    let epoch = cpu.space().code_epoch();
+    let physical = cpu
+        .space()
+        .translate(CODE + 4, MemoryAccessKind::Fetch)
+        .unwrap();
+    cpu.space()
+        .physical_memory()
+        .write_slice(&A64_SVC_0.to_le_bytes(), GuestAddress(physical))
+        .unwrap();
+    assert_eq!(cpu.space().code_epoch(), epoch);
+    assert_eq!(
+        cpu.run_linux(1001, true),
+        A64Exit::Svc {
+            imm: 0,
+            pc: CODE + 4
+        }
+    );
+    assert_eq!(
+        (cpu.pc(), cpu.core().get_x(0), cpu.core().get_x(1)),
+        (CODE + 8, 335, 334)
+    );
+    assert_eq!(cpu.core().instruction_count(), 1004);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+#[test]
+fn a64_user_native_slice_reports_memory_fault_after_committed_prefix() {
+    let mut cpu = a64(&[
+        0x9100_0442, // ADD X2,X2,#1
+        A64_LDR_X0_X1,
+        0x17ff_fffe, // B CODE
+    ]);
+    cpu.core_mut().set_x(1, DATA);
+    cpu.space().write_raw(DATA, &123u64.to_le_bytes()).unwrap();
+    assert_eq!(cpu.run_linux(999, true), A64Exit::Yield);
+    assert!(cpu.core().bounded_native_runs() > 0);
+    assert_eq!(cpu.pc(), CODE);
+    cpu.core_mut().set_x(1, UNMAPPED);
+    assert!(matches!(cpu.run_linux(20, true), A64Exit::Fault(fault)
+        if fault.pc == CODE + 4 && fault.addr == UNMAPPED && fault.access == MemoryAccessKind::Read));
+    assert_eq!(cpu.pc(), CODE + 4);
+    assert_eq!(cpu.core().get_x(0), 123);
+    assert_eq!(cpu.core().get_x(2), 334);
+    assert_eq!(cpu.core().instruction_count(), 1000);
+}
+
 #[test]
 fn a64_clone_thread_copies_register_state() {
     let mut cpu = a64(&[A64_FMOV_D0_1, A64_SVC_0]);

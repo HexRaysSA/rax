@@ -10,9 +10,19 @@ pub trait LinuxAddressSpace: CpuAddressSpace {
     /// Whether an address has a populated page in a VMA with at least one
     /// permission. Does not populate the page or change its permissions.
     fn resident_accessible(&self, address: u64) -> Result<bool, String>;
+
+    /// Local execution is serialized with mapping and code changes.
+    #[doc(hidden)]
+    fn supports_aarch64_native_slices(&self) -> bool {
+        false
+    }
 }
 
 impl LinuxAddressSpace for AddressSpace {
+    fn supports_aarch64_native_slices(&self) -> bool {
+        true
+    }
+
     fn resident_accessible(&self, address: u64) -> Result<bool, String> {
         Ok(self.is_resident(address)
             && self

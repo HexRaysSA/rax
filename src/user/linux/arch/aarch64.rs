@@ -116,7 +116,8 @@ pub fn run<M: LinuxAddressSpace>(cpu: &mut A64UserCpu<M>, budget: u64) -> CpuEve
     let mut remaining = budget;
     loop {
         let before = cpu.core().instruction_count();
-        let exit = cpu.run(remaining);
+        let native = cpu.space().supports_aarch64_native_slices();
+        let exit = cpu.run_linux(remaining, native);
         if let A64Exit::Undefined { pc, .. } = &exit
             && caps().hwcap & hwcap::CPUID != 0
         {
