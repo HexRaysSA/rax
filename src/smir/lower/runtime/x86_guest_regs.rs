@@ -382,6 +382,12 @@ pub struct GuestRegs {
     pub es_base: u64,
     /// Guest SS descriptor linear base for segmented non-64-bit addressing. Append-only.
     pub ss_base: u64,
+    /// Pointer to `Mmu::jit_read_tlb` (`[JitFastTlbEntry; 1024]`) or `0` when
+    /// inline fast-TLB reads are disabled for this invocation. Append-only.
+    pub jit_read_tlb: u64,
+    /// Pointer to `Mmu::jit_write_tlb` (`[JitFastTlbEntry; 1024]`) or `0` when
+    /// inline fast-TLB writes are disabled for this invocation. Append-only.
+    pub jit_write_tlb: u64,
 }
 
 pub const X86_VECTOR_STATE_INACTIVE: u64 = 0;
@@ -507,6 +513,8 @@ impl Default for GuestRegs {
             ds_base: 0,
             es_base: 0,
             ss_base: 0,
+            jit_read_tlb: 0,
+            jit_write_tlb: 0,
         }
     }
 }

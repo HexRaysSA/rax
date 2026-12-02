@@ -20,26 +20,33 @@ impl Vmm {
     /// Intel SDM 086 Vol. 3A, Table 7-2 gives NMIs priority over INTR.
     /// Return whether the BSP has already accepted an event at this boundary.
     pub(super) fn poll_bsp_interrupts(&mut self) -> Result<bool> {
+        Ok(self.poll_bsp_interrupts_with_window()?.0)
+    }
+
+    /// Poll BSP NMI/PIC sources and return `(delivered, pic_blocked_by_if)`.
+    fn poll_bsp_interrupts_with_window(&mut self) -> Result<(bool, bool)> {
         #[cfg(feature = "debug")]
         if !self.debugger_allows_cpu(0) {
-            return Ok(false);
+            return Ok((false, false));
         }
         if self.poll_bsp_nmi()? {
-            return Ok(true);
+            return Ok((true, false));
         }
         if !self.bsp_pic_pending()? {
-            return Ok(false);
+            return Ok((false, false));
         }
         let bsp = self
             .vcpus
             .first_mut()
             .ok_or_else(|| Error::InvalidConfig("no vcpu available".into()))?;
-        if bsp.can_inject_interrupt()
-            && let Ok(mut pic) = self.pic.lock()
-        {
-            return pic.try_deliver_pending(|vector| bsp.inject_interrupt(vector));
+        if bsp.can_inject_interrupt() {
+            if let Ok(mut pic) = self.pic.lock() {
+                let delivered = pic.try_deliver_pending(|vector| bsp.inject_interrupt(vector))?;
+                return Ok((delivered, !delivered));
+            }
+            return Ok((false, false));
         }
-        Ok(false)
+        Ok((false, true))
     }
 
     /// Observe both the pending source and the PC virtual-wire destination.
@@ -75,8 +82,16 @@ impl Vmm {
     pub(super) fn service_pc_interrupts(&mut self, index: usize) -> Result<()> {
         // Latch elapsed timer edges before the BSP's controller resolves priority.
         self.service_pc_pit()?;
-        let delivered = index == 0 && self.poll_bsp_interrupts()?;
-        self.poll_local_apic(index, delivered)
+        let (delivered, pic_blocked) = if index == 0 {
+            self.poll_bsp_interrupts_with_window()?
+        } else {
+            (false, false)
+        };
+        let lapic_blocked = self.poll_local_apic_with_window(index, delivered)?;
+        if let Some(cpu) = self.vcpus.get_mut(index) {
+            cpu.request_interrupt_window(!delivered && (pic_blocked || lapic_blocked));
+        }
+        Ok(())
     }
 
     pub(super) fn service_pc_pit(&self) -> Result<()> {

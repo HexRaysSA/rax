@@ -312,6 +312,10 @@ pub const X86_GUEST_DS_BASE_OFFSET: i32 = X86_GUEST_CS_BASE_OFFSET + 8;
 pub const X86_GUEST_ES_BASE_OFFSET: i32 = X86_GUEST_DS_BASE_OFFSET + 8;
 /// Append-only guest SS segment base for segmented non-64-bit lowering.
 pub const X86_GUEST_SS_BASE_OFFSET: i32 = X86_GUEST_ES_BASE_OFFSET + 8;
+/// Append-only pointer to `Mmu::jit_read_tlb` (`[JitFastTlbEntry; 1024]`) or 0 when disabled.
+pub const X86_GUEST_READ_TLB_OFFSET: i32 = X86_GUEST_SS_BASE_OFFSET + 8;
+/// Append-only pointer to `Mmu::jit_write_tlb` (`[JitFastTlbEntry; 1024]`) or 0 when disabled.
+pub const X86_GUEST_WRITE_TLB_OFFSET: i32 = X86_GUEST_READ_TLB_OFFSET + 8;
 /// Internal `vec_load_fn` destination namespace for
 /// [`runtime::GuestRegs::vector_scratch`]. Architectural ZMM indices remain
 /// exactly 0..=31. For `vec_store_fn`, this tag names an unmasked scratch

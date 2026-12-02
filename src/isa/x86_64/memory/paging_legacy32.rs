@@ -6,7 +6,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use vm_memory::bitmap::Bitmap;
 use vm_memory::{GuestAddress, GuestMemory, VolatileMemory};
 impl Mmu {
+    #[inline(always)]
     fn read_legacy_entry(&self, address: u64) -> Result<u32> {
+        if let Some(ptr) = self.ram_ptr::<4>(address)
+            && (ptr & 3) == 0
+        {
+            // SAFETY: `ram_ptr::<4>` guarantees `[address, address + 4)` lies
+            // in contiguous plain RAM, and `ptr` is 4-byte aligned.
+            let entry = unsafe { &*(ptr as *const AtomicU32) };
+            return Ok(u32::from_le(entry.load(Ordering::Acquire)));
+        }
         let slice = self
             .memory
             .get_slice(GuestAddress(address), 4)
@@ -18,7 +27,18 @@ impl Mmu {
         })?;
         Ok(u32::from_le(entry.load(Ordering::Acquire)))
     }
+    #[inline(always)]
     fn set_legacy_status(&self, address: u64, status: u32) -> Result<()> {
+        if let Some(ptr) = self.ram_write_ptr::<4>(address)
+            && (ptr & 3) == 0
+        {
+            // SAFETY: `ram_write_ptr::<4>` guarantees `[address, address + 4)`
+            // is plain contiguous RAM with no active write watches, and `ptr`
+            // is 4-byte aligned.
+            let entry = unsafe { &*(ptr as *const AtomicU32) };
+            entry.fetch_or(status.to_le(), Ordering::AcqRel);
+            return Ok(());
+        }
         let slice = self
             .memory
             .get_slice(GuestAddress(address), 4)
@@ -38,7 +58,7 @@ impl Mmu {
         access: AccessType,
         sregs: &SystemRegisters,
         tlb_index: usize,
-        tlb_tag: u64,
+        tlb_vpn: u64,
     ) -> Result<u64> {
         let fault_bits = Self::paging_fault_bits(access, sregs);
         let mut table = sregs.cr3 & 0xfffff000;
@@ -72,21 +92,24 @@ impl Mmu {
             if large || !directory {
                 let page_shift = if large { 22 } else { 12 };
                 let offset = (1u64 << page_shift) - 1;
+                let mut dirty = entry & flags::DIRTY != 0;
                 let mapping = TlbEntry {
-                    tag: tlb_tag,
+                    vpn: tlb_vpn,
                     phys_base: entry & 0xfffff000 & !offset,
+                    generation: self.tlb_generation,
                     page_shift,
-                    valid: true,
                     writable,
                     user,
                     no_execute: false,
+                    dirty,
                     protection_key: 0,
                 };
                 self.check_paging_access(vaddr, access, sregs, &mapping)?;
-                if matches!(access, AccessType::Write) && entry & flags::DIRTY == 0 {
+                if matches!(access, AccessType::Write) && !dirty {
                     self.set_legacy_status(address, flags::DIRTY as u32)?;
+                    dirty = true;
                 }
-                self.tlb[tlb_index] = mapping;
+                self.tlb[tlb_index] = TlbEntry { dirty, ..mapping };
                 return Ok(mapping.phys_base | (vaddr & offset));
             }
             table = entry & 0xfffff000;

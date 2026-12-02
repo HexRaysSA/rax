@@ -4,7 +4,10 @@
 //! The most impactful optimization for x86 is dead flag elimination, which removes
 //! flag updates that are never read.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::hash::BuildHasher;
+
+use crate::smir::{FastHashMap, FastHashSet};
 
 use crate::smir::ir::flags::{FlagSet, FlagUpdate};
 use crate::smir::ir::ops::{
@@ -165,7 +168,7 @@ pub fn optimize_function_with_stats(func: &mut SmirFunction, level: OptLevel) ->
             let reg_out = match live.reg_out.get(&block.id) {
                 Some(r) => r,
                 None => {
-                    empty_regs = HashSet::new();
+                    empty_regs = FastHashSet::default();
                     &empty_regs
                 }
             };
@@ -332,7 +335,7 @@ pub fn constant_propagation(block: &mut SmirBlock) -> usize {
     // definition zero-extends, so we mask to 32 bits and store the
     // zero-extended 64-bit value). Partial-width (8/16-bit) definitions leave
     // the upper bits unknown, so they are NOT tracked.
-    let mut constants: HashMap<VReg, i64> = HashMap::new();
+    let mut constants: FastHashMap<VReg, i64> = FastHashMap::default();
     let mut propagated = 0;
 
     // Mask a value to a width (the register value the op produces / sees).
@@ -915,7 +918,7 @@ pub fn dead_code_elimination(block: &mut SmirBlock) -> usize {
     // Bare per-block use: seed only from the terminator (legacy contract). JIT
     // regions must go through `optimize_function`, which supplies a
     // frontier-aware register live-out via `dead_code_elimination_with`.
-    dead_code_elimination_with(block, &HashSet::new())
+    dead_code_elimination_with(block, &FastHashSet::default())
 }
 
 /// Eliminate dead operations given the registers live on block exit.
@@ -925,10 +928,15 @@ pub fn dead_code_elimination(block: &mut SmirBlock) -> usize {
 /// `dead_flag_elimination` has cleared the dead ones). x86 partial-register
 /// writes are treated as read-modify-write so they keep the prior definition
 /// live. Returns the number of operations removed.
-pub fn dead_code_elimination_with(block: &mut SmirBlock, live_out: &HashSet<VReg>) -> usize {
+pub fn dead_code_elimination_with<S: BuildHasher>(
+    block: &mut SmirBlock,
+    live_out: &HashSet<VReg, S>,
+) -> usize {
     // Values used by something we must keep, seeded with the live-out set and
     // the terminator's own register uses.
-    let mut used: HashSet<VReg> = live_out.clone();
+    let mut used: FastHashSet<VReg> =
+        FastHashSet::with_capacity_and_hasher(live_out.len() + 8, Default::default());
+    used.extend(live_out.iter().copied());
     for u in terminator_reg_uses(&block.terminator) {
         used.insert(u);
     }
@@ -1229,7 +1237,7 @@ fn rewrite_pure_src_vregs(op: &mut SmirOp, f: &dyn Fn(VReg) -> VReg) -> usize {
 /// Returns the number of operand rewrites performed.
 pub fn copy_propagation(block: &mut SmirBlock) -> usize {
     // `copies[d] = s` means "register d currently holds the same value as s".
-    let mut copies: HashMap<VReg, VReg> = HashMap::new();
+    let mut copies: FastHashMap<VReg, VReg> = FastHashMap::default();
     let mut count = 0;
 
     for op in &mut block.ops {

@@ -313,6 +313,10 @@ pub struct X86_64Vcpu {
     /// attempting that instruction; a qualifying instruction can establish a
     /// fresh shadow while it executes.
     pub(super) interrupt_inhibit: bool,
+    /// Non-architectural host coordinator hint: an external PIC/LAPIC IRQ is
+    /// pending while `IF=0` (or inhibited). `run_loop` exits on the very first
+    /// instruction boundary where `can_inject_interrupt()` becomes true.
+    pub(super) irq_window_requested: bool,
     /// After accepting an NMI, block further NMIs until IRET starts.
     pub(super) nmi_blocked: bool,
     io_pending: Option<IoPending>,
@@ -412,14 +416,14 @@ pub struct X86_64Vcpu {
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    jit_cache: std::collections::HashMap<(u64, u64), Option<std::sync::Arc<JitRegion>>>,
+    jit_cache: JitHashMap<(u64, u64), Option<std::sync::Arc<JitRegion>>>,
     /// SMIR hot-block JIT: per-loop-head backward-branch hit counter; a head is
     /// promoted (compiled) once it crosses the hotness threshold.
     #[cfg(all(
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    jit_hot: std::collections::HashMap<u64, u32>,
+    jit_hot: JitHashMap<u64, u32>,
     /// SMIR hot-block JIT: known-ineligible heads memoized as `(head, mode_tag)
     /// -> exact bounded code snapshot`. UNLIKE `jit_cache`, this is NOT wiped by SMC: when a
     /// guest writes a page that merely shares a 4 KiB frame with code (common in
@@ -435,7 +439,7 @@ pub struct X86_64Vcpu {
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    jit_ineligible: std::collections::HashMap<(u64, u64), Vec<u8>>,
+    jit_ineligible: JitHashMap<(u64, u64), Vec<u8>>,
     /// Ineligible memo keys whose bounded code windows overlap an SMC-invalidated
     /// page. Clean memos return in O(1); dirty memos compare their exact snapshot
     /// once before either remaining memoized or becoming eligible for re-lifting.
@@ -443,7 +447,7 @@ pub struct X86_64Vcpu {
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    jit_ineligible_dirty: std::collections::HashSet<(u64, u64)>,
+    jit_ineligible_dirty: JitHashSet<(u64, u64)>,
     /// Inclusive virtual source-page range of the native region currently in
     /// flight. The bounded contiguous lift window makes this a compact exact
     /// representation without allocating on every region entry.
@@ -468,11 +472,17 @@ pub struct X86_64Vcpu {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     jit_active_frames: Vec<((u64, u64), bool)>,
-    /// Live stack-allocated `GuestRegs` pointer for the innermost executing
-    /// x86-64 native region so `ctx`-only memory helpers can synchronize live
-    /// `RFLAGS.AC` and `PKRU` under `CR4.SMAP`/`CR4.PKE`.
+    /// Live `GuestRegs` pointer for the innermost executing x86-64 native
+    /// region so `ctx`-only memory helpers can synchronize live `RFLAGS.AC`
+    /// and `PKRU` under `CR4.SMAP`/`CR4.PKE`.
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     jit_active_guest_regs: ActiveGuestRegsPtr,
+    /// Reusable pool of pre-initialized `GuestRegs` frames (all 36 constant
+    /// helper function pointers populated once), avoiding 3.5 KiB `memset` and
+    /// constant-table initialization on every native region entry while staying
+    /// safely reentrant across nested `rax_jit_call` invocations.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_guest_regs_pool: Vec<Box<crate::smir::lower::runtime::GuestRegs>>,
     /// Current nesting depth of JIT-aware `rax_jit_call` callee execution.
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     jit_call_depth: u8,
@@ -3267,13 +3277,13 @@ mod jit_state;
 ))]
 #[path = "cpu_jit_retirement_tests.rs"]
 mod jit_retirement_tests;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+use jit_state::{ActiveGuestRegsPtr, jit_mxcsr_masks_all_exceptions, merge_native_rflags};
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-use jit_state::JitRegion;
-#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-use jit_state::{ActiveGuestRegsPtr, jit_mxcsr_masks_all_exceptions, merge_native_rflags};
+use jit_state::{JitHashMap, JitHashSet, JitRegion};
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[path = "cpu_jit_verify.rs"]
@@ -4009,6 +4019,291 @@ impl X86_64Vcpu {
         self.jit_run_region_native_with_budget(region, 1)
     }
 
+    /// Allocate one reusable `GuestRegs` frame with all 36 constant runtime
+    /// helper function pointers initialized once.
+    #[cfg(target_arch = "x86_64")]
+    #[cold]
+    fn new_jit_guest_regs() -> Box<crate::smir::lower::runtime::GuestRegs> {
+        let mut gr = Box::new(crate::smir::lower::runtime::GuestRegs::default());
+        gr.retirement_active = 1;
+        gr.load_fn = rax_jit_mem_load as usize as u64;
+        gr.store_fn = rax_jit_mem_store as usize as u64;
+        gr.atomic_rmw_fn = rax_jit_mem_atomic_rmw as usize as u64;
+        gr.vec_load_fn = rax_jit_vec_load as usize as u64;
+        gr.vec_store_fn = rax_jit_vec_store as usize as u64;
+        gr.pair_load_fn = rax_jit_pair_load as usize as u64;
+        gr.pair_store_fn = rax_jit_pair_store as usize as u64;
+        gr.cmpccxadd_fn = rax_jit_cmpccxadd as usize as u64;
+        gr.io_fn = rax_jit_io as usize as u64;
+        gr.enter_fn = rax_jit_enter as usize as u64;
+        gr.stack_flags_fn = rax_jit_stack_flags as usize as u64;
+        gr.call_fn = rax_jit_call as usize as u64;
+        gr.cpuid_fn = rax_jit_cpuid as usize as u64;
+        gr.tsc_fn = rax_jit_tsc as usize as u64;
+        gr.control_write_fn = rax_jit_write_control as usize as u64;
+        gr.control_read_fn = rax_jit_read_cr8 as usize as u64;
+        gr.x87_op_fn = rax_jit_x87_op as usize as u64;
+        gr.cmpxchg8b16b_fn = rax_jit_cmpxchg8b16b as usize as u64;
+        gr.xsave_fn = rax_jit_xsave as usize as u64;
+        gr.cache_control_fn = rax_jit_cache_control as usize as u64;
+        gr.insn_fallback_fn = rax_jit_exec_fallback_insn as usize as u64;
+        gr.string_op_fn = rax_jit_string_op as usize as u64;
+        gr.msr_fn = rax_jit_msr as usize as u64;
+        gr.pmc_fn = rax_jit_pmc as usize as u64;
+        gr.descriptor_store_fn = rax_jit_descriptor_table_store as usize as u64;
+        gr.descriptor_load_fn = rax_jit_descriptor_table_load as usize as u64;
+        gr.system_selector_fn = rax_jit_system_selector as usize as u64;
+        gr.system_selector_load_fn = rax_jit_system_selector_load as usize as u64;
+        gr.far_jump_fn = rax_jit_far_jump as usize as u64;
+        gr.far_call_fn = rax_jit_far_call as usize as u64;
+        gr.far_return_fn = rax_jit_far_return as usize as u64;
+        gr.fast_system_transfer_fn = rax_jit_fast_system_transfer as usize as u64;
+        gr.cli_fn = rax_jit_cli as usize as u64;
+        gr.sti_fn = rax_jit_sti as usize as u64;
+        gr.invlpg_fn = rax_jit_invlpg as usize as u64;
+        gr.invpcid_fn = rax_jit_invpcid as usize as u64;
+        gr
+    }
+
+    /// Synchronize MMU data-access controls and inline JIT fast-TLB context,
+    /// then arm or clear `gr.jit_read_tlb` / `gr.jit_write_tlb`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(super) fn refresh_jit_fast_tlb_ptrs(
+        &mut self,
+        gr: &mut crate::smir::lower::runtime::GuestRegs,
+        allow_fast_tlb: bool,
+    ) {
+        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
+        self.mmu
+            .sync_jit_fast_tlb_context(&self.sregs, self.regs.rflags, self.pkru);
+        let enable_read = allow_fast_tlb
+            && self.sregs.cs.l
+            && !self.mmu.has_flat_translation()
+            && !self.mmu.mem_rec_on()
+            && self.mmu.user_tables.is_none()
+            && self.jit_mem_trace.is_none();
+        gr.jit_read_tlb = if enable_read {
+            self.mmu.jit_read_tlb_ptr()
+        } else {
+            0
+        };
+        gr.jit_write_tlb = if enable_read
+            && self.jit_mem_log.is_none()
+            && !crate::vm::memory::reservations::write_watches_active()
+        {
+            self.mmu.jit_write_tlb_ptr()
+        } else {
+            0
+        };
+    }
+
+    /// Native-only execution of a compiled region with an explicit backward-edge
+    /// iteration budget (`loop_budget >= 1`).
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn jit_run_fast_chain(
+        &mut self,
+        first_rip: u64,
+        mode_tag: u64,
+        batch: &mut u64,
+        max_hops: usize,
+        poll_stride: u64,
+    ) -> Option<(bool, bool)> {
+        use crate::smir::lower::runtime::GuestRegs;
+        use std::sync::OnceLock;
+
+        static VERIFY: OnceLock<bool> = OnceLock::new();
+        static TRACE: OnceLock<bool> = OnceLock::new();
+        if !self.sregs.cs.l
+            || self.apx_enabled()
+            || self.mmu.has_flat_translation()
+            || self.mmu.mem_rec_on()
+            || self.jit_mem_trace.is_some()
+            || self.jit_mem_log.is_some()
+            || *VERIFY.get_or_init(|| std::env::var_os("RAX_JIT_VERIFY").is_some())
+            || *TRACE.get_or_init(|| std::env::var_os("RAX_JIT_TRACE").is_some())
+        {
+            return None;
+        }
+        let first_ptr: *const JitRegion = {
+            let Some(Some(region)) = self.jit_cache.get(&(first_rip, mode_tag)) else {
+                return None;
+            };
+            if !region.fast_chainable {
+                return None;
+            }
+            std::sync::Arc::as_ptr(region)
+        };
+        // SAFETY: `self.jit_cache` is never mutated during this function (we
+        // break out before `drain_smc()` whenever `has_smc_dirty()`), so every
+        // `Arc<JitRegion>` owned by `self.jit_cache` remains pinned for the
+        // entire fast-chain loop.
+        let first_ref = unsafe { &*first_ptr };
+        if !self.jit_source_pages_accessible(first_ref) {
+            return None;
+        }
+
+        self.jit_vsib_resume_pc = None;
+        self.materialize_flags();
+        let pre_rflags = self.regs.rflags;
+
+        let mut gr = self
+            .jit_guest_regs_pool
+            .pop()
+            .unwrap_or_else(Self::new_jit_guest_regs);
+        gr.retired_count = self.insn_count;
+        gr.retirement_active = 1;
+        gr.ctx = self as *mut X86_64Vcpu as u64;
+        gr.stack_flags_rflags_valid = 0;
+        gr.x86_vsib_frontier_lane_plus_one = 0;
+        gr.x86_vsib_instruction_ordinal = 0;
+        gr.io_request = 0;
+        gr.vector_active = 0;
+        gr.mmx_active = 0;
+        gr.x87_state_active = 0;
+        gr.x87_payload_active = 0;
+        gr.xmm_state_active = 0;
+        gr.mxcsr_state_active = 0;
+        gr.fs_base = self.sregs.fs.base;
+        gr.gs_base = self.sregs.gs.base;
+        gr.pkru = self.pkru;
+        gr.cr0 = self.sregs.cr0;
+        gr.cr4 = self.sregs.cr4;
+        gr.efer = self.sregs.efer;
+        gr.cs_l = 1;
+        gr.cpl = u64::from(self.sregs.cs.selector & 3);
+        gr.apx_enabled = 0;
+        gr.gpr[0] = self.regs.rax;
+        gr.gpr[1] = self.regs.rcx;
+        gr.gpr[2] = self.regs.rdx;
+        gr.gpr[3] = self.regs.rbx;
+        gr.gpr[4] = self.regs.rsp;
+        gr.gpr[5] = self.regs.rbp;
+        gr.gpr[6] = self.regs.rsi;
+        gr.gpr[7] = self.regs.rdi;
+        gr.gpr[8] = self.regs.r8;
+        gr.gpr[9] = self.regs.r9;
+        gr.gpr[10] = self.regs.r10;
+        gr.gpr[11] = self.regs.r11;
+        gr.gpr[12] = self.regs.r12;
+        gr.gpr[13] = self.regs.r13;
+        gr.gpr[14] = self.regs.r14;
+        gr.gpr[15] = self.regs.r15;
+        gr.rflags = self.regs.rflags & !flags::bits::AC;
+        gr.ac_flag = u64::from(self.regs.rflags & flags::bits::AC != 0);
+        gr.interrupt_flags = self.regs.rflags
+            & crate::isa::x86_64::execute::system::X86_INTERRUPT_CONTROL_RFLAGS_MASK;
+        gr.interrupt_inhibit = 0;
+
+        self.refresh_jit_fast_tlb_ptrs(&mut gr, true);
+        let gr_ptr: *mut GuestRegs = &mut *gr;
+        let prev_guest_regs = self.jit_active_guest_regs;
+        self.jit_active_guest_regs = ActiveGuestRegsPtr::from_ptr(gr_ptr);
+
+        let mut cur_ptr = first_ptr;
+        let mut cur_rip = first_rip;
+        let mut deopted_at_current_rip = false;
+        let mut missed_chain_target = false;
+
+        for hop in 0..max_hops {
+            // SAFETY: `cur_ptr` points to a live `Arc<JitRegion>` pinned inside
+            // `self.jit_cache`, which is never mutated during this loop.
+            let region = unsafe { &*cur_ptr };
+            self.jit_enter_region(region);
+            gr.exit_pc = cur_rip;
+            gr.loop_budget = JIT_DEFAULT_LOOP_BUDGET;
+            let before_insns = gr.retired_count;
+            // SAFETY: `gr_ptr` points to the uniquely owned heap `GuestRegs`
+            // alive across this synchronous native execution.
+            unsafe {
+                region.exec.run_ptr(region.entry_offset, gr_ptr);
+            }
+            self.jit_leave_region();
+            let delta = gr.retired_count.wrapping_sub(before_insns);
+            *batch = batch.saturating_add(delta);
+
+            if self.jit_callout_exit.is_some()
+                || self.user_trap_pending().is_some()
+                || self.mmu.has_smc_dirty()
+                || gr.stack_flags_rflags_valid != 0
+                || gr.interrupt_inhibit != 0
+            {
+                break;
+            }
+            let next_rip = gr.exit_pc;
+            if delta == 0 && next_rip == cur_rip {
+                deopted_at_current_rip = true;
+                break;
+            }
+            if *batch >= poll_stride || hop + 1 >= max_hops {
+                break;
+            }
+            #[cfg(feature = "debug")]
+            if !self.single_step && self.debug_breakpoints.contains(&next_rip) {
+                break;
+            }
+            let Some(next_ptr) = self
+                .jit_cache
+                .get(&(next_rip, mode_tag))
+                .and_then(|entry| entry.as_ref())
+                .filter(|r| r.fast_chainable)
+                .map(std::sync::Arc::as_ptr)
+            else {
+                if !self.jit_cache.contains_key(&(next_rip, mode_tag)) {
+                    missed_chain_target = true;
+                }
+                break;
+            };
+            // SAFETY: `next_ptr` is pinned in `self.jit_cache`, which is unmodified.
+            let next_ref = unsafe { &*next_ptr };
+            if !self.jit_source_pages_accessible(next_ref) {
+                break;
+            }
+            cur_ptr = next_ptr;
+            cur_rip = next_rip;
+        }
+
+        self.jit_active_guest_regs = prev_guest_regs;
+        self.insn_count = gr.retired_count;
+        if self.jit_callout_exit.is_some() {
+            self.jit_guest_regs_pool.push(gr);
+            self.lazy_flags = LazyFlags {
+                op: LazyFlagOp::None,
+                ..Default::default()
+            };
+            return Some((false, false));
+        }
+        self.regs.rax = gr.gpr[0];
+        self.regs.rcx = gr.gpr[1];
+        self.regs.rdx = gr.gpr[2];
+        self.regs.rbx = gr.gpr[3];
+        self.regs.rsp = gr.gpr[4];
+        self.regs.rbp = gr.gpr[5];
+        self.regs.rsi = gr.gpr[6];
+        self.regs.rdi = gr.gpr[7];
+        self.regs.r8 = gr.gpr[8];
+        self.regs.r9 = gr.gpr[9];
+        self.regs.r10 = gr.gpr[10];
+        self.regs.r11 = gr.gpr[11];
+        self.regs.r12 = gr.gpr[12];
+        self.regs.r13 = gr.gpr[13];
+        self.regs.r14 = gr.gpr[14];
+        self.regs.r15 = gr.gpr[15];
+        self.regs.rflags = if gr.stack_flags_rflags_valid == 1 {
+            gr.stack_flags_rflags
+        } else {
+            merge_native_rflags(pre_rflags, gr.rflags, gr.ac_flag != 0, gr.interrupt_flags)
+        };
+        self.interrupt_inhibit = gr.interrupt_inhibit != 0;
+        self.regs.rip = gr.exit_pc;
+        self.lazy_flags = LazyFlags {
+            op: LazyFlagOp::None,
+            ..Default::default()
+        };
+        self.jit_guest_regs_pool.push(gr);
+        Some((deopted_at_current_rip, missed_chain_target))
+    }
+
     /// Native-only execution of a compiled region with an explicit backward-edge
     /// iteration budget (`loop_budget >= 1`).
     #[cfg(target_arch = "x86_64")]
@@ -4069,110 +4364,84 @@ impl X86_64Vcpu {
         // would spuriously ENABLE guest interrupts mid-boot and crash the kernel.
         let pre_rflags = self.regs.rflags;
 
-        let mut gr = GuestRegs::default();
+        let mut gr = self
+            .jit_guest_regs_pool
+            .pop()
+            .unwrap_or_else(Self::new_jit_guest_regs);
         gr.retired_count = self.insn_count;
         gr.retirement_active = 1;
-        // Memory-helper channel: the vcpu pointer + helper addresses, used only
-        // by regions lowered with the MMU helper-call path (RAX_JIT_MEM).
         gr.ctx = self as *mut X86_64Vcpu as u64;
-        gr.load_fn = rax_jit_mem_load as usize as u64;
-        gr.store_fn = rax_jit_mem_store as usize as u64;
-        gr.atomic_rmw_fn = rax_jit_mem_atomic_rmw as usize as u64;
-        gr.vec_load_fn = rax_jit_vec_load as usize as u64;
-        gr.vec_store_fn = rax_jit_vec_store as usize as u64;
-        gr.pair_load_fn = rax_jit_pair_load as usize as u64;
-        gr.pair_store_fn = rax_jit_pair_store as usize as u64;
-        gr.cmpccxadd_fn = rax_jit_cmpccxadd as usize as u64;
-        gr.io_fn = rax_jit_io as usize as u64;
-        gr.enter_fn = rax_jit_enter as usize as u64;
-        gr.stack_flags_fn = rax_jit_stack_flags as usize as u64;
-        // Lift-through-calls channel (RAX_JIT_CALL): a guest CALL in the region
-        // calls out here to run its callee in the interpreter, then resumes.
-        gr.call_fn = rax_jit_call as usize as u64;
-        // Deterministic guest CPUID evaluator. The lowered block separately
-        // executes a fixed host CPUID only as a serialization barrier.
-        gr.cpuid_fn = rax_jit_cpuid as usize as u64;
-        // Guest-clock evaluator used by RDTSC/RDTSCP. Native code must not
-        // expose the host TSC or its frequency/offset domain.
-        gr.tsc_fn = rax_jit_tsc as usize as u64;
-        // Canonical MOV-to-control-register validator/commit helper. Successful
-        // writes end the region immediately after this call.
-        gr.control_write_fn = rax_jit_write_control as usize as u64;
-        gr.control_read_fn = rax_jit_read_cr8 as usize as u64;
-        gr.x87_op_fn = rax_jit_x87_op as usize as u64;
-        gr.cmpxchg8b16b_fn = rax_jit_cmpxchg8b16b as usize as u64;
-        gr.xsave_fn = rax_jit_xsave as usize as u64;
-        gr.cache_control_fn = rax_jit_cache_control as usize as u64;
-        gr.insn_fallback_fn = rax_jit_exec_fallback_insn as usize as u64;
-        gr.string_op_fn = rax_jit_string_op as usize as u64;
-        gr.msr_fn = rax_jit_msr as usize as u64;
-        gr.pmc_fn = rax_jit_pmc as usize as u64;
-        gr.descriptor_store_fn = rax_jit_descriptor_table_store as usize as u64;
-        gr.descriptor_load_fn = rax_jit_descriptor_table_load as usize as u64;
-        gr.system_selector_fn = rax_jit_system_selector as usize as u64;
-        gr.system_selector_load_fn = rax_jit_system_selector_load as usize as u64;
-        gr.far_jump_fn = rax_jit_far_jump as usize as u64;
-        gr.far_call_fn = rax_jit_far_call as usize as u64;
-        gr.far_return_fn = rax_jit_far_return as usize as u64;
-        gr.fast_system_transfer_fn = rax_jit_fast_system_transfer as usize as u64;
-        gr.cli_fn = rax_jit_cli as usize as u64;
-        gr.sti_fn = rax_jit_sti as usize as u64;
-        gr.invlpg_fn = rax_jit_invlpg as usize as u64;
-        gr.invpcid_fn = rax_jit_invpcid as usize as u64;
-        // Segment bases for `fs:`/`gs:` and segmented non-64-bit operands (Address::SegmentRel).
+        // Reset per-invocation output / active markers without zeroing the full
+        // 3.5 KiB `GuestRegs` struct or rewriting its 36 constant fn pointers.
+        gr.stack_flags_rflags_valid = 0;
+        gr.x86_vsib_frontier_lane_plus_one = 0;
+        gr.x86_vsib_instruction_ordinal = 0;
+        gr.io_request = 0;
+        gr.vector_active = 0;
+        gr.mmx_active = 0;
+        gr.x87_state_active = 0;
+        gr.x87_payload_active = 0;
         gr.fs_base = self.sregs.fs.base;
         gr.gs_base = self.sregs.gs.base;
-        gr.cs_base = self.sregs.cs.base;
-        gr.ds_base = self.sregs.ds.base;
-        gr.es_base = self.sregs.es.base;
-        gr.ss_base = self.sregs.ss.base;
-        gr.kernel_gs_base = self.kernel_gs_base;
-        gr.tsc_adjust = self.tsc_adjust;
-        gr.tsc_aux = self.tsc_aux;
-        gr.misc_enable = self.misc_enable;
-        gr.pat = self.pat;
-        gr.umwait_control = self.umwait_control;
-        gr.star = self.sregs.star;
-        gr.lstar = self.sregs.lstar;
-        gr.cstar = self.sregs.cstar;
-        gr.fmask = self.sregs.fmask;
-        gr.sysenter_cs = self.sregs.sysenter_cs;
-        gr.sysenter_esp = self.sregs.sysenter_esp;
-        gr.sysenter_eip = self.sregs.sysenter_eip;
+        if !self.sregs.cs.l {
+            gr.cs_base = self.sregs.cs.base;
+            gr.ds_base = self.sregs.ds.base;
+            gr.es_base = self.sregs.es.base;
+            gr.ss_base = self.sregs.ss.base;
+        }
         gr.pkru = self.pkru;
-        gr.xcr0 = self.xcr0;
-        gr.xgetbv1 = self.xgetbv1_value;
-        gr.cr4 = self.sregs.cr4;
         gr.cr0 = self.sregs.cr0;
-        gr.cr2 = self.sregs.cr2;
-        gr.cr3 = self.sregs.cr3;
-        gr.cr8 = match self.mmu.task_priority() {
-            Ok(tpr) => u64::from(tpr >> 4),
-            Err(_) => {
-                self.jit_leave_region();
-                return (0, 0);
-            }
-        };
-        gr.dr0 = self.sregs.dr0;
-        gr.dr1 = self.sregs.dr1;
-        gr.dr2 = self.sregs.dr2;
-        gr.dr3 = self.sregs.dr3;
-        gr.dr6 = self.sregs.dr6;
-        gr.dr7 = self.sregs.dr7;
+        gr.cr4 = self.sregs.cr4;
         gr.efer = self.sregs.efer;
         gr.cs_l = u64::from(self.sregs.cs.l);
-        gr.tr_type = u64::from(self.sregs.tr.type_ & 0x0F);
         gr.cpl = if self.regs.rflags & flags::bits::VM != 0 {
             3
         } else {
             u64::from(self.sregs.cs.selector & 3)
         };
-        gr.apx_enabled = u64::from(self.apx_enabled());
-        gr.cpuid_xeon_phi_avx512 = u64::from(self.xeon_phi_avx512_enabled());
-        gr.cpuid_vp2intersect = u64::from(self.vp2intersect_enabled());
-        gr.cpuid_sse4a = u64::from(self.sse4a_enabled());
-        gr.cpuid_tbm = u64::from(self.tbm_enabled());
-        gr.cpuid_xop = u64::from(self.xop_enabled());
+        let apx_on = self.apx_enabled();
+        gr.apx_enabled = u64::from(apx_on);
+        if region.uses_system_state {
+            gr.kernel_gs_base = self.kernel_gs_base;
+            gr.tsc_adjust = self.tsc_adjust;
+            gr.tsc_aux = self.tsc_aux;
+            gr.misc_enable = self.misc_enable;
+            gr.pat = self.pat;
+            gr.umwait_control = self.umwait_control;
+            gr.star = self.sregs.star;
+            gr.lstar = self.sregs.lstar;
+            gr.cstar = self.sregs.cstar;
+            gr.fmask = self.sregs.fmask;
+            gr.sysenter_cs = self.sregs.sysenter_cs;
+            gr.sysenter_esp = self.sregs.sysenter_esp;
+            gr.sysenter_eip = self.sregs.sysenter_eip;
+            gr.xcr0 = self.xcr0;
+            gr.xgetbv1 = self.xgetbv1_value;
+            gr.cr2 = self.sregs.cr2;
+            gr.cr3 = self.sregs.cr3;
+            gr.dr0 = self.sregs.dr0;
+            gr.dr1 = self.sregs.dr1;
+            gr.dr2 = self.sregs.dr2;
+            gr.dr3 = self.sregs.dr3;
+            gr.dr6 = self.sregs.dr6;
+            gr.dr7 = self.sregs.dr7;
+            gr.tr_type = u64::from(self.sregs.tr.type_ & 0x0F);
+            gr.cpuid_xeon_phi_avx512 = u64::from(self.xeon_phi_avx512_enabled());
+            gr.cpuid_vp2intersect = u64::from(self.vp2intersect_enabled());
+            gr.cpuid_sse4a = u64::from(self.sse4a_enabled());
+            gr.cpuid_tbm = u64::from(self.tbm_enabled());
+            gr.cpuid_xop = u64::from(self.xop_enabled());
+        }
+        if region.uses_cr8 {
+            gr.cr8 = match self.mmu.task_priority() {
+                Ok(tpr) => u64::from(tpr >> 4),
+                Err(_) => {
+                    self.jit_guest_regs_pool.push(gr);
+                    self.jit_leave_region();
+                    return (0, 0);
+                }
+            };
+        }
         gr.gpr[0] = self.regs.rax;
         gr.gpr[1] = self.regs.rcx;
         gr.gpr[2] = self.regs.rdx;
@@ -4189,22 +4458,24 @@ impl X86_64Vcpu {
         gr.gpr[13] = self.regs.r13;
         gr.gpr[14] = self.regs.r14;
         gr.gpr[15] = self.regs.r15;
-        gr.gpr[16] = self.regs.r16;
-        gr.gpr[17] = self.regs.r17;
-        gr.gpr[18] = self.regs.r18;
-        gr.gpr[19] = self.regs.r19;
-        gr.gpr[20] = self.regs.r20;
-        gr.gpr[21] = self.regs.r21;
-        gr.gpr[22] = self.regs.r22;
-        gr.gpr[23] = self.regs.r23;
-        gr.gpr[24] = self.regs.r24;
-        gr.gpr[25] = self.regs.r25;
-        gr.gpr[26] = self.regs.r26;
-        gr.gpr[27] = self.regs.r27;
-        gr.gpr[28] = self.regs.r28;
-        gr.gpr[29] = self.regs.r29;
-        gr.gpr[30] = self.regs.r30;
-        gr.gpr[31] = self.regs.r31;
+        if apx_on || region.uses_system_state {
+            gr.gpr[16] = self.regs.r16;
+            gr.gpr[17] = self.regs.r17;
+            gr.gpr[18] = self.regs.r18;
+            gr.gpr[19] = self.regs.r19;
+            gr.gpr[20] = self.regs.r20;
+            gr.gpr[21] = self.regs.r21;
+            gr.gpr[22] = self.regs.r22;
+            gr.gpr[23] = self.regs.r23;
+            gr.gpr[24] = self.regs.r24;
+            gr.gpr[25] = self.regs.r25;
+            gr.gpr[26] = self.regs.r26;
+            gr.gpr[27] = self.regs.r27;
+            gr.gpr[28] = self.regs.r28;
+            gr.gpr[29] = self.regs.r29;
+            gr.gpr[30] = self.regs.r30;
+            gr.gpr[31] = self.regs.r31;
+        }
         gr.rflags = self.regs.rflags & !flags::bits::AC;
         gr.ac_flag = u64::from(self.regs.rflags & flags::bits::AC != 0);
         gr.interrupt_flags = self.regs.rflags
@@ -4262,13 +4533,14 @@ impl X86_64Vcpu {
         }
 
         gr.loop_budget = loop_budget.max(1);
-        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
-        let gr_ptr: *mut GuestRegs = &mut gr;
+        self.refresh_jit_fast_tlb_ptrs(&mut gr, !region.mutates_paging_controls);
+        let gr_ptr: *mut GuestRegs = &mut *gr;
         let prev_guest_regs = self.jit_active_guest_regs;
         self.jit_active_guest_regs = ActiveGuestRegsPtr::from_ptr(gr_ptr);
-        // SAFETY: `gr_ptr` points to the uniquely owned stack-allocated
-        // `GuestRegs` frame alive for the entire synchronous native execution;
-        // `jit_active_guest_regs` is restored immediately upon return.
+        // SAFETY: `gr_ptr` points to the uniquely owned heap-allocated
+        // `GuestRegs` frame popped from `jit_guest_regs_pool` and alive for
+        // the entire synchronous native execution; `jit_active_guest_regs` is
+        // restored immediately upon return.
         unsafe {
             region.exec.run_ptr(region.entry_offset, gr_ptr);
         }
@@ -4283,6 +4555,7 @@ impl X86_64Vcpu {
         // (the run loop reads `jit_callout_exit` and returns the stashed exit).
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
         if self.jit_callout_exit.is_some() {
+            self.jit_guest_regs_pool.push(gr);
             self.jit_leave_region();
             self.lazy_flags = LazyFlags {
                 op: LazyFlagOp::None,
@@ -4293,38 +4566,42 @@ impl X86_64Vcpu {
 
         // Stateful control instructions and interpreter callouts commit through
         // the marshalled ABI before returning at a precise next-instruction PC.
-        self.xcr0 = gr.xcr0;
-        self.pkru = gr.pkru;
-        self.tsc_adjust = gr.tsc_adjust;
-        self.tsc_aux = gr.tsc_aux;
-        self.misc_enable = gr.misc_enable;
-        self.pat = gr.pat;
-        self.umwait_control = gr.umwait_control;
-        self.sregs.cr0 = gr.cr0;
-        self.sregs.cr2 = gr.cr2;
-        self.sregs.cr3 = gr.cr3;
-        self.sregs.cr4 = gr.cr4;
-        self.sregs.cr8 = gr.cr8;
-        if let Ok(tpr) = self.mmu.task_priority() {
-            self.sregs.cr8 = u64::from(tpr >> 4);
+        if region.uses_system_state {
+            self.xcr0 = gr.xcr0;
+            self.pkru = gr.pkru;
+            self.tsc_adjust = gr.tsc_adjust;
+            self.tsc_aux = gr.tsc_aux;
+            self.misc_enable = gr.misc_enable;
+            self.pat = gr.pat;
+            self.umwait_control = gr.umwait_control;
+            self.sregs.cr0 = gr.cr0;
+            self.sregs.cr2 = gr.cr2;
+            self.sregs.cr3 = gr.cr3;
+            self.sregs.cr4 = gr.cr4;
+            if region.uses_cr8 {
+                self.sregs.cr8 = gr.cr8;
+                if let Ok(tpr) = self.mmu.task_priority() {
+                    self.sregs.cr8 = u64::from(tpr >> 4);
+                }
+            }
+            self.sregs.dr0 = gr.dr0;
+            self.sregs.dr1 = gr.dr1;
+            self.sregs.dr2 = gr.dr2;
+            self.sregs.dr3 = gr.dr3;
+            self.sregs.dr6 = gr.dr6;
+            self.sregs.dr7 = gr.dr7;
+            self.sregs.efer = gr.efer;
+            self.sregs.star = gr.star;
+            self.sregs.lstar = gr.lstar;
+            self.sregs.cstar = gr.cstar;
+            self.sregs.fmask = gr.fmask;
+            self.sregs.sysenter_cs = gr.sysenter_cs;
+            self.sregs.sysenter_esp = gr.sysenter_esp;
+            self.sregs.sysenter_eip = gr.sysenter_eip;
+            self.sregs.fs.base = gr.fs_base;
+            self.sregs.gs.base = gr.gs_base;
+            self.kernel_gs_base = gr.kernel_gs_base;
         }
-        self.sregs.dr0 = gr.dr0;
-        self.sregs.dr1 = gr.dr1;
-        self.sregs.dr2 = gr.dr2;
-        self.sregs.dr3 = gr.dr3;
-        self.sregs.dr6 = gr.dr6;
-        self.sregs.dr7 = gr.dr7;
-        self.sregs.efer = gr.efer;
-        self.sregs.star = gr.star;
-        self.sregs.lstar = gr.lstar;
-        self.sregs.cstar = gr.cstar;
-        self.sregs.fmask = gr.fmask;
-        self.sregs.sysenter_cs = gr.sysenter_cs;
-        self.sregs.sysenter_esp = gr.sysenter_esp;
-        self.sregs.sysenter_eip = gr.sysenter_eip;
-        self.sregs.fs.base = gr.fs_base;
-        self.sregs.gs.base = gr.gs_base;
-        self.kernel_gs_base = gr.kernel_gs_base;
 
         self.regs.rax = gr.gpr[0];
         self.regs.rcx = gr.gpr[1];
@@ -4342,22 +4619,24 @@ impl X86_64Vcpu {
         self.regs.r13 = gr.gpr[13];
         self.regs.r14 = gr.gpr[14];
         self.regs.r15 = gr.gpr[15];
-        self.regs.r16 = gr.gpr[16];
-        self.regs.r17 = gr.gpr[17];
-        self.regs.r18 = gr.gpr[18];
-        self.regs.r19 = gr.gpr[19];
-        self.regs.r20 = gr.gpr[20];
-        self.regs.r21 = gr.gpr[21];
-        self.regs.r22 = gr.gpr[22];
-        self.regs.r23 = gr.gpr[23];
-        self.regs.r24 = gr.gpr[24];
-        self.regs.r25 = gr.gpr[25];
-        self.regs.r26 = gr.gpr[26];
-        self.regs.r27 = gr.gpr[27];
-        self.regs.r28 = gr.gpr[28];
-        self.regs.r29 = gr.gpr[29];
-        self.regs.r30 = gr.gpr[30];
-        self.regs.r31 = gr.gpr[31];
+        if apx_on || region.uses_system_state {
+            self.regs.r16 = gr.gpr[16];
+            self.regs.r17 = gr.gpr[17];
+            self.regs.r18 = gr.gpr[18];
+            self.regs.r19 = gr.gpr[19];
+            self.regs.r20 = gr.gpr[20];
+            self.regs.r21 = gr.gpr[21];
+            self.regs.r22 = gr.gpr[22];
+            self.regs.r23 = gr.gpr[23];
+            self.regs.r24 = gr.gpr[24];
+            self.regs.r25 = gr.gpr[25];
+            self.regs.r26 = gr.gpr[26];
+            self.regs.r27 = gr.gpr[27];
+            self.regs.r28 = gr.gpr[28];
+            self.regs.r29 = gr.gpr[29];
+            self.regs.r30 = gr.gpr[30];
+            self.regs.r31 = gr.gpr[31];
+        }
         if region.uses_vector || region.uses_xmm_state || region.uses_fallback_insns {
             for index in 0..16 {
                 let low = gr.get_zmm(index);
@@ -4393,16 +4672,19 @@ impl X86_64Vcpu {
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         self.interrupt_inhibit = gr.interrupt_inhibit != 0;
         self.regs.rip = gr.exit_pc;
-        let vsib_guard_deferred = region
-            .vsib_instructions
-            .binary_search_by_key(&gr.exit_pc, |&(pc, _)| pc)
-            .ok()
-            .and_then(|index| {
-                region.vsib_instructions[index]
-                    .1
-                    .evex_vsib_memory_encoding()
-            })
-            .is_some_and(|encoding| gr.cs_l == 0 || (encoding.requires_apx && gr.apx_enabled == 0));
+        let vsib_guard_deferred = !region.vsib_instructions.is_empty()
+            && region
+                .vsib_instructions
+                .binary_search_by_key(&gr.exit_pc, |&(pc, _)| pc)
+                .ok()
+                .and_then(|index| {
+                    region.vsib_instructions[index]
+                        .1
+                        .evex_vsib_memory_encoding()
+                })
+                .is_some_and(|encoding| {
+                    gr.cs_l == 0 || (encoding.requires_apx && gr.apx_enabled == 0)
+                });
         self.jit_vsib_resume_pc =
             (gr.x86_vsib_frontier_lane_plus_one != 0 || vsib_guard_deferred).then_some(gr.exit_pc);
         // The native region produced fully-materialized RFLAGS. Mark the lazy
@@ -4415,11 +4697,15 @@ impl X86_64Vcpu {
             ..Default::default()
         };
         self.jit_leave_region();
-        self.complete_jit_io_request(&mut gr);
-        (
+        if region.uses_io {
+            self.complete_jit_io_request(&mut gr);
+        }
+        let vsib_ret = (
             gr.x86_vsib_frontier_lane_plus_one,
             gr.x86_vsib_instruction_ordinal,
-        )
+        );
+        self.jit_guest_regs_pool.push(gr);
+        vsib_ret
     }
 
     /// Execute x86-lifted scalar SMIR as AArch64 identity-mapped code. Legacy
@@ -4538,25 +4824,43 @@ impl X86_64Vcpu {
     /// `JIT_FORWARD_HOT_THRESHOLD` hits. Runs the newly promoted region
     /// immediately (with single-iteration backedge budget on promotion).
     pub(super) fn jit_sample_backedge(&mut self, rip_before: u64) {
-        self.jit_sample_backedge_inner(rip_before, true);
+        self.jit_sample_backedge_inner(rip_before, true, true);
     }
 
-    /// Hotness sampling for budgeted/nested loops (`run_retirement_budget` and
-    /// `rax_jit_call`): compiles and caches hot targets without immediately
-    /// executing them, so the caller's loop fast path enforces exact budget and
-    /// `return_pc` bounds.
+    /// Hotness sampling for nested callouts (`rax_jit_call`): compiles and
+    /// caches hot targets without immediately executing them, keeping
+    /// `lift-through-calls` enabled for nested callees.
     pub(super) fn jit_sample_backedge_compile_only(&mut self, rip_before: u64) {
-        self.jit_sample_backedge_inner(rip_before, false);
+        self.jit_sample_backedge_inner(rip_before, false, true);
+    }
+
+    /// Hotness sampling for strictly bounded retirement loops
+    /// (`run_retirement_budget`): compiles call-free regions (`allow_call = false`)
+    /// so every promoted region has an exact `max_slice_insns` bound and can
+    /// actually execute inside `run_retirement_budget`.
+    pub(super) fn jit_sample_backedge_bounded(&mut self, rip_before: u64) {
+        self.jit_sample_backedge_inner(rip_before, false, false);
     }
 
     /// Hotness sampling for an uncached target reached upon exiting a native
     /// region (e.g., via native `RET` or indirect `JMP r/m`), allowing hot
     /// downstream targets to promote and chain natively.
     pub(super) fn jit_sample_native_exit_target(&mut self) {
-        self.jit_sample_target_with_threshold(JIT_FORWARD_HOT_THRESHOLD, false);
+        self.jit_sample_target_with_threshold(JIT_FORWARD_HOT_THRESHOLD, false, true);
     }
 
-    fn jit_sample_backedge_inner(&mut self, rip_before: u64, run_immediately: bool) {
+    /// Bounded variant of `jit_sample_native_exit_target` for
+    /// `run_retirement_budget` (`allow_call = false`).
+    pub(super) fn jit_sample_native_exit_target_bounded(&mut self) {
+        self.jit_sample_target_with_threshold(JIT_FORWARD_HOT_THRESHOLD, false, false);
+    }
+
+    fn jit_sample_backedge_inner(
+        &mut self,
+        rip_before: u64,
+        run_immediately: bool,
+        allow_call: bool,
+    ) {
         let head = self.regs.rip;
         let threshold = if head < rip_before {
             JIT_HOT_THRESHOLD
@@ -4565,10 +4869,15 @@ impl X86_64Vcpu {
         } else {
             return; // sequential fallthrough or trivial short forward step
         };
-        self.jit_sample_target_with_threshold(threshold, run_immediately);
+        self.jit_sample_target_with_threshold(threshold, run_immediately, allow_call);
     }
 
-    fn jit_sample_target_with_threshold(&mut self, threshold: u32, run_immediately: bool) {
+    fn jit_sample_target_with_threshold(
+        &mut self,
+        threshold: u32,
+        run_immediately: bool,
+        allow_call: bool,
+    ) {
         // Defer when interrupts are inhibited, the debugger is active, or the
         // current CPU mode (16-bit real/protected/VM86 or non-flat segments) is
         // outside the JIT's Mode64/Mode32 envelope.
@@ -4623,7 +4932,7 @@ impl X86_64Vcpu {
         }
         self.jit_hot.remove(&hot_key);
         let region = self
-            .jit_compile_region_with_edge_exits(true)
+            .jit_compile_region_with_options(true, allow_call)
             .ok()
             .flatten()
             .map(std::sync::Arc::new);

@@ -9,6 +9,7 @@ use vm_memory::{GuestAddress, GuestMemory, VolatileMemory};
 const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 
 impl Mmu {
+    #[inline(always)]
     pub(super) fn paging_fault_bits(access: AccessType, sregs: &SystemRegisters) -> u64 {
         let user = sregs.cs.selector & 3 == 3;
         let instruction = matches!(access, AccessType::Execute)
@@ -19,7 +20,33 @@ impl Mmu {
             | ((instruction as u64) << 4)
     }
 
+    #[inline(always)]
     pub(super) fn check_paging_access(
+        &self,
+        vaddr: u64,
+        access: AccessType,
+        sregs: &SystemRegisters,
+        mapping: &TlbEntry,
+    ) -> Result<()> {
+        let user = (sregs.cs.selector & 3) == 3;
+        // Fast path: supervisor access with no SMEP/SMAP/PKE enabled (or non-user page),
+        // valid NXE state, and permitted read/write/execute rights.
+        let nxe_reserved = mapping.no_execute && (sregs.efer & efer::NXE == 0);
+        let denied_basic = nxe_reserved
+            || (user && !mapping.user)
+            || (matches!(access, AccessType::Write)
+                && !mapping.writable
+                && (user || sregs.cr0 & cr0::WP != 0))
+            || (matches!(access, AccessType::Execute) && mapping.no_execute);
+        let has_cr4_prot = mapping.user && (sregs.cr4 & ((1 << 20) | (1 << 21) | (1 << 22)) != 0);
+        if !denied_basic && !has_cr4_prot {
+            return Ok(());
+        }
+        self.check_paging_access_slow(vaddr, access, sregs, mapping)
+    }
+
+    #[cold]
+    fn check_paging_access_slow(
         &self,
         vaddr: u64,
         access: AccessType,
@@ -51,7 +78,18 @@ impl Mmu {
     }
 
     /// Set paging status bits atomically without losing concurrent guest bits.
+    #[inline(always)]
     fn set_paging_status(&self, address: u64, flags: u64) -> Result<()> {
+        if let Some(ptr) = self.ram_write_ptr::<8>(address)
+            && (ptr & 7) == 0
+        {
+            // SAFETY: `ram_write_ptr::<8>` guarantees `[address, address + 8)`
+            // is plain contiguous RAM with no active write watches, and `ptr`
+            // is 8-byte aligned.
+            let entry = unsafe { &*(ptr as *const AtomicU64) };
+            entry.fetch_or(flags.to_le(), Ordering::AcqRel);
+            return Ok(());
+        }
         let slice = self
             .memory
             .get_slice(GuestAddress(address), 8)
@@ -73,11 +111,11 @@ impl Mmu {
         access: AccessType,
         sregs: &SystemRegisters,
         tlb_index: usize,
-        tlb_tag: u64,
+        tlb_vpn: u64,
     ) -> Result<u64> {
         if !self.long_mode(sregs) {
             if sregs.cr4 & cr4::PAE == 0 {
-                return self.translate_legacy32(vaddr, access, sregs, tlb_index, tlb_tag);
+                return self.translate_legacy32(vaddr, access, sregs, tlb_index, tlb_vpn);
             }
             return Err(Error::Emulator(
                 "only 64-bit long mode paging is supported".to_string(),
@@ -124,21 +162,24 @@ impl Mmu {
             }
             if leaf {
                 let offset_mask = (1u64 << shift) - 1;
+                let mut dirty = entry & flags::DIRTY != 0;
                 let mapping = TlbEntry {
-                    tag: tlb_tag,
+                    vpn: tlb_vpn,
                     phys_base: entry & ADDRESS_MASK & !offset_mask,
+                    generation: self.tlb_generation,
                     page_shift: shift as u8,
-                    valid: true,
                     writable,
                     user,
                     no_execute,
+                    dirty,
                     protection_key: ((entry >> 59) & 15) as u8,
                 };
                 self.check_paging_access(vaddr, access, sregs, &mapping)?;
-                if matches!(access, AccessType::Write) && entry & flags::DIRTY == 0 {
+                if matches!(access, AccessType::Write) && !dirty {
                     self.set_paging_status(address, flags::DIRTY)?;
+                    dirty = true;
                 }
-                self.tlb[tlb_index] = mapping;
+                self.tlb[tlb_index] = TlbEntry { dirty, ..mapping };
                 return Ok(mapping.phys_base | (vaddr & offset_mask));
             }
             table = entry & ADDRESS_MASK;
@@ -148,7 +189,16 @@ impl Mmu {
         ))
     }
 
+    #[inline(always)]
     fn read_pte(&self, paddr: u64) -> Result<u64> {
+        if let Some(ptr) = self.ram_ptr::<8>(paddr)
+            && (ptr & 7) == 0
+        {
+            // SAFETY: `ram_ptr::<8>` guarantees `[paddr, paddr + 8)` lies in
+            // contiguous plain RAM, and `ptr` is 8-byte aligned.
+            let entry = unsafe { &*(ptr as *const AtomicU64) };
+            return Ok(u64::from_le(entry.load(Ordering::Acquire)));
+        }
         let slice = self
             .memory
             .get_slice(GuestAddress(paddr), 8)

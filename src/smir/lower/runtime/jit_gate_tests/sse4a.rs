@@ -313,6 +313,14 @@ fn sse4a_state_detection_layout_and_o2_retention_are_exact() {
         std::mem::offset_of!(GuestRegs, ss_base),
         crate::smir::lower::X86_GUEST_SS_BASE_OFFSET as usize
     );
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, jit_read_tlb),
+        crate::smir::lower::X86_GUEST_READ_TLB_OFFSET as usize
+    );
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, jit_write_tlb),
+        crate::smir::lower::X86_GUEST_WRITE_TLB_OFFSET as usize
+    );
     assert_eq!(GuestRegs::default().ss_base, 0);
     let field_end = std::mem::offset_of!(GuestRegs, ss_base) + 8;
     assert!(field_end <= std::mem::size_of::<GuestRegs>());

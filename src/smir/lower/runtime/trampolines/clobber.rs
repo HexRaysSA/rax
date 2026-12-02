@@ -252,9 +252,13 @@ pub(crate) fn block_is_clobber_safe(
         return false;
     }
 
+    let (block_has_evex, block_has_vex, block_has_other) =
+        crate::smir::ir::x86_block_prefix_classes(block, x86_instruction_bytes);
     let mut i = 0;
     while i < n {
-        if let Some(span) = native_replay_spans.get(&i) {
+        if !native_replay_spans.is_empty()
+            && let Some(span) = native_replay_spans.get(&i)
+        {
             i = span.end;
             continue;
         }
@@ -340,616 +344,622 @@ pub(crate) fn block_is_clobber_safe(
             i += sequence.consumed;
             continue;
         }
-        if let Some(sequence) = x86_jit_evex_bf16_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
+        if block_has_evex || block_has_vex {
+            if let Some(sequence) = x86_jit_evex_bf16_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(consumed) = x86_jit_evex_memory_replay_sequence_len(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_broadcast_logic_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_broadcast_interleave_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_packed_fp16_arithmetic_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_packed_fp_arithmetic_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_gfni_affine_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_fixup_imm_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_packed_funnel_shift_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_packed_rotate_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_packed_variable_shift_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_shared_count_shift_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_alignr_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_vector_align_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_mask_blend_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_scalar_fma3_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_evex_packed_fma3_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_fma4_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_vpermil2_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_sm3_sm4_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
         }
-        if let Some(consumed) = x86_jit_evex_memory_replay_sequence_len(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += consumed;
-            continue;
+        if block_has_evex || block_has_vex || block_has_other {
+            if let Some(sequence) = x86_jit_legacy_sha_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_packed_string_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_masked_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vpclmulqdq_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_legacy_sse_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
         }
-        if let Some(sequence) = x86_jit_evex_broadcast_logic_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_broadcast_interleave_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_packed_fp16_arithmetic_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_packed_fp_arithmetic_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_gfni_affine_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_fixup_imm_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_packed_funnel_shift_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_packed_rotate_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_packed_variable_shift_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_shared_count_shift_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_alignr_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_vector_align_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_mask_blend_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_scalar_fma3_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_evex_packed_fma3_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_fma4_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_vpermil2_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_sm3_sm4_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_legacy_sha_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_packed_string_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_masked_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vpclmulqdq_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_legacy_sse_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_gfni_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_duplicate_move_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_estimate_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_fp_flag_compare_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_sqrt_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_packed_convert_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_ne_convert_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) =
-            x86_jit_vex_fp16_narrow_memory_sequence(block, i, allow_mem, x86_instruction_bytes)
-        {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_round_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_scalar_convert_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_extract_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed();
-            continue;
-        }
-        if let Some(consumed) = x86_jit_vex_scalar_move_memory_sequence_len(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_fp_compare_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_fp_dot_product_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_mpsadbw_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_scalar_insert_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_alignr_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_fp_shuffle_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_immediate_blend_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_immediate_permute_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_cross_lane_128_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_variable_blend_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_variable_permute_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_lane_shuffle_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_movntdqa_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_phminposuw_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_packed_abs_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_broadcast_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_packed_extend_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_ptest_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
-        }
-        if let Some(sequence) = x86_jit_vex_binary_memory_sequence(
-            block,
-            i,
-            allow_mem,
-            x86_instruction_bytes,
-            &virtual_definitions,
-            &virtual_uses,
-        ) {
-            i += sequence.consumed;
-            continue;
+        if block_has_evex || block_has_vex {
+            if let Some(sequence) = x86_jit_vex_gfni_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_duplicate_move_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_estimate_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_fp_flag_compare_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_sqrt_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_packed_convert_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_ne_convert_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) =
+                x86_jit_vex_fp16_narrow_memory_sequence(block, i, allow_mem, x86_instruction_bytes)
+            {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_round_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_scalar_convert_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_extract_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed();
+                continue;
+            }
+            if let Some(consumed) = x86_jit_vex_scalar_move_memory_sequence_len(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_fp_compare_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_fp_dot_product_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_mpsadbw_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_scalar_insert_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_alignr_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_fp_shuffle_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_immediate_blend_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_immediate_permute_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_cross_lane_128_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_variable_blend_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_variable_permute_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_lane_shuffle_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_movntdqa_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_phminposuw_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_packed_abs_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_broadcast_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_packed_extend_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_ptest_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
+            if let Some(sequence) = x86_jit_vex_binary_memory_sequence(
+                block,
+                i,
+                allow_mem,
+                x86_instruction_bytes,
+                &virtual_definitions,
+                &virtual_uses,
+            ) {
+                i += sequence.consumed;
+                continue;
+            }
         }
         if let Some(consumed) = x86_jit_mem_shift_rmw_sequence_len(
             block,

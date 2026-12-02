@@ -26,8 +26,187 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     return_pc: u64,
     call_pc: u64,
 ) -> u64 {
+    let gr_ptr = gr;
     let gr = unsafe { &mut *gr };
     let vcpu = unsafe { &mut *(gr.ctx as *mut X86_64Vcpu) };
+    let allow_fast_tlb = gr.jit_read_tlb != 0;
+    const MAX_JIT_CALL_DEPTH: u8 = 16;
+
+    // Fast in-place callee execution path: when executing in 64-bit mode with
+    // fast-TLB armed, scalar-only caller state already synchronized with
+    // `vcpu`, and a `fast_chainable` cached callee at `target_pc`, push
+    // `return_pc` directly via `jit_write_tlb` and execute up to 128
+    // `fast_chainable` callee hops directly on `gr` with zero GPR/system-reg
+    // marshalling or `Arc<JitRegion>` cloning. If the callee returns cleanly to
+    // `return_pc`, return `1` immediately; if it stops early (non-chainable
+    // nested call, cache miss, SMC dirty, deopt, or budget), fall through into
+    // the general slow loop from the exact post-fast-callee state in `gr`.
+    let mut fast_already_pushed = false;
+    let mut fast_resume_rip = 0u64;
+    if vcpu.sregs.cs.l
+        && !vcpu.apx_enabled()
+        && allow_fast_tlb
+        && gr.jit_write_tlb != 0
+        && gr.retirement_active != 0
+        && vcpu.jit_call_depth < MAX_JIT_CALL_DEPTH
+        && !vcpu.interrupt_inhibit
+        && gr.interrupt_inhibit == 0
+        && !vcpu.jit_disabled_for_debugger()
+        && {
+            #[cfg(feature = "debug")]
+            {
+                vcpu.debug_breakpoints.is_empty()
+            }
+            #[cfg(not(feature = "debug"))]
+            {
+                true
+            }
+        }
+        && vcpu.jit_mem_log.is_none()
+        && vcpu.jit_mem_trace.is_none()
+        && !vcpu.mmu.has_flat_translation()
+        && !vcpu.mmu.mem_rec_on()
+        && gr.vector_active == 0
+        && gr.xmm_state_active == 0
+        && gr.mxcsr_state_active == 0
+        && gr.mmx_active == 0
+        && gr.x87_state_active == 0
+        && gr.x87_payload_active == 0
+        && gr.stack_flags_rflags_valid == 0
+        && gr.cr0 == vcpu.sregs.cr0
+        && gr.cr3 == vcpu.sregs.cr3
+        && gr.cr4 == vcpu.sregs.cr4
+        && gr.efer == vcpu.sregs.efer
+        && gr.pkru == vcpu.pkru
+        && gr.fs_base == vcpu.sregs.fs.base
+        && gr.gs_base == vcpu.sregs.gs.base
+        && gr.cr8 == vcpu.sregs.cr8
+        && gr.ac_flag == u64::from(vcpu.regs.rflags & flags::bits::AC != 0)
+        && vcpu.jit_vsib_resume_pc != Some(target_pc)
+    {
+        let mode_tag = vcpu.jit_mode_tag();
+        let first_candidate = vcpu
+            .jit_cache
+            .get(&(target_pc, mode_tag))
+            .and_then(|entry| entry.as_ref())
+            .filter(|r| {
+                r.scalar_call_chainable && r.native_block_pcs.binary_search(&return_pc).is_err()
+            })
+            .map(|r| {
+                (
+                    std::sync::Arc::as_ptr(r),
+                    (!r.fast_chainable).then(|| std::sync::Arc::clone(r)),
+                )
+            });
+        if let Some((first_ptr, first_pin)) = first_candidate {
+            // SAFETY: Either `first_pin` holds a live `Arc<JitRegion>` pin (for
+            // regions that may call nested `rax_jit_call`) or `fast_chainable`
+            // guarantees `vcpu.jit_cache` is never mutated during `run_ptr`.
+            let first_ref = unsafe { &*first_ptr };
+            let new_rsp = gr.gpr[4].wrapping_sub(8);
+            if vcpu.jit_source_pages_accessible(first_ref)
+                && vcpu.mmu.jit_fast_tlb_write_u64(new_rsp, return_pc)
+            {
+                let pre_cr0 = gr.cr0;
+                let pre_cr3 = gr.cr3;
+                let pre_efer = gr.efer;
+                let pre_cs_l = vcpu.sregs.cs.l;
+                let pre_cs_db = vcpu.sregs.cs.db;
+                let pre_cs_base = vcpu.sregs.cs.base;
+                let pre_ss_db = vcpu.sregs.ss.db;
+                let pre_flat = !vcpu.jit_needs_segmented_addressing();
+                gr.gpr[4] = new_rsp;
+                gr.retired_count = gr.retired_count.wrapping_add(1);
+                let mut cur_ptr = first_ptr;
+                let mut cur_pin = first_pin;
+                let mut cur_rip = target_pc;
+                let mut fast_steps = 0u64;
+                vcpu.jit_call_depth += 1;
+                for hop in 0..128usize {
+                    let had_callouts = cur_pin.is_some();
+                    // SAFETY: Either `cur_pin` keeps the `Arc<JitRegion>` alive
+                    // across nested callouts, or `fast_chainable` guarantees
+                    // `vcpu.jit_cache` is unmodified during `run_ptr`.
+                    let region = unsafe { &*cur_ptr };
+                    vcpu.jit_enter_region(region);
+                    gr.exit_pc = cur_rip;
+                    gr.loop_budget = JIT_DEFAULT_LOOP_BUDGET;
+                    let before_insns = gr.retired_count;
+                    // SAFETY: `gr_ptr` is the uniquely-owned live `GuestRegs`.
+                    unsafe {
+                        region.exec.run_ptr(region.entry_offset, gr_ptr);
+                    }
+                    vcpu.jit_leave_region();
+                    drop(cur_pin);
+                    let delta = gr.retired_count.wrapping_sub(before_insns);
+                    fast_steps = fast_steps.saturating_add(delta);
+
+                    if vcpu.mmu.has_smc_dirty()
+                        || vcpu.jit_active_region_stale
+                        || vcpu.jit_callout_exit.is_some()
+                        || vcpu.user_trap_pending().is_some()
+                        || gr.stack_flags_rflags_valid != 0
+                        || gr.interrupt_inhibit != 0
+                        || (had_callouts
+                            && (gr.cr0 != pre_cr0
+                                || gr.cr3 != pre_cr3
+                                || gr.efer != pre_efer
+                                || vcpu.sregs.cr0 != pre_cr0
+                                || vcpu.sregs.cr3 != pre_cr3
+                                || vcpu.sregs.efer != pre_efer
+                                || vcpu.sregs.cs.l != pre_cs_l
+                                || vcpu.sregs.cs.db != pre_cs_db
+                                || vcpu.sregs.cs.base != pre_cs_base
+                                || vcpu.sregs.ss.db != pre_ss_db
+                                || (!vcpu.jit_needs_segmented_addressing()) != pre_flat
+                                || vcpu.jit_mode_tag() != mode_tag))
+                    {
+                        break;
+                    }
+                    let next_rip = gr.exit_pc;
+                    if next_rip == return_pc && delta > 0 {
+                        vcpu.jit_call_depth -= 1;
+                        return 1;
+                    }
+                    if (delta == 0 && next_rip == cur_rip)
+                        || fast_steps >= LAPIC_POLL_STRIDE
+                        || hop + 1 >= 128
+                    {
+                        break;
+                    }
+                    let Some((next_ptr, next_pin)) = vcpu
+                        .jit_cache
+                        .get(&(next_rip, mode_tag))
+                        .and_then(|entry| entry.as_ref())
+                        .filter(|r| {
+                            r.scalar_call_chainable
+                                && r.native_block_pcs.binary_search(&return_pc).is_err()
+                        })
+                        .map(|r| {
+                            (
+                                std::sync::Arc::as_ptr(r),
+                                (!r.fast_chainable).then(|| std::sync::Arc::clone(r)),
+                            )
+                        })
+                    else {
+                        break;
+                    };
+                    // SAFETY: Either `next_pin` holds the `Arc` or `jit_cache` is unmodified.
+                    let next_ref = unsafe { &*next_ptr };
+                    if !vcpu.jit_source_pages_accessible(next_ref) {
+                        drop(next_pin);
+                        break;
+                    }
+                    cur_ptr = next_ptr;
+                    cur_pin = next_pin;
+                    cur_rip = next_rip;
+                }
+                vcpu.jit_call_depth -= 1;
+                fast_already_pushed = true;
+                fast_resume_rip = gr.exit_pc;
+            }
+        }
+    }
 
     // Sync marshalled native state -> vcpu interpreter state. The JIT works
     // with materialized flags, so clear any pending lazy operation.
@@ -47,22 +226,24 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     vcpu.regs.r13 = gr.gpr[13];
     vcpu.regs.r14 = gr.gpr[14];
     vcpu.regs.r15 = gr.gpr[15];
-    vcpu.regs.r16 = gr.gpr[16];
-    vcpu.regs.r17 = gr.gpr[17];
-    vcpu.regs.r18 = gr.gpr[18];
-    vcpu.regs.r19 = gr.gpr[19];
-    vcpu.regs.r20 = gr.gpr[20];
-    vcpu.regs.r21 = gr.gpr[21];
-    vcpu.regs.r22 = gr.gpr[22];
-    vcpu.regs.r23 = gr.gpr[23];
-    vcpu.regs.r24 = gr.gpr[24];
-    vcpu.regs.r25 = gr.gpr[25];
-    vcpu.regs.r26 = gr.gpr[26];
-    vcpu.regs.r27 = gr.gpr[27];
-    vcpu.regs.r28 = gr.gpr[28];
-    vcpu.regs.r29 = gr.gpr[29];
-    vcpu.regs.r30 = gr.gpr[30];
-    vcpu.regs.r31 = gr.gpr[31];
+    if gr.apx_enabled != 0 {
+        vcpu.regs.r16 = gr.gpr[16];
+        vcpu.regs.r17 = gr.gpr[17];
+        vcpu.regs.r18 = gr.gpr[18];
+        vcpu.regs.r19 = gr.gpr[19];
+        vcpu.regs.r20 = gr.gpr[20];
+        vcpu.regs.r21 = gr.gpr[21];
+        vcpu.regs.r22 = gr.gpr[22];
+        vcpu.regs.r23 = gr.gpr[23];
+        vcpu.regs.r24 = gr.gpr[24];
+        vcpu.regs.r25 = gr.gpr[25];
+        vcpu.regs.r26 = gr.gpr[26];
+        vcpu.regs.r27 = gr.gpr[27];
+        vcpu.regs.r28 = gr.gpr[28];
+        vcpu.regs.r29 = gr.gpr[29];
+        vcpu.regs.r30 = gr.gpr[30];
+        vcpu.regs.r31 = gr.gpr[31];
+    }
     let interrupt_control = crate::isa::x86_64::execute::system::X86_INTERRUPT_CONTROL_RFLAGS_MASK;
     vcpu.regs.rflags = (gr.rflags & !(flags::bits::AC | interrupt_control))
         | (gr.interrupt_flags & interrupt_control)
@@ -150,7 +331,9 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     }
     let prev_step_undo = vcpu.jit_step_undo_log;
     vcpu.jit_step_undo_log = vcpu.jit_mem_log.is_some();
-    let (pushed, effective_target) = if vcpu.sregs.cs.l {
+    let (pushed, effective_target) = if fast_already_pushed {
+        (true, fast_resume_rip)
+    } else if vcpu.sregs.cs.l {
         (vcpu.push64(return_pc).is_ok(), target_pc)
     } else {
         (
@@ -159,7 +342,7 @@ pub(super) unsafe extern "C" fn rax_jit_call(
         )
     };
     let mut ok = if pushed {
-        if gr.retirement_active != 0 {
+        if !fast_already_pushed && gr.retirement_active != 0 {
             vcpu.insn_count = vcpu.insn_count.wrapping_add(1);
         }
         vcpu.regs.rip = effective_target;
@@ -170,20 +353,23 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     };
 
     if ok != 0 {
-        const MAX_JIT_CALL_DEPTH: u8 = 16;
         // Run the callee to completion. Hot callees execute cached native
         // regions up to `MAX_JIT_CALL_DEPTH` while preserving outer SMC checks
         // and caller `return_pc` stop precision.
-        let start_time = crate::host::time::Instant::now();
+        let mut start_time: Option<crate::host::time::Instant> = None;
         let mut steps: u64 = 0;
         let mut next_poll: u64 = LAPIC_POLL_STRIDE;
+        let mut sample_cache_miss = true;
         loop {
             // The CALL push or previous callee instruction may have written a
             // source page of the active native region. Drain before recognizing
             // return_pc so CALL $+5 and a final store cannot bypass the stale-
             // region escape. Unrelated code-page writes leave this region live.
             vcpu.drain_smc();
-            if vcpu.jit_active_region_stale || vcpu.user_trap_pending().is_some() {
+            if vcpu.jit_active_region_stale
+                || vcpu.jit_callout_exit.is_some()
+                || vcpu.user_trap_pending().is_some()
+            {
                 ok = 0;
                 break;
             }
@@ -196,7 +382,8 @@ pub(super) unsafe extern "C" fn rax_jit_call(
             }
             if steps >= next_poll {
                 next_poll = steps.saturating_add(LAPIC_POLL_STRIDE);
-                if vcpu.poll_periodic_housekeeping(&start_time) {
+                let t0 = *start_time.get_or_insert_with(crate::host::time::Instant::now);
+                if vcpu.poll_periodic_housekeeping(&t0) {
                     vcpu.jit_callout_exit = Some(VcpuExit::Hlt);
                     ok = 0;
                     break;
@@ -209,7 +396,6 @@ pub(super) unsafe extern "C" fn rax_jit_call(
                 && !vcpu.interrupt_inhibit
                 && !vcpu.jit_disabled_for_debugger()
                 && vcpu.jit_mem_log.is_none()
-                && !vcpu.jit_cache.is_empty()
             {
                 let rip = vcpu.regs.rip;
                 let direct_vsib_restart = vcpu.jit_vsib_resume_pc.take() == Some(rip);
@@ -234,13 +420,20 @@ pub(super) unsafe extern "C" fn rax_jit_call(
                                 break;
                             }
                             if delta > 0 {
+                                sample_cache_miss = true;
                                 continue;
                             }
                             // Immediate entry deopt: fall through to one interpreter step.
                         }
+                    } else if sample_cache_miss {
+                        // Hot leaf/straight-line callees and native-exit targets
+                        // have no internal backedge; sample them so they promote
+                        // to native JIT instead of interpreting forever.
+                        vcpu.jit_sample_native_exit_target();
                     }
                 }
             }
+            sample_cache_miss = false;
             steps = steps.saturating_add(1);
             let rip_before = vcpu.regs.rip;
             match vcpu.step() {
@@ -350,22 +543,24 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     gr.gpr[13] = vcpu.regs.r13;
     gr.gpr[14] = vcpu.regs.r14;
     gr.gpr[15] = vcpu.regs.r15;
-    gr.gpr[16] = vcpu.regs.r16;
-    gr.gpr[17] = vcpu.regs.r17;
-    gr.gpr[18] = vcpu.regs.r18;
-    gr.gpr[19] = vcpu.regs.r19;
-    gr.gpr[20] = vcpu.regs.r20;
-    gr.gpr[21] = vcpu.regs.r21;
-    gr.gpr[22] = vcpu.regs.r22;
-    gr.gpr[23] = vcpu.regs.r23;
-    gr.gpr[24] = vcpu.regs.r24;
-    gr.gpr[25] = vcpu.regs.r25;
-    gr.gpr[26] = vcpu.regs.r26;
-    gr.gpr[27] = vcpu.regs.r27;
-    gr.gpr[28] = vcpu.regs.r28;
-    gr.gpr[29] = vcpu.regs.r29;
-    gr.gpr[30] = vcpu.regs.r30;
-    gr.gpr[31] = vcpu.regs.r31;
+    if gr.apx_enabled != 0 {
+        gr.gpr[16] = vcpu.regs.r16;
+        gr.gpr[17] = vcpu.regs.r17;
+        gr.gpr[18] = vcpu.regs.r18;
+        gr.gpr[19] = vcpu.regs.r19;
+        gr.gpr[20] = vcpu.regs.r20;
+        gr.gpr[21] = vcpu.regs.r21;
+        gr.gpr[22] = vcpu.regs.r22;
+        gr.gpr[23] = vcpu.regs.r23;
+        gr.gpr[24] = vcpu.regs.r24;
+        gr.gpr[25] = vcpu.regs.r25;
+        gr.gpr[26] = vcpu.regs.r26;
+        gr.gpr[27] = vcpu.regs.r27;
+        gr.gpr[28] = vcpu.regs.r28;
+        gr.gpr[29] = vcpu.regs.r29;
+        gr.gpr[30] = vcpu.regs.r30;
+        gr.gpr[31] = vcpu.regs.r31;
+    }
     gr.rflags = vcpu.regs.rflags & !flags::bits::AC;
     gr.ac_flag = u64::from(vcpu.regs.rflags & flags::bits::AC != 0);
     gr.interrupt_flags = vcpu.regs.rflags & interrupt_control;
@@ -419,6 +614,8 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     gr.cpuid_xop = u64::from(vcpu.xop_enabled());
     if ok == 0 {
         gr.exit_pc = vcpu.regs.rip;
+    } else {
+        vcpu.refresh_jit_fast_tlb_ptrs(gr, allow_fast_tlb);
     }
     if gr.retirement_active != 0 {
         gr.retired_count = vcpu.insn_count;

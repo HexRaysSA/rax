@@ -396,41 +396,78 @@ pub enum AccessType {
 /// TLB entry - caches virtual to physical page translations.
 #[derive(Clone, Copy)]
 struct TlbEntry {
-    /// Virtual page number (vaddr >> 12), with CR3 mixed in for context tagging
-    tag: u64,
+    /// Exact virtual page number (`vaddr >> 12`); flushed via `generation`.
+    vpn: u64,
     /// Physical page base address (already shifted)
     phys_base: u64,
+    /// Valid iff `generation == Mmu::tlb_generation` (`0` is always invalid).
+    generation: u64,
     /// Page size shift: 12 for 4 KiB, 21 for 2 MiB, 22 for 4 MiB, 30 for 1 GiB
     page_shift: u8,
     /// Effective permissions accumulated across the translation hierarchy.
     writable: bool,
     user: bool,
     no_execute: bool,
+    /// Leaf PTE already has the hardware DIRTY bit set, so subsequent writes
+    /// can hit the TLB directly without repeating the page-table walk.
+    dirty: bool,
     /// Protection key from the leaf paging entry (bits 62:59).
     protection_key: u8,
-    /// Valid bit
-    valid: bool,
 }
 
 impl Default for TlbEntry {
     #[inline(always)]
     fn default() -> Self {
         TlbEntry {
-            tag: 0,
+            vpn: 0,
             phys_base: 0,
+            generation: 0,
             page_shift: 12,
-            valid: false,
             writable: false,
             user: false,
             no_execute: false,
+            dirty: false,
             protection_key: 0,
         }
     }
 }
 
-/// TLB size - must be power of 2 for fast indexing
-const TLB_SIZE: usize = 256;
+/// TLB size - must be power of 2 for fast indexing (4096 entries = 128 KiB).
+const TLB_SIZE: usize = 4096;
 const TLB_MASK: usize = TLB_SIZE - 1;
+
+/// Direct-mapped inline JIT data TLB entry (`16` bytes, 16-byte aligned).
+///
+/// The emitted native x86-64 fast path indexes `jit_read_tlb` / `jit_write_tlb`
+/// by `(vaddr >> 12) & (JIT_FAST_TLB_SIZE - 1)`, checks `entry.tag == (vaddr & !0xFFF)`,
+/// and accesses `*(vaddr.wrapping_add(entry.addend))` directly without spilling
+/// guest GPRs or calling into Rust.
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+pub(super) const JIT_FAST_TLB_SIZE: usize = 1024;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+pub(super) const JIT_FAST_TLB_MASK: usize = JIT_FAST_TLB_SIZE - 1;
+/// Impossible 4 KiB-aligned page base (bit 0 set), used as invalid tag sentinel.
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+pub(super) const JIT_FAST_TLB_INVALID: u64 = 1;
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub(super) struct JitFastTlbEntry {
+    pub(super) tag: u64,
+    pub(super) addend: u64,
+}
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+impl Default for JitFastTlbEntry {
+    #[inline(always)]
+    fn default() -> Self {
+        Self {
+            tag: JIT_FAST_TLB_INVALID,
+            addend: 0,
+        }
+    }
+}
 
 /// Code page bitmap size - tracks which pages have been executed from.
 /// Each bit represents a 4KB page. 64KB of bitmap = 512MB of tracked memory.
@@ -441,8 +478,27 @@ const CODE_PAGE_BITMAP_MASK: usize = CODE_PAGE_BITMAP_SIZE * 8 - 1;
 /// Memory Management Unit for address translation with TLB.
 pub struct Mmu {
     memory: Arc<GuestMemoryMmap>,
-    /// Direct-mapped TLB for 4KB pages
-    tlb: [TlbEntry; TLB_SIZE],
+    /// Direct-mapped TLB for 4KB pages (heap-allocated to keep `Mmu` compact).
+    tlb: Box<[TlbEntry; TLB_SIZE]>,
+    /// Monotonic TLB generation (`>= 1`) enabling O(1) `flush_tlb()`.
+    tlb_generation: u64,
+    /// Monotonic code-page bitmap epoch (`>= 1`), incremented on `clear_code_pages()`.
+    code_page_epoch: u64,
+    /// Inline JIT read fast-TLB (`[JitFastTlbEntry; 1024]`, plain non-MMIO RAM only).
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_read_tlb: Box<[JitFastTlbEntry; JIT_FAST_TLB_SIZE]>,
+    /// Inline JIT write fast-TLB (`[JitFastTlbEntry; 1024]`, dirty non-code plain RAM only).
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_write_tlb: Box<[JitFastTlbEntry; JIT_FAST_TLB_SIZE]>,
+    /// Paging context `(cr3, packed_prot_bits)` currently valid for `jit_{read,write}_tlb`.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_fast_tlb_cr3: u64,
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_fast_tlb_ctx: u64,
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_fast_tlb_read_populated: bool,
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_fast_tlb_write_populated: bool,
     /// Cached CR3 for detecting context switches
     cached_cr3: u64,
     /// Paging mode/page-size selectors are part of the cached translation context.
@@ -533,7 +589,30 @@ impl Mmu {
         };
         Mmu {
             memory,
-            tlb: [TlbEntry::default(); TLB_SIZE],
+            tlb: vec![TlbEntry::default(); TLB_SIZE]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!("Vec length matches TLB_SIZE")),
+            tlb_generation: 1,
+            code_page_epoch: 1,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_read_tlb: vec![JitFastTlbEntry::default(); JIT_FAST_TLB_SIZE]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!("Vec length matches JIT_FAST_TLB_SIZE")),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_write_tlb: vec![JitFastTlbEntry::default(); JIT_FAST_TLB_SIZE]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!("Vec length matches JIT_FAST_TLB_SIZE")),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_fast_tlb_cr3: u64::MAX,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_fast_tlb_ctx: u64::MAX,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_fast_tlb_read_populated: false,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_fast_tlb_write_populated: false,
             cached_cr3: 0,
             cached_paging_mode: u64::MAX,
             protection: Default::default(),
@@ -576,7 +655,10 @@ impl Mmu {
     #[inline]
     pub fn set_mem_recording(&mut self, on: bool) {
         self.mem_rec_on = on;
-        if !on {
+        if on {
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            self.flush_jit_fast_tlb();
+        } else {
             self.mem_rec.clear();
             self.mem_rec.shrink_to_fit();
         }
@@ -665,6 +747,8 @@ impl Mmu {
         if ap_base < self.ram_fast_len {
             self.ram_fast_len = ap_base;
         }
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        self.flush_jit_fast_tlb();
     }
 
     /// True when `paddr` falls in the PCI MMIO aperture. Trivially false (one
@@ -727,7 +811,14 @@ impl Mmu {
     #[inline(always)]
     pub fn mark_code_page(&mut self, vaddr: u64) {
         let (byte_idx, bit_mask) = Self::code_page_index(vaddr);
-        self.code_page_bitmap[byte_idx] |= bit_mask;
+        if (self.code_page_bitmap[byte_idx] & bit_mask) == 0 {
+            self.code_page_bitmap[byte_idx] |= bit_mask;
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            if self.jit_fast_tlb_write_populated {
+                let idx = ((vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
+                self.jit_write_tlb[idx].tag = JIT_FAST_TLB_INVALID;
+            }
+        }
     }
 
     /// Check if a page has been marked as code.
@@ -768,6 +859,54 @@ impl Mmu {
     #[inline]
     pub fn clear_code_pages(&mut self) {
         self.code_page_bitmap.fill(0);
+        self.code_page_epoch = self.code_page_epoch.wrapping_add(1);
+        if self.code_page_epoch == 0 {
+            self.code_page_epoch = 1;
+        }
+    }
+
+    /// Current monotonic code-page bitmap epoch (`>= 1`).
+    #[inline(always)]
+    pub(super) fn code_page_epoch(&self) -> u64 {
+        self.code_page_epoch
+    }
+
+    /// O(1) execute-permission cache key `(tlb_generation, cr3, exec_ctx)` for
+    /// cached JIT region source-page verification. Returns `None` when dynamic
+    /// translation hooks (`flat`, `user_tables`, or memory recording) require
+    /// per-entry checks.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn jit_exec_validation_key(
+        &self,
+        sregs: &SystemRegisters,
+    ) -> Option<(u64, u64, u64)> {
+        if self.flat.is_some() || self.mem_rec_on || self.user_tables.is_some() {
+            return None;
+        }
+        let cpl = u64::from(sregs.cs.selector & 3);
+        let wp = (sregs.cr0 >> 16) & 1;
+        let pg = (sregs.cr0 >> 31) & 1;
+        let pe = sregs.cr0 & 1;
+        let pae = (sregs.cr4 >> 5) & 1;
+        let pse = (sregs.cr4 >> 4) & 1;
+        let smep = (sregs.cr4 >> 20) & 1;
+        let smap = (sregs.cr4 >> 21) & 1;
+        let lma = (sregs.efer >> 10) & 1;
+        let lme = (sregs.efer >> 8) & 1;
+        let nxe = (sregs.efer >> 11) & 1;
+        let ctx = cpl
+            | (wp << 2)
+            | (pg << 3)
+            | (pe << 4)
+            | (pae << 5)
+            | (pse << 6)
+            | (smep << 7)
+            | (smap << 8)
+            | (lma << 11)
+            | (lme << 12)
+            | (nxe << 13);
+        Some((self.tlb_generation, sregs.cr3, ctx))
     }
 
     /// Check if paging is enabled.
@@ -798,26 +937,177 @@ impl Mmu {
     /// Compute TLB index from virtual address (uses bits that vary most)
     #[inline(always)]
     fn tlb_index(vaddr: u64) -> usize {
-        // Use bits 12-19 (page number bits) for index
         ((vaddr >> 12) as usize) & TLB_MASK
     }
 
-    /// Compute TLB tag from virtual address and CR3
+    /// Flush entire TLB in O(1) by advancing the generation counter.
     #[inline(always)]
-    fn tlb_tag(vaddr: u64, cr3: u64) -> u64 {
-        // Tag includes page number and CR3 to handle context switches
-        // For 4KB pages: tag = VPN (bits 12-47) | (CR3 bits 12-35 shifted)
-        let vpn = vaddr >> 12;
-        let cr3_tag = (cr3 >> 12) & 0xFFFFFF; // 24 bits of CR3
-        vpn ^ (cr3_tag << 36) // Mix CR3 into upper bits
+    pub fn flush_tlb(&mut self) {
+        self.tlb_generation = self.tlb_generation.wrapping_add(1);
+        if self.tlb_generation == 0 {
+            self.tlb.fill(TlbEntry::default());
+            self.tlb_generation = 1;
+        }
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        self.flush_jit_fast_tlb();
     }
 
-    /// Flush entire TLB (called on CR3 change)
-    #[inline]
-    pub fn flush_tlb(&mut self) {
-        for entry in &mut self.tlb {
-            entry.valid = false;
+    /// Clear populated inline JIT read/write fast-TLB tables.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn flush_jit_fast_tlb(&mut self) {
+        if self.jit_fast_tlb_read_populated {
+            self.jit_read_tlb.fill(JitFastTlbEntry::default());
+            self.jit_fast_tlb_read_populated = false;
         }
+        if self.jit_fast_tlb_write_populated {
+            self.jit_write_tlb.fill(JitFastTlbEntry::default());
+            self.jit_fast_tlb_write_populated = false;
+        }
+    }
+
+    /// Exact bijective paging/protection context key for the inline JIT fast-TLB.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    fn compute_jit_fast_tlb_context(
+        sregs: &SystemRegisters,
+        rflags: u64,
+        pkru: u32,
+        has_flat: bool,
+    ) -> (u64, u64) {
+        let cpl = u64::from(sregs.cs.selector & 3);
+        let wp = (sregs.cr0 >> 16) & 1;
+        let pg = (sregs.cr0 >> 31) & 1;
+        let pe = sregs.cr0 & 1;
+        let pae = (sregs.cr4 >> 5) & 1;
+        let pse = (sregs.cr4 >> 4) & 1;
+        let smep = (sregs.cr4 >> 20) & 1;
+        let smap = (sregs.cr4 >> 21) & 1;
+        let pke = (sregs.cr4 >> 22) & 1;
+        let ac = if smap != 0 { (rflags >> 18) & 1 } else { 0 };
+        let pkru_eff = if pke != 0 { u64::from(pkru) } else { 0 };
+        let lma = (sregs.efer >> 10) & 1;
+        let lme = (sregs.efer >> 8) & 1;
+        let nxe = (sregs.efer >> 11) & 1;
+        let ctx = cpl
+            | (wp << 2)
+            | (pg << 3)
+            | (pe << 4)
+            | (pae << 5)
+            | (pse << 6)
+            | (smep << 7)
+            | (smap << 8)
+            | (pke << 9)
+            | (ac << 10)
+            | (lma << 11)
+            | (lme << 12)
+            | (nxe << 13)
+            | (u64::from(has_flat) << 14)
+            | (pkru_eff << 32);
+        (sregs.cr3, ctx)
+    }
+
+    /// Ensure `jit_{read,write}_tlb` match the current paging/privilege/AC/PKRU
+    /// context, flushing them if any control bit changed.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn sync_jit_fast_tlb_context(
+        &mut self,
+        sregs: &SystemRegisters,
+        rflags: u64,
+        pkru: u32,
+    ) {
+        let (cr3, ctx) =
+            Self::compute_jit_fast_tlb_context(sregs, rflags, pkru, self.flat.is_some());
+        if cr3 != self.jit_fast_tlb_cr3 || ctx != self.jit_fast_tlb_ctx {
+            self.flush_jit_fast_tlb();
+            self.jit_fast_tlb_cr3 = cr3;
+            self.jit_fast_tlb_ctx = ctx;
+        }
+    }
+
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn jit_read_tlb_ptr(&self) -> u64 {
+        self.jit_read_tlb.as_ptr() as u64
+    }
+
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn jit_write_tlb_ptr(&self) -> u64 {
+        self.jit_write_tlb.as_ptr() as u64
+    }
+
+    /// Populate one 4 KiB plain-RAM page into `jit_read_tlb` after a verified
+    /// translation. Requires the entire 4 KiB physical page to reside in
+    /// contiguous non-MMIO RAM (`ram_ptr::<4096>`).
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn populate_jit_read_tlb(&mut self, vaddr: u64, paddr: u64) {
+        if self.flat.is_some() || self.mem_rec_on || self.user_tables.is_some() {
+            return;
+        }
+        let page_vaddr = vaddr & !0xFFF;
+        let page_paddr = paddr & !0xFFF;
+        if let Some(host_page) = self.ram_ptr::<4096>(page_paddr) {
+            let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
+            self.jit_read_tlb[idx] = JitFastTlbEntry {
+                tag: page_vaddr,
+                addend: (host_page as u64).wrapping_sub(page_vaddr),
+            };
+            self.jit_fast_tlb_read_populated = true;
+        }
+    }
+
+    /// Populate one 4 KiB plain-RAM, non-code, dirty page into `jit_write_tlb`
+    /// after a verified store translation.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn populate_jit_write_tlb(&mut self, vaddr: u64, paddr: u64) {
+        if self.flat.is_some()
+            || self.mem_rec_on
+            || self.user_tables.is_some()
+            || self.is_code_page(vaddr)
+        {
+            return;
+        }
+        let page_vaddr = vaddr & !0xFFF;
+        let page_paddr = paddr & !0xFFF;
+        if let Some(host_page) = self.ram_write_ptr::<4096>(page_paddr) {
+            let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
+            self.jit_write_tlb[idx] = JitFastTlbEntry {
+                tag: page_vaddr,
+                addend: (host_page as u64).wrapping_sub(page_vaddr),
+            };
+            self.jit_fast_tlb_write_populated = true;
+        }
+    }
+
+    /// Fast-path 8-byte plain-RAM store via the armed `jit_write_tlb` (used by
+    /// `rax_jit_call` to push `return_pc` without a full MMU translation).
+    /// Returns `true` iff `[vaddr, vaddr + 7]` fits inside a single cached
+    /// writable non-code RAM page and the store succeeded.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn jit_fast_tlb_write_u64(&self, vaddr: u64, val: u64) -> bool {
+        if (vaddr & 0xFFF) > 0xFF8 {
+            return false;
+        }
+        let page_vaddr = vaddr & !0xFFF;
+        let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
+        let entry = self.jit_write_tlb[idx];
+        if entry.tag != page_vaddr {
+            return false;
+        }
+        let host_ptr = vaddr.wrapping_add(entry.addend) as *mut u8;
+        // SAFETY: `populate_jit_write_tlb` only inserts `entry` when the entire
+        // 4 KiB page resides in contiguous writable non-MMIO guest RAM
+        // (`ram_write_ptr::<4096>`), and `(vaddr & 0xFFF) <= 0xFF8` guarantees
+        // all 8 bytes lie within that page.
+        unsafe {
+            std::ptr::write_unaligned(host_ptr as *mut u64, val.to_le());
+        }
+        true
     }
 
     /// Invalidate TLB entry for a virtual address.
@@ -826,9 +1116,7 @@ impl Mmu {
         // Intel permits INVLPG to invalidate additional translations, up to
         // the entire TLB. RAX's direct-mapped cache can contain several entries
         // for distinct 4 KiB subpages of one cached 2 MiB or 1 GiB mapping, so
-        // a full flush is the conservative implementation that also satisfies
-        // the architectural requirement to invalidate every entry for a large
-        // page.
+        // an O(1) generation bump is both exact and essentially free.
         self.flush_tlb();
     }
 
@@ -896,25 +1184,22 @@ impl Mmu {
         }
 
         // Recheck current privilege and control state even on a TLB hit.
-        // Writes walk again so the leaf dirty bit can be updated.
-        if !matches!(access, AccessType::Write) {
-            let index = Self::tlb_index(vaddr);
-            let tag = Self::tlb_tag(vaddr, sregs.cr3);
-
-            let entry = &self.tlb[index];
-            if entry.valid && entry.tag == tag {
-                self.check_paging_access(vaddr, access, sregs, entry)?;
-                let offset_mask = (1u64 << entry.page_shift) - 1;
-                let paddr = entry.phys_base | (vaddr & offset_mask);
-                return Ok(paddr);
-            }
+        // Writes hit directly once the leaf dirty bit has already been set;
+        // a clean leaf walks once to set DIRTY and promote the TLB entry.
+        let vpn = vaddr >> 12;
+        let index = (vpn as usize) & TLB_MASK;
+        let entry = &self.tlb[index];
+        if entry.generation == self.tlb_generation
+            && entry.vpn == vpn
+            && (!matches!(access, AccessType::Write) || entry.dirty)
+        {
+            self.check_paging_access(vaddr, access, sregs, entry)?;
+            let offset_mask = (1u64 << entry.page_shift) - 1;
+            return Ok(entry.phys_base | (vaddr & offset_mask));
         }
 
-        // TLB miss or write - do full page table walk with permission check
-        let index = Self::tlb_index(vaddr);
-        let tag = Self::tlb_tag(vaddr, sregs.cr3);
-
-        self.translate_slow(vaddr, access, sregs, index, tag)
+        // TLB miss or first write to a clean page - full page table walk.
+        self.translate_slow(vaddr, access, sregs, index, vpn)
     }
 
     /// Preflight every translated chunk of a write without modifying guest
@@ -1037,6 +1322,116 @@ impl Mmu {
         sregs: &SystemRegisters,
     ) -> bool {
         self.range_is_plain_ram(vaddr, len, AccessType::Read, sregs)
+    }
+
+    /// Fused single-translation plain-RAM scalar read for `rax_jit_mem_load`.
+    ///
+    /// Returns `Some(val)` on a single-page non-MMIO plain-RAM hit with no
+    /// memory recording or user-table interception active; returns `None` to
+    /// fall back to the general crossing/recording/user-table slow path.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn read_plain_ram_scalar_fast(
+        &mut self,
+        vaddr: u64,
+        size: u32,
+        sregs: &SystemRegisters,
+        populate_fast_tlb: bool,
+    ) -> Option<u64> {
+        if self.mem_rec_on || self.user_tables.is_some() {
+            return None;
+        }
+        if (vaddr & 0xFFF) + u64::from(size) > 0x1000 {
+            return None;
+        }
+        let paddr = self.translate(vaddr, AccessType::Read, sregs).ok()?;
+        let val = match size {
+            1 => {
+                let ptr = self.ram_ptr::<1>(paddr)?;
+                // SAFETY: `ram_ptr::<1>` guarantees `[paddr, paddr + 1)` lies
+                // in the contiguous non-MMIO host RAM mapping.
+                unsafe { *(ptr as *const u8) as u64 }
+            }
+            2 => {
+                let ptr = self.ram_ptr::<2>(paddr)?;
+                // SAFETY: `ram_ptr::<2>` guarantees `[paddr, paddr + 2)` lies
+                // in the contiguous non-MMIO host RAM mapping.
+                u16::from_le(unsafe { (ptr as *const u16).read_unaligned() }) as u64
+            }
+            4 => {
+                let ptr = self.ram_ptr::<4>(paddr)?;
+                // SAFETY: `ram_ptr::<4>` guarantees `[paddr, paddr + 4)` lies
+                // in the contiguous non-MMIO host RAM mapping.
+                u32::from_le(unsafe { (ptr as *const u32).read_unaligned() }) as u64
+            }
+            8 => {
+                let ptr = self.ram_ptr::<8>(paddr)?;
+                // SAFETY: `ram_ptr::<8>` guarantees `[paddr, paddr + 8)` lies
+                // in the contiguous non-MMIO host RAM mapping.
+                u64::from_le(unsafe { (ptr as *const u64).read_unaligned() })
+            }
+            _ => return None,
+        };
+        if populate_fast_tlb && sregs.cs.l {
+            self.populate_jit_read_tlb(vaddr, paddr);
+        }
+        Some(val)
+    }
+
+    /// Fused single-translation plain-RAM scalar store for `rax_jit_mem_store`.
+    ///
+    /// Populates `jit_write_tlb` on a single-page non-code plain-RAM hit in
+    /// 64-bit mode when `populate_fast_tlb` is true. Returns `Some(())` on
+    /// success, `None` to fall back to the general store path (crossing, MMIO,
+    /// code page, write-watch, etc.).
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn write_plain_ram_scalar_fast(
+        &mut self,
+        vaddr: u64,
+        value: u64,
+        size: u32,
+        sregs: &SystemRegisters,
+        populate_fast_tlb: bool,
+    ) -> Option<()> {
+        if self.mem_rec_on || self.user_tables.is_some() {
+            return None;
+        }
+        if (vaddr & 0xFFF) + u64::from(size) > 0x1000 {
+            return None;
+        }
+        let paddr = self.translate(vaddr, AccessType::Write, sregs).ok()?;
+        match size {
+            1 => {
+                let ptr = self.ram_write_ptr::<1>(paddr)?;
+                // SAFETY: `ram_write_ptr::<1>` guarantees plain non-MMIO RAM
+                // with no active write watches.
+                unsafe { *(ptr as *mut u8) = value as u8 };
+            }
+            2 => {
+                let ptr = self.ram_write_ptr::<2>(paddr)?;
+                // SAFETY: `ram_write_ptr::<2>` guarantees plain non-MMIO RAM
+                // with no active write watches.
+                unsafe { (ptr as *mut u16).write_unaligned((value as u16).to_le()) };
+            }
+            4 => {
+                let ptr = self.ram_write_ptr::<4>(paddr)?;
+                // SAFETY: `ram_write_ptr::<4>` guarantees plain non-MMIO RAM
+                // with no active write watches.
+                unsafe { (ptr as *mut u32).write_unaligned((value as u32).to_le()) };
+            }
+            8 => {
+                let ptr = self.ram_write_ptr::<8>(paddr)?;
+                // SAFETY: `ram_write_ptr::<8>` guarantees plain non-MMIO RAM
+                // with no active write watches.
+                unsafe { (ptr as *mut u64).write_unaligned(value.to_le()) };
+            }
+            _ => return None,
+        }
+        if populate_fast_tlb && sregs.cs.l {
+            self.populate_jit_write_tlb(vaddr, paddr);
+        }
+        Some(())
     }
 
     /// Supervisor-read wrapper for speculative implicit-system accesses such

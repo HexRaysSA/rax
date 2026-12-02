@@ -3,11 +3,12 @@
 //! This module implements a simple linear-scan register allocator for
 //! mapping SMIR virtual registers to physical machine registers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::smir::ir::ops::OpKind;
 use crate::smir::ir::types::{Address, ArchReg, BlockId, LocalId, OpId, VReg, VirtualId, X86Reg};
 use crate::smir::ir::{CallTarget, LocalSlot, SmirBlock, SmirFunction, Terminator};
+use crate::smir::{FastHashMap, FastHashSet};
 
 use super::LowerError;
 
@@ -355,7 +356,17 @@ fn collect_terminator_vregs(term: &Terminator, out: &mut Vec<VReg>) {
 /// Compute live ranges for all virtual registers in a block, including
 /// phi definitions (at index 0) and terminator uses (at index `block.ops.len()`).
 pub fn compute_live_ranges(block: &SmirBlock) -> HashMap<VirtualId, LiveRange> {
-    let mut ranges: HashMap<VirtualId, LiveRange> = HashMap::new();
+    compute_live_ranges_into::<std::collections::hash_map::RandomState>(block)
+}
+
+fn compute_live_ranges_fast(block: &SmirBlock) -> FastHashMap<VirtualId, LiveRange> {
+    compute_live_ranges_into::<crate::smir::FastBuildHasher>(block)
+}
+
+fn compute_live_ranges_into<S: std::hash::BuildHasher + Default>(
+    block: &SmirBlock,
+) -> HashMap<VirtualId, LiveRange, S> {
+    let mut ranges: HashMap<VirtualId, LiveRange, S> = HashMap::default();
 
     for phi in &block.phis {
         if let VReg::Virtual(id) = phi.dst {
@@ -438,18 +449,18 @@ pub fn compute_live_ranges(block: &SmirBlock) -> HashMap<VirtualId, LiveRange> {
 /// Register allocator state
 pub struct RegAlloc {
     /// Mapping from virtual register to location
-    vreg_locations: HashMap<VirtualId, RegLocation>,
+    vreg_locations: FastHashMap<VirtualId, RegLocation>,
 
     /// Mapping from arch register to location
-    arch_locations: HashMap<ArchReg, RegLocation>,
+    arch_locations: FastHashMap<ArchReg, RegLocation>,
 
     /// Architectural x86 GPRs referenced anywhere in the current function.
     /// Virtual registers and scratch temporaries never alias these registers.
-    pinned_arch: HashSet<PhysReg>,
+    pinned_arch: FastHashSet<PhysReg>,
 
     /// Virtual registers live across basic-block boundaries (or participating
     /// in phi nodes). Their locations remain fixed for the entire function.
-    cross_block_virtuals: HashSet<VirtualId>,
+    cross_block_virtuals: FastHashSet<VirtualId>,
 
     /// Lazy 8-byte stack slot used to break cycles in parallel phi copies.
     phi_scratch_slot: Option<i32>,
@@ -461,7 +472,7 @@ pub struct RegAlloc {
     free_regs: Vec<PhysReg>,
 
     /// Which physical registers are currently in use
-    used_regs: HashSet<PhysReg>,
+    used_regs: FastHashSet<PhysReg>,
 
     /// Callee-saved registers that we've used (need to save/restore)
     callee_saved_used: Vec<PhysReg>,
@@ -473,10 +484,10 @@ pub struct RegAlloc {
     spill_slots: Vec<i32>,
 
     /// Aligned RBP-relative stack offsets reserved for `SmirFunction.locals`.
-    local_slots: HashMap<LocalId, i32>,
+    local_slots: FastHashMap<LocalId, i32>,
 
     /// Live ranges (computed once per block)
-    live_ranges: HashMap<VirtualId, LiveRange>,
+    live_ranges: FastHashMap<VirtualId, LiveRange>,
 
     /// Current instruction index (for liveness checking)
     current_idx: usize,
@@ -488,19 +499,19 @@ impl RegAlloc {
         let free_regs: Vec<PhysReg> = PhysReg::ALLOCATABLE.into_iter().collect();
 
         RegAlloc {
-            vreg_locations: HashMap::new(),
-            arch_locations: HashMap::new(),
-            pinned_arch: HashSet::new(),
-            cross_block_virtuals: HashSet::new(),
+            vreg_locations: FastHashMap::default(),
+            arch_locations: FastHashMap::default(),
+            pinned_arch: FastHashSet::default(),
+            cross_block_virtuals: FastHashSet::default(),
             phi_scratch_slot: None,
             vec_phi_scratch_slot: None,
             free_regs,
-            used_regs: HashSet::new(),
+            used_regs: FastHashSet::default(),
             callee_saved_used: Vec::new(),
             next_stack_slot: -8, // First slot at [RBP-8]
             spill_slots: Vec::new(),
-            local_slots: HashMap::new(),
-            live_ranges: HashMap::new(),
+            local_slots: FastHashMap::default(),
+            live_ranges: FastHashMap::default(),
             current_idx: 0,
         }
     }
@@ -563,17 +574,25 @@ impl RegAlloc {
         func: &SmirFunction,
         native_exits: &HashMap<BlockId, u64>,
     ) -> Result<(), LowerError> {
-        let mut virtual_blocks: HashMap<VirtualId, HashSet<BlockId>> = HashMap::new();
-        let mut phi_virtuals: HashSet<VirtualId> = HashSet::new();
-        let mut pinned = HashSet::new();
+        // `Some(first_block)` => seen in 1 block so far; `None` => seen in >=2 blocks.
+        let mut virtual_blocks: FastHashMap<VirtualId, Option<BlockId>> = FastHashMap::default();
+        let mut phi_virtuals: FastHashSet<VirtualId> = FastHashSet::default();
+        let mut pinned: FastHashSet<PhysReg> = FastHashSet::default();
 
         let record_vreg = |vreg: VReg,
                            block_id: BlockId,
-                           virtual_blocks: &mut HashMap<VirtualId, HashSet<BlockId>>,
-                           pinned: &mut HashSet<PhysReg>| {
+                           virtual_blocks: &mut FastHashMap<VirtualId, Option<BlockId>>,
+                           pinned: &mut FastHashSet<PhysReg>| {
             match vreg {
                 VReg::Virtual(id) => {
-                    virtual_blocks.entry(id).or_default().insert(block_id);
+                    virtual_blocks
+                        .entry(id)
+                        .and_modify(|slot| {
+                            if *slot != Some(block_id) {
+                                *slot = None;
+                            }
+                        })
+                        .or_insert(Some(block_id));
                 }
                 VReg::Arch(ArchReg::X86(x86_reg)) => {
                     if let Some(phys) = PhysReg::from_x86_reg(x86_reg) {
@@ -630,7 +649,7 @@ impl RegAlloc {
         let total_virtuals = virtual_blocks.len();
         let mut cross: Vec<VirtualId> = virtual_blocks
             .into_iter()
-            .filter(|(id, blocks)| blocks.len() > 1 || phi_virtuals.contains(id))
+            .filter(|(id, single_block)| single_block.is_none() || phi_virtuals.contains(id))
             .map(|(id, _)| id)
             .collect();
         cross.sort_by_key(|id| id.0);
@@ -694,13 +713,16 @@ impl RegAlloc {
 
     /// Prepare for a new block
     pub fn begin_block(&mut self, block: &SmirBlock) {
-        self.live_ranges = compute_live_ranges(block);
+        self.live_ranges = compute_live_ranges_fast(block);
         self.current_idx = 0;
     }
 
     /// Set current instruction index (for liveness tracking)
     pub fn set_current_idx(&mut self, idx: usize) {
         self.current_idx = idx;
+        if self.vreg_locations.is_empty() {
+            return;
+        }
 
         // Free registers for block-local values that are no longer live.
         let mut to_free = Vec::new();

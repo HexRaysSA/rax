@@ -10,6 +10,22 @@ impl X86_64Vcpu {
         &mut self,
         yield_backward_edges: bool,
     ) -> Result<Option<JitRegion>> {
+        #[cfg(target_arch = "x86_64")]
+        let allow_call = self.jit_call;
+        #[cfg(target_arch = "aarch64")]
+        let allow_call = false;
+        self.jit_compile_region_with_options(yield_backward_edges, allow_call)
+    }
+
+    /// Compile a region with explicit control over yielding backward edges and
+    /// `lift-through-calls` admission. Bounded execution loops pass
+    /// `allow_call = false` so they never compile unrunnable `max_slice_insns = None`
+    /// call-through regions.
+    pub(super) fn jit_compile_region_with_options(
+        &mut self,
+        yield_backward_edges: bool,
+        allow_call: bool,
+    ) -> Result<Option<JitRegion>> {
         use crate::smir::ir::memory::MemoryError;
         #[cfg(target_arch = "x86_64")]
         use crate::smir::ir::ops::OpKind;
@@ -107,7 +123,7 @@ impl X86_64Vcpu {
         // The callout helper supports both 64-bit (`push64`) and flat 32-bit
         // (`push32`) near-CALL contracts; 16-bit (`66h`) near CALLs do not emit
         // `Terminator::Call` and stay fault-precise.
-        let want_call = self.jit_call;
+        let want_call = allow_call && self.jit_call;
         #[cfg(target_arch = "aarch64")]
         let want_call = false;
         #[cfg(target_arch = "x86_64")]
@@ -726,6 +742,139 @@ impl X86_64Vcpu {
             let native_block_pcs = JitRegion::collect_native_block_pcs(&func, &exits);
             #[cfg(target_arch = "x86_64")]
             let has_budgeted_edges = !edge_exits.is_empty();
+            #[cfg(target_arch = "x86_64")]
+            let ops_use_cr8 = func
+                .blocks
+                .iter()
+                .filter(|b| !exits.contains_key(&b.id))
+                .any(|b| {
+                    b.ops.iter().any(|op| {
+                        matches!(
+                            op.kind,
+                            OpKind::X86ReadControl { .. } | OpKind::X86WriteControl { .. }
+                        )
+                    })
+                });
+            #[cfg(target_arch = "x86_64")]
+            let uses_cr8 = !callout_boundaries.is_empty() || uses_fallback_insns || ops_use_cr8;
+            #[cfg(target_arch = "x86_64")]
+            let ops_use_system_state = ops_use_cr8
+                || func
+                    .blocks
+                    .iter()
+                    .filter(|b| !exits.contains_key(&b.id))
+                    .any(|b| {
+                        b.ops.iter().any(|op| {
+                            !matches!(
+                                op.kind,
+                                OpKind::Add { .. }
+                                    | OpKind::Sub { .. }
+                                    | OpKind::MulU { .. }
+                                    | OpKind::MulS { .. }
+                                    | OpKind::DivU { .. }
+                                    | OpKind::DivS { .. }
+                                    | OpKind::Neg { .. }
+                                    | OpKind::Adc { .. }
+                                    | OpKind::Sbb { .. }
+                                    | OpKind::Inc { .. }
+                                    | OpKind::Dec { .. }
+                                    | OpKind::And { .. }
+                                    | OpKind::Or { .. }
+                                    | OpKind::Xor { .. }
+                                    | OpKind::Not { .. }
+                                    | OpKind::Shl { .. }
+                                    | OpKind::Shr { .. }
+                                    | OpKind::Sar { .. }
+                                    | OpKind::Rol { .. }
+                                    | OpKind::Ror { .. }
+                                    | OpKind::Rcl { .. }
+                                    | OpKind::Rcr { .. }
+                                    | OpKind::Shld { .. }
+                                    | OpKind::Shrd { .. }
+                                    | OpKind::Cmp { .. }
+                                    | OpKind::Test { .. }
+                                    | OpKind::TestCondition { .. }
+                                    | OpKind::Mov { .. }
+                                    | OpKind::CMove { .. }
+                                    | OpKind::Select { .. }
+                                    | OpKind::SetCC { .. }
+                                    | OpKind::ZeroExtend { .. }
+                                    | OpKind::SignExtend { .. }
+                                    | OpKind::Truncate { .. }
+                                    | OpKind::Cwd { .. }
+                                    | OpKind::Bswap { .. }
+                                    | OpKind::Rbit { .. }
+                                    | OpKind::Crc32C { .. }
+                                    | OpKind::Bt { .. }
+                                    | OpKind::Bts { .. }
+                                    | OpKind::Btr { .. }
+                                    | OpKind::Btc { .. }
+                                    | OpKind::Bsf { .. }
+                                    | OpKind::Bsr { .. }
+                                    | OpKind::Popcnt { .. }
+                                    | OpKind::Clz { .. }
+                                    | OpKind::Ctz { .. }
+                                    | OpKind::Lea { .. }
+                                    | OpKind::X86Lea { .. }
+                                    | OpKind::Load { .. }
+                                    | OpKind::Store { .. }
+                                    | OpKind::Xchg { .. }
+                                    | OpKind::AtomicRmw { .. }
+                                    | OpKind::Cas { .. }
+                                    | OpKind::Fence { .. }
+                                    | OpKind::Nop
+                                    | OpKind::X86Xadd(..)
+                                    | OpKind::X86Cmpxchg(..)
+                                    | OpKind::X86Cmpxchg8b16b { .. }
+                                    | OpKind::X86CheckAlignment { .. }
+                                    | OpKind::X86CheckAlignmentAc { .. }
+                                    | OpKind::X86String { .. }
+                                    | OpKind::X86Leave { .. }
+                                    | OpKind::X86Adx { .. }
+                                    | OpKind::X86Count { .. }
+                                    | OpKind::X86Bls { .. }
+                            )
+                        })
+                    });
+            #[cfg(target_arch = "x86_64")]
+            let mutates_paging_controls = func
+                .blocks
+                .iter()
+                .filter(|b| !exits.contains_key(&b.id))
+                .any(|b| {
+                    b.ops.iter().any(|op| {
+                        matches!(
+                            op.kind,
+                            OpKind::SetAC { .. }
+                                | OpKind::WriteFlags { .. }
+                                | OpKind::X86StackFlags(..)
+                                | OpKind::X86Pkru { write: true, .. }
+                                | OpKind::X86WriteControl { .. }
+                                | OpKind::X86Lmsw(..)
+                                | OpKind::X86Msr(..)
+                                | OpKind::X86FarJump(..)
+                                | OpKind::X86FarCall(..)
+                                | OpKind::X86FarReturn(..)
+                                | OpKind::X86FastSystemTransfer(..)
+                        )
+                    })
+                });
+            #[cfg(target_arch = "x86_64")]
+            let uses_system_state = uses_cr8 || ops_use_system_state;
+            #[cfg(target_arch = "x86_64")]
+            let scalar_call_chainable = !uses_vector
+                && !uses_xmm_state
+                && !uses_mxcsr_state
+                && !uses_mmx
+                && !uses_x87_tag_state
+                && !uses_x87_environment_state
+                && !uses_fallback_insns
+                && !ops_use_system_state
+                && !uses_io
+                && !mutates_paging_controls
+                && vsib_instructions.is_empty();
+            #[cfg(target_arch = "x86_64")]
+            let fast_chainable = scalar_call_chainable && callout_boundaries.is_empty();
             lowerer.set_native_exits(exits);
             lowerer.set_native_exit_edges(edge_exits);
             #[cfg(target_arch = "x86_64")]
@@ -807,6 +956,24 @@ impl X86_64Vcpu {
                 uses_fallback_insns,
                 #[cfg(target_arch = "x86_64")]
                 has_dynamic_terminal: cfg.has_native_terminal,
+                #[cfg(target_arch = "x86_64")]
+                uses_system_state,
+                #[cfg(target_arch = "x86_64")]
+                uses_cr8,
+                #[cfg(target_arch = "x86_64")]
+                mutates_paging_controls,
+                #[cfg(target_arch = "x86_64")]
+                fast_chainable,
+                #[cfg(target_arch = "x86_64")]
+                scalar_call_chainable,
+                #[cfg(target_arch = "x86_64")]
+                exec_valid_gen: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(target_arch = "x86_64")]
+                exec_valid_cr3: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(target_arch = "x86_64")]
+                exec_valid_ctx: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(target_arch = "x86_64")]
+                marked_code_epoch: std::sync::atomic::AtomicU64::new(0),
             }));
         }
         Ok(None)

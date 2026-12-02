@@ -421,6 +421,10 @@ impl VCpu for X86_64Vcpu {
         self.io_pending.as_ref()?.reply.as_ref()?;
         let mut input = self.io_pending.take().expect("validated port input");
         let reply = input.reply.as_mut().expect("received port reply");
+        // Host/DMA or a peer CPU may have updated page tables while the port
+        // input exit was pending; invalidate the O(1) generation-tagged TLB so
+        // destination stores re-verify live PTEs.
+        self.mmu.flush_tlb();
         let result = self.install_port_input(&input.target, input.size, reply);
         if let Err(error) = &result {
             input.completion_error = Some(error.to_string());
@@ -450,6 +454,10 @@ impl VCpu for X86_64Vcpu {
         // A successful IF 0->1 STI additionally blocks maskable injection
         // through the following instruction boundary.
         (self.regs.rflags & flags::bits::IF) != 0 && !self.interrupt_inhibit
+    }
+
+    fn request_interrupt_window(&mut self, requested: bool) {
+        self.irq_window_requested = requested;
     }
 
     fn inject_interrupt(&mut self, vector: u8) -> Result<bool> {

@@ -4,6 +4,7 @@ use super::*;
 use crate::smir::ir::X86InstructionBytes;
 use crate::smir::ir::ops::X86VecAlign;
 use crate::smir::ir::types::{DispSize, SourceArch};
+use std::collections::HashMap;
 
 const PC: u64 = 0x1000;
 

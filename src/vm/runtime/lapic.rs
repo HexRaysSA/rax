@@ -30,6 +30,17 @@ fn deliverable_vector(lapic: &crate::devices::lapic::LocalApic) -> Option<u8> {
 
 impl Vmm {
     pub(super) fn poll_local_apic(&mut self, index: usize, delivered: bool) -> Result<()> {
+        let _ = self.poll_local_apic_with_window(index, delivered)?;
+        Ok(())
+    }
+
+    /// Poll local APIC NMI/IRR sources and return `true` if a maskable LAPIC
+    /// vector is pending but currently blocked by `!cpu.can_inject_interrupt()`.
+    pub(super) fn poll_local_apic_with_window(
+        &mut self,
+        index: usize,
+        delivered: bool,
+    ) -> Result<bool> {
         let controller = self
             .local_apics
             .get(index)
@@ -44,14 +55,14 @@ impl Vmm {
             (lapic.has_pending_nmi(), deliverable_vector(&lapic))
         };
         if delivered {
-            return Ok(());
+            return Ok(false);
         }
         let cpu = self
             .vcpus
             .get_mut(index)
             .ok_or_else(|| Error::InvalidConfig("local APIC CPU index out of range".into()))?;
         if nmi && inject_local_nmi(cpu.as_mut(), &controller)? {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(vector) = vector {
             if cpu.can_inject_interrupt() && cpu.inject_interrupt(vector)? {
@@ -59,9 +70,11 @@ impl Vmm {
                     .lock()
                     .map_err(|_| Error::Emulator("local APIC lock poisoned".into()))?
                     .ack_interrupt(vector);
+                return Ok(false);
             }
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(super) fn poll_bsp_nmi(&mut self) -> Result<bool> {

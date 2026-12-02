@@ -103,6 +103,69 @@ impl X86InstructionBytes {
     pub fn as_slice(&self) -> &[u8] {
         &self.bytes[..self.len as usize]
     }
+
+    /// Classify the leading non-prefix escape/encoding byte of this x86
+    /// instruction as `(is_evex, is_vex, is_0f_xop_rex2)` after skipping legal
+    /// legacy and REX prefixes.
+    #[inline]
+    pub fn prefix_class(&self) -> (bool, bool, bool) {
+        let bytes = self.as_slice();
+        let mut i = 0usize;
+        while i < bytes.len()
+            && matches!(
+                bytes[i],
+                0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x66 | 0x67 | 0xF0 | 0xF2 | 0xF3
+            )
+        {
+            i += 1;
+        }
+        if i < bytes.len() && (0x40..=0x4F).contains(&bytes[i]) {
+            i += 1;
+        }
+        let b = bytes.get(i).copied().unwrap_or(0);
+        (
+            b == 0x62,
+            matches!(b, 0xC4 | 0xC5),
+            matches!(b, 0x0F | 0x8F | 0xD5),
+        )
+    }
+}
+
+/// Summarize whether any instruction in `block` has EVEX (`0x62`), VEX
+/// (`0xC4`/`0xC5`), or `0x0F`/XOP/REX2 bytes in one O(N) pass caching the last
+/// `guest_pc`. Fails closed to `(true, true, true)` if any op's raw bytes are
+/// absent from `instruction_bytes` (e.g. synthetic IR unit tests).
+pub fn x86_block_prefix_classes(
+    block: &SmirBlock,
+    instruction_bytes: &HashMap<(BlockId, GuestAddr), X86InstructionBytes>,
+) -> (bool, bool, bool) {
+    if block.ops.is_empty() {
+        return (false, false, false);
+    }
+    if instruction_bytes.is_empty() {
+        return (true, true, true);
+    }
+    let mut has_evex = false;
+    let mut has_vex = false;
+    let mut has_other = false;
+    let mut last_pc: Option<GuestAddr> = None;
+    for op in &block.ops {
+        if last_pc == Some(op.guest_pc) {
+            continue;
+        }
+        last_pc = Some(op.guest_pc);
+        let Some(bytes) = instruction_bytes.get(&(block.id, op.guest_pc)) else {
+            return (true, true, true);
+        };
+        let (evex, vex, other) = bytes.prefix_class();
+        has_evex |= evex;
+        has_vex |= vex;
+        has_other |= other;
+        if has_evex && has_vex && has_other {
+            break;
+        }
+    }
+    (has_evex, has_vex, has_other)
 }
 
 mod aggregate;

@@ -49,6 +49,20 @@ impl Mmu {
         let Self {
             memory: _,
             tlb: _,
+            tlb_generation: _,
+            code_page_epoch: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_read_tlb: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_write_tlb: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_fast_tlb_cr3: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_fast_tlb_ctx: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_fast_tlb_read_populated: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_fast_tlb_write_populated: _,
             cached_cr3: _,
             cached_paging_mode: _,
             protection: _,

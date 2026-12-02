@@ -340,6 +340,7 @@ pub(crate) use scalar_alu_immediate::{
     X86ScalarAluImmediate, scalar_alu_immediate_is_encodable, x86_scalar_alu_immediate_candidate,
     x86_scalar_alu_immediate_shape, x86_scalar_alu_immediate_valid,
 };
+mod jit_fast_tlb;
 mod jit_scalar_memory;
 pub use jit::*;
 #[cfg(feature = "smir-jit")]
@@ -1749,6 +1750,13 @@ pub struct X86_64Lowerer {
     /// Single-instruction retirement blocks lowered via
     /// `GuestRegs.insn_fallback_fn(state, guest_pc, expected_next_pc, alt_next_pc, has_alt)`.
     fallback_blocks: HashMap<BlockId, X86FallbackBlock>,
+
+    /// True while inside `lower_function`, enabling out-of-line cold slow paths
+    /// for inline fast-TLB memory ops so hot blocks stay compact in host L1i.
+    in_lower_function: bool,
+
+    /// Deferred cold helper-backed slow paths emitted at the tail of `lower_function`.
+    deferred_mem_slow_paths: Vec<jit_fast_tlb::DeferredMemSlowPath>,
 }
 
 impl Default for X86_64Lowerer {
@@ -1848,17 +1856,26 @@ impl SmirLowerer for X86_64Lowerer {
             self.code.emit_u8(0x90); // NOP placeholder, backpatched below
         }
 
-        // Lower entry block first
-        if let Some(entry_block) = func.get_block(func.entry) {
-            self.lower_block(entry_block)?;
-        }
-
-        // Lower remaining blocks
-        for block in &func.blocks {
-            if block.id != func.entry {
-                self.lower_block(block)?;
+        // Lower entry block first, then remaining blocks, collecting cold
+        // fast-TLB slow paths out-of-line to keep hot blocks compact in L1i.
+        self.deferred_mem_slow_paths.clear();
+        self.in_lower_function = true;
+        let body_res: Result<(), LowerError> = (|| {
+            if let Some(entry_block) = func.get_block(func.entry) {
+                self.lower_block(entry_block)?;
             }
-        }
+            for block in &func.blocks {
+                if block.id != func.entry {
+                    self.lower_block(block)?;
+                }
+            }
+            Ok(())
+        })();
+        self.in_lower_function = false;
+        body_res?;
+
+        // Emit deferred cold helper slow paths before jump/epilogue fixups.
+        self.emit_deferred_mem_slow_paths()?;
 
         // Fix up all jumps
         self.fixup_jumps()?;

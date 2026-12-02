@@ -987,6 +987,9 @@ impl X86_64Lowerer {
         // Initialize register allocator for this block
         self.regalloc.begin_block(block);
         let native_replay_spans = x86_native_replay_spans(block, &self.x86_instruction_bytes);
+        #[cfg(feature = "smir-jit")]
+        let (block_has_evex, block_has_vex, block_has_other) =
+            crate::smir::ir::x86_block_prefix_classes(block, &self.x86_instruction_bytes);
 
         // Count virtual definitions and uses once. Exact helper-backed fusion
         // validation and lowering are then O(1) per candidate; the complete
@@ -1013,7 +1016,9 @@ impl X86_64Lowerer {
         // elided.
         let mut validate_idx = 0;
         while validate_idx < block.ops.len() {
-            if let Some(span) = native_replay_spans.get(&validate_idx) {
+            if !native_replay_spans.is_empty()
+                && let Some(span) = native_replay_spans.get(&validate_idx)
+            {
                 validate_idx = span.end;
                 continue;
             }
@@ -1044,159 +1049,161 @@ impl X86_64Lowerer {
                         validate_idx += consumed;
                         continue;
                     }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_fp_compare_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_scalar_convert_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_ne_convert_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_fp16_narrow_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_extract_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed();
-                        continue;
-                    }
-                    if let Some(consumed) =
-                        crate::smir::lower::runtime::x86_jit_vex_scalar_move_memory_sequence_len(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_movntdqa_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_phminposuw_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_packed_abs_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_broadcast_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_packed_extend_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
-                    }
-                    if let Some(sequence) =
-                        crate::smir::lower::runtime::x86_jit_vex_binary_memory_sequence(
-                            block,
-                            validate_idx,
-                            true,
-                            &self.x86_instruction_bytes,
-                            &virtual_definitions,
-                            &virtual_uses,
-                        )
-                    {
-                        validate_idx += sequence.consumed;
-                        continue;
+                    if block_has_evex || block_has_vex {
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_fp_compare_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_scalar_convert_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_ne_convert_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_fp16_narrow_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_extract_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed();
+                            continue;
+                        }
+                        if let Some(consumed) =
+                            crate::smir::lower::runtime::x86_jit_vex_scalar_move_memory_sequence_len(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_movntdqa_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_phminposuw_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_packed_abs_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_broadcast_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_packed_extend_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
+                        if let Some(sequence) =
+                            crate::smir::lower::runtime::x86_jit_vex_binary_memory_sequence(
+                                block,
+                                validate_idx,
+                                true,
+                                &self.x86_instruction_bytes,
+                                &virtual_definitions,
+                                &virtual_uses,
+                            )
+                        {
+                            validate_idx += sequence.consumed;
+                            continue;
+                        }
                     }
                     if let Some(consumed) =
                         crate::smir::lower::runtime::x86_jit_mem_shift_rmw_sequence_len(
@@ -1677,7 +1684,8 @@ impl X86_64Lowerer {
         let mut idx = 0;
         while idx < end_idx {
             self.regalloc.set_current_idx(idx);
-            if let Some(span) = native_replay_spans.get(&idx)
+            if !native_replay_spans.is_empty()
+                && let Some(span) = native_replay_spans.get(&idx)
                 && !(span.end == idx + 1 && self.will_lower_avx10_sw_bridge(&block.ops[idx]))
             {
                 self.emit_native_replay_span(span)?;
@@ -1825,341 +1833,342 @@ impl X86_64Lowerer {
             // to that mode.
             if self.mem_helpers {
                 #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_exact_vector_memory_replay(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_evex_gfni_affine_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_gfni_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_duplicate_move_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_estimate_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_fp_flag_compare_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_sqrt_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_packed_convert_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_ne_convert_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) =
-                    self.try_lower_jit_vex_fp16_narrow_memory_destination(block, idx)?
-                {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_round_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_scalar_convert_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_extract_memory_destination(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_scalar_move_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_fp_compare_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_fp_dot_product_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_mpsadbw_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_scalar_insert_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_alignr_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_fp_shuffle_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_immediate_blend_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_immediate_permute_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_cross_lane_128_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_variable_blend_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_variable_permute_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_lane_shuffle_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_aes_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_movntdqa_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_phminposuw_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_packed_abs_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_broadcast_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_packed_extend_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_ptest_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
-                }
-                #[cfg(feature = "smir-jit")]
-                if let Some(consumed) = self.try_lower_jit_vex_binary_memory_source(
-                    block,
-                    idx,
-                    &virtual_definitions,
-                    &virtual_uses,
-                )? {
-                    idx += consumed;
-                    continue;
+                if block_has_evex || block_has_vex || block_has_other {
+                    if let Some(consumed) = self.try_lower_jit_exact_vector_memory_replay(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_evex_gfni_affine_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_gfni_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_duplicate_move_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_estimate_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_fp_flag_compare_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_sqrt_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_packed_convert_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_ne_convert_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) =
+                        self.try_lower_jit_vex_fp16_narrow_memory_destination(block, idx)?
+                    {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_round_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_scalar_convert_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_extract_memory_destination(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_scalar_move_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_fp_compare_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_fp_dot_product_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_mpsadbw_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_scalar_insert_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_alignr_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_fp_shuffle_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_immediate_blend_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_immediate_permute_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_cross_lane_128_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_variable_blend_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_variable_permute_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_lane_shuffle_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_aes_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_movntdqa_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_phminposuw_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_packed_abs_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_broadcast_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_packed_extend_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    #[cfg(feature = "smir-jit")]
+                    if let Some(consumed) = self.try_lower_jit_vex_ptest_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
+                    if let Some(consumed) = self.try_lower_jit_vex_binary_memory_source(
+                        block,
+                        idx,
+                        &virtual_definitions,
+                        &virtual_uses,
+                    )? {
+                        idx += consumed;
+                        continue;
+                    }
                 }
                 #[cfg(feature = "smir-jit")]
                 if let Some(consumed) =

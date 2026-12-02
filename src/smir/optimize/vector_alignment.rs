@@ -5,7 +5,7 @@
 //! hint can invalidate an exact native replay sequence. Generic, unhinted IR
 //! without that provenance may select an aligned move only from local facts.
 
-use std::collections::HashMap;
+use crate::smir::FastHashMap;
 
 use crate::smir::ir::SmirFunction;
 use crate::smir::ir::ops::{OpKind, SmirOp, X86OpHint, X86VecAlign};
@@ -15,7 +15,7 @@ use crate::smir::ir::types::{Address, OpWidth, SrcOperand, VReg};
 /// proven low zero bits at six retains every relevant fact without computing
 /// a potentially overflowing host-sized alignment or a full register value.
 const MAX_LOW_ZERO_BITS: u32 = 6;
-type LowZeroBits = HashMap<VReg, u32>;
+type LowZeroBits = FastHashMap<VReg, u32>;
 
 /// Infer aligned vector-move hints from local proofs, preserving source hints.
 ///
@@ -31,9 +31,18 @@ pub fn vector_alignment_inference(func: &mut SmirFunction) -> usize {
     let mut inferred = 0;
     let provenance = &func.x86_instruction_bytes;
     for block in &mut func.blocks {
-        let mut facts = LowZeroBits::new();
+        if !block
+            .ops
+            .iter()
+            .any(|op| matches!(op.kind, OpKind::VLoad { .. } | OpKind::VStore { .. }))
+        {
+            continue;
+        }
+        let mut facts = LowZeroBits::default();
         for op in &mut block.ops {
-            if !provenance.contains_key(&(block.id, op.guest_pc)) {
+            if matches!(op.kind, OpKind::VLoad { .. } | OpKind::VStore { .. })
+                && !provenance.contains_key(&(block.id, op.guest_pc))
+            {
                 inferred += apply_hint(op, &facts);
             }
             update_facts(op, &mut facts);

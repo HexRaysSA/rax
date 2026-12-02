@@ -28,6 +28,16 @@ pub(super) unsafe extern "C" fn rax_jit_mem_store(
     if vcpu.mmu.is_code_page(addr) || vcpu.mmu.is_code_page(last) {
         return 0;
     }
+    let (_, populate_write_tlb) = vcpu.active_jit_fast_tlb_flags();
+    if vcpu.jit_mem_log.is_none()
+        && vcpu.jit_mem_trace.is_none()
+        && vcpu
+            .mmu
+            .write_plain_ram_scalar_fast(addr, value, size, &vcpu.sregs, populate_write_tlb)
+            .is_some()
+    {
+        return 1;
+    }
     // Verify mode: record the pre-store value so the region's writes can be
     // undone and the interpreter re-run for a store-sound differential. The
     // old-value read must NOT pollute the access trace (it is bookkeeping, not

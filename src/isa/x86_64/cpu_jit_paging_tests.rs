@@ -294,3 +294,554 @@ fn protected_paging_enforces_live_wrpkru_pke_ad_and_wd_rights() {
         "expected PKE AD #PF with PK=1, got {err:?}"
     );
 }
+
+#[test]
+fn inline_fast_tlb_hits_without_helpers_and_preserves_partial_regs_aliases_and_flags() {
+    const DATA_PAGE: u64 = 0x12000;
+    const GS_PAGE: u64 = 0x13000;
+    const STACK_PAGE: u64 = 0x14000;
+
+    let (mut cpu, memory) = cached_cpu();
+    memory
+        .write_obj(0x1122_3344_5566_7788u64.to_le(), GuestAddress(DATA_PAGE))
+        .unwrap();
+    memory
+        .write_obj(
+            0xAABB_CCDD_EEFF_99AAu64.to_le(),
+            GuestAddress(DATA_PAGE + 8),
+        )
+        .unwrap();
+    memory
+        .write_obj(
+            0xCAFE_BABE_DEAD_BEEFu64.to_le(),
+            GuestAddress(GS_PAGE + 0x10),
+        )
+        .unwrap();
+    memory
+        .write_obj(
+            0x0102_0304_0506_0708u64.to_le(),
+            GuestAddress(STACK_PAGE + 8),
+        )
+        .unwrap();
+
+    // Exercise:
+    // - partial B1/B2 loads into RAX, RSI, RDI, RBX, R8 (must preserve upper bits!)
+    // - signed B1/B2/B4 loads (movsx / movsxd)
+    // - RBP load syncing saved RBP slot (`mov rbp, [rbp+8]`)
+    // - GS-relative load (`mov r10, gs:[0x10]`)
+    // - self-aliasing stores (`mov [rsi], rsi`, `mov [rax+8], rax`, `mov [rsp], r10`)
+    // - RFLAGS preservation across loads/stores (seeded CF=1, ZF=1, SF=1, OF=1)
+    let code: &[u8] = &[
+        0x8A, 0x07, // mov al, byte [rdi]        (partial B1 -> RAX; upper 56 preserved)
+        0x66, 0x8B, 0x36, // mov si, word [rsi]        (partial B2 -> RSI; upper 48 preserved)
+        0x8A, 0x1A, // mov bl, byte [rdx]        (partial B1 -> RBX; upper 56 preserved)
+        0x66, 0x44, 0x8B,
+        0x02, // mov r8w, word [rdx]       (partial B2 -> R8;  upper 48 preserved)
+        0x48, 0x0F, 0xBE, 0x4A, 0x08, // movsx rcx, byte [rdx+8]   (signed B1: 0xAA -> -86)
+        0x4C, 0x63, 0x4A,
+        0x08, // movsxd r9, dword [rdx+8]  (signed B4: 0xEEFF99AA -> sign-ext)
+        0x65, 0x4C, 0x8B, 0x14, 0x25, 0x10, 0x00, 0x00, 0x00, // mov r10, gs:[0x10]
+        0x48, 0x8B, 0x6D, 0x08, // mov rbp, [rbp+8]          (state-backed RBP destination)
+        0x48, 0x89, 0x14, 0x24, // mov [rsp], rdx            (state-backed RSP base store)
+        0x4C, 0x89, 0x52, 0x18, // mov [rdx+0x18], r10       (B8 store)
+        0x88, 0x5A, 0x20, // mov [rdx+0x20], bl        (B1 store)
+        0x66, 0x89, 0x72, 0x22, // mov [rdx+0x22], si        (B2 store)
+        0x89, 0x4A, 0x24, // mov [rdx+0x24], ecx       (B4 store)
+        0xF4, // hlt
+    ];
+    memory.write_slice(code, GuestAddress(ENTRY)).unwrap();
+
+    let seed_state = |c: &mut X86_64Vcpu| {
+        c.regs.rip = ENTRY;
+        c.regs.rax = 0xF0F0_F0F0_F0F0_F000;
+        c.regs.rsi = DATA_PAGE; // low 16 bits = 0x2000; will become 0x7788 while upper 48 stay 0x0000_0000_0001
+        c.regs.rdi = DATA_PAGE;
+        c.regs.rdx = DATA_PAGE;
+        c.regs.rbx = 0xAAAA_BBBB_CCCC_DD00;
+        c.regs.r8 = 0x1111_2222_3333_0000;
+        c.regs.rbp = STACK_PAGE;
+        c.regs.rsp = STACK_PAGE + 0x100;
+        c.sregs.gs.base = GS_PAGE;
+        c.regs.rflags = 0x8C3; // CF | PF | ZF | SF | OF | reserved bit 1
+    };
+
+    // Run direct interpreter reference.
+    let (mut direct, direct_mem) = cached_cpu();
+    direct_mem.write_slice(code, GuestAddress(ENTRY)).unwrap();
+    direct_mem
+        .write_obj(0x1122_3344_5566_7788u64.to_le(), GuestAddress(DATA_PAGE))
+        .unwrap();
+    direct_mem
+        .write_obj(
+            0xAABB_CCDD_EEFF_99AAu64.to_le(),
+            GuestAddress(DATA_PAGE + 8),
+        )
+        .unwrap();
+    direct_mem
+        .write_obj(
+            0xCAFE_BABE_DEAD_BEEFu64.to_le(),
+            GuestAddress(GS_PAGE + 0x10),
+        )
+        .unwrap();
+    direct_mem
+        .write_obj(
+            0x0102_0304_0506_0708u64.to_le(),
+            GuestAddress(STACK_PAGE + 8),
+        )
+        .unwrap();
+    seed_state(&mut direct);
+    loop {
+        if let Some(exit) = direct.step().unwrap() {
+            assert!(matches!(exit, VcpuExit::Hlt));
+            break;
+        }
+    }
+    direct.materialize_flags();
+
+    // Compile and run native once to warm both jit_read_tlb and jit_write_tlb.
+    seed_state(&mut cpu);
+    let region = cpu
+        .jit_compile_region()
+        .unwrap()
+        .expect("fast-TLB test region must compile");
+    assert!(!region.mutates_paging_controls);
+    cpu.jit_run_region_native(&region);
+    assert_eq!(cpu.regs.rax, direct.regs.rax);
+    assert_eq!(cpu.regs.rsi, direct.regs.rsi);
+    assert_eq!(cpu.regs.rbx, direct.regs.rbx);
+    assert_eq!(cpu.regs.rcx, direct.regs.rcx);
+    assert_eq!(cpu.regs.r8, direct.regs.r8);
+    assert_eq!(cpu.regs.r9, direct.regs.r9);
+    assert_eq!(cpu.regs.r10, direct.regs.r10);
+    assert_eq!(cpu.regs.rbp, direct.regs.rbp);
+    assert_eq!(cpu.regs.rflags, direct.regs.rflags);
+
+    // Now prove the warm second run executes 100% through the inline fast-TLB
+    // WITHOUT calling load_fn or store_fn (setting both helper pointers to 0
+    // would SIGSEGV if any access missed the inline fast-TLB!).
+    memory
+        .write_obj(0u64.to_le(), GuestAddress(DATA_PAGE + 0x18))
+        .unwrap();
+    memory
+        .write_obj(0u64.to_le(), GuestAddress(DATA_PAGE + 0x20))
+        .unwrap();
+    memory
+        .write_obj(0u64.to_le(), GuestAddress(STACK_PAGE + 0x100))
+        .unwrap();
+    seed_state(&mut cpu);
+    let mut gr = crate::smir::lower::runtime::GuestRegs::default();
+    gr.gpr[0] = cpu.regs.rax;
+    gr.gpr[2] = cpu.regs.rdx;
+    gr.gpr[3] = cpu.regs.rbx;
+    gr.gpr[4] = cpu.regs.rsp;
+    gr.gpr[5] = cpu.regs.rbp;
+    gr.gpr[6] = cpu.regs.rsi;
+    gr.gpr[7] = cpu.regs.rdi;
+    gr.gpr[8] = cpu.regs.r8;
+    gr.gs_base = cpu.sregs.gs.base;
+    gr.rflags = cpu.regs.rflags;
+    gr.exit_pc = ENTRY;
+    gr.load_fn = 0; // MUST NOT BE CALLED
+    gr.store_fn = 0; // MUST NOT BE CALLED
+    cpu.refresh_jit_fast_tlb_ptrs(&mut gr, true);
+    assert_ne!(gr.jit_read_tlb, 0);
+    assert_ne!(gr.jit_write_tlb, 0);
+    // SAFETY: warm fast-TLB covers every accessed page; `gr` is live.
+    unsafe {
+        region.exec.run_ptr(region.entry_offset, &mut gr);
+    }
+    assert_eq!(gr.exit_pc, ENTRY + (code.len() as u64 - 1));
+    assert_eq!(gr.gpr[0], direct.regs.rax, "RAX partial-B1 fast-TLB hit");
+    assert_eq!(gr.gpr[1], direct.regs.rcx, "RCX signed-B1 fast-TLB hit");
+    assert_eq!(gr.gpr[3], direct.regs.rbx, "RBX partial-B1 fast-TLB hit");
+    assert_eq!(gr.gpr[5], direct.regs.rbp, "RBP state-backed fast-TLB hit");
+    assert_eq!(gr.gpr[6], direct.regs.rsi, "RSI partial-B2 fast-TLB hit");
+    assert_eq!(gr.gpr[8], direct.regs.r8, "R8 partial-B2 fast-TLB hit");
+    assert_eq!(gr.gpr[9], direct.regs.r9, "R9 signed-B4 fast-TLB hit");
+    assert_eq!(gr.gpr[10], direct.regs.r10, "R10 gs-rel fast-TLB hit");
+    assert_eq!(gr.rflags & 0x8D5, direct.regs.rflags & 0x8D5);
+    assert_eq!(
+        u64::from_le(
+            memory
+                .read_obj::<u64>(GuestAddress(DATA_PAGE + 0x18))
+                .unwrap()
+        ),
+        0xCAFE_BABE_DEAD_BEEF
+    );
+    assert_eq!(
+        u64::from_le(
+            memory
+                .read_obj::<u64>(GuestAddress(STACK_PAGE + 0x100))
+                .unwrap()
+        ),
+        DATA_PAGE
+    );
+    assert_eq!(
+        memory
+            .read_obj::<u8>(GuestAddress(DATA_PAGE + 0x20))
+            .unwrap(),
+        0x88
+    );
+    assert_eq!(
+        u16::from_le(
+            memory
+                .read_obj::<u16>(GuestAddress(DATA_PAGE + 0x22))
+                .unwrap()
+        ),
+        0x7788
+    );
+    assert_eq!(
+        u32::from_le(
+            memory
+                .read_obj::<u32>(GuestAddress(DATA_PAGE + 0x24))
+                .unwrap()
+        ),
+        0xFFFF_FFAA
+    );
+}
+
+#[test]
+fn inline_fast_tlb_enforces_smc_eviction_page_crossing_smap_and_mmio_exclusion() {
+    const TARGET_PAGE: u64 = 0x15000;
+    const USER_PAGE: u64 = 0x16000;
+    const USER_PTE: u64 = 0x4000 + (USER_PAGE >> 12) * 8;
+    const LAPIC_VADDR: u64 = 0x17000;
+    const LAPIC_PTE: u64 = 0x4000 + (LAPIC_VADDR >> 12) * 8;
+
+    // 1) SMC eviction: warming jit_write_tlb on TARGET_PAGE then marking it
+    //    as a code page must evict the write-TLB entry so a subsequent store
+    //    deopts before writing.
+    let (mut cpu, memory) = cached_cpu();
+    let store_code = [0x48, 0x89, 0x07, 0xF4]; // mov [rdi], rax; hlt
+    memory
+        .write_slice(&store_code, GuestAddress(ENTRY))
+        .unwrap();
+    cpu.regs.rip = ENTRY;
+    cpu.regs.rdi = TARGET_PAGE;
+    cpu.regs.rax = 0x1111_2222_3333_4444;
+    let region = cpu.jit_compile_region().unwrap().expect("store region");
+    cpu.jit_run_region_native(&region);
+    assert_eq!(
+        u64::from_le(memory.read_obj::<u64>(GuestAddress(TARGET_PAGE)).unwrap()),
+        0x1111_2222_3333_4444
+    );
+    // Now mark TARGET_PAGE as a code page and re-run the same native region.
+    cpu.mmu.mark_code_page(TARGET_PAGE);
+    cpu.regs.rip = ENTRY;
+    cpu.regs.rax = 0x9999_8888_7777_6666;
+    cpu.jit_run_region_native(&region);
+    assert_eq!(
+        cpu.regs.rip, ENTRY,
+        "store to newly-marked code page must miss fast-TLB and deopt at ENTRY"
+    );
+    assert_eq!(
+        u64::from_le(memory.read_obj::<u64>(GuestAddress(TARGET_PAGE)).unwrap()),
+        0x1111_2222_3333_4444,
+        "deopted SMC store must not modify RAM"
+    );
+
+    // 2) Cross-page access and non-canonical address miss fast-TLB cleanly.
+    let (mut cpu, memory) = cached_cpu();
+    memory
+        .write_obj(0x1122_3344u32.to_le(), GuestAddress(TARGET_PAGE + 0xFFC))
+        .unwrap();
+    memory
+        .write_obj(0x5566_7788u32.to_le(), GuestAddress(TARGET_PAGE + 0x1000))
+        .unwrap();
+    let load_code = [0x48, 0x8B, 0x07, 0xF4]; // mov rax, [rdi]; hlt
+    memory.write_slice(&load_code, GuestAddress(ENTRY)).unwrap();
+    cpu.regs.rip = ENTRY;
+    cpu.regs.rdi = TARGET_PAGE; // warm page first
+    let load_region = cpu.jit_compile_region().unwrap().expect("load region");
+    cpu.jit_run_region_native(&load_region);
+    // Cross-page qword load straddling TARGET_PAGE+0xFFC..TARGET_PAGE+0x1004:
+    cpu.regs.rip = ENTRY;
+    cpu.regs.rdi = TARGET_PAGE + 0xFFC;
+    cpu.jit_run_region_native(&load_region);
+    assert_eq!(cpu.regs.rax, 0x5566_7788_1122_3344);
+    // Non-canonical address must miss fast-TLB and deopt at ENTRY:
+    cpu.regs.rip = ENTRY;
+    cpu.regs.rdi = 0x1234_5678_9ABC_D000;
+    cpu.regs.rax = 0xBEEF;
+    cpu.jit_run_region_native(&load_region);
+    assert_eq!(cpu.regs.rip, ENTRY);
+    assert_eq!(cpu.regs.rax, 0xBEEF);
+
+    // 3) SMAP STAC/CLAC non-pollution: a region containing STAC..CLAC must NOT
+    //    populate jit_read_tlb with a user page, so a subsequent AC=0 region
+    //    still faults with SMAP #PF.
+    let (mut cpu, memory) = cached_cpu();
+    memory
+        .write_obj((USER_PAGE | 7).to_le(), GuestAddress(USER_PTE))
+        .unwrap();
+    memory
+        .write_obj(0x4242_4242u32.to_le(), GuestAddress(USER_PAGE))
+        .unwrap();
+    // R1 at ENTRY: stac; mov eax, [rbx]; clac; hlt
+    let r1_code = [0x0F, 0x01, 0xCB, 0x8B, 0x03, 0x0F, 0x01, 0xCA, 0xF4];
+    // R2 at ENTRY+0x20: mov eax, [rbx]; hlt
+    let r2_code = [0x8B, 0x03, 0xF4];
+    memory.write_slice(&r1_code, GuestAddress(ENTRY)).unwrap();
+    memory
+        .write_slice(&r2_code, GuestAddress(ENTRY + 0x20))
+        .unwrap();
+    cpu.sregs.cr4 |= 1 << 21; // CR4.SMAP
+    cpu.regs.rbx = USER_PAGE;
+    cpu.regs.rflags = 0x2; // AC=0
+    cpu.mmu.flush_tlb();
+    cpu.regs.rip = ENTRY;
+    let r1 = cpu.jit_compile_region().unwrap().expect("R1");
+    assert!(r1.mutates_paging_controls);
+    cpu.jit_run_region_native(&r1);
+    assert_eq!(cpu.regs.rax, 0x4242_4242);
+    cpu.regs.rip = ENTRY + 0x20;
+    let r2 = cpu.jit_compile_region().unwrap().expect("R2");
+    assert!(!r2.mutates_paging_controls);
+    cpu.regs.rax = 0xDEAD;
+    cpu.jit_run_region_native(&r2);
+    assert_eq!(cpu.regs.rip, ENTRY + 0x20, "R2 must deopt for SMAP #PF");
+    assert_eq!(
+        cpu.regs.rax, 0xDEAD,
+        "R2 must not read user page via stale fast-TLB"
+    );
+    assert!(matches!(cpu.step(), Err(Error::PageFault { vaddr, .. }) if vaddr == USER_PAGE));
+
+    // 4) MMIO exclusion: LAPIC MMIO mapped at LAPIC_VADDR must miss fast-TLB
+    //    and deopt cleanly (never populating jit_read_tlb).
+    let (mut cpu, memory) = cached_cpu();
+    memory
+        .write_obj((0xFEE0_0000u64 | 3).to_le(), GuestAddress(LAPIC_PTE))
+        .unwrap();
+    let mmio_load = [0x8B, 0x07, 0xF4]; // mov eax, [rdi]; hlt
+    memory.write_slice(&mmio_load, GuestAddress(ENTRY)).unwrap();
+    cpu.regs.rip = ENTRY;
+    cpu.regs.rdi = LAPIC_VADDR + 0x20; // LAPIC ID register
+    cpu.mmu.flush_tlb();
+    let mmio_region = cpu.jit_compile_region().unwrap().expect("mmio load region");
+    cpu.jit_run_region_native(&mmio_region);
+    assert_eq!(cpu.regs.rip, ENTRY, "MMIO read must deopt to interpreter");
+}
+
+#[test]
+fn scalar_call_chainable_executes_nested_call_tree_in_place_and_detects_outer_smc() {
+    const CALLER_A: u64 = 0x10000;
+    const CALLEE_B: u64 = 0x11000;
+    const LEAF_C: u64 = 0x12000;
+    const STACK_TOP: u64 = 0x15F00;
+    const DATA_ADDR: u64 = 0x16000;
+
+    // 1) Normal nested 3-level call tree A -> B -> C with scalar_call_chainable:
+    //    A (0x10000): mov rax, 10; call B (rel32 = 0xFF4); add rax, 1000; hlt
+    //    B (0x11000): add rax, 20; call C (rel32 = 0xFF7); add rax, 200; ret
+    //    C (0x12000): add rax, [rdi]; mov [rdi+8], rax; ret
+    let rel_ab = (CALLEE_B as i64 - (CALLER_A as i64 + 12)) as i32;
+    let mut code_a = vec![0x48, 0xC7, 0xC0, 10, 0, 0, 0, 0xE8]; // mov rax, 10; call rel32
+    code_a.extend_from_slice(&rel_ab.to_le_bytes());
+    code_a.extend_from_slice(&[0x48, 0x05, 0xE8, 0x03, 0x00, 0x00, 0xF4]); // add rax, 1000; hlt
+
+    let rel_bc = (LEAF_C as i64 - (CALLEE_B as i64 + 9)) as i32;
+    let mut code_b = vec![0x48, 0x83, 0xC0, 20, 0xE8]; // add rax, 20; call rel32
+    code_b.extend_from_slice(&rel_bc.to_le_bytes());
+    code_b.extend_from_slice(&[0x48, 0x05, 200, 0, 0, 0, 0xC3]); // add rax, 200; ret
+
+    // C: add rax, [rdi]; mov [rdi+8], rax; ret
+    let code_c = [0x48, 0x03, 0x07, 0x48, 0x89, 0x47, 0x08, 0xC3];
+
+    let setup = || {
+        let (mut cpu, memory) = cached_cpu();
+        cpu.set_jit_call(true);
+        memory.write_slice(&code_a, GuestAddress(CALLER_A)).unwrap();
+        memory.write_slice(&code_b, GuestAddress(CALLEE_B)).unwrap();
+        memory.write_slice(&code_c, GuestAddress(LEAF_C)).unwrap();
+        memory
+            .write_obj(300u64.to_le(), GuestAddress(DATA_ADDR))
+            .unwrap();
+        cpu.regs.rsp = STACK_TOP;
+        cpu.regs.rdi = DATA_ADDR;
+        cpu.regs.rflags = 0x2;
+        (cpu, memory)
+    };
+
+    // Direct interpreter reference.
+    let (mut direct, direct_mem) = setup();
+    direct.regs.rip = CALLER_A;
+    while direct.regs.rip != CALLER_A + code_a.len() as u64 - 1 {
+        direct.step().unwrap();
+    }
+
+    // Native nested call tree with A, B, C all cached and stack page warmed in jit_write_tlb.
+    let (mut jit, jit_mem) = setup();
+    // Warm stack page in jit_write_tlb so `jit_fast_tlb_write_u64` fires on CALL A->B and B->C.
+    jit.mmu
+        .sync_jit_fast_tlb_context(&jit.sregs, jit.regs.rflags, jit.pkru);
+    jit.mmu.populate_jit_write_tlb(STACK_TOP - 8, STACK_TOP - 8);
+
+    jit.regs.rip = LEAF_C;
+    let reg_c = jit.jit_compile_region().unwrap().expect("C region");
+    assert!(reg_c.fast_chainable && reg_c.scalar_call_chainable);
+    let key_c = jit.jit_cache_key(LEAF_C);
+    jit.jit_cache.insert(key_c, Some(Arc::new(reg_c)));
+
+    jit.regs.rip = CALLEE_B;
+    let reg_b = jit.jit_compile_region().unwrap().expect("B region");
+    assert!(!reg_b.fast_chainable && reg_b.scalar_call_chainable);
+    let key_b = jit.jit_cache_key(CALLEE_B);
+    jit.jit_cache.insert(key_b, Some(Arc::new(reg_b)));
+
+    jit.regs.rip = CALLER_A;
+    let reg_a = jit.jit_compile_region().unwrap().expect("A region");
+    assert!(!reg_a.fast_chainable && reg_a.scalar_call_chainable);
+    jit.jit_run_region_native(&reg_a);
+
+    assert_eq!(jit.regs.rip, direct.regs.rip);
+    assert_eq!(jit.regs.rax, direct.regs.rax);
+    assert_eq!(jit.regs.rax, 10 + 20 + 300 + 200 + 1000);
+    assert_eq!(jit.regs.rsp, STACK_TOP);
+    assert_eq!(jit.insn_count, direct.insn_count);
+    assert_eq!(
+        u64::from_le(
+            jit_mem
+                .read_obj::<u64>(GuestAddress(DATA_ADDR + 8))
+                .unwrap()
+        ),
+        u64::from_le(
+            direct_mem
+                .read_obj::<u64>(GuestAddress(DATA_ADDR + 8))
+                .unwrap()
+        )
+    );
+
+    // 2) Inner leaf C patches outer caller A's post-call instruction (`add rax, 1000`
+    //    -> `add rax, 5`): A's continuation MUST deopt as stale and execute the new byte.
+    let (mut smc_cpu, smc_mem) = cached_cpu();
+    smc_cpu.set_jit_call(true);
+    let mut smc_a = vec![0x48, 0xC7, 0xC0, 10, 0, 0, 0, 0xE8];
+    smc_a.extend_from_slice(&rel_ab.to_le_bytes());
+    let patch_offset = smc_a.len(); // points at `add rax, imm32` (48 05 E8 03 00 00)
+    smc_a.extend_from_slice(&[0x48, 0x05, 0xE8, 0x03, 0x00, 0x00, 0xF4]);
+    // C_smc: mov dword ptr [rdi], 5; ret  (overwrites imm32 at CALLER_A + patch_offset + 2)
+    let smc_c = [0xC7, 0x07, 0x05, 0x00, 0x00, 0x00, 0xC3];
+    smc_mem.write_slice(&smc_a, GuestAddress(CALLER_A)).unwrap();
+    smc_mem
+        .write_slice(&code_b, GuestAddress(CALLEE_B))
+        .unwrap();
+    smc_mem.write_slice(&smc_c, GuestAddress(LEAF_C)).unwrap();
+    smc_cpu.regs.rsp = STACK_TOP;
+    smc_cpu.regs.rdi = CALLER_A + patch_offset as u64 + 2;
+    smc_cpu.regs.rflags = 0x2;
+
+    smc_cpu.regs.rip = LEAF_C;
+    let reg_c_smc = smc_cpu.jit_compile_region().unwrap().expect("C smc region");
+    let kc = smc_cpu.jit_cache_key(LEAF_C);
+    smc_cpu.jit_cache.insert(kc, Some(Arc::new(reg_c_smc)));
+
+    smc_cpu.regs.rip = CALLEE_B;
+    let reg_b_smc = smc_cpu.jit_compile_region().unwrap().expect("B smc region");
+    let kb = smc_cpu.jit_cache_key(CALLEE_B);
+    smc_cpu.jit_cache.insert(kb, Some(Arc::new(reg_b_smc)));
+
+    smc_cpu.regs.rip = CALLER_A;
+    let reg_a_smc = smc_cpu.jit_compile_region().unwrap().expect("A smc region");
+    // Warm stack page in jit_write_tlb so `A -> B -> C` takes the in-place
+    // `scalar_call_chainable` path inside `rax_jit_call`.
+    smc_cpu
+        .mmu
+        .sync_jit_fast_tlb_context(&smc_cpu.sregs, smc_cpu.regs.rflags, smc_cpu.pkru);
+    smc_cpu
+        .mmu
+        .populate_jit_write_tlb(STACK_TOP - 8, STACK_TOP - 8);
+    smc_cpu.jit_run_region_native(&reg_a_smc);
+
+    // Outer caller A MUST deopt before executing its stale `add rax, 1000`
+    // continuation (either immediately when `B` leaves its frame at `RET` or at
+    // `CALLER_A + patch_offset`).
+    let a_hlt = CALLER_A + smc_a.len() as u64 - 1;
+    assert_ne!(
+        smc_cpu.regs.rip, a_hlt,
+        "outer caller A must not run its stale native continuation after inner leaf C patches A's code page"
+    );
+    assert_eq!(smc_cpu.regs.rax, 10 + 20 + 200);
+    // Stepping the remaining architectural instructions executes B's RET (if not
+    // yet retired) and A's newly-patched `add rax, 5`.
+    while smc_cpu.regs.rip != a_hlt {
+        smc_cpu.step().unwrap();
+    }
+    assert_eq!(smc_cpu.regs.rax, 10 + 20 + 200 + 5);
+    assert_eq!(smc_cpu.regs.rsp, STACK_TOP);
+}
+
+#[test]
+fn fast_tlb_out_of_line_slow_path_handles_u64_wrap_and_live_reg_partial_loads() {
+    const DATA_PAGE: u64 = 0x15000;
+    let (mut cpu, memory) = cached_cpu();
+    // Write test pattern to DATA_PAGE.
+    memory
+        .write_obj(0xFEDC_BA98_7654_3210u64.to_le(), GuestAddress(DATA_PAGE))
+        .unwrap();
+    // Code using live host-resident registers (rcx, r9, r12) for B1/B2/B4/B8 loads + stores:
+    //   mov cl,  byte [rbx + 0]     ; 8A 0B        (preserves upper 56 bits of rcx)
+    //   mov r9w, word [rbx + 2]     ; 66 44 8B 4B 02 (preserves upper 48 bits of r9)
+    //   mov r12d, dword [rbx + 4]   ; 44 8B 63 04  (zero-extends into r12)
+    //   mov [rbx + 0x10], cl        ; 88 4B 10
+    //   mov [rbx + 0x12], r9w       ; 66 44 89 4B 12
+    //   mov [rbx + 0x14], r12d      ; 44 89 63 14
+    //   mov rdx, [rdi]              ; 48 8B 17     (tested with wraparound address below)
+    //   hlt                         ; F4
+    let code = [
+        0x8A, 0x0B, 0x66, 0x44, 0x8B, 0x4B, 0x02, 0x44, 0x8B, 0x63, 0x04, 0x88, 0x4B, 0x10, 0x66,
+        0x44, 0x89, 0x4B, 0x12, 0x44, 0x89, 0x63, 0x14, 0x48, 0x8B, 0x17, 0xF4,
+    ];
+    memory.write_slice(&code, GuestAddress(ENTRY)).unwrap();
+    cpu.regs.rip = ENTRY;
+    cpu.regs.rbx = DATA_PAGE;
+    cpu.regs.rdi = DATA_PAGE;
+    cpu.regs.rcx = 0xAA00_0000_0000_00FF;
+    cpu.regs.r9 = 0xBB00_0000_0000_FFFF;
+    cpu.regs.r12 = 0xCC00_0000_DEAD_BEEF;
+    cpu.regs.rflags = 0x2;
+
+    let region = cpu.jit_compile_region().unwrap().expect("live reg region");
+    // Run #1: cold miss -> exercises out-of-line slow paths and warms fast-TLB.
+    cpu.jit_run_region_native(&region);
+    assert_eq!(cpu.regs.rcx, 0xAA00_0000_0000_0010);
+    assert_eq!(cpu.regs.r9, 0xBB00_0000_0000_7654);
+    assert_eq!(cpu.regs.r12, 0x0000_0000_FEDC_BA98);
+    assert_eq!(cpu.regs.rdx, 0xFEDC_BA98_7654_3210);
+    assert_eq!(
+        memory
+            .read_obj::<u8>(GuestAddress(DATA_PAGE + 0x10))
+            .unwrap(),
+        0x10
+    );
+    assert_eq!(
+        u16::from_le(
+            memory
+                .read_obj::<u16>(GuestAddress(DATA_PAGE + 0x12))
+                .unwrap()
+        ),
+        0x7654
+    );
+    assert_eq!(
+        u32::from_le(
+            memory
+                .read_obj::<u32>(GuestAddress(DATA_PAGE + 0x14))
+                .unwrap()
+        ),
+        0xFEDC_BA98
+    );
+
+    // Run #2: warm fast-TLB hit on live regs, THEN u64::MAX wraparound on `mov rdx, [rdi]`:
+    cpu.regs.rip = ENTRY;
+    cpu.regs.rcx = 0x1100_0000_0000_00AA;
+    cpu.regs.r9 = 0x2200_0000_0000_AAAA;
+    cpu.regs.r12 = 0x3300_0000_AAAA_AAAA;
+    cpu.regs.rdx = 0x5555_5555_5555_5555;
+    cpu.regs.rdi = u64::MAX - 3; // 8-byte read wraps past u64::MAX!
+    cpu.jit_run_region_native(&region);
+    // Prior live-reg fast-TLB ops completed, and wraparound load deopted cleanly at `mov rdx, [rdi]`.
+    assert_eq!(cpu.regs.rcx, 0x1100_0000_0000_0010);
+    assert_eq!(cpu.regs.r9, 0x2200_0000_0000_7654);
+    assert_eq!(cpu.regs.r12, 0x0000_0000_FEDC_BA98);
+    assert_eq!(cpu.regs.rdx, 0x5555_5555_5555_5555);
+    assert_eq!(cpu.regs.rip, ENTRY + (code.len() - 4) as u64);
+}

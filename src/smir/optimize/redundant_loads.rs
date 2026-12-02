@@ -1,8 +1,8 @@
 //! Redundant-load tracking with explicit memory and packet barriers.
+use crate::smir::FastHashMap;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{Address, MemWidth, OpWidth, SignExtend, SrcOperand, VReg};
 use crate::smir::ir::{SmirBlock, SmirFunction};
-use std::collections::HashMap;
 
 /// Eliminate redundant loads.
 ///
@@ -31,7 +31,8 @@ pub fn redundant_load_elimination(func: &mut SmirFunction) -> usize {
 fn redundant_load_elimination_block(block: &mut SmirBlock) -> usize {
     // Track what's currently in registers from memory
     // Key: (base_vreg, offset, width, extension), Value: loaded VReg.
-    let mut mem_to_reg: HashMap<(Option<VReg>, i64, MemWidth, SignExtend), VReg> = HashMap::new();
+    let mut mem_to_reg: FastHashMap<(Option<VReg>, i64, MemWidth, SignExtend), VReg> =
+        FastHashMap::default();
     let mut eliminated = 0;
 
     let mut new_ops = Vec::new();

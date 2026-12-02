@@ -76,6 +76,8 @@ impl X86_64Lowerer {
             host_vector_caps: avx10::X86HostVectorCaps::all(),
             avx10_sw_bridge_enabled: false,
             fallback_blocks: HashMap::new(),
+            in_lower_function: false,
+            deferred_mem_slow_paths: Vec::new(),
         }
     }
 

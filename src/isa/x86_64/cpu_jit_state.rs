@@ -8,6 +8,50 @@ use super::X86_64Vcpu;
 use crate::isa::x86_64::flags;
 use crate::smir::ir::SmirFunction;
 
+/// Fast non-cryptographic integer hasher (FxHash multiply-xor) for internal
+/// JIT hotness/region lookup tables, eliminating per-lookup SipHash-1-3 cost.
+#[derive(Default)]
+pub(super) struct FastIntHasher(u64);
+
+impl std::hash::Hasher for FastIntHasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+
+    #[inline(always)]
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517cc1b727220a95);
+    }
+
+    #[inline(always)]
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct FastIntBuildHasher;
+
+impl std::hash::BuildHasher for FastIntBuildHasher {
+    type Hasher = FastIntHasher;
+
+    #[inline(always)]
+    fn build_hasher(&self) -> Self::Hasher {
+        FastIntHasher(0)
+    }
+}
+
+pub(super) type JitHashMap<K, V> = std::collections::HashMap<K, V, FastIntBuildHasher>;
+pub(super) type JitHashSet<K> = std::collections::HashSet<K, FastIntBuildHasher>;
+
 /// MXCSR exception-mask bits IM..PM (bits 7..=12). Native vector execution
 /// cannot translate a host #XM/SIGFPE into the precise guest SMIR exit, so all
 /// six classes must remain masked at the native boundary.
@@ -179,6 +223,45 @@ pub(super) struct JitRegion {
     /// so replay waits until `insn_count` catches up to the native retirement count.
     #[cfg(target_arch = "x86_64")]
     pub(super) has_dynamic_terminal: bool,
+    /// Whether the region contains any system/control/MSR/debug/CPUID/extension
+    /// op, callout, or fallback instruction that reads or writes cold system
+    /// state in `GuestRegs`. When `false`, entry/exit skips marshalling ~35 cold
+    /// system registers.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) uses_system_state: bool,
+    /// Whether the region can observe or update CR8 / LAPIC task priority.
+    /// When `false`, entry/exit skips both `mmu.task_priority()` calls.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) uses_cr8: bool,
+    /// Whether the region can mutate paging/protection controls (`CR0`, `CR3`,
+    /// `CR4`, `EFER`, `RFLAGS.AC`, or `PKRU`) natively without going through a
+    /// full callout boundary. When `true`, inline fast-TLB pointers stay 0.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) mutates_paging_controls: bool,
+    /// Whether this region is pure 64-bit-safe scalar code (no vector/MMX/x87,
+    /// no cold system state, no CR8, no I/O, no callouts, no fallbacks, no
+    /// paging control mutations, no VSIB) eligible for in-place `GuestRegs`
+    /// multi-hop chaining without per-hop GPR marshalling.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fast_chainable: bool,
+    /// Like `fast_chainable` but also admits `CALL` callouts (`callout_boundaries`
+    /// non-empty), letting `rax_jit_call` execute nested scalar call trees
+    /// directly in-place on the live `GuestRegs` (holding an `Arc` pin across
+    /// nested callouts).
+    #[cfg(target_arch = "x86_64")]
+    pub(super) scalar_call_chainable: bool,
+    /// Cached `(tlb_generation, cr3, exec_ctx)` tuple under which every page
+    /// in `source_pages` was verified execute-accessible.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) exec_valid_gen: std::sync::atomic::AtomicU64,
+    #[cfg(target_arch = "x86_64")]
+    pub(super) exec_valid_cr3: std::sync::atomic::AtomicU64,
+    #[cfg(target_arch = "x86_64")]
+    pub(super) exec_valid_ctx: std::sync::atomic::AtomicU64,
+    /// Cached `Mmu::code_page_epoch` under which `source_pages` were marked
+    /// in `code_page_bitmap`.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) marked_code_epoch: std::sync::atomic::AtomicU64,
     /// Sorted exact source encodings for admitted VSIB instructions. The
     /// verifier validates a partial-lane marker against these bytes and the
     /// independently reconstructed pre-instruction state before replaying it.
@@ -406,7 +489,7 @@ impl X86_64Vcpu {
     /// Synchronize live native `RFLAGS.AC` and `PKRU` from the active
     /// `GuestRegs` frame (used by helpers whose ABI passes only `*mut X86_64Vcpu`).
     #[cfg(target_arch = "x86_64")]
-    #[inline]
+    #[inline(always)]
     pub(super) fn sync_paging_controls_from_active_jit(&mut self) {
         if self.sregs.cr4 & ((1 << 21) | (1 << 22)) == 0 {
             return;
@@ -416,11 +499,25 @@ impl X86_64Vcpu {
             self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
             return;
         }
-        // SAFETY: `jit_active_guest_regs` points to the live stack-allocated
-        // `GuestRegs` frame of the currently executing native region on this
-        // thread, and no `&mut GuestRegs` exists inside `ctx`-only helpers.
+        // SAFETY: `jit_active_guest_regs` points to the live `GuestRegs` frame
+        // of the currently executing native region on this thread, and no
+        // `&mut GuestRegs` exists inside `ctx`-only helpers.
         let (ac_flag, pkru) = unsafe { ((*ptr).ac_flag != 0, (*ptr).pkru) };
         self.sync_paging_controls_from_values(ac_flag, pkru);
+    }
+
+    /// Return `(read_tlb_enabled, write_tlb_enabled)` for the currently active
+    /// native region, or `(false, false)` outside native execution.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(super) fn active_jit_fast_tlb_flags(&self) -> (bool, bool) {
+        let ptr = self.jit_active_guest_regs.as_const_ptr();
+        if ptr.is_null() {
+            return (false, false);
+        }
+        // SAFETY: `jit_active_guest_regs` points to the live `GuestRegs` frame
+        // of the currently executing native region on this thread.
+        unsafe { ((*ptr).jit_read_tlb != 0, (*ptr).jit_write_tlb != 0) }
     }
 
     /// Determine the architectural JIT lifting mode for the current vCPU state.
@@ -503,9 +600,35 @@ impl X86_64Vcpu {
 
     /// A denied page may belong to an untaken branch. Defer to the interpreter
     /// rather than injecting a speculative fetch fault for the whole region.
+    #[inline]
     pub(super) fn jit_source_pages_accessible(&mut self, region: &JitRegion) -> bool {
         if self.jit_execution_mode().is_none() {
             return false;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some((tlb_gen, cr3, ctx)) = self.mmu.jit_exec_validation_key(&self.sregs) {
+            use std::sync::atomic::Ordering::Relaxed;
+            if region.exec_valid_gen.load(Relaxed) == tlb_gen
+                && region.exec_valid_cr3.load(Relaxed) == cr3
+                && region.exec_valid_ctx.load(Relaxed) == ctx
+            {
+                return true;
+            }
+            let ok = region.source_pages.iter().all(|&page| {
+                self.mmu
+                    .translate(
+                        page,
+                        crate::isa::x86_64::memory::AccessType::Execute,
+                        &self.sregs,
+                    )
+                    .is_ok()
+            });
+            if ok {
+                region.exec_valid_cr3.store(cr3, Relaxed);
+                region.exec_valid_ctx.store(ctx, Relaxed);
+                region.exec_valid_gen.store(tlb_gen, Relaxed);
+            }
+            return ok;
         }
         region.source_pages.iter().all(|&page| {
             self.mmu
@@ -591,6 +714,18 @@ impl X86_64Vcpu {
             .copied()
             .zip(region.source_pages.last().copied());
         self.jit_active_region_stale = false;
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let epoch = self.mmu.code_page_epoch();
+            if region.marked_code_epoch.load(Relaxed) != epoch {
+                for &page in &region.source_pages {
+                    self.mmu.mark_code_page(page);
+                }
+                region.marked_code_epoch.store(epoch, Relaxed);
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
         for &page in &region.source_pages {
             self.mmu.mark_code_page(page);
         }
@@ -767,6 +902,15 @@ mod tests {
             callout_boundaries: Vec::new(),
             uses_fallback_insns: false,
             has_dynamic_terminal: false,
+            uses_system_state: false,
+            uses_cr8: false,
+            mutates_paging_controls: false,
+            fast_chainable: false,
+            scalar_call_chainable: false,
+            exec_valid_gen: std::sync::atomic::AtomicU64::new(0),
+            exec_valid_cr3: std::sync::atomic::AtomicU64::new(0),
+            exec_valid_ctx: std::sync::atomic::AtomicU64::new(0),
+            marked_code_epoch: std::sync::atomic::AtomicU64::new(0),
             vsib_instructions: Vec::new(),
         };
         vcpu.jit_cache

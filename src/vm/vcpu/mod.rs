@@ -444,6 +444,14 @@ pub trait VCpu: Send {
         false
     }
 
+    /// Hint that an external interrupt controller has a pending maskable IRQ
+    /// waiting for the guest interrupt window (`RFLAGS.IF = 1` without an
+    /// active STI/MOV-SS shadow). Software backends that run multi-instruction
+    /// slices exit on the first legal instruction boundary where
+    /// `can_inject_interrupt()` becomes true so short `STI; MWAIT; CLI` or
+    /// `STI; NOP; RET` windows are never missed.
+    fn request_interrupt_window(&mut self, _requested: bool) {}
+
     /// Whether the PC's PIC signal bypasses the virtual-wire LINT0 route.
     /// The fixed xAPIC profile keeps global APIC enable set. Backends admitting
     /// writes to IA32_APIC_BASE's global enable bit report that state here.

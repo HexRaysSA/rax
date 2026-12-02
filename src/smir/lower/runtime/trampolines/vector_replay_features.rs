@@ -116,6 +116,12 @@ fn x86_native_replay_mode_info_inner(
             skip_sw_avx10_bridge,
         );
 
+        let (block_has_evex, block_has_vex, block_has_other) =
+            crate::smir::ir::x86_block_prefix_classes(block, &func.x86_instruction_bytes);
+        if !block_has_evex && !block_has_vex && !block_has_other {
+            continue;
+        }
+
         let mut virtual_definitions = std::collections::HashMap::new();
         let mut virtual_uses = std::collections::HashMap::new();
         for op in &block.ops {

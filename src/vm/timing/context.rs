@@ -163,13 +163,21 @@ impl TimingContext {
         ClockSource::advance_phase(nanos, phase, delta);
         Ok(())
     }
+    #[inline(always)]
     pub(super) fn record_retirement(&self, delta: u64) {
+        if self.mode == ClockMode::Wall {
+            return;
+        }
         self.clock
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .advance_retired(delta);
     }
+    #[inline(always)]
     pub fn retirement_count(&self) -> Option<u64> {
+        if self.mode == ClockMode::Wall {
+            return None;
+        }
         let clock = self.clock.lock().unwrap_or_else(|p| p.into_inner());
         match &*clock {
             ClockSource::Retired { units, .. } => Some(*units),

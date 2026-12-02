@@ -23,6 +23,12 @@ impl X86_64Vcpu {
         let start_time = crate::host::time::Instant::now();
         let mut batch: u64 = 0;
         loop {
+            if self.irq_window_requested && self.can_inject_interrupt() {
+                self.irq_window_requested = false;
+                self.materialize_flags();
+                publish_instruction_count(self.insn_count);
+                return Ok(VcpuExit::Hlt);
+            }
             // Periodic housekeeping on a stride keeps the per-instruction path
             // free of clock reads, RefCell borrows and 64-bit division.
             batch = batch.saturating_add(1);
@@ -33,6 +39,7 @@ impl X86_64Vcpu {
                 // tracks host wall time, so delays and timers complete in real
                 // time rather than being tied to emulator instruction throughput.
                 if self.poll_periodic_housekeeping(&start_time) {
+                    self.materialize_flags();
                     publish_instruction_count(self.insn_count);
                     return Ok(VcpuExit::Hlt);
                 }
@@ -81,65 +88,105 @@ impl X86_64Vcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             let _jit_rip_before = {
-                const MAX_JIT_CHAIN_HOPS: usize = 16;
+                const MAX_JIT_CHAIN_HOPS: usize = 128;
+                const JIT_CHAIN_POLL_STRIDE: u64 = 16_384;
                 let mut chained = false;
                 let mut deopted_at_current_rip = false;
                 let mut missed_chain_target = false;
-                for _hop in 0..MAX_JIT_CHAIN_HOPS {
-                    if self.halted
-                        || self.interrupt_inhibit
-                        || self.jit_disabled_for_debugger()
-                        || self.jit_cache.is_empty()
-                    {
-                        break;
-                    }
-                    if chained {
-                        if batch >= LAPIC_POLL_STRIDE {
-                            break;
-                        }
-                        self.drain_smc();
-                        #[cfg(feature = "debug")]
-                        if !self.single_step && self.debug_breakpoint_at_current_rip().is_some() {
-                            break;
-                        }
-                    }
+                #[cfg(target_arch = "x86_64")]
+                if !self.halted
+                    && !self.interrupt_inhibit
+                    && !self.irq_window_requested
+                    && !self.jit_disabled_for_debugger()
+                    && !self.jit_cache.is_empty()
+                {
                     let rip = self.regs.rip;
-                    let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
-                    if direct_vsib_restart {
-                        break;
-                    }
-                    let key = self.jit_cache_key(rip);
-                    let Some(region) = self
-                        .jit_cache
-                        .get(&key)
-                        .cloned()
-                        .flatten()
-                        .filter(|region| self.jit_source_pages_accessible(region))
-                    else {
-                        if chained {
-                            missed_chain_target = true;
+                    if self.jit_vsib_resume_pc != Some(rip) {
+                        let mode_tag = self.jit_mode_tag();
+                        if let Some((deopted, missed)) = self.jit_run_fast_chain(
+                            rip,
+                            mode_tag,
+                            &mut batch,
+                            MAX_JIT_CHAIN_HOPS,
+                            JIT_CHAIN_POLL_STRIDE,
+                        ) {
+                            if let Some(exit) = self.jit_callout_exit.take() {
+                                publish_instruction_count(self.insn_count);
+                                return Ok(exit);
+                            }
+                            if let Some(vector) = self.user_trap_pending() {
+                                publish_instruction_count(self.insn_count);
+                                return Err(Error::GuestEvent { vector });
+                            }
+                            if missed {
+                                self.jit_sample_native_exit_target();
+                            }
+                            if !deopted {
+                                continue;
+                            }
+                            deopted_at_current_rip = true;
                         }
-                        break;
-                    };
-                    let before_insns = self.insn_count;
-                    self.jit_run_region_with_budget(&region, JIT_DEFAULT_LOOP_BUDGET);
-                    let delta = self.insn_count.wrapping_sub(before_insns);
-                    batch = batch.saturating_add(delta);
-                    // A lift-through-calls call-out or fallback helper may have
-                    // bailed with a VMM-bound exit (I/O, HLT, …) — propagate it.
-                    if let Some(exit) = self.jit_callout_exit.take() {
-                        publish_instruction_count(self.insn_count);
-                        return Ok(exit);
                     }
-                    if let Some(vector) = self.user_trap_pending() {
-                        publish_instruction_count(self.insn_count);
-                        return Err(Error::GuestEvent { vector });
+                }
+                if !deopted_at_current_rip {
+                    for _hop in 0..MAX_JIT_CHAIN_HOPS {
+                        if self.halted
+                            || self.interrupt_inhibit
+                            || self.irq_window_requested
+                            || self.jit_disabled_for_debugger()
+                            || self.jit_cache.is_empty()
+                        {
+                            break;
+                        }
+                        if chained {
+                            if batch >= JIT_CHAIN_POLL_STRIDE {
+                                break;
+                            }
+                            self.drain_smc();
+                            #[cfg(feature = "debug")]
+                            if !self.single_step && self.debug_breakpoint_at_current_rip().is_some()
+                            {
+                                break;
+                            }
+                        }
+                        let rip = self.regs.rip;
+                        let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
+                        if direct_vsib_restart {
+                            break;
+                        }
+                        let key = self.jit_cache_key(rip);
+                        let Some(region) = self
+                            .jit_cache
+                            .get(&key)
+                            .cloned()
+                            .flatten()
+                            .filter(|region| self.jit_source_pages_accessible(region))
+                        else {
+                            if chained {
+                                missed_chain_target = true;
+                            }
+                            break;
+                        };
+                        let before_insns = self.insn_count;
+                        self.jit_run_region_with_budget(&region, JIT_DEFAULT_LOOP_BUDGET);
+                        let delta = self.insn_count.wrapping_sub(before_insns);
+                        batch = batch.saturating_add(delta);
+                        // A lift-through-calls call-out or fallback helper may have
+                        // bailed with a VMM-bound exit (I/O, HLT, …) — propagate it.
+                        if let Some(exit) = self.jit_callout_exit.take() {
+                            publish_instruction_count(self.insn_count);
+                            return Ok(exit);
+                        }
+                        if let Some(vector) = self.user_trap_pending() {
+                            publish_instruction_count(self.insn_count);
+                            return Err(Error::GuestEvent { vector });
+                        }
+                        if delta == 0 && self.regs.rip == rip {
+                            deopted_at_current_rip = true;
+                            break;
+                        }
+                        chained = true;
                     }
-                    if delta == 0 && self.regs.rip == rip {
-                        deopted_at_current_rip = true;
-                        break;
-                    }
-                    chained = true;
                 }
                 if missed_chain_target {
                     self.jit_sample_native_exit_target();
@@ -169,7 +216,7 @@ impl X86_64Vcpu {
                         any(target_arch = "x86_64", target_arch = "aarch64")
                     ))]
                     {
-                        if !self.jit_disabled_for_debugger() {
+                        if !self.irq_window_requested && !self.jit_disabled_for_debugger() {
                             self.jit_sample_backedge(_jit_rip_before);
                         }
                         // A region run on promotion may have bailed a call-out exit.
@@ -313,56 +360,86 @@ impl X86_64Vcpu {
 
                 self.drain_smc();
 
-                // Bounded native JIT fast path: admit only regions whose exact
-                // acyclic slice bound `max_slice_insns` fits within `remaining`,
-                // capping `loop_budget` to `remaining / max_slice_insns` so the
-                // invocation can never overshoot `budget`.
+                // Bounded native JIT fast path: chain across cached regions whose
+                // exact acyclic slice bound `max_slice_insns` fits within
+                // `remaining`, capping `loop_budget` to `remaining / max_slice_insns`
+                // so no invocation can ever overshoot `budget`.
                 if !self.interrupt_inhibit
                     && !self.jit_disabled_for_debugger()
                     && !self.mmu.mem_rec_on()
                     && !self.jit_cache.is_empty()
                 {
-                    let rip = self.regs.rip;
-                    let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
-                    if !direct_vsib_restart {
-                        let key = self.jit_cache_key(rip);
-                        if let Some(Some(region)) = self.jit_cache.get(&key).cloned() {
-                            let remaining = budget - retired;
-                            #[cfg(target_arch = "x86_64")]
-                            let retired_tsc_conflict = region.uses_timestamp
-                                && crate::vm::timing::retired_counter().is_some();
-                            #[cfg(target_arch = "aarch64")]
-                            let retired_tsc_conflict = false;
-
-                            if !retired_tsc_conflict
-                                && let Some(max_slice) = region.max_slice_insns
-                                && max_slice > 0
-                                && remaining >= max_slice
-                                && self.jit_source_pages_accessible(&region)
-                            {
-                                let max_iters =
-                                    (remaining / max_slice).clamp(1, JIT_DEFAULT_LOOP_BUDGET);
-                                let before = self.insn_count;
-                                self.jit_run_region_with_budget(&region, max_iters);
-                                let delta = self.insn_count.wrapping_sub(before);
-                                if delta > 0 {
-                                    crate::vm::timing::record_retirement(delta);
-                                    retired += delta;
-                                }
-                                if let Some(exit) = self.jit_callout_exit.take() {
-                                    break RetirementStop::Exit(exit);
-                                }
-                                if let Some(vector) = self.user_trap_pending() {
-                                    break RetirementStop::Fault(Error::GuestEvent { vector });
-                                }
-                                if delta > 0 {
-                                    continue;
-                                }
-                                // Immediate entry deopt (`delta == 0`): fall
-                                // through to a single interpreter step so a
-                                // faulting/MMIO/SMC entry always makes progress.
-                            }
+                    let mut chained = false;
+                    let mut deopted_at_current_rip = false;
+                    let mut missed_chain_target = false;
+                    for _hop in 0..16 {
+                        if retired >= budget || self.halted || self.interrupt_inhibit {
+                            break;
                         }
+                        if chained {
+                            self.drain_smc();
+                        }
+                        let rip = self.regs.rip;
+                        let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
+                        if direct_vsib_restart {
+                            break;
+                        }
+                        let key = self.jit_cache_key(rip);
+                        let Some(region) = self.jit_cache.get(&key).cloned().flatten() else {
+                            if chained {
+                                missed_chain_target = true;
+                            }
+                            break;
+                        };
+                        let remaining = budget - retired;
+                        #[cfg(target_arch = "x86_64")]
+                        let retired_tsc_conflict =
+                            region.uses_timestamp && crate::vm::timing::retired_counter().is_some();
+                        #[cfg(target_arch = "aarch64")]
+                        let retired_tsc_conflict = false;
+
+                        if retired_tsc_conflict
+                            || region
+                                .max_slice_insns
+                                .is_none_or(|m| m == 0 || remaining < m)
+                            || !self.jit_source_pages_accessible(&region)
+                        {
+                            break;
+                        }
+                        let max_slice = region.max_slice_insns.unwrap();
+                        let max_iters = (remaining / max_slice).clamp(1, JIT_DEFAULT_LOOP_BUDGET);
+                        let before = self.insn_count;
+                        self.jit_run_region_with_budget(&region, max_iters);
+                        let delta = self.insn_count.wrapping_sub(before);
+                        if delta > 0 {
+                            crate::vm::timing::record_retirement(delta);
+                            retired += delta;
+                        }
+                        if let Some(exit) = self.jit_callout_exit.take() {
+                            self.materialize_flags();
+                            return Ok(RetirementRun {
+                                retired,
+                                stop: RetirementStop::Exit(exit),
+                            });
+                        }
+                        if let Some(vector) = self.user_trap_pending() {
+                            self.materialize_flags();
+                            return Ok(RetirementRun {
+                                retired,
+                                stop: RetirementStop::Fault(Error::GuestEvent { vector }),
+                            });
+                        }
+                        if delta == 0 && self.regs.rip == rip {
+                            deopted_at_current_rip = true;
+                            break;
+                        }
+                        chained = true;
+                    }
+                    if missed_chain_target {
+                        self.jit_sample_native_exit_target_bounded();
+                    }
+                    if chained && !deopted_at_current_rip {
+                        continue;
                     }
                 }
 
@@ -387,7 +464,7 @@ impl X86_64Vcpu {
                     break RetirementStop::StateChange;
                 }
                 if !self.jit_disabled_for_debugger() {
-                    self.jit_sample_backedge_compile_only(rip_before);
+                    self.jit_sample_backedge_bounded(rip_before);
                 }
             };
 

@@ -48,6 +48,15 @@ fn jit_native_region_synchronizes_mmx_values_and_precise_guest_tags() {
         callout_boundaries: Vec::new(),
         uses_fallback_insns: false,
         has_dynamic_terminal: false,
+        uses_system_state: false,
+        uses_cr8: false,
+        mutates_paging_controls: false,
+        fast_chainable: false,
+        scalar_call_chainable: false,
+        exec_valid_gen: std::sync::atomic::AtomicU64::new(0),
+        exec_valid_cr3: std::sync::atomic::AtomicU64::new(0),
+        exec_valid_ctx: std::sync::atomic::AtomicU64::new(0),
+        marked_code_epoch: std::sync::atomic::AtomicU64::new(0),
         vsib_instructions: Vec::new(),
     };
     let mut vcpu = test_vcpu();

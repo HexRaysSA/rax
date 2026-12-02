@@ -48,6 +48,15 @@ fn fixture() -> (X86_64Vcpu, JitRegion, Arc<GuestMemoryMmap>) {
         callout_boundaries: Vec::new(),
         uses_fallback_insns: false,
         has_dynamic_terminal: false,
+        uses_system_state: false,
+        uses_cr8: false,
+        mutates_paging_controls: false,
+        fast_chainable: false,
+        scalar_call_chainable: false,
+        exec_valid_gen: std::sync::atomic::AtomicU64::new(0),
+        exec_valid_cr3: std::sync::atomic::AtomicU64::new(0),
+        exec_valid_ctx: std::sync::atomic::AtomicU64::new(0),
+        marked_code_epoch: std::sync::atomic::AtomicU64::new(0),
         vsib_instructions: vec![(0, X86InstructionBytes::new(&BYTES).unwrap())],
     };
     (cpu, region, memory)

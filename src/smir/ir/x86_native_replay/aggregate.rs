@@ -15,7 +15,17 @@ pub fn x86_native_replay_spans(
     block: &SmirBlock,
     instruction_bytes: &HashMap<(BlockId, GuestAddr), X86InstructionBytes>,
 ) -> HashMap<usize, X86NativeReplaySpan> {
+    if block.ops.is_empty() || instruction_bytes.is_empty() {
+        return HashMap::new();
+    }
     x86_native_replay_spans_where(block, instruction_bytes, |instruction| {
+        if instruction.is_legacy_high_byte_register_replay() {
+            return Some((false, false, false));
+        }
+        let (is_evex, is_vex, is_other) = instruction.prefix_class();
+        if !is_evex && !is_vex && !is_other {
+            return None;
+        }
         if instruction.legacy_register_aes_replay().is_some() {
             return Some((false, false, false));
         }

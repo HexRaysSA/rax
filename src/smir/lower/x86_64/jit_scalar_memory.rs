@@ -1,6 +1,7 @@
 //! Scalar guest-memory helper calls and precise fault boundaries.
 
 use super::evex_vsib_memory::X86JitVsibLane;
+use super::jit_fast_tlb::{DeferredMemSlowPath, FastTlbPatch};
 use super::{X86_64Lowerer, X86Emitter};
 use crate::smir::ir::types::{Address, DispSize, MemWidth, OpWidth, SignExtend, VReg};
 use crate::smir::lower::regalloc::PhysReg;
@@ -289,6 +290,145 @@ impl X86_64Lowerer {
             None => None,
         };
 
+        // --- fast path: inline direct-mapped 64-bit plain-RAM TLB probe ---
+        let fast_done_jmp = if vsib_lane.is_none() && !address_size_32 && bit_offset.is_none() {
+            match self.emit_jit_mem_fast_tlb(
+                is_load,
+                load_dst_enc,
+                load_stack_dst,
+                store_src_enc,
+                store_src_imm,
+                store_stack_src,
+                addr,
+                mem_width,
+                sign,
+                size,
+                linear_offset,
+                zero_extend_stack_store,
+                self.in_lower_function,
+            )? {
+                Some(FastTlbPatch::Deferred {
+                    slow_jumps,
+                    slow_jump_count,
+                    resume_pos,
+                    use_lahf,
+                }) => {
+                    self.deferred_mem_slow_paths.push(DeferredMemSlowPath {
+                        slow_jumps,
+                        slow_jump_count,
+                        resume_pos,
+                        use_lahf,
+                        guest_pc,
+                        is_load,
+                        load_dst_enc,
+                        load_stack_dst,
+                        store_src_enc,
+                        store_src_imm,
+                        store_stack_src,
+                        addr: addr.clone(),
+                        mem_width,
+                        sign,
+                        size,
+                        signed,
+                        fault_stack_cleanup,
+                        linear_offset,
+                        zero_extend_stack_store,
+                    });
+                    return Ok(());
+                }
+                Some(FastTlbPatch::InlineDoneJmp(pos)) => Some(pos),
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        self.emit_jit_mem_slow_path(
+            guest_pc,
+            is_load,
+            load_dst_enc,
+            load_stack_dst,
+            store_src_enc,
+            store_src_imm,
+            store_stack_src,
+            addr,
+            mem_width,
+            sign,
+            size,
+            signed,
+            fault_stack_cleanup,
+            address_size_32,
+            bit_offset,
+            linear_offset,
+            zero_extend_stack_store,
+            vsib_lane,
+            fast_done_jmp,
+            None,
+        )
+    }
+
+    /// Emit all deferred cold memory slow paths at the tail of `lower_function`,
+    /// patching each fast-TLB miss branch to its out-of-line stub and each
+    /// slow-path completion jump back into the hot block.
+    pub(super) fn emit_deferred_mem_slow_paths(&mut self) -> Result<(), LowerError> {
+        let slow_paths = std::mem::take(&mut self.deferred_mem_slow_paths);
+        for sp in slow_paths {
+            let slow_pos = self.code.position();
+            for &jpos in &sp.slow_jumps[..sp.slow_jump_count] {
+                self.code
+                    .patch_i32(jpos, (slow_pos as i64 - (jpos as i64 + 4)) as i32);
+            }
+            self.emit_fast_tlb_slow_restore(sp.use_lahf);
+            self.emit_jit_mem_slow_path(
+                sp.guest_pc,
+                sp.is_load,
+                sp.load_dst_enc,
+                sp.load_stack_dst,
+                sp.store_src_enc,
+                sp.store_src_imm,
+                sp.store_stack_src,
+                &sp.addr,
+                sp.mem_width,
+                sp.sign,
+                sp.size,
+                sp.signed,
+                sp.fault_stack_cleanup,
+                false,
+                None,
+                sp.linear_offset,
+                sp.zero_extend_stack_store,
+                None,
+                None,
+                Some(sp.resume_pos),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_jit_mem_slow_path(
+        &mut self,
+        guest_pc: u64,
+        is_load: bool,
+        load_dst_enc: Option<u8>,
+        load_stack_dst: Option<i32>,
+        store_src_enc: Option<u8>,
+        store_src_imm: Option<i64>,
+        store_stack_src: Option<i32>,
+        addr: &Address,
+        mem_width: MemWidth,
+        sign: SignExtend,
+        size: i32,
+        signed: i32,
+        fault_stack_cleanup: i32,
+        address_size_32: bool,
+        bit_offset: Option<crate::smir::lower::X86JitBitOffsetTerm>,
+        linear_offset: i32,
+        zero_extend_stack_store: bool,
+        vsib_lane: Option<X86JitVsibLane>,
+        fast_done_jmp: Option<usize>,
+        resume_override: Option<usize>,
+    ) -> Result<(), LowerError> {
         // --- spill: push rax; rax=state ptr; SAVE FLAGS; spill 13 GPRs + RAX ---
         self.code.emit_u8(0x50); // push rax  ([rsp]=guest RAX)
         // mov rax, [rbp+state_ptr]
@@ -504,9 +644,13 @@ impl X86_64Lowerer {
         self.emit_epilogue_with_ret(None);
 
         // --- done ---
-        let done = self.code.position();
+        let done = resume_override.unwrap_or_else(|| self.code.position());
         self.code
             .patch_i32(jmp_pos, (done as i64 - (jmp_pos as i64 + 4)) as i32);
+        if let Some(fast_jmp) = fast_done_jmp {
+            self.code
+                .patch_i32(fast_jmp, (done as i64 - (fast_jmp as i64 + 4)) as i32);
+        }
         Ok(())
     }
 }

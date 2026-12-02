@@ -1,6 +1,6 @@
 //! Frontier-aware register and flag liveness for SMIR regions.
 
-use std::collections::{HashMap, HashSet};
+use crate::smir::{FastHashMap, FastHashSet};
 
 use crate::smir::ir::flags::FlagSet;
 use crate::smir::ir::ops::OpKind;
@@ -149,7 +149,7 @@ pub(crate) fn terminator_reg_uses(term: &Terminator) -> Vec<VReg> {
 /// Does this terminator hand control out of the region (back to the
 /// interpreter, a callee, or an unknown target)? Anything that is not an
 /// internal branch whose every target is a block present in `func`.
-fn terminator_is_exit(block_index: &HashMap<BlockId, usize>, term: &Terminator) -> bool {
+fn terminator_is_exit(block_index: &FastHashMap<BlockId, usize>, term: &Terminator) -> bool {
     let in_func = |id: BlockId| block_index.contains_key(&id);
     match term {
         Terminator::Branch { target } => !in_func(*target),
@@ -169,8 +169,8 @@ fn terminator_is_exit(block_index: &HashMap<BlockId, usize>, term: &Terminator) 
 
 /// Per-block live-out sets after a frontier-aware backward dataflow fixpoint.
 pub(super) struct FuncLiveness {
-    pub(super) reg_out: HashMap<BlockId, HashSet<VReg>>,
-    pub(super) flag_out: HashMap<BlockId, FlagSet>,
+    pub(super) reg_out: FastHashMap<BlockId, FastHashSet<VReg>>,
+    pub(super) flag_out: FastHashMap<BlockId, FlagSet>,
 }
 
 /// Compute per-block register + flag live-out for a function, with all
@@ -184,15 +184,15 @@ pub(super) fn compute_liveness(func: &SmirFunction) -> FuncLiveness {
     let num_blocks = func.blocks.len();
     if num_blocks == 0 {
         return FuncLiveness {
-            reg_out: HashMap::new(),
-            flag_out: HashMap::new(),
+            reg_out: FastHashMap::default(),
+            flag_out: FastHashMap::default(),
         };
     }
 
     // Assign dense bit positions to every VReg referenced anywhere in `func`,
     // and track the bitmask of architectural registers (`universe`) live at
     // region exits and precise deoptimization edges.
-    let mut vreg_to_bit: HashMap<VReg, usize> = HashMap::new();
+    let mut vreg_to_bit: FastHashMap<VReg, usize> = FastHashMap::default();
     let mut bit_to_vreg: Vec<VReg> = Vec::new();
     let mut intern = |v: VReg| -> usize {
         if let Some(&idx) = vreg_to_bit.get(&v) {
@@ -230,7 +230,7 @@ pub(super) fn compute_liveness(func: &SmirFunction) -> FuncLiveness {
         }
     }
 
-    let block_index: HashMap<BlockId, usize> = func
+    let block_index: FastHashMap<BlockId, usize> = func
         .blocks
         .iter()
         .enumerate()
@@ -374,8 +374,8 @@ pub(super) fn compute_liveness(func: &SmirFunction) -> FuncLiveness {
     }
 
     // Materialize live-out per block from the converged live-in sets.
-    let mut reg_out = HashMap::with_capacity(num_blocks);
-    let mut flag_out = HashMap::with_capacity(num_blocks);
+    let mut reg_out = FastHashMap::with_capacity_and_hasher(num_blocks, Default::default());
+    let mut flag_out = FastHashMap::with_capacity_and_hasher(num_blocks, Default::default());
     for (idx, block) in func.blocks.iter().enumerate() {
         if is_exit[idx] {
             rout_scratch.copy_from_slice(&universe_bits);
@@ -398,7 +398,7 @@ pub(super) fn compute_liveness(func: &SmirFunction) -> FuncLiveness {
             rout_scratch[bit / 64] |= 1u64 << (bit % 64);
         }
 
-        let mut set = HashSet::new();
+        let mut set = FastHashSet::default();
         for (w, &bits) in rout_scratch.iter().enumerate() {
             let mut remaining = bits;
             while remaining != 0 {

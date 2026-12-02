@@ -86,6 +86,7 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
     // the live `GuestRegs` pointer whose `ctx` points to the active `X86_64Vcpu`.
     let gr = unsafe { &mut *gr };
     let vcpu = unsafe { &mut *(gr.ctx as *mut X86_64Vcpu) };
+    let allow_fast_tlb = gr.jit_read_tlb != 0;
 
     // Sync full GuestRegs -> vcpu before stepping.
     vcpu.regs.rax = gr.gpr[0];
@@ -384,8 +385,10 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
                 && (vcpu.regs.rflags & flags::bits::TF) == 0;
 
             if invariants_ok && vcpu.regs.rip == expected_next_pc {
+                vcpu.refresh_jit_fast_tlb_ptrs(gr, allow_fast_tlb);
                 1
             } else if invariants_ok && has_alt != 0 && vcpu.regs.rip == alt_next_pc {
+                vcpu.refresh_jit_fast_tlb_ptrs(gr, allow_fast_tlb);
                 2
             } else {
                 gr.stack_flags_rflags = vcpu.regs.rflags;

@@ -3,6 +3,11 @@ use super::{
     DECODE_CACHE_SIZE, DecodeCacheEntry, FpuState, GuestMemoryMmap, LazyFlags, Mmu, X86_64Vcpu,
     execute,
 };
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use super::{JitHashMap, JitHashSet};
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 use super::{jit_call_enabled, jit_mem_enabled, jit_strict_host_enabled};
 use crate::isa::x86_64::identity;
@@ -31,6 +36,7 @@ impl X86_64Vcpu {
             fpu: FpuState::default(),
             halted: false,
             interrupt_inhibit: false,
+            irq_window_requested: false,
             nmi_blocked: false,
             io_pending: None,
             kernel_gs_base: 0,
@@ -67,22 +73,22 @@ impl X86_64Vcpu {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            jit_cache: std::collections::HashMap::new(),
+            jit_cache: JitHashMap::default(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            jit_hot: std::collections::HashMap::new(),
+            jit_hot: JitHashMap::default(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            jit_ineligible: std::collections::HashMap::new(),
+            jit_ineligible: JitHashMap::default(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            jit_ineligible_dirty: std::collections::HashSet::new(),
+            jit_ineligible_dirty: JitHashSet::default(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -100,6 +106,8 @@ impl X86_64Vcpu {
             jit_active_frames: Vec::new(),
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
             jit_active_guest_regs: Default::default(),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_guest_regs_pool: Vec::new(),
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
             jit_call_depth: 0,
             jit_mem: {
@@ -166,6 +174,7 @@ impl X86_64Vcpu {
         self.lazy_flags = LazyFlags::default();
         self.halted = false;
         self.interrupt_inhibit = false;
+        self.irq_window_requested = false;
         self.nmi_blocked = false;
         self.io_pending = None;
         self.kernel_gs_base = 0;

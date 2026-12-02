@@ -311,6 +311,7 @@ impl X86_64Vcpu {
             fpu: _,
             halted: _,
             interrupt_inhibit: _,
+            irq_window_requested: _,
             nmi_blocked,
             io_pending,
             kernel_gs_base: _,
@@ -379,6 +380,8 @@ impl X86_64Vcpu {
                 jit_active_frames: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 jit_active_guest_regs: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_guest_regs_pool: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 jit_call_depth: _,
             jit_mem,

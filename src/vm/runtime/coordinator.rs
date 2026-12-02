@@ -247,6 +247,51 @@ impl Vmm {
         let x86_single_step = self.vcpus[index].is_single_step();
         #[cfg(not(feature = "debug"))]
         let x86_single_step = false;
+        #[cfg(feature = "debug")]
+        let has_gdb = self.gdb_channels.is_some();
+        #[cfg(not(feature = "debug"))]
+        let has_gdb = false;
+        // Single-vCPU wall-clock x86-64 without scheduled snapshots, retired-clock
+        // timing, or an attached debugger runs directly through `VCpu::run()`,
+        // unlocking lift-through-calls, multi-hop native region chaining, and
+        // full ~1 ms wall-clock slices without 1,000-instruction coordinator
+        // roundtrips. Multi-vCPU, snapshot-at, retired-clock, and debug runs
+        // keep exact per-quantum `run_retirement_budget` accounting below.
+        if self.vcpus.len() == 1
+            && self.checkpoint_config.arch == ArchKind::X86_64
+            && self.timing_context.mode() == ClockMode::Wall
+            && !retired_pc
+            && self.snapshot_config.is_none()
+            && !x86_single_step
+            && !has_gdb
+        {
+            let before = self.vcpus[index].instruction_count();
+            let exit = self.vcpus[index].run()?;
+            let delta = self.vcpus[index].instruction_count().wrapping_sub(before);
+            self.coordinator.retired = self.coordinator.retired.wrapping_add(delta);
+            let staged_port_io = match &exit {
+                VcpuExit::IoOut { port, data } => {
+                    self.vcpus[index].stage_software_port_output(*port, data)
+                }
+                VcpuExit::IoIn { .. } | VcpuExit::IoInString { .. } => {
+                    self.vcpus[index].pending_software_port_io()?.is_some()
+                }
+                _ => false,
+            };
+            if !staged_port_io {
+                self.route_interprocessor_requests()?;
+                self.poll_vm_clocks()?;
+                if !self.coordinator.online[index] {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(ExecutionTurn {
+                cpu_index: index,
+                exit,
+                #[cfg(feature = "debug")]
+                debug_step_completed: false,
+            }));
+        }
         let batch_x86 =
             self.checkpoint_config.arch == ArchKind::X86_64 && !retired_pc && !x86_single_step;
         let mut remaining = DEFAULT_RETIREMENT_QUANTUM;

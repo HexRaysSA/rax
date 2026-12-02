@@ -213,3 +213,24 @@ fn nmi_block_releases_on_faulting_iret() {
     vcpu.regs.rsp = 0x3800;
     assert!(vcpu.inject_nmi().unwrap());
 }
+
+#[test]
+fn request_interrupt_window_exits_on_one_instruction_sti_nop_cli_window() {
+    // Models Linux's `mwait_idle` / `default_idle_call` pattern:
+    //   0: cli          (IF = 0)
+    //   1: nop          (IF = 0)
+    //   2: sti          (IF = 1, shadow active through next instruction)
+    //   3: nop          (shadow consumed -> IF = 1 interruptible boundary at RIP=4!)
+    //   4: cli          (would close IF = 0 immediately if not exited at RIP=4)
+    //   5: jmp -7       (infinite loop back to RIP=0)
+    let mut vcpu = vcpu_with_code(&[0xFA, 0x90, 0xFB, 0x90, 0xFA, 0xEB, 0xF9]);
+    vcpu.request_interrupt_window(true);
+    let exit = vcpu.run().unwrap();
+    assert!(matches!(exit, VcpuExit::Hlt));
+    assert_eq!(
+        vcpu.regs.rip, 4,
+        "must yield precisely at the first interruptible boundary before CLI"
+    );
+    assert!(vcpu.can_inject_interrupt());
+    assert!(!vcpu.irq_window_requested);
+}

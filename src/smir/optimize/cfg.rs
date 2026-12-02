@@ -1,6 +1,8 @@
 //! CFG simplification passes (branch folding and single-predecessor block merging).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+
+use crate::smir::{FastHashMap, FastHashSet};
 
 use crate::smir::ir::ops::OpKind;
 use crate::smir::ir::types::BlockId;
@@ -34,7 +36,7 @@ pub fn branch_folding(func: &mut SmirFunction) -> usize {
     }
 
     // Reachability from the entry.
-    let mut reachable: HashSet<BlockId> = HashSet::new();
+    let mut reachable: FastHashSet<BlockId> = FastHashSet::default();
     let mut stack = vec![func.entry];
     // Syscalls are host frontiers with an eBPF guest continuation. Keep that
     // continuation even though Trap has no generic CFG successor.
@@ -62,7 +64,7 @@ pub fn branch_folding(func: &mut SmirFunction) -> usize {
             }
         }
     }
-    let id_to_idx: HashMap<BlockId, usize> = func
+    let id_to_idx: FastHashMap<BlockId, usize> = func
         .blocks
         .iter()
         .enumerate()
@@ -99,7 +101,7 @@ pub fn block_merging(func: &mut SmirFunction) -> usize {
         return 0;
     }
 
-    let interpreter_frontiers: HashSet<BlockId> = if func.attrs.preserve_interpreter_frontiers {
+    let interpreter_frontiers: FastHashSet<BlockId> = if func.attrs.preserve_interpreter_frontiers {
         func.blocks
             .iter()
             .filter(|block| {
@@ -112,11 +114,11 @@ pub fn block_merging(func: &mut SmirFunction) -> usize {
             .map(|block| block.id)
             .collect()
     } else {
-        HashSet::new()
+        FastHashSet::default()
     };
 
     let num_blocks = func.blocks.len();
-    let id_to_idx: HashMap<BlockId, usize> = func
+    let id_to_idx: FastHashMap<BlockId, usize> = func
         .blocks
         .iter()
         .enumerate()
@@ -134,10 +136,10 @@ pub fn block_merging(func: &mut SmirFunction) -> usize {
 
     // Group instruction provenance by owning block once so chain merges move
     // provenance in O(1) amortized instead of scanning the whole map per merge.
-    let mut prov_by_block: HashMap<
+    let mut prov_by_block: FastHashMap<
         BlockId,
-        HashMap<u64, Option<crate::smir::ir::X86InstructionBytes>>,
-    > = HashMap::new();
+        FastHashMap<u64, Option<crate::smir::ir::X86InstructionBytes>>,
+    > = FastHashMap::default();
     if !func.x86_instruction_bytes.is_empty() {
         for (&(block_id, guest_pc), &insn) in &func.x86_instruction_bytes {
             prov_by_block

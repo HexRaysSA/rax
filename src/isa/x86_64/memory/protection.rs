@@ -27,6 +27,7 @@ impl Mmu {
         result
     }
 
+    #[inline(always)]
     pub(super) fn protection_error_flags(
         &self,
         access: AccessType,
