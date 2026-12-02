@@ -15,13 +15,14 @@ use crate::smir::ir::types::{
     Address, ArchReg, BlockId, GuestAddr, MemWidth, OpWidth, SignExtend, SrcOperand, VReg, X86Reg,
 };
 use crate::smir::ir::{SmirBlock, Terminator, X86InstructionBytes};
+use crate::smir::lift::x86_64::X86LiftMode;
 use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::{
     LowerError, X86_GUEST_CR4_OFFSET, X86_GUEST_EXIT_PC_OFFSET, X86_GUEST_RETIRED_COUNT_OFFSET,
     X86_STATE_PTR_AT_RBP,
 };
 
-use super::{X86_64Lowerer, X86Cond, X86Emitter};
+use super::{X86_64Lowerer, X86Cond, X86Emitter, match_x86_stack_address};
 
 /// Validated shape of a native near `RET` (`C3`) or `RET imm16` (`C2 iw`) block.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,12 +30,17 @@ pub(crate) struct X86NearReturnShape {
     pub(crate) guest_pc: GuestAddr,
     pub(crate) stack_addr: Address,
     pub(crate) width: MemWidth,
+    pub(crate) stack_width: OpWidth,
     pub(crate) pop_total: i32,
 }
 
 /// Validate exact source bytes of a near `RET` (`C3` or `C2 iw`) without `66h`
-/// (16-bit operand size) or `F0h` (`LOCK`). Returns `Some(imm16)` on match.
-fn near_ret_source_pop_imm(instruction: &X86InstructionBytes, mode32: bool) -> Option<u16> {
+/// (operand-size override) or `F0h` (`LOCK`). Returns `Some(imm16)` on match.
+fn near_ret_source_pop_imm(
+    instruction: &X86InstructionBytes,
+    lift_mode: X86LiftMode,
+) -> Option<u16> {
+    let non64 = lift_mode != X86LiftMode::Mode64;
     let bytes = instruction.as_slice();
     let mut cursor = 0usize;
     loop {
@@ -44,7 +50,7 @@ fn near_ret_source_pop_imm(instruction: &X86InstructionBytes, mode32: bool) -> O
             0xF2 | 0xF3 | 0x2E | 0x36 | 0x3E | 0x26 | 0x64 | 0x65 | 0x67 => {
                 cursor += 1;
             }
-            0x40..=0x4F if !mode32 => {
+            0x40..=0x4F if !non64 => {
                 cursor += 1;
             }
             _ => break,
@@ -58,12 +64,13 @@ fn near_ret_source_pop_imm(instruction: &X86InstructionBytes, mode32: bool) -> O
 }
 
 /// Validate exact source bytes of a near indirect `JMP r/m` (`FF /4`) without
-/// `66h` (16-bit operand size) or `F0h` (`LOCK`).
+/// `66h` (operand-size override) or `F0h` (`LOCK`).
 fn near_indirect_jmp_source_valid(
     instruction: &X86InstructionBytes,
-    mode32: bool,
+    lift_mode: X86LiftMode,
     expect_mem: bool,
 ) -> bool {
+    let non64 = lift_mode != X86LiftMode::Mode64;
     let bytes = instruction.as_slice();
     let mut cursor = 0usize;
     loop {
@@ -75,10 +82,10 @@ fn near_indirect_jmp_source_valid(
             0xF2 | 0xF3 | 0x2E | 0x36 | 0x3E | 0x26 | 0x64 | 0x65 | 0x67 => {
                 cursor += 1;
             }
-            0x40..=0x4F if !mode32 => {
+            0x40..=0x4F if !non64 => {
                 cursor += 1;
             }
-            0xD5 if !mode32 => {
+            0xD5 if !non64 => {
                 let Some(&payload) = bytes.get(cursor + 1) else {
                     return false;
                 };
@@ -98,11 +105,12 @@ fn near_indirect_jmp_source_valid(
 }
 
 /// Validate the exact single-instruction retirement block emitted by the strict
-/// x86 lifter for near `RET` (`C3`) or `RET imm16` (`C2 iw`) in Mode64 or Mode32.
+/// x86 lifter for near `RET` (`C3`) or `RET imm16` (`C2 iw`) in Mode64, Mode32,
+/// or Mode16 (including non-flat SS segmentation and 16-bit stack width).
 pub(crate) fn x86_near_return_terminal_shape_valid(
     block: &SmirBlock,
     x86_instruction_bytes: &HashMap<(BlockId, GuestAddr), X86InstructionBytes>,
-    mode32: bool,
+    lift_mode: X86LiftMode,
 ) -> Option<X86NearReturnShape> {
     if !block.phis.is_empty() || block.ops.len() != 2 {
         return None;
@@ -114,12 +122,12 @@ pub(crate) fn x86_near_return_terminal_shape_valid(
         return None;
     }
     let instruction = x86_instruction_bytes.get(&(block.id, block.guest_pc))?;
-    let imm = near_ret_source_pop_imm(instruction, mode32)?;
+    let imm = near_ret_source_pop_imm(instruction, lift_mode)?;
 
-    let (expected_width, expected_stack_w, ptr_size) = if mode32 {
-        (MemWidth::B4, OpWidth::W32, 4i64)
-    } else {
-        (MemWidth::B8, OpWidth::W64, 8i64)
+    let (expected_width, ptr_size) = match lift_mode {
+        X86LiftMode::Mode64 => (MemWidth::B8, 8i64),
+        X86LiftMode::Mode32 => (MemWidth::B4, 4i64),
+        X86LiftMode::Mode16 => (MemWidth::B2, 2i64),
     };
     let expected_pop_total = ptr_size + i64::from(imm);
     let rsp = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
@@ -146,12 +154,14 @@ pub(crate) fn x86_near_return_terminal_shape_valid(
     if *width != expected_width {
         return None;
     }
-    let stack_addr_ok = if mode32 {
-        matches!(addr, Address::X86Addr32(inner) if matches!(inner.as_ref(), Address::Direct(base) if *base == rsp))
-    } else {
-        matches!(addr, Address::Direct(base) if *base == rsp)
+    let (stack_width, _) = match_x86_stack_address(addr)?;
+    let stack_width_ok = match lift_mode {
+        X86LiftMode::Mode64 => stack_width == OpWidth::W64,
+        X86LiftMode::Mode32 | X86LiftMode::Mode16 => {
+            matches!(stack_width, OpWidth::W32 | OpWidth::W16)
+        }
     };
-    if !stack_addr_ok {
+    if !stack_width_ok {
         return None;
     }
 
@@ -165,8 +175,7 @@ pub(crate) fn x86_near_return_terminal_shape_valid(
     else {
         return None;
     };
-    if *dst != rsp || *src1 != rsp || *add_w != expected_stack_w || *pop_total != expected_pop_total
-    {
+    if *dst != rsp || *src1 != rsp || *add_w != stack_width || *pop_total != expected_pop_total {
         return None;
     }
 
@@ -174,6 +183,7 @@ pub(crate) fn x86_near_return_terminal_shape_valid(
         guest_pc: block.guest_pc,
         stack_addr: addr.clone(),
         width: expected_width,
+        stack_width,
         pop_total: expected_pop_total as i32,
     })
 }
@@ -183,7 +193,7 @@ pub(crate) fn x86_near_return_terminal_shape_valid(
 pub(crate) fn x86_near_indirect_branch_terminal_shape_valid(
     block: &SmirBlock,
     x86_instruction_bytes: &HashMap<(BlockId, GuestAddr), X86InstructionBytes>,
-    mode32: bool,
+    lift_mode: X86LiftMode,
 ) -> bool {
     if !block.phis.is_empty() || !block.ops.is_empty() {
         return false;
@@ -202,7 +212,7 @@ pub(crate) fn x86_near_indirect_branch_terminal_shape_valid(
     }
     x86_instruction_bytes
         .get(&(block.id, block.guest_pc))
-        .is_some_and(|insn| near_indirect_jmp_source_valid(insn, mode32, false))
+        .is_some_and(|insn| near_indirect_jmp_source_valid(insn, lift_mode, false))
 }
 
 /// Validate a single-instruction memory-indirect near `JMP [mem]` (`FF /4`)
@@ -210,7 +220,7 @@ pub(crate) fn x86_near_indirect_branch_terminal_shape_valid(
 pub(crate) fn x86_near_indirect_branch_mem_terminal_shape_valid(
     block: &SmirBlock,
     x86_instruction_bytes: &HashMap<(BlockId, GuestAddr), X86InstructionBytes>,
-    mode32: bool,
+    lift_mode: X86LiftMode,
 ) -> bool {
     if !block.phis.is_empty() || !block.ops.is_empty() {
         return false;
@@ -227,10 +237,20 @@ pub(crate) fn x86_near_indirect_branch_mem_terminal_shape_valid(
     }
     x86_instruction_bytes
         .get(&(block.id, block.guest_pc))
-        .is_some_and(|insn| near_indirect_jmp_source_valid(insn, mode32, true))
+        .is_some_and(|insn| near_indirect_jmp_source_valid(insn, lift_mode, true))
 }
 
 impl X86_64Lowerer {
+    #[inline]
+    pub(crate) fn x86_lift_mode(&self) -> X86LiftMode {
+        if self.x86_mode16 {
+            X86LiftMode::Mode16
+        } else if self.x86_mode32 {
+            X86LiftMode::Mode32
+        } else {
+            X86LiftMode::Mode64
+        }
+    }
     /// Emit a Mode64 canonicality check on `rdx` respecting `GuestRegs.cr4`
     /// bit 12 (`CR4.LA57`), comparing against the original target value at
     /// `[rsp + orig_rsp_offset]`. Clobbers `rcx` and `rdx` (preserving the
@@ -303,19 +323,28 @@ impl X86_64Lowerer {
             .emit_bytes(&[0x48, 0x8B, 0x45, X86_STATE_PTR_AT_RBP as u8]); // mov rax, [rbp+state]
         self.code.emit_bytes(&[0x48, 0x8B, 0x54, 0x24, 0x20]); // mov rdx, [rsp+32]
 
-        let noncanonical = (!self.x86_mode32).then(|| self.emit_mode64_canonical_check_rdx(0x20));
+        let is_mode64 = !self.x86_mode32 && !self.x86_mode16;
+        let noncanonical = is_mode64.then(|| self.emit_mode64_canonical_check_rdx(0x20));
 
         // Commit guest RSP (`GuestRegs.gpr[4]` at offset 32).
-        if self.x86_mode32 {
-            // mov ecx, dword [rax+32]; add ecx, pop_total; mov qword [rax+32], rcx
-            self.code.emit_bytes(&[0x8B, 0x48, 0x20]);
-            self.code.emit_bytes(&[0x81, 0xC1]);
-            self.code.emit_i32(shape.pop_total);
-            self.code.emit_bytes(&[0x48, 0x89, 0x48, 0x20]);
-        } else {
-            // add qword [rax+32], pop_total
-            self.code.emit_bytes(&[0x48, 0x81, 0x40, 0x20]);
-            self.code.emit_i32(shape.pop_total);
+        match shape.stack_width {
+            OpWidth::W16 => {
+                // add word [rax+32], imm16 (preserves RSP[63:16] and wraps SP mod 2^16)
+                self.code.emit_bytes(&[0x66, 0x81, 0x40, 0x20]);
+                self.code.emit_u16(shape.pop_total as u16);
+            }
+            OpWidth::W32 => {
+                // mov ecx, dword [rax+32]; add ecx, pop_total; mov qword [rax+32], rcx
+                self.code.emit_bytes(&[0x8B, 0x48, 0x20]);
+                self.code.emit_bytes(&[0x81, 0xC1]);
+                self.code.emit_i32(shape.pop_total);
+                self.code.emit_bytes(&[0x48, 0x89, 0x48, 0x20]);
+            }
+            _ => {
+                // add qword [rax+32], pop_total
+                self.code.emit_bytes(&[0x48, 0x81, 0x40, 0x20]);
+                self.code.emit_i32(shape.pop_total);
+            }
         }
 
         // Publish dynamic target into `GuestRegs.exit_pc`.
@@ -396,7 +425,10 @@ impl X86_64Lowerer {
             }
         }
 
-        let noncanonical = if self.x86_mode32 {
+        let noncanonical = if self.x86_mode16 {
+            self.code.emit_bytes(&[0x0F, 0xB7, 0xD2]); // movzx edx, dx (zero-extend 16-bit IP)
+            None
+        } else if self.x86_mode32 {
             self.code.emit_bytes(&[0x89, 0xD2]); // mov edx, edx (zero-extend 32-bit EIP)
             None
         } else {
@@ -446,7 +478,9 @@ impl X86_64Lowerer {
                     .to_string(),
             });
         }
-        let width = if self.x86_mode32 {
+        let width = if self.x86_mode16 {
+            MemWidth::B2
+        } else if self.x86_mode32 {
             MemWidth::B4
         } else {
             MemWidth::B8
@@ -475,7 +509,8 @@ impl X86_64Lowerer {
             .emit_bytes(&[0x48, 0x8B, 0x45, X86_STATE_PTR_AT_RBP as u8]); // mov rax, [rbp+state]
         self.code.emit_bytes(&[0x48, 0x8B, 0x54, 0x24, 0x20]); // mov rdx, [rsp+32]
 
-        let noncanonical = (!self.x86_mode32).then(|| self.emit_mode64_canonical_check_rdx(0x20));
+        let noncanonical = (!self.x86_mode32 && !self.x86_mode16)
+            .then(|| self.emit_mode64_canonical_check_rdx(0x20));
 
         {
             let mut emitter = X86Emitter::new(&mut self.code);

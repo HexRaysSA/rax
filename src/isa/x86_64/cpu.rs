@@ -2243,17 +2243,28 @@ impl X86_64Vcpu {
                 let p = rip & !0xFFF;
                 p == page_base || p == prev_page
             };
+            let overlaps_key = |pc_key: u64, mode_tag: u64| {
+                // Bit 0 of `mode_tag` is `cs.l`. Outside 64-bit mode, `pc_key`
+                // packs `(cs_base << 32) | (rip & 0xFFFF_FFFF)`.
+                let linear = if (mode_tag & 1) == 0 {
+                    ((pc_key >> 32).wrapping_add(pc_key & 0xFFFF_FFFF)) & 0xFFFF_FFFF
+                } else {
+                    pc_key
+                };
+                overlaps(linear)
+            };
             if !self.jit_cache.is_empty() || !self.jit_hot.is_empty() {
-                self.jit_cache.retain(|&(rip, _), region| match region {
-                    Some(region) if !region.source_pages.is_empty() => {
-                        !region.source_pages.contains(&page_base)
-                    }
-                    _ => !overlaps(rip),
-                });
+                self.jit_cache
+                    .retain(|&(rip, mode_tag), region| match region {
+                        Some(region) if !region.source_pages.is_empty() => {
+                            !region.source_pages.contains(&page_base)
+                        }
+                        _ => !overlaps_key(rip, mode_tag),
+                    });
                 self.jit_hot.retain(|&rip, _| !overlaps(rip));
             }
             for &(rip, mode_tag) in self.jit_ineligible.keys() {
-                if overlaps(rip) {
+                if overlaps_key(rip, mode_tag) {
                     self.jit_ineligible_dirty.insert((rip, mode_tag));
                 }
             }
@@ -4108,9 +4119,13 @@ impl X86_64Vcpu {
         gr.sti_fn = rax_jit_sti as usize as u64;
         gr.invlpg_fn = rax_jit_invlpg as usize as u64;
         gr.invpcid_fn = rax_jit_invpcid as usize as u64;
-        // Segment bases for `fs:`/`gs:`-overridden operands (Address::SegmentRel).
+        // Segment bases for `fs:`/`gs:` and segmented non-64-bit operands (Address::SegmentRel).
         gr.fs_base = self.sregs.fs.base;
         gr.gs_base = self.sregs.gs.base;
+        gr.cs_base = self.sregs.cs.base;
+        gr.ds_base = self.sregs.ds.base;
+        gr.es_base = self.sregs.es.base;
+        gr.ss_base = self.sregs.ss.base;
         gr.kernel_gs_base = self.kernel_gs_base;
         gr.tsc_adjust = self.tsc_adjust;
         gr.tsc_aux = self.tsc_aux;
@@ -4467,7 +4482,15 @@ impl X86_64Vcpu {
         use crate::smir::lift::{LiftContext, MemoryReader, SmirLifter};
         use crate::smir::optimize::{OptLevel, optimize_function};
 
-        let bytes = match self.jit_read_lift_window(entry, JIT_LIFT_WINDOW) {
+        let Some(lift_mode) = self.jit_execution_mode() else {
+            return "<ineligible mode>".to_string();
+        };
+        let fetch_entry = if self.sregs.cs.l {
+            entry
+        } else {
+            self.segment_linear(self.sregs.cs.base, entry)
+        };
+        let bytes = match self.jit_read_lift_window(fetch_entry, JIT_LIFT_WINDOW) {
             Some(bytes) => bytes,
             None => return "<unreadable>".to_string(),
         };
@@ -4487,6 +4510,9 @@ impl X86_64Vcpu {
         }
         let reader = Win { base: entry, bytes };
         let mut lifter = X86_64Lifter::strict();
+        lifter.set_mode(lift_mode);
+        lifter.set_segmented_addressing(self.jit_needs_segmented_addressing());
+        lifter.set_stack_width_16(!self.sregs.cs.l && !self.sregs.ss.db);
         lifter.set_interpreter_frontiers(true);
         let mut lctx = LiftContext::new(SourceArch::X86_64);
         let mut func = match lifter.lift_function(entry, &reader, &mut lctx) {
@@ -4564,8 +4590,13 @@ impl X86_64Vcpu {
             }
         }
         let head = self.regs.rip;
-        let mt = self.jit_mode_tag();
-        if self.jit_cache.contains_key(&(head, mt)) {
+        let key = self.jit_cache_key(head);
+        let hot_key = if self.sregs.cs.l {
+            head
+        } else {
+            self.segment_linear(self.sregs.cs.base, head)
+        };
+        if self.jit_cache.contains_key(&key) {
             return; // already promoted (runnable) this session
         }
         // Known-ineligible memo (survives SMC). Skip the futile re-lift unless the
@@ -4576,21 +4607,21 @@ impl X86_64Vcpu {
             static ON: OnceLock<bool> = OnceLock::new();
             *ON.get_or_init(|| std::env::var_os("RAX_JIT_NOMEMO").is_none())
         };
-        if memo_on && self.jit_ineligible_unchanged((head, mt)) {
+        if memo_on && self.jit_ineligible_unchanged(key) {
             return;
         }
-        if self.jit_hot.len() >= JIT_HOT_CAP && !self.jit_hot.contains_key(&head) {
+        if self.jit_hot.len() >= JIT_HOT_CAP && !self.jit_hot.contains_key(&hot_key) {
             self.jit_hot.clear();
         }
         let hot = {
-            let c = self.jit_hot.entry(head).or_insert(0);
+            let c = self.jit_hot.entry(hot_key).or_insert(0);
             *c = c.saturating_add(1);
             *c
         };
         if hot < threshold {
             return;
         }
-        self.jit_hot.remove(&head);
+        self.jit_hot.remove(&hot_key);
         let region = self
             .jit_compile_region_with_edge_exits(true)
             .ok()
@@ -4609,7 +4640,7 @@ impl X86_64Vcpu {
         match &region {
             Some(r) => {
                 let r = r.clone();
-                self.jit_cache.insert((head, mt), region);
+                self.jit_cache.insert(key, region);
                 if run_immediately {
                     self.jit_run_region(&r);
                 }
@@ -4623,8 +4654,7 @@ impl X86_64Vcpu {
                         self.jit_ineligible.clear();
                         self.jit_ineligible_dirty.clear();
                     }
-                    let key = (head, mt);
-                    let snapshot = self.jit_code_snapshot(head);
+                    let snapshot = self.jit_code_snapshot(hot_key);
                     self.jit_ineligible.insert(key, snapshot);
                     self.jit_ineligible_dirty.remove(&key);
                 }
@@ -4645,7 +4675,12 @@ impl X86_64Vcpu {
             return true;
         }
 
-        let current = self.jit_code_snapshot(key.0);
+        let linear_entry = if (key.1 & 1) == 0 {
+            ((key.0 >> 32).wrapping_add(key.0 & 0xFFFF_FFFF)) & 0xFFFF_FFFF
+        } else {
+            key.0
+        };
+        let current = self.jit_code_snapshot(linear_entry);
         if self
             .jit_ineligible
             .get(&key)

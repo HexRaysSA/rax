@@ -93,15 +93,11 @@ impl X86_64Lowerer {
                 scale,
                 disp,
             } => {
-                let segment_offset = match segment {
-                    VReg::Arch(ArchReg::X86(X86Reg::FsBase)) => X86_GUEST_FS_BASE_OFFSET,
-                    VReg::Arch(ArchReg::X86(X86Reg::GsBase)) => X86_GUEST_GS_BASE_OFFSET,
-                    _ => {
-                        return Err(LowerError::InvalidOperand {
-                            op: "X86CheckAlignment".to_string(),
-                            operand: "segment must be FS_BASE or GS_BASE".to_string(),
-                        });
-                    }
+                let Some(segment_offset) = super::x86_guest_segment_base_offset(*segment) else {
+                    return Err(LowerError::InvalidOperand {
+                        op: "X86CheckAlignment".to_string(),
+                        operand: "segment must be a valid x86 segment base".to_string(),
+                    });
                 };
                 self.emit_struct_mov(PhysReg::Rax, 6, segment_offset, false);
                 if let Some(base) = base {

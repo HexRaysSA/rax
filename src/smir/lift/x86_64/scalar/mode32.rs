@@ -30,16 +30,13 @@ impl X86_64Lifter {
             MemWidth::B4
         };
         let step = i64::from(mem_width.bytes());
+        let stack_w = self.stack_pointer_width(prefix);
         // Architectural push order: (E)AX, (E)CX, (E)DX, (E)BX, orig (E)SP, (E)BP, (E)SI, (E)DI.
         let order = [0u8, 1, 2, 3, 4, 5, 6, 7];
         let mut ops = Vec::with_capacity(9);
         for (i, &reg) in order.iter().enumerate() {
             let offset = -((i as i64 + 1) * step);
-            let addr = Address::X86Addr32(Box::new(Address::BaseOffset {
-                base: self.rsp(),
-                offset,
-                disp_size: DispSize::Auto,
-            }));
+            let addr = self.stack_address_offset(prefix, offset);
             ops.push(SmirOp::new(
                 OpId(ops.len() as u16),
                 pc,
@@ -57,7 +54,7 @@ impl X86_64Lifter {
                 dst: self.rsp(),
                 src1: self.rsp(),
                 src2: SrcOperand::Imm(8 * step),
-                width: OpWidth::W32,
+                width: stack_w,
                 flags: FlagUpdate::None,
             },
         ));
@@ -90,6 +87,7 @@ impl X86_64Lifter {
             MemWidth::B4
         };
         let step = i64::from(mem_width.bytes());
+        let stack_w = self.stack_pointer_width(prefix);
 
         // Stack layout from [ESP+0]: DI(0), SI(1), BP(2), skip SP(3), BX(4), DX(5), CX(6), AX(7).
         let slots: [(i64, u8); 7] = [
@@ -106,11 +104,7 @@ impl X86_64Lifter {
         let mut tmp_bp = None;
         for &(slot, reg) in &slots {
             let tmp = ctx.alloc_vreg();
-            let addr = Address::X86Addr32(Box::new(Address::BaseOffset {
-                base: self.rsp(),
-                offset: slot * step,
-                disp_size: DispSize::Auto,
-            }));
+            let addr = self.stack_address_offset(prefix, slot * step);
             ops.push(SmirOp::new(
                 OpId(ops.len() as u16),
                 pc,
@@ -168,7 +162,7 @@ impl X86_64Lifter {
                 dst: self.rsp(),
                 src1: self.rsp(),
                 src2: SrcOperand::Imm(8 * step),
-                width: OpWidth::W32,
+                width: stack_w,
                 flags: FlagUpdate::None,
             },
         ));

@@ -1744,26 +1744,21 @@ pub(crate) fn x86_jit_pop_sequence_len(
     let (popped, mem_width, delta, stack_width) = match &load.kind {
         OpKind::Load {
             dst,
-            addr: Address::Direct(base),
-            width: mem_width @ (MemWidth::B2 | MemWidth::B8),
+            addr,
+            width,
             sign: SignExtend::Zero,
-        } if *base == rsp => (
-            *dst,
-            *mem_width,
-            if *mem_width == MemWidth::B2 { 2 } else { 8 },
-            OpWidth::W64,
-        ),
-        OpKind::Load {
-            dst,
-            addr: Address::X86Addr32(inner),
-            width: mem_width @ (MemWidth::B2 | MemWidth::B4),
-            sign: SignExtend::Zero,
-        } if matches!(inner.as_ref(), Address::Direct(base) if *base == rsp) => (
-            *dst,
-            *mem_width,
-            if *mem_width == MemWidth::B2 { 2 } else { 4 },
-            OpWidth::W32,
-        ),
+        } => {
+            let (stack_width, _) = crate::smir::lower::x86_64::match_x86_stack_address(addr)?;
+            let valid_width = match stack_width {
+                OpWidth::W64 => matches!(width, MemWidth::B2 | MemWidth::B8),
+                OpWidth::W32 | OpWidth::W16 => matches!(width, MemWidth::B2 | MemWidth::B4),
+                _ => false,
+            };
+            if !valid_width {
+                return None;
+            }
+            (*dst, *width, i64::from(width.bytes()), stack_width)
+        }
         _ => return None,
     };
     let same_pc = |offset: usize| {
@@ -1801,8 +1796,13 @@ pub(crate) fn x86_jit_pop_sequence_len(
     }
 
     if (stack_width == OpWidth::W64 && mem_width == MemWidth::B8)
-        || (stack_width == OpWidth::W32 && mem_width == MemWidth::B4)
+        || (matches!(stack_width, OpWidth::W32 | OpWidth::W16) && mem_width == MemWidth::B4)
     {
+        let expected_mov_w = if mem_width == MemWidth::B8 {
+            OpWidth::W64
+        } else {
+            OpWidth::W32
+        };
         let commit = block.ops.get(index + 1)?;
         return (same_pc(1)
             && matches!(
@@ -1811,7 +1811,7 @@ pub(crate) fn x86_jit_pop_sequence_len(
                     dst,
                     src: SrcOperand::Reg(src),
                     width,
-                } if dst == rsp && src == popped && width == stack_width
+                } if dst == rsp && src == popped && width == expected_mov_w
             ))
         .then_some(2);
     }
@@ -1868,17 +1868,21 @@ pub(crate) fn x86_jit_pop_candidate(block: &crate::smir::ir::SmirBlock, index: u
     };
     let is_stack_load = match &load.kind {
         OpKind::Load {
-            addr: Address::Direct(base),
-            width: MemWidth::B2 | MemWidth::B8,
+            addr,
+            width,
             sign: SignExtend::Zero,
             ..
-        } if *base == rsp => true,
-        OpKind::Load {
-            addr: Address::X86Addr32(inner),
-            width: MemWidth::B2 | MemWidth::B4,
-            sign: SignExtend::Zero,
-            ..
-        } if matches!(inner.as_ref(), Address::Direct(base) if *base == rsp) => true,
+        } => crate::smir::lower::x86_64::match_x86_stack_address(addr).is_some_and(
+            |(stack_width, _)| match stack_width {
+                crate::smir::ir::types::OpWidth::W64 => {
+                    matches!(width, MemWidth::B2 | MemWidth::B8)
+                }
+                crate::smir::ir::types::OpWidth::W32 | crate::smir::ir::types::OpWidth::W16 => {
+                    matches!(width, MemWidth::B2 | MemWidth::B4)
+                }
+                _ => false,
+            },
+        ),
         _ => false,
     };
     if !is_stack_load {
@@ -1934,9 +1938,9 @@ pub(crate) fn x86_jit_push_sequence_len(
             dst,
             src1,
             src2: SrcOperand::Imm(delta @ (2 | 4)),
-            width: OpWidth::W32,
+            width: stack_width @ (OpWidth::W32 | OpWidth::W16),
             flags: FlagUpdate::None,
-        } if dst == rsp && src1 == rsp => (delta, OpWidth::W32),
+        } if dst == rsp && src1 == rsp => (delta, stack_width),
         _ => return None,
     };
     let store = block.ops.get(store_index)?;
@@ -1954,24 +1958,14 @@ pub(crate) fn x86_jit_push_sequence_len(
         4 => MemWidth::B4,
         _ => MemWidth::B8,
     };
-    let store_source = match &store.kind {
-        OpKind::Store {
-            src,
-            addr: Address::Direct(base),
-            width,
-        } if stack_width == OpWidth::W64 && *base == rsp && *width == expected_width => *src,
-        OpKind::Store {
-            src,
-            addr: Address::X86Addr32(inner),
-            width,
-        } if stack_width == OpWidth::W32
-            && matches!(inner.as_ref(), Address::Direct(base) if *base == rsp)
-            && *width == expected_width =>
-        {
-            *src
-        }
-        _ => return None,
+    let OpKind::Store { src, addr, width } = &store.kind else {
+        return None;
     };
+    let (addr_stack_width, _) = crate::smir::lower::x86_64::match_x86_stack_address(addr)?;
+    if addr_stack_width != stack_width || *width != expected_width {
+        return None;
+    }
+    let store_source = *src;
 
     match snapshot {
         Some(temporary) => {
@@ -2018,9 +2012,9 @@ pub(crate) fn x86_jit_push_candidate(block: &crate::smir::ir::SmirBlock, index: 
             dst,
             src1,
             src2: SrcOperand::Imm(delta @ (2 | 4)),
-            width: OpWidth::W32,
+            width: stack_width @ (OpWidth::W32 | OpWidth::W16),
             flags: FlagUpdate::None,
-        } if dst == rsp && src1 == rsp => (delta, OpWidth::W32),
+        } if dst == rsp && src1 == rsp => (delta, stack_width),
         _ => return false,
     };
     let expected_width = match delta {
@@ -2036,9 +2030,8 @@ pub(crate) fn x86_jit_push_candidate(block: &crate::smir::ir::SmirBlock, index: 
             ..
         }) if *guest_pc == sub.guest_pc
             && *width == expected_width
-            && ((stack_width == OpWidth::W64 && matches!(addr, Address::Direct(base) if *base == rsp))
-                || (stack_width == OpWidth::W32
-                    && matches!(addr, Address::X86Addr32(inner) if matches!(inner.as_ref(), Address::Direct(base) if *base == rsp))))
+            && crate::smir::lower::x86_64::match_x86_stack_address(addr)
+                .is_some_and(|(addr_w, _)| addr_w == stack_width)
     )
 }
 pub(crate) fn x86_bit_scan_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {

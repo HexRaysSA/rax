@@ -305,11 +305,13 @@ impl X86Prefix {
     }
 
     /// Whether effective addressing uses 32-bit modulo arithmetic.
-    /// In `Mode32`, default is 32-bit and `67h` selects 16-bit addressing;
+    /// In `Mode16`, default is 16-bit and `67h` selects 32-bit addressing;
+    /// in `Mode32`, default is 32-bit and `67h` selects 16-bit addressing;
     /// in `Mode64`, default is 64-bit and `67h` selects 32-bit addressing.
     #[inline]
     pub fn effective_addr32(&self) -> bool {
         match self.mode {
+            X86LiftMode::Mode16 => self.address_size_override,
             X86LiftMode::Mode32 => !self.address_size_override,
             X86LiftMode::Mode64 => self.address_size_override,
         }
@@ -319,6 +321,13 @@ impl X86Prefix {
     #[inline]
     pub fn address_width(&self) -> OpWidth {
         match self.mode {
+            X86LiftMode::Mode16 => {
+                if self.address_size_override {
+                    OpWidth::W32
+                } else {
+                    OpWidth::W16
+                }
+            }
             X86LiftMode::Mode32 => {
                 if self.address_size_override {
                     OpWidth::W16
@@ -336,17 +345,33 @@ impl X86Prefix {
         }
     }
 
-    /// Compute operand size for the active mode (`Mode64` or `Mode32`).
+    /// Compute operand size for the active mode (`Mode64`, `Mode32`, or `Mode16`).
     #[inline]
     pub fn op_size(&self) -> u8 {
-        if self.mode == X86LiftMode::Mode32 {
-            if self.operand_size_override { 2 } else { 4 }
-        } else if self.rex_w() {
-            8
-        } else if self.operand_size_override {
-            2
-        } else {
-            4
+        match self.mode {
+            X86LiftMode::Mode16 => {
+                if self.operand_size_override {
+                    4
+                } else {
+                    2
+                }
+            }
+            X86LiftMode::Mode32 => {
+                if self.operand_size_override {
+                    2
+                } else {
+                    4
+                }
+            }
+            X86LiftMode::Mode64 => {
+                if self.rex_w() {
+                    8
+                } else if self.operand_size_override {
+                    2
+                } else {
+                    4
+                }
+            }
         }
     }
 
@@ -354,30 +379,63 @@ impl X86Prefix {
     ///
     /// In 64-bit mode these default to 64 bits (narrowed to 16 bits by `66h`
     /// unless overridden by `REX.W`/`REX2.W`). In 32-bit mode they default
-    /// to 32 bits (narrowed to 16 bits by `66h`).
+    /// to 32 bits (narrowed to 16 bits by `66h`). In 16-bit mode they default
+    /// to 16 bits (widened to 32 bits by `66h`).
     #[inline]
     pub(crate) fn stack_op_size(&self) -> u8 {
-        if self.mode == X86LiftMode::Mode32 {
-            if self.operand_size_override { 2 } else { 4 }
-        } else if self.operand_size_override && !self.rex_w() {
-            2
-        } else {
-            8
+        match self.mode {
+            X86LiftMode::Mode16 => {
+                if self.operand_size_override {
+                    4
+                } else {
+                    2
+                }
+            }
+            X86LiftMode::Mode32 => {
+                if self.operand_size_override {
+                    2
+                } else {
+                    4
+                }
+            }
+            X86LiftMode::Mode64 => {
+                if self.operand_size_override && !self.rex_w() {
+                    2
+                } else {
+                    8
+                }
+            }
         }
     }
 
     /// Compute operand size for near control-flow instructions (`CALL`, `RET`,
     /// `JMP`, `Jcc`). Matches direct `execute/control/call.rs::near_branch_op_size`:
     /// in 64-bit mode `REX.W` is ignored and only `66h` narrows 8 -> 2; in
-    /// 32-bit mode `66h` narrows 4 -> 2.
+    /// 32-bit mode `66h` narrows 4 -> 2; in 16-bit mode `66h` widens 2 -> 4.
     #[inline]
     pub(crate) fn near_branch_op_size(&self) -> u8 {
-        if self.mode == X86LiftMode::Mode32 {
-            if self.operand_size_override { 2 } else { 4 }
-        } else if self.operand_size_override {
-            2
-        } else {
-            8
+        match self.mode {
+            X86LiftMode::Mode16 => {
+                if self.operand_size_override {
+                    4
+                } else {
+                    2
+                }
+            }
+            X86LiftMode::Mode32 => {
+                if self.operand_size_override {
+                    2
+                } else {
+                    4
+                }
+            }
+            X86LiftMode::Mode64 => {
+                if self.operand_size_override {
+                    2
+                } else {
+                    8
+                }
+            }
         }
     }
 
@@ -423,8 +481,8 @@ pub(crate) fn decode_prefixes_in_mode(
         if PREFIX_LUT[b as usize] == 0 {
             break;
         }
-        // In 32-bit mode, 0x40..=0x4F are INC/DEC r32 and 0xD5 is AAD imm8.
-        if mode == X86LiftMode::Mode32 && (matches!(b, 0x40..=0x4F) || b == 0xD5) {
+        // Outside 64-bit mode, 0x40..=0x4F are INC/DEC r16/r32 and 0xD5 is AAD imm8.
+        if mode != X86LiftMode::Mode64 && (matches!(b, 0x40..=0x4F) || b == 0xD5) {
             break;
         }
 
@@ -545,7 +603,7 @@ pub(crate) fn decode_vex_prefix_in_mode(
         });
     }
 
-    let mode32 = mode == X86LiftMode::Mode32;
+    let mode32 = mode != X86LiftMode::Mode64;
 
     match bytes[0] {
         0xC5 => {
@@ -683,7 +741,7 @@ pub(crate) fn decode_evex_prefix_in_mode(
     addr: u64,
     mode: X86LiftMode,
 ) -> Result<VecPrefixDecode, LiftError> {
-    let mode32 = mode == X86LiftMode::Mode32;
+    let mode32 = mode != X86LiftMode::Mode64;
     if mode32 && bytes.len() >= 2 && (bytes[1] & 0xC0) != 0xC0 {
         // In 32-bit mode, 0x62 with ModR/M mod != 3 is legacy BOUND.
         return Err(LiftError::Unsupported {

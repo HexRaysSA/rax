@@ -122,7 +122,7 @@ impl X86_64Lowerer {
             Stack,
         }
 
-        let call_mem_width = if self.x86_mode32 {
+        let call_mem_width = if self.x86_mode32 || self.x86_mode16 {
             MemWidth::B4
         } else {
             MemWidth::B8

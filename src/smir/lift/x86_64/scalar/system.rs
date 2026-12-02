@@ -1074,17 +1074,7 @@ impl X86_64Lifter {
                 bytes: vec![opcode],
             });
         }
-        let width = if prefix.mode == X86LiftMode::Mode32 {
-            if prefix.operand_size_override {
-                OpWidth::W16
-            } else {
-                OpWidth::W32
-            }
-        } else if prefix.operand_size_override && !prefix.rex_w() {
-            OpWidth::W16
-        } else {
-            OpWidth::W64
-        };
+        let width = self.size_to_width(prefix.stack_op_size());
         let kind = match opcode {
             0x9C => X86StackFlagsKind::Push,
             0x9D => X86StackFlagsKind::Pop,

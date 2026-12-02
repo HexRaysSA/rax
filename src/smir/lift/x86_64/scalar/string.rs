@@ -151,6 +151,18 @@ impl X86_64Lifter {
             match prefix.segment_override {
                 Some(0x64) => Some(VReg::Arch(ArchReg::X86(X86Reg::FsBase))),
                 Some(0x65) => Some(VReg::Arch(ArchReg::X86(X86Reg::GsBase))),
+                Some(0x26) if prefix.mode != X86LiftMode::Mode64 => {
+                    Some(VReg::Arch(ArchReg::X86(X86Reg::EsBase)))
+                }
+                Some(0x2E) if prefix.mode != X86LiftMode::Mode64 => {
+                    Some(VReg::Arch(ArchReg::X86(X86Reg::CsBase)))
+                }
+                Some(0x36) if prefix.mode != X86LiftMode::Mode64 => {
+                    Some(VReg::Arch(ArchReg::X86(X86Reg::SsBase)))
+                }
+                Some(0x3E) if prefix.mode != X86LiftMode::Mode64 => {
+                    Some(VReg::Arch(ArchReg::X86(X86Reg::DsBase)))
+                }
                 _ => None,
             }
         } else {

@@ -374,6 +374,14 @@ pub struct GuestRegs {
     /// Zero or one exits at the first guarded backward edge; values `> 1`
     /// decrement in place and branch natively until reaching one. Append-only.
     pub loop_budget: u64,
+    /// Guest CS descriptor linear base for segmented non-64-bit addressing. Append-only.
+    pub cs_base: u64,
+    /// Guest DS descriptor linear base for segmented non-64-bit addressing. Append-only.
+    pub ds_base: u64,
+    /// Guest ES descriptor linear base for segmented non-64-bit addressing. Append-only.
+    pub es_base: u64,
+    /// Guest SS descriptor linear base for segmented non-64-bit addressing. Append-only.
+    pub ss_base: u64,
 }
 
 pub const X86_VECTOR_STATE_INACTIVE: u64 = 0;
@@ -495,6 +503,10 @@ impl Default for GuestRegs {
             insn_fallback_fn: 0,
             string_op_fn: 0,
             loop_budget: 0,
+            cs_base: 0,
+            ds_base: 0,
+            es_base: 0,
+            ss_base: 0,
         }
     }
 }

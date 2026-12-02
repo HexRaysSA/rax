@@ -40,7 +40,7 @@ impl X86_64Lifter {
         }
 
         if !modrm.is_memory && matches!(group, 0..=3) && prefix.rep_prefix == Some(0xF3) {
-            if prefix.mode == X86LiftMode::Mode32 {
+            if prefix.mode != X86LiftMode::Mode64 {
                 return Ok(Some(Self::group15_invalid_opcode(prefix, modrm)));
             }
             // FSGSBASE has only W32 and W64 forms. A 66h prefix without W=1
@@ -103,6 +103,8 @@ impl X86_64Lifter {
                     Some(0x65) => Some(X86Reg::GsBase),
                     _ => None,
                 },
+                segment_override: prefix.segment_override,
+                ignore_segment: false,
             };
             let next_pc = pc + prefix.cursor as u64 + modrm.bytes_consumed as u64;
             let addr = if prefix.effective_addr32() {

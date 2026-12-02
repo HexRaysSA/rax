@@ -22,6 +22,11 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
+        // Intel SDM Vol. 2A ("CMPccXADD") and APX rev 5.0 define CMPccXADD
+        // exclusively in 64-bit mode; compatibility and legacy modes raise #UD.
+        if self.mode != X86LiftMode::Mode64 {
+            return Ok(Self::apx_invalid_opcode(prefix.bytes + 1));
+        }
         let (modrm_prefix, add, width, prefix_bytes, requires_apx) = match prefix.encoding {
             VecEncodingKind::Vex => {
                 // Intel SDM Vol. 2A, CMPccXADD, permits exactly

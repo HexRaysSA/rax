@@ -35,17 +35,7 @@ impl X86_64Lifter {
             0xA8 => X86SystemSelector::Gs,
             _ => unreachable!("PUSH-segment dispatcher admitted another opcode"),
         };
-        let width = if prefix.mode == crate::smir::lift::x86_64::X86LiftMode::Mode32 {
-            if prefix.operand_size_override {
-                MemWidth::B2
-            } else {
-                MemWidth::B4
-            }
-        } else if prefix.operand_size_override && !prefix.rex_w() {
-            MemWidth::B2
-        } else {
-            MemWidth::B8
-        };
+        let width = self.size_to_memwidth(prefix.stack_op_size());
 
         Ok(LiftResult::fallthrough(
             vec![SmirOp::new(
@@ -87,17 +77,7 @@ impl X86_64Lifter {
             0xA9 => X86SystemSelector::Gs,
             _ => unreachable!("POP-segment dispatcher admitted another opcode"),
         };
-        let width = if prefix.mode == crate::smir::lift::x86_64::X86LiftMode::Mode32 {
-            if prefix.operand_size_override {
-                MemWidth::B2
-            } else {
-                MemWidth::B4
-            }
-        } else if prefix.operand_size_override && !prefix.rex_w() {
-            MemWidth::B2
-        } else {
-            MemWidth::B8
-        };
+        let width = self.size_to_memwidth(prefix.stack_op_size());
         let next_pc = pc.wrapping_add(prefix.cursor as u64);
 
         Ok(LiftResult::fallthrough(
@@ -207,11 +187,7 @@ impl X86_64Lifter {
             0x1E => X86SystemSelector::Ds,
             _ => unreachable!("legacy PUSH-segment dispatcher admitted another opcode"),
         };
-        let width = if prefix.operand_size_override {
-            MemWidth::B2
-        } else {
-            MemWidth::B4
-        };
+        let width = self.size_to_memwidth(prefix.stack_op_size());
         Ok(LiftResult::fallthrough(
             vec![SmirOp::new(
                 OpId(0),
@@ -248,11 +224,7 @@ impl X86_64Lifter {
             0x1F => X86SystemSelector::Ds,
             _ => unreachable!("legacy POP-segment dispatcher admitted another opcode"),
         };
-        let width = if prefix.operand_size_override {
-            MemWidth::B2
-        } else {
-            MemWidth::B4
-        };
+        let width = self.size_to_memwidth(prefix.stack_op_size());
         let next_pc = pc.wrapping_add(prefix.cursor as u64);
         Ok(LiftResult::fallthrough(
             vec![SmirOp::new(

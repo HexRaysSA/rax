@@ -22,9 +22,14 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        // MOVRS is NOREP, LOCK is not accepted, and its EGPR-capable form is
-        // the dedicated APX-EVEX encoding rather than a legacy REX2 form.
-        if prefix.lock || prefix.rep_prefix.is_some() || prefix.rex2.is_some() {
+        // MOVRS is 64-bit-mode-only, NOREP, LOCK is not accepted, and its
+        // EGPR-capable form is the dedicated APX-EVEX encoding rather than a
+        // legacy REX2 form.
+        if self.mode != X86LiftMode::Mode64
+            || prefix.lock
+            || prefix.rep_prefix.is_some()
+            || prefix.rex2.is_some()
+        {
             return Ok(Self::movrs_invalid_opcode(prefix.cursor));
         }
 

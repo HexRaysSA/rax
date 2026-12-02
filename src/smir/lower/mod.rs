@@ -304,6 +304,14 @@ pub const X86_GUEST_STRING_OP_FN_OFFSET: i32 = X86_GUEST_INSN_FALLBACK_FN_OFFSET
 /// Values `0` and `1` exit on the first guarded backward edge; values `> 1`
 /// decrement in place and continue natively until reaching `1`.
 pub const X86_GUEST_LOOP_BUDGET_OFFSET: i32 = X86_GUEST_STRING_OP_FN_OFFSET + 8;
+/// Append-only guest CS segment base for segmented non-64-bit lowering.
+pub const X86_GUEST_CS_BASE_OFFSET: i32 = X86_GUEST_LOOP_BUDGET_OFFSET + 8;
+/// Append-only guest DS segment base for segmented non-64-bit lowering.
+pub const X86_GUEST_DS_BASE_OFFSET: i32 = X86_GUEST_CS_BASE_OFFSET + 8;
+/// Append-only guest ES segment base for segmented non-64-bit lowering.
+pub const X86_GUEST_ES_BASE_OFFSET: i32 = X86_GUEST_DS_BASE_OFFSET + 8;
+/// Append-only guest SS segment base for segmented non-64-bit lowering.
+pub const X86_GUEST_SS_BASE_OFFSET: i32 = X86_GUEST_ES_BASE_OFFSET + 8;
 /// Internal `vec_load_fn` destination namespace for
 /// [`runtime::GuestRegs::vector_scratch`]. Architectural ZMM indices remain
 /// exactly 0..=31. For `vec_store_fn`, this tag names an unmasked scratch

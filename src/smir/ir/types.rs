@@ -216,6 +216,10 @@ pub enum X86Reg {
     Rflags,
 
     // Segment bases
+    CsBase,
+    DsBase,
+    EsBase,
+    SsBase,
     FsBase,
     GsBase,
     /// IA32_KERNEL_GS_BASE, exchanged with GS.base by SWAPGS.
@@ -703,7 +707,14 @@ impl Address {
             } => {
                 matches!(
                     segment,
-                    VReg::Arch(ArchReg::X86(X86Reg::FsBase | X86Reg::GsBase))
+                    VReg::Arch(ArchReg::X86(
+                        X86Reg::CsBase
+                            | X86Reg::DsBase
+                            | X86Reg::EsBase
+                            | X86Reg::SsBase
+                            | X86Reg::FsBase
+                            | X86Reg::GsBase
+                    ))
                 ) && base.as_ref().is_none_or(state_gpr)
                     && index.as_ref().is_none_or(state_gpr)
                     && valid_scale(scale)

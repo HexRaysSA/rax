@@ -12,11 +12,11 @@ use crate::smir::lower::x86_64::{
     x86_far_jump_terminal_shape_valid, x86_far_return_shape_valid,
     x86_far_return_terminal_shape_valid, x86_fast_system_transfer_shape_valid,
     x86_fast_system_transfer_terminal_shape_valid, x86_invlpg_shape_valid, x86_invpcid_shape_valid,
-    x86_io_encoding, x86_leave_encoding_for_mode, x86_lmsw_shape_valid, x86_load_mxcsr_shape_valid,
-    x86_near_return_terminal_shape_valid, x86_rdpid_shape_valid, x86_read_control_shape_valid,
-    x86_read_debug_shape_valid, x86_selector_query_shape_valid, x86_selector_verify_shape_valid,
-    x86_smsw_shape_valid, x86_stack_flags_encoding_for_mode, x86_sti_shape_valid,
-    x86_store_mxcsr_shape_valid, x86_system_selector_load_shape_valid,
+    x86_io_encoding, x86_leave_encoding_for_lift_mode, x86_lmsw_shape_valid,
+    x86_load_mxcsr_shape_valid, x86_near_return_terminal_shape_valid, x86_rdpid_shape_valid,
+    x86_read_control_shape_valid, x86_read_debug_shape_valid, x86_selector_query_shape_valid,
+    x86_selector_verify_shape_valid, x86_smsw_shape_valid, x86_stack_flags_encoding_for_mode,
+    x86_sti_shape_valid, x86_store_mxcsr_shape_valid, x86_system_selector_load_shape_valid,
     x86_system_selector_store_shape_valid, x86_waitpkg_shape_valid, x86_write_control_shape_valid,
     x86_write_debug_shape_valid,
 };
@@ -70,6 +70,15 @@ pub fn is_native_clobber_safe_excluding(
         return false;
     }
     let flag_live_in = x86_flag_live_in(func, excluded);
+    let lift_mode = if func.attrs.x86_mode16 {
+        crate::smir::lift::x86_64::X86LiftMode::Mode16
+    } else if func.attrs.x86_mode32 {
+        crate::smir::lift::x86_64::X86LiftMode::Mode32
+    } else {
+        crate::smir::lift::x86_64::X86LiftMode::Mode64
+    };
+    let flat_32_or_64 =
+        !func.attrs.x86_mode16 && !func.attrs.x86_stack16 && !func.attrs.x86_segmented;
     func.blocks
         .iter()
         .filter(|b| !excluded.contains_key(&b.id))
@@ -80,7 +89,8 @@ pub fn is_native_clobber_safe_excluding(
                 &func.x86_instruction_bytes,
                 allow_mem,
                 flags_live_out,
-                func.attrs.x86_mode32,
+                lift_mode,
+                flat_32_or_64,
             )
         })
 }
@@ -104,7 +114,8 @@ pub(crate) fn block_is_clobber_safe(
     >,
     allow_mem: bool,
     flags_live_out: crate::smir::ir::flags::FlagSet,
-    mode32: bool,
+    lift_mode: crate::smir::lift::x86_64::X86LiftMode,
+    flat_32_or_64: bool,
 ) -> bool {
     use crate::smir::ir::Terminator;
     use crate::smir::ir::ops::{OpKind, X86OpHint};
@@ -145,7 +156,7 @@ pub(crate) fn block_is_clobber_safe(
     }
 
     if allow_mem
-        && x86_near_return_terminal_shape_valid(block, x86_instruction_bytes, mode32).is_some()
+        && x86_near_return_terminal_shape_valid(block, x86_instruction_bytes, lift_mode).is_some()
     {
         return true;
     }
@@ -1283,11 +1294,15 @@ pub(crate) fn block_is_clobber_safe(
         }
         let op = &block.ops[i];
         let io_ok = x86_io_encoding(block, i, x86_instruction_bytes).is_some();
+        let mode32 = lift_mode == crate::smir::lift::x86_64::X86LiftMode::Mode32;
         let enter_ok = allow_mem
+            && flat_32_or_64
             && x86_enter_encoding_for_mode(block, i, x86_instruction_bytes, mode32).is_some();
         let leave_ok = allow_mem
-            && x86_leave_encoding_for_mode(block, i, x86_instruction_bytes, mode32).is_some();
+            && x86_leave_encoding_for_lift_mode(block, i, x86_instruction_bytes, lift_mode)
+                .is_some();
         let stack_flags_ok = allow_mem
+            && flat_32_or_64
             && x86_stack_flags_encoding_for_mode(block, i, x86_instruction_bytes, mode32).is_some();
         if i + 1 == n {
             if let (Terminator::CondBranch { cond, .. }, OpKind::TestCondition { dst, .. }) =

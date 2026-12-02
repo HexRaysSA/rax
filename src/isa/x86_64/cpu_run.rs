@@ -108,7 +108,7 @@ impl X86_64Vcpu {
                     if direct_vsib_restart {
                         break;
                     }
-                    let key = (rip, self.jit_mode_tag());
+                    let key = self.jit_cache_key(rip);
                     let Some(region) = self
                         .jit_cache
                         .get(&key)
@@ -325,7 +325,7 @@ impl X86_64Vcpu {
                     let rip = self.regs.rip;
                     let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
                     if !direct_vsib_restart {
-                        let key = (rip, self.jit_mode_tag());
+                        let key = self.jit_cache_key(rip);
                         if let Some(Some(region)) = self.jit_cache.get(&key).cloned() {
                             let remaining = budget - retired;
                             #[cfg(target_arch = "x86_64")]

@@ -294,7 +294,27 @@ fn sse4a_state_detection_layout_and_o2_retention_are_exact() {
         crate::smir::lower::X86_GUEST_LOOP_BUDGET_OFFSET as usize
     );
     assert_eq!(GuestRegs::default().loop_budget, 0);
-    let field_end = std::mem::offset_of!(GuestRegs, loop_budget) + 8;
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, cs_base),
+        crate::smir::lower::X86_GUEST_CS_BASE_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().cs_base, 0);
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, ds_base),
+        crate::smir::lower::X86_GUEST_DS_BASE_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().ds_base, 0);
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, es_base),
+        crate::smir::lower::X86_GUEST_ES_BASE_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().es_base, 0);
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, ss_base),
+        crate::smir::lower::X86_GUEST_SS_BASE_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().ss_base, 0);
+    let field_end = std::mem::offset_of!(GuestRegs, ss_base) + 8;
     assert!(field_end <= std::mem::size_of::<GuestRegs>());
     assert!(
         std::mem::size_of::<GuestRegs>() - field_end < std::mem::align_of::<GuestRegs>(),

@@ -50,12 +50,34 @@ impl X86_64Vcpu {
             return Ok(None);
         };
         let entry = self.regs.rip;
+        let cs_base = if self.sregs.cs.l {
+            0
+        } else {
+            self.sregs.cs.base
+        };
+        let fetch_entry = if self.sregs.cs.l {
+            entry
+        } else {
+            self.segment_linear(cs_base, entry)
+        };
+        let mut max_win = JIT_LIFT_WINDOW;
+        if lift_mode == crate::smir::lift::x86_64::X86LiftMode::Mode16 {
+            let ip_rem = 0x1_0000u64.saturating_sub(entry & 0xFFFF) as usize;
+            max_win = max_win.min(ip_rem);
+        }
+        if !self.sregs.cs.l {
+            let lin_rem = 0x1_0000_0000u64.saturating_sub(fetch_entry) as usize;
+            max_win = max_win.min(lin_rem);
+        }
+        if max_win == 0 {
+            return Ok(None);
+        }
 
         // Snapshot the largest readable prefix of a bounded guest-code window.
         // 4 KiB covers large functions and multi-branch loops; an unmapped
         // suffix becomes an explicit interpreter frontier instead of rejecting
         // an otherwise liftable prefix.
-        let bytes = match self.jit_read_lift_window(entry, JIT_LIFT_WINDOW) {
+        let bytes = match self.jit_read_lift_window(fetch_entry, max_win) {
             Some(bytes) => bytes,
             None => return Ok(None),
         };
@@ -90,12 +112,14 @@ impl X86_64Vcpu {
         let want_call = false;
         #[cfg(target_arch = "x86_64")]
         let native_near_ret = yield_backward_edges && self.jit_mem;
-        #[cfg(target_arch = "x86_64")]
-        let mode32 = !self.sregs.cs.l;
+        let segmented_addressing = self.jit_needs_segmented_addressing();
+        let stack_width_16 = !self.sregs.cs.l && !self.sregs.ss.db;
         let modes: &[bool] = if want_call { &[true, false] } else { &[false] };
         'modes: for &cm in modes {
             let mut lifter = X86_64Lifter::strict();
             lifter.set_mode(lift_mode);
+            lifter.set_segmented_addressing(segmented_addressing);
+            lifter.set_stack_width_16(stack_width_16);
             lifter.set_interpreter_frontiers(true);
             lifter.set_instruction_retirement(true);
             #[cfg(target_arch = "x86_64")]
@@ -120,7 +144,9 @@ impl X86_64Vcpu {
             // Capture source pages before optimization can merge or discard IR
             // structure. A runnable region with incomplete provenance cannot be
             // protected against self-modifying code and therefore fails closed.
-            let Some(source_pages) = JitRegion::collect_source_pages(&func) else {
+            let Some(source_pages) =
+                JitRegion::collect_source_pages_with_base(&func, cs_base, !self.sregs.cs.l)
+            else {
                 if jit_bail_log() {
                     eprintln!("[JIT-BAIL] source-pages @ {entry:#x} (call={cm})");
                 }
@@ -182,7 +208,7 @@ impl X86_64Vcpu {
                                     && x86_near_return_terminal_shape_valid(
                                         b,
                                         &candidate.x86_instruction_bytes,
-                                        mode32,
+                                        lift_mode,
                                     )
                                     .is_some())
                             }
@@ -198,7 +224,7 @@ impl X86_64Vcpu {
                                     && x86_near_indirect_branch_mem_terminal_shape_valid(
                                         b,
                                         &candidate.x86_instruction_bytes,
-                                        mode32,
+                                        lift_mode,
                                     ))
                             }
                             #[cfg(target_arch = "aarch64")]
@@ -229,7 +255,7 @@ impl X86_64Vcpu {
                                     || x86_near_indirect_branch_terminal_shape_valid(
                                         b,
                                         &candidate.x86_instruction_bytes,
-                                        mode32,
+                                        lift_mode,
                                     ))
                             }
                             #[cfg(target_arch = "aarch64")]
@@ -338,19 +364,19 @@ impl X86_64Vcpu {
                                 && x86_near_return_terminal_shape_valid(
                                     block,
                                     &candidate.x86_instruction_bytes,
-                                    mode32,
+                                    lift_mode,
                                 )
                                 .is_some())
                             || x86_near_indirect_branch_terminal_shape_valid(
                                 block,
                                 &candidate.x86_instruction_bytes,
-                                mode32,
+                                lift_mode,
                             )
                             || (self.jit_mem
                                 && x86_near_indirect_branch_mem_terminal_shape_valid(
                                     block,
                                     &candidate.x86_instruction_bytes,
-                                    mode32,
+                                    lift_mode,
                                 ))
                     });
                 #[cfg(target_arch = "aarch64")]

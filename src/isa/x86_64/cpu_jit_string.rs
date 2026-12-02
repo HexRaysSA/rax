@@ -37,6 +37,7 @@ fn string_linear_span(
     stride: u64,
     forward: bool,
     address_width: OpWidth,
+    mask32: bool,
 ) -> Option<(u64, usize)> {
     let total_bytes = count.checked_mul(stride)?;
     let len = usize::try_from(total_bytes).ok()?;
@@ -59,7 +60,14 @@ fn string_linear_span(
         }
         start_off.checked_sub(last_step)?
     };
-    let linear_start = seg_base.checked_add(off_start)?;
+    let linear_start = if mask32 {
+        seg_base.wrapping_add(off_start) & 0xFFFF_FFFF
+    } else {
+        seg_base.checked_add(off_start)?
+    };
+    if mask32 && linear_start.checked_add(total_bytes)? > (1u64 << 32) {
+        return None;
+    }
     linear_start.checked_add(total_bytes.checked_sub(1)?)?;
     Some((linear_start, len))
 }
@@ -179,25 +187,39 @@ fn validate_write_chunk(
     vcpu: &mut X86_64Vcpu,
     kind: X86StringKind,
     src_seg_base: u64,
+    dst_seg_base: u64,
     rsi_off: u64,
     rdi_off: u64,
     count: u64,
     stride: u64,
     forward: bool,
     address_width: OpWidth,
+    mask32: bool,
 ) -> bool {
-    let Some((dst_start, dst_len)) =
-        string_linear_span(0, rdi_off, count, stride, forward, address_width)
-    else {
+    let Some((dst_start, dst_len)) = string_linear_span(
+        dst_seg_base,
+        rdi_off,
+        count,
+        stride,
+        forward,
+        address_width,
+        mask32,
+    ) else {
         return false;
     };
     if !write_range_is_plain_non_code_ram(vcpu, dst_start, dst_len) {
         return false;
     }
     if kind == X86StringKind::Movs {
-        let Some((src_start, src_len)) =
-            string_linear_span(src_seg_base, rsi_off, count, stride, forward, address_width)
-        else {
+        let Some((src_start, src_len)) = string_linear_span(
+            src_seg_base,
+            rsi_off,
+            count,
+            stride,
+            forward,
+            address_width,
+            mask32,
+        ) else {
             return false;
         };
         if !range_is_canonical(vcpu, src_start, src_len)
@@ -215,6 +237,7 @@ fn validate_write_chunk(
 /// `write_phys`. Caller guarantees plain non-code RAM and no log/trace/record.
 fn exec_bulk_stos_chunk(
     vcpu: &mut X86_64Vcpu,
+    dst_seg_base: u64,
     rax: u64,
     rdi: &mut u64,
     count: u64,
@@ -238,14 +261,15 @@ fn exec_bulk_stos_chunk(
 
     let mut left = count;
     while left > 0 {
-        let dst = *rdi & addr_mask;
+        let dst_off_reg = *rdi & addr_mask;
+        let dst = vcpu.segment_linear(dst_seg_base, dst_off_reg);
         let dst_off = dst & PAGE_MASK;
         if dst_off + stride > PAGE_SIZE {
             // Single element straddling a page boundary.
             if vcpu.write_mem(dst, rax, size).is_err() {
                 return false;
             }
-            *rdi = write_addr_reg(*rdi, dst.wrapping_add(stride) & addr_mask);
+            *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(stride) & addr_mask);
             left -= 1;
             continue;
         }
@@ -257,7 +281,7 @@ fn exec_bulk_stos_chunk(
         if vcpu.mmu.write_phys(dst_paddr, &buf[..bytes]).is_err() {
             return false;
         }
-        *rdi = write_addr_reg(*rdi, dst.wrapping_add(bytes as u64) & addr_mask);
+        *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(bytes as u64) & addr_mask);
         left -= elems;
     }
     true
@@ -269,6 +293,7 @@ fn exec_bulk_stos_chunk(
 fn exec_bulk_movs_chunk(
     vcpu: &mut X86_64Vcpu,
     src_seg_base: u64,
+    dst_seg_base: u64,
     rsi: &mut u64,
     rdi: &mut u64,
     count: u64,
@@ -281,8 +306,9 @@ fn exec_bulk_movs_chunk(
     let mut left = count;
     while left > 0 {
         let src_off_reg = *rsi & addr_mask;
-        let dst = *rdi & addr_mask;
-        let src = src_seg_base.wrapping_add(src_off_reg);
+        let dst_off_reg = *rdi & addr_mask;
+        let src = vcpu.segment_linear(src_seg_base, src_off_reg);
+        let dst = vcpu.segment_linear(dst_seg_base, dst_off_reg);
         let src_page_off = src & PAGE_MASK;
         let dst_page_off = dst & PAGE_MASK;
 
@@ -294,7 +320,7 @@ fn exec_bulk_movs_chunk(
                 return false;
             }
             *rsi = write_addr_reg(*rsi, src_off_reg.wrapping_add(stride) & addr_mask);
-            *rdi = write_addr_reg(*rdi, dst.wrapping_add(stride) & addr_mask);
+            *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(stride) & addr_mask);
             left -= 1;
             continue;
         }
@@ -322,7 +348,7 @@ fn exec_bulk_movs_chunk(
                 return false;
             }
             *rsi = write_addr_reg(*rsi, src_off_reg.wrapping_add(stride) & addr_mask);
-            *rdi = write_addr_reg(*rdi, dst.wrapping_add(stride) & addr_mask);
+            *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(stride) & addr_mask);
             left -= 1;
             continue;
         }
@@ -333,7 +359,7 @@ fn exec_bulk_movs_chunk(
             return false;
         }
         *rsi = write_addr_reg(*rsi, src_off_reg.wrapping_add(bytes as u64) & addr_mask);
-        *rdi = write_addr_reg(*rdi, dst.wrapping_add(bytes as u64) & addr_mask);
+        *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(bytes as u64) & addr_mask);
         left -= elems;
     }
     true
@@ -363,27 +389,14 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
-    // Outside 64-bit mode, admit only flat protected 32-bit segments (base=0,
-    // full 4 GiB limit, CS.D=1, SS.D=1, VM=0); non-flat/16-bit/VM86 deopt to
-    // the direct engine for exact segment base/limit checks.
-    if !vcpu.sregs.cs.l {
-        let flat_mode32 = (vcpu.sregs.cr0 & 1) != 0
-            && (state.rflags & flags::bits::VM) == 0
-            && vcpu.sregs.cs.db
-            && vcpu.sregs.ss.db
-            && vcpu.sregs.ds.base == 0
-            && vcpu.sregs.es.base == 0
-            && vcpu.sregs.ds.limit == 0xFFFF_FFFF
-            && vcpu.sregs.es.limit == 0xFFFF_FFFF
-            && match src_seg {
-                None => true,
-                Some(0) => vcpu.sregs.fs.limit == 0xFFFF_FFFF,
-                Some(1) => vcpu.sregs.gs.limit == 0xFFFF_FFFF,
-                _ => false,
-            };
-        if !flat_mode32 || width == MemWidth::B8 || address_width == OpWidth::W64 {
-            return 0;
-        }
+    // Outside 64-bit mode, admit both flat/segmented Mode32 and 16-bit Real /
+    // Protected modes; VM86 and 64-bit widths fail closed.
+    if !vcpu.sregs.cs.l
+        && ((state.rflags & flags::bits::VM) != 0
+            || width == MemWidth::B8
+            || address_width == OpWidth::W64)
+    {
+        return 0;
     }
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
 
@@ -413,12 +426,26 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
 
     let forward = (state.rflags & flags::bits::DF) == 0;
     let repeated = rep != X86RepMode::None;
-    let src_seg_base = match src_seg {
-        Some(0) => state.fs_base,
-        Some(1) => state.gs_base,
-        None => 0,
-        _ => return 0,
+    let mask32 = !vcpu.sregs.cs.l;
+    let src_seg_base = if vcpu.sregs.cs.l {
+        match src_seg {
+            Some(0) => state.fs_base,
+            Some(1) => state.gs_base,
+            None => 0,
+            _ => return 0,
+        }
+    } else {
+        match src_seg {
+            None | Some(5) => state.ds_base,
+            Some(0) => state.fs_base,
+            Some(1) => state.gs_base,
+            Some(2) => state.es_base,
+            Some(3) => state.cs_base,
+            Some(4) => state.ss_base,
+            _ => return 0,
+        }
     };
+    let dst_seg_base = if vcpu.sregs.cs.l { 0 } else { state.es_base };
 
     let mut rax = state.gpr[0];
     let mut rcx = state.gpr[1];
@@ -479,12 +506,14 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
                     vcpu,
                     kind,
                     src_seg_base,
+                    dst_seg_base,
                     rsi & addr_mask,
                     rdi & addr_mask,
                     chunk,
                     stride,
                     forward,
                     address_width,
+                    mask32,
                 ) {
                     // Commit any previously completed chunks; deopt cleanly at
                     // the faulting/SMC/MMIO chunk so direct handles it exactly.
@@ -503,6 +532,7 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
                     let ok = match kind {
                         X86StringKind::Stos => exec_bulk_stos_chunk(
                             vcpu,
+                            dst_seg_base,
                             rax,
                             &mut rdi,
                             chunk,
@@ -513,6 +543,7 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
                         X86StringKind::Movs => exec_bulk_movs_chunk(
                             vcpu,
                             src_seg_base,
+                            dst_seg_base,
                             &mut rsi,
                             &mut rdi,
                             chunk,
@@ -544,13 +575,14 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
                     for _ in 0..chunk {
                         let src_off = rsi & addr_mask;
                         let dst_off = rdi & addr_mask;
-                        let src_addr = src_seg_base.wrapping_add(src_off);
+                        let src_addr = vcpu.segment_linear(src_seg_base, src_off);
+                        let dst_addr = vcpu.segment_linear(dst_seg_base, dst_off);
                         let step_ok = match kind {
                             X86StringKind::Movs => match vcpu.read_mem(src_addr, size) {
-                                Ok(val) => vcpu.write_mem(dst_off, val, size).is_ok(),
+                                Ok(val) => vcpu.write_mem(dst_addr, val, size).is_ok(),
                                 Err(_) => false,
                             },
-                            X86StringKind::Stos => vcpu.write_mem(dst_off, rax, size).is_ok(),
+                            X86StringKind::Stos => vcpu.write_mem(dst_addr, rax, size).is_ok(),
                             _ => unreachable!(),
                         };
                         if !step_ok {
@@ -589,12 +621,14 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
             vcpu,
             kind,
             src_seg_base,
+            dst_seg_base,
             rsi & addr_mask,
             rdi & addr_mask,
             remaining,
             stride,
             forward,
             address_width,
+            mask32,
         ) {
             return 0;
         }
@@ -621,17 +655,18 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
 
         let src_off = rsi & addr_mask;
         let dst_off = rdi & addr_mask;
-        let src_addr = src_seg_base.wrapping_add(src_off);
+        let src_addr = vcpu.segment_linear(src_seg_base, src_off);
+        let dst_addr = vcpu.segment_linear(dst_seg_base, dst_off);
 
         let step_ok = match kind {
             X86StringKind::Movs => {
                 // Direct `movsb` uses `vcpu.read_mem` (tracing byte reads too).
                 match string_read_elem(vcpu, src_addr, size, true) {
-                    Some(val) => string_write_elem(vcpu, dst_off, val, size),
+                    Some(val) => string_write_elem(vcpu, dst_addr, val, size),
                     None => false,
                 }
             }
-            X86StringKind::Stos => string_write_elem(vcpu, dst_off, rax, size),
+            X86StringKind::Stos => string_write_elem(vcpu, dst_addr, rax, size),
             X86StringKind::Lods => match string_read_elem(vcpu, src_addr, size, false) {
                 Some(val) => {
                     rax = match width {
@@ -645,7 +680,7 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
                 }
                 None => false,
             },
-            X86StringKind::Scas => match string_read_elem(vcpu, dst_off, size, false) {
+            X86StringKind::Scas => match string_read_elem(vcpu, dst_addr, size, false) {
                 Some(rhs) => {
                     let lhs = rax & val_mask;
                     comparison = Some((lhs, rhs & val_mask));
@@ -654,7 +689,7 @@ pub(super) unsafe extern "C" fn rax_jit_string_op(state: *mut GuestRegs, tag: u6
                 None => false,
             },
             X86StringKind::Cmps => match string_read_elem(vcpu, src_addr, size, false) {
-                Some(lhs) => match string_read_elem(vcpu, dst_off, size, false) {
+                Some(lhs) => match string_read_elem(vcpu, dst_addr, size, false) {
                     Some(rhs) => {
                         comparison = Some((lhs & val_mask, rhs & val_mask));
                         true

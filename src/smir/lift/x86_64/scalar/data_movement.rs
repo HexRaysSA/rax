@@ -500,22 +500,20 @@ impl X86_64Lifter {
             4 => u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64,
             _ => u64::from_le_bytes(bytes[..8].try_into().unwrap()),
         };
-        let addr = match prefix.segment_override {
-            Some(0x64) => Address::SegmentRel {
-                segment: VReg::Arch(ArchReg::X86(X86Reg::FsBase)),
+        let inner = match self.data_segment_override(prefix) {
+            Some(seg) => Address::SegmentRel {
+                segment: VReg::Arch(ArchReg::X86(seg)),
                 base: None,
                 index: None,
                 scale: 1,
                 disp: offset as i64,
             },
-            Some(0x65) => Address::SegmentRel {
-                segment: VReg::Arch(ArchReg::X86(X86Reg::GsBase)),
-                base: None,
-                index: None,
-                scale: 1,
-                disp: offset as i64,
-            },
-            _ => Address::Absolute(offset),
+            None => Address::Absolute(offset),
+        };
+        let addr = match addr_bytes {
+            2 if prefix.mode != X86LiftMode::Mode64 => Address::X86Addr16(Box::new(inner)),
+            4 if prefix.mode != X86LiftMode::Mode64 => Address::X86Addr32(Box::new(inner)),
+            _ => inner,
         };
         let mem_width = if matches!(opcode, 0xA0 | 0xA2) {
             MemWidth::B1
@@ -972,16 +970,10 @@ impl X86_64Lifter {
                     addr: pc,
                     bytes: vec![0xC9],
                 })?;
-        let width = if prefix.mode == X86LiftMode::Mode32 {
-            if prefix.operand_size_override {
-                X86LeaveWidth::W16
-            } else {
-                X86LeaveWidth::W32
-            }
-        } else if prefix.operand_size_override && !prefix.rex_w() {
-            X86LeaveWidth::W16
-        } else {
-            X86LeaveWidth::W64
+        let width = match prefix.stack_op_size() {
+            2 => X86LeaveWidth::W16,
+            4 => X86LeaveWidth::W32,
+            _ => X86LeaveWidth::W64,
         };
         let ops = vec![SmirOp::new(
             OpId(0),
@@ -1020,17 +1012,7 @@ impl X86_64Lifter {
 
         let allocation_size = u16::from_le_bytes([bytes[0], bytes[1]]);
         let nesting = bytes[2] & 0x1F;
-        let width = if prefix.mode == X86LiftMode::Mode32 {
-            if prefix.operand_size_override {
-                OpWidth::W16
-            } else {
-                OpWidth::W32
-            }
-        } else if prefix.operand_size_override && !prefix.rex_w() {
-            OpWidth::W16
-        } else {
-            OpWidth::W64
-        };
+        let width = self.size_to_width(prefix.stack_op_size());
         let next_pc = pc + prefix.cursor as u64 + 3;
         Ok(LiftResult::fallthrough(
             vec![SmirOp::new(
@@ -1074,8 +1056,9 @@ impl X86_64Lifter {
         // SegmentRel that wrongly adds the FS/GS base.
         let mut lea_addr = modrm.addr.as_ref().unwrap().clone();
         lea_addr.segment = None;
+        lea_addr.ignore_segment = true;
         let dst_width = prefix.op_width();
-        if prefix.mode == X86LiftMode::Mode32 {
+        if prefix.mode != X86LiftMode::Mode64 {
             if lea_addr.address_width == OpWidth::W16 {
                 // 16-bit addressing in Mode32 (`67h LEA`): wrap EA modulo 2^16,
                 // zero-extended when dst_width is W32 or truncated when W16.
@@ -1232,22 +1215,15 @@ impl X86_64Lifter {
             offset
         };
 
-        let addr = match prefix.segment_override {
-            Some(0x64) => Address::SegmentRel {
-                segment: VReg::Arch(ArchReg::X86(X86Reg::FsBase)),
+        let addr = match self.data_segment_override(prefix) {
+            Some(seg) => Address::SegmentRel {
+                segment: VReg::Arch(ArchReg::X86(seg)),
                 base: Some(offset),
                 index: None,
                 scale: 1,
                 disp: 0,
             },
-            Some(0x65) => Address::SegmentRel {
-                segment: VReg::Arch(ArchReg::X86(X86Reg::GsBase)),
-                base: Some(offset),
-                index: None,
-                scale: 1,
-                disp: 0,
-            },
-            _ => Address::Direct(offset),
+            None => Address::Direct(offset),
         };
         ops.push(SmirOp::new(
             OpId(2),

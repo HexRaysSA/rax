@@ -234,9 +234,17 @@ pub struct FunctionAttrs {
     /// Native execution charges it after successful completion. Block merging
     /// must preserve these observable retirement boundaries, including NOPs.
     pub x86_instruction_retirement: bool,
-    /// Function was lifted in 32-bit compatibility / flat protected mode
+    /// Function was lifted in 32-bit compatibility / protected mode
     /// (`X86LiftMode::Mode32`, `CS.L == 0, CS.D == 1`).
     pub x86_mode32: bool,
+    /// Function was lifted in 16-bit real or 16-bit protected mode
+    /// (`X86LiftMode::Mode16`, `CS.L == 0, (!CR0.PE || !CS.D)`).
+    pub x86_mode16: bool,
+    /// Function uses a 16-bit stack address size (`!CS.L && !SS.DB`).
+    pub x86_stack16: bool,
+    /// Function uses explicit segment bases (`CS`/`DS`/`ES`/`SS`/`FS`/`GS`)
+    /// rather than flat zero-based data/stack/code segments.
+    pub x86_segmented: bool,
     /// Internal backward CFG edges may exit natively to the interpreter/VMM
     /// (for example when a bounded loop budget expires). Liveness must treat
     /// every backward edge as observing the full architectural register and

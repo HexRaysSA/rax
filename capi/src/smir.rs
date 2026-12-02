@@ -182,6 +182,10 @@ fn reg(r: VReg) -> Checked<RaxSmirOperand> {
                     X86Reg::Rflags => 33,
                     X86Reg::FsBase => 34,
                     X86Reg::GsBase => 35,
+                    X86Reg::CsBase => 36,
+                    X86Reg::DsBase => 37,
+                    X86Reg::EsBase => 38,
+                    X86Reg::SsBase => 39,
                     _ => return Err(()),
                 }
             };

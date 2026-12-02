@@ -64,8 +64,13 @@ pub struct X86Address {
     /// Displacement size hint
     pub disp_size: DispSize,
     /// FS/GS segment override, if any (`X86Reg::FsBase` / `X86Reg::GsBase`). In
-    /// 64-bit mode CS/DS/ES/SS are flat (base 0) and recorded as `None`.
+    /// flat 64-bit/32-bit mode CS/DS/ES/SS are recorded as `None`.
     pub segment: Option<X86Reg>,
+    /// Raw segment override prefix byte (`0x26`/`0x2E`/`0x36`/`0x3E`/`0x64`/`0x65`)
+    /// preserved for segmented non-64-bit resolution inside `x86_addr_to_smir`.
+    pub segment_override: Option<u8>,
+    /// Suppress segment-base addition (used by `LEA`, which computes a segment offset).
+    pub ignore_segment: bool,
 }
 
 /// Decode ModR/M byte and any following SIB/displacement
@@ -127,6 +132,8 @@ pub(crate) fn decode_modrm(
         address_width: prefix.address_width(),
         disp_size: DispSize::Auto,
         segment,
+        segment_override: prefix.segment_override,
+        ignore_segment: false,
     };
 
     if x86_addr.address_width == OpWidth::W16 {

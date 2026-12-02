@@ -37,13 +37,14 @@ pub(crate) fn x86_leave_encoding(
 
 /// Recover and validate one exact `C9` source encoding and its dedicated SMIR
 /// payload for either 64-bit mode (`mode32 == false`) or 32-bit compatibility /
-/// flat protected mode (`mode32 == true`).
-pub(crate) fn x86_leave_encoding_for_mode(
+/// Validate one exact `LEAVE` (`C9`) op in Mode64, Mode32, or Mode16.
+pub(crate) fn x86_leave_encoding_for_lift_mode(
     block: &SmirBlock,
     op_index: usize,
     instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
-    mode32: bool,
+    lift_mode: crate::smir::lift::x86_64::X86LiftMode,
 ) -> Option<X86LeaveEncoding> {
+    use crate::smir::lift::x86_64::X86LiftMode;
     let op = block.ops.get(op_index)?;
     let OpKind::X86Leave(X86LeaveOp {
         width,
@@ -58,19 +59,16 @@ pub(crate) fn x86_leave_encoding_for_mode(
     }
     let source = instruction_bytes.get(&(block.id, op.guest_pc))?;
     let bytes = source.as_slice();
-    let prefix = if mode32 {
-        crate::smir::lift::x86_64::decode_prefixes_in_mode(
-            bytes,
-            crate::smir::lift::x86_64::X86LiftMode::Mode32,
-        )
-        .ok()?
+    let non64 = lift_mode != X86LiftMode::Mode64;
+    let prefix = if non64 {
+        crate::smir::lift::x86_64::decode_prefixes_in_mode(bytes, lift_mode).ok()?
     } else {
         decode_prefixes(bytes).ok()?
     };
     if prefix.lock
         || prefix.rex2_m()
         || prefix.rex.is_some() && prefix.rex2.is_some()
-        || (mode32 && (prefix.rex.is_some() || prefix.rex2.is_some()))
+        || (non64 && (prefix.rex.is_some() || prefix.rex2.is_some()))
         || bytes.get(prefix.cursor) != Some(&0xC9)
     {
         return None;
@@ -79,18 +77,30 @@ pub(crate) fn x86_leave_encoding_for_mode(
     if bytes.len() != expected_len || bytes.len() > 15 {
         return None;
     }
-    let encoded_width = if mode32 {
-        if prefix.operand_size_override {
-            X86LeaveWidth::W16
-        } else {
-            X86LeaveWidth::W32
+    let encoded_width = match lift_mode {
+        X86LiftMode::Mode16 => {
+            if prefix.operand_size_override {
+                X86LeaveWidth::W32
+            } else {
+                X86LeaveWidth::W16
+            }
         }
-    } else if prefix.operand_size_override && !prefix.rex_w() {
-        X86LeaveWidth::W16
-    } else {
-        X86LeaveWidth::W64
+        X86LiftMode::Mode32 => {
+            if prefix.operand_size_override {
+                X86LeaveWidth::W16
+            } else {
+                X86LeaveWidth::W32
+            }
+        }
+        X86LiftMode::Mode64 => {
+            if prefix.operand_size_override && !prefix.rex_w() {
+                X86LeaveWidth::W16
+            } else {
+                X86LeaveWidth::W64
+            }
+        }
     };
-    let encoded_apx = !mode32 && prefix.rex2.is_some();
+    let encoded_apx = !non64 && prefix.rex2.is_some();
     let encoded_next_pc = op.guest_pc.checked_add(bytes.len() as u64)?;
     if block.ops.iter().enumerate().any(|(index, candidate)| {
         index != op_index
@@ -107,19 +117,55 @@ pub(crate) fn x86_leave_encoding_for_mode(
         })
 }
 
+/// Validate one exact `LEAVE` (`C9`) op in Mode64 (`mode32 == false`) or
+/// Mode32 (`mode32 == true`).
+pub(crate) fn x86_leave_encoding_for_mode(
+    block: &SmirBlock,
+    op_index: usize,
+    instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
+    mode32: bool,
+) -> Option<X86LeaveEncoding> {
+    let lift_mode = if mode32 {
+        crate::smir::lift::x86_64::X86LiftMode::Mode32
+    } else {
+        crate::smir::lift::x86_64::X86LiftMode::Mode64
+    };
+    x86_leave_encoding_for_lift_mode(block, op_index, instruction_bytes, lift_mode)
+}
+
 impl X86_64Lowerer {
     /// Continue only in the expected execution mode (64-bit `EFER.LMA && CS.L`
     /// for Mode64, or protected 32-bit `CR0.PE && !CS.L` for Mode32). A cached
     /// region is keyed by CS.L, but the dynamic guard also makes direct lowerer
     /// use and stale-region execution fail closed before LEAVE commits `RSP := RBP`.
-    fn emit_x86_leave_mode_guard(&mut self, guest_pc: u64, mode32: bool) -> Result<(), LowerError> {
+    fn emit_x86_leave_mode_guard(
+        &mut self,
+        guest_pc: u64,
+        lift_mode: crate::smir::lift::x86_64::X86LiftMode,
+    ) -> Result<(), LowerError> {
+        use crate::smir::lift::x86_64::X86LiftMode;
         const EFER_LMA: i64 = 1 << 10;
         const CR0_PE: i64 = 1;
 
         self.code.emit_u8(0x9C); // pushfq
         self.code.emit_u8(0x50); // push rax
         self.emit_load_state_ptr_rax();
-        if mode32 {
+        if lift_mode == X86LiftMode::Mode16 {
+            self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cs_l],0
+            self.code.emit_u32(X86_GUEST_CS_L_OFFSET as u32);
+            self.code.emit_u8(0);
+            let enabled = self.emit_jcc_placeholder(X86Cond::E);
+
+            self.code.emit_u8(0x58); // pop rax
+            self.code.emit_u8(0x9D); // popfq
+            self.emit_native_exit(guest_pc);
+
+            self.patch_rel32_to_current(enabled)?;
+            self.code.emit_u8(0x58); // pop rax
+            self.code.emit_u8(0x9D); // popfq
+            return Ok(());
+        }
+        if lift_mode == X86LiftMode::Mode32 {
             {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_test_mi_disp(
@@ -278,28 +324,52 @@ impl X86_64Lowerer {
                 op: "LEAVE requires JIT MMU helpers and precise deoptimization guards".into(),
             });
         }
-        let mode32 = self.x86_mode32;
-        let encoding =
-            x86_leave_encoding_for_mode(block, op_index, &self.x86_instruction_bytes, mode32)
-                .ok_or_else(|| LowerError::InvalidOperand {
-                    op: "X86Leave".into(),
-                    operand: "requires exact C9 provenance and matching payload".into(),
-                })?;
+        let lift_mode = self.x86_lift_mode();
+        let encoding = x86_leave_encoding_for_lift_mode(
+            block,
+            op_index,
+            &self.x86_instruction_bytes,
+            lift_mode,
+        )
+        .ok_or_else(|| LowerError::InvalidOperand {
+            op: "X86Leave".into(),
+            operand: "requires exact C9 provenance and matching payload".into(),
+        })?;
         let guest_pc = block.ops[op_index].guest_pc;
-        self.emit_x86_leave_mode_guard(guest_pc, mode32)?;
+        self.emit_x86_leave_mode_guard(guest_pc, lift_mode)?;
         if encoding.requires_apx {
             self.emit_x86_require_apx_guard(guest_pc)?;
         }
 
-        self.emit_x86_leave_alignment_guard(guest_pc, encoding.width)?;
+        if lift_mode == crate::smir::lift::x86_64::X86LiftMode::Mode64 {
+            self.emit_x86_leave_alignment_guard(guest_pc, encoding.width)?;
+        }
         let rsp = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
         let rbp = VReg::Arch(ArchReg::X86(X86Reg::Rbp));
-        let stack_addr = if mode32 {
-            Address::X86Addr32(Box::new(Address::Direct(rbp)))
+        let non64 = lift_mode != crate::smir::lift::x86_64::X86LiftMode::Mode64;
+        let sp_width = if !non64 {
+            OpWidth::W64
+        } else if self.x86_stack16 {
+            OpWidth::W16
+        } else {
+            OpWidth::W32
+        };
+        let rbp_inner = if non64 && self.x86_segmented {
+            Address::SegmentRel {
+                segment: VReg::Arch(ArchReg::X86(X86Reg::SsBase)),
+                base: Some(rbp),
+                index: None,
+                scale: 1,
+                disp: 0,
+            }
         } else {
             Address::Direct(rbp)
         };
-        let sp_width = if mode32 { OpWidth::W32 } else { OpWidth::W64 };
+        let stack_addr = match sp_width {
+            OpWidth::W16 => Address::X86Addr16(Box::new(rbp_inner)),
+            OpWidth::W32 => Address::X86Addr32(Box::new(rbp_inner)),
+            _ => rbp_inner,
+        };
         // Stage the popped value in private host-stack space. The helper fault
         // path releases this frame before exiting, with GuestRegs untouched.
         {

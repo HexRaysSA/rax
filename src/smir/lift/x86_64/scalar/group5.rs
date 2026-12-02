@@ -171,9 +171,31 @@ impl X86_64Lifter {
         if group == 2 || group == 4 {
             let near_size = prefix.near_branch_op_size();
             if near_size == 2 {
-                // 16-bit near CALL / JMP (`66 FF /2`, `66 FF /4`): read 16-bit
-                // target zero-extended (wraps IP to 16 bits); for CALL, push
-                // 2-byte return address fault-precisely before branching.
+                // Default-width 16-bit near indirect JMP (`FF /4` in Mode16 without `66h`)
+                // uses the native state-backed indirect-branch terminators so it can
+                // execute natively in Mode16 without escaping virtual temps.
+                if group == 4 && prefix.mode == X86LiftMode::Mode16 && !prefix.operand_size_override
+                {
+                    let control_flow = if modrm.is_memory {
+                        let x86_addr = modrm.addr.as_ref().unwrap();
+                        let (addr, pre_ops) = self.x86_addr_to_smir(x86_addr, next_pc, ctx);
+                        ops.extend(pre_ops);
+                        ControlFlow::IndirectBranchMem { addr }
+                    } else {
+                        ControlFlow::IndirectBranch {
+                            target: self.gpr(modrm.rm),
+                        }
+                    };
+                    return Ok(LiftResult {
+                        ops,
+                        bytes_consumed: prefix.cursor + modrm.bytes_consumed,
+                        control_flow,
+                        branch_targets: vec![],
+                    });
+                }
+                // 16-bit near CALL / `66h` JMP (`66 FF /2`, `66 FF /4`, Mode16 `FF /2`):
+                // read 16-bit target zero-extended (wraps IP to 16 bits); for CALL,
+                // push 2-byte return address fault-precisely before branching.
                 let target = if modrm.is_memory {
                     let x86_addr = modrm.addr.as_ref().unwrap();
                     let (addr, pre_ops) = self.x86_addr_to_smir(x86_addr, next_pc, ctx);
@@ -207,10 +229,22 @@ impl X86_64Lifter {
                 if group == 2 {
                     let stack_w = self.stack_pointer_width(prefix);
                     let new_rsp = ctx.alloc_vreg();
-                    let push_addr = if prefix.mode == X86LiftMode::Mode32 {
-                        Address::X86Addr32(Box::new(Address::Direct(new_rsp)))
-                    } else {
-                        Address::Direct(new_rsp)
+                    let push_inner =
+                        if self.segmented_addressing && prefix.mode != X86LiftMode::Mode64 {
+                            Address::SegmentRel {
+                                segment: VReg::Arch(ArchReg::X86(X86Reg::SsBase)),
+                                base: Some(new_rsp),
+                                index: None,
+                                scale: 1,
+                                disp: 0,
+                            }
+                        } else {
+                            Address::Direct(new_rsp)
+                        };
+                    let push_addr = match stack_w {
+                        OpWidth::W16 => Address::X86Addr16(Box::new(push_inner)),
+                        OpWidth::W32 => Address::X86Addr32(Box::new(push_inner)),
+                        _ => push_inner,
                     };
                     ops.push(SmirOp::new(
                         OpId(ops.len() as u16),

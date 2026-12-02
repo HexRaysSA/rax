@@ -110,6 +110,8 @@ mod tbm;
 mod three_dnow_reserved;
 #[path = "track6_control_fallback_string.rs"]
 mod track6_control_fallback_string;
+#[path = "track7_segmented_and_mode16.rs"]
+mod track7_segmented_and_mode16;
 #[path = "vector_bridges.rs"]
 mod vector_bridges;
 #[path = "vector_legacy_prefix_reserved.rs"]

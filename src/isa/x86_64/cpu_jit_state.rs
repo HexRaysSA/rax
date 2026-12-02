@@ -230,20 +230,37 @@ impl JitRegion {
     }
 
     /// Derive the exact source-page set from pre-optimization instruction
-    /// provenance. Returning `None` fails closed for an empty region or an
-    /// instruction whose inclusive end overflows the linear-address space. For
-    /// I retained instructions, sorting takes O(I log I) time and O(I) space.
-    pub(super) fn collect_source_pages(func: &SmirFunction) -> Option<Vec<u64>> {
+    /// provenance, applying an optional code-segment linear base (`cs_base`)
+    /// with 32-bit wrap when `mask32` is true (`!CS.L`). Returning `None` fails
+    /// closed for an empty region or an instruction whose inclusive end
+    /// overflows the linear-address space. For I retained instructions, sorting
+    /// takes O(I log I) time and O(I) space.
+    pub(super) fn collect_source_pages_with_base(
+        func: &SmirFunction,
+        cs_base: u64,
+        mask32: bool,
+    ) -> Option<Vec<u64>> {
         let mut pages = Vec::new();
         for (&(_, pc), instruction) in &func.x86_instruction_bytes {
             let span = instruction.as_slice().len().checked_sub(1)? as u64;
-            let end = pc.checked_add(span)?;
-            pages.push(pc & !0xFFF);
+            let (start, end) = if mask32 {
+                let start = cs_base.wrapping_add(pc) & 0xFFFF_FFFF;
+                let end = start.checked_add(span).filter(|&e| e <= 0xFFFF_FFFF)?;
+                (start, end)
+            } else {
+                let end = pc.checked_add(span)?;
+                (pc, end)
+            };
+            pages.push(start & !0xFFF);
             pages.push(end & !0xFFF);
         }
         pages.sort_unstable();
         pages.dedup();
         (!pages.is_empty()).then_some(pages)
+    }
+
+    pub(super) fn collect_source_pages(func: &SmirFunction) -> Option<Vec<u64>> {
+        Self::collect_source_pages_with_base(func, 0, false)
     }
 
     /// Collect sorted, deduplicated guest PCs of every non-exit block in `func`.
@@ -408,31 +425,68 @@ impl X86_64Vcpu {
 
     /// Determine the architectural JIT lifting mode for the current vCPU state.
     ///
-    /// - 64-bit mode (`CS.L = 1`, `!RFLAGS.VM`): [`X86LiftMode::Mode64`].
-    /// - Flat 32-bit compatibility or protected mode (`CR0.PE = 1`, `!CS.L`,
-    ///   `CS.DB = 1`, `SS.DB = 1`, `!RFLAGS.VM`, zero bases for CS/DS/ES/SS):
-    ///   [`X86LiftMode::Mode32`].
-    /// - 16-bit real/protected/VM86 modes and non-flat segments fail closed (`None`).
+    /// - 64-bit mode (`CS.L = 1`): [`X86LiftMode::Mode64`].
+    /// - Virtual-8086 mode (`!CS.L`, `RFLAGS.VM = 1`): fail closed (`None`).
+    /// - 32-bit default mode (`!CS.L`, `CS.DB = 1`, `!RFLAGS.VM`, protected,
+    ///   compatibility, or 32-bit unreal/real mode): [`X86LiftMode::Mode32`].
+    /// - 16-bit default mode (`!CS.L`, `!CS.DB`, `!RFLAGS.VM`, 16-bit real or
+    ///   16-bit protected mode): [`X86LiftMode::Mode16`].
+    ///
+    /// Matches real x86 hardware and `decode/mod.rs` (`default_16bit = !cs.db`):
+    /// default operand/address size follows the hidden `CS.D` bit regardless of
+    /// `CR0.PE`, while `jit_needs_segmented_addressing()` keeps `CR0.PE == 0`
+    /// on the segmented path.
     #[inline]
     pub(super) fn jit_execution_mode(&self) -> Option<crate::smir::lift::x86_64::X86LiftMode> {
         if self.sregs.cs.l {
             return Some(crate::smir::lift::x86_64::X86LiftMode::Mode64);
         }
-        let vm86 = (self.regs.rflags & flags::bits::VM) != 0;
-        let pe = (self.sregs.cr0 & 1) != 0;
-        if pe
-            && !vm86
+        if (self.regs.rflags & flags::bits::VM) != 0 {
+            return None;
+        }
+        if self.sregs.cs.db {
+            Some(crate::smir::lift::x86_64::X86LiftMode::Mode32)
+        } else {
+            Some(crate::smir::lift::x86_64::X86LiftMode::Mode16)
+        }
+    }
+
+    /// Whether the current non-64-bit execution state requires explicit
+    /// segment-base addressing (`CS`/`DS`/`ES`/`SS`) in lifted SMIR rather than
+    /// the zero-overhead flat 32-bit fast path.
+    #[inline]
+    pub(super) fn jit_needs_segmented_addressing(&self) -> bool {
+        if self.sregs.cs.l {
+            return false;
+        }
+        let flat_mode32 = (self.regs.rflags & flags::bits::VM) == 0
+            && (self.sregs.cr0 & 1) != 0
             && self.sregs.cs.db
             && self.sregs.ss.db
             && self.sregs.cs.base == 0
             && self.sregs.ds.base == 0
             && self.sregs.es.base == 0
-            && self.sregs.ss.base == 0
-        {
-            Some(crate::smir::lift::x86_64::X86LiftMode::Mode32)
+            && self.sregs.ss.base == 0;
+        !flat_mode32
+    }
+
+    /// Bijective cache-key PC component: raw 64-bit `rip` in 64-bit mode, or
+    /// `((cs.base & 0xFFFF_FFFF) << 32) | (rip & 0xFFFF_FFFF)` outside 64-bit
+    /// mode (preserving exact `rip` when `cs.base == 0` while keeping distinct
+    /// non-zero code segments completely disjoint).
+    #[inline]
+    pub(super) fn jit_cache_pc(&self, rip: u64) -> u64 {
+        if self.sregs.cs.l {
+            rip
         } else {
-            None
+            ((self.sregs.cs.base & 0xFFFF_FFFF) << 32) | (rip & 0xFFFF_FFFF)
         }
+    }
+
+    /// Full `(pc_key, mode_tag)` lookup key for `jit_cache` and `jit_ineligible`.
+    #[inline]
+    pub(super) fn jit_cache_key(&self, rip: u64) -> (u64, u64) {
+        (self.jit_cache_pc(rip), self.jit_mode_tag())
     }
 
     /// Normalize a guest linear address for the current execution mode: 64-bit
@@ -474,16 +528,29 @@ impl X86_64Vcpu {
     pub(super) fn jit_mode_tag(&self) -> u64 {
         let pe = u64::from(self.sregs.cs.l || (self.sregs.cr0 & 1) != 0);
         let lma = u64::from((self.sregs.efer & (1 << 10)) != 0);
+        let vm86 = (self.regs.rflags & flags::bits::VM) != 0;
         let flat_no_vm_ss_db = u64::from(
             self.sregs.cs.l
-                || ((self.regs.rflags & flags::bits::VM) == 0
+                || (!vm86
+                    && (self.sregs.cr0 & 1) != 0
+                    && self.sregs.cs.db
                     && self.sregs.cs.base == 0
                     && self.sregs.ds.base == 0
                     && self.sregs.es.base == 0
                     && self.sregs.ss.base == 0
                     && self.sregs.ss.db),
         );
+        // Outside 64-bit mode CR3 is a 32-bit physical address, so bits 62..=63
+        // cleanly separate VM86 and SS.DB even when `flat_no_vm_ss_db == 0`
+        // (e.g. non-flat Mode32 or Mode16 with SS.DB=0 vs SS.DB=1). In 64-bit
+        // mode these bits remain zero so CR3 bits [63:12] stay untouched.
+        let non64_extra = if self.sregs.cs.l {
+            0
+        } else {
+            (u64::from(self.sregs.ss.db) << 63) | (u64::from(vm86) << 62)
+        };
         let mode = (self.sregs.cr3 & !0xFFF)
+            | non64_extra
             | (self.sregs.cs.l as u64)
             | ((self.sregs.cs.db as u64) << 1)
             | (pe << 9)

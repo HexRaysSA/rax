@@ -19,8 +19,10 @@ pub(crate) struct X86JitPushMemory<'a> {
     /// Architectural stack decrement, and therefore the pushed width.
     pub(crate) delta: i64,
     pub(crate) push_width: MemWidth,
-    /// Architectural stack pointer update width (`W64` in 64-bit mode, `W32` in Mode32).
+    /// Architectural stack pointer update width (`W64` in 64-bit mode, `W32`/`W16` outside).
     pub(crate) stack_width: OpWidth,
+    /// Whether the stack write must carry explicit `SS.base`.
+    pub(crate) segmented: bool,
 }
 
 /// Recognize `Load v,[mem]; SUB RSP,n; Store v,[RSP]`.
@@ -78,9 +80,9 @@ pub(crate) fn x86_jit_push_memory_sequence<'a>(
             dst,
             src1,
             src2: SrcOperand::Imm(delta @ (2 | 4)),
-            width: OpWidth::W32,
+            width: stack_width @ (OpWidth::W32 | OpWidth::W16),
             flags: FlagUpdate::None,
-        } if *dst == rsp && *src1 == rsp => (*delta, OpWidth::W32),
+        } if *dst == rsp && *src1 == rsp => (*delta, *stack_width),
         _ => return None,
     };
     let push_width = match delta {
@@ -91,32 +93,11 @@ pub(crate) fn x86_jit_push_memory_sequence<'a>(
     if source_width.bytes() > push_width.bytes() {
         return None;
     }
-    let store_ok = match &store.kind {
-        OpKind::Store {
-            src,
-            addr: Address::Direct(base),
-            width,
-        } if stack_width == OpWidth::W64
-            && src == temporary
-            && *base == rsp
-            && *width == push_width =>
-        {
-            true
-        }
-        OpKind::Store {
-            src,
-            addr: Address::X86Addr32(inner),
-            width,
-        } if stack_width == OpWidth::W32
-            && src == temporary
-            && matches!(inner.as_ref(), Address::Direct(base) if *base == rsp)
-            && *width == push_width =>
-        {
-            true
-        }
-        _ => false,
+    let OpKind::Store { src, addr, width } = &store.kind else {
+        return None;
     };
-    if !store_ok {
+    let (addr_stack_width, segmented) = crate::smir::lower::x86_64::match_x86_stack_address(addr)?;
+    if src != temporary || addr_stack_width != stack_width || *width != push_width {
         return None;
     }
 
@@ -127,6 +108,7 @@ pub(crate) fn x86_jit_push_memory_sequence<'a>(
         delta,
         push_width,
         stack_width,
+        segmented,
     })
 }
 

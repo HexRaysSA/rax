@@ -1431,7 +1431,7 @@ impl X86_64Lifter {
                         bytes: bytes[..1.min(bytes.len())].to_vec(),
                     });
                 }
-                if self.mode == X86LiftMode::Mode32 {
+                if self.mode != X86LiftMode::Mode64 {
                     return Ok(LiftResult {
                         ops: vec![],
                         bytes_consumed: prefix2.cursor,

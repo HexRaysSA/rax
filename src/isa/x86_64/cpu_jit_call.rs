@@ -132,6 +132,15 @@ pub(super) unsafe extern "C" fn rax_jit_call(
         vcpu.regs.mm = gr.mm;
     }
 
+    let pre_cr0 = vcpu.sregs.cr0;
+    let pre_cr3 = vcpu.sregs.cr3;
+    let pre_efer = vcpu.sregs.efer;
+    let pre_cs_l = vcpu.sregs.cs.l;
+    let pre_cs_db = vcpu.sregs.cs.db;
+    let pre_cs_base = vcpu.sregs.cs.base;
+    let pre_ss_db = vcpu.sregs.ss.db;
+    let pre_flat = !vcpu.jit_needs_segmented_addressing();
+
     // The target operand, if memory-indirect, has already been read by the
     // lowered MMU helper. The architectural return-address push is next. push64
     // updates RSP only after a successful write, so its error path is precise.
@@ -205,7 +214,7 @@ pub(super) unsafe extern "C" fn rax_jit_call(
                 let rip = vcpu.regs.rip;
                 let direct_vsib_restart = vcpu.jit_vsib_resume_pc.take() == Some(rip);
                 if !direct_vsib_restart {
-                    let key = (rip, vcpu.jit_mode_tag());
+                    let key = vcpu.jit_cache_key(rip);
                     if let Some(Some(region)) = vcpu.jit_cache.get(&key).cloned() {
                         if region.native_block_pcs.binary_search(&return_pc).is_err()
                             && vcpu.jit_source_pages_accessible(&region)
@@ -271,6 +280,20 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     // `exit_pc`.
     if ok != 0 && gr.vector_active != 0 && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr) {
         ok = 0;
+    }
+    if ok != 0 {
+        let mode_changed = vcpu.sregs.cr0 != pre_cr0
+            || vcpu.sregs.cr3 != pre_cr3
+            || vcpu.sregs.efer != pre_efer
+            || vcpu.sregs.cs.l != pre_cs_l
+            || vcpu.sregs.cs.db != pre_cs_db
+            || vcpu.sregs.cs.base != pre_cs_base
+            || vcpu.sregs.ss.db != pre_ss_db
+            || (!vcpu.jit_needs_segmented_addressing()) != pre_flat
+            || (!vcpu.sregs.cs.l && (vcpu.regs.rflags & flags::bits::VM) != 0);
+        if mode_changed {
+            ok = 0;
+        }
     }
 
     // Sync vcpu state back into the marshalled file. Materialize flags first so
@@ -349,6 +372,10 @@ pub(super) unsafe extern "C" fn rax_jit_call(
     gr.interrupt_inhibit = u64::from(vcpu.interrupt_inhibit);
     gr.fs_base = vcpu.sregs.fs.base;
     gr.gs_base = vcpu.sregs.gs.base;
+    gr.cs_base = vcpu.sregs.cs.base;
+    gr.ds_base = vcpu.sregs.ds.base;
+    gr.es_base = vcpu.sregs.es.base;
+    gr.ss_base = vcpu.sregs.ss.base;
     gr.kernel_gs_base = vcpu.kernel_gs_base;
     gr.tsc_adjust = vcpu.tsc_adjust;
     gr.tsc_aux = vcpu.tsc_aux;

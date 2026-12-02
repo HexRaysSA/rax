@@ -585,13 +585,46 @@ fn far_pointer_load_native_admission_is_dynamic_for_apx_and_long_mode() {
     assert_eq!(apx_disabled.regs.r31, 0x3131_3131_3131_3131);
     assert!(exception_without_idt(&mut apx_disabled).contains("IDT entry 6 not present"));
 
-    let mut compatibility = test_vcpu(memory);
-    compatibility.sregs.cs.l = false;
-    compatibility.regs.r16 = POINTER;
-    compatibility.set_apx_enabled(true);
-    compatibility.set_jit_mem(true);
+    // Outside 64-bit mode, 0xD5 is architectural AAD (not REX2), so verify
+    // both that actual compatibility-mode LFS (`0F B4 38`) remains off the
+    // long-mode-only native selector path and that `[D5 DC B4 38 F4]` matches
+    // direct `AAD 0xDC; MOV AH, 0x38` without touching FS.
+    let compat_lfs_memory = memory_with_code(&[0x0F, 0xB4, 0x38, 0xF4]);
+    let mut compat_lfs = test_vcpu(compat_lfs_memory);
+    compat_lfs.sregs.cs.l = false;
+    compat_lfs.sregs.cs.db = true;
+    compat_lfs.sregs.ss.db = true;
+    compat_lfs.regs.rax = POINTER;
+    compat_lfs.set_apx_enabled(true);
+    compat_lfs.set_jit_mem(true);
     assert!(
-        compatibility.jit_compile_region().unwrap().is_none(),
-        "the runtime long-mode gate must reject compatibility execution"
+        compat_lfs.jit_compile_region().unwrap().is_none(),
+        "compatibility-mode LFS must remain off the long-mode-only native selector path"
     );
+
+    let mut compat_direct = test_vcpu(memory.clone());
+    compat_direct.sregs.cs.l = false;
+    compat_direct.regs.rax = 0x0203;
+    compat_direct.regs.r16 = POINTER;
+    compat_direct.set_apx_enabled(true);
+    let before_fs = segment_fingerprint(&compat_direct.sregs.fs);
+    while compat_direct.regs.rip != 4 {
+        assert!(compat_direct.step().unwrap().is_none());
+    }
+
+    let mut compat_jit = test_vcpu(memory);
+    compat_jit.sregs.cs.l = false;
+    compat_jit.regs.rax = 0x0203;
+    compat_jit.regs.r16 = POINTER;
+    compat_jit.set_apx_enabled(true);
+    compat_jit.set_jit_mem(true);
+    if let Some(region) = compat_jit.jit_compile_region().unwrap() {
+        compat_jit.jit_run_region_native(&region);
+    }
+    while compat_jit.regs.rip != 4 {
+        assert!(compat_jit.step().unwrap().is_none());
+    }
+    assert_eq!(compat_jit.regs.rax, compat_direct.regs.rax);
+    assert_eq!(compat_jit.regs.rflags, compat_direct.regs.rflags);
+    assert_eq!(segment_fingerprint(&compat_jit.sregs.fs), before_fs);
 }

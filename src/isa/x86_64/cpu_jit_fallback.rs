@@ -298,6 +298,10 @@ pub(super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
             gr.interrupt_inhibit = u64::from(vcpu.interrupt_inhibit);
             gr.fs_base = vcpu.sregs.fs.base;
             gr.gs_base = vcpu.sregs.gs.base;
+            gr.cs_base = vcpu.sregs.cs.base;
+            gr.ds_base = vcpu.sregs.ds.base;
+            gr.es_base = vcpu.sregs.es.base;
+            gr.ss_base = vcpu.sregs.ss.base;
             gr.kernel_gs_base = vcpu.kernel_gs_base;
             gr.tsc_adjust = vcpu.tsc_adjust;
             gr.tsc_aux = vcpu.tsc_aux;

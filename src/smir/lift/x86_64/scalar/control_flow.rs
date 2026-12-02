@@ -60,22 +60,17 @@ impl X86_64Lifter {
         let target = mask_near_ip(next_rip.wrapping_add_signed(rel), op_size);
 
         if op_size == 2 {
-            // 16-bit near CALL (`66 E8 rel16`): fault-precise 2-byte stack push
-            // followed by 16-bit IP wrap. Kept distinct from `ControlFlow::Call`
-            // so the 64/32-bit callout ABI never mis-pushes 8 or 4 bytes.
+            // 16-bit near CALL (`E8 rel16` in Mode16, or `66 E8 rel16` in Mode32/64):
+            // 2-byte stack push + 16-bit IP wrap. Emitted as the standard PUSH
+            // immediate shape so `try_lower_jit_push` fuses it into a fault-precise
+            // pre-decrement MMU store + post-store SP commit without virtuals.
             let stack_w = self.stack_pointer_width(prefix);
-            let new_rsp = ctx.alloc_vreg();
-            let push_addr = if prefix.mode == X86LiftMode::Mode32 {
-                Address::X86Addr32(Box::new(Address::Direct(new_rsp)))
-            } else {
-                Address::Direct(new_rsp)
-            };
             let ops = vec![
                 SmirOp::new(
                     OpId(0),
                     pc,
                     OpKind::Sub {
-                        dst: new_rsp,
+                        dst: self.rsp(),
                         src1: self.rsp(),
                         src2: SrcOperand::Imm(2),
                         width: stack_w,
@@ -87,17 +82,8 @@ impl X86_64Lifter {
                     pc,
                     OpKind::Store {
                         src: VReg::Imm((next_rip & 0xFFFF) as i64),
-                        addr: push_addr,
+                        addr: self.stack_address(prefix),
                         width: MemWidth::B2,
-                    },
-                ),
-                SmirOp::new(
-                    OpId(2),
-                    pc,
-                    OpKind::Mov {
-                        dst: self.rsp(),
-                        src: SrcOperand::Reg(new_rsp),
-                        width: stack_w,
                     },
                 ),
             ];
@@ -401,10 +387,10 @@ impl X86_64Lifter {
         let width = prefix.address_width();
         let insn_len = prefix.cursor + 1;
         let raw_next_pc = pc.wrapping_add(insn_len as u64);
-        let ip_width = if prefix.mode == X86LiftMode::Mode32 {
-            4
-        } else {
-            8
+        let ip_width = match prefix.mode {
+            X86LiftMode::Mode16 => 2,
+            X86LiftMode::Mode32 => 4,
+            X86LiftMode::Mode64 => 8,
         };
         let next_pc = mask_near_ip(raw_next_pc, ip_width);
         let target = mask_near_ip(

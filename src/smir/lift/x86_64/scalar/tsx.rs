@@ -152,6 +152,8 @@ impl X86_64Lifter {
                         Some(0x65) => Some(X86Reg::GsBase),
                         _ => None,
                     },
+                    segment_override: prefix.segment_override,
+                    ignore_segment: false,
                 };
                 let next_rip = pc + prefix.cursor as u64 + 1;
                 if prefix.effective_addr32() {
@@ -268,7 +270,7 @@ impl X86_64Lifter {
                 pkru: VReg::Arch(ArchReg::X86(X86Reg::Pkru)),
                 write: modrm == 0xEF,
             },
-            0xF8 if prefix.mode == X86LiftMode::Mode32 => {
+            0xF8 if prefix.mode != X86LiftMode::Mode64 => {
                 return Ok(LiftResult {
                     ops: Vec::new(),
                     bytes_consumed: prefix.cursor + 1,

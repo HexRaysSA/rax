@@ -257,20 +257,110 @@ impl X86_64Lifter {
     /// Stack memory address for PUSH/POP/CALL/RET in the active mode.
     #[inline]
     pub(crate) fn stack_address(&self, prefix: &X86Prefix) -> Address {
-        if prefix.mode == X86LiftMode::Mode32 {
-            Address::X86Addr32(Box::new(Address::Direct(self.rsp())))
-        } else {
+        self.stack_address_offset(prefix, 0)
+    }
+
+    /// Stack memory address at `[RSP/ESP/SP + offset]` in the active mode,
+    /// carrying `SS.base` when segmented addressing is enabled.
+    #[inline]
+    pub(crate) fn stack_address_offset(&self, prefix: &X86Prefix, offset: i64) -> Address {
+        if prefix.mode == X86LiftMode::Mode64 {
+            return if offset == 0 {
+                Address::Direct(self.rsp())
+            } else {
+                Address::BaseOffset {
+                    base: self.rsp(),
+                    offset,
+                    disp_size: DispSize::Auto,
+                }
+            };
+        }
+        let inner = if self.segmented_addressing {
+            Address::SegmentRel {
+                segment: VReg::Arch(ArchReg::X86(X86Reg::SsBase)),
+                base: Some(self.rsp()),
+                index: None,
+                scale: 1,
+                disp: offset,
+            }
+        } else if offset == 0 {
             Address::Direct(self.rsp())
+        } else {
+            Address::BaseOffset {
+                base: self.rsp(),
+                offset,
+                disp_size: DispSize::Auto,
+            }
+        };
+        if self.stack_width_16 {
+            Address::X86Addr16(Box::new(inner))
+        } else {
+            Address::X86Addr32(Box::new(inner))
         }
     }
 
-    /// Stack pointer arithmetic width (`W32` in flat 32-bit mode, `W64` in 64-bit mode).
+    /// Stack pointer arithmetic width (`W64` in 64-bit mode, `W16` when
+    /// `!CS.L && !SS.DB`, `W32` otherwise).
     #[inline]
     pub(crate) fn stack_pointer_width(&self, prefix: &X86Prefix) -> OpWidth {
-        if prefix.mode == X86LiftMode::Mode32 {
-            OpWidth::W32
-        } else {
+        if prefix.mode == X86LiftMode::Mode64 {
             OpWidth::W64
+        } else if self.stack_width_16 {
+            OpWidth::W16
+        } else {
+            OpWidth::W32
+        }
+    }
+
+    /// Resolve the architectural segment base register for a decoded x86 memory
+    /// operand. In segmented non-64-bit modes, every non-LEA memory access
+    /// carries an explicit segment base (`CS`/`DS`/`ES`/`SS`/`FS`/`GS`), with
+    /// `ESP`/`EBP`/`BP` bases defaulting to `SS` and all other operands to `DS`.
+    #[inline]
+    pub(crate) fn x86_addr_resolved_segment(&self, x86_addr: &X86Address) -> Option<X86Reg> {
+        if x86_addr.ignore_segment {
+            return None;
+        }
+        if self.segmented_addressing && self.mode != X86LiftMode::Mode64 {
+            if let Some(seg) = x86_addr.segment {
+                return Some(seg);
+            }
+            return Some(match x86_addr.segment_override {
+                Some(0x26) => X86Reg::EsBase,
+                Some(0x2E) => X86Reg::CsBase,
+                Some(0x36) => X86Reg::SsBase,
+                Some(0x3E) => X86Reg::DsBase,
+                Some(0x64) => X86Reg::FsBase,
+                Some(0x65) => X86Reg::GsBase,
+                _ if matches!(x86_addr.base, Some(b) if matches!(b & 0x07, 4 | 5)) => {
+                    X86Reg::SsBase
+                }
+                _ => X86Reg::DsBase,
+            });
+        }
+        x86_addr.segment
+    }
+
+    /// Resolve a non-ModR/M data-segment prefix (`MOV moffs`, `XLAT`) into an
+    /// explicit segment base register when segmented addressing is enabled.
+    #[inline]
+    pub(crate) fn data_segment_override(&self, prefix: &X86Prefix) -> Option<X86Reg> {
+        if self.segmented_addressing && prefix.mode != X86LiftMode::Mode64 {
+            Some(match prefix.segment_override {
+                Some(0x26) => X86Reg::EsBase,
+                Some(0x2E) => X86Reg::CsBase,
+                Some(0x36) => X86Reg::SsBase,
+                Some(0x3E) => X86Reg::DsBase,
+                Some(0x64) => X86Reg::FsBase,
+                Some(0x65) => X86Reg::GsBase,
+                _ => X86Reg::DsBase,
+            })
+        } else {
+            match prefix.segment_override {
+                Some(0x64) => Some(X86Reg::FsBase),
+                Some(0x65) => Some(X86Reg::GsBase),
+                _ => None,
+            }
         }
     }
 
@@ -490,7 +580,9 @@ impl X86_64Lifter {
         } else {
             x86_addr.disp as u32
         });
-        let segment = x86_addr.segment.map(|seg| VReg::Arch(ArchReg::X86(seg)));
+        let segment = self
+            .x86_addr_resolved_segment(x86_addr)
+            .map(|seg| VReg::Arch(ArchReg::X86(seg)));
         let gpr = |index| match gpr_override {
             Some((from, replacement)) if index == from => replacement,
             _ => self.gpr(index),
@@ -643,8 +735,8 @@ impl X86_64Lifter {
         } else {
             x86_addr.disp
         };
-        let segment = x86_addr
-            .segment
+        let segment = self
+            .x86_addr_resolved_segment(x86_addr)
             .map(|segment| VReg::Arch(ArchReg::X86(segment)));
 
         if let Some(segment) = segment {
@@ -711,7 +803,7 @@ impl X86_64Lifter {
         // address is segment_base + base + index*scale + disp. A RIP-relative
         // segment operand folds the (constant) next-RIP into the displacement so
         // `base`/`index` stay true GPRs.
-        if let Some(seg) = x86_addr.segment {
+        if let Some(seg) = self.x86_addr_resolved_segment(x86_addr) {
             let segment = VReg::Arch(ArchReg::X86(seg));
             let base = x86_addr.base.map(|b| self.gpr(b));
             let index = x86_addr.index.map(|i| self.gpr(i));

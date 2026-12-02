@@ -577,24 +577,68 @@ fn jit_memory_indirect_call_stack_fault_restarts_at_call_without_target_executio
 }
 
 #[test]
-fn jit_callouts_remain_disabled_outside_64_bit_code_segments() {
-    let (mut vcpu, memory) = test_vcpu_with_mem();
-    memory
-        .write_slice(&[0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3], GuestAddress(0))
+fn jit_callouts_support_mode32_and_stay_disabled_in_vm86() {
+    // VM86 mode (RFLAGS.VM = 1) remains strictly fail-closed on the direct path.
+    let (mut vm86, vm86_mem) = test_vcpu_with_mem();
+    vm86_mem
+        .write_slice(&[0xE8, 0x01, 0x00, 0xF4, 0xC3], GuestAddress(0))
         .unwrap();
-    vcpu.sregs.cs.db = true;
-    vcpu.sregs.cs.l = false;
-    vcpu.regs.rip = 0;
-    vcpu.regs.rsp = 0x8000;
-    vcpu.regs.rflags = 0x2;
-    vcpu.set_jit_call(true);
-
+    vm86.sregs.cs.db = false;
+    vm86.sregs.cs.l = false;
+    vm86.regs.rip = 0;
+    vm86.regs.rsp = 0x8000;
+    vm86.regs.rflags = 0x2 | crate::isa::x86_64::flags::bits::VM;
+    vm86.set_jit_call(true);
     assert!(
-        vcpu.jit_compile_region()
-            .expect("compatibility-mode JIT query")
-            .is_none(),
-        "32-bit near CALL must remain an interpreter frontier"
+        vm86.jit_compile_region().expect("VM86 JIT query").is_none(),
+        "VM86 near CALL must remain an interpreter frontier"
     );
+
+    // 32-bit compatibility/protected mode (both flat SS.DB=1 and 16-bit stack
+    // SS.DB=0) executes near CALL/RET natively and matches direct execution.
+    // Code: call +1 (target 6); hlt; inc eax; ret.
+    let code = [0xE8, 0x01, 0x00, 0x00, 0x00, 0xF4, 0x40, 0xC3];
+    for ss_db in [true, false] {
+        // When SS.DB=1, ESP is 32-bit and must point into mapped RAM; when
+        // SS.DB=0, 16-bit SP addresses mapped RAM while preserving ESP[31:16].
+        let initial_rsp = if ss_db { 0x8000 } else { 0xDEAD_8000 };
+        let (mut direct, direct_mem) = test_vcpu_with_mem();
+        direct_mem.write_slice(&code, GuestAddress(0)).unwrap();
+        direct.sregs.cs.db = true;
+        direct.sregs.cs.l = false;
+        direct.sregs.ss.db = ss_db;
+        direct.regs.rip = 0;
+        direct.regs.rax = 41;
+        direct.regs.rsp = initial_rsp;
+        direct.regs.rflags = 0x2;
+        while direct.regs.rip != 5 {
+            assert!(direct.step().expect("direct Mode32 CALL/RET").is_none());
+        }
+
+        let (mut jit, jit_mem) = test_vcpu_with_mem();
+        jit_mem.write_slice(&code, GuestAddress(0)).unwrap();
+        jit.sregs.cs.db = true;
+        jit.sregs.cs.l = false;
+        jit.sregs.ss.db = ss_db;
+        jit.regs.rip = 0;
+        jit.regs.rax = 41;
+        jit.regs.rsp = initial_rsp;
+        jit.regs.rflags = 0x2;
+        jit.set_jit_call(true);
+        let region = jit
+            .jit_compile_region()
+            .expect("Mode32 near CALL/RET compile")
+            .expect("Mode32 near CALL/RET must be JIT eligible");
+        jit.jit_run_region_native(&region);
+        while jit.regs.rip != 5 {
+            assert!(jit.step().expect("post-region Mode32 step").is_none());
+        }
+
+        assert_eq!(jit.regs.rax, 42, "ss_db={ss_db}");
+        assert_eq!(jit.regs.rax, direct.regs.rax, "ss_db={ss_db}");
+        assert_eq!(jit.regs.rsp, direct.regs.rsp, "ss_db={ss_db}");
+        assert_eq!(jit.regs.rflags, direct.regs.rflags, "ss_db={ss_db}");
+    }
 }
 
 #[test]

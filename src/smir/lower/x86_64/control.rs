@@ -978,7 +978,7 @@ impl X86_64Lowerer {
             && let Some(shape) = x86_near_return_terminal_shape_valid(
                 block,
                 &self.x86_instruction_bytes,
-                self.x86_mode32,
+                self.x86_lift_mode(),
             )
         {
             return self.emit_x86_near_return(&shape);

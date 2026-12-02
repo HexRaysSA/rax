@@ -159,14 +159,10 @@ impl X86_64Lowerer {
                 scale,
                 disp,
             } => {
-                let seg_off = match segment {
-                    VReg::Arch(ArchReg::X86(X86Reg::FsBase)) => X86_GUEST_FS_BASE_OFFSET,
-                    VReg::Arch(ArchReg::X86(X86Reg::GsBase)) => X86_GUEST_GS_BASE_OFFSET,
-                    _ => {
-                        return Err(LowerError::UnsupportedOp {
-                            op: format!("Lea with SegmentRel segment {segment:?}"),
-                        });
-                    }
+                let Some(seg_off) = super::super::x86_guest_segment_base_offset(*segment) else {
+                    return Err(LowerError::UnsupportedOp {
+                        op: format!("Lea with SegmentRel segment {segment:?}"),
+                    });
                 };
                 // Compute base + index*scale + disp into dst_reg first (without touching flags).
                 match (base, index) {

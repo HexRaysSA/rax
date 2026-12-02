@@ -78,16 +78,24 @@ pub enum X86LiftMode {
     /// 64-bit long mode (`CS.L = 1`).
     #[default]
     Mode64,
-    /// 32-bit compatibility or flat 32-bit protected mode (`CR0.PE = 1`,
-    /// `!CS.L`, `CS.DB = 1`, `SS.DB = 1`, `!RFLAGS.VM`, zero bases for
-    /// CS/DS/ES/SS).
+    /// 32-bit compatibility or protected mode (`CR0.PE = 1`, `!CS.L`,
+    /// `CS.DB = 1`, `!RFLAGS.VM`).
     Mode32,
+    /// 16-bit real mode (`CR0.PE = 0`, `!CS.L`) or 16-bit protected mode
+    /// (`CR0.PE = 1`, `!CS.L`, `!CS.DB`, `!RFLAGS.VM`).
+    Mode16,
 }
 
 /// x86_64 instruction lifter
 pub struct X86_64Lifter {
-    /// Architectural decode/lift mode (`Mode64` or `Mode32`).
+    /// Architectural decode/lift mode (`Mode64`, `Mode32`, or `Mode16`).
     mode: X86LiftMode,
+    /// Emit explicit segment-base addressing (`CS`/`DS`/`ES`/`SS`/`FS`/`GS`)
+    /// for non-64-bit memory operands and stack accesses.
+    segmented_addressing: bool,
+    /// Use 16-bit stack address size (`!CS.L && !SS.DB`, wrapping `SP` modulo
+    /// 2^16 while preserving `ESP[31:16]`).
+    stack_width_16: bool,
     /// Whether to use strict mode (fail on unsupported instructions)
     strict: bool,
     /// End a partially lifted block at an explicit interpreter frontier when
@@ -138,6 +146,8 @@ impl X86_64Lifter {
     pub fn new() -> Self {
         X86_64Lifter {
             mode: X86LiftMode::Mode64,
+            segmented_addressing: false,
+            stack_width_16: false,
             strict: false,
             interpreter_frontiers: false,
             lift_through_calls: false,
@@ -155,6 +165,8 @@ impl X86_64Lifter {
     pub fn strict() -> Self {
         X86_64Lifter {
             mode: X86LiftMode::Mode64,
+            segmented_addressing: false,
+            stack_width_16: false,
             strict: true,
             interpreter_frontiers: false,
             lift_through_calls: false,
@@ -168,7 +180,7 @@ impl X86_64Lifter {
         }
     }
 
-    /// Select the architectural execution mode (`Mode64` or `Mode32`).
+    /// Select the architectural execution mode (`Mode64`, `Mode32`, or `Mode16`).
     pub fn set_mode(&mut self, mode: X86LiftMode) {
         self.mode = mode;
     }
@@ -176,6 +188,17 @@ impl X86_64Lifter {
     /// Return the currently configured architectural execution mode.
     pub fn mode(&self) -> X86LiftMode {
         self.mode
+    }
+
+    /// Enable explicit segment-base addressing (`CS`/`DS`/`ES`/`SS`/`FS`/`GS`)
+    /// for non-64-bit modes.
+    pub fn set_segmented_addressing(&mut self, enabled: bool) {
+        self.segmented_addressing = enabled;
+    }
+
+    /// Configure 16-bit stack address width (`!CS.L && !SS.DB`).
+    pub fn set_stack_width_16(&mut self, enabled: bool) {
+        self.stack_width_16 = enabled;
     }
 
     /// Retain a supported region prefix when a later instruction must execute
@@ -229,6 +252,7 @@ fn x86_interpreter_frontier_error(error: &LiftError) -> bool {
 
 fn x86_interpreter_frontier_control_flow(
     result: &LiftResult,
+    mode: X86LiftMode,
     lift_through_calls: bool,
     native_indirect_branch: bool,
     native_indirect_branch_mem: bool,
@@ -285,10 +309,12 @@ fn x86_interpreter_frontier_control_flow(
                     &result.ops[0].kind,
                     OpKind::Load {
                         dst: VReg::Virtual(_),
-                        width: MemWidth::B8 | MemWidth::B4,
+                        width,
                         sign: SignExtend::Zero,
                         ..
-                    }
+                    } if (*width == MemWidth::B8 && mode == X86LiftMode::Mode64)
+                        || (*width == MemWidth::B4 && mode == X86LiftMode::Mode32)
+                        || (*width == MemWidth::B2 && mode == X86LiftMode::Mode16)
                 )
                 && matches!(
                     &result.ops[1].kind,
@@ -296,7 +322,7 @@ fn x86_interpreter_frontier_control_flow(
                         dst: VReg::Arch(ArchReg::X86(X86Reg::Rsp)),
                         src1: VReg::Arch(ArchReg::X86(X86Reg::Rsp)),
                         src2: SrcOperand::Imm(_),
-                        width: OpWidth::W64 | OpWidth::W32,
+                        width: OpWidth::W64 | OpWidth::W32 | OpWidth::W16,
                         flags: FlagUpdate::None,
                     }
                 ) =>
@@ -407,6 +433,7 @@ impl SmirLifter for X86_64Lifter {
             if self.interpreter_frontiers
                 && x86_interpreter_frontier_control_flow(
                     &result,
+                    self.mode,
                     self.lift_through_calls,
                     self.native_indirect_branch,
                     self.native_indirect_branch_mem,
@@ -632,6 +659,9 @@ impl SmirLifter for X86_64Lifter {
         }
 
         func.attrs.x86_mode32 = self.mode == X86LiftMode::Mode32;
+        func.attrs.x86_mode16 = self.mode == X86LiftMode::Mode16;
+        func.attrs.x86_stack16 = self.mode != X86LiftMode::Mode64 && self.stack_width_16;
+        func.attrs.x86_segmented = self.mode != X86LiftMode::Mode64 && self.segmented_addressing;
         func.x86_instruction_bytes = std::mem::take(&mut self.lifted_instruction_bytes);
         Ok(func)
     }

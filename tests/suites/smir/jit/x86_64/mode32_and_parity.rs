@@ -160,11 +160,11 @@ fn mode32_jit_executes_inc_dec_disp32_stack_lea_gs_wrap_call_and_matches_direct(
 }
 
 #[test]
-fn mode_gating_fails_closed_for_16bit_vm86_and_non_flat_segments() {
-    // Simple loop: dec ecx; jnz -4; hlt
+fn mode_gating_admits_16bit_and_non_flat_while_vm86_fails_closed() {
+    // Simple loop: dec cx/ecx (FF C9); jnz -4 (75 FC); hlt (F4)
     let code = [0xFF, 0xC9, 0x75, 0xFC, 0xF4];
 
-    // 1. 16-bit real mode (CR0.PE=0, !CS.L) -> must fail closed!
+    // 1. 16-bit real mode (CR0.PE=0, !CS.L) -> admitted by Mode16 JIT!
     {
         let (mut vcpu, _) = make_mode32_vcpu(&code, 0x2000, 0x8000);
         let mut sregs = vcpu.get_sregs().unwrap();
@@ -175,19 +175,15 @@ fn mode_gating_fails_closed_for_16bit_vm86_and_non_flat_segments() {
         let mut regs = vcpu.get_regs().unwrap();
         regs.rcx = 80;
         vcpu.set_regs(&regs).unwrap();
-        assert!(
-            !vcpu.jit_try_block().unwrap(),
-            "16-bit real mode must fail closed"
-        );
         assert!(matches!(vcpu.run().unwrap(), VcpuExit::Hlt));
-        assert_eq!(
-            vcpu.jit_region_count(),
-            0,
-            "16-bit real mode must not cache regions"
+        assert_eq!(vcpu.get_regs().unwrap().rcx, 0);
+        assert!(
+            vcpu.jit_region_count() > 0,
+            "16-bit real mode hot loop should compile natively"
         );
     }
 
-    // 2. 16-bit protected mode (CR0.PE=1, !CS.L, !CS.DB) -> must fail closed!
+    // 2. 16-bit protected mode (CR0.PE=1, !CS.L, !CS.DB) -> admitted by Mode16 JIT!
     {
         let (mut vcpu, _) = make_mode32_vcpu(&code, 0x2000, 0x8000);
         let mut sregs = vcpu.get_sregs().unwrap();
@@ -196,15 +192,15 @@ fn mode_gating_fails_closed_for_16bit_vm86_and_non_flat_segments() {
         let mut regs = vcpu.get_regs().unwrap();
         regs.rcx = 80;
         vcpu.set_regs(&regs).unwrap();
-        assert!(
-            !vcpu.jit_try_block().unwrap(),
-            "16-bit protected mode must fail closed"
-        );
         assert!(matches!(vcpu.run().unwrap(), VcpuExit::Hlt));
-        assert_eq!(vcpu.jit_region_count(), 0);
+        assert_eq!(vcpu.get_regs().unwrap().rcx, 0);
+        assert!(
+            vcpu.jit_region_count() > 0,
+            "16-bit protected mode hot loop should compile natively"
+        );
     }
 
-    // 3. 16-bit stack segment (!SS.DB) in 32-bit code -> must fail closed!
+    // 3. 16-bit stack segment (!SS.DB) in 32-bit code -> admitted by segmented Mode32 JIT!
     {
         let (mut vcpu, _) = make_mode32_vcpu(&code, 0x2000, 0x8000);
         let mut sregs = vcpu.get_sregs().unwrap();
@@ -213,15 +209,15 @@ fn mode_gating_fails_closed_for_16bit_vm86_and_non_flat_segments() {
         let mut regs = vcpu.get_regs().unwrap();
         regs.rcx = 80;
         vcpu.set_regs(&regs).unwrap();
-        assert!(
-            !vcpu.jit_try_block().unwrap(),
-            "16-bit SS.DB=0 must fail closed"
-        );
         assert!(matches!(vcpu.run().unwrap(), VcpuExit::Hlt));
-        assert_eq!(vcpu.jit_region_count(), 0);
+        assert_eq!(vcpu.get_regs().unwrap().rcx, 0);
+        assert!(
+            vcpu.jit_region_count() > 0,
+            "32-bit code with SS.DB=0 should compile natively"
+        );
     }
 
-    // 4. Non-flat data segment (DS.base != 0) in 32-bit mode -> must fail closed!
+    // 4. Non-flat data segment (DS.base != 0) in 32-bit mode -> admitted by segmented Mode32 JIT!
     {
         let (mut vcpu, _) = make_mode32_vcpu(&code, 0x2000, 0x8000);
         let mut sregs = vcpu.get_sregs().unwrap();
@@ -230,15 +226,15 @@ fn mode_gating_fails_closed_for_16bit_vm86_and_non_flat_segments() {
         let mut regs = vcpu.get_regs().unwrap();
         regs.rcx = 80;
         vcpu.set_regs(&regs).unwrap();
-        assert!(
-            !vcpu.jit_try_block().unwrap(),
-            "non-flat DS.base must fail closed"
-        );
         assert!(matches!(vcpu.run().unwrap(), VcpuExit::Hlt));
-        assert_eq!(vcpu.jit_region_count(), 0);
+        assert_eq!(vcpu.get_regs().unwrap().rcx, 0);
+        assert!(
+            vcpu.jit_region_count() > 0,
+            "non-flat DS.base Mode32 hot loop should compile natively"
+        );
     }
 
-    // 5. Virtual-8086 mode (RFLAGS.VM = 1) -> must fail closed!
+    // 5. Virtual-8086 mode (RFLAGS.VM = 1) -> must remain fail-closed!
     {
         let (mut vcpu, _) = make_mode32_vcpu(&code, 0x2000, 0x8000);
         let mut regs = vcpu.get_regs().unwrap();

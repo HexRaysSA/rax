@@ -1599,8 +1599,14 @@ pub struct X86_64Lowerer {
     native_exits: std::collections::HashMap<BlockId, u64>,
     /// Emit one count update after each validated guest instruction block.
     x86_instruction_retirement: bool,
-    /// Lowering a 32-bit compatibility / flat protected mode region (`CS.L=0, CS.D=1`).
+    /// Lowering a 32-bit compatibility / protected mode region (`CS.L=0, CS.D=1`).
     x86_mode32: bool,
+    /// Lowering a 16-bit real / protected mode region (`CS.L=0, !CR0.PE || !CS.D`).
+    x86_mode16: bool,
+    /// Lowering with a 16-bit stack address width (`!CS.L && !SS.DB`).
+    x86_stack16: bool,
+    /// Lowering with explicit non-flat segment bases (`CS`/`DS`/`ES`/`SS`).
+    x86_segmented: bool,
 
     /// Native-exit branch edges (source block, target block) => resume guest PC.
     /// Unlike `native_exits`, these do not replace the target block. They only
@@ -1761,6 +1767,9 @@ impl SmirLowerer for X86_64Lowerer {
             .map_err(|error| LowerError::UnsupportedOp { op: error.into() })?;
         self.x86_instruction_retirement = func.attrs.x86_instruction_retirement;
         self.x86_mode32 = func.attrs.x86_mode32;
+        self.x86_mode16 = func.attrs.x86_mode16;
+        self.x86_stack16 = func.attrs.x86_stack16;
+        self.x86_segmented = func.attrs.x86_segmented;
         // Reset state
         self.code.clear();
         #[cfg(feature = "smir-jit")]
