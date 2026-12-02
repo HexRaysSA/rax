@@ -27,7 +27,7 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
-    fn emit_jump_to_block(&mut self, from: BlockId, target: BlockId) {
+    pub(super) fn emit_jump_to_block(&mut self, from: BlockId, target: BlockId) {
         if let Some(&exit_pc) = self.native_exit_edges.get(&(from, target)) {
             self.emit_exit_to_guest_addr(exit_pc);
             return;
@@ -39,7 +39,7 @@ impl Aarch64X86_64Lowerer {
             .push((off + 1, target, RelocKind::PcRel32));
     }
 
-    fn emit_jcc_to_block(
+    pub(super) fn emit_jcc_to_block(
         &mut self,
         from: BlockId,
         cond: X86Cond,

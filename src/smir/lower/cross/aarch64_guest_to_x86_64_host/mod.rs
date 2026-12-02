@@ -94,6 +94,7 @@ pub struct Aarch64X86_64Lowerer {
     pub(super) pending_jumps: Vec<(usize, BlockId, RelocKind)>,
     pub(super) virtual_slots: HashMap<VirtualId, i32>,
     pub(super) frame_size: usize,
+    omit_frame: bool,
     pub(super) relocations: Vec<Relocation>,
     pub(super) native_exits: HashMap<BlockId, u64>,
     pub(super) native_exit_edges: HashMap<(BlockId, BlockId), u64>,
@@ -111,6 +112,7 @@ impl Aarch64X86_64Lowerer {
             pending_jumps: Vec::new(),
             virtual_slots: HashMap::new(),
             frame_size: 0,
+            omit_frame: false,
             relocations: Vec::new(),
             native_exits: HashMap::new(),
             native_exit_edges: HashMap::new(),
@@ -204,6 +206,9 @@ impl Aarch64X86_64Lowerer {
     }
 
     pub(super) fn emit_prologue(&mut self) {
+        if self.omit_frame {
+            return;
+        }
         let mut e = X86Emitter::new(&mut self.code);
         e.emit_push(PhysReg::Rbp);
         e.emit_mov_rr(PhysReg::Rbp, PhysReg::Rsp, OpWidth::W64);
@@ -214,8 +219,10 @@ impl Aarch64X86_64Lowerer {
 
     pub(super) fn emit_epilogue(&mut self) {
         let mut e = X86Emitter::new(&mut self.code);
-        e.emit_mov_rr(PhysReg::Rsp, PhysReg::Rbp, OpWidth::W64);
-        e.emit_pop(PhysReg::Rbp);
+        if !self.omit_frame {
+            e.emit_mov_rr(PhysReg::Rsp, PhysReg::Rbp, OpWidth::W64);
+            e.emit_pop(PhysReg::Rbp);
+        }
         e.emit_ret();
     }
 
@@ -778,7 +785,7 @@ impl Aarch64X86_64Lowerer {
         Ok(())
     }
 
-    fn lower_block(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
+    fn lower_block(&mut self, block: &SmirBlock, _next: Option<BlockId>) -> Result<(), LowerError> {
         if let Some(&exit_pc) = self.native_exits.get(&block.id) {
             self.block_offsets.insert(block.id, self.code.position());
             self.emit_exit_to_guest_addr(exit_pc);
@@ -798,12 +805,13 @@ impl Aarch64X86_64Lowerer {
         }
         self.block_offsets.insert(block.id, self.code.position());
         #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-        self.emit_slice_entry(block)?;
+        if self.slice_words.is_some() {
+            self.emit_slice_entry(block)?;
+            return self.lower_slice_body(block, _next);
+        }
         for op in &block.ops {
             self.lower_op(op)?;
         }
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-        self.emit_slice_retirement();
         self.lower_terminator(block)
     }
 
@@ -864,17 +872,32 @@ impl SmirLowerer for Aarch64X86_64Lowerer {
         self.pending_jumps.clear();
         self.relocations.clear();
         self.collect_virtuals(func);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+        {
+            // Only the private scalar slice contract excludes helper calls
+            // other than checked memory and the optional boundary guard.
+            self.omit_frame = self.frame_size == 0
+                && self
+                    .slice_words
+                    .as_ref()
+                    .is_some_and(|(_, guarded)| !guarded)
+                && !func
+                    .blocks
+                    .iter()
+                    .flat_map(|block| &block.ops)
+                    .any(|op| op.kind.reads_memory() || op.kind.writes_memory());
+        }
 
         let entry_offset = self.code.position();
         self.emit_prologue();
 
-        if let Some(entry) = func.get_block(func.entry) {
-            self.lower_block(entry)?;
-        }
-        for block in &func.blocks {
-            if block.id != func.entry {
-                self.lower_block(block)?;
-            }
+        let mut blocks = func
+            .get_block(func.entry)
+            .into_iter()
+            .chain(func.blocks.iter().filter(|block| block.id != func.entry))
+            .peekable();
+        while let Some(block) = blocks.next() {
+            self.lower_block(block, blocks.peek().map(|next| next.id))?;
         }
         self.fixup_jumps()?;
 

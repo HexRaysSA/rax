@@ -1,6 +1,7 @@
 //! Instruction budgeting and VM boundary checks for the private slice ABI.
 
 use super::*;
+use crate::smir::ir::types::{Condition, DispSize};
 use std::mem::offset_of;
 
 #[repr(C)]
@@ -57,12 +58,85 @@ impl Aarch64X86_64Lowerer {
         Ok(())
     }
 
-    pub(super) fn emit_slice_retirement(&mut self) {
-        if self.slice_words.is_some() {
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_mov_rm(ACC, STATE, REMAINING, OpWidth::W64);
-            e.emit_sub_ri(ACC, 1, OpWidth::W64);
-            e.emit_mov_mr(STATE, REMAINING, ACC, OpWidth::W64);
+    fn emit_slice_retirement(&mut self) {
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_mov_rm(ACC, STATE, REMAINING, OpWidth::W64);
+        e.emit_sub_ri(ACC, 1, OpWidth::W64);
+        e.emit_mov_mr(STATE, REMAINING, ACC, OpWidth::W64);
+    }
+
+    pub(super) fn lower_slice_body(
+        &mut self,
+        block: &SmirBlock,
+        next: Option<BlockId>,
+    ) -> Result<(), LowerError> {
+        if let Terminator::CondBranch {
+            cond,
+            true_target,
+            false_target,
+        } = block.terminator
+            && let [op] = block.ops.as_slice()
+            && matches!(cond, VReg::Virtual(_))
+        {
+            // Slice blocks represent one source instruction. The branch
+            // operand is local to the block and can stay in host flags.
+            let branch = match op.kind {
+                OpKind::TestCondition { dst, cond: flag } if dst == cond => {
+                    let test = match flag {
+                        Condition::Eq => Some((NZCV_Z, X86Cond::Ne)),
+                        Condition::Ne => Some((NZCV_Z, X86Cond::E)),
+                        Condition::Uge => Some((NZCV_C, X86Cond::Ne)),
+                        Condition::Ult => Some((NZCV_C, X86Cond::E)),
+                        Condition::Negative => Some((NZCV_N, X86Cond::Ne)),
+                        Condition::Positive => Some((NZCV_N, X86Cond::E)),
+                        Condition::Overflow => Some((NZCV_V, X86Cond::Ne)),
+                        Condition::NoOverflow => Some((NZCV_V, X86Cond::E)),
+                        _ => None,
+                    };
+                    test.map(|(mask, branch)| {
+                        self.emit_slice_retirement();
+                        X86Emitter::new(&mut self.code).emit_test_mi_disp(
+                            STATE,
+                            A64_NZCV_OFFSET,
+                            DispSize::Auto,
+                            mask,
+                            OpWidth::W32,
+                        );
+                        branch
+                    })
+                }
+                OpKind::ZeroExtend {
+                    dst,
+                    src,
+                    from_width: OpWidth::W32,
+                    to_width: OpWidth::W64,
+                } if dst == cond => {
+                    self.emit_slice_retirement();
+                    self.load_vreg_to(src, ACC, OpWidth::W32)?;
+                    X86Emitter::new(&mut self.code).emit_test_rr(ACC, ACC, OpWidth::W32);
+                    Some(X86Cond::Ne)
+                }
+                _ => None,
+            };
+            if let Some(branch) = branch {
+                if next == Some(true_target) {
+                    self.emit_jcc_to_block(block.id, branch.invert(), false_target)?;
+                } else {
+                    self.emit_jcc_to_block(block.id, branch, true_target)?;
+                    if next != Some(false_target) {
+                        self.emit_jump_to_block(block.id, false_target);
+                    }
+                }
+                return Ok(());
+            }
         }
+        for op in &block.ops {
+            self.lower_op(op)?;
+        }
+        self.emit_slice_retirement();
+        if matches!(block.terminator, Terminator::Branch { target } if next == Some(target)) {
+            return Ok(());
+        }
+        self.lower_terminator(block)
     }
 }
