@@ -268,13 +268,12 @@ impl X86_64Vcpu {
         allow_call: bool,
         snapshot: Option<&[u8]>,
     ) -> Result<Option<JitRegion>> {
-        use crate::smir::ir::memory::MemoryError;
         #[cfg(target_arch = "x86_64")]
         use crate::smir::ir::ops::OpKind;
         use crate::smir::ir::types::SourceArch;
         use crate::smir::ir::{SmirFunction, Terminator};
+        use crate::smir::lift::LiftContext;
         use crate::smir::lift::x86_64::X86_64Lifter;
-        use crate::smir::lift::{LiftContext, MemoryReader, SmirLifter};
         use crate::smir::lower::SmirLowerer;
         #[cfg(target_arch = "aarch64")]
         use crate::smir::lower::aarch64::Aarch64Lowerer;
@@ -283,7 +282,7 @@ impl X86_64Vcpu {
         use crate::smir::lower::runtime::is_x86_aarch64_native_clobber_safe_excluding;
         #[cfg(target_arch = "x86_64")]
         use crate::smir::lower::runtime::{
-            X86VectorStateMode, is_native_clobber_safe_excluding, uses_x86_mxcsr_state_excluding,
+            X86VectorStateMode, analyze_native_clobbers, uses_x86_mxcsr_state_excluding,
             uses_x86_native_mmx_excluding, uses_x86_x87_environment_state_excluding,
             uses_x86_x87_tag_state_excluding, uses_x86_xmm_state_excluding,
             x86_jit_op_uses_mem_helper, x86_native_mmx_features_supported_excluding,
@@ -302,6 +301,7 @@ impl X86_64Vcpu {
             x86_near_indirect_branch_terminal_shape_valid, x86_near_return_terminal_shape_valid,
         };
         use crate::smir::optimize::{OptLevel, optimize_function};
+        use std::borrow::Cow;
         use std::collections::HashMap;
 
         let Some(lift_mode) = self.jit_execution_mode() else {
@@ -346,22 +346,6 @@ impl X86_64Vcpu {
             &owned
         };
 
-        struct Win<'a> {
-            base: u64,
-            bytes: &'a [u8],
-        }
-        impl MemoryReader for Win<'_> {
-            fn read(&self, addr: u64, size: usize) -> core::result::Result<Vec<u8>, MemoryError> {
-                let off = addr
-                    .checked_sub(self.base)
-                    .filter(|&o| (o as usize) < self.bytes.len())
-                    .ok_or(MemoryError::OutOfBounds { addr })? as usize;
-                let n = (self.bytes.len() - off).min(size);
-                Ok(self.bytes[off..off + n].to_vec())
-            }
-        }
-        let reader = Win { base: entry, bytes };
-
         // Try lift-through-calls first (a call-heavy loop body lifts into one
         // native region with runtime call-outs). If that bigger region is
         // ineligible, retry WITHOUT call-mode (the smaller call-as-frontier
@@ -390,10 +374,10 @@ impl X86_64Vcpu {
         } else {
             &[true]
         };
-        'modes: for (&cm, &optimize) in modes
-            .iter()
-            .flat_map(|cm| levels.iter().map(move |opt| (cm, opt)))
-        {
+        let is_long_mode = self.sregs.cs.l;
+        #[cfg(target_arch = "x86_64")]
+        let jit_mem = self.jit_mem;
+        let lift = |cm| {
             let mut lifter = X86_64Lifter::strict();
             lifter.set_mode(lift_mode);
             lifter.set_segmented_addressing(segmented_addressing);
@@ -402,20 +386,20 @@ impl X86_64Vcpu {
             lifter.set_instruction_retirement(true);
             #[cfg(target_arch = "x86_64")]
             {
-                lifter.set_native_indirect_branch(true, self.jit_mem);
+                lifter.set_native_indirect_branch(true, jit_mem);
                 lifter.set_native_near_return(native_near_ret);
             }
             if cm {
                 lifter.set_lift_through_calls(1024);
             }
             let mut lctx = LiftContext::new(SourceArch::X86_64);
-            let mut func = match lifter.lift_function(entry, &reader, &mut lctx) {
+            let mut func = match lifter.lift_function_from_slice(entry, bytes, &mut lctx) {
                 Ok(f) => f,
                 Err(e) => {
                     if jit_bail_log() {
                         eprintln!("[JIT-BAIL] lift-err:{e:?} @ {entry:#x} (call={cm})");
                     }
-                    continue 'modes;
+                    return None;
                 }
             };
 
@@ -423,31 +407,46 @@ impl X86_64Vcpu {
             // structure. A runnable region with incomplete provenance cannot be
             // protected against self-modifying code and therefore fails closed.
             let Some(source_pages) =
-                JitRegion::collect_source_pages_with_base(&func, cs_base, !self.sregs.cs.l)
+                JitRegion::collect_source_pages_with_base(&func, cs_base, !is_long_mode)
             else {
                 if jit_bail_log() {
                     eprintln!("[JIT-BAIL] source-pages @ {entry:#x} (call={cm})");
                 }
+                return None;
+            };
+            func.attrs.yield_backward_edges = yield_backward_edges;
+            Some((func, source_pages))
+        };
+
+        let mut lifted = None;
+        'modes: for (&cm, &optimize) in modes
+            .iter()
+            .flat_map(|cm| levels.iter().map(move |opt| (cm, opt)))
+        {
+            if lifted.as_ref().is_none_or(|(policy, _)| *policy != cm) {
+                lifted = Some((cm, lift(cm)));
+            }
+            let Some((base, source_pages)) = lifted.as_ref().and_then(|(_, graph)| graph.as_ref())
+            else {
                 continue 'modes;
             };
-
             // Optimize across instruction boundaries as before, then restore
             // the original dynamic retirement CFG. Keeping the exact original
             // graph includes NOPs and merged branches whose semantic ops vanish.
-            func.attrs.yield_backward_edges = yield_backward_edges;
-            let original = if optimize {
-                let original = func.clone();
-                func.attrs.x86_instruction_retirement = false;
-                optimize_function(&mut func, OptLevel::O2);
-                if let Err(error) = crate::smir::ir::split_x86_retirement(&mut func, &original) {
+            let original = optimize.then_some(base);
+            let mut func = if optimize {
+                let mut optimized = base.clone();
+                optimized.attrs.x86_instruction_retirement = false;
+                optimize_function(&mut optimized, OptLevel::O2);
+                if let Err(error) = crate::smir::ir::split_x86_retirement(&mut optimized, base) {
                     if jit_bail_log() {
                         eprintln!("[JIT-BAIL] retirement:{error} @ {entry:#x} (call={cm})");
                     }
                     continue 'modes;
                 }
-                Some(original)
+                Cow::Owned(optimized)
             } else {
-                None
+                Cow::Borrowed(base)
             };
 
             // Compute frontier exits, backward exit edges, and callout
@@ -724,7 +723,14 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             let allow_mem = self.jit_mem;
             #[cfg(target_arch = "x86_64")]
-            let (uses_vector, vector_mode, fallback_blocks, effective_exits, vsib_instructions) = {
+            let (
+                uses_vector,
+                vector_mode,
+                fallback_blocks,
+                effective_exits,
+                vsib_instructions,
+                block_analyses,
+            ) = {
                 let evaluate_native = |candidate: &SmirFunction, eff: &HashMap<_, u64>| {
                     if !self.sregs.cs.l
                         && candidate
@@ -768,9 +774,8 @@ impl X86_64Vcpu {
                     else {
                         return Err("vsib-metadata");
                     };
-                    if !is_native_clobber_safe_excluding(candidate, eff, allow_mem) {
-                        return Err("clobber-gate");
-                    }
+                    let analyses =
+                        analyze_native_clobbers(candidate, eff, allow_mem).ok_or("clobber-gate")?;
                     let guest_3dnow_disabled = candidate
                         .blocks
                         .iter()
@@ -804,26 +809,26 @@ impl X86_64Vcpu {
                     if guest_avx10_disabled {
                         return Err("guest-avx10-disabled");
                     }
-                    Ok((uses_vector, vector_mode, vsib))
+                    Ok((uses_vector, vector_mode, vsib, analyses))
                 };
 
                 match evaluate_native(&func, &cfg.exits) {
-                    Ok((uses_vector, vector_mode, vsib)) => (
+                    Ok((uses_vector, vector_mode, vsib, analyses)) => (
                         uses_vector,
                         vector_mode,
                         HashMap::new(),
                         cfg.exits.clone(),
                         vsib,
+                        analyses,
                     ),
                     Err(reason) => {
-                        let retirement_graph = original.as_ref().unwrap_or(&func);
+                        let retirement_graph = original.unwrap_or(&func);
                         // Plan per-instruction fallback on the unoptimized
                         // `retirement_graph` so O2 copy-propagation, DCE, and
                         // dead-flag elimination can never stale architectural
                         // registers or flags before `rax_jit_exec_fallback_insn`
                         // executes the raw guest instruction bytes.
                         let original_cfg = original
-                            .as_ref()
                             .filter(|_| allow_mem && !self.jit_strict_host)
                             .map(&compute_region_cfg);
                         let fb_cfg = original_cfg.as_ref().unwrap_or(&cfg);
@@ -867,14 +872,14 @@ impl X86_64Vcpu {
                             eff.insert(block_id, desc.guest_pc);
                         }
                         match evaluate_native(retirement_graph, &eff) {
-                            Ok((uses_vector, vector_mode, vsib)) => {
+                            Ok((uses_vector, vector_mode, vsib, analyses)) => {
                                 if let Some(original) = original {
-                                    func = original;
+                                    func = Cow::Borrowed(original);
                                 }
                                 if let Some(original_cfg) = original_cfg {
                                     cfg = original_cfg;
                                 }
-                                (uses_vector, vector_mode, planned, eff, vsib)
+                                (uses_vector, vector_mode, planned, eff, vsib, analyses)
                             }
                             Err(post_reason) => {
                                 if jit_bail_log() {
@@ -1158,7 +1163,11 @@ impl X86_64Vcpu {
                 lowerer.set_call_helpers(true);
                 lowerer.set_preserve_vector_call_helpers(uses_vector);
             }
-            let res = match lowerer.lower_function(&func) {
+            #[cfg(target_arch = "aarch64")]
+            let lowered = lowerer.lower_function(&func);
+            #[cfg(target_arch = "x86_64")]
+            let lowered = lowerer.lower_function_with_analysis(&func, block_analyses);
+            let res = match lowered {
                 Ok(r) if r.relocations.is_empty() => r,
                 Ok(r) => {
                     if jit_bail_log() {
@@ -1188,7 +1197,7 @@ impl X86_64Vcpu {
             return Ok(Some(JitRegion {
                 exec,
                 entry_offset: res.entry_offset,
-                source_pages,
+                source_pages: source_pages.clone(),
                 max_slice_insns,
                 #[cfg(target_arch = "x86_64")]
                 native_block_pcs,

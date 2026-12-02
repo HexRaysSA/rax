@@ -51,7 +51,9 @@ mod bit_offset;
 pub use bit_offset::*;
 mod common;
 pub use common::*;
+mod block_analysis;
 mod control;
+pub(crate) use block_analysis::{X86BlockAnalyses, X86BlockAnalysis};
 mod retirement;
 pub use control::*;
 mod cache_maintenance;
@@ -1777,6 +1779,25 @@ impl SmirLowerer for X86_64Lowerer {
     }
 
     fn lower_function(&mut self, func: &SmirFunction) -> Result<LowerResult, LowerError> {
+        self.lower_function_with_analysis(func, X86BlockAnalyses::default())
+    }
+
+    fn code_buffer(&self) -> &CodeBuffer {
+        &self.code
+    }
+
+    fn finalize(&mut self) -> Result<Vec<u8>, LowerError> {
+        Ok(self.code.data().to_vec())
+    }
+}
+
+impl X86_64Lowerer {
+    /// Reuse block facts produced by the native gate for this exact graph.
+    pub(crate) fn lower_function_with_analysis(
+        &mut self,
+        func: &SmirFunction,
+        mut analyses: X86BlockAnalyses,
+    ) -> Result<LowerResult, LowerError> {
         crate::smir::ir::validate_x86_retirement(func, &self.native_exits)
             .map_err(|error| LowerError::UnsupportedOp { op: error.into() })?;
         self.x86_instruction_retirement = func.attrs.x86_instruction_retirement;
@@ -1854,7 +1875,7 @@ impl SmirLowerer for X86_64Lowerer {
         // fast-TLB slow paths out-of-line to keep hot blocks compact in L1i.
         self.deferred_mem_slow_paths.clear();
         self.in_lower_function = true;
-        let body_res = self.lower_blocks_in_layout(func);
+        let body_res = self.lower_blocks_in_layout(func, &mut analyses);
         self.in_lower_function = false;
         body_res?;
 
@@ -1891,14 +1912,6 @@ impl SmirLowerer for X86_64Lowerer {
             relocations: self.relocations.clone(),
             stack_size: self.regalloc.frame_size(),
         })
-    }
-
-    fn code_buffer(&self) -> &CodeBuffer {
-        &self.code
-    }
-
-    fn finalize(&mut self) -> Result<Vec<u8>, LowerError> {
-        Ok(self.code.data().to_vec())
     }
 }
 

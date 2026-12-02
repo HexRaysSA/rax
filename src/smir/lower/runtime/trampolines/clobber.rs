@@ -6,6 +6,7 @@ use crate::smir::ir::ops::{
     X86SmswTarget, X86SystemSelectorSource, X86SystemSelectorTarget, X86WaitPkgOp,
 };
 use crate::smir::lower::runtime::*;
+use crate::smir::lower::x86_64::{X86BlockAnalyses, X86BlockAnalysis};
 use crate::smir::lower::x86_64::{
     x86_cli_shape_valid, x86_clts_shape_valid, x86_enter_encoding_for_mode,
     x86_far_call_shape_valid, x86_far_call_terminal_shape_valid, x86_far_jump_shape_valid,
@@ -63,6 +64,24 @@ pub fn is_native_clobber_safe_excluding(
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
     allow_mem: bool,
 ) -> bool {
+    check_native_clobbers(func, excluded, allow_mem, None)
+}
+
+pub(crate) fn analyze_native_clobbers(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    allow_mem: bool,
+) -> Option<X86BlockAnalyses> {
+    let mut analyses = X86BlockAnalyses::default();
+    check_native_clobbers(func, excluded, allow_mem, Some(&mut analyses)).then_some(analyses)
+}
+
+fn check_native_clobbers(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    allow_mem: bool,
+    mut analyses: Option<&mut X86BlockAnalyses>,
+) -> bool {
     if !x86_jit_vsib_function_virtuals_closed(func) {
         return false;
     }
@@ -84,13 +103,14 @@ pub fn is_native_clobber_safe_excluding(
         .filter(|b| !excluded.contains_key(&b.id))
         .all(|b| {
             let flags_live_out = x86_block_flag_live_out(b, excluded, &flag_live_in);
-            block_is_clobber_safe(
+            check_block_clobbers(
                 b,
                 &func.x86_instruction_bytes,
                 allow_mem,
                 flags_live_out,
                 lift_mode,
                 flat_32_or_64,
+                analyses.as_deref_mut(),
             )
         })
 }
@@ -116,6 +136,32 @@ pub(crate) fn block_is_clobber_safe(
     flags_live_out: crate::smir::ir::flags::FlagSet,
     lift_mode: crate::smir::lift::x86_64::X86LiftMode,
     flat_32_or_64: bool,
+) -> bool {
+    check_block_clobbers(
+        block,
+        x86_instruction_bytes,
+        allow_mem,
+        flags_live_out,
+        lift_mode,
+        flat_32_or_64,
+        None,
+    )
+}
+
+fn check_block_clobbers(
+    block: &crate::smir::ir::SmirBlock,
+    x86_instruction_bytes: &std::collections::HashMap<
+        (
+            crate::smir::ir::types::BlockId,
+            crate::smir::ir::types::GuestAddr,
+        ),
+        crate::smir::ir::X86InstructionBytes,
+    >,
+    allow_mem: bool,
+    flags_live_out: crate::smir::ir::flags::FlagSet,
+    lift_mode: crate::smir::lift::x86_64::X86LiftMode,
+    flat_32_or_64: bool,
+    analyses: Option<&mut X86BlockAnalyses>,
 ) -> bool {
     use crate::smir::ir::Terminator;
     use crate::smir::ir::ops::{OpKind, X86OpHint};
@@ -199,24 +245,18 @@ pub(crate) fn block_is_clobber_safe(
             _ => {}
         }
     }
-    let native_replay_spans =
-        crate::smir::ir::x86_native_replay_spans(block, x86_instruction_bytes);
-    // Count virtual definitions and uses once. Exact helper-sequence validation
-    // then remains O(1) per candidate and the complete gate remains O(N).
-    let mut virtual_definitions = std::collections::HashMap::new();
-    let mut virtual_uses = std::collections::HashMap::new();
-    for op in &block.ops {
-        for reg in op.kind.dests() {
-            if matches!(reg, VReg::Virtual(_)) {
-                *virtual_definitions.entry(reg).or_insert(0usize) += 1;
-            }
-        }
-        for reg in op.kind.source_vregs() {
-            if matches!(reg, VReg::Virtual(_)) {
-                *virtual_uses.entry(reg).or_insert(0usize) += 1;
-            }
-        }
-    }
+    let analysis = X86BlockAnalysis::new(block, x86_instruction_bytes);
+    // XSETBV can truncate the gate's view of a block. Emission must analyze
+    // the complete block separately in that case.
+    let X86BlockAnalysis {
+        replay_spans: native_replay_spans,
+        virtual_definitions,
+        virtual_uses,
+    } = if let Some(analyses) = analyses.filter(|_| xsetbv_prefix.is_none()) {
+        analyses.entry(block.id).insert_entry(analysis).into_mut()
+    } else {
+        &analysis
+    };
 
     // Generic flag-suppressed ADC/SBB lowering cannot retain a live carry and
     // is rejected by `x86_block_preserves_live_flags`. An exact helper-backed

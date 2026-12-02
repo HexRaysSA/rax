@@ -293,6 +293,41 @@ impl MemoryReader for TestMemory {
     }
 }
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn snapshot_lift_retains_frontiers_and_exact_instruction_bytes() {
+    let entry = 0x1000;
+    for (code, frontier) in [
+        (&[0xeb, 0x01, 0x90, 0xb8, 0x7f][..], entry + 3),
+        (&[0xeb, 0xfc][..], entry - 2),
+    ] {
+        let mut lifter = X86_64Lifter::strict();
+        lifter.set_interpreter_frontiers(true);
+        lifter.set_instruction_retirement(true);
+        let mut ctx = LiftContext::new(SourceArch::X86_64);
+        let func = lifter
+            .lift_function_from_slice(entry, code, &mut ctx)
+            .unwrap();
+        assert_eq!(func.blocks.len(), 2);
+        let branch = func.get_block(func.entry).unwrap();
+        let Terminator::Branch { target } = branch.terminator else {
+            panic!("expected the lifted short jump");
+        };
+        let exit = func.get_block(target).unwrap();
+        assert_eq!(exit.guest_pc, frontier);
+        assert!(exit.ops.is_empty());
+        assert!(matches!(exit.terminator, Terminator::Return { .. }));
+        assert_eq!(func.x86_instruction_bytes.len(), 1);
+        assert_eq!(
+            func.x86_instruction_bytes[&(func.entry, entry)].as_slice(),
+            &code[..2]
+        );
+    }
+}
+
 /// Lift one instruction (a trailing HLT terminates the block) and return its ops.
 fn lift_one(code: &[u8]) -> Result<Vec<SmirOp>, LiftError> {
     use crate::smir::lift::SmirLifter;

@@ -3,7 +3,11 @@
 use super::*;
 
 impl X86_64Lowerer {
-    pub(super) fn lower_blocks_in_layout(&mut self, func: &SmirFunction) -> Result<(), LowerError> {
+    pub(super) fn lower_blocks_in_layout(
+        &mut self,
+        func: &SmirFunction,
+        analyses: &mut X86BlockAnalyses,
+    ) -> Result<(), LowerError> {
         let mut blocks = func
             .get_block(func.entry)
             .into_iter()
@@ -60,7 +64,7 @@ impl X86_64Lowerer {
                 });
             self.block_retirement_count = if combine { 0 } else { count };
             self.fallthrough_retirement_count = if combine { count } else { 0 };
-            self.lower_block(block)?;
+            self.lower_block(block, analyses.remove(&block.id))?;
             count = self.fallthrough_retirement_count + 1;
         }
         self.next_layout_block = None;

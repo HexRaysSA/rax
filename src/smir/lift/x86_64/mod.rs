@@ -3,6 +3,7 @@
 //! This module lifts x86_64 machine code to SMIR. Unlike AArch64 which has a clean
 //! decoder, x86 decoding is interleaved with lifting due to variable-length encoding.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::smir::ir::flags::{FlagSet, FlagUpdate};
@@ -372,10 +373,10 @@ fn terminate_at_interpreter_frontier(
 }
 
 impl X86_64Lifter {
-    fn lift_block_with_successors(
+    fn lift_block_with_successors<'bytes>(
         &mut self,
         addr: GuestAddr,
-        mem: &dyn MemoryReader,
+        read: &mut impl FnMut(GuestAddr) -> Result<Cow<'bytes, [u8]>, MemoryError>,
         ctx: &mut LiftContext,
         mut enqueue: impl FnMut(GuestAddr),
     ) -> Result<SmirBlock, LiftError> {
@@ -383,11 +384,9 @@ impl X86_64Lifter {
         let mut block = SmirBlock::new(block_id, addr);
 
         let mut pc = addr;
-        let mut buf = [0u8; 15];
-
         loop {
             // Read instruction bytes
-            let bytes = match mem.read(pc, 15) {
+            let bytes = match read(pc) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     let error = LiftError::MemoryError { addr: pc, error };
@@ -399,10 +398,8 @@ impl X86_64Lifter {
                 }
             };
 
-            buf[..bytes.len()].copy_from_slice(&bytes);
-
             ctx.guest_pc = pc;
-            let result = match self.lift_insn_inner(pc, &buf[..bytes.len()], ctx) {
+            let result = match self.lift_insn_inner(pc, &bytes, ctx) {
                 Ok(result) => result,
                 Err(error)
                     if self.interpreter_frontiers && x86_interpreter_frontier_error(&error) =>
@@ -433,7 +430,7 @@ impl X86_64Lifter {
                 break;
             }
 
-            if let Some(instruction) = X86InstructionBytes::new(&buf[..result.bytes_consumed]) {
+            if let Some(instruction) = X86InstructionBytes::new(&bytes[..result.bytes_consumed]) {
                 self.lifted_instruction_bytes
                     .insert((block_id, pc), instruction);
             }
@@ -591,7 +588,12 @@ impl SmirLifter for X86_64Lifter {
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
     ) -> Result<SmirBlock, LiftError> {
-        self.lift_block_with_successors(addr, mem, ctx, |_| {})
+        self.lift_block_with_successors(
+            addr,
+            &mut |pc| mem.read(pc, 15).map(Cow::Owned),
+            ctx,
+            |_| {},
+        )
     }
 
     fn lift_function(
@@ -599,6 +601,39 @@ impl SmirLifter for X86_64Lifter {
         entry: GuestAddr,
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
+    ) -> Result<SmirFunction, LiftError> {
+        self.lift_function_with_reader(entry, ctx, |pc| mem.read(pc, 15).map(Cow::Owned))
+    }
+}
+
+impl X86_64Lifter {
+    /// Lift against a contiguous snapshot, including short reads at its end.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn lift_function_from_slice(
+        &mut self,
+        entry: GuestAddr,
+        bytes: &[u8],
+        ctx: &mut LiftContext,
+    ) -> Result<SmirFunction, LiftError> {
+        self.lift_function_with_reader(entry, ctx, |addr| {
+            let offset = addr
+                .checked_sub(entry)
+                .and_then(|offset| usize::try_from(offset).ok())
+                .filter(|&offset| offset < bytes.len())
+                .ok_or(MemoryError::OutOfBounds { addr })?;
+            let prefix = &bytes[offset..];
+            Ok(Cow::Borrowed(&prefix[..prefix.len().min(15)]))
+        })
+    }
+
+    fn lift_function_with_reader<'bytes>(
+        &mut self,
+        entry: GuestAddr,
+        ctx: &mut LiftContext,
+        mut read: impl FnMut(GuestAddr) -> Result<Cow<'bytes, [u8]>, MemoryError>,
     ) -> Result<SmirFunction, LiftError> {
         self.lifted_instruction_bytes.clear();
         self.pending_trap_blocks.clear();
@@ -632,7 +667,7 @@ impl SmirLifter for X86_64Lifter {
             }
             visited.insert(block_addr);
 
-            let block = self.lift_block_with_successors(block_addr, mem, ctx, |target| {
+            let block = self.lift_block_with_successors(block_addr, &mut read, ctx, |target| {
                 worklist.push(target);
             })?;
 

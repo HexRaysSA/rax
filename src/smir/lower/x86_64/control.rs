@@ -13,7 +13,7 @@ use crate::smir::ir::types::{
     OpWidth, ShiftOp, SignExtend, SrcOperand, VLaneOp, VReg, VecCmpCond, VecElementType,
     VecUnaryOp, VecWidth, X86Reg,
 };
-use crate::smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, x86_native_replay_spans};
+use crate::smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 
 use crate::smir::lower::regalloc::{PhysReg, RegAlloc, RegLocation};
 use crate::smir::lower::{
@@ -987,7 +987,11 @@ impl X86_64Lowerer {
         Ok(())
     }
 
-    pub(crate) fn lower_block(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
+    pub(super) fn lower_block(
+        &mut self,
+        block: &SmirBlock,
+        analysis: Option<super::X86BlockAnalysis>,
+    ) -> Result<(), LowerError> {
         // Record block offset
         self.block_offsets.insert(block.id, self.code.position());
         self.block_guest_pcs.insert(block.id, block.guest_pc);
@@ -1025,28 +1029,15 @@ impl X86_64Lowerer {
 
         // Initialize register allocator for this block
         self.regalloc.begin_block(block);
-        let native_replay_spans = x86_native_replay_spans(block, &self.x86_instruction_bytes);
+        let super::X86BlockAnalysis {
+            replay_spans: native_replay_spans,
+            virtual_definitions,
+            virtual_uses,
+        } = analysis
+            .unwrap_or_else(|| super::X86BlockAnalysis::new(block, &self.x86_instruction_bytes));
         #[cfg(feature = "smir-jit")]
         let (block_has_evex, block_has_vex, block_has_other) =
             crate::smir::ir::x86_block_prefix_classes(block, &self.x86_instruction_bytes);
-
-        // Count virtual definitions and uses once. Exact helper-backed fusion
-        // validation and lowering are then O(1) per candidate; the complete
-        // block pass remains O(N).
-        let mut virtual_definitions = HashMap::new();
-        let mut virtual_uses = HashMap::new();
-        for op in &block.ops {
-            for reg in op.kind.dests() {
-                if matches!(reg, VReg::Virtual(_)) {
-                    *virtual_definitions.entry(reg).or_insert(0usize) += 1;
-                }
-            }
-            for reg in op.kind.source_vregs() {
-                if matches!(reg, VReg::Virtual(_)) {
-                    *virtual_uses.entry(reg).or_insert(0usize) += 1;
-                }
-            }
-        }
 
         // Validate before peepholes consume operations so no direct-memory fold
         // can hide a guest RSP/RBP destination or address from the safety guard.
