@@ -431,6 +431,9 @@ impl Armv6Vcpu {
         }
         self.checkpoint_publication = None;
         permit.commit();
+        drop(inner);
+        drop(uart);
+        self.clear_jit();
         // Translation/privilege are derived at the next instruction boundary;
         // decoder and host tracing caches do not contain guest-owned state.
         Ok(())

@@ -21,7 +21,11 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 use crate::devices::s3c64xx::{Pl192Vic, S3cPwmTimer, S3cSyscon, S3cUart};
 #[path = "context.rs"]
 mod context;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+#[path = "jit.rs"]
+mod jit;
 use crate::error::{Error, Result};
+use crate::isa::arm::decoder::DecodedInsn;
 use crate::isa::arm::execution::{ArmMemory, MemoryError};
 use crate::isa::arm::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 #[cfg(test)]
@@ -394,11 +398,19 @@ pub struct Armv6Vcpu {
     last_heartbeat: crate::host::time::Instant,
     shutdown: bool,
     checkpoint_publication: Option<context::PreparedPublication>,
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+    jit: jit::Jit,
 }
 
 impl Armv6Vcpu {
     pub(crate) fn configure_fp_profile(&mut self, isa: crate::config::Aarch32Isa) {
         self.cpu.configure_fp_profile(isa);
+        self.clear_jit();
+    }
+
+    fn clear_jit(&mut self) {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+        self.jit.clear();
     }
 
     pub(crate) fn join_event_group(
@@ -461,6 +473,8 @@ impl Armv6Vcpu {
             last_heartbeat: crate::host::time::Instant::now(),
             shutdown: false,
             checkpoint_publication: None,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+            jit: jit::Jit::new(),
         }
     }
 
@@ -615,6 +629,16 @@ impl Armv6Vcpu {
             &decode_bytes
         };
         self.decoder.set_state(state);
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+        if self.jit.enabled {
+            match self.jit.decode(&mut self.decoder, pc, is_thumb, raw, slice) {
+                Some(insn) => return self.execute_decoded(pc, &insn, irq_pending, interrupt_unmasked),
+                None => {
+                    self.take_exception(ExceptionType::UndefinedInstruction);
+                    return StepOutcome::Progress;
+                }
+            }
+        }
         let insn = match self.decoder.decode(slice) {
             Ok(i) => i,
             Err(_) => {
@@ -622,14 +646,25 @@ impl Armv6Vcpu {
                 return StepOutcome::Progress;
             }
         };
+        self.execute_decoded(pc, &insn, irq_pending, interrupt_unmasked)
+    }
 
+    fn execute_decoded(
+        &mut self,
+        pc: u32,
+        insn: &DecodedInsn,
+        irq_pending: bool,
+        interrupt_unmasked: bool,
+    ) -> StepOutcome {
+        let raw = insn.raw;
+        let insn_len = u32::from(insn.size);
         let vbar = self.cpu.cp15.sctlr.vector_base();
-        let advance_it = is_thumb && self.cpu.cpsr.in_it_block();
+        let advance_it = insn.state.is_thumb() && self.cpu.cpsr.in_it_block();
         let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
         // Exclusive monitor state must survive across instructions (the
         // executor is rebuilt per step).
         exec.exclusive_monitor = self.excl.clone();
-        let result = exec.execute_with_interrupt_wakeup(&insn, irq_pending, interrupt_unmasked);
+        let result = exec.execute_with_interrupt_wakeup(insn, irq_pending, interrupt_unmasked);
         self.excl = exec.exclusive_monitor.clone();
         // Decode/access/data faults enter an exception without retiring the
         // attempted instruction. The bounded coordinator observes that state
@@ -692,7 +727,7 @@ impl Armv6Vcpu {
                     // the instruction switched it.
                     self.cpu.regs[15] = target;
                 }
-                if advance_it && !crate::isa::arm::aarch32::instructions::thumb_restores_cpsr(&insn)
+                if advance_it && !crate::isa::arm::aarch32::instructions::thumb_restores_cpsr(insn)
                 {
                     self.cpu.cpsr.advance_it_state();
                 }
@@ -1061,6 +1096,7 @@ impl VCpu for Armv6Vcpu {
             self.cpu.cp15.ttbr1 |= ttbr1_high;
         }
         self.shutdown = false;
+        self.clear_jit();
         Ok(())
     }
 
