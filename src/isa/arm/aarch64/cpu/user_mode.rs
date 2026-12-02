@@ -178,6 +178,10 @@ impl AArch64Cpu {
             self.jit.code_pages.clear();
             self.jit.smc_dirty = false;
             self.jit.bounded_runs = 0;
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+            {
+                self.jit.slices = Default::default();
+            }
         }
     }
 

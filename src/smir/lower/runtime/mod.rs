@@ -947,6 +947,22 @@ impl ExecMem {
         unsafe { entry(regs as *mut Aarch64GuestRegs) };
     }
 
+    /// Execute code lowered for the extended AArch64 native slice ABI.
+    ///
+    /// # Safety
+    /// `entry_offset` must identify a slice entry in this mapping. Its
+    /// guard and memory callback pointers must stay valid for the call.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+    pub(crate) unsafe fn run_aarch64_slice(
+        &self,
+        entry_offset: usize,
+        context: &mut crate::smir::lower::cross::aarch64_guest_to_x86_64_host::Aarch64NativeSlice,
+    ) {
+        let entry: unsafe extern "sysv64" fn(*mut _) =
+            unsafe { core::mem::transmute(self.ptr.add(entry_offset)) };
+        unsafe { entry(context) };
+    }
+
     /// Execute a state-backed RISC-V-on-x86-64 lowered block.
     ///
     /// # Safety

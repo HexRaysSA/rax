@@ -211,6 +211,8 @@ impl CoreCheckpoint {
             code_pages: _,
             smc_dirty: _,
             bounded_active: _,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+                slices: _,
             bounded_runs: _,
         } = jit;
         let mut ordered_breakpoints: Vec<_> = breakpoints.iter().copied().collect();

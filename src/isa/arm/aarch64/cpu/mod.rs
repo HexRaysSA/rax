@@ -35,6 +35,8 @@ mod aarch32;
 ))]
 mod bounded_jit;
 mod branch;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+mod slice_jit;
 pub use branch::*;
 mod checkpoint;
 pub(crate) use checkpoint::CoreCheckpoint;
@@ -542,6 +544,8 @@ pub(crate) struct Aarch64JitState {
     bounded_active: bool,
     /// Derived diagnostic counter; compiled caches and entry counts are not state.
     bounded_runs: u64,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+    slices: slice_jit::SliceCache,
 }
 
 #[cfg(all(

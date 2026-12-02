@@ -258,11 +258,49 @@ impl VCpu for Aarch64Vcpu {
             return Ok(VcpuExit::Hlt);
         }
 
-        for _ in 0..BATCH {
+        let mut remaining = u64::from(BATCH);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+        let use_slices = AArch64Cpu::native_slices_enabled()
+            && !self.recorder.enabled.load(Ordering::Relaxed)
+            && trace_reg().is_none()
+            && watch_addr().is_none()
+            && self
+                .cluster
+                .as_ref()
+                .is_none_or(|cluster| cluster.count() == 1)
+            && self
+                .cpu
+                .system_counter_state()
+                .is_none_or(|state| state.mode == crate::vm::timing::ClockMode::Wall);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+        let mut backedge = false;
+        while remaining != 0 {
             if let Some(exit) = self.stopped_exit() {
                 return Ok(exit);
             }
-            match self.step_system_cpu(false) {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+            let (step, attempts) = if use_slices && (backedge || remaining == u64::from(BATCH)) {
+                let pc = self.cpu.get_pc();
+                let before = self.cpu.instruction_count();
+                let cluster = &self.cluster;
+                let (step, attempts) =
+                    self.cpu.step_system_native_slice(remaining, backedge, &|| {
+                        cluster.as_ref().is_some_and(|cluster| cluster.shutdown())
+                    });
+                backedge = self.cpu.get_pc() <= pc;
+                let delta = self.cpu.instruction_count().wrapping_sub(before);
+                self.insn_count.fetch_add(delta, Ordering::Relaxed);
+                (step, attempts)
+            } else {
+                let pc = self.cpu.get_pc();
+                let step = self.step_system_cpu(false);
+                backedge = use_slices && self.cpu.get_pc() <= pc;
+                (step, 1)
+            };
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit")))]
+            let (step, attempts) = (self.step_system_cpu(false), 1);
+            remaining -= attempts;
+            match step {
                 Ok(CpuExit::Continue) => {
                     if let Some((reg, start, end)) = trace_reg() {
                         let n = self.cpu.instruction_count();

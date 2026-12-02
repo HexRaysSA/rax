@@ -381,6 +381,14 @@ pub trait ArmMemory: Send + Sync + Debug {
         self.read(addr, buf)
     }
 
+    /// Snapshot executable RAM without device or observation side effects.
+    /// A caller must first check the guest instruction translation and keep
+    /// the request within the translated page. Custom memory opts in.
+    #[doc(hidden)]
+    fn jit_ram_snapshot(&self, _address: u64, _bytes: &mut [u8]) -> bool {
+        false
+    }
+
     /// Fetch a 16-bit instruction (Thumb).
     fn fetch_u16(&self, addr: u64) -> MemResult<u16> {
         let mut buf = [0u8; 2];

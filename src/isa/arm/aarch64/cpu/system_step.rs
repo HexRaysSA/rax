@@ -1,6 +1,12 @@
 //! System stepping, fault delivery, timers and JIT entry points.
 use super::*;
 
+pub(super) enum SystemPreparation {
+    Ready,
+    Exit(CpuExit),
+    Interrupt(super::interrupt_delivery::InterruptDelivery),
+}
+
 impl AArch64Cpu {
     /// Cycles the counter advances per emulated instruction.
     const TIMER_TICKS_PER_INSN: u64 = 16;
@@ -45,6 +51,11 @@ impl AArch64Cpu {
                 self.deliver_fault(error)
             };
         }
+        let preparation = self.prepare_system_instruction()?;
+        self.finish_system_preparation(preparation, fault_exit, allow_native)
+    }
+
+    pub(super) fn prepare_system_instruction(&mut self) -> Result<SystemPreparation, ArmError> {
         // Drain any pending self-modifying-code invalidation before consulting
         // the region cache (never mid-region — writes during a run defer here).
         #[cfg(all(
@@ -55,7 +66,7 @@ impl AArch64Cpu {
         self.tick_system(Self::TIMER_TICKS_PER_INSN)?;
 
         if self.halted {
-            return Ok(CpuExit::Halt);
+            return Ok(SystemPreparation::Exit(CpuExit::Halt));
         }
 
         let interrupt = self.pending_interrupts(true)?;
@@ -67,7 +78,7 @@ impl AArch64Cpu {
         if self.wfe {
             self.wfe = false;
             if !self.take_event() && deliverable.is_none() {
-                return Ok(CpuExit::Wfe);
+                return Ok(SystemPreparation::Exit(CpuExit::Wfe));
             }
         }
 
@@ -78,15 +89,30 @@ impl AArch64Cpu {
                 // Idle: skip the counter ahead to the next timer deadline so
                 // a sleeping guest doesn't burn host time waiting for ticks.
                 self.fast_forward_timers()?;
-                return Ok(CpuExit::Wfi);
+                return Ok(SystemPreparation::Exit(CpuExit::Wfi));
             }
         }
 
         if let Some(delivery) = deliverable {
-            delivery.enter(self)?;
-            return Ok(CpuExit::Continue);
+            return Ok(SystemPreparation::Interrupt(delivery));
         }
+        Ok(SystemPreparation::Ready)
+    }
 
+    pub(super) fn finish_system_preparation(
+        &mut self,
+        preparation: SystemPreparation,
+        fault_exit: bool,
+        allow_native: bool,
+    ) -> Result<CpuExit, ArmError> {
+        match preparation {
+            SystemPreparation::Ready => {}
+            SystemPreparation::Exit(exit) => return Ok(exit),
+            SystemPreparation::Interrupt(delivery) => {
+                delivery.enter(self)?;
+                return Ok(CpuExit::Continue);
+            }
+        }
         if allow_native {
             #[cfg(all(
                 feature = "smir-jit",

@@ -28,6 +28,10 @@ mod memory;
 mod memory_address;
 mod pauth;
 mod register_state;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+mod slice;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+pub(crate) use slice::Aarch64NativeSlice;
 mod simd;
 #[cfg(test)]
 mod tests;
@@ -95,6 +99,8 @@ pub struct Aarch64X86_64Lowerer {
     pub(super) native_exit_edges: HashMap<(BlockId, BlockId), u64>,
     pub(super) pauth_helpers: bool,
     pub(super) atomic_helpers: bool,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+    slice_words: Option<(HashMap<BlockId, u32>, bool)>,
 }
 
 impl Aarch64X86_64Lowerer {
@@ -110,6 +116,8 @@ impl Aarch64X86_64Lowerer {
             native_exit_edges: HashMap::new(),
             pauth_helpers: false,
             atomic_helpers: false,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+            slice_words: None,
         }
     }
 
@@ -789,9 +797,13 @@ impl Aarch64X86_64Lowerer {
             })?;
         }
         self.block_offsets.insert(block.id, self.code.position());
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+        self.emit_slice_entry(block)?;
         for op in &block.ops {
             self.lower_op(op)?;
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+        self.emit_slice_retirement();
         self.lower_terminator(block)
     }
 

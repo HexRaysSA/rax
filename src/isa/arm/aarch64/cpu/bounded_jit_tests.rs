@@ -25,6 +25,11 @@ impl ArmMemory for Memory {
         self.ram.fetch(address, bytes)
     }
 
+    #[cfg(target_os = "linux")]
+    fn jit_ram_snapshot(&self, address: u64, bytes: &mut [u8]) -> bool {
+        self.ram.fetch(address, bytes).is_ok()
+    }
+
     fn read(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
         if (0x800..0x810).contains(&address) {
             self.observations
@@ -115,6 +120,42 @@ fn scalar_native_promotion_reuses_the_fetch_and_preserves_vector_state() {
         assert_eq!(cpu.fpcr_value(), 1 << 22);
         assert_eq!(cpu.fpsr_value(), 1 << 27);
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn vm_native_slice_publishes_the_prefix_before_stop_and_rewritten_word() {
+    let (mut cpu, _) = machine(0x9100_0400); // ADD X0,X0,#1
+    cpu.memory.write_u32(0x104, 0x9100_0442).unwrap(); // ADD X2,X2,#1
+    cpu.memory.write_u32(0x108, 0x17ff_fffe).unwrap(); // B 0x100
+    for _ in 0..A64_JIT_HOT_THRESHOLD {
+        cpu.set_pc(0x100);
+        let (result, _) = cpu.step_system_native_slice(3, true, &|| false);
+        assert!(matches!(result, Ok(CpuExit::Continue)));
+    }
+    assert_eq!(cpu.bounded_native_runs(), 1);
+    let before = cpu.instruction_count();
+    let ticks = cpu.sysregs.cntpct_el0;
+    let x0 = cpu.get_x(0);
+    let x2 = cpu.get_x(2);
+    let (result, attempts) = cpu.step_system_native_slice(10, false, &|| true);
+    assert!(matches!(result, Ok(CpuExit::Continue)));
+    assert_eq!(attempts, 1);
+    assert_eq!((cpu.pc, cpu.get_x(0), cpu.get_x(2)), (0x104, x0 + 1, x2));
+
+    // This write reaches RAM directly, bypassing normal SMC maintenance.
+    // The guard observes the new word at the exact interpreter frontier.
+    cpu.memory.write_u32(0x104, 0x9100_0842).unwrap(); // ADD X2,X2,#2
+    cpu.set_pc(0x100);
+    let (result, attempts) = cpu.step_system_native_slice(10, false, &|| false);
+    assert!(matches!(result, Ok(CpuExit::Continue)));
+    assert_eq!(attempts, 2);
+    assert_eq!(
+        (cpu.pc, cpu.get_x(0), cpu.get_x(2)),
+        (0x108, x0 + 2, x2 + 2)
+    );
+    assert_eq!(cpu.instruction_count(), before + 3);
+    assert_eq!(cpu.sysregs.cntpct_el0, ticks + 3 * 16);
 }
 
 #[test]

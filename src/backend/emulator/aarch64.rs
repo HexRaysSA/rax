@@ -530,6 +530,31 @@ impl ArmMemory for GuestBridge {
         Ok(())
     }
 
+    fn jit_ram_snapshot(&self, addr: u64, buf: &mut [u8]) -> bool {
+        if self.translation.is_some() || self.recorder.enabled.load(Ordering::Relaxed) {
+            return false;
+        }
+        if self.devices_enabled {
+            let Some(end) = addr.checked_add(buf.len() as u64) else {
+                return false;
+            };
+            let overlaps =
+                |base: u64, size: u64| size != 0 && base < end && addr < base.saturating_add(size);
+            if overlaps(UART_BASE, UART_SIZE)
+                || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
+                || crate::machine::arm_virt::aarch64_redist_regions(
+                    self.gic_cpus,
+                    self.gic_high_base,
+                )
+                .into_iter()
+                .any(|(base, size)| overlaps(base, size))
+            {
+                return false;
+            }
+        }
+        self.mem.read_slice(buf, GuestAddress(addr)).is_ok()
+    }
+
     fn mark_exclusive(&mut self, addr: u64, size: u8) {
         self.exclusive.mark(addr, size);
     }
