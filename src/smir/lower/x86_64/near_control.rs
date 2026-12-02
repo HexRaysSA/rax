@@ -241,6 +241,28 @@ pub(crate) fn x86_near_indirect_branch_mem_terminal_shape_valid(
 }
 
 impl X86_64Lowerer {
+    // Near control transfers use RAX/RCX/RDX and only clobber status flags.
+    // Stack slots from RSP upwards are RDX, RCX, status flags, guest RAX.
+    fn save_near_control_scratch(&mut self) {
+        self.code.emit_u8(0x50); // push rax
+        if super::jit_fast_tlb::host_supports_lahf_lm() {
+            self.code.emit_bytes(&[0x9f, 0x0f, 0x90, 0xc0, 0x50]); // lahf; seto al; push rax
+        } else {
+            self.code.emit_u8(0x9c); // pushfq
+        }
+        self.code.emit_bytes(&[0x51, 0x52]); // push rcx; push rdx
+    }
+
+    fn restore_near_control_scratch(&mut self) {
+        self.code.emit_bytes(&[0x5a, 0x59]); // pop rdx; pop rcx
+        if super::jit_fast_tlb::host_supports_lahf_lm() {
+            self.code.emit_bytes(&[0x58, 0x04, 0x7f, 0x9e]); // pop rax; add al, 127; sahf
+        } else {
+            self.code.emit_u8(0x9d); // popfq
+        }
+        self.code.emit_u8(0x58); // pop rax
+    }
+
     #[inline]
     pub(crate) fn x86_lift_mode(&self) -> X86LiftMode {
         if self.x86_mode16 {
@@ -317,8 +339,8 @@ impl X86_64Lowerer {
         )?;
 
         // Stack now: [rsp+0] = target_pc (zero-extended), [rsp+8] = pad.
-        self.code.emit_bytes(&[0x9C, 0x50, 0x51, 0x52]); // pushfq; push rax; push rcx; push rdx
-        // Stack now: [rsp+0]=rdx, [rsp+8]=rcx, [rsp+16]=rax, [rsp+24]=rflags, [rsp+32]=target_pc.
+        self.save_near_control_scratch();
+        // The popped guest target is above the four scratch slots.
         self.code
             .emit_bytes(&[0x48, 0x8B, 0x45, X86_STATE_PTR_AT_RBP as u8]); // mov rax, [rbp+state]
         self.code.emit_bytes(&[0x48, 0x8B, 0x54, 0x24, 0x20]); // mov rdx, [rsp+32]
@@ -365,7 +387,7 @@ impl X86_64Lowerer {
             self.code.emit_u8(1);
         }
 
-        self.code.emit_bytes(&[0x5A, 0x59, 0x58, 0x9D]); // pop rdx; pop rcx; pop rax; popfq
+        self.restore_near_control_scratch();
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
@@ -374,7 +396,7 @@ impl X86_64Lowerer {
 
         if let Some(deopt_jcc) = noncanonical {
             self.patch_rel32_to_current(deopt_jcc)?;
-            self.code.emit_bytes(&[0x5A, 0x59, 0x58, 0x9D]); // pop rdx; pop rcx; pop rax; popfq
+            self.restore_near_control_scratch();
             {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
@@ -393,14 +415,13 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         let enc = self.jit_arch_enc(target)?;
 
-        self.code.emit_bytes(&[0x9C, 0x50, 0x51, 0x52]); // pushfq; push rax; push rcx; push rdx
-        // Stack: [rsp+0]=rdx, [rsp+8]=rcx, [rsp+16]=rax, [rsp+24]=rflags.
+        self.save_near_control_scratch();
         self.code
             .emit_bytes(&[0x48, 0x8B, 0x45, X86_STATE_PTR_AT_RBP as u8]); // mov rax, [rbp+state]
 
         // Load target GPR into RDX.
         match enc {
-            0 => self.code.emit_bytes(&[0x48, 0x8B, 0x54, 0x24, 0x10]), // mov rdx, [rsp+16] (RAX)
+            0 => self.code.emit_bytes(&[0x48, 0x8B, 0x54, 0x24, 0x18]), // mov rdx, [rsp+24] (RAX)
             1 => self.code.emit_bytes(&[0x48, 0x8B, 0x54, 0x24, 0x08]), // mov rdx, [rsp+8]  (RCX)
             2 => self.code.emit_bytes(&[0x48, 0x8B, 0x14, 0x24]),       // mov rdx, [rsp+0]  (RDX)
             4 | 5 | 16..=31 => {
@@ -452,13 +473,13 @@ impl X86_64Lowerer {
             self.code.emit_u32(X86_GUEST_RETIRED_COUNT_OFFSET as u32);
             self.code.emit_u8(1);
         }
-        self.code.emit_bytes(&[0x5A, 0x59, 0x58, 0x9D]); // pop rdx; pop rcx; pop rax; popfq
+        self.restore_near_control_scratch();
         self.emit_epilogue_with_ret(None);
 
         if let Some(deopt_jcc) = noncanonical {
             self.patch_rel32_to_current(deopt_jcc)?;
             self.code.emit_u8(0x5A); // pop extra pushed target rdx
-            self.code.emit_bytes(&[0x5A, 0x59, 0x58, 0x9D]); // pop rdx; pop rcx; pop rax; popfq
+            self.restore_near_control_scratch();
             self.emit_native_exit(guest_pc);
         }
         Ok(())
@@ -504,7 +525,7 @@ impl X86_64Lowerer {
             16,
         )?;
 
-        self.code.emit_bytes(&[0x9C, 0x50, 0x51, 0x52]); // pushfq; push rax; push rcx; push rdx
+        self.save_near_control_scratch();
         self.code
             .emit_bytes(&[0x48, 0x8B, 0x45, X86_STATE_PTR_AT_RBP as u8]); // mov rax, [rbp+state]
         self.code.emit_bytes(&[0x48, 0x8B, 0x54, 0x24, 0x20]); // mov rdx, [rsp+32]
@@ -526,7 +547,7 @@ impl X86_64Lowerer {
             self.code.emit_u32(X86_GUEST_RETIRED_COUNT_OFFSET as u32);
             self.code.emit_u8(1);
         }
-        self.code.emit_bytes(&[0x5A, 0x59, 0x58, 0x9D]); // pop rdx; pop rcx; pop rax; popfq
+        self.restore_near_control_scratch();
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
@@ -535,7 +556,7 @@ impl X86_64Lowerer {
 
         if let Some(deopt_jcc) = noncanonical {
             self.patch_rel32_to_current(deopt_jcc)?;
-            self.code.emit_bytes(&[0x5A, 0x59, 0x58, 0x9D]); // pop rdx; pop rcx; pop rax; popfq
+            self.restore_near_control_scratch();
             {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);

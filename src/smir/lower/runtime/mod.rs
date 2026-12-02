@@ -483,6 +483,7 @@ macro_rules! x86_enter_native_trampoline {
             "mov [rax+120], r15",
             "pushfq",
             "pop rcx",
+            "mov edi, ecx", // saved guest RDI is already in GuestRegs
             // Native execution owns only the six arithmetic status flags.
             // Preserve every other host-safe bit from the guest image: userspace
             // cannot import guest IF/IOPL through POPFQ, and exporting the raw
@@ -579,9 +580,14 @@ macro_rules! x86_enter_native_trampoline {
             // string operations, AC can raise #AC/SIGBUS on unaligned host accesses, TF
             // would single-step, and NT is not host-process state. Arithmetic flags are
             // caller-saved scratch the host re-derives, so they need no restoration.
+            // None of the intervening instructions changes these four flags.
+            // Most exits already satisfy the host contract, including DF=0.
+            "test edi, 0x44500",
+            "jz 2f",
             "pushfq",
             "and qword ptr [rsp], -0x44501", // ~0x44500: clear TF(0x100)+DF(0x400)+NT(0x4000)+AC(0x40000)
             "popfq",
+            "2:",
             "mov rcx, [rsp]", // saved guest RAX
             "mov [rax+0], rcx",
             "add rsp, 8",  // pop saved RAX

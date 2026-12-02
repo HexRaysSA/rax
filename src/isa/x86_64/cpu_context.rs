@@ -348,6 +348,10 @@ impl X86_64Vcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
                 jit_cache: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_translations: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_translation_bytes: _,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")

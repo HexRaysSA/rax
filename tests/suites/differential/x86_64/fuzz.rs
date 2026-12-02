@@ -5419,23 +5419,23 @@ fn run_smir_lowered(
 
     // 2) lower to native bytes
     let mut lowerer = X86_64Lowerer::new();
-    if let Err(e) = lowerer.lower_function(&func) {
-        return Ok(SmirOutcome::Skipped(format!("lower: {e:?}")));
-    }
+    let body_start = match lowerer.lower_function(&func) {
+        Ok(layout) => layout.block_offsets[&func.entry],
+        Err(e) => return Ok(SmirOutcome::Skipped(format!("lower: {e:?}"))),
+    };
     let nbytes = match lowerer.finalize() {
         Ok(b) => b,
         Err(e) => return Ok(SmirOutcome::Skipped(format!("finalize: {e:?}"))),
     };
 
-    // 3) re-lift the native bytes, skipping the fixed 20-byte prologue
+    // 3) re-lift from the emitted entry block
     let mut relifter = X86_64Lifter::strict();
     let mut rctx = LiftContext::new(SourceArch::X86_64);
     let mut block2 = SmirBlock::new(BlockId(0), CODE_ADDR);
-    let prologue = 20usize;
-    if nbytes.len() <= prologue {
+    if nbytes.len() <= body_start {
         return Ok(SmirOutcome::Skipped("empty body".to_string()));
     }
-    let mut off = prologue;
+    let mut off = body_start;
     while off < nbytes.len() {
         match relifter.lift_insn(CODE_ADDR + off as u64, &nbytes[off..], &mut rctx) {
             Ok(r) => {

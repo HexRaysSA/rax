@@ -93,100 +93,84 @@ impl X86_64Vcpu {
                 let mut chained = false;
                 let mut deopted_at_current_rip = false;
                 let mut missed_chain_target = false;
-                #[cfg(target_arch = "x86_64")]
-                if !self.halted
-                    && !self.interrupt_inhibit
-                    && !self.irq_window_requested
-                    && !self.jit_disabled_for_debugger()
-                    && !self.jit_cache.is_empty()
-                {
+                for _hop in 0..MAX_JIT_CHAIN_HOPS {
+                    if self.halted
+                        || self.interrupt_inhibit
+                        || self.irq_window_requested
+                        || self.jit_disabled_for_debugger()
+                        || self.jit_cache.is_empty()
+                    {
+                        break;
+                    }
+                    if chained {
+                        if batch >= JIT_CHAIN_POLL_STRIDE {
+                            break;
+                        }
+                        self.drain_smc();
+                        #[cfg(feature = "debug")]
+                        if !self.single_step && self.debug_breakpoint_at_current_rip().is_some() {
+                            break;
+                        }
+                    }
                     let rip = self.regs.rip;
-                    if self.jit_vsib_resume_pc != Some(rip) {
-                        let mode_tag = self.jit_mode_tag();
-                        if let Some((deopted, missed)) = self.jit_run_fast_chain(
+                    let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
+                    if direct_vsib_restart {
+                        break;
+                    }
+                    let key = self.jit_cache_key(rip);
+                    let Some(region) = self
+                        .jit_cache
+                        .get(&key)
+                        .cloned()
+                        .flatten()
+                        .filter(|region| self.jit_source_pages_accessible(region))
+                    else {
+                        if chained {
+                            missed_chain_target = true;
+                        }
+                        break;
+                    };
+                    let before_insns = self.insn_count;
+                    #[cfg(target_arch = "x86_64")]
+                    let fast = if !chained && region.fast_chainable {
+                        self.jit_run_fast_chain(
+                            &region,
                             rip,
-                            mode_tag,
+                            key.1,
                             &mut batch,
                             MAX_JIT_CHAIN_HOPS,
                             JIT_CHAIN_POLL_STRIDE,
-                        ) {
-                            if let Some(exit) = self.jit_callout_exit.take() {
-                                publish_instruction_count(self.insn_count);
-                                return Ok(exit);
-                            }
-                            if let Some(vector) = self.user_trap_pending() {
-                                publish_instruction_count(self.insn_count);
-                                return Err(Error::GuestEvent { vector });
-                            }
-                            if missed {
-                                self.jit_sample_native_exit_target();
-                            }
-                            if !deopted {
-                                continue;
-                            }
-                            deopted_at_current_rip = true;
-                        }
-                    }
-                }
-                if !deopted_at_current_rip {
-                    for _hop in 0..MAX_JIT_CHAIN_HOPS {
-                        if self.halted
-                            || self.interrupt_inhibit
-                            || self.irq_window_requested
-                            || self.jit_disabled_for_debugger()
-                            || self.jit_cache.is_empty()
-                        {
-                            break;
-                        }
-                        if chained {
-                            if batch >= JIT_CHAIN_POLL_STRIDE {
-                                break;
-                            }
-                            self.drain_smc();
-                            #[cfg(feature = "debug")]
-                            if !self.single_step && self.debug_breakpoint_at_current_rip().is_some()
-                            {
-                                break;
-                            }
-                        }
-                        let rip = self.regs.rip;
-                        let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
-                        if direct_vsib_restart {
-                            break;
-                        }
-                        let key = self.jit_cache_key(rip);
-                        let Some(region) = self
-                            .jit_cache
-                            .get(&key)
-                            .cloned()
-                            .flatten()
-                            .filter(|region| self.jit_source_pages_accessible(region))
-                        else {
-                            if chained {
-                                missed_chain_target = true;
-                            }
-                            break;
-                        };
-                        let before_insns = self.insn_count;
+                        )
+                    } else {
+                        None
+                    };
+                    #[cfg(target_arch = "aarch64")]
+                    let fast: Option<(bool, bool)> = None;
+                    if fast.is_none() {
                         self.jit_run_region_with_budget(&region, JIT_DEFAULT_LOOP_BUDGET);
-                        let delta = self.insn_count.wrapping_sub(before_insns);
-                        batch = batch.saturating_add(delta);
-                        // A lift-through-calls call-out or fallback helper may have
-                        // bailed with a VMM-bound exit (I/O, HLT, …) — propagate it.
-                        if let Some(exit) = self.jit_callout_exit.take() {
-                            publish_instruction_count(self.insn_count);
-                            return Ok(exit);
-                        }
-                        if let Some(vector) = self.user_trap_pending() {
-                            publish_instruction_count(self.insn_count);
-                            return Err(Error::GuestEvent { vector });
-                        }
-                        if delta == 0 && self.regs.rip == rip {
-                            deopted_at_current_rip = true;
-                            break;
-                        }
-                        chained = true;
+                        batch = batch.saturating_add(self.insn_count.wrapping_sub(before_insns));
                     }
+                    // A lift-through-calls call-out or fallback helper may have
+                    // bailed with a VMM-bound exit (I/O, HLT, …) — propagate it.
+                    if let Some(exit) = self.jit_callout_exit.take() {
+                        publish_instruction_count(self.insn_count);
+                        return Ok(exit);
+                    }
+                    if let Some(vector) = self.user_trap_pending() {
+                        publish_instruction_count(self.insn_count);
+                        return Err(Error::GuestEvent { vector });
+                    }
+                    if let Some((deopted, missed)) = fast {
+                        deopted_at_current_rip = deopted;
+                        missed_chain_target = missed;
+                        chained = true;
+                        break;
+                    }
+                    if self.insn_count == before_insns && self.regs.rip == rip {
+                        deopted_at_current_rip = true;
+                        break;
+                    }
+                    chained = true;
                 }
                 if missed_chain_target {
                     self.jit_sample_native_exit_target();

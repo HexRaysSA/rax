@@ -1,7 +1,54 @@
 //! Cached physical RAM access and native range admission.
 use super::*;
 
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+#[derive(Default)]
+pub(super) struct FetchPage {
+    virtual_base: u64,
+    physical_base: u64,
+    exec_key: (u64, u64, u64),
+}
+
 impl Mmu {
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline]
+    pub(in crate::isa::x86_64) fn plain_instruction_window(
+        &mut self,
+        rip: u64,
+        sregs: &SystemRegisters,
+    ) -> Option<[u8; crate::isa::x86_64::cpu::MAX_INSN_LEN]> {
+        use crate::isa::x86_64::cpu::MAX_INSN_LEN;
+        const LEN: u64 = MAX_INSN_LEN as u64;
+        let offset = rip & 0xfff;
+        if offset > 4096 - LEN {
+            return None;
+        }
+        let key = self.jit_exec_validation_key(sregs)?;
+        let page = rip & !0xfff;
+        let paddr = if self.fetch_page.virtual_base == page && self.fetch_page.exec_key == key {
+            self.fetch_page.physical_base | offset
+        } else {
+            let paddr = self.translate(rip, AccessType::Execute, sregs).ok()?;
+            // translate() may have advanced the generation on a CR3 change.
+            self.fetch_page = FetchPage {
+                virtual_base: page,
+                physical_base: paddr & !0xfff,
+                exec_key: (self.tlb_generation, key.1, key.2),
+            };
+            paddr
+        };
+        // Recheck the live contiguous low-RAM limit and backing policy on every
+        // hit. Device or fragmented ranges stay on the ordinary fetch path.
+        if paddr > self.ram_fast_len.checked_sub(LEN)? || !self.admit_ram_range(paddr, MAX_INSN_LEN)
+        {
+            return None;
+        }
+        // SAFETY: identical mapping and lifetime to read_phys's RAM copy.
+        // [paddr,paddr+LEN) fits this MMU's contiguous mapping; the byte array
+        // has alignment one and is returned by value.
+        Some(unsafe { ((self.ram_host_base + paddr as usize) as *const [u8; MAX_INSN_LEN]).read() })
+    }
+
     #[inline(always)]
     fn admit_ram_range(&self, _address: u64, _bytes: usize) -> bool {
         #[cfg(windows)]

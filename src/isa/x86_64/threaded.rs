@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::vm::vcpu::VcpuExit;
 
 use super::decode::Decoder;
-use crate::isa::x86_64::cpu::{DECODE_CACHE_MASK, InsnContext, X86_64Vcpu};
+use crate::isa::x86_64::cpu::{InsnContext, X86_64Vcpu};
 
 /// Batch size for threaded execution before checking for exits
 const THREADED_BATCH_SIZE: usize = 64;
@@ -66,7 +66,7 @@ impl X86_64Vcpu {
     #[inline(always)]
     fn threaded_step(&mut self) -> Result<Option<VcpuExit>> {
         let rip = self.regs.rip;
-        let cache_idx = (rip as usize) & DECODE_CACHE_MASK;
+        let cache_idx = Self::decode_cache_index(rip);
         let mode_tag = self.decode_mode_tag();
 
         // Check decode cache
@@ -549,7 +549,7 @@ mod tests {
             assert_eq!(vcpu.regs.rip, 0, "{name}, pass {pass}");
             assert_eq!(vcpu.fpu.tag_word, 0x1357, "{name}, pass {pass}");
             if pass == 0 {
-                let cached = vcpu.decode_cache[(vcpu.regs.rip as usize) & DECODE_CACHE_MASK];
+                let cached = vcpu.decode_cache[X86_64Vcpu::decode_cache_index(vcpu.regs.rip)];
                 assert_ne!(cached.bytes_len, 0, "{name}: cold decode was not cached");
             }
         }

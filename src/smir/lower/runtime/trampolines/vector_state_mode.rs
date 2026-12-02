@@ -378,6 +378,13 @@ fn collect_direct_native_vector_ops<'a>(
         .iter()
         .filter(|block| !excluded.contains_key(&block.id))
     {
+        if !block
+            .ops
+            .iter()
+            .any(|op| x86_native_vector_smir_op(op) || x86_jit_vector_mem_shape_valid(&op.kind))
+        {
+            continue;
+        }
         let replay = crate::smir::ir::x86_native_replay_spans(block, &func.x86_instruction_bytes);
         let mut virtual_definitions = HashMap::new();
         let mut virtual_uses = HashMap::new();

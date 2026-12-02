@@ -74,6 +74,10 @@ impl X86_64Vcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             jit_cache: JitHashMap::default(),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_translations: JitHashMap::default(),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_translation_bytes: 0,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")

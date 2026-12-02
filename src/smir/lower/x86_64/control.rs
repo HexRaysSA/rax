@@ -543,7 +543,7 @@ impl X86_64Lowerer {
         Ok(PhiLoc::Loc(self.regalloc.alloc_vreg(vreg)?))
     }
 
-    fn target_has_phis(&self, target: BlockId) -> bool {
+    pub(super) fn target_has_phis(&self, target: BlockId) -> bool {
         self.block_phis
             .get(&target)
             .is_some_and(|phis| !phis.is_empty())
@@ -677,6 +677,23 @@ impl X86_64Lowerer {
         Ok(())
     }
 
+    // This edge is physically last in the block. Interior stubs (switch,
+    // fallback, conditional spills) must still jump over their sibling paths.
+    fn emit_final_branch_edge(
+        &mut self,
+        source: BlockId,
+        target: BlockId,
+    ) -> Result<(), LowerError> {
+        if self.next_layout_block == Some(target)
+            && !self.native_exit_edges.contains_key(&(source, target))
+            && self.pending_dst_spills.is_empty()
+        {
+            self.emit_phi_edge_copies(source, target)
+        } else {
+            self.emit_branch_edge(source, target)
+        }
+    }
+
     /// Lower a block terminator
     pub(crate) fn lower_terminator(
         &mut self,
@@ -685,7 +702,7 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         match term {
             Terminator::Branch { target } => {
-                self.emit_branch_edge(source, *target)?;
+                self.emit_final_branch_edge(source, *target)?;
             }
 
             Terminator::CondBranch {
@@ -710,12 +727,34 @@ impl X86_64Lowerer {
                 // `LOOP`/`JCXZ`/`BOUND`).
                 if let Some(c) = self.pending_cond.take() {
                     let taken = X86Cond::from_condition(c);
-                    self.emit_cond_branch_edge(source, taken, *true_target)?;
-                    if retire_false_only {
-                        self.emit_x86_retirement();
+                    if self.fallthrough_retirement_count != 0 {
+                        let (cond, side) = if self.next_layout_block == Some(*true_target) {
+                            (taken.invert(), *false_target)
+                        } else {
+                            (taken, *true_target)
+                        };
+                        let patch = self.emit_jcc_placeholder(cond);
+                        self.retirement_edge_stubs.push((
+                            patch,
+                            source,
+                            side,
+                            self.fallthrough_retirement_count,
+                        ));
+                    } else if self.next_layout_block == Some(*true_target) && !retire_false_only {
+                        self.emit_cond_branch_edge(source, taken.invert(), *false_target)?;
+                        self.emit_final_branch_edge(source, *true_target)?;
+                    } else {
+                        self.emit_cond_branch_edge(source, taken, *true_target)?;
+                        if retire_false_only {
+                            self.emit_x86_retirement();
+                        }
+                        self.emit_final_branch_edge(source, *false_target)?;
                     }
-                    self.emit_branch_edge(source, *false_target)?;
                 } else {
+                    // A materialized condition needs two separate restore paths.
+                    // Publish here and start the successor with a fresh count.
+                    self.emit_x86_retirement_count(self.fallthrough_retirement_count);
+                    self.fallthrough_retirement_count = 0;
                     let cond_reg = self.get_reg(*cond)?;
                     self.code.emit_u8(0x9C); // pushfq
                     {
@@ -2561,7 +2600,7 @@ impl X86_64Lowerer {
             && !defer_cond_trap_retirement
             && !defer_indirect_jmp_retirement
         {
-            self.emit_x86_retirement();
+            self.emit_x86_retirement_count(self.block_retirement_count);
         }
         // Lower terminator
         self.lower_terminator(block.id, &block.terminator)?;

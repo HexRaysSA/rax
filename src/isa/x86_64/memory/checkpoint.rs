@@ -50,6 +50,8 @@ impl Mmu {
             memory: _,
             tlb: _,
             tlb_generation: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                fetch_page: _,
             code_page_epoch: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 jit_read_tlb: _,

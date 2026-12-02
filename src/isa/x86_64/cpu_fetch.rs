@@ -45,6 +45,12 @@ impl X86_64Vcpu {
         // CS:rIP, wrapping at 4 GiB outside 64-bit mode.
         let rip = self.segment_linear(base, self.regs.rip);
         self.mmu.mark_code_page(rip);
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        if self.sregs.cs.l
+            && let Some(bytes) = self.mmu.plain_instruction_window(rip, &self.sregs)
+        {
+            return Ok((bytes, MAX_INSN_LEN, false, None));
+        }
         self.mmu.set_fetch_active(true);
         let result = self.fetch_window(rip);
         self.mmu.set_fetch_active(false);

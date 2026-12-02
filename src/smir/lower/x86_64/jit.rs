@@ -80,22 +80,6 @@ impl X86_64Lowerer {
         Ok(())
     }
 
-    /// Commit one completed guest instruction without changing guest registers
-    /// or flags. The state pointer is an aligned live GuestRegs for this call.
-    pub(crate) fn emit_x86_retirement(&mut self) {
-        if !self.x86_instruction_retirement {
-            return;
-        }
-        self.code.emit_bytes(&[0x9c, 0x50]); // pushfq; push rax
-        self.code.emit_bytes(&[0x48, 0x8b, 0x45]);
-        self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8);
-        self.code.emit_bytes(&[0x48, 0x83, 0x80]); // add qword [rax+count],1
-        self.code
-            .emit_u32(crate::smir::lower::X86_GUEST_RETIRED_COUNT_OFFSET as u32);
-        self.code.emit_u8(1);
-        self.code.emit_bytes(&[0x58, 0x9d]); // pop rax; popfq
-    }
-
     pub(crate) fn emit_native_exit(&mut self, resume_pc: u64) {
         // JIT native-exit stub: record the resume guest PC into `exit_pc` and
         // return to the trampoline. The state pointer lives at
@@ -119,47 +103,6 @@ impl X86_64Lowerer {
         self.code.emit_u32((resume_pc >> 32) as u32);
         self.code.emit_u8(0x58); // pop rax
         self.emit_epilogue_with_ret(None);
-    }
-
-    /// Lower a `GuestRegs::loop_budget`-guarded backward edge `(source -> target)`.
-    ///
-    /// Preserves all guest GPRs and `RFLAGS`. When `loop_budget <= 1` (including
-    /// `0` for standalone frames and `1` for verify/single-slice runs), exits at
-    /// `resume_pc`. Otherwise decrements `loop_budget` and branches natively to
-    /// `target`.
-    pub(crate) fn emit_budgeted_backedge_exit(
-        &mut self,
-        source: BlockId,
-        target: BlockId,
-        resume_pc: u64,
-    ) -> Result<(), LowerError> {
-        let budget_off = crate::smir::lower::X86_GUEST_LOOP_BUDGET_OFFSET as u32;
-        self.code.emit_bytes(&[0x9C, 0x50]); // pushfq; push rax
-        // mov rax, [rbp + state_ptr]
-        self.code
-            .emit_bytes(&[0x48, 0x8B, 0x45, X86_STATE_PTR_AT_RBP as u8]);
-        // cmp qword ptr [rax + loop_budget], 1
-        self.code.emit_bytes(&[0x48, 0x83, 0xB8]);
-        self.code.emit_u32(budget_off);
-        self.code.emit_u8(1);
-        let exit_jcc = self.emit_jcc_placeholder(X86Cond::Be);
-        // Budget > 1: dec qword ptr [rax + loop_budget]; pop rax; popfq; jump natively.
-        self.code.emit_bytes(&[0x48, 0xFF, 0x88]);
-        self.code.emit_u32(budget_off);
-        self.code.emit_bytes(&[0x58, 0x9D]); // pop rax; popfq
-        self.emit_phi_edge_copies(source, target)?;
-        let jump_offset = self.code.position();
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_jmp_rel32(0);
-        }
-        self.pending_jumps
-            .push((jump_offset + 1, target, RelocKind::PcRel32));
-        // Budget <= 1: restore guest RAX & RFLAGS and exit cleanly at `resume_pc`.
-        self.patch_rel32_to_current(exit_jcc)?;
-        self.code.emit_bytes(&[0x58, 0x9D]); // pop rax; popfq
-        self.emit_native_exit(resume_pc);
-        Ok(())
     }
 
     /// x86 encoding (0..31) of an architectural GPR VReg, or Err for a

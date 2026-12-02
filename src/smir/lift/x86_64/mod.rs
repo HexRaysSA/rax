@@ -354,6 +354,7 @@ fn terminate_at_interpreter_frontier(
     block_addr: GuestAddr,
     frontier_pc: GuestAddr,
     ctx: &mut LiftContext,
+    enqueue: &mut impl FnMut(GuestAddr),
 ) {
     block.terminator = if frontier_pc == block_addr {
         // No instruction in this block can execute natively. Represent it as a
@@ -363,32 +364,20 @@ fn terminate_at_interpreter_frontier(
     } else {
         // Preserve the supported prefix as executable native work. The target
         // is subsequently lifted into the zero-op frontier above.
+        enqueue(frontier_pc);
         Terminator::Branch {
             target: ctx.get_or_create_block(frontier_pc),
         }
     };
 }
 
-impl SmirLifter for X86_64Lifter {
-    fn source_arch(&self) -> SourceArch {
-        SourceArch::X86_64
-    }
-
-    fn lift_insn(
-        &mut self,
-        addr: GuestAddr,
-        bytes: &[u8],
-        ctx: &mut LiftContext,
-    ) -> Result<LiftResult, LiftError> {
-        ctx.guest_pc = addr;
-        self.lift_insn_inner(addr, bytes, ctx)
-    }
-
-    fn lift_block(
+impl X86_64Lifter {
+    fn lift_block_with_successors(
         &mut self,
         addr: GuestAddr,
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
+        mut enqueue: impl FnMut(GuestAddr),
     ) -> Result<SmirBlock, LiftError> {
         let block_id = ctx.get_or_create_block(addr);
         let mut block = SmirBlock::new(block_id, addr);
@@ -403,7 +392,7 @@ impl SmirLifter for X86_64Lifter {
                 Err(error) => {
                     let error = LiftError::MemoryError { addr: pc, error };
                     if self.interpreter_frontiers && x86_interpreter_frontier_error(&error) {
-                        terminate_at_interpreter_frontier(&mut block, addr, pc, ctx);
+                        terminate_at_interpreter_frontier(&mut block, addr, pc, ctx, &mut enqueue);
                         break;
                     }
                     return Err(error);
@@ -418,7 +407,7 @@ impl SmirLifter for X86_64Lifter {
                 Err(error)
                     if self.interpreter_frontiers && x86_interpreter_frontier_error(&error) =>
                 {
-                    terminate_at_interpreter_frontier(&mut block, addr, pc, ctx);
+                    terminate_at_interpreter_frontier(&mut block, addr, pc, ctx, &mut enqueue);
                     break;
                 }
                 Err(error) => return Err(error),
@@ -440,7 +429,7 @@ impl SmirLifter for X86_64Lifter {
                     self.native_near_return,
                 )
             {
-                terminate_at_interpreter_frontier(&mut block, addr, pc, ctx);
+                terminate_at_interpreter_frontier(&mut block, addr, pc, ctx, &mut enqueue);
                 break;
             }
 
@@ -458,6 +447,7 @@ impl SmirLifter for X86_64Lifter {
             match result.control_flow {
                 ControlFlow::Fallthrough | ControlFlow::NextInsn => {
                     if self.instruction_retirement {
+                        enqueue(pc);
                         block.terminator = Terminator::Branch {
                             target: ctx.get_or_create_block(pc),
                         };
@@ -466,6 +456,7 @@ impl SmirLifter for X86_64Lifter {
                     continue;
                 }
                 ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
+                    enqueue(target);
                     block.terminator = Terminator::Branch {
                         target: ctx.get_or_create_block(target),
                     };
@@ -476,6 +467,8 @@ impl SmirLifter for X86_64Lifter {
                     target,
                     fallthrough,
                 } => {
+                    enqueue(target);
+                    enqueue(fallthrough);
                     // We need a VReg holding the condition result
                     let cond_vreg = ctx.alloc_vreg();
                     block.ops.push(SmirOp::new(
@@ -502,6 +495,8 @@ impl SmirLifter for X86_64Lifter {
                     taken,
                     not_taken,
                 } => {
+                    enqueue(taken);
+                    enqueue(not_taken);
                     block.terminator = Terminator::CondBranch {
                         cond,
                         true_target: ctx.get_or_create_block(taken),
@@ -524,6 +519,9 @@ impl SmirLifter for X86_64Lifter {
                     break;
                 }
                 ControlFlow::Call { target } => {
+                    if self.lift_through_calls {
+                        enqueue(pc);
+                    }
                     let continuation = ctx.get_or_create_block(pc);
                     block.terminator = Terminator::Call {
                         target,
@@ -545,6 +543,7 @@ impl SmirLifter for X86_64Lifter {
                     kind,
                     fallthrough,
                 } => {
+                    enqueue(fallthrough);
                     let trap_id = ctx.alloc_block();
                     let mut trap_block = SmirBlock::new(trap_id, instruction_pc);
                     trap_block.set_terminator(Terminator::Trap { kind });
@@ -568,6 +567,31 @@ impl SmirLifter for X86_64Lifter {
         }
 
         Ok(block)
+    }
+}
+
+impl SmirLifter for X86_64Lifter {
+    fn source_arch(&self) -> SourceArch {
+        SourceArch::X86_64
+    }
+
+    fn lift_insn(
+        &mut self,
+        addr: GuestAddr,
+        bytes: &[u8],
+        ctx: &mut LiftContext,
+    ) -> Result<LiftResult, LiftError> {
+        ctx.guest_pc = addr;
+        self.lift_insn_inner(addr, bytes, ctx)
+    }
+
+    fn lift_block(
+        &mut self,
+        addr: GuestAddr,
+        mem: &dyn MemoryReader,
+        ctx: &mut LiftContext,
+    ) -> Result<SmirBlock, LiftError> {
+        self.lift_block_with_successors(addr, mem, ctx, |_| {})
     }
 
     fn lift_function(
@@ -608,49 +632,9 @@ impl SmirLifter for X86_64Lifter {
             }
             visited.insert(block_addr);
 
-            let block = self.lift_block(block_addr, mem, ctx)?;
-
-            // Add branch targets to worklist
-            match &block.terminator {
-                Terminator::Branch { target } => {
-                    if let Some(&addr) = ctx
-                        .block_cache
-                        .iter()
-                        .find_map(|(a, id)| if id == target { Some(a) } else { None })
-                    {
-                        worklist.push(addr);
-                    }
-                }
-                Terminator::CondBranch {
-                    true_target,
-                    false_target,
-                    ..
-                } => {
-                    for target in [true_target, false_target] {
-                        if let Some(&addr) = ctx
-                            .block_cache
-                            .iter()
-                            .find_map(|(a, id)| if id == target { Some(a) } else { None })
-                        {
-                            worklist.push(addr);
-                        }
-                    }
-                }
-                // Lift-through-calls: follow the CALL's continuation (the return
-                // address) so the caller's CFG past the call is lifted. The call
-                // target itself is NOT lifted — it runs in the interpreter via the
-                // runtime call-out. TailCall has no continuation (it doesn't return).
-                Terminator::Call { continuation, .. } if self.lift_through_calls => {
-                    if let Some(&addr) = ctx
-                        .block_cache
-                        .iter()
-                        .find_map(|(a, id)| if id == continuation { Some(a) } else { None })
-                    {
-                        worklist.push(addr);
-                    }
-                }
-                _ => {}
-            }
+            let block = self.lift_block_with_successors(block_addr, mem, ctx, |target| {
+                worklist.push(target);
+            })?;
 
             func.add_block(block);
             for trap_block in self.pending_trap_blocks.drain(..) {

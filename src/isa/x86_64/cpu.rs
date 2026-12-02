@@ -417,6 +417,12 @@ pub struct X86_64Vcpu {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     jit_cache: JitHashMap<(u64, u64), Option<std::sync::Arc<JitRegion>>>,
+    /// Dormant Mode64 translations. Promotion validates the complete lift
+    /// input again before installing any of these in the execution cache.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_translations: JitHashMap<(u64, u64, bool), (Box<[u8]>, std::sync::Arc<JitRegion>)>,
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_translation_bytes: usize,
     /// SMIR hot-block JIT: per-loop-head backward-branch hit counter; a head is
     /// promoted (compiled) once it crosses the hotness threshold.
     #[cfg(all(
@@ -578,11 +584,11 @@ pub const MAX_INSN_LEN: usize = 15;
 
 /// Decode cache size (must be power of 2 for fast indexing)
 const DECODE_CACHE_SIZE: usize = 4096;
+const DECODE_PAGE_BANK_SIZE: usize = 512;
 
 /// How often run() performs periodic housekeeping (LAPIC poll, VMM yield,
 /// counter publish). Keeps clock reads and RefCell borrows off the per-insn path.
 const LAPIC_POLL_STRIDE: u64 = 1024;
-pub(super) const DECODE_CACHE_MASK: usize = DECODE_CACHE_SIZE - 1;
 
 /// Uniform-signature instruction handler. Resolved once on a decode-cache miss
 /// (see [`X86_64Vcpu::resolve_handler`]) and stored in the cache entry so a hit
@@ -1553,8 +1559,10 @@ impl X86_64Vcpu {
 
     /// Compute decode cache index from RIP
     #[inline(always)]
-    fn decode_cache_index(rip: u64) -> usize {
-        (rip as usize) & DECODE_CACHE_MASK
+    pub(super) fn decode_cache_index(rip: u64) -> usize {
+        let page = (rip >> 12) as usize;
+        let bank = (page ^ (page >> 7)) & (DECODE_CACHE_SIZE / DECODE_PAGE_BANK_SIZE - 1);
+        bank * DECODE_PAGE_BANK_SIZE + (rip as usize & (DECODE_PAGE_BANK_SIZE - 1))
     }
 
     /// Address-space + CPU-mode discriminator for decode-cache entries.
@@ -2216,13 +2224,13 @@ impl X86_64Vcpu {
     }
 
     /// Invalidate every cached decode and JIT region overlapping the 4 KiB page
-    /// at `page_base`. The decode cache is indexed by `RIP & 0xFFF`, so all 4096
-    /// entries are scanned. Runnable JIT regions retain their exact source-page
+    /// at `page_base`. Each page's decodes reside in one bank.
+    /// Runnable JIT regions retain their exact source-page
     /// sets; hotness and ineligible memos retain the conservative entry-page or
-    /// preceding-page test implied by the ≤512-byte lift window.
+    /// preceding-page test implied by the lift window.
     pub(super) fn invalidate_code_page(&mut self, page_base: u64) {
-        for idx in 0..DECODE_CACHE_SIZE {
-            let entry = &mut self.decode_cache[idx];
+        let start = Self::decode_cache_index(page_base);
+        for entry in &mut self.decode_cache[start..start + DECODE_PAGE_BANK_SIZE] {
             // Use bytes_len (not rip) as the validity sentinel — matching the
             // cache-hit guard — so a legitimately-cached instruction at RIP 0 is
             // still invalidated when its page is written. (#77)
@@ -3901,6 +3909,10 @@ impl X86_64Vcpu {
         // Compilation lookahead is not a retired guest data access. Suppress
         // memory tracing for every probe, as the ordinary instruction-fetch
         // path does around decoder lookahead.
+        #[cfg(target_arch = "x86_64")]
+        if let Some(bytes) = self.jit_read_plain_lift_window(entry, max_len) {
+            return Some(bytes);
+        }
         self.mmu.set_fetch_active(true);
         while readable < unreadable {
             let len = readable + (unreadable - readable).div_ceil(2);
@@ -4103,6 +4115,7 @@ impl X86_64Vcpu {
     #[cfg(target_arch = "x86_64")]
     pub(super) fn jit_run_fast_chain(
         &mut self,
+        first: &JitRegion,
         first_rip: u64,
         mode_tag: u64,
         batch: &mut u64,
@@ -4125,23 +4138,8 @@ impl X86_64Vcpu {
         {
             return None;
         }
-        let first_ptr: *const JitRegion = {
-            let Some(Some(region)) = self.jit_cache.get(&(first_rip, mode_tag)) else {
-                return None;
-            };
-            if !region.fast_chainable {
-                return None;
-            }
-            std::sync::Arc::as_ptr(region)
-        };
-        // SAFETY: `self.jit_cache` is never mutated during this function (we
-        // break out before `drain_smc()` whenever `has_smc_dirty()`), so every
-        // `Arc<JitRegion>` owned by `self.jit_cache` remains pinned for the
-        // entire fast-chain loop.
-        let first_ref = unsafe { &*first_ptr };
-        if !self.jit_source_pages_accessible(first_ref) {
-            return None;
-        }
+        // The dispatcher validated this region and pins it across the chain.
+        debug_assert!(first.fast_chainable);
 
         self.jit_vsib_resume_pc = None;
         self.materialize_flags();
@@ -4200,7 +4198,7 @@ impl X86_64Vcpu {
         let prev_guest_regs = self.jit_active_guest_regs;
         self.jit_active_guest_regs = ActiveGuestRegsPtr::from_ptr(gr_ptr);
 
-        let mut cur_ptr = first_ptr;
+        let mut cur_ptr: *const JitRegion = first;
         let mut cur_rip = first_rip;
         let mut deopted_at_current_rip = false;
         let mut missed_chain_target = false;
@@ -4817,160 +4815,6 @@ impl X86_64Vcpu {
         s
     }
 
-    /// Loop-head and non-sequential target hotness sampling: called after an
-    /// interpreted instruction. Backward branches promote after
-    /// `JIT_HOT_THRESHOLD` hits; non-sequential forward jump/call targets
-    /// (`head > rip_before + MAX_INSN_LEN`) promote after
-    /// `JIT_FORWARD_HOT_THRESHOLD` hits. Runs the newly promoted region
-    /// immediately (with single-iteration backedge budget on promotion).
-    pub(super) fn jit_sample_backedge(&mut self, rip_before: u64) {
-        self.jit_sample_backedge_inner(rip_before, true, true);
-    }
-
-    /// Hotness sampling for nested callouts (`rax_jit_call`): compiles and
-    /// caches hot targets without immediately executing them, keeping
-    /// `lift-through-calls` enabled for nested callees.
-    pub(super) fn jit_sample_backedge_compile_only(&mut self, rip_before: u64) {
-        self.jit_sample_backedge_inner(rip_before, false, true);
-    }
-
-    /// Hotness sampling for strictly bounded retirement loops
-    /// (`run_retirement_budget`): compiles call-free regions (`allow_call = false`)
-    /// so every promoted region has an exact `max_slice_insns` bound and can
-    /// actually execute inside `run_retirement_budget`.
-    pub(super) fn jit_sample_backedge_bounded(&mut self, rip_before: u64) {
-        self.jit_sample_backedge_inner(rip_before, false, false);
-    }
-
-    /// Hotness sampling for an uncached target reached upon exiting a native
-    /// region (e.g., via native `RET` or indirect `JMP r/m`), allowing hot
-    /// downstream targets to promote and chain natively.
-    pub(super) fn jit_sample_native_exit_target(&mut self) {
-        self.jit_sample_target_with_threshold(JIT_FORWARD_HOT_THRESHOLD, false, true);
-    }
-
-    /// Bounded variant of `jit_sample_native_exit_target` for
-    /// `run_retirement_budget` (`allow_call = false`).
-    pub(super) fn jit_sample_native_exit_target_bounded(&mut self) {
-        self.jit_sample_target_with_threshold(JIT_FORWARD_HOT_THRESHOLD, false, false);
-    }
-
-    fn jit_sample_backedge_inner(
-        &mut self,
-        rip_before: u64,
-        run_immediately: bool,
-        allow_call: bool,
-    ) {
-        let head = self.regs.rip;
-        let threshold = if head < rip_before {
-            JIT_HOT_THRESHOLD
-        } else if head > rip_before.saturating_add(MAX_INSN_LEN as u64) {
-            JIT_FORWARD_HOT_THRESHOLD
-        } else {
-            return; // sequential fallthrough or trivial short forward step
-        };
-        self.jit_sample_target_with_threshold(threshold, run_immediately, allow_call);
-    }
-
-    fn jit_sample_target_with_threshold(
-        &mut self,
-        threshold: u32,
-        run_immediately: bool,
-        allow_call: bool,
-    ) {
-        // Defer when interrupts are inhibited, the debugger is active, or the
-        // current CPU mode (16-bit real/protected/VM86 or non-flat segments) is
-        // outside the JIT's Mode64/Mode32 envelope.
-        if self.interrupt_inhibit
-            || self.jit_disabled_for_debugger()
-            || self.jit_execution_mode().is_none()
-        {
-            return;
-        }
-
-        // Diagnostic kill-switch: RAX_NO_JIT disables hot-region promotion so the
-        // interpreter handles everything (isolates JIT-codegen bugs from the
-        // sampling/SMC infrastructure). Cached once — branches are hot.
-        {
-            use std::sync::OnceLock;
-            static OFF: OnceLock<bool> = OnceLock::new();
-            if *OFF.get_or_init(|| std::env::var_os("RAX_NO_JIT").is_some()) {
-                return;
-            }
-        }
-        let head = self.regs.rip;
-        let key = self.jit_cache_key(head);
-        let hot_key = if self.sregs.cs.l {
-            head
-        } else {
-            self.segment_linear(self.sregs.cs.base, head)
-        };
-        if self.jit_cache.contains_key(&key) {
-            return; // already promoted (runnable) this session
-        }
-        // Known-ineligible memo (survives SMC). Skip the futile re-lift unless the
-        // head's actual code bytes changed — a self-modifying-code write to a
-        // page that merely shares a frame with this head must not re-promote it.
-        let memo_on = {
-            use std::sync::OnceLock;
-            static ON: OnceLock<bool> = OnceLock::new();
-            *ON.get_or_init(|| std::env::var_os("RAX_JIT_NOMEMO").is_none())
-        };
-        if memo_on && self.jit_ineligible_unchanged(key) {
-            return;
-        }
-        if self.jit_hot.len() >= JIT_HOT_CAP && !self.jit_hot.contains_key(&hot_key) {
-            self.jit_hot.clear();
-        }
-        let hot = {
-            let c = self.jit_hot.entry(hot_key).or_insert(0);
-            *c = c.saturating_add(1);
-            *c
-        };
-        if hot < threshold {
-            return;
-        }
-        self.jit_hot.remove(&hot_key);
-        let region = self
-            .jit_compile_region_with_options(true, allow_call)
-            .ok()
-            .flatten()
-            .map(std::sync::Arc::new);
-        if std::env::var_os("RAX_JIT_LOG").is_some() {
-            eprintln!(
-                "[JIT] promote @ {head:#x} -> {}",
-                if region.is_some() {
-                    "compiled"
-                } else {
-                    "ineligible"
-                }
-            );
-        }
-        match &region {
-            Some(r) => {
-                let r = r.clone();
-                self.jit_cache.insert(key, region);
-                if run_immediately {
-                    self.jit_run_region(&r);
-                }
-            }
-            None => {
-                if memo_on {
-                    // Soft-cap the table so a long-running guest cannot grow it
-                    // without bound (cleared wholesale; snapshots rebuild on
-                    // demand). `RAX_JIT_NOMEMO` bypasses both lookup and storage.
-                    if self.jit_ineligible.len() >= JIT_INELIGIBLE_CAP {
-                        self.jit_ineligible.clear();
-                        self.jit_ineligible_dirty.clear();
-                    }
-                    let snapshot = self.jit_code_snapshot(hot_key);
-                    self.jit_ineligible.insert(key, snapshot);
-                    self.jit_ineligible_dirty.remove(&key);
-                }
-            }
-        }
-    }
-
     /// Return whether an existing ineligible memo still applies. A clean key has
     /// observed no overlapping code-page write and returns without touching the
     /// MMU. A dirty key compares the exact lift-window snapshot once, eliminating
@@ -5150,21 +4994,27 @@ mod decode_cache_invalidation_tests {
         vcpu.decode_cache[idx].bytes_len = 4;
         vcpu.decode_cache[idx].mode_tag = 0;
 
-        // Also seed a valid entry on a different page AND a different cache index
-        // (0x2000 & 0xFFF == 0 would collide with index 0) that must survive a
-        // page-0 invalidation.
-        let other_idx = X86_64Vcpu::decode_cache_index(0x5100);
+        let last = X86_64Vcpu::decode_cache_index(0xfff);
+        vcpu.decode_cache[last].rip = 0xfff;
+        vcpu.decode_cache[last].bytes_len = 1;
+        // A different page in the same bank survives the scan.
+        let other_idx = X86_64Vcpu::decode_cache_index(0x8100);
+        assert_eq!(
+            other_idx / DECODE_PAGE_BANK_SIZE,
+            idx / DECODE_PAGE_BANK_SIZE
+        );
         assert_ne!(
             other_idx, idx,
             "test addresses must use distinct cache indices"
         );
-        vcpu.decode_cache[other_idx].rip = 0x5100;
+        vcpu.decode_cache[other_idx].rip = 0x8100;
         vcpu.decode_cache[other_idx].bytes_len = 4;
         vcpu.decode_cache[other_idx].mode_tag = 0;
 
         // A write anywhere on page 0 must invalidate the RIP-0 entry.
         vcpu.invalidate_code_page(0);
 
+        assert_eq!(vcpu.decode_cache[last].bytes_len, 0);
         assert_eq!(
             vcpu.decode_cache[idx].bytes_len, 0,
             "a cached decode for RIP 0 must be invalidated when its page is written",

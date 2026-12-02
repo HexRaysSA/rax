@@ -254,3 +254,25 @@ fn jit_rex2_flag_control_guard_is_dynamic_precise_and_noncommitting() {
         assert_eq!(after_step.rip, before_step.rip);
     }
 }
+
+#[test]
+fn retirement_at_a_join_preserves_live_carry_and_overflow() {
+    // JO skips both NOPs. ADC consumes the carry that entered the region.
+    let code = [
+        0x70, 2, 0x90, 0x90, 0xb8, 0xff, 0xff, 0xff, 0x7f, 0x83, 0xd0, 0, 0xf4,
+    ];
+    for overflow in [false, true] {
+        for carry in [false, true] {
+            let mut cpu = make_vcpu_code(&code);
+            let mut regs = cpu.get_regs().unwrap();
+            regs.rflags = 2 | (u64::from(overflow) << 11) | u64::from(carry);
+            cpu.set_regs(&regs).unwrap();
+            assert!(cpu.jit_try_block().unwrap());
+            let regs = cpu.get_regs().unwrap();
+            assert_eq!(regs.rip, LOAD_ADDR + 12);
+            assert_eq!(regs.rax, 0x7fff_ffff + u64::from(carry));
+            assert_eq!((regs.rflags >> 11) & 1, u64::from(carry));
+            assert_eq!(cpu.instruction_count(), if overflow { 3 } else { 5 });
+        }
+    }
+}

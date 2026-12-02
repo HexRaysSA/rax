@@ -73,20 +73,29 @@ pub(super) fn x86_native_replay_spans_where(
 ) -> HashMap<usize, X86NativeReplaySpan> {
     let virtual_counts = std::cell::OnceCell::new();
     let mut groups = HashMap::<GuestAddr, (usize, usize, bool)>::new();
-    for (index, op) in block.ops.iter().enumerate() {
-        groups
-            .entry(op.guest_pc)
-            .and_modify(|(_, end, contiguous)| {
-                if *end != index {
-                    *contiguous = false;
-                }
-                *end = index + 1;
-            })
-            .or_insert((index, index + 1, true));
+    let Some(first) = block.ops.first() else {
+        return HashMap::new();
+    };
+    // The JIT retirement graph normally has one PC per block. In that case
+    // the whole block is already the contiguous group, including virtual uses.
+    let single = block.ops.iter().all(|op| op.guest_pc == first.guest_pc);
+    if !single {
+        for (index, op) in block.ops.iter().enumerate() {
+            groups
+                .entry(op.guest_pc)
+                .and_modify(|(_, end, contiguous)| {
+                    if *end != index {
+                        *contiguous = false;
+                    }
+                    *end = index + 1;
+                })
+                .or_insert((index, index + 1, true));
+        }
     }
 
     groups
         .into_iter()
+        .chain(single.then_some((first.guest_pc, (0, block.ops.len(), true))))
         .filter_map(|(guest_pc, (start, end, contiguous))| {
             // Source replay executes the captured host instruction directly.
             // A register-form encoding must therefore never replace an IR

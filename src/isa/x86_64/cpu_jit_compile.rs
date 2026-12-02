@@ -3,6 +3,171 @@
 use super::*;
 
 impl X86_64Vcpu {
+    /// Loop-head and non-sequential target hotness sampling: called after an
+    /// interpreted instruction. Backward branches promote after
+    /// `JIT_HOT_THRESHOLD` hits; non-sequential forward jump/call targets
+    /// (`head > rip_before + MAX_INSN_LEN`) promote after
+    /// `JIT_FORWARD_HOT_THRESHOLD` hits. Runs the newly promoted region
+    /// immediately (with single-iteration backedge budget on promotion).
+    pub(super) fn jit_sample_backedge(&mut self, rip_before: u64) {
+        self.jit_sample_backedge_inner(rip_before, true, true);
+    }
+
+    /// Hotness sampling for nested callouts (`rax_jit_call`): compiles and
+    /// caches hot targets without immediately executing them, keeping
+    /// `lift-through-calls` enabled for nested callees.
+    pub(super) fn jit_sample_backedge_compile_only(&mut self, rip_before: u64) {
+        self.jit_sample_backedge_inner(rip_before, false, true);
+    }
+
+    /// Hotness sampling for strictly bounded retirement loops
+    /// (`run_retirement_budget`): compiles call-free regions (`allow_call = false`)
+    /// so every promoted region has an exact `max_slice_insns` bound and can
+    /// actually execute inside `run_retirement_budget`.
+    pub(super) fn jit_sample_backedge_bounded(&mut self, rip_before: u64) {
+        self.jit_sample_backedge_inner(rip_before, false, false);
+    }
+
+    /// Hotness sampling for an uncached target reached upon exiting a native
+    /// region (e.g., via native `RET` or indirect `JMP r/m`), allowing hot
+    /// downstream targets to promote and chain natively.
+    pub(super) fn jit_sample_native_exit_target(&mut self) {
+        self.jit_sample_target_with_threshold(JIT_FORWARD_HOT_THRESHOLD, false, true);
+    }
+
+    /// Bounded variant of `jit_sample_native_exit_target` for
+    /// `run_retirement_budget` (`allow_call = false`).
+    pub(super) fn jit_sample_native_exit_target_bounded(&mut self) {
+        self.jit_sample_target_with_threshold(JIT_FORWARD_HOT_THRESHOLD, false, false);
+    }
+
+    fn jit_sample_backedge_inner(
+        &mut self,
+        rip_before: u64,
+        run_immediately: bool,
+        allow_call: bool,
+    ) {
+        let head = self.regs.rip;
+        let threshold = if head < rip_before {
+            JIT_HOT_THRESHOLD
+        } else if head > rip_before.saturating_add(MAX_INSN_LEN as u64) {
+            JIT_FORWARD_HOT_THRESHOLD
+        } else {
+            return; // sequential fallthrough or trivial short forward step
+        };
+        self.jit_sample_target_with_threshold(threshold, run_immediately, allow_call);
+    }
+
+    fn jit_sample_target_with_threshold(
+        &mut self,
+        threshold: u32,
+        run_immediately: bool,
+        allow_call: bool,
+    ) {
+        // Defer when interrupts are inhibited, the debugger is active, or the
+        // current CPU mode (16-bit real/protected/VM86 or non-flat segments) is
+        // outside the JIT's Mode64/Mode32 envelope.
+        if self.interrupt_inhibit
+            || self.jit_disabled_for_debugger()
+            || self.jit_execution_mode().is_none()
+        {
+            return;
+        }
+
+        // Diagnostic kill-switch: RAX_NO_JIT disables hot-region promotion so the
+        // interpreter handles everything (isolates JIT-codegen bugs from the
+        // sampling/SMC infrastructure). Cached once — branches are hot.
+        {
+            use std::sync::OnceLock;
+            static OFF: OnceLock<bool> = OnceLock::new();
+            if *OFF.get_or_init(|| std::env::var_os("RAX_NO_JIT").is_some()) {
+                return;
+            }
+        }
+        let head = self.regs.rip;
+        let key = self.jit_cache_key(head);
+        let hot_key = if self.sregs.cs.l {
+            head
+        } else {
+            self.segment_linear(self.sregs.cs.base, head)
+        };
+        if self.jit_cache.contains_key(&key) {
+            return; // already promoted (runnable) this session
+        }
+        // Known-ineligible memo (survives SMC). Skip the futile re-lift unless the
+        // head's actual code bytes changed — a self-modifying-code write to a
+        // page that merely shares a frame with this head must not re-promote it.
+        let memo_on = {
+            use std::sync::OnceLock;
+            static ON: OnceLock<bool> = OnceLock::new();
+            *ON.get_or_init(|| std::env::var_os("RAX_JIT_NOMEMO").is_none())
+        };
+        if memo_on && self.jit_ineligible_unchanged(key) {
+            return;
+        }
+        if self.jit_hot.len() >= JIT_HOT_CAP && !self.jit_hot.contains_key(&hot_key) {
+            self.jit_hot.clear();
+        }
+        let hot = {
+            let c = self.jit_hot.entry(hot_key).or_insert(0);
+            *c = c.saturating_add(1);
+            *c
+        };
+        #[cfg(target_arch = "x86_64")]
+        let reused = if hot == 1 || hot >= threshold {
+            self.jit_match_translation(key, allow_call)
+        } else {
+            None
+        };
+        #[cfg(target_arch = "aarch64")]
+        let reused: Option<std::sync::Arc<JitRegion>> = None;
+        if hot < threshold && reused.is_none() {
+            return;
+        }
+        self.jit_hot.remove(&hot_key);
+        #[cfg(target_arch = "x86_64")]
+        let region = reused.or_else(|| self.jit_compile_hot_translation(key, allow_call));
+        #[cfg(target_arch = "aarch64")]
+        let region = self
+            .jit_compile_region_with_options(true, allow_call, None)
+            .ok()
+            .flatten()
+            .map(std::sync::Arc::new);
+        if std::env::var_os("RAX_JIT_LOG").is_some() {
+            eprintln!(
+                "[JIT] promote @ {head:#x} -> {}",
+                if region.is_some() {
+                    "compiled"
+                } else {
+                    "ineligible"
+                }
+            );
+        }
+        match &region {
+            Some(r) => {
+                let r = r.clone();
+                self.jit_cache.insert(key, region);
+                if run_immediately && self.jit_source_pages_accessible(&r) {
+                    self.jit_run_region(&r);
+                }
+            }
+            None => {
+                if memo_on {
+                    // Soft-cap the table so a long-running guest cannot grow it
+                    // without bound (cleared wholesale; snapshots rebuild on
+                    // demand). `RAX_JIT_NOMEMO` bypasses both lookup and storage.
+                    if self.jit_ineligible.len() >= JIT_INELIGIBLE_CAP {
+                        self.jit_ineligible.clear();
+                        self.jit_ineligible_dirty.clear();
+                    }
+                    let snapshot = self.jit_code_snapshot(hot_key);
+                    self.jit_ineligible.insert(key, snapshot);
+                    self.jit_ineligible_dirty.remove(&key);
+                }
+            }
+        }
+    }
+
     /// Compile a region, optionally lowering internal backward Branch/CondBranch
     /// edges as native exits. The yielding mode is for run-loop auto promotion:
     /// it bounds each native invocation to an acyclic slice of the lifted CFG.
@@ -14,7 +179,83 @@ impl X86_64Vcpu {
         let allow_call = self.jit_call;
         #[cfg(target_arch = "aarch64")]
         let allow_call = false;
-        self.jit_compile_region_with_options(yield_backward_edges, allow_call)
+        self.jit_compile_region_with_options(yield_backward_edges, allow_call, None)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn jit_read_plain_lift_window(&mut self, pc: u64, len: usize) -> Option<Vec<u8>> {
+        if self.mmu.user_tables.is_some() || self.mmu.has_flat_translation() {
+            return None;
+        }
+        self.mmu.set_fetch_active(true);
+        let bytes = if self.mmu.read_range_is_plain_ram(pc, len, &self.sregs) {
+            self.read_bytes(pc, len).ok()
+        } else {
+            None
+        };
+        self.mmu.set_fetch_active(false);
+        bytes
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn jit_match_translation(
+        &mut self,
+        (pc, tag): (u64, u64),
+        allow_call: bool,
+    ) -> Option<std::sync::Arc<JitRegion>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        // Mode64 code generation depends on the low policy bits of the mode
+        // tag. CR3 selects the bytes and execute permissions, checked afresh.
+        let key = (pc, tag & 0xfff, allow_call);
+        if !self.sregs.cs.l || !self.jit_translations.contains_key(&key) {
+            return None;
+        }
+        let bytes = self.jit_read_plain_lift_window(pc, JIT_LIFT_WINDOW)?;
+        let (source, region) = self.jit_translations.get(&key)?;
+        if **source != bytes[..] {
+            return None;
+        }
+        let region = std::sync::Arc::clone(region);
+        region.exec_valid_gen.store(0, Relaxed);
+        region.marked_code_epoch.store(0, Relaxed);
+        self.jit_source_pages_accessible(&region).then_some(region)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn jit_compile_hot_translation(
+        &mut self,
+        (pc, tag): (u64, u64),
+        allow_call: bool,
+    ) -> Option<std::sync::Arc<JitRegion>> {
+        let bytes = self
+            .sregs
+            .cs
+            .l
+            .then(|| self.jit_read_plain_lift_window(pc, JIT_LIFT_WINDOW))
+            .flatten();
+        let region = std::sync::Arc::new(
+            self.jit_compile_region_with_options(true, allow_call, bytes.as_deref())
+                .ok()??,
+        );
+        if let Some(bytes) = bytes {
+            const CAPACITY: usize = 64 * 1024 * 1024;
+            let size = bytes.len() + region.exec.mapping_bounds().1;
+            if size <= CAPACITY {
+                if self.jit_translation_bytes + size > CAPACITY {
+                    self.jit_translations.clear();
+                    self.jit_translation_bytes = 0;
+                }
+                let old = self.jit_translations.insert(
+                    (pc, tag & 0xfff, allow_call),
+                    (bytes.into_boxed_slice(), std::sync::Arc::clone(&region)),
+                );
+                if let Some((bytes, old)) = old {
+                    self.jit_translation_bytes -= bytes.len() + old.exec.mapping_bounds().1;
+                }
+                self.jit_translation_bytes += size;
+            }
+        }
+        Some(region)
     }
 
     /// Compile a region with explicit control over yielding backward edges and
@@ -25,6 +266,7 @@ impl X86_64Vcpu {
         &mut self,
         yield_backward_edges: bool,
         allow_call: bool,
+        snapshot: Option<&[u8]>,
     ) -> Result<Option<JitRegion>> {
         use crate::smir::ir::memory::MemoryError;
         #[cfg(target_arch = "x86_64")]
@@ -93,16 +335,22 @@ impl X86_64Vcpu {
         // 4 KiB covers large functions and multi-branch loops; an unmapped
         // suffix becomes an explicit interpreter frontier instead of rejecting
         // an otherwise liftable prefix.
-        let bytes = match self.jit_read_lift_window(fetch_entry, max_win) {
-            Some(bytes) => bytes,
-            None => return Ok(None),
+        let owned;
+        let bytes = if let Some(bytes) = snapshot {
+            bytes
+        } else {
+            let Some(window) = self.jit_read_lift_window(fetch_entry, max_win) else {
+                return Ok(None);
+            };
+            owned = window;
+            &owned
         };
 
-        struct Win {
+        struct Win<'a> {
             base: u64,
-            bytes: Vec<u8>,
+            bytes: &'a [u8],
         }
-        impl MemoryReader for Win {
+        impl MemoryReader for Win<'_> {
             fn read(&self, addr: u64, size: usize) -> core::result::Result<Vec<u8>, MemoryError> {
                 let off = addr
                     .checked_sub(self.base)
@@ -131,7 +379,21 @@ impl X86_64Vcpu {
         let segmented_addressing = self.jit_needs_segmented_addressing();
         let stack_width_16 = !self.sregs.cs.l && !self.sregs.ss.db;
         let modes: &[bool] = if want_call { &[true, false] } else { &[false] };
-        'modes: for &cm in modes {
+        // Auto-promoted plain-RAM code already has the precise per-instruction
+        // CFG needed by native admission. Lower it directly first. Retain O2
+        // as a second chance when the direct graph cannot be admitted.
+        let no_opt = std::env::var_os("RAX_JIT_NO_OPT").is_some();
+        let levels: &[bool] = if no_opt {
+            &[false]
+        } else if snapshot.is_some() {
+            &[false, true]
+        } else {
+            &[true]
+        };
+        'modes: for (&cm, &optimize) in modes
+            .iter()
+            .flat_map(|cm| levels.iter().map(move |opt| (cm, opt)))
+        {
             let mut lifter = X86_64Lifter::strict();
             lifter.set_mode(lift_mode);
             lifter.set_segmented_addressing(segmented_addressing);
@@ -172,22 +434,21 @@ impl X86_64Vcpu {
             // Optimize across instruction boundaries as before, then restore
             // the original dynamic retirement CFG. Keeping the exact original
             // graph includes NOPs and merged branches whose semantic ops vanish.
-            let retirement_graph = func.clone();
-            func.attrs.x86_instruction_retirement = false;
             func.attrs.yield_backward_edges = yield_backward_edges;
-
-            // Optimize before computing exits / lowering (frontier-aware, see note).
-            if std::env::var_os("RAX_JIT_NO_OPT").is_none() {
+            let original = if optimize {
+                let original = func.clone();
+                func.attrs.x86_instruction_retirement = false;
                 optimize_function(&mut func, OptLevel::O2);
-            }
-
-            if let Err(error) = crate::smir::ir::split_x86_retirement(&mut func, &retirement_graph)
-            {
-                if jit_bail_log() {
-                    eprintln!("[JIT-BAIL] retirement:{error} @ {entry:#x} (call={cm})");
+                if let Err(error) = crate::smir::ir::split_x86_retirement(&mut func, &original) {
+                    if jit_bail_log() {
+                        eprintln!("[JIT-BAIL] retirement:{error} @ {entry:#x} (call={cm})");
+                    }
+                    continue 'modes;
                 }
-                continue 'modes;
-            }
+                Some(original)
+            } else {
+                None
+            };
 
             // Compute frontier exits, backward exit edges, and callout
             // boundaries for a candidate function (used for both the O2 fast
@@ -315,20 +576,18 @@ impl X86_64Vcpu {
                 #[cfg(target_arch = "x86_64")]
                 let mut metadata_complete = true;
                 #[cfg(target_arch = "x86_64")]
-                if cm {
+                if cm
+                    && candidate
+                        .blocks
+                        .iter()
+                        .any(|b| matches!(b.terminator, Terminator::Call { .. }))
+                {
                     let block_pcs: HashMap<_, _> = candidate
                         .blocks
                         .iter()
                         .map(|block| (block.id, block.guest_pc))
                         .collect();
-                    let mut insns_by_block: HashMap<_, Vec<(u64, u64)>> = HashMap::new();
-                    for (&(instruction_block, pc), instruction) in &candidate.x86_instruction_bytes
-                    {
-                        insns_by_block
-                            .entry(instruction_block)
-                            .or_default()
-                            .push((pc, instruction.as_slice().len() as u64));
-                    }
+                    let mut sites = HashMap::new();
                     for block in &candidate.blocks {
                         let Terminator::Call {
                             target,
@@ -347,22 +606,23 @@ impl X86_64Vcpu {
                             metadata_complete = false;
                             break;
                         };
-                        let mut sites = insns_by_block
-                            .get(&block.id)
-                            .into_iter()
-                            .flat_map(|v| v.iter())
-                            .filter_map(|&(pc, len)| {
-                                (pc.checked_add(len) == Some(return_pc)).then_some(pc)
-                            });
-                        let Some(call_pc) = sites.next() else {
-                            metadata_complete = false;
-                            break;
-                        };
-                        if sites.next().is_some() {
+                        sites.insert(block.id, (return_pc, None));
+                    }
+                    for (&(block, pc), insn) in &candidate.x86_instruction_bytes {
+                        if let Some((ret, site)) = sites.get_mut(&block)
+                            && pc.checked_add(insn.as_slice().len() as u64) == Some(*ret)
+                            && site.replace(pc).is_some()
+                        {
                             metadata_complete = false;
                             break;
                         }
-                        callout_boundaries.push((call_pc, return_pc));
+                    }
+                    for (return_pc, call_pc) in sites.into_values() {
+                        let Some(pc) = call_pc else {
+                            metadata_complete = false;
+                            break;
+                        };
+                        callout_boundaries.push((pc, return_pc));
                     }
                     callout_boundaries.sort_unstable();
                 }
@@ -556,13 +816,18 @@ impl X86_64Vcpu {
                         vsib,
                     ),
                     Err(reason) => {
+                        let retirement_graph = original.as_ref().unwrap_or(&func);
                         // Plan per-instruction fallback on the unoptimized
                         // `retirement_graph` so O2 copy-propagation, DCE, and
                         // dead-flag elimination can never stale architectural
                         // registers or flags before `rax_jit_exec_fallback_insn`
                         // executes the raw guest instruction bytes.
+                        let original_cfg = original
+                            .as_ref()
+                            .filter(|_| allow_mem && !self.jit_strict_host)
+                            .map(&compute_region_cfg);
+                        let fb_cfg = original_cfg.as_ref().unwrap_or(&cfg);
                         let fallback_candidate = if allow_mem && !self.jit_strict_host {
-                            let fb_cfg = compute_region_cfg(&retirement_graph);
                             if fb_cfg.metadata_complete
                                 && (!fb_cfg.exits.is_empty()
                                     || !fb_cfg.edge_exits.is_empty()
@@ -570,21 +835,20 @@ impl X86_64Vcpu {
                                 && !fb_cfg.exits.contains_key(&retirement_graph.entry)
                             {
                                 plan_x86_fallback_blocks(
-                                    &retirement_graph,
+                                    retirement_graph,
                                     &fb_cfg.exits,
                                     allow_mem,
                                     self.sregs.cs.l,
                                     jit_mxcsr_masks_all_exceptions(self.mxcsr),
                                     (self.avx10_media, self.avx10_vminmax, self.avx10_sat_convert),
                                 )
-                                .map(|planned| (planned, fb_cfg))
                             } else {
                                 None
                             }
                         } else {
                             None
                         };
-                        let Some((planned, fb_cfg)) = fallback_candidate else {
+                        let Some(planned) = fallback_candidate else {
                             if jit_bail_log() {
                                 if reason == "clobber-gate" {
                                     eprintln!(
@@ -602,10 +866,14 @@ impl X86_64Vcpu {
                         for (&block_id, desc) in &planned {
                             eff.insert(block_id, desc.guest_pc);
                         }
-                        match evaluate_native(&retirement_graph, &eff) {
+                        match evaluate_native(retirement_graph, &eff) {
                             Ok((uses_vector, vector_mode, vsib)) => {
-                                func = retirement_graph;
-                                cfg = fb_cfg;
+                                if let Some(original) = original {
+                                    func = original;
+                                }
+                                if let Some(original_cfg) = original_cfg {
+                                    cfg = original_cfg;
+                                }
                                 (uses_vector, vector_mode, planned, eff, vsib)
                             }
                             Err(post_reason) => {

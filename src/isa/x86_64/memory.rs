@@ -482,6 +482,10 @@ pub struct Mmu {
     tlb: Box<[TlbEntry; TLB_SIZE]>,
     /// Monotonic TLB generation (`>= 1`) enabling O(1) `flush_tlb()`.
     tlb_generation: u64,
+    /// Last executable 4 KiB plain-RAM translation. Instruction bytes are
+    /// always read again, including on a translation hit.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    fetch_page: ram::FetchPage,
     /// Monotonic code-page bitmap epoch (`>= 1`), incremented on `clear_code_pages()`.
     code_page_epoch: u64,
     /// Inline JIT read fast-TLB (`[JitFastTlbEntry; 1024]`, plain non-MMIO RAM only).
@@ -594,6 +598,8 @@ impl Mmu {
                 .try_into()
                 .unwrap_or_else(|_| unreachable!("Vec length matches TLB_SIZE")),
             tlb_generation: 1,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            fetch_page: Default::default(),
             code_page_epoch: 1,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
             jit_read_tlb: vec![JitFastTlbEntry::default(); JIT_FAST_TLB_SIZE]
@@ -884,28 +890,12 @@ impl Mmu {
         if self.flat.is_some() || self.mem_rec_on || self.user_tables.is_some() {
             return None;
         }
-        let cpl = u64::from(sregs.cs.selector & 3);
-        let wp = (sregs.cr0 >> 16) & 1;
-        let pg = (sregs.cr0 >> 31) & 1;
-        let pe = sregs.cr0 & 1;
-        let pae = (sregs.cr4 >> 5) & 1;
-        let pse = (sregs.cr4 >> 4) & 1;
-        let smep = (sregs.cr4 >> 20) & 1;
-        let smap = (sregs.cr4 >> 21) & 1;
-        let lma = (sregs.efer >> 10) & 1;
-        let lme = (sregs.efer >> 8) & 1;
-        let nxe = (sregs.efer >> 11) & 1;
-        let ctx = cpl
-            | (wp << 2)
-            | (pg << 3)
-            | (pe << 4)
-            | (pae << 5)
-            | (pse << 6)
-            | (smep << 7)
-            | (smap << 8)
-            | (lma << 11)
-            | (lme << 12)
-            | (nxe << 13);
+        // These control bits occupy disjoint positions in their architectural
+        // registers. Bits 1 and 2 are free for CPL in the combined key.
+        let ctx = (sregs.cr0 & (cr0::PE | cr0::WP | cr0::PG))
+            | (sregs.cr4 & ((1 << 4) | cr4::PAE | (1 << 20) | (1 << 21)))
+            | (sregs.efer & (efer::LME | efer::LMA | (1 << 11)))
+            | (u64::from(sregs.cs.selector & 3) << 1);
         Some((self.tlb_generation, sregs.cr3, ctx))
     }
 
@@ -946,6 +936,10 @@ impl Mmu {
         self.tlb_generation = self.tlb_generation.wrapping_add(1);
         if self.tlb_generation == 0 {
             self.tlb.fill(TlbEntry::default());
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            {
+                self.fetch_page = Default::default();
+            }
             self.tlb_generation = 1;
         }
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]

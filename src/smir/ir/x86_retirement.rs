@@ -185,7 +185,26 @@ mod tests {
         x86.set_native_exits(exits.clone());
         let mut a64 = Aarch64Lowerer::new();
         a64.set_native_exits(exits);
-        assert!(x86.lower_function(&optimized).is_ok());
+        x86.set_jit_fault_deopt_guards(true);
+        let lowered = x86.lower_function(&optimized).unwrap();
+        // Both guest NOPs have identities in SMIR. The first falls through
+        // without emitting bytes and the second commits their combined count.
+        let first = lowered.block_offsets[&BlockId(0)];
+        let second = lowered.block_offsets[&BlockId(1)];
+        let exit = lowered.block_offsets[&BlockId(2)];
+        assert_eq!(first, second);
+        let code = x86.finalize().unwrap();
+        // PUSH RBP / MOV RBP,RSP / LEA RSP,[RSP+disp32], with no entry padding.
+        assert_eq!(first - lowered.entry_offset, 12);
+        assert_eq!(
+            &code[first - 4..first],
+            &(-(lowered.stack_size as i32)).to_le_bytes()
+        );
+        assert!(
+            code[second..exit]
+                .windows(4)
+                .any(|w| w == [0x48, 0x8d, 0x49, 2])
+        );
         assert!(a64.lower_function(&optimized).is_ok());
     }
 

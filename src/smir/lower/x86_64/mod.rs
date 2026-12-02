@@ -52,6 +52,7 @@ pub use bit_offset::*;
 mod common;
 pub use common::*;
 mod control;
+mod retirement;
 pub use control::*;
 mod cache_maintenance;
 mod clts;
@@ -1600,6 +1601,11 @@ pub struct X86_64Lowerer {
     native_exits: std::collections::HashMap<BlockId, u64>,
     /// Emit one count update after each validated guest instruction block.
     x86_instruction_retirement: bool,
+    next_layout_block: Option<BlockId>,
+    block_retirement_count: i32,
+    fallthrough_retirement_count: i32,
+    // (conditional jump displacement, source, target, completed instructions)
+    retirement_edge_stubs: Vec<(usize, BlockId, BlockId, i32)>,
     /// Lowering a 32-bit compatibility / protected mode region (`CS.L=0, CS.D=1`).
     x86_mode32: bool,
     /// Lowering a 16-bit real / protected mode region (`CS.L=0, !CR0.PE || !CS.D`).
@@ -1834,43 +1840,21 @@ impl SmirLowerer for X86_64Lowerer {
 
         let entry_offset = self.code.position();
 
-        // First pass: allocate registers and compute frame size
-        // For now, use simple approach - just lower blocks in order
-
-        // Emit prologue: `push rbp; mov rbp, rsp`, then a FIXED-SIZE region
-        // (NOP-filled) reserved for the callee-saved saves + frame allocation.
-        // Those depend on register allocation, which isn't known until the body
-        // is lowered, so the region is backpatched after `fixup_jumps`. A fixed
-        // size keeps every body offset / jump target stable. The original code
-        // left this prologue as a never-finished stub, making it asymmetric with
-        // `emit_epilogue` (which tears down callee-saved + frame) — that
-        // corrupted the stack and made `ret` jump to garbage.
+        // A fixed-width displacement lets us install the final spill-frame size
+        // without moving branches or executing padding on every region entry.
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_push(PhysReg::Rbp);
             emitter.emit_mov_rr(PhysReg::Rbp, PhysReg::Rsp, OpWidth::W64);
+            emitter.emit_lea_disp(PhysReg::Rsp, PhysReg::Rsp, 0, DispSize::Disp32);
         }
-        const PROLOGUE_RESERVE: usize = 16;
-        let prologue_patch_at = self.code.position();
-        for _ in 0..PROLOGUE_RESERVE {
-            self.code.emit_u8(0x90); // NOP placeholder, backpatched below
-        }
+        let prologue_disp = self.code.position() - 4;
 
         // Lower entry block first, then remaining blocks, collecting cold
         // fast-TLB slow paths out-of-line to keep hot blocks compact in L1i.
         self.deferred_mem_slow_paths.clear();
         self.in_lower_function = true;
-        let body_res: Result<(), LowerError> = (|| {
-            if let Some(entry_block) = func.get_block(func.entry) {
-                self.lower_block(entry_block)?;
-            }
-            for block in &func.blocks {
-                if block.id != func.entry {
-                    self.lower_block(block)?;
-                }
-            }
-            Ok(())
-        })();
+        let body_res = self.lower_blocks_in_layout(func);
         self.in_lower_function = false;
         body_res?;
 
@@ -1880,11 +1864,7 @@ impl SmirLowerer for X86_64Lowerer {
         // Fix up all jumps
         self.fixup_jumps()?;
 
-        // Backpatch the reserved prologue region now that the frame size is
-        // final: emit just the frame allocation, mirroring `emit_epilogue`'s
-        // teardown. Callee-saved guest regs are intentionally NOT pushed (the
-        // block owns all GPRs; the enter_native shim preserves host state), so
-        // guest writes to RBX/R12-R15 survive the call.
+        // LEA preserves guest flags across both frame allocation and teardown.
         {
             let frame = self.regalloc.frame_size();
             let frame_limit = (i32::MAX as usize) - 4096;
@@ -1894,34 +1874,8 @@ impl SmirLowerer for X86_64Lowerer {
                     limit: frame_limit,
                 });
             }
-            let mut tmp = CodeBuffer::new();
-            {
-                let mut e = X86Emitter::new(&mut tmp);
-                if frame > 0 {
-                    // Flag-preserving frame allocation: LEA, not SUB. The entry
-                    // shim sets the guest's RFLAGS (incl. CF) before the block;
-                    // a `sub rsp,frame` here would clobber CF before the body's
-                    // ADC/SBB read it as a carry-in.
-                    e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -(frame as i32));
-                }
-            }
-            let bytes = tmp.data().to_vec();
-            assert!(
-                bytes.len() <= PROLOGUE_RESERVE,
-                "prologue setup ({} bytes) exceeds reserved region ({})",
-                bytes.len(),
-                PROLOGUE_RESERVE
-            );
-            for (i, &b) in bytes.iter().enumerate() {
-                self.code.data[prologue_patch_at + i] = b;
-            }
-            // Any remaining reserved bytes stay 0x90 (NOP) and execute harmlessly.
-        }
-
-        // Backpatch each epilogue's `lea rsp, [rsp + frame]` disp32 with the now-
-        // final frame size, mirroring the prologue's `lea rsp, [rsp - frame]`.
-        {
-            let frame = self.regalloc.frame_size() as i32;
+            let frame = frame as i32;
+            self.code.patch_i32(prologue_disp, -frame);
             let disp = frame.to_le_bytes();
             for &patch_at in &self.epilogue_stack_patches {
                 self.code.data[patch_at..patch_at + 4].copy_from_slice(&disp);

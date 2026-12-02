@@ -69,6 +69,82 @@ fn cached_native_region_cannot_execute_after_its_source_becomes_nx() {
     assert_eq!(cpu.regs.rax, 0);
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn warm_instruction_window_observes_writes_privilege_and_translation_changes() {
+    let (mut cpu, memory) = cached_cpu();
+    assert_eq!(cpu.fetch().unwrap().0[1], 2);
+    memory.write_obj(3u8, GuestAddress(ENTRY + 1)).unwrap();
+    assert_eq!(cpu.fetch().unwrap().0[1], 3);
+    // Supervisor-only source is inaccessible at CPL3 even without a flush.
+    cpu.sregs.cs.selector |= 3;
+    assert!(matches!(
+        cpu.fetch(),
+        Err(Error::PageFault { vaddr: ENTRY, .. })
+    ));
+    cpu.sregs.cs.selector &= !3;
+    assert_eq!(cpu.fetch().unwrap().0[1], 3);
+    memory
+        .write_obj(0x9003u64.to_le(), GuestAddress(LEAF))
+        .unwrap();
+    memory.write_obj(0x90u8, GuestAddress(0x9000)).unwrap();
+    cpu.mmu.flush_tlb();
+    assert_eq!(cpu.fetch().unwrap().0[0], 0x90);
+    memory
+        .write_obj((0x9003u64 | (1 << 63)).to_le(), GuestAddress(LEAF))
+        .unwrap();
+    cpu.mmu.flush_tlb();
+    assert!(matches!(
+        cpu.fetch(),
+        Err(Error::PageFault { vaddr: ENTRY, .. })
+    ));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn hot_plain_ram_translation_matches_direct_execution() {
+    let (mut native, _) = cached_cpu();
+    let (mut direct, _) = cached_cpu();
+    let key = native.jit_cache_key(ENTRY);
+    let region = native.jit_compile_hot_translation(key, true).unwrap();
+    native.jit_run_region_with_budget(&region, 1);
+    for _ in 0..2 {
+        assert!(direct.step().unwrap().is_none());
+    }
+    direct.materialize_flags();
+    assert_eq!(native.regs.rip, ENTRY + 7);
+    assert_eq!(native.regs.rip, direct.regs.rip);
+    assert_eq!(native.regs.rax, direct.regs.rax);
+    assert_eq!(native.regs.rflags, direct.regs.rflags);
+    assert_eq!(native.insn_count, direct.insn_count);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn dormant_translation_rechecks_source_policy_bytes_and_execute_permission() {
+    let (mut cpu, memory) = cached_cpu();
+    let key = cpu.jit_cache_key(ENTRY);
+    let original = cpu.jit_compile_hot_translation(key, true).unwrap();
+    // A different PML4 pointing to the same lower-level tables.
+    memory
+        .write_obj(0x2007u64.to_le(), GuestAddress(0x30000))
+        .unwrap();
+    cpu.sregs.cr3 = 0x30000;
+    cpu.mmu.flush_tlb();
+    let key = cpu.jit_cache_key(ENTRY);
+    let reused = cpu.jit_match_translation(key, true).unwrap();
+    assert!(Arc::ptr_eq(&original, &reused));
+    assert!(cpu.jit_match_translation(key, false).is_none());
+    memory.write_obj(3u8, GuestAddress(ENTRY + 1)).unwrap();
+    assert!(cpu.jit_match_translation(key, true).is_none());
+    memory.write_obj(2u8, GuestAddress(ENTRY + 1)).unwrap();
+    memory
+        .write_obj((ENTRY | 3 | (1u64 << 63)).to_le(), GuestAddress(LEAF))
+        .unwrap();
+    cpu.mmu.flush_tlb();
+    assert!(cpu.jit_match_translation(key, true).is_none());
+}
+
 #[test]
 fn read_only_source_pages_remain_executable_by_cached_native_regions() {
     let (mut cpu, memory) = cached_cpu();

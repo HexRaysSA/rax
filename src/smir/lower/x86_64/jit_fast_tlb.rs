@@ -81,7 +81,7 @@ enum FastTlbAddr {
 /// letting the fast-TLB save/restore all 6 status flags in ~4 cycles instead of
 /// `PUSHFQ`/`POPFQ`'s ~25-cycle microcoded round-trip.
 #[inline]
-fn host_supports_lahf_lm() -> bool {
+pub(super) fn host_supports_lahf_lm() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         use std::sync::OnceLock;
