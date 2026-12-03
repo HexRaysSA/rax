@@ -24,6 +24,9 @@ mod context;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
 #[path = "jit.rs"]
 mod jit;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+#[path = "native.rs"]
+mod native;
 use crate::error::{Error, Result};
 use crate::isa::arm::decoder::DecodedInsn;
 use crate::isa::arm::execution::{ArmMemory, MemoryError};
@@ -400,6 +403,8 @@ pub struct Armv6Vcpu {
     checkpoint_publication: Option<context::PreparedPublication>,
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
     jit: jit::Jit,
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+    coordinated_jit: bool,
 }
 
 impl Armv6Vcpu {
@@ -411,6 +416,20 @@ impl Armv6Vcpu {
     fn clear_jit(&mut self) {
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
         self.jit.clear();
+    }
+
+    pub(crate) fn set_coordinated_jit(&mut self, _enabled: bool) {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+        {
+            self.coordinated_jit = _enabled;
+        }
+    }
+
+    pub(super) fn coordinated_jit(&self) -> bool {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+        return self.coordinated_jit;
+        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux")))]
+        false
     }
 
     pub(crate) fn join_event_group(
@@ -475,6 +494,8 @@ impl Armv6Vcpu {
             checkpoint_publication: None,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
             jit: jit::Jit::new(),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+            coordinated_jit: false,
         }
     }
 
@@ -632,7 +653,15 @@ impl Armv6Vcpu {
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
         if self.jit.enabled {
             match self.jit.decode(&mut self.decoder, pc, is_thumb, raw, slice) {
-                Some(insn) => return self.execute_decoded(pc, &insn, irq_pending, interrupt_unmasked),
+                Some(insn) => {
+                    let before = self.insn_count;
+                    let outcome = self.execute_decoded(pc, &insn, irq_pending, interrupt_unmasked);
+                    self.jit.helper_retired = self
+                        .jit
+                        .helper_retired
+                        .wrapping_add(self.insn_count.wrapping_sub(before));
+                    return outcome;
+                }
                 None => {
                     self.take_exception(ExceptionType::UndefinedInstruction);
                     return StepOutcome::Progress;
@@ -913,6 +942,11 @@ enum StepOutcome {
 }
 
 impl VCpu for Armv6Vcpu {
+    #[cfg(all(test, feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+    fn bounded_native_test_count(&self) -> u64 {
+        self.jit.native_retired
+    }
+
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
         Some(crate::vm::snapshot::S3C64XX_CONTEXT)
     }
@@ -923,6 +957,45 @@ impl VCpu for Armv6Vcpu {
 
     fn supports_stepping(&self) -> bool {
         true
+    }
+
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+    fn run_retirement_budget(&mut self, budget: u64) -> Result<crate::vm::vcpu::RetirementRun> {
+        use crate::vm::vcpu::{RetirementRun, RetirementStop, budget as generic};
+
+        if budget <= 1 || !self.jit.enabled || !self.coordinated_jit {
+            return generic::run(self, budget, generic::ErrorRetirement::NoRetirement);
+        }
+
+        let mut retired = 0;
+        while retired < budget {
+            self.finish_publication()?;
+            if self.shutdown || self.bridge.inner.borrow().poweroff {
+                return Ok(RetirementRun {
+                    retired,
+                    stop: RetirementStop::Exit(VcpuExit::Shutdown),
+                });
+            }
+            let native = self.try_native(budget - retired);
+            if native != 0 {
+                crate::vm::timing::record_retirement(native);
+                retired += native;
+                continue;
+            }
+            let result = generic::run(self, 1, generic::ErrorRetirement::NoRetirement)?;
+            retired += result.retired;
+            if !matches!(result.stop, RetirementStop::BudgetExhausted) {
+                return Ok(RetirementRun {
+                    retired,
+                    stop: result.stop,
+                });
+            }
+        }
+        self.heartbeat();
+        Ok(RetirementRun {
+            retired,
+            stop: RetirementStop::BudgetExhausted,
+        })
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {

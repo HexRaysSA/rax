@@ -325,7 +325,7 @@ impl Aarch32Lifter {
         Ok(true)
     }
 
-    fn branch_condition(cond: ArmCondition, pc: GuestAddr) -> Result<Condition, LiftError> {
+    pub(crate) fn branch_condition(cond: ArmCondition, pc: GuestAddr) -> Result<Condition, LiftError> {
         let cond = match cond {
             ArmCondition::EQ => Condition::Eq,
             ArmCondition::NE => Condition::Ne,

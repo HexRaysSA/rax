@@ -265,6 +265,7 @@ impl Armv6Vcpu {
         let context = self.admit_context_record(state, raw)?;
         let exclusive = context.physical_reservation()?;
         let mut candidate = Self::new(self.id, self.bridge.mem.clone());
+        candidate.set_coordinated_jit(self.coordinated_jit());
         if let Some(uart) = self.uart.get() {
             candidate.attach_s3c_uart(uart.clone());
         }

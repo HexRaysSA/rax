@@ -947,6 +947,25 @@ impl ExecMem {
         unsafe { entry(regs as *mut Aarch64GuestRegs) };
     }
 
+    /// Run a bounded slice emitted by the AArch32-to-x86-64 lowerer.
+    ///
+    /// # Safety
+    /// The entry must use the private slice ABI and its callbacks must remain
+    /// valid for this synchronous invocation.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+    pub(crate) unsafe fn run_aarch32_slice(
+        &self,
+        offset: usize,
+        state: &mut super::cross::aarch32_guest_to_x86_64_host::slice::Aarch32NativeSlice,
+    ) {
+        type Entry = unsafe extern "sysv64" fn(
+            *mut super::cross::aarch32_guest_to_x86_64_host::slice::Aarch32NativeSlice,
+        );
+        // SAFETY: The caller guarantees that the code and state use this ABI.
+        let entry: Entry = unsafe { core::mem::transmute(self.ptr.add(offset)) };
+        unsafe { entry(state) };
+    }
+
     /// Execute code lowered for the extended AArch64 native slice ABI.
     ///
     /// # Safety

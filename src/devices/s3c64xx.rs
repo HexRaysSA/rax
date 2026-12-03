@@ -330,6 +330,16 @@ impl S3cPwmTimer {
         }
     }
 
+    /// Maximum number of input cycles before any timer can set a new IRQ
+    /// status bit. The expiry tick itself must use normal IRQ arbitration.
+    pub(crate) fn cycles_before_expiry(&self) -> u64 {
+        (0..5)
+            .filter(|&timer| self.tcon & (1 << Self::start_bit(timer)) != 0)
+            .map(|timer| self.tcnt[timer] >> 16)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
     /// Any enabled timer interrupt pending? (One VIC line per timer; the
     /// caller maps them.)
     pub fn irq_pending(&self, timer: usize) -> bool {

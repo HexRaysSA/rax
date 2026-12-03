@@ -29,6 +29,7 @@ mod alu;
 mod control;
 mod memory;
 mod shifts;
+pub(crate) mod slice;
 #[cfg(test)]
 mod tests;
 
@@ -62,6 +63,7 @@ pub struct Aarch32X86_64Lowerer {
     pub(super) native_exit_edges: HashMap<(BlockId, BlockId), u64>,
     pub(super) mem_helpers: bool,
     pub(super) require_word_aligned_pairs: bool,
+    slice_instructions: HashMap<BlockId, slice::Instruction>,
 }
 
 impl Default for Aarch32X86_64Lowerer {
@@ -83,6 +85,7 @@ impl Aarch32X86_64Lowerer {
             native_exit_edges: HashMap::new(),
             mem_helpers: false,
             require_word_aligned_pairs: false,
+            slice_instructions: HashMap::new(),
         }
     }
 
@@ -700,8 +703,17 @@ impl Aarch32X86_64Lowerer {
                 op: "AArch32-to-x86 phi nodes".into(),
             });
         }
+        let instruction = self.slice_instructions.get(&block.id).copied();
+        let skip = if let Some(instruction) = instruction {
+            self.begin_slice_instruction(block.guest_pc, instruction)?
+        } else {
+            None
+        };
         for op in &block.ops {
             self.lower_op(op)?;
+        }
+        if let Some(instruction) = instruction {
+            self.finish_slice_instruction(instruction, skip)?;
         }
         self.lower_terminator(block)
     }
