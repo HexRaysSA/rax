@@ -554,6 +554,34 @@ fn a32_memory_literal_writeback_wrap_and_fault_precision() {
 }
 
 #[test]
+fn a32_load_writeback_index_alias_matches_direct_at_all_optimization_levels() {
+    let cases = [
+        (0xe7b2_0100, 3, 0, 0x4c),  // ldr r0, [r2, r0, lsl #2]!
+        (0xe1a2_00d1, 0, 12, 0x50), // ldrd r0, r1, [r2, r1]!, fault on second word
+    ];
+    for (word, first, second, fault_addr) in cases {
+        let mut initial = initial_state();
+        initial.r[0] = first;
+        initial.r[1] = second;
+        initial.r[2] = 0x40;
+        for faulting in [false, true] {
+            let mut memory = TestMemory::patterned();
+            memory.fault_enabled = u64::from(faulting);
+            memory.fault_addr = fault_addr;
+            let (expected, _, fault) = reference_memory(&[word], initial, memory.clone());
+            assert_eq!(fault, faulting.then_some(0));
+            assert_eq!(expected.r[2], if faulting { 0x40 } else { 0x4c });
+            for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                let (actual, _, exit_pc) =
+                    run_memory_native_at(&[word], initial, memory.clone(), level);
+                assert_eq!(actual, expected, "{word:#010x}, {level:?}, {fault:?}");
+                assert_eq!(exit_pc, if faulting { 0x8000 } else { 0 });
+            }
+        }
+    }
+}
+
+#[test]
 fn a32_ldm_stm_push_pop_and_ldrd_strd_match_interpreter() {
     let prog = [
         0xe8a8_0015, // stmia r8!,{r0,r2,r4}
