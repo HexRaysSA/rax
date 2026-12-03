@@ -159,8 +159,11 @@ impl EmulatorVm {
     }
 
     pub(crate) fn enable_coordinated_armv6_jit(&self) {
-        if cfg!(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))
-            && self.arch == ArchKind::Armv7a
+        if cfg!(all(
+            feature = "smir-jit",
+            target_arch = "x86_64",
+            target_os = "linux"
+        )) && self.arch == ArchKind::Armv7a
             && self.machine == MachineFamily::Generic
             && std::env::var_os("RAX_NO_JIT").is_none()
         {

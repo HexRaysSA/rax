@@ -27,6 +27,7 @@ mod jit;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
 #[path = "native.rs"]
 mod native;
+use crate::backend::emulator::aarch32::{apply_public_registers, apply_public_state, public_state};
 use crate::error::{Error, Result};
 use crate::isa::arm::decoder::DecodedInsn;
 use crate::isa::arm::execution::{ArmMemory, MemoryError};
@@ -35,9 +36,6 @@ use crate::isa::arm::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 use crate::isa::arm::vfp::Fpscr;
 use crate::isa::arm::{
     Armv7Cpu, Decoder, ExceptionType, ExecResult, ExecutionState, Executor, Mnemonic, ProcessorMode,
-};
-use crate::backend::emulator::aarch32::{
-    apply_public_registers, apply_public_state, public_state,
 };
 #[cfg(test)]
 use crate::vm::vcpu::Aarch32CpuState;
@@ -942,7 +940,12 @@ enum StepOutcome {
 }
 
 impl VCpu for Armv6Vcpu {
-    #[cfg(all(test, feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(all(
+        test,
+        feature = "smir-jit",
+        target_arch = "x86_64",
+        target_os = "linux"
+    ))]
     fn bounded_native_test_count(&self) -> u64 {
         self.jit.native_retired
     }
