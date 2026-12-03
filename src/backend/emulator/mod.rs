@@ -114,6 +114,7 @@ pub struct EmulatorVm {
     checkpoint_targets: bool,
     arm_cluster: OnceLock<Arc<aarch64::cluster::ArmCluster>>,
     aarch32_events: OnceLock<Arc<EventGroup>>,
+    coordinated_armv6_jit: OnceLock<()>,
     riscv_platform: OnceLock<Arc<riscv::platform::Platform>>,
     created_cpus: std::sync::Mutex<Vec<u32>>,
     irq_pending: std::sync::Mutex<Vec<u32>>,
@@ -137,6 +138,7 @@ impl EmulatorVm {
             checkpoint_targets: false,
             arm_cluster: OnceLock::new(),
             aarch32_events: OnceLock::new(),
+            coordinated_armv6_jit: OnceLock::new(),
             riscv_platform: OnceLock::new(),
             created_cpus: std::sync::Mutex::new(Vec::new()),
             irq_pending: std::sync::Mutex::new(Vec::new()),
@@ -154,6 +156,20 @@ impl EmulatorVm {
     /// Other boards retain their own power/reset and interrupt topology.
     pub(crate) fn boots_all_riscv_harts(&self) -> bool {
         self.arch == ArchKind::Riscv64 && self.machine == MachineFamily::Generic
+    }
+
+    pub(crate) fn enable_coordinated_armv6_jit(&self) {
+        if cfg!(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))
+            && self.arch == ArchKind::Armv7a
+            && self.machine == MachineFamily::Generic
+            && std::env::var_os("RAX_NO_JIT").is_none()
+        {
+            let _ = self.coordinated_armv6_jit.set(());
+        }
+    }
+
+    pub(crate) fn supports_coordinated_armv6_jit(&self) -> bool {
+        self.coordinated_armv6_jit.get().is_some()
     }
 
     pub(crate) fn riscv_platform(&self) -> Option<Arc<riscv::platform::Platform>> {
@@ -336,6 +352,7 @@ impl Vm for EmulatorVm {
                     let mut cpu = Armv6Vcpu::new(id, mem);
                     cpu.configure_fp_profile(self.aarch32_isa);
                     cpu.join_event_group(events);
+                    cpu.set_coordinated_jit(self.supports_coordinated_armv6_jit());
                     Ok(Box::new(cpu))
                 }
             }

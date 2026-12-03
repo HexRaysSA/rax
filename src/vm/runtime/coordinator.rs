@@ -294,9 +294,23 @@ impl Vmm {
         }
         let batch_x86 =
             self.checkpoint_config.arch == ArchKind::X86_64 && !retired_pc && !x86_single_step;
+        // S3C64xx timers and IRQs are sampled by the vCPU itself. A single
+        // wall-clock vCPU owns RAM and device execution for the turn; debugger
+        // and checkpoint modes retain instruction-granular coordinator polling.
+        let batch_armv6 = self.checkpoint_config.arch == ArchKind::Armv7a
+            && self.vcpus.len() == 1
+            && self.timing_context.mode() == ClockMode::Wall
+            && self.snapshot_config.is_none()
+            && !x86_single_step
+            && !has_gdb
+            && self
+                .vm
+                .as_any()
+                .downcast_ref::<crate::backend::emulator::EmulatorVm>()
+                .is_some_and(crate::backend::emulator::EmulatorVm::supports_coordinated_armv6_jit);
         let mut remaining = DEFAULT_RETIREMENT_QUANTUM;
         while remaining > 0 {
-            let budget = if batch_riscv || batch_x86 {
+            let budget = if batch_riscv || batch_x86 || batch_armv6 {
                 let before_wrap = (u64::MAX - self.coordinator.retired).saturating_add(1);
                 let before_snapshot =
                     snapshot_at.map_or(u64::MAX, |next| next - self.coordinator.retired);

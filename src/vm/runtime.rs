@@ -461,6 +461,16 @@ impl Vmm {
 
         // Create VM
         let vm = backend.create_vm()?;
+        if config.vcpus == 1
+            && clock_mode == crate::vm::timing::ClockMode::Wall
+            && config.trace.is_none()
+            && !config.profile
+            && let Some(emulator) = vm.as_any().downcast_ref::<backend::emulator::EmulatorVm>()
+        {
+            // Only VMM-managed turns own all CPU and device activity on this
+            // board. Standalone embedders retain instruction-granular entry.
+            emulator.enable_coordinated_armv6_jit();
+        }
 
         // Allocate guest memory
         let guest_mem = GuestMemoryWrapper::new(config.memory.bytes())?;

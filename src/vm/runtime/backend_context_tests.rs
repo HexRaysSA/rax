@@ -96,6 +96,28 @@ struct Fixture {
     kernel: PathBuf,
     checkpoint: PathBuf,
 }
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn armv6_wall_clock_turn_retires_a_native_loop() {
+    let fixture = Fixture::new();
+    let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();
+    vm.guest_mem
+        .memory()
+        .write_slice(&0xeaff_fffeu32.to_le_bytes(), GuestAddress(CODE))
+        .unwrap();
+    let CpuState::Aarch32(mut state) = vm.vcpus[0].get_state().unwrap() else {
+        panic!("expected the SMDK6410 vCPU");
+    };
+    state.regs.pc = CODE as u32;
+    vm.vcpus[0].set_state(&CpuState::Aarch32(state)).unwrap();
+    vm.execute_turn().unwrap();
+    assert_eq!(vm.vcpus[0].instruction_count(), 1000);
+    if std::env::var_os("RAX_NO_JIT").is_none() {
+        assert!(vm.vcpus[0].bounded_native_test_count() >= 900);
+    }
+}
+
 impl Fixture {
     fn new() -> Self {
         let prefix = std::env::temp_dir().join(format!(

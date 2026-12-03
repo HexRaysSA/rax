@@ -136,6 +136,8 @@ cargo build --release --features trace,debug,profiling
 
 A compiled feature is not proof that the host facility initialized or that the desired path executed. KVM still requires a compatible Linux x86-64 host and usable `/dev/kvm`; HVF requires macOS, a valid host/guest pair, and entitlement signing; native regions must pass operation, register, flag, memory, helper, control-flow, and host-feature gates.
 
+The SMDK6410 ARMv6 machine (`--arch armv7a`) uses bounded ARM and Thumb native code on Linux x86-64 with `smir-jit`. Instructions that need device or architectural state use the board's decoded-instruction helpers. Set `RAX_NO_JIT=1` to run the interpreter for comparison.
+
 ## Testing without false confidence
 
 ```sh
