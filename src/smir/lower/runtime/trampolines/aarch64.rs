@@ -674,6 +674,17 @@ pub fn is_aarch32_aarch64_native_clobber_safe_excluding_with_mem(
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
     allow_mem: bool,
 ) -> bool {
+    aarch32_native_function_shape_valid(func, excluded, |ops| {
+        ops.iter()
+            .all(|op| aarch32_aarch64_native_op_shape_valid(&op.kind, allow_mem))
+    })
+}
+
+pub(super) fn aarch32_native_function_shape_valid(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    ordinary_ops_valid: impl Fn(&[crate::smir::ir::ops::SmirOp]) -> bool,
+) -> bool {
     use crate::smir::ir::ops::OpKind;
     use crate::smir::ir::types::{ArchReg, ArmReg, Condition, OpWidth, SrcOperand, VReg};
     use crate::smir::ir::{CallTarget, Terminator};
@@ -699,11 +710,6 @@ pub fn is_aarch32_aarch64_native_clobber_safe_excluding_with_mem(
             if !block.phis.is_empty() {
                 return false;
             }
-
-            let ordinary_ops_valid = |ops: &[crate::smir::ir::ops::SmirOp]| {
-                ops.iter()
-                    .all(|op| aarch32_aarch64_native_op_shape_valid(&op.kind, allow_mem))
-            };
 
             match &block.terminator {
                 Terminator::Return { values } => {

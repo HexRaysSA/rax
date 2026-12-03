@@ -361,6 +361,28 @@ mod tests {
     }
 
     #[test]
+    fn native_load_writeback_uses_the_original_index() {
+        let base = S3C_RAM_BASE + 0x100;
+        for (word, address, updated_base) in [
+            (0xe7b2_0100, base + 12, base + 12), // ldr r0, [r2, r0, lsl #2]!
+            (0xe692_0100, base, base + 12),      // ldr r0, [r2], r0, lsl #2
+            (0xe612_0000, base, base - 3),       // ldr r0, [r2], -r0
+        ] {
+            let mut cpu = test_cpu(&[word]);
+            cpu.cpu.regs[0] = 3;
+            cpu.cpu.regs[2] = base;
+            cpu.bridge
+                .mem
+                .write_obj(0x42u32.to_le(), GuestAddress(u64::from(address)))
+                .unwrap();
+            assert_eq!(cpu.try_native(1), 1, "{word:#010x}");
+            assert_eq!(cpu.cpu.regs[0], 0x42);
+            assert_eq!(cpu.cpu.regs[2], updated_base);
+            assert_eq!(cpu.cpu.regs[15], S3C_RAM_BASE + 4);
+        }
+    }
+
+    #[test]
     fn native_thumb_loop_resumes_at_the_next_halfword() {
         let mut cpu = test_cpu(&[0xd1fd_3801]); // subs r0, #1; bne start
         cpu.cpu.cpsr.t = true;
@@ -410,7 +432,9 @@ mod tests {
         ]);
         cpu.cpu.regs[0] = 0xe282_2002; // add r2, r2, #2
         cpu.cpu.regs[1] = S3C_RAM_BASE;
-        cpu.jit.native.insert((S3C_RAM_BASE + 4, false), NativeEntry::Cold(HOT_THRESHOLD));
+        cpu.jit
+            .native
+            .insert((S3C_RAM_BASE + 4, false), NativeEntry::Cold(HOT_THRESHOLD));
         cpu.cpu.regs[15] += 4;
         assert_eq!(cpu.try_native(1), 1);
         assert_eq!(cpu.cpu.regs[2], 1);

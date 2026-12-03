@@ -510,6 +510,50 @@ fn lifts_a32_double_transfers_with_pair_atomicity_and_writeback() {
 }
 
 #[test]
+fn double_load_writeback_preserves_either_index_destination() {
+    for (word, register) in [
+        (0xe1a2_00d0, 0), // ldrd r0, r1, [r2, r0]!
+        (0xe1a2_00d1, 1), // ldrd r0, r1, [r2, r1]!
+    ] {
+        let result = lift(word);
+        assert!(matches!(
+            result.ops.as_slice(),
+            [
+                SmirOp {
+                    kind: OpKind::Mov {
+                        dst: saved,
+                        src: SrcOperand::Reg(original),
+                        width: OpWidth::W32,
+                    },
+                    ..
+                },
+                SmirOp {
+                    kind: OpKind::LoadPair {
+                        addr: Address::BaseIndexScale { index, .. },
+                        ..
+                    },
+                    ..
+                },
+                SmirOp {
+                    kind: OpKind::Add {
+                        dst,
+                        src1: base,
+                        src2: SrcOperand::Reg(writeback_index),
+                        ..
+                    },
+                    ..
+                }
+            ] if matches!(saved, VReg::Virtual(_))
+                && *original == Aarch32Lifter::reg(register)
+                && index == original
+                && writeback_index == saved
+                && dst == base
+                && *dst == Aarch32Lifter::reg(2)
+        ));
+    }
+}
+
+#[test]
 fn a32_double_transfers_reject_odd_pc_and_writeback_alias_pairs() {
     for raw in [
         0xe1c2_10d8u32, // ldrd odd r1 pair

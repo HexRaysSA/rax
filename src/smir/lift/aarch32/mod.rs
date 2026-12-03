@@ -325,7 +325,10 @@ impl Aarch32Lifter {
         Ok(true)
     }
 
-    pub(crate) fn branch_condition(cond: ArmCondition, pc: GuestAddr) -> Result<Condition, LiftError> {
+    pub(crate) fn branch_condition(
+        cond: ArmCondition,
+        pc: GuestAddr,
+    ) -> Result<Condition, LiftError> {
         let cond = match cond {
             ArmCondition::EQ => Condition::Eq,
             ArmCondition::NE => Condition::Ne,
@@ -465,6 +468,35 @@ impl Aarch32Lifter {
         Ok(Some(kind))
     }
 
+    fn preserve_writeback_index(
+        writeback: &mut Option<OpKind>,
+        destinations: &[VReg],
+        pc: GuestAddr,
+        ctx: &mut LiftContext,
+        ops: &mut Vec<SmirOp>,
+    ) {
+        let Some(OpKind::Add { src2, .. } | OpKind::Sub { src2, .. }) = writeback else {
+            return;
+        };
+        let (SrcOperand::Reg(index) | SrcOperand::Shifted { reg: index, .. }) = src2 else {
+            return;
+        };
+        if destinations.contains(index) {
+            // Writeback commits after the load succeeds, using its original index.
+            let saved = ctx.alloc_vreg();
+            Self::push(
+                ops,
+                pc,
+                OpKind::Mov {
+                    dst: saved,
+                    src: SrcOperand::Reg(*index),
+                    width: OpWidth::W32,
+                },
+            );
+            *index = saved;
+        }
+    }
+
     fn memory_address(
         insn: &DecodedInsn,
         mem: &MemOperand,
@@ -517,6 +549,7 @@ impl Aarch32Lifter {
         &self,
         insn: &DecodedInsn,
         pc: GuestAddr,
+        ctx: &mut LiftContext,
         ops: &mut Vec<SmirOp>,
     ) -> Result<(), LiftError> {
         let Some((is_load, width, sign)) = Self::memory_kind(insn.mnemonic) else {
@@ -529,7 +562,7 @@ impl Aarch32Lifter {
                 "invalid A32 scalar memory operands".to_string(),
             ));
         };
-        let writeback = Self::memory_writeback(insn, mem)?;
+        let mut writeback = Self::memory_writeback(insn, mem)?;
         if is_load && writeback.is_some() && rt.num == mem.base.num {
             return Err(LiftError::Unsupported {
                 addr: pc,
@@ -538,8 +571,10 @@ impl Aarch32Lifter {
         }
         let addr = Self::memory_address(insn, mem, pc)?;
         let kind = if is_load {
+            let dst = Self::reg(rt.num);
+            Self::preserve_writeback_index(&mut writeback, &[dst], pc, ctx, ops);
             OpKind::Load {
-                dst: Self::reg(rt.num),
+                dst,
                 addr,
                 width,
                 sign,
@@ -564,6 +599,7 @@ impl Aarch32Lifter {
         &self,
         insn: &DecodedInsn,
         pc: GuestAddr,
+        ctx: &mut LiftContext,
         ops: &mut Vec<SmirOp>,
     ) -> Result<(), LiftError> {
         let [Operand::Reg(rt), Operand::Mem(mem)] = insn.operands.as_slice() else {
@@ -579,7 +615,7 @@ impl Aarch32Lifter {
         }
         let is_load = insn.mnemonic == Mnemonic::LDP;
         let rt2 = rt.num + 1;
-        let writeback = Self::memory_writeback(insn, mem)?;
+        let mut writeback = Self::memory_writeback(insn, mem)?;
         if writeback.is_some() && (mem.base.num == rt.num || mem.base.num == rt2) {
             return Err(LiftError::Unsupported {
                 addr: pc,
@@ -587,20 +623,25 @@ impl Aarch32Lifter {
             });
         }
         let addr = Self::memory_address(insn, mem, pc)?;
+        let first = Self::reg(rt.num);
+        let second = Self::reg(rt2);
+        if is_load {
+            Self::preserve_writeback_index(&mut writeback, &[first, second], pc, ctx, ops);
+        }
         Self::push(
             ops,
             pc,
             if is_load {
                 OpKind::LoadPair {
-                    dst1: Self::reg(rt.num),
-                    dst2: Self::reg(rt2),
+                    dst1: first,
+                    dst2: second,
                     addr,
                     width: MemWidth::B4,
                 }
             } else {
                 OpKind::StorePair {
-                    src1: Self::reg(rt.num),
-                    src2: Self::reg(rt2),
+                    src1: first,
+                    src2: second,
                     addr,
                     width: MemWidth::B4,
                 }
@@ -800,7 +841,7 @@ impl Aarch32Lifter {
             | Mnemonic::STR
             | Mnemonic::STRB
             | Mnemonic::STRH => {
-                self.lift_memory(insn, pc, &mut ops)?;
+                self.lift_memory(insn, pc, ctx, &mut ops)?;
                 ControlFlow::Fallthrough
             }
             // The direct executor raises the pseudocode's MemA alignment
@@ -808,7 +849,7 @@ impl Aarch32Lifter {
             // AArch32 alignment check (only X86CheckAlignment), so this lift
             // does not: a recorded asymmetry between the planes.
             Mnemonic::LDP | Mnemonic::STP => {
-                self.lift_double_memory(insn, pc, &mut ops)?;
+                self.lift_double_memory(insn, pc, ctx, &mut ops)?;
                 ControlFlow::Fallthrough
             }
             Mnemonic::LDM
