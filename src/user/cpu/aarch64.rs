@@ -334,9 +334,30 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     }
 
     /// Runs at most `budget` instructions, stopping at the first operating
-    /// system event.
+    /// system event. Uses the unified multi-block CFG JIT when eligible.
     pub fn run(&mut self, budget: u64) -> A64Exit {
-        self.run_observed(budget, |_, _| Ok(()))
+        self.run_retired(budget).0
+    }
+
+    /// Runs at most `budget` instructions and returns `(exit, retired_insns)`.
+    pub(crate) fn run_retired(&mut self, budget: u64) -> (A64Exit, u64) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let native = budget > 1
+            && AArch64Cpu::jit_burst_globally_enabled()
+            && !crate::user::trace::is_enabled()
+            && !crate::observability::memtrace::is_active();
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        let native = false;
+        let start_insns = self.cpu.instruction_count();
+        let exit = self.run_with_policy(budget, native, |_, _, _| Ok(()));
+        let retired = self.cpu.instruction_count().wrapping_sub(start_insns);
+        (exit, retired)
     }
 
     pub(crate) fn run_linux(&mut self, budget: u64, native: bool) -> A64Exit {
@@ -345,6 +366,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         let native = native
+            && budget > 1
             && AArch64Cpu::jit_burst_globally_enabled()
             && !crate::user::trace::is_enabled()
             && !crate::observability::memtrace::is_active();
@@ -392,10 +414,10 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             ) {
                 self.discard_native_code();
             } else {
-                // Flush inline fast-TLB entries across syscall / thread-yield
-                // boundaries so data mmap/munmap/mprotect/COW updates are
-                // always observed immediately.
-                self.cpu.flush_jit_fast_tlb();
+                // Flush inline fast-TLB entries and bump `mmu_gen` across
+                // syscall / thread-yield boundaries so data mmap/munmap/mprotect/
+                // COW updates and out-of-band code writes are observed immediately.
+                self.cpu.invalidate_jit_fast_tlb();
             }
         }
         // The system counter advances with host time: CNTFRQ_EL0 ticks per
@@ -459,7 +481,12 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                     Some((retired, fb_exit)) => {
                         ordinal += retired;
                         if let Some(res) = fb_exit {
-                            pc = self.cpu.get_pc();
+                            pc = match &res {
+                                Ok(CpuExit::Svc(_) | CpuExit::Breakpoint(_)) => {
+                                    self.cpu.get_pc().wrapping_sub(4)
+                                }
+                                _ => self.cpu.get_pc(),
+                            };
                             Some(res)
                         } else {
                             let after_pc = self.cpu.get_pc();

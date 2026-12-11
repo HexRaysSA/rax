@@ -368,8 +368,13 @@ impl AArch64Cpu {
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     pub(crate) fn jit_note_write(&mut self, va: u64) {
-        if !self.jit.code_pages.is_empty() && self.jit.code_pages.contains(&(va & !0xFFF)) {
-            self.jit.smc_dirty = true;
+        if !self.jit.code_pages.is_empty() {
+            let eff_page = self.effective_data_address(va, self.current_el) & !0xFFF;
+            if self.jit.code_pages.contains(&(va & !0xFFF))
+                || self.jit.code_pages.contains(&eff_page)
+            {
+                self.jit.smc_dirty = true;
+            }
         }
     }
 

@@ -156,6 +156,12 @@ impl AArch64Cpu {
         if !self.jit_fast_tlb_allowed() {
             return;
         }
+        // Reject tagged addresses whose top byte is ignored by TBI: the inline
+        // fast-TLB matches raw VAs directly without stripping bits [63:56] or
+        // recording `tbi_tag` for fault reporting.
+        if self.effective_data_address(va, self.current_el) != va {
+            return;
+        }
         let va_page = va & !0xFFF;
         if write && self.jit.code_pages.contains(&va_page) {
             return;
@@ -167,6 +173,9 @@ impl AArch64Cpu {
             return;
         };
         if pa_page & 0xFFF != 0 {
+            return;
+        }
+        if write && self.jit.code_pages.contains(&pa_page) {
             return;
         }
         let Some(host_ptr) = self.memory.jit_ram_page_host_ptr(pa_page, write) else {
@@ -217,5 +226,26 @@ mod tests {
         // Invalidate-all clears read entries too.
         cpu.invalidate_jit_fast_tlb();
         assert!(cpu.jit.fast_tlb.lookup_read(0x2000).is_none());
+    }
+
+    #[test]
+    fn fast_tlb_rejects_tbi0_tagged_addresses() {
+        let mut cpu = AArch64Cpu::new(
+            AArch64Config::default(),
+            Box::new(FlatMemory::new(0, 0x10000)),
+        );
+        cpu.enter_el0();
+        cpu.set_el0_top_byte_ignore(true, false);
+        cpu.set_jit_mem(true);
+
+        let tagged = 0xAB00_0000_0000_2008u64;
+        cpu.populate_jit_fast_tlb(tagged, false);
+        cpu.populate_jit_fast_tlb(tagged, true);
+        assert!(cpu.jit.fast_tlb.lookup_read(tagged).is_none());
+        assert!(cpu.jit.fast_tlb.lookup_write(tagged).is_none());
+
+        // Untagged EL0 VA still populates cleanly.
+        cpu.populate_jit_fast_tlb(0x2008, false);
+        assert!(cpu.jit.fast_tlb.lookup_read(0x2000).is_some());
     }
 }

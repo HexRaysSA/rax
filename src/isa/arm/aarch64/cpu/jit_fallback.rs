@@ -20,8 +20,13 @@ impl AArch64Cpu {
         let Some(last) = addr.checked_add((size - 1) as u64) else {
             return false;
         };
-        let mut page = addr & !0xfff;
-        let last_page = last & !0xfff;
+        let eff_start = self.effective_data_address(addr, self.current_el);
+        let eff_last = self.effective_data_address(last, self.current_el);
+        if eff_last.wrapping_sub(eff_start) != (size - 1) as u64 {
+            return false;
+        }
+        let mut page = eff_start & !0xfff;
+        let last_page = eff_last & !0xfff;
         loop {
             if is_write && self.jit.code_pages.contains(&page) {
                 return false;
@@ -29,9 +34,13 @@ impl AArch64Cpu {
             let Ok(pa) = self.translate_address(page, is_write, false) else {
                 return false;
             };
+            let pa_page = pa & !0xfff;
+            if is_write && self.jit.code_pages.contains(&pa_page) {
+                return false;
+            }
             if self
                 .memory
-                .jit_ram_page_host_ptr(pa & !0xfff, is_write)
+                .jit_ram_page_host_ptr(pa_page, is_write)
                 .is_none()
             {
                 return false;
@@ -103,10 +112,18 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
     cpu.pc = guest_pc;
 
     // Suspend multi_block_active during direct interpreter step (preventing any
-    // recursive JIT invocation) and execute strictly one instruction.
+    // recursive JIT invocation) and execute strictly one instruction. Advance
+    // `insn_count` and `cycle_count` by the pre-fallback retired prefix so
+    // instructions such as `MRS PMCCNTR_EL0` observe the exact architectural
+    // count, then restore the hop baseline so `jit_run_fast_chain` accounts for
+    // the full hop's `gr.retired_count` exactly once.
     if cpu.jit.verify_mem_undo.is_some() {
         cpu.jit.verify_fallback_dirty = true;
     }
+    let saved_insn_count = cpu.insn_count;
+    let saved_cycle_count = cpu.cycle_count;
+    cpu.insn_count = saved_insn_count.wrapping_add(gr.retired_count);
+    cpu.cycle_count = saved_cycle_count.wrapping_add(gr.retired_count);
     let was_multi = cpu.jit.multi_block_active;
     let user_mode = cpu.jit.multi_block_user_mode;
     cpu.jit.multi_block_active = false;
@@ -116,6 +133,8 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
         cpu.execute_instruction(true)
     };
     cpu.jit.multi_block_active = was_multi;
+    cpu.insn_count = saved_insn_count;
+    cpu.cycle_count = saved_cycle_count;
 
     // Copy updated CPU registers back into the native register file.
     for i in 0..NUM_GPRS {
@@ -157,7 +176,10 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
         Ok(other_exit) => {
             // Non-Continue exit (e.g. SVC/BRK/WFI/HLT/Undefined) — already
             // executed by the interpreter; retain it for the burst caller.
-            gr.retired_count = gr.retired_count.saturating_add(1);
+            // `Undefined` does not retire an instruction in `execute_instruction`.
+            if !matches!(other_exit, CpuExit::Undefined(_)) {
+                gr.retired_count = gr.retired_count.saturating_add(1);
+            }
             cpu.jit.fallback_exit = Some(Ok(other_exit));
             0
         }

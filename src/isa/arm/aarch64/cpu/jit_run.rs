@@ -85,8 +85,11 @@ impl AArch64Cpu {
 
     /// Check whether `region`'s source pages still map to the same executable
     /// physical frames. Uses an O(1) `mmu_gen` fast path when no translation
-    /// invalidation occurred since the last check.
-    fn validate_multi_region_pages(&self, region: &MultiBlockRegion) -> bool {
+    /// invalidation occurred since the last check. When `verify_bytes` is true
+    /// (user-mode slice re-entry), also compares `region.source_bytes` against
+    /// live host RAM so out-of-band / shared-memory code writes without a local
+    /// `code_epoch` bump are detected immediately.
+    fn validate_multi_region_pages(&self, region: &MultiBlockRegion, verify_bytes: bool) -> bool {
         let cur_gen = self.jit.mmu_gen;
         if cur_gen != 0 && region.validated_mmu_gen.load(Ordering::Relaxed) == cur_gen {
             return true;
@@ -94,6 +97,30 @@ impl AArch64Cpu {
         for &(va, pa) in &region.source_pages {
             if self.translate_address(va, false, true).ok() != Some(pa) {
                 return false;
+            }
+        }
+        if verify_bytes && !region.source_bytes.is_empty() {
+            let mut offset = 0usize;
+            let total = region.source_bytes.len();
+            while offset < total {
+                let cur = region.entry_pc.wrapping_add(offset as u64);
+                let va_page = cur & !0xfff;
+                let page_off = (cur & 0xfff) as usize;
+                let chunk_len = (4096 - page_off).min(total - offset);
+                let Ok(pa_page) = self.translate_address(va_page, false, true) else {
+                    return false;
+                };
+                let Some(host_ptr) = self.memory.jit_ram_page_host_ptr(pa_page & !0xfff, false)
+                else {
+                    return false;
+                };
+                // SAFETY: `jit_ram_page_host_ptr` guarantees a valid 4 KiB host RAM
+                // page slice, and `page_off + chunk_len <= 4096`.
+                let live = unsafe { std::slice::from_raw_parts(host_ptr.add(page_off), chunk_len) };
+                if live != &region.source_bytes[offset..offset + chunk_len] {
+                    return false;
+                }
+                offset += chunk_len;
             }
         }
         if cur_gen != 0 {
@@ -104,9 +131,10 @@ impl AArch64Cpu {
 
     /// Look up a cached multi-block region for `(pc, current_mode)`.
     pub(crate) fn jit_lookup_multi(
-        &self,
+        &mut self,
         pc: u64,
         mode: JitModeTag,
+        verify_bytes: bool,
     ) -> Option<Arc<MultiBlockRegion>> {
         let region = self.jit.multi_cache.get(&(pc, mode))?.clone();
         if !region.fp_access.permitted(self.fp_access_controls())
@@ -115,7 +143,9 @@ impl AArch64Cpu {
         {
             return None;
         }
-        if !self.validate_multi_region_pages(&region) {
+        if !self.validate_multi_region_pages(&region, verify_bytes) {
+            self.jit.multi_cache.remove(&(pc, mode));
+            self.jit.translations.remove(&(pc, mode.policy_bits()));
             return None;
         }
         Some(region)
@@ -198,7 +228,7 @@ impl AArch64Cpu {
         let mode = self.jit_mode_tag();
         let pc = self.pc;
         let region = self
-            .jit_lookup_multi(pc, mode)
+            .jit_lookup_multi(pc, mode, false)
             .or_else(|| self.jit_promote_head(pc, mode));
         let Some(region) = region else {
             return 0;
@@ -263,6 +293,10 @@ impl AArch64Cpu {
 
         self.jit_publish_with_fp(&gr, region.uses_fp);
         self.insn_count = self.insn_count.wrapping_add(retired);
+        self.cycle_count = self.cycle_count.wrapping_add(retired);
+        if retired > 0 {
+            self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
+        }
         self.jit.guest_regs_pool = Some(gr);
 
         JitBurstResult {
@@ -370,6 +404,8 @@ impl AArch64Cpu {
             if gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT {
                 retired = retired.saturating_add(region.block_prefix_insns(gr.pc));
             }
+            self.insn_count = self.insn_count.wrapping_add(retired);
+            self.cycle_count = self.cycle_count.wrapping_add(retired);
             total_retired = total_retired.saturating_add(retired);
             remaining = remaining.saturating_sub(retired);
             hops += 1;
@@ -401,7 +437,7 @@ impl AArch64Cpu {
                 || (next.uses_memory && sp_align)
                 || !next.fp_access.permitted(fp_ctrls)
                 || !self.config.features.contains(next.fp_features)
-                || !self.validate_multi_region_pages(&next)
+                || !self.validate_multi_region_pages(&next, user_mode)
             {
                 break;
             }
@@ -411,7 +447,9 @@ impl AArch64Cpu {
         self.jit.multi_block_active = false;
         let fallback_exit = self.jit.fallback_exit.take();
         self.jit_publish_with_fp(&gr, fp_marshalled);
-        self.insn_count = self.insn_count.wrapping_add(total_retired);
+        if total_retired > 0 {
+            self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
+        }
         self.jit.guest_regs_pool = Some(gr);
 
         JitBurstResult {
@@ -478,10 +516,10 @@ impl AArch64Cpu {
             let burst_budget = budget.min(timer_cap);
             let pc = self.pc;
             let mode = self.jit_mode_tag();
-            let region = self.jit_lookup_multi(pc, mode).or_else(|| {
+            let region = self.jit_lookup_multi(pc, mode, false).or_else(|| {
                 if sampled_jump {
                     self.jit_sample_multi_target(pc);
-                    self.jit_lookup_multi(pc, mode)
+                    self.jit_lookup_multi(pc, mode, false)
                 } else {
                     None
                 }
@@ -552,10 +590,10 @@ impl AArch64Cpu {
         self.jit_drain_smc();
         let pc = self.pc;
         let mode = self.jit_mode_tag();
-        let region = self.jit_lookup_multi(pc, mode).or_else(|| {
+        let region = self.jit_lookup_multi(pc, mode, true).or_else(|| {
             if sampled_jump {
                 self.jit_sample_multi_target(pc);
-                self.jit_lookup_multi(pc, mode)
+                self.jit_lookup_multi(pc, mode, true)
             } else {
                 None
             }

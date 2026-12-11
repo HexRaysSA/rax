@@ -411,6 +411,75 @@ fn a64_user_native_slice_reports_memory_fault_after_committed_prefix() {
     assert_eq!(cpu.core().instruction_count(), 1000);
 }
 
+#[cfg(all(feature = "smir-jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn a64_user_run_promotes_natively_and_advances_cycle_count() {
+    use crate::isa::arm::common::cpu::ArmCpu;
+
+    const MRS_X3_PMCCNTR_EL0: u32 = 0xd53b_9d03;
+    let code = [
+        0x9100_0400, // ADD X0, X0, #1
+        0xf100_0442, // SUBS X2, X2, #1
+        0x54ff_ffc1, // B.NE -8 (CODE)
+        MRS_X3_PMCCNTR_EL0,
+        A64_SVC_0,
+    ];
+    let mut jit = a64(&code);
+    let mut interp = a64(&code);
+    interp.core_mut().set_jit_enabled(false);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.core_mut().bind_el0_cycle_counter(|cycles| cycles * 3 + 7);
+        cpu.core_mut().set_x(2, 200);
+    }
+
+    let (je, j_retired) = jit.run_retired(2000);
+    let (ie, i_retired) = interp.run_retired(2000);
+    assert_eq!(je, ie);
+    assert!(matches!(je, A64Exit::Svc { imm: 0, pc } if pc == CODE + 16));
+    assert_eq!(j_retired, i_retired);
+    assert_eq!(jit.core().get_x(0), 200);
+    assert_eq!(jit.core().get_x(3), interp.core().get_x(3));
+    assert_eq!(jit.core().cycle_count(), interp.core().cycle_count());
+    assert_eq!(jit.core().instruction_count(), interp.core().instruction_count());
+    assert!(jit.core().bounded_native_runs() > 0);
+}
+
+#[cfg(all(feature = "smir-jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn a64_user_tbi0_tagged_pointers_match_interpreter_under_jit() {
+    let code = [
+        0x9100_0400, // ADD X0, X0, #1
+        0xf900_0020, // STR X0, [X1]     (X1 is TBI0-tagged)
+        0xf940_0024, // LDR X4, [X1]
+        0xa900_10a0, // STP X0, X4, [X5] (X5 is TBI0-tagged)
+        0xa940_1ca6, // LDP X6, X7, [X5]
+        0x8b06_0108, // ADD X8, X8, X6
+        0x8b07_0108, // ADD X8, X8, X7
+        0xf100_0442, // SUBS X2, X2, #1
+        0x54ff_ff01, // B.NE -32 (CODE)
+        A64_SVC_0,
+    ];
+    let mut jit = a64(&code);
+    let mut interp = a64(&code);
+    interp.core_mut().set_jit_enabled(false);
+    let tagged_x1 = (0xABu64 << 56) | DATA;
+    let tagged_x5 = (0xCDu64 << 56) | (DATA + 0x20);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.core_mut().set_el0_top_byte_ignore(true, false);
+        cpu.core_mut().set_x(1, tagged_x1);
+        cpu.core_mut().set_x(5, tagged_x5);
+        cpu.core_mut().set_x(2, 150);
+    }
+
+    let je = jit.run(5000);
+    let ie = interp.run(5000);
+    assert_eq!(je, ie);
+    assert!(matches!(je, A64Exit::Svc { imm: 0, pc } if pc == CODE + 36));
+    assert_eq!(jit.core().get_x(8), interp.core().get_x(8));
+    assert_eq!(jit.core().get_x(8), 2 * (150 * 151 / 2));
+    assert!(jit.core().bounded_native_runs() > 0);
+}
+
 #[test]
 fn a64_clone_thread_copies_register_state() {
     let mut cpu = a64(&[A64_FMOV_D0_1, A64_SVC_0]);

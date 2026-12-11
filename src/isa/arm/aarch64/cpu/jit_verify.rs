@@ -64,6 +64,7 @@ impl AArch64Cpu {
     ) -> JitBurstResult {
         let pre = A64VerifySnapshot::capture(self);
         let pre_insn_count = self.insn_count;
+        let pre_cycle_count = self.cycle_count;
         let pre_mode = self.jit_mode_tag();
 
         // Enable store undo logging and run a single pass with fast TLB disabled.
@@ -90,6 +91,7 @@ impl AArch64Cpu {
                 }
                 pre.restore(self);
                 self.insn_count = pre_insn_count;
+                self.cycle_count = pre_cycle_count;
             }
             return native_res;
         }
@@ -105,6 +107,7 @@ impl AArch64Cpu {
         }
         pre.restore(self);
         self.insn_count = pre_insn_count;
+        self.cycle_count = pre_cycle_count;
         self.memory.clear_exclusive();
 
         // Step the direct interpreter strictly K instructions.
@@ -184,6 +187,7 @@ impl AArch64Cpu {
 
         // Interpreter state & RAM now identically match the native pass!
         self.insn_count = pre_insn_count.wrapping_add(k);
+        self.cycle_count = pre_cycle_count.wrapping_add(k);
         native_res
     }
 }
