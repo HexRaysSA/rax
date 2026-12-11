@@ -1083,6 +1083,299 @@ fn x86_clone_thread_copies_register_state() {
 }
 
 #[test]
+fn x86_user_run_budget_clamps_retirement_and_matches_interpreter() {
+    // Hot memory-accessing loop:
+    //   loop:
+    //     mov rdx, [rdi]       ; 48 8b 17
+    //     add rax, rdx         ; 48 01 d0
+    //     mov [rdi], rax       ; 48 89 07
+    //     sub rcx, 1           ; 48 83 e9 01
+    //     jnz loop             ; 75 f2
+    //     syscall              ; 0f 05
+    let code = [
+        0x48, 0x8B, 0x17, // mov rdx, [rdi]
+        0x48, 0x01, 0xD0, // add rax, rdx
+        0x48, 0x89, 0x07, // mov [rdi], rax
+        0x48, 0x83, 0xE9, 0x01, // sub rcx, 1
+        0x75, 0xF1, // jnz -15
+        0x0F, 0x05, // syscall
+    ];
+    let mut jit = x86(&code);
+    let mut interp = x86(&code);
+    interp.vcpu_mut().set_jit_enabled(false);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.space().write(DATA, &1u64.to_le_bytes()).unwrap();
+        let regs = cpu.vcpu_mut().user_regs_mut();
+        regs.rax = 1;
+        regs.rcx = 200;
+        regs.rdi = DATA;
+    }
+
+    // Run in bounded slices of 137 instructions until SYSCALL.
+    loop {
+        let (j_exit, j_ret) = jit.run_budget_retired(137);
+        assert!(j_ret <= 137, "JIT overshot budget: {j_ret}");
+        let (i_exit, i_ret) = interp.run_budget_retired(j_ret.max(1));
+        assert_eq!(i_ret, j_ret);
+        assert_eq!(jit.vcpu().user_regs().rax, interp.vcpu().user_regs().rax);
+        assert_eq!(jit.vcpu().user_regs().rcx, interp.vcpu().user_regs().rcx);
+        assert_eq!(jit.pc(), interp.pc());
+        match (j_exit, i_exit) {
+            (X86Exit::Yield, X86Exit::Yield) => continue,
+            (X86Exit::Syscall { insn_rip: jp, .. }, X86Exit::Syscall { insn_rip: ip, .. }) => {
+                assert_eq!(jp, ip);
+                break;
+            }
+            (je, ie) => panic!("exit mismatch: jit={je:?} interp={ie:?}"),
+        }
+    }
+    let mut j_mem = [0u8; 8];
+    let mut i_mem = [0u8; 8];
+    jit.space().read(DATA, &mut j_mem).unwrap();
+    interp.space().read(DATA, &mut i_mem).unwrap();
+    assert_eq!(j_mem, i_mem);
+}
+
+#[test]
+fn x86_user_fast_tlb_observes_mprotect_and_cow_across_slices() {
+    // Hot store loop followed by syscall:
+    //   loop:
+    //     mov [rdi], rax       ; 48 89 07
+    //     add rax, 1           ; 48 83 c0 01
+    //     sub rcx, 1           ; 48 83 e9 01
+    //     jnz loop             ; 75 f3
+    //     syscall              ; 0f 05
+    let code = [
+        0x48, 0x89, 0x07, // mov [rdi], rax
+        0x48, 0x83, 0xC0, 0x01, // add rax, 1
+        0x48, 0x83, 0xE9, 0x01, // sub rcx, 1
+        0x75, 0xF3, // jnz -13
+        0x0F, 0x05, // syscall
+    ];
+    let mut cpu = x86(&code);
+    cpu.vcpu_mut().user_regs_mut().rax = 1;
+    cpu.vcpu_mut().user_regs_mut().rcx = 200;
+    cpu.vcpu_mut().user_regs_mut().rdi = DATA;
+    assert!(matches!(cpu.run(), X86Exit::Syscall { .. }));
+    let mut word = [0u8; 8];
+    cpu.space().read(DATA, &mut word).unwrap();
+    assert_eq!(u64::from_le_bytes(word), 200);
+
+    // mprotect DATA to read-only: next slice MUST flush fast-TLB and fault on write.
+    cpu.space().protect(DATA, PAGE_SIZE, Perms::READ).unwrap();
+    cpu.vcpu_mut().user_regs_mut().rip = CODE;
+    cpu.vcpu_mut().user_regs_mut().rcx = 10;
+    match cpu.run() {
+        X86Exit::Fault(f) => {
+            assert_eq!(f.addr, DATA);
+            assert_eq!(f.access, MemoryAccessKind::Write);
+            assert_eq!(f.kind, AccessFaultKind::Permission);
+            assert_eq!(f.pc, CODE);
+        }
+        other => panic!("expected permission fault after mprotect, got {other:?}"),
+    }
+
+    // Restore write permission, enable private-copy tracking, and verify
+    // fast-TLB never bypasses PTE_TRACK_PRIVATE or mutates a snapshot parent.
+    cpu.space()
+        .protect(DATA, PAGE_SIZE, Perms::READ | Perms::WRITE)
+        .unwrap();
+    cpu.space().track_private_copies(DATA, PAGE_SIZE).unwrap();
+    assert_eq!(cpu.space().acquired_private_bytes(DATA, PAGE_SIZE), 0);
+    cpu.vcpu_mut().user_regs_mut().rip = CODE;
+    cpu.vcpu_mut().user_regs_mut().rax = 0x5000;
+    cpu.vcpu_mut().user_regs_mut().rcx = 128;
+    assert!(matches!(cpu.run(), X86Exit::Syscall { .. }));
+    assert_eq!(
+        cpu.space().acquired_private_bytes(DATA, PAGE_SIZE),
+        PAGE_SIZE
+    );
+    let mut word = [0u8; 8];
+    cpu.space().read(DATA, &mut word).unwrap();
+    assert_eq!(u64::from_le_bytes(word), 0x507f);
+}
+
+#[test]
+fn x86_user_run_budget_respects_rflags_tf_single_step() {
+    // nop ; nop ; syscall
+    let code = [0x90, 0x90, 0x0F, 0x05];
+    let mut cpu = x86(&code);
+    let mut reference = x86(&code);
+    for target in [&mut cpu, &mut reference] {
+        let flags = target.vcpu().user_rflags();
+        target.vcpu_mut().set_user_rflags(flags | (1 << 8)); // TF
+    }
+    let expected = reference.step();
+    let (exit, retired) = cpu.run_budget_retired(100);
+    assert!(
+        retired <= 1,
+        "TF single step must stop after 1 insn, retired={retired}"
+    );
+    match (exit, expected) {
+        (X86Exit::Event(actual), X86Exit::Event(expected)) => {
+            assert_eq!(actual, expected);
+            assert_eq!(actual.vector, 1);
+            assert_eq!(actual.return_rip, CODE + 1);
+        }
+        (actual, expected) => panic!("expected #DB parity: actual={actual:?} expected={expected:?}"),
+    }
+}
+
+#[test]
+fn x86_user_compat_i386_run_budget_matches_interpreter() {
+    // 32-bit loop:
+    //   loop:
+    //     add eax, [edi]       ; 03 07
+    //     mov [edi], eax       ; 89 07
+    //     dec ecx              ; 49
+    //     jnz loop             ; 75 f9
+    //     int 0x80             ; cd 80
+    let code = [0x03, 0x07, 0x89, 0x07, 0x49, 0x75, 0xF9, 0xCD, 0x80];
+    let mut jit = x86(&code);
+    let mut interp = x86(&code);
+    interp.vcpu_mut().set_jit_enabled(false);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.set_compat(true);
+        cpu.space().write(DATA, &3u32.to_le_bytes()).unwrap();
+        let regs = cpu.vcpu_mut().user_regs_mut();
+        regs.rax = 1;
+        regs.rcx = 150;
+        regs.rdi = DATA;
+    }
+    loop {
+        let (je, jr) = jit.run_budget_retired(97);
+        assert!(jr <= 97);
+        let interp_budget = match &je {
+            X86Exit::Yield => jr.max(1),
+            _ => 97,
+        };
+        let (ie, ir) = interp.run_budget_retired(interp_budget);
+        assert_eq!(ir, jr);
+        assert_eq!(jit.vcpu().user_regs().rax, interp.vcpu().user_regs().rax);
+        assert_eq!(jit.vcpu().user_regs().rcx, interp.vcpu().user_regs().rcx);
+        match (je, ie) {
+            (X86Exit::Yield, X86Exit::Yield) => continue,
+            (X86Exit::Event(j), X86Exit::Event(i)) => {
+                assert_eq!(j, i);
+                assert_eq!(j.vector, 0x80);
+                break;
+            }
+            (je, ie) => panic!("compat exit mismatch: jit={je:?} interp={ie:?}"),
+        }
+    }
+}
+
+#[test]
+fn x86_user_cmpxchg_and_xadd_hot_loop_match_interpreter() {
+    // Reproduces the lock-free CAS loop from asm_atomic_ops:
+    //   loop:
+    //     mov rax, [rdi]             ; 48 8b 07
+    //     lea rdx, [rax + 1]         ; 48 8d 50 01
+    //     lock cmpxchg [rdi], rdx    ; f0 48 0f b1 17
+    //     jne fail                   ; 75 0b
+    //     sub rcx, 1                 ; 48 83 e9 01
+    //     jnz loop                   ; 75 ec
+    //     syscall                    ; 0f 05
+    //   fail:
+    //     int3                       ; cc
+    let code = [
+        0x48, 0x8B, 0x07, // mov rax, [rdi]
+        0x48, 0x8D, 0x50, 0x01, // lea rdx, [rax + 1]
+        0xF0, 0x48, 0x0F, 0xB1, 0x17, // lock cmpxchg [rdi], rdx
+        0x75, 0x08, // jne +8 (to int3)
+        0x48, 0x83, 0xE9, 0x01, // sub rcx, 1
+        0x75, 0xEC, // jnz -20 (to loop)
+        0x0F, 0x05, // syscall
+        0xCC, // int3
+    ];
+    let mut jit = x86(&code);
+    let mut interp = x86(&code);
+    interp.vcpu_mut().set_jit_enabled(false);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.space().write(DATA, &0u64.to_le_bytes()).unwrap();
+        let regs = cpu.vcpu_mut().user_regs_mut();
+        regs.rdi = DATA;
+        regs.rcx = 200;
+    }
+    let mut run_to_stop = |cpu: &mut X86UserCpu| loop {
+        match cpu.run() {
+            X86Exit::Yield => continue,
+            exit => break exit,
+        }
+    };
+    let ie = run_to_stop(&mut interp);
+    assert!(matches!(ie, X86Exit::Syscall { .. }), "interp exit: {ie:?}");
+    let je = run_to_stop(&mut jit);
+    assert!(matches!(je, X86Exit::Syscall { .. }), "jit exit: {je:?}");
+    let mut j_val = [0u8; 8];
+    let mut i_val = [0u8; 8];
+    jit.space().read(DATA, &mut j_val).unwrap();
+    interp.space().read(DATA, &mut i_val).unwrap();
+    assert_eq!(u64::from_le_bytes(j_val), 200);
+    assert_eq!(u64::from_le_bytes(i_val), 200);
+}
+
+#[test]
+fn x86_user_pop_rbp_fast_tlb_preserves_live_gprs() {
+    // Regression test: `try_lower_jit_pop` for `pop rbp` must NOT emit an
+    // unconditional `emit_reload_all` after `emit_jit_mem_op`, because on an
+    // inline fast-TLB hit live hardware GPRs were never spilled to GuestRegs
+    // and reloading from GuestRegs would clobber RAX/RBX/etc. with stale data.
+    #[rustfmt::skip]
+    let code: &[u8] = &[
+        // loop (offset 0):
+        0x48, 0xc7, 0xc3, 0x78, 0x56, 0x34, 0x12, // mov rbx, 0x12345678
+        0xe8, 0x0d, 0x00, 0x00, 0x00,             // call callee (offset 25)
+        0x49, 0x01, 0xc4,                         // add r12, rax
+        0x49, 0x01, 0xdd,                         // add r13, rbx
+        0x48, 0xff, 0xc9,                         // dec rcx
+        0x75, 0xe9,                               // jnz loop
+        0x0f, 0x05,                               // syscall
+        // callee (offset 25):
+        0x55,                                     // push rbp
+        0x48, 0x89, 0xe5,                         // mov rbp, rsp
+        0x48, 0x83, 0xec, 0x10,                   // sub rsp, 16
+        0x48, 0x89, 0x4d, 0xf8,                   // mov [rbp - 8], rcx
+        0xb8, 0x34, 0x12, 0xaa, 0x55,             // mov eax, 0x55aa1234
+        0xbb, 0x66, 0x77, 0x88, 0x99,             // mov ebx, 0x99887766
+        0x48, 0x83, 0xc4, 0x10,                   // add rsp, 16
+        0x5d,                                     // pop rbp
+        0xc3,                                     // ret
+    ];
+    let mut jit = x86(code);
+    let mut interp = x86(code);
+    interp.vcpu_mut().set_jit_enabled(false);
+    let rsp_init = DATA + 0x1000 - 0x80;
+    let rbp_init = 0xDEAD_BEEF_CAFE_BABEu64;
+    for cpu in [&mut jit, &mut interp] {
+        let regs = cpu.vcpu_mut().user_regs_mut();
+        regs.rsp = rsp_init;
+        regs.rbp = rbp_init;
+        regs.rcx = 200;
+        regs.r12 = 0;
+        regs.r13 = 0;
+    }
+    let mut run_to_stop = |cpu: &mut X86UserCpu| loop {
+        match cpu.run_budget(256) {
+            X86Exit::Yield => continue,
+            exit => break exit,
+        }
+    };
+    let ie = run_to_stop(&mut interp);
+    let je = run_to_stop(&mut jit);
+    assert!(matches!(ie, X86Exit::Syscall { .. }), "interp exit: {ie:?}");
+    assert!(matches!(je, X86Exit::Syscall { .. }), "jit exit: {je:?}");
+    let jr = jit.vcpu().user_regs().clone();
+    let ir = interp.vcpu().user_regs().clone();
+    assert_eq!(jr.r12, ir.r12);
+    assert_eq!(jr.r13, ir.r13);
+    assert_eq!(jr.rbp, rbp_init);
+    assert_eq!(jr.rsp, rsp_init);
+    assert_eq!(jr.r12, 200 * 0x55aa_1234);
+    assert_eq!(jr.r13, 200 * 0x9988_7766);
+}
+
+#[test]
 fn a64_pauth_thread_clone_inherits_keys_controls_and_precise_faults() {
     use crate::isa::arm::aarch64::pauth::{
         PauthAlgorithm, PauthConfig, PauthKey, PauthKeys, PauthProfile,

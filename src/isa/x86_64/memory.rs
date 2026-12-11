@@ -878,24 +878,31 @@ impl Mmu {
     }
 
     /// O(1) execute-permission cache key `(tlb_generation, cr3, exec_ctx)` for
-    /// cached JIT region source-page verification. Returns `None` when dynamic
-    /// translation hooks (`flat`, `user_tables`, or memory recording) require
-    /// per-entry checks.
+    /// cached JIT region source-page verification. Returns `None` when memory
+    /// recording, implicit supervisor accesses, or standalone `user_tables`
+    /// require per-entry checks. Under flat translation (`self.flat`),
+    /// `run_loop` and `run_retirement_budget_inner` bump `tlb_generation` via
+    /// `flush_tlb()` on every slice entry, so execute permissions remain
+    /// invariant within one synchronous user-mode slice.
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     #[inline(always)]
     pub(super) fn jit_exec_validation_key(
         &self,
         sregs: &SystemRegisters,
     ) -> Option<(u64, u64, u64)> {
-        if self.flat.is_some() || self.mem_rec_on || self.user_tables.is_some() {
+        if self.mem_rec_on
+            || self.protection.is_implicit()
+            || (self.flat.is_none() && self.user_tables.is_some())
+        {
             return None;
         }
         // These control bits occupy disjoint positions in their architectural
-        // registers. Bits 1 and 2 are free for CPL in the combined key.
+        // registers. Bits 1 and 2 are free for CPL, and bit 3 for flat mode.
         let ctx = (sregs.cr0 & (cr0::PE | cr0::WP | cr0::PG))
             | (sregs.cr4 & ((1 << 4) | cr4::PAE | (1 << 20) | (1 << 21)))
             | (sregs.efer & (efer::LME | efer::LMA | (1 << 11)))
-            | (u64::from(sregs.cs.selector & 3) << 1);
+            | (u64::from(sregs.cs.selector & 3) << 1)
+            | (u64::from(self.flat.is_some()) << 3);
         Some((self.tlb_generation, sregs.cr3, ctx))
     }
 
@@ -1034,23 +1041,35 @@ impl Mmu {
 
     /// Populate one 4 KiB plain-RAM page into `jit_read_tlb` after a verified
     /// translation. Requires the entire 4 KiB physical page to reside in
-    /// contiguous non-MMIO RAM (`ram_ptr::<4096>`).
+    /// contiguous non-MMIO RAM (`ram_ptr::<4096>` or `FlatTranslation::jit_ram_page_host_ptr`).
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     #[inline(always)]
     pub(super) fn populate_jit_read_tlb(&mut self, vaddr: u64, paddr: u64) {
-        if self.flat.is_some() || self.mem_rec_on || self.user_tables.is_some() {
+        if self.mem_rec_on || self.protection.is_implicit() {
             return;
         }
         let page_vaddr = vaddr & !0xFFF;
-        let page_paddr = paddr & !0xFFF;
-        if let Some(host_page) = self.ram_ptr::<4096>(page_paddr) {
-            let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
-            self.jit_read_tlb[idx] = JitFastTlbEntry {
-                tag: page_vaddr,
-                addend: (host_page as u64).wrapping_sub(page_vaddr),
-            };
-            self.jit_fast_tlb_read_populated = true;
-        }
+        let host_page = if let Some(ref flat) = self.flat {
+            match flat.jit_ram_page_host_ptr(page_vaddr, false) {
+                Some(ptr) => ptr as u64,
+                None => return,
+            }
+        } else {
+            if self.user_tables.is_some() {
+                return;
+            }
+            let page_paddr = paddr & !0xFFF;
+            match self.ram_ptr::<4096>(page_paddr) {
+                Some(ptr) => ptr as u64,
+                None => return,
+            }
+        };
+        let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
+        self.jit_read_tlb[idx] = JitFastTlbEntry {
+            tag: page_vaddr,
+            addend: host_page.wrapping_sub(page_vaddr),
+        };
+        self.jit_fast_tlb_read_populated = true;
     }
 
     /// Populate one 4 KiB plain-RAM, non-code, dirty page into `jit_write_tlb`
@@ -1058,23 +1077,34 @@ impl Mmu {
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     #[inline(always)]
     pub(super) fn populate_jit_write_tlb(&mut self, vaddr: u64, paddr: u64) {
-        if self.flat.is_some()
-            || self.mem_rec_on
-            || self.user_tables.is_some()
-            || self.is_code_page(vaddr)
-        {
+        if self.mem_rec_on || self.protection.is_implicit() || self.is_code_page(vaddr) {
             return;
         }
         let page_vaddr = vaddr & !0xFFF;
-        let page_paddr = paddr & !0xFFF;
-        if let Some(host_page) = self.ram_write_ptr::<4096>(page_paddr) {
-            let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
-            self.jit_write_tlb[idx] = JitFastTlbEntry {
-                tag: page_vaddr,
-                addend: (host_page as u64).wrapping_sub(page_vaddr),
-            };
-            self.jit_fast_tlb_write_populated = true;
-        }
+        let host_page = if let Some(ref flat) = self.flat {
+            if crate::vm::memory::reservations::write_watches_active() {
+                return;
+            }
+            match flat.jit_ram_page_host_ptr(page_vaddr, true) {
+                Some(ptr) => ptr as u64,
+                None => return,
+            }
+        } else {
+            if self.user_tables.is_some() {
+                return;
+            }
+            let page_paddr = paddr & !0xFFF;
+            match self.ram_write_ptr::<4096>(page_paddr) {
+                Some(ptr) => ptr as u64,
+                None => return,
+            }
+        };
+        let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
+        self.jit_write_tlb[idx] = JitFastTlbEntry {
+            tag: page_vaddr,
+            addend: host_page.wrapping_sub(page_vaddr),
+        };
+        self.jit_fast_tlb_write_populated = true;
     }
 
     /// Fast-path 8-byte plain-RAM store via the armed `jit_write_tlb` (used by
@@ -1338,7 +1368,10 @@ impl Mmu {
         sregs: &SystemRegisters,
         populate_fast_tlb: bool,
     ) -> Option<u64> {
-        if self.mem_rec_on || self.user_tables.is_some() {
+        if self.mem_rec_on
+            || self.protection.is_implicit()
+            || (self.flat.is_none() && self.user_tables.is_some())
+        {
             return None;
         }
         if (vaddr & 0xFFF) + u64::from(size) > 0x1000 {
@@ -1394,7 +1427,10 @@ impl Mmu {
         sregs: &SystemRegisters,
         populate_fast_tlb: bool,
     ) -> Option<()> {
-        if self.mem_rec_on || self.user_tables.is_some() {
+        if self.mem_rec_on
+            || self.protection.is_implicit()
+            || (self.flat.is_none() && self.user_tables.is_some())
+        {
             return None;
         }
         if (vaddr & 0xFFF) + u64::from(size) > 0x1000 {

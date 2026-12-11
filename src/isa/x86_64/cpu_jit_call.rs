@@ -64,7 +64,6 @@ pub(super) unsafe extern "C" fn rax_jit_call(
         }
         && vcpu.jit_mem_log.is_none()
         && vcpu.jit_mem_trace.is_none()
-        && !vcpu.mmu.has_flat_translation()
         && !vcpu.mmu.mem_rec_on()
         && gr.vector_active == 0
         && gr.xmm_state_active == 0

@@ -8,6 +8,13 @@ pub(super) struct ProtectionState {
     implicit: bool,
 }
 
+impl ProtectionState {
+    #[inline(always)]
+    pub(super) fn is_implicit(&self) -> bool {
+        self.implicit
+    }
+}
+
 impl Mmu {
     /// Supply current RFLAGS.AC and PKRU for subsequent guest linear accesses.
     /// Changing these controls takes effect on TLB hits without invalidation.

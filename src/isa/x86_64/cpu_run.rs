@@ -18,6 +18,12 @@ impl X86_64Vcpu {
             return Ok(exit);
         }
         self.io_completion_result()?;
+        if self.mmu.has_flat_translation() {
+            // Flush inline fast-TLB entries and bump `tlb_generation` on every
+            // user-mode slice entry so syscall-side mmap/munmap/mprotect/COW
+            // updates are observed immediately while preserving compiled code.
+            self.mmu.flush_tlb();
+        }
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
         maybe_spawn_mips_reporter();
         let start_time = crate::host::time::Instant::now();
@@ -304,12 +310,21 @@ impl X86_64Vcpu {
                 stop: RetirementStop::BudgetExhausted,
             });
         }
+        if self.mmu.has_flat_translation() {
+            self.mmu.flush_tlb();
+        }
         #[cfg(not(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         )))]
         {
-            return budget::run(self, budget, ErrorRetirement::NoRetirement);
+            return budget::run_with_step(self, budget, ErrorRetirement::NoRetirement, |cpu| {
+                let exit = cpu.step_insn()?;
+                if let Some(vector) = cpu.user_trap_pending() {
+                    return Err(Error::GuestEvent { vector });
+                }
+                Ok(exit)
+            });
         }
 
         #[cfg(all(
@@ -327,7 +342,13 @@ impl X86_64Vcpu {
                 || self.jit_disabled_for_debugger()
                 || self.mmu.mem_rec_on()
             {
-                return budget::run(self, budget, ErrorRetirement::NoRetirement);
+                return budget::run_with_step(self, budget, ErrorRetirement::NoRetirement, |cpu| {
+                    let exit = cpu.step_insn()?;
+                    if let Some(vector) = cpu.user_trap_pending() {
+                        return Err(Error::GuestEvent { vector });
+                    }
+                    Ok(exit)
+                });
             }
 
             let mut retired: u64 = 0;
@@ -443,6 +464,9 @@ impl X86_64Vcpu {
                 retired += delta;
                 if let Some(exit) = exit {
                     break RetirementStop::Exit(exit);
+                }
+                if let Some(vector) = self.user_trap_pending() {
+                    break RetirementStop::Fault(Error::GuestEvent { vector });
                 }
                 if delta == 0 {
                     break RetirementStop::StateChange;

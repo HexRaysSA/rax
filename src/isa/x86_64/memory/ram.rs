@@ -23,6 +23,9 @@ impl Mmu {
         if offset > 4096 - LEN {
             return None;
         }
+        if self.flat.is_some() {
+            return None;
+        }
         let key = self.jit_exec_validation_key(sregs)?;
         let page = rip & !0xfff;
         let paddr = if self.fetch_page.virtual_base == page && self.fetch_page.exec_key == key {

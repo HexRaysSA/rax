@@ -4090,9 +4090,8 @@ impl X86_64Vcpu {
             .sync_jit_fast_tlb_context(&self.sregs, self.regs.rflags, self.pkru);
         let enable_read = allow_fast_tlb
             && self.sregs.cs.l
-            && !self.mmu.has_flat_translation()
             && !self.mmu.mem_rec_on()
-            && self.mmu.user_tables.is_none()
+            && (self.mmu.has_flat_translation() || self.mmu.user_tables.is_none())
             && self.jit_mem_trace.is_none();
         gr.jit_read_tlb = if enable_read {
             self.mmu.jit_read_tlb_ptr()
@@ -4128,7 +4127,6 @@ impl X86_64Vcpu {
         static TRACE: OnceLock<bool> = OnceLock::new();
         if !self.sregs.cs.l
             || self.apx_enabled()
-            || self.mmu.has_flat_translation()
             || self.mmu.mem_rec_on()
             || self.jit_mem_trace.is_some()
             || self.jit_mem_log.is_some()

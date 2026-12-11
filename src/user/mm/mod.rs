@@ -889,7 +889,11 @@ impl AddressSpace {
             }
         } else {
             let need = u64::from(Perms::READ.bits());
-            if pte & need == 0 {
+            // Reject PTE_COW on reads too: a writable MAP_PRIVATE page clears
+            // WRITE in the PTE and sets PTE_COW until the first write triggers
+            // copy_shared_page. Caching the pre-COW frame in a read fast-TLB
+            // would observe stale bytes after a write in the same JIT slice.
+            if pte & need == 0 || pte & PTE_COW != 0 {
                 return None;
             }
         }
@@ -1346,5 +1350,10 @@ impl FlatTranslation for AddressSpace {
     #[inline]
     fn translate(&self, linear: u64, access: MemoryAccessKind) -> Result<u64, GuestMemoryFault> {
         AddressSpace::translate(self, linear, access)
+    }
+
+    #[inline]
+    fn jit_ram_page_host_ptr(&self, va_page: u64, write: bool) -> Option<*mut u8> {
+        AddressSpace::jit_ram_page_host_ptr(self, va_page, write)
     }
 }

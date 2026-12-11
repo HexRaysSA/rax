@@ -26,9 +26,6 @@ pub trait CpuAddressSpace: A32AddressSpace + FlatTranslation + Send + Sync + 'st
         access: MemoryAccessKind,
     ) -> Result<(), GuestMemoryFault>;
     fn trace_mappings(&self) -> Vec<TraceMapping>;
-    fn jit_ram_page_host_ptr(&self, _va_page: u64, _write: bool) -> Option<*mut u8> {
-        None
-    }
 }
 
 impl CpuAddressSpace for AddressSpace {
@@ -65,10 +62,6 @@ impl CpuAddressSpace for AddressSpace {
                 )
             })
             .collect()
-    }
-
-    fn jit_ram_page_host_ptr(&self, va_page: u64, write: bool) -> Option<*mut u8> {
-        AddressSpace::jit_ram_page_host_ptr(self, va_page, write)
     }
 }
 

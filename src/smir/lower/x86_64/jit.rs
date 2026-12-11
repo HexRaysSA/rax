@@ -2396,17 +2396,6 @@ impl X86_64Lowerer {
                 SignExtend::Zero,
                 0,
             )?;
-            if reg.gpr_index() == Some(5) {
-                // The helper committed GuestRegs.gpr[RBP], but hardware RBP is
-                // the native frame pointer. Synchronize the prologue-saved
-                // guest word, then restore any scratch-clobbered live GPRs.
-                self.code.emit_u8(0x48);
-                self.code.emit_u8(0x8B);
-                self.code.emit_u8(0x4D);
-                self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8);
-                self.emit_sync_saved_rbp_from_state(PhysReg::Rcx);
-                self.emit_reload_all(PhysReg::Rcx);
-            }
             self.lower_state_backed_stack_gpr_alu(
                 false,
                 rsp,

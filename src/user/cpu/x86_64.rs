@@ -195,6 +195,56 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         }
     }
 
+    /// Runs at most `budget` retired guest instructions, using bounded native
+    /// JIT execution when eligible (`budget > 1`, no instruction trace, and no
+    /// memory-access recording). A zero budget executes nothing and yields.
+    pub fn run_budget(&mut self, budget: u64) -> X86Exit {
+        self.run_budget_retired(budget).0
+    }
+
+    /// Runs at most `budget` retired guest instructions and returns both the
+    /// exit reason and the exact number of retired instructions (`<= budget`).
+    pub(crate) fn run_budget_retired(&mut self, budget: u64) -> (X86Exit, u64) {
+        if budget == 0 {
+            return (X86Exit::Yield, 0);
+        }
+        if budget == 1 || crate::user::trace::is_enabled() || crate::observability::memtrace::is_active()
+        {
+            let mut retired = 0u64;
+            while retired < budget {
+                match self.step() {
+                    X86Exit::Yield => retired = retired.wrapping_add(1),
+                    exit => return (exit, retired),
+                }
+            }
+            return (X86Exit::Yield, retired);
+        }
+        if let Err(error) = self.admit() {
+            return (X86Exit::Internal(Error::Emulator(error)), 0);
+        }
+        self.trace_begin();
+        self.sync_code();
+        if let Some(error) = self.space.fatal_error() {
+            return (X86Exit::Internal(Error::Emulator(error)), 0);
+        }
+        let result = self.vcpu.run_retirement_budget(budget);
+        self.trace_flush();
+        match result {
+            Ok(run) => {
+                use crate::vm::vcpu::RetirementStop;
+                let exit = match run.stop {
+                    RetirementStop::BudgetExhausted | RetirementStop::StateChange => {
+                        self.exit(Ok(VcpuExit::Hlt))
+                    }
+                    RetirementStop::Exit(exit) => self.exit(Ok(exit)),
+                    RetirementStop::Fault(err) => self.exit(Err(err)),
+                };
+                (exit, run.retired)
+            }
+            Err(err) => (self.exit(Err(err)), 0),
+        }
+    }
+
     /// Runs exactly one instruction with the core's precise step (never
     /// native code); [`X86Exit::Yield`] when it retired without an event.
     pub fn step(&mut self) -> X86Exit {
