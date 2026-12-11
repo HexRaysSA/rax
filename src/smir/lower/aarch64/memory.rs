@@ -136,6 +136,14 @@ impl Aarch64Lowerer {
     /// live host regs, which the spill froze and the upcoming `blr` will
     /// clobber. Uses x9 as scratch.
     pub(crate) fn emit_mem_helper_addr(&mut self, addr: &Address) -> Result<(), LowerError> {
+        self.emit_mem_helper_addr_with_delta(addr, 16)
+    }
+
+    pub(crate) fn emit_mem_helper_addr_with_delta(
+        &mut self,
+        addr: &Address,
+        sp_delta: u32,
+    ) -> Result<(), LowerError> {
         const A: u8 = 1; // x1 = address arg
         const T: u8 = 9; // scratch
         let width = self.mem_helper_addr_width;
@@ -146,14 +154,17 @@ impl Aarch64Lowerer {
         }
         match addr {
             Address::Direct(base) => {
-                let slot = Self::arm_struct_slot(*base)?;
-                self.emit_ldst_unsigned(A, A64_STATE_REG, 3, 0b01, slot / 8);
+                self.emit_load_mem_operand(A, *base, sp_delta)?;
             }
             Address::BaseOffset { base, offset, .. } => {
-                let slot = Self::arm_struct_slot(*base)?;
-                self.emit_ldst_unsigned(A, A64_STATE_REG, 3, 0b01, slot / 8);
+                self.emit_load_mem_operand(A, *base, sp_delta)?;
                 if *offset != 0 {
-                    self.emit_add_signed_imm(A, A, *offset, width)?;
+                    if Self::signed_addsub_imm_fits(*offset) {
+                        self.emit_add_signed_imm(A, A, *offset, width)?;
+                    } else {
+                        self.emit_mov_imm(T, *offset, width)?;
+                        self.emit_addsub_reg(A, A, T, false, false, width)?;
+                    }
                 }
             }
             Address::BaseIndexScale {
@@ -164,13 +175,11 @@ impl Aarch64Lowerer {
                 ..
             } => {
                 if let Some(b) = base {
-                    let bslot = Self::arm_struct_slot(*b)?;
-                    self.emit_ldst_unsigned(A, A64_STATE_REG, 3, 0b01, bslot / 8);
+                    self.emit_load_mem_operand(A, *b, sp_delta)?;
                 } else {
                     self.emit_mov_imm(A, 0, width)?;
                 }
-                let islot = Self::arm_struct_slot(*index)?;
-                self.emit_ldst_unsigned(T, A64_STATE_REG, 3, 0b01, islot / 8);
+                self.emit_load_mem_operand(T, *index, sp_delta)?;
                 let shift = match scale {
                     1 => 0u32,
                     2 => 1,
@@ -194,7 +203,13 @@ impl Aarch64Lowerer {
                         | (A as u32),
                 );
                 if *disp != 0 {
-                    self.emit_add_signed_imm(A, A, *disp as i64, width)?;
+                    let disp = i64::from(*disp);
+                    if Self::signed_addsub_imm_fits(disp) {
+                        self.emit_add_signed_imm(A, A, disp, width)?;
+                    } else {
+                        self.emit_mov_imm(T, disp, width)?;
+                        self.emit_addsub_reg(A, A, T, false, false, width)?;
+                    }
                 }
             }
             Address::Absolute(address) => {
@@ -205,6 +220,60 @@ impl Aarch64Lowerer {
                     });
                 }
                 self.emit_mov_imm(A, *address as i64, width)?;
+            }
+            Address::PcRel {
+                offset,
+                base: Some(base),
+                ..
+            } => {
+                let target = base.wrapping_add(*offset as u64);
+                self.emit_mov_imm(A, target as i64, width)?;
+            }
+            Address::SegmentRel {
+                segment,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                use crate::smir::ir::types::X86Reg;
+                let is_gs = match segment {
+                    VReg::Arch(ArchReg::X86(X86Reg::FsBase)) => false,
+                    VReg::Arch(ArchReg::X86(X86Reg::GsBase)) => true,
+                    other => {
+                        return Err(LowerError::UnsupportedOp {
+                            op: format!("AArch64 mem-helper segment {other:?}"),
+                        });
+                    }
+                };
+                self.emit_load_x86_seg_base(A, is_gs);
+                if let Some(b) = base {
+                    self.emit_load_mem_operand(T, *b, sp_delta)?;
+                    self.emit_addsub_reg(A, A, T, false, false, width)?;
+                }
+                if let Some(idx) = index {
+                    self.emit_load_mem_operand(T, *idx, sp_delta)?;
+                    let shift = match scale {
+                        1 => 0u32,
+                        2 => 1,
+                        4 => 2,
+                        8 => 3,
+                        other => {
+                            return Err(LowerError::UnsupportedOp {
+                                op: format!("AArch64 mem-helper segment scale {other}"),
+                            });
+                        }
+                    };
+                    self.emit_addsub_shifted(A, A, T, false, false, 0, shift, width)?;
+                }
+                if *disp != 0 {
+                    if Self::signed_addsub_imm_fits(*disp) {
+                        self.emit_add_signed_imm(A, A, *disp, width)?;
+                    } else {
+                        self.emit_mov_imm(T, *disp, width)?;
+                        self.emit_addsub_reg(A, A, T, false, false, width)?;
+                    }
+                }
             }
             other => {
                 return Err(LowerError::UnsupportedOp {
@@ -229,13 +298,12 @@ impl Aarch64Lowerer {
         width: MemWidth,
         sign: SignExtend,
     ) -> Result<(), LowerError> {
-        let dst = Self::dst_gpr(dst)?;
         let size = Self::mem_width_bytes(width)?;
         let signed = matches!(sign, SignExtend::Sign) as i64;
 
         self.emit_mem_helper_spill()?;
         self.emit_push_scratch(30); // save trampoline LR around the blr
-        self.emit_mem_helper_addr(addr)?; // x1 = effective address
+        self.emit_mem_helper_addr_with_delta(addr, 16)?; // x1 = effective address
         self.emit_ldst_unsigned(0, A64_STATE_REG, 3, 0b01, A64_GUEST_CTX_OFFSET / 8); // x0 = ctx
         self.emit_mov_imm(2, size as i64, OpWidth::W32)?; // w2 = size
         self.emit_mov_imm(3, signed, OpWidth::W32)?; // w3 = signed
@@ -245,16 +313,10 @@ impl Aarch64Lowerer {
 
         let cbz_off = self.code.position();
         self.emit(0xb400_0000 | 1); // cbz x1, <fault>  (back-patched)
-        // OK: stash value (x0) into the dst slot, then bulk-reload so the dst
-        // register ends up with the value and every other reg is restored.
-        // AArch32 architectural registers are W32 values. Signed B1/B2 helpers
-        // return a sign-extended u64, so canonicalize through W0 before storing
-        // the state slot; a later direct-address use must observe 0x00000000_x,
-        // not stale sign bits in the upper half of X0.
         if self.mem_helper_addr_width == OpWidth::W32 {
             self.emit_mov_reg(0, 0, OpWidth::W32)?;
         }
-        self.emit_ldst_unsigned(0, A64_STATE_REG, 3, 0b00, dst as u32);
+        self.emit_store_spilled_mem_dst(0, dst, 0)?;
         self.emit_mem_helper_reload()?;
         let done_off = self.code.position();
         self.emit(0x1400_0000); // b <done>  (back-patched)
@@ -281,21 +343,8 @@ impl Aarch64Lowerer {
 
         self.emit_mem_helper_spill()?;
         self.emit_push_scratch(30);
-        self.emit_mem_helper_addr(addr)?; // x1 = effective address
-        // x2 = value (from the spilled slot, or an immediate)
-        match src {
-            VReg::Arch(ArchReg::Arm(ArmReg::X(n))) if n < 31 => {
-                self.emit_ldst_unsigned(2, A64_STATE_REG, 3, 0b01, n as u32);
-            }
-            VReg::Imm(v) => {
-                self.emit_mov_imm(2, v, OpWidth::W64)?;
-            }
-            other => {
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("AArch64 mem-helper store source {other:?}"),
-                });
-            }
-        }
+        self.emit_mem_helper_addr_with_delta(addr, 16)?; // x1 = effective address
+        self.emit_load_mem_operand(2, src, 16)?; // x2 = value
         self.emit_ldst_unsigned(0, A64_STATE_REG, 3, 0b01, A64_GUEST_CTX_OFFSET / 8); // x0 = ctx
         self.emit_mov_imm(3, size as i64, OpWidth::W32)?; // w3 = size
         self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, A64_GUEST_STORE_FN_OFFSET / 8);

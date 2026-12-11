@@ -45,7 +45,10 @@ mod exec_mem;
 #[cfg(test)]
 mod jit_gate_tests;
 mod trampolines;
-pub use super::{A64CasPairArgs, A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs};
+pub use super::{
+    A64_FAST_TLB_BITS, A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64CasPairArgs, A64FastTlbEntry,
+    A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs,
+};
 pub use exec_mem::{ExecMem, ExecMemError};
 pub use trampolines::*;
 mod aarch64_pauth;

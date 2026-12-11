@@ -388,44 +388,30 @@ impl Aarch64Lowerer {
             OpWidth::W32
         };
         let value = (value as u64) & width.mask();
-        match value {
-            0 => {
-                self.emit_cond_select(dst, 31, dst, Self::arm_cond_code(cond)?, 0, 0, mov_width)?;
-                return self.finish_cmove_width(dst, width);
+        if let Some(code) = self.guest_cond_code_opt(cond)? {
+            let inverted = (code ^ 1) & 0xf;
+            match value {
+                0 => {
+                    self.emit_cond_select(dst, 31, dst, code, 0, 0, mov_width)?;
+                    return self.finish_cmove_width(dst, width);
+                }
+                1 => {
+                    self.emit_cond_select(dst, dst, 31, inverted, 0, 1, mov_width)?;
+                    return self.finish_cmove_width(dst, width);
+                }
+                value if value == width.mask() => {
+                    self.emit_cond_select(dst, dst, 31, inverted, 1, 0, mov_width)?;
+                    return self.finish_cmove_width(dst, width);
+                }
+                _ => {}
             }
-            1 => {
-                self.emit_cond_select(
-                    dst,
-                    dst,
-                    31,
-                    Self::inverted_arm_cond_code(cond)?,
-                    0,
-                    1,
-                    mov_width,
-                )?;
-                return self.finish_cmove_width(dst, width);
-            }
-            value if value == width.mask() => {
-                self.emit_cond_select(
-                    dst,
-                    dst,
-                    31,
-                    Self::inverted_arm_cond_code(cond)?,
-                    1,
-                    0,
-                    mov_width,
-                )?;
-                return self.finish_cmove_width(dst, width);
-            }
-            _ => {}
         }
 
-        let skip_mov = self.code.position();
-        let inverted = Self::inverted_arm_cond_code(cond)?;
-        self.emit(0x5400_0000 | inverted);
-
+        let skips = self.emit_skip_if_cond_false(cond)?;
         self.emit_mov_imm_best(dst, value as i64, mov_width)?;
-        self.patch_cond_branch_to_current(skip_mov, inverted)?;
+        for (off, inv) in skips {
+            self.patch_cond_branch_to_current(off, inv)?;
+        }
         self.finish_cmove_width(dst, width)
     }
 

@@ -27,7 +27,10 @@
 //! ```
 
 mod aarch64_guest_regs;
-pub use aarch64_guest_regs::{A64CasPairArgs, A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs};
+pub use aarch64_guest_regs::{
+    A64_FAST_TLB_BITS, A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64CasPairArgs, A64FallbackBlock,
+    A64FastTlbEntry, A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs,
+};
 pub mod aarch64;
 pub mod cross;
 pub mod regalloc;

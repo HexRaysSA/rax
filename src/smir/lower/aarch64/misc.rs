@@ -44,7 +44,25 @@ impl Aarch64Lowerer {
             i8mm_available: Self::detect_i8mm_available(),
             bf16_available: Self::detect_bf16_available(),
             pmull_available: Self::detect_pmull_available(),
+            hybrid_state_regs: false,
+            virtual_slots: HashMap::new(),
+            virtual_frame_size: 0,
+            fast_tlb_enabled: false,
+            deferred_mem_slow_paths: Vec::new(),
+            fallback_blocks: HashMap::new(),
+            budgeted_native_exit_edges: false,
+            block_insn_counts: HashMap::new(),
+            enforce_retirement_budget: false,
+            aarch64_control_exits: false,
+            atomic_pair_helpers: false,
+            x86_canonical_cf: false,
         }
+    }
+
+    /// Enable fault-atomic `pair_load_fn`/`pair_store_fn` lowering for
+    /// `LoadPair`/`StorePair` when `mem_helpers` is enabled.
+    pub fn set_atomic_pair_helpers(&mut self, enable: bool) {
+        self.atomic_pair_helpers = enable;
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -163,6 +181,7 @@ impl Aarch64Lowerer {
             A64_GUEST_EXIT_FLAGS_OFFSET / 8,
         );
         self.emit_pop_scratch(SCRATCH); // ldr x9, [sp], #16
+        self.emit_virtual_frame_epilogue()?;
         self.emit(0xd65f_03c0); // ret
         Ok(())
     }
@@ -3125,9 +3144,7 @@ impl Aarch64Lowerer {
             let dst_reg = Self::dst_gpr_arm_or_x86(dst)?;
             let src_reg = Self::gpr_arm_or_x86(src)?;
             let imms = if width == OpWidth::W8 { 7 } else { 15 };
-            let inverted = Self::inverted_arm_cond_code(cond)?;
-            let skip = self.code.position();
-            self.emit(0x5400_0000 | inverted); // B.<!cond> over the partial write
+            let skips = self.emit_skip_if_cond_false(cond)?;
             if is_x86_dst {
                 // BFI Xdst, Xsrc, #0, #n: insert the low n bits, preserve the rest.
                 self.emit_bitfield(dst_reg, src_reg, 0b01, 0, imms, OpWidth::W64)?;
@@ -3135,7 +3152,10 @@ impl Aarch64Lowerer {
                 // UBFX Wdst, Wsrc, #0, #n: zero-extend the low n bits.
                 self.emit_bitfield(dst_reg, src_reg, 0b10, 0, imms, OpWidth::W32)?;
             }
-            return self.patch_cond_branch_to_current(skip, inverted);
+            for (off, inv) in skips {
+                self.patch_cond_branch_to_current(off, inv)?;
+            }
+            return Ok(());
         }
 
         if src == dst {
@@ -3149,7 +3169,15 @@ impl Aarch64Lowerer {
 
         let dst = Self::dst_gpr_arm_or_x86(dst)?;
         let src = Self::gpr_arm_or_x86(src)?;
-        self.emit_cond_select(dst, src, dst, Self::arm_cond_code(cond)?, 0, 0, width)
+        if let Some(code) = self.guest_cond_code_opt(cond)? {
+            return self.emit_cond_select(dst, src, dst, code, 0, 0, width);
+        }
+        let skips = self.emit_skip_if_cond_false(cond)?;
+        self.emit_mov_reg(dst, src, width)?;
+        for (off, inv) in skips {
+            self.patch_cond_branch_to_current(off, inv)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn lower_select(

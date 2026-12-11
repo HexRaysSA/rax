@@ -35,6 +35,31 @@ mod aarch32;
 ))]
 mod bounded_jit;
 mod branch;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod jit_compile;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod jit_fallback;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod jit_run;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod jit_tlb;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod jit_verify;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
 mod slice_jit;
 pub use branch::*;
@@ -519,33 +544,104 @@ pub(crate) struct JitModeTag {
     memory_enabled: bool,
 }
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+impl JitModeTag {
+    /// Policy-only key independent of the TTBR0 base frame, enabling
+    /// cross-TTBR/ASID translation reuse when source bytes match verbatim.
+    #[inline]
+    pub(crate) fn policy_bits(&self) -> u64 {
+        (self.translation_and_controls & 0xfff)
+            ^ (self.features.rotate_left(13))
+            ^ (u64::from(self.memory_enabled) << 63)
+    }
+}
+
 /// Per-CPU JIT tier state.
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-#[derive(Default)]
 pub(crate) struct Aarch64JitState {
-    /// Compiled regions keyed by (head guest PC, mode tag). `Some` ⇒ runnable;
-    /// `None` ⇒ memoized-ineligible (skipped until an SMC cache wipe).
+    /// Compiled single-instruction bounded regions keyed by `(pc, mode)`.
     cache: std::collections::HashMap<(u64, JitModeTag), Option<std::sync::Arc<JitRegion>>>,
-    /// Per-head back-edge hit counter (promotion trigger).
+    /// Per-head hit counter for bounded single-instruction promotion.
     hot: std::collections::HashMap<u64, u32>,
-    /// 4 KiB page bases covered by some cached region's guest code. A guest
-    /// write into one of these pages marks the cache stale (self-modifying
-    /// code); the next `step_system` drains it. Empty ⇒ the SMC write-check is
-    /// a single `is_empty()` on the hot store path.
+    /// Compiled multi-block CFG regions keyed by `(entry_pc, mode)`.
+    multi_cache:
+        std::collections::HashMap<(u64, JitModeTag), std::sync::Arc<jit_compile::MultiBlockRegion>>,
+    /// Per-head backedge/forward-target hit counter for multi-block promotion.
+    multi_hot: std::collections::HashMap<u64, u32>,
+    /// Memoized ineligible heads with 32-byte code snapshot (survives unrelated SMC).
+    ineligible: std::collections::HashMap<
+        (u64, JitModeTag),
+        [u8; jit_compile::A64_JIT_INELIGIBLE_SNAP_LEN],
+    >,
+    /// Cross-TTBR/ASID translation reuse cache keyed by `(entry_pc, policy_bits)`.
+    translations:
+        std::collections::HashMap<(u64, u64), std::sync::Arc<jit_compile::MultiBlockRegion>>,
+    translation_bytes: usize,
+    /// Monotonic MMU/translation epoch for O(1) cached region validation.
+    mmu_gen: u64,
+    /// Reusable pooled `Aarch64GuestRegs` frame with helper pointers initialized once.
+    guest_regs_pool: Option<Box<crate::smir::lower::runtime::Aarch64GuestRegs>>,
+    /// 4 KiB page bases covered by some cached region's guest code.
     code_pages: std::collections::HashSet<u64>,
-    /// Set when a write hit a `code_pages` entry; drained (whole-cache evict) at
-    /// the top of the next `step_system`. Deferred so a write performed *inside*
-    /// a running region doesn't pull the executing code out from under it.
+    /// Set when a write hit a `code_pages` entry; drained at safe boundaries.
     smc_dirty: bool,
     /// Synchronous bounded entry owns helper faults instead of replaying MMIO.
     bounded_active: bool,
+    /// True while inside a multi-block native burst (`jit_run_fast_chain`).
+    multi_block_active: bool,
+    /// True when the active multi-block burst is executing EL0 user mode.
+    multi_block_user_mode: bool,
+    /// Non-`Continue` exit or error produced by an inline `A64FallbackBlock`.
+    fallback_exit: Option<Result<CpuExit, ArmError>>,
+    /// Store undo log active only under `RAX_JIT_VERIFY=1`.
+    verify_mem_undo: Option<Vec<(u64, u8, [u8; 16])>>,
+    /// Set when a fallback instruction executed under `RAX_JIT_VERIFY=1` (whose
+    /// direct interpreter memory writes bypass `verify_mem_undo`).
+    verify_fallback_dirty: bool,
     /// Derived diagnostic counter; compiled caches and entry counts are not state.
     bounded_runs: u64,
+    /// Direct-mapped 1024-entry read/write fast TLB for inline JIT plain-RAM hits.
+    fast_tlb: jit_tlb::A64FastTlb,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
     slices: slice_jit::SliceCache,
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+impl Default for Aarch64JitState {
+    fn default() -> Self {
+        Self {
+            cache: Default::default(),
+            hot: Default::default(),
+            multi_cache: Default::default(),
+            multi_hot: Default::default(),
+            ineligible: Default::default(),
+            translations: Default::default(),
+            translation_bytes: 0,
+            mmu_gen: 1,
+            guest_regs_pool: None,
+            code_pages: Default::default(),
+            smc_dirty: false,
+            bounded_active: false,
+            multi_block_active: false,
+            multi_block_user_mode: false,
+            fallback_exit: None,
+            verify_mem_undo: None,
+            verify_fallback_dirty: false,
+            bounded_runs: 0,
+            fast_tlb: Default::default(),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+            slices: Default::default(),
+        }
+    }
 }
 
 #[cfg(all(
@@ -573,6 +669,9 @@ unsafe extern "C" fn rax_a64_mem_load(
     // SAFETY: the synchronous native entry exclusively owns this CPU. No
     // other CPU reference is accessed while this scoped helper executes.
     let cpu = unsafe { &mut *ctx };
+    if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, size as usize, false) {
+        return A64LoadRet { value: 0, ok: 0 };
+    }
     let res = match size {
         1 => cpu.mem_read_u8(addr).map(|v| {
             if signed != 0 {
@@ -598,7 +697,12 @@ unsafe extern "C" fn rax_a64_mem_load(
         _ => cpu.mem_read_u64(addr),
     };
     match res {
-        Ok(value) => A64LoadRet { value, ok: 1 },
+        Ok(value) => {
+            if cpu.jit.verify_mem_undo.is_none() {
+                cpu.populate_jit_fast_tlb(addr, false);
+            }
+            A64LoadRet { value, ok: 1 }
+        }
         Err(error) => {
             if cpu.jit.bounded_active {
                 cpu.execution.native_fault = Some(error);
@@ -623,6 +727,12 @@ unsafe extern "C" fn rax_a64_mem_store(
     size: u32,
 ) -> u64 {
     let cpu = unsafe { &mut *ctx };
+    if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, size as usize, true) {
+        return 0;
+    }
+    if !cpu.jit_verify_log_write(addr, size as usize) {
+        return 0;
+    }
     let res = match size {
         1 => cpu.mem_write_u8(addr, value as u8),
         2 => cpu.mem_write_u16(addr, value as u16),
@@ -630,7 +740,12 @@ unsafe extern "C" fn rax_a64_mem_store(
         _ => cpu.mem_write_u64(addr, value),
     };
     match res {
-        Ok(()) => 1,
+        Ok(()) => {
+            if cpu.jit.verify_mem_undo.is_none() {
+                cpu.populate_jit_fast_tlb(addr, true);
+            }
+            1
+        }
         Err(error) => {
             if cpu.jit.bounded_active {
                 cpu.execution.native_fault = Some(error);
@@ -663,6 +778,10 @@ unsafe extern "C" fn rax_a64_vec_load(
     // SAFETY: the state and CPU are distinct exclusively owned objects in the
     // synchronous native call. No framing callback retains a CPU borrow.
     let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
+    let len = (size as usize).min(16);
+    if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, len, false) {
+        return 0;
+    }
     // Translate and permission-check each byte independently, exactly like the
     // interpreter's SIMD load path. A single mem_read_u64 per 8-byte chunk would
     // translate only the chunk's first byte, so a vector load straddling a guest
@@ -707,6 +826,13 @@ unsafe extern "C" fn rax_a64_vec_store(
 ) -> u64 {
     let st = unsafe { &*state };
     let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
+    let len = (size as usize).min(16);
+    if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, len, true) {
+        return 0;
+    }
+    if !cpu.jit_verify_log_write(addr, len) {
+        return 0;
+    }
     let i = (src_idx as usize) * 2;
     // Translate and permission-check each byte independently, like the
     // interpreter's SIMD store path — a per-8-byte mem_write_u64 would translate
@@ -757,6 +883,12 @@ unsafe extern "C" fn rax_a64_atomic_rmw(
         8 => 64,
         _ => return A64LoadRet { value: 0, ok: 0 },
     };
+    if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, size as usize, true) {
+        return A64LoadRet { value: 0, ok: 0 };
+    }
+    if !cpu.jit_verify_log_write(addr, size as usize) {
+        return A64LoadRet { value: 0, ok: 0 };
+    }
     let mask = if bits == 64 {
         u64::MAX
     } else {
@@ -840,6 +972,12 @@ unsafe extern "C" fn rax_a64_cas(
         8 => u64::MAX,
         _ => return A64LoadRet { value: 0, ok: 0 },
     };
+    if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, size as usize, true) {
+        return A64LoadRet { value: 0, ok: 0 };
+    }
+    if !cpu.jit_verify_log_write(addr, size as usize) {
+        return A64LoadRet { value: 0, ok: 0 };
+    }
     let read_res = match size {
         1 => cpu.mem_read_u8(addr).map(u64::from),
         2 => cpu.mem_read_u16(addr).map(u64::from),
@@ -892,6 +1030,15 @@ unsafe extern "C" fn rax_a64_cas_pair(
     let Some(a) = (unsafe { args.as_mut() }) else {
         return 0;
     };
+    let total_pair_bytes = (a.size as usize).saturating_mul(2);
+    if cpu.jit.multi_block_active
+        && (!matches!(a.size, 4 | 8) || !cpu.jit_range_is_plain_ram(addr, total_pair_bytes, true))
+    {
+        return 0;
+    }
+    if matches!(a.size, 4 | 8) && !cpu.jit_verify_log_write(addr, total_pair_bytes) {
+        return 0;
+    }
     if a.size == 8 && (addr & 0xF) != 0 {
         if cpu.jit.bounded_active {
             cpu.execution.native_fault = Some(ArmError::MemoryError(MemoryFaultInfo {

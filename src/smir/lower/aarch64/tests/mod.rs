@@ -20,6 +20,8 @@ mod fp;
 mod fp_execution;
 use fp_execution::run_aarch64_code_with_regs_simd_and_fpcr;
 #[cfg(test)]
+mod hybrid_jit;
+#[cfg(test)]
 mod lane;
 #[cfg(test)]
 mod leave;

@@ -8,35 +8,47 @@ use crate::smir::lower::{LowerError, RelocKind};
 use super::{A64_PC_OFFSET, ACC, Aarch64X86_64Lowerer, B0, STATE};
 
 impl Aarch64X86_64Lowerer {
-    fn lower_exit_to_vreg(&mut self, target: VReg) -> Result<(), LowerError> {
+    fn lower_exit_to_vreg(&mut self, target: VReg, reason: u64) -> Result<(), LowerError> {
         self.load_vreg_to(target, ACC, OpWidth::W64)?;
-        self.emit_exit_to_acc();
+        self.emit_exit_to_acc_with_reason(reason);
         Ok(())
     }
 
     fn lower_exit_to_call_target(&mut self, target: &CallTarget) -> Result<(), LowerError> {
         match target {
             CallTarget::GuestAddr(addr) => {
-                self.emit_exit_to_guest_addr(*addr);
+                self.emit_exit_to_guest_addr_with_reason(
+                    *addr,
+                    crate::smir::lower::Aarch64GuestRegs::EXIT_REASON_CALL,
+                );
                 Ok(())
             }
-            CallTarget::Indirect(reg) => self.lower_exit_to_vreg(*reg),
+            CallTarget::Indirect(reg) => self
+                .lower_exit_to_vreg(*reg, crate::smir::lower::Aarch64GuestRegs::EXIT_REASON_CALL),
             other => Err(LowerError::UnsupportedOp {
                 op: format!("AArch64 state-backed call target {other:?}"),
             }),
         }
     }
 
-    pub(super) fn emit_jump_to_block(&mut self, from: BlockId, target: BlockId) {
+    pub(super) fn emit_jump_to_block(
+        &mut self,
+        from: BlockId,
+        target: BlockId,
+    ) -> Result<(), LowerError> {
         if let Some(&exit_pc) = self.native_exit_edges.get(&(from, target)) {
+            if self.budgeted_native_exit_edges {
+                return self.emit_budgeted_branch_edge(target, exit_pc);
+            }
             self.emit_exit_to_guest_addr(exit_pc);
-            return;
+            return Ok(());
         }
         let off = self.code.position();
         let mut e = X86Emitter::new(&mut self.code);
         e.emit_jmp_rel32(0);
         self.pending_jumps
             .push((off + 1, target, RelocKind::PcRel32));
+        Ok(())
     }
 
     pub(super) fn emit_jcc_to_block(
@@ -47,7 +59,11 @@ impl Aarch64X86_64Lowerer {
     ) -> Result<(), LowerError> {
         if let Some(&exit_pc) = self.native_exit_edges.get(&(from, target)) {
             let skip = self.emit_jcc_placeholder(cond.invert());
-            self.emit_exit_to_guest_addr(exit_pc);
+            if self.budgeted_native_exit_edges {
+                self.emit_budgeted_branch_edge(target, exit_pc)?;
+            } else {
+                self.emit_exit_to_guest_addr(exit_pc);
+            }
             return self.patch_rel32_to_current(skip);
         }
         let off = self.code.position();
@@ -61,7 +77,7 @@ impl Aarch64X86_64Lowerer {
     pub(super) fn lower_terminator(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
         match &block.terminator {
             Terminator::Branch { target } => {
-                self.emit_jump_to_block(block.id, *target);
+                self.emit_jump_to_block(block.id, *target)?;
             }
             Terminator::CondBranch {
                 cond,
@@ -74,7 +90,7 @@ impl Aarch64X86_64Lowerer {
                     e.emit_test_rr(ACC, ACC, OpWidth::W64);
                 }
                 self.emit_jcc_to_block(block.id, X86Cond::Ne, *true_target)?;
-                self.emit_jump_to_block(block.id, *false_target);
+                self.emit_jump_to_block(block.id, *false_target)?;
             }
             Terminator::Switch {
                 index,
@@ -94,10 +110,13 @@ impl Aarch64X86_64Lowerer {
                     }
                     self.emit_jcc_to_block(block.id, X86Cond::E, target)?;
                 }
-                self.emit_jump_to_block(block.id, *default);
+                self.emit_jump_to_block(block.id, *default)?;
             }
             Terminator::IndirectBranch { target, .. } => {
-                self.lower_exit_to_vreg(*target)?;
+                self.lower_exit_to_vreg(
+                    *target,
+                    crate::smir::lower::Aarch64GuestRegs::EXIT_REASON_INDIRECT,
+                )?;
             }
             Terminator::IndirectBranchMem { .. } => {
                 return Err(LowerError::UnsupportedOp {

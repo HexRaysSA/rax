@@ -175,9 +175,14 @@ impl AArch64Cpu {
         {
             self.jit.cache.clear();
             self.jit.hot.clear();
+            self.jit.multi_cache.clear();
+            self.jit.multi_hot.clear();
+            self.jit.ineligible.clear();
             self.jit.code_pages.clear();
             self.jit.smc_dirty = false;
             self.jit.bounded_runs = 0;
+            self.jit.fast_tlb.invalidate_all();
+            self.jit.mmu_gen = self.jit.mmu_gen.wrapping_add(1).max(1);
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             {
                 self.jit.slices = Default::default();

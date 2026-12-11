@@ -4020,8 +4020,7 @@ impl X86_64Vcpu {
         }
         #[cfg(target_arch = "aarch64")]
         {
-            let _ = loop_budget;
-            self.jit_run_region_native(region);
+            self.jit_run_region_native_with_budget(region, loop_budget);
         }
     }
 
@@ -4706,14 +4705,87 @@ impl X86_64Vcpu {
         vsib_ret
     }
 
-    /// Execute x86-lifted scalar SMIR as AArch64 identity-mapped code. Legacy
-    /// x86 GPR encodings map one-to-one onto X0-X15; the AArch64 trampoline keeps
-    /// its state pointer/link/stack in X28/X30/SP, outside that guest set.
+    /// Execute x86-lifted scalar + memory SMIR as AArch64 identity-mapped code.
+    /// Legacy x86 GPR encodings map one-to-one onto X0-X15; the AArch64
+    /// trampoline keeps its state pointer/link/stack in X28/X30/SP, outside
+    /// that guest set.
     #[cfg(target_arch = "aarch64")]
     pub(super) fn jit_run_region_native(&mut self, region: &JitRegion) {
+        self.jit_run_region_native_with_budget(region, 1);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(super) fn jit_run_region_native_with_budget(
+        &mut self,
+        region: &JitRegion,
+        loop_budget: u64,
+    ) {
         use crate::smir::lower::runtime::{
             Aarch64GuestRegs, merge_aarch64_nzcv_into_x86_rflags, x86_rflags_to_aarch64_nzcv,
         };
+
+        #[repr(C)]
+        struct X86A64LoadRet {
+            value: u64,
+            ok: u64,
+        }
+
+        unsafe extern "C" fn rax_x86_a64_mem_load(
+            ctx: *mut X86_64Vcpu,
+            addr: u64,
+            size: u32,
+            signed: u32,
+        ) -> X86A64LoadRet {
+            let vcpu = unsafe { &mut *ctx };
+            let addr = vcpu.jit_normalize_linear(addr);
+            if !matches!(size, 1 | 2 | 4 | 8) {
+                return X86A64LoadRet { value: 0, ok: 0 };
+            }
+            if !vcpu
+                .mmu
+                .read_range_is_plain_ram(addr, size as usize, &vcpu.sregs)
+            {
+                return X86A64LoadRet { value: 0, ok: 0 };
+            }
+            let val = match vcpu.read_mem(addr, size as u8) {
+                Ok(v) => v,
+                Err(_) => return X86A64LoadRet { value: 0, ok: 0 },
+            };
+            let value = if signed != 0 {
+                match size {
+                    1 => val as u8 as i8 as i64 as u64,
+                    2 => val as u16 as i16 as i64 as u64,
+                    4 => val as u32 as i32 as i64 as u64,
+                    _ => val,
+                }
+            } else {
+                val
+            };
+            X86A64LoadRet { value, ok: 1 }
+        }
+
+        unsafe extern "C" fn rax_x86_a64_mem_store(
+            ctx: *mut X86_64Vcpu,
+            addr: u64,
+            value: u64,
+            size: u32,
+        ) -> u64 {
+            let vcpu = unsafe { &mut *ctx };
+            let addr = vcpu.jit_normalize_linear(addr);
+            let Some(last) = (match size {
+                1 | 2 | 4 | 8 => addr.checked_add(u64::from(size) - 1),
+                _ => None,
+            }) else {
+                return 0;
+            };
+            if vcpu.mmu.is_code_page(addr) || vcpu.mmu.is_code_page(last) {
+                return 0;
+            }
+            match vcpu.write_mem(addr, value, size as u8) {
+                Ok(()) => 1,
+                Err(_) => 0,
+            }
+        }
 
         self.jit_enter_region(region);
 
@@ -4734,6 +4806,12 @@ impl X86_64Vcpu {
                     && self.sregs.cs.l
                     && self.regs.rflags & flags::bits::VM == 0,
             ),
+            ctx: (self as *mut X86_64Vcpu) as u64,
+            load_fn: rax_x86_a64_mem_load as usize as u64,
+            store_fn: rax_x86_a64_mem_store as usize as u64,
+            loop_budget: loop_budget.max(1),
+            x86_fs_base: self.sregs.fs.base,
+            x86_gs_base: self.sregs.gs.base,
             ..Default::default()
         };
         for index in 0_u8..16 {

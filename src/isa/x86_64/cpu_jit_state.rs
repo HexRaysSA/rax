@@ -1,6 +1,6 @@
 //! Native x86 guest-region metadata shared by compilation and execution.
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "x86_64"))]
 #[path = "cpu_jit_paging_tests.rs"]
 mod paging_tests;
 

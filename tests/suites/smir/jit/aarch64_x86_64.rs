@@ -528,3 +528,196 @@ fn direct_multiblock_aarch64_x86_64_lowerer_loop_matches_direct_cpu() {
     );
     assert_eq!(regs.fpsr as u32, cpu.get_fpsr().unwrap());
 }
+
+#[test]
+fn unified_multi_block_jit_chains_bl_ret_with_stp_ldp_and_fast_tlb() {
+    // Caller loop at CODE_ADDR:
+    //   0: bl callee (+6 words = +24 bytes -> 0x1018)
+    //   4: sub x2, x2, #1
+    //   8: cbnz x2, -2 (back to 0)
+    //  12: brk #0
+    //  16: nop
+    //  20: nop
+    // callee at CODE_ADDR + 24:
+    //  24: stp x29, x30, [sp, #-16]!  (0xa9bf_7bfd)
+    //  28: ldr x4, [x1]               (0xf940_0024)
+    //  32: add x0, x0, x4             (0x8b04_0000)
+    //  36: str x0, [x1, #8]           (0xf900_0420)
+    //  40: ldp x29, x30, [sp], #16    (0xa8c1_7bfd)
+    //  44: ret                        (0xd65f_03c0)
+    let program = [
+        0x9400_0006, // bl +24 (callee)
+        0xd100_0442, // sub x2, x2, #1
+        cbnz_x2_back(2),
+        0xd420_0000, // brk #0
+        0xd503_201f, // nop
+        0xd503_201f, // nop
+        0xa9bf_7bfd, // stp x29, x30, [sp, #-16]!
+        0xf940_0024, // ldr x4, [x1]
+        0x8b04_0000, // add x0, x0, x4
+        0xf900_0420, // str x0, [x1, #8]
+        0xa8c1_7bfd, // ldp x29, x30, [sp], #16
+        0xd65f_03c0, // ret
+    ];
+
+    let setup = |cpu: &mut AArch64Cpu| {
+        cpu.write_memory(DATA_ADDR, &7u64.to_le_bytes()).unwrap();
+        cpu.set_x(0, 10);
+        cpu.set_x(1, DATA_ADDR);
+        cpu.set_x(2, 40);
+        cpu.set_x(29, 0xaaaa_bbbb_cccc_dddd);
+        cpu.set_current_sp(DATA_ADDR + 0x800);
+    };
+
+    let mut interp = make_cpu(&program, ArmFeatures::empty(), false, false);
+    setup(&mut interp);
+    let stop_pc = CODE_ADDR + 12;
+    run_until_pc(&mut interp, stop_pc, 2000);
+
+    let mut jit = make_cpu(&program, ArmFeatures::empty(), true, true);
+    setup(&mut jit);
+    let mut total_native = 0u64;
+    for _ in 0..200 {
+        if jit.get_pc() == stop_pc {
+            break;
+        }
+        let r = jit.jit_try_multi_block(512);
+        if r > 0 {
+            total_native += r;
+        } else {
+            jit.step_system().unwrap();
+        }
+    }
+    assert_eq!(jit.get_pc(), stop_pc);
+    assert!(
+        total_native >= 40 * 9,
+        "expected full loop + callee BL/RET chaining to retire natively, got {total_native}"
+    );
+    assert_eq!(jit.get_x(0), interp.get_x(0));
+    assert_eq!(jit.get_x(2), 0);
+    assert_eq!(jit.get_x(29), 0xaaaa_bbbb_cccc_dddd);
+    assert_eq!(jit.get_sp(), interp.get_sp());
+    let out = jit.read_memory(DATA_ADDR + 8, 8).unwrap();
+    assert_eq!(u64::from_le_bytes(out.try_into().unwrap()), 10 + 40 * 7);
+}
+
+#[test]
+fn pre_index_stp_fault_in_multiblock_jit_preserves_sp_precisely() {
+    // 0: add x0, x0, #1           (0x9100_0400)
+    // 4: stp x29, x30, [sp, #-16]! (0xa9bf_7bfd) -> faults when SP points to unmapped addr!
+    // 8: add x0, x0, #99          (0x9101_8c00)
+    // 12: brk #0
+    let program = [0x9100_0400, 0xa9bf_7bfd, 0x9101_8c00, 0xd420_0000];
+    let mut jit = make_cpu(&program, ArmFeatures::empty(), true, true);
+    jit.set_x(0, 5);
+    jit.set_x(29, 0x1111);
+    jit.set_x(30, 0x2222);
+    // Point SP outside FlatMemory (MEM_SIZE = 256 KiB) so STP faults.
+    let bad_sp = 0x8000_0000_u64;
+    jit.set_current_sp(bad_sp);
+
+    let retired = jit.jit_try_multi_block(64);
+    assert_eq!(
+        retired, 1,
+        "only the instruction before faulting STP retires"
+    );
+    assert_eq!(jit.get_pc(), CODE_ADDR + 4, "must bail at exact STP PC");
+    assert_eq!(jit.get_x(0), 6, "pre-fault ADD must commit");
+    assert_eq!(
+        jit.get_sp(),
+        bad_sp,
+        "pre-index writeback MUST NOT mutate SP when STP faults"
+    );
+}
+
+#[test]
+fn smc_write_to_compiled_code_page_bails_and_invalidates_multiblock_cache() {
+    // 0: add x0, x0, #1     (0x9100_0400) -> patched to `add x0, x0, #10` (0x9100_2800)
+    // 4: str w3, [x1]       (0xb900_0023) -> writes into CODE_ADDR!
+    // 8: sub x2, x2, #1     (0xd100_0442)
+    // 12: cbnz x2, -3       (cbnz_x2_back(3))
+    // 16: brk #0
+    let program = [
+        0x9100_0400,
+        0xb900_0023,
+        0xd100_0442,
+        cbnz_x2_back(3),
+        0xd420_0000,
+    ];
+    let setup = |cpu: &mut AArch64Cpu| {
+        cpu.set_x(0, 0);
+        cpu.set_x(1, CODE_ADDR);
+        cpu.set_x(2, 5);
+        cpu.set_x(3, 0x9100_2800); // add x0, x0, #10
+    };
+
+    let mut interp = make_cpu(&program, ArmFeatures::empty(), false, false);
+    setup(&mut interp);
+    let stop_pc = CODE_ADDR + 16;
+    run_until_pc(&mut interp, stop_pc, 200);
+
+    let mut jit = make_cpu(&program, ArmFeatures::empty(), true, true);
+    setup(&mut jit);
+    for _ in 0..200 {
+        if jit.get_pc() == stop_pc {
+            break;
+        }
+        if jit.jit_try_multi_block(64) == 0 {
+            jit.step_system().unwrap();
+        }
+    }
+    assert_eq!(jit.get_pc(), stop_pc);
+    // Iteration 1 adds 1, patches CODE_ADDR to add 10; iterations 2..=5 add 10 each -> 41!
+    assert_eq!(interp.get_x(0), 41);
+    assert_eq!(jit.get_x(0), 41);
+}
+
+#[test]
+fn fmsub_fnmadd_fnmsub_and_fixed_ucvtf_and_simd_ldp_stp_match_interpreter() {
+    // Exercises all 3 newly fixed decoder/lifter areas inside a single multi-block JIT region:
+    //   0: stp q0, q1, [sp, #-32]!  (0xadbf_07e0) -> SIMD pair store (fallback)
+    //   4: ldp q2, q3, [sp], #32    (0xacc2_0fe2) -> SIMD pair load (fallback)
+    //   8: fmsub  d4, d0, d1, d2    (0x1f41_8804) -> d2 - d0*d1
+    //  12: fnmadd d5, d0, d1, d2    (0x1f61_0805) -> -d2 - d0*d1
+    //  16: fnmsub d6, d0, d1, d2    (0x1f61_8806) -> -d2 + d0*d1
+    //  20: ucvtf  s7, w8, #1        (0x1e03_fd07) -> (w8 as f32) / 2.0 (fixed-point!)
+    //  24: brk #0
+    let program = [
+        0xadbf_07e0, // stp q0, q1, [sp, #-32]!
+        0xacc2_0fe2, // ldp q2, q3, [sp], #32
+        0x1f41_8804, // fmsub  d4, d0, d1, d2
+        0x1f61_0805, // fnmadd d5, d0, d1, d2
+        0x1f61_8806, // fnmsub d6, d0, d1, d2
+        0x1e03_fd07, // ucvtf  s7, w8, #1
+        0xd420_0000, // brk #0
+    ];
+    let setup = |cpu: &mut AArch64Cpu| {
+        cpu.set_current_sp(DATA_ADDR + 0x800);
+        cpu.set_x(8, 7); // 7 / 2.0 = 3.5f32
+        cpu.set_simd(0, u128::from(3.25_f64.to_bits()));
+        cpu.set_simd(1, u128::from(2.5_f64.to_bits()));
+        cpu.set_simd(2, u128::from(10.0_f64.to_bits()));
+    };
+
+    let mut interp = make_cpu(&program, ArmFeatures::empty(), false, false);
+    setup(&mut interp);
+    let stop_pc = CODE_ADDR + 24;
+    run_until_pc(&mut interp, stop_pc, 64);
+
+    let mut jit = make_cpu(&program, ArmFeatures::empty(), true, true);
+    setup(&mut jit);
+    for _ in 0..64 {
+        if jit.get_pc() == stop_pc {
+            break;
+        }
+        if jit.jit_try_multi_block(64) == 0 {
+            jit.step_system().unwrap();
+        }
+    }
+    assert_eq!(jit.get_pc(), stop_pc);
+    assert_eq!(jit.get_sp(), interp.get_sp());
+    for reg in 0..8 {
+        assert_eq!(jit.get_simd(reg), interp.get_simd(reg), "V{reg} mismatch");
+    }
+    assert_eq!(jit.get_simd(7) as u32, 3.5_f32.to_bits());
+}

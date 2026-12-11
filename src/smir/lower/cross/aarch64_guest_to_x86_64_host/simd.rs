@@ -9,7 +9,8 @@
 
 use crate::smir::ir::ops::OpKind;
 use crate::smir::ir::types::{
-    ArchReg, ArmReg, DispSize, OpWidth, SignExtend, SrcOperand, VReg, VecElementType, VecWidth,
+    ArchReg, ArmReg, DispSize, OpWidth, ShiftOp, SignExtend, SrcOperand, VReg, VecCmpCond,
+    VecElementType, VecWidth,
 };
 use crate::smir::lower::LowerError;
 use crate::smir::lower::cross::aarch64_x86_abi::{
@@ -358,6 +359,133 @@ impl Aarch64X86_64Lowerer {
                     }
                 }
                 self.store_reg_to(*dst, ACC, OpWidth::W64)
+            }
+
+            // ----------------------------------------------------------------
+            // Selective inline baseline SSE2 integer VMul / VMin / VMax / VCmp / VShift
+            // (zero MXCSR mutation; exotic shapes/widths fall through to helper)
+            // ----------------------------------------------------------------
+            OpKind::VMul {
+                dst,
+                src1,
+                src2,
+                elem: VecElementType::I16,
+                lanes,
+            } if matches!(usize::from(*lanes) * 2, 8 | 16) => {
+                let clear_hi = usize::from(*lanes) * 2 == 8;
+                self.load_vec_to_xmm(*src1, PhysReg::Xmm(0))?;
+                self.load_vec_to_xmm(*src2, PhysReg::Xmm(1))?;
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    // pmullw xmm0, xmm1 (66 0F D5)
+                    e.emit_sse_mov_rr(Some(0x66), 0xD5, PhysReg::Xmm(0), PhysReg::Xmm(1));
+                }
+                self.store_xmm_to_vec(*dst, PhysReg::Xmm(0), clear_hi)
+            }
+            OpKind::VMax {
+                dst,
+                src1,
+                src2,
+                elem: VecElementType::I16,
+                lanes,
+            } if matches!(usize::from(*lanes) * 2, 8 | 16) => {
+                let clear_hi = usize::from(*lanes) * 2 == 8;
+                self.load_vec_to_xmm(*src1, PhysReg::Xmm(0))?;
+                self.load_vec_to_xmm(*src2, PhysReg::Xmm(1))?;
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    // pmaxsw xmm0, xmm1 (66 0F EE)
+                    e.emit_sse_mov_rr(Some(0x66), 0xEE, PhysReg::Xmm(0), PhysReg::Xmm(1));
+                }
+                self.store_xmm_to_vec(*dst, PhysReg::Xmm(0), clear_hi)
+            }
+            OpKind::VMin {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                signed,
+            } if ((*elem == VecElementType::I8 && !*signed)
+                || (*elem == VecElementType::I16 && *signed))
+                && matches!(usize::from(*lanes) * (elem.bytes() as usize), 8 | 16) =>
+            {
+                let clear_hi = usize::from(*lanes) * (elem.bytes() as usize) == 8;
+                let opcode = if *elem == VecElementType::I8 {
+                    0xDA
+                } else {
+                    0xEA
+                };
+                self.load_vec_to_xmm(*src1, PhysReg::Xmm(0))?;
+                self.load_vec_to_xmm(*src2, PhysReg::Xmm(1))?;
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_sse_mov_rr(Some(0x66), opcode, PhysReg::Xmm(0), PhysReg::Xmm(1));
+                }
+                self.store_xmm_to_vec(*dst, PhysReg::Xmm(0), clear_hi)
+            }
+            OpKind::VCmp {
+                dst,
+                src1,
+                src2,
+                cond: cond @ (VecCmpCond::Eq | VecCmpCond::Gt | VecCmpCond::Lt),
+                elem: elem @ (VecElementType::I8 | VecElementType::I16 | VecElementType::I32),
+                lanes,
+            } if matches!(usize::from(*lanes) * (elem.bytes() as usize), 8 | 16) => {
+                let clear_hi = usize::from(*lanes) * (elem.bytes() as usize) == 8;
+                let opcode = match (cond, elem) {
+                    (VecCmpCond::Eq, VecElementType::I8) => 0x74,
+                    (VecCmpCond::Eq, VecElementType::I16) => 0x75,
+                    (VecCmpCond::Eq, VecElementType::I32) => 0x76,
+                    (VecCmpCond::Gt | VecCmpCond::Lt, VecElementType::I8) => 0x64,
+                    (VecCmpCond::Gt | VecCmpCond::Lt, VecElementType::I16) => 0x65,
+                    (VecCmpCond::Gt | VecCmpCond::Lt, VecElementType::I32) => 0x66,
+                    _ => unreachable!(),
+                };
+                if *cond == VecCmpCond::Lt {
+                    // src1 < src2  <=>  src2 > src1
+                    self.load_vec_to_xmm(*src2, PhysReg::Xmm(0))?;
+                    self.load_vec_to_xmm(*src1, PhysReg::Xmm(1))?;
+                } else {
+                    self.load_vec_to_xmm(*src1, PhysReg::Xmm(0))?;
+                    self.load_vec_to_xmm(*src2, PhysReg::Xmm(1))?;
+                }
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_sse_mov_rr(Some(0x66), opcode, PhysReg::Xmm(0), PhysReg::Xmm(1));
+                }
+                self.store_xmm_to_vec(*dst, PhysReg::Xmm(0), clear_hi)
+            }
+            OpKind::VShift {
+                dst,
+                src,
+                amount: SrcOperand::Imm(amt) | SrcOperand::Imm64(amt),
+                shift: shift @ (ShiftOp::Lsl | ShiftOp::Lsr | ShiftOp::Asr),
+                elem: elem @ (VecElementType::I16 | VecElementType::I32 | VecElementType::I64),
+                lanes,
+            } if !(*shift == ShiftOp::Asr && *elem == VecElementType::I64)
+                && *amt >= 0
+                && (*amt as u32) < (elem.bytes() as u32) * 8
+                && matches!(usize::from(*lanes) * (elem.bytes() as usize), 8 | 16) =>
+            {
+                let clear_hi = usize::from(*lanes) * (elem.bytes() as usize) == 8;
+                let opcode = match elem {
+                    VecElementType::I16 => 0x71u8,
+                    VecElementType::I32 => 0x72u8,
+                    VecElementType::I64 => 0x73u8,
+                    _ => unreachable!(),
+                };
+                let ext = match shift {
+                    ShiftOp::Lsl => 6u8,
+                    ShiftOp::Lsr => 2u8,
+                    ShiftOp::Asr => 4u8,
+                    _ => unreachable!(),
+                };
+                self.load_vec_to_xmm(*src, PhysReg::Xmm(0))?;
+                // 66 0F 71/72/73 /ext xmm0, imm8
+                self.code
+                    .emit_bytes(&[0x66, 0x0F, opcode, 0xC0 | (ext << 3), *amt as u8]);
+                self.store_xmm_to_vec(*dst, PhysReg::Xmm(0), clear_hi)
             }
 
             // ----------------------------------------------------------------

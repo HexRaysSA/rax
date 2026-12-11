@@ -1,5 +1,65 @@
 //! Stable-prefix AArch64 native register-state ABI.
 
+/// Descriptor for one single-instruction block lowered through
+/// `Aarch64GuestRegs::insn_fallback_fn(state, guest_pc, next_pc, alt_pc, has_alt)`.
+///
+/// Shared by both `Aarch64Lowerer` (AArch64 host) and `Aarch64X86_64Lowerer`
+/// (x86-64 host) so the runtime fallback helper `rax_a64_exec_fallback_insn`
+/// has one unified ABI across all hosts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct A64FallbackBlock {
+    /// Guest PC of the instruction to execute via the direct interpreter.
+    pub guest_pc: u64,
+    /// Primary post-instruction PC (return `1` -> branch to `next_target`).
+    pub next_pc: u64,
+    /// Native successor block corresponding to `next_pc`.
+    pub next_target: crate::smir::ir::types::BlockId,
+    /// Optional secondary `(pc, target_block)` for conditional branch fallbacks
+    /// (return `2` -> branch to `alt_target`).
+    pub alt_target: Option<(u64, crate::smir::ir::types::BlockId)>,
+}
+
+/// Number of index bits in the AArch64 direct-mapped JIT fast TLB (`1 << 10 = 1024`).
+pub const A64_FAST_TLB_BITS: u32 = 10;
+/// Number of entries in the AArch64 direct-mapped JIT fast TLB.
+pub const A64_FAST_TLB_SIZE: usize = 1 << A64_FAST_TLB_BITS;
+/// Index bitmask for `(va >> 12) & A64_FAST_TLB_MASK`.
+pub const A64_FAST_TLB_MASK: u64 = (A64_FAST_TLB_SIZE as u64) - 1;
+
+/// One 16-byte direct-mapped entry in the AArch64 JIT inline fast TLB.
+///
+/// A valid entry maps one 4 KiB guest virtual page (`vpage_tag = va & !0xFFF`)
+/// to a contiguous 4 KiB host RAM page via `host_addend = host_page_ptr.wrapping_sub(vpage_tag)`.
+/// On a hit (`(va & !0xFFF) == entry.vpage_tag`), the host address is simply
+/// `va.wrapping_add(entry.host_addend)`.
+///
+/// An invalid entry stores `vpage_tag = u64::MAX` (`!0`), which can never match
+/// `(va & !0xFFF)` because a page-aligned tag always has its low 12 bits clear.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct A64FastTlbEntry {
+    pub vpage_tag: u64,
+    pub host_addend: u64,
+}
+
+impl Default for A64FastTlbEntry {
+    fn default() -> Self {
+        Self::INVALID
+    }
+}
+
+impl A64FastTlbEntry {
+    pub const INVALID: Self = Self {
+        vpage_tag: u64::MAX,
+        host_addend: 0,
+    };
+
+    /// Byte size of one entry (`16`, so `index << 4` addresses the slot).
+    pub const SIZE: usize = 16;
+    pub const VPAGE_TAG_OFFSET: i32 = 0;
+    pub const HOST_ADDEND_OFFSET: i32 = 8;
+}
+
 /// Two-register return ABI for AArch64 scalar load and atomic RMW/CAS helpers:
 /// `value` in x0/RAX, `ok` (non-zero on success) in x1/RDX.
 #[repr(C)]
@@ -130,6 +190,48 @@ pub struct Aarch64GuestRegs {
     /// Vector FP / saturating / resize / table helper for cross-ISA lowering:
     /// `extern "C" fn(state, opcode, arg0, arg1, arg2) -> ok`.
     pub simd_op_fn: u64,
+    /// Remaining backward-edge / slice loop budget; decremented on budgeted
+    /// native backedges and exits cleanly when it reaches 1.
+    pub loop_budget: u64,
+    /// Absolute wrapping count of retired guest instructions (updated per block).
+    pub retired_count: u64,
+    /// Optional exact remaining instruction budget (`u64::MAX` when unbounded,
+    /// or `N` during `run_retirement_budget(N)` / bounded user slices).
+    pub retirement_budget: u64,
+    /// Pointer to `[A64FastTlbEntry; A64_FAST_TLB_SIZE]` for inline plain-RAM
+    /// read hits, or `0` when the inline fast TLB is disabled.
+    pub read_tlb_ptr: u64,
+    /// Pointer to `[A64FastTlbEntry; A64_FAST_TLB_SIZE]` for inline plain-RAM
+    /// write hits (never holds read-only or compiled code pages), or `0`.
+    pub write_tlb_ptr: u64,
+    /// Per-instruction direct-interpreter fallback callback:
+    /// `extern "C" fn(state, guest_pc, next_pc, alt_pc, has_alt) -> u64`.
+    pub insn_fallback_fn: u64,
+    /// Fault-atomic `LoadPair` helper:
+    /// `extern "C" fn(ctx, addr, size, signed, out_pair: *mut [u64; 2]) -> ok`.
+    pub pair_load_fn: u64,
+    /// Fault-atomic `StorePair` helper (pre-validates both halves before writing):
+    /// `extern "C" fn(ctx, addr, v1, v2, size) -> ok`.
+    pub pair_store_fn: u64,
+    /// Load-exclusive (`LDXR`/`LDAXR`) helper:
+    /// `extern "C" fn(ctx, addr, size) -> A64LoadRet`.
+    pub load_excl_fn: u64,
+    /// Store-exclusive (`STXR`/`STLXR`) helper:
+    /// `extern "C" fn(ctx, addr, value, size) -> A64LoadRet` (`value` = status 0/1, `ok` = access ok).
+    pub store_excl_fn: u64,
+    /// Clear-exclusive (`CLREX`) helper:
+    /// `extern "C" fn(ctx)`.
+    pub clear_excl_fn: u64,
+    /// Shadow bits for x86-on-ARM64 bridge (PF/AF/DF and non-NZCV state).
+    pub x86_flags_shadow: u64,
+    /// FS segment base for x86-on-ARM64 memory helpers.
+    pub x86_fs_base: u64,
+    /// GS segment base for x86-on-ARM64 memory helpers.
+    pub x86_gs_base: u64,
+    /// Lift-through-calls callback for x86-on-ARM64 regions.
+    pub x86_call_fn: u64,
+    /// Structured native exit classification (`EXIT_REASON_*`).
+    pub exit_reason: u64,
 }
 
 impl Default for Aarch64GuestRegs {
@@ -163,6 +265,22 @@ impl Default for Aarch64GuestRegs {
             cas_pair_fn: 0,
             fp_op_fn: 0,
             simd_op_fn: 0,
+            loop_budget: 0,
+            retired_count: 0,
+            retirement_budget: u64::MAX,
+            read_tlb_ptr: 0,
+            write_tlb_ptr: 0,
+            insn_fallback_fn: 0,
+            pair_load_fn: 0,
+            pair_store_fn: 0,
+            load_excl_fn: 0,
+            store_excl_fn: 0,
+            clear_excl_fn: 0,
+            x86_flags_shadow: 0,
+            x86_fs_base: 0,
+            x86_gs_base: 0,
+            x86_call_fn: 0,
+            exit_reason: 0,
         }
     }
 }
@@ -197,6 +315,22 @@ impl Aarch64GuestRegs {
     pub const CAS_PAIR_FN_OFFSET: i32 = Self::CAS_FN_OFFSET + 8;
     pub const FP_OP_FN_OFFSET: i32 = Self::CAS_PAIR_FN_OFFSET + 8;
     pub const SIMD_OP_FN_OFFSET: i32 = Self::FP_OP_FN_OFFSET + 8;
+    pub const LOOP_BUDGET_OFFSET: i32 = Self::SIMD_OP_FN_OFFSET + 8;
+    pub const RETIRED_COUNT_OFFSET: i32 = Self::LOOP_BUDGET_OFFSET + 8;
+    pub const RETIREMENT_BUDGET_OFFSET: i32 = Self::RETIRED_COUNT_OFFSET + 8;
+    pub const READ_TLB_PTR_OFFSET: i32 = Self::RETIREMENT_BUDGET_OFFSET + 8;
+    pub const WRITE_TLB_PTR_OFFSET: i32 = Self::READ_TLB_PTR_OFFSET + 8;
+    pub const INSN_FALLBACK_FN_OFFSET: i32 = Self::WRITE_TLB_PTR_OFFSET + 8;
+    pub const PAIR_LOAD_FN_OFFSET: i32 = Self::INSN_FALLBACK_FN_OFFSET + 8;
+    pub const PAIR_STORE_FN_OFFSET: i32 = Self::PAIR_LOAD_FN_OFFSET + 8;
+    pub const LOAD_EXCL_FN_OFFSET: i32 = Self::PAIR_STORE_FN_OFFSET + 8;
+    pub const STORE_EXCL_FN_OFFSET: i32 = Self::LOAD_EXCL_FN_OFFSET + 8;
+    pub const CLEAR_EXCL_FN_OFFSET: i32 = Self::STORE_EXCL_FN_OFFSET + 8;
+    pub const X86_FLAGS_SHADOW_OFFSET: i32 = Self::CLEAR_EXCL_FN_OFFSET + 8;
+    pub const X86_FS_BASE_OFFSET: i32 = Self::X86_FLAGS_SHADOW_OFFSET + 8;
+    pub const X86_GS_BASE_OFFSET: i32 = Self::X86_FS_BASE_OFFSET + 8;
+    pub const X86_CALL_FN_OFFSET: i32 = Self::X86_GS_BASE_OFFSET + 8;
+    pub const EXIT_REASON_OFFSET: i32 = Self::X86_CALL_FN_OFFSET + 8;
 
     /// A native exit, rather than an ordinary `Return`, recorded `pc`.
     pub const EXIT_VALID: u64 = 1 << 0;
@@ -204,4 +338,181 @@ impl Aarch64GuestRegs {
     pub const EXIT_AARCH32_T: u64 = 1 << 1;
     /// [`Self::EXIT_AARCH32_T`] contains a CPSR.T update.
     pub const EXIT_AARCH32_T_VALID: u64 = 1 << 2;
+
+    /// Normal frontier or fallthrough exit.
+    pub const EXIT_REASON_FRONTIER: u64 = 0;
+    /// Loop or retirement budget exhausted cleanly at a block boundary.
+    pub const EXIT_REASON_BUDGET: u64 = 1;
+    /// Memory, atomic, or helper fault bailout at the faulting instruction PC.
+    pub const EXIT_REASON_FAULT: u64 = 2;
+    /// Per-instruction fallback helper bailed (exception, mode change, SMC, etc.).
+    pub const EXIT_REASON_FALLBACK_BAIL: u64 = 3;
+    /// Direct or indirect guest call exit (`BL` / `BLR`); target PC is in `pc`.
+    pub const EXIT_REASON_CALL: u64 = 4;
+    /// Indirect branch or return exit (`BR` / `RET`); target PC is in `pc`.
+    pub const EXIT_REASON_INDIRECT: u64 = 5;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::{offset_of, size_of};
+
+    #[test]
+    fn fast_tlb_entry_layout() {
+        assert_eq!(size_of::<A64FastTlbEntry>(), A64FastTlbEntry::SIZE);
+        assert_eq!(
+            offset_of!(A64FastTlbEntry, vpage_tag) as i32,
+            A64FastTlbEntry::VPAGE_TAG_OFFSET
+        );
+        assert_eq!(
+            offset_of!(A64FastTlbEntry, host_addend) as i32,
+            A64FastTlbEntry::HOST_ADDEND_OFFSET
+        );
+    }
+
+    #[test]
+    fn aarch64_guest_regs_offsets_match_abi() {
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, x) as i32,
+            Aarch64GuestRegs::X0_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, sp) as i32,
+            Aarch64GuestRegs::SP_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, pc) as i32,
+            Aarch64GuestRegs::PC_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, nzcv) as i32,
+            Aarch64GuestRegs::NZCV_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, fpcr) as i32,
+            Aarch64GuestRegs::FPCR_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, fpsr) as i32,
+            Aarch64GuestRegs::FPSR_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, v) as i32,
+            Aarch64GuestRegs::V_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, ctx) as i32,
+            Aarch64GuestRegs::CTX_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, load_fn) as i32,
+            Aarch64GuestRegs::LOAD_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, store_fn) as i32,
+            Aarch64GuestRegs::STORE_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, vec_load_fn) as i32,
+            Aarch64GuestRegs::VEC_LOAD_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, vec_store_fn) as i32,
+            Aarch64GuestRegs::VEC_STORE_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, exit_flags) as i32,
+            Aarch64GuestRegs::EXIT_FLAGS_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, host_fpcr) as i32,
+            Aarch64GuestRegs::HOST_FPCR_OFFSET
+        );
+        assert_eq!(offset_of!(Aarch64GuestRegs, host_fpcr), 920);
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, atomic_rmw_fn) as i32,
+            Aarch64GuestRegs::ATOMIC_RMW_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, cas_fn) as i32,
+            Aarch64GuestRegs::CAS_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, cas_pair_fn) as i32,
+            Aarch64GuestRegs::CAS_PAIR_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, fp_op_fn) as i32,
+            Aarch64GuestRegs::FP_OP_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, simd_op_fn) as i32,
+            Aarch64GuestRegs::SIMD_OP_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, loop_budget) as i32,
+            Aarch64GuestRegs::LOOP_BUDGET_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, retired_count) as i32,
+            Aarch64GuestRegs::RETIRED_COUNT_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, retirement_budget) as i32,
+            Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, read_tlb_ptr) as i32,
+            Aarch64GuestRegs::READ_TLB_PTR_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, write_tlb_ptr) as i32,
+            Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, insn_fallback_fn) as i32,
+            Aarch64GuestRegs::INSN_FALLBACK_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, pair_load_fn) as i32,
+            Aarch64GuestRegs::PAIR_LOAD_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, pair_store_fn) as i32,
+            Aarch64GuestRegs::PAIR_STORE_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, load_excl_fn) as i32,
+            Aarch64GuestRegs::LOAD_EXCL_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, store_excl_fn) as i32,
+            Aarch64GuestRegs::STORE_EXCL_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, clear_excl_fn) as i32,
+            Aarch64GuestRegs::CLEAR_EXCL_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, x86_flags_shadow) as i32,
+            Aarch64GuestRegs::X86_FLAGS_SHADOW_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, x86_fs_base) as i32,
+            Aarch64GuestRegs::X86_FS_BASE_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, x86_gs_base) as i32,
+            Aarch64GuestRegs::X86_GS_BASE_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, x86_call_fn) as i32,
+            Aarch64GuestRegs::X86_CALL_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, exit_reason) as i32,
+            Aarch64GuestRegs::EXIT_REASON_OFFSET
+        );
+    }
 }

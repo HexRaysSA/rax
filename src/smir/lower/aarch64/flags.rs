@@ -344,18 +344,27 @@ impl Aarch64Lowerer {
         dst: VReg,
         cond: Condition,
     ) -> Result<(), LowerError> {
+        let dst_phys = Self::dst_gpr_arm_or_x86(dst)?;
         if cond == Condition::Always {
-            return self.emit_mov_imm(Self::dst_gpr_arm_or_x86(dst)?, 1, OpWidth::W64);
+            return self.emit_mov_imm(dst_phys, 1, OpWidth::W64);
         }
-        self.emit_cond_select(
-            Self::dst_gpr_arm_or_x86(dst)?,
-            31,
-            31,
-            Self::inverted_arm_cond_code(cond)?,
-            0,
-            1,
-            OpWidth::W64,
-        )
+        if let Some(code) = self.guest_cond_code_opt(cond)? {
+            return self.emit_cond_select(dst_phys, 31, 31, (code ^ 1) & 0xf, 0, 1, OpWidth::W64);
+        }
+        // Canonical x86 CF compound unsigned tests (C == x86 CF, Z == x86 ZF).
+        match cond {
+            Condition::Ugt => {
+                // dst = (C == 0); if Z == 1 { dst = 0 }
+                self.emit_cond_select(dst_phys, 31, 31, 0b0010, 0, 1, OpWidth::W64)?;
+                self.emit_cond_select(dst_phys, 31, dst_phys, 0b0000, 0, 0, OpWidth::W64)
+            }
+            Condition::Ule => {
+                // dst = (C == 1); if Z == 1 { dst = 1 }
+                self.emit_cond_select(dst_phys, 31, 31, 0b0011, 0, 1, OpWidth::W64)?;
+                self.emit_cond_select(dst_phys, dst_phys, 31, 0b0001, 0, 1, OpWidth::W64)
+            }
+            _ => unreachable!(),
+        }
     }
 
     pub(crate) fn lower_setcc(

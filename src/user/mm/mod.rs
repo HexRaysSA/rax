@@ -868,6 +868,39 @@ impl AddressSpace {
         Ok(physical)
     }
 
+    /// Return a direct host pointer to the 4 KiB RAM page mapped at `va_page`
+    /// (`va_page & 0xFFF == 0`) when the page is already populated, permitted,
+    /// and (for writes) not COW, not executable, and not private-copy-tracked.
+    /// Returns `None` otherwise so the caller falls back to full translation.
+    pub fn jit_ram_page_host_ptr(&self, va_page: u64, write: bool) -> Option<*mut u8> {
+        use vm_memory::{GuestAddress, GuestMemory};
+        if !self.available() || va_page & PAGE_MASK != 0 || va_page >= self.inner.va_limit {
+            return None;
+        }
+        let pte = self.inner.table.get(va_page >> 12);
+        if pte & PTE_VALID == 0 {
+            return None;
+        }
+        if write {
+            let need = u64::from(Perms::WRITE.bits());
+            let slow_flags = PTE_COW | u64::from(Perms::EXEC.bits()) | PTE_TRACK_PRIVATE;
+            if pte & need == 0 || pte & slow_flags != 0 {
+                return None;
+            }
+        } else {
+            let need = u64::from(Perms::READ.bits());
+            if pte & need == 0 {
+                return None;
+            }
+        }
+        let frame = pte & PTE_FRAME;
+        self.inner
+            .arena
+            .memory()
+            .get_host_address(GuestAddress(frame))
+            .ok()
+    }
+
     /// Translates ignoring page permissions (loader and debugger access).
     /// The address must still be mapped.
     pub fn translate_raw(

@@ -1431,4 +1431,504 @@ mod exec_tests {
         assert_eq!(regs.pc, 0xb030, "Trap must exit cleanly without SIGILL");
         assert_ne!(regs.exit_flags & Aarch64GuestRegs::EXIT_VALID, 0);
     }
+
+    #[test]
+    fn fast_tlb_hits_and_misses_with_deferred_slow_paths() {
+        use crate::smir::lower::{A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[repr(C)]
+        struct MemCtx {
+            ram: Vec<u8>,
+            slow_loads: AtomicUsize,
+            slow_stores: AtomicUsize,
+            read_tlb: Box<[A64FastTlbEntry; A64_FAST_TLB_SIZE]>,
+            write_tlb: Box<[A64FastTlbEntry; A64_FAST_TLB_SIZE]>,
+        }
+
+        unsafe extern "C" fn load_fn(
+            ctx: *mut core::ffi::c_void,
+            addr: u64,
+            size: u64,
+            signed: u64,
+        ) -> crate::smir::lower::A64LoadRet {
+            let m = unsafe { &mut *(ctx as *mut MemCtx) };
+            m.slow_loads.fetch_add(1, Ordering::Relaxed);
+            let off = addr as usize;
+            let sz = size as usize;
+            if off + sz > m.ram.len() {
+                return crate::smir::lower::A64LoadRet { value: 0, ok: 0 };
+            }
+            let mut val = 0u64;
+            for i in 0..sz {
+                val |= u64::from(m.ram[off + i]) << (i * 8);
+            }
+            if signed != 0 && sz < 8 {
+                let shift = (8 - sz) * 8;
+                val = ((val << shift) as i64 >> shift) as u64;
+            }
+            // Populate read TLB for the page on miss.
+            let vpage = addr & !0xfff;
+            let slot = ((addr >> 12) & A64_FAST_TLB_MASK) as usize;
+            let host_page = unsafe { m.ram.as_mut_ptr().add(vpage as usize) } as u64;
+            m.read_tlb[slot] = A64FastTlbEntry {
+                vpage_tag: vpage,
+                host_addend: host_page.wrapping_sub(vpage),
+            };
+            crate::smir::lower::A64LoadRet { value: val, ok: 1 }
+        }
+
+        unsafe extern "C" fn store_fn(
+            ctx: *mut core::ffi::c_void,
+            addr: u64,
+            val: u64,
+            size: u64,
+        ) -> u64 {
+            let m = unsafe { &mut *(ctx as *mut MemCtx) };
+            m.slow_stores.fetch_add(1, Ordering::Relaxed);
+            let off = addr as usize;
+            let sz = size as usize;
+            if off + sz > m.ram.len() {
+                return 0;
+            }
+            for i in 0..sz {
+                m.ram[off + i] = (val >> (i * 8)) as u8;
+            }
+            let vpage = addr & !0xfff;
+            let slot = ((addr >> 12) & A64_FAST_TLB_MASK) as usize;
+            let host_page = unsafe { m.ram.as_mut_ptr().add(vpage as usize) } as u64;
+            m.write_tlb[slot] = A64FastTlbEntry {
+                vpage_tag: vpage,
+                host_addend: host_page.wrapping_sub(vpage),
+            };
+            1
+        }
+
+        // Loop: sum 16 u64s from [x1 + x2*8] into x0, store running sum to [x3 + x2*8].
+        let mut b = FunctionBuilder::new(FunctionId(0), 0x1000);
+        let loop_bb = b.current_block();
+        let exit_bb = b.create_block(0x1040);
+
+        b.push_op(
+            0x1000,
+            OpKind::Load {
+                dst: x(4),
+                addr: Address::BaseIndexScale {
+                    base: Some(x(1)),
+                    index: x(2),
+                    scale: 8,
+                    disp: 0,
+                    disp_size: crate::smir::ir::types::DispSize::Auto,
+                },
+                width: MemWidth::B8,
+                sign: SignExtend::Zero,
+            },
+        );
+        b.push_op(
+            0x1004,
+            OpKind::Add {
+                dst: x(0),
+                src1: x(0),
+                src2: SrcOperand::Reg(x(4)),
+                width: OpWidth::W64,
+                flags: FlagUpdate::None,
+            },
+        );
+        b.push_op(
+            0x1008,
+            OpKind::Store {
+                src: x(0),
+                addr: Address::BaseIndexScale {
+                    base: Some(x(3)),
+                    index: x(2),
+                    scale: 8,
+                    disp: 0,
+                    disp_size: crate::smir::ir::types::DispSize::Auto,
+                },
+                width: MemWidth::B8,
+            },
+        );
+        b.push_op(
+            0x100c,
+            OpKind::Add {
+                dst: x(2),
+                src1: x(2),
+                src2: SrcOperand::Imm(1),
+                width: OpWidth::W64,
+                flags: FlagUpdate::None,
+            },
+        );
+        b.push_op(
+            0x1010,
+            OpKind::Cmp {
+                src1: x(2),
+                src2: SrcOperand::Imm(16),
+                width: OpWidth::W64,
+            },
+        );
+        b.push_op(
+            0x1014,
+            OpKind::TestCondition {
+                dst: VReg::virt(0),
+                cond: Condition::Ult,
+            },
+        );
+        b.set_terminator(Terminator::CondBranch {
+            cond: VReg::virt(0),
+            true_target: loop_bb,
+            false_target: exit_bb,
+        });
+
+        b.switch_to_block(exit_bb);
+        b.set_terminator(Terminator::Return { values: vec![] });
+
+        let func = b.finish();
+        let mut lowerer = Aarch64X86_64Lowerer::new();
+        lowerer.set_fast_tlb(true);
+        lowerer.set_hot_gpr_cache(true);
+        lowerer.set_native_exits(HashMap::from([(exit_bb, 0x1040)]));
+        lowerer.set_native_exit_edges(HashMap::from([((loop_bb, loop_bb), 0x1000)]));
+        lowerer.set_budgeted_native_exit_edges(true);
+        lowerer.set_block_insn_counts(HashMap::from([(loop_bb, 7)]));
+        lowerer.set_retirement_budget_checks(true);
+        let res = lowerer.lower_function(&func).expect("lower fast tlb loop");
+        let code = lowerer.finalize().expect("finalize");
+        let exec = crate::smir::lower::runtime::ExecMem::new(&code).expect("execmem");
+
+        let mut ctx = MemCtx {
+            ram: vec![0u8; 0x4000],
+            slow_loads: AtomicUsize::new(0),
+            slow_stores: AtomicUsize::new(0),
+            read_tlb: Box::new([A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE]),
+            write_tlb: Box::new([A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE]),
+        };
+        for i in 0u64..16 {
+            let off = 0x1000 + (i as usize) * 8;
+            ctx.ram[off..off + 8].copy_from_slice(&((i + 1) * 3).to_le_bytes());
+        }
+
+        let mut regs = Aarch64GuestRegs::default();
+        regs.x[1] = 0x1000;
+        regs.x[3] = 0x2000;
+        regs.ctx = (&mut ctx as *mut MemCtx) as u64;
+        regs.load_fn = load_fn as usize as u64;
+        regs.store_fn = store_fn as usize as u64;
+        regs.read_tlb_ptr = ctx.read_tlb.as_mut_ptr() as u64;
+        regs.write_tlb_ptr = ctx.write_tlb.as_mut_ptr() as u64;
+        regs.loop_budget = 64;
+        regs.retirement_budget = 1000;
+
+        exec.run_aarch64(res.entry_offset, &mut regs);
+
+        assert_eq!(regs.x[0], (1u64..=16).map(|i| i * 3).sum::<u64>());
+        assert_eq!(regs.x[2], 16);
+        assert_eq!(regs.pc, 0x1040);
+        assert_eq!(regs.retired_count, 16 * 7);
+        assert_eq!(regs.exit_reason, Aarch64GuestRegs::EXIT_REASON_FRONTIER);
+        // Only the very first load & store missed the fast TLB; the remaining 15 hit inline!
+        assert_eq!(ctx.slow_loads.load(Ordering::Relaxed), 1);
+        assert_eq!(ctx.slow_stores.load(Ordering::Relaxed), 1);
+        let last_written = u64::from_le_bytes(
+            ctx.ram[0x2000 + 15 * 8..0x2000 + 16 * 8]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(last_written, regs.x[0]);
+
+        // Also test budget expiry mid-loop (retirement_budget = 21 -> stops after 3 iterations).
+        let mut regs2 = Aarch64GuestRegs::default();
+        regs2.x[1] = 0x1000;
+        regs2.x[3] = 0x2000;
+        regs2.ctx = (&mut ctx as *mut MemCtx) as u64;
+        regs2.load_fn = load_fn as usize as u64;
+        regs2.store_fn = store_fn as usize as u64;
+        regs2.read_tlb_ptr = ctx.read_tlb.as_mut_ptr() as u64;
+        regs2.write_tlb_ptr = ctx.write_tlb.as_mut_ptr() as u64;
+        regs2.loop_budget = 64;
+        regs2.retirement_budget = 21;
+        exec.run_aarch64(res.entry_offset, &mut regs2);
+        assert_eq!(regs2.x[2], 3);
+        assert_eq!(regs2.retired_count, 21);
+        assert_eq!(regs2.pc, 0x1000);
+        assert_eq!(regs2.exit_reason, Aarch64GuestRegs::EXIT_REASON_BUDGET);
+    }
+
+    #[test]
+    fn insn_fallback_flushes_and_reloads_cached_gprs_and_routes_outcomes() {
+        use crate::smir::lower::A64FallbackBlock;
+
+        unsafe extern "C" fn fallback_fn(
+            state: *mut Aarch64GuestRegs,
+            guest_pc: u64,
+            next_pc: u64,
+            alt_pc: u64,
+            has_alt: u64,
+        ) -> u64 {
+            let s = unsafe { &mut *state };
+            s.retired_count += 1;
+            match s.x[0] {
+                10 => {
+                    // Mutate cached X0 and take next_target (return 1).
+                    s.x[0] = s.x[0].wrapping_add(100);
+                    s.pc = next_pc;
+                    1
+                }
+                20 if has_alt != 0 => {
+                    // Mutate cached X0 and take alt_target (return 2).
+                    s.x[0] = s.x[0].wrapping_add(200);
+                    s.pc = alt_pc;
+                    2
+                }
+                _ => {
+                    // Bail out at custom PC (return 0).
+                    s.pc = guest_pc + 0x100;
+                    0
+                }
+            }
+        }
+
+        let mut b = FunctionBuilder::new(FunctionId(0), 0x2000);
+        let entry = b.current_block();
+        let fb_bb = b.create_block(0x2004);
+        let next_bb = b.create_block(0x2008);
+        let alt_bb = b.create_block(0x200c);
+        let exit_bb = b.create_block(0x2020);
+
+        // Touch X0 multiple times so it is guaranteed pinned in the hot GPR cache!
+        b.push_op(
+            0x2000,
+            OpKind::Add {
+                dst: x(0),
+                src1: x(0),
+                src2: SrcOperand::Imm(1),
+                width: OpWidth::W64,
+                flags: FlagUpdate::None,
+            },
+        );
+        b.set_terminator(Terminator::Branch { target: fb_bb });
+
+        b.switch_to_block(fb_bb);
+        b.set_terminator(Terminator::Branch { target: next_bb });
+
+        b.switch_to_block(next_bb);
+        b.push_op(
+            0x2008,
+            OpKind::Add {
+                dst: x(0),
+                src1: x(0),
+                src2: SrcOperand::Imm(5),
+                width: OpWidth::W64,
+                flags: FlagUpdate::None,
+            },
+        );
+        b.set_terminator(Terminator::Branch { target: exit_bb });
+
+        b.switch_to_block(alt_bb);
+        b.push_op(
+            0x200c,
+            OpKind::Add {
+                dst: x(0),
+                src1: x(0),
+                src2: SrcOperand::Imm(7),
+                width: OpWidth::W64,
+                flags: FlagUpdate::None,
+            },
+        );
+        b.set_terminator(Terminator::Branch { target: exit_bb });
+
+        b.switch_to_block(exit_bb);
+        b.set_terminator(Terminator::Return { values: vec![] });
+
+        let func = b.finish();
+        let mut lowerer = Aarch64X86_64Lowerer::new();
+        lowerer.set_hot_gpr_cache(true);
+        lowerer.set_native_exits(HashMap::from([(exit_bb, 0x2020)]));
+        lowerer.set_fallback_blocks(HashMap::from([(
+            fb_bb,
+            A64FallbackBlock {
+                guest_pc: 0x2004,
+                next_pc: 0x2008,
+                next_target: next_bb,
+                alt_target: Some((0x200c, alt_bb)),
+            },
+        )]));
+        lowerer.set_block_insn_counts(HashMap::from([(entry, 1), (next_bb, 1), (alt_bb, 1)]));
+        let res = lowerer.lower_function(&func).expect("lower fallback");
+        let code = lowerer.finalize().expect("finalize");
+        let exec = crate::smir::lower::runtime::ExecMem::new(&code).expect("execmem");
+        // Case 1: entry X0=9 -> +1 = 10 -> fallback returns 1 (+100=110) -> next_bb (+5=115)
+        let mut regs = Aarch64GuestRegs::default();
+        regs.x[0] = 9;
+        regs.insn_fallback_fn = fallback_fn as usize as u64;
+        exec.run_aarch64(res.entry_offset, &mut regs);
+        assert_eq!(regs.x[0], 115);
+        assert_eq!(regs.pc, 0x2020);
+        assert_eq!(regs.retired_count, 3);
+        assert_eq!(regs.exit_reason, Aarch64GuestRegs::EXIT_REASON_FRONTIER);
+
+        // Case 2: entry X0=19 -> +1 = 20 -> fallback returns 2 (+200=220) -> alt_bb (+7=227)
+        let mut regs = Aarch64GuestRegs::default();
+        regs.x[0] = 19;
+        regs.insn_fallback_fn = fallback_fn as usize as u64;
+        exec.run_aarch64(res.entry_offset, &mut regs);
+        assert_eq!(regs.x[0], 227);
+        assert_eq!(regs.pc, 0x2020);
+        assert_eq!(regs.retired_count, 3);
+
+        // Case 3: entry X0=29 -> +1 = 30 -> fallback returns 0 (bail to 0x2104)
+        let mut regs = Aarch64GuestRegs::default();
+        regs.x[0] = 29;
+        regs.insn_fallback_fn = fallback_fn as usize as u64;
+        exec.run_aarch64(res.entry_offset, &mut regs);
+        assert_eq!(regs.x[0], 30);
+        assert_eq!(regs.pc, 0x2104);
+        assert_eq!(regs.retired_count, 2);
+        assert_eq!(
+            regs.exit_reason,
+            Aarch64GuestRegs::EXIT_REASON_FALLBACK_BAIL
+        );
+    }
+
+    #[test]
+    fn inline_sse2_vmul_vmin_vmax_vcmp_vshift_match_semantics() {
+        use crate::smir::ir::types::{VecCmpCond, VecElementType};
+
+        let mut b = FunctionBuilder::new(FunctionId(0), 0x3000);
+        // V2 = VMul i16x8(V0, V1)
+        b.push_op(
+            0x3000,
+            OpKind::VMul {
+                dst: v(2),
+                src1: v(0),
+                src2: v(1),
+                elem: VecElementType::I16,
+                lanes: 8,
+            },
+        );
+        // V3 = VMax i16x4(V0, V1) (64-bit -> clears upper 64 bits!)
+        b.push_op(
+            0x3004,
+            OpKind::VMax {
+                dst: v(3),
+                src1: v(0),
+                src2: v(1),
+                elem: VecElementType::I16,
+                lanes: 4,
+            },
+        );
+        // V4 = VMin u8x16(V0, V1)
+        b.push_op(
+            0x3008,
+            OpKind::VMin {
+                dst: v(4),
+                src1: v(0),
+                src2: v(1),
+                elem: VecElementType::I8,
+                lanes: 16,
+                signed: false,
+            },
+        );
+        // V5 = VCmp Eq i32x4(V0, V1)
+        b.push_op(
+            0x300c,
+            OpKind::VCmp {
+                dst: v(5),
+                src1: v(0),
+                src2: v(1),
+                cond: VecCmpCond::Eq,
+                elem: VecElementType::I32,
+                lanes: 4,
+            },
+        );
+        // V6 = VCmp Lt i16x8(V0, V1) (signed)
+        b.push_op(
+            0x3010,
+            OpKind::VCmp {
+                dst: v(6),
+                src1: v(0),
+                src2: v(1),
+                cond: VecCmpCond::Lt,
+                elem: VecElementType::I16,
+                lanes: 8,
+            },
+        );
+        // V7 = VShift Asr i32x4(V0, 4)
+        b.push_op(
+            0x3014,
+            OpKind::VShift {
+                dst: v(7),
+                src: v(0),
+                amount: SrcOperand::Imm(4),
+                shift: ShiftOp::Asr,
+                elem: VecElementType::I32,
+                lanes: 4,
+            },
+        );
+        // V8 = VShift Lsl i64x2(V1, 8)
+        b.push_op(
+            0x3018,
+            OpKind::VShift {
+                dst: v(8),
+                src: v(1),
+                amount: SrcOperand::Imm(8),
+                shift: ShiftOp::Lsl,
+                elem: VecElementType::I64,
+                lanes: 2,
+            },
+        );
+        b.set_terminator(Terminator::Return { values: vec![] });
+
+        let func = b.finish();
+        // Notice: NO simd_op_fn set — proves every single op executes inline SSE2!
+        let mut regs = Aarch64GuestRegs::default();
+        // V0 = i16 lanes [-2, 3, 5, -10, 100, 200, 300, 400]
+        let a: [i16; 8] = [-2, 3, 5, -10, 100, 200, 300, 400];
+        let c: [i16; 8] = [4, -5, 5, -10, 50, 250, 300, -1];
+        let a_bytes: [u8; 16] = unsafe { core::mem::transmute(a) };
+        let c_bytes: [u8; 16] = unsafe { core::mem::transmute(c) };
+        regs.v[0] = u64::from_le_bytes(a_bytes[0..8].try_into().unwrap());
+        regs.v[1] = u64::from_le_bytes(a_bytes[8..16].try_into().unwrap());
+        regs.v[2] = u64::from_le_bytes(c_bytes[0..8].try_into().unwrap());
+        regs.v[3] = u64::from_le_bytes(c_bytes[8..16].try_into().unwrap());
+        regs.v[7] = u64::MAX; // pre-fill V3 high half to verify zero-clear on 64-bit VMax
+
+        run_func(&func, &mut regs);
+
+        let got_v = |idx: usize| -> [u8; 16] {
+            let mut out = [0u8; 16];
+            out[0..8].copy_from_slice(&regs.v[idx * 2].to_le_bytes());
+            out[8..16].copy_from_slice(&regs.v[idx * 2 + 1].to_le_bytes());
+            out
+        };
+        let v2: [i16; 8] = unsafe { core::mem::transmute(got_v(2)) };
+        for i in 0..8 {
+            assert_eq!(v2[i], a[i].wrapping_mul(c[i]), "VMul lane {i}");
+        }
+        let v3: [i16; 8] = unsafe { core::mem::transmute(got_v(3)) };
+        for i in 0..4 {
+            assert_eq!(v3[i], a[i].max(c[i]), "VMax lane {i}");
+        }
+        assert_eq!(regs.v[7], 0, "64-bit VMax must zero upper 64 bits");
+
+        let v4 = got_v(4);
+        for i in 0..16 {
+            assert_eq!(v4[i], a_bytes[i].min(c_bytes[i]), "VMin u8 lane {i}");
+        }
+        let a32: [i32; 4] = unsafe { core::mem::transmute(a_bytes) };
+        let c32: [i32; 4] = unsafe { core::mem::transmute(c_bytes) };
+        let v5: [u32; 4] = unsafe { core::mem::transmute(got_v(5)) };
+        for i in 0..4 {
+            assert_eq!(v5[i], if a32[i] == c32[i] { u32::MAX } else { 0 });
+        }
+        let v6: [u16; 8] = unsafe { core::mem::transmute(got_v(6)) };
+        for i in 0..8 {
+            assert_eq!(v6[i], if a[i] < c[i] { u16::MAX } else { 0 });
+        }
+        let v7: [i32; 4] = unsafe { core::mem::transmute(got_v(7)) };
+        for i in 0..4 {
+            assert_eq!(v7[i], a32[i] >> 4);
+        }
+        assert_eq!(regs.v[16], regs.v[2] << 8);
+        assert_eq!(regs.v[17], regs.v[3] << 8);
+    }
 }

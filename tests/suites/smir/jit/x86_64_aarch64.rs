@@ -1348,3 +1348,181 @@ fn obsolete_x87_no_operations_remain_inside_an_aarch64_native_region() {
     assert_mapped_state_eq(&actual, &expected, "obsolete x87 no-operations");
     assert_eq!(actual.rax, 0x1234_5678);
 }
+
+#[test]
+fn x86_canonical_cf_unsigned_branches_setcc_and_cmov_execute_natively() {
+    // Test canonical x86 CF consumption across SETBE (Ule), SETA (Ugt),
+    // CMOVB (Ult), CMOVA (Ugt), and JB (Ult) using BLSI (which defines
+    // CF/ZF/SF/OF without touching PF/AF):
+    //   blsi rax, rbx       ; C4 E2 F8 F3 DB (5) -> CF=(rbx!=0), ZF=(rbx==0)
+    //   setbe cl            ; 0F 96 C1 (3)       -> cl = (CF==1 || ZF==1) = 1 always? Wait:
+    // Instead use STC/CLC + BLSI on rbx (gives all 4 (CF,ZF) states via BT/CLC/STC + BLSI!):
+    //   blsi rax, rbx       ; C4 E2 F8 F3 DB (5) -> ZF=(rbx==0), CF=(rbx!=0)
+    //   bt r12, 0           ; 49 0F BA E4 00 (5) -> CF = bit 0 of r12 (independent of ZF!)
+    //   setbe cl            ; 0F 96 C1 (3)       -> cl = (CF || ZF)
+    //   seta r13b           ; 41 0F 97 C5 (4)    -> r13b = (!CF && !ZF)
+    //   cmovb rdx, rsi      ; 48 0F 42 D6 (4)    -> if CF { rdx = rsi }
+    //   cmova r8, r9        ; 4D 0F 47 C1 (4)    -> if !CF && !ZF { r8 = r9 }
+    //   jb +4               ; 72 04 (2)          -> if CF skip lea
+    //   lea r10, [r10 + 1]  ; 4D 8D 52 01 (4)
+    //   ja +4               ; 77 04 (2)          -> if !CF && !ZF skip lea
+    //   lea r14, [r14 + 1]  ; 4D 8D 76 01 (4)
+    //   blsi r11, r11       ; C4 C2 A0 F3 DB (5) -> ZF=1 (r11==0) so jne not taken
+    //   jne start           ; 75 D4 (-44 -> 0) (2)
+    //   hlt                 ; F4 (1)
+    let code = [
+        0xC4, 0xE2, 0xF8, 0xF3, 0xDB, // 0: blsi rax, rbx (5)
+        0x49, 0x0F, 0xBA, 0xE4, 0x00, // 5: bt r12, 0 (5)
+        0x0F, 0x96, 0xC1, // 10: setbe cl (3)
+        0x41, 0x0F, 0x97, 0xC5, // 13: seta r13b (4)
+        0x48, 0x0F, 0x42, 0xD6, // 17: cmovb rdx, rsi (4)
+        0x4D, 0x0F, 0x47, 0xC1, // 21: cmova r8, r9 (4)
+        0x72, 0x04, // 25: jb +4 -> 31 (2)
+        0x4D, 0x8D, 0x52, 0x01, // 27: lea r10, [r10 + 1] (4)
+        0x77, 0x04, // 31: ja +4 -> 37 (2)
+        0x4D, 0x8D, 0x76, 0x01, // 33: lea r14, [r14 + 1] (4)
+        0xC4, 0xC2, 0xA0, 0xF3, 0xDB, // 37: blsi r11, r11 (5)
+        0x75, 0xD4, // 42: jne -44 -> 0 (2)
+        0xF4, // 44: hlt
+    ];
+
+    for (label, rbx, r12) in [
+        ("zf1_cf0", 0u64, 0u64),
+        ("zf1_cf1", 0u64, 1u64),
+        ("zf0_cf0", 8u64, 0u64),
+        ("zf0_cf1", 8u64, 1u64),
+    ] {
+        let setup = |vcpu: &mut X86_64Vcpu| {
+            let mut regs = vcpu.get_regs().unwrap();
+            regs.rbx = rbx;
+            regs.r12 = r12;
+            regs.rcx = 0x5555_5500;
+            regs.r13 = 0x7777_7700;
+            regs.rdx = 0xAAAA;
+            regs.rsi = 0xBBBB;
+            regs.r8 = 0x1111;
+            regs.r9 = 0x2222;
+            regs.r10 = 100;
+            regs.r14 = 200;
+            regs.r11 = 0;
+            regs.rflags = 0x2;
+            vcpu.set_regs(&regs).unwrap();
+        };
+
+        let mut interpreter = make_vcpu_code(&code);
+        setup(&mut interpreter);
+        run_to_hlt(&mut interpreter);
+        let expected = interpreter.get_regs().unwrap();
+
+        let mut jit = make_vcpu_code(&code);
+        setup(&mut jit);
+        assert!(
+            jit.jit_try_block().expect("canonical CF block"),
+            "{label}: canonical CF SETBE/SETA/CMOVB/CMOVA/JB/JA must enter AArch64 native tier"
+        );
+        run_to_hlt(&mut jit);
+        let actual = jit.get_regs().unwrap();
+        assert_mapped_state_eq(&actual, &expected, label);
+    }
+}
+
+#[test]
+fn x86_lea_and_scalar_memory_loop_execute_natively_on_aarch64_host() {
+    // Sum 8 u64s from [rdi + rcx*8] into rax, writing running sum to [rsi + rcx*8],
+    // using LEA + APX NF DEC + BLSI so PF/AF are never live-out at HLT.
+    //   lea r8, [rdi + rcx*8]   ; 4C 8D 04 CF (4)
+    //   mov r9, [r8]            ; 4D 8B 08 (3)
+    //   lea rax, [rax + r9]     ; 4A 8D 04 08 (4)
+    //   mov [rsi + rcx*8], rax  ; 48 89 04 CE (4)
+    //   lea rcx, [rcx + 1]      ; 48 8D 49 01 (4)
+    //   {nf} dec rdx            ; 62 F4 FC 0C FF CA (6)
+    //   blsi r10, rdx           ; C4 E2 A8 F3 DA (5)
+    //   jnz start               ; 75 E0 (-32 -> 0) (2)
+    //   hlt                     ; F4 (1)
+    let code = [
+        0x4C, 0x8D, 0x04, 0xCF, // 0: lea r8, [rdi + rcx*8] (4)
+        0x4D, 0x8B, 0x08, // 4: mov r9, [r8] (3)
+        0x4A, 0x8D, 0x04, 0x08, // 7: lea rax, [rax + r9] (4)
+        0x48, 0x89, 0x04, 0xCE, // 11: mov [rsi + rcx*8], rax (4)
+        0x48, 0x8D, 0x49, 0x01, // 15: lea rcx, [rcx + 1] (4)
+        0x62, 0xF4, 0xFC, 0x0C, 0xFF, 0xCA, // 19: {nf} dec rdx (6)
+        0xC4, 0xE2, 0xA8, 0xF3, 0xDA, // 25: blsi r10, rdx (5)
+        0x75, 0xE0, // 30: jnz -32 -> 0 (2)
+        0xF4, // 32: hlt
+    ];
+
+    let src_addr = 0x12_0000u64;
+    let dst_addr = 0x12_1000u64;
+    let make_with_data = || {
+        let region = MmapRegion::new(MEM_SIZE as usize).unwrap();
+        let guest_region = GuestRegionMmap::new(region, GuestAddress(0)).unwrap();
+        let memory = Arc::new(GuestMemoryMmap::from_regions(vec![guest_region]).unwrap());
+        memory.write_slice(&code, GuestAddress(LOAD_ADDR)).unwrap();
+        for i in 0u64..8 {
+            memory
+                .write_slice(
+                    &((i + 1) * 10).to_le_bytes(),
+                    GuestAddress(src_addr + i * 8),
+                )
+                .unwrap();
+        }
+        let mut regs = Registers {
+            rip: LOAD_ADDR,
+            rsp: 0x11_0000,
+            rax: 0,
+            rcx: 0,
+            rdx: 8,
+            rdi: src_addr,
+            rsi: dst_addr,
+            rflags: 0x2,
+            ..Default::default()
+        };
+        regs.r15 = 0x1515_1515_1515_1515;
+        let mut sregs = SystemRegisters::default();
+        sregs.cr0 = 0x21;
+        sregs.cr4 = 0x20;
+        sregs.efer = 0x500;
+        sregs.cs.limit = u32::MAX;
+        sregs.cs.selector = 0x8;
+        sregs.cs.type_ = 0xB;
+        sregs.cs.present = true;
+        sregs.cs.s = true;
+        sregs.cs.l = true;
+        sregs.cs.g = true;
+        sregs.ds.limit = u32::MAX;
+        sregs.ds.selector = 0x10;
+        sregs.ds.type_ = 0x3;
+        sregs.ds.present = true;
+        sregs.ds.db = true;
+        sregs.ds.s = true;
+        sregs.ds.g = true;
+        sregs.es = sregs.ds.clone();
+        sregs.fs = sregs.ds.clone();
+        sregs.gs = sregs.ds.clone();
+        sregs.ss = sregs.ds.clone();
+        let mut vcpu = X86_64Vcpu::new(0, memory.clone());
+        vcpu.set_apx_enabled(true);
+        vcpu.set_regs(&regs).unwrap();
+        vcpu.set_sregs(&sregs).unwrap();
+        (vcpu, memory)
+    };
+
+    let (mut interpreter, _interp_mem) = make_with_data();
+    run_to_hlt(&mut interpreter);
+    let expected = interpreter.get_regs().unwrap();
+
+    let (mut jit, jit_mem) = make_with_data();
+    assert!(
+        jit.jit_try_block().expect("mem loop block"),
+        "x86 LEA + scalar memory loop must compile natively right at entry"
+    );
+    run_to_hlt(&mut jit);
+    let actual = jit.get_regs().unwrap();
+    assert_mapped_state_eq(&actual, &expected, "x86 lea + mem loop on aarch64 host");
+    assert_eq!(actual.rax, 360);
+    let mut last_sum = [0u8; 8];
+    jit_mem
+        .read_slice(&mut last_sum, GuestAddress(dst_addr + 7 * 8))
+        .unwrap();
+    assert_eq!(u64::from_le_bytes(last_sum), 360);
+}

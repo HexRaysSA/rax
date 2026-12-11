@@ -113,6 +113,9 @@ impl Aarch64Lowerer {
         if let Some(&resume_pc) = self.native_exits.get(&block.id) {
             return self.emit_native_exit(resume_pc);
         }
+        if let Some(&desc) = self.fallback_blocks.get(&block.id) {
+            return self.emit_jit_insn_fallback(block.id, desc);
+        }
         if self.try_lower_guest_blx_lr_exit(block)? {
             return Ok(());
         }
@@ -135,6 +138,7 @@ impl Aarch64Lowerer {
             self.emit_ldst_unsigned(9, super::A64_STATE_REG, 3, 0b00, offset);
             self.emit_pop_scratch(9);
         }
+        self.emit_block_retirement(block.id, None)?;
         self.lower_terminator(block, folded_cond)
     }
 }

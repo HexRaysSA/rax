@@ -62,6 +62,19 @@ pub fn is_x86_aarch64_native_clobber_safe_excluding(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
 ) -> bool {
+    is_x86_aarch64_native_clobber_safe_with_options(func, excluded, false, false)
+}
+
+/// Extended x86-on-AArch64 admission gate supporting canonical x86 carry-flag
+/// normalization (`canonical_cf = true`, admitting live CF from `Sub`/`Cmp`/`Neg`
+/// and unsigned CF-consuming conditions `Ult`/`Uge`/`Ugt`/`Ule`) and MMU-helper
+/// scalar memory loads/stores (`allow_mem = true`).
+pub fn is_x86_aarch64_native_clobber_safe_with_options(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    canonical_cf: bool,
+    allow_mem: bool,
+) -> bool {
     if !func.locals.is_empty() {
         return false;
     }
@@ -74,12 +87,26 @@ pub fn is_x86_aarch64_native_clobber_safe_excluding(
                 return false;
             }
             let flags_live_out = x86_block_flag_live_out(block, excluded, &flag_live_in);
-            x86_aarch64_block_is_clobber_safe(block, flags_live_out)
+            x86_aarch64_block_is_clobber_safe_with_options(
+                block,
+                flags_live_out,
+                canonical_cf,
+                allow_mem,
+            )
         })
 }
+
 pub(crate) fn x86_aarch64_block_flags_are_representable(
     block: &crate::smir::ir::SmirBlock,
+    live: crate::smir::ir::flags::FlagSet,
+) -> bool {
+    x86_aarch64_block_flags_are_representable_with_canonical_cf(block, live, false)
+}
+
+pub(crate) fn x86_aarch64_block_flags_are_representable_with_canonical_cf(
+    block: &crate::smir::ir::SmirBlock,
     mut live: crate::smir::ir::flags::FlagSet,
+    canonical_cf: bool,
 ) -> bool {
     use crate::smir::ir::flags::FlagSet;
     use crate::smir::ir::ops::{OpKind, X86AdxKind};
@@ -93,23 +120,27 @@ pub(crate) fn x86_aarch64_block_flags_are_representable(
 
         // Canonical bridge state stores x86 CF directly in NZCV.C. ADC and the
         // rotate/ADX carry chains consume that representation directly. The
-        // x86-register SBB lowering normalizes CF around SBC. Unsigned condition
-        // evaluation still expects AArch64's no-borrow convention and therefore
-        // cannot consume canonical x86 CF without an equivalent normalization.
-        if !uses.intersection(FlagSet::CF).is_empty()
-            && !matches!(
+        // x86-register SBB lowering normalizes CF around SBC. When
+        // `canonical_cf` is enabled, `Aarch64Lowerer::set_x86_canonical_cf(true)`
+        // also normalizes `Sub`/`Cmp`/`Neg` and unsigned conditions
+        // (`Ult`/`Uge`/`Ugt`/`Ule`) for `TestCondition`/`SetCC`/`CMove`.
+        let cf_consumer_ok = matches!(
+            op.kind,
+            OpKind::Adc { .. }
+                | OpKind::Sbb { .. }
+                | OpKind::Rcl { .. }
+                | OpKind::Rcr { .. }
+                | OpKind::X86Adx {
+                    kind: X86AdxKind::Adcx,
+                    ..
+                }
+                | OpKind::CmcCF
+        ) || (canonical_cf
+            && matches!(
                 op.kind,
-                OpKind::Adc { .. }
-                    | OpKind::Sbb { .. }
-                    | OpKind::Rcl { .. }
-                    | OpKind::Rcr { .. }
-                    | OpKind::X86Adx {
-                        kind: X86AdxKind::Adcx,
-                        ..
-                    }
-                    | OpKind::CmcCF
-            )
-        {
+                OpKind::TestCondition { .. } | OpKind::SetCC { .. } | OpKind::CMove { .. }
+            ));
+        if !uses.intersection(FlagSet::CF).is_empty() && !cf_consumer_ok {
             return false;
         }
 
@@ -117,7 +148,8 @@ pub(crate) fn x86_aarch64_block_flags_are_representable(
         if !defs.intersection(unavailable).intersection(live).is_empty() {
             return false;
         }
-        if !defs.intersection(FlagSet::CF).intersection(live).is_empty()
+        if !canonical_cf
+            && !defs.intersection(FlagSet::CF).intersection(live).is_empty()
             && matches!(
                 op.kind,
                 OpKind::Sub { .. } | OpKind::Neg { .. } | OpKind::Cmp { .. }
@@ -130,15 +162,64 @@ pub(crate) fn x86_aarch64_block_flags_are_representable(
     }
     true
 }
+
 pub(crate) fn x86_aarch64_block_is_clobber_safe(
     block: &crate::smir::ir::SmirBlock,
     flags_live_out: crate::smir::ir::flags::FlagSet,
 ) -> bool {
+    x86_aarch64_block_is_clobber_safe_with_options(block, flags_live_out, false, false)
+}
+
+pub(crate) fn x86_aarch64_addr_valid(
+    addr: &crate::smir::ir::types::Address,
+    allow_segment: bool,
+) -> bool {
+    use crate::smir::ir::types::{Address, ArchReg, VReg, X86Reg};
+
+    match addr {
+        Address::Direct(base) => x86_aarch64_legacy_gpr(base),
+        Address::BaseOffset { base, .. } => x86_aarch64_legacy_gpr(base),
+        Address::BaseIndexScale {
+            base, index, scale, ..
+        } => {
+            matches!(scale, 1 | 2 | 4 | 8)
+                && base.as_ref().is_none_or(x86_aarch64_legacy_gpr)
+                && x86_aarch64_legacy_gpr(index)
+        }
+        Address::Absolute(_) | Address::PcRel { base: Some(_), .. } => true,
+        Address::SegmentRel {
+            segment,
+            base,
+            index,
+            scale,
+            ..
+        } if allow_segment => {
+            matches!(
+                segment,
+                VReg::Arch(ArchReg::X86(X86Reg::FsBase | X86Reg::GsBase))
+            ) && base.as_ref().is_none_or(x86_aarch64_legacy_gpr)
+                && index.as_ref().is_none_or(x86_aarch64_legacy_gpr)
+                && (index.is_none() || matches!(scale, 1 | 2 | 4 | 8))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn x86_aarch64_block_is_clobber_safe_with_options(
+    block: &crate::smir::ir::SmirBlock,
+    flags_live_out: crate::smir::ir::flags::FlagSet,
+    canonical_cf: bool,
+    allow_mem: bool,
+) -> bool {
     use crate::smir::ir::Terminator;
     use crate::smir::ir::ops::{OpKind, X86OpHint};
-    use crate::smir::ir::types::VReg;
+    use crate::smir::ir::types::{Address, ArchReg, MemWidth, OpWidth, SignExtend, VReg, X86Reg};
 
-    if !x86_aarch64_block_flags_are_representable(block, flags_live_out) {
+    if !x86_aarch64_block_flags_are_representable_with_canonical_cf(
+        block,
+        flags_live_out,
+        canonical_cf,
+    ) {
         return false;
     }
 
@@ -164,7 +245,34 @@ pub(crate) fn x86_aarch64_block_is_clobber_safe(
             }
         }
 
-        if !x86_aarch64_scalar_shape_valid(&op.kind) {
+        let mem_shape_ok = match &op.kind {
+            OpKind::X86Lea { dst, addr, width } => {
+                x86_aarch64_legacy_gpr(dst)
+                    && matches!(width, OpWidth::W16 | OpWidth::W32 | OpWidth::W64)
+                    && x86_aarch64_addr_valid(addr, false)
+            }
+            OpKind::Load {
+                dst,
+                addr,
+                width,
+                sign,
+            } if allow_mem => {
+                x86_aarch64_legacy_gpr(dst)
+                    && matches!(width, MemWidth::B4 | MemWidth::B8)
+                    && matches!(sign, SignExtend::Zero)
+                    && x86_aarch64_addr_valid(addr, true)
+            }
+            OpKind::Store { src, addr, width } if allow_mem => {
+                (x86_aarch64_legacy_gpr(src) || matches!(src, VReg::Imm(_)))
+                    && matches!(
+                        width,
+                        MemWidth::B1 | MemWidth::B2 | MemWidth::B4 | MemWidth::B8
+                    )
+                    && x86_aarch64_addr_valid(addr, true)
+            }
+            _ => false,
+        };
+        if !mem_shape_ok && !x86_aarch64_scalar_shape_valid(&op.kind) {
             return false;
         }
         if matches!(op.kind, OpKind::X86RequireApx)
@@ -277,6 +385,29 @@ pub(crate) fn x86_aarch64_block_is_clobber_safe(
                         ..
                     } if source == &VReg::Imm(*control)
                 )
+                || (allow_mem
+                    && matches!(
+                        &op.kind,
+                        OpKind::Store {
+                            src: VReg::Imm(imm),
+                            ..
+                        } if source == &VReg::Imm(*imm)
+                    ))
+                || (allow_mem
+                    && matches!(
+                        &op.kind,
+                        OpKind::Load {
+                            addr: Address::SegmentRel { segment, .. },
+                            ..
+                        } | OpKind::Store {
+                            addr: Address::SegmentRel { segment, .. },
+                            ..
+                        } if source == segment
+                            && matches!(
+                                segment,
+                                VReg::Arch(ArchReg::X86(X86Reg::FsBase | X86Reg::GsBase))
+                            )
+                    ))
         };
         if op
             .kind
@@ -1540,6 +1671,205 @@ pub(crate) fn aarch64_block_is_clobber_safe(
     true
 }
 
+/// Hybrid admission gate for `Aarch64Lowerer` with `set_hybrid_state_regs(true)`,
+/// `set_mem_helpers(allow_mem)`, `set_atomic_pair_helpers(allow_mem)`, and
+/// `set_aarch64_control_exits(true)`.
+///
+/// Unlike [`is_aarch64_native_clobber_safe_excluding`], this gate admits guest
+/// `SP`, `X18`, `X28`, `X30`, scalar `VReg::Virtual` temporaries, MMU-helper
+/// atomics/exclusives/pairs, AArch64 `Call`/`TailCall`/`IndirectBranch`
+/// dispatcher exits, and `fallback_blocks` lowered via `insn_fallback_fn`.
+pub fn is_aarch64_hybrid_native_safe_excluding(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    allow_mem: bool,
+    fallback_blocks: &std::collections::HashSet<crate::smir::ir::types::BlockId>,
+) -> bool {
+    use crate::smir::ir::Terminator;
+    use crate::smir::ir::ops::OpKind;
+
+    if !func.locals.is_empty() {
+        return false;
+    }
+    if !crate::smir::lower::aarch64::aarch64_neon_fusions_are_private(func) {
+        return false;
+    }
+    for block in func
+        .blocks
+        .iter()
+        .filter(|b| !excluded.contains_key(&b.id) && !fallback_blocks.contains(&b.id))
+    {
+        if !block.phis.is_empty() {
+            return false;
+        }
+        if matches!(
+            block.terminator,
+            Terminator::Trap { .. }
+                | Terminator::Unreachable
+                | Terminator::IndirectBranchMem { .. }
+        ) {
+            return false;
+        }
+        if let Terminator::Call { args, .. } | Terminator::TailCall { args, .. } = &block.terminator
+            && !args.is_empty()
+        {
+            return false;
+        }
+        let n = block.ops.len();
+        let mut fusion_end = 0;
+        for (i, op) in block.ops.iter().enumerate() {
+            if i < fusion_end {
+                continue;
+            }
+            if let Some(fusion) = crate::smir::lower::aarch64::aarch64_neon_fusion(&block.ops[i..])
+            {
+                fusion_end = i + fusion.consumed;
+                continue;
+            }
+            if i + 1 == n
+                && let (Terminator::CondBranch { cond, .. }, OpKind::TestCondition { dst, .. }) =
+                    (&block.terminator, &op.kind)
+                && dst == cond
+            {
+                continue;
+            }
+            if !crate::smir::lower::aarch64::integer_scalar_provenance_valid(op) {
+                return false;
+            }
+            let mem_or_atomic_ok = allow_mem
+                && matches!(
+                    op.kind,
+                    OpKind::Load { .. }
+                        | OpKind::Store { .. }
+                        | OpKind::VLoad { .. }
+                        | OpKind::VStore { .. }
+                        | OpKind::LoadPair { .. }
+                        | OpKind::StorePair { .. }
+                        | OpKind::AtomicLoad { .. }
+                        | OpKind::AtomicStore { .. }
+                        | OpKind::AtomicRmw { .. }
+                        | OpKind::Cas { .. }
+                        | OpKind::CasPair { .. }
+                        | OpKind::LoadExclusive { .. }
+                        | OpKind::StoreExclusive { .. }
+                        | OpKind::ClearExclusive
+                );
+            let a64_ok = matches!(
+                op.kind,
+                OpKind::Nop
+                    | OpKind::Mov { .. }
+                    | OpKind::Add { .. }
+                    | OpKind::Sub { .. }
+                    | OpKind::Adc { .. }
+                    | OpKind::Sbb { .. }
+                    | OpKind::Neg { .. }
+                    | OpKind::MulU { .. }
+                    | OpKind::MulS { .. }
+                    | OpKind::MulAdd { .. }
+                    | OpKind::MulSub { .. }
+                    | OpKind::DivU { .. }
+                    | OpKind::DivS { .. }
+                    | OpKind::And { .. }
+                    | OpKind::AndNot { .. }
+                    | OpKind::Or { .. }
+                    | OpKind::Xor { .. }
+                    | OpKind::Not { .. }
+                    | OpKind::Cmp { .. }
+                    | OpKind::Test { .. }
+                    | OpKind::Shl { .. }
+                    | OpKind::Shr { .. }
+                    | OpKind::Sar { .. }
+                    | OpKind::Rol { .. }
+                    | OpKind::Ror { .. }
+                    | OpKind::Select { .. }
+                    | OpKind::CMove { .. }
+                    | OpKind::SetCC { .. }
+                    | OpKind::TestCondition { .. }
+                    | OpKind::ZeroExtend { .. }
+                    | OpKind::SignExtend { .. }
+                    | OpKind::Truncate { .. }
+                    | OpKind::Clz { .. }
+                    | OpKind::Ctz { .. }
+                    | OpKind::Popcnt { .. }
+                    | OpKind::Rbit { .. }
+                    | OpKind::Bswap { .. }
+                    | OpKind::Bfx { .. }
+                    | OpKind::Bfi { .. }
+                    | OpKind::Crc32C { .. }
+                    | OpKind::Fence { .. }
+                    | OpKind::Prefetch { .. }
+                    | OpKind::FAdd { .. }
+                    | OpKind::FSub { .. }
+                    | OpKind::FMul { .. }
+                    | OpKind::FDiv { .. }
+                    | OpKind::FFma { .. }
+                    | OpKind::FSqrt { .. }
+                    | OpKind::FAbs { .. }
+                    | OpKind::FNeg { .. }
+                    | OpKind::FCmp { .. }
+                    | OpKind::FConvert { .. }
+                    | OpKind::IntToFp { .. }
+                    | OpKind::FpToInt { .. }
+                    | OpKind::FRound { .. }
+                    | OpKind::VAdd { .. }
+                    | OpKind::VSub { .. }
+                    | OpKind::VAddSubSat { .. }
+                    | OpKind::VMul { .. }
+                    | OpKind::VDiv { .. }
+                    | OpKind::VUnary { .. }
+                    | OpKind::VReduce { .. }
+                    | OpKind::VFMinMaxNm { .. }
+                    | OpKind::VPermute2 { .. }
+                    | OpKind::VTableLookup { .. }
+                    | OpKind::VInterleave { .. }
+                    | OpKind::VShuffle { .. }
+                    | OpKind::VByteShuffle { .. }
+                    | OpKind::VHorizontalBin { .. }
+                    | OpKind::VMax { .. }
+                    | OpKind::VMin { .. }
+                    | OpKind::VAnd { .. }
+                    | OpKind::VAndNot { .. }
+                    | OpKind::VOr { .. }
+                    | OpKind::VXor { .. }
+                    | OpKind::VBitSelect { .. }
+                    | OpKind::VFma { .. }
+                    | OpKind::VLane {
+                        set_ovf: false,
+                        op: crate::smir::ir::types::VLaneOp::Avg
+                            | crate::smir::ir::types::VLaneOp::AvgRnd
+                            | crate::smir::ir::types::VLaneOp::Min
+                            | crate::smir::ir::types::VLaneOp::Max
+                            | crate::smir::ir::types::VLaneOp::AbsDiff,
+                        ..
+                    }
+                    | OpKind::VNavg { .. }
+                    | OpKind::VShift { .. }
+                    | OpKind::VShiftAcc { .. }
+                    | OpKind::VMov { .. }
+                    | OpKind::VBroadcast { .. }
+                    | OpKind::VInsertLane { .. }
+                    | OpKind::VExtractLane { .. }
+            );
+            let a64_vcmp_ok = crate::smir::lower::aarch64::aarch64_vcmp_shape_valid(op);
+            let a64_lane_ok = crate::smir::lower::aarch64::aarch64_neon_lane_shape_valid(op);
+            let a64_cmn_ok = crate::smir::lower::aarch64::aarch64_cmn_shape_valid(op);
+            let a64_resize_ok = crate::smir::lower::aarch64::aarch64_resize_shape_valid(op);
+            let a64_saturating_ok = crate::smir::lower::aarch64::aarch64_saturating_shape_valid(op);
+            if !a64_ok
+                && !a64_vcmp_ok
+                && !a64_lane_ok
+                && !a64_cmn_ok
+                && !a64_resize_ok
+                && !a64_saturating_ok
+                && !mem_or_atomic_ok
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Admission gate for AArch64 guest regions lowered to an x86-64 host via the
 /// state-backed [`crate::smir::lower::cross::aarch64_guest_to_x86_64_host::Aarch64X86_64Lowerer`].
 ///
@@ -1555,9 +1885,31 @@ pub fn is_aarch64_x86_64_native_safe_excluding(
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
     allow_mem: bool,
 ) -> bool {
-    use crate::smir::ir::Terminator;
+    is_aarch64_x86_64_native_safe_with_fallbacks(
+        func,
+        excluded,
+        allow_mem,
+        false,
+        &std::collections::HashSet::new(),
+    )
+}
+
+/// Extended admission gate for `Aarch64X86_64Lowerer` used by the unified
+/// multi-block AArch64 JIT runtime: skips `fallback_blocks` (lowered via
+/// `insn_fallback_fn`) and optionally admits `LoadPair`/`StorePair`,
+/// `LoadExclusive`/`StoreExclusive`/`ClearExclusive`, `FMin`/`FMax`, and
+/// `Call`/`TailCall` terminators (which exit cleanly with `EXIT_REASON_CALL`
+/// for fast region chaining).
+pub fn is_aarch64_x86_64_native_safe_with_fallbacks(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    allow_mem: bool,
+    allow_pairs_and_calls: bool,
+    fallback_blocks: &std::collections::HashSet<crate::smir::ir::types::BlockId>,
+) -> bool {
     use crate::smir::ir::ops::OpKind;
     use crate::smir::ir::types::{ArchReg, ArmReg, FpPrecision, VLaneOp, VReg};
+    use crate::smir::ir::{CallTarget, Terminator};
 
     const SYSREG_NZCV: u32 = (3 << 14) | (3 << 11) | (4 << 7) | (2 << 3);
     const SYSREG_FPCR: u32 = (3 << 14) | (3 << 11) | (4 << 7) | (4 << 3);
@@ -1582,7 +1934,11 @@ pub fn is_aarch64_x86_64_native_safe_excluding(
         VReg::Arch(_) => false,
     };
 
-    for block in func.blocks.iter().filter(|b| !excluded.contains_key(&b.id)) {
+    for block in func
+        .blocks
+        .iter()
+        .filter(|b| !excluded.contains_key(&b.id) && !fallback_blocks.contains(&b.id))
+    {
         if !block.phis.is_empty() {
             return false;
         }
@@ -1606,6 +1962,18 @@ pub fn is_aarch64_x86_64_native_safe_excluding(
             }
             Terminator::IndirectBranch { target, .. } => {
                 if !valid_vreg(target) {
+                    return false;
+                }
+            }
+            Terminator::Call { target, .. } | Terminator::TailCall { target, .. }
+                if allow_pairs_and_calls =>
+            {
+                let target_ok = match target {
+                    CallTarget::GuestAddr(_) => true,
+                    CallTarget::Indirect(reg) => valid_vreg(reg),
+                    _ => false,
+                };
+                if !target_ok {
                     return false;
                 }
             }
@@ -1677,6 +2045,11 @@ pub fn is_aarch64_x86_64_native_safe_excluding(
                 | OpKind::AtomicRmw { .. }
                 | OpKind::Cas { .. }
                 | OpKind::CasPair { .. } => allow_mem,
+                OpKind::LoadPair { .. }
+                | OpKind::StorePair { .. }
+                | OpKind::LoadExclusive { .. }
+                | OpKind::StoreExclusive { .. }
+                | OpKind::ClearExclusive => allow_mem && allow_pairs_and_calls,
                 OpKind::FAdd { precision, .. }
                 | OpKind::FSub { precision, .. }
                 | OpKind::FMul { precision, .. }
@@ -1685,6 +2058,8 @@ pub fn is_aarch64_x86_64_native_safe_excluding(
                 | OpKind::FSqrt { precision, .. }
                 | OpKind::FAbs { precision, .. }
                 | OpKind::FNeg { precision, .. }
+                | OpKind::FMin { precision, .. }
+                | OpKind::FMax { precision, .. }
                 | OpKind::FCmp { precision, .. }
                 | OpKind::FRound { precision, .. } => *precision != FpPrecision::F80,
                 OpKind::FConvert { from, to, .. } => {

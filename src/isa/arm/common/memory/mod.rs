@@ -389,6 +389,16 @@ pub trait ArmMemory: Send + Sync + Debug {
         false
     }
 
+    /// Return a raw host pointer to the base of the 4 KiB plain-RAM page
+    /// starting at `phys_page` (`phys_page & 0xFFF == 0`), ONLY if the entire
+    /// 4 KiB page is contiguous host RAM with no MMIO overlap, no access
+    /// recording, no COW/copy-tracking (for `write == true`), and no side
+    /// effects. Returns `None` by default (fail-closed).
+    #[doc(hidden)]
+    fn jit_ram_page_host_ptr(&self, _phys_page: u64, _write: bool) -> Option<*mut u8> {
+        None
+    }
+
     /// Fetch a 16-bit instruction (Thumb).
     fn fetch_u16(&self, addr: u64) -> MemResult<u16> {
         let mut buf = [0u8; 2];
@@ -799,6 +809,25 @@ impl ArmMemory for FlatMemory {
 
     fn is_big_endian(&self) -> bool {
         false
+    }
+
+    fn jit_ram_snapshot(&self, address: u64, bytes: &mut [u8]) -> bool {
+        let Ok(offset) = self.translate(address, bytes.len()) else {
+            return false;
+        };
+        bytes.copy_from_slice(&self.data[offset..offset + bytes.len()]);
+        true
+    }
+
+    fn jit_ram_page_host_ptr(&self, phys_page: u64, _write: bool) -> Option<*mut u8> {
+        if phys_page & 0xFFF != 0 {
+            return None;
+        }
+        let offset = self.translate(phys_page, 4096).ok()?;
+        // SAFETY: `translate(phys_page, 4096)` verified `[offset, offset + 4096)`
+        // lies within `self.data`. Caller holds exclusive `&mut AArch64Cpu`
+        // for the synchronous native JIT entry.
+        Some(unsafe { self.data.as_ptr().add(offset) as *mut u8 })
     }
 
     fn register_mmio(&mut self, _base: u64, _size: u64, _handler: Box<dyn MmioHandler>) {

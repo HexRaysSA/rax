@@ -259,8 +259,11 @@ impl VCpu for Aarch64Vcpu {
         }
 
         let mut remaining = u64::from(BATCH);
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-        let use_slices = AArch64Cpu::native_slices_enabled()
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let use_jit_burst = crate::isa::arm::aarch64::AArch64Cpu::jit_burst_globally_enabled()
             && !self.recorder.enabled.load(Ordering::Relaxed)
             && trace_reg().is_none()
             && watch_addr().is_none()
@@ -272,32 +275,44 @@ impl VCpu for Aarch64Vcpu {
                 .cpu
                 .system_counter_state()
                 .is_none_or(|state| state.mode == crate::vm::timing::ClockMode::Wall);
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-        let mut backedge = false;
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let mut sampled_jump = false;
         while remaining != 0 {
             if let Some(exit) = self.stopped_exit() {
                 return Ok(exit);
             }
-            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-            let (step, attempts) = if use_slices && (backedge || remaining == u64::from(BATCH)) {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let (step, attempts) = if use_jit_burst
+                && (sampled_jump || remaining == u64::from(BATCH))
+            {
                 let pc = self.cpu.get_pc();
                 let before = self.cpu.instruction_count();
-                let cluster = &self.cluster;
-                let (step, attempts) =
-                    self.cpu.step_system_native_slice(remaining, backedge, &|| {
-                        cluster.as_ref().is_some_and(|cluster| cluster.shutdown())
-                    });
-                backedge = self.cpu.get_pc() <= pc;
+                let (step, attempts) = self.cpu.step_system_jit_burst(remaining, sampled_jump);
+                let after_pc = self.cpu.get_pc();
+                sampled_jump = after_pc <= pc || after_pc > pc.saturating_add(4);
                 let delta = self.cpu.instruction_count().wrapping_sub(before);
                 self.insn_count.fetch_add(delta, Ordering::Relaxed);
                 (step, attempts)
             } else {
                 let pc = self.cpu.get_pc();
                 let step = self.step_system_cpu(false);
-                backedge = use_slices && self.cpu.get_pc() <= pc;
+                let after_pc = self.cpu.get_pc();
+                if use_jit_burst && matches!(step, Ok(CpuExit::Continue)) {
+                    self.cpu.jit_sample_multi_target(pc);
+                }
+                sampled_jump = use_jit_burst && (after_pc <= pc || after_pc > pc.saturating_add(4));
                 (step, 1)
             };
-            #[cfg(not(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit")))]
+            #[cfg(not(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )))]
             let (step, attempts) = (self.step_system_cpu(false), 1);
             remaining -= attempts;
             match step {

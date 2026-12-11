@@ -1260,7 +1260,10 @@ impl Mmu {
     /// performing the data access. Native helpers that may subsequently deopt
     /// use this fail-closed probe to avoid speculatively touching MMIO and then
     /// repeating a device access during direct replay.
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     fn range_is_plain_ram(
         &mut self,
         vaddr: u64,
@@ -1308,7 +1311,10 @@ impl Mmu {
     }
 
     /// Read-specific wrapper for native speculative-access admission.
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     pub(super) fn read_range_is_plain_ram(
         &mut self,
         vaddr: u64,

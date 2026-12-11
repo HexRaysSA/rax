@@ -1225,7 +1225,10 @@ impl Aarch64Decoder {
             (0, 0, _, 0b00 | 0b10) => Mnemonic::STP,
             (0, 0, 0b01 | 0b10 | 0b11, 0b01) => Mnemonic::STGP,
             (0, 0, 0b01 | 0b10 | 0b11, 0b11) => Mnemonic::STTP,
-            // SIMD load/store pair
+            // SIMD/FP load/store pair (opc == 0b11 is unallocated)
+            (_, 1, _, 0b11) => Mnemonic::UNDEFINED,
+            (1, 1, 0b00, _) => Mnemonic::LDNP,
+            (0, 1, 0b00, _) => Mnemonic::STNP,
             (1, 1, _, _) => Mnemonic::LDP,
             (0, 1, _, _) => Mnemonic::STP,
             _ => Mnemonic::UNKNOWN,
@@ -1243,6 +1246,32 @@ impl Aarch64Decoder {
             offset: MemOffset::Imm(offset),
             mode: addr_mode,
         };
+
+        if v == 1 {
+            let Some(fp_size) = (match opc {
+                0b00 => Some(FpRegSize::S),
+                0b01 => Some(FpRegSize::D),
+                0b10 => Some(FpRegSize::Q),
+                _ => None,
+            }) else {
+                return Ok(DecodedInsn::new(
+                    Mnemonic::UNDEFINED,
+                    ExecutionState::Aarch64,
+                    raw,
+                    4,
+                ));
+            };
+            return Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch64, raw, 4)
+                .with_operand(Operand::FpReg(FpRegister {
+                    num: rt,
+                    size: fp_size,
+                }))
+                .with_operand(Operand::FpReg(FpRegister {
+                    num: rt2,
+                    size: fp_size,
+                }))
+                .with_operand(Operand::Mem(mem)));
+        }
 
         Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch64, raw, 4)
             .with_operand(Operand::Reg(Register::with_zr(rt, is_64bit)))
@@ -2336,8 +2365,18 @@ impl Aarch64Decoder {
     }
 
     pub(super) fn decode_scalar_fp(raw: u32) -> Result<DecodedInsn, DecodeError> {
+        // Bit 21 == 0 encodes conversion between floating-point and fixed-point
+        // (SCVTF/UCVTF/FCVTZS/FCVTZU with #fbits) when bit 29 == 0, and
+        // unallocated space when bit 29 == 1. It is never scalar FMOV (register)
+        // (which has bit 21 == 1 and bits [15:10] == 0b10000). Leave for direct
+        // execution / fallback instead of misdecoding as FMOV.
         if (raw >> 21) & 1 == 0 {
-            return Self::decode_scalar_fp_legacy(raw);
+            return Ok(DecodedInsn::new(
+                Mnemonic::UNKNOWN,
+                ExecutionState::Aarch64,
+                raw,
+                4,
+            ));
         }
 
         // Scalar FP immediate (FMOV #imm). The decoder has no FP-immediate

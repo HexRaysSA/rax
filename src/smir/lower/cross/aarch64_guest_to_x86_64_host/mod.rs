@@ -23,10 +23,13 @@ mod alu;
 mod atomics;
 mod comparisons;
 mod control;
+mod fast_tlb;
 mod fp;
+mod insn_fallback;
 mod memory;
 mod memory_address;
 mod pauth;
+mod reg_cache;
 mod register_state;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
 mod slice;
@@ -35,6 +38,9 @@ pub(crate) use slice::Aarch64NativeSlice;
 mod simd;
 #[cfg(test)]
 mod tests;
+
+use fast_tlb::DeferredA64X86SlowPath;
+use reg_cache::{CachedArmGpr, CachedGprMap};
 
 pub(super) const STATE: PhysReg = PhysReg::Rdi;
 pub(super) const ACC: PhysReg = PhysReg::Rax;
@@ -72,6 +78,11 @@ pub(super) const A64_CAS_FN_OFFSET: i32 = Aarch64GuestRegs::CAS_FN_OFFSET;
 pub(super) const A64_CAS_PAIR_FN_OFFSET: i32 = Aarch64GuestRegs::CAS_PAIR_FN_OFFSET;
 pub(super) const A64_FP_OP_FN_OFFSET: i32 = Aarch64GuestRegs::FP_OP_FN_OFFSET;
 pub(super) const A64_SIMD_OP_FN_OFFSET: i32 = Aarch64GuestRegs::SIMD_OP_FN_OFFSET;
+pub(super) const A64_PAIR_LOAD_FN_OFFSET: i32 = Aarch64GuestRegs::PAIR_LOAD_FN_OFFSET;
+pub(super) const A64_PAIR_STORE_FN_OFFSET: i32 = Aarch64GuestRegs::PAIR_STORE_FN_OFFSET;
+pub(super) const A64_LOAD_EXCL_FN_OFFSET: i32 = Aarch64GuestRegs::LOAD_EXCL_FN_OFFSET;
+pub(super) const A64_STORE_EXCL_FN_OFFSET: i32 = Aarch64GuestRegs::STORE_EXCL_FN_OFFSET;
+pub(super) const A64_CLEAR_EXCL_FN_OFFSET: i32 = Aarch64GuestRegs::CLEAR_EXCL_FN_OFFSET;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum FlagForm {
@@ -98,8 +109,18 @@ pub struct Aarch64X86_64Lowerer {
     pub(super) relocations: Vec<Relocation>,
     pub(super) native_exits: HashMap<BlockId, u64>,
     pub(super) native_exit_edges: HashMap<(BlockId, BlockId), u64>,
+    pub(super) fallback_blocks: HashMap<BlockId, crate::smir::lower::A64FallbackBlock>,
+    pub(super) block_insn_counts: HashMap<BlockId, u64>,
+    pub(super) budgeted_native_exit_edges: bool,
+    pub(super) retirement_budget_checks: bool,
+    pub(super) fast_tlb_enabled: bool,
+    pub(super) deferred_mem_slow_paths: Vec<DeferredA64X86SlowPath>,
+    pub(super) hot_gpr_cache_enabled: bool,
+    pub(super) cached_gprs: Vec<CachedArmGpr>,
+    pub(super) cached_gpr_map: CachedGprMap,
     pub(super) pauth_helpers: bool,
     pub(super) atomic_helpers: bool,
+    pub(super) atomic_pair_helpers: bool,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
     slice_words: Option<(HashMap<BlockId, u32>, bool)>,
 }
@@ -116,8 +137,18 @@ impl Aarch64X86_64Lowerer {
             relocations: Vec::new(),
             native_exits: HashMap::new(),
             native_exit_edges: HashMap::new(),
+            fallback_blocks: HashMap::new(),
+            block_insn_counts: HashMap::new(),
+            budgeted_native_exit_edges: false,
+            retirement_budget_checks: false,
+            fast_tlb_enabled: false,
+            deferred_mem_slow_paths: Vec::new(),
+            hot_gpr_cache_enabled: true,
+            cached_gprs: Vec::new(),
+            cached_gpr_map: HashMap::new(),
             pauth_helpers: false,
             atomic_helpers: false,
+            atomic_pair_helpers: false,
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             slice_words: None,
         }
@@ -143,7 +174,9 @@ impl Aarch64X86_64Lowerer {
     fn collect_virtuals(&mut self, func: &SmirFunction) {
         let mut ids = HashSet::new();
         for block in &func.blocks {
-            if self.native_exits.contains_key(&block.id) {
+            if self.native_exits.contains_key(&block.id)
+                || self.fallback_blocks.contains_key(&block.id)
+            {
                 continue;
             }
             for phi in &block.phis {
@@ -209,15 +242,20 @@ impl Aarch64X86_64Lowerer {
         if self.omit_frame {
             return;
         }
-        let mut e = X86Emitter::new(&mut self.code);
-        e.emit_push(PhysReg::Rbp);
-        e.emit_mov_rr(PhysReg::Rbp, PhysReg::Rsp, OpWidth::W64);
-        if self.frame_size != 0 {
-            e.emit_sub_ri(PhysReg::Rsp, self.frame_size as i64, OpWidth::W64);
+        let total = self.total_stack_frame_size();
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_push(PhysReg::Rbp);
+            e.emit_mov_rr(PhysReg::Rbp, PhysReg::Rsp, OpWidth::W64);
+            if total != 0 {
+                e.emit_sub_ri(PhysReg::Rsp, total as i64, OpWidth::W64);
+            }
         }
+        self.emit_enter_cached_gprs();
     }
 
     pub(super) fn emit_epilogue(&mut self) {
+        self.emit_exit_cached_gprs();
         let mut e = X86Emitter::new(&mut self.code);
         if !self.omit_frame {
             e.emit_mov_rr(PhysReg::Rsp, PhysReg::Rbp, OpWidth::W64);
@@ -234,24 +272,18 @@ impl Aarch64X86_64Lowerer {
     }
 
     pub(super) fn emit_exit_to_acc(&mut self) {
-        {
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_mov_mr(STATE, A64_PC_OFFSET, ACC, OpWidth::W64);
-        }
-        self.emit_mark_exit_valid();
-        self.emit_epilogue();
+        self.emit_exit_to_acc_with_reason(Aarch64GuestRegs::EXIT_REASON_FRONTIER);
     }
 
     pub(super) fn emit_exit_to_guest_addr(&mut self, addr: u64) {
-        self.emit_mov_imm(ACC, addr as i64, OpWidth::W64);
-        self.emit_exit_to_acc();
+        self.emit_exit_to_guest_addr_with_reason(addr, Aarch64GuestRegs::EXIT_REASON_FRONTIER);
     }
 
     /// Cleanly exit at `guest_pc` on a helper fault or missing helper callback.
     /// `emit_epilogue` restores `RSP` from `RBP`, discarding any active stack
     /// scratch allocations.
     pub(super) fn emit_fault_bail(&mut self, guest_pc: u64) {
-        self.emit_exit_to_guest_addr(guest_pc);
+        self.emit_exit_to_guest_addr_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT);
     }
 
     pub(super) fn emit_jcc_placeholder(&mut self, cond: X86Cond) -> usize {
@@ -651,9 +683,7 @@ impl Aarch64X86_64Lowerer {
                 width,
             } => self.lower_store_exclusive(guest_pc, *status, *src, addr, *width)?,
             OpKind::ClearExclusive => {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_xor_rr(ACC, ACC, OpWidth::W64);
-                e.emit_mov_mr(STATE, A64_EXCLUSIVE_VALID_OFFSET, ACC, OpWidth::W64);
+                self.lower_clear_exclusive()?;
             }
             OpKind::VLoad { dst, addr, width } => self.lower_vload(guest_pc, *dst, addr, *width)?,
             OpKind::VStore { src, addr, width } => {
@@ -791,6 +821,10 @@ impl Aarch64X86_64Lowerer {
             self.emit_exit_to_guest_addr(exit_pc);
             return Ok(());
         }
+        if let Some(&fb) = self.fallback_blocks.get(&block.id) {
+            self.block_offsets.insert(block.id, self.code.position());
+            return self.emit_jit_insn_fallback(fb);
+        }
         if !block.phis.is_empty() {
             return Err(LowerError::UnsupportedOp {
                 op: "AArch64 state-backed lowering does not admit phi nodes".into(),
@@ -811,6 +845,9 @@ impl Aarch64X86_64Lowerer {
         }
         for op in &block.ops {
             self.lower_op(op)?;
+        }
+        if let Some(&insn_count) = self.block_insn_counts.get(&block.id) {
+            self.emit_block_retirement(insn_count);
         }
         self.lower_terminator(block)
     }
@@ -871,6 +908,8 @@ impl SmirLowerer for Aarch64X86_64Lowerer {
         self.block_offsets.clear();
         self.pending_jumps.clear();
         self.relocations.clear();
+        self.deferred_mem_slow_paths.clear();
+        self.omit_frame = false;
         self.collect_virtuals(func);
         #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
         {
@@ -887,6 +926,7 @@ impl SmirLowerer for Aarch64X86_64Lowerer {
                     .flat_map(|block| &block.ops)
                     .any(|op| op.kind.reads_memory() || op.kind.writes_memory());
         }
+        self.plan_hot_gpr_cache(func);
 
         let entry_offset = self.code.position();
         self.emit_prologue();
@@ -899,6 +939,7 @@ impl SmirLowerer for Aarch64X86_64Lowerer {
         while let Some(block) = blocks.next() {
             self.lower_block(block, blocks.peek().map(|next| next.id))?;
         }
+        self.emit_deferred_mem_slow_paths()?;
         self.fixup_jumps()?;
 
         Ok(LowerResult {
@@ -906,7 +947,7 @@ impl SmirLowerer for Aarch64X86_64Lowerer {
             entry_offset,
             block_offsets: self.block_offsets.clone(),
             relocations: self.relocations.clone(),
-            stack_size: self.frame_size,
+            stack_size: self.total_stack_frame_size(),
         })
     }
 

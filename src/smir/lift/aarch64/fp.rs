@@ -288,80 +288,85 @@ impl Aarch64Lifter {
                         );
                     }
                     Mnemonic::FMSUB => {
-                        let mul_dst = ctx.alloc_vreg();
-                        Self::push_lifted_op(
-                            &mut ops,
-                            pc,
-                            OpKind::FMul {
-                                dst: mul_dst,
-                                src1: Self::fp_vreg(rn),
-                                src2: Self::fp_vreg(rm),
-                                precision,
-                            },
-                        );
-                        Self::push_lifted_op(
-                            &mut ops,
-                            pc,
-                            OpKind::FSub {
-                                dst: Self::fp_vreg(rd),
-                                src1: mul_dst,
-                                src2: Self::fp_vreg(ra),
-                                precision,
-                            },
-                        );
-                    }
-                    Mnemonic::FNMADD => {
-                        let mul_dst = ctx.alloc_vreg();
-                        let neg_dst = ctx.alloc_vreg();
-                        Self::push_lifted_op(
-                            &mut ops,
-                            pc,
-                            OpKind::FMul {
-                                dst: mul_dst,
-                                src1: Self::fp_vreg(rn),
-                                src2: Self::fp_vreg(rm),
-                                precision,
-                            },
-                        );
+                        // ARMv8-A ASL: op1 = FPNeg(Rn); FPMulAdd(Ra, op1, Rm) = Ra - Rn * Rm
+                        let neg_rn = ctx.alloc_vreg();
                         Self::push_lifted_op(
                             &mut ops,
                             pc,
                             OpKind::FNeg {
-                                dst: neg_dst,
-                                src: mul_dst,
+                                dst: neg_rn,
+                                src: Self::fp_vreg(rn),
                                 precision,
                             },
                         );
-                        Self::push_lifted_op(
-                            &mut ops,
-                            pc,
-                            OpKind::FAdd {
-                                dst: Self::fp_vreg(rd),
-                                src1: neg_dst,
-                                src2: Self::fp_vreg(ra),
-                                precision,
-                            },
-                        );
-                    }
-                    Mnemonic::FNMSUB => {
-                        let fma_dst = ctx.alloc_vreg();
                         Self::push_lifted_op(
                             &mut ops,
                             pc,
                             OpKind::FFma {
-                                dst: fma_dst,
-                                src1: Self::fp_vreg(rn),
+                                dst: Self::fp_vreg(rd),
+                                src1: neg_rn,
                                 src2: Self::fp_vreg(rm),
                                 src3: Self::fp_vreg(ra),
                                 precision,
                             },
                         );
+                    }
+                    Mnemonic::FNMADD => {
+                        // ARMv8-A ASL: addend = FPNeg(Ra); op1 = FPNeg(Rn);
+                        // FPMulAdd(addend, op1, Rm) = -Ra - Rn * Rm
+                        let neg_rn = ctx.alloc_vreg();
+                        let neg_ra = ctx.alloc_vreg();
                         Self::push_lifted_op(
                             &mut ops,
                             pc,
                             OpKind::FNeg {
+                                dst: neg_rn,
+                                src: Self::fp_vreg(rn),
+                                precision,
+                            },
+                        );
+                        Self::push_lifted_op(
+                            &mut ops,
+                            pc,
+                            OpKind::FNeg {
+                                dst: neg_ra,
+                                src: Self::fp_vreg(ra),
+                                precision,
+                            },
+                        );
+                        Self::push_lifted_op(
+                            &mut ops,
+                            pc,
+                            OpKind::FFma {
                                 dst: Self::fp_vreg(rd),
-                                src: fma_dst,
+                                src1: neg_rn,
+                                src2: Self::fp_vreg(rm),
+                                src3: neg_ra,
+                                precision,
+                            },
+                        );
+                    }
+                    Mnemonic::FNMSUB => {
+                        // ARMv8-A ASL: addend = FPNeg(Ra);
+                        // FPMulAdd(addend, Rn, Rm) = -Ra + Rn * Rm
+                        let neg_ra = ctx.alloc_vreg();
+                        Self::push_lifted_op(
+                            &mut ops,
+                            pc,
+                            OpKind::FNeg {
+                                dst: neg_ra,
+                                src: Self::fp_vreg(ra),
+                                precision,
+                            },
+                        );
+                        Self::push_lifted_op(
+                            &mut ops,
+                            pc,
+                            OpKind::FFma {
+                                dst: Self::fp_vreg(rd),
+                                src1: Self::fp_vreg(rn),
+                                src2: Self::fp_vreg(rm),
+                                src3: neg_ra,
                                 precision,
                             },
                         );

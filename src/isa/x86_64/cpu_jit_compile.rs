@@ -279,7 +279,7 @@ impl X86_64Vcpu {
         use crate::smir::lower::aarch64::Aarch64Lowerer;
         use crate::smir::lower::runtime::ExecMem;
         #[cfg(target_arch = "aarch64")]
-        use crate::smir::lower::runtime::is_x86_aarch64_native_clobber_safe_excluding;
+        use crate::smir::lower::runtime::is_x86_aarch64_native_clobber_safe_with_options;
         #[cfg(target_arch = "x86_64")]
         use crate::smir::lower::runtime::{
             X86VectorStateMode, analyze_native_clobbers, uses_x86_mxcsr_state_excluding,
@@ -720,7 +720,6 @@ impl X86_64Vcpu {
                 continue 'modes;
             }
             // Fail-safe gate over the EXECUTED (non-exit) blocks.
-            #[cfg(target_arch = "x86_64")]
             let allow_mem = self.jit_mem;
             #[cfg(target_arch = "x86_64")]
             let (
@@ -960,7 +959,7 @@ impl X86_64Vcpu {
                             )
                     });
             #[cfg(target_arch = "aarch64")]
-            if !is_x86_aarch64_native_clobber_safe_excluding(&func, &exits) {
+            if !is_x86_aarch64_native_clobber_safe_with_options(&func, &exits, true, allow_mem) {
                 if jit_bail_log() {
                     eprintln!("[JIT-BAIL] x86-aarch64-gate @ {entry:#x}");
                 }
@@ -970,7 +969,12 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "aarch64")]
             let mut lowerer = Aarch64Lowerer::new();
             #[cfg(target_arch = "aarch64")]
-            lowerer.set_x86_guest_state_guards(true);
+            {
+                lowerer.set_x86_guest_state_guards(true);
+                lowerer.set_x86_canonical_cf(true);
+                lowerer.set_mem_helpers(allow_mem);
+                lowerer.set_budgeted_native_exit_edges(!edge_exits.is_empty());
+            }
             #[cfg(target_arch = "x86_64")]
             let mut lowerer = X86_64Lowerer::new();
             #[cfg(target_arch = "x86_64")]

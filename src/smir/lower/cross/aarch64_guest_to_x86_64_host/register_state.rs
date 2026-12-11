@@ -91,14 +91,21 @@ impl Aarch64X86_64Lowerer {
                 e.emit_mov_rm(dst, PhysReg::Rbp, off, OpWidth::W64);
             }
             VReg::Arch(ArchReg::Arm(reg)) => {
-                let off = Self::arm_offset(reg)?;
-                let load_width = if reg == ArmReg::Nzcv {
-                    OpWidth::W32
+                if let Some(host_reg) = self.cached_host_reg(reg) {
+                    if host_reg != dst {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_mov_rr(dst, host_reg, OpWidth::W64);
+                    }
                 } else {
-                    OpWidth::W64
-                };
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_mov_rm(dst, STATE, off, load_width);
+                    let off = Self::arm_offset(reg)?;
+                    let load_width = if reg == ArmReg::Nzcv {
+                        OpWidth::W32
+                    } else {
+                        OpWidth::W64
+                    };
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mov_rm(dst, STATE, off, load_width);
+                }
             }
             VReg::Arch(other) => {
                 return Err(LowerError::InvalidRegister(format!(
@@ -153,22 +160,29 @@ impl Aarch64X86_64Lowerer {
                 e.emit_mov_mi_disp(PhysReg::Rbp, off + 8, DispSize::Auto, 0, OpWidth::W64);
             }
             VReg::Arch(ArchReg::Arm(reg)) => {
-                let off = Self::arm_offset(reg)?;
-                let mut e = X86Emitter::new(&mut self.code);
-                if matches!(reg, ArmReg::V(_)) {
-                    // Scalar writes to an AArch64 V register zero-extend to 128 bits.
-                    e.emit_mov_mr(STATE, off, src, OpWidth::W64);
-                    e.emit_mov_mi_disp(STATE, off + 8, DispSize::Auto, 0, OpWidth::W64);
+                if let Some(host_reg) = self.cached_host_reg(reg) {
+                    if host_reg != src {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_mov_rr(host_reg, src, OpWidth::W64);
+                    }
                 } else {
-                    let store_width = if reg == ArmReg::Nzcv {
-                        OpWidth::W32
+                    let off = Self::arm_offset(reg)?;
+                    let mut e = X86Emitter::new(&mut self.code);
+                    if matches!(reg, ArmReg::V(_)) {
+                        // Scalar writes to an AArch64 V register zero-extend to 128 bits.
+                        e.emit_mov_mr(STATE, off, src, OpWidth::W64);
+                        e.emit_mov_mi_disp(STATE, off + 8, DispSize::Auto, 0, OpWidth::W64);
                     } else {
-                        match width {
-                            OpWidth::W32 | OpWidth::W64 => OpWidth::W64,
-                            other => other,
-                        }
-                    };
-                    e.emit_mov_mr(STATE, off, src, store_width);
+                        let store_width = if reg == ArmReg::Nzcv {
+                            OpWidth::W32
+                        } else {
+                            match width {
+                                OpWidth::W32 | OpWidth::W64 => OpWidth::W64,
+                                other => other,
+                            }
+                        };
+                        e.emit_mov_mr(STATE, off, src, store_width);
+                    }
                 }
             }
             VReg::Arch(other) => {

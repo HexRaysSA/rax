@@ -18,7 +18,17 @@ struct X86RandomSwResult {
 
 /// Pure leaf C-ABI software entropy fallback for `RDRAND`/`RDSEED` when the
 /// host CPU lacks the corresponding hardware instruction.
+#[cfg(target_arch = "x86_64")]
 extern "sysv64" fn rax_jit_x86_random_sw(width_bits: u32, seed: u32) -> X86RandomSwResult {
+    rax_jit_x86_random_sw_impl(width_bits, seed)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+extern "C" fn rax_jit_x86_random_sw(width_bits: u32, seed: u32) -> X86RandomSwResult {
+    rax_jit_x86_random_sw_impl(width_bits, seed)
+}
+
+fn rax_jit_x86_random_sw_impl(width_bits: u32, seed: u32) -> X86RandomSwResult {
     let width = match width_bits {
         16 => OpWidth::W16,
         32 => OpWidth::W32,

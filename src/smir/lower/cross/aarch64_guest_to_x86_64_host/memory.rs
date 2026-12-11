@@ -8,9 +8,11 @@ use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{
-    A64_CTX_OFFSET, A64_EXCLUSIVE_ADDR_OFFSET, A64_EXCLUSIVE_SIZE_OFFSET,
-    A64_EXCLUSIVE_VALID_OFFSET, A64_LOAD_FN_OFFSET, A64_STORE_FN_OFFSET, A64_VEC_LOAD_FN_OFFSET,
-    A64_VEC_STORE_FN_OFFSET, ACC, ADDR, Aarch64X86_64Lowerer, B0, B3, HI, RHS, STATE,
+    A64_CLEAR_EXCL_FN_OFFSET, A64_CTX_OFFSET, A64_EXCLUSIVE_ADDR_OFFSET, A64_EXCLUSIVE_SIZE_OFFSET,
+    A64_EXCLUSIVE_VALID_OFFSET, A64_LOAD_EXCL_FN_OFFSET, A64_LOAD_FN_OFFSET,
+    A64_PAIR_LOAD_FN_OFFSET, A64_PAIR_STORE_FN_OFFSET, A64_STORE_EXCL_FN_OFFSET,
+    A64_STORE_FN_OFFSET, A64_VEC_LOAD_FN_OFFSET, A64_VEC_STORE_FN_OFFSET, ACC, ADDR,
+    Aarch64X86_64Lowerer, B0, B1, B3, HI, RHS, STATE,
 };
 
 impl Aarch64X86_64Lowerer {
@@ -134,8 +136,13 @@ impl Aarch64X86_64Lowerer {
         sign: SignExtend,
     ) -> Result<(), LowerError> {
         let (_op_width, size) = Self::scalar_mem_width(width)?;
+        let signed = matches!(sign, SignExtend::Sign);
         self.load_addr_to(addr, guest_pc, ADDR)?;
-        self.emit_checked_mem_load(guest_pc, size, matches!(sign, SignExtend::Sign))?;
+        if self.fast_tlb_enabled {
+            self.emit_fast_tlb_mem_load(guest_pc, size, signed);
+        } else {
+            self.emit_checked_mem_load(guest_pc, size, signed)?;
+        }
         self.store_reg_to(dst, ACC, OpWidth::W64)
     }
 
@@ -148,6 +155,50 @@ impl Aarch64X86_64Lowerer {
     ) -> Result<(), LowerError> {
         let (_op_width, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, guest_pc, ADDR)?;
+        if self.atomic_helpers {
+            // If `load_excl_fn` is populated, delegate to the CPU's real
+            // exclusive monitor (`load_excl_fn(ctx, addr, size) -> A64LoadRet`).
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B3, STATE, A64_LOAD_EXCL_FN_OFFSET, OpWidth::W64);
+                e.emit_test_rr(B3, B3, OpWidth::W64);
+            }
+            let use_inline = self.emit_jcc_placeholder(X86Cond::E);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_ri(HI, size, OpWidth::W64);
+            }
+            self.emit_ctx_helper_call(B3, true);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_test_rr(HI, HI, OpWidth::W64);
+            }
+            let ok_excl = self.emit_jcc_placeholder(X86Cond::Ne);
+            self.emit_fault_bail(guest_pc);
+            self.patch_rel32_to_current(ok_excl)?;
+            self.store_reg_to(dst, ACC, OpWidth::W64)?;
+            let done_excl = self.emit_jmp_placeholder();
+
+            self.patch_rel32_to_current(use_inline)?;
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_sub_ri(PhysReg::Rsp, 16, OpWidth::W64);
+                e.emit_mov_mr(PhysReg::Rsp, 0, ADDR, OpWidth::W64);
+            }
+            self.emit_checked_mem_load(guest_pc, size, false)?;
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B0, PhysReg::Rsp, 0, OpWidth::W64);
+                e.emit_add_ri(PhysReg::Rsp, 16, OpWidth::W64);
+                e.emit_mov_mr(STATE, A64_EXCLUSIVE_ADDR_OFFSET, B0, OpWidth::W64);
+                e.emit_mov_ri(B0, size, OpWidth::W64);
+                e.emit_mov_mr(STATE, A64_EXCLUSIVE_SIZE_OFFSET, B0, OpWidth::W64);
+                e.emit_mov_ri(B0, 1, OpWidth::W64);
+                e.emit_mov_mr(STATE, A64_EXCLUSIVE_VALID_OFFSET, B0, OpWidth::W64);
+            }
+            self.store_reg_to(dst, ACC, OpWidth::W64)?;
+            return self.patch_rel32_to_current(done_excl);
+        }
         {
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_sub_ri(PhysReg::Rsp, 16, OpWidth::W64);
@@ -177,11 +228,18 @@ impl Aarch64X86_64Lowerer {
         let (op_width, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, guest_pc, ADDR)?;
         self.load_vreg_to(src, HI, op_width)?;
-        self.emit_checked_mem_store(guest_pc, size)
+        if self.fast_tlb_enabled {
+            self.emit_fast_tlb_mem_store(guest_pc, size);
+            Ok(())
+        } else {
+            self.emit_checked_mem_store(guest_pc, size)
+        }
     }
 
     /// Perform both loads before publishing either destination so a second-word
-    /// fault preserves both `dst1` and `dst2`.
+    /// fault preserves both `dst1` and `dst2`. When `atomic_pair_helpers` is
+    /// enabled and `pair_load_fn != 0`, delegates to `pair_load_fn(ctx, addr,
+    /// size, &out1, &out2) -> ok` so both halves are pre-checked atomically.
     pub(super) fn lower_load_pair(
         &mut self,
         guest_pc: u64,
@@ -192,6 +250,42 @@ impl Aarch64X86_64Lowerer {
     ) -> Result<(), LowerError> {
         let (_op_width, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, guest_pc, ADDR)?;
+        if self.atomic_pair_helpers {
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B3, STATE, A64_PAIR_LOAD_FN_OFFSET, OpWidth::W64);
+                e.emit_test_rr(B3, B3, OpWidth::W64);
+            }
+            let null_fn = self.emit_jcc_placeholder(X86Cond::E);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_sub_ri(PhysReg::Rsp, 16, OpWidth::W64);
+                e.emit_mov_ri(HI, size, OpWidth::W64);
+                e.emit_mov_rr(RHS, PhysReg::Rsp, OpWidth::W64);
+                e.emit_mov_rr(B0, PhysReg::Rsp, OpWidth::W64);
+                e.emit_add_ri(B0, 8, OpWidth::W64);
+            }
+            self.emit_ctx_helper_call(B3, false);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_test_rr(ACC, ACC, OpWidth::W64);
+            }
+            let ok = self.emit_jcc_placeholder(X86Cond::Ne);
+            self.patch_rel32_to_current(null_fn)?;
+            self.emit_fault_bail(guest_pc);
+            self.patch_rel32_to_current(ok)?;
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(ACC, PhysReg::Rsp, 8, OpWidth::W64);
+            }
+            self.store_reg_to(dst2, ACC, OpWidth::W64)?;
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(ACC, PhysReg::Rsp, 0, OpWidth::W64);
+                e.emit_add_ri(PhysReg::Rsp, 16, OpWidth::W64);
+            }
+            return self.store_reg_to(dst1, ACC, OpWidth::W64);
+        }
         {
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_sub_ri(PhysReg::Rsp, 16, OpWidth::W64);
@@ -224,6 +318,31 @@ impl Aarch64X86_64Lowerer {
     ) -> Result<(), LowerError> {
         let (op_width, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, guest_pc, ADDR)?;
+        if self.atomic_pair_helpers {
+            // `pair_store_fn(ctx: RDI, addr: RSI, val1: RDX, val2: RCX, size: R8) -> ok: RAX`
+            // Pre-validates both halves so a second-half fault never commits the first store.
+            self.load_vreg_to(src1, HI, op_width)?;
+            self.load_vreg_to(src2, RHS, op_width)?;
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B3, STATE, A64_PAIR_STORE_FN_OFFSET, OpWidth::W64);
+                e.emit_test_rr(B3, B3, OpWidth::W64);
+            }
+            let null_fn = self.emit_jcc_placeholder(X86Cond::E);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_ri(B0, size, OpWidth::W64);
+            }
+            self.emit_ctx_helper_call(B3, false);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_test_rr(ACC, ACC, OpWidth::W64);
+            }
+            let ok = self.emit_jcc_placeholder(X86Cond::Ne);
+            self.patch_rel32_to_current(null_fn)?;
+            self.emit_fault_bail(guest_pc);
+            return self.patch_rel32_to_current(ok);
+        }
         {
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_sub_ri(PhysReg::Rsp, 16, OpWidth::W64);
@@ -257,6 +376,37 @@ impl Aarch64X86_64Lowerer {
         let (op_width, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, guest_pc, ADDR)?;
         self.load_vreg_to(src, HI, op_width)?;
+        if self.atomic_helpers {
+            // `store_excl_fn(ctx, addr, value, size) -> A64LoadRet { value: status, ok }`
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B3, STATE, A64_STORE_EXCL_FN_OFFSET, OpWidth::W64);
+                e.emit_test_rr(B3, B3, OpWidth::W64);
+            }
+            let use_inline = self.emit_jcc_placeholder(X86Cond::E);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_ri(RHS, size, OpWidth::W64);
+            }
+            self.emit_ctx_helper_call(B3, true);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_test_rr(HI, HI, OpWidth::W64);
+            }
+            let ok_excl = self.emit_jcc_placeholder(X86Cond::Ne);
+            self.emit_fault_bail(guest_pc);
+            self.patch_rel32_to_current(ok_excl)?;
+            self.store_reg_to(status, ACC, OpWidth::W32)?;
+            let done_excl = self.emit_jmp_placeholder();
+
+            self.patch_rel32_to_current(use_inline)?;
+            self.lower_store_exclusive_inline(status, size)?;
+            return self.patch_rel32_to_current(done_excl);
+        }
+        self.lower_store_exclusive_inline(status, size)
+    }
+
+    fn lower_store_exclusive_inline(&mut self, status: VReg, size: i64) -> Result<(), LowerError> {
         {
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_mov_rm(B0, STATE, A64_EXCLUSIVE_VALID_OFFSET, OpWidth::W64);
@@ -305,6 +455,26 @@ impl Aarch64X86_64Lowerer {
             e.emit_mov_mr(STATE, A64_EXCLUSIVE_VALID_OFFSET, B0, OpWidth::W64);
         }
         self.store_reg_to(status, ACC, OpWidth::W32)
+    }
+
+    pub(super) fn lower_clear_exclusive(&mut self) -> Result<(), LowerError> {
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_xor_rr(ACC, ACC, OpWidth::W64);
+            e.emit_mov_mr(STATE, A64_EXCLUSIVE_VALID_OFFSET, ACC, OpWidth::W64);
+        }
+        if self.atomic_helpers {
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B3, STATE, A64_CLEAR_EXCL_FN_OFFSET, OpWidth::W64);
+                e.emit_test_rr(B3, B3, OpWidth::W64);
+            }
+            let skip = self.emit_jcc_placeholder(X86Cond::E);
+            self.emit_ctx_helper_call(B3, false);
+            self.patch_rel32_to_current(skip)?;
+        }
+        let _ = B1;
+        Ok(())
     }
 
     fn vec_mem_bytes(width: VecWidth) -> Result<i64, LowerError> {

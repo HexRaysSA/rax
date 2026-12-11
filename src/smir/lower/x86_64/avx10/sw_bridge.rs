@@ -259,7 +259,17 @@ unsafe fn store_zmm(state: *mut u8, idx: u8, val: &[u64; 16]) {
 /// Marshals only the touched architectural registers (`zmm`, `k`, `mxcsr`,
 /// and GPR for `X86ScalarFpToIntSat`) between `GuestRegs` and a stack-allocated
 /// [`SmirContext`], then runs [`SmirInterpreter::execute_op`].
+#[cfg(target_arch = "x86_64")]
 extern "sysv64" fn rax_jit_avx10_sw_eval(state: *mut u8, desc_lo: u64, desc_hi: u64) {
+    rax_jit_avx10_sw_eval_impl(state, desc_lo, desc_hi);
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+extern "C" fn rax_jit_avx10_sw_eval(state: *mut u8, desc_lo: u64, desc_hi: u64) {
+    rax_jit_avx10_sw_eval_impl(state, desc_lo, desc_hi);
+}
+
+fn rax_jit_avx10_sw_eval_impl(state: *mut u8, desc_lo: u64, desc_hi: u64) {
     if state.is_null() {
         return;
     }

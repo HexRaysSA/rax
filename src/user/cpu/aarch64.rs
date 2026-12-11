@@ -117,6 +117,10 @@ impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
         self.space.fetch(addr, bytes).is_ok()
     }
 
+    fn jit_ram_page_host_ptr(&self, phys_page: u64, write: bool) -> Option<*mut u8> {
+        self.space.jit_ram_page_host_ptr(phys_page, write)
+    }
+
     fn read_exclusive(&mut self, addr: u64, size: usize) -> MemResult<Vec<u8>> {
         let physical = self.exclusive_physical(addr, size, MemoryAccessKind::Read)?;
         self.exclusive
@@ -205,7 +209,10 @@ pub struct CpuWithSpace<M: CpuAddressSpace = AddressSpace> {
     cpu: AArch64Cpu,
     space: M,
     entry: super::execution::Entry,
-    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     code_epoch: u64,
 }
 
@@ -243,7 +250,10 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             cpu,
             space: space.clone(),
             entry: super::execution::Entry::new(),
-            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
             code_epoch: space.code_epoch(),
         }
     }
@@ -330,9 +340,12 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     }
 
     pub(crate) fn run_linux(&mut self, budget: u64, native: bool) -> A64Exit {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         let native = native
-            && AArch64Cpu::native_slices_enabled()
+            && AArch64Cpu::jit_burst_globally_enabled()
             && !crate::user::trace::is_enabled()
             && !crate::observability::memtrace::is_active();
         self.run_with_policy(budget, native, |_, _, _| Ok(()))
@@ -368,14 +381,22 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         if let Err(error) = self.admit() {
             return A64Exit::Internal(error);
         }
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-        if native
-            && !matches!(
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if native {
+            if !matches!(
                 super::take_code_changes(&self.space, &mut self.code_epoch),
                 crate::user::mm::CodeChanges::None
-            )
-        {
-            self.discard_native_code();
+            ) {
+                self.discard_native_code();
+            } else {
+                // Flush inline fast-TLB entries across syscall / thread-yield
+                // boundaries so data mmap/munmap/mprotect/COW updates are
+                // always observed immediately.
+                self.cpu.flush_jit_fast_tlb();
+            }
         }
         // The system counter advances with host time: CNTFRQ_EL0 ticks per
         // second. `ticks = ns * freq / 1e9`, computed in 128 bits so neither
@@ -416,8 +437,11 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         observe: &mut impl FnMut(u64, u64, &M) -> Result<(), String>,
     ) -> A64Exit {
         let mut ordinal = 0;
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-        let mut backedge = false;
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let mut sampled_jump = false;
         while ordinal < budget {
             if let Err(error) = observe(ordinal, self.cpu.get_pc(), &self.space) {
                 return A64Exit::Internal(error);
@@ -426,36 +450,51 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 return A64Exit::Internal(error);
             }
             let mut pc = self.cpu.get_pc();
-            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-            let native_fault = if native && (backedge || ordinal == 0) {
-                match self.cpu.run_user_native_slice(budget - ordinal, backedge) {
-                    Some((retired, fault)) if retired != 0 || fault.is_some() => {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let native_exit = if native && (sampled_jump || ordinal == 0) {
+                match self.cpu.run_user_jit_burst(budget - ordinal, sampled_jump) {
+                    Some((retired, fb_exit)) => {
                         ordinal += retired;
-                        if let Some(fault) = fault {
+                        if let Some(res) = fb_exit {
                             pc = self.cpu.get_pc();
-                            Some(fault)
+                            Some(res)
                         } else {
-                            backedge = self.cpu.get_pc() <= pc;
+                            let after_pc = self.cpu.get_pc();
+                            sampled_jump = after_pc <= pc || after_pc > pc.saturating_add(4);
                             continue;
                         }
                     }
-                    _ => None,
+                    None => None,
                 }
             } else {
                 None
             };
-            #[cfg(not(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit")))]
-            let native_fault: Option<ArmError> = None;
+            #[cfg(not(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )))]
+            let native_exit: Option<Result<CpuExit, ArmError>> = None;
             trace_instruction(Isa::Aarch64.name(), &self.space, pc, 4);
             if let Some(error) = self.space.fatal_error() {
                 return A64Exit::Internal(error);
             }
-            ordinal += 1;
-            match native_fault.map_or_else(|| self.cpu.step_user_pauth(false), Err) {
-                Ok(CpuExit::Continue) => {
-                    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-                    {
-                        backedge = native && self.cpu.get_pc() < pc;
+            if native_exit.is_none() {
+                ordinal += 1;
+            }
+            match native_exit.unwrap_or_else(|| self.cpu.step_user_pauth(false)) {
+                Ok(CpuExit::Continue) =>
+                {
+                    #[cfg(all(
+                        feature = "smir-jit",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    ))]
+                    if native {
+                        self.cpu.jit_sample_multi_target(pc);
+                        let after_pc = self.cpu.get_pc();
+                        sampled_jump = after_pc <= pc || after_pc > pc.saturating_add(4);
                     }
                 }
                 Ok(CpuExit::Svc(imm)) => {

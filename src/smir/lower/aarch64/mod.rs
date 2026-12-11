@@ -28,6 +28,7 @@ mod arithmetic_simd;
 pub use arithmetic::*;
 mod atomic;
 pub use atomic::*;
+mod atomic_helpers;
 mod bextr;
 pub use bextr::*;
 mod bit;
@@ -41,10 +42,13 @@ mod comparisons;
 pub(crate) use comparisons::aarch64_cmn_shape_valid;
 mod fence;
 pub use fence::*;
+mod fast_tlb;
 mod flags;
 pub use flags::*;
 mod fp;
 pub use fp::*;
+mod insn_fallback;
+pub use insn_fallback::A64FallbackBlock;
 mod jit;
 pub use jit::*;
 mod lanes;
@@ -73,11 +77,13 @@ mod shift;
 pub use shift::*;
 mod simd;
 pub use simd::*;
+mod state_regs;
 mod sysreg;
 pub use sysreg::*;
 #[cfg(test)]
 mod tests;
 mod vector_extra;
+mod x86_bridge;
 
 const NZCV_N: i64 = 1_i64 << 31;
 const NZCV_Z: i64 = 1_i64 << 30;
@@ -192,6 +198,31 @@ pub struct Aarch64Lowerer {
     bf16_available: bool,
     /// Host support for FEAT_PMULL (`PMULL` 64x64->128 polynomial multiply).
     pmull_available: bool,
+    /// Enable hybrid state-backed materialization for reserved guest GPRs
+    /// (`SP`, `X18`, `X28`, `X30`) and stack-frame slots for `VReg::Virtual`.
+    hybrid_state_regs: bool,
+    /// Stack-frame offsets (`[sp + offset]`) for allocated `VReg::Virtual` IDs.
+    virtual_slots: HashMap<crate::smir::ir::types::VirtualId, u32>,
+    /// Total 16-byte-aligned stack frame reserved by the prologue.
+    virtual_frame_size: u32,
+    /// Enable inline 1024-entry direct-mapped fast-TLB probes on scalar loads/stores.
+    fast_tlb_enabled: bool,
+    /// Cold helper slow paths emitted at the tail of `lower_function`.
+    deferred_mem_slow_paths: Vec<fast_tlb::DeferredA64MemSlowPath>,
+    /// Per-instruction direct-interpreter fallback blocks.
+    fallback_blocks: HashMap<BlockId, A64FallbackBlock>,
+    /// Lower edges in `native_exit_edges` as `loop_budget`-guarded native loops.
+    budgeted_native_exit_edges: bool,
+    /// Optional per-block guest instruction counts for exact `retired_count` updates.
+    block_insn_counts: HashMap<BlockId, u64>,
+    /// When true, decrement `retirement_budget` per block and exit cleanly at 0.
+    enforce_retirement_budget: bool,
+    /// Lower AArch64 `Call`/`TailCall`/`IndirectBranch` as native dispatcher exits.
+    aarch64_control_exits: bool,
+    /// Use fault-atomic `pair_load_fn`/`pair_store_fn` for `LoadPair`/`StorePair`.
+    atomic_pair_helpers: bool,
+    /// Normalize x86 `Sub`/`Cmp`/`Neg` carry flag (`CF = borrow`) in PSTATE.C.
+    x86_canonical_cf: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -339,32 +370,68 @@ impl SmirLowerer for Aarch64Lowerer {
                 op: "escaping AdvSIMD temporary".to_string(),
             });
         }
-        let uses_fp = uses_aarch64_fp_trampoline(func);
+        let uses_fp = uses_aarch64_fp_trampoline(func) || !self.fallback_blocks.is_empty();
         self.mem_helper_fp_state = self.mem_helpers && uses_fp;
         self.pauth_fp_helpers = self.pauth_helpers && uses_fp;
+        self.allocate_virtual_frame(func);
         self.code.clear();
         self.block_offsets.clear();
         self.branch_fixups.clear();
         self.relocations.clear();
+        self.deferred_mem_slow_paths.clear();
 
-        for block in &func.blocks {
-            if self.pauth_helpers {
-                crate::smir::ir::validate_aarch64_instructions(block).map_err(|operation| {
-                    LowerError::UnsupportedOp {
-                        op: operation.into(),
-                    }
-                })?;
-            }
-            self.lower_block(block)?;
+        let entry_offset = self.code.position();
+        let has_prologue = self.virtual_frame_size != 0;
+        if has_prologue {
+            self.emit_virtual_frame_prologue()?;
         }
+
+        // Emit `func.entry` first when a prologue is present so control falls
+        // directly from the prologue into the entry block, while internal
+        // backedges targeting `func.entry` jump to `block_offsets[func.entry]`
+        // AFTER the prologue without re-allocating stack space.
+        if has_prologue {
+            let blocks = func
+                .get_block(func.entry)
+                .into_iter()
+                .chain(func.blocks.iter().filter(|block| block.id != func.entry));
+            for block in blocks {
+                if self.pauth_helpers {
+                    crate::smir::ir::validate_aarch64_instructions(block).map_err(|operation| {
+                        LowerError::UnsupportedOp {
+                            op: operation.into(),
+                        }
+                    })?;
+                }
+                self.lower_block(block)?;
+            }
+        } else {
+            for block in &func.blocks {
+                if self.pauth_helpers {
+                    crate::smir::ir::validate_aarch64_instructions(block).map_err(|operation| {
+                        LowerError::UnsupportedOp {
+                            op: operation.into(),
+                        }
+                    })?;
+                }
+                self.lower_block(block)?;
+            }
+        }
+        self.emit_deferred_mem_slow_paths()?;
         self.fixup_branches()?;
+
+        let resolved_entry = if has_prologue {
+            entry_offset
+        } else {
+            *self.block_offsets.get(&func.entry).unwrap_or(&0)
+        };
 
         Ok(LowerResult {
             code_size: self.code.len(),
-            entry_offset: *self.block_offsets.get(&func.entry).unwrap_or(&0),
+            entry_offset: resolved_entry,
             block_offsets: self.block_offsets.clone(),
             relocations: self.relocations.clone(),
-            stack_size: 0,
+            stack_size: self.virtual_frame_size as usize,
         })
     }
 

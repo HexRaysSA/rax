@@ -21,6 +21,7 @@ impl Aarch64X86_64Lowerer {
                 op: "AArch64 PAuth scoped helper ABI is disabled".into(),
             });
         }
+        self.emit_flush_cached_gprs();
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rm(B3, STATE, Aarch64GuestRegs::PAUTH_FN_OFFSET, OpWidth::W64);
@@ -33,14 +34,11 @@ impl Aarch64X86_64Lowerer {
             emitter.emit_mov_ri(PhysReg::Rdx, i64::from(raw), OpWidth::W64);
             emitter.emit_mov_ri(PhysReg::Rcx, pc as i64, OpWidth::W64);
             emitter.emit_mov_ri(PhysReg::R8, features as i64, OpWidth::W64);
-            // SysV entry RSP is 8 mod 16; the prologue's PUSH RBP and 16-byte
-            // frame make it aligned. Save the caller-saved persistent RDI and
-            // add 8 bytes so CALL still observes 16-byte alignment.
-            emitter.emit_push(STATE);
-            emitter.emit_sub_ri(PhysReg::Rsp, 8, OpWidth::W64);
-            emitter.emit_call_reg(B3);
-            emitter.emit_add_ri(PhysReg::Rsp, 8, OpWidth::W64);
-            emitter.emit_pop(STATE);
+        }
+        self.emit_state_helper_call(B3, false);
+        self.emit_reload_cached_gprs();
+        {
+            let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_test_rr(ACC, ACC, OpWidth::W64);
         }
         let success = self.emit_jcc_placeholder(X86Cond::Ne);

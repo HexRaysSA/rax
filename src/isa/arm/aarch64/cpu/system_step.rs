@@ -9,7 +9,7 @@ pub(super) enum SystemPreparation {
 
 impl AArch64Cpu {
     /// Cycles the counter advances per emulated instruction.
-    const TIMER_TICKS_PER_INSN: u64 = 16;
+    pub(super) const TIMER_TICKS_PER_INSN: u64 = 16;
 
     /// Execute one instruction with full system semantics.
     pub fn step_system(&mut self) -> Result<CpuExit, ArmError> {

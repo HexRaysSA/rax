@@ -695,6 +695,11 @@ impl AArch64Cpu {
             mair,
             wxn,
         });
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.invalidate_jit_fast_tlb();
     }
 
     /// Execute data processing (register) instruction.

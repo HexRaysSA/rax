@@ -17,6 +17,13 @@ impl Aarch64Lowerer {
                 op: "AArch64 integer scalar operation with x86 provenance".to_string(),
             });
         }
+        if self.try_lower_op_hybrid(op)? {
+            return Ok(());
+        }
+        self.lower_op_phys(op)
+    }
+
+    pub(crate) fn lower_op_phys(&mut self, op: &SmirOp) -> Result<(), LowerError> {
         match &op.kind {
             OpKind::ArmInstructionBegin { raw, features } => self.lower_pauth_helper(0, *raw, op.guest_pc, *features),
             OpKind::ArmInstructionCommit { raw } => self.lower_pauth_helper(2, *raw, op.guest_pc, 0),
@@ -49,8 +56,12 @@ impl Aarch64Lowerer {
                 op: "x86 SSE4A state-backed operation has no AArch64 guest-vector bridge".into(),
             }),
             OpKind::ClearExclusive => {
-                self.emit(0xd503_3f5f);
-                Ok(())
+                if self.mem_helpers {
+                    self.emit_jit_clear_exclusive()
+                } else {
+                    self.emit(0xd503_3f5f);
+                    Ok(())
+                }
             }
             OpKind::Prefetch { addr, write } => self.lower_prefetch(addr, *write, op.guest_pc),
             OpKind::Fence { kind } => self.lower_fence(*kind),
@@ -70,7 +81,13 @@ impl Aarch64Lowerer {
                 src2,
                 width,
                 flags,
-            } => self.lower_addsub(*dst, *src1, src2, true, flags.updates_any(), *width),
+            } => {
+                self.lower_addsub(*dst, *src1, src2, true, flags.updates_any(), *width)?;
+                if self.x86_canonical_cf && flags.updates_any() {
+                    self.emit_invert_carry_flag()?;
+                }
+                Ok(())
+            }
             OpKind::Adc {
                 dst,
                 src1,
@@ -118,7 +135,13 @@ impl Aarch64Lowerer {
                 src,
                 width,
                 flags,
-            } => self.lower_neg(*dst, *src, flags.updates_any(), *width),
+            } => {
+                self.lower_neg(*dst, *src, flags.updates_any(), *width)?;
+                if self.x86_canonical_cf && flags.updates_any() {
+                    self.emit_invert_carry_flag()?;
+                }
+                Ok(())
+            }
             OpKind::Inc {
                 dst,
                 src,
@@ -807,14 +830,30 @@ impl Aarch64Lowerer {
                 sign,
             } => {
                 if self.mem_helpers {
-                    self.emit_jit_mem_load_op(op.guest_pc, *dst, addr, *width, *sign)
+                    if self.try_emit_jit_mem_fast_tlb(op.guest_pc, true, *dst, addr, *width, *sign)?
+                    {
+                        Ok(())
+                    } else {
+                        self.emit_jit_mem_load_op(op.guest_pc, *dst, addr, *width, *sign)
+                    }
                 } else {
                     self.lower_load(*dst, addr, *width, *sign)
                 }
             }
             OpKind::Store { src, addr, width } => {
                 if self.mem_helpers {
-                    self.emit_jit_mem_store_op(op.guest_pc, *src, addr, *width)
+                    if self.try_emit_jit_mem_fast_tlb(
+                        op.guest_pc,
+                        false,
+                        *src,
+                        addr,
+                        *width,
+                        crate::smir::ir::types::SignExtend::Zero,
+                    )? {
+                        Ok(())
+                    } else {
+                        self.emit_jit_mem_store_op(op.guest_pc, *src, addr, *width)
+                    }
                 } else {
                     self.lower_store(*src, addr, *width)
                 }
@@ -854,30 +893,66 @@ impl Aarch64Lowerer {
                 addr,
                 width,
                 order,
-            } => self.lower_atomic_load(*dst, addr, *width, *order),
+            } => {
+                if self.mem_helpers {
+                    self.emit_jit_atomic_load(op.guest_pc, *dst, addr, *width, *order)
+                } else {
+                    self.lower_atomic_load(*dst, addr, *width, *order)
+                }
+            }
             OpKind::AtomicStore {
                 src,
                 addr,
                 width,
                 order,
-            } => self.lower_atomic_store(*src, addr, *width, *order),
+            } => {
+                if self.mem_helpers {
+                    self.emit_jit_atomic_store(op.guest_pc, *src, addr, *width, *order)
+                } else {
+                    self.lower_atomic_store(*src, addr, *width, *order)
+                }
+            }
             OpKind::LoadExclusive { dst, addr, width } => {
-                self.lower_load_exclusive(*dst, addr, *width)
+                if self.mem_helpers {
+                    self.emit_jit_load_exclusive(op.guest_pc, *dst, addr, *width)
+                } else {
+                    self.lower_load_exclusive(*dst, addr, *width)
+                }
             }
             OpKind::StoreExclusive {
                 status,
                 src,
                 addr,
                 width,
-            } => self.lower_store_exclusive(*status, *src, addr, *width),
+            } => {
+                if self.mem_helpers {
+                    self.emit_jit_store_exclusive(op.guest_pc, *status, *src, addr, *width)
+                } else {
+                    self.lower_store_exclusive(*status, *src, addr, *width)
+                }
+            }
             OpKind::AtomicRmw {
                 dst,
                 addr,
                 src,
-                op,
+                op: atomic_op,
                 width,
                 order,
-            } => self.lower_atomic_rmw(*dst, addr, *src, *op, *width, *order),
+            } => {
+                if self.mem_helpers {
+                    self.emit_jit_atomic_rmw(
+                        op.guest_pc,
+                        *dst,
+                        addr,
+                        *src,
+                        *atomic_op,
+                        *width,
+                        *order,
+                    )
+                } else {
+                    self.lower_atomic_rmw(*dst, addr, *src, *atomic_op, *width, *order)
+                }
+            }
             OpKind::Cas {
                 dst,
                 success,
@@ -886,7 +961,22 @@ impl Aarch64Lowerer {
                 new_val,
                 width,
                 order,
-            } => self.lower_cas(*dst, *success, addr, *expected, *new_val, *width, *order),
+            } => {
+                if self.mem_helpers {
+                    self.emit_jit_cas(
+                        op.guest_pc,
+                        *dst,
+                        Some(*success),
+                        addr,
+                        *expected,
+                        *new_val,
+                        *width,
+                        *order,
+                    )
+                } else {
+                    self.lower_cas(*dst, *success, addr, *expected, *new_val, *width, *order)
+                }
+            }
             OpKind::CasPair {
                 dst_lo,
                 dst_hi,
@@ -898,18 +988,35 @@ impl Aarch64Lowerer {
                 new_hi,
                 order,
                 failure_order,
-            } => self.lower_cas_pair(
-                *dst_lo,
-                *dst_hi,
-                *success,
-                addr,
-                *expected_lo,
-                *expected_hi,
-                *new_lo,
-                *new_hi,
-                *order,
-                *failure_order,
-            ),
+            } => {
+                if self.mem_helpers {
+                    self.emit_jit_cas_pair(
+                        op.guest_pc,
+                        *dst_lo,
+                        *dst_hi,
+                        Some(*success),
+                        addr,
+                        *expected_lo,
+                        *expected_hi,
+                        *new_lo,
+                        *new_hi,
+                        *order,
+                    )
+                } else {
+                    self.lower_cas_pair(
+                        *dst_lo,
+                        *dst_hi,
+                        *success,
+                        addr,
+                        *expected_lo,
+                        *expected_hi,
+                        *new_lo,
+                        *new_hi,
+                        *order,
+                        *failure_order,
+                    )
+                }
+            }
             OpKind::AtomicCmpXadd {
                 dst_old,
                 addr,
@@ -926,7 +1033,11 @@ impl Aarch64Lowerer {
                 width,
             } => {
                 if self.mem_helpers {
-                    self.emit_jit_mem_load_pair_op(op.guest_pc, *dst1, *dst2, addr, *width)
+                    if self.atomic_pair_helpers {
+                        self.emit_jit_atomic_pair_load(op.guest_pc, *dst1, *dst2, addr, *width)
+                    } else {
+                        self.emit_jit_mem_load_pair_op(op.guest_pc, *dst1, *dst2, addr, *width)
+                    }
                 } else {
                     self.lower_load_pair(*dst1, *dst2, addr, *width)
                 }
@@ -938,13 +1049,23 @@ impl Aarch64Lowerer {
                 width,
             } => {
                 if self.mem_helpers {
-                    self.emit_jit_mem_store_pair_op(op.guest_pc, *src1, *src2, addr, *width)
+                    if self.atomic_pair_helpers {
+                        self.emit_jit_atomic_pair_store(op.guest_pc, *src1, *src2, addr, *width)
+                    } else {
+                        self.emit_jit_mem_store_pair_op(op.guest_pc, *src1, *src2, addr, *width)
+                    }
                 } else {
                     self.lower_store_pair(*src1, *src2, addr, *width)
                 }
             }
             OpKind::Not { dst, src, width } => self.lower_not(*dst, *src, *width),
-            OpKind::Cmp { src1, src2, width } => self.lower_cmp(*src1, src2, *width),
+            OpKind::Cmp { src1, src2, width } => {
+                self.lower_cmp(*src1, src2, *width)?;
+                if self.x86_canonical_cf {
+                    self.emit_invert_carry_flag()?;
+                }
+                Ok(())
+            }
             OpKind::ArmSimdSaturating(operation) => {
                 if !super::aarch64_saturating_shape_valid(op) {
                     return Err(LowerError::UnsupportedOp {
@@ -1093,9 +1214,15 @@ impl Aarch64Lowerer {
             // Width-aware x86 LEA is admitted only by the x86-64 host gate.
             // The AArch64 backend must reject it until W16 partial-register
             // merging and W32 zero-extension are implemented and tested.
-            OpKind::X86Lea { .. } => Err(LowerError::UnsupportedOp {
-                op: "x86 width-aware LEA on AArch64 host".to_string(),
-            }),
+            OpKind::X86Lea { dst, addr, width } => {
+                if self.x86_guest_state_guards {
+                    self.lower_x86_lea(*dst, addr, *width, op.guest_pc)
+                } else {
+                    Err(LowerError::UnsupportedOp {
+                        op: "x86 width-aware LEA on AArch64 host".to_string(),
+                    })
+                }
+            }
             OpKind::ZeroExtend {
                 dst,
                 src,
@@ -1341,6 +1468,11 @@ impl Aarch64Lowerer {
             } if self.guest_indirect_exits && possible_targets.is_empty() => {
                 self.emit_guest_indirect_exit(*target)
             }
+            Terminator::IndirectBranch { target, .. } if self.aarch64_control_exits => self
+                .emit_dynamic_native_exit(
+                    *target,
+                    crate::smir::lower::Aarch64GuestRegs::EXIT_REASON_INDIRECT,
+                ),
             // Do NOT emit a native `br Xn`: the lowerer is identity-mapped, so the
             // register holds GUEST-controlled data, and branching through it is a
             // host control-flow hijack (or a reliable crash). The only admitted
@@ -1376,7 +1508,33 @@ impl Aarch64Lowerer {
                 args,
                 ..
             } if self.guest_call_exits && args.is_empty() => self.emit_native_exit(*target),
+            Terminator::Call {
+                target: CallTarget::GuestAddr(target),
+                args,
+                ..
+            }
+            | Terminator::TailCall {
+                target: CallTarget::GuestAddr(target),
+                args,
+            } if self.aarch64_control_exits && args.is_empty() => self
+                .emit_native_exit_with_reason(
+                    *target,
+                    crate::smir::lower::Aarch64GuestRegs::EXIT_REASON_CALL,
+                ),
+            Terminator::Call {
+                target: CallTarget::Indirect(target),
+                args,
+                ..
+            }
+            | Terminator::TailCall {
+                target: CallTarget::Indirect(target),
+                args,
+            } if self.aarch64_control_exits && args.is_empty() => self.emit_dynamic_native_exit(
+                *target,
+                crate::smir::lower::Aarch64GuestRegs::EXIT_REASON_CALL,
+            ),
             Terminator::Return { .. } => {
+                self.emit_virtual_frame_epilogue()?;
                 self.emit(0xd65f_03c0);
                 Ok(())
             }

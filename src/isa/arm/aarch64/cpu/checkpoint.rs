@@ -208,12 +208,25 @@ impl CoreCheckpoint {
         let Aarch64JitState {
             cache: _,
             hot: _,
+            multi_cache: _,
+            multi_hot: _,
+            ineligible: _,
+            translations: _,
+            translation_bytes: _,
+            mmu_gen: _,
+            guest_regs_pool: _,
             code_pages: _,
             smc_dirty: _,
             bounded_active: _,
+            multi_block_active: _,
+            multi_block_user_mode: _,
+            fallback_exit: _,
+            verify_mem_undo: _,
+            verify_fallback_dirty: _,
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
                 slices: _,
             bounded_runs: _,
+            fast_tlb: _,
         } = jit;
         let mut ordered_breakpoints: Vec<_> = breakpoints.iter().copied().collect();
         ordered_breakpoints.sort_unstable();

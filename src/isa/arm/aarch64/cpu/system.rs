@@ -90,6 +90,12 @@ impl AArch64Cpu {
         // Branch to handler
         self.pc = vbar.wrapping_add(offset);
 
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.invalidate_jit_fast_tlb();
+
         Ok(())
     }
 
@@ -228,6 +234,19 @@ impl AArch64Cpu {
         {
             let _ = self.mem_read_u8(self.get_x(rt))?;
             return Ok(CpuExit::Continue);
+        }
+
+        // TLBI (CRn == 8) invalidates cached fast-TLB translations; IC (CRn == 7,
+        // CRm == 1 | 5) may synchronize self-modified instructions.
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if crn == 8 {
+            self.invalidate_jit_fast_tlb();
+        } else if crn == 7 && matches!(crm, 1 | 5) {
+            self.jit.smc_dirty = true;
+            self.invalidate_jit_fast_tlb();
         }
 
         // Everything else (DC/IC/TLBI/...) is a no-op: there are no caches,
@@ -482,7 +501,12 @@ impl AArch64Cpu {
         if self.jit.smc_dirty {
             self.jit.cache.clear();
             self.jit.hot.clear();
+            self.jit.multi_cache.clear();
+            self.jit.multi_hot.clear();
+            self.jit.ineligible.clear();
             self.jit.code_pages.clear();
+            self.jit.fast_tlb.invalidate_all();
+            self.jit.mmu_gen = self.jit.mmu_gen.wrapping_add(1).max(1);
             self.jit.smc_dirty = false;
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             {

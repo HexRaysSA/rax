@@ -268,16 +268,33 @@ impl Aarch64Lowerer {
             if cond == Condition::Always {
                 return self.lower_branch_edge(source, true_target);
             }
-            let native_cond = Self::arm_cond_code(cond)?;
             if let Some(resume_pc) = self.native_exit_edges.get(&(source, true_target)).copied() {
-                // If the true edge exits, invert the condition to skip the
-                // inline exit stub on the false path.
-                let skip_exit = self.code.position();
-                self.emit(0x5400_0000 | ((native_cond ^ 1) & 0xf));
-                self.emit_native_exit(resume_pc)?;
-                self.patch_cond_branch_to_current(skip_exit, native_cond ^ 1)?;
-            } else {
+                let skips = self.emit_skip_if_cond_false(cond)?;
+                if self.budgeted_native_exit_edges {
+                    self.emit_budgeted_branch_edge(true_target, resume_pc)?;
+                } else {
+                    self.emit_native_exit(resume_pc)?;
+                }
+                for (off, inv) in skips {
+                    self.patch_cond_branch_to_current(off, inv)?;
+                }
+            } else if let Some(native_cond) = self.guest_cond_code_opt(cond)? {
                 self.emit_cond_branch_placeholder(native_cond, true_target);
+            } else {
+                // Canonical x86 CF Ugt / Ule direct branch to true_target.
+                match cond {
+                    Condition::Ugt => {
+                        let eq_skip = self.code.position();
+                        self.emit(0x5400_0000 | 0b0000); // B.EQ false_fallthrough
+                        self.emit_cond_branch_placeholder(0b0011, true_target); // B.CC true_target
+                        self.patch_cond_branch_to_current(eq_skip, 0b0000)?;
+                    }
+                    Condition::Ule => {
+                        self.emit_cond_branch_placeholder(0b0000, true_target); // B.EQ true_target
+                        self.emit_cond_branch_placeholder(0b0010, true_target); // B.CS true_target
+                    }
+                    _ => unreachable!(),
+                }
             }
             return self.lower_branch_edge(source, false_target);
         }
@@ -293,13 +310,35 @@ impl Aarch64Lowerer {
             );
         }
 
+        if self.hybrid_state_regs && Self::is_non_physical_gpr(cond) {
+            let Some(backing) = self.resolve_hybrid_backing(cond) else {
+                return Err(LowerError::UnsupportedOp {
+                    op: format!("AArch64 hybrid branch condition {cond:?}"),
+                });
+            };
+            const S: u8 = 9;
+            self.emit_push_scratch(S);
+            self.emit_load_backing(S, backing, 16)?;
+            let taken = self.code.position();
+            self.emit(0xb500_0000 | u32::from(S)); // cbnz x9, taken
+            self.emit_pop_scratch(S);
+            self.lower_branch_edge(source, false_target)?;
+            self.patch_compare_branch_to_current(taken, S, true)?;
+            self.emit_pop_scratch(S);
+            return self.lower_branch_edge(source, true_target);
+        }
+
         let cond_reg = Self::gpr_arm_or_x86(cond)?;
         if let Some(resume_pc) = self.native_exit_edges.get(&(source, true_target)).copied() {
-            // CBZ skips the true-edge exit stub when the materialized
+            // CBZ skips the true-edge exit/budget stub when the materialized
             // condition is false.
             let skip_exit = self.code.position();
             self.emit(0xb400_0000 | (cond_reg as u32));
-            self.emit_native_exit(resume_pc)?;
+            if self.budgeted_native_exit_edges {
+                self.emit_budgeted_branch_edge(true_target, resume_pc)?;
+            } else {
+                self.emit_native_exit(resume_pc)?;
+            }
             self.patch_compare_branch_to_current(skip_exit, cond_reg, false)?;
         } else {
             self.emit_compare_branch_placeholder(cond_reg, true, true_target);
@@ -313,7 +352,11 @@ impl Aarch64Lowerer {
         target: BlockId,
     ) -> Result<(), LowerError> {
         if let Some(resume_pc) = self.native_exit_edges.get(&(source, target)).copied() {
-            self.emit_native_exit(resume_pc)
+            if self.budgeted_native_exit_edges {
+                self.emit_budgeted_branch_edge(target, resume_pc)
+            } else {
+                self.emit_native_exit(resume_pc)
+            }
         } else {
             self.emit_branch_placeholder(target);
             Ok(())
