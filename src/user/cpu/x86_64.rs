@@ -156,14 +156,15 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
 
     /// Runs until an operating-system event or the end of the time slice.
     ///
-    /// An active instruction trace executes the slice through [`step`](Self::step)
-    /// so the record is complete and independent of native-region promotion.
+    /// An active instruction or memory-access trace executes the slice through
+    /// [`step`](Self::step) so the record is complete and independent of
+    /// native-region promotion or inline fast-TLB hits.
     pub fn run(&mut self) -> X86Exit {
         if let Err(error) = self.admit() {
             return X86Exit::Internal(Error::Emulator(error));
         }
         self.trace_begin();
-        if !crate::user::trace::is_enabled() {
+        if !crate::user::trace::is_enabled() && !crate::observability::memtrace::is_active() {
             self.sync_code();
             if let Some(error) = self.space.fatal_error() {
                 return X86Exit::Internal(Error::Emulator(error));

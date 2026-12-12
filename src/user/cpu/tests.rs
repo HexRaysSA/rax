@@ -1759,6 +1759,9 @@ fn a64_pauth_thread_clone_inherits_keys_controls_and_precise_faults() {
 #[path = "tests/aarch64_reservations.rs"]
 mod aarch64_reservations;
 
+#[path = "tests/jit_differential.rs"]
+mod jit_differential;
+
 #[test]
 fn a64_el0_id_registers_require_operating_system_emulation() {
     for word in [A64_MRS_X0_MIDR, 0xd538_00a0, 0xd538_0300, 0xd538_0400] {

@@ -147,6 +147,7 @@ fn become_child(ctx: &mut Ctx<'_>, ppid: i32) {
     thread.pending_spawn = None;
     thread.woken = false;
     thread.wake_event = false;
+    thread.cpu.discard_native_code();
 
     // Pending signals and their records stay with the parent, and so do
     // P_NOCLDSTOP and P_NOCLDWAIT (forkproc keeps only some p_flag bits;

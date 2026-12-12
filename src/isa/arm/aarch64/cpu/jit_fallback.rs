@@ -325,6 +325,8 @@ pub(crate) unsafe extern "C" fn rax_a64_load_excl(
     if bytes.len() != sz {
         return A64LoadRet { value: 0, ok: 0 };
     }
+    let eff_va = cpu.effective_data_address(addr, cpu.current_el);
+    cpu.jit.fast_tlb.invalidate_write_page(eff_va);
     let mut val = 0u64;
     for (i, &b) in bytes.iter().enumerate() {
         val |= u64::from(b) << (i * 8);

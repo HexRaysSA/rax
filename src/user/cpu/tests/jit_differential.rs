@@ -1,0 +1,418 @@
+//! Cross-ISA differential JIT-vs-interpreter verification across all 6
+//! userland guest execution modes (`x86_64`, `i386`, `AArch64`, `RV64GC`,
+//! `AArch32`, and `Thumb-2`), covering prime slice budgets, multi-block
+//! diamond control flow, signed/unsigned sub-word and page-crossing fast-TLB
+//! accesses, and intra-slice `LDXR`/`LR.D` write fast-TLB reservation coherence.
+
+use super::*;
+use crate::user::mm::{Mapping, Perms};
+
+/// Build an address space with executable `code` at `CODE` and two contiguous
+/// 4 KiB read-write pages at `DATA..DATA + 0x2000` so unaligned accesses at
+/// `DATA + 0xffe` cross a 4 KiB page boundary cleanly.
+fn two_page_space(code: &[u8]) -> AddressSpace {
+    let s = AddressSpace::new(SpaceConfig {
+        va_limit: 1 << 47,
+        arena_bytes: 64 * PAGE_SIZE,
+        reserved_phys: RESERVED_PHYS.to_vec(),
+    })
+    .unwrap();
+    let code_len = (code.len() as u64).max(4096);
+    let code_aligned = (code_len + 4095) & !4095;
+    s.map(CODE, code_aligned, Mapping::anonymous(Perms::READ | Perms::EXEC))
+        .unwrap();
+    s.write_raw(CODE, code).unwrap();
+    s.map(DATA, 0x2000, Mapping::anonymous(Perms::READ | Perms::WRITE))
+        .unwrap();
+    for i in 0..32u64 {
+        let b = [((i * 37 + 0x85) & 0xff) as u8];
+        s.write(DATA + i, &b).unwrap();
+        s.write(DATA + 0xff0 + i, &b).unwrap();
+    }
+    s
+}
+
+fn x86_gpr_tuple(r: &crate::vm::vcpu::Registers) -> [u64; 17] {
+    [
+        r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, r.r8, r.r9, r.r10, r.r11, r.r12,
+        r.r13, r.r14, r.r15, r.rip,
+    ]
+}
+
+#[test]
+fn a64_intra_slice_ldxr_str_stxr_invalidates_write_fast_tlb() {
+    // Warm up write fast-TLB on page `DATA` (`[x1 + 128]`), then in the SAME
+    // slice execute `ldxr x5, [x1]`, plain `str x6, [x1]`, and `stxr w7, x8, [x1]`.
+    // The plain `str` MUST miss the write fast-TLB, clear the reservation in
+    // `MemoryDomain`, and cause `stxr` to fail (`w7 == 1`), matching the interpreter.
+    let prog = [
+        0xf900_4020u32, // str  x0, [x1, #128]
+        0xf100_0484,    // subs x4, x4, #1
+        0x54ff_ffc1,    // b.ne -8
+        0xc85f_7c25,    // ldxr x5, [x1]
+        0xf900_0026,    // str  x6, [x1]
+        0xc807_7c28,    // stxr w7, x8, [x1]
+        0xd400_0001,    // svc  #0
+    ];
+    let code = words(&prog);
+    let mut jit = A64UserCpu::new(&two_page_space(&code));
+    let mut interp = A64UserCpu::new(&two_page_space(&code));
+
+    for cpu in [&mut jit, &mut interp] {
+        cpu.space().write(DATA, &0x1122_3344_5566_7788u64.to_le_bytes()).unwrap();
+        let c = cpu.core_mut();
+        c.set_pc(CODE);
+        c.set_x(0, 0xdead_beef);
+        c.set_x(1, DATA);
+        c.set_x(4, 32);
+        c.set_x(6, 0xaabb_ccdd_eeff_0011);
+        c.set_x(7, 0x99);
+        c.set_x(8, 0x9999_8888_7777_6666);
+    }
+
+    // Run interpreter 1 step at a time (`budget == 1` bypasses JIT).
+    let ie = loop {
+        match interp.run(1) {
+            A64Exit::Yield => continue,
+            e => break e,
+        }
+    };
+    let je = jit.run(5000);
+    assert_eq!(je, ie);
+    assert_eq!(je, A64Exit::Svc { imm: 0, pc: CODE + 24 });
+    assert_eq!(jit.core().get_x(5), interp.core().get_x(5));
+    assert_eq!(jit.core().get_x(7), 1, "plain STR in same slice must revoke LDXR");
+    assert_eq!(jit.core().get_x(7), interp.core().get_x(7));
+
+    let mut j_mem = [0u8; 8];
+    let mut i_mem = [0u8; 8];
+    jit.space().read(DATA, &mut j_mem).unwrap();
+    interp.space().read(DATA, &mut i_mem).unwrap();
+    assert_eq!(j_mem, i_mem);
+    assert_eq!(u64::from_le_bytes(j_mem), 0xaabb_ccdd_eeff_0011);
+}
+
+#[test]
+fn rv64_intra_slice_lrd_sd_scd_invalidates_write_fast_tlb() {
+    // Warm up write fast-TLB on page `DATA` (`sd a0, 128(a1)`), then in the SAME
+    // slice execute `lr.d a2, (a1)`, plain `sd a3, 0(a1)`, and `sc.d a5, a6, (a1)`.
+    let prog = [
+        0x08a5_b023u32, // sd   a0, 128(a1)
+        0xfff7_0713,    // addi a4, a4, -1
+        0xfe07_1ce3,    // bne  a4, zero, -8
+        0x1005_b62f,    // lr.d a2, (a1)
+        0x00d5_b023,    // sd   a3, 0(a1)
+        0x1905_b7af,    // sc.d a5, a6, (a1)
+        0x0000_0073,    // ecall
+    ];
+    let code = words(&prog);
+    let mut jit = RvUserCpu::new(&two_page_space(&code), RiscVConfig::rv64gc());
+    let mut interp = RvUserCpu::new(&two_page_space(&code), RiscVConfig::rv64gc());
+    interp.set_jit(false);
+
+    for cpu in [&mut jit, &mut interp] {
+        cpu.space().write(DATA, &0x1122_3344_5566_7788u64.to_le_bytes()).unwrap();
+        let c = cpu.core_mut();
+        c.set_pc(CODE);
+        c.set_x(10, 0xdead_beef);
+        c.set_x(11, DATA);
+        c.set_x(13, 0xaabb_ccdd_eeff_0011);
+        c.set_x(14, 32);
+        c.set_x(15, 0x99);
+        c.set_x(16, 0x9999_8888_7777_6666);
+    }
+
+    let ie = interp.run(5000);
+    let je = jit.run(5000);
+    assert_eq!(je, ie);
+    assert_eq!(je, RvExit::Ecall { pc: CODE + 24 });
+    assert_eq!(jit.core().x(12), interp.core().x(12));
+    assert_eq!(jit.core().x(15), 1, "plain SD in same slice must revoke LR.D");
+    assert_eq!(jit.core().x(15), interp.core().x(15));
+
+    let mut j_mem = [0u8; 8];
+    let mut i_mem = [0u8; 8];
+    jit.space().read(DATA, &mut j_mem).unwrap();
+    interp.space().read(DATA, &mut i_mem).unwrap();
+    assert_eq!(j_mem, i_mem);
+}
+
+#[test]
+fn cross_isa_prime_slice_budgets_match_interpreter_all_six_modes() {
+    // Verify x86-64, i386 compat, AArch64, RV64GC, AArch32, and Thumb-2 across
+    // prime and small slice budgets (exercising page-crossing loads/stores at
+    // `DATA + 0xffe`, signed sub-word loads, diamond branches, and hot loops).
+    for budget in [1u64, 2, 7, 31, 128] {
+        // 1. x86-64
+        {
+            #[rustfmt::skip]
+            let code: &[u8] = &[
+                // loop (0):
+                0x48, 0x0f, 0xbe, 0x06,       // movsx rax, byte ptr [rsi]
+                0x48, 0x01, 0xc3,             // add rbx, rax
+                0x89, 0x1f,                   // mov dword ptr [rdi], ebx (DATA + 0xffe: crosses page!)
+                0x8b, 0x17,                   // mov edx, dword ptr [rdi]
+                0x48, 0x31, 0xd3,             // xor rbx, rdx
+                0xf6, 0xc1, 0x01,             // test cl, 1
+                0x74, 0x04,                   // jz even (+4)
+                0x48, 0x83, 0xc3, 0x07,       // add rbx, 7
+                // even:
+                0x48, 0xff, 0xc9,             // dec rcx
+                0x75, 0xe5,                   // jnz loop (-27)
+                0x0f, 0x05,                   // syscall
+            ];
+            let mut jit = X86UserCpu::new(&two_page_space(code));
+            let mut interp = X86UserCpu::new(&two_page_space(code));
+            interp.vcpu_mut().set_jit_enabled(false);
+            for cpu in [&mut jit, &mut interp] {
+                let r = cpu.vcpu_mut().user_regs_mut();
+                r.rip = CODE;
+                r.rsp = DATA + 0x800;
+                r.rsi = DATA;
+                r.rdi = DATA + 0xffe;
+                r.rcx = 90;
+                r.rbx = 0x1234_5678;
+            }
+            let je = loop {
+                match jit.run_budget(budget) {
+                    X86Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            let ie = loop {
+                match interp.run_budget(budget) {
+                    X86Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            assert!(matches!(je, X86Exit::Syscall { .. }));
+            assert!(matches!(ie, X86Exit::Syscall { .. }));
+            assert_eq!(
+                x86_gpr_tuple(jit.vcpu().user_regs()),
+                x86_gpr_tuple(interp.vcpu().user_regs()),
+                "x86-64 budget={budget}"
+            );
+            assert_eq!(jit.vcpu().user_rflags(), interp.vcpu().user_rflags());
+        }
+
+        // 2. i386 compatibility mode
+        {
+            #[rustfmt::skip]
+            let code: &[u8] = &[
+                0x0f, 0xbe, 0x06,       // movsx eax, byte ptr [esi]
+                0x01, 0xc3,             // add ebx, eax
+                0x89, 0x1f,             // mov [edi], ebx (DATA + 0xffe: crosses page!)
+                0x8b, 0x17,             // mov edx, [edi]
+                0x31, 0xd3,             // xor ebx, edx
+                0x49,                   // dec ecx
+                0x75, 0xf2,             // jnz -14
+                0xcd, 0x80,             // int 0x80
+            ];
+            let mut jit = X86UserCpu::new(&two_page_space(code));
+            let mut interp = X86UserCpu::new(&two_page_space(code));
+            interp.vcpu_mut().set_jit_enabled(false);
+            for cpu in [&mut jit, &mut interp] {
+                cpu.set_compat(true);
+                let r = cpu.vcpu_mut().user_regs_mut();
+                r.rip = CODE;
+                r.rsp = DATA + 0x800;
+                r.rsi = DATA;
+                r.rdi = DATA + 0xffe;
+                r.rcx = 90;
+                r.rbx = 0x1357_2468;
+            }
+            let je = loop {
+                match jit.run_budget(budget) {
+                    X86Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            let ie = loop {
+                match interp.run_budget(budget) {
+                    X86Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            match (je, ie) {
+                (X86Exit::Event(j), X86Exit::Event(i)) => assert_eq!(j, i),
+                (j, i) => panic!("i386 exit mismatch: jit={j:?} interp={i:?}"),
+            }
+            assert_eq!(
+                x86_gpr_tuple(jit.vcpu().user_regs()),
+                x86_gpr_tuple(interp.vcpu().user_regs()),
+                "i386 budget={budget}"
+            );
+        }
+
+        // 3. AArch64 (with signed sub-word load + page-crossing 32-bit load/store)
+        {
+            let prog = [
+                0x3980_0022u32, // ldrsb x2, [x1]
+                0x8b02_0063,    // add   x3, x3, x2
+                0xb900_00a3,    // str   w3, [x5]     (DATA + 0xffe: crosses page!)
+                0xb940_00a6,    // ldr   w6, [x5]
+                0xca06_0063,    // eor   x3, x3, x6
+                0xf100_0484,    // subs  x4, x4, #1
+                0x54ff_ff41,    // b.ne  -24
+                0xd400_0001,    // svc   #0
+            ];
+            let code = words(&prog);
+            let mut jit = A64UserCpu::new(&two_page_space(&code));
+            let mut interp = A64UserCpu::new(&two_page_space(&code));
+            for cpu in [&mut jit, &mut interp] {
+                let c = cpu.core_mut();
+                c.set_pc(CODE);
+                c.set_x(1, DATA);
+                c.set_x(3, 0x4242);
+                c.set_x(4, 90);
+                c.set_x(5, DATA + 0xffe);
+            }
+            let je = loop {
+                match jit.run(budget) {
+                    A64Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            let ie = loop {
+                match interp.run(1) {
+                    A64Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            assert_eq!(je, ie, "aarch64 budget={budget}");
+            for reg in 0..31 {
+                assert_eq!(jit.core().get_x(reg), interp.core().get_x(reg), "x{reg} budget={budget}");
+            }
+            assert_eq!(jit.core().nzcv_bits(), interp.core().nzcv_bits());
+        }
+
+        // 4. RV64GC (signed byte load + page-crossing word store/load)
+        {
+            let prog = [
+                0x0005_8603u32, // lb   a2, 0(a1)
+                0x00c6_86b3,    // add  a3, a3, a2
+                0x00d7_a023,    // sw   a3, 0(a5)     (DATA + 0xffe: crosses page!)
+                0x0007_a803,    // lw   a6, 0(a5)
+                0x0106_c6b3,    // xor  a3, a3, a6
+                0xfff7_0713,    // addi a4, a4, -1
+                0xfe07_14e3,    // bne  a4, zero, -24
+                0x0000_0073,    // ecall
+            ];
+            let code = words(&prog);
+            let mut jit = RvUserCpu::new(&two_page_space(&code), RiscVConfig::rv64gc());
+            let mut interp = RvUserCpu::new(&two_page_space(&code), RiscVConfig::rv64gc());
+            interp.set_jit(false);
+            for cpu in [&mut jit, &mut interp] {
+                let c = cpu.core_mut();
+                c.set_pc(CODE);
+                c.set_x(11, DATA);
+                c.set_x(13, 0x4242);
+                c.set_x(14, 90);
+                c.set_x(15, DATA + 0xffe);
+            }
+            let je = loop {
+                match jit.run(budget) {
+                    RvExit::Yield => continue,
+                    e => break e,
+                }
+            };
+            let ie = loop {
+                match interp.run(budget) {
+                    RvExit::Yield => continue,
+                    e => break e,
+                }
+            };
+            assert_eq!(je, ie, "rv64 budget={budget}");
+            for reg in 0..32 {
+                assert_eq!(jit.core().x(reg), interp.core().x(reg), "x{reg} budget={budget}");
+            }
+        }
+
+        // 5. AArch32 (A32 signed byte load `ldrsb` + page-crossing word store/load)
+        {
+            let prog = [
+                0xe1d1_20d0u32, // ldrsb r2, [r1]
+                0xe083_3002,    // add   r3, r3, r2
+                0xe585_3000,    // str   r3, [r5]     (DATA + 0xffe: crosses page!)
+                0xe595_6000,    // ldr   r6, [r5]
+                0xe023_3006,    // eor   r3, r3, r6
+                0xe254_4001,    // subs  r4, r4, #1
+                0x1aff_fff8,    // bne   -32 (PC+8 = 32 -> 0)
+                0xef00_0000,    // svc   #0
+            ];
+            let code = words(&prog);
+            let mut jit = A32UserCpu::new(&two_page_space(&code));
+            let mut interp = A32UserCpu::new(&two_page_space(&code));
+            interp.set_jit(false);
+            for cpu in [&mut jit, &mut interp] {
+                cpu.set_pc(CODE);
+                let c = cpu.core_mut();
+                c.regs[1] = DATA as u32;
+                c.regs[3] = 0x4242;
+                c.regs[4] = 90;
+                c.regs[5] = (DATA + 0xffe) as u32;
+            }
+            let je = loop {
+                match jit.run(budget) {
+                    A32Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            let ie = loop {
+                match interp.run(budget) {
+                    A32Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            assert_eq!(je, ie, "a32 budget={budget}");
+            assert_eq!(jit.core().regs, interp.core().regs, "a32 regs budget={budget}");
+            assert_eq!(jit.core().cpsr.to_u32(), interp.core().cpsr.to_u32());
+        }
+
+        // 6. Thumb-2 (T16/T32 mixed signed byte load + page-crossing word store/load)
+        {
+            let code = halves(&[
+                0x564a, // ldrsb r2, [r1, r1] -> wait: use `ldrb r2, [r1, #0]` (0x780a) + `sxtb r2, r2` (0xb252)!
+                0xb252, // sxtb  r2, r2
+                0x189b, // adds  r3, r3, r2
+                0x602b, // str   r3, [r5, #0] (DATA + 0xffe: crosses page!)
+                0x682e, // ldr   r6, [r5, #0]
+                0x4073, // eors  r3, r6
+                0x3c01, // subs  r4, #1
+                0xd1f7, // bne   0 (offset 14: PC+4=18, 18 - 18 = 0 -> -9*2 => 0xf7)
+                0xdf00, // svc   #0
+            ]);
+            // Patch first halfword to `ldrb r2, [r1, #0]` (0x780a).
+            let mut code = code;
+            code[0..2].copy_from_slice(&0x780au16.to_le_bytes());
+
+            let mut jit = A32UserCpu::new(&two_page_space(&code));
+            let mut interp = A32UserCpu::new(&two_page_space(&code));
+            interp.set_jit(false);
+            for cpu in [&mut jit, &mut interp] {
+                cpu.core_mut().cpsr.t = true;
+                cpu.set_pc(CODE);
+                let c = cpu.core_mut();
+                c.regs[1] = DATA as u32;
+                c.regs[3] = 0x4242;
+                c.regs[4] = 90;
+                c.regs[5] = (DATA + 0xffe) as u32;
+            }
+            let je = loop {
+                match jit.run(budget) {
+                    A32Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            let ie = loop {
+                match interp.run(budget) {
+                    A32Exit::Yield => continue,
+                    e => break e,
+                }
+            };
+            assert_eq!(je, ie, "thumb2 budget={budget}");
+            assert_eq!(jit.core().regs, interp.core().regs, "thumb2 regs budget={budget}");
+            assert_eq!(jit.core().cpsr.to_u32(), interp.core().cpsr.to_u32());
+        }
+    }
+}

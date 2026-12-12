@@ -419,6 +419,75 @@ fn small_slices_do_not_change_results() {
             check_case(arch, case, &["--slice", "64"], &[]);
         }
     }
+    for arch in [ARM, THUMB] {
+        for case in compat_cases(arch)
+            .iter()
+            .filter(|c| c.name == "memory" || c.name == "fileio")
+        {
+            check_case(arch, case, &["--slice", "64"], &[]);
+        }
+    }
+}
+
+#[test]
+fn without_jit_matches_linux_across_all_isas() {
+    for arch in ["aarch64", "riscv64"] {
+        for case in cases()
+            .iter()
+            .filter(|c| c.name == "memory" || c.name == "fileio")
+        {
+            check_case(arch, case, &[], &[("RAX_NO_JIT", "1")]);
+        }
+    }
+    for arch in [I386, ARM, THUMB] {
+        for case in compat_cases(arch)
+            .iter()
+            .filter(|c| c.name == "memory" || c.name == "fileio")
+        {
+            check_case(arch, case, &[], &[("RAX_NO_JIT", "1")]);
+        }
+    }
+}
+
+#[test]
+fn instruction_trace_bypasses_jit_and_records_all_isas() {
+    let pid = std::process::id();
+    for (arch, expected_isa) in [
+        ("x86_64", "x86_64"),
+        ("aarch64", "aarch64"),
+        ("riscv64", "riscv64"),
+        (I386, "i386"),
+        (ARM, "arm"),
+        (THUMB, "arm"),
+    ] {
+        let trace_file =
+            std::env::temp_dir().join(format!("rax-user-trace-{pid}-{arch}.log"));
+        let _ = std::fs::remove_file(&trace_file);
+        let trace_str = trace_file.to_str().unwrap();
+        if ARCHES.contains(&arch) {
+            let case = cases().into_iter().find(|c| c.name == "hello").unwrap();
+            check_case(arch, &case, &["--trace", trace_str], &[]);
+        } else {
+            let case = compat_cases(arch)
+                .into_iter()
+                .find(|c| c.name == "hello")
+                .unwrap();
+            check_case(arch, &case, &["--trace", trace_str], &[]);
+        }
+        let text = std::fs::read_to_string(&trace_file).expect("trace output file");
+        let _ = std::fs::remove_file(&trace_file);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines.len() >= 10,
+            "{arch}: expected non-trivial instruction trace, got {} lines",
+            lines.len()
+        );
+        assert!(
+            lines.iter().all(|l| l.starts_with("INS 0x") && l.contains(expected_isa)),
+            "{arch}: malformed trace line in {:?}",
+            &lines[..lines.len().min(5)]
+        );
+    }
 }
 
 /// Live differential against Docker. Requires a Docker daemon able to run

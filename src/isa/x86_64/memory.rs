@@ -1045,7 +1045,10 @@ impl Mmu {
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     #[inline(always)]
     pub(super) fn populate_jit_read_tlb(&mut self, vaddr: u64, paddr: u64) {
-        if self.mem_rec_on || self.protection.is_implicit() {
+        if self.mem_rec_on
+            || self.protection.is_implicit()
+            || crate::observability::memtrace::is_active()
+        {
             return;
         }
         let page_vaddr = vaddr & !0xFFF;
@@ -1077,7 +1080,11 @@ impl Mmu {
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     #[inline(always)]
     pub(super) fn populate_jit_write_tlb(&mut self, vaddr: u64, paddr: u64) {
-        if self.mem_rec_on || self.protection.is_implicit() || self.is_code_page(vaddr) {
+        if self.mem_rec_on
+            || self.protection.is_implicit()
+            || self.is_code_page(vaddr)
+            || crate::observability::memtrace::is_active()
+        {
             return;
         }
         let page_vaddr = vaddr & !0xFFF;

@@ -16,10 +16,13 @@
 //! exception exits and OS-level thread switches or asynchronous deliveries
 //! clear it. Other ISA adapters retain their own reservation policies.
 //!
-//! When a [`crate::user::trace`] sink is installed, every adapter records the
-//! instruction at its current PC before executing it. A traced x86-64 slice
-//! uses the precise single-instruction step, and a traced RV64 slice bypasses
-//! the SMIR JIT, so no instruction is missing from the record.
+//! When a [`crate::user::trace`] sink or [`crate::observability::memtrace`]
+//! session is active, every adapter (`x86_64`/i386, `aarch64`, `riscv64`, and
+//! `arm`/Thumb) bypasses native JIT bursts and executes via single-instruction
+//! stepping so every retired instruction and guest memory access is recorded
+//! in architectural order. Setting `RAX_NO_JIT=1` disables native compilation
+//! globally, and setting `RAX_JIT_VERIFY=1` enables lockstep JIT-vs-interpreter
+//! verification.
 
 mod execution;
 pub mod memory;
