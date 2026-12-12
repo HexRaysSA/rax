@@ -86,6 +86,29 @@ impl Modules {
         }
     }
 
+    /// Returns the half-open `[start, end)` virtual address range containing
+    /// `pc` over which every address is guaranteed to remain in `active` mode
+    /// (`InstructionRoute::Stay`), or `None` outside a homogeneous module range.
+    pub(crate) fn homogeneous_code_range(&self, pc: u64, active: WinArch) -> Option<(u64, u64)> {
+        let (_, module) = self.by_address(pc)?;
+        match &module.hybrid {
+            Some(metadata) => {
+                let rva = u32::try_from(pc - module.base).ok()?;
+                let range = metadata.code_range(rva)?;
+                let matches_active = match (active, range.kind) {
+                    (WinArch::X64, CodeKind::Amd64) => true,
+                    (WinArch::Arm64, CodeKind::Arm64Ec | CodeKind::Arm64) => true,
+                    _ => false,
+                };
+                matches_active.then_some((
+                    module.base + u64::from(range.start),
+                    module.base + u64::from(range.end),
+                ))
+            }
+            None => (active == WinArch::X64).then_some((module.base, module.base + module.size)),
+        }
+    }
+
     pub(crate) fn instruction_route(
         &self,
         mem: &impl Mem,

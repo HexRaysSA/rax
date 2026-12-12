@@ -468,6 +468,11 @@ impl AArch64Cpu {
         let mut cur_pa_page = 0u64;
 
         while bytes.len() + 4 <= A64_JIT_WINDOW {
+            if let Some((lo, hi)) = self.pc_bounds
+                && (cur < lo || cur.saturating_add(4) > hi)
+            {
+                break;
+            }
             let va_page = cur & !0xfff;
             if va_page != cur_va_page {
                 let Ok(pa) = self.translate_address(va_page, false, true) else {

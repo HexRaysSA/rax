@@ -156,6 +156,7 @@ impl X86_64Vcpu {
             jit_vsib_resume_pc: None,
             user: None,
             jit_disabled_by_embedder: false,
+            jit_pc_bounds: None,
         }
     }
 

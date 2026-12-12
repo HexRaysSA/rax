@@ -368,6 +368,11 @@ pub struct AArch64Cpu {
     /// The argument is this core's modulo-2^64 retired-cycle count.
     el0_cycle_counter: Option<fn(u64) -> u64>,
 
+    /// Optional half-open `[lo, hi)` PC clamp for bounded user execution (used
+    /// by Windows ARM64EC homogeneous code ranges so neither native regions nor
+    /// budgeted interpreter steps execute across an ISA boundary).
+    pc_bounds: Option<(u64, u64)>,
+
     /// Portable native continuation and per-instance execution policy.
     execution: native_execution::NativeExecution,
 

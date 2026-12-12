@@ -213,10 +213,16 @@ impl HybridMetadata {
         Ok(result)
     }
 
-    /// Classifies an RVA; gaps and the exclusive end of a range return `None`.
-    pub fn code_kind(&self, rva: u32) -> Option<CodeKind> {
+    /// Returns the half-open code range containing `rva`, or `None` for gaps
+    /// and the exclusive end of a range.
+    pub fn code_range(&self, rva: u32) -> Option<CodeRange> {
         let index = self.code.partition_point(|range| range.start <= rva);
         let range = self.code.get(index.checked_sub(1)?)?;
-        (rva < range.end).then_some(range.kind)
+        (rva < range.end).then_some(*range)
+    }
+
+    /// Classifies an RVA; gaps and the exclusive end of a range return `None`.
+    pub fn code_kind(&self, rva: u32) -> Option<CodeKind> {
+        self.code_range(rva).map(|range| range.kind)
     }
 }

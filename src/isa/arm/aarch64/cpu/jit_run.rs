@@ -137,6 +137,14 @@ impl AArch64Cpu {
         verify_bytes: bool,
     ) -> Option<Arc<MultiBlockRegion>> {
         let region = self.jit.multi_cache.get(&(pc, mode))?.clone();
+        if let Some((lo, hi)) = self.pc_bounds {
+            let end = region
+                .entry_pc
+                .saturating_add(region.source_bytes.len() as u64);
+            if region.entry_pc < lo || end > hi {
+                return None;
+            }
+        }
         if !region.fp_access.permitted(self.fp_access_controls())
             || !self.config.features.contains(region.fp_features)
             || (region.uses_memory && self.sp_alignment_enabled())
@@ -430,9 +438,20 @@ impl AArch64Cpu {
             // Re-arm fast TLB pointer if still allowed (e.g. a fallback couldn't
             // have invalidated MMU because mode_tag would have exited with bail).
             let next_pc = gr.pc;
+            if let Some((lo, hi)) = self.pc_bounds
+                && (next_pc < lo || next_pc >= hi)
+            {
+                break;
+            }
             let Some(next) = self.jit.multi_cache.get(&(next_pc, mode)).cloned() else {
                 break;
             };
+            if let Some((lo, hi)) = self.pc_bounds {
+                let end = next.entry_pc.saturating_add(next.source_bytes.len() as u64);
+                if next.entry_pc < lo || end > hi {
+                    break;
+                }
+            }
             if remaining < next.max_slice_insns
                 || (next.uses_memory && sp_align)
                 || !next.fp_access.permitted(fp_ctrls)

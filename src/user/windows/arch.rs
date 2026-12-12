@@ -451,11 +451,55 @@ impl WinCpu {
         }
     }
 
-    /// Runs at most `budget` instructions. x86 uses the precise interpreter
-    /// step because the OS-neutral x86 run API has only a time-slice bound.
-    /// A zero budget executes no instruction on every architecture.
+    /// Runs at most `budget` instructions, chunking around `KUSER_SHARED_DATA`
+    /// time refreshes (`REFRESH_INSNS`) so x86, x64, and ARM64 execute through
+    /// their bounded native JIT engines. A zero budget executes no instruction
+    /// on every architecture.
     pub fn run(&mut self, budget: u64) -> CpuStop {
-        self.run_guarded(budget, |_| Ok(()))
+        if budget == 0 {
+            return CpuStop::Yield;
+        }
+        match self {
+            WinCpu::X86(cpu, _) => {
+                let mut remaining = budget;
+                while remaining > 0 {
+                    if let Err(error) = super::system_time::observe(0, cpu.space()) {
+                        return CpuStop::Internal(error);
+                    }
+                    let chunk = remaining.min(super::system_time::REFRESH_INSNS);
+                    let (exit, retired) = cpu.run_budget_retired(chunk);
+                    let stop = map_x86_exit(exit);
+                    if !matches!(stop, CpuStop::Yield) {
+                        return stop;
+                    }
+                    if retired < chunk {
+                        return CpuStop::Yield;
+                    }
+                    remaining -= retired;
+                }
+                CpuStop::Yield
+            }
+            WinCpu::Arm64(cpu) => {
+                let mut remaining = budget;
+                while remaining > 0 {
+                    if let Err(error) = super::system_time::observe(0, cpu.space()) {
+                        return CpuStop::Internal(error);
+                    }
+                    let chunk = remaining.min(super::system_time::REFRESH_INSNS);
+                    let (exit, retired) = cpu.run_retired(chunk);
+                    let stop = map_a64_exit(exit);
+                    if !matches!(stop, CpuStop::Yield) {
+                        return stop;
+                    }
+                    if retired < chunk {
+                        return CpuStop::Yield;
+                    }
+                    remaining -= retired;
+                }
+                CpuStop::Yield
+            }
+            WinCpu::Arm64Ec(_) => self.run_guarded(budget, |_| Ok(())),
+        }
     }
 
     /// Runs with an instruction-boundary personality guard. Rejection occurs
@@ -477,36 +521,17 @@ impl WinCpu {
                     if let Err(error) = super::system_time::observe(ordinal, cpu.space()) {
                         return CpuStop::Internal(error);
                     }
-                    match cpu.step() {
-                        X86Exit::Syscall { insn, insn_rip } => {
-                            return CpuStop::X86Syscall { insn, insn_rip };
-                        }
-                        X86Exit::Event(e) => return CpuStop::X86Event(e),
-                        X86Exit::Fault(f) => return CpuStop::Fault(f),
-                        X86Exit::Yield => {}
-                        X86Exit::Internal(e) => return CpuStop::Internal(e.to_string()),
+                    let stop = map_x86_exit(cpu.step());
+                    if !matches!(stop, CpuStop::Yield) {
+                        return stop;
                     }
                 }
                 CpuStop::Yield
             }
-            WinCpu::Arm64(cpu) => match cpu.run_observed_pc(budget, |ordinal, pc, space| {
+            WinCpu::Arm64(cpu) => map_a64_exit(cpu.run_observed_pc(budget, |ordinal, pc, space| {
                 guard(pc)?;
                 super::system_time::observe(ordinal, space)
-            }) {
-                A64Exit::Svc { imm, pc } => CpuStop::Svc { imm, pc },
-                A64Exit::Brk { imm, pc } => CpuStop::Brk { imm, pc },
-                A64Exit::Exception { pc, ec: 0x30, iss } if iss & 0x3f == 0x22 => {
-                    CpuStop::HardwareBreakpoint { pc }
-                }
-                A64Exit::Undefined { pc, reason } => CpuStop::Undefined { pc, reason },
-                A64Exit::Exception { pc, ec, iss } => CpuStop::Undefined {
-                    pc,
-                    reason: format!("AArch64 exception EC={ec:#x} ISS={iss:#x}"),
-                },
-                A64Exit::Fault(f) => CpuStop::Fault(f),
-                A64Exit::Yield => CpuStop::Yield,
-                A64Exit::Internal(e) => CpuStop::Internal(e),
-            },
+            })),
             WinCpu::Arm64Ec(_) => self.run_routed(budget, |pc, _, _| {
                 guard(pc).map(|()| hybrid::InstructionRoute::Stay)
             }),
@@ -555,6 +580,34 @@ impl WinCpu {
             .vcpu_mut()
             .xrstor_image(&image.bytes, FP_SIMD)
             .map_err(|_| STATUS_INVALID_PARAMETER)
+    }
+}
+
+pub(super) fn map_x86_exit(exit: X86Exit) -> CpuStop {
+    match exit {
+        X86Exit::Syscall { insn, insn_rip } => CpuStop::X86Syscall { insn, insn_rip },
+        X86Exit::Event(e) => CpuStop::X86Event(e),
+        X86Exit::Fault(f) => CpuStop::Fault(f),
+        X86Exit::Yield => CpuStop::Yield,
+        X86Exit::Internal(e) => CpuStop::Internal(e.to_string()),
+    }
+}
+
+pub(super) fn map_a64_exit(exit: A64Exit) -> CpuStop {
+    match exit {
+        A64Exit::Svc { imm, pc } => CpuStop::Svc { imm, pc },
+        A64Exit::Brk { imm, pc } => CpuStop::Brk { imm, pc },
+        A64Exit::Exception { pc, ec: 0x30, iss } if iss & 0x3f == 0x22 => {
+            CpuStop::HardwareBreakpoint { pc }
+        }
+        A64Exit::Undefined { pc, reason } => CpuStop::Undefined { pc, reason },
+        A64Exit::Exception { pc, ec, iss } => CpuStop::Undefined {
+            pc,
+            reason: format!("AArch64 exception EC={ec:#x} ISS={iss:#x}"),
+        },
+        A64Exit::Fault(f) => CpuStop::Fault(f),
+        A64Exit::Yield => CpuStop::Yield,
+        A64Exit::Internal(e) => CpuStop::Internal(e),
     }
 }
 
@@ -813,6 +866,131 @@ mod tests {
                 "{arch}: guest baseline is unchanged"
             );
             assert!(space.write(address, &[0; 12]).is_err());
+        }
+    }
+
+    #[test]
+    fn windows_x64_and_x86_run_chunked_jit_matches_interpreter() {
+        // Hot loop crossing multiple REFRESH_INSNS (1024) boundaries on both
+        // x64 and x86 (compat) modes: add eax, 3; dec ecx; jnz -6; int3.
+        let code: &[u8] = &[
+            0x83, 0xc0, 0x03, // add eax, 3
+            0xff, 0xc9, // dec ecx
+            0x75, 0xf9, // jnz -7 (offset 0)
+            0xcc, // int3
+        ];
+        for arch in [WinArch::X64, WinArch::X86] {
+            let sp_jit = space(code);
+            let sp_interp = space(code);
+            let mut jit = WinCpu::new(arch, &sp_jit);
+            let mut interp = WinCpu::new(arch, &sp_interp);
+            interp.x86_mut().unwrap().vcpu_mut().set_jit_enabled(false);
+            for cpu in [&mut jit, &mut interp] {
+                cpu.set_pc(CODE);
+                cpu.set_gpr(0, 0);
+                cpu.set_gpr(1, 1500); // 4500 insns > 4 * REFRESH_INSNS
+            }
+            let j_stop = jit.run(10_000);
+            let i_stop = interp.run(10_000);
+            assert!(matches!(j_stop, CpuStop::X86Event(e) if e.vector == 3));
+            assert!(matches!(i_stop, CpuStop::X86Event(e) if e.vector == 3));
+            assert_eq!(jit.gpr(0), interp.gpr(0));
+            assert_eq!(jit.gpr(0), 4500);
+            assert_eq!(jit.pc(), CODE + 7);
+        }
+    }
+
+    #[test]
+    fn windows_arm64_run_chunked_jit_matches_interpreter_and_pmccntr() {
+        const MRS_X3_PMCCNTR_EL0: u32 = 0xd53b_9d03;
+        let words = [
+            0x9100_0c00u32, // ADD X0, X0, #3
+            0xf100_0442,    // SUBS X2, X2, #1
+            0x54ff_ffc1,    // B.NE -8
+            MRS_X3_PMCCNTR_EL0,
+            0xd420_0000, // BRK #0
+        ];
+        let mut code = Vec::new();
+        for w in words {
+            code.extend_from_slice(&w.to_le_bytes());
+        }
+        let sp_jit = space(&code);
+        let sp_interp = space(&code);
+        let mut jit = WinCpu::new(WinArch::Arm64, &sp_jit);
+        let mut interp = WinCpu::new(WinArch::Arm64, &sp_interp);
+        if let WinCpu::Arm64(cpu) = &mut interp {
+            cpu.core_mut().set_jit_enabled(false);
+        }
+        for cpu in [&mut jit, &mut interp] {
+            cpu.set_pc(CODE);
+            cpu.set_gpr(0, 0);
+            cpu.set_gpr(2, 1500); // 4500 insns > 4 * REFRESH_INSNS
+        }
+        let j_stop = jit.run(10_000);
+        let i_stop = interp.run(10_000);
+        assert!(matches!(j_stop, CpuStop::Brk { imm: 0, pc } if pc == CODE + 16));
+        assert!(matches!(i_stop, CpuStop::Brk { imm: 0, pc } if pc == CODE + 16));
+        assert_eq!(jit.gpr(0), 4500);
+        assert_eq!(jit.gpr(3), interp.gpr(3));
+        #[cfg(all(feature = "smir-jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        if let WinCpu::Arm64(cpu) = &jit {
+            assert!(cpu.core().bounded_native_runs() > 0);
+        }
+    }
+
+    #[test]
+    fn windows_arm64ec_run_routed_ranged_executes_natively_and_stops_at_boundary() {
+        // Place an x64 hot loop at CODE..CODE+0x20 that jumps to CODE+0x40
+        // (an ARM64EC hot loop ending in BRK #0).
+        let mut code = vec![0x90u8; 0x80];
+        // x64 loop at offset 0:
+        //   0: 48 83 c0 01  add rax, 1
+        //   4: 48 ff c9     dec rcx
+        //   7: 75 f7        jnz 0
+        //   9: eb 35        jmp +0x35 (to offset 0x40)
+        let x64_code: &[u8] = &[0x48, 0x83, 0xc0, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf7, 0xeb, 0x35];
+        code[..x64_code.len()].copy_from_slice(x64_code);
+        // ARM64 loop at offset 0x40:
+        //   ADD X8, X8, #2 (X8 aliases RAX!)
+        //   SUBS X2, X2, #1 (X2 aliases R8!)
+        //   B.NE -8
+        //   BRK #0
+        let arm_words = [0x9100_0908u32, 0xf100_0442, 0x54ff_ffc1, 0xd420_0000];
+        for (i, w) in arm_words.into_iter().enumerate() {
+            code[0x40 + i * 4..0x40 + (i + 1) * 4].copy_from_slice(&w.to_le_bytes());
+        }
+        let sp = space(&code);
+        let mut cpu = WinCpu::new(WinArch::X64, &sp);
+        cpu.enable_arm64ec().unwrap();
+        cpu.set_pc(CODE);
+        cpu.set_gpr(0, 0); // RAX / X8
+        cpu.set_gpr(1, 200); // RCX
+        cpu.set_gpr(8, 150); // R8 / X2
+
+        let x64_range = (CODE, CODE + 0x20);
+        let arm_range = (CODE + 0x40, CODE + 0x80);
+        let stop = cpu.run_routed_ranged(
+            10_000,
+            |pc, active, _| {
+                if active == WinArch::X64 && pc >= CODE + 0x40 {
+                    Ok(InstructionRoute::ResumeArm64)
+                } else {
+                    Ok(InstructionRoute::Stay)
+                }
+            },
+            |pc, active| match active {
+                WinArch::X64 if pc >= x64_range.0 && pc < x64_range.1 => Some(x64_range),
+                WinArch::Arm64 if pc >= arm_range.0 && pc < arm_range.1 => Some(arm_range),
+                _ => None,
+            },
+        );
+        assert!(matches!(stop, CpuStop::Brk { imm: 0, pc } if pc == CODE + 0x4c));
+        assert_eq!(cpu.instruction_arch(), WinArch::Arm64);
+        // RAX/X8 = 200 (from x64 loop) + 150 * 2 (from ARM64 loop) = 500!
+        assert_eq!(cpu.gpr(0), 500);
+        #[cfg(all(feature = "smir-jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        if let WinCpu::Arm64Ec(ec) = &cpu {
+            assert!(ec.arm64.core().bounded_native_runs() > 0);
         }
     }
 }

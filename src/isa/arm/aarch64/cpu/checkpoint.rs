@@ -165,6 +165,7 @@ impl CoreCheckpoint {
             last_instruction_size,
             cycle_count,
             el0_cycle_counter,
+            pc_bounds: _,
             halted,
             wfi,
             wfe,

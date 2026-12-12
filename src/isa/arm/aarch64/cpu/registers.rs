@@ -926,6 +926,17 @@ impl AArch64Cpu {
         self.execution.disabled = !on;
     }
 
+    /// Restrict bounded user execution and JIT region admission to `[lo, hi)`.
+    pub fn set_pc_bounds(&mut self, bounds: Option<(u64, u64)>) {
+        self.pc_bounds = bounds;
+    }
+
+    /// Active half-open `[lo, hi)` PC clamp, if any.
+    #[inline]
+    pub fn pc_bounds(&self) -> Option<(u64, u64)> {
+        self.pc_bounds
+    }
+
     /// Run a compiled region over the current state. FP/SIMD regions take the
     /// V-register-marshaling trampoline; integer-only regions the cheaper one.
     /// Return false without changing architectural state when FP access must

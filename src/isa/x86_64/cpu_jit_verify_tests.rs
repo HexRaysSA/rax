@@ -31,6 +31,7 @@ fn fixture() -> (X86_64Vcpu, JitRegion, Arc<GuestMemoryMmap>) {
         exec: ExecMem::new(&[0xC3]).unwrap(),
         entry_offset: 0,
         source_pages: vec![0],
+        end_rip: BYTES.len() as u64,
         max_slice_insns: Some(1),
         native_block_pcs: vec![0],
         uses_vector: true,

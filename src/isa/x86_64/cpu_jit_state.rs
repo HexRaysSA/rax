@@ -144,6 +144,9 @@ pub(super) struct JitRegion {
     /// makes execution-time SMC protection independent of prior interpreter
     /// fetches and keeps cache invalidation exact if the lift window changes.
     pub(super) source_pages: Vec<u64>,
+    /// Exclusive upper RIP bound (`entry + lift_window_len`) covering every
+    /// instruction byte lifted into this region.
+    pub(super) end_rip: u64,
     /// Exact upper bound on retired guest instructions in one acyclic slice
     /// (before exiting or crossing a `loop_budget`-guarded backward edge).
     /// `None` when the region contains runtime callouts (`rax_jit_call`) or
@@ -885,6 +888,7 @@ mod tests {
             exec: crate::smir::lower::runtime::ExecMem::new(&[0xC3]).unwrap(),
             entry_offset: 0,
             source_pages: vec![head & !0xFFF],
+            end_rip: head + 1,
             max_slice_insns: Some(1),
             native_block_pcs: vec![head],
             uses_vector: false,

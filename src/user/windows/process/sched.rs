@@ -253,12 +253,14 @@ fn run_cpu(p: &Proc, cpu: &mut WinCpu, budget: u64) -> CpuStop {
     if p.arch == WinArch::X64
         && (p.modules.has_hybrid_code() || p.vm.has_code_bitmap() || cpu.is_arm64ec())
     {
-        cpu.run_routed(budget, |pc, active, context| {
-            p.modules
-                .instruction_route(&p.space, &p.vm, pc, active, context)
-        })
-    } else if p.modules.has_hybrid_code() {
-        cpu.run_guarded(budget, |pc| p.modules.check_instruction(p.arch, pc))
+        cpu.run_routed_ranged(
+            budget,
+            |pc, active, context| {
+                p.modules
+                    .instruction_route(&p.space, &p.vm, pc, active, context)
+            },
+            |pc, active| p.modules.homogeneous_code_range(pc, active),
+        )
     } else {
         cpu.run(budget)
     }

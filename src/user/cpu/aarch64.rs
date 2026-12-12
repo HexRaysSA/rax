@@ -465,6 +465,12 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         ))]
         let mut sampled_jump = false;
         while ordinal < budget {
+            if let Some((lo, hi)) = self.cpu.pc_bounds() {
+                let cur_pc = self.cpu.get_pc();
+                if cur_pc < lo || cur_pc >= hi {
+                    return A64Exit::Yield;
+                }
+            }
             if let Err(error) = observe(ordinal, self.cpu.get_pc(), &self.space) {
                 return A64Exit::Internal(error);
             }

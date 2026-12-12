@@ -403,6 +403,7 @@ impl X86_64Vcpu {
             jit_vsib_resume_pc,
             user,
             jit_disabled_by_embedder,
+            jit_pc_bounds: _,
         } = self;
         #[cfg(feature = "debug")]
         let debug = Some({

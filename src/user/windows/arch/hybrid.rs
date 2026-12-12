@@ -500,10 +500,36 @@ impl WinCpu {
         Ok(projected)
     }
 
+    /// True when CHPE context-area tracking does not require per-instruction
+    /// write-watch polling (either no CHPE area is bound, or `NativeRtl` owns
+    /// the scratch context so only allocation/backing ownership is verified).
+    fn chpe_allows_native_burst(&self) -> bool {
+        match self {
+            Self::Arm64Ec(cpu) => cpu
+                .area
+                .as_ref()
+                .is_none_or(|binding| binding.owner == ContextOwner::NativeRtl),
+            _ => true,
+        }
+    }
+
     pub(crate) fn run_routed(
         &mut self,
         budget: u64,
+        route: impl FnMut(u64, WinArch, bool) -> Result<InstructionRoute, String>,
+    ) -> CpuStop {
+        self.run_routed_ranged(budget, route, |_, _| None)
+    }
+
+    /// Execute up to `budget` instructions with ISA-boundary routing, using
+    /// range-bounded native JIT bursts whenever `homogeneous_range(pc, arch)`
+    /// guarantees a homogeneous `[lo, hi)` code range and CHPE does not require
+    /// per-instruction write-watch polling.
+    pub(crate) fn run_routed_ranged(
+        &mut self,
+        budget: u64,
         mut route: impl FnMut(u64, WinArch, bool) -> Result<InstructionRoute, String>,
+        mut homogeneous_range: impl FnMut(u64, WinArch) -> Option<(u64, u64)>,
     ) -> CpuStop {
         if budget == 0 {
             return CpuStop::Yield;
@@ -517,7 +543,8 @@ impl WinCpu {
             return CpuStop::Internal(error);
         }
         let mut result = CpuStop::Yield;
-        for ordinal in 0..budget {
+        let mut ordinal = 0u64;
+        while ordinal < budget {
             let (pc, active, context) = match self {
                 Self::Arm64Ec(cpu) => (
                     if cpu.active {
@@ -551,12 +578,99 @@ impl WinCpu {
                     break;
                 }
             }
+            let remaining = budget - ordinal;
+            let (cur_pc, cur_arch) = match self {
+                Self::Arm64Ec(cpu) => (
+                    if cpu.active {
+                        cpu.arm64.pc()
+                    } else {
+                        cpu.x64.pc()
+                    },
+                    if cpu.active {
+                        WinArch::Arm64
+                    } else {
+                        WinArch::X64
+                    },
+                ),
+                _ => (self.pc(), self.arch()),
+            };
+            if remaining > 1
+                && self.chpe_allows_native_burst()
+                && let Some((lo, hi)) = homogeneous_range(cur_pc, cur_arch)
+                && lo <= cur_pc
+                && cur_pc < hi
+            {
+                let refresh_insns = super::super::system_time::REFRESH_INSNS;
+                let offset_in_epoch = ordinal % refresh_insns;
+                if offset_in_epoch == 0 {
+                    let space = match self {
+                        Self::X86(cpu, _) => cpu.space(),
+                        Self::Arm64(cpu) => cpu.space(),
+                        Self::Arm64Ec(cpu) => cpu.x64.space(),
+                    };
+                    if let Err(error) = super::super::system_time::observe(0, space) {
+                        result = CpuStop::Internal(error);
+                        break;
+                    }
+                }
+                let chunk = remaining.min(refresh_insns - offset_in_epoch);
+                let (stop, retired, after_pc) = match self {
+                    Self::X86(cpu, _) => {
+                        cpu.vcpu_mut().set_jit_pc_bounds(Some((lo, hi)));
+                        let (exit, retired) = cpu.run_budget_retired(chunk);
+                        cpu.vcpu_mut().set_jit_pc_bounds(None);
+                        (super::map_x86_exit(exit), retired, cpu.pc())
+                    }
+                    Self::Arm64(cpu) => {
+                        cpu.core_mut().set_pc_bounds(Some((lo, hi)));
+                        let (exit, retired) = cpu.run_retired(chunk);
+                        cpu.core_mut().set_pc_bounds(None);
+                        (super::map_a64_exit(exit), retired, cpu.pc())
+                    }
+                    Self::Arm64Ec(cpu) if cpu.active => {
+                        cpu.arm64.core_mut().set_pc_bounds(Some((lo, hi)));
+                        let (exit, retired) = cpu.arm64.run_retired(chunk);
+                        cpu.arm64.core_mut().set_pc_bounds(None);
+                        (super::map_a64_exit(exit), retired, cpu.arm64.pc())
+                    }
+                    Self::Arm64Ec(cpu) => {
+                        cpu.x64.vcpu_mut().set_jit_pc_bounds(Some((lo, hi)));
+                        let (exit, retired) = cpu.x64.run_budget_retired(chunk);
+                        cpu.x64.vcpu_mut().set_jit_pc_bounds(None);
+                        (super::map_x86_exit(exit), retired, cpu.x64.pc())
+                    }
+                };
+                if retired > 0 || !matches!(stop, CpuStop::Yield) {
+                    result = stop;
+                    ordinal = ordinal.saturating_add(retired);
+                    if matches!(result, CpuStop::X86Event(event) if event.vector == 1)
+                        && let Self::Arm64Ec(cpu) = self
+                        && let Err(status) = cpu.capture_native_debug_status()
+                    {
+                        result = CpuStop::Internal(format!("native debug status: {status:#x}"));
+                        break;
+                    }
+                    if let Err(error) = self.sync_chpe_area(false) {
+                        result = CpuStop::Internal(error);
+                        break;
+                    }
+                    if !matches!(result, CpuStop::Yield) {
+                        break;
+                    }
+                    if retired < chunk && lo <= after_pc && after_pc < hi {
+                        // Early wait yield (e.g. WFI/WFE) inside the range.
+                        break;
+                    }
+                    continue;
+                }
+            }
             result = match self {
                 Self::X86(cpu, _) => step_x64(cpu, ordinal),
                 Self::Arm64(cpu) => step_arm64(cpu, ordinal),
                 Self::Arm64Ec(cpu) if cpu.active => step_arm64(&mut cpu.arm64, ordinal),
                 Self::Arm64Ec(cpu) => step_x64(&mut cpu.x64, ordinal),
             };
+            ordinal += 1;
             if matches!(result, CpuStop::X86Event(event) if event.vector == 1)
                 && let Self::Arm64Ec(cpu) = self
                 && let Err(status) = cpu.capture_native_debug_status()

@@ -318,6 +318,42 @@ impl X86_64Vcpu {
             any(target_arch = "x86_64", target_arch = "aarch64")
         )))]
         {
+            if let Some((lo, hi)) = self.jit_pc_bounds {
+                let mut retired = 0u64;
+                while retired < budget {
+                    let cur_rip = self.regs.rip;
+                    if cur_rip < lo || cur_rip >= hi {
+                        break;
+                    }
+                    let exit = match self.step_insn() {
+                        Ok(exit) => exit,
+                        Err(error) => {
+                            return Ok(RetirementRun {
+                                retired,
+                                stop: RetirementStop::Fault(error),
+                            });
+                        }
+                    };
+                    retired += 1;
+                    crate::vm::timing::record_retirement(1);
+                    if let Some(exit) = exit {
+                        return Ok(RetirementRun {
+                            retired,
+                            stop: RetirementStop::Exit(exit),
+                        });
+                    }
+                    if let Some(vector) = self.user_trap_pending() {
+                        return Ok(RetirementRun {
+                            retired,
+                            stop: RetirementStop::Fault(Error::GuestEvent { vector }),
+                        });
+                    }
+                }
+                return Ok(RetirementRun {
+                    retired,
+                    stop: RetirementStop::BudgetExhausted,
+                });
+            }
             return budget::run_with_step(self, budget, ErrorRetirement::NoRetirement, |cpu| {
                 let exit = cpu.step_insn()?;
                 if let Some(vector) = cpu.user_trap_pending() {
@@ -337,10 +373,11 @@ impl X86_64Vcpu {
             #[cfg(not(feature = "debug"))]
             let debug_stepping = false;
 
-            if budget == 1
+            if (budget == 1
                 || debug_stepping
                 || self.jit_disabled_for_debugger()
-                || self.mmu.mem_rec_on()
+                || self.mmu.mem_rec_on())
+                && self.jit_pc_bounds.is_none()
             {
                 return budget::run_with_step(self, budget, ErrorRetirement::NoRetirement, |cpu| {
                     let exit = cpu.step_insn()?;
@@ -356,6 +393,12 @@ impl X86_64Vcpu {
                 if retired >= budget {
                     break RetirementStop::BudgetExhausted;
                 }
+                if let Some((lo, hi)) = self.jit_pc_bounds {
+                    let cur_rip = self.regs.rip;
+                    if cur_rip < lo || cur_rip >= hi {
+                        break RetirementStop::BudgetExhausted;
+                    }
+                }
                 if let Some(exit) = self.jit_callout_exit.take() {
                     break RetirementStop::Exit(exit);
                 }
@@ -369,7 +412,9 @@ impl X86_64Vcpu {
                 // exact acyclic slice bound `max_slice_insns` fits within
                 // `remaining`, capping `loop_budget` to `remaining / max_slice_insns`
                 // so no invocation can ever overshoot `budget`.
-                if !self.interrupt_inhibit
+                if budget > 1
+                    && !debug_stepping
+                    && !self.interrupt_inhibit
                     && !self.jit_disabled_for_debugger()
                     && !self.mmu.mem_rec_on()
                     && !self.jit_cache.is_empty()
@@ -385,6 +430,11 @@ impl X86_64Vcpu {
                             self.drain_smc();
                         }
                         let rip = self.regs.rip;
+                        if let Some((lo, hi)) = self.jit_pc_bounds
+                            && (rip < lo || rip >= hi)
+                        {
+                            break;
+                        }
                         let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
                         if direct_vsib_restart {
                             break;
@@ -402,8 +452,12 @@ impl X86_64Vcpu {
                             region.uses_timestamp && crate::vm::timing::retired_counter().is_some();
                         #[cfg(target_arch = "aarch64")]
                         let retired_tsc_conflict = false;
+                        let out_of_bounds = self
+                            .jit_pc_bounds
+                            .is_some_and(|(lo, hi)| rip < lo || region.end_rip > hi);
 
                         if retired_tsc_conflict
+                            || out_of_bounds
                             || region
                                 .max_slice_insns
                                 .is_none_or(|m| m == 0 || remaining < m)

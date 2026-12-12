@@ -327,6 +327,12 @@ impl X86_64Vcpu {
             let lin_rem = 0x1_0000_0000u64.saturating_sub(fetch_entry) as usize;
             max_win = max_win.min(lin_rem);
         }
+        if let Some((lo, hi)) = self.jit_pc_bounds {
+            if entry < lo || entry >= hi {
+                return Ok(None);
+            }
+            max_win = max_win.min((hi - entry) as usize);
+        }
         if max_win == 0 {
             return Ok(None);
         }
@@ -1202,6 +1208,7 @@ impl X86_64Vcpu {
                 exec,
                 entry_offset: res.entry_offset,
                 source_pages: source_pages.clone(),
+                end_rip: entry.saturating_add(bytes.len() as u64),
                 max_slice_insns,
                 #[cfg(target_arch = "x86_64")]
                 native_block_pcs,

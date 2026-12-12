@@ -535,6 +535,10 @@ pub struct X86_64Vcpu {
     /// Set by [`X86_64Vcpu::set_jit_enabled`] when an embedder needs the
     /// interpreter's exact per-access behaviour (for example a memory trace).
     jit_disabled_by_embedder: bool,
+    /// Optional half-open `[lo, hi)` PC clamp for bounded execution (used by
+    /// Windows ARM64EC homogeneous code ranges so neither native regions nor
+    /// budgeted interpreter steps execute across an ISA boundary).
+    pub(super) jit_pc_bounds: Option<(u64, u64)>,
 }
 
 /// Pending I/O operation.
@@ -1112,6 +1116,13 @@ impl X86_64Vcpu {
     /// stores inline and therefore cannot feed the MMU access stream.
     pub fn set_jit_enabled(&mut self, on: bool) {
         self.jit_disabled_by_embedder = !on;
+    }
+
+    /// Restrict bounded execution and JIT region admission to the half-open
+    /// virtual address range `[lo, hi)`. When `RIP` leaves `[lo, hi)`,
+    /// [`Self::run_retirement_budget`] stops cleanly with `BudgetExhausted`.
+    pub fn set_jit_pc_bounds(&mut self, bounds: Option<(u64, u64)>) {
+        self.jit_pc_bounds = bounds;
     }
 
     /// Enable or disable Xeon Phi-only AVX-512 subsets for semantic harnesses.
