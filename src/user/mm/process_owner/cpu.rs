@@ -355,6 +355,14 @@ impl A32AddressSpace for OwnerMemory {
             self.0.view.read(address, bytes, ReadKind::Fetch)
         })
     }
+
+    fn a32_code_epoch(&self) -> u64 {
+        <Self as CpuAddressSpace>::code_epoch(self)
+    }
+
+    fn a32_code_changes_since(&self, epoch: u64) -> (CodeChanges, u64) {
+        <Self as CpuAddressSpace>::code_changes_since(self, epoch)
+    }
 }
 
 impl FlatTranslation for OwnerMemory {

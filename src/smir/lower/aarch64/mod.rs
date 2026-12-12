@@ -221,6 +221,9 @@ pub struct Aarch64Lowerer {
     aarch64_control_exits: bool,
     /// Use fault-atomic `pair_load_fn`/`pair_store_fn` for `LoadPair`/`StorePair`.
     atomic_pair_helpers: bool,
+    /// Require 4-byte alignment on `LoadPair`/`StorePair` (`LDRD`/`STRD`),
+    /// exiting cleanly at `guest_pc` before touching memory if `addr & 3 != 0`.
+    require_word_aligned_pairs: bool,
     /// Normalize x86 `Sub`/`Cmp`/`Neg` carry flag (`CF = borrow`) in PSTATE.C.
     x86_canonical_cf: bool,
 }

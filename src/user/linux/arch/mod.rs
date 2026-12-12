@@ -136,8 +136,7 @@ impl<M: LinuxAddressSpace> CpuWithSpace<M> {
             CpuWithSpace::X86_64(cpu) => cpu.discard_native_code(),
             CpuWithSpace::Aarch64(cpu) => cpu.discard_native_code(),
             CpuWithSpace::Riscv64(cpu) => cpu.discard_native_code(),
-            // The AArch32 core is interpreted.
-            CpuWithSpace::Arm(_) => {}
+            CpuWithSpace::Arm(cpu) => cpu.discard_native_code(),
         }
     }
 

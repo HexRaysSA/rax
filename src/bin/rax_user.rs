@@ -78,7 +78,7 @@ mod cli {
 Windows guests use x86, x64, or ARM64 instructions; Windows hosts select installed system \
 DLLs by default, while Unix hosts use built-in DLL services. Linux guests \
 load as the kernel's binfmt_elf would (with address-space randomization disabled); ELF32 i386 \
-and ARM EABI use partial compatibility syscall tables and interpreter-only execution. \
+and ARM EABI use partial compatibility syscall tables. \
 Linux hosts use their installed interpreter and libraries; --sysroot optionally supplies an overlay. \
 Darwin guests map Mach-O images and /usr/lib/dyld as XNU's exec does; dyld maps its shared \
 cache through emulated shared-region calls. --sysroot supplies dyld and the cache when needed. \

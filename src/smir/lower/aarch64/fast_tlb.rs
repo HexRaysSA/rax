@@ -46,7 +46,7 @@ impl Aarch64Lowerer {
 
     /// True if `addr` is eligible for inline fast-TLB address formation.
     fn fast_tlb_addr_supported(&self, addr: &Address) -> bool {
-        if self.mem_helper_addr_width != OpWidth::W64 {
+        if !matches!(self.mem_helper_addr_width, OpWidth::W64 | OpWidth::W32) {
             return false;
         }
         let ok_reg = |v: VReg| {
@@ -91,7 +91,7 @@ impl Aarch64Lowerer {
             }
         };
         match addr {
-            Address::Direct(base) => load_vreg(self, dst_phys, *base),
+            Address::Direct(base) => load_vreg(self, dst_phys, *base)?,
             Address::BaseOffset { base, offset, .. } => {
                 load_vreg(self, dst_phys, *base)?;
                 if *offset != 0 {
@@ -109,7 +109,6 @@ impl Aarch64Lowerer {
                         )?;
                     }
                 }
-                Ok(())
             }
             Address::BaseIndexScale {
                 base,
@@ -151,13 +150,18 @@ impl Aarch64Lowerer {
                         )?;
                     }
                 }
-                Ok(())
             }
-            Address::Absolute(a) => self.emit_mov_imm(dst_phys, *a as i64, OpWidth::W64),
-            other => Err(LowerError::UnsupportedOp {
-                op: format!("AArch64 fast-TLB address {other:?}"),
-            }),
+            Address::Absolute(a) => self.emit_mov_imm(dst_phys, *a as i64, OpWidth::W64)?,
+            other => {
+                return Err(LowerError::UnsupportedOp {
+                    op: format!("AArch64 fast-TLB address {other:?}"),
+                });
+            }
         }
+        if self.mem_helper_addr_width == OpWidth::W32 {
+            self.emit_mov_reg(dst_phys, dst_phys, OpWidth::W32)?;
+        }
+        Ok(())
     }
 
     /// Try to emit a flag-neutral inline fast-TLB load or store with a deferred
@@ -176,7 +180,9 @@ impl Aarch64Lowerer {
             return Ok(false);
         }
         let size = Self::mem_width_bytes(width)?;
-        if !matches!(size, 1 | 2 | 4 | 8) {
+        if !matches!(size, 1 | 2 | 4 | 8)
+            || (self.mem_helper_addr_width == OpWidth::W32 && size > 4)
+        {
             return Ok(false);
         }
         if !is_load
@@ -299,9 +305,10 @@ impl Aarch64Lowerer {
             _ => 3,
         };
         if is_load {
-            let opc = match (size, sign) {
-                (1 | 2 | 4, SignExtend::Sign) => 0b10u32, // LDRSB/LDRSH/LDRSW Xt (64-bit sign-extend)
-                _ => 0b01u32,                             // LDRB/LDRH/LDRW/LDR
+            let opc = match (size, sign, self.mem_helper_addr_width) {
+                (1 | 2, SignExtend::Sign, OpWidth::W32) => 0b11u32, // LDRSB/LDRSH Wt (32-bit sign-extend, zero-extend 63:32)
+                (1 | 2 | 4, SignExtend::Sign, _) => 0b10u32, // LDRSB/LDRSH/LDRSW Xt (64-bit sign-extend)
+                _ => 0b01u32,                                // LDRB/LDRH/LDRW/LDR
             };
             self.emit_ldst_unsigned(s_tmp, s_addr, size_enc, opc, 0);
             // Deliver loaded value to `reg` (preserving scratch restore order).

@@ -477,6 +477,7 @@ impl Aarch64Lowerer {
         }
 
         self.lower_ops(prefix)?;
+        self.emit_block_retirement(block.id, None)?;
         let target = Self::scratch_regs(&[14, A64_STATE_REG], 1)?[0];
         self.emit_push_scratch(target);
         self.emit_mov_reg(target, 14, OpWidth::W32)?;

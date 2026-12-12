@@ -25,9 +25,11 @@
 //! access with the address space's page permissions; unaligned word and
 //! halfword accesses are permitted (Linux runs EL0 with `SCTLR_EL1.A`
 //! clear), while the exclusive and ordered accesses, which must be aligned
-//! whatever `SCTLR.A` says, raise alignment faults. The core has no code
-//! cache, so code written through the address space is seen at its next
-//! fetch.
+//! whatever `SCTLR.A` says, raise alignment faults. Multi-block A32 and
+//! Thumb-2 native JIT caches stay coherent with the address space through
+//! `code_epoch` invalidation and per-slice source-byte validation.
+
+mod jit;
 
 use std::cell::Cell;
 
@@ -65,6 +67,25 @@ pub trait A32AddressSpace: Clone + std::fmt::Debug {
     fn read(&self, addr: u64, bytes: &mut [u8]) -> Result<(), GuestMemoryFault>;
     fn write(&self, addr: u64, bytes: &[u8]) -> Result<(), GuestMemoryFault>;
     fn fetch(&self, addr: u64, bytes: &mut [u8]) -> Result<(), GuestMemoryFault>;
+
+    /// Monotonic code-modification generation counter for native JIT coherence.
+    #[doc(hidden)]
+    fn a32_code_epoch(&self) -> u64 {
+        0
+    }
+
+    /// Code-page mutations since `epoch` (`CodeChanges::None` for uncached custom spaces).
+    #[doc(hidden)]
+    fn a32_code_changes_since(&self, epoch: u64) -> (crate::user::mm::CodeChanges, u64) {
+        (crate::user::mm::CodeChanges::None, epoch)
+    }
+
+    /// Direct 4 KiB host RAM pointer for inline fast-TLB population when the
+    /// guest page is resident, permission-admitted, and free of COW/watch traps.
+    #[doc(hidden)]
+    fn a32_jit_ram_page_host_ptr(&self, _va_page: u64, _write: bool) -> Option<*mut u8> {
+        None
+    }
 }
 
 impl A32AddressSpace for AddressSpace {
@@ -79,6 +100,15 @@ impl A32AddressSpace for AddressSpace {
     }
     fn fetch(&self, addr: u64, bytes: &mut [u8]) -> Result<(), GuestMemoryFault> {
         AddressSpace::fetch(self, addr, bytes)
+    }
+    fn a32_code_epoch(&self) -> u64 {
+        AddressSpace::code_epoch(self)
+    }
+    fn a32_code_changes_since(&self, epoch: u64) -> (crate::user::mm::CodeChanges, u64) {
+        AddressSpace::code_changes_since(self, epoch)
+    }
+    fn a32_jit_ram_page_host_ptr(&self, va_page: u64, write: bool) -> Option<*mut u8> {
+        crate::vm::memory::FlatTranslation::jit_ram_page_host_ptr(self, va_page, write)
     }
 }
 
@@ -207,6 +237,8 @@ pub struct A32UserCpu<M: A32AddressSpace = AddressSpace> {
     monitor: ExclusiveMonitor,
     decoder: Decoder,
     entry: super::execution::Entry,
+    code_epoch: u64,
+    jit: jit::A32UserJit,
 }
 
 impl<M: A32AddressSpace> A32UserCpu<M> {
@@ -223,12 +255,15 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         // CNTFRQ), not the physical one.
         cpu.cp15.cntkctl = crate::isa::arm::aarch32::cp15::CNTKCTL_PL0VCTEN;
         cpu.cp15.cntfrq = COUNTER_HZ;
+        let code_epoch = space.a32_code_epoch();
         A32UserCpu {
             cpu,
             mem: UserA32Memory::new(space.clone()),
             monitor: ExclusiveMonitor::new(),
             decoder: Decoder::new(ExecutionState::Arm),
             entry: super::execution::Entry::new(),
+            code_epoch,
+            jit: jit::A32UserJit::new(),
         }
     }
 
@@ -240,7 +275,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
     }
 
     /// Copy user state into a fresh CPU over the selected address space.
-    /// The decoder and local exclusive monitor start without cached state.
+    /// The decoder, JIT cache, and local exclusive monitor start without cached state.
     pub(crate) fn clone_to_space<N: A32AddressSpace>(&self, space: &N) -> A32UserCpu<N> {
         let mut child = A32UserCpu::new(space);
         child.cpu.regs = self.cpu.regs;
@@ -249,7 +284,33 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         child.cpu.vfp.fpscr = self.cpu.vfp.fpscr;
         child.cpu.cp15.tpidrurw = self.cpu.cp15.tpidrurw;
         child.cpu.cp15.tpidruro = self.cpu.cp15.tpidruro;
+        child.jit.set_enabled(self.jit.enabled());
         child
+    }
+
+    /// Enable or disable the AArch32/Thumb user-mode multi-block JIT.
+    pub fn set_jit(&mut self, enable: bool) {
+        self.jit.set_enabled(enable);
+    }
+
+    /// Whether the AArch32/Thumb user-mode JIT is enabled on this thread.
+    pub fn jit(&self) -> bool {
+        self.jit.enabled()
+    }
+
+    /// Number of native region hops executed by this CPU's JIT.
+    pub fn jit_native_executions(&self) -> u64 {
+        self.jit.native_executions()
+    }
+
+    /// Number of compiled multi-block regions currently cached by this CPU.
+    pub fn jit_cache_entries(&self) -> usize {
+        self.jit.cache_entries()
+    }
+
+    /// Discards compiled native code and fast-TLB entries.
+    pub fn discard_native_code(&mut self) {
+        self.jit.clear_all();
     }
 
     /// The underlying core.
@@ -328,10 +389,25 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
     /// system event.
     pub fn run(&mut self, budget: u64) -> A32Exit {
         match self.entry.enter(&self.mem.space) {
-            Ok(true) => self.monitor.clear(),
+            Ok(true) => {
+                self.monitor.clear();
+                self.jit.clear_all();
+            }
             Ok(false) => (),
             Err(error) => return A32Exit::Internal(error),
         }
+        if self.mem.space.a32_code_epoch() != self.code_epoch {
+            let (changes, now) = self.mem.space.a32_code_changes_since(self.code_epoch);
+            self.code_epoch = now;
+            match changes {
+                crate::user::mm::CodeChanges::None => {}
+                crate::user::mm::CodeChanges::All => self.jit.clear_all(),
+                crate::user::mm::CodeChanges::Ranges(ranges) => {
+                    self.jit.invalidate_ranges(&ranges);
+                }
+            }
+        }
+        self.jit.invalidate_fast_tlb();
         // Returning to the thread is an exception return, which takes the
         // PC's bit 0 (T32) or bits 1:0 (A32) as zero
         // (AArch64.ExceptionReturn).
@@ -340,9 +416,17 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         // second (computed in 128 bits so neither factor overflows).
         let freq = u128::from(self.cpu.cp15.cntfrq);
         self.cpu.cp15.cntpct = (u128::from(super::host_nanos()) * freq / 1_000_000_000) as u64;
-        let exit = (0..budget)
-            .find_map(|_| self.step())
-            .unwrap_or(A32Exit::Yield);
+        let exit = if budget > 1
+            && self.jit.is_active()
+            && !crate::user::trace::is_enabled()
+            && !crate::observability::memtrace::is_active()
+        {
+            self.run_jit_slice(budget)
+        } else {
+            (0..budget)
+                .find_map(|_| self.step())
+                .unwrap_or(A32Exit::Yield)
+        };
         // Leaving the guest is an exception entry, which clears the local
         // exclusive monitor.
         self.monitor.clear();
@@ -561,7 +645,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
 
 /// `SETEND` (A32 `1111 0001 0000 0001 0000 00E0 0000 0000`, T16
 /// `1011 0110 010E 0000`).
-fn is_setend(insn: u32, thumb: bool, len: u32) -> bool {
+pub(super) fn is_setend(insn: u32, thumb: bool, len: u32) -> bool {
     match (thumb, len) {
         (false, _) => insn & 0xFFFF_FDFF == 0xF101_0000,
         (true, 2) => insn & 0xFFF7 == 0xB650,

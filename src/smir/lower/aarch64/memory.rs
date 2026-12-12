@@ -435,6 +435,14 @@ impl Aarch64Lowerer {
         self.emit_push_scratch(30); // preserve trampoline LR across both calls
 
         self.emit_mem_helper_addr(addr)?;
+        let align_fault = if self.require_word_aligned_pairs {
+            self.emit_bitfield(9, 1, 0b10, 0, 1, OpWidth::W64)?; // x9 = x1 & 3
+            let off = self.code.position();
+            self.emit(0xb500_0009); // cbnz x9, <first_fault>
+            Some(off)
+        } else {
+            None
+        };
         self.emit_ldst_unsigned(0, A64_STATE_REG, 3, 0b01, A64_GUEST_CTX_OFFSET / 8);
         self.emit_mov_imm(2, size as i64, OpWidth::W32)?;
         self.emit_mov_imm(3, 0, OpWidth::W32)?;
@@ -473,6 +481,9 @@ impl Aarch64Lowerer {
         self.emit_mem_helper_reload()?;
         self.emit_native_exit(guest_pc)?;
 
+        if let Some(off) = align_fault {
+            self.patch_compare_branch_to_current(off, 9, true)?;
+        }
         self.patch_compare_branch_to_current(first_fault, 1, false)?;
         self.emit_pop_scratch(30);
         self.emit_mem_helper_reload()?;
@@ -491,6 +502,17 @@ impl Aarch64Lowerer {
         width: MemWidth,
     ) -> Result<(), LowerError> {
         let second_addr = Self::mem_pair_second_addr(addr, Self::mem_width_bytes(width)?)?;
+        if self.require_word_aligned_pairs {
+            self.emit_mem_helper_spill()?;
+            self.emit_mem_helper_addr(addr)?;
+            self.emit_bitfield(9, 1, 0b10, 0, 1, OpWidth::W64)?; // x9 = x1 & 3
+            let aligned_off = self.code.position();
+            self.emit(0xb400_0009); // cbz x9, <aligned>
+            self.emit_mem_helper_reload()?;
+            self.emit_native_exit(guest_pc)?;
+            self.patch_compare_branch_to_current(aligned_off, 9, false)?;
+            self.emit_mem_helper_reload()?;
+        }
         self.emit_jit_mem_store_op(guest_pc, src1, addr, width)?;
         self.emit_jit_mem_store_op(guest_pc, src2, &second_addr, width)
     }

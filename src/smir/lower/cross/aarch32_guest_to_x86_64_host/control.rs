@@ -3,21 +3,53 @@
 use crate::smir::ir::types::{BlockId, OpWidth};
 use crate::smir::ir::{CallTarget, SmirBlock, Terminator};
 use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
-use crate::smir::lower::{LowerError, RelocKind};
+use crate::smir::lower::{Aarch64GuestRegs, LowerError, RelocKind};
 
-use super::{ACC, Aarch32X86_64Lowerer};
+use super::{A64_LOOP_BUDGET_OFFSET, ACC, Aarch32X86_64Lowerer, B0, STATE};
 
 impl Aarch32X86_64Lowerer {
-    fn emit_jump_to_block(&mut self, source: BlockId, target: BlockId) {
+    fn emit_budgeted_backedge(
+        &mut self,
+        target: BlockId,
+        resume_pc: u64,
+    ) -> Result<(), LowerError> {
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(B0, STATE, A64_LOOP_BUDGET_OFFSET, OpWidth::W64);
+            e.emit_cmp_ri(B0, 1, OpWidth::W64);
+        }
+        let exhausted = self.emit_jcc_placeholder(X86Cond::Be);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sub_ri(B0, 1, OpWidth::W64);
+            e.emit_mov_mr(STATE, A64_LOOP_BUDGET_OFFSET, B0, OpWidth::W64);
+        }
+        let off = self.code.position();
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_jmp_rel32(0);
+        }
+        self.pending_jumps
+            .push((off + 1, target, RelocKind::PcRel32));
+        self.patch_rel32_to_current(exhausted)?;
+        self.emit_exit_to_guest_addr_with_reason(resume_pc, Aarch64GuestRegs::EXIT_REASON_BUDGET);
+        Ok(())
+    }
+
+    fn emit_jump_to_block(&mut self, source: BlockId, target: BlockId) -> Result<(), LowerError> {
         if let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) {
+            if self.budgeted_native_exit_edges {
+                return self.emit_budgeted_backedge(target, resume_pc);
+            }
             self.emit_exit_to_guest_addr(resume_pc);
-            return;
+            return Ok(());
         }
         let off = self.code.position();
         let mut e = X86Emitter::new(&mut self.code);
         e.emit_jmp_rel32(0);
         self.pending_jumps
             .push((off + 1, target, RelocKind::PcRel32));
+        Ok(())
     }
 
     fn emit_jcc_to_block(
@@ -28,7 +60,11 @@ impl Aarch32X86_64Lowerer {
     ) -> Result<(), LowerError> {
         if let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) {
             let skip = self.emit_jcc_placeholder(cond.invert());
-            self.emit_exit_to_guest_addr(resume_pc);
+            if self.budgeted_native_exit_edges {
+                self.emit_budgeted_backedge(target, resume_pc)?;
+            } else {
+                self.emit_exit_to_guest_addr(resume_pc);
+            }
             return self.patch_rel32_to_current(skip);
         }
         let off = self.code.position();
@@ -42,8 +78,7 @@ impl Aarch32X86_64Lowerer {
     pub(super) fn lower_terminator(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
         match &block.terminator {
             Terminator::Branch { target } => {
-                self.emit_jump_to_block(block.id, *target);
-                Ok(())
+                self.emit_jump_to_block(block.id, *target)
             }
             Terminator::CondBranch {
                 cond,
@@ -56,8 +91,7 @@ impl Aarch32X86_64Lowerer {
                     e.emit_test_rr(ACC, ACC, OpWidth::W32);
                 }
                 self.emit_jcc_to_block(block.id, X86Cond::Ne, *true_target)?;
-                self.emit_jump_to_block(block.id, *false_target);
-                Ok(())
+                self.emit_jump_to_block(block.id, *false_target)
             }
             Terminator::IndirectBranch {
                 target,

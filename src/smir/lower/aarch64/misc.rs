@@ -55,6 +55,7 @@ impl Aarch64Lowerer {
             enforce_retirement_budget: false,
             aarch64_control_exits: false,
             atomic_pair_helpers: false,
+            require_word_aligned_pairs: false,
             x86_canonical_cf: false,
         }
     }
@@ -63,6 +64,13 @@ impl Aarch64Lowerer {
     /// `LoadPair`/`StorePair` when `mem_helpers` is enabled.
     pub fn set_atomic_pair_helpers(&mut self, enable: bool) {
         self.atomic_pair_helpers = enable;
+    }
+
+    /// Require 4-byte alignment on helper-backed `LoadPair`/`StorePair`
+    /// (`LDRD`/`STRD`), exiting cleanly at `guest_pc` before touching memory
+    /// when `addr & 3 != 0`.
+    pub fn set_require_word_aligned_pairs(&mut self, enable: bool) {
+        self.require_word_aligned_pairs = enable;
     }
 
     #[cfg(target_arch = "aarch64")]

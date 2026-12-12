@@ -386,8 +386,7 @@ fn riscv64_fixtures_match_linux_with_jit() {
 
 #[test]
 fn i386_fixtures_match_linux() {
-    // Compatibility-mode code runs in the interpreter (the JIT is not
-    // admitted there).
+    // 32-bit x86 compatibility-mode execution (native JIT + interpreter).
     for case in compat_cases(I386) {
         check_case(I386, &case, &[], &[]);
     }
@@ -395,7 +394,7 @@ fn i386_fixtures_match_linux() {
 
 #[test]
 fn arm_fixtures_match_linux() {
-    // AArch32 code runs in the interpreter.
+    // 32-bit ARM EABI (A32) execution (native JIT + interpreter).
     for case in compat_cases(ARM) {
         check_case(ARM, &case, &[], &[]);
     }
@@ -403,7 +402,7 @@ fn arm_fixtures_match_linux() {
 
 #[test]
 fn thumb_fixtures_match_linux() {
-    // Thumb-2 code, entered in Thumb state, in the same interpreter.
+    // 32-bit Thumb-2 execution, entered in Thumb state (native JIT + interpreter).
     for case in compat_cases(THUMB) {
         check_case(THUMB, &case, &[], &[]);
     }

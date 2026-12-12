@@ -891,6 +891,189 @@ fn a32_clone_thread_copies_register_state() {
     assert!(child.space().same_space(cpu.space()));
 }
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a32_user_jit_hot_loop_fast_tlb_cow_and_mprotect_coherence() {
+    use crate::user::mm::Perms;
+
+    // A32 hot loop at CODE:
+    //   0: add  r0, r0, #1     (0xe280_0001)
+    //   4: str  r0, [r1]       (0xe581_0000)
+    //   8: ldr  r2, [r1]       (0xe591_2000)
+    //  12: add  r3, r3, r2     (0xe083_3002)
+    //  16: subs r4, r4, #1     (0xe254_4001)
+    //  20: bne  0              (0x1aff_fff9)
+    //  24: svc  #0             (0xef00_0000)
+    let code = words(&[
+        0xe280_0001,
+        0xe581_0000,
+        0xe591_2000,
+        0xe083_3002,
+        0xe254_4001,
+        0x1aff_fff9,
+        A32_SVC_0,
+    ]);
+    let mut jit = a32(&code);
+    let mut interp = a32(&code);
+    interp.set_jit(false);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.core_mut().regs[0] = 0;
+        cpu.core_mut().regs[1] = DATA as u32;
+        cpu.core_mut().regs[3] = 0;
+        cpu.core_mut().regs[4] = 200;
+    }
+
+    let je = jit.run(5000);
+    let ie = interp.run(5000);
+    assert_eq!(je, ie);
+    assert_eq!(
+        je,
+        A32Exit::Svc {
+            imm: 0,
+            pc: CODE + 24
+        }
+    );
+    assert_eq!(jit.core().regs, interp.core().regs);
+    assert_eq!(jit.core().cpsr.to_u32(), interp.core().cpsr.to_u32());
+    assert_eq!(jit.core().regs[3], 200 * 201 / 2);
+    assert!(jit.jit_native_executions() > 0);
+    assert!(jit.jit_cache_entries() > 0);
+
+    // Verify COW private-copy tracking across a fresh slice.
+    jit.space().track_private_copies(DATA, 4096).unwrap();
+    assert_eq!(jit.space().acquired_private_bytes(DATA, 4096), 0);
+    jit.set_pc(CODE);
+    jit.core_mut().regs[4] = 10;
+    assert_eq!(
+        jit.run(500),
+        A32Exit::Svc {
+            imm: 0,
+            pc: CODE + 24
+        }
+    );
+    assert_eq!(jit.space().acquired_private_bytes(DATA, 4096), 4096);
+    assert_eq!(jit.core().regs[0], 210);
+
+    // Verify mprotect read-only flushes write fast-TLB and reports exact fault PC.
+    jit.space().protect(DATA, 4096, Perms::READ).unwrap();
+    jit.set_pc(CODE);
+    jit.core_mut().regs[4] = 5;
+    assert_eq!(
+        jit.run(500),
+        A32Exit::Fault(AccessFault {
+            addr: DATA,
+            access: MemoryAccessKind::Write,
+            kind: AccessFaultKind::Permission,
+            pc: CODE + 4,
+        })
+    );
+    assert_eq!(jit.pc(), CODE + 4);
+    assert_eq!(jit.core().regs[0], 211);
+
+    // Verify discard_native_code empties compiled cache cleanly.
+    jit.discard_native_code();
+    assert_eq!(jit.jit_cache_entries(), 0);
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a32_user_jit_thumb2_interworking_and_it_block_coherence() {
+    // A32 prologue at CODE (0..12) interworking to Thumb loop at CODE + 12:
+    //   0: movw r6, #0x000d (0xe300_600d)
+    //   4: movt r6, #0x0001 (0xe340_6001 -> r6 = (CODE + 12) | 1)
+    //   8: bx   r6          (0xe12f_ff16 -> enters Thumb at CODE + 12)
+    // Thumb loop at CODE + 12:
+    //  12: adds r0, #1      (0x3001)
+    //  14: str  r0, [r1]    (0x6008)
+    //  16: ldr  r2, [r1]    (0x680a)
+    //  18: adds r3, r3, r2  (0x189b)
+    //  20: subs r4, #1      (0x3c01)
+    //  22: bne  CODE + 12   (0xd1f9: PC+4 = 26, 26 - 14 = 12)
+    //  24: cmp  r4, #0      (0x2c00)
+    //  26: ite  eq          (0xbf0c)
+    //  28: moveq r5, #11    (0x250b)
+    //  30: movne r5, #22    (0x2516)
+    //  32: svc  #0x12       (0xdf12)
+    assert_eq!(CODE, 0x1_0000);
+    let mut code = words(&[0xe300_600d, 0xe340_6001, 0xe12f_ff16]);
+    code.extend(halves(&[
+        0x3001, 0x6008, 0x680a, 0x189b, 0x3c01, 0xd1f9, 0x2c00, 0xbf0c, 0x250b, 0x2516, 0xdf12,
+    ]));
+
+    let mut jit = a32(&code);
+    let mut interp = a32(&code);
+    interp.set_jit(false);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.core_mut().regs[0] = 0;
+        cpu.core_mut().regs[1] = DATA as u32;
+        cpu.core_mut().regs[3] = 0;
+        cpu.core_mut().regs[4] = 150;
+    }
+
+    let je = jit.run(5000);
+    let ie = interp.run(5000);
+    assert_eq!(je, ie);
+    assert_eq!(
+        je,
+        A32Exit::Svc {
+            imm: 0x12,
+            pc: CODE + 32
+        }
+    );
+    assert!(jit.thumb());
+    assert_eq!(jit.core().regs, interp.core().regs);
+    assert_eq!(jit.core().cpsr.to_u32(), interp.core().cpsr.to_u32());
+    assert_eq!(jit.core().regs[3], 150 * 151 / 2);
+    assert_eq!(jit.core().regs[5], 11);
+    assert!(
+        jit.jit_cache_entries() >= 2,
+        "expected both A32 and Thumb regions compiled, got {}",
+        jit.jit_cache_entries()
+    );
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a32_user_jit_mid_block_unaligned_strd_faults_precisely() {
+    // 0: add  r0, r0, #7       (0xe280_0007)
+    // 4: strd r2, r3, [r1]     (0xe1c1_20f0) -> unaligned when r1 = DATA + 2
+    // 8: svc  #0               (0xef00_0000)
+    let code = words(&[0xe280_0007, 0xe1c1_20f0, A32_SVC_0]);
+    let mut jit = a32(&code);
+    let mut interp = a32(&code);
+    interp.set_jit(false);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.core_mut().regs[0] = 10;
+        cpu.core_mut().regs[1] = DATA as u32 + 2;
+        cpu.core_mut().regs[2] = 0x1122_3344;
+        cpu.core_mut().regs[3] = 0x5566_7788;
+    }
+
+    let je = jit.run(50);
+    let ie = interp.run(50);
+    assert_eq!(je, ie);
+    assert_eq!(
+        je,
+        A32Exit::Fault(AccessFault {
+            addr: DATA + 2,
+            access: MemoryAccessKind::Write,
+            kind: AccessFaultKind::Alignment,
+            pc: CODE + 4,
+        })
+    );
+    assert_eq!(jit.core().regs, interp.core().regs);
+    assert_eq!(jit.core().regs[0], 17);
+}
+
 // ------------------------------------------------------------------- RV64
 
 fn rv(code: &[u8]) -> RvUserCpu {

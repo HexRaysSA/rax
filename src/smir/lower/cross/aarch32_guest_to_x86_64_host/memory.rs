@@ -7,8 +7,8 @@ use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{
-    A64_CTX_OFFSET, A64_LOAD_FN_OFFSET, A64_STORE_FN_OFFSET, ACC, ADDR, Aarch32X86_64Lowerer, B0,
-    B3, HI, RHS, STATE,
+    A64_CTX_OFFSET, A64_LOAD_FN_OFFSET, A64_READ_TLB_PTR_OFFSET, A64_STORE_FN_OFFSET,
+    A64_WRITE_TLB_PTR_OFFSET, ACC, ADDR, Aarch32X86_64Lowerer, B0, B1, B2, B3, HI, RHS, STATE,
 };
 
 impl Aarch32X86_64Lowerer {
@@ -178,7 +178,73 @@ impl Aarch32X86_64Lowerer {
             });
         }
         self.load_addr_w32(addr, ADDR)?;
+        let mut done_jmp = None;
+        if self.fast_tlb {
+            let mut slow = Vec::with_capacity(3);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B3, STATE, A64_READ_TLB_PTR_OFFSET, OpWidth::W64);
+                e.emit_test_rr(B3, B3, OpWidth::W64);
+            }
+            slow.push(self.emit_jcc_placeholder(X86Cond::E));
+            if size > 1 {
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mov_rr(B0, ADDR, OpWidth::W32);
+                    e.emit_and_ri(B0, 0xfff, OpWidth::W32);
+                    e.emit_cmp_ri(B0, 4096 - size, OpWidth::W32);
+                }
+                slow.push(self.emit_jcc_placeholder(X86Cond::A));
+            }
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rr(B1, ADDR, OpWidth::W64);
+                e.emit_and_ri(B1, -4096, OpWidth::W64);
+                e.emit_mov_rr(B2, ADDR, OpWidth::W64);
+                e.emit_shr_ri(B2, 12, OpWidth::W64);
+                e.emit_and_ri(B2, 1023, OpWidth::W32);
+                e.emit_shl_ri(B2, 4, OpWidth::W32);
+                e.emit_add_rr(B3, B2, OpWidth::W64);
+                e.emit_mov_rm(ACC, B3, 0, OpWidth::W64);
+                e.emit_cmp_rr(ACC, B1, OpWidth::W64);
+            }
+            slow.push(self.emit_jcc_placeholder(X86Cond::Ne));
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B3, B3, 8, OpWidth::W64);
+                e.emit_add_rr(B3, ADDR, OpWidth::W64);
+                match (width, sign) {
+                    (MemWidth::B1, SignExtend::Zero) => {
+                        e.emit_mov_rm(ACC, B3, 0, OpWidth::W8);
+                        e.emit_movzx(ACC, ACC, OpWidth::W8, OpWidth::W32);
+                    }
+                    (MemWidth::B1, SignExtend::Sign) => {
+                        e.emit_mov_rm(ACC, B3, 0, OpWidth::W8);
+                        e.emit_movsx(ACC, ACC, OpWidth::W8, OpWidth::W32);
+                    }
+                    (MemWidth::B2, SignExtend::Zero) => {
+                        e.emit_mov_rm(ACC, B3, 0, OpWidth::W16);
+                        e.emit_movzx(ACC, ACC, OpWidth::W16, OpWidth::W32);
+                    }
+                    (MemWidth::B2, SignExtend::Sign) => {
+                        e.emit_mov_rm(ACC, B3, 0, OpWidth::W16);
+                        e.emit_movsx(ACC, ACC, OpWidth::W16, OpWidth::W32);
+                    }
+                    (MemWidth::B4, _) => {
+                        e.emit_mov_rm(ACC, B3, 0, OpWidth::W32);
+                    }
+                    _ => unreachable!("guarded by mem_width_bytes"),
+                }
+            }
+            done_jmp = Some(self.emit_jmp_placeholder());
+            for patch in slow {
+                self.patch_rel32_to_current(patch)?;
+            }
+        }
         self.emit_checked_load(guest_pc, size, sign == SignExtend::Sign)?;
+        if let Some(done) = done_jmp {
+            self.patch_rel32_to_current(done)?;
+        }
         // Canonicalize signed B1/B2 helper sign-extended 64-bit returns to W32
         // zero-extended form inside `store_reg_w32`.
         self.store_reg_w32(dst, ACC)
@@ -204,7 +270,58 @@ impl Aarch32X86_64Lowerer {
         }
         self.load_addr_w32(addr, ADDR)?;
         self.load_vreg_w32(src, HI)?;
-        self.emit_checked_store(guest_pc, size)
+        let mut done_jmp = None;
+        if self.fast_tlb {
+            let mut slow = Vec::with_capacity(3);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B3, STATE, A64_WRITE_TLB_PTR_OFFSET, OpWidth::W64);
+                e.emit_test_rr(B3, B3, OpWidth::W64);
+            }
+            slow.push(self.emit_jcc_placeholder(X86Cond::E));
+            if size > 1 {
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mov_rr(B0, ADDR, OpWidth::W32);
+                    e.emit_and_ri(B0, 0xfff, OpWidth::W32);
+                    e.emit_cmp_ri(B0, 4096 - size, OpWidth::W32);
+                }
+                slow.push(self.emit_jcc_placeholder(X86Cond::A));
+            }
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rr(B1, ADDR, OpWidth::W64);
+                e.emit_and_ri(B1, -4096, OpWidth::W64);
+                e.emit_mov_rr(B2, ADDR, OpWidth::W64);
+                e.emit_shr_ri(B2, 12, OpWidth::W64);
+                e.emit_and_ri(B2, 1023, OpWidth::W32);
+                e.emit_shl_ri(B2, 4, OpWidth::W32);
+                e.emit_add_rr(B3, B2, OpWidth::W64);
+                e.emit_mov_rm(ACC, B3, 0, OpWidth::W64);
+                e.emit_cmp_rr(ACC, B1, OpWidth::W64);
+            }
+            slow.push(self.emit_jcc_placeholder(X86Cond::Ne));
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(B3, B3, 8, OpWidth::W64);
+                e.emit_add_rr(B3, ADDR, OpWidth::W64);
+                match width {
+                    MemWidth::B1 => e.emit_mov_mr(B3, 0, HI, OpWidth::W8),
+                    MemWidth::B2 => e.emit_mov_mr(B3, 0, HI, OpWidth::W16),
+                    MemWidth::B4 => e.emit_mov_mr(B3, 0, HI, OpWidth::W32),
+                    _ => unreachable!("guarded by mem_width_bytes"),
+                }
+            }
+            done_jmp = Some(self.emit_jmp_placeholder());
+            for patch in slow {
+                self.patch_rel32_to_current(patch)?;
+            }
+        }
+        self.emit_checked_store(guest_pc, size)?;
+        if let Some(done) = done_jmp {
+            self.patch_rel32_to_current(done)?;
+        }
+        Ok(())
     }
 
     pub(super) fn lower_load_pair(

@@ -50,6 +50,11 @@ pub(super) const A64_CTX_OFFSET: i32 = Aarch64GuestRegs::CTX_OFFSET;
 pub(super) const A64_LOAD_FN_OFFSET: i32 = Aarch64GuestRegs::LOAD_FN_OFFSET;
 pub(super) const A64_STORE_FN_OFFSET: i32 = Aarch64GuestRegs::STORE_FN_OFFSET;
 pub(super) const A64_EXIT_FLAGS_OFFSET: i32 = Aarch64GuestRegs::EXIT_FLAGS_OFFSET;
+pub(super) const A64_LOOP_BUDGET_OFFSET: i32 = Aarch64GuestRegs::LOOP_BUDGET_OFFSET;
+pub(super) const A64_RETIRED_COUNT_OFFSET: i32 = Aarch64GuestRegs::RETIRED_COUNT_OFFSET;
+pub(super) const A64_READ_TLB_PTR_OFFSET: i32 = Aarch64GuestRegs::READ_TLB_PTR_OFFSET;
+pub(super) const A64_WRITE_TLB_PTR_OFFSET: i32 = Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET;
+pub(super) const A64_EXIT_REASON_OFFSET: i32 = Aarch64GuestRegs::EXIT_REASON_OFFSET;
 
 /// Lower AArch32 (A32) and Thumb (T16/T32) SMIR functions to x86-64 machine code.
 pub struct Aarch32X86_64Lowerer {
@@ -63,6 +68,9 @@ pub struct Aarch32X86_64Lowerer {
     pub(super) native_exit_edges: HashMap<(BlockId, BlockId), u64>,
     pub(super) mem_helpers: bool,
     pub(super) require_word_aligned_pairs: bool,
+    pub(super) fast_tlb: bool,
+    pub(super) budgeted_native_exit_edges: bool,
+    pub(super) block_insn_counts: HashMap<BlockId, u64>,
     slice_instructions: HashMap<BlockId, slice::Instruction>,
 }
 
@@ -85,8 +93,26 @@ impl Aarch32X86_64Lowerer {
             native_exit_edges: HashMap::new(),
             mem_helpers: false,
             require_word_aligned_pairs: false,
+            fast_tlb: false,
+            budgeted_native_exit_edges: false,
+            block_insn_counts: HashMap::new(),
             slice_instructions: HashMap::new(),
         }
+    }
+
+    /// Enable inline 1024-entry `A64FastTlbEntry` probing ahead of MMU helpers.
+    pub fn set_fast_tlb(&mut self, on: bool) {
+        self.fast_tlb = on;
+    }
+
+    /// Lower edges in `native_exit_edges` as `loop_budget`-guarded native loops.
+    pub fn set_budgeted_native_exit_edges(&mut self, on: bool) {
+        self.budgeted_native_exit_edges = on;
+    }
+
+    /// Supply per-block guest instruction counts to accumulate into `retired_count`.
+    pub fn set_block_insn_counts(&mut self, counts: HashMap<BlockId, u64>) {
+        self.block_insn_counts = counts;
     }
 
     /// Map frontier block IDs to guest PCs emitted as clean native-exit stubs.
@@ -240,11 +266,18 @@ impl Aarch32X86_64Lowerer {
 
     /// Exit cleanly at `guest_pc` with `EXIT_VALID` set (preserving `CPSR.T`).
     pub(super) fn emit_exit_to_guest_addr(&mut self, guest_pc: u64) {
+        self.emit_exit_to_guest_addr_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FRONTIER);
+    }
+
+    /// Exit cleanly at `guest_pc` with `EXIT_VALID` and `exit_reason`.
+    pub(super) fn emit_exit_to_guest_addr_with_reason(&mut self, guest_pc: u64, reason: u64) {
         self.emit_mov_imm64(ACC, (guest_pc as u32) as i64);
         let mut e = X86Emitter::new(&mut self.code);
         e.emit_mov_mr(STATE, A64_PC_OFFSET, ACC, OpWidth::W64);
         e.emit_mov_ri(B2, Aarch64GuestRegs::EXIT_VALID as i64, OpWidth::W64);
         e.emit_mov_mr(STATE, A64_EXIT_FLAGS_OFFSET, B2, OpWidth::W64);
+        e.emit_mov_ri(B2, reason as i64, OpWidth::W64);
+        e.emit_mov_mr(STATE, A64_EXIT_REASON_OFFSET, B2, OpWidth::W64);
         drop(e);
         self.emit_epilogue();
     }
@@ -714,6 +747,15 @@ impl Aarch32X86_64Lowerer {
         }
         if let Some(instruction) = instruction {
             self.finish_slice_instruction(instruction, skip)?;
+        }
+        if let Some(&count) = self.block_insn_counts.get(&block.id)
+            && count > 0
+        {
+            self.emit_mov_imm64(B0, count as i64);
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(ACC, STATE, A64_RETIRED_COUNT_OFFSET, OpWidth::W64);
+            e.emit_add_rr(ACC, B0, OpWidth::W64);
+            e.emit_mov_mr(STATE, A64_RETIRED_COUNT_OFFSET, ACC, OpWidth::W64);
         }
         self.lower_terminator(block)
     }
