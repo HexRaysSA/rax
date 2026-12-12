@@ -458,7 +458,9 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         if let Some(m) = cli.memory {
             config.arena_bytes = m;
         }
-        config.cpu.riscv_jit = cli.riscv_jit;
+        if cli.riscv_jit {
+            config.cpu.riscv_jit = true;
+        }
         if let Some(r) = &cli.kernel_release {
             config.kernel_release = r.clone();
         }

@@ -279,6 +279,18 @@ pub struct RiscVGuestRegs {
     /// 64-byte cache block containing `addr` (Zicboz `cbo.zero`), returning
     /// 1 on success and 0 on fault without partial writes.
     pub cbo_zero_fn: u64,
+    /// Pointer to 1024-entry `[RvFastTlbEntry; 1024]` read fast-TLB (`0` when disarmed).
+    pub read_tlb_ptr: u64,
+    /// Pointer to 1024-entry `[RvFastTlbEntry; 1024]` write fast-TLB (`0` when disarmed).
+    pub write_tlb_ptr: u64,
+    /// Guest instructions retired so far during this multi-block native run.
+    pub retired_count: u64,
+    /// Maximum instructions allowed to retire before exiting with `EXIT_BUDGET`.
+    pub retirement_budget: u64,
+    /// Remaining backward-edge loop iterations before exiting with `EXIT_BUDGET`.
+    pub loop_budget: u64,
+    /// Optional per-instruction direct-interpreter fallback callback.
+    pub insn_fallback_fn: u64,
 }
 
 impl Default for RiscVGuestRegs {
@@ -308,6 +320,12 @@ impl Default for RiscVGuestRegs {
             vector_fn: 0,
             jvt: 0,
             cbo_zero_fn: 0,
+            read_tlb_ptr: 0,
+            write_tlb_ptr: 0,
+            retired_count: 0,
+            retirement_budget: 0,
+            loop_budget: 0,
+            insn_fallback_fn: 0,
         }
     }
 }
@@ -337,6 +355,19 @@ impl RiscVGuestRegs {
     pub const VECTOR_FN_OFFSET: i32 = Self::VCSR_OFFSET + 8;
     pub const JVT_OFFSET: i32 = Self::VECTOR_FN_OFFSET + 8;
     pub const CBO_ZERO_FN_OFFSET: i32 = Self::JVT_OFFSET + 8;
+    pub const READ_TLB_PTR_OFFSET: i32 = Self::CBO_ZERO_FN_OFFSET + 8;
+    pub const WRITE_TLB_PTR_OFFSET: i32 = Self::READ_TLB_PTR_OFFSET + 8;
+    pub const RETIRED_COUNT_OFFSET: i32 = Self::WRITE_TLB_PTR_OFFSET + 8;
+    pub const RETIREMENT_BUDGET_OFFSET: i32 = Self::RETIRED_COUNT_OFFSET + 8;
+    pub const LOOP_BUDGET_OFFSET: i32 = Self::RETIREMENT_BUDGET_OFFSET + 8;
+    pub const INSN_FALLBACK_FN_OFFSET: i32 = Self::LOOP_BUDGET_OFFSET + 8;
+
+    pub const EXIT_RETURN: u64 = 0;
+    pub const EXIT_TRAP: u64 = 1;
+    pub const EXIT_SYSCALL: u64 = 2;
+    pub const EXIT_BREAKPOINT: u64 = 3;
+    pub const EXIT_BUDGET: u64 = 4;
+    pub const EXIT_FALLBACK_BAIL: u64 = 5;
 }
 
 // enter_native(rdi = entry ptr, rsi = *mut GuestRegs):

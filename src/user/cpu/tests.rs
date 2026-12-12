@@ -1050,6 +1050,7 @@ fn rv_fp_budget_and_clone() {
 fn rv_jit_and_interpreter_agree_on_exits() {
     let prog = cat(&[&RV_LI_A7_93, &RV_LD_A0_A1, &RV_ECALL]);
     let mut interp = rv(&prog);
+    interp.set_jit(false);
     let mut jit = rv(&prog);
     jit.set_jit(true);
     for cpu in [&mut interp, &mut jit] {
@@ -1077,6 +1078,74 @@ fn rv_discarding_native_code_empties_the_jit_cache() {
     cpu.core_mut().set_pc(CODE);
     assert_eq!(cpu.run(100), first);
     assert!(cpu.core().jit_stats().cache_entries > 0, "compiled again");
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn rv_user_cfg_jit_fast_tlb_loop_and_mprotect_cow_coherence() {
+    use crate::user::mm::Perms;
+
+    // Hot loop at CODE:
+    //   0: addi a0, a0, 1      (0x0015_0513)
+    //   4: sd   a0, 0(a1)      (0x00a5_b023)
+    //   8: ld   a2, 0(a1)      (0x0005_b603)
+    //  12: add  a3, a3, a2     (0x00c6_86b3)
+    //  16: addi a4, a4, -1     (0xfff7_0713)
+    //  20: bne  a4, zero, -20  (0xfe07_16e3)
+    //  24: ecall               (0x0000_0073)
+    let code = words(&[
+        0x0015_0513,
+        0x00a5_b023,
+        0x0005_b603,
+        0x00c6_86b3,
+        0xfff7_0713,
+        0xfe07_16e3,
+        0x0000_0073,
+    ]);
+    let mut jit = rv(&code); // default JIT enabled
+    let mut interp = rv(&code);
+    interp.set_jit(false);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.core_mut().set_x(10, 0);
+        cpu.core_mut().set_x(11, DATA);
+        cpu.core_mut().set_x(13, 0);
+        cpu.core_mut().set_x(14, 200);
+    }
+
+    let je = jit.run(5000);
+    let ie = interp.run(5000);
+    assert_eq!(je, ie);
+    assert_eq!(je, RvExit::Ecall { pc: CODE + 24 });
+    assert_eq!(jit.core().x(13), interp.core().x(13));
+    assert_eq!(jit.core().x(13), 200 * 201 / 2);
+    assert!(jit.core().jit_stats().native_executions > 0);
+    assert!(jit.core().jit_stats().cache_entries > 0);
+
+    // Track private copies across a fresh slice to verify COW write + read
+    // fast-TLB coherence.
+    jit.space().track_private_copies(DATA, 4096).unwrap();
+    assert_eq!(jit.space().acquired_private_bytes(DATA, 4096), 0);
+    jit.core_mut().set_pc(CODE);
+    jit.core_mut().set_x(14, 10);
+    assert_eq!(jit.run(500), RvExit::Ecall { pc: CODE + 24 });
+    assert_eq!(jit.space().acquired_private_bytes(DATA, 4096), 4096);
+    assert_eq!(jit.core().x(10), 210);
+
+    // mprotect DATA read-only: next slice must flush write fast-TLB and report
+    // a precise write permission fault at `sd a0, 0(a1)` (CODE + 4).
+    jit.space().protect(DATA, 4096, Perms::READ).unwrap();
+    jit.core_mut().set_pc(CODE);
+    jit.core_mut().set_x(14, 5);
+    assert!(matches!(
+        jit.run(500),
+        RvExit::Fault(fault)
+            if fault.pc == CODE + 4
+                && fault.addr == DATA
+                && fault.access == MemoryAccessKind::Write
+    ));
 }
 
 // ------------------------------------------------------------------- x86-64

@@ -59,12 +59,18 @@ const RV_VCSR_OFFSET: u32 = RV_VSTART_OFFSET + 8;
 const RV_VECTOR_FN_OFFSET: u32 = RV_VCSR_OFFSET + 8;
 const RV_JVT_OFFSET: u32 = RV_VECTOR_FN_OFFSET + 8;
 const RV_CBO_ZERO_FN_OFFSET: u32 = RV_JVT_OFFSET + 8;
+const RV_READ_TLB_PTR_OFFSET: u32 = RV_CBO_ZERO_FN_OFFSET + 8;
+const RV_WRITE_TLB_PTR_OFFSET: u32 = RV_READ_TLB_PTR_OFFSET + 8;
+const RV_RETIRED_COUNT_OFFSET: u32 = RV_WRITE_TLB_PTR_OFFSET + 8;
+const RV_RETIREMENT_BUDGET_OFFSET: u32 = RV_RETIRED_COUNT_OFFSET + 8;
+const RV_LOOP_BUDGET_OFFSET: u32 = RV_RETIREMENT_BUDGET_OFFSET + 8;
 const RV_VLENB: i64 = 16;
 
 const EXIT_RETURN: i64 = 0;
 const EXIT_TRAP: i64 = 1;
 const EXIT_SYSCALL: i64 = 2;
 const EXIT_BREAKPOINT: i64 = 3;
+const EXIT_BUDGET: i64 = 4;
 
 #[derive(Clone, Copy)]
 enum BinOp {
@@ -100,6 +106,9 @@ pub struct RiscVAarch64Lowerer {
     frame_size: usize,
     relocations: Vec<Relocation>,
     return_pcs: HashMap<BlockId, u64>,
+    fast_tlb: bool,
+    block_insn_counts: HashMap<BlockId, u64>,
+    backedges: HashMap<(BlockId, BlockId), u64>,
 }
 
 impl RiscVAarch64Lowerer {
@@ -112,12 +121,30 @@ impl RiscVAarch64Lowerer {
             frame_size: 0,
             relocations: Vec::new(),
             return_pcs: HashMap::new(),
+            fast_tlb: false,
+            block_insn_counts: HashMap::new(),
+            backedges: HashMap::new(),
         }
     }
 
     /// Set exact dispatcher resume PCs for blocks whose terminator returns.
     pub fn set_return_pcs(&mut self, pcs: HashMap<BlockId, u64>) {
         self.return_pcs = pcs;
+    }
+
+    /// Enable inline 1024-entry direct-mapped fast-TLB probes for scalar loads/stores.
+    pub fn set_fast_tlb(&mut self, on: bool) {
+        self.fast_tlb = on;
+    }
+
+    /// Set pre-optimization guest instruction counts retired upon completing each block.
+    pub fn set_block_insn_counts(&mut self, counts: HashMap<BlockId, u64>) {
+        self.block_insn_counts = counts;
+    }
+
+    /// Mark `(from, to) -> target_guest_pc` edges as budgeted loop backedges.
+    pub fn set_backedges(&mut self, backedges: HashMap<(BlockId, BlockId), u64>) {
+        self.backedges = backedges;
     }
 
     fn emit(&mut self, word: u32) {
@@ -1028,6 +1055,52 @@ impl RiscVAarch64Lowerer {
         self.patch_cond_branch_to_current(success, 0)
     }
 
+    fn emit_uncond_branch_placeholder(&mut self) -> usize {
+        let offset = self.code.position();
+        self.emit(0x1400_0000);
+        offset
+    }
+
+    fn patch_uncond_branch_to_current(&mut self, offset: usize) -> Result<(), LowerError> {
+        let target = self.code.position();
+        let delta = target as i64 - offset as i64;
+        let imm = delta / 4;
+        if delta % 4 != 0 || !(-(1 << 25)..(1 << 25)).contains(&imm) {
+            return Err(LowerError::RelocationOutOfRange { offset, target });
+        }
+        self.code
+            .patch_i32(offset, (0x1400_0000 | ((imm as u32) & 0x03ff_ffff)) as i32);
+        Ok(())
+    }
+
+    fn emit_fast_tlb_probe(&mut self, size: u32, write: bool) -> Result<Vec<(usize, u32)>, LowerError> {
+        let mut slow = Vec::with_capacity(3);
+        let tlb_off = if write {
+            RV_WRITE_TLB_PTR_OFFSET
+        } else {
+            RV_READ_TLB_PTR_OFFSET
+        };
+        self.emit_ldst_unsigned(TMP0, STATE, true, tlb_off);
+        self.emit_addsub_imm(31, TMP0, 0, true, true, OpWidth::W64)?;
+        slow.push((self.emit_cond_branch_placeholder(0), 0)); // b.eq
+        if size > 1 {
+            self.emit_bitfield(RHS, ADDR, false, 0, 11, OpWidth::W64)?;
+            self.emit_addsub_imm(31, RHS, 4096 - size, true, true, OpWidth::W64)?;
+            slow.push((self.emit_cond_branch_placeholder(8), 8)); // b.hi
+        }
+        self.emit_bitfield(TMP1, ADDR, false, 12, 63, OpWidth::W64)?;
+        self.emit_bitfield(TMP1, TMP1, false, 52, 51, OpWidth::W64)?;
+        self.emit_bitfield(RHS, ADDR, false, 12, 21, OpWidth::W64)?;
+        self.emit_bitfield(RHS, RHS, false, 60, 59, OpWidth::W64)?;
+        self.emit_addsub_reg(TMP0, TMP0, RHS, false, false, OpWidth::W64)?;
+        self.emit_ldst_unsigned(RHS, TMP0, true, 0);
+        self.emit_addsub_reg(31, RHS, TMP1, true, true, OpWidth::W64)?;
+        slow.push((self.emit_cond_branch_placeholder(1), 1)); // b.ne
+        self.emit_ldst_unsigned(RHS, TMP0, true, 8);
+        self.emit_addsub_reg(RHS, RHS, ADDR, false, false, OpWidth::W64)?;
+        Ok(slow)
+    }
+
     fn lower_load(
         &mut self,
         dst: VReg,
@@ -1045,12 +1118,34 @@ impl RiscVAarch64Lowerer {
             }
         };
         self.load_addr_to(addr, ADDR)?;
+        let mut done_jmp = None;
+        if self.fast_tlb {
+            let slow = self.emit_fast_tlb_probe(size, false)?;
+            let word = match (width, sign) {
+                (MemWidth::B1, SignExtend::Zero) => 0x3940_0140,
+                (MemWidth::B1, SignExtend::Sign) => 0x3980_0140,
+                (MemWidth::B2, SignExtend::Zero) => 0x7940_0140,
+                (MemWidth::B2, SignExtend::Sign) => 0x7980_0140,
+                (MemWidth::B4, SignExtend::Zero) => 0xb940_0140,
+                (MemWidth::B4, SignExtend::Sign) => 0xb980_0140,
+                (MemWidth::B8, _) => 0xf940_0140,
+                _ => unreachable!("guarded above"),
+            };
+            self.emit(word);
+            done_jmp = Some(self.emit_uncond_branch_placeholder());
+            for (off, cond) in slow {
+                self.patch_cond_branch_to_current(off, cond)?;
+            }
+        }
         self.emit_ldst_unsigned(0, STATE, true, RV_CTX_OFFSET);
         self.emit_mov_imm(2, i64::from(size), OpWidth::W64)?;
         self.emit_mov_imm(3, i64::from(matches!(sign, SignExtend::Sign)), OpWidth::W64)?;
         self.emit_ldst_unsigned(TARGET, STATE, true, RV_LOAD_FN_OFFSET);
         self.emit_blr(TARGET);
         self.emit_trap_unless_one(1, pc)?;
+        if let Some(done) = done_jmp {
+            self.patch_uncond_branch_to_current(done)?;
+        }
         self.store_reg_to(dst, 0, OpWidth::W64)
     }
 
@@ -1093,11 +1188,31 @@ impl RiscVAarch64Lowerer {
         }
         self.load_addr_to(addr, ADDR)?;
         self.load_vreg_to(src, 2, op_width)?;
+        let mut done_jmp = None;
+        if self.fast_tlb {
+            let slow = self.emit_fast_tlb_probe(width.bytes(), true)?;
+            let word = match width {
+                MemWidth::B1 => 0x3900_0142,
+                MemWidth::B2 => 0x7900_0142,
+                MemWidth::B4 => 0xb900_0142,
+                MemWidth::B8 => 0xf900_0142,
+                _ => unreachable!("guarded above"),
+            };
+            self.emit(word);
+            done_jmp = Some(self.emit_uncond_branch_placeholder());
+            for (off, cond) in slow {
+                self.patch_cond_branch_to_current(off, cond)?;
+            }
+        }
         self.emit_ldst_unsigned(0, STATE, true, RV_CTX_OFFSET);
         self.emit_mov_imm(3, i64::from(width.bytes()), OpWidth::W64)?;
         self.emit_ldst_unsigned(TARGET, STATE, true, RV_STORE_FN_OFFSET);
         self.emit_blr(TARGET);
-        self.emit_trap_unless_one(0, pc)
+        self.emit_trap_unless_one(0, pc)?;
+        if let Some(done) = done_jmp {
+            self.patch_uncond_branch_to_current(done)?;
+        }
+        Ok(())
     }
 
     fn scalar_atomic_width(width: MemWidth) -> Result<(OpWidth, u32), LowerError> {
@@ -1870,16 +1985,42 @@ impl RiscVAarch64Lowerer {
         })
     }
 
+    fn emit_branch_or_backedge(&mut self, from: BlockId, target: BlockId) -> Result<(), LowerError> {
+        if let Some(&target_pc) = self.backedges.get(&(from, target)) {
+            self.emit_ldst_unsigned(TMP0, STATE, true, RV_LOOP_BUDGET_OFFSET);
+            self.emit_addsub_imm(TMP0, TMP0, 1, true, true, OpWidth::W64)?;
+            self.emit_ldst_unsigned(TMP0, STATE, false, RV_LOOP_BUDGET_OFFSET);
+            let exhausted_loop = self.emit_cond_branch_placeholder(9);
+            self.emit_ldst_unsigned(TMP0, STATE, true, RV_RETIRED_COUNT_OFFSET);
+            self.emit_ldst_unsigned(TMP1, STATE, true, RV_RETIREMENT_BUDGET_OFFSET);
+            self.emit_addsub_reg(31, TMP0, TMP1, true, true, OpWidth::W64)?;
+            let exhausted_ret = self.emit_cond_branch_placeholder(2);
+            let offset = self.code.position();
+            self.emit(0x1400_0000);
+            self.branch_fixups.push(BranchFixup {
+                offset,
+                target,
+                nonzero_reg: None,
+            });
+            self.patch_cond_branch_to_current(exhausted_loop, 9)?;
+            self.patch_cond_branch_to_current(exhausted_ret, 2)?;
+            self.emit_arch_exit(target_pc, EXIT_BUDGET)
+        } else {
+            let offset = self.code.position();
+            self.emit(0x1400_0000);
+            self.branch_fixups.push(BranchFixup {
+                offset,
+                target,
+                nonzero_reg: None,
+            });
+            Ok(())
+        }
+    }
+
     fn lower_terminator(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
         match &block.terminator {
             Terminator::Branch { target } => {
-                let offset = self.code.position();
-                self.emit(0x1400_0000);
-                self.branch_fixups.push(BranchFixup {
-                    offset,
-                    target: *target,
-                    nonzero_reg: None,
-                });
+                self.emit_branch_or_backedge(block.id, *target)?;
             }
             Terminator::CondBranch {
                 cond,
@@ -1887,20 +2028,30 @@ impl RiscVAarch64Lowerer {
                 false_target,
             } => {
                 self.load_vreg_to(*cond, ACC, OpWidth::W64)?;
-                let cbnz = self.code.position();
-                self.emit(0xb500_0000 | u32::from(ACC));
-                self.branch_fixups.push(BranchFixup {
-                    offset: cbnz,
-                    target: *true_target,
-                    nonzero_reg: Some(ACC),
-                });
-                let branch = self.code.position();
-                self.emit(0x1400_0000);
-                self.branch_fixups.push(BranchFixup {
-                    offset: branch,
-                    target: *false_target,
-                    nonzero_reg: None,
-                });
+                if !self.backedges.contains_key(&(block.id, *true_target))
+                    && !self.backedges.contains_key(&(block.id, *false_target))
+                {
+                    let cbnz = self.code.position();
+                    self.emit(0xb500_0000 | u32::from(ACC));
+                    self.branch_fixups.push(BranchFixup {
+                        offset: cbnz,
+                        target: *true_target,
+                        nonzero_reg: Some(ACC),
+                    });
+                    let branch = self.code.position();
+                    self.emit(0x1400_0000);
+                    self.branch_fixups.push(BranchFixup {
+                        offset: branch,
+                        target: *false_target,
+                        nonzero_reg: None,
+                    });
+                } else {
+                    self.emit_addsub_imm(31, ACC, 0, true, true, OpWidth::W64)?;
+                    let take_false = self.emit_cond_branch_placeholder(0); // b.eq
+                    self.emit_branch_or_backedge(block.id, *true_target)?;
+                    self.patch_cond_branch_to_current(take_false, 0)?;
+                    self.emit_branch_or_backedge(block.id, *false_target)?;
+                }
             }
             Terminator::Switch {
                 index,
@@ -1986,6 +2137,14 @@ impl RiscVAarch64Lowerer {
         self.block_offsets.insert(block.id, self.code.position());
         for op in &block.ops {
             self.lower_op(op)?;
+        }
+        if let Some(&count) = self.block_insn_counts.get(&block.id)
+            && count > 0
+        {
+            self.emit_mov_imm(TMP0, count as i64, OpWidth::W64)?;
+            self.emit_ldst_unsigned(ACC, STATE, true, RV_RETIRED_COUNT_OFFSET);
+            self.emit_addsub_reg(ACC, ACC, TMP0, false, false, OpWidth::W64)?;
+            self.emit_ldst_unsigned(ACC, STATE, false, RV_RETIRED_COUNT_OFFSET);
         }
         self.lower_terminator(block)
     }

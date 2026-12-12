@@ -190,6 +190,10 @@ impl<M: CpuAddressSpace> Memory for MemoryWithSpace<M> {
         self.load(addr, &mut b, MemoryAccessKind::Fetch)?;
         Ok(u16::from_le_bytes(b))
     }
+
+    fn jit_ram_page_host_ptr(&self, page_addr: u64, write: bool) -> Option<*mut u8> {
+        self.space.jit_ram_page_host_ptr(page_addr, write)
+    }
 }
 
 /// Why an RV64 user-mode run ended.
@@ -240,6 +244,11 @@ pub struct CpuWithSpace<M: CpuAddressSpace = AddressSpace> {
     last_fault: Arc<Mutex<Option<GuestMemoryFault>>>,
     jit: bool,
     entry: super::execution::Entry,
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    code_epoch: u64,
 }
 
 impl RvUserCpu {
@@ -271,8 +280,13 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             cpu,
             space: space.clone(),
             last_fault,
-            jit: false,
+            jit: true,
             entry: super::execution::Entry::new(),
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            code_epoch: space.code_epoch(),
         }
     }
 
@@ -346,8 +360,30 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             Ok(true) => {
                 self.cpu.clear_reservation();
                 self.discard_native_code();
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                {
+                    self.code_epoch = self.space.code_epoch();
+                }
             }
-            Ok(false) => (),
+            Ok(false) => {
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                if self.jit {
+                    if !matches!(
+                        super::take_code_changes(&self.space, &mut self.code_epoch),
+                        crate::user::mm::CodeChanges::None
+                    ) {
+                        self.discard_native_code();
+                    } else {
+                        self.cpu.invalidate_jit_fast_tlb();
+                    }
+                }
+            }
             Err(error) => return RvExit::Internal(error),
         }
         // `ticks = ns * 10 MHz / 1e9 = ns / 100`.
@@ -437,9 +473,11 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     fn step_budget(&mut self, budget: u64) -> RiscVExit {
-        if self.jit {
-            self.cpu
-                .run_jit(budget, crate::smir::optimize::OptLevel::O1)
+        if self.jit
+            && RiscVCpu::jit_cfg_globally_enabled()
+            && !crate::observability::memtrace::is_active()
+        {
+            self.cpu.run_user_jit(budget)
         } else {
             self.cpu.run(budget)
         }

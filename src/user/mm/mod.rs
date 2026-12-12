@@ -882,6 +882,9 @@ impl AddressSpace {
             return None;
         }
         if write {
+            if crate::vm::memory::reservations::write_watches_active() {
+                return None;
+            }
             let need = u64::from(Perms::WRITE.bits());
             let slow_flags = PTE_COW | u64::from(Perms::EXEC.bits()) | PTE_TRACK_PRIVATE;
             if pte & need == 0 || pte & slow_flags != 0 {

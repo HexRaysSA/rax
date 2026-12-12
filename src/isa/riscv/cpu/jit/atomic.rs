@@ -56,6 +56,7 @@ pub(super) unsafe fn jit_atomic_rmw_impl(
         _ => unreachable!(),
     };
     fence_before(order);
+    context.log_verify_write(addr, size as usize);
     // SAFETY: this synchronous helper retains the stack-owned memory borrow.
     let old = match unsafe { context.memory() }.atomic(addr, size as u8, operation) {
         Ok(old) => old,
@@ -64,6 +65,7 @@ pub(super) unsafe fn jit_atomic_rmw_impl(
             return RiscVAtomicResult::default();
         }
     };
+    context.note_write(addr, size as usize);
     fence_after(order);
     RiscVAtomicResult {
         value: old as u64,
@@ -97,6 +99,7 @@ pub(super) unsafe fn jit_compare_and_swap_impl(
         replacement: u128::from(new_value & mask),
     };
     fence_before(order);
+    context.log_verify_write(addr, size as usize);
     // SAFETY: the native region exclusively borrows its context's memory.
     let old = match unsafe { context.memory() }.atomic(addr, size as u8, operation) {
         Ok(old) => old as u64,
@@ -105,6 +108,7 @@ pub(super) unsafe fn jit_compare_and_swap_impl(
             return RiscVAtomicCasResult::default();
         }
     };
+    context.note_write(addr, size as usize);
     fence_after(order);
     RiscVAtomicCasResult {
         old,
@@ -147,6 +151,7 @@ pub(super) unsafe fn jit_compare_and_swap_pair_impl(
     let expected = u128::from(expected_lo) | (u128::from(expected_hi) << 64);
     let replacement = u128::from(new_lo) | (u128::from(new_hi) << 64);
     fence_before(order);
+    context.log_verify_write(addr, 16);
     // SAFETY: the native region retains the context until this helper returns.
     let old = match unsafe { context.memory() }.atomic(
         addr,
@@ -162,6 +167,7 @@ pub(super) unsafe fn jit_compare_and_swap_pair_impl(
             return RiscVAtomicCasResult::default();
         }
     };
+    context.note_write(addr, 16);
     let swapped = old == expected;
     fence_after(if swapped { order } else { failure_order });
     // SAFETY: the lowered ABI supplies a live high-word result slot; null was
@@ -195,6 +201,7 @@ pub(super) unsafe fn jit_load_exclusive_impl(ctx: u64, addr: u64, size: u64) -> 
         return RiscVAtomicResult::default();
     }
     unsafe { *context.reservation() = Some(addr) };
+    context.invalidate_write_tlb_page(addr);
     RiscVAtomicResult {
         value: u64::from_le_bytes(bytes),
         access_success: 1,
@@ -216,6 +223,9 @@ pub(super) unsafe fn jit_store_exclusive_impl(
         return RiscVAtomicResult::default();
     }
     let eligible = unsafe { context.reservation().take() == Some(addr) };
+    if eligible {
+        context.log_verify_write(addr, size as usize);
+    }
     // SAFETY: the stack-owned JIT context retains the CPU's exclusive memory
     // borrow until this synchronous native region returns.
     let access = unsafe { context.memory() }.store_conditional(
@@ -230,6 +240,9 @@ pub(super) unsafe fn jit_store_exclusive_impl(
             return RiscVAtomicResult::default();
         }
     };
+    if succeeds {
+        context.note_write(addr, size as usize);
+    }
     RiscVAtomicResult {
         value: u64::from(succeeds),
         access_success: 1,
@@ -287,6 +300,10 @@ mod tests {
                         address_mask: u64::MAX,
                         cfg: crate::isa::riscv::RiscVConfig::rv64gc(),
                         fault: None,
+                        fast_tlb: std::ptr::null_mut(),
+                        code_pages: std::ptr::null(),
+                        smc_dirty: std::ptr::null_mut(),
+                        verify_undo: std::ptr::null_mut(),
                     };
                     // SAFETY: the context and its two exclusive stack borrows
                     // stay live throughout this synchronous helper call.

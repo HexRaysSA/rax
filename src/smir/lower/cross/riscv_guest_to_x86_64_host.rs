@@ -61,6 +61,11 @@ const RV_VCSR_OFFSET: i32 = RV_VSTART_OFFSET + 8;
 const RV_VECTOR_FN_OFFSET: i32 = RV_VCSR_OFFSET + 8;
 const RV_JVT_OFFSET: i32 = RV_VECTOR_FN_OFFSET + 8;
 const RV_CBO_ZERO_FN_OFFSET: i32 = RV_JVT_OFFSET + 8;
+const RV_READ_TLB_PTR_OFFSET: i32 = RV_CBO_ZERO_FN_OFFSET + 8;
+const RV_WRITE_TLB_PTR_OFFSET: i32 = RV_READ_TLB_PTR_OFFSET + 8;
+const RV_RETIRED_COUNT_OFFSET: i32 = RV_WRITE_TLB_PTR_OFFSET + 8;
+const RV_RETIREMENT_BUDGET_OFFSET: i32 = RV_RETIRED_COUNT_OFFSET + 8;
+const RV_LOOP_BUDGET_OFFSET: i32 = RV_RETIREMENT_BUDGET_OFFSET + 8;
 /// `vlenb` is a read-only architectural constant for the 128-bit RVV state
 /// represented by [`RiscVGuestRegs`](crate::smir::lower::runtime::RiscVGuestRegs).
 const RV_VLENB: i64 = 16;
@@ -69,6 +74,7 @@ const EXIT_RETURN: i64 = 0;
 const EXIT_TRAP: i64 = 1;
 const EXIT_SYSCALL: i64 = 2;
 const EXIT_BREAKPOINT: i64 = 3;
+const EXIT_BUDGET: i64 = 4;
 
 #[derive(Clone, Copy)]
 enum BinOp {
@@ -91,6 +97,9 @@ pub struct RiscVX86_64Lowerer {
     /// required for compressed-instruction blocks because operation metadata
     /// records the instruction start but not its byte length.
     return_pcs: HashMap<BlockId, u64>,
+    fast_tlb: bool,
+    block_insn_counts: HashMap<BlockId, u64>,
+    backedges: HashMap<(BlockId, BlockId), u64>,
 }
 
 impl RiscVX86_64Lowerer {
@@ -103,12 +112,30 @@ impl RiscVX86_64Lowerer {
             frame_size: 0,
             relocations: Vec::new(),
             return_pcs: HashMap::new(),
+            fast_tlb: false,
+            block_insn_counts: HashMap::new(),
+            backedges: HashMap::new(),
         }
     }
 
     /// Set exact dispatcher resume PCs for blocks whose terminator returns.
     pub fn set_return_pcs(&mut self, pcs: HashMap<BlockId, u64>) {
         self.return_pcs = pcs;
+    }
+
+    /// Enable inline 1024-entry direct-mapped fast-TLB probes for scalar loads/stores.
+    pub fn set_fast_tlb(&mut self, on: bool) {
+        self.fast_tlb = on;
+    }
+
+    /// Set pre-optimization guest instruction counts retired upon completing each block.
+    pub fn set_block_insn_counts(&mut self, counts: HashMap<BlockId, u64>) {
+        self.block_insn_counts = counts;
+    }
+
+    /// Mark `(from, to) -> target_guest_pc` edges as budgeted loop backedges.
+    pub fn set_backedges(&mut self, backedges: HashMap<(BlockId, BlockId), u64>) {
+        self.backedges = backedges;
     }
 
     fn collect_virtuals(&mut self, func: &SmirFunction) {
@@ -826,6 +853,76 @@ impl RiscVX86_64Lowerer {
     ) -> Result<(), LowerError> {
         let (_, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, ADDR)?;
+        let mut done_jmp = None;
+        if self.fast_tlb {
+            let mut slow = Vec::with_capacity(3);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(TMP0, STATE, RV_READ_TLB_PTR_OFFSET, OpWidth::W64);
+                e.emit_test_rr(TMP0, TMP0, OpWidth::W64);
+            }
+            slow.push(self.emit_jcc_placeholder(X86Cond::E));
+            if size > 1 {
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mov_rr(RHS, ADDR, OpWidth::W32);
+                    e.emit_and_ri(RHS, 0xfff, OpWidth::W32);
+                    e.emit_cmp_ri(RHS, 4096 - size, OpWidth::W32);
+                }
+                slow.push(self.emit_jcc_placeholder(X86Cond::A));
+            }
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rr(TMP1, ADDR, OpWidth::W64);
+                e.emit_and_ri(TMP1, -4096, OpWidth::W64);
+                e.emit_mov_rr(TMP2, ADDR, OpWidth::W64);
+                e.emit_shr_ri(TMP2, 12, OpWidth::W64);
+                e.emit_and_ri(TMP2, 1023, OpWidth::W32);
+                e.emit_shl_ri(TMP2, 4, OpWidth::W32);
+                e.emit_add_rr(TMP0, TMP2, OpWidth::W64);
+                e.emit_mov_rm(ACC, TMP0, 0, OpWidth::W64);
+                e.emit_cmp_rr(ACC, TMP1, OpWidth::W64);
+            }
+            slow.push(self.emit_jcc_placeholder(X86Cond::Ne));
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(TMP0, TMP0, 8, OpWidth::W64);
+                e.emit_add_rr(TMP0, ADDR, OpWidth::W64);
+                match (width, sign) {
+                    (MemWidth::B1, SignExtend::Zero) => {
+                        e.emit_mov_rm(ACC, TMP0, 0, OpWidth::W8);
+                        e.emit_movzx(ACC, ACC, OpWidth::W8, OpWidth::W64);
+                    }
+                    (MemWidth::B1, SignExtend::Sign) => {
+                        e.emit_mov_rm(ACC, TMP0, 0, OpWidth::W8);
+                        e.emit_movsx(ACC, ACC, OpWidth::W8, OpWidth::W64);
+                    }
+                    (MemWidth::B2, SignExtend::Zero) => {
+                        e.emit_mov_rm(ACC, TMP0, 0, OpWidth::W16);
+                        e.emit_movzx(ACC, ACC, OpWidth::W16, OpWidth::W64);
+                    }
+                    (MemWidth::B2, SignExtend::Sign) => {
+                        e.emit_mov_rm(ACC, TMP0, 0, OpWidth::W16);
+                        e.emit_movsx(ACC, ACC, OpWidth::W16, OpWidth::W64);
+                    }
+                    (MemWidth::B4, SignExtend::Zero) => {
+                        e.emit_mov_rm(ACC, TMP0, 0, OpWidth::W32);
+                    }
+                    (MemWidth::B4, SignExtend::Sign) => {
+                        e.emit_mov_rm(ACC, TMP0, 0, OpWidth::W32);
+                        e.emit_movsx(ACC, ACC, OpWidth::W32, OpWidth::W64);
+                    }
+                    (MemWidth::B8, _) => {
+                        e.emit_mov_rm(ACC, TMP0, 0, OpWidth::W64);
+                    }
+                    _ => unreachable!("guarded by scalar_mem_width"),
+                }
+            }
+            done_jmp = Some(self.emit_jmp_placeholder());
+            for patch in slow {
+                self.patch_rel32_to_current(patch)?;
+            }
+        }
         {
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_mov_rm(TARGET, STATE, RV_LOAD_FN_OFFSET, OpWidth::W64);
@@ -840,6 +937,9 @@ impl RiscVX86_64Lowerer {
         // The two-u64 SysV result is RAX=value, RDX=success. A fault exits
         // before the load destination is committed.
         self.emit_trap_unless_one(HI, guest_pc)?;
+        if let Some(done) = done_jmp {
+            self.patch_rel32_to_current(done)?;
+        }
         self.store_reg_to(dst, ACC, OpWidth::W64)
     }
 
@@ -875,13 +975,59 @@ impl RiscVX86_64Lowerer {
         let (op_width, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, ADDR)?;
         self.load_vreg_to(src, HI, op_width)?;
+        let mut done_jmp = None;
+        if self.fast_tlb {
+            let mut slow = Vec::with_capacity(3);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(TMP0, STATE, RV_WRITE_TLB_PTR_OFFSET, OpWidth::W64);
+                e.emit_test_rr(TMP0, TMP0, OpWidth::W64);
+            }
+            slow.push(self.emit_jcc_placeholder(X86Cond::E));
+            if size > 1 {
+                {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mov_rr(RHS, ADDR, OpWidth::W32);
+                    e.emit_and_ri(RHS, 0xfff, OpWidth::W32);
+                    e.emit_cmp_ri(RHS, 4096 - size, OpWidth::W32);
+                }
+                slow.push(self.emit_jcc_placeholder(X86Cond::A));
+            }
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rr(TMP1, ADDR, OpWidth::W64);
+                e.emit_and_ri(TMP1, -4096, OpWidth::W64);
+                e.emit_mov_rr(TMP2, ADDR, OpWidth::W64);
+                e.emit_shr_ri(TMP2, 12, OpWidth::W64);
+                e.emit_and_ri(TMP2, 1023, OpWidth::W32);
+                e.emit_shl_ri(TMP2, 4, OpWidth::W32);
+                e.emit_add_rr(TMP0, TMP2, OpWidth::W64);
+                e.emit_mov_rm(ACC, TMP0, 0, OpWidth::W64);
+                e.emit_cmp_rr(ACC, TMP1, OpWidth::W64);
+            }
+            slow.push(self.emit_jcc_placeholder(X86Cond::Ne));
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(TMP0, TMP0, 8, OpWidth::W64);
+                e.emit_add_rr(TMP0, ADDR, OpWidth::W64);
+                e.emit_mov_mr(TMP0, 0, HI, op_width);
+            }
+            done_jmp = Some(self.emit_jmp_placeholder());
+            for patch in slow {
+                self.patch_rel32_to_current(patch)?;
+            }
+        }
         {
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_mov_rm(TARGET, STATE, RV_STORE_FN_OFFSET, OpWidth::W64);
             e.emit_mov_ri(RHS, size, OpWidth::W64);
         }
         self.emit_mem_helper_call(TARGET);
-        self.emit_trap_unless_one(ACC, guest_pc)
+        self.emit_trap_unless_one(ACC, guest_pc)?;
+        if let Some(done) = done_jmp {
+            self.patch_rel32_to_current(done)?;
+        }
+        Ok(())
     }
 
     fn atomic_op_code(op: AtomicOp) -> i64 {
@@ -1743,14 +1889,47 @@ impl RiscVX86_64Lowerer {
         })
     }
 
+    fn emit_branch_or_backedge(&mut self, from: BlockId, target: BlockId) -> Result<(), LowerError> {
+        if let Some(&target_pc) = self.backedges.get(&(from, target)) {
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(TMP0, STATE, RV_LOOP_BUDGET_OFFSET, OpWidth::W64);
+                e.emit_sub_ri(TMP0, 1, OpWidth::W64);
+                e.emit_mov_mr(STATE, RV_LOOP_BUDGET_OFFSET, TMP0, OpWidth::W64);
+            }
+            let exhausted_loop = self.emit_jcc_placeholder(X86Cond::Be);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(TMP0, STATE, RV_RETIRED_COUNT_OFFSET, OpWidth::W64);
+                e.emit_mov_rm(TMP1, STATE, RV_RETIREMENT_BUDGET_OFFSET, OpWidth::W64);
+                e.emit_cmp_rr(TMP0, TMP1, OpWidth::W64);
+            }
+            let exhausted_ret = self.emit_jcc_placeholder(X86Cond::Ae);
+            let offset = self.code.position();
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_jmp_rel32(0);
+            }
+            self.pending_jumps
+                .push((offset + 1, target, RelocKind::PcRel32));
+            self.patch_rel32_to_current(exhausted_loop)?;
+            self.patch_rel32_to_current(exhausted_ret)?;
+            self.emit_arch_exit(target_pc, EXIT_BUDGET);
+            Ok(())
+        } else {
+            let offset = self.code.position();
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_jmp_rel32(0);
+            self.pending_jumps
+                .push((offset + 1, target, RelocKind::PcRel32));
+            Ok(())
+        }
+    }
+
     fn lower_terminator(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
         match &block.terminator {
             Terminator::Branch { target } => {
-                let offset = self.code.position();
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_jmp_rel32(0);
-                self.pending_jumps
-                    .push((offset + 1, *target, RelocKind::PcRel32));
+                self.emit_branch_or_backedge(block.id, *target)?;
             }
             Terminator::CondBranch {
                 cond,
@@ -1758,21 +1937,34 @@ impl RiscVX86_64Lowerer {
                 false_target,
             } => {
                 self.load_vreg_to(*cond, ACC, OpWidth::W64)?;
-                let jcc = self.code.position();
+                if !self.backedges.contains_key(&(block.id, *true_target))
+                    && !self.backedges.contains_key(&(block.id, *false_target))
                 {
-                    let mut e = X86Emitter::new(&mut self.code);
-                    e.emit_test_rr(ACC, ACC, OpWidth::W64);
-                    e.emit_jcc_rel32(X86Cond::Ne, 0);
+                    let jcc = self.code.position();
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_test_rr(ACC, ACC, OpWidth::W64);
+                        e.emit_jcc_rel32(X86Cond::Ne, 0);
+                    }
+                    self.pending_jumps
+                        .push((jcc + 5, *true_target, RelocKind::PcRel32));
+                    let jmp = self.code.position();
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_jmp_rel32(0);
+                    }
+                    self.pending_jumps
+                        .push((jmp + 1, *false_target, RelocKind::PcRel32));
+                } else {
+                    {
+                        let mut e = X86Emitter::new(&mut self.code);
+                        e.emit_test_rr(ACC, ACC, OpWidth::W64);
+                    }
+                    let take_false = self.emit_jcc_placeholder(X86Cond::E);
+                    self.emit_branch_or_backedge(block.id, *true_target)?;
+                    self.patch_rel32_to_current(take_false)?;
+                    self.emit_branch_or_backedge(block.id, *false_target)?;
                 }
-                self.pending_jumps
-                    .push((jcc + 5, *true_target, RelocKind::PcRel32));
-                let jmp = self.code.position();
-                {
-                    let mut e = X86Emitter::new(&mut self.code);
-                    e.emit_jmp_rel32(0);
-                }
-                self.pending_jumps
-                    .push((jmp + 1, *false_target, RelocKind::PcRel32));
             }
             Terminator::Switch {
                 index,
@@ -1855,6 +2047,15 @@ impl RiscVX86_64Lowerer {
         self.block_offsets.insert(block.id, self.code.position());
         for op in &block.ops {
             self.lower_op(op)?;
+        }
+        if let Some(&count) = self.block_insn_counts.get(&block.id)
+            && count > 0
+        {
+            self.emit_mov_imm(TMP0, count as i64, OpWidth::W64);
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(ACC, STATE, RV_RETIRED_COUNT_OFFSET, OpWidth::W64);
+            e.emit_add_rr(ACC, TMP0, OpWidth::W64);
+            e.emit_mov_mr(STATE, RV_RETIRED_COUNT_OFFSET, ACC, OpWidth::W64);
         }
         self.lower_terminator(block)
     }

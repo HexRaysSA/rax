@@ -144,6 +144,15 @@ pub trait Memory: Debug + Send {
         self.read_u16(addr)
     }
 
+    /// Return a contiguous 4 KiB host RAM pointer for the page-aligned address
+    /// `page_addr` when direct inline JIT fast-TLB reads (`write == false`) or
+    /// writes (`write == true`) are sound, or `None` when helper calls must be
+    /// used.
+    #[inline]
+    fn jit_ram_page_host_ptr(&self, _page_addr: u64, _write: bool) -> Option<*mut u8> {
+        None
+    }
+
     /// Read an unsigned byte.
     #[inline]
     fn read_u8(&self, addr: u64) -> MemResult<u8> {
@@ -282,6 +291,18 @@ impl Memory for FlatMemory {
         let off = self.offset(addr, data.len())?;
         self.data[off..off + data.len()].copy_from_slice(data);
         Ok(())
+    }
+
+    #[inline]
+    fn jit_ram_page_host_ptr(&self, page_addr: u64, _write: bool) -> Option<*mut u8> {
+        if page_addr & 0xfff != 0 {
+            return None;
+        }
+        let off = self.offset(page_addr, 4096).ok()?;
+        // SAFETY: `self.offset(page_addr, 4096)` verified `[off .. off + 4096]`
+        // lies within `self.data`, which lives as long as this `FlatMemory`
+        // while the owning hart executes synchronously.
+        Some(unsafe { self.data.as_ptr().add(off) as *mut u8 })
     }
 }
 

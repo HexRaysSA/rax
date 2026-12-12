@@ -2709,7 +2709,37 @@ fn runtime_layout_matches_codegen_offsets() {
     assert_eq!(RiscVGuestRegs::VECTOR_FN_OFFSET, 146 * 8);
     assert_eq!(RiscVGuestRegs::JVT_OFFSET, 147 * 8);
     assert_eq!(RiscVGuestRegs::CBO_ZERO_FN_OFFSET, 148 * 8);
-    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 149 * 8);
+    assert_eq!(RiscVGuestRegs::READ_TLB_PTR_OFFSET, 149 * 8);
+    assert_eq!(RiscVGuestRegs::WRITE_TLB_PTR_OFFSET, 150 * 8);
+    assert_eq!(RiscVGuestRegs::RETIRED_COUNT_OFFSET, 151 * 8);
+    assert_eq!(RiscVGuestRegs::RETIREMENT_BUDGET_OFFSET, 152 * 8);
+    assert_eq!(RiscVGuestRegs::LOOP_BUDGET_OFFSET, 153 * 8);
+    assert_eq!(RiscVGuestRegs::INSN_FALLBACK_FN_OFFSET, 154 * 8);
+    assert_eq!(
+        std::mem::offset_of!(RiscVGuestRegs, read_tlb_ptr) as i32,
+        RiscVGuestRegs::READ_TLB_PTR_OFFSET
+    );
+    assert_eq!(
+        std::mem::offset_of!(RiscVGuestRegs, write_tlb_ptr) as i32,
+        RiscVGuestRegs::WRITE_TLB_PTR_OFFSET
+    );
+    assert_eq!(
+        std::mem::offset_of!(RiscVGuestRegs, retired_count) as i32,
+        RiscVGuestRegs::RETIRED_COUNT_OFFSET
+    );
+    assert_eq!(
+        std::mem::offset_of!(RiscVGuestRegs, retirement_budget) as i32,
+        RiscVGuestRegs::RETIREMENT_BUDGET_OFFSET
+    );
+    assert_eq!(
+        std::mem::offset_of!(RiscVGuestRegs, loop_budget) as i32,
+        RiscVGuestRegs::LOOP_BUDGET_OFFSET
+    );
+    assert_eq!(
+        std::mem::offset_of!(RiscVGuestRegs, insn_fallback_fn) as i32,
+        RiscVGuestRegs::INSN_FALLBACK_FN_OFFSET
+    );
+    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 155 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicCasResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVLoadResult>(), 2 * 8);

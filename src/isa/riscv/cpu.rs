@@ -778,8 +778,14 @@ impl RiscVCpu {
             Op::Sraw => self.set_x(rd, word(((a as u32 as i32) >> (b & 0x1f)) as u32)),
 
             // ---- FENCE / system ----
+            Op::FenceI => {
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                self.jit.invalidate_code_caches();
+            }
             Op::Fence
-            | Op::FenceI
             | Op::Pause
             | Op::NtlP1
             | Op::NtlPall

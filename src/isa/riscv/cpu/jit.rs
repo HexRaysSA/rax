@@ -9,12 +9,13 @@
 //! a region to retire without replaying a faulting access.
 
 mod atomic;
+mod cfg;
 use atomic::{
     jit_atomic_rmw_impl, jit_clear_exclusive_impl, jit_compare_and_swap_impl,
     jit_compare_and_swap_pair_impl, jit_load_exclusive_impl, jit_store_exclusive_impl,
 };
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::sv39::Access;
@@ -122,6 +123,7 @@ pub(super) struct RiscVJitCache {
     cache_misses: u64,
     native_executions: u64,
     interpreter_fallbacks: u64,
+    pub(super) cfg: cfg::RvCfgJitState,
 }
 
 impl RiscVJitCache {
@@ -129,9 +131,14 @@ impl RiscVJitCache {
         *self = Self::default();
     }
 
+    pub(super) fn invalidate_code_caches(&mut self) {
+        self.entries.clear();
+        self.cfg.clear_cache();
+    }
+
     fn stats(&self) -> RiscVJitStats {
         RiscVJitStats {
-            cache_entries: self.entries.len(),
+            cache_entries: self.entries.len() + self.cfg.multi_cache.len(),
             cache_hits: self.cache_hits,
             cache_misses: self.cache_misses,
             native_executions: self.native_executions,
@@ -290,6 +297,10 @@ impl RiscVCpu {
             address_mask: self.xmask(),
             cfg: self.cfg,
             fault: None,
+            fast_tlb: std::ptr::null_mut(),
+            code_pages: std::ptr::null(),
+            smc_dirty: std::ptr::null_mut(),
+            verify_undo: std::ptr::null_mut(),
         };
         let mut state = self.export_jit_state();
         state.ctx = (&mut context as *mut JitContext) as usize as u64;
@@ -843,6 +854,10 @@ struct JitContext {
     address_mask: u64,
     cfg: RiscVConfig,
     fault: Option<Trap>,
+    fast_tlb: *mut cfg::RvFastTlb,
+    code_pages: *const HashSet<u64>,
+    smc_dirty: *mut bool,
+    verify_undo: *mut Option<Vec<(u64, u8, [u8; 64])>>,
 }
 
 impl JitContext {
@@ -871,6 +886,67 @@ impl JitContext {
     unsafe fn reservation(&mut self) -> &mut Option<u64> {
         unsafe { &mut *self.reservation }
     }
+
+    fn invalidate_write_tlb_page(&mut self, addr: u64) {
+        if !self.fast_tlb.is_null() {
+            unsafe { (*self.fast_tlb).invalidate_write_page(addr) };
+        }
+    }
+
+    fn log_verify_write(&mut self, addr: u64, size: usize) {
+        if self.verify_undo.is_null() || size == 0 || size > 64 {
+            return;
+        }
+        let Some(log) = (unsafe { (*self.verify_undo).as_mut() }) else {
+            return;
+        };
+        let mut old = [0u8; 64];
+        if unsafe { &*self.memory }.read(addr, &mut old[..size]).is_ok() {
+            log.push((addr, size as u8, old));
+        }
+    }
+
+    fn note_write(&mut self, addr: u64, size: usize) {
+        if size == 0 {
+            return;
+        }
+        let first_page = addr & !0xfff;
+        let last_page = addr.wrapping_add((size - 1) as u64) & !0xfff;
+        if !self.code_pages.is_null() && !self.smc_dirty.is_null() {
+            let pages = unsafe { &*self.code_pages };
+            if !pages.is_empty()
+                && (pages.contains(&first_page) || (last_page != first_page && pages.contains(&last_page)))
+            {
+                unsafe { *self.smc_dirty = true };
+                self.invalidate_write_tlb_page(first_page);
+                if last_page != first_page {
+                    self.invalidate_write_tlb_page(last_page);
+                }
+            }
+        }
+    }
+
+    fn populate_fast_tlb(&mut self, addr: u64, write: bool) {
+        if self.fast_tlb.is_null() {
+            return;
+        }
+        if !self.verify_undo.is_null() && unsafe { (*self.verify_undo).is_some() } {
+            return;
+        }
+        let va_page = addr & !0xfff;
+        if write && !self.code_pages.is_null() && unsafe { (*self.code_pages).contains(&va_page) } {
+            return;
+        }
+        let Some(host_ptr) = (unsafe { &*self.memory }).jit_ram_page_host_ptr(va_page, write) else {
+            return;
+        };
+        let tlb = unsafe { &mut *self.fast_tlb };
+        if write {
+            tlb.insert_write(va_page, host_ptr);
+        } else {
+            tlb.insert_read(va_page, host_ptr);
+        }
+    }
 }
 
 fn valid_size(size: u64) -> Option<usize> {
@@ -897,6 +973,7 @@ unsafe fn jit_load_impl(ctx: u64, addr: u64, size: u64, signed: u64) -> RiscVLoa
         context.record_fault(cause::LOAD_ACCESS_FAULT, addr);
         return RiscVLoadResult::default();
     }
+    context.populate_fast_tlb(addr, false);
     let raw = u64::from_le_bytes(bytes);
     RiscVLoadResult {
         value: if signed != 0 {
@@ -917,6 +994,7 @@ unsafe fn jit_store_impl(ctx: u64, addr: u64, value: u64, size: u64) -> u64 {
         return 0;
     };
     let addr = context.normalize_addr(addr);
+    context.log_verify_write(addr, size);
     if unsafe { context.memory() }
         .write(addr, &value.to_le_bytes()[..size])
         .is_err()
@@ -924,6 +1002,8 @@ unsafe fn jit_store_impl(ctx: u64, addr: u64, value: u64, size: u64) -> u64 {
         context.record_fault(cause::STORE_ACCESS_FAULT, addr);
         return 0;
     }
+    context.note_write(addr, size);
+    context.populate_fast_tlb(addr, true);
     1
 }
 
@@ -1005,6 +1085,7 @@ unsafe fn jit_cbo_zero_impl(ctx: u64, addr: u64) -> u64 {
         return 0;
     };
     let aligned = context.normalize_addr(addr) & !63u64;
+    context.log_verify_write(aligned, 64);
     if unsafe { context.memory() }
         .write(aligned, &[0u8; 64])
         .is_err()
@@ -1012,6 +1093,7 @@ unsafe fn jit_cbo_zero_impl(ctx: u64, addr: u64) -> u64 {
         context.record_fault(cause::STORE_ACCESS_FAULT, aligned);
         return 0;
     }
+    context.note_write(aligned, 64);
     1
 }
 

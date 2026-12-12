@@ -69,7 +69,7 @@ pub struct CpuOptions {
 impl Default for CpuOptions {
     fn default() -> Self {
         CpuOptions {
-            riscv_jit: false,
+            riscv_jit: true,
             riscv_config: RiscVConfig::rv64gc(),
         }
     }
