@@ -1,4 +1,4 @@
-//! A64 AdvSIMD program parity across direct execution, SMIR interpretation,
+//! A64 program parity across direct execution, SMIR interpretation,
 //! native lowering, and raw EL0 hardware execution.
 //!
 //! Encodings follow Arm DDI 0602, release 2026-03. The retained instruction
@@ -28,6 +28,8 @@ const INSTRUCTION_BYTES: u64 = 4;
 
 #[path = "aarch64_programs/comparisons.rs"]
 mod comparisons;
+#[path = "aarch64_programs/hybrid.rs"]
+mod hybrid;
 #[path = "aarch64_programs/resize.rs"]
 mod resize;
 #[path = "aarch64_programs/resize_contracts.rs"]
@@ -810,11 +812,14 @@ fn fusion_must_not_cross_guest_instruction_boundaries() {
 
 #[test]
 #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
-fn pairwise_and_rounded_shift_fusions_require_private_operands_and_one_guest_pc() {
+fn exact_fusions_require_private_operands_and_one_guest_pc() {
     use rax::smir::ir::ops::X86OpHint;
     use rax::smir::ir::types::VReg;
 
     let instructions = [
+        0x1ac8_2148, // LSLV W8, W10, W8
+        0x1ac8_2548, // LSRV W8, W10, W8
+        0x1ac8_2948, // ASRV W8, W10, W8
         encode_three_same(1, 0, 0, 0b10111, 0, 1, 2),
         encode_shift_immediate(1, 0, 0, 0b00100, 8, 0, 1),
         encode_shift_immediate(1, 1, 3, 0b00110, 64, 0, 1),

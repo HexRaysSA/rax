@@ -12,7 +12,8 @@ pub use crate::smir::lower::A64FallbackBlock;
 
 impl Aarch64Lowerer {
     /// Register single-instruction blocks lowered through
-    /// `Aarch64GuestRegs::insn_fallback_fn`.
+    /// `Aarch64GuestRegs::insn_fallback_fn`. A region with fallback blocks
+    /// requires the FP/SIMD entry trampoline even with memory helpers off.
     pub fn set_fallback_blocks(&mut self, blocks: HashMap<BlockId, A64FallbackBlock>) {
         self.fallback_blocks = blocks;
     }

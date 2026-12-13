@@ -21,6 +21,9 @@ use crate::user::mm::{AddressSpace, Mapping, PAGE_SIZE, Perms, SpaceConfig};
 
 mod process_space;
 
+#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+mod aarch64_jit;
+
 const CODE: u64 = 0x10000;
 const DATA: u64 = 0x20000;
 const RODATA: u64 = 0x30000;
@@ -389,7 +392,10 @@ fn a64_user_native_slice_stops_at_budget_and_revalidates_later_words() {
     assert_eq!(cpu.core().instruction_count(), 1004);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[test]
 fn a64_user_native_slice_reports_memory_fault_after_committed_prefix() {
     let mut cpu = a64(&[

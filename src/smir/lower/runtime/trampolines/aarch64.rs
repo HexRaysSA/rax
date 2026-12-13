@@ -1394,7 +1394,7 @@ pub fn is_aarch64_native_clobber_safe_excluding(
     if !func.locals.is_empty() {
         return false;
     }
-    if !crate::smir::lower::aarch64::aarch64_neon_fusions_are_private(func) {
+    if !crate::smir::lower::aarch64::aarch64_fusions_are_private(func) {
         return false;
     }
     for block in func.blocks.iter().filter(|b| !excluded.contains_key(&b.id)) {
@@ -1488,7 +1488,7 @@ pub(crate) fn aarch64_block_is_clobber_safe(
         if i < fusion_end {
             continue;
         }
-        if let Some(fusion) = crate::smir::lower::aarch64::aarch64_neon_fusion(&block.ops[i..]) {
+        if let Some(fusion) = crate::smir::lower::aarch64::aarch64_fusion(&block.ops[i..]) {
             fusion_end = i + fusion.consumed;
             continue;
         }
@@ -1691,7 +1691,7 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
     if !func.locals.is_empty() {
         return false;
     }
-    if !crate::smir::lower::aarch64::aarch64_neon_fusions_are_private(func) {
+    if !crate::smir::lower::aarch64::aarch64_fusions_are_private(func) {
         return false;
     }
     for block in func
@@ -1721,8 +1721,7 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
             if i < fusion_end {
                 continue;
             }
-            if let Some(fusion) = crate::smir::lower::aarch64::aarch64_neon_fusion(&block.ops[i..])
-            {
+            if let Some(fusion) = crate::smir::lower::aarch64::aarch64_fusion(&block.ops[i..]) {
                 fusion_end = i + fusion.consumed;
                 continue;
             }

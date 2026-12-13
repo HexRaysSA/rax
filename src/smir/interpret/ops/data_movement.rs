@@ -28,7 +28,7 @@ impl SmirInterpreter {
             // DATA MOVEMENT
             // ==================================================================
             OpKind::Mov { dst, src, width } => {
-                let val = self.read_src_operand(ctx, src);
+                let val = self.read_src_operand_width(ctx, src, *width);
                 Self::write_x86_partial(ctx, *dst, val, *width);
             }
 

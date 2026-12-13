@@ -8,11 +8,38 @@ use super::Aarch64Lowerer;
 
 impl Aarch64Lowerer {
     pub(crate) fn lower_ops(&mut self, block_ops: &[SmirOp]) -> Result<(), LowerError> {
+        if !self.hybrid_state_regs {
+            return self.lower_fusible_ops(block_ops);
+        }
+
+        // Peepholes encode physical register numbers directly, bypassing
+        // try_lower_op_hybrid. Check the entire guest instruction: a reserved
+        // source or destination can appear only in the last op of a match.
+        // Keep private virtual intermediates eligible for fusion.
+        for insn in block_ops.chunk_by(|a, b| a.guest_pc == b.guest_pc) {
+            if insn.iter().any(|op| {
+                op.kind
+                    .source_vregs()
+                    .into_iter()
+                    .chain(op.kind.dests())
+                    .any(Self::is_state_backed_gpr)
+            }) {
+                for op in insn {
+                    self.lower_op(op)?;
+                }
+            } else {
+                self.lower_fusible_ops(insn)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_fusible_ops(&mut self, block_ops: &[SmirOp]) -> Result<(), LowerError> {
         let op_end = block_ops.len();
         let mut idx = 0;
         while idx < op_end {
             let ops = &block_ops[idx..op_end];
-            if let Some(consumed) = self.try_lower_neon_fusion(ops)? {
+            if let Some(consumed) = self.try_lower_exact_fusion(ops)? {
                 idx += consumed;
                 continue;
             }

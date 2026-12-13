@@ -1,33 +1,13 @@
 //! Exact AdvSIMD fusions. Every eliminated temporary has one definition and
 //! one use within the composition. No virtual value is assigned a guest register.
 
-use std::collections::HashMap;
-
-use crate::smir::ir::SmirFunction;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
     SignExtend, VLaneOp, VReg, VecCmpCond, VecElementType, VecPermuteKind,
 };
-use crate::smir::lower::LowerError;
-use crate::smir::optimize::terminator_reg_uses;
 
 use super::Aarch64Lowerer;
-
-pub(crate) struct NeonFusion {
-    instruction: u32,
-    pub(crate) consumed: usize,
-    temporaries: Vec<VReg>,
-}
-
-impl NeonFusion {
-    fn two_ops(instruction: u32, temporary: VReg) -> Self {
-        Self {
-            instruction,
-            consumed: 2,
-            temporaries: vec![temporary],
-        }
-    }
-}
+use super::fusion::ExactFusion;
 
 fn neon_vector_register(reg: VReg) -> Option<u32> {
     Aarch64Lowerer::fp_reg(reg).ok().map(u32::from)
@@ -209,7 +189,7 @@ fn neon_bit_test_fusion(first: &OpKind, second: &OpKind) -> Option<(u32, VReg)> 
     Some((instruction, *temporary))
 }
 
-fn neon_pairwise_fusion(ops: &[SmirOp]) -> Option<NeonFusion> {
+fn neon_pairwise_fusion(ops: &[SmirOp]) -> Option<ExactFusion> {
     let [first, second, third, ..] = ops else {
         return None;
     };
@@ -281,14 +261,14 @@ fn neon_pairwise_fusion(ops: &[SmirOp]) -> Option<NeonFusion> {
         | (opcode << 11)
         | (rn << 5)
         | rd;
-    Some(NeonFusion {
+    Some(ExactFusion {
         instruction,
         consumed: 3,
         temporaries: vec![*even, *odd],
     })
 }
 
-fn neon_right_shift_fusion(ops: &[SmirOp]) -> Option<NeonFusion> {
+fn neon_right_shift_fusion(ops: &[SmirOp]) -> Option<ExactFusion> {
     let [first, second, ..] = ops else {
         return None;
     };
@@ -371,93 +351,23 @@ fn neon_right_shift_fusion(ops: &[SmirOp]) -> Option<NeonFusion> {
         | (opcode << 11)
         | (rn << 5)
         | rd;
-    Some(NeonFusion {
+    Some(ExactFusion {
         instruction,
         consumed,
         temporaries,
     })
 }
 
-/// Recognize an exact composition. The caller must prove all its temporaries
-/// are private before admitting or lowering the containing function.
-pub(crate) fn aarch64_neon_fusion(ops: &[SmirOp]) -> Option<NeonFusion> {
+pub(super) fn neon_fusion(ops: &[SmirOp]) -> Option<ExactFusion> {
     let [first, second, ..] = ops else {
         return None;
     };
-    let fusion = neon_pairwise_fusion(ops)
+    neon_pairwise_fusion(ops)
         .or_else(|| neon_right_shift_fusion(ops))
         .or_else(|| {
             neon_copy_fusion(&first.kind, &second.kind)
                 .or_else(|| neon_arithmetic_fusion(&first.kind, &second.kind))
                 .or_else(|| neon_bit_test_fusion(&first.kind, &second.kind))
-                .map(|(instruction, temporary)| NeonFusion::two_ops(instruction, temporary))
-        })?;
-    if ops[..fusion.consumed]
-        .iter()
-        .any(|op| op.guest_pc != first.guest_pc || op.x86_hint.is_some())
-    {
-        return None;
-    }
-    Some(fusion)
-}
-
-/// Validate fusion temporaries against every block and terminator, including
-/// excluded interpreter frontiers. Expected time is O(N); auxiliary space is O(V),
-/// where N is the function size (blocks, operations, and operands) and V is the
-/// number of distinct virtual registers.
-pub(crate) fn aarch64_neon_fusions_are_private(function: &SmirFunction) -> bool {
-    let mut reference_counts = HashMap::<VReg, usize>::new();
-    for block in &function.blocks {
-        for phi in &block.phis {
-            let registers =
-                std::iter::once(phi.dst).chain(phi.sources.iter().map(|(_, source)| *source));
-            for reg in registers {
-                if matches!(reg, VReg::Virtual(_)) {
-                    *reference_counts.entry(reg).or_default() += 1;
-                }
-            }
-        }
-        for op in &block.ops {
-            let registers = op.kind.dests().into_iter().chain(op.kind.source_vregs());
-            for reg in registers {
-                if matches!(reg, VReg::Virtual(_)) {
-                    *reference_counts.entry(reg).or_default() += 1;
-                }
-            }
-        }
-        for reg in terminator_reg_uses(&block.terminator) {
-            if matches!(reg, VReg::Virtual(_)) {
-                *reference_counts.entry(reg).or_default() += 1;
-            }
-        }
-    }
-
-    for block in &function.blocks {
-        for index in 0..block.ops.len() {
-            if let Some(fusion) = aarch64_neon_fusion(&block.ops[index..]) {
-                if fusion
-                    .temporaries
-                    .iter()
-                    .any(|temporary| reference_counts.get(temporary) != Some(&2))
-                {
-                    return false;
-                }
-            }
-        }
-    }
-    true
-}
-
-impl Aarch64Lowerer {
-    pub(crate) fn try_lower_neon_fusion(
-        &mut self,
-        ops: &[SmirOp],
-    ) -> Result<Option<usize>, LowerError> {
-        let Some(fusion) = aarch64_neon_fusion(ops) else {
-            return Ok(None);
-        };
-        // lower_function validated privacy across every block and frontier.
-        self.emit(fusion.instruction);
-        Ok(Some(fusion.consumed))
-    }
+                .map(|(instruction, temporary)| ExactFusion::two_ops(instruction, temporary))
+        })
 }

@@ -238,11 +238,7 @@ impl OpKind {
                 result.push(*dst_in);
             }
 
-            OpKind::Mov { src, .. } => {
-                if let SrcOperand::Reg(r) = src {
-                    result.push(*r);
-                }
-            }
+            OpKind::Mov { src, .. } => return src.regs(),
 
             // Conditional move preserves `dst` when the condition is false, so
             // both `dst` and `src` are read.

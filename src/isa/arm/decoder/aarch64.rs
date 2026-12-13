@@ -9,6 +9,7 @@ use crate::isa::arm::ExecutionState;
 /// AArch64 instruction decoder.
 pub struct Aarch64Decoder;
 
+mod conditional_select;
 mod pauth;
 
 impl Aarch64Decoder {
@@ -1993,93 +1994,6 @@ impl Aarch64Decoder {
 
         insn = insn.with_operand(Operand::Imm(Immediate::new(nzcv as i64)));
         insn = insn.with_operand(Operand::Cond(Condition::from_bits(cond)));
-
-        Ok(insn)
-    }
-
-    fn decode_cond_select(raw: u32) -> Result<DecodedInsn, DecodeError> {
-        let sf = (raw >> 31) & 1;
-        let op = (raw >> 30) & 1;
-        let s = (raw >> 29) & 1;
-        let rm = ((raw >> 16) & 0x1F) as u8;
-        let cond = ((raw >> 12) & 0xF) as u8;
-        let op2 = (raw >> 10) & 0x3;
-        let rn = ((raw >> 5) & 0x1F) as u8;
-        let rd = (raw & 0x1F) as u8;
-
-        if s != 0 {
-            return Ok(DecodedInsn::new(
-                Mnemonic::UNDEFINED,
-                ExecutionState::Aarch64,
-                raw,
-                4,
-            ));
-        }
-
-        let is_64bit = sf == 1;
-
-        let mnemonic = match (op, op2) {
-            (0, 0b00) => Mnemonic::CSEL,
-            (0, 0b01) => Mnemonic::CSINC,
-            (1, 0b00) => Mnemonic::CSINV,
-            (1, 0b01) => Mnemonic::CSNEG,
-            _ => {
-                return Ok(DecodedInsn::new(
-                    Mnemonic::UNDEFINED,
-                    ExecutionState::Aarch64,
-                    raw,
-                    4,
-                ));
-            }
-        };
-
-        // Check for aliases
-        // CSET is CSINC with Rn = Rm = XZR and inverted condition
-        // CSETM is CSINV with Rn = Rm = XZR and inverted condition
-        // CINC is CSINC with Rn = Rm and inverted condition
-        // CINV is CSINV with Rn = Rm and inverted condition
-        // CNEG is CSNEG with Rn = Rm and inverted condition
-        let mnemonic = if rn == 31 && rm == 31 {
-            match (op, op2) {
-                (0, 0b01) => Mnemonic::CSET,
-                (1, 0b00) => Mnemonic::CSETM,
-                _ => mnemonic,
-            }
-        } else if rn == rm {
-            match (op, op2) {
-                (0, 0b01) => Mnemonic::CINC,
-                (1, 0b00) => Mnemonic::CINV,
-                (1, 0b01) => Mnemonic::CNEG,
-                _ => mnemonic,
-            }
-        } else {
-            mnemonic
-        };
-
-        let mut insn = DecodedInsn::new(mnemonic, ExecutionState::Aarch64, raw, 4)
-            .with_operand(Operand::Reg(Register::with_zr(rd, is_64bit)));
-
-        // For CSET/CSETM, don't add Rn/Rm.
-        let is_cset_alias = rn == 31 && rm == 31 && matches!((op, op2), (0, 0b01) | (1, 0b00));
-        if !is_cset_alias {
-            insn = insn.with_operand(Operand::Reg(Register::with_zr(rn, is_64bit)));
-
-            // For CINC/CINV/CNEG, don't add Rm (it's same as Rn)
-            if !(rn == rm && matches!(mnemonic, Mnemonic::CINC | Mnemonic::CINV | Mnemonic::CNEG)) {
-                insn = insn.with_operand(Operand::Reg(Register::with_zr(rm, is_64bit)));
-            }
-        }
-
-        let condition = Condition::from_bits(cond);
-        let condition = if matches!(
-            mnemonic,
-            Mnemonic::CSET | Mnemonic::CSETM | Mnemonic::CINC | Mnemonic::CINV | Mnemonic::CNEG
-        ) {
-            condition.invert()
-        } else {
-            condition
-        };
-        insn = insn.with_operand(Operand::Cond(condition));
 
         Ok(insn)
     }

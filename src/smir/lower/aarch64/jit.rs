@@ -162,7 +162,7 @@ impl Aarch64Lowerer {
         if !self.mem_helper_fp_state {
             self.emit_simd_reload_all();
         }
-        self.emit_native_exit(guest_pc)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done_off)?;
         Ok(())
     }
@@ -206,7 +206,7 @@ impl Aarch64Lowerer {
         if !self.mem_helper_fp_state {
             self.emit_simd_reload_all();
         }
-        self.emit_native_exit(guest_pc)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done_off)?;
         Ok(())
     }

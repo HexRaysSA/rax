@@ -13,6 +13,69 @@ use crate::smir::ir::types::VirtualId;
 use crate::smir::lower::Aarch64GuestRegs;
 
 #[test]
+fn hybrid_fusion_checks_the_whole_instruction_and_keeps_physical_neighbors() {
+    let mut b = FunctionBuilder::new(FunctionId(0), 0x1000);
+    let sp = VReg::Arch(ArchReg::Arm(ArmReg::Sp));
+    for (id, dst, src_true, src_false) in [
+        (0, x(8), x(0), x(27)),
+        (1, x(9), x(26), x(28)),
+        (2, sp, sp, x(30)),
+        (3, x(18), x(18), sp),
+    ] {
+        let pc = 0x1000 + u64::from(id) * 4;
+        let cond = VReg::Virtual(VirtualId(id));
+        b.push_op(
+            pc,
+            OpKind::TestCondition {
+                dst: cond,
+                cond: Condition::Eq,
+            },
+        );
+        b.push_op(
+            pc,
+            OpKind::Select {
+                dst,
+                cond,
+                src_true,
+                src_false,
+                width: OpWidth::W64,
+            },
+        );
+    }
+    b.set_terminator(Terminator::Return { values: vec![] });
+
+    let mut lowerer = Aarch64Lowerer::new();
+    lowerer.set_hybrid_state_regs(true);
+    let result = lowerer.lower_function(&b.finish()).unwrap();
+    assert!(result.relocations.is_empty());
+    let code = lowerer.finalize().unwrap();
+    let words = code_words(&code);
+    assert!(words.contains(&0x9a9b_0008)); // CSEL X8, X0, X27, EQ
+    assert!(!words.contains(&0x9a9c_0349)); // raw host X28 in CSEL X9, X26, X28, EQ
+
+    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    {
+        let mem = crate::smir::lower::runtime::ExecMem::new(&code).unwrap();
+        for equal in [true, false] {
+            let mut regs = Aarch64GuestRegs::default();
+            regs.x = std::array::from_fn(|i| 0x100 + i as u64);
+            regs.sp = 0x8000;
+            regs.nzcv = if equal { 0x6000_0000 } else { 0x2000_0000 };
+            let mut expected = regs.x;
+            expected[8] = regs.x[if equal { 0 } else { 27 }];
+            expected[9] = regs.x[if equal { 26 } else { 28 }];
+            let expected_sp = if equal { regs.sp } else { regs.x[30] };
+            expected[18] = if equal { regs.x[18] } else { expected_sp };
+            let nzcv = regs.nzcv;
+            mem.run_aarch64_identity(result.entry_offset, &mut regs);
+            assert_eq!(regs.x, expected);
+            assert_eq!(regs.sp, expected_sp);
+            assert_eq!(regs.nzcv, nzcv);
+        }
+    }
+}
+
+#[test]
 fn hybrid_sp_x30_x28_x18_and_virtual_frame_lower_cleanly() {
     let mut b = FunctionBuilder::new(FunctionId(0), 0x1000);
     let sp = VReg::Arch(ArchReg::Arm(ArmReg::Sp));
@@ -259,12 +322,32 @@ fn fallback_block_and_dynamic_control_exit_lower_and_run() {
             flags: FlagUpdate::None,
         },
     );
+    b.push_op(
+        0x4000,
+        OpKind::VMov {
+            dst: v(0),
+            src: v(2),
+            width: VecWidth::V128,
+        },
+    );
     b.set_terminator(Terminator::Branch { target: fb_block });
 
     b.switch_to_block(fb_block);
     b.set_terminator(Terminator::Branch { target: cont_block });
 
     b.switch_to_block(cont_block);
+    // A fallback LDR Q0 must feed the next native UMINV B1, V0.16B even
+    // when MMU memory helpers are disabled.
+    b.push_op(
+        0x4008,
+        OpKind::VReduce {
+            dst: v(1),
+            src: v(0),
+            elem: VecElementType::I8,
+            lanes: 16,
+            op: VecReduceOp::UMin,
+        },
+    );
     b.push_op(
         0x4008,
         OpKind::Add {
@@ -283,6 +366,7 @@ fn fallback_block_and_dynamic_control_exit_lower_and_run() {
 
     let mut lowerer = Aarch64Lowerer::new();
     lowerer.set_hybrid_state_regs(true);
+    lowerer.set_mem_helpers(false);
     lowerer.set_aarch64_control_exits(true);
     lowerer.set_fallback_blocks(HashMap::from([(
         fb_block,
@@ -307,9 +391,15 @@ fn fallback_block_and_dynamic_control_exit_lower_and_run() {
             _has_alt: u64,
         ) -> u64 {
             let st = unsafe { &mut *state };
-            assert_eq!(guest_pc, 0x4004);
-            assert_eq!(next_pc, 0x4008);
             st.x[0] = st.x[0].wrapping_mul(3);
+            st.x[1] = guest_pc;
+            st.x[2] = next_pc;
+            st.x[3] = st.v[0];
+            st.x[4] = st.v[1];
+            st.v[0] = 0x4141_4141_4141_4141;
+            st.v[1] = 0x4141_4141_3041_4141;
+            st.fpcr = 0x0040_0000;
+            st.fpsr = 0x0800_0000;
             1
         }
         let code = lowerer.finalize().unwrap();
@@ -317,10 +407,17 @@ fn fallback_block_and_dynamic_control_exit_lower_and_run() {
         let mut regs = Aarch64GuestRegs::default();
         regs.x[0] = 5;
         regs.x[30] = 0xdead_beef;
+        regs.v[4] = 0x1234;
+        regs.v[5] = 0x5678;
         regs.insn_fallback_fn = mock_fallback as *const () as usize as u64;
-        mem.run_aarch64_identity(res.entry_offset, &mut regs);
+        mem.run_aarch64_identity_fp(res.entry_offset, &mut regs);
         // (5 + 10) * 3 + 1 = 46; exited dynamically to X30 = 0xdead_beef.
         assert_eq!(regs.x[0], 46);
+        assert_eq!(&regs.x[1..5], &[0x4004, 0x4008, 0x1234, 0x5678]);
+        assert_eq!(&regs.v[2..4], &[0x30, 0]);
+        assert_eq!(&regs.v[4..6], &[0x1234, 0x5678]);
+        assert_eq!(regs.fpcr, 0x0040_0000);
+        assert_eq!(regs.fpsr, 0x0800_0000);
         assert_eq!(regs.pc, 0xdead_beef);
         assert_eq!(regs.exit_reason, Aarch64GuestRegs::EXIT_REASON_INDIRECT);
     }

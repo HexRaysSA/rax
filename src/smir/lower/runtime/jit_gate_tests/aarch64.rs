@@ -54,7 +54,13 @@ fn aarch64_guest_state_layout_matches_native_exit_offsets() {
     assert_eq!(Aarch64GuestRegs::CAS_PAIR_FN_OFFSET, 944);
     assert_eq!(Aarch64GuestRegs::FP_OP_FN_OFFSET, 952);
     assert_eq!(Aarch64GuestRegs::SIMD_OP_FN_OFFSET, 960);
-    assert_eq!(std::mem::size_of::<Aarch64GuestRegs>(), 968);
+    // The multi-block ABI appends 16 u64 fields after the SIMD helper.
+    assert_eq!(Aarch64GuestRegs::LOOP_BUDGET_OFFSET, 968);
+    assert_eq!(Aarch64GuestRegs::RETIRED_COUNT_OFFSET, 976);
+    assert_eq!(Aarch64GuestRegs::INSN_FALLBACK_FN_OFFSET, 1008);
+    assert_eq!(Aarch64GuestRegs::EXIT_REASON_OFFSET, 1088);
+    assert_eq!(std::mem::offset_of!(Aarch64GuestRegs, exit_reason), 1088);
+    assert_eq!(std::mem::size_of::<Aarch64GuestRegs>(), 1096);
     assert_eq!(Aarch64GuestRegs::EXIT_VALID, 1);
     assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T, 2);
     assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T_VALID, 4);

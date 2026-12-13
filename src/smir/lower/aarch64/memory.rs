@@ -323,7 +323,7 @@ impl Aarch64Lowerer {
         // fault label:
         self.patch_compare_branch_to_current(cbz_off, 1, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit(guest_pc)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         // done label:
         self.patch_branch_to_current(done_off)?;
         Ok(())
@@ -358,7 +358,7 @@ impl Aarch64Lowerer {
         self.emit(0x1400_0000); // b <done>
         self.patch_compare_branch_to_current(cbz_off, 0, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit(guest_pc)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done_off)?;
         Ok(())
     }
@@ -479,7 +479,7 @@ impl Aarch64Lowerer {
         self.emit_pop_scratch(9); // discard unpublished first value
         self.emit_pop_scratch(30);
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit(guest_pc)?;
+        self.emit_mem_fault_exit(guest_pc)?;
 
         if let Some(off) = align_fault {
             self.patch_compare_branch_to_current(off, 9, true)?;
@@ -487,7 +487,7 @@ impl Aarch64Lowerer {
         self.patch_compare_branch_to_current(first_fault, 1, false)?;
         self.emit_pop_scratch(30);
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit(guest_pc)?;
+        self.emit_mem_fault_exit(guest_pc)?;
 
         self.patch_branch_to_current(done)?;
         Ok(())
@@ -509,7 +509,7 @@ impl Aarch64Lowerer {
             let aligned_off = self.code.position();
             self.emit(0xb400_0009); // cbz x9, <aligned>
             self.emit_mem_helper_reload()?;
-            self.emit_native_exit(guest_pc)?;
+            self.emit_mem_fault_exit(guest_pc)?;
             self.patch_compare_branch_to_current(aligned_off, 9, false)?;
             self.emit_mem_helper_reload()?;
         }

@@ -22,7 +22,8 @@ use super::{CodeBuffer, LowerError, LowerResult, Relocation, SmirLowerer};
 
 // ---- module tree (auto-split) ----
 mod advanced_simd;
-pub(crate) use advanced_simd::{aarch64_neon_fusion, aarch64_neon_fusions_are_private};
+mod fusion;
+pub(crate) use fusion::{aarch64_fusion, aarch64_fusions_are_private};
 mod arithmetic;
 mod arithmetic_simd;
 pub use arithmetic::*;
@@ -99,7 +100,7 @@ const SYSREG_FPSR: u32 = (3 << 14) | (3 << 11) | (4 << 7) | (4 << 3) | 1;
 /// Host register reserved by the identity-map entry trampoline
 /// (`rax_a64_enter_native`, smir::lower::runtime) to hold the persistent
 /// `*mut Aarch64GuestRegs` state pointer. Native-exit and memory-helper stubs
-/// dereference it; region bodies must never use guest X28 (clobber gate).
+/// dereference it. Hybrid regions access guest X28 through its state slot.
 const A64_STATE_REG: u8 = 28;
 /// Byte offsets into the runtime `Aarch64GuestRegs` struct (smir::lower::
 /// runtime), dereferenced via the state pointer in `A64_STATE_REG` by the
@@ -167,10 +168,8 @@ pub struct Aarch64Lowerer {
     /// instead of inline native LDR/STR against the raw guest address. Set via
     /// [`Self::set_mem_helpers`].
     mem_helpers: bool,
-    /// True during `lower_function` when `mem_helpers` is enabled on a region
-    /// using the FP/SIMD trampoline (`uses_aarch64_fp_trampoline`). Causes
-    /// memory helpers to spill/reload `V0–V31` and guest `FPCR`/`FPSR` around
-    /// every helper call.
+    /// Spill and reload guest V0-V31, FPCR and FPSR across memory helpers
+    /// and inline interpreter calls in regions using the FP/SIMD trampoline.
     mem_helper_fp_state: bool,
     /// Scoped full-state PAuth helper ABI; disabled for legacy trampolines.
     pauth_helpers: bool,
@@ -368,13 +367,16 @@ impl SmirLowerer for Aarch64Lowerer {
         crate::smir::ir::validate_x86_retirement(func, &self.native_exits)
             .map_err(|error| LowerError::UnsupportedOp { op: error.into() })?;
         self.x86_instruction_retirement = func.attrs.x86_instruction_retirement;
-        if !aarch64_neon_fusions_are_private(func) {
+        if !aarch64_fusions_are_private(func) {
             return Err(LowerError::UnsupportedOp {
-                op: "escaping AdvSIMD temporary".to_string(),
+                op: "escaping AArch64 fusion temporary".to_string(),
             });
         }
-        let uses_fp = uses_aarch64_fp_trampoline(func) || !self.fallback_blocks.is_empty();
-        self.mem_helper_fp_state = self.mem_helpers && uses_fp;
+        // Inline fallback also uses the helper spill/reload path. Its guest
+        // instruction can read or write SIMD state even with memory JIT off.
+        let has_fallbacks = !self.fallback_blocks.is_empty();
+        let uses_fp = has_fallbacks || uses_aarch64_fp_trampoline(func);
+        self.mem_helper_fp_state = has_fallbacks || (self.mem_helpers && uses_fp);
         self.pauth_fp_helpers = self.pauth_helpers && uses_fp;
         self.allocate_virtual_frame(func);
         self.code.clear();

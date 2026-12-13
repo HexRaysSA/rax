@@ -116,7 +116,7 @@ impl Aarch64Lowerer {
         self.emit_pop_scratch(30);
         self.patch_compare_branch_to_current(cbz_ok, 1, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done)?;
         Ok(())
     }
@@ -196,7 +196,7 @@ impl Aarch64Lowerer {
         self.emit_pop_scratch(30);
         self.patch_compare_branch_to_current(cbz_ok, 1, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done)?;
         Ok(())
     }
@@ -276,7 +276,7 @@ impl Aarch64Lowerer {
         self.emit_addsub_imm(31, 31, 64, false, false, OpWidth::W64)?;
         self.emit_pop_scratch(30);
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done)?;
         Ok(())
     }
@@ -325,7 +325,7 @@ impl Aarch64Lowerer {
         self.emit_pop_scratch(30);
         self.patch_compare_branch_to_current(cbz_ok, 1, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done)?;
         Ok(())
     }
@@ -376,7 +376,7 @@ impl Aarch64Lowerer {
         self.emit_pop_scratch(30);
         self.patch_compare_branch_to_current(cbz_ok, 1, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done)?;
         Ok(())
     }
@@ -471,7 +471,7 @@ impl Aarch64Lowerer {
         self.emit_addsub_imm(31, 31, 16, false, false, OpWidth::W64)?;
         self.emit_pop_scratch(30);
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done)?;
         Ok(())
     }
@@ -526,7 +526,7 @@ impl Aarch64Lowerer {
         self.emit_pop_scratch(30);
         self.patch_compare_branch_to_current(cbz_ok, 0, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_native_exit_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT)?;
+        self.emit_mem_fault_exit(guest_pc)?;
         self.patch_branch_to_current(done)?;
         Ok(())
     }

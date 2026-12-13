@@ -217,6 +217,12 @@ impl Aarch64Lowerer {
                 }
                 self.emit_mov_reg(dst, src, width)
             }
+            // Unfused inverted logic materializes the shifted register first.
+            // ORR with WZR/XZR applies the shift at the guest operand width.
+            SrcOperand::Shifted { .. } if matches!(width, OpWidth::W32 | OpWidth::W64) => {
+                let (rm, shift, amount) = Self::logical_src2(src, width)?;
+                self.emit_logic_shifted(dst, 31, rm, 0b01, false, shift, amount, width)
+            }
             SrcOperand::Imm(imm) | SrcOperand::Imm64(imm) => {
                 if x86_partial_dst {
                     let scratches = Self::scratch_regs(&[dst], 1)?;

@@ -5,6 +5,48 @@ use crate::smir::ir::ops::{X86CmpxchgOp, X86GprOperand, X86ReadTscOp, X86XaddOp}
 use crate::smir::optimize::*;
 
 #[test]
+fn transformed_mov_sources_keep_their_register_definition_live() {
+    use crate::smir::ir::types::{ExtendOp, ShiftOp};
+
+    let reg = VReg::virt(0);
+    let dst = VReg::virt(1);
+    for src in [
+        SrcOperand::Shifted {
+            reg,
+            shift: ShiftOp::Lsl,
+            amount: 3,
+        },
+        SrcOperand::Extended {
+            reg,
+            extend: ExtendOp::Sxtw,
+            shift: 2,
+        },
+    ] {
+        let mov = OpKind::Mov {
+            dst,
+            src,
+            width: OpWidth::W64,
+        };
+        assert_eq!(mov.source_vregs(), vec![reg]);
+        let mut block = SmirBlock::new(BlockId(0), 0x1000);
+        block.push_op(make_op(
+            0,
+            OpKind::Mov {
+                dst: reg,
+                src: SrcOperand::Imm(0x1234),
+                width: OpWidth::W64,
+            },
+        ));
+        block.push_op(make_op(1, mov));
+        block.set_terminator(Terminator::Return { values: vec![dst] });
+        assert_eq!(
+            dead_code_elimination_with(&mut block, &HashSet::from([dst])),
+            0
+        );
+    }
+}
+
+#[test]
 fn xadd_metadata_tracks_both_commits_partial_lanes_and_dead_flags() {
     let dst = X86GprOperand::low(X86Reg::Rax);
     let src = X86GprOperand::low(X86Reg::Rbp);

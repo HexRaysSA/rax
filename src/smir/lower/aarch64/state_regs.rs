@@ -45,16 +45,21 @@ impl Aarch64Lowerer {
         self.hybrid_state_regs = enable;
     }
 
-    /// True if `vreg` cannot stay in a 1:1 identity host GPR and requires
-    /// backing in `Aarch64GuestRegs` or the virtual stack frame.
+    /// Guest registers whose physical names belong to the host trampoline.
     #[inline]
-    pub(crate) fn is_non_physical_gpr(vreg: VReg) -> bool {
+    pub(super) fn is_state_backed_gpr(vreg: VReg) -> bool {
         matches!(
             vreg,
             VReg::Arch(ArchReg::Arm(
                 ArmReg::Sp | ArmReg::X(18) | ArmReg::X(28) | ArmReg::X(30)
-            )) | VReg::Virtual(_)
+            ))
         )
+    }
+
+    /// True if `vreg` requires backing in guest state or the virtual stack frame.
+    #[inline]
+    pub(crate) fn is_non_physical_gpr(vreg: VReg) -> bool {
+        Self::is_state_backed_gpr(vreg) || matches!(vreg, VReg::Virtual(_))
     }
 
     /// Resolve a GPR or virtual `VReg` to its hybrid backing storage.
@@ -433,6 +438,12 @@ impl Aarch64Lowerer {
                 op: format!("AArch64 mem-helper destination {other:?}"),
             }),
         }
+    }
+
+    /// The dispatcher counts the completed prefix of the current block only
+    /// for a fault exit. Resume on the memory instruction for a precise retry.
+    pub(super) fn emit_mem_fault_exit(&mut self, guest_pc: u64) -> Result<(), LowerError> {
+        self.emit_native_exit_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT)
     }
 
     /// Emit a native exit stub with an explicit `EXIT_REASON_*` and frame

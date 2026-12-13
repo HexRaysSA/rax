@@ -664,6 +664,28 @@ impl Aarch64Lifter {
                     };
                     SrcOperand::Imm(value)
                 }
+                Operand::Reg(r)
+                    if width == OpWidth::W32
+                        && matches!(shift_op, ShiftOp::Lsl | ShiftOp::Lsr | ShiftOp::Asr)
+                        && !r.is_zero_reg() =>
+                {
+                    // LSLV, LSRV and ASRV use Rm modulo datasize. Generic
+                    // SMIR shifts keep bit 5 for W32 overshifts on other ISAs.
+                    // ROR already reduces its count modulo the operand width.
+                    let count = ctx.alloc_vreg();
+                    Self::push_lifted_op(
+                        ops,
+                        pc,
+                        OpKind::And {
+                            dst: count,
+                            src1: self.arm_reg(r),
+                            src2: SrcOperand::Imm(0x1f),
+                            width,
+                            flags: FlagUpdate::None,
+                        },
+                    );
+                    SrcOperand::Reg(count)
+                }
                 Operand::Reg(r) => SrcOperand::Reg(self.arm_reg(r)),
                 _ => return Err(LiftError::Internal("invalid shift amount".to_string())),
             };
