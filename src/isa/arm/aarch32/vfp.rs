@@ -73,6 +73,8 @@ impl VfpState {
 
     const ARM11_FPSID: u32 = 0x4101_20b5;
     const ARM11_MVFR0: u32 = 0x1111_1111;
+    /// ARM926EJ-S optional VFP9-S VFPv2 D16 coprocessor (`ARM DDI 0274H` §3.2).
+    pub const VFP9_S_FPSID: u32 = 0x4101_1090;
 
     /// ARM DDI 0301H Tables 20-3 and 20-5. The stored IDs describe the
     /// instruction capabilities; guest FPSID identifies RAX's synchronous
@@ -88,8 +90,27 @@ impl VfpState {
         }
     }
 
+    /// ARM926EJ-S VFP9-S coprocessor (`VFPv2` D16 single/double precision, no `MVFR*`).
+    pub fn vfp9_s() -> Self {
+        Self {
+            fpexc: 0,
+            fpsid: Self::VFP9_S_FPSID,
+            mvfr0: Self::ARM11_MVFR0,
+            mvfr1: 0,
+            mvfr2: 0,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn is_arm11(&self) -> bool {
         self.fpsid & !0xf == Self::ARM11_FPSID & !0xf
+            && self.mvfr0 == Self::ARM11_MVFR0
+            && self.mvfr1 == 0
+            && self.mvfr2 == 0
+    }
+
+    pub(crate) fn is_vfp9_s(&self) -> bool {
+        self.fpsid & !0xf == Self::VFP9_S_FPSID & !0xf
             && self.mvfr0 == Self::ARM11_MVFR0
             && self.mvfr1 == 0
             && self.mvfr2 == 0
@@ -102,6 +123,9 @@ impl VfpState {
     /// Both set bit22 as specified for support-code implementations.
     /// Keep the raw base identity and its serialized representation unchanged.
     pub(crate) fn read_fpsid(&self) -> u32 {
+        if self.is_vfp9_s() {
+            return self.fpsid;
+        }
         let restricted =
             self.mvfr0 >> 28 == 0 || (self.mvfr1 >> 4) & 15 == 0 || self.mvfr1 & 15 == 0;
         if self.trapping_profile() {

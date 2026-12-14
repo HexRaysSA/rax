@@ -40,7 +40,7 @@ pub mod cortex_m;
 pub mod decoder;
 
 // Compatibility aliases for the pre-grouping ARM module paths.
-pub use aarch32::{cp15, cpu as execution, instructions, mmu_v6, profile, vfp};
+pub use aarch32::{cp15, cpu as execution, instructions, mmu_v5, mmu_v6, profile, tcm, vfp};
 pub use common::{cpu as cpu_trait, features, isa, memory, state, sysreg};
 
 pub use decoder::{Condition, DecodeError, DecodedInsn, Decoder, Mnemonic};

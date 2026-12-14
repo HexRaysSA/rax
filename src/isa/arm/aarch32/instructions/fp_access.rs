@@ -29,12 +29,18 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let in_it = insn.state.is_thumb() && self.cpu.cpsr.in_it_block();
         let standalone = self.cpu.fp_access_context.is_none();
         let arm11 = standalone && self.cpu.vfp.is_arm11();
-        let thumb1_vfp = arm11 && self.cpu.configured_fp_isa != Some(Aarch32Isa::V6T2);
+        let vfp9_s = standalone && self.cpu.vfp.is_vfp9_s();
+        let thumb1_vfp = (arm11 && self.cpu.configured_fp_isa != Some(Aarch32Isa::V6T2)) || vfp9_s;
         // Predicate failure has already skipped the instruction. Choose
         // Undefined for executed restricted encodings before FP access traps.
         if thumb1_vfp && insn.state.is_thumb()
             || !fp_admission::predicate_supported(insn, kind.advsimd, in_it)
         {
+            return Some(ExecResult::Undefined);
+        }
+        // VFP9-S (ARMv5TEJ) implements FPSID, FPSCR, and FPEXC; MVFR0/1/2 (regs 7, 6, 5)
+        // were introduced in ARMv6 VFP11 (`ARM DDI 0274H` §3.1).
+        if vfp9_s && matches!(kind.system_read, Some(5..=7)) {
             return Some(ExecResult::Undefined);
         }
         // Capability absence is a decode failure, before FP access traps and
@@ -65,9 +71,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         {
             return Some(ExecResult::Undefined);
         }
-        if kind.system_transfer && legacy_transfers && vfpv2 {
+        if kind.system_transfer && legacy_transfers && vfpv2 && !vfp9_s {
             // ARM1176 Table 20-4 permits User reads of FPSID and MVFR0/1
             // while enabled. Other VFPv2 profiles follow DDI0406C.d B1.11.2.
+            // VFP9-S (`ARM DDI 0274H` §3.1) restricts FPSID and FPEXC strictly to privileged modes.
             let user_read = if arm11 {
                 matches!(kind.system_read, Some(0 | 6 | 7)) && self.cpu.vfp.is_enabled()
             } else {

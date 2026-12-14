@@ -95,7 +95,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return fault;
         }
         let pending = crate::isa::arm::aarch32::fp_traps::Transaction::begin(self.cpu, insn);
-        let arm11 = self.cpu.fp_access_context.is_none() && self.cpu.vfp.is_arm11();
+        let arm11 = self.cpu.fp_access_context.is_none()
+            && (self.cpu.vfp.is_arm11() || self.cpu.vfp.is_vfp9_s());
         if arm11 {
             self.cpu.vfp.fpscr.set_arm11(true);
         }

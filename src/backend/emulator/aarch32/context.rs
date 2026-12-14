@@ -3,6 +3,7 @@
 use super::{Aarch32Vcpu, BridgeState};
 use crate::error::{Error, Result};
 use crate::isa::arm::aarch32::events::EventState;
+use crate::isa::arm::aarch32::tcm::TcmState;
 use crate::isa::arm::instructions::ExclusiveMonitor;
 use crate::isa::arm::{Armv7Cpu, ProcessorMode};
 use crate::vm::memory::checkpoint::CheckpointBindings;
@@ -10,6 +11,7 @@ use crate::vm::memory::reservations::Reservation;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
 
+const PREV6_TAG: &[u8; 8] = b"RAXA3207";
 const EVENT_TAG: &[u8; 8] = b"RAXA3206";
 const EXCLUSIVE_TAG: &[u8; 8] = b"RAXA3205";
 const CHECKPOINT_TAG: &[u8; 8] = b"RAXA3204";
@@ -17,6 +19,7 @@ const HSTR_TAG: &[u8; 8] = b"RAXA3203";
 const TAG: &[u8; 8] = b"RAXA3202";
 const LEGACY_TAG: &[u8; 8] = b"RAXA3201";
 const MAX_PAYLOAD: usize = 64 * 1024;
+const MAX_PREV6_PAYLOAD: usize = 4 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Context<C = Armv7Cpu> {
@@ -87,10 +90,27 @@ pub(crate) fn validate_cpu(cpu: &Armv7Cpu) -> Result<()> {
 
 impl Context {
     fn decode(raw: &[u8]) -> Result<(Self, Option<Reservation>)> {
-        if raw.len() > TAG.len() + MAX_PAYLOAD {
+        let budget = if raw.starts_with(PREV6_TAG) {
+            PREV6_TAG.len() + MAX_PREV6_PAYLOAD
+        } else {
+            TAG.len() + MAX_PAYLOAD
+        };
+        if raw.len() > budget {
             return Err(invalid("context exceeds budget"));
         }
-        let (mut context, hstr, physical) = if let Some(payload) = raw.strip_prefix(EVENT_TAG) {
+        let (mut context, hstr, physical) = if let Some(payload) = raw.strip_prefix(PREV6_TAG) {
+            let (mut context, hstr, physical, event, tcm): (
+                Self,
+                u32,
+                Option<Reservation>,
+                EventState,
+                TcmState,
+            ) = crate::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
+                .map_err(invalid)?;
+            context.cpu.decode_event_state(event);
+            context.cpu.tcm = tcm;
+            (context, hstr, physical)
+        } else if let Some(payload) = raw.strip_prefix(EVENT_TAG) {
             let (mut context, hstr, physical, event): (Self, u32, Option<Reservation>, EventState) =
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             context.cpu.decode_event_state(event);
@@ -184,7 +204,7 @@ impl Aarch32Vcpu {
         validate_checkpoint_halt(
             context.cpu.is_halted,
             emulator.halted,
-            [CHECKPOINT_TAG, EXCLUSIVE_TAG, EVENT_TAG]
+            [CHECKPOINT_TAG, EXCLUSIVE_TAG, EVENT_TAG, PREV6_TAG]
                 .into_iter()
                 .any(|tag| raw.starts_with(tag)),
         )?;
@@ -233,7 +253,17 @@ impl Aarch32Vcpu {
         let hstr = self.cpu.standalone_hstr.unwrap_or_default();
         let event = self.cpu.event_state();
         // Keep the existing byte format when no live control needs a new field.
-        let (tag, payload) = if event != EventState::default() {
+        let (tag, payload) = if self.cpu.core_profile().has_tcm()
+            && !self.cpu.tcm.is_reset_default()
+        {
+            (
+                PREV6_TAG,
+                crate::codec::serialize_limited(
+                    &(&context, hstr, physical, event, &self.cpu.tcm),
+                    MAX_PREV6_PAYLOAD,
+                ),
+            )
+        } else if event != EventState::default() {
             (
                 EVENT_TAG,
                 crate::codec::serialize_limited(&(&context, hstr, physical, event), MAX_PAYLOAD),

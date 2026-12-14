@@ -292,6 +292,7 @@ impl LegacyArmv7Cpu {
             configured_profile: None,
             standalone_hstr: None,
             events: Default::default(),
+            tcm: Default::default(),
             instruction_size: self.instruction_size,
             regs: self.regs,
             cpsr: self.cpsr,

@@ -647,6 +647,9 @@ pub struct Armv7Cpu {
     pub(crate) standalone_hstr: Option<u32>,
     #[serde(skip)]
     pub(crate) events: super::events::Events,
+    /// ARM926EJ-S DTCM / ITCM region registers and SRAM backing (`CP15 c9, c1, 0/1`).
+    #[serde(skip)]
+    pub tcm: super::tcm::TcmState,
     pub(crate) instruction_size: u8,
     /// Current register values R0-R15 (R15 = PC)
     pub regs: [u32; 16],
@@ -719,6 +722,7 @@ impl Armv7Cpu {
             configured_profile: None,
             standalone_hstr: None,
             events: Default::default(),
+            tcm: Default::default(),
             instruction_size: 4,
             regs: [0; 16],
             cpsr: Psr::default(),
@@ -804,9 +808,21 @@ impl Armv7Cpu {
         } else {
             0x0000_0078
         });
+        if profile.has_tcm() {
+            self.tcm = super::tcm::TcmState::default();
+        } else {
+            self.tcm = super::tcm::TcmState {
+                dtcm: super::tcm::TcmBank::with_size_code(0),
+                itcm: super::tcm::TcmBank::with_size_code(0),
+                dcache_lockdown: 0,
+                icache_lockdown: 0,
+            };
+        }
         if profile.has_vfp() {
-            self.vfp = VfpState::arm11();
-            self.cp15.cpacr = super::cp15::Cpacr::default();
+            // ARM926EJ-S + VFP9-S has no CP15 CPACR; CP10/CP11 are permanently wired
+            // and VFP enablement is gated solely by FPEXC.EN (reset 0).
+            self.vfp = VfpState::vfp9_s();
+            self.cp15.cpacr.enable_vfp();
         } else {
             self.cp15.cpacr = super::cp15::Cpacr::default();
             self.vfp.fpexc = 0;

@@ -75,6 +75,13 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 return ExecResult::Halt;
             }
             let value = self.reg(t);
+            if self.cpu.core_profile().is_pre_v6() {
+                return if self.pre_v6_cp15_write(enc, value) {
+                    ExecResult::Continue
+                } else {
+                    ExecResult::Undefined
+                };
+            }
             // Cache/TLB maintenance (CRn 7/8) and unmodelled registers are
             // accepted as no-ops; everything modelled lands in Cp15State.
             let _ = self.fp_cp15_write(enc, value);
@@ -135,7 +142,14 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             if let Some(fault) = self.fp_cp15_fault(insn, enc, true) {
                 return fault;
             }
-            let value = self.fp_cp15_read(enc).unwrap_or(0);
+            let value = if self.cpu.core_profile().is_pre_v6() {
+                let Some(v) = self.pre_v6_cp15_read(enc) else {
+                    return ExecResult::Undefined;
+                };
+                v
+            } else {
+                self.fp_cp15_read(enc).unwrap_or(0)
+            };
             if t != 15 {
                 self.cpu.regs[t] = value;
             } else {
@@ -169,7 +183,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         read: bool,
         enc: crate::isa::arm::common::sysreg::Cp15Encoding,
     ) -> bool {
-        if insn.raw >> 28 == 0xF || enc.op1 != 0 {
+        if self.cpu.core_profile().is_pre_v6() || insn.raw >> 28 == 0xF || enc.op1 != 0 {
             return false;
         }
         let kctl = self.cpu.cp15.cntkctl;

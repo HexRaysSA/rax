@@ -78,7 +78,7 @@ impl Transaction {
         let current = cpu.vfp.fpscr.bits();
         const INPUT_DENORMAL: u32 = 1 << 7;
         let exceptions = if cpu.fp_access_context.is_none()
-            && cpu.vfp.is_arm11()
+            && (cpu.vfp.is_arm11() || cpu.vfp.is_vfp9_s())
             && current & self.enabled & INPUT_DENORMAL != 0
         {
             // The enabled VFP11 input exception precedes evaluation of the

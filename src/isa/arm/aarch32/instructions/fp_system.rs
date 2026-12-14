@@ -231,6 +231,127 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         (zero, one)
     }
 
+    pub(super) fn pre_v6_cp15_read(&self, enc: Cp15Encoding) -> Option<u32> {
+        let profile = self.cpu.core_profile();
+        if enc.op1 != 0 {
+            return None;
+        }
+        match (enc.crn, enc.crm, enc.op2) {
+            // CRn=0: ID registers (`ARM DDI 0198E` §2.3.1 Table 2-5).
+            // Unallocated `c0, c0, op2` aliases MIDR; `CRm != 0` (ARMv6/v7 ID_*) is UNDEFINED.
+            (0, 0, 0) => Some(self.cpu.cp15.midr),
+            (0, 0, 1) => Some(self.cpu.cp15.ctr),
+            (0, 0, 2) => Some(if profile.has_tcm() {
+                self.cpu.cp15.tcmtr
+            } else {
+                self.cpu.cp15.midr
+            }),
+            (0, 0, 3..=7) => Some(self.cpu.cp15.midr),
+            // CRn=1: Control Register (`SCTLR` only; no `CPACR`/`SCR`/`NSACR`).
+            (1, 0, 0) => Some(self.cpu.cp15.sctlr.bits()),
+            // CRn=2: Single Translation Table Base Register (`TTBR0` only).
+            (2, 0, 0) => Some(self.cpu.cp15.ttbr0 as u32),
+            // CRn=3: Domain Access Control Register (`DACR`).
+            (3, 0, 0) => Some(self.cpu.cp15.dacr),
+            // CRn=5: Data & Instruction Fault Status Registers (`DFSR`, `IFSR`).
+            (5, 0, 0) => Some(self.cpu.cp15.dfsr),
+            (5, 0, 1) => Some(self.cpu.cp15.ifsr),
+            // CRn=6: Fault Address Register (`FAR`).
+            (6, 0, 0) => Some(self.cpu.cp15.dfar),
+            // CRn=7: ARM926EJ-S Test-and-Clean (`c7, c10, 3`) and Test-Clean-Invalidate
+            // (`c7, c14, 3`) set Z=1 (`bit 30 = 1`) when the D-cache is clean!
+            (7, 10, 3) | (7, 14, 3) => Some(0x4000_0000),
+            // CRn=9: ARM926EJ-S Cache Lockdown (`c9, c0, 0/1`) and DTCM/ITCM Region (`c9, c1, 0/1`).
+            (9, 0, 0) if profile.has_tcm() => Some(self.cpu.tcm.dcache_lockdown),
+            (9, 0, 1) if profile.has_tcm() => Some(self.cpu.tcm.icache_lockdown),
+            (9, 1, 0) if profile.has_tcm() => Some(self.cpu.tcm.dtcm.read_region_reg()),
+            (9, 1, 1) if profile.has_tcm() => Some(self.cpu.tcm.itcm.read_region_reg()),
+            // CRn=13: FCSE PID (`c13, c0, 0`) and Context/Process ID (`c13, c0, 1`); no `TPIDR*`.
+            (13, 0, 0) => Some(self.cpu.cp15.fcseidr & 0xFE00_0000),
+            (13, 0, 1) => Some(self.cpu.cp15.contextidr),
+            _ => None,
+        }
+    }
+
+    pub(super) fn pre_v6_cp15_write(&mut self, enc: Cp15Encoding, value: u32) -> bool {
+        let profile = self.cpu.core_profile();
+        if enc.op1 != 0 {
+            return false;
+        }
+        match (enc.crn, enc.crm, enc.op2) {
+            (1, 0, 0) => {
+                // Preserve ARM9 fixed-1 bits [6:4]=0b111 (0x70) and bit 3 (W=1, 0x08),
+                // masking unimplemented upper ARMv6/v7 control bits.
+                let fixed_ones = if profile.has_tcm() {
+                    0x0005_0078
+                } else {
+                    0x0000_0078
+                };
+                let writable = 0x0000_FF87; // M, A, C, B, S, R, Z, I, V, RR, L4
+                let merged = (value & writable) | fixed_ones;
+                self.cpu.cp15.sctlr = crate::isa::arm::aarch32::cp15::Sctlr::from_bits(merged);
+                true
+            }
+            (2, 0, 0) => {
+                self.cpu.cp15.ttbr0 = (value & 0xFFFF_C000) as u64;
+                true
+            }
+            (3, 0, 0) => {
+                self.cpu.cp15.dacr = value;
+                true
+            }
+            (5, 0, 0) => {
+                self.cpu.cp15.dfsr = value & 0xFF;
+                true
+            }
+            (5, 0, 1) => {
+                self.cpu.cp15.ifsr = value & 0xF;
+                true
+            }
+            (6, 0, 0) => {
+                self.cpu.cp15.dfar = value;
+                true
+            }
+            // CRn=7: ARMv4/ARMv5/ARM926EJ-S cache maintenance, prefetch, & Drain Write Buffer.
+            (7, 0, 0)
+            | (7, 5, 0 | 1 | 2 | 4 | 6)
+            | (7, 6, 0 | 1 | 2)
+            | (7, 7, 0 | 1 | 2)
+            | (7, 10, 1 | 2 | 4)
+            | (7, 13, 1)
+            | (7, 14, 1 | 2) => true,
+            // CRn=8: I-TLB, D-TLB, and Unified TLB invalidate all / by MVA.
+            (8, 5 | 6 | 7, 0 | 1) => true,
+            // CRn=9: ARM926EJ-S Cache Lockdown & DTCM/ITCM Region Registers.
+            (9, 0, 0) if profile.has_tcm() => {
+                self.cpu.tcm.dcache_lockdown = value;
+                true
+            }
+            (9, 0, 1) if profile.has_tcm() => {
+                self.cpu.tcm.icache_lockdown = value;
+                true
+            }
+            (9, 1, 0) if profile.has_tcm() => {
+                self.cpu.tcm.dtcm.write_region_reg(value);
+                true
+            }
+            (9, 1, 1) if profile.has_tcm() => {
+                self.cpu.tcm.itcm.write_region_reg(value);
+                true
+            }
+            // CRn=13: FCSE PID & Context/Process ID.
+            (13, 0, 0) => {
+                self.cpu.cp15.fcseidr = value & 0xFE00_0000;
+                true
+            }
+            (13, 0, 1) => {
+                self.cpu.cp15.contextidr = value;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn fp_cp15_read(&self, enc: Cp15Encoding) -> Option<u32> {
         if key(enc) == HSTR
             && (self.cpu.fp_access_context.is_some() || self.cpu.standalone_hstr.is_some())

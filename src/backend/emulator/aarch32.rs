@@ -24,7 +24,10 @@ use vm_memory::{Bytes, GuestAddress};
 use crate::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use crate::isa::arm::execution::{ArmMemory, MemoryError};
 use crate::isa::arm::instructions::ExclusiveMonitor;
+use crate::isa::arm::mmu_v5::{self, V5Access, V5Fault, V5MmuConfig, V5Translation};
 use crate::isa::arm::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
+use crate::isa::arm::profile::Aarch32MmuModel;
+use crate::isa::arm::tcm::TcmState;
 use crate::isa::arm::vfp::Fpscr;
 use crate::isa::arm::{
     Armv7Cpu, Decoder, ExceptionType, ExecResult, ExecutionState, Executor, Mnemonic,
@@ -65,21 +68,41 @@ struct EmbedBridge {
     mem: Arc<GuestMemoryMmap>,
     exclusive: Monitor,
     state: RefCell<BridgeState>,
+    tcm: RefCell<TcmState>,
 }
 
-#[derive(Default)]
 struct BridgeState {
+    mmu_model: Aarch32MmuModel,
     mmu: V6MmuConfig,
+    v5_mmu: V5MmuConfig,
     privileged: bool,
     big_endian_data: bool,
     /// The fault that made the last failing access fail.
     fault: Option<GuestMemoryFault>,
+    /// Architectural VMSAv4/v5 fault metadata to latch into CP15 DFSR/IFSR/FAR.
+    v5_fault: Option<(V5Fault, MemoryAccessKind)>,
+}
+
+impl Default for BridgeState {
+    fn default() -> Self {
+        Self {
+            mmu_model: Aarch32MmuModel::VmsaV6V7Short,
+            mmu: V6MmuConfig::default(),
+            v5_mmu: V5MmuConfig::default(),
+            privileged: false,
+            big_endian_data: false,
+            fault: None,
+            v5_fault: None,
+        }
+    }
 }
 
 impl BridgeState {
     fn for_cpu(cpu: &Armv7Cpu) -> Self {
         let cp = &cpu.cp15;
+        let mmu_model = cpu.core_profile().mmu;
         Self {
+            mmu_model,
             mmu: V6MmuConfig {
                 enabled: cp.sctlr.m(),
                 ttbr0: cp.ttbr0 as u32,
@@ -88,9 +111,18 @@ impl BridgeState {
                 dacr: cp.dacr,
                 afe: false,
             },
+            v5_mmu: V5MmuConfig {
+                enabled: cp.sctlr.m(),
+                sctlr_s: cp.sctlr.s(),
+                sctlr_r: cp.sctlr.r(),
+                ttbr0: cp.ttbr0 as u32,
+                dacr: cp.dacr,
+                fcseidr: cp.fcseidr,
+            },
             privileged: cpu.cpsr.mode != ProcessorMode::User as u8,
             big_endian_data: cpu.cpsr.e,
             fault: None,
+            v5_fault: None,
         }
     }
 }
@@ -101,18 +133,71 @@ impl EmbedBridge {
         MemoryError::BusError(fault.address as u32)
     }
 
+    /// Translates `va` for `access`, returning `(mva, pa)` and recording an MMU fault.
+    fn translate_mva_pa(
+        &self,
+        va: u32,
+        access: MemoryAccessKind,
+    ) -> std::result::Result<(u32, u32), MemoryError> {
+        let (mmu_model, mmu, v5_mmu, privileged) = {
+            let state = self.state.borrow();
+            (state.mmu_model, state.mmu, state.v5_mmu, state.privileged)
+        };
+        if mmu_model == Aarch32MmuModel::VmsaV4V5 {
+            self.translate_with_v5(v5_mmu, privileged, va, access)
+                .map(|V5Translation { mva, pa }| (mva, pa))
+                .map_err(|(v5_fault, fault)| {
+                    self.state.borrow_mut().v5_fault = Some((v5_fault, access));
+                    self.fail(fault)
+                })
+        } else {
+            self.translate_with(mmu, privileged, va, access)
+                .map(|pa| (va, pa))
+                .map_err(|fault| self.fail(fault))
+        }
+    }
+
     /// Translates `va` for `access`, recording an MMU fault.
     fn translate(
         &self,
         va: u32,
         access: MemoryAccessKind,
     ) -> std::result::Result<u32, MemoryError> {
-        let (mmu, privileged) = {
-            let state = self.state.borrow();
-            (state.mmu, state.privileged)
+        self.translate_mva_pa(va, access).map(|(_, pa)| pa)
+    }
+
+    fn translate_with_v5(
+        &self,
+        mmu: V5MmuConfig,
+        privileged: bool,
+        va: u32,
+        access: MemoryAccessKind,
+    ) -> std::result::Result<V5Translation, (V5Fault, GuestMemoryFault)> {
+        let v5 = match access {
+            MemoryAccessKind::Read => V5Access::Read,
+            MemoryAccessKind::Write => V5Access::Write,
+            MemoryAccessKind::Fetch => V5Access::Execute,
         };
-        self.translate_with(mmu, privileged, va, access)
-            .map_err(|fault| self.fail(fault))
+        let walk = |pa: u32| -> Option<u32> {
+            let mut buf = [0u8; 4];
+            self.exclusive
+                .read_protected(&self.mem, u64::from(pa), &mut buf)
+                .ok()?;
+            Some(u32::from_le_bytes(buf))
+        };
+        mmu_v5::translate_v5(&mmu, va, privileged, v5, walk).map_err(|v5_fault| {
+            let guest_fault = GuestMemoryFault {
+                address: u64::from(va),
+                size: 0,
+                access,
+                kind: if is_permission_fsr(v5_fault.fsr) {
+                    MemoryFaultKind::Permission
+                } else {
+                    MemoryFaultKind::Other
+                },
+            };
+            (v5_fault, guest_fault)
+        })
     }
 
     fn translate_with(
@@ -160,7 +245,18 @@ impl EmbedBridge {
         buf: &mut [u8],
         access: MemoryAccessKind,
     ) -> std::result::Result<(), MemoryError> {
-        let pa = self.translate(va, access)?;
+        let (mva, pa) = self.translate_mva_pa(va, access)?;
+        {
+            let tcm = self.tcm.borrow();
+            let hit = match access {
+                MemoryAccessKind::Fetch => tcm.try_fetch(mva, buf),
+                MemoryAccessKind::Read => tcm.try_read_data(mva, buf),
+                MemoryAccessKind::Write => false,
+            };
+            if hit {
+                return Ok(());
+            }
+        }
         let len = buf.len();
         self.exclusive
             .read_protected(&self.mem, u64::from(pa), buf)
@@ -169,7 +265,10 @@ impl EmbedBridge {
 
     fn write(&self, va: u32, data: &[u8]) -> std::result::Result<(), MemoryError> {
         let access = MemoryAccessKind::Write;
-        let pa = self.translate(va, access)?;
+        let (mva, pa) = self.translate_mva_pa(va, access)?;
+        if self.tcm.borrow_mut().try_write_data(mva, data) {
+            return Ok(());
+        }
         reservations::write(&self.mem, u64::from(pa), data)
             .map_err(|error| self.fail(physical_fault(pa, data.len(), access, error)))
     }
@@ -320,6 +419,7 @@ impl Aarch32Vcpu {
                 exclusive: MemoryDomain::for_memory(&mem).register(),
                 mem,
                 state: RefCell::new(BridgeState::default()),
+                tcm: RefCell::new(TcmState::default()),
             },
             decoder: Decoder::new_aarch32(),
             excl: ExclusiveMonitor::default(),
@@ -407,18 +507,25 @@ impl Aarch32Vcpu {
     /// at `addr` when the executor reported a failure the bridge did not see
     /// (for example an alignment check).
     fn take_fault(&mut self, addr: u32, access: MemoryAccessKind) -> Error {
-        let fault = self
-            .bridge
-            .state
-            .borrow_mut()
-            .fault
-            .take()
-            .unwrap_or(GuestMemoryFault {
-                address: u64::from(addr),
-                size: 0,
-                access,
-                kind: MemoryFaultKind::Other,
-            });
+        let mut bridge_state = self.bridge.state.borrow_mut();
+        if let Some((v5_fault, kind)) = bridge_state.v5_fault.take() {
+            match kind {
+                MemoryAccessKind::Fetch => {
+                    // ARM DDI 0198E §2.3.7: Prefetch Aborts update IFSR, not FAR.
+                    self.cpu.cp15.ifsr = v5_fault.fsr & 0xF;
+                }
+                MemoryAccessKind::Read | MemoryAccessKind::Write => {
+                    self.cpu.cp15.dfsr = v5_fault.to_dfsr();
+                    self.cpu.cp15.dfar = v5_fault.mva;
+                }
+            }
+        }
+        let fault = bridge_state.fault.take().unwrap_or(GuestMemoryFault {
+            address: u64::from(addr),
+            size: 0,
+            access,
+            kind: MemoryFaultKind::Other,
+        });
         Error::GuestAccess(fault)
     }
 
@@ -458,35 +565,61 @@ impl Aarch32Vcpu {
         let mut len = 4u32;
         let mut bytes = [0u8; 4];
         let profile = self.cpu.core_profile();
-        let raw = if is_thumb {
-            let hw1 = self
-                .bridge
-                .fetch_halfword(pc)
-                .map_err(|_| self.take_fault(pc, MemoryAccessKind::Fetch))?;
-            bytes[..2].copy_from_slice(&hw1.to_le_bytes());
-            if !profile.is_pre_v6() && (hw1 >> 11) >= 0x1D {
-                let hw2 = self
-                    .bridge
-                    .fetch_halfword(pc.wrapping_add(2))
-                    .map_err(|_| self.take_fault(pc.wrapping_add(2), MemoryAccessKind::Fetch))?;
-                bytes[2..].copy_from_slice(&hw2.to_le_bytes());
-                (u32::from(hw1) << 16) | u32::from(hw2)
-            } else {
-                len = 2;
-                u32::from(hw1)
+        let has_tcm = profile.has_tcm();
+        if has_tcm {
+            std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
+        }
+        let fetch_res: Result<u32> = if is_thumb {
+            match self.bridge.fetch_halfword(pc) {
+                Ok(hw1) => {
+                    bytes[..2].copy_from_slice(&hw1.to_le_bytes());
+                    if !profile.is_pre_v6() && (hw1 >> 11) >= 0x1D {
+                        match self.bridge.fetch_halfword(pc.wrapping_add(2)) {
+                            Ok(hw2) => {
+                                bytes[2..].copy_from_slice(&hw2.to_le_bytes());
+                                Ok((u32::from(hw1) << 16) | u32::from(hw2))
+                            }
+                            Err(_) => {
+                                Err(self.take_fault(pc.wrapping_add(2), MemoryAccessKind::Fetch))
+                            }
+                        }
+                    } else {
+                        len = 2;
+                        Ok(u32::from(hw1))
+                    }
+                }
+                Err(_) => Err(self.take_fault(pc, MemoryAccessKind::Fetch)),
             }
         } else {
-            let word = self
-                .bridge
-                .fetch_word(pc)
-                .map_err(|_| self.take_fault(pc, MemoryAccessKind::Fetch))?;
-            bytes = word.to_le_bytes();
-            word
+            match self.bridge.fetch_word(pc) {
+                Ok(word) => {
+                    bytes = word.to_le_bytes();
+                    Ok(word)
+                }
+                Err(_) => Err(self.take_fault(pc, MemoryAccessKind::Fetch)),
+            }
+        };
+        let raw = match fetch_res {
+            Ok(raw) => raw,
+            Err(err) => {
+                if has_tcm {
+                    std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
+                }
+                return Err(err);
+            }
         };
 
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        if !profile.is_pre_v6() && self.try_step_jit(pc, is_thumb, bytes, len as u8)? {
-            return Ok(None);
+        if !profile.is_pre_v6() {
+            if has_tcm {
+                std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
+            }
+            if self.try_step_jit(pc, is_thumb, bytes, len as u8)? {
+                return Ok(None);
+            }
+            if has_tcm {
+                std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
+            }
         }
 
         self.decoder.set_state(if is_thumb {
@@ -494,13 +627,30 @@ impl Aarch32Vcpu {
         } else {
             ExecutionState::Aarch32
         });
-        let insn = if profile.is_pre_v6() {
+        let decoded_res = if profile.is_pre_v6() {
             self.decoder
                 .decode_for_isa(&bytes[..len as usize], profile.isa)
         } else {
             self.decoder.decode(&bytes[..len as usize])
+        };
+        let insn = match decoded_res {
+            Ok(insn) => insn,
+            Err(_) => {
+                if has_tcm {
+                    std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
+                }
+                return Err(self.undefined(pc, raw));
+            }
+        };
+
+        let coproc_reg_xfer = matches!(
+            insn.mnemonic,
+            Mnemonic::MCR | Mnemonic::MRC | Mnemonic::MCR2 | Mnemonic::MRC2
+        );
+        if has_tcm && coproc_reg_xfer {
+            // MCR/MRC p15 c9 reads/writes `self.cpu.tcm` directly and performs no bus accesses.
+            std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
         }
-        .map_err(|_| self.undefined(pc, raw))?;
 
         let vbar = self.cpu.cp15.sctlr.vector_base();
         let advance_it = is_thumb && self.cpu.cpsr.in_it_block();
@@ -514,6 +664,9 @@ impl Aarch32Vcpu {
             self.excl = exec.exclusive_monitor.clone();
             result
         };
+        if has_tcm && !coproc_reg_xfer {
+            std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
+        }
 
         let retired = match result {
             ExecResult::Continue => {
