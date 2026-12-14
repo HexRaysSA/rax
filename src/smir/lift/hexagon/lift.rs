@@ -19014,9 +19014,8 @@ impl HexagonLifter {
 
             // ---- single-precision fused multiply-add (Rx {+,-}= Rs*Rt) ----
             // Single IEEE rounding (native fma); result bits match the sem.
-            // The `:lib` forms (sffma_lib/sffms_lib) use the EXACT integer fma
-            // core (ties-away subnormal rounding) + the Hexagon post-fixups in
-            // the OpKind::HexFp3 `lib` path — native f32::mul_add would diverge.
+            // The library forms force nearest-even and apply the Hexagon
+            // infinity, overflow and signed-zero rules in HexFp3.
             Opcode::F2_sffma | Opcode::F2_sffms | Opcode::F2_sffma_lib | Opcode::F2_sffms_lib => {
                 let r = ctx.alloc_vreg();
                 push_op!(OpKind::HexFp3 {

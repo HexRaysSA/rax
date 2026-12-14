@@ -4,23 +4,17 @@ use super::*;
 use crate::smir::interpret::tests::*;
 use crate::smir::interpret::*;
 
-/// Pins the load-bearing `:lib` fma behaviour: ties-AWAY rounding of a
-/// subnormal result (native `f32::mul_add` rounds ties-to-even and DIVERGES
-/// here), the spurious-overflow back-off to max-finite, and the inf-minus-inf
-/// flush to +0. Values derived from the reference sem (`sf_fma_lib`).
+/// V68 PRM p. 532 requires nearest-even even below the normal range.
 #[test]
-fn smir_hex_sf_fma_lib_matches_sem() {
-    // 2^-149 * 0.5 + 0 = 2^-150, exactly halfway between 0 and the smallest
-    // subnormal 2^-149. ties-to-even -> 0x0; ties-away (`:lib`) -> 0x1.
-    assert_eq!(
-        hex_sf_fma_lib(0x0000_0001, 0x3f00_0000, 0x0000_0000, false),
-        0x0000_0001
-    );
-    // Sanity: the native ties-to-even path would give 0 here.
-    assert_eq!(
-        f32::from_bits(0x0000_0001).mul_add(0.5, 0.0).to_bits(),
-        0x0000_0000
-    );
+fn smir_hex_sf_fma_lib_rounding_and_fixups() {
+    // In units of 2^-149, the two halves on either side of 2 round to 2.
+    for (input, expected) in [(1, 0), (3, 2), (5, 2)] {
+        assert_eq!(hex_sf_fma_lib(input, 0x3f00_0000, 0, false), expected);
+        assert_eq!(
+            hex_sf_fma_lib(input, 0x3f00_0000, 0, true),
+            expected | 0x8000_0000
+        );
+    }
 
     // Spurious overflow (no infinite input): FLT_MAX * 4 + 0 -> +inf, which
     // is backed off to max-finite by a bit decrement (0x7f800000 - 1).

@@ -1,3 +1,6 @@
+#[path = "packet_float.rs"]
+mod packet_float;
+
 #[path = "packet_controls.rs"]
 mod packet_controls;
 

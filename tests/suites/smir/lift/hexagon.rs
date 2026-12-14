@@ -7710,7 +7710,7 @@ const FP_SPECIAL: &[u32] = &[
     0x4b00_0000, // 2^23, mid normal
     0xcb00_0000, // -2^23
     0x3f00_0000, // +0.5 (with a smallest-denormal multiplicand -> subnormal tie)
-    0x0000_0002, // 2^-148 (subnormal, feeds ties-away rounding paths)
+    0x0000_0002, // 2^-148 (subnormal, exact half is representable)
 ];
 
 /// Lift-verify an F2 FP family whose register operands are seeded from
@@ -7835,15 +7835,8 @@ fn lift_f2_sffixup() {
     );
 }
 
-// ---- library fused multiply-add (`:lib`): F2_sffma_lib / F2_sffms_lib. The sem
-// computes the EXACT single-rounding fma with ties-AWAY rounding of subnormal
-// results (which native f32::mul_add — ties-to-even — cannot reproduce), then
-// applies the Hexagon post-fixups: a spurious-overflow infinity (no infinite
-// input) is backed off to max-finite (bit decrement), inf-minus-inf is flushed
-// to +0, and a true-zero accumulator keeps its sign. Lifted via the exact
-// integer fma core in the OpKind::HexFp3 `lib` path. Seeded from FP_SPECIAL
-// (incl. denormals + huge normals) so the subnormal-tie + overflow-backoff +
-// inf-minus-inf branches are exercised; Rx (r4) also draws from the pool. ----
+// Library FMA (V68 PRM p. 532). Include subnormal ties, overflow,
+// opposite infinities and true-zero accumulators in all three operands.
 #[test]
 fn lift_f2_sffma_lib() {
     lift_fp_special_family(

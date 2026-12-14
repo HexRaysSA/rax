@@ -4427,12 +4427,9 @@ pub enum OpKind {
         src3: VReg,
         /// true => negate the product (sffms: `Rx - Rs*Rt`).
         negate_product: bool,
-        /// true => the `:lib` form (F2_sffma_lib / F2_sffms_lib): an EXACT
-        /// single-rounding fma with ties-AWAY rounding of subnormal results plus
-        /// the Hexagon post-fixups (spurious-overflow inf backed off to
-        /// max-finite, inf-minus-inf flushed to +0, true-zero accumulator sign
-        /// preserved). Computed via the exact integer fma core, NOT native
-        /// `f32::mul_add` — native ties-to-even would diverge on subnormal ties.
+        /// The `:lib` forms force nearest-even and suppress exceptions.
+        /// They preserve true-zero accumulator signs, clamp finite-input
+        /// overflow to max-finite, and flush opposite infinities to +0.
         lib: bool,
     },
 

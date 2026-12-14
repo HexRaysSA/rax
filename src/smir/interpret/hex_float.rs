@@ -371,18 +371,8 @@ pub(crate) fn hr_decode(b: u32) -> HrSf {
     }
 }
 
-/// Round an exact magnitude `m * 2^e` to nearest f32 (no flag side-effects). The
-/// default tie-break is to even; `ties_away` (the `:lib` fma forms) rounds an
-/// exact half AWAY from zero on a tiny/subnormal result instead — this is the
-/// behaviour that native `f32::mul_add` (always ties-to-even) cannot reproduce.
-/// Port of `round_exact_to_f32` (result bits only).
-pub(crate) fn hr_round_exact_to_f32(
-    neg: bool,
-    mut m: u128,
-    mut e: i32,
-    sticky: bool,
-    ties_away: bool,
-) -> u32 {
+/// Round the exact magnitude to nearest-even binary32, including subnormal ties.
+pub(crate) fn hr_round_exact_to_f32(neg: bool, mut m: u128, mut e: i32, sticky: bool) -> u32 {
     let sign = if neg { 0x8000_0000u32 } else { 0 };
     if m == 0 {
         return sign;
@@ -409,7 +399,7 @@ pub(crate) fn hr_round_exact_to_f32(
         e += drop as i32;
         let round_bit = dropped & half != 0;
         let rest = (dropped & half.wrapping_sub(1)) != 0 || sticky;
-        if round_bit && ((ties_away && tiny) || rest || (m & 1) == 1) {
+        if round_bit && (rest || (m & 1) == 1) {
             m += 1;
         }
     }
@@ -449,7 +439,7 @@ pub(crate) fn hr_scalbn(b: u32, n: i32) -> u32 {
     }
     let neg = hr_is_neg(b);
     let dec = hr_decode(b); // exact (sign, m, e); m != 0 here
-    hr_round_exact_to_f32(neg, dec.m, dec.e + n, false, false)
+    hr_round_exact_to_f32(neg, dec.m, dec.e + n, false)
 }
 
 /// Guard width for the exact f32 fma core (48-bit product mantissa + 78 = 126
@@ -530,16 +520,8 @@ pub(crate) fn hr_add_scaled(
     (neg, final_mag, ce, sticky)
 }
 
-/// Exact fused multiply-add `a*b + c` with a single rounding (flag-free port of
-/// the sem's `sf_fma`). `ties_away` selects the `:lib` ties-away rounding of a
-/// subnormal result; the recip path never uses it.
-pub(crate) fn hr_sf_fma(
-    araw: u32,
-    braw: u32,
-    craw: u32,
-    negate_prod: bool,
-    ties_away: bool,
-) -> u32 {
+/// Exact fused multiply-add with a single rounding and no flag side effects.
+pub(crate) fn hr_sf_fma(araw: u32, braw: u32, craw: u32, negate_prod: bool) -> u32 {
     let a = if negate_prod {
         araw ^ 0x8000_0000
     } else {
@@ -582,17 +564,17 @@ pub(crate) fn hr_sf_fma(
             let neg = prod_neg && dc.neg;
             return if neg { 0x8000_0000 } else { 0 };
         }
-        return hr_round_exact_to_f32(dc.neg, dc.m, dc.e, false, ties_away);
+        return hr_round_exact_to_f32(dc.neg, dc.m, dc.e, false);
     }
     if dc.m == 0 {
-        return hr_round_exact_to_f32(prod_neg, prod_m, prod_e, false, ties_away);
+        return hr_round_exact_to_f32(prod_neg, prod_m, prod_e, false);
     }
     let (neg, mag, e, sticky) =
         hr_add_scaled(prod_neg, prod_m, prod_e, dc.neg, dc.m, dc.e, HR_SF_GUARD);
     if mag == 0 && !sticky {
         return 0;
     }
-    hr_round_exact_to_f32(neg, mag, e, sticky, ties_away)
+    hr_round_exact_to_f32(neg, mag, e, sticky)
 }
 
 #[inline]
@@ -601,14 +583,10 @@ pub(crate) fn hr_sf_true_zero_product(rs: u32, rt: u32) -> bool {
     (frs == 0.0 && frt.is_finite()) || (frt == 0.0 && frs.is_finite())
 }
 
-/// `Rx {+,-}= sfmpy(Rs,Rt):lib`. Byte-for-byte port of the sem's `sf_fma_lib`:
-/// the exact single-rounding fma (with ties-away subnormal rounding), then the
-/// `:lib` post-fixups — preserve a true-zero accumulator's sign, back a
-/// spurious-overflow infinity (no infinite input) off to max-finite (bit
-/// decrement), and flush inf-minus-inf to +0. Flags are not modeled (the harness
-/// compares only the result + USR:OVF, which `:lib` never sets).
+/// V68 PRM p. 532. Round to nearest-even independently of USR, suppress
+/// exceptions, and apply the library overflow, infinity and zero rules.
 pub(crate) fn hex_sf_fma_lib(rs: u32, rt: u32, rx: u32, sub: bool) -> u32 {
-    let tmp = hr_sf_fma(rs, rt, rx, sub, true);
+    let tmp = hr_sf_fma(rs, rt, rx, sub);
     if hf32_is_nan(rs) || hf32_is_nan(rt) || hf32_is_nan(rx) {
         return tmp;
     }
@@ -685,17 +663,17 @@ pub(crate) fn hr_sf_fma_scaled(araw: u32, braw: u32, craw: u32, scale: i32) -> u
             let neg = prod_neg && dc.neg;
             return if neg { 0x8000_0000 } else { 0 };
         }
-        return hr_round_exact_to_f32(dc.neg, dc.m, dc.e + scale, false, false);
+        return hr_round_exact_to_f32(dc.neg, dc.m, dc.e + scale, false);
     }
     if dc.m == 0 {
-        return hr_round_exact_to_f32(prod_neg, prod_m, prod_e + scale, false, false);
+        return hr_round_exact_to_f32(prod_neg, prod_m, prod_e + scale, false);
     }
     let (neg, mag, e, sticky) =
         hr_add_scaled(prod_neg, prod_m, prod_e, dc.neg, dc.m, dc.e, HR_SF_GUARD);
     if mag == 0 && !sticky {
         return 0;
     }
-    hr_round_exact_to_f32(neg, mag, e + scale, sticky, false)
+    hr_round_exact_to_f32(neg, mag, e + scale, sticky)
 }
 
 /// `Rx += sfmpy(Rs,Rt,Pu):scale`. Fused multiply-add then scale by `2^Pu`
@@ -777,7 +755,7 @@ pub(crate) fn hr_df_decode(b: u64) -> HrDf {
 /// Round an exact magnitude `m * 2^e` to nearest-even f64 (no flag side-effects).
 /// Direct f64 analog of `hr_round_exact_to_f32` (bias 1023, 52 mantissa bits,
 /// smallest normal exponent -1022, subnormal floor 2^-1074). Port of the sem's
-/// `round_exact_to_f64` (result bits only). dfmpyhh never uses `ties_away`.
+/// `round_exact_to_f64` (result bits only).
 pub(crate) fn hr_round_exact_to_f64(neg: bool, mut m: u128, mut e: i32, sticky: bool) -> u64 {
     let sign = if neg { 0x8000_0000_0000_0000u64 } else { 0 };
     if m == 0 {

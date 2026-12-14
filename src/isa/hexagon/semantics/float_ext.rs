@@ -16,8 +16,8 @@
 //! Only ops whose result AND USR match the oracle exactly are dispatched here.
 //! Implemented: sfadd/sfsub, sffma/sffms (single-rounding fused multiply-add),
 //! the `_lib` fma forms (sffma_lib/sffms_lib — IEEE fmaf with cancelled flags,
-//! spurious-overflow back-off to max-finite, inf-minus-inf -> +0, and ties-away
-//! rounding of subnormal results) and the `_sc` scaled fma (sffma_sc — the 2^Pu
+//! spurious-overflow back-off to max-finite, inf-minus-inf -> +0, and nearest-even
+//! rounding) and the `_sc` scaled fma (sffma_sc — the 2^Pu
 //! scale folded into the exact result before a single rounding), dfadd/dfsub,
 //! dfmpyll/dfmpylh/dfmpyfix, and dfmpyhh (the high-half step of the 3-instruction
 //! f64 multiply; see `df_mpyhh`).
@@ -98,14 +98,7 @@ fn sf_decode(b: u32) -> Sf {
 /// `sticky` carries OR of any value bits that were already dropped below `e`
 /// during alignment (so this routine sees the full inexactness). `m == 0 &&
 /// !sticky` yields signed zero.
-fn round_exact_to_f32(
-    neg: bool,
-    mut m: u128,
-    mut e: i32,
-    sticky: bool,
-    ties_away: bool,
-    ctx: &mut SemCtx,
-) -> u32 {
+fn round_exact_to_f32(neg: bool, mut m: u128, mut e: i32, sticky: bool, ctx: &mut SemCtx) -> u32 {
     let sign = if neg { 0x8000_0000u32 } else { 0 };
     if m == 0 {
         // Pure underflow to zero only if there were dropped bits; that is handled
@@ -147,12 +140,10 @@ fn round_exact_to_f32(
         if dropped != 0 {
             inexact = true;
         }
-        // round-to-nearest, folding the pre-aligned sticky into "rest". Default
-        // tie-break is to even; `ties_away` (the `:lib` fma forms) rounds an exact
-        // half away from zero instead.
+        // Nearest-even, including subnormal ties (V68 PRM p. 532 for :lib).
         let round_bit = dropped & half != 0;
         let rest = (dropped & half.wrapping_sub(1)) != 0 || sticky;
-        if round_bit && ((ties_away && tiny) || rest || (m & 1) == 1) {
+        if round_bit && (rest || (m & 1) == 1) {
             m += 1;
         }
     }
@@ -362,7 +353,7 @@ fn sf_addsub(a: u32, braw: u32, sub: bool, ctx: &mut SemCtx) -> u32 {
         // exact cancellation -> +0 (round-to-nearest-even).
         return 0;
     }
-    round_exact_to_f32(neg, mag, e, sticky, false, ctx)
+    round_exact_to_f32(neg, mag, e, sticky, ctx)
 }
 
 /// Guard width for f32 operations (48-bit product mantissa + 78 = 126 bits).
@@ -372,15 +363,7 @@ const DF_GUARD: i32 = 72;
 
 /// Exact fused multiply-add: `a*b + c` with a single rounding (matches
 /// `internal_fmafx(a,b,c,0)`), full NaN/inf handling, and exact-then-round flags.
-fn sf_fma(
-    araw: u32,
-    braw: u32,
-    craw: u32,
-    negate_prod: bool,
-    ties_away: bool,
-    scale: i32,
-    ctx: &mut SemCtx,
-) -> u32 {
+fn sf_fma(araw: u32, braw: u32, craw: u32, negate_prod: bool, scale: i32, ctx: &mut SemCtx) -> u32 {
     let a = if negate_prod {
         araw ^ 0x8000_0000
     } else {
@@ -436,18 +419,18 @@ fn sf_fma(
         }
         // product is zero, c nonzero: result is c, scaled by 2^scale (exact),
         // rounded once (a round-trip when scale == 0).
-        return round_exact_to_f32(dc.neg, dc.m, dc.e + scale, false, ties_away, ctx);
+        return round_exact_to_f32(dc.neg, dc.m, dc.e + scale, false, ctx);
     }
     if dc.m == 0 {
         // c is zero: result is the (rounded) product, scaled.
-        return round_exact_to_f32(prod_neg, prod_m, prod_e + scale, false, ties_away, ctx);
+        return round_exact_to_f32(prod_neg, prod_m, prod_e + scale, false, ctx);
     }
     // Exactly add the (48-bit) product and c, apply the (exact) 2^scale, round once.
     let (neg, mag, e, sticky) = add_scaled(prod_neg, prod_m, prod_e, dc.neg, dc.m, dc.e, SF_GUARD);
     if mag == 0 && !sticky {
         return 0;
     }
-    round_exact_to_f32(neg, mag, e + scale, sticky, ties_away, ctx)
+    round_exact_to_f32(neg, mag, e + scale, sticky, ctx)
 }
 
 // ---- double-precision integer-ish multiplies ------------------------------
@@ -854,7 +837,7 @@ fn f32_scalbn(b: u32, n: i32, ctx: &mut SemCtx) -> u32 {
         return b;
     }
     let dec = sf_decode(b); // exact (sign, m, e); m != 0 here
-    round_exact_to_f32(neg, dec.m, dec.e + n, false, false, ctx)
+    round_exact_to_f32(neg, dec.m, dec.e + n, false, ctx)
 }
 
 /// Port of `arch_sf_recip_common`. Returns `(ret, RsV, RtV, RdV, PeV)` where
@@ -1019,12 +1002,12 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         // ---- single-precision fused multiply-add (Rx += / -= Rs*Rt) ----
         Opcode::F2_sffma => {
             let x = c_rx(d, ctx);
-            let v = sf_fma(s(ctx), t(ctx), x, false, false, 0, ctx);
+            let v = sf_fma(s(ctx), t(ctx), x, false, 0, ctx);
             ctx.set_r(fld(d, b'x'), v);
         }
         Opcode::F2_sffms => {
             let x = c_rx(d, ctx);
-            let v = sf_fma(s(ctx), t(ctx), x, true, false, 0, ctx);
+            let v = sf_fma(s(ctx), t(ctx), x, true, 0, ctx);
             ctx.set_r(fld(d, b'x'), v);
         }
 
@@ -1188,7 +1171,7 @@ fn sf_true_zero_product(rs: u32, rt: u32) -> bool {
 fn sf_fma_lib(rs: u32, rt: u32, rx: u32, sub: bool, ctx: &mut SemCtx) -> u32 {
     // Compute the fused value with the proven core, then CANCEL its flags.
     let saved_usr = ctx.usr_or;
-    let tmp = sf_fma(rs, rt, rx, sub, true, 0, ctx);
+    let tmp = sf_fma(rs, rt, rx, sub, 0, ctx);
     ctx.usr_or = saved_usr;
 
     // NaN in any operand -> canonical all-ones NaN (sf_fma already returns it).
@@ -1238,7 +1221,7 @@ fn sf_fma_scale(rs: u32, rt: u32, rx: u32, pu: u8, ctx: &mut SemCtx) -> u32 {
         return rx;
     }
     let scale = pu as i8 as i32;
-    sf_fma(rs, rt, rx, false, false, scale, ctx)
+    sf_fma(rs, rt, rx, false, scale, ctx)
 }
 
 /// Read the old value of a read-modify `Rxx` 64-bit pair (field letter `x`).
