@@ -184,6 +184,10 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
     fn write_byte(&mut self, addr: u32, value: u8) -> Result<(), MemoryError> {
         self.store(addr, &[value])
     }
+
+    fn linux_user_unaligned_fixup(&self) -> bool {
+        true
+    }
 }
 
 /// Why an AArch32 user-mode run ended.
@@ -233,6 +237,7 @@ pub const COUNTER_HZ: u32 = 62_500_000;
 /// An AArch32 guest thread's CPU.
 pub struct A32UserCpu<M: A32AddressSpace = AddressSpace> {
     cpu: Armv7Cpu,
+    configured_isa: Option<crate::config::Aarch32Isa>,
     mem: UserA32Memory<M>,
     monitor: ExclusiveMonitor,
     decoder: Decoder,
@@ -258,6 +263,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         let code_epoch = space.a32_code_epoch();
         A32UserCpu {
             cpu,
+            configured_isa: None,
             mem: UserA32Memory::new(space.clone()),
             monitor: ExclusiveMonitor::new(),
             decoder: Decoder::new(ExecutionState::Arm),
@@ -265,6 +271,34 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             code_epoch,
             jit: jit::A32UserJit::new(),
         }
+    }
+
+    /// Creates a user-mode CPU configured for a specific 32-bit [`crate::config::Aarch32Isa`]
+    /// (`ARMv4`, `ARMv4T`, `ARMv5TE`, `ARMv5TEJ`/ARM926EJ-S, `Xscale`, `Iwmmxt2`, `V7A`, etc.).
+    pub fn with_isa(space: &M, isa: crate::config::Aarch32Isa) -> Self {
+        let mut user = Self::new(space);
+        user.configure_isa(isa);
+        user
+    }
+
+    /// Configure this user-mode CPU for a specific [`crate::config::Aarch32Isa`].
+    pub fn configure_isa(&mut self, isa: crate::config::Aarch32Isa) {
+        self.configured_isa = Some(isa);
+        self.cpu.configure_isa(isa);
+        self.cpu.cp15.sctlr.set_a(false);
+        if isa.is_pre_v6() {
+            // Version-gated SMIR user-mode JIT admission for pre-v6 lands in CS7.
+            self.jit.set_enabled(false);
+        } else if self.cpu.core_profile().has_vfp() {
+            self.cpu.cp15.cpacr.enable_vfp();
+            self.cpu.vfp.fpexc = 1 << 30;
+        }
+        self.jit.clear_all();
+    }
+
+    /// Configured 32-bit ARM ISA revision, if explicitly selected.
+    pub fn configured_isa(&self) -> Option<crate::config::Aarch32Isa> {
+        self.configured_isa
     }
 
     /// A new CPU for another thread of the same process with this CPU's
@@ -277,7 +311,10 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
     /// Copy user state into a fresh CPU over the selected address space.
     /// The decoder, JIT cache, and local exclusive monitor start without cached state.
     pub(crate) fn clone_to_space<N: A32AddressSpace>(&self, space: &N) -> A32UserCpu<N> {
-        let mut child = A32UserCpu::new(space);
+        let mut child = match self.configured_isa {
+            Some(isa) => A32UserCpu::with_isa(space, isa),
+            None => A32UserCpu::new(space),
+        };
         child.cpu.regs = self.cpu.regs;
         child.cpu.cpsr = self.cpu.cpsr.clone();
         child.cpu.vfp.dregs = self.cpu.vfp.dregs;
@@ -461,7 +498,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         {
             fetched += 1;
         }
-        if thumb && fetched == 2 {
+        if thumb && fetched == 2 && !self.cpu.core_profile().is_pre_v6() {
             let half = u16::from_le_bytes([bytes[0], bytes[1]]);
             if half >> 11 >= 0b11101 {
                 while fetched < 4
@@ -518,13 +555,17 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             }));
         }
         self.trace_instruction(pc, thumb);
+        let profile = self.cpu.core_profile();
         let mut bytes = [0u8; 4];
         let (len, insn) = if thumb {
+            if !profile.has_thumb1() {
+                return Some(self.undefined(pc, 0, true, "Thumb not supported on ARMv4".into()));
+            }
             if let Err(e) = self.fetch(pc, pc, &mut bytes[..2]) {
                 return Some(e);
             }
             let hw1 = u16::from_le_bytes([bytes[0], bytes[1]]);
-            if ThumbDecoder::is_32bit_instruction(hw1) {
+            if !profile.is_pre_v6() && ThumbDecoder::is_32bit_instruction(hw1) {
                 if let Err(e) = self.fetch(pc, pc.wrapping_add(2), &mut bytes[2..]) {
                     return Some(e);
                 }
@@ -544,11 +585,20 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         } else {
             ExecutionState::Arm
         });
-        let decoded = match self.decoder.decode(&bytes[..len as usize]) {
+        let decode_res = if profile.is_pre_v6() {
+            self.decoder
+                .decode_for_isa(&bytes[..len as usize], profile.isa)
+        } else {
+            self.decoder.decode(&bytes[..len as usize])
+        };
+        let decoded = match decode_res {
             Ok(d) => d,
             Err(e) => return Some(self.undefined(pc, insn, thumb, format!("decode: {e:?}"))),
         };
-        if decoded.mnemonic == Mnemonic::SWP {
+        let swp_forbidden = self
+            .configured_isa
+            .is_none_or(|isa| isa == crate::config::Aarch32Isa::V8A32);
+        if swp_forbidden && decoded.mnemonic == Mnemonic::SWP {
             return Some(self.undefined(pc, insn, thumb, "SWP is not in ARMv8".into()));
         }
         if is_setend(insn, thumb, len) {
@@ -574,12 +624,13 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                 None
             }
             ExecResult::Branch(target) => {
-                // The executor sets the T bit of an interworking branch; a
-                // target with bit 0 set is Thumb code in either case.
-                if target & 1 != 0 {
-                    self.cpu.cpsr.t = true;
-                }
-                self.cpu.regs[15] = target & !1;
+                // Interworking (`CPSR.T`) and pre-v6/v7 PC masking are resolved
+                // inside `Executor` (`alu_write_pc` / `load_write_pc` / `bx_write_pc`).
+                self.cpu.regs[15] = if decoded.mnemonic == Mnemonic::RFE {
+                    target & !1
+                } else {
+                    target
+                };
                 if in_it {
                     self.cpu.cpsr.advance_it_state();
                 }

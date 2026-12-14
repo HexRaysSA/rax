@@ -37,6 +37,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let reg = ((insn.raw >> 16) & 0xF) as u8;
 
         if cp == 10 && opc1 == 0b111 {
+            if self.cpu.core_profile().is_pre_v6() && !self.cpu.core_profile().has_vfp() {
+                return ExecResult::Undefined;
+            }
             if t == 15 || (reg != 1 && !self.cpu.is_privileged()) {
                 return ExecResult::Undefined;
             }
@@ -78,7 +81,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return ExecResult::Continue;
         }
 
-        if !self.cpu.is_privileged() {
+        if self.cpu.core_profile().is_pre_v6() || !self.cpu.is_privileged() {
             return ExecResult::Undefined;
         }
         // For now, just consume the value (would write to coprocessor)
@@ -94,6 +97,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let reg = ((insn.raw >> 16) & 0xF) as u8;
 
         if cp == 10 && opc1 == 0b111 {
+            if self.cpu.core_profile().is_pre_v6() && !self.cpu.core_profile().has_vfp() {
+                return ExecResult::Undefined;
+            }
             if t == 15 && reg != 1 {
                 return ExecResult::Undefined;
             }
@@ -142,7 +148,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return ExecResult::Continue;
         }
 
-        if !self.cpu.is_privileged() {
+        if self.cpu.core_profile().is_pre_v6() || !self.cpu.is_privileged() {
             return ExecResult::Undefined;
         }
         // For now, return 0 (would read from coprocessor)

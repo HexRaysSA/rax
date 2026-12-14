@@ -738,7 +738,7 @@ impl ThumbDecoder {
                 }
             }
             (0x3C, 0b000 | 0b010) => {
-                insn(Mnemonic::BX).with_operand(Operand::Reg(Self::any_reg((hw1 & 0xF) as u8)))
+                insn(Mnemonic::BXJ).with_operand(Operand::Reg(Self::any_reg((hw1 & 0xF) as u8)))
             }
             (0x3E | 0x3F, 0b000 | 0b010) if !banked => insn(Mnemonic::MRS),
             (0x7F, 0b010) => insn(Mnemonic::UDF),

@@ -28,11 +28,31 @@ use crate::isa::arm::aarch32::vfp::{
 use crate::isa::arm::decoder::{Condition, DecodeError, DecodedInsn, Mnemonic, ShiftType};
 
 impl<'a, M: ArmMemory> Executor<'a, M> {
-    /// Set register value, handling PC writes as branches.
+    /// Architectural `ALUWritePC` (`ARM DDI 0406C.d` §A2.3.2 / `ARM DDI 0100I` §A2.4.2):
+    /// - In Thumb state: always stays in Thumb (`CPSR.T = 1`) and masks `& !1`.
+    /// - In ARM state on `ARMv7+` (`alu_pc_interworks()`): interworks (`BXWritePC`).
+    /// - In ARM state on `ARMv4..=ARMv6K`: never interworks (`CPSR.T = 0`) and masks `& !3`.
+    #[inline]
+    pub(crate) fn alu_write_pc(&mut self, value: u32) -> ExecResult {
+        if self.cpu.cpsr.t {
+            ExecResult::Branch(value & !1)
+        } else if self.cpu.core_profile().alu_pc_interworks() {
+            if (value & 1) != 0 {
+                self.cpu.cpsr.t = true;
+                ExecResult::Branch(value & !1)
+            } else {
+                ExecResult::Branch(value)
+            }
+        } else {
+            ExecResult::Branch(value & !3)
+        }
+    }
+
+    /// Set register value, handling PC writes as branches (`ALUWritePC`).
     #[inline]
     pub(crate) fn set_reg(&mut self, r: usize, value: u32) -> ExecResult {
         if r == 15 {
-            ExecResult::Branch(value)
+            self.alu_write_pc(value)
         } else {
             self.cpu.regs[r] = value;
             ExecResult::Continue
@@ -51,7 +71,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 self.exception_return();
                 return self.exception_return_branch(value);
             }
-            ExecResult::Branch(value)
+            self.alu_write_pc(value)
         } else {
             self.cpu.regs[r] = value;
             ExecResult::Continue
@@ -98,6 +118,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn write_current_spsr_by_mask(&mut self, value: u32, mask: u32) {
         let features = self.cpu.pstate_features;
+        let profile = self.cpu.core_profile();
         let have_it = self.cpu.supports_thumb2();
         if let Some(spsr) = self.cpu.get_current_spsr_mut() {
             if (mask & 8) != 0 {
@@ -105,13 +126,17 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 spsr.z = ((value >> 30) & 1) != 0;
                 spsr.c = ((value >> 29) & 1) != 0;
                 spsr.v = ((value >> 28) & 1) != 0;
-                spsr.q = ((value >> 27) & 1) != 0;
+                if profile.has_edsp() {
+                    spsr.q = ((value >> 27) & 1) != 0;
+                }
                 if have_it {
                     spsr.it_state = (spsr.it_state & !3) | ((value >> 25) & 3) as u8;
                 }
             }
             if (mask & 4) != 0 {
-                spsr.ge = ((value >> 16) & 0xF) as u8;
+                if profile.has_v6_media() {
+                    spsr.ge = ((value >> 16) & 0xF) as u8;
+                }
                 if !features.is_empty() {
                     spsr.il = value & (1 << 20) != 0;
                     spsr.pan = value & (1 << 22) != 0;
@@ -127,19 +152,24 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 if have_it {
                     spsr.it_state = (spsr.it_state & 3) | (((value >> 10) & 63) << 2) as u8;
                 }
-                spsr.e = ((value >> 9) & 1) != 0;
-                spsr.a = ((value >> 8) & 1) != 0;
+                if profile.has_v6_media() {
+                    spsr.e = ((value >> 9) & 1) != 0;
+                    spsr.a = ((value >> 8) & 1) != 0;
+                }
             }
             if (mask & 1) != 0 {
                 spsr.i = ((value >> 7) & 1) != 0;
                 spsr.f = ((value >> 6) & 1) != 0;
-                spsr.t = ((value >> 5) & 1) != 0;
+                if profile.has_thumb1() {
+                    spsr.t = ((value >> 5) & 1) != 0;
+                }
                 spsr.mode = (value & 0x1F) as u8;
             }
         }
     }
 
     pub(crate) fn write_cpsr_by_mask(&mut self, value: u32, mask: u32) -> ExecResult {
+        let profile = self.cpu.core_profile();
         let new_mode = (value & 31) as u8;
         if mask & 1 != 0
             && self.cpu.is_privileged()
@@ -152,11 +182,15 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             self.cpu.cpsr.z = ((value >> 30) & 1) != 0;
             self.cpu.cpsr.c = ((value >> 29) & 1) != 0;
             self.cpu.cpsr.v = ((value >> 28) & 1) != 0;
-            self.cpu.cpsr.q = ((value >> 27) & 1) != 0;
+            if profile.has_edsp() {
+                self.cpu.cpsr.q = ((value >> 27) & 1) != 0;
+            }
         }
-        // CPSRWriteByInstr: GE[3:0] at any privilege.
+        // CPSRWriteByInstr: GE[3:0] at any privilege (ARMv6+).
         if (mask & 4) != 0 {
-            self.cpu.cpsr.ge = ((value >> 16) & 0xF) as u8;
+            if profile.has_v6_media() {
+                self.cpu.cpsr.ge = ((value >> 16) & 0xF) as u8;
+            }
             use crate::isa::arm::common::features::ArmFeatures;
             if self.cpu.pstate_features.contains(ArmFeatures::SSBS) {
                 self.cpu.cpsr.ssbs = value & (1 << 23) != 0;
@@ -168,7 +202,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 self.cpu.cpsr.dit = value & (1 << 21) != 0;
             }
         }
-        if (mask & 2) != 0 {
+        if (mask & 2) != 0 && profile.has_v6_media() {
             self.cpu.cpsr.e = ((value >> 9) & 1) != 0;
             if self.cpu.is_privileged() {
                 self.cpu.cpsr.a = ((value >> 8) & 1) != 0;
@@ -179,7 +213,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             self.cpu.cpsr.f = ((value >> 6) & 1) != 0;
 
             if let Some(mode) = ProcessorMode::from_bits(new_mode) {
-                if self.cpu.cpsr.mode != mode as u8 {
+                let mode_supported = !profile.is_pre_v6()
+                    || !matches!(mode, ProcessorMode::Monitor | ProcessorMode::Hyp);
+                if mode_supported && self.cpu.cpsr.mode != mode as u8 {
                     self.cpu.change_mode(mode);
                 }
             }
@@ -222,7 +258,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     }
 
     /// Write CPSR including the mode field (exception-return semantics).
-    pub(crate) fn write_cpsr_all(&mut self, value: u32) {
+    pub(crate) fn write_cpsr_all(&mut self, mut value: u32) {
+        if self.cpu.core_profile().is_pre_v6() {
+            value &= self.cpu.core_profile().psr_implemented_mask();
+        }
         if self.restore_armv8_return_status(Psr::from_u32(value)) {
             return;
         }

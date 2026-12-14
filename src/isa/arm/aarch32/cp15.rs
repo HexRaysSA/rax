@@ -721,6 +721,15 @@ impl Sctlr {
         (self.bits & (1 << 1)) != 0
     }
 
+    /// Set alignment check enable (`SCTLR.A`, bit 1).
+    pub fn set_a(&mut self, enable: bool) {
+        if enable {
+            self.bits |= 1 << 1;
+        } else {
+            self.bits &= !(1 << 1);
+        }
+    }
+
     /// C bit: Data/unified cache enable.
     pub fn c(&self) -> bool {
         (self.bits & (1 << 2)) != 0
@@ -735,6 +744,11 @@ impl Sctlr {
         }
     }
 
+    /// W bit: Write buffer enable (`VMSAv4`/`VMSAv5`, bit 3).
+    pub fn w(&self) -> bool {
+        (self.bits & (1 << 3)) != 0
+    }
+
     /// CP15BEN bit: CP15 barrier operations enabled at PL0.
     pub fn cp15ben(&self) -> bool {
         (self.bits & (1 << 5)) != 0
@@ -743,6 +757,16 @@ impl Sctlr {
     /// B bit: Big-endian mode (deprecated in ARMv7).
     pub fn b(&self) -> bool {
         (self.bits & (1 << 7)) != 0
+    }
+
+    /// S bit: System protection (`VMSAv4`/`VMSAv5`, bit 8).
+    pub fn s(&self) -> bool {
+        (self.bits & (1 << 8)) != 0
+    }
+
+    /// R bit: ROM protection (`VMSAv4`/`VMSAv5`, bit 9).
+    pub fn r(&self) -> bool {
+        (self.bits & (1 << 9)) != 0
     }
 
     /// Z bit: Branch prediction enable.
@@ -769,6 +793,15 @@ impl Sctlr {
         (self.bits & (1 << 13)) != 0
     }
 
+    /// Set high vectors (`SCTLR.V`, bit 13).
+    pub fn set_v(&mut self, high: bool) {
+        if high {
+            self.bits |= 1 << 13;
+        } else {
+            self.bits &= !(1 << 13);
+        }
+    }
+
     /// Get exception vector base address.
     pub fn vector_base(&self) -> u32 {
         if self.v() { 0xFFFF0000 } else { 0x00000000 }
@@ -777,6 +810,34 @@ impl Sctlr {
     /// RR bit: Round-robin replacement for caches.
     pub fn rr(&self) -> bool {
         (self.bits & (1 << 14)) != 0
+    }
+
+    /// L4 bit: Disable ARMv5 `LDR pc` / `LDM {pc}` Thumb interworking (`ARMv5T`–`ARMv6`, bit 15).
+    pub fn l4(&self) -> bool {
+        (self.bits & (1 << 15)) != 0
+    }
+
+    /// Set `SCTLR.L4` (bit 15).
+    pub fn set_l4(&mut self, disable_load_interwork: bool) {
+        if disable_load_interwork {
+            self.bits |= 1 << 15;
+        } else {
+            self.bits &= !(1 << 15);
+        }
+    }
+
+    /// U bit: Unaligned data access operation enable (`ARMv6`, bit 22).
+    pub fn u(&self) -> bool {
+        (self.bits & (1 << 22)) != 0
+    }
+
+    /// Set `SCTLR.U` (bit 22).
+    pub fn set_u(&mut self, enable: bool) {
+        if enable {
+            self.bits |= 1 << 22;
+        } else {
+            self.bits &= !(1 << 22);
+        }
     }
 
     /// EE bit: Exception endianness.

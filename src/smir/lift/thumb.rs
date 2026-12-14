@@ -1354,7 +1354,7 @@ impl ThumbLifter {
                     ));
                 }
             },
-            Mnemonic::BX => {
+            Mnemonic::BX | Mnemonic::BXJ => {
                 let Some(Operand::Reg(rm)) = normalized.operands.first() else {
                     return Err(LiftError::Internal("invalid Thumb BX operands".to_string()));
                 };

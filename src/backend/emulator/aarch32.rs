@@ -457,13 +457,14 @@ impl Aarch32Vcpu {
         // hw1 then hw2.
         let mut len = 4u32;
         let mut bytes = [0u8; 4];
+        let profile = self.cpu.core_profile();
         let raw = if is_thumb {
             let hw1 = self
                 .bridge
                 .fetch_halfword(pc)
                 .map_err(|_| self.take_fault(pc, MemoryAccessKind::Fetch))?;
             bytes[..2].copy_from_slice(&hw1.to_le_bytes());
-            if (hw1 >> 11) >= 0x1D {
+            if !profile.is_pre_v6() && (hw1 >> 11) >= 0x1D {
                 let hw2 = self
                     .bridge
                     .fetch_halfword(pc.wrapping_add(2))
@@ -484,7 +485,7 @@ impl Aarch32Vcpu {
         };
 
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        if self.try_step_jit(pc, is_thumb, bytes, len as u8)? {
+        if !profile.is_pre_v6() && self.try_step_jit(pc, is_thumb, bytes, len as u8)? {
             return Ok(None);
         }
 
@@ -493,10 +494,13 @@ impl Aarch32Vcpu {
         } else {
             ExecutionState::Aarch32
         });
-        let insn = self
-            .decoder
-            .decode(&bytes[..len as usize])
-            .map_err(|_| self.undefined(pc, raw))?;
+        let insn = if profile.is_pre_v6() {
+            self.decoder
+                .decode_for_isa(&bytes[..len as usize], profile.isa)
+        } else {
+            self.decoder.decode(&bytes[..len as usize])
+        }
+        .map_err(|_| self.undefined(pc, raw))?;
 
         let vbar = self.cpu.cp15.sctlr.vector_base();
         let advance_it = is_thumb && self.cpu.cpsr.in_it_block();
@@ -520,15 +524,14 @@ impl Aarch32Vcpu {
                 None
             }
             ExecResult::Branch(target) => {
-                if insn.mnemonic == Mnemonic::RFE {
-                    // RFE restored CPSR, including T, itself.
-                    self.cpu.regs[15] = target & !1;
-                } else if target & 1 != 0 {
-                    self.cpu.cpsr.t = true;
-                    self.cpu.regs[15] = target & !1;
+                // Interworking (`CPSR.T`) and pre-v6/v7 PC masking are resolved
+                // inside `Executor` (`alu_write_pc` / `load_write_pc` / `bx_write_pc`);
+                // RFE restores CPSR directly and requires halfword alignment.
+                self.cpu.regs[15] = if insn.mnemonic == Mnemonic::RFE {
+                    target & !1
                 } else {
-                    self.cpu.regs[15] = target;
-                }
+                    target
+                };
                 if advance_it && !crate::isa::arm::aarch32::instructions::thumb_restores_cpsr(&insn)
                 {
                     self.cpu.cpsr.advance_it_state();

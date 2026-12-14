@@ -13,6 +13,20 @@ impl<M: ArmMemory> Executor<'_, M> {
         if self.cpu.fp_access_context.is_some() {
             return None; // The enclosing PE handles its wait and event state.
         }
+        if self.cpu.core_profile().is_pre_v6() {
+            // In ARMv4/ARMv5, A32 0x_320_F0xx is an MSR immediate with empty field mask (NOP);
+            // Thumb-1 0xBFxx was already rejected by admit_pre_v6_unconditional.
+            return match insn.mnemonic {
+                Mnemonic::WFE
+                | Mnemonic::WFI
+                | Mnemonic::SEV
+                | Mnemonic::SEVL
+                | Mnemonic::YIELD
+                | Mnemonic::NOP
+                | Mnemonic::HINT => Some(ExecResult::Continue),
+                _ => None,
+            };
+        }
         let wfe = insn.mnemonic == Mnemonic::WFE;
         let sev = insn.mnemonic == Mnemonic::SEV;
         if wfe || sev {

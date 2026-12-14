@@ -85,6 +85,22 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         (d, n, operand2)
     }
 
+    /// Read an ARM data-processing source register (`Rn` or `Rm`), honoring
+    /// `reg_shift_pc_offset` (`PC + 8` or `PC + 12`) when `r == 15` in an A32
+    /// register-specified shift encoding (`I == 0`, `bit[4] == 1`).
+    #[inline]
+    pub(crate) fn dp_rn(&self, insn: &DecodedInsn, r: usize) -> u32 {
+        if r == 15
+            && !insn.state.is_thumb()
+            && (insn.raw >> 25) & 1 == 0
+            && (insn.raw >> 4) & 1 != 0
+        {
+            self.cpu.regs[15].wrapping_add(self.cpu.core_profile().reg_shift_pc_offset)
+        } else {
+            self.reg(r)
+        }
+    }
+
     /// Decode data processing operands: (Rd, Rn, operand2)
     pub(crate) fn decode_dp_operands(&mut self, insn: &DecodedInsn) -> (usize, usize, u32) {
         if insn.state.is_thumb() {
@@ -102,14 +118,14 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             let m = (insn.raw & 0xF) as usize;
             let mut shift_type = ShiftType::from_bits(((insn.raw >> 5) & 3) as u8);
 
-            let shift_amount = if (insn.raw >> 4) & 1 != 0 {
+            let (rm_val, shift_amount) = if (insn.raw >> 4) & 1 != 0 {
                 // Register-controlled shift: amount is Rs[7:0]; RRX is not
                 // encodable in this form.
                 let s = ((insn.raw >> 8) & 0xF) as usize;
-                self.reg(s) & 0xFF
+                (self.dp_rn(insn, m), self.reg(s) & 0xFF)
             } else {
                 let imm5 = ((insn.raw >> 7) & 0x1F) as u32;
-                match shift_type {
+                let amount = match shift_type {
                     ShiftType::LSR | ShiftType::ASR if imm5 == 0 => 32,
                     // type==ROR with imm5==0 encodes RRX (rotate right with
                     // extend through carry), not ROR #1.
@@ -118,10 +134,11 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                         1
                     }
                     _ => imm5,
-                }
+                };
+                (self.reg(m), amount)
             };
 
-            let (result, carry) = shift_c(self.reg(m), shift_type, shift_amount, self.cpu.cpsr.c);
+            let (result, carry) = shift_c(rm_val, shift_type, shift_amount, self.cpu.cpsr.c);
             self.cpu.carry_out = carry;
             result
         };
@@ -302,7 +319,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     self.reg(sr.reg.num as usize),
                     sr.shift_type,
                     u32::from(amount),
-                    false,
+                    self.cpu.cpsr.c,
                 )
                 .0 as i64
             }
@@ -334,13 +351,17 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
         let offset = if (insn.raw >> 25) & 1 != 0 {
             let m = (insn.raw & 0xF) as usize;
-            let shift_type = ShiftType::from_bits(((insn.raw >> 5) & 3) as u8);
+            let mut shift_type = ShiftType::from_bits(((insn.raw >> 5) & 3) as u8);
             let imm5 = ((insn.raw >> 7) & 0x1F) as u32;
-            let shift_amount = match shift_type {
-                ShiftType::LSR | ShiftType::ASR if imm5 == 0 => 32,
-                _ => imm5,
+            let (shift_amount, carry_in) = match shift_type {
+                ShiftType::LSR | ShiftType::ASR if imm5 == 0 => (32, false),
+                ShiftType::ROR if imm5 == 0 => {
+                    shift_type = ShiftType::RRX;
+                    (1, self.cpu.cpsr.c)
+                }
+                _ => (imm5, false),
             };
-            shift_c(self.reg(m), shift_type, shift_amount, false).0
+            shift_c(self.reg(m), shift_type, shift_amount, carry_in).0
         } else {
             insn.raw & 0xFFF
         };

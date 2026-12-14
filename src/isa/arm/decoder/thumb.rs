@@ -20,6 +20,67 @@ impl ThumbDecoder {
         op == 0b11101 || op == 0b11110 || op == 0b11111
     }
 
+    /// Decode a strictly 16-bit Thumb-1 instruction for pre-Thumb-2 cores
+    /// (`ARMv4T`, `ARMv5T`, `ARMv5TE`, `ARMv5TEJ`, `XScale`/`iwMMXt*`, `ARMv6`, `ARMv6K`).
+    ///
+    /// Per `ARM DDI 0100I` §A7.1.17–A7.1.18, Thumb-1 `BL` and `BLX(1)` are two independent,
+    /// interruptible 16-bit instructions:
+    /// - `H = 0b10` (`0xF000..=0xF7FF`): `LR = PC + (SignExtend(offset_11) << 12)`
+    /// - `H = 0b11` (`0xF800..=0xFFFF`): `temp = next_insn; PC = LR + (offset_11 << 1); LR = temp | 1`
+    /// - `H = 0b01` (`0xE800..=0xEFFF`, bit 0 == 0, `ARMv5T+`):
+    ///   `temp = next_insn; PC = (LR + (offset_11 << 1)) & !3; CPSR.T = 0; LR = temp | 1`
+    pub fn decode_thumb1_16bit(
+        raw: u16,
+        isa: crate::config::Aarch32Isa,
+    ) -> Result<DecodedInsn, DecodeError> {
+        match raw >> 11 {
+            0b11110 => {
+                // Sign-extend 11-bit offset_11 and shift left by 12.
+                let imm11 = (raw & 0x7FF) as i32;
+                let signed = (imm11 << 21) >> 21;
+                let offset_hi = (signed as i64) << 12;
+                Ok(DecodedInsn::new(
+                    Mnemonic::T16_BL_PREFIX,
+                    ExecutionState::Thumb,
+                    raw as u32,
+                    2,
+                )
+                .with_operand(Operand::Imm(Immediate::new(offset_hi))))
+            }
+            0b11111 => {
+                let offset_lo = ((raw & 0x7FF) as i64) << 1;
+                Ok(DecodedInsn::new(
+                    Mnemonic::T16_BL_SUFFIX,
+                    ExecutionState::Thumb,
+                    raw as u32,
+                    2,
+                )
+                .with_operand(Operand::Imm(Immediate::new(offset_lo))))
+            }
+            0b11101 => {
+                let profile = crate::isa::arm::aarch32::profile::Aarch32CoreProfile::for_isa(isa);
+                if profile.has_blx() && (raw & 1) == 0 {
+                    let offset_lo = ((raw & 0x7FF) as i64) << 1;
+                    Ok(DecodedInsn::new(
+                        Mnemonic::T16_BLX_SUFFIX,
+                        ExecutionState::Thumb,
+                        raw as u32,
+                        2,
+                    )
+                    .with_operand(Operand::Imm(Immediate::new(offset_lo))))
+                } else {
+                    Ok(DecodedInsn::new(
+                        Mnemonic::UNDEFINED,
+                        ExecutionState::Thumb,
+                        raw as u32,
+                        2,
+                    ))
+                }
+            }
+            _ => Self::decode_16bit(raw),
+        }
+    }
+
     /// Decode a 16-bit Thumb instruction.
     pub fn decode_16bit(raw: u16) -> Result<DecodedInsn, DecodeError> {
         let op = raw >> 10;

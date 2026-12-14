@@ -128,10 +128,12 @@ pub struct Aarch32CoreProfile {
     /// MMU translation table architecture.
     pub mmu: Aarch32MmuModel,
     /// Offset added to instruction address when `STR pc` or `STM {..., pc}` reads `R15` in ARM state
-    /// (`12` on ARM7/ARM9/StrongARM/ARM926EJ-S/XScale; `8` on ARMv7-A+).
+    /// (ARM DDI 0100I §A4.1.102 defines `+8` or `+12` as IMPLEMENTATION DEFINED; defaults to `8`
+    /// matching ARM9/QEMU reference cores, configurable to `12` via [`Self::with_pc_offset_12`]).
     pub str_pc_offset: u32,
     /// Offset added to instruction address when ARM data-processing uses a register-specified shift
-    /// (`Rm, <shift> Rs`) and reads `Rn == 15` or `Rm == 15` (`12` on ARMv4/ARMv5; `8` on ARMv6+).
+    /// (`Rm, <shift> Rs`) and reads `Rn == 15` or `Rm == 15` (defaults to `8`, configurable to `12`
+    /// via [`Self::with_pc_offset_12`]).
     pub reg_shift_pc_offset: u32,
 }
 
@@ -172,8 +174,8 @@ impl Aarch32CoreProfile {
             ctr: 0x0D17_2172,
             unaligned: UnalignedModel::PreV6RotateAndAlign,
             mmu: Aarch32MmuModel::VmsaV4V5,
-            str_pc_offset: 12,
-            reg_shift_pc_offset: 12,
+            str_pc_offset: 8,
+            reg_shift_pc_offset: 8,
         }
     }
 
@@ -190,8 +192,8 @@ impl Aarch32CoreProfile {
             ctr: 0x0D0F_20F2,
             unaligned: UnalignedModel::PreV6RotateAndAlign,
             mmu: Aarch32MmuModel::VmsaV4V5,
-            str_pc_offset: 12,
-            reg_shift_pc_offset: 12,
+            str_pc_offset: 8,
+            reg_shift_pc_offset: 8,
         }
     }
 
@@ -212,8 +214,8 @@ impl Aarch32CoreProfile {
             ctr: 0x0D0F_20F2,
             unaligned: UnalignedModel::PreV6RotateAndAlign,
             mmu: Aarch32MmuModel::VmsaV4V5,
-            str_pc_offset: 12,
-            reg_shift_pc_offset: 12,
+            str_pc_offset: 8,
+            reg_shift_pc_offset: 8,
         }
     }
 
@@ -232,8 +234,8 @@ impl Aarch32CoreProfile {
             ctr: 0x0F0D_20D2,
             unaligned: UnalignedModel::PreV6RotateAndAlign,
             mmu: Aarch32MmuModel::VmsaV4V5,
-            str_pc_offset: 12,
-            reg_shift_pc_offset: 12,
+            str_pc_offset: 8,
+            reg_shift_pc_offset: 8,
         }
     }
 
@@ -257,8 +259,8 @@ impl Aarch32CoreProfile {
             ctr: 0x1D11_2152,
             unaligned: UnalignedModel::PreV6RotateAndAlign,
             mmu: Aarch32MmuModel::VmsaV4V5,
-            str_pc_offset: 12,
-            reg_shift_pc_offset: 12,
+            str_pc_offset: 8,
+            reg_shift_pc_offset: 8,
         }
     }
 
@@ -273,8 +275,8 @@ impl Aarch32CoreProfile {
             ctr: 0x0B17_A172,
             unaligned: UnalignedModel::PreV6RotateAndAlign,
             mmu: Aarch32MmuModel::VmsaV4V5,
-            str_pc_offset: 12,
-            reg_shift_pc_offset: 12,
+            str_pc_offset: 8,
+            reg_shift_pc_offset: 8,
         }
     }
 
@@ -289,8 +291,8 @@ impl Aarch32CoreProfile {
             ctr: 0x0B17_A172,
             unaligned: UnalignedModel::PreV6RotateAndAlign,
             mmu: Aarch32MmuModel::VmsaV4V5,
-            str_pc_offset: 12,
-            reg_shift_pc_offset: 12,
+            str_pc_offset: 8,
+            reg_shift_pc_offset: 8,
         }
     }
 
@@ -305,8 +307,8 @@ impl Aarch32CoreProfile {
             ctr: 0x0B17_A172,
             unaligned: UnalignedModel::PreV6RotateAndAlign,
             mmu: Aarch32MmuModel::VmsaV4V5,
-            str_pc_offset: 12,
-            reg_shift_pc_offset: 12,
+            str_pc_offset: 8,
+            reg_shift_pc_offset: 8,
         }
     }
 
@@ -433,6 +435,14 @@ impl Aarch32CoreProfile {
             str_pc_offset: 8,
             reg_shift_pc_offset: 8,
         }
+    }
+
+    /// Select the strict 3-stage pipeline `PC + 12` read offset for `STR pc`, `STM {..., pc}`,
+    /// and register-shifted data-processing operands (`ARM DDI 0100I` §A4.1.102 / §A5.1.11).
+    pub const fn with_pc_offset_12(mut self) -> Self {
+        self.str_pc_offset = 12;
+        self.reg_shift_pc_offset = 12;
+        self
     }
 
     /// Returns `true` if this profile belongs to the pre-ARMv6 family (`V4..=Iwmmxt2`).
@@ -678,7 +688,9 @@ mod tests {
         assert!(!v4.has_jazelle());
         assert!(!v4.load_pc_interworks(false));
         assert!(!v4.alu_pc_interworks());
-        assert_eq!(v4.str_pc_offset, 12);
+        assert_eq!(v4.str_pc_offset, 8);
+        assert_eq!(v4.with_pc_offset_12().str_pc_offset, 12);
+        assert_eq!(v4.with_pc_offset_12().reg_shift_pc_offset, 12);
         assert_eq!(v4.psr_user_writable_mask(), 0xF000_0000);
         assert_eq!(v4.psr_implemented_mask() & (1 << 5), 0);
 

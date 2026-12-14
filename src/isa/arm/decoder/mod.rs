@@ -1259,6 +1259,11 @@ pub enum Mnemonic {
     SHA256SU0,
     SHA256SU1,
     VMULL_P64,
+    // Pre-ARMv6 / Jazelle / Thumb-1 split branch mnemonics
+    BXJ,
+    T16_BL_PREFIX,
+    T16_BL_SUFFIX,
+    T16_BLX_SUFFIX,
 }
 
 mod mnemonic_names;
@@ -1344,6 +1349,35 @@ impl Decoder {
                     Err(DecodeError::InvalidEncoding)
                 }
             }
+        }
+    }
+
+    /// Decode an instruction from `bytes` under a specific 32-bit [`crate::config::Aarch32Isa`].
+    ///
+    /// On Thumb-1-only cores (`ARMv4T`..`Iwmmxt2`, `ARMv6`, `ARMv6K`), Thumb fetch consumes
+    /// strictly 2 bytes per instruction even for split 16-bit `BL`/`BLX` prefixes and suffixes
+    /// (`0xE800..=0xFFFF`).
+    pub fn decode_for_isa(
+        &self,
+        bytes: &[u8],
+        isa: crate::config::Aarch32Isa,
+    ) -> Result<DecodedInsn, DecodeError> {
+        let profile = crate::isa::arm::aarch32::profile::Aarch32CoreProfile::for_isa(isa);
+        match self.state {
+            ExecutionState::Thumb | ExecutionState::Thumb2 => {
+                if !profile.has_thumb1() {
+                    return Err(DecodeError::Undefined);
+                }
+                if !profile.has_thumb2() {
+                    if bytes.len() < 2 {
+                        return Err(DecodeError::InsufficientBytes);
+                    }
+                    let hw = u16::from_le_bytes([bytes[0], bytes[1]]);
+                    return ThumbDecoder::decode_thumb1_16bit(hw, isa);
+                }
+                self.decode(bytes)
+            }
+            _ => self.decode(bytes),
         }
     }
 

@@ -744,14 +744,9 @@ impl Armv6Vcpu {
                 if insn.mnemonic == Mnemonic::RFE {
                     // RFE restored CPSR (including T) itself.
                     self.cpu.regs[15] = target & !1;
-                } else if target & 1 != 0 {
-                    self.cpu.cpsr.t = true;
-                    self.cpu.regs[15] = target & !1;
                 } else {
-                    // ARM<->Thumb interworking for BX-style branches is
-                    // handled by the executor through the T bit in `target`;
-                    // word-aligned targets stay in the current state unless
-                    // the instruction switched it.
+                    // ARM<->Thumb interworking (`CPSR.T`) and pre-v6/v7 PC masking
+                    // are resolved inside `Executor`.
                     self.cpu.regs[15] = target;
                 }
                 if advance_it && !crate::isa::arm::aarch32::instructions::thumb_restores_cpsr(insn)

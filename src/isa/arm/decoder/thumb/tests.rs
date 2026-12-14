@@ -323,7 +323,7 @@ fn t32_misc_control_decodes_hints_barriers_and_status_moves() {
         (0xf381_8400, Mnemonic::MSR),     // msr apsr_g, r1
         (0xf7f0_a000, Mnemonic::UDF),     // udf.w #0
         (0xf3ef_8020, Mnemonic::UNKNOWN), // banked MRS
-        (0xf3c3_8f00, Mnemonic::BX),      // bxj r3
+        (0xf3c3_8f00, Mnemonic::BXJ),     // bxj r3
     ] {
         let insn = ThumbDecoder::decode_32bit(raw).unwrap();
         assert_eq!(insn.mnemonic, mnemonic, "{raw:#010x}");

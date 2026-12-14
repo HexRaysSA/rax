@@ -79,6 +79,53 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     }
 
     // =========================================================================
+    // Pre-ARMv6 Unaligned Rotation / Alignment & LoadWritePC Helpers
+    // =========================================================================
+
+    #[inline]
+    fn pre_v6_hw_unaligned(&self) -> bool {
+        self.cpu.core_profile().unaligned
+            == crate::isa::arm::aarch32::profile::UnalignedModel::PreV6RotateAndAlign
+            && !self.mem.linux_user_unaligned_fixup()
+    }
+
+    #[inline]
+    fn pre_v6_align_fault(&mut self, addr: u32) -> ExecResult {
+        if self.cpu.core_profile().is_pre_v6() {
+            // VMSAv4/VMSAv5 DFSR Alignment Fault = 0b0001.
+            self.cpu.cp15.dfsr = 0x01;
+            self.cpu.cp15.dfar = addr;
+        }
+        ExecResult::MemoryFault(MemoryError::Unaligned(addr))
+    }
+
+    #[inline]
+    fn store_reg_value(&self, insn: &DecodedInsn, r: usize) -> u32 {
+        if r == 15 && !insn.state.is_thumb() {
+            self.cpu.regs[15].wrapping_add(self.cpu.core_profile().str_pc_offset)
+        } else {
+            self.reg(r)
+        }
+    }
+
+    /// Architectural `LoadWritePC` (`ARM DDI 0100I` §A2.4.2 / `ARM DDI 0406C.d` §A2.3.2):
+    /// - `ARMv4` / `ARMv4T`: never interworks (`CPSR.T` unchanged).
+    /// - `ARMv5T+` / `ARMv6`: interworks unless `SCTLR.L4 == 1`.
+    /// - `ARMv6T2` / `ARMv7+`: always interworks (`CPSR.T = value[0]`).
+    #[inline]
+    pub(crate) fn load_write_pc(&mut self, value: u32) -> ExecResult {
+        let profile = self.cpu.core_profile();
+        if profile.load_pc_interworks(self.cpu.cp15.sctlr.l4()) {
+            self.cpu.cpsr.t = (value & 1) != 0;
+            ExecResult::Branch(value & !1)
+        } else if self.cpu.cpsr.t {
+            ExecResult::Branch(value & !1)
+        } else {
+            ExecResult::Branch(value & !3)
+        }
+    }
+
+    // =========================================================================
     // Load/Store Operations
     // =========================================================================
 
@@ -88,16 +135,28 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             None => return ExecResult::Undefined,
         };
 
-        match self.mem.read_word(address) {
+        let loaded = if self.pre_v6_hw_unaligned() {
+            if self.cpu.cp15.sctlr.a() && (address & 3) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            let rot = (address & 3) * 8;
+            self.mem
+                .read_word(address & !3)
+                .map(|w| w.rotate_right(rot))
+        } else {
+            if self.cpu.cp15.sctlr.a() && (address & 3) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            self.mem.read_word(address)
+        };
+
+        match loaded {
             Ok(data) => {
                 if let Some((n, addr)) = writeback {
                     self.cpu.regs[n] = addr;
                 }
                 if t == 15 {
-                    // LDR pc is an interworking branch (ARMv5+): bit0 of the
-                    // loaded value selects ARM (0) or Thumb (1).
-                    self.cpu.cpsr.t = (data & 1) != 0;
-                    ExecResult::Branch(data & !1)
+                    self.load_write_pc(data)
                 } else {
                     self.set_reg(t, data)
                 }
@@ -130,12 +189,31 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             None => return ExecResult::Undefined,
         };
 
-        match self.mem.read_halfword(address) {
+        let loaded = if self.pre_v6_hw_unaligned() {
+            if self.cpu.cp15.sctlr.a() && (address & 1) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            self.mem.read_halfword(address & !1).map(|hw| {
+                let v = hw as u32;
+                if (address & 1) != 0 {
+                    v.rotate_right(8)
+                } else {
+                    v
+                }
+            })
+        } else {
+            if self.cpu.cp15.sctlr.a() && (address & 1) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            self.mem.read_halfword(address).map(u32::from)
+        };
+
+        match loaded {
             Ok(data) => {
                 if let Some((n, addr)) = writeback {
                     self.cpu.regs[n] = addr;
                 }
-                self.cpu.regs[t] = data as u32;
+                self.cpu.regs[t] = data;
                 ExecResult::Continue
             }
             Err(e) => ExecResult::MemoryFault(e),
@@ -166,12 +244,34 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             None => return ExecResult::Undefined,
         };
 
-        match self.mem.read_halfword(address) {
+        let loaded = if self.pre_v6_hw_unaligned() {
+            if self.cpu.cp15.sctlr.a() && (address & 1) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            if (address & 1) != 0 {
+                self.mem
+                    .read_halfword(address & !1)
+                    .map(|hw| sign_extend((hw >> 8) as u32, 8))
+            } else {
+                self.mem
+                    .read_halfword(address)
+                    .map(|hw| sign_extend(hw as u32, 16))
+            }
+        } else {
+            if self.cpu.cp15.sctlr.a() && (address & 1) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            self.mem
+                .read_halfword(address)
+                .map(|hw| sign_extend(hw as u32, 16))
+        };
+
+        match loaded {
             Ok(data) => {
                 if let Some((n, addr)) = writeback {
                     self.cpu.regs[n] = addr;
                 }
-                self.cpu.regs[t] = sign_extend(data as u32, 16);
+                self.cpu.regs[t] = data;
                 ExecResult::Continue
             }
             Err(e) => ExecResult::MemoryFault(e),
@@ -184,7 +284,20 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             None => return ExecResult::Undefined,
         };
 
-        match self.mem.write_word(address, self.reg(t)) {
+        let val = self.store_reg_value(insn, t);
+        let target_addr = if self.pre_v6_hw_unaligned() {
+            if self.cpu.cp15.sctlr.a() && (address & 3) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            address & !3
+        } else {
+            if self.cpu.cp15.sctlr.a() && (address & 3) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            address
+        };
+
+        match self.mem.write_word(target_addr, val) {
             Ok(()) => {
                 if let Some((n, addr)) = writeback {
                     self.cpu.regs[n] = addr;
@@ -218,7 +331,19 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             None => return ExecResult::Undefined,
         };
 
-        match self.mem.write_halfword(address, self.reg(t) as u16) {
+        let target_addr = if self.pre_v6_hw_unaligned() {
+            if self.cpu.cp15.sctlr.a() && (address & 1) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            address & !1
+        } else {
+            if self.cpu.cp15.sctlr.a() && (address & 1) != 0 {
+                return self.pre_v6_align_fault(address);
+            }
+            address
+        };
+
+        match self.mem.write_halfword(target_addr, self.reg(t) as u16) {
             Ok(()) => {
                 if let Some((n, addr)) = writeback {
                     self.cpu.regs[n] = addr;
@@ -249,9 +374,13 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             None => return ExecResult::Undefined,
         };
         let t2 = Self::dual_rt2(insn, t);
-        // MemA: word alignment, whatever SCTLR.A says.
-        if address & 3 != 0 {
-            return ExecResult::MemoryFault(MemoryError::Unaligned(address));
+        let align_mask = if self.pre_v6_hw_unaligned() && self.cpu.cp15.sctlr.a() {
+            7
+        } else {
+            3
+        };
+        if address & align_mask != 0 {
+            return self.pre_v6_align_fault(address);
         }
 
         match self.mem.read_word(address) {
@@ -276,8 +405,13 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             None => return ExecResult::Undefined,
         };
         let t2 = Self::dual_rt2(insn, t);
-        if address & 3 != 0 {
-            return ExecResult::MemoryFault(MemoryError::Unaligned(address));
+        let align_mask = if self.pre_v6_hw_unaligned() && self.cpu.cp15.sctlr.a() {
+            7
+        } else {
+            3
+        };
+        if address & align_mask != 0 {
+            return self.pre_v6_align_fault(address);
         }
 
         match self.mem.write_word(address, self.reg(t)) {
@@ -560,11 +694,16 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         } else {
             base.wrapping_sub(count * 4)
         };
-        // MemA: every word is aligned, or the first access (at the lowest
-        // address) faults before anything changes.
-        if low & 3 != 0 {
-            return ExecResult::MemoryFault(MemoryError::Unaligned(low));
-        }
+        // Pre-v6 with SCTLR.A == 0 ignores low[1:0] while keeping wb_val unmasked;
+        // SCTLR.A == 1 or ARMv7 MemA faults on unaligned low before state changes.
+        let low = if self.pre_v6_hw_unaligned() && !self.cpu.cp15.sctlr.a() {
+            low & !3
+        } else {
+            if low & 3 != 0 {
+                return self.pre_v6_align_fault(low);
+            }
+            low
+        };
 
         // A32 S bit (the `^` forms): without PC in an LDM list it selects the
         // USER bank for the transfer; an LDM with PC additionally restores
@@ -597,7 +736,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 }
             } else {
                 let val = if i == 15 {
-                    self.cpu.get_pc()
+                    self.store_reg_value(insn, 15)
                 } else if user_bank {
                     self.read_user_bank_reg(i)
                 } else {
@@ -624,10 +763,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             if exception_return {
                 self.exception_return_branch(target)
             } else {
-                // LDM {pc} is an interworking branch (ARMv5+): bit0 selects the
-                // instruction set.
-                self.cpu.cpsr.t = (target & 1) != 0;
-                ExecResult::Branch(target & !1)
+                self.load_write_pc(target)
             }
         } else {
             ExecResult::Continue
@@ -770,18 +906,22 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         };
 
         let count = reglist.count_ones();
-        let mut address = self.cpu.regs[13].wrapping_sub(count * 4);
-        let start_address = address;
+        let start_address = self.cpu.regs[13].wrapping_sub(count * 4);
         let user_bank = Self::a32_s_bit(insn) && !self.cpu.is_user_or_system();
-        // PUSH of a list is MemA (a single register's STR form is not
-        // decoded as PUSH).
-        if start_address & 3 != 0 {
-            return ExecResult::MemoryFault(MemoryError::Unaligned(start_address));
-        }
+        let mut address = if self.pre_v6_hw_unaligned() && !self.cpu.cp15.sctlr.a() {
+            start_address & !3
+        } else {
+            if start_address & 3 != 0 {
+                return self.pre_v6_align_fault(start_address);
+            }
+            start_address
+        };
 
         for i in 0..16 {
             if (reglist & (1 << i)) != 0 {
-                let val = if user_bank {
+                let val = if i == 15 {
+                    self.store_reg_value(insn, 15)
+                } else if user_bank {
                     self.read_user_bank_reg(i)
                 } else {
                     self.reg(i)
@@ -805,10 +945,16 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             None => return ExecResult::Undefined,
         };
 
-        let mut address = self.cpu.regs[13];
-        if address & 3 != 0 {
-            return ExecResult::MemoryFault(MemoryError::Unaligned(address));
-        }
+        let sp = self.cpu.regs[13];
+        let count = reglist.count_ones();
+        let mut address = if self.pre_v6_hw_unaligned() && !self.cpu.cp15.sctlr.a() {
+            sp & !3
+        } else {
+            if sp & 3 != 0 {
+                return self.pre_v6_align_fault(sp);
+            }
+            sp
+        };
         let mut branch_target = None;
         let s_bit = Self::a32_s_bit(insn);
         let exception_return = s_bit && (reglist & 0x8000) != 0 && !self.cpu.is_user_or_system();
@@ -835,7 +981,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
         }
 
-        self.cpu.regs[13] = address;
+        self.cpu.regs[13] = sp.wrapping_add(count * 4);
 
         // A32 `LDM sp!, {..., pc}^` (the S-bit form, e.g. an IRQ handler's
         // exception-return `e8fd900f`) is decoded here as a POP. With PC in the
@@ -848,11 +994,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 self.write_cpsr_all(spsr);
                 self.exception_return_branch(target)
             } else {
-                // POP {pc} is an interworking branch (ARMv5+): the loaded PC's
-                // bit0 selects ARM (0) or Thumb (1). Set the state explicitly so
-                // a Thumb→ARM return (bit0 = 0) actually leaves Thumb.
-                self.cpu.cpsr.t = (target & 1) != 0;
-                ExecResult::Branch(target & !1)
+                self.load_write_pc(target)
             }
         } else {
             ExecResult::Continue
@@ -876,7 +1018,25 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 return ExecResult::MemoryFault(e);
             }
             self.cpu.regs[d] = old as u32;
+        } else if self.pre_v6_hw_unaligned() {
+            if self.cpu.cp15.sctlr.a() && (addr & 3) != 0 {
+                return self.pre_v6_align_fault(addr);
+            }
+            let rot = (addr & 3) * 8;
+            let aligned = addr & !3;
+            let old = match self.mem.read_word(aligned) {
+                Ok(v) => v.rotate_right(rot),
+                Err(e) => return ExecResult::MemoryFault(e),
+            };
+            if let Err(e) = self.mem.write_word(aligned, self.cpu.regs[m]) {
+                return ExecResult::MemoryFault(e);
+            }
+            self.cpu.regs[d] = old;
         } else {
+            if (self.cpu.cp15.sctlr.a() || self.mem.linux_user_unaligned_fixup()) && (addr & 3) != 0
+            {
+                return self.pre_v6_align_fault(addr);
+            }
             let old = match self.mem.read_word(addr) {
                 Ok(v) => v,
                 Err(e) => return ExecResult::MemoryFault(e),

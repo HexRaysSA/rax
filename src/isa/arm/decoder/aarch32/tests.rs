@@ -295,20 +295,20 @@ fn test_integer_divide_operands() {
 fn miscellaneous_space_is_not_data_processing() {
     for (raw, mnemonic) in [
         (0xe121_2374, Mnemonic::BKPT),
-        (0xe12f_ff23, Mnemonic::BX), // bxj r3
+        (0xe12f_ff23, Mnemonic::BXJ), // bxj r3
         (0xe160_006e, Mnemonic::ERET),
         (0xe141_2374, Mnemonic::HVC),
         (0xe160_0075, Mnemonic::SMC),
         (0xe100_0010, Mnemonic::UNKNOWN), // op 00, op2 001
         (0xe120_0070, Mnemonic::BKPT),
         (0xe160_0070, Mnemonic::SMC),
-        (0xe120_0020, Mnemonic::BX),             // bxj r0
+        (0xe120_0020, Mnemonic::BXJ),            // bxj r0
         (0xe160_0050, Mnemonic::A32_SAT_ADDSUB), // qdsub
     ] {
         let insn = Aarch32Decoder::decode(raw).unwrap();
         assert_eq!(insn.mnemonic, mnemonic, "{raw:#010x}");
     }
-    // bxj r3 is bx r3.
+    // bxj r3 carries the same Rm operand as bx r3.
     let bxj = Aarch32Decoder::decode(0xe12f_ff23).unwrap();
     assert_eq!(
         bxj.operands,

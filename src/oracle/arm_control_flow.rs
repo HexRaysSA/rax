@@ -33,7 +33,7 @@ pub(super) fn arm_control_flow(insn: &crate::isa::arm::DecodedInsn, pc: u64) -> 
         Mnemonic::ERETAA | Mnemonic::ERETAB => {
             json!({"kind": "exception_return", "authenticated": true})
         }
-        Mnemonic::BX | Mnemonic::BR => json!({"kind": "indirect_branch"}),
+        Mnemonic::BX | Mnemonic::BXJ | Mnemonic::BR => json!({"kind": "indirect_branch"}),
         Mnemonic::BLX | Mnemonic::BLR => json!({"kind": "indirect_call"}),
         Mnemonic::RET => json!({"kind": "return"}),
         Mnemonic::SVC => json!({"kind": "syscall"}),

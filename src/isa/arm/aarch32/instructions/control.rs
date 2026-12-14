@@ -44,11 +44,36 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
     }
 
+    /// Interworking indirect branch write (`BX`, `BLX Rm`, `BXJ` fallback).
+    ///
+    /// Per `ARM DDI 0100I` §A4.1.10, `CPSR.T = target[0]` and `PC = target & !1`
+    /// (preserving `target[1]` when `target[0] == 0` so `target[1:0] == 0b10`
+    /// raises an A32 PC alignment fault on fetch).
+    #[inline]
+    pub(crate) fn bx_write_pc(&mut self, target: u32) -> ExecResult {
+        self.cpu.cpsr.t = (target & 1) != 0;
+        ExecResult::Branch(target & !1)
+    }
+
     pub(crate) fn exec_bx(&mut self, insn: &DecodedInsn) -> ExecResult {
         if let Some(m) = self.decode_reg_operand(insn, 0) {
             let target = self.reg(m);
-            self.cpu.cpsr.t = (target & 1) != 0;
-            ExecResult::Branch(target & !1)
+            self.bx_write_pc(target)
+        } else {
+            ExecResult::Undefined
+        }
+    }
+
+    /// `BXJ Rm`: Branch and Exchange Jazelle (`ARMv5TEJ+`).
+    ///
+    /// When Jazelle DBX is disabled (`JMCR.JE == 0`) or trivial (`ARMv7`/`ARMv8`),
+    /// `BXJ` behaves identically to `BX Rm`. CS4 extends this handler to enter
+    /// `CPSR.J = 1` hardware bytecode execution or `[R5 + 0xFF * 4]` handler trap
+    /// when `JMCR.JE == 1`.
+    pub(crate) fn exec_bxj(&mut self, insn: &DecodedInsn) -> ExecResult {
+        if let Some(m) = self.decode_reg_operand(insn, 0) {
+            let target = self.reg(m);
+            self.bx_write_pc(target)
         } else {
             ExecResult::Undefined
         }
@@ -64,8 +89,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             let target = self.reg(m);
             let ret = self.cpu.regs[15].wrapping_add(if thumb { 2 } else { 4 });
             self.cpu.regs[14] = if thumb { ret | 1 } else { ret };
-            self.cpu.cpsr.t = (target & 1) != 0;
-            ExecResult::Branch(target & !1)
+            self.bx_write_pc(target)
         } else if let Some(target) = self.decode_branch_target(insn) {
             // BLX (immediate): always toggles instruction set. The 4-byte
             // encoding exists in both states.
@@ -79,11 +103,53 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             } else {
                 // ARM → Thumb.
                 self.cpu.cpsr.t = true;
-                ExecResult::Branch(target)
+                ExecResult::Branch(target & !1)
             }
         } else {
             ExecResult::Undefined
         }
+    }
+
+    /// Thumb-1 16-bit `BL`/`BLX(1)` first halfword (`H = 0b10`, `0xF000..=0xF7FF`):
+    /// `LR = PC + (SignExtend(offset_11) << 12)` (`ARM DDI 0100I` §A7.1.17).
+    pub(crate) fn exec_t16_bl_prefix(&mut self, insn: &DecodedInsn) -> ExecResult {
+        let offset_hi = match insn.operands.first() {
+            Some(crate::isa::arm::decoder::Operand::Imm(imm)) => imm.value as i32 as u32,
+            _ => return ExecResult::Undefined,
+        };
+        let pc_read = self.cpu.regs[15].wrapping_add(4);
+        self.cpu.regs[14] = pc_read.wrapping_add(offset_hi);
+        ExecResult::Continue
+    }
+
+    /// Thumb-1 16-bit `BL` second halfword (`H = 0b11`, `0xF800..=0xFFFF`):
+    /// `temp = next_insn_addr; PC = (LR + (offset_11 << 1)) & !1; LR = temp | 1`
+    /// (`ARM DDI 0100I` §A7.1.17).
+    pub(crate) fn exec_t16_bl_suffix(&mut self, insn: &DecodedInsn) -> ExecResult {
+        let offset_lo = match insn.operands.first() {
+            Some(crate::isa::arm::decoder::Operand::Imm(imm)) => imm.value as u32,
+            _ => return ExecResult::Undefined,
+        };
+        let next_insn = self.cpu.regs[15].wrapping_add(2);
+        let target = self.cpu.regs[14].wrapping_add(offset_lo) & !1;
+        self.cpu.regs[14] = next_insn | 1;
+        self.cpu.cpsr.t = true;
+        ExecResult::Branch(target)
+    }
+
+    /// Thumb-1 16-bit `BLX(1)` second halfword (`H = 0b01`, `0xE800..=0xEFFE` even, `ARMv5T+`):
+    /// `temp = next_insn_addr; PC = (LR + (offset_11 << 1)) & !3; CPSR.T = 0; LR = temp | 1`
+    /// (`ARM DDI 0100I` §A7.1.18).
+    pub(crate) fn exec_t16_blx_suffix(&mut self, insn: &DecodedInsn) -> ExecResult {
+        let offset_lo = match insn.operands.first() {
+            Some(crate::isa::arm::decoder::Operand::Imm(imm)) => imm.value as u32,
+            _ => return ExecResult::Undefined,
+        };
+        let next_insn = self.cpu.regs[15].wrapping_add(2);
+        let target = self.cpu.regs[14].wrapping_add(offset_lo) & !3;
+        self.cpu.regs[14] = next_insn | 1;
+        self.cpu.cpsr.t = false;
+        ExecResult::Branch(target)
     }
 
     pub(crate) fn exec_cbz(&mut self, insn: &DecodedInsn) -> ExecResult {

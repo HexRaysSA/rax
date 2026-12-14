@@ -1279,7 +1279,7 @@ impl Aarch32Lifter {
                     return Err(LiftError::Internal("invalid A32 BLX operands".to_string()));
                 }
             },
-            Mnemonic::BX => {
+            Mnemonic::BX | Mnemonic::BXJ => {
                 let Some(Operand::Reg(rm)) = insn.operands.first() else {
                     return Err(LiftError::Internal("invalid A32 BX operands".to_string()));
                 };

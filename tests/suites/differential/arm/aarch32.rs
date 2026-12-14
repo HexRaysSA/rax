@@ -699,6 +699,8 @@ fn comparator_reports_each_fp_and_execution_state_difference() {
     }
 }
 
+mod prev6;
+
 #[test]
 fn diff_vfp_audit_replay() {
     let mut batch = Vec::new();

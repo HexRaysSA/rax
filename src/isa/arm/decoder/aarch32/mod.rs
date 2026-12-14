@@ -637,9 +637,7 @@ impl Aarch32Decoder {
                 let mk = |m| DecodedInsn::new(m, ExecutionState::Aarch32, raw, 4);
                 return Ok(match ((raw >> 21) & 0b11, op2 & 0b111) {
                     (0b01, 0b111) => mk(Mnemonic::BKPT),
-                    // BXJ with a trivial Jazelle implementation (ARMv8, and
-                    // ARMv7 with Jazelle disabled) is BX.
-                    (0b01, 0b010) => return Self::decode_bx(raw),
+                    (0b01, 0b010) => return Self::decode_bxj(raw),
                     (0b11, 0b110) if raw & 0x0fff_ffff == 0x0160_006e => mk(Mnemonic::ERET),
                     (0b10, 0b111) => mk(Mnemonic::HVC).with_operand(Operand::Imm(Immediate::new(
                         ((((raw >> 8) & 0xfff) << 4) | (raw & 15)) as i64,
@@ -813,6 +811,18 @@ impl Aarch32Decoder {
             DecodedInsn::new(Mnemonic::BX, ExecutionState::Aarch32, raw, 4)
                 .with_operand(Operand::Reg(Register::raw(rm, false, false))),
         )
+    }
+
+    fn decode_bxj(raw: u32) -> Result<DecodedInsn, DecodeError> {
+        let rm = (raw & 0xF) as u8;
+        let cond = Condition::from_bits(((raw >> 28) & 0xF) as u8);
+
+        let mut insn = DecodedInsn::new(Mnemonic::BXJ, ExecutionState::Aarch32, raw, 4)
+            .with_operand(Operand::Reg(Register::raw(rm, false, false)));
+        if cond != Condition::AL && cond != Condition::NV {
+            insn = insn.with_cond(cond);
+        }
+        Ok(insn)
     }
 
     fn decode_blx_reg(raw: u32) -> Result<DecodedInsn, DecodeError> {

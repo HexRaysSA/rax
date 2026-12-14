@@ -49,6 +49,7 @@ use crate::isa::arm::aarch32::vfp::{
 use crate::isa::arm::decoder::{Condition, DecodeError, DecodedInsn, Mnemonic, ShiftType};
 
 // ---- module tree (auto-split) ----
+mod admit;
 mod control;
 pub use control::*;
 mod coproc;
@@ -57,6 +58,8 @@ mod data;
 pub use data::*;
 mod decode;
 pub use decode::*;
+mod dsp;
+pub use dsp::*;
 mod memory;
 pub use memory::*;
 mod fp_traps;
@@ -68,6 +71,8 @@ mod predicates;
 pub use predicates::*;
 mod registers;
 pub use registers::*;
+#[cfg(test)]
+mod prev6_tests;
 #[cfg(test)]
 mod tests;
 mod wait;

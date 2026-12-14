@@ -289,6 +289,7 @@ impl LegacyArmv7Cpu {
             nonsecure: self.nonsecure,
             fp_access_context: self.fp_access_context,
             configured_fp_isa: None,
+            configured_profile: None,
             standalone_hstr: None,
             events: Default::default(),
             instruction_size: self.instruction_size,

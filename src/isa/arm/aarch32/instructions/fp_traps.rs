@@ -31,6 +31,16 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return ExecResult::Exception(exception);
         }
         self.cpu.instruction_size = insn.size;
+        let pre_v6_profile = self.cpu.configured_profile.filter(|p| p.is_pre_v6());
+        if let Some(profile) = pre_v6_profile
+            && !self.admit_pre_v6_unconditional(insn, profile)
+        {
+            return if deliver_undefined {
+                ExecResult::Exception(ExceptionType::UndefinedInstruction)
+            } else {
+                ExecResult::Undefined
+            };
+        }
         // HVC has an unconditional A1 encoding and is forbidden in Thumb IT.
         if insn.mnemonic == Mnemonic::HVC
             && if insn.state.is_thumb() {
@@ -43,6 +53,15 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         if !self.condition_matches(insn) {
             return ExecResult::Continue;
+        }
+        if let Some(profile) = pre_v6_profile
+            && !self.admit_pre_v6(insn, profile)
+        {
+            return if deliver_undefined {
+                ExecResult::Exception(ExceptionType::UndefinedInstruction)
+            } else {
+                ExecResult::Undefined
+            };
         }
         if deliver_undefined && insn.mnemonic == Mnemonic::UNDEFINED {
             return ExecResult::Exception(ExceptionType::UndefinedInstruction);
@@ -80,7 +99,11 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         if arm11 {
             self.cpu.vfp.fpscr.set_arm11(true);
         }
-        let result = self.execute_admitted(insn);
+        let mut result = self.execute_admitted(insn);
+        if deliver_undefined && pre_v6_profile.is_some() && matches!(result, ExecResult::Undefined)
+        {
+            result = ExecResult::Exception(ExceptionType::UndefinedInstruction);
+        }
         if arm11 {
             self.cpu.vfp.fpscr.set_arm11(false);
         }

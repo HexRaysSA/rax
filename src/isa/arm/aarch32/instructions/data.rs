@@ -65,7 +65,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return self.set_reg_with_s(d, address, false);
         }
         let (d, n, operand2) = self.decode_dp_operands(insn);
-        let result = self.cpu.add_with_carry(self.reg(n), operand2, false);
+        let rn = self.dp_rn(insn, n);
+        let result = self.cpu.add_with_carry(rn, operand2, false);
 
         if insn.sets_flags && d != 15 {
             self.set_flags_arithmetic(result);
@@ -75,9 +76,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn exec_adc(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, n, operand2) = self.decode_dp_operands(insn);
-        let result = self
-            .cpu
-            .add_with_carry(self.reg(n), operand2, self.cpu.cpsr.c);
+        let rn = self.dp_rn(insn, n);
+        let result = self.cpu.add_with_carry(rn, operand2, self.cpu.cpsr.c);
 
         if insn.sets_flags && d != 15 {
             self.set_flags_arithmetic(result);
@@ -97,7 +97,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return self.set_reg_with_s(d, address, false);
         }
         let (d, n, operand2) = self.decode_dp_operands(insn);
-        let result = self.cpu.add_with_carry(self.reg(n), !operand2, true);
+        let rn = self.dp_rn(insn, n);
+        let result = self.cpu.add_with_carry(rn, !operand2, true);
 
         if insn.sets_flags && d != 15 {
             self.set_flags_arithmetic(result);
@@ -107,9 +108,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn exec_sbc(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, n, operand2) = self.decode_dp_operands(insn);
-        let result = self
-            .cpu
-            .add_with_carry(self.reg(n), !operand2, self.cpu.cpsr.c);
+        let rn = self.dp_rn(insn, n);
+        let result = self.cpu.add_with_carry(rn, !operand2, self.cpu.cpsr.c);
 
         if insn.sets_flags && d != 15 {
             self.set_flags_arithmetic(result);
@@ -119,7 +119,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn exec_rsb(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, n, operand2) = self.decode_dp_operands(insn);
-        let result = self.cpu.add_with_carry(!self.reg(n), operand2, true);
+        let rn = self.dp_rn(insn, n);
+        let result = self.cpu.add_with_carry(!rn, operand2, true);
 
         if insn.sets_flags && d != 15 {
             self.set_flags_arithmetic(result);
@@ -133,42 +134,42 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn exec_and(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, n, operand2) = self.decode_dp_operands(insn);
-        let result = self.reg(n) & operand2;
+        let result = self.dp_rn(insn, n) & operand2;
 
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     pub(crate) fn exec_orr(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, n, operand2) = self.decode_dp_operands(insn);
-        let result = self.reg(n) | operand2;
+        let result = self.dp_rn(insn, n) | operand2;
 
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     pub(crate) fn exec_eor(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, n, operand2) = self.decode_dp_operands(insn);
-        let result = self.reg(n) ^ operand2;
+        let result = self.dp_rn(insn, n) ^ operand2;
 
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     pub(crate) fn exec_bic(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, n, operand2) = self.decode_dp_operands(insn);
-        let result = self.reg(n) & !operand2;
+        let result = self.dp_rn(insn, n) & !operand2;
 
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     // =========================================================================
@@ -192,7 +193,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     pub(crate) fn exec_movw(&mut self, insn: &DecodedInsn) -> ExecResult {
@@ -228,7 +229,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn exec_cmp(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (_, n, operand2) = self.decode_dp_operands(insn);
-        let rn = self.reg(n);
+        let rn = self.dp_rn(insn, n);
         let result = self.cpu.add_with_carry(rn, !operand2, true);
         self.set_flags_arithmetic(result);
         ExecResult::Continue
@@ -236,14 +237,14 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn exec_tst(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (_, n, operand2) = self.decode_dp_operands(insn);
-        let result = self.reg(n) & operand2;
+        let result = self.dp_rn(insn, n) & operand2;
         self.set_flags_logical(result);
         ExecResult::Continue
     }
 
     pub(crate) fn exec_teq(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (_, n, operand2) = self.decode_dp_operands(insn);
-        let result = self.reg(n) ^ operand2;
+        let result = self.dp_rn(insn, n) ^ operand2;
         self.set_flags_logical(result);
         ExecResult::Continue
     }
@@ -254,42 +255,50 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     pub(crate) fn exec_lsl(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, m, shift_amount) = self.decode_shift_operands(insn);
-        let result = self.cpu.shift_c(self.reg(m), ShiftType::LSL, shift_amount);
+        let result = self
+            .cpu
+            .shift_c(self.dp_rn(insn, m), ShiftType::LSL, shift_amount);
 
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     pub(crate) fn exec_lsr(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, m, shift_amount) = self.decode_shift_operands(insn);
-        let result = self.cpu.shift_c(self.reg(m), ShiftType::LSR, shift_amount);
+        let result = self
+            .cpu
+            .shift_c(self.dp_rn(insn, m), ShiftType::LSR, shift_amount);
 
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     pub(crate) fn exec_asr(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, m, shift_amount) = self.decode_shift_operands(insn);
-        let result = self.cpu.shift_c(self.reg(m), ShiftType::ASR, shift_amount);
+        let result = self
+            .cpu
+            .shift_c(self.dp_rn(insn, m), ShiftType::ASR, shift_amount);
 
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     pub(crate) fn exec_ror(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (d, m, shift_amount) = self.decode_shift_operands(insn);
-        let result = self.cpu.shift_c(self.reg(m), ShiftType::ROR, shift_amount);
+        let result = self
+            .cpu
+            .shift_c(self.dp_rn(insn, m), ShiftType::ROR, shift_amount);
 
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     pub(crate) fn exec_rrx(&mut self, insn: &DecodedInsn) -> ExecResult {
@@ -299,7 +308,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         if insn.sets_flags && d != 15 {
             self.set_flags_logical(result);
         }
-        self.set_reg(d, result)
+        self.set_reg_with_s(d, result, insn.sets_flags)
     }
 
     // =========================================================================

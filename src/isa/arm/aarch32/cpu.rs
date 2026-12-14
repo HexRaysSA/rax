@@ -638,6 +638,9 @@ pub struct Armv7Cpu {
     /// stored FP capability fields.
     #[serde(skip)]
     pub(crate) configured_fp_isa: Option<Aarch32Isa>,
+    /// Explicit 32-bit ARM core capability profile when configured (`ARMv4`..`ARMv8-A32`).
+    #[serde(skip)]
+    pub(crate) configured_profile: Option<super::profile::Aarch32CoreProfile>,
     /// Live HSTR state for the standalone AArch32 adapter.
     /// Its private checkpoint envelope carries the versioned value.
     #[serde(skip)]
@@ -713,6 +716,7 @@ impl Armv7Cpu {
             nonsecure: false,
             fp_access_context: None,
             configured_fp_isa: None,
+            configured_profile: None,
             standalone_hstr: None,
             events: Default::default(),
             instruction_size: 4,
@@ -751,9 +755,73 @@ impl Armv7Cpu {
         cpu
     }
 
+    /// Active 32-bit ARM core capability profile.
+    ///
+    /// Unconfigured default `Armv7Cpu::new()` instances report the permissive
+    /// `V8A32` superset so legacy direct-executor unit tests continue to admit
+    /// all 32-bit instructions unless an explicit [`Aarch32Isa`] or
+    /// [`super::profile::Aarch32CoreProfile`] has been configured.
+    #[inline]
+    pub fn core_profile(&self) -> super::profile::Aarch32CoreProfile {
+        if let Some(profile) = self.configured_profile {
+            return profile;
+        }
+        if let Some(isa) = self.configured_fp_isa {
+            return super::profile::Aarch32CoreProfile::for_isa(isa);
+        }
+        super::profile::Aarch32CoreProfile::cortex_a32_v8a32()
+    }
+
+    /// Configure this CPU for a specific [`Aarch32Isa`] architectural revision.
+    pub fn configure_isa(&mut self, isa: Aarch32Isa) {
+        self.configure_fp_profile(isa);
+    }
+
+    /// Configure this CPU with an explicit [`super::profile::Aarch32CoreProfile`]
+    /// (for example `Aarch32CoreProfile::arm926ejs(true)` with `VFP9-S` or
+    /// `.with_pc_offset_12()`).
+    pub fn configure_core_profile(&mut self, profile: super::profile::Aarch32CoreProfile) {
+        self.configure_fp_profile(profile.isa);
+        self.configured_profile = Some(profile);
+        if profile.is_pre_v6() {
+            self.apply_pre_v6_profile_registers(profile);
+        }
+    }
+
+    fn apply_pre_v6_profile_registers(&mut self, profile: super::profile::Aarch32CoreProfile) {
+        self.cp15.midr = profile.midr;
+        self.cp15.ctr = profile.ctr;
+        self.cp15.tcmtr = if profile.has_tcm() { 0x0001_0001 } else { 0 };
+        self.cp15.id_pfr0 = 1
+            | if profile.has_thumb1() { 1 << 4 } else { 0 }
+            | if profile.has_jazelle() { 1 << 8 } else { 0 };
+        self.cp15.id_pfr1 = 0;
+        self.cp15.id_isar6 = 0;
+        // ARM926EJ-S / ARM9 reset SCTLR: fixed-1 bits [6:4]=0b111 (0x70) and W=1 (0x08),
+        // with M=0, A=0, C=0, B=0, S=0, R=0, I=0, V=0, L4=0.
+        self.cp15.sctlr = super::cp15::Sctlr::from_bits(if profile.has_tcm() {
+            0x0005_0078
+        } else {
+            0x0000_0078
+        });
+        if profile.has_vfp() {
+            self.vfp = VfpState::arm11();
+            self.cp15.cpacr = super::cp15::Cpacr::default();
+        } else {
+            self.cp15.cpacr = super::cp15::Cpacr::default();
+            self.vfp.fpexc = 0;
+        }
+    }
+
     pub(crate) fn configure_fp_profile(&mut self, isa: Aarch32Isa) {
+        let profile = super::profile::Aarch32CoreProfile::for_isa(isa);
         self.configured_fp_isa = Some(isa);
+        self.configured_profile = Some(profile);
         self.standalone_hstr = Some(0);
+        if profile.is_pre_v6() {
+            self.apply_pre_v6_profile_registers(profile);
+            return;
+        }
         if matches!(isa, Aarch32Isa::V6 | Aarch32Isa::V6K | Aarch32Isa::V6T2) {
             self.configure_arm11_vfp();
         }
@@ -778,6 +846,9 @@ impl Armv7Cpu {
     }
 
     pub(crate) fn supports_thumb2(&self) -> bool {
+        if let Some(profile) = self.configured_profile {
+            return profile.has_thumb2();
+        }
         // ID_PFR0.State1 reports the available Thumb instruction set.
         (self.cp15.id_pfr0 >> 4) & 0xf == 3
     }
@@ -850,6 +921,7 @@ impl Armv7Cpu {
         saved.cp15.id_pfr1 =
             (saved.cp15.id_pfr1 & !virtualization) | (self.cp15.id_pfr1 & virtualization);
         saved.configured_fp_isa = Some(isa);
+        saved.configured_profile = self.configured_profile;
         saved.standalone_hstr = Some(hstr);
         Ok(())
     }
@@ -1143,6 +1215,13 @@ pub trait ArmMemory {
     /// Check if unaligned access is allowed.
     fn allows_unaligned(&self) -> bool {
         true
+    }
+
+    /// Returns `true` when this memory adapter models a Linux user-mode address space
+    /// with kernel `/proc/cpu/alignment` fixups enabled for single `LDR`/`STR`/`LDRH`/`STRH`
+    /// (while `SWP`, `LDM`/`STM`, and `LDRD`/`STRD` still require word alignment).
+    fn linux_user_unaligned_fixup(&self) -> bool {
+        false
     }
 }
 
