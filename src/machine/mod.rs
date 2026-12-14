@@ -180,6 +180,7 @@ pub fn from_arch_kind(kind: ArchKind) -> Box<dyn Machine> {
         ArchKind::X86_64 => Box::new(pc::PcMachine::new()),
         ArchKind::Hexagon => Box::new(hexagon_baremetal::HexagonBaremetalMachine::new()),
         ArchKind::Aarch64 => Box::new(arm_virt::Aarch64VirtMachine::new()),
+        ArchKind::Armv5tej => Box::new(arm_virt::Armv7aVirtMachine::new()),
         ArchKind::Armv7a => Box::new(arm_virt::Armv7aVirtMachine::new()),
         ArchKind::Armv8a32 => Box::new(arm_virt::Armv8a32VirtMachine::new()),
         ArchKind::CortexM => Box::new(arm_virt::CortexMMachine::new()),

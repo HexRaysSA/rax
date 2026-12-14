@@ -4,6 +4,7 @@ pub mod cp15;
 pub mod cpu;
 pub mod instructions;
 pub mod mmu_v6;
+pub mod profile;
 pub mod vfp;
 
 pub(crate) mod checkpoint;

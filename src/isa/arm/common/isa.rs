@@ -64,8 +64,10 @@ impl ArmProfile {
 ///
 /// This enum covers all ARM architecture versions across all profiles.
 /// Not all versions are valid for all profiles - use `ArmCpuConfig` to
-/// ensure valid combinations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, ValueEnum)]
+/// ensure valid combinations. Pre-v6 variants are appended at the end so
+/// declaration discriminants of `V6..=V9_5A` remain stable, while `Ord`
+/// orders versions chronologically (`V4 < V4T < V5T < V5TE < V5TEJ < V6 < ...`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum ArmVersion {
     // ARMv6 family (A/R profiles only)
@@ -135,6 +137,70 @@ pub enum ArmVersion {
     V9_4A,
     /// ARMv9.5-A: Latest
     V9_5A,
+
+    // Pre-ARMv6 32-bit family (appended for discriminant stability)
+    /// ARMv4: StrongARM SA-110, SA-1100, SA-1110 (32-bit ARM only, halfword/signed loads)
+    V4,
+    /// ARMv4T: ARM7TDMI, ARM9TDMI, ARM920T, TI925T (adds 16-bit Thumb-1 and BX)
+    V4T,
+    /// ARMv5T: ARM922T, ARM1020T (adds BLX, CLZ, BKPT, *2 coproc, load-PC interworking)
+    V5T,
+    /// ARMv5TE: ARM946E-S, ARM966E-S, XScale (adds LDRD/STRD, PLD, MCRR/MRRC, EDSP, Q flag)
+    V5TE,
+    /// ARMv5TEJ: ARM926EJ-S, ARM1026EJ-S (adds Jazelle BXJ, CPSR.J, CP14 Jazelle)
+    V5TEJ,
+}
+
+impl ArmVersion {
+    const fn order_rank(self) -> u8 {
+        match self {
+            ArmVersion::V4 => 0,
+            ArmVersion::V4T => 1,
+            ArmVersion::V5T => 2,
+            ArmVersion::V5TE => 3,
+            ArmVersion::V5TEJ => 4,
+            ArmVersion::V6 => 5,
+            ArmVersion::V6T2 => 6,
+            ArmVersion::V6K => 7,
+            ArmVersion::V6M => 8,
+            ArmVersion::V7A => 9,
+            ArmVersion::V7R => 10,
+            ArmVersion::V7M => 11,
+            ArmVersion::V7EM => 12,
+            ArmVersion::V8_0A => 13,
+            ArmVersion::V8_1A => 14,
+            ArmVersion::V8_2A => 15,
+            ArmVersion::V8_3A => 16,
+            ArmVersion::V8_4A => 17,
+            ArmVersion::V8_5A => 18,
+            ArmVersion::V8_6A => 19,
+            ArmVersion::V8_7A => 20,
+            ArmVersion::V8_8A => 21,
+            ArmVersion::V8_9A => 22,
+            ArmVersion::V8R => 23,
+            ArmVersion::V8MBaseline => 24,
+            ArmVersion::V8MMainline => 25,
+            ArmVersion::V8_1M => 26,
+            ArmVersion::V9_0A => 27,
+            ArmVersion::V9_1A => 28,
+            ArmVersion::V9_2A => 29,
+            ArmVersion::V9_3A => 30,
+            ArmVersion::V9_4A => 31,
+            ArmVersion::V9_5A => 32,
+        }
+    }
+}
+
+impl PartialOrd for ArmVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ArmVersion {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.order_rank().cmp(&other.order_rank())
+    }
 }
 
 impl Default for ArmVersion {
@@ -147,8 +213,13 @@ impl ArmVersion {
     /// Returns the profile this version belongs to.
     pub fn profile(&self) -> ArmProfile {
         match self {
-            // A-profile versions
-            ArmVersion::V6
+            // Pre-v6 and A-profile versions
+            ArmVersion::V4
+            | ArmVersion::V4T
+            | ArmVersion::V5T
+            | ArmVersion::V5TE
+            | ArmVersion::V5TEJ
+            | ArmVersion::V6
             | ArmVersion::V6T2
             | ArmVersion::V6K
             | ArmVersion::V7A
@@ -217,18 +288,37 @@ impl ArmVersion {
 
     /// Returns true if this version supports Thumb execution state.
     pub fn supports_thumb(&self) -> bool {
-        // All versions except base ARMv6 support some form of Thumb
-        !matches!(self, ArmVersion::V6)
+        // All versions except ARMv4 and base ARMv6 support some form of Thumb
+        !matches!(self, ArmVersion::V4 | ArmVersion::V6)
     }
 
     /// Returns true if this version supports Thumb-2 (32-bit Thumb).
     pub fn supports_thumb2(&self) -> bool {
         match self {
-            ArmVersion::V6 => false,
+            ArmVersion::V4
+            | ArmVersion::V4T
+            | ArmVersion::V5T
+            | ArmVersion::V5TE
+            | ArmVersion::V5TEJ
+            | ArmVersion::V6
+            | ArmVersion::V6K => false,
             ArmVersion::V6M => false,         // Only subset
             ArmVersion::V8MBaseline => false, // Only subset
             _ => true,
         }
+    }
+
+    /// Returns true if this version supports Jazelle DBX (`BXJ`, `CPSR.J`).
+    pub fn supports_jazelle(&self) -> bool {
+        matches!(
+            self,
+            ArmVersion::V5TEJ
+                | ArmVersion::V6
+                | ArmVersion::V6T2
+                | ArmVersion::V6K
+                | ArmVersion::V7A
+                | ArmVersion::V7R
+        )
     }
 
     /// Returns true if this is an ARMv9 version.
@@ -303,9 +393,11 @@ impl ArmVersion {
         }
     }
 
-    /// Returns the major version number (6, 7, 8, or 9).
+    /// Returns the major version number (4, 5, 6, 7, 8, or 9).
     pub fn major_version(&self) -> u8 {
         match self {
+            ArmVersion::V4 | ArmVersion::V4T => 4,
+            ArmVersion::V5T | ArmVersion::V5TE | ArmVersion::V5TEJ => 5,
             ArmVersion::V6 | ArmVersion::V6T2 | ArmVersion::V6K | ArmVersion::V6M => 6,
             ArmVersion::V7A | ArmVersion::V7R | ArmVersion::V7M | ArmVersion::V7EM => 7,
             ArmVersion::V8_0A
@@ -475,7 +567,17 @@ impl ArmCpuConfig {
                 if version.supports_aarch64() {
                     SupportedExecutionStates::AARCH64 | SupportedExecutionStates::AARCH32
                 } else {
-                    SupportedExecutionStates::ARM | SupportedExecutionStates::THUMB
+                    let mut states = SupportedExecutionStates::ARM;
+                    if version.supports_thumb() {
+                        states |= SupportedExecutionStates::THUMB;
+                    }
+                    if version.supports_thumb2() {
+                        states |= SupportedExecutionStates::THUMB2;
+                    }
+                    if version.supports_jazelle() {
+                        states |= SupportedExecutionStates::JAZELLE;
+                    }
+                    states
                 }
             }
             ArmProfile::R => {
@@ -535,6 +637,9 @@ impl ArmCpuConfig {
             ExecutionState::Aarch64 => self
                 .supported_states
                 .contains(SupportedExecutionStates::AARCH64),
+            ExecutionState::Jazelle => self
+                .supported_states
+                .contains(SupportedExecutionStates::JAZELLE),
         }
     }
 
@@ -589,6 +694,8 @@ pub enum ExecutionState {
     Aarch32,
     /// ARMv8+ 64-bit state (AArch64).
     Aarch64,
+    /// Hardware Jazelle DBX 8-bit JVM bytecode state (`CPSR.J == 1 && CPSR.T == 0`).
+    Jazelle,
 }
 
 impl ExecutionState {
@@ -598,6 +705,7 @@ impl ExecutionState {
             ExecutionState::Arm | ExecutionState::Aarch32 => 4,
             ExecutionState::Thumb | ExecutionState::Thumb2 => 2,
             ExecutionState::Aarch64 => 4,
+            ExecutionState::Jazelle => 1,
         }
     }
 
@@ -609,6 +717,11 @@ impl ExecutionState {
     /// Returns true if this is a Thumb variant.
     pub fn is_thumb(&self) -> bool {
         matches!(self, ExecutionState::Thumb | ExecutionState::Thumb2)
+    }
+
+    /// Returns true if this is Jazelle DBX bytecode state.
+    pub fn is_jazelle(&self) -> bool {
+        matches!(self, ExecutionState::Jazelle)
     }
 }
 
@@ -629,6 +742,8 @@ bitflags::bitflags! {
         const AARCH32 = 1 << 3;
         /// AArch64 state (ARMv8+ 64-bit).
         const AARCH64 = 1 << 4;
+        /// Jazelle DBX bytecode state (`CPSR.J = 1`).
+        const JAZELLE = 1 << 5;
     }
 }
 
@@ -812,5 +927,33 @@ mod tests {
         assert_eq!(ExceptionLevel::from_raw(0), Some(ExceptionLevel::El0));
         assert_eq!(ExceptionLevel::from_raw(3), Some(ExceptionLevel::El3));
         assert_eq!(ExceptionLevel::from_raw(4), None);
+    }
+
+    #[test]
+    fn pre_v6_ordering_thumb_and_jazelle_states() {
+        assert!(ArmVersion::V4 < ArmVersion::V4T);
+        assert!(ArmVersion::V4T < ArmVersion::V5T);
+        assert!(ArmVersion::V5T < ArmVersion::V5TE);
+        assert!(ArmVersion::V5TE < ArmVersion::V5TEJ);
+        assert!(ArmVersion::V5TEJ < ArmVersion::V6);
+
+        assert_eq!(ArmVersion::V4.major_version(), 4);
+        assert_eq!(ArmVersion::V5TEJ.major_version(), 5);
+        assert!(!ArmVersion::V4.supports_thumb());
+        assert!(ArmVersion::V4T.supports_thumb());
+        assert!(!ArmVersion::V4T.supports_thumb2());
+        assert!(!ArmVersion::V5TE.supports_jazelle());
+        assert!(ArmVersion::V5TEJ.supports_jazelle());
+
+        let v4_cfg = ArmCpuConfig::new(ArmVersion::V4);
+        assert!(v4_cfg.supports_state(ExecutionState::Arm));
+        assert!(!v4_cfg.supports_state(ExecutionState::Thumb));
+
+        let v5tej_cfg = ArmCpuConfig::new(ArmVersion::V5TEJ);
+        assert!(v5tej_cfg.supports_state(ExecutionState::Arm));
+        assert!(v5tej_cfg.supports_state(ExecutionState::Thumb));
+        assert!(!v5tej_cfg.supports_state(ExecutionState::Thumb2));
+        assert!(v5tej_cfg.supports_state(ExecutionState::Jazelle));
+        assert_eq!(ExecutionState::Jazelle.min_instruction_size(), 1);
     }
 }

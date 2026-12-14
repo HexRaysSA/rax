@@ -70,6 +70,7 @@ fn null_boot_info(arch: ArchKind) -> BootInfo {
             tohost_addr: None,
         }),
         ArchKind::Aarch64
+        | ArchKind::Armv5tej
         | ArchKind::Armv7a
         | ArchKind::Armv8a32
         | ArchKind::CortexM

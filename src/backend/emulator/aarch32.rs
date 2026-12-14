@@ -330,6 +330,11 @@ impl Aarch32Vcpu {
         }
     }
 
+    /// Configure the 32-bit ARM ISA/FP profile for this vCPU.
+    pub(crate) fn configure_fp_profile(&mut self, isa: crate::config::Aarch32Isa) {
+        self.cpu.configure_fp_profile(isa);
+    }
+
     /// Enable or disable the bounded x86-64 hot-instruction JIT.
     pub fn set_jit_enabled(&mut self, on: bool) {
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]

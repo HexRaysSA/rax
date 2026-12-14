@@ -9,13 +9,27 @@ pub(super) enum MachineFamily {
     Generic,
     Gsc,
     S5l8900,
+    VersatilePb,
+    IntegratorCp,
 }
 impl MachineFamily {
     pub(super) fn from_env(arch: ArchKind) -> Self {
         match (arch, std::env::var("RAX_MACHINE").as_deref()) {
             (ArchKind::Riscv64, Ok("gsc")) => Self::Gsc,
             (ArchKind::Armv7a, Ok("s5l8900")) => Self::S5l8900,
+            (ArchKind::Armv5tej, Ok("integratorcp" | "integrator_cp")) => Self::IntegratorCp,
+            (ArchKind::Armv5tej, _) => Self::VersatilePb,
             _ => Self::Generic,
+        }
+    }
+
+    pub(super) fn from_arm_board(arch: ArchKind, board: Arm32BoardKind) -> Self {
+        match (arch, board) {
+            (ArchKind::Armv7a, Arm32BoardKind::S5l8900) => Self::S5l8900,
+            (ArchKind::Armv7a, Arm32BoardKind::S3c64xx) => Self::Generic,
+            (ArchKind::Armv5tej, Arm32BoardKind::IntegratorCp) => Self::IntegratorCp,
+            (ArchKind::Armv5tej, Arm32BoardKind::VersatilePb) => Self::VersatilePb,
+            _ => Self::from_env(arch),
         }
     }
 }

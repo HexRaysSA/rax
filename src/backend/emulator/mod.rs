@@ -21,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 
 use vm_memory::GuestMemoryMmap;
 
-use crate::config::{Aarch32Isa, ArchKind, Endianness, HexagonIsa};
+use crate::config::{Aarch32Isa, ArchKind, Arm32BoardKind, Endianness, HexagonIsa};
 use crate::error::{Error, Result};
 use crate::isa::arm::aarch32::events::EventGroup;
 use crate::isa::hexagon::HexagonVcpu;
@@ -38,6 +38,7 @@ use super::{Backend, Vm};
 pub struct EmulatorBackend {
     arch: ArchKind,
     aarch32_isa: Aarch32Isa,
+    arm_board: Option<Arm32BoardKind>,
     hexagon_isa: HexagonIsa,
     hexagon_endian: Endianness,
     riscv_config: Option<RiscVConfig>,
@@ -48,7 +49,8 @@ impl EmulatorBackend {
     pub fn new(arch: ArchKind, hexagon_isa: HexagonIsa, hexagon_endian: Endianness) -> Self {
         EmulatorBackend {
             arch,
-            aarch32_isa: Aarch32Isa::default(),
+            aarch32_isa: Aarch32Isa::default_for_arch(arch),
+            arm_board: None,
             hexagon_isa,
             hexagon_endian,
             riscv_config: None,
@@ -64,7 +66,8 @@ impl EmulatorBackend {
     ) -> Self {
         EmulatorBackend {
             arch,
-            aarch32_isa: Aarch32Isa::default(),
+            aarch32_isa: Aarch32Isa::default_for_arch(arch),
+            arm_board: None,
             hexagon_isa,
             hexagon_endian,
             riscv_config: Some(riscv_config),
@@ -74,6 +77,11 @@ impl EmulatorBackend {
 
     pub(crate) fn with_aarch32_isa(mut self, isa: Aarch32Isa) -> Self {
         self.aarch32_isa = isa;
+        self
+    }
+
+    pub(crate) fn with_arm_board(mut self, board: Option<Arm32BoardKind>) -> Self {
+        self.arm_board = board;
         self
     }
 
@@ -99,6 +107,9 @@ impl Backend for EmulatorBackend {
             self.riscv_config,
         );
         vm.aarch32_isa = self.aarch32_isa;
+        if let Some(board) = self.arm_board {
+            vm.machine = MachineFamily::from_arm_board(self.arch, board);
+        }
         if let Some(machine) = self.checkpoint_machine {
             vm.machine = machine;
             vm.checkpoint_targets = matches!(machine, MachineFamily::Gsc | MachineFamily::S5l8900);
@@ -340,6 +351,11 @@ impl Vm for EmulatorVm {
                 None => Ok(Box::new(aarch64::Aarch64Vcpu::new(id, mem))),
             },
             ArchKind::CortexM => Ok(Box::new(cortex_m::CortexMVcpu::new(id, mem))),
+            ArchKind::Armv5tej => {
+                let mut cpu = aarch32::Aarch32Vcpu::new(id, mem);
+                cpu.configure_fp_profile(self.aarch32_isa);
+                Ok(Box::new(cpu))
+            }
             ArchKind::Armv7a => {
                 let events = self.aarch32_events.get_or_init(Default::default);
                 if self.machine == MachineFamily::S5l8900 {

@@ -13,8 +13,8 @@ use clap::Parser;
 
 use rax::Result;
 use rax::config::{
-    Address, ArchKind, BackendKind, CliConfig, Endianness, FileConfig, HexagonIsa, MemorySize,
-    VmConfig,
+    Aarch32Isa, Address, ArchKind, Arm32BoardKind, BackendKind, CliConfig, Endianness, FileConfig,
+    HexagonIsa, MemorySize, VmConfig,
 };
 use rax::vm::runtime::Vmm;
 use rax::vm::snapshot::SnapshotBundle;
@@ -64,6 +64,18 @@ struct Cli {
     hexagon_entry: Option<Address>,
     #[arg(long, value_parser = clap::value_parser!(Address))]
     hexagon_load_addr: Option<Address>,
+    /// 32-bit ARM ISA profile (v4, v4t, v5t, v5te, v5tej, xscale, iwmmxt, iwmmxt2, v6..v8a32)
+    #[arg(long, value_enum)]
+    aarch32_isa: Option<Aarch32Isa>,
+    /// 32-bit ARM board model (versatile_pb, integrator_cp, s3c64xx, s5l8900)
+    #[arg(long, value_enum)]
+    arm_board: Option<Arm32BoardKind>,
+    /// Explicit entry point address for bare-metal ARM images
+    #[arg(long, value_parser = clap::value_parser!(Address))]
+    arm_entry: Option<Address>,
+    /// Explicit load address for raw ARM images
+    #[arg(long, value_parser = clap::value_parser!(Address))]
+    arm_load_addr: Option<Address>,
     /// Output instruction trace file (SDE-compatible format)
     #[arg(long)]
     trace: Option<PathBuf>,
@@ -158,13 +170,14 @@ pub fn run() -> Result<()> {
         hexagon_endian: cli.hexagon_endian,
         hexagon_entry: cli.hexagon_entry,
         hexagon_load_addr: cli.hexagon_load_addr,
-        // ARM options (not implemented yet via CLI)
+        // ARM options
         aarch64_isa: None,
-        aarch32_isa: None,
+        aarch32_isa: cli.aarch32_isa,
+        arm_board: cli.arm_board,
         cortexm_isa: None,
         cortexr_isa: None,
-        arm_entry: None,
-        arm_load_addr: None,
+        arm_entry: cli.arm_entry,
+        arm_load_addr: cli.arm_load_addr,
         arm_dtb: cli.dtb,
         trace: cli.trace,
         gdb_port: cli.gdb,

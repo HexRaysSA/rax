@@ -1,7 +1,8 @@
 //! File-backed configuration input.
 
 use super::kinds::{
-    Aarch32Isa, Aarch64Isa, ArchKind, BackendKind, CortexMIsa, CortexRIsa, Endianness, HexagonIsa,
+    Aarch32Isa, Aarch64Isa, ArchKind, Arm32BoardKind, BackendKind, CortexMIsa, CortexRIsa,
+    Endianness, HexagonIsa,
 };
 use super::values::{Address, MemorySize};
 use crate::error::{Error, Result};
@@ -26,6 +27,7 @@ pub struct FileConfig {
     // ARM options
     pub aarch64_isa: Option<Aarch64Isa>,
     pub aarch32_isa: Option<Aarch32Isa>,
+    pub arm_board: Option<Arm32BoardKind>,
     pub cortexm_isa: Option<CortexMIsa>,
     pub cortexr_isa: Option<CortexRIsa>,
     pub arm_entry: Option<Address>,

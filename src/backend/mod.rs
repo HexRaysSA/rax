@@ -190,6 +190,7 @@ pub(crate) fn create_for_checkpoint(
         return Ok(Box::new(
             emulator::EmulatorBackend::new(config.arch, config.hexagon_isa, config.hexagon_endian)
                 .with_aarch32_isa(config.aarch32_isa)
+                .with_arm_board(config.arm_board)
                 .for_checkpoint(contexts)?,
         ));
     }
@@ -214,7 +215,8 @@ pub fn create(config: &VmConfig) -> Result<Box<dyn Backend>> {
         )),
         BackendKind::Emulator => Ok(Box::new(
             emulator::EmulatorBackend::new(config.arch, config.hexagon_isa, config.hexagon_endian)
-                .with_aarch32_isa(config.aarch32_isa),
+                .with_aarch32_isa(config.aarch32_isa)
+                .with_arm_board(config.arm_board),
         )),
         // Intel Mac - HVF for x86_64 guests
         #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]

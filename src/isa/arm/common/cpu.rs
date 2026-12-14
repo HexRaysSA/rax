@@ -11,9 +11,11 @@ use std::fmt::Debug;
 use crate::isa::arm::common::features::ArmFeatures;
 
 /// ARM architecture version.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
+///
+/// Note: Variants `V6M..=V9_4A` retain their declaration indices `0..=22` to
+/// preserve bincode wire compatibility with checked-in AArch64 checkpoint v2
+/// records; pre-v6 variants are appended at `23..=27` and ordered via `Ord`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ArmVersion {
     /// ARMv6-M (Cortex-M0, M0+, M1)
     V6M,
@@ -61,6 +63,63 @@ pub enum ArmVersion {
     V9_3A,
     /// ARMv9.4-A
     V9_4A,
+    /// ARMv4 (StrongARM SA-110, SA-1100, SA-1110)
+    V4,
+    /// ARMv4T (ARM7TDMI, ARM9TDMI, TI925T)
+    V4T,
+    /// ARMv5T (ARM922T, ARM1020T)
+    V5T,
+    /// ARMv5TE (ARM946E-S, XScale)
+    V5TE,
+    /// ARMv5TEJ (ARM926EJ-S, ARM1026EJ-S)
+    V5TEJ,
+}
+
+impl ArmVersion {
+    const fn order_rank(self) -> u8 {
+        match self {
+            ArmVersion::V4 => 0,
+            ArmVersion::V4T => 1,
+            ArmVersion::V5T => 2,
+            ArmVersion::V5TE => 3,
+            ArmVersion::V5TEJ => 4,
+            ArmVersion::V6M => 5,
+            ArmVersion::V7M => 6,
+            ArmVersion::V7EM => 7,
+            ArmVersion::V8MBaseline => 8,
+            ArmVersion::V8MMainline => 9,
+            ArmVersion::V8_1M => 10,
+            ArmVersion::V7R => 11,
+            ArmVersion::V8R => 12,
+            ArmVersion::V7A => 13,
+            ArmVersion::V8_0A => 14,
+            ArmVersion::V8_1A => 15,
+            ArmVersion::V8_2A => 16,
+            ArmVersion::V8_3A => 17,
+            ArmVersion::V8_4A => 18,
+            ArmVersion::V8_5A => 19,
+            ArmVersion::V8_6A => 20,
+            ArmVersion::V8_7A => 21,
+            ArmVersion::V8_8A => 22,
+            ArmVersion::V9_0A => 23,
+            ArmVersion::V9_1A => 24,
+            ArmVersion::V9_2A => 25,
+            ArmVersion::V9_3A => 26,
+            ArmVersion::V9_4A => 27,
+        }
+    }
+}
+
+impl PartialOrd for ArmVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ArmVersion {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.order_rank().cmp(&other.order_rank())
+    }
 }
 
 impl ArmVersion {
@@ -921,6 +980,8 @@ mod tests {
         assert!(ArmVersion::V8R.is_r_profile());
 
         // A-profile
+        assert!(ArmVersion::V4.is_a_profile());
+        assert!(ArmVersion::V5TEJ.is_a_profile());
         assert!(ArmVersion::V7A.is_a_profile());
         assert!(ArmVersion::V8_0A.is_a_profile());
         assert!(ArmVersion::V9_0A.is_a_profile());

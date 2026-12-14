@@ -157,7 +157,7 @@ pub(super) fn compile(start: u32, thumb: bool, bytes: &[u8]) -> Option<Region> {
         .collect();
     let mut exits = HashMap::new();
     let mut next_id = instructions.len() as u32;
-    let mut target = |addr, external| {
+    let mut target = |addr: u64, external: bool| {
         if !external && let Some(&id) = internal.get(&addr) {
             return id;
         }

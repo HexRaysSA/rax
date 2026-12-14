@@ -1337,6 +1337,13 @@ impl Decoder {
                     ThumbDecoder::decode_16bit(hw1)
                 }
             }
+            ExecutionState::Jazelle => {
+                if bytes.is_empty() {
+                    Err(DecodeError::InsufficientBytes)
+                } else {
+                    Err(DecodeError::InvalidEncoding)
+                }
+            }
         }
     }
 

@@ -8,8 +8,8 @@ pub mod values;
 
 pub use file::FileConfig;
 pub use kinds::{
-    Aarch32Isa, Aarch64Isa, ArchKind, ArmFeatures, BackendKind, CortexMIsa, CortexRIsa, Endianness,
-    HexagonIsa,
+    Aarch32Isa, Aarch64Isa, ArchKind, Arm32BoardKind, ArmFeatures, BackendKind, CortexMIsa,
+    CortexRIsa, Endianness, HexagonIsa,
 };
 pub use runtime::{CheckpointConfig, CliConfig, VmConfig};
 pub use storage::{ImageAccess, ImageAttachment, ImageIdentity, StorageConfig};
@@ -98,5 +98,62 @@ mod tests {
         let config = VmConfig::from_checkpoint(cp, cli, 512 << 20).unwrap();
 
         assert_eq!(config.memory.bytes(), 1024 << 20);
+    }
+
+    #[test]
+    fn bincode_discriminants_preserve_existing_checkpoint_wire_values() {
+        for (idx, arch) in [
+            (0u32, ArchKind::X86_64),
+            (1, ArchKind::Hexagon),
+            (2, ArchKind::Aarch64),
+            (3, ArchKind::Armv7a),
+            (4, ArchKind::Armv8a32),
+            (5, ArchKind::CortexM),
+            (6, ArchKind::CortexR),
+            (7, ArchKind::Riscv64),
+            (8, ArchKind::Armv5tej),
+        ] {
+            let bytes = crate::codec::serialize(&arch).unwrap();
+            assert_eq!(bytes, idx.to_le_bytes(), "ArchKind::{arch:?}");
+        }
+
+        for (idx, isa) in [
+            (0u32, Aarch32Isa::V6),
+            (1, Aarch32Isa::V6T2),
+            (2, Aarch32Isa::V6K),
+            (3, Aarch32Isa::V7A),
+            (4, Aarch32Isa::V7AVirt),
+            (5, Aarch32Isa::V7ALpae),
+            (6, Aarch32Isa::V8A32),
+            (7, Aarch32Isa::V4),
+            (8, Aarch32Isa::V4T),
+            (9, Aarch32Isa::V5T),
+            (10, Aarch32Isa::V5TE),
+            (11, Aarch32Isa::V5TEJ),
+            (12, Aarch32Isa::Xscale),
+            (13, Aarch32Isa::Iwmmxt),
+            (14, Aarch32Isa::Iwmmxt2),
+        ] {
+            let bytes = crate::codec::serialize(&isa).unwrap();
+            assert_eq!(bytes, idx.to_le_bytes(), "Aarch32Isa::{isa:?}");
+        }
+    }
+
+    #[test]
+    fn armv5tej_defaults_and_board_validation() {
+        let mut cp = checkpoint_config(128 << 20);
+        cp.arch = ArchKind::Armv5tej;
+        cp.aarch32_isa = Aarch32Isa::V5TEJ;
+
+        let mut cli = CliConfig::default();
+        cli.arm_board = Some(Arm32BoardKind::VersatilePb);
+        let ok = VmConfig::from_checkpoint(cp.clone(), cli, 128 << 20).unwrap();
+        assert_eq!(ok.arch, ArchKind::Armv5tej);
+        assert_eq!(ok.aarch32_isa, Aarch32Isa::V5TEJ);
+        assert_eq!(ok.arm_board, Some(Arm32BoardKind::VersatilePb));
+
+        let mut bad_cli = CliConfig::default();
+        bad_cli.arm_board = Some(Arm32BoardKind::S5l8900);
+        assert!(VmConfig::from_checkpoint(cp, bad_cli, 128 << 20).is_err());
     }
 }

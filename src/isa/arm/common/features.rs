@@ -203,6 +203,10 @@ bitflags! {
         /// Hypervisor in secure world.
         const SEL2 = 1 << 44;
 
+        /// DSP extension (saturating arithmetic, packed SIMD in GPRs).
+        /// Distinct from NEON (`1 << 8`); bit 47 remains unallocated.
+        const DSP = 1 << 46;
+
         // =====================================================================
         // Miscellaneous Features (bits 48-55)
         // =====================================================================
@@ -289,9 +293,6 @@ impl ArmFeatures {
 
     /// VFP with 32 double-precision registers.
     pub const VFP_D32: Self = Self::VFPV3_D32;
-
-    /// DSP extension (saturating arithmetic, SIMD operations).
-    pub const DSP: Self = Self::NEON; // Use NEON as proxy for DSP
 
     /// TrustZone security extensions.
     pub const TRUSTZONE: Self = Self::SEL2; // Use SEL2 as proxy
@@ -420,5 +421,12 @@ mod tests {
         assert!(features.has_sve());
         assert!(features.has_pac());
         assert!(!features.has_mte());
+    }
+
+    #[test]
+    fn dsp_does_not_alias_neon_and_preserves_unallocated_bit() {
+        assert!(!ArmFeatures::DSP.contains(ArmFeatures::NEON));
+        assert!(!ArmFeatures::NEON.contains(ArmFeatures::DSP));
+        assert_ne!(!ArmFeatures::all().bits(), 0);
     }
 }

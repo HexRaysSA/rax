@@ -2,7 +2,8 @@
 
 use super::file::FileConfig;
 use super::kinds::{
-    Aarch32Isa, Aarch64Isa, ArchKind, BackendKind, CortexMIsa, CortexRIsa, Endianness, HexagonIsa,
+    Aarch32Isa, Aarch64Isa, ArchKind, Arm32BoardKind, BackendKind, CortexMIsa, CortexRIsa,
+    Endianness, HexagonIsa,
 };
 use super::values::{Address, MemorySize};
 use super::{ImageAccess, StorageConfig};
@@ -24,6 +25,8 @@ const DEFAULT_CMDLINE: &str =
 /// Default kernel command line for AArch64 guests: PL011 console at the virt
 /// machine UART base.
 const DEFAULT_CMDLINE_AARCH64: &str = "console=ttyAMA0 earlycon=pl011,mmio32,0x09000000";
+/// Default kernel command line for ARM926EJ-S Versatile/PB & Integrator/CP PL011 UART0.
+const DEFAULT_CMDLINE_ARMV5TEJ: &str = "console=ttyAMA0,115200";
 
 #[derive(Clone, Debug, Default)]
 pub struct CliConfig {
@@ -43,6 +46,7 @@ pub struct CliConfig {
     // ARM options
     pub aarch64_isa: Option<Aarch64Isa>,
     pub aarch32_isa: Option<Aarch32Isa>,
+    pub arm_board: Option<Arm32BoardKind>,
     pub cortexm_isa: Option<CortexMIsa>,
     pub cortexr_isa: Option<CortexRIsa>,
     pub arm_entry: Option<Address>,
@@ -102,6 +106,7 @@ pub struct VmConfig {
     // ARM options
     pub aarch64_isa: Aarch64Isa,
     pub aarch32_isa: Aarch32Isa,
+    pub arm_board: Option<Arm32BoardKind>,
     pub cortexm_isa: CortexMIsa,
     pub cortexr_isa: CortexRIsa,
     pub arm_entry: Option<Address>,
@@ -205,6 +210,7 @@ impl VmConfig {
         let cmdline = cli.cmdline.or(file.cmdline).unwrap_or_else(|| {
             match arch {
                 ArchKind::Aarch64 => DEFAULT_CMDLINE_AARCH64,
+                ArchKind::Armv5tej => DEFAULT_CMDLINE_ARMV5TEJ,
                 _ => DEFAULT_CMDLINE,
             }
             .to_string()
@@ -219,7 +225,11 @@ impl VmConfig {
         let hexagon_load_addr = cli.hexagon_load_addr.or(file.hexagon_load_addr);
         // ARM options
         let aarch64_isa = cli.aarch64_isa.or(file.aarch64_isa).unwrap_or_default();
-        let aarch32_isa = cli.aarch32_isa.or(file.aarch32_isa).unwrap_or_default();
+        let aarch32_isa = cli
+            .aarch32_isa
+            .or(file.aarch32_isa)
+            .unwrap_or_else(|| Aarch32Isa::default_for_arch(arch));
+        let arm_board = cli.arm_board.or(file.arm_board);
         let cortexm_isa = cli.cortexm_isa.or(file.cortexm_isa).unwrap_or_default();
         let cortexr_isa = cli.cortexr_isa.or(file.cortexr_isa).unwrap_or_default();
         let arm_entry = cli.arm_entry.or(file.arm_entry);
@@ -244,6 +254,7 @@ impl VmConfig {
             hexagon_load_addr,
             aarch64_isa,
             aarch32_isa,
+            arm_board,
             cortexm_isa,
             cortexr_isa,
             arm_entry,
@@ -329,6 +340,7 @@ impl VmConfig {
             hexagon_load_addr: cli.hexagon_load_addr.or(cp.hexagon_load_addr.map(Address)),
             aarch64_isa: cli.aarch64_isa.unwrap_or(cp.aarch64_isa),
             aarch32_isa: cli.aarch32_isa.unwrap_or(cp.aarch32_isa),
+            arm_board: cli.arm_board,
             cortexm_isa: cli.cortexm_isa.unwrap_or(cp.cortexm_isa),
             cortexr_isa: cli.cortexr_isa.unwrap_or(cp.cortexr_isa),
             arm_entry: cli.arm_entry.or(cp.arm_entry.map(Address)),
@@ -541,7 +553,11 @@ impl VmConfig {
                     ));
                 }
             }
-            ArchKind::Armv7a | ArchKind::Armv8a32 | ArchKind::CortexM | ArchKind::CortexR => {
+            ArchKind::Armv5tej
+            | ArchKind::Armv7a
+            | ArchKind::Armv8a32
+            | ArchKind::CortexM
+            | ArchKind::CortexR => {
                 // 32-bit ARM variants only support emulator for now
                 if self.backend != BackendKind::Emulator {
                     return Err(Error::InvalidConfig(format!(
@@ -598,6 +614,24 @@ impl VmConfig {
                 }
             }
         }
+        if let Some(board) = self.arm_board {
+            let valid = matches!(
+                (self.arch, board),
+                (
+                    ArchKind::Armv5tej,
+                    Arm32BoardKind::VersatilePb | Arm32BoardKind::IntegratorCp
+                ) | (
+                    ArchKind::Armv7a,
+                    Arm32BoardKind::S3c64xx | Arm32BoardKind::S5l8900
+                )
+            );
+            if !valid {
+                return Err(Error::InvalidConfig(format!(
+                    "ARM board {:?} is incompatible with architecture {:?}",
+                    board, self.arch
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -636,7 +670,8 @@ pub struct CheckpointConfig {
 
 impl CheckpointConfig {
     pub(crate) fn validate_aarch32_isa(&self, target: Aarch32Isa) -> Result<()> {
-        if self.arch == ArchKind::Armv7a && self.aarch32_isa != target {
+        if matches!(self.arch, ArchKind::Armv7a | ArchKind::Armv5tej) && self.aarch32_isa != target
+        {
             return Err(Error::InvalidConfig(format!(
                 "checkpoint AArch32 ISA {:?} differs from target {:?}",
                 self.aarch32_isa, target
