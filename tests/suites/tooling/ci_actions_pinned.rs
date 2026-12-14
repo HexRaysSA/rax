@@ -370,6 +370,17 @@ fn scheduled_differential_separates_oracles_diagnostics_and_assembler_capabiliti
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", workflow.display()));
     let normalized = contents.split_whitespace().collect::<Vec<_>>().join(" ");
 
+    let hexagon = normalized
+        .split_once("- arch: hexagon ")
+        .expect("Hexagon differential lane")
+        .1
+        .split("steps:")
+        .next()
+        .unwrap();
+    assert!(hexagon.contains("experimental: false"));
+    assert!(normalized.contains(
+        "if: matrix.arch == 'hexagon' run: echo \"RAX_HEXAGON_REQUIRE_ORACLE=1\" >> \"$GITHUB_ENV\""
+    ));
     for required in [
         "--include-ignored",
         "--skip report_evex_spec_forms_rejected_by_smir_lifter",

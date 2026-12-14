@@ -71,7 +71,9 @@ Experimental build-only wasm: wasm32-wasip2 and wasm32-unknown-unknown.
   tables. The shared setup also drops debuginfo (`CARGO_PROFILE_*_DEBUG=0`).
 - **Oracles skip gracefully.** The differential harnesses probe for
   `qemu-<arch>`, `llvm-mc`, `clang`/`cc`, etc. and skip when absent — that keeps
-  `ci.yml` green without them; `differential.yml` installs them so the diffs run.
+  `ci.yml` green without them. The scheduled Hexagon job sets
+  `RAX_HEXAGON_REQUIRE_ORACLE=1` and fails on missing tools, bad guest replies,
+  rejected corpus cases, or unlifted test packets.
 - **Shared setup** lives in [`../actions/setup-rust`](../actions/setup-rust):
   toolchain install + `Swatinem/rust-cache` + CI build defaults.
 

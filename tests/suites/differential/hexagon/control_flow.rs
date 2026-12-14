@@ -1,5 +1,5 @@
 //! Hexagon control-flow / hardware-loop differential harness: rax vs.
-//! qemu-hexagon (hardware oracle).
+//! qemu-hexagon.
 //!
 //! The reg-only harness (`tests/suites/differential/hexagon/scalar.rs`) cannot
 //! test control flow: it
@@ -25,6 +25,8 @@
 //! (qemu-hexagon / llvm-mc / ld.lld / llvm-objcopy) is unavailable.
 
 #![cfg(target_os = "linux")]
+
+mod oracle_wire;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -73,76 +75,19 @@ impl HexState {
     }
 }
 
-fn which(prog: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(prog))
-        .find(|c| c.is_file())
-}
-
-fn tools_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/hexagon-diff")
-}
-
-/// Build oracle_cf if needed; return (binary, `testslot` guest address). The
-/// testslot address is where the fragment runs in the oracle, used to normalise
-/// the (absolute, load-address-dependent) SA0/SA1 loop-start registers so they
-/// can be compared against rax (which loads the fragment at CODE_ADDR). `None`
-/// if the toolchain is unavailable.
 fn oracle_path() -> Option<(PathBuf, u32)> {
-    which("qemu-hexagon")?;
-    which("llvm-mc")?;
-    which("ld.lld")?;
-    let dir = tools_dir();
-    let bin = dir.join("oracle_cf");
-    let src = dir.join("gen_oracle_cf.py");
-    let need = match (bin.metadata(), src.metadata()) {
-        (Ok(b), Ok(s)) => match (b.modified(), s.modified()) {
-            (Ok(bm), Ok(sm)) => bm < sm,
-            _ => true,
-        },
-        _ => true,
-    };
-    if need {
-        let ok = Command::new("bash")
-            .arg(dir.join("build_cf.sh"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            return None;
-        }
-    }
-    if !bin.exists() {
-        return None;
-    }
-    // Read the `testslot` address from the ELF symbol table.
-    let nm = which("llvm-nm")
-        .map(|_| "llvm-nm")
-        .or(which("nm").map(|_| "nm"))?;
-    let out = Command::new(nm).arg(&bin).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let addr = text.lines().find_map(|l| {
-        let mut it = l.split_whitespace();
-        let a = it.next()?;
-        let _ty = it.next()?;
-        if it.next() == Some("testslot") {
-            u32::from_str_radix(a, 16).ok()
-        } else {
-            None
-        }
-    })?;
-    Some((bin, addr))
+    static ORACLE: OnceLock<Option<(PathBuf, u32)>> = OnceLock::new();
+    ORACLE
+        .get_or_init(|| oracle_wire::fixture_symbol("_cf", "testslot"))
+        .clone()
 }
 
-fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Option<Vec<HexState>> {
+fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Vec<HexState> {
     let mut payload = Vec::new();
     payload.extend_from_slice(&WIRE_MAGIC.to_le_bytes());
     payload.extend_from_slice(&(cases.len() as u32).to_le_bytes());
     for (words, st) in cases {
-        let nwords = words.len().min(NMAX_WORDS) as u32;
+        let nwords = oracle_wire::word_count(words, NMAX_WORDS);
         payload.extend_from_slice(&nwords.to_le_bytes());
         for i in 0..NMAX_WORDS {
             payload.extend_from_slice(&words.get(i).copied().unwrap_or(0).to_le_bytes());
@@ -152,29 +97,15 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Option<Vec<He
         }
     }
 
-    let mut child = Command::new("qemu-hexagon")
-        .arg(oracle)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&payload);
-    });
-    let mut out = Vec::new();
-    child.stdout.take().unwrap().read_to_end(&mut out).ok()?;
-    let _ = writer.join();
-    let status = child.wait().ok()?;
-    if !status.success() || out.len() < 8 {
-        return None;
-    }
-    let magic = u32::from_le_bytes([out[0], out[1], out[2], out[3]]);
-    let count = u32::from_le_bytes([out[4], out[5], out[6], out[7]]) as usize;
-    if magic != WIRE_MAGIC || count != cases.len() {
-        return None;
-    }
+    let count = cases.len();
+    let out = oracle_wire::run(
+        oracle,
+        "v68",
+        payload,
+        count,
+        4 + 4 * NMAX_WORDS + 4 * ST_WORDS,
+        184,
+    );
     let mut res = Vec::with_capacity(count);
     let mut off = 8;
     for _ in 0..count {
@@ -190,7 +121,7 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Option<Vec<He
         off += 176 + 8; // HexState + trapped + valid
         res.push(st);
     }
-    Some(res)
+    res
 }
 
 // ---------------------------------------------------------------------------
@@ -235,9 +166,9 @@ fn assemble_fragment(src: &str) -> Option<Vec<u32>> {
     }
 
     // Extract the relocated .text as raw bytes.
-    let objcopy = which("llvm-objcopy")
+    let objcopy = oracle_wire::which("llvm-objcopy")
         .map(|_| "llvm-objcopy")
-        .or_else(|| which("objcopy").map(|_| "objcopy"))?;
+        .or_else(|| oracle_wire::which("objcopy").map(|_| "objcopy"))?;
     let oc_ok = Command::new(objcopy)
         .args(["-O", "binary", "-j", ".text"])
         .arg(&obj)
@@ -527,8 +458,9 @@ fn run_family(
     let (oracle, slot_addr) = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_cf_diff] {name}: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_cf_diff] {name}: toolchain unavailable"
+            ));
         }
     };
 
@@ -562,13 +494,7 @@ fn run_family(
 
     let ocases: Vec<(Vec<u32>, HexState)> =
         batch.iter().map(|(_, _, w, s)| (w.clone(), *s)).collect();
-    let outs = match run_oracle(&oracle, &ocases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_cf_diff] {name}: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &ocases);
     assert_eq!(outs.len(), batch.len());
 
     let mut mismatches: Vec<Mismatch> = Vec::new();
@@ -618,10 +544,7 @@ fn run_family(
                 m.detail
             );
         }
-        panic!(
-            "{name}: {} divergences vs hardware oracle",
-            mismatches.len()
-        );
+        panic!("{name}: {} divergences vs QEMU", mismatches.len());
     }
 }
 
@@ -817,8 +740,7 @@ fn cf_nested_loop0_loop1() {
 
 /// Conditional direct jumps made observable: each path writes a distinct
 /// sentinel to r0 before reconverging at `.Ldone`. The captured r0 reveals
-/// which path the hardware took; rax must agree. (Plain `if (pN) jump` forms
-/// only -- compound compare-and-jump is not yet decoded by rax.)
+/// which path QEMU took for each plain predicate jump.
 #[test]
 fn cf_cond_jump() {
     let cases = &[
@@ -908,8 +830,7 @@ fn cf_cond_jump_input_pred() {
 /// Unconditional call + `jumpr r31` return: the call links the return address
 /// into LR (r31), the callee runs and returns indirectly. We capture r31 (LR,
 /// base-normalised) and the accumulator, verifying both the link value and the
-/// register-indirect jump. (Predicated calls `J2_callt`/`J2_callf` are not yet
-/// decoded by rax, so they are omitted.)
+/// register-indirect jump.
 #[test]
 fn cf_call_return() {
     let cases = &[

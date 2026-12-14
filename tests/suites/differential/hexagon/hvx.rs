@@ -3,15 +3,14 @@
 //! `tools/hexagon-diff/oracle_hvx` (which load/captures the vector register file
 //! via aligned `vmem`). For each (packet, scalar state, vector state) we run it
 //! on the oracle and on rax's `HexagonVcpu` and compare GPRs, USR, and all 32
-//! vector registers. Self-skips if the toolchain is unavailable.
+//! vector registers. Set RAX_HEXAGON_REQUIRE_ORACLE to require the toolchain.
 
 #![cfg(target_os = "linux")]
 
-use std::collections::HashMap;
-use std::io::{Read, Write};
+mod oracle_wire;
+
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -42,50 +41,19 @@ struct Out {
     v: [[u32; VWORDS]; VREGS],
 }
 
-fn which(prog: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(prog))
-        .find(|c| c.is_file())
-}
-
 fn oracle_hvx() -> Option<PathBuf> {
-    which("qemu-hexagon")?;
-    which("llvm-mc")?;
-    which("ld.lld")?;
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/hexagon-diff");
-    let bin = dir.join("oracle_hvx");
-    let src = dir.join("gen_oracle_hvx.py");
-    let need = match (bin.metadata(), src.metadata()) {
-        (Ok(b), Ok(s)) => match (b.modified(), s.modified()) {
-            (Ok(bm), Ok(sm)) => bm < sm,
-            _ => true,
-        },
-        _ => true,
-    };
-    if need {
-        let ok = Command::new("bash")
-            .arg(dir.join("build_hvx.sh"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            return None;
-        }
-    }
-    bin.exists().then_some(bin)
+    static ORACLE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ORACLE.get_or_init(|| oracle_wire::fixture("_hvx")).clone()
 }
 
-fn run_oracle(bin: &PathBuf, cases: &[Case]) -> Option<Vec<Out>> {
+fn run_oracle(bin: &PathBuf, cases: &[Case]) -> Vec<Out> {
     let case_size = CASE_VOFF + VREGS * VWORDS * 4;
     let mut payload = Vec::new();
     payload.extend_from_slice(&WIRE_MAGIC.to_le_bytes());
     payload.extend_from_slice(&(cases.len() as u32).to_le_bytes());
     for c in cases {
         let mut buf = vec![0u8; case_size];
-        buf[0..4].copy_from_slice(&(c.words.len().min(4) as u32).to_le_bytes());
+        buf[0..4].copy_from_slice(&oracle_wire::word_count(&c.words, 4).to_le_bytes());
         for i in 0..4 {
             let w = c.words.get(i).copied().unwrap_or(0);
             buf[4 + i * 4..8 + i * 4].copy_from_slice(&w.to_le_bytes());
@@ -101,29 +69,9 @@ fn run_oracle(bin: &PathBuf, cases: &[Case]) -> Option<Vec<Out>> {
         }
         payload.extend_from_slice(&buf);
     }
-    let mut child = Command::new("qemu-hexagon")
-        .args(["-cpu", "v69"])
-        .arg(bin)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&payload);
-    });
-    let mut out = Vec::new();
-    child.stdout.take().unwrap().read_to_end(&mut out).ok()?;
-    let _ = writer.join();
-    if !child.wait().ok()?.success() || out.len() < 8 {
-        return None;
-    }
-    let count = u32::from_le_bytes([out[4], out[5], out[6], out[7]]) as usize;
-    if count != cases.len() {
-        return None;
-    }
-    let out_size = CASE_VOFF + VREGS * VWORDS * 4;
+    let count = cases.len();
+    let out_size = case_size;
+    let out = oracle_wire::run(bin, "v69", payload, count, case_size, out_size);
     let mut res = Vec::with_capacity(count);
     let mut off = 8;
     for _ in 0..count {
@@ -146,83 +94,14 @@ fn run_oracle(bin: &PathBuf, cases: &[Case]) -> Option<Vec<Out>> {
         off += out_size;
         res.push(Out { st, v });
     }
-    Some(res)
+    res
 }
 
-/// Assemble one case-string into its full instruction-word stream. A case may
-/// contain several `\n`-separated packets (e.g. a `{ q0 = vcmp… }` producer
-/// followed by a `{ v0 = vmux… }` consumer); all packets' words are returned in
-/// execution order so the caller writes them sequentially. Cached per case.
-fn assemble_one(case: &str) -> Option<Vec<u32>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<Vec<u32>>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(v) = cache.lock().unwrap().get(case) {
-        return v.clone();
-    }
-    let result = (|| {
-        let mut child = Command::new("llvm-mc")
-            .args([
-                "-triple=hexagon",
-                "-mcpu=hexagonv69",
-                "-mhvx",
-                "-show-encoding",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(case.as_bytes())
-            .ok()?;
-        let mut out = String::new();
-        child.stdout.take().unwrap().read_to_string(&mut out).ok()?;
-        if !child.wait().ok()?.success() {
-            return None;
-        }
-        let mut words = Vec::new();
-        let mut acc = Vec::new();
-        for line in out.lines() {
-            if let Some(i) = line.find("encoding: [") {
-                let rest = &line[i + 11..];
-                let end = rest.find(']')?;
-                for t in rest[..end].split(',') {
-                    let t = t.trim().strip_prefix("0x").unwrap_or(t.trim());
-                    if let Ok(b) = u8::from_str_radix(t, 16) {
-                        acc.push(b);
-                        if acc.len() == 4 {
-                            words.push(
-                                acc[0] as u32
-                                    | (acc[1] as u32) << 8
-                                    | (acc[2] as u32) << 16
-                                    | (acc[3] as u32) << 24,
-                            );
-                            acc.clear();
-                        }
-                    }
-                }
-            }
-        }
-        (!words.is_empty()).then_some(words)
-    })();
-    cache
-        .lock()
-        .unwrap()
-        .insert(case.to_string(), result.clone());
-    result
-}
+#[path = "../../../support/hexagon_asm.rs"]
+mod hexagon_asm;
 
-/// Assemble a family: one full word stream per case-string. Returns `None` if
-/// any case fails to assemble (caller self-skips the family).
 fn assemble(packets: &[String]) -> Option<Vec<Vec<u32>>> {
-    let mut result = Vec::with_capacity(packets.len());
-    for case in packets {
-        result.push(assemble_one(case)?);
-    }
-    Some(result)
+    hexagon_asm::assemble(packets, &["-mcpu=hexagonv69", "-mhvx"])
 }
 
 fn trap0_word() -> u32 {
@@ -255,7 +134,7 @@ fn run_rax(words: &[u32], c: &Case) -> Option<Out> {
     regs.v = c.v;
     regs.set_pc(CODE_ADDR);
 
-    let mut vcpu = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
+    let mut vcpu = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V69, Endianness::Little);
     vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
     let mut iters = 0;
     loop {
@@ -301,18 +180,14 @@ fn run_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     let bin = match oracle_hvx() {
         Some(b) => b,
         None => {
-            eprintln!("[hexagon_hvx_diff] {name}: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_hvx_diff] {name}: toolchain unavailable"
+            ));
         }
     };
     let asms: Vec<String> = cases.iter().map(|(_, a)| a.to_string()).collect();
-    let words_per = match assemble(&asms) {
-        Some(w) => w,
-        None => {
-            eprintln!("[hexagon_hvx_diff] {name}: assembly failed -> skipping");
-            return;
-        }
-    };
+    let words_per =
+        assemble(&asms).unwrap_or_else(|| panic!("[hexagon_hvx_diff] {name}: assembly failed"));
     let mut rng = Rng::new(seed);
     let mut batch = Vec::new();
     let mut labels = Vec::new();
@@ -346,13 +221,7 @@ fn run_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
             });
         }
     }
-    let outs = match run_oracle(&bin, &batch) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_hvx_diff] {name}: oracle failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&bin, &batch);
     let mut mismatches = Vec::new();
     for (i, c) in batch.iter().enumerate() {
         let rax = match run_rax(&c.words, c) {

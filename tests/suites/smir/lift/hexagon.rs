@@ -5,18 +5,11 @@
 //! resulting GPR / predicate / USR state against rax's Hexagon interpreter
 //! (`HexagonVcpu`). This checks consistency between two local execution paths;
 //! shared architectural defects require independent specification or oracle
-//! checks. An instruction whose lift returns `Unsupported` is reported as an
-//! unimplemented lift gap, not as executed semantic coverage.
-//!
-//! This needs no external toolchain except `llvm-mc` to assemble the test words
-//! (self-skips if unavailable), mirroring the differential test harnesses.
+//! checks. Every supplied case must execute on both paths. Set
+//! RAX_HEXAGON_REQUIRE_ORACLE to make a missing llvm-mc a failure.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::{Mutex, OnceLock};
 
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -36,91 +29,19 @@ const CODE_ADDR: u32 = 0x1000;
 mod lifter_stack;
 use lifter_stack::run_on_large_lifter_stack;
 
-/// HVX saturating families whose qemu-verified interpreter sets the USR:OVF
-/// sticky bit but whose SMIR vector lift did NOT model it. These all route
-/// through vector `OpKind`s (`VLane`/`VNarrowShiftSat`/`VReduceMul`/
-/// `VSlideReduceMul`/`VMpaHhSat`/`VMpyHsatAcc`/`VSatDW`/`VNarrowShiftV`/`VCarry`/
-/// `VAddSubMixedSat`) some of which are SHARED with NON-OVF-setting opcodes (e.g.
-/// `vasrwhsat`/`vpackhub_sat`/`vsubuwsat_dv` use bare `clamp` and set no OVF,
-/// while `vsathub`/`vsubuwsat`/`vdmpyhsat` use `sat_n`/`satu_n` and DO).
-///
-/// This is now EMPTY: a per-instance `set_ovf: bool` flag was threaded onto the
-/// four shared OpKinds (`VLane`/`VNarrowShiftSat`/`VReduceMul`/`VSlideReduceMul`),
-/// and the dedicated saturating arms (`VSatDW`/`VNarrowShiftV`/`VAddSubMixedSat`/
-/// `VMpaHhSat`/`VMpyHsatAcc`/`VCarry` with `sat`) set USR:OVF directly when a lane
-/// clamps. The lifter sets `set_ovf=true` only for the opcodes whose sem calls
-/// `ctx.sat_n`/`ctx.satu_n`; the bare-`clamp` siblings keep `set_ovf=false`. All
-/// 28 formerly-deferred families now verify 0-divergence INCLUDING usr_ovf, so
-/// the usr_ovf comparison below is fully enforced for every label.
-const OVF_DEFERRED_HVX: &[&str] = &[];
+// Match llvm-mc's V69 profile, including the variable-shift HVX cases.
+const ISA: HexagonIsa = HexagonIsa::V69;
 
-fn which(prog: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(prog))
-        .find(|c| c.is_file())
-}
+#[path = "../../../support/hexagon_asm.rs"]
+mod hexagon_asm;
 
-/// Assemble single-packet sources with llvm-mc; one word-vec per input string.
 fn assemble(packets: &[String]) -> Option<Vec<Vec<u32>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Vec<u32>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    which("llvm-mc")?;
-    let mut out = Vec::with_capacity(packets.len());
-    for p in packets {
-        if let Some(w) = cache.lock().unwrap().get(p) {
-            out.push(w.clone());
-            continue;
-        }
-        let mut child = Command::new("llvm-mc")
-            .args([
-                "-triple=hexagon",
-                "-mcpu=hexagonv69",
-                "-mhvx",
-                "-mattr=+audio",
-                "-show-encoding",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        child.stdin.take().unwrap().write_all(p.as_bytes()).ok()?;
-        let mut s = String::new();
-        child.stdout.take().unwrap().read_to_string(&mut s).ok()?;
-        if !child.wait().ok()?.success() {
-            return None;
-        }
-        let mut words = Vec::new();
-        let mut acc: Vec<u8> = Vec::new();
-        for line in s.lines() {
-            if let Some(i) = line.find("encoding: [") {
-                let rest = &line[i + 11..];
-                let end = rest.find(']')?;
-                for t in rest[..end].split(',') {
-                    let t = t.trim().strip_prefix("0x").unwrap_or(t.trim());
-                    if let Ok(b) = u8::from_str_radix(t, 16) {
-                        acc.push(b);
-                        if acc.len() == 4 {
-                            words.push(u32::from_le_bytes([acc[0], acc[1], acc[2], acc[3]]));
-                            acc.clear();
-                        }
-                    }
-                }
-            }
-        }
-        if words.is_empty() {
-            return None;
-        }
-        cache.lock().unwrap().insert(p.clone(), words.clone());
-        out.push(words);
-    }
-    Some(out)
+    hexagon_asm::assemble(packets, &["-mcpu=hexagonv69", "-mhvx", "-mattr=+audio"])
 }
 
 fn trap_word() -> u32 {
-    static W: OnceLock<u32> = OnceLock::new();
-    *W.get_or_init(|| assemble(&["{ trap0(#0) }".to_string()]).expect("trap0")[0][0])
+    // llvm-mc -triple=hexagon -mcpu=hexagonv69, { trap0(#0) }.
+    0x5400_c000
 }
 
 #[derive(Clone)]
@@ -177,7 +98,7 @@ fn run_interp(words: &[u32], init: &State) -> Option<State> {
     regs.v = init.v;
     regs.q = init.q;
     regs.set_pc(CODE_ADDR);
-    let mut vcpu = HexagonVcpu::new(0, mem, HexagonIsa::V68, Endianness::Little);
+    let mut vcpu = HexagonVcpu::new(0, mem, ISA, Endianness::Little);
     vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
     let mut iters = 0;
     loop {
@@ -210,7 +131,7 @@ fn run_interp(words: &[u32], init: &State) -> Option<State> {
 /// Lift the words to SMIR and execute on the SmirInterpreter from `init`.
 /// `Ok(None)` => the lift is not yet implemented (Unsupported) for some word.
 fn lift_and_run(words: &[u32], init: &State) -> Result<Option<State>, String> {
-    let mut lifter = HexagonLifter::default_isa();
+    let mut lifter = HexagonLifter::new(ISA);
     let mut lctx = LiftContext::new(SourceArch::Hexagon);
     let mut ops = Vec::new();
     let mut addr = CODE_ADDR as u64;
@@ -312,8 +233,7 @@ impl Rng {
 
 /// Lift-verify a family: each (label, single-packet asm) over `n` random states.
 /// Compares the SMIR-lifted execution against the interpreter (GPRs, predicate
-/// truth, USR). Panics on a real divergence; reports (and tolerates) ops whose
-/// lift is not yet implemented so the harness doubles as a coverage probe.
+/// truth and the integer overflow flag).
 fn lift_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     run_on_large_lifter_stack(name, || lift_family_inner(name, cases, n, seed));
 }
@@ -329,9 +249,9 @@ fn lift_family_inner(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     };
     let mut rng = Rng::new(seed);
     let mut mismatches = Vec::new();
-    let mut unlifted = Vec::new();
+    assert!(n > 0 && !cases.is_empty());
+    assert_eq!(cases.len(), words_per.len());
     for ((label, _asm), words) in cases.iter().zip(words_per.iter()) {
-        let mut lifted_ok = false;
         for _ in 0..n {
             let mut st = State::zeroed();
             for r in st.r.iter_mut() {
@@ -358,15 +278,11 @@ fn lift_family_inner(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
             }
             let interp = match run_interp(words, &st) {
                 Some(s) => s,
-                None => continue, // interpreter rejected (e.g. faulting op); skip
+                None => panic!("direct interpreter rejected {words:08x?}"),
             };
             match lift_and_run(words, &st) {
-                Ok(None) => {
-                    unlifted.push(*label);
-                    break;
-                }
+                Ok(None) => panic!("{name} [{label}] unlifted {words:08x?}"),
                 Ok(Some(lift)) => {
-                    lifted_ok = true;
                     let mut diffs = Vec::new();
                     for r in 0..NREG {
                         if interp.r[r] != lift.r[r] {
@@ -399,19 +315,7 @@ fn lift_family_inner(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
                     // flag. Only bit 0 is compared; other USR bits (FP flags,
                     // rounding mode) are not lifted and are irrelevant here.
                     if (interp.usr & 1) != (lift.usr & 1) {
-                        if OVF_DEFERRED_HVX.contains(label) {
-                            // Explicitly-deferred HVX saturating family (see the
-                            // OVF_DEFERRED_HVX doc): exempt the OVF bit only,
-                            // logged loudly so it is never a silent skip.
-                            eprintln!(
-                                "[hexagon_smir_lift] {name}: OVF deferred for [{label}] (i={},l={}) \
-                                 — HVX shared-OpKind set_ovf follow-up",
-                                interp.usr & 1,
-                                lift.usr & 1
-                            );
-                        } else {
-                            diffs.push(format!("usr_ovf:i={},l={}", interp.usr & 1, lift.usr & 1));
-                        }
+                        diffs.push(format!("usr_ovf:i={},l={}", interp.usr & 1, lift.usr & 1));
                     }
                     if !diffs.is_empty() {
                         mismatches.push(format!("[{label}] {}", diffs.join(" ")));
@@ -420,10 +324,6 @@ fn lift_family_inner(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
                 Err(e) => mismatches.push(format!("[{label}] {e}")),
             }
         }
-        let _ = lifted_ok;
-    }
-    if !unlifted.is_empty() {
-        eprintln!("[hexagon_smir_lift] {name}: UNLIFTED (gap): {:?}", unlifted);
     }
     if !mismatches.is_empty() {
         eprintln!("\n==== {name}: {} lift mismatches ====", mismatches.len());
@@ -437,789 +337,15 @@ fn lift_family_inner(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     }
 }
 
-// ============================================================================
-// Memory-aware harness path (Step 1).
-//
-// The plain run_interp / lift_and_run / lift_family path above never seeds guest
-// memory nor compares it afterwards, so load/store correctness was untested. The
-// `_mem` variants below mirror those functions but (a) seed a DATA region with the
-// SAME random bytes on BOTH sides, (b) force the base register to point at DATA so
-// every access lands in-region, and (c) read the DATA region back and compare it
-// byte-for-byte (in addition to r/p/usr). Loads are caught by the loaded register
-// compare; stores by the memory compare.
-// ============================================================================
-
-/// Data region used by the `_mem` harness. Well clear of CODE_ADDR (0x1000) + the
-/// few code words + the trap, and below the 0x20000 map end. Accesses use offset 0
-/// or small positive multiples of the access size so they stay inside the region.
-const DATA_ADDR: u32 = 0x8000;
-const DATA_LEN: usize = 0x400;
-
-/// Reference (interp) side of the `_mem` path: like `run_interp`, but seeds the
-/// DATA region with `data` before running and returns the DATA region read back
-/// out of guest memory alongside the resulting State.
-fn run_interp_mem(words: &[u32], init: &State, data: &[u8]) -> Option<(State, Vec<u8>)> {
-    let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x20000)]).ok()?);
-    let mut off = CODE_ADDR;
-    for &w in words {
-        mem.write_slice(&w.to_le_bytes(), GuestAddress(off as u64))
-            .ok()?;
-        off += 4;
-    }
-    mem.write_slice(&trap_word().to_le_bytes(), GuestAddress(off as u64))
-        .ok()?;
-    // Seed the DATA region with the random bytes.
-    mem.write_slice(data, GuestAddress(DATA_ADDR as u64)).ok()?;
-    let mut regs = HexagonRegisters::default();
-    regs.r = init.r;
-    regs.p = init.p;
-    regs.c[8] = init.usr;
-    regs.v = init.v;
-    regs.q = init.q;
-    // Modifier / circular-start / global-pointer registers, mapped to the
-    // interp's control registers (see HexagonVcpu::{modifier,circ_start} and the
-    // GP read in resolve_addr): M0=C6, M1=C7, CS0=C12, CS1=C13, GP=C11.
-    regs.c[6] = init.m[0];
-    regs.c[7] = init.m[1];
-    regs.c[12] = init.cs[0];
-    regs.c[13] = init.cs[1];
-    regs.c[11] = init.gp;
-    regs.set_pc(CODE_ADDR);
-    let mut vcpu = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
-    vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
-    let mut iters = 0;
-    loop {
-        iters += 1;
-        if iters > 64 {
-            return None;
-        }
-        match vcpu.run() {
-            Ok(VcpuExit::Shutdown) => break,
-            Ok(_) => return None,
-            Err(_) => return None,
-        }
-    }
-    let regs = match vcpu.get_state().ok()? {
-        CpuState::Hexagon(s) => s.regs,
-        _ => return None,
-    };
-    let mut out_data = vec![0u8; DATA_LEN];
-    mem.read_slice(&mut out_data, GuestAddress(DATA_ADDR as u64))
-        .ok()?;
-    Some((
-        State {
-            r: regs.r,
-            p: regs.p,
-            usr: regs.c[8],
-            v: regs.v,
-            q: regs.q,
-            m: [regs.c[6], regs.c[7]],
-            cs: [regs.c[12], regs.c[13]],
-            gp: regs.c[11],
-        },
-        out_data,
-    ))
-}
-
-/// Lift side of the `_mem` path: like `lift_and_run`, but seeds the FlatMemory
-/// DATA region with `data` (base=0 so the DATA offset == DATA_ADDR), runs, then
-/// reads the DATA region back out of the FlatMemory via `MemoryReader::read` and
-/// returns it alongside the State. `Ok(None)` => the lift is Unsupported.
-fn lift_and_run_mem(
-    words: &[u32],
-    init: &State,
-    data: &[u8],
-) -> Result<Option<(State, Vec<u8>)>, String> {
-    let mut lifter = HexagonLifter::default_isa();
-    let mut lctx = LiftContext::new(SourceArch::Hexagon);
-    let mut ops = Vec::new();
-    let mut addr = CODE_ADDR as u64;
-    for &w in words {
-        let r = lifter.lift_insn(addr, &w.to_le_bytes(), &mut lctx);
-        match r {
-            Ok(res) => ops.extend(res.ops),
-            Err(LiftError::Unsupported { .. }) => return Ok(None),
-            Err(e) => return Err(format!("lift error: {e:?}")),
-        }
-        addr += 4;
-    }
-    for (i, op) in ops.iter_mut().enumerate() {
-        op.id = OpId(i as u16);
-    }
-    let block = SmirBlock {
-        id: BlockId(0),
-        guest_pc: CODE_ADDR as u64,
-        phis: vec![],
-        ops,
-        terminator: Terminator::Trap {
-            kind: TrapKind::Breakpoint,
-        },
-        exec_count: 0,
-    };
-    let mut ctx = SmirContext::new_hexagon();
-    for n in 0..NREG {
-        ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::R(n as u8)), init.r[n] as u64);
-    }
-    for n in 0..4 {
-        ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::P(n as u8)), init.p[n] as u64);
-    }
-    ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::Usr), init.usr as u64);
-    // Seed M0/M1, CS0/CS1, GP (HexagonRegState m[2]/cs[2]/gp via write_arch_reg).
-    for n in 0..2 {
-        ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::M(n as u8)), init.m[n] as u64);
-        ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::Cs(n as u8)), init.cs[n] as u64);
-    }
-    ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::Gp), init.gp as u64);
-    ctx.pc = CODE_ADDR as u64;
-
-    let interp = SmirInterpreter::new();
-    let mut mem = rax::smir::FlatMemory::with_base(0, 0x20000);
-    // base==0 so the DATA offset is DATA_ADDR itself.
-    mem.load(DATA_ADDR as usize, data);
-    interp.execute_block(&mut ctx, &mut mem, &block);
-
-    let mut out = State::zeroed();
-    for n in 0..NREG {
-        out.r[n] = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(n as u8))) as u32;
-    }
-    for n in 0..4 {
-        let v = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::P(n as u8)));
-        out.p[n] = v as u8;
-    }
-    out.usr = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::Usr)) as u32;
-    for n in 0..2 {
-        out.m[n] = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::M(n as u8))) as u32;
-        out.cs[n] = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::Cs(n as u8))) as u32;
-    }
-    out.gp = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::Gp)) as u32;
-    // Read the DATA region back out of the FlatMemory.
-    let out_data = match rax::smir::MemoryReader::read(&mem, DATA_ADDR as u64, DATA_LEN) {
-        Ok(d) => d,
-        Err(e) => return Err(format!("flatmem readback: {e}")),
-    };
-    Ok(Some((out, out_data)))
-}
-
-/// Verify a load/store family with memory seeding + memory compare.
-///
-/// For each (label, asm) over `n` random states: the base register `base_reg` is
-/// FORCED to DATA_ADDR (so the asm's `r{base_reg}+#imm` lands in [DATA_ADDR,
-/// DATA_ADDR+DATA_LEN)); DATA_LEN random bytes seed BOTH memories identically;
-/// both sides run; then r/p/usr AND the DATA region are compared. A divergence in
-/// either is reported. The `extra_bases` registers are also forced into the DATA
-/// region (for ops with two address bases, e.g. dword stores never need it but
-/// some `_rr`/index forms might want the index small — handled per-call).
-fn lift_mem_family(name: &str, cases: &[(&str, &str)], base_reg: usize, n: usize, seed: u64) {
-    lift_mem_family_idx(name, cases, base_reg, &[], n, seed)
-}
-
-/// As `lift_mem_family`, but also forces each register in `index_regs` to 0 so
-/// scaled-index (`base+Rt<<#sh`) forms keep their effective address == base and
-/// thus stay in the DATA region.
-fn lift_mem_family_idx(
-    name: &str,
-    cases: &[(&str, &str)],
-    base_reg: usize,
-    index_regs: &[usize],
-    n: usize,
-    seed: u64,
-) {
-    run_on_large_lifter_stack(name, || {
-        lift_mem_family_idx_inner(name, cases, base_reg, index_regs, n, seed)
-    });
-}
-
-fn lift_mem_family_idx_inner(
-    name: &str,
-    cases: &[(&str, &str)],
-    base_reg: usize,
-    index_regs: &[usize],
-    n: usize,
-    seed: u64,
-) {
-    let asms: Vec<String> = cases.iter().map(|(_, a)| a.to_string()).collect();
-    let words_per = match assemble(&asms) {
-        Some(w) => w,
-        None => {
-            eprintln!("[hexagon_smir_lift] {name}: llvm-mc unavailable -> skipping");
-            return;
-        }
-    };
-    let mut rng = Rng::new(seed);
-    let mut mismatches = Vec::new();
-    let mut unlifted = Vec::new();
-    for ((label, _asm), words) in cases.iter().zip(words_per.iter()) {
-        for _ in 0..n {
-            let mut st = State::zeroed();
-            for r in st.r.iter_mut() {
-                *r = rng.next() as u32;
-            }
-            for k in 0..4 {
-                // Seed a FULL random predicate byte (exercises per-lane masks);
-                // bias toward the common scalar values 0x00/0xff.
-                st.p[k] = match rng.next() & 3 {
-                    0 => 0x00,
-                    1 => 0xff,
-                    _ => rng.next() as u8,
-                };
-            }
-            // Force the base register to point at the DATA region. Index/scaled
-            // forms keep their (random) index register; the asm uses a 0 or tiny
-            // immediate so the whole access stays in-region — when a test uses an
-            // index/scaled form it masks the index small via its own asm choice.
-            st.r[base_reg] = DATA_ADDR;
-            for &ir in index_regs {
-                st.r[ir] = 0;
-            }
-            // Seed the modifier / circular-start / global-pointer registers so
-            // every modifier/circular/bit-reverse/GP-relative access (and its
-            // base UPDATE) stays inside [DATA_ADDR, DATA_ADDR+DATA_LEN). See the
-            // M-register layout in HexagonVcpu::{hex_circ_add,hex_read_ireg}:
-            //   M = 0x0002_0040 ->
-            //     length (bits 0..16)  = 0x40   (64-byte circular buffer, a
-            //                                     divisor of DATA_LEN=0x400)
-            //     K      (bits 24..27) = 0      (so circular start == CS exactly)
-            //     I field              = 1      (bit 17 set; the `_pcr` increment
-            //                                     is `I << access_shift`)
-            // CS0/CS1 = DATA_ADDR: the circular buffer starts at DATA_ADDR so a
-            // wrap lands at DATA_ADDR + (length-ish), still in-region. GP =
-            // DATA_ADDR (64-byte aligned, low 6 bits zero) so `gp+#u` is in-region
-            // and matches the interp's `GP & !0x3f` read with no mask needed.
-            //
-            // For post-inc-by-register (memX(Rx++Mu)) the base update is `Rx +=
-            // raw_M`, so the new base (DATA_ADDR + 0x20040) lands OUTSIDE the
-            // region — that is harmless: it is only compared as a register value,
-            // never dereferenced (the access uses the OLD base = DATA_ADDR).
-            st.m = [0x0002_0040, 0x0002_0040];
-            st.cs = [DATA_ADDR, DATA_ADDR];
-            st.gp = DATA_ADDR;
-            // Seed identical random DATA bytes on both sides.
-            let mut data = vec![0u8; DATA_LEN];
-            for b in data.iter_mut() {
-                *b = rng.next() as u8;
-            }
-            let (interp, idata) = match run_interp_mem(words, &st, &data) {
-                Some(x) => x,
-                None => continue, // interpreter rejected (e.g. faulting access); skip
-            };
-            match lift_and_run_mem(words, &st, &data) {
-                Ok(None) => {
-                    unlifted.push(*label);
-                    break;
-                }
-                Ok(Some((lift, ldata))) => {
-                    let mut diffs = Vec::new();
-                    for r in 0..NREG {
-                        if interp.r[r] != lift.r[r] {
-                            diffs.push(format!("r{r}:i={:#x},l={:#x}", interp.r[r], lift.r[r]));
-                        }
-                    }
-                    for k in 0..4 {
-                        if interp.p[k] != lift.p[k] {
-                            diffs.push(format!("p{k}:i={:#x},l={:#x}", interp.p[k], lift.p[k]));
-                        }
-                    }
-                    if (interp.usr & 1) != (lift.usr & 1) {
-                        diffs.push(format!("usr_ovf:i={},l={}", interp.usr & 1, lift.usr & 1));
-                    }
-                    // Modifier / circular-start / global-pointer registers. The
-                    // post-inc-by-register / circular / bit-reverse base updates
-                    // are written to a GPR (caught above); M/CS/GP themselves are
-                    // never written by these forms, but compare them so a lift
-                    // that clobbers them is caught.
-                    for k in 0..2 {
-                        if interp.m[k] != lift.m[k] {
-                            diffs.push(format!("m{k}:i={:#x},l={:#x}", interp.m[k], lift.m[k]));
-                        }
-                        if interp.cs[k] != lift.cs[k] {
-                            diffs.push(format!("cs{k}:i={:#x},l={:#x}", interp.cs[k], lift.cs[k]));
-                        }
-                    }
-                    if interp.gp != lift.gp {
-                        diffs.push(format!("gp:i={:#x},l={:#x}", interp.gp, lift.gp));
-                    }
-                    // Byte-for-byte memory compare over the DATA region.
-                    if idata != ldata {
-                        let first = (0..DATA_LEN).find(|&i| idata[i] != ldata[i]).unwrap_or(0);
-                        diffs.push(format!(
-                            "mem@{:#x}:i={:#04x},l={:#04x}",
-                            DATA_ADDR as usize + first,
-                            idata[first],
-                            ldata[first]
-                        ));
-                    }
-                    if !diffs.is_empty() {
-                        mismatches.push(format!("[{label}] {}", diffs.join(" ")));
-                    }
-                }
-                Err(e) => mismatches.push(format!("[{label}] {e}")),
-            }
-        }
-    }
-    if !unlifted.is_empty() {
-        eprintln!("[hexagon_smir_lift] {name}: UNLIFTED (gap): {:?}", unlifted);
-    }
-    if !mismatches.is_empty() {
-        eprintln!(
-            "\n==== {name}: {} mem-lift mismatches ====",
-            mismatches.len()
-        );
-        for m in mismatches.iter().take(20) {
-            eprintln!("  {m}");
-        }
-        panic!(
-            "{name}: {} SMIR-lift divergences vs interpreter (mem)",
-            mismatches.len()
-        );
-    }
-}
-
-fn assert_lift_mem_words_match(
-    label: &str,
-    words: &[u32],
-    init: &State,
-    data: &[u8],
-) -> Option<State> {
-    run_on_large_lifter_stack(label, || {
-        assert_lift_mem_words_match_inner(label, words, init, data)
-    })
-}
-
-fn assert_lift_mem_words_match_inner(
-    label: &str,
-    words: &[u32],
-    init: &State,
-    data: &[u8],
-) -> Option<State> {
-    if which("llvm-mc").is_none() {
-        eprintln!("[hexagon_smir_lift] {label}: llvm-mc unavailable -> skipping");
-        return None;
-    }
-
-    let (interp, idata) = run_interp_mem(words, init, data)
-        .unwrap_or_else(|| panic!("{label}: interpreter rejected raw words"));
-    let (lift, ldata) = lift_and_run_mem(words, init, data)
-        .unwrap_or_else(|e| panic!("{label}: lift error: {e}"))
-        .unwrap_or_else(|| panic!("{label}: raw words were not lifted"));
-
-    assert_eq!(lift.r, interp.r, "{label}: GPR state");
-    assert_eq!(lift.p, interp.p, "{label}: predicate state");
-    assert_eq!(lift.usr & 1, interp.usr & 1, "{label}: USR.OVF");
-    assert_eq!(lift.m, interp.m, "{label}: modifier registers");
-    assert_eq!(lift.cs, interp.cs, "{label}: circular-start registers");
-    assert_eq!(lift.gp, interp.gp, "{label}: GP");
-    assert_eq!(ldata, idata, "{label}: DATA bytes");
-
-    Some(lift)
-}
-
-fn postinc_alias_fixture() -> (State, Vec<u8>) {
-    let mut st = State::zeroed();
-    st.r[0] = DATA_ADDR;
-    st.r[1] = 0x1122_3344;
-    st.p[0] = 0xff;
-    st.m = [4, 4];
-    st.cs = [DATA_ADDR, DATA_ADDR];
-    st.gp = DATA_ADDR;
-
-    let mut data = vec![0u8; DATA_LEN];
-    data[..16].copy_from_slice(&[
-        0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab, 0x90, 0x80, 0x7f, 0xfe, 0x01, 0x22, 0x33, 0x44,
-        0x55,
-    ]);
-    (st, data)
-}
-
-// ============================================================================
-// Control-flow harness path (Step 1/2).
-//
-// The plain / mem harnesses run a block to a HARDCODED `Trap{Breakpoint}` and
-// never exercise the lifted Terminator, so the J2/J4 branch/call/loop control
-// flow was untested. The `_cf` variants below build the REAL terminator from
-// `res.control_flow` (exactly as the lifter's `lift_block` does) and compare the
-// NEXT-PC the SMIR interpreter resolves against the PC the qemu-verified
-// HexagonVcpu lands on, plus the flow-controlling registers (LR for calls,
-// LC0/LC1/SA0/SA1 for loop setup, the written predicate for compound jumps, and
-// all R/P).
-//
-// TRAP-PC CALIBRATION (verified empirically by `cf_calibrate_unconditional`):
-//   The VCPU executes the test packet at CODE_ADDR; a branch sets PC := target,
-//   fall-through sets PC := packet_end. Whatever address X it lands on holds a
-//   one-word trap0 packet. Executing that trap returns Shutdown AFTER the PC was
-//   advanced past it, so `regs.pc()` reports X+4. Hence:
-//       interp_final_pc == smir_next_pc + 4
-//   (the SMIR next-PC is the resolved branch/fall-through target X). The code
-//   window is trap-filled BOTH before and after CODE_ADDR so any small forward
-//   (or backward) target lands on a trap. The comparison below subtracts the
-//   4-byte trap size: `interp_final_pc - 4 == smir_next_pc`.
-// ============================================================================
-
-/// Bytes of trap-filled code window placed on EACH side of CODE_ADDR.
-const CF_WINDOW: u32 = 0x400;
-
-/// Map a resolved guest target PC to a `BlockId`. The SMIR interpreter has an
-/// EMPTY `block_addrs` map in this harness, so it falls back to `target.0 as
-/// u64`; encoding the guest PC into the BlockId makes the resolved address equal
-/// the guest target. Guest PCs here are ~0x1000, well within u32.
-fn bid(pc: u64) -> BlockId {
-    BlockId(pc as u32)
-}
-
-/// Build the block Terminator from a lifted `ControlFlow`, faithfully mirroring
-/// the lifter's `lift_block` mapping EXCEPT that (a) block targets carry the
-/// guest PC (see `bid`) and (b) `CondBranchReg` threads the REAL condition vreg
-/// (the `CondBranch` variant in `lift_block` allocates a fresh, unread vreg —
-/// our predicate-branch lifts emit `CondBranchReg`, so the cond is honoured).
-/// Returns `None` for a `Fallthrough` (a packet with no terminating control flow
-/// — its next-PC is simply CODE_ADDR + 4*words).
-fn cf_terminator(control_flow: &ControlFlow, fallthrough_pc: u64) -> Option<Terminator> {
-    Some(match control_flow {
-        ControlFlow::Fallthrough | ControlFlow::NextInsn => return None,
-        ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => Terminator::Branch {
-            target: bid(*target),
-        },
-        ControlFlow::CondBranch { .. } => {
-            // The lifter no longer emits this for predicate branches (it uses
-            // CondBranchReg). If it ever does, we cannot recover the cond vreg —
-            // fail loudly rather than silently mis-resolve.
-            panic!(
-                "cf_terminator: bare CondBranch has no cond vreg; lifter must emit CondBranchReg"
-            );
-        }
-        ControlFlow::CondBranchReg {
-            cond,
-            taken,
-            not_taken,
-        } => Terminator::CondBranch {
-            cond: *cond,
-            true_target: bid(*taken),
-            false_target: bid(*not_taken),
-        },
-        ControlFlow::IndirectBranch { target } => Terminator::IndirectBranch {
-            target: *target,
-            possible_targets: vec![],
-        },
-        ControlFlow::IndirectBranchMem { addr } => Terminator::IndirectBranchMem {
-            addr: addr.clone(),
-            possible_targets: vec![],
-        },
-        ControlFlow::Call { target } => Terminator::Call {
-            target: target.clone(),
-            args: vec![],
-            continuation: bid(fallthrough_pc),
-        },
-        ControlFlow::Return => Terminator::Return { values: vec![] },
-        ControlFlow::Trap { kind } | ControlFlow::CondTrap { kind, .. } => {
-            Terminator::Trap { kind: *kind }
-        }
-        ControlFlow::Syscall => Terminator::Trap {
-            kind: TrapKind::SystemCall,
-        },
-    })
-}
-
-/// Reference (interp) side of the `_cf` path. Fills a trap-padded code window
-/// around CODE_ADDR, writes the test packet at CODE_ADDR, runs the VCPU to the
-/// trap, and returns the FINAL PC and register State.
-fn run_interp_cf(words: &[u32], init: &State) -> Option<(u32, State)> {
-    let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x20000)]).ok()?);
-    let tw = trap_word();
-    // Trap-fill [CODE_ADDR - CF_WINDOW, CODE_ADDR + CF_WINDOW) so any forward or
-    // backward small target lands on a one-word trap packet.
-    let start = CODE_ADDR - CF_WINDOW;
-    let end = CODE_ADDR + CF_WINDOW;
-    let mut a = start;
-    while a < end {
-        mem.write_slice(&tw.to_le_bytes(), GuestAddress(a as u64))
-            .ok()?;
-        a += 4;
-    }
-    // Overwrite CODE_ADDR with the test packet.
-    let mut off = CODE_ADDR;
-    for &w in words {
-        mem.write_slice(&w.to_le_bytes(), GuestAddress(off as u64))
-            .ok()?;
-        off += 4;
-    }
-    let mut regs = HexagonRegisters::default();
-    regs.r = init.r;
-    regs.p = init.p;
-    regs.c[8] = init.usr;
-    regs.v = init.v;
-    regs.q = init.q;
-    // Loop registers: SA0=c[0], LC0=c[1], SA1=c[2], LC1=c[3].
-    regs.c[0] = init.cs[0]; // reuse cs[] as a generic seed carrier (sa0/sa1)
-    regs.c[2] = init.cs[1];
-    regs.c[1] = init.m[0]; // reuse m[] as lc0/lc1 seed carrier
-    regs.c[3] = init.m[1];
-    regs.set_pc(CODE_ADDR);
-    let mut vcpu = HexagonVcpu::new(0, mem, HexagonIsa::V68, Endianness::Little);
-    vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
-    let mut iters = 0;
-    loop {
-        iters += 1;
-        if iters > 64 {
-            return None;
-        }
-        match vcpu.run() {
-            Ok(VcpuExit::Shutdown) => break,
-            Ok(_) => return None,
-            Err(_) => return None,
-        }
-    }
-    let regs = match vcpu.get_state().ok()? {
-        CpuState::Hexagon(s) => s.regs,
-        _ => return None,
-    };
-    Some((
-        regs.pc(),
-        State {
-            r: regs.r,
-            p: regs.p,
-            usr: regs.c[8],
-            v: regs.v,
-            q: regs.q,
-            m: [regs.c[1], regs.c[3]],  // lc0, lc1
-            cs: [regs.c[0], regs.c[2]], // sa0, sa1
-            gp: regs.c[11],
-        },
-    ))
-}
-
-/// Lift side of the `_cf` path. Lifts the packet, builds the REAL terminator from
-/// the lifted control flow, runs `execute_block` ONCE, and maps the BlockResult
-/// to a next-PC. `Ok(None)` => the lift is Unsupported. The `Err` carries an
-/// unexpected exit (e.g. an Undefined trap) so a wrong lift is reported, never
-/// silently accepted.
-fn lift_and_run_cf(words: &[u32], init: &State) -> Result<Option<(u64, State)>, String> {
-    let mut lifter = HexagonLifter::default_isa();
-    let mut lctx = LiftContext::new(SourceArch::Hexagon);
-    let mut ops = Vec::new();
-    let mut control_flow = ControlFlow::Fallthrough;
-    let mut addr = CODE_ADDR as u64;
-    for &w in words {
-        match lifter.lift_insn(addr, &w.to_le_bytes(), &mut lctx) {
-            Ok(res) => {
-                ops.extend(res.ops);
-                control_flow = res.control_flow;
-            }
-            Err(LiftError::Unsupported { .. }) => return Ok(None),
-            Err(e) => return Err(format!("lift error: {e:?}")),
-        }
-        addr += 4;
-    }
-    for (i, op) in ops.iter_mut().enumerate() {
-        op.id = OpId(i as u16);
-    }
-    let fallthrough_pc = CODE_ADDR as u64 + 4 * words.len() as u64;
-    let terminator = match cf_terminator(&control_flow, fallthrough_pc) {
-        Some(t) => t,
-        None => Terminator::Branch {
-            target: bid(fallthrough_pc),
-        },
-    };
-    let block = SmirBlock {
-        id: BlockId(0),
-        guest_pc: CODE_ADDR as u64,
-        phis: vec![],
-        ops,
-        terminator,
-        exec_count: 0,
-    };
-    let mut ctx = SmirContext::new_hexagon();
-    for n in 0..NREG {
-        ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::R(n as u8)), init.r[n] as u64);
-    }
-    for n in 0..4 {
-        ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::P(n as u8)), init.p[n] as u64);
-    }
-    ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::Usr), init.usr as u64);
-    // Loop / link registers (m[]=LC0/LC1, cs[]=SA0/SA1, LR=r[31] already seeded).
-    ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::Lc0), init.m[0] as u64);
-    ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::Lc1), init.m[1] as u64);
-    ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::Sa0), init.cs[0] as u64);
-    ctx.write_arch_reg(ArchReg::Hexagon(HexagonReg::Sa1), init.cs[1] as u64);
-    ctx.pc = CODE_ADDR as u64;
-
-    let interp = SmirInterpreter::new();
-    let mut mem = rax::smir::FlatMemory::with_base(0, 0x20000);
-    let next_pc = match interp.execute_block(&mut ctx, &mut mem, &block) {
-        BlockResult::Continue(pc) => pc,
-        BlockResult::Exit(ExitReason::Return { to }) => to,
-        BlockResult::Exit(other) => {
-            return Err(format!("unexpected SMIR exit: {other:?}"));
-        }
-    };
-
-    let mut out = State::zeroed();
-    for n in 0..NREG {
-        out.r[n] = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(n as u8))) as u32;
-    }
-    for n in 0..4 {
-        let v = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::P(n as u8)));
-        out.p[n] = v as u8;
-    }
-    out.usr = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::Usr)) as u32;
-    out.m[0] = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::Lc0)) as u32;
-    out.m[1] = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::Lc1)) as u32;
-    out.cs[0] = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::Sa0)) as u32;
-    out.cs[1] = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::Sa1)) as u32;
-    Ok(Some((next_pc, out)))
-}
-
-/// Verify a control-flow family: each (label, single-packet asm) over `n` random
-/// states. Seeds random R/P plus LC0/LC1/SA0/SA1/LR, runs both sides, and
-/// compares the NEXT-PC (`interp_final_pc - 4 == smir_next_pc`, per the trap-PC
-/// calibration) AND the flow-controlling registers (all R/P, LC/SA). Panics on a
-/// real divergence; tolerates+reports Unsupported lifts.
-fn lift_cf_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
-    lift_cf_family_inner(name, cases, n, seed, false);
-}
-
-/// As `lift_cf_family`, but `invert_check` flips the expected next-PC comparison
-/// to PROVE the harness catches a wrong branch (the self-check): with it set, a
-/// CORRECT lift must be reported as a (forced) mismatch.
-fn lift_cf_family_inner(
-    name: &str,
-    cases: &[(&str, &str)],
-    n: usize,
-    seed: u64,
-    invert_check: bool,
-) -> usize {
-    run_on_large_lifter_stack(name, || {
-        lift_cf_family_inner_large_stack(name, cases, n, seed, invert_check)
-    })
-}
-
-fn lift_cf_family_inner_large_stack(
-    name: &str,
-    cases: &[(&str, &str)],
-    n: usize,
-    seed: u64,
-    invert_check: bool,
-) -> usize {
-    let asms: Vec<String> = cases.iter().map(|(_, a)| a.to_string()).collect();
-    let words_per = match assemble(&asms) {
-        Some(w) => w,
-        None => {
-            eprintln!("[hexagon_smir_lift] {name}: llvm-mc unavailable -> skipping");
-            return 0;
-        }
-    };
-    let mut rng = Rng::new(seed);
-    let mut mismatches = Vec::new();
-    let mut unlifted = Vec::new();
-    let mut checked = 0usize;
-    for ((label, _asm), words) in cases.iter().zip(words_per.iter()) {
-        for _ in 0..n {
-            let mut st = State::zeroed();
-            // Every GPR is a word-aligned, IN-WINDOW address in [CODE_ADDR-0x80,
-            // CODE_ADDR+0x80). This serves two roles at once:
-            //   * jumpr/callr use a GPR as the branch TARGET -> stays in the
-            //     trap-filled window (so the interp lands on a trap, not a fault),
-            //   * compare-jumps compare GPR VALUES -> these aligned addresses span
-            //     64 distinct slots giving eq/gt/lt/gtu coverage.
-            for r in st.r.iter_mut() {
-                let off = ((rng.next() as u32) % 0x40) * 4;
-                *r = (CODE_ADDR - 0x80).wrapping_add(off);
-            }
-            // ~50% of the time, alias the common compare operand pairs so the
-            // `cmp.eq`/`tstbit` true branch is exercised, not just the false one.
-            if rng.next() & 1 == 0 {
-                st.r[1] = st.r[0];
-                st.r[3] = st.r[2];
-            }
-            for k in 0..4 {
-                // Seed a FULL random predicate byte (exercises per-lane masks);
-                // bias toward the common scalar values 0x00/0xff.
-                st.p[k] = match rng.next() & 3 {
-                    0 => 0x00,
-                    1 => 0xff,
-                    _ => rng.next() as u8,
-                };
-            }
-            // Loop counts (LC0/LC1 via m[]) and start addresses (SA0/SA1 via cs[]).
-            st.m = [rng.next() as u32, rng.next() as u32];
-            st.cs = [rng.next() as u32, rng.next() as u32];
-            let (ifin, istate) = match run_interp_cf(words, &st) {
-                Some(x) => x,
-                None => continue, // interp rejected (faulting target etc.); skip
-            };
-            // Calibrated mapping: interp final PC is the trap-after-target+4.
-            let inext = ifin.wrapping_sub(4) as u64;
-            match lift_and_run_cf(words, &st) {
-                Ok(None) => {
-                    unlifted.push(*label);
-                    break;
-                }
-                Ok(Some((lnext, lstate))) => {
-                    checked += 1;
-                    let mut diffs = Vec::new();
-                    let pc_ok = if invert_check {
-                        inext == lnext // forced-wrong: report when they DO match
-                    } else {
-                        inext != lnext
-                    };
-                    if pc_ok {
-                        diffs.push(format!("next_pc:i={inext:#x},l={lnext:#x}"));
-                    }
-                    for r in 0..NREG {
-                        if istate.r[r] != lstate.r[r] {
-                            diffs.push(format!("r{r}:i={:#x},l={:#x}", istate.r[r], lstate.r[r]));
-                        }
-                    }
-                    for k in 0..4 {
-                        if istate.p[k] != lstate.p[k] {
-                            diffs.push(format!("p{k}:i={:#x},l={:#x}", istate.p[k], lstate.p[k]));
-                        }
-                    }
-                    for k in 0..2 {
-                        if istate.m[k] != lstate.m[k] {
-                            diffs.push(format!("lc{k}:i={:#x},l={:#x}", istate.m[k], lstate.m[k]));
-                        }
-                        if istate.cs[k] != lstate.cs[k] {
-                            diffs
-                                .push(format!("sa{k}:i={:#x},l={:#x}", istate.cs[k], lstate.cs[k]));
-                        }
-                    }
-                    if !diffs.is_empty() {
-                        mismatches.push(format!("[{label}] {}", diffs.join(" ")));
-                    }
-                }
-                Err(e) => mismatches.push(format!("[{label}] {e}")),
-            }
-        }
-    }
-    if !unlifted.is_empty() {
-        eprintln!("[hexagon_smir_lift] {name}: UNLIFTED (gap): {:?}", unlifted);
-    }
-    if invert_check {
-        // Self-check mode: caller asserts on the returned count, do not panic.
-        return mismatches.len();
-    }
-    if !mismatches.is_empty() {
-        eprintln!(
-            "\n==== {name}: {} CF-lift mismatches ====",
-            mismatches.len()
-        );
-        for m in mismatches.iter().take(20) {
-            eprintln!("  {m}");
-        }
-        panic!(
-            "{name}: {} SMIR-lift control-flow divergences vs interpreter",
-            mismatches.len()
-        );
-    }
-    let _ = checked;
-    0
-}
+#[path = "hexagon/packet_harness.rs"]
+mod packet_harness;
+use packet_harness::*;
 
 // ---- CF harness calibration + self-check ----
 
 #[test]
 fn cf_calibrate_unconditional() {
-    // KNOWN-good unconditional jump forward by 0x10. Confirms the trap-PC
-    // calibration: SMIR next_pc == branch target; interp final PC == target + 4.
+    // The branch target is relative to the packet PC.
     let asms = vec!["{ jump #0x10 }".to_string()];
     let words_per = match assemble(&asms) {
         Some(w) => w,
@@ -1236,12 +362,20 @@ fn cf_calibrate_unconditional() {
         .expect("jump is lifted");
     // SMIR target is CODE_ADDR + 0x10.
     assert_eq!(lnext, CODE_ADDR as u64 + 0x10, "SMIR jump target");
-    assert_eq!(
-        ifin as u64,
-        lnext + 4,
-        "interp final PC must be SMIR next_pc + 4 (trap after target); got ifin={ifin:#x} lnext={lnext:#x}"
-    );
-    eprintln!("[cf_calibrate] OK: ifin={ifin:#x} == lnext({lnext:#x}) + 4");
+    assert_eq!(u64::from(ifin), lnext);
+}
+
+#[test]
+fn cf_self_jump_retires_once() {
+    // { jump #0 } must not spin the reference harness or be silently skipped.
+    let words = [0x5800_c000];
+    let st = State::zeroed();
+    let (pc, _) = run_interp_cf(&words, &st).expect("one direct packet");
+    let (next, _) = lift_and_run_cf(&words, &st)
+        .unwrap()
+        .expect("one lifted packet");
+    assert_eq!(pc, CODE_ADDR);
+    assert_eq!(next, u64::from(pc));
 }
 
 #[test]
@@ -1250,9 +384,13 @@ fn cf_self_check_catches_wrong_branch() {
     // must be flagged as a (forced) mismatch on EVERY iteration — proving the
     // next_pc compare is load-bearing and a wrong target would diverge.
     let cases: &[(&str, &str)] = &[("jumpt", "{ if (p0) jump #0x10 }")];
+    if !hexagon_asm::available() {
+        eprintln!("cf_self_check requires llvm-mc -> skipping");
+        return;
+    }
     let forced = lift_cf_family_inner("cf_self_check", cases, 40, 0xBADC0DE, true);
     assert!(
-        forced > 0,
+        forced == 40,
         "self-check: inverted next_pc comparison produced NO forced mismatches — \
          the harness is not actually comparing the branch target"
     );
@@ -1518,7 +656,7 @@ fn cf_cmpjump_nv_target_is_packet_relative() {
     st.r[4] = 0x1234;
 
     let (ifin, _) = run_interp_cf(words, &st).expect("interp must run jumpnv packet");
-    let inext = ifin.wrapping_sub(4) as u64;
+    let inext = u64::from(ifin);
     let (lnext, _) = lift_and_run_cf(words, &st)
         .expect("lift must run jumpnv packet")
         .expect("jumpnv packet must lift");
@@ -1542,7 +680,7 @@ fn cf_extended_jump_target_is_packet_relative() {
 
     let st = State::zeroed();
     let (ifin, _) = run_interp_cf(words, &st).expect("interp must run extended jump");
-    let inext = ifin.wrapping_sub(4) as u64;
+    let inext = u64::from(ifin);
     let (lnext, _) = lift_and_run_cf(words, &st)
         .expect("lift must run extended jump")
         .expect("extended jump must lift");
@@ -1990,12 +1128,10 @@ fn hvx_harness_probe_inner() {
         let expect = st.v[0][j].wrapping_add(st.v[1][j]);
         assert_eq!(interp.v[2][j], expect, "interp HVX vadd.w lane {j}");
     }
-    // The lifter is reached; HVX is not yet lifted, so expect Unsupported (Ok(None)).
-    match lift_and_run(words, &st) {
-        Ok(None) => eprintln!("[hvx_harness_probe] HVX vadd: UNLIFTED (expected until lifted)"),
-        Ok(Some(_)) => eprintln!("[hvx_harness_probe] HVX vadd is now lifted"),
-        Err(e) => panic!("lift error on HVX vadd: {e}"),
-    }
+    let lifted = lift_and_run(words, &st)
+        .expect("vadd execution")
+        .expect("vadd lift");
+    assert_eq!(lifted.v, interp.v);
 }
 
 // ---- HVX (V6_*) elementwise integer vector lift verification ----
@@ -2285,7 +1421,6 @@ fn lift_hvx_vsat_narrow() {
 fn lift_hvx_vasrv_narrow() {
     // Per-element variable-shift narrowing saturate (V69+ vasrv*,
     // OpKind::VNarrowShiftV). Source is the pair Vuu; shift from Vv per sub-lane.
-    // The V68 reference interpreter may reject these — the harness then skips.
     lift_family(
         "hvx_vasrv_narrow",
         &[
@@ -3728,7 +2863,7 @@ fn run_interp_hist(words: &[u32], init: &State, input: &[u8; 128]) -> Option<Sta
     regs.v = init.v;
     regs.q = init.q;
     regs.set_pc(CODE_ADDR);
-    let mut vcpu = HexagonVcpu::new(0, mem, HexagonIsa::V68, Endianness::Little);
+    let mut vcpu = HexagonVcpu::new(0, mem, ISA, Endianness::Little);
     vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
     let mut iters = 0;
     loop {
@@ -3766,7 +2901,7 @@ fn lift_and_run_hist(
     init: &State,
     input: &[u8; 128],
 ) -> Result<Option<State>, String> {
-    let mut lifter = HexagonLifter::default_isa();
+    let mut lifter = HexagonLifter::new(ISA);
     let mut lctx = LiftContext::new(SourceArch::Hexagon);
     let mut ops = Vec::new();
     let mut addr = CODE_ADDR as u64;
@@ -3910,7 +3045,8 @@ fn lift_hist_family_inner(name: &str, cases: &[(&str, &str)], n: usize, seed: u6
     };
     let mut rng = Rng::new(seed);
     let mut mismatches = Vec::new();
-    let mut unlifted = Vec::new();
+    assert!(n > 0 && !cases.is_empty());
+    assert_eq!(cases.len(), words_per.len());
     for ((label, _asm), words) in cases.iter().zip(words_per.iter()) {
         for _ in 0..n {
             let mut st = State::zeroed();
@@ -3944,13 +3080,10 @@ fn lift_hist_family_inner(name: &str, cases: &[(&str, &str)], n: usize, seed: u6
             }
             let interp = match run_interp_hist(words, &st, &input) {
                 Some(s) => s,
-                None => continue,
+                None => panic!("direct interpreter rejected {words:08x?}"),
             };
             match lift_and_run_hist(words, &st, &input) {
-                Ok(None) => {
-                    unlifted.push(*label);
-                    break;
-                }
+                Ok(None) => panic!("{name} [{label}] unlifted {words:08x?}"),
                 Ok(Some(lift)) => {
                     let mut diffs = Vec::new();
                     for r in 0..NREG {
@@ -3984,16 +3117,7 @@ fn lift_hist_family_inner(name: &str, cases: &[(&str, &str)], n: usize, seed: u6
                     // flag. Only bit 0 is compared; other USR bits (FP flags,
                     // rounding mode) are not lifted and are irrelevant here.
                     if (interp.usr & 1) != (lift.usr & 1) {
-                        if OVF_DEFERRED_HVX.contains(label) {
-                            eprintln!(
-                                "[hexagon_smir_lift] {name}: OVF deferred for [{label}] (i={},l={}) \
-                                 — HVX shared-OpKind set_ovf follow-up",
-                                interp.usr & 1,
-                                lift.usr & 1
-                            );
-                        } else {
-                            diffs.push(format!("usr_ovf:i={},l={}", interp.usr & 1, lift.usr & 1));
-                        }
+                        diffs.push(format!("usr_ovf:i={},l={}", interp.usr & 1, lift.usr & 1));
                     }
                     if !diffs.is_empty() {
                         mismatches.push(format!("[{label}] {}", diffs.join(" ")));
@@ -4002,9 +3126,6 @@ fn lift_hist_family_inner(name: &str, cases: &[(&str, &str)], n: usize, seed: u6
                 Err(e) => mismatches.push(format!("[{label}] {e}")),
             }
         }
-    }
-    if !unlifted.is_empty() {
-        eprintln!("[hexagon_smir_lift] {name}: UNLIFTED (gap): {:?}", unlifted);
     }
     if !mismatches.is_empty() {
         eprintln!("\n==== {name}: {} lift mismatches ====", mismatches.len());
@@ -5540,7 +4661,7 @@ fn lift_extract_insert_rp_edges_inner() {
                 }
                 let interp = match run_interp(&words, &st) {
                     Some(s) => s,
-                    None => continue,
+                    None => panic!("direct interpreter rejected {words:08x?}"),
                 };
                 match lift_and_run(&words, &st) {
                     Ok(Some(lift)) => {
@@ -7732,7 +6853,8 @@ fn lift_fp_special_family_inner(name: &str, cases: &[(&str, &str)], n: usize, se
     };
     let mut rng = Rng::new(seed);
     let mut mismatches = Vec::new();
-    let mut unlifted = Vec::new();
+    assert!(n > 0 && !cases.is_empty());
+    assert_eq!(cases.len(), words_per.len());
     for ((label, _asm), words) in cases.iter().zip(words_per.iter()) {
         for _ in 0..n {
             let mut st = State::zeroed();
@@ -7755,13 +6877,10 @@ fn lift_fp_special_family_inner(name: &str, cases: &[(&str, &str)], n: usize, se
             }
             let interp = match run_interp(words, &st) {
                 Some(s) => s,
-                None => continue,
+                None => panic!("direct interpreter rejected {words:08x?}"),
             };
             match lift_and_run(words, &st) {
-                Ok(None) => {
-                    unlifted.push(*label);
-                    break;
-                }
+                Ok(None) => panic!("{name} [{label}] unlifted {words:08x?}"),
                 Ok(Some(lift)) => {
                     let mut diffs = Vec::new();
                     for r in 0..NREG {
@@ -7784,9 +6903,6 @@ fn lift_fp_special_family_inner(name: &str, cases: &[(&str, &str)], n: usize, se
                 Err(e) => mismatches.push(format!("[{label}] {e}")),
             }
         }
-    }
-    if !unlifted.is_empty() {
-        eprintln!("[hexagon_smir_lift] {name}: UNLIFTED (gap): {:?}", unlifted);
     }
     if !mismatches.is_empty() {
         eprintln!("\n==== {name}: {} lift mismatches ====", mismatches.len());
@@ -7916,7 +7032,8 @@ fn lift_df_special_family_inner(name: &str, cases: &[(&str, &str)], n: usize, se
     };
     let mut rng = Rng::new(seed);
     let mut mismatches = Vec::new();
-    let mut unlifted = Vec::new();
+    assert!(n > 0 && !cases.is_empty());
+    assert_eq!(cases.len(), words_per.len());
     for ((label, _asm), words) in cases.iter().zip(words_per.iter()) {
         for _ in 0..n {
             let mut st = State::zeroed();
@@ -7936,13 +7053,10 @@ fn lift_df_special_family_inner(name: &str, cases: &[(&str, &str)], n: usize, se
             }
             let interp = match run_interp(words, &st) {
                 Some(s) => s,
-                None => continue,
+                None => panic!("direct interpreter rejected {words:08x?}"),
             };
             match lift_and_run(words, &st) {
-                Ok(None) => {
-                    unlifted.push(*label);
-                    break;
-                }
+                Ok(None) => panic!("{name} [{label}] unlifted {words:08x?}"),
                 Ok(Some(lift)) => {
                     let mut diffs = Vec::new();
                     for r in 0..NREG {
@@ -7965,9 +7079,6 @@ fn lift_df_special_family_inner(name: &str, cases: &[(&str, &str)], n: usize, se
                 Err(e) => mismatches.push(format!("[{label}] {e}")),
             }
         }
-    }
-    if !unlifted.is_empty() {
-        eprintln!("[hexagon_smir_lift] {name}: UNLIFTED (gap): {:?}", unlifted);
     }
     if !mismatches.is_empty() {
         eprintln!("\n==== {name}: {} lift mismatches ====", mismatches.len());
@@ -8056,7 +7167,7 @@ fn lift_s2_cabacdecbin_inner() {
         }
         let interp = match run_interp(&words, &st) {
             Some(s) => s,
-            None => continue,
+            None => panic!("direct interpreter rejected {words:08x?}"),
         };
         match lift_and_run(&words, &st) {
             Ok(None) => {
@@ -8135,7 +7246,7 @@ fn lift_a4_tlbmatch_inner() {
         }
         let interp = match run_interp(&words, &st) {
             Some(s) => s,
-            None => continue,
+            None => panic!("direct interpreter rejected {words:08x?}"),
         };
         match lift_and_run(&words, &st) {
             Ok(None) => panic!("a4_tlbmatch: UNLIFTED"),

@@ -1,4 +1,4 @@
-//! Hexagon differential test harness: rax interpreter vs. QEMU (hardware oracle).
+//! Hexagon differential test harness: rax interpreter vs. QEMU linux-user.
 //!
 //! The rax software interpreter (`src/isa/hexagon/`) is checked
 //! against a hardware-semantics reference produced by executing each instruction
@@ -9,24 +9,20 @@
 //! For each `(packet, initial architectural state)` pair we:
 //!   1. run it on the oracle (R0..R31, P3:0, USR, M0/M1, GP, CS, SA/LC captured),
 //!   2. run it on the rax `HexagonVcpu` from the *identical* initial state,
-//! then compare the architectural state. Any divergence is an interpreter bug.
+//! then compare the architectural state. Disagreements require investigation.
 //!
 //! Test packets are produced by assembling real Hexagon assembly with `llvm-mc`,
-//! so the *exact same machine words* are fed to both the oracle and rax: this
-//! also exercises rax's decoder, and guarantees the encodings are legal (so the
-//! oracle never faults).
-//!
-//! Robustness (mirrors `tests/suites/differential/arm/aarch64.rs`): if
-//! `qemu-hexagon`, `llvm-mc`, or
-//! `ld.lld` are unavailable, every test self-skips so the suite stays green.
+//! so the same words reach both execution engines. The corpus targets V68.
+//! Audio extension fixtures use the same V68 CPU with +audio enabled.
+//! Set RAX_HEXAGON_REQUIRE_ORACLE to make missing tools a test failure.
 
 #![cfg(target_os = "linux")]
 
-use std::collections::HashMap;
-use std::io::{Read, Write};
+mod oracle_wire;
+mod oracle_wire_tests;
+
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -72,56 +68,17 @@ impl HexState {
 // Oracle: build on demand, run a whole batch through one qemu invocation.
 // ---------------------------------------------------------------------------
 
-fn which(prog: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let cand = dir.join(prog);
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
-}
-
-fn tools_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/hexagon-diff")
-}
-
-/// Build the oracle if needed; `None` if the toolchain is unavailable.
 fn oracle_path() -> Option<PathBuf> {
-    which("qemu-hexagon")?;
-    which("llvm-mc")?;
-    which("ld.lld")?;
-    let dir = tools_dir();
-    let bin = dir.join("oracle");
-    let src = dir.join("gen_oracle.py");
-    let need_build = match (bin.metadata(), src.metadata()) {
-        (Ok(b), Ok(s)) => match (b.modified(), s.modified()) {
-            (Ok(bm), Ok(sm)) => bm < sm,
-            _ => true,
-        },
-        _ => true,
-    };
-    if need_build {
-        let status = Command::new("bash")
-            .arg(dir.join("build.sh"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        match status {
-            Ok(s) if s.success() => {}
-            _ => return None,
-        }
-    }
-    if bin.exists() { Some(bin) } else { None }
+    static ORACLE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ORACLE.get_or_init(|| oracle_wire::fixture("")).clone()
 }
 
-fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Option<Vec<HexState>> {
+fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Vec<HexState> {
     let mut payload = Vec::with_capacity(8 + cases.len() * 196);
     payload.extend_from_slice(&WIRE_MAGIC.to_le_bytes());
     payload.extend_from_slice(&(cases.len() as u32).to_le_bytes());
     for (words, st) in cases {
-        let nwords = words.len().min(4) as u32;
+        let nwords = oracle_wire::word_count(words, 4);
         payload.extend_from_slice(&nwords.to_le_bytes());
         for i in 0..4 {
             let w = words.get(i).copied().unwrap_or(0);
@@ -132,33 +89,8 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Option<Vec<He
         }
     }
 
-    let mut child = Command::new("qemu-hexagon")
-        // Match the assembler: run the oracle as a v73 core so the V73 audio
-        // extension (M7 complex multiply, A7 clip/cround) executes natively.
-        .arg("-cpu")
-        .arg("v73")
-        .arg(oracle)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&payload);
-    });
-    let mut out = Vec::new();
-    child.stdout.take().unwrap().read_to_end(&mut out).ok()?;
-    let _ = writer.join();
-    let status = child.wait().ok()?;
-    if !status.success() || out.len() < 8 {
-        return None;
-    }
-    let magic = u32::from_le_bytes([out[0], out[1], out[2], out[3]]);
-    let count = u32::from_le_bytes([out[4], out[5], out[6], out[7]]) as usize;
-    if magic != WIRE_MAGIC || count != cases.len() {
-        return None;
-    }
+    let count = cases.len();
+    let out = oracle_wire::run(oracle, "v68", payload, count, 196, 184);
     let mut res = Vec::with_capacity(count);
     let mut off = 8;
     for _ in 0..count {
@@ -175,103 +107,20 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Option<Vec<He
         off += 176 + 8;
         res.push(st);
     }
-    Some(res)
+    res
 }
 
 // ---------------------------------------------------------------------------
 // Assembler: assemble Hexagon packets with llvm-mc, split into per-packet words.
 // ---------------------------------------------------------------------------
 
-fn parse_bits(word: u32) -> u32 {
-    (word >> 14) & 0x3
-}
+#[path = "../../../support/hexagon_asm.rs"]
+mod hexagon_asm;
 
-/// Assemble a list of packet source strings. Each element is one packet (one or
-/// more instructions separated by ';' inside the braces, or a multi-line packet).
-/// Returns one `Vec<u32>` of machine words per input packet.
 fn assemble_packets(packets: &[String]) -> Option<Vec<Vec<u32>>> {
-    // Cache keyed by the joined source so repeated families are cheap.
-    static CACHE: OnceLock<Mutex<HashMap<String, Vec<Vec<u32>>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = packets.join("\n@@@\n");
-    if let Some(v) = cache.lock().unwrap().get(&key) {
-        return Some(v.clone());
-    }
-
-    let src = packets.join("\n");
-    let mut child = Command::new("llvm-mc")
-        // v73 + audio extension so the M7 complex-multiply / A7 clip family
-        // assemble; v73 is a superset of v68 so existing packets are unchanged.
-        .args([
-            "-triple=hexagon",
-            "-mcpu=hexagonv73",
-            "-mattr=+audio",
-            "-show-encoding",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    child.stdin.take().unwrap().write_all(src.as_bytes()).ok()?;
-    let mut out = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut out).ok()?;
-    if !child.wait().ok()?.success() {
-        return None;
-    }
-
-    // Collect all encoding bytes in order, regroup into 32-bit words.
-    let mut words: Vec<u32> = Vec::new();
-    for line in out.lines() {
-        if let Some(idx) = line.find("encoding: [") {
-            let rest = &line[idx + "encoding: [".len()..];
-            let end = rest.find(']')?;
-            let bytes_str = &rest[..end];
-            let bytes: Vec<u8> = bytes_str
-                .split(',')
-                .filter_map(|t| {
-                    let t = t.trim();
-                    let t = t.strip_prefix("0x").unwrap_or(t);
-                    u8::from_str_radix(t, 16).ok()
-                })
-                .collect();
-            for chunk in bytes.chunks(4) {
-                if chunk.len() == 4 {
-                    words.push(
-                        chunk[0] as u32
-                            | (chunk[1] as u32) << 8
-                            | (chunk[2] as u32) << 16
-                            | (chunk[3] as u32) << 24,
-                    );
-                }
-            }
-        }
-    }
-
-    // Split the word stream into packets: a word with parse bits 0b11 (end) or
-    // 0b00 (duplex, always terminal) ends the current packet.
-    let mut grouped: Vec<Vec<u32>> = Vec::new();
-    let mut cur: Vec<u32> = Vec::new();
-    for w in words {
-        cur.push(w);
-        let pb = parse_bits(w);
-        if pb == 0b11 || pb == 0b00 {
-            grouped.push(std::mem::take(&mut cur));
-        }
-    }
-    if !cur.is_empty() {
-        grouped.push(cur);
-    }
-    if grouped.len() != packets.len() {
-        // Assembly produced a different packet count than requested; treat as
-        // a generation error rather than silently misaligning labels.
-        return None;
-    }
-    cache.lock().unwrap().insert(key, grouped.clone());
-    Some(grouped)
+    hexagon_asm::assemble(packets, &["-mcpu=hexagonv68", "-mattr=+audio"])
 }
 
-/// Encoding of `{ trap0(#0) }` used as the rax-side run terminator.
 fn trap0_word() -> u32 {
     static W: OnceLock<u32> = OnceLock::new();
     *W.get_or_init(|| {
@@ -494,19 +343,15 @@ fn run_family(name: &str, cases: Vec<(String, String)>, n_inputs: usize, seed: u
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_diff] {name}: qemu-hexagon/llvm-mc/lld unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_diff] {name}: qemu-hexagon/llvm-mc/lld unavailable"
+            ));
         }
     };
 
     let asms: Vec<String> = cases.iter().map(|(_, a)| a.clone()).collect();
-    let words_per = match assemble_packets(&asms) {
-        Some(w) => w,
-        None => {
-            eprintln!("[hexagon_diff] {name}: llvm-mc assembly failed -> skipping");
-            return;
-        }
-    };
+    let words_per = assemble_packets(&asms)
+        .unwrap_or_else(|| panic!("[hexagon_diff] {name}: llvm-mc assembly failed"));
 
     let mut rng = Rng::new(seed);
     let mut batch: Vec<(String, String, Vec<u32>, HexState)> = Vec::new();
@@ -523,13 +368,7 @@ fn run_family(name: &str, cases: Vec<(String, String)>, n_inputs: usize, seed: u
 
     let ocases: Vec<(Vec<u32>, HexState)> =
         batch.iter().map(|(_, _, w, s)| (w.clone(), *s)).collect();
-    let outs = match run_oracle(&oracle, &ocases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_diff] {name}: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &ocases);
     assert_eq!(outs.len(), batch.len());
 
     let mut mismatches = Vec::new();
@@ -556,10 +395,7 @@ fn run_family(name: &str, cases: Vec<(String, String)>, n_inputs: usize, seed: u
         for m in mismatches.iter().take(25) {
             eprintln!("  [{}] {}: {}", m.label, m.asm, m.detail);
         }
-        panic!(
-            "{name}: {} divergences vs hardware oracle",
-            mismatches.len()
-        );
+        panic!("{name}: {} divergences vs QEMU", mismatches.len());
     }
 }
 
@@ -633,17 +469,13 @@ fn diff_tfr_cpair() {
     // halves directly here against the oracle (which loads + captures sa0/lc0).
     let oracle = match oracle_path() {
         Some(p) => p,
-        None => {
-            eprintln!("[hexagon_diff] tfr_cpair: toolchain unavailable -> skipping");
-            return;
-        }
+        None => return oracle_wire::unavailable("[hexagon_diff] tfr_cpair: toolchain unavailable"),
     };
     let wp = match assemble_packets(&["{ c1:0 = r3:2 }".to_string(), "{ r5:4 = c1:0 }".to_string()])
     {
         Some(w) => w,
         None => {
-            eprintln!("[hexagon_diff] tfr_cpair: assembly failed -> skipping");
-            return;
+            panic!("[hexagon_diff] tfr_cpair: assembly failed");
         }
     };
     let (pcp, cpp) = (wp[0].clone(), wp[1].clone());
@@ -655,10 +487,7 @@ fn diff_tfr_cpair() {
         for i in 0..NREG {
             st.w[i] = rng.interesting32();
         }
-        let hw = match run_oracle(&oracle, std::slice::from_ref(&(pcp.clone(), st.clone()))) {
-            Some(o) => o[0].clone(),
-            None => return,
-        };
+        let hw = run_oracle(&oracle, std::slice::from_ref(&(pcp.clone(), st.clone())))[0];
         let rx = run_rax(&pcp, &st).expect("rax tfrpcp");
         if rx.w[I_SA0] != hw.w[I_SA0] || rx.w[I_LC0] != hw.w[I_LC0] {
             eprintln!(
@@ -674,10 +503,7 @@ fn diff_tfr_cpair() {
         }
         st2.w[I_SA0] = rng.interesting32();
         st2.w[I_LC0] = rng.interesting32();
-        let hw2 = match run_oracle(&oracle, std::slice::from_ref(&(cpp.clone(), st2.clone()))) {
-            Some(o) => o[0].clone(),
-            None => return,
-        };
+        let hw2 = run_oracle(&oracle, std::slice::from_ref(&(cpp.clone(), st2.clone())))[0];
         let rx2 = run_rax(&cpp, &st2).expect("rax tfrcpp");
         if rx2.w[4] != hw2.w[4] || rx2.w[5] != hw2.w[5] {
             eprintln!(
@@ -808,26 +634,29 @@ fn diff_packets() {
 
 fn read_corpus() -> Vec<(String, String, Vec<u32>)> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/hexagon-diff/cases.txt");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(_) => return Vec::new(),
-    };
+    let text = std::fs::read_to_string(&path).expect("read Hexagon corpus");
     let mut out = Vec::new();
-    for line in text.lines() {
+    for (i, line) in text.lines().enumerate() {
         if line.starts_with('#') || line.trim().is_empty() {
             continue;
         }
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() != 3 {
-            continue;
-        }
-        let words: Vec<u32> = parts[2]
+        let fields: Vec<_> = line.split('\t').collect();
+        let [tag, asm, raw] = fields.as_slice() else {
+            panic!("malformed Hexagon corpus line {}", i + 1);
+        };
+        assert!(
+            !tag.is_empty() && !asm.is_empty(),
+            "empty corpus field on line {}",
+            i + 1
+        );
+        let words = raw
             .split(',')
-            .filter_map(|w| u32::from_str_radix(w.trim(), 16).ok())
+            .map(|w| {
+                u32::from_str_radix(w.trim(), 16)
+                    .unwrap_or_else(|_| panic!("bad word on corpus line {}", i + 1))
+            })
             .collect();
-        if !words.is_empty() {
-            out.push((parts[0].to_string(), parts[1].to_string(), words));
-        }
+        out.push((tag.to_string(), asm.to_string(), words));
     }
     out
 }
@@ -842,7 +671,7 @@ fn diff_shift_reg() {
     run_family("shift_reg", cases, 40, 0x1004);
 }
 
-/// V73 scalar register-arithmetic gap-fill: M7 complex multiplies, A7
+/// Scalar register-arithmetic forms with the audio extension: M7 complex multiplies, A7
 /// clip/vclip/cround (64-bit convergent round), and the C2 conditional `.new`
 /// combine. (C4_addipc is excluded: its result is `PC + #u` and the oracle's
 /// link address differs from the harness's fixed CODE_ADDR, so absolute results
@@ -912,22 +741,14 @@ fn diff_vacsh() {
 
 /// S2_cabacdecbin (decbin): Rdd = decbin(Rss,Rtt), also writes P0.
 ///
-/// `decbin` is an A_ARCHV3 instruction that the harness's `-mcpu=hexagonv73`
-/// assembler refuses to emit (it is gone from the v73 ISA table), so we cannot
-/// route it through `run_family`/`assemble_packets`. The machine word is fixed
-/// and known (`llvm-mc -mcpu=hexagonv69`), and qemu-hexagon -cpu v73 executes
-/// the raw encoding without faulting, so we drive the oracle with the literal
-/// word and random inputs here.
+/// Fixed V68 encoding shared by the random and exhaustive cases.
 const DECBIN_WORD: u32 = 0xc1c2_c4c0; // { r1:0 = decbin(r3:2,r5:4) }
 
 #[test]
 fn diff_decbin() {
     let oracle = match oracle_path() {
         Some(p) => p,
-        None => {
-            eprintln!("[hexagon_diff] decbin: toolchain unavailable -> skipping");
-            return;
-        }
+        None => return oracle_wire::unavailable("[hexagon_diff] decbin: toolchain unavailable"),
     };
     let words = vec![DECBIN_WORD];
     let mut rng = Rng::new(0xcaba);
@@ -935,13 +756,7 @@ fn diff_decbin() {
     for _ in 0..600 {
         cases.push((words.clone(), gen_input(&mut rng)));
     }
-    let outs = match run_oracle(&oracle, &cases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_diff] decbin: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &cases);
     let mut mism = 0;
     for (i, (w, st)) in cases.iter().enumerate() {
         let rx = run_rax(w, st).expect("rax decbin");
@@ -985,7 +800,9 @@ fn diff_tlbmatch() {
 #[test]
 #[ignore]
 fn recover_decbin_tables() {
-    let oracle = oracle_path().expect("toolchain");
+    let Some(oracle) = oracle_path() else {
+        return oracle_wire::unavailable("Hexagon scalar toolchain unavailable");
+    };
     let words = vec![DECBIN_WORD];
 
     // MPS path (offset=0 -> always < rMPS): r0[5:0] = AC_next_state_MPS_64[state].
@@ -1003,7 +820,7 @@ fn recover_decbin_tables() {
             cases.push((words.clone(), st));
         }
     }
-    let outs = run_oracle(&oracle, &cases).expect("oracle");
+    let outs = run_oracle(&oracle, &cases);
     let mut mps = [0u8; 64];
     let mut lps = [0u8; 64];
     for state in 0usize..64 {
@@ -1029,7 +846,7 @@ fn recover_decbin_tables() {
             rcases.push((words.clone(), st));
         }
     }
-    let routs = run_oracle(&oracle, &rcases).expect("oracle");
+    let routs = run_oracle(&oracle, &rcases);
     for state in 0usize..64 {
         for bucket in 0usize..4 {
             let r0 = routs[state * 4 + bucket].w[0];
@@ -1052,8 +869,9 @@ fn diff_decbin_exhaustive() {
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_diff] decbin_exhaustive: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(
+                "[hexagon_diff] decbin_exhaustive: toolchain unavailable",
+            );
         }
     };
     let words = vec![DECBIN_WORD];
@@ -1085,13 +903,7 @@ fn diff_decbin_exhaustive() {
         }
     }
 
-    let outs = match run_oracle(&oracle, &cases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_diff] decbin_exhaustive: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &cases);
 
     let mut mism = 0;
     for (i, (w, st)) in cases.iter().enumerate() {
@@ -1126,9 +938,7 @@ fn corpus_results(n_inputs: usize, seed: u64) -> Option<std::collections::BTreeM
     use std::collections::BTreeMap;
     let oracle = oracle_path()?;
     let corpus = read_corpus();
-    if corpus.is_empty() {
-        return None;
-    }
+    assert!(!corpus.is_empty(), "empty Hexagon corpus");
 
     let mut rng = Rng::new(seed);
     let mut ocases: Vec<(Vec<u32>, HexState)> = Vec::new();
@@ -1140,7 +950,7 @@ fn corpus_results(n_inputs: usize, seed: u64) -> Option<std::collections::BTreeM
             meta.push(idx);
         }
     }
-    let outs = run_oracle(&oracle, &ocases)?;
+    let outs = run_oracle(&oracle, &ocases);
 
     let mut stats: BTreeMap<String, Stat> = BTreeMap::new();
     for (i, (words, st)) in ocases.iter().enumerate() {
@@ -1185,8 +995,7 @@ fn survey_spec_corpus() {
     let stats = match corpus_results(5, 0xC0FFEE) {
         Some(s) => s,
         None => {
-            eprintln!("[hexagon_diff] survey: toolchain/corpus unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable("[hexagon_diff] survey: toolchain/corpus unavailable");
         }
     };
     let (mut n_ok, mut n_div, mut n_rej) = (0, 0, 0);
@@ -1207,8 +1016,8 @@ fn survey_spec_corpus() {
         "\n==== Hexagon spec-corpus survey ({} instructions) ====",
         stats.len()
     );
-    eprintln!("  OK (rax == hw):       {n_ok}");
-    eprintln!("  DIVERGED (rax bug):   {n_div}");
+    eprintln!("  OK (rax == QEMU):     {n_ok}");
+    eprintln!("  DIVERGED:             {n_div}");
     eprintln!("  REJECTED (unimpl):    {n_rej}");
     if !diverged.is_empty() {
         eprintln!("\n-- DIVERGED (implemented but wrong) --");
@@ -1216,33 +1025,33 @@ fn survey_spec_corpus() {
             eprintln!("  {tag:24}  {ex}");
         }
     }
-    eprintln!("\n-- REJECTED (unimplemented), first 100 --");
+    eprintln!("\n-- REJECTED (unimplemented), first 400 --");
     for tag in rejected.iter().take(400) {
         eprint!("{tag} ");
     }
     eprintln!();
+    assert_eq!((n_div, n_rej), (0, 0), "incomplete Hexagon survey");
 }
 
-/// Strict regression guard: no *implemented* instruction may diverge from the
-/// hardware oracle. Unimplemented (rejected) instructions are allowed; this
-/// test grows stronger automatically as coverage expands.
+/// Every corpus input must execute and agree with QEMU.
 #[test]
 fn diff_corpus_no_divergence() {
     let stats = match corpus_results(5, 0xD1FF) {
         Some(s) => s,
         None => {
-            eprintln!("[hexagon_diff] corpus guard: toolchain/corpus unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(
+                "[hexagon_diff] corpus guard: toolchain/corpus unavailable",
+            );
         }
     };
     let diverged: Vec<_> = stats
         .iter()
-        .filter(|(_, s)| s.diverged > 0)
-        .map(|(t, s)| format!("  {t:24}  {}", s.example))
+        .filter(|(_, s)| s.diverged > 0 || s.rejected > 0)
+        .map(|(t, s)| format!("  {t:24}  rejected={} {}", s.rejected, s.example))
         .collect();
     if !diverged.is_empty() {
         eprintln!(
-            "\n==== {} implemented instructions diverge from hardware ====",
+            "\n==== {} instructions rejected or diverged from QEMU ====",
             diverged.len()
         );
         for line in &diverged {

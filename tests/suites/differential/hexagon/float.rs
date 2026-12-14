@@ -15,16 +15,14 @@
 //! the packet runs on BOTH the oracle and the rax `HexagonVcpu`, and we compare
 //! the result register(s) AND the USR FP exception flags bit-for-bit.
 //!
-//! Self-skips (stays green) if `qemu-hexagon`, `llvm-mc`, or `ld.lld` are
-//! unavailable, exactly like the sibling harnesses.
+//! Set RAX_HEXAGON_REQUIRE_ORACLE to make missing tools a test failure.
 
 #![cfg(target_os = "linux")]
 
-use std::collections::HashMap;
-use std::io::{Read, Write};
+mod oracle_wire;
+
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -72,55 +70,17 @@ impl HexState {
 // Oracle: build on demand, run a whole batch through one qemu invocation.
 // ---------------------------------------------------------------------------
 
-fn which(prog: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let cand = dir.join(prog);
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
-}
-
-fn tools_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/hexagon-diff")
-}
-
 fn oracle_path() -> Option<PathBuf> {
-    which("qemu-hexagon")?;
-    which("llvm-mc")?;
-    which("ld.lld")?;
-    let dir = tools_dir();
-    let bin = dir.join("oracle");
-    let src = dir.join("gen_oracle.py");
-    let need_build = match (bin.metadata(), src.metadata()) {
-        (Ok(b), Ok(s)) => match (b.modified(), s.modified()) {
-            (Ok(bm), Ok(sm)) => bm < sm,
-            _ => true,
-        },
-        _ => true,
-    };
-    if need_build {
-        let status = Command::new("bash")
-            .arg(dir.join("build.sh"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        match status {
-            Ok(s) if s.success() => {}
-            _ => return None,
-        }
-    }
-    if bin.exists() { Some(bin) } else { None }
+    static ORACLE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ORACLE.get_or_init(|| oracle_wire::fixture("")).clone()
 }
 
-fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Option<Vec<HexState>> {
+fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Vec<HexState> {
     let mut payload = Vec::with_capacity(8 + cases.len() * 196);
     payload.extend_from_slice(&WIRE_MAGIC.to_le_bytes());
     payload.extend_from_slice(&(cases.len() as u32).to_le_bytes());
     for (words, st) in cases {
-        let nwords = words.len().min(4) as u32;
+        let nwords = oracle_wire::word_count(words, 4);
         payload.extend_from_slice(&nwords.to_le_bytes());
         for i in 0..4 {
             let w = words.get(i).copied().unwrap_or(0);
@@ -131,29 +91,8 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Option<Vec<He
         }
     }
 
-    let mut child = Command::new("qemu-hexagon")
-        .arg(oracle)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&payload);
-    });
-    let mut out = Vec::new();
-    child.stdout.take().unwrap().read_to_end(&mut out).ok()?;
-    let _ = writer.join();
-    let status = child.wait().ok()?;
-    if !status.success() || out.len() < 8 {
-        return None;
-    }
-    let magic = u32::from_le_bytes([out[0], out[1], out[2], out[3]]);
-    let count = u32::from_le_bytes([out[4], out[5], out[6], out[7]]) as usize;
-    if magic != WIRE_MAGIC || count != cases.len() {
-        return None;
-    }
+    let count = cases.len();
+    let out = oracle_wire::run(oracle, "v68", payload, count, 196, 184);
     let mut res = Vec::with_capacity(count);
     let mut off = 8;
     for _ in 0..count {
@@ -169,84 +108,18 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Option<Vec<He
         off += 176 + 8; // skip trapped(4) + valid(4)
         res.push(st);
     }
-    Some(res)
+    res
 }
 
 // ---------------------------------------------------------------------------
 // Assembler: assemble Hexagon packets with llvm-mc, split into per-packet words.
 // ---------------------------------------------------------------------------
 
-fn parse_bits(word: u32) -> u32 {
-    (word >> 14) & 0x3
-}
+#[path = "../../../support/hexagon_asm.rs"]
+mod hexagon_asm;
 
 fn assemble_packets(packets: &[String]) -> Option<Vec<Vec<u32>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Vec<Vec<u32>>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = packets.join("\n@@@\n");
-    if let Some(v) = cache.lock().unwrap().get(&key) {
-        return Some(v.clone());
-    }
-
-    let src = packets.join("\n");
-    let mut child = Command::new("llvm-mc")
-        .args(["-triple=hexagon", "-mcpu=hexagonv68", "-show-encoding"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    child.stdin.take().unwrap().write_all(src.as_bytes()).ok()?;
-    let mut out = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut out).ok()?;
-    if !child.wait().ok()?.success() {
-        return None;
-    }
-
-    let mut words: Vec<u32> = Vec::new();
-    for line in out.lines() {
-        if let Some(idx) = line.find("encoding: [") {
-            let rest = &line[idx + "encoding: [".len()..];
-            let end = rest.find(']')?;
-            let bytes_str = &rest[..end];
-            let bytes: Vec<u8> = bytes_str
-                .split(',')
-                .filter_map(|t| {
-                    let t = t.trim();
-                    let t = t.strip_prefix("0x").unwrap_or(t);
-                    u8::from_str_radix(t, 16).ok()
-                })
-                .collect();
-            for chunk in bytes.chunks(4) {
-                if chunk.len() == 4 {
-                    words.push(
-                        chunk[0] as u32
-                            | (chunk[1] as u32) << 8
-                            | (chunk[2] as u32) << 16
-                            | (chunk[3] as u32) << 24,
-                    );
-                }
-            }
-        }
-    }
-
-    let mut grouped: Vec<Vec<u32>> = Vec::new();
-    let mut cur: Vec<u32> = Vec::new();
-    for w in words {
-        cur.push(w);
-        let pb = parse_bits(w);
-        if pb == 0b11 || pb == 0b00 {
-            grouped.push(std::mem::take(&mut cur));
-        }
-    }
-    if !cur.is_empty() {
-        grouped.push(cur);
-    }
-    if grouped.len() != packets.len() {
-        return None;
-    }
-    cache.lock().unwrap().insert(key, grouped.clone());
-    Some(grouped)
+    hexagon_asm::assemble(packets, &["-mcpu=hexagonv68"])
 }
 
 fn trap0_word() -> u32 {
@@ -519,10 +392,7 @@ fn report_and_panic(name: &str, batch_len: usize, mismatches: Vec<Mismatch>) {
     for m in mismatches.iter().take(30) {
         eprintln!("  [{}] {}: {}", m.label, m.asm, m.detail);
     }
-    panic!(
-        "{name}: {} divergences vs hardware oracle",
-        mismatches.len()
-    );
+    panic!("{name}: {} divergences vs QEMU", mismatches.len());
 }
 
 // ---------------------------------------------------------------------------
@@ -535,15 +405,15 @@ fn run_sf_binary(name: &str, asm: &str) {
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_float_diff] {name}: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_float_diff] {name}: toolchain unavailable"
+            ));
         }
     };
     let words = match assemble_packets(&[asm.to_string()]) {
         Some(w) => w.into_iter().next().unwrap(),
         None => {
-            eprintln!("[hexagon_float_diff] {name}: assembly failed -> skipping");
-            return;
+            panic!("[hexagon_float_diff] {name}: assembly failed");
         }
     };
     let vals = f32_values();
@@ -556,13 +426,7 @@ fn run_sf_binary(name: &str, asm: &str) {
             cases.push((words.clone(), st));
         }
     }
-    let outs = match run_oracle(&oracle, &cases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_float_diff] {name}: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &cases);
     let mut mismatches = Vec::new();
     for ((w, st), out) in cases.iter().zip(outs.iter()) {
         compare(name, asm, &[1], w, st, out, &mut mismatches);
@@ -578,15 +442,15 @@ fn run_sf_fma(name: &str, asm: &str) {
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_float_diff] {name}: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_float_diff] {name}: toolchain unavailable"
+            ));
         }
     };
     let words = match assemble_packets(&[asm.to_string()]) {
         Some(w) => w.into_iter().next().unwrap(),
         None => {
-            eprintln!("[hexagon_float_diff] {name}: assembly failed -> skipping");
-            return;
+            panic!("[hexagon_float_diff] {name}: assembly failed");
         }
     };
     let vals = f32_values();
@@ -606,13 +470,7 @@ fn run_sf_fma(name: &str, asm: &str) {
             }
         }
     }
-    let outs = match run_oracle(&oracle, &cases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_float_diff] {name}: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &cases);
     let mut mismatches = Vec::new();
     for ((w, st), out) in cases.iter().zip(outs.iter()) {
         compare(name, asm, &[1], w, st, out, &mut mismatches);
@@ -626,15 +484,15 @@ fn run_df_binary(name: &str, asm: &str) {
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_float_diff] {name}: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_float_diff] {name}: toolchain unavailable"
+            ));
         }
     };
     let words = match assemble_packets(&[asm.to_string()]) {
         Some(w) => w.into_iter().next().unwrap(),
         None => {
-            eprintln!("[hexagon_float_diff] {name}: assembly failed -> skipping");
-            return;
+            panic!("[hexagon_float_diff] {name}: assembly failed");
         }
     };
     let vals = f64_values();
@@ -649,13 +507,7 @@ fn run_df_binary(name: &str, asm: &str) {
             cases.push((words.clone(), st));
         }
     }
-    let outs = match run_oracle(&oracle, &cases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_float_diff] {name}: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &cases);
     let mut mismatches = Vec::new();
     for ((w, st), out) in cases.iter().zip(outs.iter()) {
         compare(name, asm, &[0, 1], w, st, out, &mut mismatches);
@@ -677,15 +529,15 @@ fn run_df_mpyll_lh(name: &str, asm: &str, accumulate: bool) {
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_float_diff] {name}: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_float_diff] {name}: toolchain unavailable"
+            ));
         }
     };
     let words = match assemble_packets(&[asm.to_string()]) {
         Some(w) => w.into_iter().next().unwrap(),
         None => {
-            eprintln!("[hexagon_float_diff] {name}: assembly failed -> skipping");
-            return;
+            panic!("[hexagon_float_diff] {name}: assembly failed");
         }
     };
     let vals = f64_values();
@@ -705,13 +557,7 @@ fn run_df_mpyll_lh(name: &str, asm: &str, accumulate: bool) {
             cases.push((words.clone(), st));
         }
     }
-    let outs = match run_oracle(&oracle, &cases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_float_diff] {name}: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &cases);
     let mut mismatches = Vec::new();
     for ((w, st), out) in cases.iter().zip(outs.iter()) {
         compare(name, asm, &[0, 1], w, st, out, &mut mismatches);
@@ -731,15 +577,15 @@ fn run_df_mpyhh(name: &str, asm: &str) {
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_float_diff] {name}: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_float_diff] {name}: toolchain unavailable"
+            ));
         }
     };
     let words = match assemble_packets(&[asm.to_string()]) {
         Some(w) => w.into_iter().next().unwrap(),
         None => {
-            eprintln!("[hexagon_float_diff] {name}: assembly failed -> skipping");
-            return;
+            panic!("[hexagon_float_diff] {name}: assembly failed");
         }
     };
     let vals = f64_values();
@@ -768,13 +614,7 @@ fn run_df_mpyhh(name: &str, asm: &str) {
             }
         }
     }
-    let outs = match run_oracle(&oracle, &cases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_float_diff] {name}: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &cases);
     let mut mismatches = Vec::new();
     for ((w, st), out) in cases.iter().zip(outs.iter()) {
         compare(name, asm, &[0, 1], w, st, out, &mut mismatches);
@@ -829,15 +669,15 @@ fn diff_sffma_sc() {
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_float_diff] {name}: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_float_diff] {name}: toolchain unavailable"
+            ));
         }
     };
     let words = match assemble_packets(&[asm.to_string()]) {
         Some(w) => w.into_iter().next().unwrap(),
         None => {
-            eprintln!("[hexagon_float_diff] {name}: assembly failed -> skipping");
-            return;
+            panic!("[hexagon_float_diff] {name}: assembly failed");
         }
     };
     let vals = f32_values();
@@ -859,13 +699,7 @@ fn diff_sffma_sc() {
             }
         }
     }
-    let outs = match run_oracle(&oracle, &cases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_float_diff] {name}: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &cases);
     let mut mismatches = Vec::new();
     for ((w, st), out) in cases.iter().zip(outs.iter()) {
         compare(name, asm, &[1], w, st, out, &mut mismatches);
@@ -922,15 +756,15 @@ fn run_recip_family(name: &str, asm: &str, binary: bool, check_pe: bool) {
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("[hexagon_float_diff] {name}: toolchain unavailable -> skipping");
-            return;
+            return oracle_wire::unavailable(&format!(
+                "[hexagon_float_diff] {name}: toolchain unavailable"
+            ));
         }
     };
     let words = match assemble_packets(&[asm.to_string()]) {
         Some(w) => w.into_iter().next().unwrap(),
         None => {
-            eprintln!("[hexagon_float_diff] {name}: assembly failed -> skipping");
-            return;
+            panic!("[hexagon_float_diff] {name}: assembly failed");
         }
     };
     let vals = f32_values();
@@ -951,13 +785,7 @@ fn run_recip_family(name: &str, asm: &str, binary: bool, check_pe: bool) {
             cases.push((words.clone(), st));
         }
     }
-    let outs = match run_oracle(&oracle, &cases) {
-        Some(o) => o,
-        None => {
-            eprintln!("[hexagon_float_diff] {name}: oracle run failed -> skipping");
-            return;
-        }
-    };
+    let outs = run_oracle(&oracle, &cases);
     let mut mismatches = Vec::new();
     for ((w, st), out) in cases.iter().zip(outs.iter()) {
         let rax = match run_rax(w, st) {
@@ -1035,7 +863,7 @@ fn probe_one(oracle: &PathBuf, asm: &str, r2: u32, r3: u32) -> (u32, u32) {
     let mut st = HexState::zeroed();
     st.w[2] = r2;
     st.w[3] = r3;
-    let outs = run_oracle(oracle, &[(words, st)]).unwrap();
+    let outs = run_oracle(oracle, &[(words, st)]);
     let o = &outs[0];
     (o.w[1], o.w[I_PRED] & 0xff)
 }
@@ -1050,7 +878,7 @@ fn probe_usr(oracle: &PathBuf, asm: &str, r2: u32, r3: u32) -> (u32, u32, u32) {
     let mut st = HexState::zeroed();
     st.w[2] = r2;
     st.w[3] = r3;
-    let outs = run_oracle(oracle, &[(words, st)]).unwrap();
+    let outs = run_oracle(oracle, &[(words, st)]);
     let o = &outs[0];
     (o.w[1], o.w[I_PRED] & 0xff, o.w[I_USR] & USR_FP_MASK)
 }
@@ -1063,7 +891,7 @@ fn probe_usr(oracle: &PathBuf, asm: &str, r2: u32, r3: u32) -> (u32, u32, u32) {
 fn probe_recip_wide() {
     let oracle = match oracle_path() {
         Some(p) => p,
-        None => return,
+        None => return oracle_wire::unavailable("Hexagon oracle unavailable"),
     };
     let recipa = assemble_packets(&["{ r1,p0 = sfrecipa(r2,r3) }".to_string()])
         .unwrap()
@@ -1125,7 +953,7 @@ fn probe_recip_wide() {
     }
     let plain: Vec<(Vec<u32>, HexState)> =
         cases_r.iter().map(|(w, s, _)| (w.clone(), *s)).collect();
-    let outs = run_oracle(&oracle, &plain).unwrap();
+    let outs = run_oracle(&oracle, &plain);
     let mut bad = 0u32;
     for ((w, st, kind), out) in cases_r.iter().zip(outs.iter()) {
         let rax = run_rax(w, st).unwrap();
@@ -1170,7 +998,7 @@ fn probe_recip_wide() {
 fn probe_usr_flags() {
     let oracle = match oracle_path() {
         Some(p) => p,
-        None => return,
+        None => return oracle_wire::unavailable("Hexagon oracle unavailable"),
     };
     let recipa = "{ r1,p0 = sfrecipa(r2,r3) }";
     let invsqrta = "{ r1,p0 = sfinvsqrta(r2) }";
@@ -1228,7 +1056,7 @@ fn probe_recip() {
     let oracle = match oracle_path() {
         Some(p) => p,
         None => {
-            eprintln!("toolchain unavailable");
+            oracle_wire::unavailable("Hexagon FP toolchain unavailable");
             return;
         }
     };

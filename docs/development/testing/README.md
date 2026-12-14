@@ -169,6 +169,30 @@ Potential prerequisites include:
 
 A test should either fail with an actionable missing-prerequisite message or print an explicit skip reason. Silent success with zero cases should be treated as a test bug.
 
+### Hexagon differential checks
+
+On Linux, use the same strict mode as the scheduled Hexagon job. Put
+`qemu-hexagon`, `llvm-mc`, `llvm-nm`, `llvm-objcopy`, `ld.lld` and `python3` on
+`PATH`. The environment switch is enabled by its presence.
+
+```bash
+RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
+  --features x86_64-suite,smir-jit --test hexagon_diff --test hexagon_cf_diff \
+  --test hexagon_float_diff --test hexagon_mem_diff --test hexagon_hvx_diff \
+  --test hexagon_hvx_mem_diff --test hexagon_smir_lift -- \
+  --include-ignored --nocapture
+```
+
+The runners select V68 for scalar, memory and flow cases and V69 for HVX
+register cases. The SMIR comparison uses V69 on both sides. Each guest rewrites
+its instruction slot. The harness limits QEMU to one packet per translation
+block and checks every reply, including the trap and validity fields.
+For scatter/gather, bounded cases run against QEMU and a byte model based on
+the V69 HVX manual. The mixed batch includes out-of-region offsets and checks
+the model independently because QEMU 11.0.3 can fault outside the guest arena.
+These comparisons cover user-mode instructions and flat memory. They do not
+establish hardware VTCM behavior or native JIT execution.
+
 ## Reading Cargo output
 
 Always check:
