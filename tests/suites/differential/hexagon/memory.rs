@@ -477,6 +477,35 @@ fn diff_mem_newvalue() {
 }
 
 #[test]
+fn diff_mem_new_value_instruction_distance() {
+    run_custom(
+        "mem_new_distance",
+        &[
+            ("load_data", "{ r4 = memw(r1++#4); memw(r2) = r4.new }"),
+            (
+                "predicate_gap",
+                "{ r4 = add(r3,#1); p0 = cmp.eq(r5,#0); memw(r2) = r4.new }",
+            ),
+            (
+                "conditional_gap",
+                "{ r4 = add(r3,#1); if (p0) r5 = #2; memw(r2) = r4.new }",
+            ),
+            (
+                "max_distance",
+                "{ r4 = add(r3,#1); p0 = cmp.eq(r5,#0); p1 = cmp.eq(r6,#0); memw(r2) = r4.new }",
+            ),
+            ("extender", "{ r4 = add(r3,#1); memw(r2+##8) = r4.new }"),
+        ],
+        24,
+        0xd15a,
+        |_, arena, st, _| {
+            st[1] = arena;
+            st[2] = arena + 16;
+        },
+    );
+}
+
+#[test]
 fn diff_mem_memop() {
     // Read-modify-write memops. Base is r4, register source is r5.
     run_family(

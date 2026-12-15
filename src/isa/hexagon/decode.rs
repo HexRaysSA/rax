@@ -2,8 +2,11 @@ use crate::config::HexagonIsa;
 
 mod duplex;
 mod memory;
+mod packet;
 pub use duplex::decode_duplex;
 use memory::*;
+pub use packet::decode;
+pub(crate) use packet::{packet_word, scalar_new_field, scalar_new_source};
 
 use super::opcode::{self, DecodedOp, FieldVal, Opcode};
 
@@ -3272,26 +3275,6 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
             Some(result) => result,
             None => (DecodedInsn::Unknown(word), false),
         },
-    }
-}
-
-pub fn decode(word: u32, immext: Option<u32>, _isa: HexagonIsa) -> DecodedWord {
-    let decoded = match opcode::decode_word(word) {
-        Some(decoded) => decoded,
-        None => {
-            return DecodedWord {
-                insn: DecodedInsn::Unknown(word),
-                used_ext: false,
-                opcode: None,
-            };
-        }
-    };
-
-    let (insn, used_ext) = decode_main(&decoded, word, immext);
-    DecodedWord {
-        insn,
-        used_ext,
-        opcode: Some(decoded.opcode),
     }
 }
 

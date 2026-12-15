@@ -70,13 +70,9 @@ pub struct HexagonLifter {
     isa: crate::config::HexagonIsa,
     /// A histogram opcode awaiting its same-packet `.tmp` load (see PendingHist).
     pending_hist: Option<PendingHist>,
-    /// GPR producers of the CURRENT packet, in execution (lift) order — the
-    /// lowest GPR newly written by each instruction. Mirrors the interpreter's
-    /// per-packet `producers` list (cpu.rs `record_producer`) so new-value
-    /// stores (`Nt8`) and new-value compound compare-jumps (`Ns8`) can resolve
-    /// their `.new` source register at lift time. Reset at every packet
-    /// boundary (see `prev_word_ended_packet`).
-    packet_producers: Vec<u8>,
+    /// One position per non-extender instruction. Only scalar data
+    /// destinations are eligible for Nt/Ns forwarding (V68 §10.10).
+    packet_producers: Vec<Option<u8>>,
     /// `true` once the most recently lifted word ended its packet (parse bits
     /// `0b11` or `0b00`). The NEXT `lift_insn` clears `packet_producers` before
     /// processing — so producers never leak across packets within a block.
@@ -152,7 +148,8 @@ impl SmirLifter for HexagonLifter {
         self.prev_word_ended_packet = parse == 0b11 || parse == 0b00;
 
         // Use the existing Hexagon decoder
-        let decoded = crate::isa::hexagon::decode::decode(word, ctx.extended_imm, self.isa);
+        let (decoded, result_gpr) =
+            crate::isa::hexagon::decode::packet_word(word, ctx.extended_imm, self.isa);
 
         let insn = decoded.insn;
         ctx.guest_pc = addr;
@@ -192,22 +189,8 @@ impl SmirLifter for HexagonLifter {
             ctx,
         )?;
 
-        // Record this instruction's GPR producer for same-packet new-value
-        // resolution: the LOWEST Hexagon R register newly written by the ops it
-        // just emitted (mirrors the interpreter's `record_producer`, which pushes
-        // the lowest GPR with a fresh in-flight write). A pair write (even/odd)
-        // contributes only the even register; instructions that write no GPR
-        // (stores, pure predicate ops, control flow) contribute nothing.
-        let mut produced: Option<u8> = None;
-        for op in &ops {
-            for dst in op.kind.dests() {
-                if let VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n))) = dst {
-                    produced = Some(produced.map_or(n, |cur| cur.min(n)));
-                }
-            }
-        }
-        if let Some(n) = produced {
-            self.packet_producers.push(n);
+        if !matches!(insn, DecodedInsn::ImmExt { .. }) {
+            self.packet_producers.push(result_gpr);
         }
 
         let mut ops = self

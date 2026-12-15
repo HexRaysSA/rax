@@ -5,7 +5,9 @@ use crate::vm::snapshot::{BackendContext, EmulatorState, HEXAGON_CONTEXT};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const TAG: &[u8; 8] = b"RAXHX001";
+const LEGACY_TAG: &[u8; 8] = b"RAXHX001";
+const TAG: &[u8; 8] = b"RAXHX002";
+const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
 const MAX_WRITE_BYTES: usize = 65536;
@@ -30,7 +32,7 @@ fn outputs<'de, D: serde::Deserializer<'de>>(
     crate::devices::checkpoint_serde::vector::<OutputImage, D, MAX_OUTPUTS>(d)
 }
 fn producers<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u8, D, 8>(d)
+    crate::devices::checkpoint_serde::vector::<u8, D, 4>(d)
 }
 #[derive(Serialize, Deserialize)]
 struct WriteImage {
@@ -95,7 +97,7 @@ impl Image {
             || writes.iter().any(|w| w.data.len() > MAX_WRITE_BYTES)
             || total > MAX_PAYLOAD
             || cpu.effects.outputs.len() > MAX_OUTPUTS
-            || cpu.packet_producers.len() > 8
+            || cpu.packet_producers.len() > 4
         {
             return Err(invalid("packet collections exceed budget"));
         }
@@ -144,7 +146,11 @@ impl Image {
                 .collect(),
             outputs,
             finished,
-            producers: cpu.packet_producers.clone(),
+            producers: cpu
+                .packet_producers
+                .iter()
+                .map(|r| r.unwrap_or(NO_SCALAR_RESULT))
+                .collect(),
             new_v: cpu.new_v,
             new_q: cpu.new_q,
             new_v_tmp: cpu.new_v_tmp,
@@ -169,8 +175,11 @@ impl Image {
         if self.id != target.id || self.isa != target._isa || self.endian != target.endian {
             return Err(invalid("CPU identity or ISA/endian profile differs"));
         }
-        if self.producers.len() > 8
-            || self.producers.iter().any(|r| *r >= 32)
+        if self.producers.len() > 4
+            || self
+                .producers
+                .iter()
+                .any(|r| *r >= 32 && *r != NO_SCALAR_RESULT)
             || self.last_v.is_some_and(|r| r >= 32)
             || self.writes.len() > MAX_WRITES
             || self.outputs.len() > MAX_OUTPUTS
@@ -238,6 +247,7 @@ impl Image {
             if self.halted
                 || !self.outputs.is_empty()
                 || !(1..=4).contains(&packet.inst_index)
+                || self.producers.len() > packet.inst_index
                 || packet.pc != packet.packet_pc.wrapping_add(4 * packet.inst_index as u32)
                 || self.registers.pc() != packet.pc
                 || self.initial.as_ref().unwrap().pc() != packet.packet_pc
@@ -302,7 +312,11 @@ impl Image {
                 },
             }),
         };
-        cpu.packet_producers = self.producers;
+        cpu.packet_producers = self
+            .producers
+            .into_iter()
+            .map(|r| (r != NO_SCALAR_RESULT).then_some(r))
+            .collect();
         cpu.new_v = self.new_v;
         cpu.new_q = self.new_q;
         cpu.new_v_tmp = self.new_v_tmp;
@@ -363,15 +377,38 @@ impl HexagonVcpu {
         {
             return Err(invalid("legacy emulator projection differs"));
         }
+        let legacy = raw.data.starts_with(LEGACY_TAG);
         let payload = raw
             .data
-            .strip_prefix(TAG)
+            .strip_prefix(if legacy { LEGACY_TAG } else { TAG })
             .ok_or_else(|| invalid("tag differs"))?;
         if payload.len() > MAX_PAYLOAD {
             return Err(invalid("record exceeds budget"));
         }
         let image: Image =
             crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+        if legacy {
+            // V1 stored only the lowest newly-written GPR per instruction.
+            // If more words can consume these entries, a gap or an additional
+            // write makes the original instruction positions unknowable.
+            if image.producers.iter().any(|r| *r >= 32) {
+                return Err(invalid("legacy producer is not a GPR"));
+            }
+            if let Some(packet) = &image.packet
+                && !packet.pending_end
+            {
+                let ready = packet.new_r.iter().filter(|v| v.is_some()).count();
+                if image.producers.len() != packet.inst_index
+                    || ready + usize::from(image.mmio.is_some()) != image.producers.len()
+                    || image
+                        .mmio
+                        .as_ref()
+                        .is_some_and(|mmio| image.producers.last() != Some(&mmio.dst))
+                {
+                    return Err(invalid("ambiguous legacy scalar forwarding history"));
+                }
+            }
+        }
         image.validate(self)?;
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
         image.install(&mut candidate);

@@ -1,0 +1,106 @@
+//! Word decoding and scalar packet data dependencies.
+
+use super::*;
+
+/// Preserve the public single-word decoder. Packet consumers also need the
+/// architectural destination encoded by this word, independently of writeback.
+pub fn decode(word: u32, immext: Option<u32>, isa: HexagonIsa) -> DecodedWord {
+    packet_word(word, immext, isa).0
+}
+
+pub(crate) fn packet_word(
+    word: u32,
+    immext: Option<u32>,
+    _isa: HexagonIsa,
+) -> (DecodedWord, Option<u8>) {
+    let Some(op) = opcode::decode_word(word) else {
+        return (
+            DecodedWord {
+                insn: DecodedInsn::Unknown(word),
+                used_ext: false,
+                opcode: None,
+            },
+            None,
+        );
+    };
+    let (insn, used_ext) = decode_main(&op, word, immext);
+    let dst = match insn {
+        DecodedInsn::JumpSet { dst, .. } => Some(dst),
+        _ => match opcode::SCALAR_RESULT_FIELD[op.opcode as usize] {
+            0 => None,
+            letter => field_u8(&op, letter),
+        },
+    };
+    (
+        DecodedWord {
+            insn,
+            used_ext,
+            opcode: Some(op.opcode),
+        },
+        dst,
+    )
+}
+
+/// Every non-extender instruction occupies one position, even on cancellation
+/// or when it produces no GPR. V68 PRM §10.10 reserves zero distance and
+/// Nt[0]. Reject such fields instead of selecting an unrelated register.
+pub(crate) fn scalar_new_source(history: &[Option<u8>], field: u8) -> Option<u8> {
+    if !matches!(field, 2 | 4 | 6) {
+        return None;
+    }
+    let index = history.len().checked_sub(usize::from(field >> 1))?;
+    history[index]
+}
+
+pub(crate) fn scalar_new_field(insn: &DecodedInsn) -> Option<u8> {
+    match *insn {
+        DecodedInsn::StoreNew { nt, .. } => Some(nt),
+        DecodedInsn::Store {
+            src, src_new: true, ..
+        } => Some(src),
+        DecodedInsn::CompoundCmpJump {
+            src1,
+            new_value: true,
+            ..
+        } => Some(src1),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_new_fields_address_instructions_without_wrap_or_pair_selection() {
+        let history = [Some(31), None, Some(0)];
+        for field in 0..8 {
+            let expected = match field {
+                2 => Some(0),
+                6 => Some(31),
+                _ => None,
+            };
+            assert_eq!(scalar_new_source(&history, field), expected);
+            assert_eq!(scalar_new_source(&[], field), None);
+        }
+    }
+
+    #[test]
+    fn scalar_destinations_exclude_address_updates_and_pairs() {
+        for (word, dst) in [
+            (0x9b81_4024, Some(4)), // R4=memw(R1++#4)
+            (0x9b81_5404, Some(4)), // R4=memw(R1=##0x10)
+            (0x7505_4000, None),    // predicate only
+            (0x7e00_4045, Some(5)), // if(P0) R5=#2
+            (0xef02_c3c1, Some(1)), // Rx+=sfmpy(Rs,Rt):lib
+            (0x9201_d004, None),    // R5:4=memd_locked(R1)
+            (0xa1a2_d200, None),    // memw(R2)=R4.new
+        ] {
+            assert_eq!(
+                packet_word(word, None, HexagonIsa::V68).1,
+                dst,
+                "{word:08x}"
+            );
+        }
+    }
+}

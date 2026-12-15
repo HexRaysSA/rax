@@ -294,7 +294,7 @@ fn oversized_packet_collection_counts_reject_before_reading_elements() {
                     })
                     .collect()
             }
-            2 => image.producers = vec![0; 9],
+            2 => image.producers = vec![0; 5],
             _ => unreachable!(),
         }
         let raw = crate::codec::serialize(&image).unwrap();
@@ -378,4 +378,68 @@ fn pending_host_edits_reject_and_identical_controls_preserve_saved_work() {
     assert_eq!(source.regs.r[24], 1);
     assert_eq!(source.regs.r[1], 0x1122_3344);
     assert_eq!(source.packets, 1);
+}
+
+#[test]
+fn scalar_history_preserves_nonwriters_and_data_destinations_at_mmio() {
+    // The compare has no GPR result. The load writes R1 (address) and R4
+    // (data), and the store must select R4, even after input was delivered.
+    let words = [0x7505_4000, 0x9b81_4024, 0xa1a2_d200];
+    for delivered in [false, true] {
+        let mut source = m(&words);
+        source.regs.r[1] = DEBUG_MMIO_BASE as u32;
+        source.regs.r[2] = 0x2000;
+        assert!(matches!(
+            source.step_insn().unwrap(),
+            Some(VcpuExit::MmioRead { size: 4, .. })
+        ));
+        let input = 0x1122_3344u32.to_le_bytes();
+        if delivered {
+            source.complete_io_in(&input);
+        }
+        let raw = source.capture_private(false).unwrap();
+        assert_eq!(&raw.data[..8], b"RAXHX002");
+        let image: Image = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        assert_eq!(image.producers, [NO_SCALAR_RESULT, 4]);
+        let mut target = m(&words);
+        restore(&source, &mut target);
+        if !delivered {
+            target.complete_io_in(&input);
+        }
+        assert!(target.step_insn().unwrap().is_none());
+        assert_eq!(read(&target, 0x2000), 0x1122_3344);
+        assert_eq!(target.regs.r[1], DEBUG_MMIO_BASE as u32 + 4);
+        assert_eq!(target.instruction_count(), 1);
+    }
+}
+
+#[test]
+fn legacy_checkpoint_admits_idle_state_but_rejects_ambiguous_forwarding() {
+    let words = [0x9b81_4024, 0xa1a2_d200];
+    let mut source = m(&words);
+    source.regs.r[1] = DEBUG_MMIO_BASE as u32;
+    source.regs.r[2] = 0x2000;
+    let mut target = m(&words);
+    let emulator = EmulatorState::default();
+    let mut legacy = source.capture_private(false).unwrap();
+    legacy.data[..8].copy_from_slice(LEGACY_TAG);
+    target
+        .restore_private(&source.get_state().unwrap(), &emulator, &legacy)
+        .unwrap();
+    let before = target.capture_private(false).unwrap().data;
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioRead { .. })
+    ));
+    let mut image = Image::capture(&source).unwrap();
+    // A v1 writer selected the lower register number, R1, dropping R4.
+    image.producers = vec![1];
+    legacy.data.truncate(8);
+    legacy.data.extend(crate::codec::serialize(&image).unwrap());
+    assert!(
+        target
+            .restore_private(&source.get_state().unwrap(), &emulator, &legacy)
+            .is_err()
+    );
+    assert_eq!(target.capture_private(false).unwrap().data, before);
 }

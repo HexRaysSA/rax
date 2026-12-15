@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import ast
 import dataclasses
 import os
 import pathlib
@@ -160,6 +161,27 @@ def parse_attributes(semantics_path: pathlib.Path) -> dict:
     return attrs
 
 
+def scalar_result_fields(semantics_path: pathlib.Path) -> dict[str, str]:
+    """Get scalar .new destinations from the assignment, never an address update.
+
+    V68 PRM §§5.6, 10.10 exclude pair results and address writeback. The
+    imported syntax uses Rd32 for ordinary destinations and Rx32 or Ry32
+    for read/modify/write destinations. Paired names have doubled letters.
+    The Python parser concatenates adjacent strings emitted by the C macros.
+    """
+    lhs = re.compile(r"(?:if \([^)]+\) )?R([dxy])(?:\.[LH])?32(?=,|[-+^&|]?=)")
+    fields = {}
+    for statement in ast.parse(semantics_path.read_text()).body:
+        call = statement.value
+        if call.func.id != "SEMANTICS":
+            continue
+        tag, syntax = (ast.literal_eval(arg) for arg in call.args[:2])
+        result = lhs.match(syntax)
+        if result:
+            fields[tag] = result[1]
+    return fields
+
+
 def preprocess_encodings(imported_dir: pathlib.Path) -> str:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = pathlib.Path(tmpdir)
@@ -291,6 +313,7 @@ def write_rust(
     out_path: pathlib.Path,
     encs: list[EncodingDef],
     attrs: dict,
+    result_fields: dict[str, str],
 ) -> None:
     # Build opcode list
     tags = sorted({enc.tag for enc in encs})
@@ -330,6 +353,9 @@ def write_rust(
     enc_data = []
 
     for enc in encs:
+        result = result_fields.get(enc.tag)
+        if result and (enc.bits_len != 32 or len(enc.fields.get(result, [])) != 5):
+            raise SystemExit(f"{enc.tag}: invalid scalar destination field {result!r}")
         fields = []
         for letter in sorted(enc.fields.keys()):
             bits = enc.fields[letter]
@@ -406,6 +432,14 @@ def write_rust(
     lines.append("] = [\n")
     for tag in tags:
         lines.append(f"    \"{tag}\",\n")
+    lines.append("];\n\n")
+
+    # Keep one byte per opcode. Zero means no eligible scalar register.
+    lines.append(f"pub const SCALAR_RESULT_FIELD: [u8; {len(tags)}] = [\n")
+    for start in range(0, len(tags), 16):
+        row = tags[start : start + 16]
+        fields = [f"b'{result_fields[tag]}'" if tag in result_fields else "0" for tag in row]
+        lines.append("    " + ", ".join(fields) + ",\n")
     lines.append("];\n\n")
 
     lines.append("pub const OPCODE_MIN_VERSION: [u16; ")
@@ -527,7 +561,7 @@ def main() -> None:
 
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    write_rust(out_path, encs, attrs)
+    write_rust(out_path, encs, attrs, scalar_result_fields(semantics_path))
 
 
 if __name__ == "__main__":

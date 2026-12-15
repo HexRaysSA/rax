@@ -1027,7 +1027,7 @@ mapping changes. See [software x86 checkpoint contexts](../docs/development/x86-
 for the wire format and verification limits.
 
 
-Hexagon engines write context format 10 with producer kind 9 (`RAXHX001`).
+Hexagon engines write context format 10 with producer kind 9 (`RAXHX002`).
 This retains represented core and in-flight packet state: public packet-entry
 registers and private working/forwarding values, pending input, deferred RAM
 writes, undelivered MMIO outputs, packet counters and local reservation state.

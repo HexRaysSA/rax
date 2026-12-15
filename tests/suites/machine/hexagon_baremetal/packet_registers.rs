@@ -164,7 +164,11 @@ fn branch_contract(words: &[u32], before: HexagonRegisters, take: bool) {
     flow_contract(
         words,
         before,
-        if take { 0x1010 } else { 0x1008 },
+        if take {
+            0x1010
+        } else {
+            0x1000 + 4 * words.len() as u64
+        },
         Some(take),
     );
 }
@@ -219,7 +223,7 @@ fn flow_contract(
                 } = result.control_flow
                 {
                     assert_eq!(taken, 0x1010);
-                    assert_eq!(not_taken, 0x1008);
+                    assert_eq!(not_taken, 0x1000 + 4 * words.len() as u64);
                     observed_flow = Some((cond, MemWidth::B1));
                 } else if let ControlFlow::IndirectBranch { target } = result.control_flow {
                     observed_flow = Some((target, MemWidth::B4));
@@ -388,6 +392,26 @@ fn predicated_raw_dealloc_return_cancels_all_effects_when_false() {
             before,
             if predicate == 0 { 0x1004 } else { 0x55667788 },
             None,
+        );
+    }
+}
+
+#[test]
+fn new_compare_ignores_address_writeback_and_counts_nonwriters() {
+    // PRM §10.10. Same-packet R4.new is the load result, never R1++.
+    for value in [0x1122_3344, 0x2004] {
+        let mut initial = HexagonRegisters::default();
+        initial.r[1] = 0x2000;
+        initial.r[2] = value;
+        branch_contract(&[0x9b81_4024, 0x2002_c208], initial, value == 0x1122_3344);
+    }
+    for value in [0, 1] {
+        let mut initial = HexagonRegisters::default();
+        initial.r[2] = value;
+        branch_contract(
+            &[0xb002_4024, 0x7505_4000, 0x2404_c108],
+            initial,
+            value == 0,
         );
     }
 }

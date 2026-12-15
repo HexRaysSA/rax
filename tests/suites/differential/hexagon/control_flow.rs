@@ -981,6 +981,15 @@ fn diff_cf_cmpjump() {
              .Ld:\n",
         ),
         (
+            "nv_cmpeq_predicate_gap",
+            "{ r5 = add(r4,#1); p0 = cmp.eq(r3,#0); if (cmp.eq(r5.new,r6)) jump:t .Lt }\n\
+             { r0 = #100 }\n\
+             { jump .Ld }\n\
+             .Lt:\n\
+             { r0 = #200 }\n\
+             .Ld:\n",
+        ),
+        (
             "nv_cmpeq_f",
             "{ r5 = add(r4,#1); if (!cmp.eq(r5.new,r6)) jump:t .Lt }\n\
              { r0 = #100 }\n\

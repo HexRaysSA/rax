@@ -18,6 +18,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
     let mut has_duplex = false;
     let mut end_seen = false;
     let mut consumed_words = 0usize;
+    let mut scalar_history = Vec::with_capacity(4);
 
     for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
         let word = word_from_bytes(chunk, opts.hexagon_endian);
@@ -70,7 +71,17 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             break;
         }
 
-        let decoded = hex_decode::decode(word, immext, opts.hexagon_isa);
+        let (decoded, result_gpr) = hex_decode::packet_word(word, immext, opts.hexagon_isa);
+        let source = hex_decode::scalar_new_field(&decoded.insn).map(|field| {
+            let register = hex_decode::scalar_new_source(&scalar_history, field);
+            if register.is_none() {
+                warnings.push("unresolved_scalar_new_value");
+            }
+            json!({"field": field, "register": register})
+        });
+        if !matches!(decoded.insn, HexInsn::ImmExt { .. }) {
+            scalar_history.push(result_gpr);
+        }
         let fields = hex_fields(word);
         let cf = hex_control_flow(&decoded.insn, word_pc, opts.pc, decoded.used_ext);
         if !is_fallthrough(&cf) {
@@ -84,6 +95,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             "opcode": decoded.opcode.map(hex_opcode::opcode_name),
             "op": format!("{:?}", decoded.insn),
             "used_ext": decoded.used_ext,
+            "scalar_new_source": source,
             "fields": fields,
             "control_flow": cf,
         }));

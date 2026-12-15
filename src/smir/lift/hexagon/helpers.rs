@@ -48,23 +48,8 @@ impl HexagonLifter {
         VReg::Arch(ArchReg::Hexagon(HexagonReg::R(reg)))
     }
 
-    /// Resolve a new-value `.new` source: `field >> 1` is the back-distance
-    /// (1 = most recently produced) into the current packet's GPR producers.
-    /// Returns the resolved producer register if it is in range, else `None`.
-    /// Mirrors `resolve_new_value` in the Hexagon interpreter (cpu.rs): the
-    /// producers list is built by `lift_insn` as it lifts the packet's
-    /// instructions in order, so by the time a new-value store/jump is lifted
-    /// (the assembler always places it after its producer), the producer GPR is
-    /// already present. `None` means the producer is out of range (no matching
-    /// in-packet producer) — the caller must reject so we never store/compare a
-    /// wrong register.
     pub(crate) fn resolve_new_value_src(&self, field: u8) -> Option<u8> {
-        let back = (field >> 1) as usize;
-        if back >= 1 && back <= self.packet_producers.len() {
-            Some(self.packet_producers[self.packet_producers.len() - back])
-        } else {
-            None
-        }
+        crate::isa::hexagon::decode::scalar_new_source(&self.packet_producers, field)
     }
 
     /// Convert Hexagon predicate register to VReg

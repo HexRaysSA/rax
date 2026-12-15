@@ -275,3 +275,37 @@ fn packed_predicate_transfer_does_not_admit_a_new_consumer_or_partial_ir() {
         "packed predicate control write is not a .new producer",
     );
 }
+
+#[test]
+fn scalar_new_sources_identify_the_data_result_in_packet_order() {
+    for endian in [
+        rax::config::Endianness::Little,
+        rax::config::Endianness::Big,
+    ] {
+        for (words, field) in [
+            (&[0x9b81_4024, 0xa1a2_d200][..], 2),
+            (&[0xb002_4024, 0x7505_4000, 0x2404_c10a][..], 4),
+            (&[0xb002_4024, 0x0000_4000, 0xa1a1_d208][..], 2),
+        ] {
+            let decoded = packet_endian(words, endian);
+            let source = &decoded["decoded_ops"][words.len() - 1]["scalar_new_source"];
+            assert_eq!(source["register"], 4, "{decoded}");
+            assert_eq!(source["field"], field);
+            assert!(decoded["smir"]["error"].is_null(), "{decoded}");
+        }
+    }
+}
+
+#[test]
+fn reserved_or_missing_scalar_new_source_rejects_the_whole_lift() {
+    for field in [0, 1, 3, 4, 5, 6, 7] {
+        let decoded = packet(&[0x9b81_4024, 0xa1a2_d000 | (field << 8)]);
+        assert!(decoded["decoded_ops"][1]["scalar_new_source"]["register"].is_null());
+        assert_eq!(
+            decoded["packet_flags"]["warnings"][0],
+            "unresolved_scalar_new_value"
+        );
+        assert!(decoded["smir"]["error"].is_string(), "{decoded}");
+        assert!(decoded["smir"].get("ops").is_none());
+    }
+}

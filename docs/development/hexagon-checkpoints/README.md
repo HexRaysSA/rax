@@ -9,7 +9,7 @@ The intended writer was restored exactly before final validation. Raw evidence,
 source hashes and the reversal/restoration receipt are in
 [qualification.json](qualification.json).
 
-Producer kind 9 (`RAXHX001`) retains represented working and packet-entry
+Producer kind 9 (`RAXHX002`) retains represented working and packet-entry
 registers, pending packet/input, deferred stores, undelivered outputs, finished
 state, GPR/predicate/HVX forwarding, temporary/gather state, profile, packet
 counter and current/rollback local rights. A pending duplex slot keeps its
@@ -23,6 +23,15 @@ Target memory ownership is retained. Idle PC/register overlays preserve private
 state. During a pending packet, identical-state and same-public-PC retries
 are no-ops; destructive register or PC changes reject before mutation. These
 non-reset paths also preserve restored local reservations in the C API.
+
+The scalar forwarding history stores one entry per ordinary instruction,
+including canceled and predicate-only instructions. Constant extenders do not
+take an entry. Each byte identifies R0 through R31 or holds `0xff` for an
+instruction with no eligible scalar destination. The history excludes address
+writeback and pair destinations. The reader accepts `RAXHX001` records at
+packet boundaries and where no remaining word needs ambiguous forwarding
+state. It rejects a legacy suspended prefix with missing instruction positions
+or ambiguous multiple writes before publication.
 
 CPU preparation is detached. Capture and guest entry reject before a matching
 RAM publication permit is committed; cancellation and foreign scopes do not
@@ -47,7 +56,7 @@ semantics and cannot reconstruct omitted state.
 | Bytes in one deferred store | 65,536 |
 | Undelivered MMIO outputs | 16 |
 | Bytes in one MMIO output | 4 |
-| GPR producers | 8 |
+| Scalar forwarding positions | 4 |
 | Guest words in a packet | 4 |
 
 Collection bounds precede decoded allocation; aggregate payload and RAM ranges

@@ -1,3 +1,6 @@
+#[path = "packet_new_value.rs"]
+mod packet_new_value;
+
 #[path = "packet_float.rs"]
 mod packet_float;
 

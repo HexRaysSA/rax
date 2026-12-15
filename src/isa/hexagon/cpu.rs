@@ -125,80 +125,37 @@ fn bytes_to_vec(b: &[u8; 128]) -> [u32; 32] {
     v
 }
 
-/// Snapshot of which GPRs currently have a buffered (in-flight) write.
-fn producer_mask(new_r: &[Option<u32>; 32]) -> [bool; 32] {
-    std::array::from_fn(|i| new_r[i].is_some())
-}
-
-/// Record the GPR an instruction just produced (the lowest newly-written
-/// register) into the packet's producer list, for new-value resolution.
-fn record_producer(new_r: &[Option<u32>; 32], before: [bool; 32], producers: &mut Vec<u8>) {
-    for i in 0..32 {
-        if new_r[i].is_some() && !before[i] {
-            producers.push(i as u8);
-            return;
-        }
-    }
-}
-
-/// Resolve a new-value store: `Nt8 >> 1` is the back-distance (1 = most recent)
-/// among the packet's GPR producers; the selected producer's register is the
-/// store data source (read as a `.new`/in-flight value). Non-`StoreNew` insns
-/// pass through unchanged.
-fn resolve_new_value(insn: DecodedInsn, producers: &[u8]) -> DecodedInsn {
-    match insn {
+/// Resolve encoded Nt/Ns distances before the store or jump can observe an
+/// address writeback. Source registers still read the buffered packet value.
+fn resolve_new_value(insn: DecodedInsn, history: &[Option<u8>]) -> Result<DecodedInsn> {
+    let Some(field) = super::decode::scalar_new_field(&insn) else {
+        return Ok(insn);
+    };
+    let src = super::decode::scalar_new_source(history, field)
+        .ok_or_else(|| Error::Emulator(format!("invalid Hexagon scalar .new field {field:#x}")))?;
+    let mut resolved = insn;
+    match &mut resolved {
         DecodedInsn::StoreNew {
-            nt,
-            addr,
-            width,
-            pred,
+            addr, width, pred, ..
         } => {
-            let back = (nt >> 1) as usize;
-            let src = if back >= 1 && back <= producers.len() {
-                producers[producers.len() - back]
-            } else {
-                0
-            };
-            DecodedInsn::Store {
+            resolved = DecodedInsn::Store {
                 src,
-                addr,
-                width,
-                pred,
+                addr: *addr,
+                width: *width,
+                pred: *pred,
                 src_new: true,
                 high_half: false,
-            }
-        }
-        // New-value compound compare-and-jump (`_jumpnv`): `src1` is the `Ns8`
-        // producer index (`Ns8 >> 1` = back-distance among the packet's GPR
-        // producers, identical to a new-value store). Rewrite `src1` to the
-        // resolved producer register while retaining its .new read mode.
-        DecodedInsn::CompoundCmpJump {
-            kind,
-            src1,
-            src2,
-            write_pred,
-            sense,
-            new_value: true,
-            offset,
-        } => {
-            let back = (src1 >> 1) as usize;
-            let resolved = if back >= 1 && back <= producers.len() {
-                producers[producers.len() - back]
-            } else {
-                0
             };
-            DecodedInsn::CompoundCmpJump {
-                kind,
-                src1: resolved,
-                src2,
-                write_pred,
-                sense,
-                new_value: true,
-                offset,
-            }
         }
-        other => other,
+        DecodedInsn::Store { src: register, .. } => *register = src,
+        DecodedInsn::CompoundCmpJump { src1, .. } => *src1 = src,
+        _ => {
+            return Err(Error::Emulator(
+                "unknown Hexagon scalar .new consumer".into(),
+            ));
+        }
     }
+    Ok(resolved)
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -256,7 +213,8 @@ pub struct HexagonVcpu {
     pending_mmio: Option<MmioPending>,
     pending_packet: Option<PacketState>,
     effects: transaction::PacketEffects,
-    packet_producers: Vec<u8>,
+    // One entry per non-extender instruction, preserved across MMIO.
+    packet_producers: Vec<Option<u8>>,
     _isa: HexagonIsa,
     endian: Endianness,
     /// In-flight HVX vector writes for the current packet (committed at packet
@@ -1192,7 +1150,7 @@ impl HexagonVcpu {
             }
 
             let cur_immext = immext;
-            let decoded = decode(word, immext, self._isa);
+            let (decoded, result_gpr) = super::decode::packet_word(word, immext, self._isa);
             immext = None;
             self.ensure_isa_supports(word, &decoded.insn, decoded.opcode)?;
 
@@ -1215,10 +1173,11 @@ impl HexagonVcpu {
                     continue;
                 }
                 insn => {
-                    // Resolve a new-value store's `Nt8` against the packet's
-                    // GPR producers before executing it.
-                    let insn = resolve_new_value(insn, &self.packet_producers);
-                    let before = producer_mask(&new_r);
+                    let insn = resolve_new_value(insn, &self.packet_producers)?;
+                    // Capture the data destination before execution. Predicate
+                    // cancellation cannot change Nt distances, and an MMIO resume
+                    // must not record a pending load twice.
+                    self.packet_producers.push(result_gpr);
                     if let Some(exit) = self.execute_aligned_insn(
                         insn,
                         packet_pc,
@@ -1240,18 +1199,6 @@ impl HexagonVcpu {
                             return Ok(Some(exit));
                         }
 
-                        // The MMIO destination is a producer even before its
-                        // value arrives; retain exactly one producer per word.
-                        let mut produced = new_r.iter().enumerate().find_map(|(index, value)| {
-                            (value.is_some() && !before[index]).then_some(index as u8)
-                        });
-                        if let Some(pending) = &self.pending_mmio {
-                            produced =
-                                Some(produced.map_or(pending.dst, |index| index.min(pending.dst)));
-                        }
-                        if let Some(register) = produced {
-                            self.packet_producers.push(register);
-                        }
                         pc = pc.wrapping_add(4);
                         pending_end = parse == 0x3;
                         self.save_packet_state(
@@ -1269,7 +1216,6 @@ impl HexagonVcpu {
                         );
                         return Ok(Some(exit));
                     }
-                    record_producer(&new_r, before, &mut self.packet_producers);
                 }
             }
 
