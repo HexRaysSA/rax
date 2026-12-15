@@ -5976,104 +5976,25 @@ fn lift_a5_acs() {
     );
 }
 
-// FINAL GAP RE-SCAN (audit). Probe EVERY non-V6 (scalar) opcode through the
-// lifter using its canonical encoding word (all variable fields = 0) and confirm
-// each one that still lifts to Unsupported falls into a KNOWN, classified bucket.
-// The probe feeds a SINGLE instruction with no packet context, so three buckets
-// here are PROBE-ONLY artifacts (the ops lift correctly inside a real packet and
-// are verified by other passing families) — they are recognized by their
-// `*_unresolved` rejection mnemonic:
-//   - store_new_unresolved              : a `.new` store with no in-packet
-//     producer (verified lifted by lift_mem_store_new* families).
-//   - pred_store_new_unresolved         : a PREDICATED `.new` store with no
-//     in-packet producer (verified lifted by lift_mem_pstorenew_* families).
-//   - compound_cmpjump_nv_unresolved    : a J4 `.new` compare-jump with no
-//     in-packet producer (verified lifted by cf_cmpjump_* families).
-// The remaining buckets are GENUINE boundaries, keyed by the rejection mnemonic
-// or opcode-name family:
-//   (a) F2_dfmpylh ONLY                 : the reference sem writes its accumulate
-//         result to field `d` (set_rp(rd,...)), but this opcode has NO `d` field
-//         (only s/t/x) -> rd defaults to 0 and the oracle writes R1:R0 instead of
-//         the architectural Rxx. A CORRECT `Rxx += ...` lift would "diverge" from
-//         the buggy oracle, and matching the bug would ship a knowingly-wrong
-//         lift, so it is UNVERIFIABLE. (Every other F2_* scalar FP op — incl.
-//         dfmpyhh / dfmpyfix / sffma_sc — is now LIFTED + 0-div verified.)
-//   (b) Y2_/Y4_/Y5_                     : system / cache / barrier / privileged
-//         state hints (modeled as observably-empty no-ops where lifted; the
-//         remaining ones touch unmodeled privileged state). A4_tlbmatch is NOW
-//         LIFTED (a pure function of the seeded register pair Rss, not hidden TLB
-//         state) and S2_cabacdecbin is NOW LIFTED (pure function of Rss/Rtt + the
-//         constant H.264 transition tables) — neither is a boundary any longer.
-//   (d) load_locked / store_cond        : LL/SC reservation + predicate side
-//         effect not modeled by the plain Load/Store.
-//   (e) sploop                          : software-pipelined loop sets USR.LPCFG
-//         (packet/loop-config state); pause: system pause; vspliceb: register-
-//         pair splice deferred to the interpreter.
-// NOTE: the PREDICATED loads/stores that CANCEL on a false predicate are now
-// LIFTED via the conditional-commit OpKinds PredLoad / PredStore (with gated
-// post-increment), so `pred_load` / `pred_or_newvalue_store` / `pred_store_imm`
-// no longer appear here; the predicated new-value stores are verified inside a
-// packet (the probe-only `pred_store_new_unresolved` artifact above).
-// The test FAILS if any opcode lifts to Unsupported for a reason NOT in this set
-// — i.e. if a new tractable scalar register/memory op silently regresses.
+// Each full-width scalar opcode has a canonical single-word probe. Only
+// instructions whose .new source requires a preceding producer can fail it.
+// In particular, a missing system or floating-point lift is a regression.
 #[test]
 fn audit_final_scalar_gap_rescan() {
     let unlifted = HexagonLifter::audit_unlifted_scalar();
-
-    // Histogram by rejection mnemonic (the precise reason each op was rejected).
-    let mut by_mnem: HashMap<&str, usize> = HashMap::new();
-    for (_name, m) in &unlifted {
-        *by_mnem.entry(m.as_str()).or_insert(0) += 1;
+    let mut reasons = HashMap::new();
+    for (name, reason) in &unlifted {
+        let expected = match reason.as_str() {
+            "store_new_unresolved" | "pred_store_new_unresolved" => {
+                name.starts_with('S') && name.contains("new")
+            }
+            "compound_cmpjump_nv_unresolved" => name.starts_with("J4_") && name.contains("jumpnv"),
+            _ => false,
+        };
+        assert!(expected, "unhandled scalar opcode {name}: {reason}");
+        *reasons.entry(reason.as_str()).or_insert(0usize) += 1;
     }
-    let mut mnems: Vec<_> = by_mnem.iter().collect();
-    mnems.sort_by(|a, b| b.1.cmp(a.1));
-    eprintln!(
-        "[audit] {} non-V6 opcodes still Unsupported; by reason:",
-        unlifted.len()
-    );
-    for (m, n) in &mnems {
-        eprintln!("    {m}: {n}");
-    }
-
-    // Recognized rejection reasons (mnemonic-keyed) — the genuine boundaries plus
-    // the two probe-only `*_unresolved` artifacts.
-    const KNOWN_MNEMONICS: &[&str] = &[
-        // probe-only artifacts (lift fine in a real packet)
-        "store_new_unresolved",
-        "pred_store_new_unresolved",
-        "compound_cmpjump_nv_unresolved",
-        // atomic LL/SC (boundary d)
-        "load_locked",
-        "store_cond",
-        // loop-config / system (boundary e)
-        "sploop",
-        "pause",
-        "vspliceb",
-    ];
-    // The float / system / stateful ops fall through lift_unknown_op and report
-    // their OPCODE NAME as the mnemonic, so classify those by name family.
-    let is_boundary_by_name = |name: &str| -> bool {
-        name == "F2_dfmpylh"             // buggy-oracle FP  (boundary a) — ONLY F2 boundary left
-            || name.starts_with("Y2_")   // system           (boundary b)
-            || name.starts_with("Y4_")   // tlb              (boundary b)
-            || name.starts_with("Y5_") // barrier/tlb      (boundary b)
-    };
-
-    let unexpected: Vec<_> = unlifted
-        .iter()
-        .filter(|(name, m)| !KNOWN_MNEMONICS.contains(&m.as_str()) && !is_boundary_by_name(name))
-        .collect();
-    if !unexpected.is_empty() {
-        eprintln!("[audit] UNEXPECTED unlifted scalar ops (not a known boundary):");
-        for (name, m) in &unexpected {
-            eprintln!("    {name}  (reason: {m})");
-        }
-    }
-    assert!(
-        unexpected.is_empty(),
-        "{} scalar op(s) outside the documented boundaries still lift to Unsupported",
-        unexpected.len()
-    );
+    eprintln!("[audit] single-word probes requiring a .new producer: {reasons:?}");
 }
 
 // Y2_dczeroa: zero the 32-byte cache line at `Rs & !31`. The mem harness forces
@@ -6740,15 +6661,18 @@ fn lift_f2_imm() {
     );
 }
 
-// Pure-integer f64 partial-product low-term multiply (no rounding, no flags).
-// The sem (sem/float_ext.rs `dfmpyll`) is a bit manipulation, lifted with
-// integer ops only. (dfmpylh is NOT lifted — its oracle sem targets the wrong
-// register; see the lift comment.)
+// The partial products operate on raw bits and preserve the FP status flags.
 #[test]
 fn lift_f2_dfmpy_int() {
     lift_family(
         "f2_dfmpy_int",
-        &[("dfmpyll", "{ r3:2 = dfmpyll(r1:0, r5:4) }")],
+        &[
+            ("dfmpyll", "{ r3:2 = dfmpyll(r1:0, r5:4) }"),
+            ("dfmpylh", "{ r7:6 += dfmpylh(r3:2, r5:4) }"),
+            ("dfmpylh_ss", "{ r3:2 += dfmpylh(r3:2, r5:4) }"),
+            ("dfmpylh_tt", "{ r5:4 += dfmpylh(r3:2, r5:4) }"),
+            ("dfmpylh_same", "{ r3:2 += dfmpylh(r3:2, r3:2) }"),
+        ],
         40,
         0xf2_000b,
     );

@@ -477,6 +477,46 @@ impl OpcodeEmitter<'_> {
             }
 
             // double-precision high-half multiply + accumulate
+            // V68 PRM p. 529. Read all inputs before publishing either half
+            // of Rxx. The unsigned product is at most 32 + 21 = 53 bits.
+            Opcode::F2_dfmpylh => {
+                let accumulator = self.read_pair(rx_n);
+                let low = self.ctx.alloc_vreg();
+                self.emit(OpKind::ZeroExtend {
+                    dst: low,
+                    src: self.lifter.hex_reg(self.field(b's') & !1),
+                    from_width: OpWidth::W32,
+                    to_width: OpWidth::W64,
+                });
+                let fraction = self.ctx.alloc_vreg();
+                self.emit(OpKind::And {
+                    dst: fraction,
+                    src1: self.lifter.hex_reg(self.field(b't') | 1),
+                    src2: SrcOperand::Imm(0x000f_ffff),
+                    width: OpWidth::W64,
+                    flags: FlagUpdate::None,
+                });
+                let mantissa = self.ctx.alloc_vreg();
+                self.emit(OpKind::Or {
+                    dst: mantissa,
+                    src1: fraction,
+                    src2: SrcOperand::Imm(0x0010_0000),
+                    width: OpWidth::W64,
+                    flags: FlagUpdate::None,
+                });
+                let product = self.ctx.alloc_vreg();
+                self.emit(OpKind::MulU {
+                    dst_lo: product,
+                    dst_hi: None,
+                    src1: low,
+                    src2: SrcOperand::Reg(mantissa),
+                    width: OpWidth::W64,
+                    flags: FlagUpdate::None,
+                });
+                let addend = self.add_w64(product, product);
+                let result = self.add_w64(accumulator, addend);
+                self.write_pair(rx_n, result);
+            }
             // Rxx += dfmpyhh(Rss, Rtt): EXACT high-32-bit-mantissa multiply,
             // fixed-weight accumulate of Rxx (read-modify, field `x`), single
             // round-to-nearest-even. Needs the EXACT f64 rounding core in the
@@ -511,7 +551,6 @@ impl OpcodeEmitter<'_> {
                 });
                 self.write_pair(rd_n, r);
             }
-            // F2_dfmpylh currently falls through to the unsupported opcode path.
             // immediate make: pure integer construction (no FP op)
             // sfimm_p: v = ((127-6)<<23) + (imm<<17)
             // sfimm_n: same | (1<<31)

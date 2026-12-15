@@ -736,6 +736,47 @@ fn diff_dfmpylh() {
 }
 
 #[test]
+fn diff_dfmpylh_all_accumulator_pairs() {
+    let Some(oracle) = oracle_path() else {
+        return oracle_wire::unavailable("[hexagon_float_diff] dfmpylh: toolchain unavailable");
+    };
+    let packets: Vec<_> = (0..32)
+        .step_by(2)
+        .map(|x| format!("{{ r{}:{x} += dfmpylh(r3:2,r5:4) }}", x + 1))
+        .collect();
+    let words = assemble_packets(&packets).expect("dfmpylh assembly");
+    let mut cases = Vec::new();
+    let seeds = [0, 1, 0x8000_0000, u32::MAX, 0x7ff8_0001, 0xfff0_0000];
+    for code in &words {
+        for seed in seeds {
+            let mut state = HexState::zeroed();
+            for (i, r) in state.w[..NREG].iter_mut().enumerate() {
+                *r = seed.wrapping_add((i as u32).wrapping_mul(0x9e37_79b9));
+            }
+            state.w[2] = seed;
+            state.w[5] = seed.rotate_left(11);
+            state.w[I_USR] = 0x00c0_003f;
+            cases.push((code.clone(), state));
+        }
+    }
+    let outputs = run_oracle(&oracle, &cases);
+    let mut mismatches = Vec::new();
+    let all: [usize; NREG] = std::array::from_fn(|i| i);
+    for (i, ((word, state), expected)) in cases.iter().zip(&outputs).enumerate() {
+        compare(
+            "dfmpylh_accumulator",
+            &packets[i / seeds.len()],
+            &all,
+            word,
+            state,
+            expected,
+            &mut mismatches,
+        );
+    }
+    report_and_panic("dfmpylh_accumulator", cases.len(), mismatches);
+}
+
+#[test]
 fn diff_dfmpyhh() {
     // dfmpyhh is the high-half step of the f64 multiply: Rxx = dfmpyhh(Rss,Rtt,Rxx).
     // Unlike ll/lh it is a true IEEE op (rounds, raises USR flags, flushes

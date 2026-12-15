@@ -1053,12 +1053,15 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             ctx.set_rp(rd, rdd);
         }
         Opcode::F2_dfmpylh => {
-            let rxx = c_rxx(d, ctx);
-            let lo_ss = getuword(sp(ctx), 0); // low word of Rss
-            let hi_tt = getuword(tp(ctx), 1); // high word of Rtt
-            let mant = 0x0010_0000u64 | (hi_tt & 0x000f_ffff); // fZXTN(20,..)
-            let add = lo_ss.wrapping_mul(mant) << 1;
-            ctx.set_rp(rd, rxx.wrapping_add(add));
+            // V68 PRM p. 529. This integer partial product reads and
+            // writes the same accumulator pair, including operand aliases.
+            let x = fld(d, b'x');
+            let accumulator = ctx.rp(x);
+            let low = getuword(sp(ctx), 0);
+            let high = getuword(tp(ctx), 1);
+            let mantissa = 0x0010_0000 | (high & 0x000f_ffff);
+            let addend = (low * mantissa) << 1;
+            ctx.set_rp(x, accumulator.wrapping_add(addend));
         }
         Opcode::F2_dfmpyhh => {
             // Rxx = dfmpyhh(Rss, Rtt, Rxx): the high-half multiply + accumulate

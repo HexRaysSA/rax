@@ -56,3 +56,70 @@ fn library_fused_multiply_add_rounds_subnormal_ties_to_even_without_flags() {
         }
     }
 }
+
+#[test]
+fn dfmpylh_accumulates_in_rxx_and_preserves_every_other_register() {
+    // V68 PRM p. 529. The low unsigned word of Rss multiplies the high
+    // word's 20 fraction bits with an implicit one. The doubled product
+    // fits 54 bits. Only the addition into Rxx can overflow 64 bits.
+    for (ss, tt, acc, result) in [
+        (0u32, 0x7fff_ffffu32, 123u64, 123u64),
+        (1, 0, 0, 0x0020_0000),
+        (u32::MAX, 0x000f_ffff, 0, 0x003f_fffd_ffc0_0002),
+        (u32::MAX, u32::MAX, u64::MAX, 0x003f_fffd_ffc0_0001),
+        (
+            0x8000_0000,
+            0xdead_beef,
+            u64::MAX - 1,
+            0x001d_beee_ffff_fffe,
+        ),
+        (
+            0x8000_0001,
+            0x7ff0_0000,
+            i64::MAX as u64,
+            0x8010_0000_001f_ffff,
+        ),
+    ] {
+        for x in (0..32).step_by(2) {
+            // Rxx += dfmpylh(R3:2,R5:4), including both operand overlaps.
+            let word = 0xea02_c460 | x as u32;
+            let (mut cpu, _, mut before) = machine(word, 0, 0x1000, Endianness::Little);
+            before.r = std::array::from_fn(|i| 0xa5a5_0000 | i as u32);
+            before.r[2] = ss;
+            before.r[5] = tt;
+            before.r[x] = acc as u32;
+            before.r[x + 1] = (acc >> 32) as u32;
+            before.c[8] = 0x00c0_003f;
+            let mut expected = before.r;
+            // Aliasing changes the effective source. Compute this case in
+            // wider precision before truncating to the architectural pair.
+            let value = if matches!(x, 2 | 4) {
+                let fraction = 0x10_0000 + (before.r[5] % 0x10_0000);
+                (u128::from(acc) + 2 * u128::from(before.r[2]) * u128::from(fraction)) as u64
+            } else {
+                result
+            };
+            expected[x] = value as u32;
+            expected[x + 1] = (value >> 32) as u32;
+            cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+            assert!(cpu.step_insn().unwrap().is_none());
+            let after = regs(&cpu);
+            assert_eq!(after.r, expected, "CPU word={word:08x}, acc={acc:016x}");
+            assert_eq!(after.usr(), before.usr());
+            assert_eq!(after.pc(), 0x1004);
+            for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                let (state, _, exit) = lifted(&[word], &before, level);
+                assert!(
+                    matches!(exit, BlockResult::Exit(ExitReason::Halt)),
+                    "{exit:?}"
+                );
+                let ArchRegState::Hexagon(h) = &state.arch_regs else {
+                    unreachable!()
+                };
+                assert_eq!(h.r, expected, "{level:?} word={word:08x}, acc={acc:016x}");
+                assert_eq!(h.usr, before.usr());
+                assert_eq!(state.insn_count, 1);
+            }
+        }
+    }
+}
