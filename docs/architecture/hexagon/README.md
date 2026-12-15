@@ -338,10 +338,17 @@ and QEMU 11 readback across V66 through V69.
 
 C9:8 reads the packet PC and USR. A raw write ignores the read-only PC
 half. The low word of C5:4 packs P0 through P3 from least to most
-significant byte. RAX preserves the reserved C5 high word across pair
-transfers for deterministic replay. No architectural meaning is assigned
-to those bits. The oracle accepts the names `ugp`, `c10`, `gp`, `c11`
-and `c5` for inspecting this state.
+significant byte. The reserved high word is opaque storage shared with
+scalar C5 transfers, matching [LLVM's register aliases](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/lib/Target/Hexagon/HexagonRegisterInfo.td#L150-L176)
+and QEMU 11. No architectural meaning is assigned to those bits. The oracle
+accepts the names `ugp`, `c10`, `gp`, `c11` and `c5` for inspecting this state.
+
+RAX rejects transfers to or from C20 through C29, nonzero bits 13:5
+and odd pair bases before issuing the packet. The register inventory
+follows [V69 Table 2-2](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=35).
+The diagram on page 202 omits several registers described in chapter 2.
+[QEMU's internal counters](https://github.com/qemu/qemu/blob/v11.0.3/target/hexagon/hex_regs.h#L77-L81)
+occupy reserved C20 through C22 and have no guest-visible RAX equivalent.
 
 Guest reads of USR return zero for reserved bits. Writes preserve PFA
 (bit 31), which reports hardware prefetch activity. The writable mask is

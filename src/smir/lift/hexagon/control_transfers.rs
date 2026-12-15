@@ -24,24 +24,6 @@ impl HexagonLifter {
         for half in 0..2 {
             let c = control + half;
             let r = gpr + half;
-            if c == 5 {
-                // C5 is reserved. Preserve the existing direct CPU's
-                // opaque pair high word, as QEMU does. This gives it no
-                // independent scalar or status-register semantics.
-                let backing = VReg::Arch(ArchReg::Hexagon(HexagonReg::C5));
-                let g = self.hex_reg(r);
-                let (dst, src) = if read { (g, backing) } else { (backing, g) };
-                ops.push(SmirOp::new(
-                    OpId(ops.len() as u16),
-                    addr,
-                    OpKind::Mov {
-                        dst,
-                        src: SrcOperand::Reg(src),
-                        width: OpWidth::W32,
-                    },
-                ));
-                continue;
-            }
             let transfer = if read {
                 DecodedInsn::TfrCrR { dst: r, src: c }
             } else {

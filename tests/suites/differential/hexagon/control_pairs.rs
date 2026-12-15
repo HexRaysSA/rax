@@ -32,6 +32,10 @@ fn diff_scalar_and_paired_control_readback() {
         "{ r9=pc }\n{ r7:6=c9:8 }\n{ r7=sub(r7,r9) }\n{ r9=#0 }",
         "{ c5:4=r1:0 }\n{ r7:6=c5:4 }",
         "{ c5:4=r1:0 }\n{ r6=p3:0 }",
+        "{ c5=r0 }\n{ r6=c5 }",
+        "{ c5:4=r1:0 }\n{ r6=c5 }",
+        "{ c5=r0 }\n{ r7:6=c5:4 }",
+        "{ c5:4=r1:0 }\n{ c5=r2 }\n{ r7:6=c5:4 }",
         // QEMU 11 alone can forward the compare into an ordinary C4
         // read unless there is also an explicit old P0 source. The raw
         // two-slot form is tested against §3.3.1 in packet_controls.rs.
@@ -70,7 +74,7 @@ fn diff_scalar_and_paired_control_readback() {
             cases.push((words.clone(), input));
         }
     }
-    assert_eq!(cases.len(), 1088);
+    assert_eq!(cases.len(), 1344);
     let reference = run_oracle(&oracle, &cases);
     assert_eq!(reference.len(), cases.len());
     let mut mem = FlatMemory::new(0x100);

@@ -117,6 +117,10 @@ fn unavailable_word_delivers_the_hvm_invalid_instruction_at_packet_start() {
         (HexagonIsa::V4, 0xeb01_c200u32), // sfadd
         (HexagonIsa::V65, 0xe802_c460),   // dfadd
         (HexagonIsa::V69, 0x50df_c000),   // callrh
+        (HexagonIsa::V69, 0x6a14_c006),   // reserved C20
+        (HexagonIsa::V68, 0x6320_c01c),   // reserved C29:28
+        (HexagonIsa::V68, 0x681f_c006),   // odd control pair
+        (HexagonIsa::V5, 0x6220_c020),    // reserved bit in Cd=Rs
     ] {
         let (_, mem, mut before) = machine(0x5480_c008, 0, 0x1000, Endianness::Little);
         before.r[0] = 0x1800;

@@ -986,19 +986,11 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
         Opcode::A4_tfrcpp => {
             let dst = req!(field_u8(decoded, b'd'));
             let src = req!(field_u8(decoded, b's'));
-            // Register-pair fields encode an even base; an odd base (e.g. 31)
-            // is unallocated and would index reg[base+1] == [32] out of bounds.
-            if dst & 1 != 0 || src & 1 != 0 {
-                return (DecodedInsn::Unknown(word), false);
-            }
             (DecodedInsn::TfrCrRPair { dst, src }, false)
         }
         Opcode::A4_tfrpcp => {
             let dst = req!(field_u8(decoded, b'd'));
             let src = req!(field_u8(decoded, b's'));
-            if dst & 1 != 0 || src & 1 != 0 {
-                return (DecodedInsn::Unknown(word), false);
-            }
             (DecodedInsn::TfrRrCrPair { dst, src }, false)
         }
         Opcode::Y2_dczeroa => {

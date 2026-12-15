@@ -304,8 +304,47 @@ fn seeded_control_transfer_packet_reads_old_gp_and_reports_committed_gp() {
 }
 
 #[test]
-fn unrepresented_control_register_has_no_complete_or_partial_ir() {
-    assert_rejected(&packet(&[0x6a14c001]), "control-register read C20");
+fn unallocated_control_registers_and_reserved_bits_have_no_partial_ir() {
+    for index in 20..=29 {
+        for (word, direction) in [
+            (0x6a00_c001 | (index << 16), "read"),
+            (0x6220_c000 | index, "write"),
+        ] {
+            let value = packet(&[0x7800_4024, word]);
+            assert_rejected(
+                &value,
+                &format!("reserved control-register {direction} C{index}"),
+            );
+            assert_eq!(
+                value["packet_flags"]["warnings"][0],
+                "reserved_control_register"
+            );
+        }
+    }
+    for word in [0x6a00_c020, 0x6220_e000, 0x681f_c006, 0x6320_c01f] {
+        let value = packet(&[word]);
+        assert_rejected(
+            &value,
+            "reserved control-transfer bits or odd register pair",
+        );
+        assert_eq!(
+            value["packet_flags"]["warnings"][0],
+            "reserved_control_register_encoding"
+        );
+    }
+}
+
+#[test]
+fn scalar_c5_transfers_expose_the_opaque_control_word() {
+    for (word, reg) in [(0x6a05_c006, "r6"), (0x6226_c005, "c5")] {
+        let value = packet(&[word]);
+        let ops = value["smir"]["ops"].as_array().unwrap();
+        assert!(
+            ops.iter()
+                .any(|op| op["opcode"] == "mov" && op["kind"]["dst"]["name"] == reg),
+            "{ops:?}"
+        );
+    }
 }
 
 #[test]

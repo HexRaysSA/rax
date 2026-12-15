@@ -848,7 +848,7 @@ pub struct HexagonRegState {
     pub pc: u32,
     /// User general pointer (C10), including low bits.
     pub ugp: u32,
-    /// Opaque C5:4 high word preserved across pair transfers.
+    /// Opaque C5 storage, also the high word of C5:4.
     pub c5: u32,
     pub frame_limit: u32,
     pub frame_key: u32,

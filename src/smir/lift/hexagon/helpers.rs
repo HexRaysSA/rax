@@ -144,13 +144,14 @@ impl HexagonLifter {
     }
 
     /// Scalar value registers. PC uses packet-relative reads, C4 packs four
-    /// P bytes, and the reserved C5 is transferred only as part of C5:4.
+    /// P bytes, and C5 is opaque storage shared with the C5:4 high word.
     pub(crate) fn hex_creg_value(&self, idx: u8) -> Option<VReg> {
         let reg = match idx {
             0 => HexagonReg::Sa0,
             1 => HexagonReg::Lc0,
             2 => HexagonReg::Sa1,
             3 => HexagonReg::Lc1,
+            5 => HexagonReg::C5,
             6 => HexagonReg::M(0),
             7 => HexagonReg::M(1),
             8 => HexagonReg::Usr,

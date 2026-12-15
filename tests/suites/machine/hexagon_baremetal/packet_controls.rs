@@ -279,7 +279,7 @@ fn frame_and_count_controls_lift_and_unrepresented_control_registers_still_rejec
             let mut lifter = HexagonLifter::default_isa();
             let mut context = LiftContext::new(SourceArch::Hexagon);
             let result = lifter.lift_insn(0x1000, &word.to_le_bytes(), &mut context);
-            if matches!(index, 14..=19 | 30 | 31) {
+            if matches!(index, 5 | 14..=19 | 30 | 31) {
                 if matches!(index, 14 | 15 | 30 | 31) && word >> 24 == 0x62 {
                     let ops = result.unwrap().ops;
                     assert!(

@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod control;
 pub(crate) mod frames;
 mod system;
 
@@ -94,6 +95,8 @@ pub(crate) enum OpcodeRestriction {
     RegisterTrap,
     ReservedTrap,
     ReservedGuest,
+    ReservedControl { index: u8, read: bool },
+    ControlEncoding,
     ReservedTrace,
     FrameRegister,
     PacketCounter,
@@ -114,6 +117,8 @@ impl OpcodeRestriction {
             Self::PairOrder => "unsupported_hvx_pair_order",
             Self::ReservedTrap => "reserved_trap_encoding",
             Self::ReservedGuest => "reserved_guest_register_encoding",
+            Self::ReservedControl { .. } => "reserved_control_register",
+            Self::ControlEncoding => "reserved_control_register_encoding",
             Self::ReservedTrace => "reserved_trace_encoding",
             Self::FramePair => "reserved_frame_pair",
         }
@@ -128,6 +133,13 @@ impl std::fmt::Display for OpcodeRestriction {
             }
             Self::ReservedTrap => f.write_str("reserved bits in trap0"),
             Self::ReservedGuest => f.write_str("reserved G4 fields or odd register pair"),
+            Self::ReservedControl { index, read } => {
+                let access = if *read { "read" } else { "write" };
+                write!(f, "reserved control-register {access} C{index}")
+            }
+            Self::ControlEncoding => {
+                f.write_str("reserved control-transfer bits or odd register pair")
+            }
             Self::ReservedTrace => f.write_str("reserved trace subfunction or odd register pair"),
             Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
             Self::FrameRegister => {
@@ -152,7 +164,8 @@ pub(crate) fn check_opcode(op: &DecodedOp, isa: HexagonIsa) -> Result<(), Opcode
             minimum,
         });
     }
-    frames::check_operand(op, isa)?;
+    control::check_operand(op, isa)?;
+    frames::check_operand(op)?;
     if !op.supports_hvx_pairs(isa) {
         return Err(OpcodeRestriction::PairOrder);
     }

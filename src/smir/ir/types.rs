@@ -378,7 +378,7 @@ pub enum HexagonReg {
     Pc,
     /// User general pointer, C10.
     Ugp,
-    /// Opaque reserved high word of C5:4 pair transfers.
+    /// Opaque C5 backing word shared by scalar transfers and C5:4.
     C5,
     /// Lower bound of the stack, C16.
     FrameLimit,
