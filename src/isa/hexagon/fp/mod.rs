@@ -6,6 +6,7 @@ mod arithmetic;
 mod compare;
 mod convert;
 mod reciprocal;
+pub(crate) use reciprocal::{INVSQRT_LOOKUP, RECIP_LOOKUP};
 mod round;
 
 use round::Rounding;

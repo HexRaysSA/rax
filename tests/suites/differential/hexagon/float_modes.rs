@@ -83,11 +83,10 @@ fn compare_modes(pair: bool, forms: &[&str]) {
             inputs.push(input(pair, i, mode, &values));
         }
     }
-    // Per width, 13 conversions, four comparisons, one classification and two extrema.
-    compare_inputs(forms, &inputs, 20);
+    compare_inputs(forms, &inputs);
 }
 
-fn compare_inputs(forms: &[&str], inputs: &[HexState], _native_forms: usize) {
+fn compare_inputs(forms: &[&str], inputs: &[HexState]) {
     let Some(oracle) = oracle_path() else {
         return oracle_wire::unavailable("Hexagon FP oracle unavailable");
     };
@@ -206,12 +205,7 @@ fn compare_inputs(forms: &[&str], inputs: &[HexState], _native_forms: usize) {
         if std::env::var_os("RAX_NO_JIT").is_some() {
             assert_eq!(native_counts, [0; 3]);
         } else {
-            assert!(
-                native_counts
-                    .iter()
-                    .all(|&count| count >= (_native_forms * per_form) as u64),
-                "{native_counts:?}"
-            );
+            assert_eq!(native_counts, [cases.len() as u64; 3]);
         }
     }
     eprintln!(
@@ -330,6 +324,109 @@ fn classification_all_masks_signed_categories_and_signaling_nans() {
             .map(|mask| format!("p2 = {source},#{mask})"))
             .collect();
         let refs: Vec<_> = forms.iter().map(String::as_str).collect();
-        compare_inputs(&refs, &inputs, 32);
+        compare_inputs(&refs, &inputs);
     }
+}
+
+#[test]
+fn seed_tables_cover_every_byte_and_adjustment_boundary() {
+    let mut inputs = Vec::new();
+    for index in 0..128 {
+        for low_bits in [0, 0xffff] {
+            let mut s = HexState::zeroed();
+            // The square-root index includes the low exponent bit. Use
+            // exponents 126 and 127 so the fixup leaves them unchanged.
+            s.w[1] = 0x3f00_0000 | (index << 17) | low_bits;
+            s.w[2] = 0x3f80_0000 | (index << 16) | low_bits;
+            s.w[I_PRED] = 0x8001_fe55;
+            inputs.push(s);
+        }
+    }
+    // Neighbours of every reciprocal adjustment threshold. Use both
+    // signs and nonzero low fractions, including denormal inputs.
+    for (n, d) in [
+        (23, 127),
+        (24, 127),
+        (230, 127),
+        (231, 127),
+        (25, 20),
+        (26, 20),
+        (60, 1),
+        (60, 2),
+        (220, 252),
+        (220, 253),
+        (0, 0),
+        (1, 254),
+    ] {
+        for sign in [0, 0x8000_0000] {
+            let mut s = HexState::zeroed();
+            s.w[1] = (n << 23) | 1;
+            s.w[2] = (d << 23) | sign | 0x70_0001;
+            s.w[I_PRED] = 0xff00_aa55;
+            inputs.push(s);
+        }
+    }
+    compare_inputs(
+        &[
+            "r4,p1=sfrecipa(r1,r2)",
+            "r4,p1=sfinvsqrta(r1)",
+            "r4=sffixupn(r1,r2)",
+            "r4=sffixupd(r1,r2)",
+            "r4=sffixupr(r1)",
+        ],
+        &inputs,
+    );
+}
+
+#[test]
+fn all_signed_scale_bytes_after_exact_fused_cancellation() {
+    let mut inputs = Vec::new();
+    for scale in 0..=255 {
+        for mode in 0..4 {
+            let mut s = HexState::zeroed();
+            // (1+2^-23)(1-2^-23)-1 is exactly -2^-46. Premature
+            // rounding of the 48-bit product can erase the entire sum.
+            s.w[1] = 0x3f80_0001;
+            s.w[2] = 0x3f7f_fffe;
+            s.w[4] = 0xbf80_0000;
+            s.w[I_PRED] = (scale << 24) | 0x00aa_ff01;
+            s.w[I_USR] = mode << 22;
+            inputs.push(s);
+        }
+    }
+    compare_inputs(&["r4+=sfmpy(r1,r2,p3):scale"], &inputs);
+}
+
+#[test]
+fn high_product_partial_carry_and_alignment_residues() {
+    let mut inputs = Vec::new();
+    for (a, b) in [
+        (0x3ff0_0000_0000_0000u64, 0x3ff0_0000_0000_0000u64),
+        (0x3fff_ffff_ffff_ffff, 0xbfff_ffff_ffff_fffe),
+        (0x0010_0000_0000_0000, 0xbfe0_0000_0000_0000),
+        (0x7fef_ffff_ffff_ffff, 0x4000_0000_0000_0000),
+        (0x3ff0_0000_0000_0000, 0x3c90_0000_0000_0001),
+        (0x3ff0_0000_0000_0000, 0x3bb0_0000_0000_0001),
+        (0x3ff0_0000_0000_0000, 0x8000_0000_0000_0001),
+    ] {
+        for acc in [0, 1, 0x1fff, 0x2000, 0x0010_0000, 0x0010_0001, u64::MAX] {
+            for mode in 0..4 {
+                let mut s = HexState::zeroed();
+                for (pair, value) in s.w[..6].chunks_exact_mut(2).zip([a, b, acc]) {
+                    pair[0] = value as u32;
+                    pair[1] = (value >> 32) as u32;
+                }
+                s.w[I_USR] = mode << 22;
+                inputs.push(s);
+            }
+        }
+    }
+    compare_inputs(
+        &[
+            "r5:4+=dfmpyhh(r1:0,r3:2)",
+            "r5:4=dfadd(r1:0,r3:2)",
+            "r5:4=dfsub(r1:0,r3:2)",
+        ],
+        &inputs,
+    );
 }

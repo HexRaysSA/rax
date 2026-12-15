@@ -783,8 +783,16 @@ overflow. On success the packet retires before an enabled FP trap.
 Even a classification can trigger a trap for an earlier sticky flag.
 A conflicting write discards every result and pending flag.
 
-Branches, loop ends, memory accesses, suspended MMIO, remaining FP
-arithmetic and approximations, HVX and unrecognized shapes continue through direct execution
+The register-only floating-point path also covers addition, subtraction,
+single-precision multiplication, fused operations including library and
+scaled forms, double-precision partial products, reciprocal and inverse
+square root estimates and fixups. Signed scale bytes act on the exact
+sum before rounding. Seed lookup uses packed constants and integer
+selection. The `float_modes` differential tests require a native
+invocation for every case when the JIT is enabled on a supported host.
+
+Branches, loop ends, memory accesses, suspended MMIO, HVX and
+unrecognized operation shapes continue through direct execution
 at the original packet boundary. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in
 `hexagon_bare_metal` verify native invocation counts and exact fallback.

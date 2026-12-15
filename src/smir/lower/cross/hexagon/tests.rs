@@ -494,3 +494,29 @@ fn fp_expression_cells_are_bounded_and_reused_only_after_result_capture() {
         assert_eq!(regs.usr(), 4 | flags);
     }
 }
+
+#[test]
+fn reciprocal_seed_and_fixup_admission_requires_the_right_destinations() {
+    use crate::smir::ir::ops::HexFpRecipKind::*;
+    let pred = arch(HexagonReg::P(0));
+    let op = |kind, pred| K::HexFpRecip {
+        dst: r(0),
+        pred,
+        src1: r(0),
+        src2: r(1),
+        kind,
+    };
+    for kind in [SfRecipa, SfInvSqrtA, SfFixupN, SfFixupD, SfFixupR] {
+        let seed = matches!(kind, SfRecipa | SfInvSqrtA);
+        for p in [
+            None,
+            Some(pred),
+            Some(r(0)),
+            Some(r(1)),
+            Some(arch(HexagonReg::P(4))),
+        ] {
+            let actual = lower_both(&packet([op(kind, p)]), Profile::CycleAndTimer).is_some();
+            assert_eq!(actual, p == seed.then_some(pred), "{kind:?} {p:?}");
+        }
+    }
+}

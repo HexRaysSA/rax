@@ -213,8 +213,8 @@ fn run_promotes_hot_register_packets_and_retires_each_packet_once() {
 }
 
 #[test]
-fn unsupported_computation_and_control_return_to_the_same_frontier() {
-    for words in [&[0xeb05_c604][..], &[0x59ff_fffe]] {
+fn unsupported_vector_and_control_return_to_the_same_frontier() {
+    for words in [&[0x1c42_c100][..], &[0x59ff_fffe]] {
         for level in [O0, O1, O2] {
             parity(words, level, false);
         }
@@ -454,5 +454,61 @@ fn native_fp_collision_rolls_back_before_an_enabled_postcommit_trap() {
         assert_eq!(result.usr(), (1 << 25) | 2);
         assert_eq!(result.pc(), 0x100c);
         native(&cpu, 2);
+    }
+}
+
+#[test]
+fn native_fp_rounding_and_enables_cross_packet_boundaries_independently() {
+    for level in [O0, O1, O2] {
+        let (_, ram, mut before) = machine(0x6224_c008, 0x3f80_0000, 0x1000, Endianness::Little);
+        // usr=r4 / r0=sfadd(r1,r2) / isync / r0=sfadd(r1,r2).
+        for (i, w) in [0xeb01_c200u32, 0x57c0_c002, 0xeb01_c200]
+            .into_iter()
+            .enumerate()
+        {
+            ram.write_obj(w.to_le(), GuestAddress(0x1004 + 4 * i as u64))
+                .unwrap();
+        }
+        before.r[2] = 0x3380_0000;
+        before.r[4] = (1 << 29) | (3 << 22);
+        for isa in [V5, V55, V60, V62, V65, V66, V67, V68, V69] {
+            let mut cpu = HexagonVcpu::new(0, ram.clone(), isa, Endianness::Little);
+            cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert!(cpu.step_jit(level).unwrap().is_none());
+            assert_eq!(regs(&cpu).r[0], 0x3f80_0001);
+            assert_eq!(regs(&cpu).usr(), before.r[4] | 0x20);
+            native(&cpu, 1);
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert!(matches!(
+                cpu.step_jit(level).unwrap(),
+                Some(VcpuExit::Exception(0xbf))
+            ));
+            assert_eq!(regs(&cpu).pc(), 0x1010);
+            native(&cpu, 2);
+        }
+        let mut v4 = HexagonVcpu::new(0, ram, V4, Endianness::Little);
+        before.set_pc(0x1004);
+        v4.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        assert!(v4.step_jit(level).is_err());
+        same(&before, &regs(&v4));
+        native(&v4, 0);
+    }
+}
+
+#[test]
+fn native_fp_multiple_results_aliases_and_two_slots() {
+    for level in [O0, O1, O2] {
+        for words in [
+            &[0xeb05_c604][..],          // r4=sfadd(r5,r6)
+            &[0xebe1_c281],              // r1,p0=sfrecipa(r1,r2)
+            &[0x8be1_c001],              // r1,p0=sfinvsqrta(r1)
+            &[0xef61_c2e4],              // r4+=sfmpy(r1,r2,p3):scale
+            &[0xef01_c2c4],              // r4+=sfmpy(r1,r2):lib
+            &[0xea80_c264],              // r5:4+=dfmpyhh(r1:0,r3:2)
+            &[0xeb05_4604, 0xeb01_c200], // two independent SFADD operations
+        ] {
+            parity(words, level, true);
+        }
     }
 }

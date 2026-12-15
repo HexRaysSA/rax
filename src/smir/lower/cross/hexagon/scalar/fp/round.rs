@@ -7,7 +7,7 @@ pub(super) fn mode(e: &Expr) -> Value {
     e.bin(And, e.bin(Shr, usr, 22), 3)
 }
 
-fn outward(e: &Expr, mode: Value, negative: Value) -> Value {
+pub(super) fn outward(e: &Expr, mode: Value, negative: Value) -> Value {
     // Round down increases a negative magnitude, round up a positive one.
     e.cmp(Eq, mode, e.select(negative, 2, 3))
 }

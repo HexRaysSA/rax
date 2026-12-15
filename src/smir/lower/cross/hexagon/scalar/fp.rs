@@ -4,14 +4,17 @@
 use super::expression::{Expr, Value};
 use super::*;
 use crate::isa::hexagon::fp::{
-    DOUBLE, Format, SINGLE, USR_FPINPF, USR_FPINVF, USR_FPOVFF, USR_FPUNFF,
+    DOUBLE, Format, SINGLE, USR_FPDBZF, USR_FPINPF, USR_FPINVF, USR_FPOVFF, USR_FPUNFF,
 };
-use crate::smir::ir::ops::HexFpOp;
+use crate::smir::ir::ops::{HexDfOp, HexFpOp, HexFpRecipKind};
 use Condition::{Eq, Ne, Sge, Sgt, Sle, Slt, Uge, Ugt, Ule, Ult};
 use HexFpOp::*;
 
+mod arithmetic;
 mod compare;
 mod convert;
+mod product;
+mod reciprocal;
 mod round;
 
 #[derive(Clone, Copy)]
@@ -60,24 +63,91 @@ fn flag(e: &Expr, raised: Value, mask: u32) -> Value {
 }
 
 impl<H: Host> Compiler<'_, H> {
-    pub(super) fn floating(
-        &mut self,
-        dst: VReg,
-        src1: VReg,
-        src2: VReg,
-        op: HexFpOp,
-    ) -> Option<()> {
+    pub(super) fn floating(&mut self, op: &OpKind) -> Option<()> {
+        use product::Accumulate;
         let e = Expr::default();
-        let a = src1.into();
-        let b = src2.into();
-        let result = match op {
-            SfCmpEq | SfCmpGe | SfCmpGt | SfCmpUo | SfClass | SfMin | SfMax => {
-                compare::lower(&e, SINGLE, op, a, b)?
+        let (dst, result) = match *op {
+            OpKind::HexFp {
+                dst,
+                src1,
+                src2,
+                op,
+            } => {
+                let a = src1.into();
+                let b = src2.into();
+                let value = match op {
+                    SfCmpEq | SfCmpGe | SfCmpGt | SfCmpUo | SfClass | SfMin | SfMax => {
+                        compare::lower(&e, SINGLE, op, a, b)?
+                    }
+                    DfCmpEq | DfCmpGe | DfCmpGt | DfCmpUo | DfClass | DfMin | DfMax => {
+                        compare::lower(&e, DOUBLE, op, a, b)?
+                    }
+                    SfAdd | SfSub => arithmetic::add(&e, SINGLE, a, b, op == SfSub),
+                    DfAdd | DfSub => arithmetic::add(&e, DOUBLE, a, b, op == DfSub),
+                    SfMpy => product::single(&e, a, b, Accumulate::None),
+                    _ => convert::lower(&e, op, a)?,
+                };
+                (dst, value)
             }
-            DfCmpEq | DfCmpGe | DfCmpGt | DfCmpUo | DfClass | DfMin | DfMax => {
-                compare::lower(&e, DOUBLE, op, a, b)?
+            OpKind::HexFp3 {
+                dst,
+                src1,
+                src2,
+                src3,
+                negate_product,
+                lib,
+            } => {
+                let kind = Accumulate::Fused {
+                    acc: src3.into(),
+                    subtract: negate_product,
+                    library: lib,
+                };
+                (dst, product::single(&e, src1.into(), src2.into(), kind))
             }
-            _ => convert::lower(&e, op, a)?,
+            OpKind::HexFpScFma {
+                dst,
+                src1,
+                src2,
+                src3,
+                scale,
+            } => {
+                let kind = Accumulate::Scaled {
+                    acc: src3.into(),
+                    scale: scale.into(),
+                };
+                (dst, product::single(&e, src1.into(), src2.into(), kind))
+            }
+            OpKind::HexFpDf {
+                dst,
+                src1,
+                src2,
+                src3,
+                op,
+            } => (
+                dst,
+                product::double(&e, op, src1.into(), src2.into(), src3.into()),
+            ),
+            OpKind::HexFpRecip {
+                dst,
+                pred,
+                src1,
+                src2,
+                kind,
+            } => {
+                let (out, adjustment) = reciprocal::lower(&e, kind, src1.into(), src2.into());
+                match (pred, adjustment) {
+                    (
+                        Some(
+                            p @ (VReg::Virtual(_)
+                            | VReg::Arch(ArchReg::Hexagon(HexagonReg::P(0..=3)))),
+                        ),
+                        Some(value),
+                    ) => return e.emit(self, &[(dst, out.bits), (p, value)], out.flags),
+                    (None, None) => (dst, out),
+                    _ => return None,
+                }
+            }
+            _ => return None,
         };
         e.emit(self, &[(dst, result.bits)], result.flags)
     }

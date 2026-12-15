@@ -273,12 +273,11 @@ impl<H: Host> Compiler<'_, H> {
                 self.bit_operation(op, width)?;
                 self.write(dst, width)
             }
-            K::HexFp {
-                dst,
-                src1,
-                src2,
-                op,
-            } => self.floating(dst, src1, src2, op),
+            K::HexFp { .. }
+            | K::HexFp3 { .. }
+            | K::HexFpScFma { .. }
+            | K::HexFpDf { .. }
+            | K::HexFpRecip { .. } => self.floating(op),
             K::HexTlbMatch { dst, src1, src2 } => self.tlb_match(dst, src1, src2),
             K::HexCabacDecBin {
                 dst,
