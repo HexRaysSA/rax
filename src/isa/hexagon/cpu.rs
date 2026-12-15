@@ -10,7 +10,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::decode::{
     AddrMode, CmpKind, CombineOperand, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemSign,
-    MemWidth, PredCond, ShiftKind, SpliceAmount, decode, decode_duplex, isa_supports_insn,
+    MemWidth, PredCond, ShiftKind, SpliceAmount, decode_duplex, isa_supports_insn,
 };
 use super::opcode::Opcode;
 use crate::config::{Endianness, HexagonIsa};
@@ -742,11 +742,11 @@ impl HexagonVcpu {
         new_r: &mut [Option<u32>; 32],
         new_p: &mut [Option<u8>; 4],
     ) -> Result<bool> {
-        let dop =
-            match super::opcode::decode_word(word).filter(|op| op.supports_hvx_pairs(self._isa)) {
-                Some(d) => d,
-                None => return Ok(false),
-            };
+        let Some(dop) = super::opcode::decode_word(word) else {
+            return Ok(false);
+        };
+        super::decode::check_opcode(&dop, self._isa)
+            .map_err(|why| Error::Emulator(format!("Hexagon {why} on {:?}", self._isa)))?;
         let (usr_or, v_writes, q_writes) = {
             let mut ctx = super::semantics::SemCtx {
                 isa: self._isa,
@@ -933,13 +933,13 @@ impl HexagonVcpu {
                     claims.record(self, &low.insn);
                     break;
                 }
-                let decoded = decode(w, extension.take(), self._isa);
-                if decoded.opcode.is_none() && super::opcode::decode_word(w).is_some() {
-                    return Err(Error::Emulator(format!(
-                        "invalid HVX pair for {:?} at {scan_pc:#010x}",
-                        self._isa
-                    )));
-                }
+                let (decoded, _) = super::decode::packet_word(w, extension.take(), self._isa)
+                    .map_err(|why| {
+                        Error::Emulator(format!(
+                            "Hexagon {why} on {:?} at {scan_pc:#010x}",
+                            self._isa
+                        ))
+                    })?;
                 let insn = decoded.insn;
                 if !rules.accept(&insn) {
                     return Err(illegal());
@@ -1196,7 +1196,10 @@ impl HexagonVcpu {
             }
 
             let cur_immext = immext;
-            let (decoded, result_gpr) = super::decode::packet_word(word, immext, self._isa);
+            let (decoded, result_gpr) = super::decode::packet_word(word, immext, self._isa)
+                .map_err(|why| {
+                    Error::Emulator(format!("Hexagon {why} on {:?} at {pc:#010x}", self._isa))
+                })?;
             immext = None;
             self.ensure_isa_supports(word, &decoded.insn, decoded.opcode)?;
 

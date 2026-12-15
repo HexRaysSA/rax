@@ -31,6 +31,9 @@ mod packet_atomic;
 #[path = "packet_commit.rs"]
 mod packet_commit;
 
+#[path = "hvx_profiles.rs"]
+mod hvx_profiles;
+
 #[path = "packet_vector_pairs.rs"]
 mod packet_vector_pairs;
 

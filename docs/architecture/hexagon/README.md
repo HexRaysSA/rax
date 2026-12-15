@@ -123,6 +123,29 @@ The HVX surface uses 1024-bit vector registers and vector predicates. The curren
 
 Memory and packet interactions are tested separately from pure register operations because faults, alignment, address generation, masking, and partial effects are different obligations.
 
+### Revision checks
+
+Each imported HVX opcode has a minimum revision. The decoder, packet
+preflight, semantic dispatch, SMIR lifter and static oracle check it before
+execution. An unavailable word decodes as unknown. Static analysis reports
+`unsupported_hexagon_revision` and omits the packet IR. The revision check
+does not by itself establish packet legality, resource availability or
+execution semantics.
+
+The imported QEMU definitions omit HVX revision predicates.
+[The revision inventory](../../../tools/hexagon/hvx_versions.txt) records
+the corresponding requirements from
+[LLVM 22.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/lib/Target/Hexagon/HexagonDepInstrInfo.td).
+The generator rejects duplicate, missing and orphaned entries. To verify
+every mapping against the pinned source without changing the tracked output,
+run the following command at the repository root with the LLVM source file
+in a local directory.
+
+```sh
+python3 tools/hexagon/gen_iset.py --verify-hvx-tablegen /path/to/HexagonDepInstrInfo.td --out target/hvx-opcodes.rs
+cmp src/isa/hexagon/generated/opcodes.rs target/hvx-opcodes.rs
+```
+
 ### Register order and packet visibility
 
 V69 accepts both orders of a vector pair. The register on the right is the low

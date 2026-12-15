@@ -2,6 +2,7 @@
 import argparse
 import ast
 import dataclasses
+import hashlib
 import os
 import pathlib
 import re
@@ -342,6 +343,38 @@ def sanitize_tag(tag: str) -> str:
     return sanitized
 
 
+def hvx_minimum_versions(
+    encs: list[EncodingDef], tablegen: pathlib.Path | None,
+) -> dict[str, int]:
+    """The imported mmvec definitions omit their minimum HVX revisions."""
+    expected = {enc.tag for enc in encs if enc.enc_class == "EXT_mmvec"}
+    data = pathlib.Path(__file__).with_name("hvx_versions.txt").read_text()
+    versions = {}
+    for line in data.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        version, *tags = line.split()
+        if not tags or version not in {"60", "62", "65", "66", "67", "68", "69"}:
+            raise SystemExit(f"bad HVX version row: {line}")
+        for tag in tags:
+            if tag in versions:
+                raise SystemExit(f"duplicate HVX version for {tag}")
+            versions[tag] = int(version)
+    if versions.keys() != expected:
+        raise SystemExit(f"HVX version inventory mismatch: {sorted(versions.keys() ^ expected)}")
+    if tablegen is not None:
+        source = tablegen.read_bytes()
+        digest = hashlib.sha256(source).hexdigest()
+        if f"# SHA-256 {digest}" not in data.splitlines():
+            raise SystemExit(f"unexpected HexagonDepInstrInfo.td SHA-256: {digest}")
+        definitions = dict(re.findall(r"(?ms)^def (V6_\w+) : HInst<(.*?)^\}", source.decode()))
+        for tag, version in versions.items():
+            requirements = re.findall(r"Requires<\[UseHVXV(\d+)", definitions.get(tag, ""))
+            if requirements != [str(version)]:
+                raise SystemExit(f"{tag}: expected V{version}, LLVM requires {requirements}")
+    return versions
+
+
 def write_rust(
     out_path: pathlib.Path,
     encs: list[EncodingDef],
@@ -350,6 +383,7 @@ def write_rust(
     pair_fields: dict[str, str],
     alu_predicates: dict[str, tuple[bool, bool]],
     vector_pairs: dict[str, str],
+    hvx_versions: dict[str, int],
 ) -> None:
     # Build opcode list
     tags = sorted({enc.tag for enc in encs})
@@ -365,7 +399,7 @@ def write_rust(
     # Min ISA version per opcode
     min_versions = []
     for tag in tags:
-        v = 4
+        v = hvx_versions.get(tag, 4)
         for attr in attrs.get(tag, []):
             if attr in ISA_ATTRS:
                 v = max(v, ISA_ATTRS[attr])
@@ -605,6 +639,10 @@ def main() -> None:
         help="Rust output path",
     )
     parser.add_argument("--force", action="store_true", help="Refetch QEMU files")
+    parser.add_argument(
+        "--verify-hvx-tablegen", type=pathlib.Path, metavar="PATH",
+        help="Verify every HVX minimum against LLVM 22.1.8 HexagonDepInstrInfo.td",
+    )
     args = parser.parse_args()
 
     qemu_dir = pathlib.Path(args.qemu_dir)
@@ -627,6 +665,7 @@ def main() -> None:
         out_path, encs, attrs, scalar_result_fields(semantics_path),
         scalar_result_fields(semantics_path, pair=True),
         scalar_alu_predicates(semantics_path), hvx_pair_fields(semantics_path),
+        hvx_minimum_versions(encs, args.verify_hvx_tablegen),
     )
 
 

@@ -549,3 +549,42 @@ fn reversed_hvx_pair_decode_and_lift_agree_on_revision() {
             .is_some_and(|ops| !ops.is_empty())
     );
 }
+
+#[test]
+fn unavailable_vector_word_rejects_the_entire_packet_in_both_byte_orders() {
+    use rax::config::{Endianness, HexagonIsa};
+    // { v0.uh = vmpy(v1.uh,v2.uh):>>16; memw(r1)=r2 }
+    for endian in [Endianness::Little, Endianness::Big] {
+        let bytes: Vec<_> = [0x1fc2_61e0u32, 0xa181_c200]
+            .into_iter()
+            .flat_map(|w| match endian {
+                Endianness::Little => w.to_le_bytes(),
+                Endianness::Big => w.to_be_bytes(),
+            })
+            .collect();
+        let decode = |hexagon_isa| {
+            decode_to_json(
+                &bytes,
+                &OracleOptions {
+                    isa: OracleIsa::Hexagon,
+                    hexagon_isa,
+                    hexagon_endian: endian,
+                    pc: 0x1000,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let old = decode(HexagonIsa::V68);
+        assert!(old["decoded_ops"][0]["opcode"].is_null());
+        assert_eq!(
+            old["packet_flags"]["warnings"][0],
+            "unsupported_hexagon_revision"
+        );
+        assert_rejected(&old, "V6_vmpyuhvs requires V69");
+        let supported = decode(HexagonIsa::V69);
+        assert_eq!(supported["decoded_ops"][0]["opcode"], "V6_vmpyuhvs");
+        assert_eq!(supported["smir"]["bytes_consumed"], 8);
+        assert_eq!(supported["packet_flags"]["warnings"], serde_json::json!([]));
+    }
+}

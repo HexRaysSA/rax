@@ -60,12 +60,12 @@ impl HexagonLifter {
         ctx: &mut LiftContext,
         op_id: &mut u16,
     ) -> Result<Vec<SmirOp>, LiftError> {
-        if !dop.supports_hvx_pairs(self.isa) {
-            return Err(LiftError::Unsupported {
+        crate::isa::hexagon::decode::check_opcode(dop, self.isa).map_err(|why| {
+            LiftError::Unsupported {
                 addr,
-                mnemonic: format!("invalid HVX pair order for {:?}", self.isa),
-            });
-        }
+                mnemonic: why.to_string(),
+            }
+        })?;
         let field = |letter: u8| dop.field(letter).map_or(0, |f| f.value as u8);
         let rd_n = field(b'd');
         let rx_n = field(b'x');

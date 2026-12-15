@@ -33,27 +33,74 @@ pub(crate) fn scalar_write_predicate(insn: &DecodedInsn) -> Option<PredCond> {
     }
 }
 
-/// Preserve the public single-word decoder. Packet consumers also need the
-/// architectural destination encoded by this word, independently of writeback.
+/// Keep raw opcode identification separate from profile admission. In
+/// particular, the fallback semantics for Unknown(word) must never be able
+/// to execute a known but unavailable opcode.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OpcodeRestriction {
+    Revision { opcode: Opcode, minimum: u16 },
+    PairOrder,
+}
+
+impl OpcodeRestriction {
+    pub(crate) fn warning(self) -> &'static str {
+        match self {
+            Self::Revision { .. } => "unsupported_hexagon_revision",
+            Self::PairOrder => "unsupported_hvx_pair_order",
+        }
+    }
+}
+
+impl std::fmt::Display for OpcodeRestriction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Revision { opcode, minimum } => {
+                write!(f, "{} requires V{minimum}", opcode::opcode_name(*opcode))
+            }
+            Self::PairOrder => f.write_str("invalid HVX pair order before V69"),
+        }
+    }
+}
+
+pub(crate) fn check_opcode(op: &DecodedOp, isa: HexagonIsa) -> Result<(), OpcodeRestriction> {
+    let minimum = opcode::opcode_min_version(op.opcode);
+    if isa_version(isa) < minimum {
+        return Err(OpcodeRestriction::Revision {
+            opcode: op.opcode,
+            minimum,
+        });
+    }
+    if !op.supports_hvx_pairs(isa) {
+        return Err(OpcodeRestriction::PairOrder);
+    }
+    Ok(())
+}
+
+impl DecodedWord {
+    pub(crate) fn unknown(word: u32) -> Self {
+        Self {
+            insn: DecodedInsn::Unknown(word),
+            used_ext: false,
+            opcode: None,
+        }
+    }
+}
+
+/// Preserve the public single-word decoder's unknown result for unavailable
+/// opcodes. Packet execution and analysis also need the rejection reason.
 pub fn decode(word: u32, immext: Option<u32>, isa: HexagonIsa) -> DecodedWord {
-    packet_word(word, immext, isa).0
+    packet_word(word, immext, isa).map_or_else(|_| DecodedWord::unknown(word), |result| result.0)
 }
 
 pub(crate) fn packet_word(
     word: u32,
     immext: Option<u32>,
     isa: HexagonIsa,
-) -> (DecodedWord, Option<u8>) {
-    let Some(op) = opcode::decode_word(word).filter(|op| op.supports_hvx_pairs(isa)) else {
-        return (
-            DecodedWord {
-                insn: DecodedInsn::Unknown(word),
-                used_ext: false,
-                opcode: None,
-            },
-            None,
-        );
+) -> Result<(DecodedWord, Option<u8>), OpcodeRestriction> {
+    let Some(op) = opcode::decode_word(word) else {
+        return Ok((DecodedWord::unknown(word), None));
     };
+    check_opcode(&op, isa)?;
     let (insn, used_ext) = decode_main(&op, word, immext);
     let dst = match insn {
         DecodedInsn::JumpSet { dst, .. } => Some(dst),
@@ -62,14 +109,14 @@ pub(crate) fn packet_word(
             letter => field_u8(&op, letter),
         },
     };
-    (
+    Ok((
         DecodedWord {
             insn,
             used_ext,
             opcode: Some(op.opcode),
         },
         dst,
-    )
+    ))
 }
 
 /// Every non-extender instruction occupies one position, even on cancellation
@@ -231,6 +278,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hvx_revision_inventory_enforces_all_public_profiles() {
+        use super::opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass};
+        use HexagonIsa::*;
+        let profiles = [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69];
+        // Cumulative opcode counts from the pinned LLVM UseHVXVnn
+        // predicates. This checks word recognition independently of packet
+        // grouping, e.g. a .new store still needs a same-packet producer.
+        let mut totals = [0; 10];
+        for enc in ENCODINGS_BY_ICLASS
+            .into_iter()
+            .flatten()
+            .chain(ENCODINGS_MISC)
+        {
+            if enc.class != EncClass::ExtMmvec {
+                continue;
+            }
+            let word = enc.value | 0xc000;
+            let mut first = None;
+            for (index, isa) in profiles.into_iter().enumerate() {
+                let recognized = decode(word, None, isa).opcode;
+                if let Some(op) = recognized {
+                    assert_eq!(op, enc.opcode);
+                    first.get_or_insert(isa);
+                    totals[index] += 1;
+                } else {
+                    assert!(
+                        first.is_none(),
+                        "non-monotone HVX gate {:?} {isa:?}",
+                        enc.opcode
+                    );
+                    assert!(
+                        matches!(
+                            packet_word(word, None, isa),
+                            Err(OpcodeRestriction::Revision { .. })
+                        ),
+                        "{:?} {isa:?}",
+                        enc.opcode
+                    );
+                }
+            }
+        }
+        assert_eq!(totals, [0, 0, 0, 380, 471, 513, 519, 519, 523, 530]);
+    }
+
+    #[test]
     fn scalar_new_fields_address_instructions_without_wrap_or_pair_selection() {
         let history = [Some(31), None, Some(0)];
         for field in 0..8 {
@@ -256,7 +348,7 @@ mod tests {
             (0xa1a2_d200, None),    // memw(R2)=R4.new
         ] {
             assert_eq!(
-                packet_word(word, None, HexagonIsa::V68).1,
+                packet_word(word, None, HexagonIsa::V68).unwrap().1,
                 dst,
                 "{word:08x}"
             );

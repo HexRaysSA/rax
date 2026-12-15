@@ -88,13 +88,11 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             break;
         }
 
-        let (decoded, result_gpr) = hex_decode::packet_word(word, immext, opts.hexagon_isa);
-        if decoded.opcode.is_none()
-            && hex_opcode::decode_word(word)
-                .is_some_and(|op| !op.supports_hvx_pairs(opts.hexagon_isa))
-        {
-            warnings.push("unsupported_hvx_pair_order");
-        }
+        let (decoded, result_gpr) = hex_decode::packet_word(word, immext, opts.hexagon_isa)
+            .unwrap_or_else(|why| {
+                warnings.push(why.warning());
+                (hex_decode::DecodedWord::unknown(word), None)
+            });
         let source = hex_decode::scalar_new_field(&decoded.insn).map(|field| {
             let register = hex_decode::scalar_new_source(&scalar_history, field);
             if register.is_none() {

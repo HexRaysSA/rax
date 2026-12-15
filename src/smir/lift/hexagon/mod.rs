@@ -145,7 +145,11 @@ impl SmirLifter for HexagonLifter {
             self.lift_duplex(word, addr, ctx)?
         } else {
             let (decoded, result_gpr) =
-                crate::isa::hexagon::decode::packet_word(word, ctx.extended_imm, self.isa);
+                crate::isa::hexagon::decode::packet_word(word, ctx.extended_imm, self.isa)
+                    .map_err(|why| LiftError::Unsupported {
+                        addr,
+                        mnemonic: why.to_string(),
+                    })?;
             self.lift_slot(
                 decoded.insn,
                 result_gpr,
