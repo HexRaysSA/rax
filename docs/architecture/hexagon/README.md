@@ -1050,12 +1050,13 @@ QEMU and report native invocations separately at O0, O1 and O2.
 ### Revision and encoding audit
 
 Run the CPU-level audit on an x86-64 or AArch64 host with native execution
-enabled. It uses the checked-in LLVM revision inventory in
-[`scalar_versions.txt`](../../../tools/hexagon/scalar_versions.txt).
+enabled. It uses the checked-in LLVM revision inventories in
+[`scalar_versions.txt`](../../../tools/hexagon/scalar_versions.txt) and
+[`hvx_versions.txt`](../../../tools/hexagon/hvx_versions.txt).
 
 ```sh
 cargo test --locked --no-default-features --features smir-jit --lib \
-  scalar_and_duplex_admission_matches_every_public_revision -- --nocapture
+  admission_matches_every_public_revision -- --nocapture
 ```
 
 For each of 1,596 ordinary encoding entries and 52 duplex subinstructions,
@@ -1067,7 +1068,15 @@ The separate packet tests cover combinations and ordering.
 
 | Guest revision | V4 | V5 | V55 | V60 | V62 | V65 | V66 | V67 | V68 | V69 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Native samples per level | 1520 | 1587 | 1588 | 1600 | 1606 | 1607 | 1611 | 1637 | 1645 | 1645 |
+| Scalar and duplex per level | 1520 | 1587 | 1588 | 1600 | 1606 | 1607 | 1611 | 1637 | 1645 | 1645 |
+| HVX per level | 0 | 0 | 0 | 380 | 471 | 513 | 519 | 519 | 523 | 530 |
+
+The HVX audit checks 530 encodings against all ten revisions, including
+the pre-HVX profiles. It supplies a temporary VMEM input to histograms
+and uses ordinary even-first offset pairs, so the companion and operand
+order work on earlier revisions. A gather always has a consuming store
+in this sweep. Each available packet must complete on the direct CPU
+and enter native code once at each optimization level when enabled.
 
 On V68 and V69 the three remaining samples are the runtime exit
 `J2_trap0` and the V73 encodings `J2_callrh` and `J2_jumprh`. On older

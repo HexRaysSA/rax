@@ -2,7 +2,7 @@
 //! including aliases between input, offset and output lines.
 use super::*;
 
-fn input(seed: u32, name: &str) -> CpuState {
+pub(super) fn input(seed: u32, name: &str) -> CpuState {
     let CpuState::Hexagon(mut state) = initial(seed, true) else {
         unreachable!()
     };
@@ -35,7 +35,7 @@ fn input(seed: u32, name: &str) -> CpuState {
     CpuState::Hexagon(state)
 }
 
-fn encoding(enc: &opcode::Encoding, name: &str, indexed: bool) -> u32 {
+fn encoding(enc: &opcode::Encoding, name: &str, offsets: Option<u32>) -> u32 {
     let mut word = enc.value | 0xc000;
     for field in opcode::decode_word(word).unwrap().fields {
         let value = match field.letter {
@@ -43,10 +43,9 @@ fn encoding(enc: &opcode::Encoding, name: &str, indexed: bool) -> u32 {
             b't' | b'x' => 4,
             b's' if name.contains("_new") => 2,
             b's' => 5,
-            b'v' if indexed => 11,
-            b'w' if indexed => 8,
-            b'u' if indexed => 0,
-            b'v' => 3,
+            b'v' => offsets.unwrap_or(3),
+            b'w' if offsets.is_some() => 8,
+            b'u' if offsets.is_some() => 0,
             b'i' | b'u' => 1,
             _ => continue,
         };
@@ -58,7 +57,7 @@ fn encoding(enc: &opcode::Encoding, name: &str, indexed: bool) -> u32 {
 }
 
 fn line_packet(enc: &opcode::Encoding, name: &str) -> Vec<u32> {
-    let word = encoding(enc, name, false);
+    let word = encoding(enc, name, None);
     if name.contains("_new") {
         // V4.w = vadd(V1.w,V2.w), then store the result at distance 1.
         vec![0x1c42_4104, word]
@@ -68,6 +67,29 @@ fn line_packet(enc: &opcode::Encoding, name: &str) -> Vec<u32> {
     } else {
         vec![word]
     }
+}
+
+/// Use the same packet across revisions. Keep offset pairs in even
+/// order and supply a VMEM temporary for histograms because register
+/// temporary assignments and reversed pairs only exist on V69.
+pub(super) fn profile_packet(enc: &opcode::Encoding) -> Vec<u32> {
+    let name = opcode::opcode_name(enc.opcode);
+    if name.starts_with("V6_vL32") || name.starts_with("V6_vS32") {
+        return line_packet(enc, name);
+    }
+    if name.starts_with("V6_vgather") || name.starts_with("V6_vscatter") {
+        let word = encoding(enc, name, Some(10));
+        if name.starts_with("V6_vgather") {
+            return vec![word & !0x8000, 0x282f_c022];
+        }
+        return vec![word];
+    }
+    let word = enc.value | 0xc000;
+    if name.starts_with("V6_vhist") || name.starts_with("V6_vwhist") {
+        return vec![word & !0x8000, 0x2804_c046]; // V6.tmp=vmem(R4+#0)
+    }
+    let independent = matches!(name, "V6_vdeal" | "V6_vshuff");
+    vector_packet(name, word | (u32::from(independent) << 8))
 }
 
 fn lines() -> impl Iterator<Item = (&'static str, Vec<u32>)> {
@@ -127,11 +149,11 @@ fn indexed_transfers_preserve_registers_and_ram_at_every_level() {
             let name = opcode::opcode_name(enc.opcode);
             let mut cases = Vec::new();
             if name.starts_with("V6_vgather") {
-                let word = encoding(enc, name, true);
+                let word = encoding(enc, name, Some(11));
                 cases.push((name, vec![word])); // Dropped without a store.
                 cases.push((name, vec![word & !0x8000, 0x282f_c022]));
             } else if name.starts_with("V6_vscatter") {
-                let word = encoding(enc, name, true);
+                let word = encoding(enc, name, Some(11));
                 cases.push((name, vec![word]));
                 for first in [
                     0x9192_4018, // R24 = memw(R18)

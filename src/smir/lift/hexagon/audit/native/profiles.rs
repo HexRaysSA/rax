@@ -20,11 +20,7 @@ const PROFILES: [(HexagonIsa, u16, usize); 10] = [
     (V69, 69, 1645),
 ];
 
-fn versions() -> BTreeMap<&'static str, u16> {
-    let source = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tools/hexagon/scalar_versions.txt"
-    ));
+fn versions(source: &'static str) -> BTreeMap<&'static str, u16> {
     let mut result = BTreeMap::new();
     for line in source.lines() {
         let mut fields = line.split('#').next().unwrap().split_whitespace();
@@ -37,7 +33,6 @@ fn versions() -> BTreeMap<&'static str, u16> {
             );
         }
     }
-    assert_eq!(result.len(), 1648);
     result
 }
 
@@ -95,9 +90,61 @@ fn samples() -> Vec<(Opcode, Vec<u32>)> {
 
 #[test]
 fn scalar_and_duplex_admission_matches_every_public_revision() {
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tools/hexagon/scalar_versions.txt"
+    ));
+    audit(
+        Family::Scalar,
+        samples(),
+        source,
+        PROFILES.map(|(_, _, count)| count),
+        memory::input,
+    );
+}
+
+#[test]
+fn hvx_admission_matches_every_public_revision() {
+    use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass};
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tools/hexagon/hvx_versions.txt"
+    ));
+    let samples: Vec<_> = ENCODINGS_BY_ICLASS
+        .into_iter()
+        .flatten()
+        .chain(ENCODINGS_MISC)
+        .filter(|enc| enc.class == EncClass::ExtMmvec)
+        .map(|enc| (enc.opcode, vmem::profile_packet(enc)))
+        .collect();
+    assert_eq!(samples.len(), 530);
+    audit(
+        Family::Hvx,
+        samples,
+        source,
+        [0, 0, 0, 380, 471, 513, 519, 519, 523, 530],
+        vmem::input,
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Family {
+    Scalar,
+    Hvx,
+}
+
+fn audit(
+    family: Family,
+    samples: Vec<(Opcode, Vec<u32>)>,
+    source: &'static str,
+    totals: [usize; 10],
+    input: fn(u32, &str) -> CpuState,
+) {
     const SIZE: usize = 0x20000;
     let enabled = std::env::var_os("RAX_NO_JIT").is_none();
-    let mut spec = versions();
+    let mut spec = versions(source);
+    let total = samples.len();
+    assert_eq!(spec.len(), total);
     let ram = || Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), SIZE)]).unwrap());
     let left = ram();
     let right = ram();
@@ -107,7 +154,7 @@ fn scalar_and_duplex_admission_matches_every_public_revision() {
     let mut a = vec![0; SIZE];
     let mut b = vec![0; SIZE];
     let mut counts = [[0usize; 3]; 10];
-    for (opcode, words) in samples() {
+    for (opcode, words) in samples {
         let name = opcode::opcode_name(opcode);
         let minimum = minimum(
             opcode,
@@ -121,12 +168,35 @@ fn scalar_and_duplex_admission_matches_every_public_revision() {
         for (i, (isa, version, _)) in PROFILES.into_iter().enumerate() {
             let expected = enabled && minimum.is_some_and(|first| version >= first);
             let mut reference = HexagonVcpu::new(0, left.clone(), isa, Endianness::Little);
-            let state = memory::input((i & 3) as u32, name);
+            let state = input((i & 3) as u32, name);
             left.write_slice(&bytes, GuestAddress(0)).unwrap();
             reference.set_state(&state).unwrap();
+            let before = registers(&reference);
             let direct = reference.step_insn();
             let x = registers(&reference);
             left.read_slice(&mut a, GuestAddress(0)).unwrap();
+            if matches!(family, Family::Hvx) {
+                let label = || format!("{isa:?} {name} {words:08x?} {direct:?}");
+                if version >= minimum.expect("every HVX form has a first revision") {
+                    assert!(matches!(direct, Ok(None)), "{}", label());
+                    assert_eq!(reference.instruction_count(), 1, "{}", label());
+                } else {
+                    // A companion may be the first unavailable word. A
+                    // downstream memory fault must never satisfy this test.
+                    assert!(
+                        matches!(&direct, Err(error) if error.to_string().contains("requires V")),
+                        "{}",
+                        label()
+                    );
+                    assert_eq!(reference.instruction_count(), 0, "{}", label());
+                    assert_eq!(before.r, x.r, "{}", label());
+                    assert_eq!(before.p, x.p, "{}", label());
+                    assert_eq!(before.c, x.c, "{}", label());
+                    assert_eq!(before.v, x.v, "{}", label());
+                    assert_eq!(before.q, x.q, "{}", label());
+                    assert!(a == bytes, "{} changed RAM", label());
+                }
+            }
             for (j, level) in [OptLevel::O0, OptLevel::O1, OptLevel::O2]
                 .into_iter()
                 .enumerate()
@@ -158,11 +228,11 @@ fn scalar_and_duplex_admission_matches_every_public_revision() {
         }
     }
     assert!(spec.is_empty(), "missing encodings {spec:?}");
-    for (i, (isa, _, count)) in PROFILES.into_iter().enumerate() {
-        let expected = if enabled { count } else { 0 };
+    for (i, (isa, _, _)) in PROFILES.into_iter().enumerate() {
+        let expected = if enabled { totals[i] } else { 0 };
         assert_eq!(counts[i], [expected; 3], "{isa:?}");
     }
     eprintln!(
-        "[audit] all 1648 scalar and duplex encodings by revision, native entries O0/O1/O2 {counts:?}"
+        "[audit] all {total} {family:?} encodings by revision, native entries O0/O1/O2 {counts:?}"
     );
 }
