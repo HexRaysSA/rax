@@ -4,7 +4,7 @@ mod hvm;
 
 use super::*;
 use crate::devices::comet_timer::CometTimer;
-use crate::isa::hexagon::fp;
+use crate::isa::hexagon::{counters, fp};
 use crate::smir::ir::context::VRegFile;
 use crate::smir::ir::flags::FlagState;
 use crate::smir::ir::memory::{
@@ -252,7 +252,7 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
     let mut conflict = false;
     for op in ops {
         match op.kind {
-            OpKind::HexagonPacketCommit => break,
+            OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit => break,
             OpKind::HexagonGuestRead { index, .. } | OpKind::HexagonGuestWrite { index, .. } => {
                 hvm::check_guest_register(context, index).map_err(BlockResult::Exit)?;
             }
@@ -304,8 +304,25 @@ impl SmirInterpreter {
         // operation. Unmarked instrumentation may surround complete packets.
         let mut active = None;
         let mut saw_trace = false;
+        let mut count_writes = [false; 2];
         for (index, op) in block.ops.iter().enumerate() {
             match op.kind {
+                OpKind::HexagonWritePacketCount { high, .. } => {
+                    let written = &mut count_writes[usize::from(high)];
+                    if active != Some(op.guest_pc) || *written {
+                        return BlockResult::Exit(ExitReason::Unsupported {
+                            addr: op.guest_pc,
+                            operation: "invalid Hexagon packet counter write",
+                        });
+                    }
+                    *written = true;
+                }
+                OpKind::HexagonLegacyPacketCommit if count_writes != [false; 2] => {
+                    return BlockResult::Exit(ExitReason::Unsupported {
+                        addr: op.guest_pc,
+                        operation: "PKTCOUNT write before V62",
+                    });
+                }
                 OpKind::HexagonCheckFrame { .. } if active.is_none() => {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
@@ -327,8 +344,10 @@ impl SmirInterpreter {
                             .last()
                             .is_some_and(|begin| matches!(begin.kind, OpKind::HexagonPacketBegin))
                         && block.ops.get(index + 1).is_some_and(|end| {
-                            matches!(end.kind, OpKind::HexagonPacketCommit)
-                                && end.guest_pc == op.guest_pc
+                            matches!(
+                                end.kind,
+                                OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit
+                            ) && end.guest_pc == op.guest_pc
                         });
                     if !solo {
                         return BlockResult::Exit(ExitReason::Unsupported {
@@ -354,9 +373,16 @@ impl SmirInterpreter {
                 OpKind::HexagonPacketBegin if active.is_none() => {
                     active = Some(op.guest_pc);
                     saw_trace = false;
+                    count_writes = [false; 2];
                 }
-                OpKind::HexagonPacketCommit if active.is_some() => active = None,
-                OpKind::HexagonPacketBegin | OpKind::HexagonPacketCommit => {
+                OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit
+                    if active.is_some() =>
+                {
+                    active = None
+                }
+                OpKind::HexagonPacketBegin
+                | OpKind::HexagonPacketCommit
+                | OpKind::HexagonLegacyPacketCommit => {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
                         operation: "malformed Hexagon packet boundaries",
@@ -386,6 +412,8 @@ impl SmirInterpreter {
         let mut floating_point = false;
         let mut isdb_stop = None;
         let mut pending_trace = None;
+        let mut pending_count = [None; 2];
+        let mut software_trap = false;
         let mut written_gprs = 0u32;
         for (index, op) in block.ops.iter().enumerate() {
             if let OpKind::HexagonPacketBegin = op.kind {
@@ -416,6 +444,8 @@ impl SmirInterpreter {
                     return BlockResult::Exit(reason);
                 }
                 floating_point = false;
+                pending_count = [None; 2];
+                software_trap = false;
                 written_gprs = match entry_claims(&block.ops[index + 1..], context) {
                     Ok(claims) => claims,
                     Err(result) => return result,
@@ -428,6 +458,10 @@ impl SmirInterpreter {
             // translation snapshot in PacketMemory can predate an earlier
             // packet's G4 write and must not supply a later G4 read.
             match op.kind {
+                OpKind::HexagonWritePacketCount { high, src } => {
+                    pending_count[usize::from(high)] = Some(context.read_vreg(src) as u32);
+                    continue;
+                }
                 OpKind::HexagonCheckFrame { sp, limit } => {
                     if (context.read_vreg(sp) as u32) < context.read_vreg(limit) as u32 {
                         snapshot
@@ -462,6 +496,7 @@ impl SmirInterpreter {
                 }
                 _ => {}
             }
+            software_trap |= matches!(op.kind, OpKind::Swi { .. });
             if let OpKind::Swi { imm } = op.kind
                 && memory.hvm.is_some()
                 && snapshot.is_some()
@@ -491,7 +526,7 @@ impl SmirInterpreter {
                 }
                 continue;
             }
-            if let OpKind::HexagonPacketCommit = op.kind {
+            if let OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit = op.kind {
                 let clears_reservation = memory.writes.iter().any(|write| {
                     context
                         .exclusive_monitor
@@ -523,6 +558,17 @@ impl SmirInterpreter {
                     }
                     h.fp_trap_enables =
                         fp::retire_enables(entry.fp_trap_enables, entry.usr, h.usr, isync);
+                    if matches!(op.kind, OpKind::HexagonPacketCommit) {
+                        let fp_trap = floating_point && fp::trap_pending(h.usr, h.fp_trap_enables);
+                        h.packet_count = counters::retire(
+                            entry.packet_count,
+                            entry.usr,
+                            entry.hvm.as_ref(),
+                            entry.user_packet_count_access,
+                            software_trap || fp_trap,
+                            pending_count,
+                        );
+                    }
                 }
                 snapshot = None;
                 if let Some(shadow) = &memory.hvm

@@ -100,7 +100,12 @@ impl PacketMemory<'_> {
     pub(super) fn check_fetch(&self, pc: GuestAddr, body: &[SmirOp]) -> Result<(), ExitReason> {
         let last = body
             .iter()
-            .find(|op| matches!(op.kind, OpKind::HexagonPacketCommit))
+            .find(|op| {
+                matches!(
+                    op.kind,
+                    OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit
+                )
+            })
             .ok_or(ExitReason::Unsupported {
                 addr: pc,
                 operation: "incomplete Hexagon packet",

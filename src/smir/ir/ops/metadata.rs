@@ -17,11 +17,13 @@ impl OpKind {
             self,
             OpKind::HexagonPacketBegin
                 | OpKind::HexagonPacketCommit
+                | OpKind::HexagonLegacyPacketCommit
                 | OpKind::HexagonBreak
                 | OpKind::HexagonTrace(_)
                 | OpKind::HexagonCheckFrame { .. }
                 | OpKind::HexagonGuestRead { .. }
                 | OpKind::HexagonGuestWrite { .. }
+                | OpKind::HexagonWritePacketCount { .. }
                 | OpKind::HexagonCheckGprWrites { .. }
         )
     }
@@ -147,6 +149,12 @@ impl OpKind {
     /// Get destination register(s) if any
     pub fn dests(&self) -> Vec<VReg> {
         match self {
+            // Even packets without an explicit C19:18 transfer can
+            // increment PKTCOUNT. The staged half-writes publish here too.
+            OpKind::HexagonPacketCommit => vec![
+                VReg::Arch(ArchReg::Hexagon(HexagonReg::PktCountLo)),
+                VReg::Arch(ArchReg::Hexagon(HexagonReg::PktCountHi)),
+            ],
             OpKind::HvxIndexed(op) => op.dests(),
             OpKind::HvxMemory(op) => op.dests(),
             OpKind::ArmPauth(operation) => operation.destinations(),
@@ -748,8 +756,9 @@ impl OpKind {
             | OpKind::X86Leave(..)
             | OpKind::EbpfInstruction { .. }
             | OpKind::HexagonPacketBegin
-            | OpKind::HexagonPacketCommit
+            | OpKind::HexagonLegacyPacketCommit
             | OpKind::HexagonGuestWrite { .. }
+            | OpKind::HexagonWritePacketCount { .. }
             | OpKind::HexagonBreak
             | OpKind::HexagonTrace(_)
             | OpKind::HexagonCheckFrame { .. }
@@ -1025,6 +1034,7 @@ impl OpKind {
         matches!(
             self,
             OpKind::HexagonPacketCommit
+                | OpKind::HexagonLegacyPacketCommit
                 | OpKind::Store { .. }
                 | OpKind::PredStore { .. }
                 | OpKind::X86PackedFpConvertStore { .. }

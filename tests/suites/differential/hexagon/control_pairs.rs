@@ -15,6 +15,12 @@ fn diff_scalar_and_paired_control_readback() {
         return oracle_wire::unavailable("Hexagon control transfer oracle unavailable");
     };
     let programs = [
+        // QEMU user mode has storage for C19:18 but no PCUME counting.
+        // Set both halves before readback and keep all enables clear.
+        "{ c19:18=r1:0 }\n{ r7:6=c19:18 }",
+        "{ c18=r0 }\n{ c19=r1 }\n{ r7:6=c19:18 }",
+        "{ c19:18=r1:0 }\n{ r6=c18 }\n{ r7=c19 }",
+        "{ c19:18=r1:0; r0=#0 }\n{ r7:6=c19:18 }",
         "{ ugp=r0 }\n{ r6=ugp }",
         "{ c11:10=r1:0 }\n{ r7:6=c11:10 }",
         "{ ugp=r0 }\n{ gp=r1 }\n{ r31:30=c11:10 }",
@@ -54,7 +60,7 @@ fn diff_scalar_and_paired_control_readback() {
             cases.push((words.clone(), input));
         }
     }
-    assert_eq!(cases.len(), 640);
+    assert_eq!(cases.len(), 896);
     let reference = run_oracle(&oracle, &cases);
     assert_eq!(reference.len(), cases.len());
     let mut mem = FlatMemory::new(0x100);

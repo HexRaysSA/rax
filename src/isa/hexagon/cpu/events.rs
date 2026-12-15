@@ -47,6 +47,7 @@ impl HexagonVcpu {
         outputs: &mut [Option<u32>; 32],
         branch: &mut Option<BranchTarget>,
     ) -> Result<Option<VcpuExit>> {
+        self.effects.software_trap = true;
         // Stage service state beside the packet's GPR outputs. A failed
         // cache-range walk leaves the original HVM context in place.
         let Some(mut vm) = self.hvm.clone() else {

@@ -1219,6 +1219,15 @@ pub enum OpKind {
 
     /// Publish the current Hexagon packet's validated memory/register effects.
     HexagonPacketCommit,
+    /// V4 through V60 retire without PKTCOUNT, even when reserved
+    /// control bits have been populated by a host register image.
+    HexagonLegacyPacketCommit,
+    /// Stage one half of C19:18 for publication after this packet's
+    /// increment. Reads the 32-bit source even for a same-value write.
+    HexagonWritePacketCount {
+        high: bool,
+        src: VReg,
+    },
     /// Solo BRKPT. If ISDB is enabled, report the packet address after
     /// retirement. The debugger owns the enable, not the guest register file.
     HexagonBreak,

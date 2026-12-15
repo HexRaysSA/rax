@@ -96,15 +96,17 @@ pub(crate) enum OpcodeRestriction {
     ReservedGuest,
     ReservedTrace,
     FrameRegister,
+    PacketCounter,
     FramePair,
 }
 
 impl OpcodeRestriction {
     pub(crate) fn warning(self) -> &'static str {
         match self {
-            Self::Revision { .. } | Self::RegisterTrap | Self::FrameRegister => {
-                "unsupported_hexagon_revision"
-            }
+            Self::Revision { .. }
+            | Self::RegisterTrap
+            | Self::FrameRegister
+            | Self::PacketCounter => "unsupported_hexagon_revision",
             Self::PairOrder => "unsupported_hvx_pair_order",
             Self::ReservedTrap => "reserved_trap_encoding",
             Self::ReservedGuest => "reserved_guest_register_encoding",
@@ -126,6 +128,9 @@ impl std::fmt::Display for OpcodeRestriction {
             Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
             Self::FrameRegister => {
                 f.write_str("FRAMELIMIT and FRAMEKEY require V62 or later among public profiles")
+            }
+            Self::PacketCounter => {
+                f.write_str("PKTCOUNT requires V62 or later among public profiles")
             }
             Self::FramePair => f.write_str("odd Hexagon frame destination pair"),
             Self::PairOrder => f.write_str("invalid HVX pair order before V69"),

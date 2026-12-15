@@ -342,6 +342,12 @@ control flow only: `pc` is the offset in the code segment, relative targets
 wrap to the operand size, far jumps and calls have no static target, and
 `rax_analyze` reports the effects as unsupported.
 
+For Hexagon, the analysis of a packet with PKTCOUNT support includes
+the USR read and conditional reads and writes of `RAX_HEX_C(18)` and
+`RAX_HEX_C(19)`. The enable bits, execution mode and exceptions determine
+whether the increment occurs. A register transfer also reports its explicit
+sources and destinations.
+
 The effect list is caller-owned and uses normal two-call negotiation: pass a
 NULL array and zero capacity to obtain the required count, then pass that many
 `rax_analysis_effect` records. Every returned structure carries its fixed ABI
@@ -1047,7 +1053,8 @@ mapping changes. See [software x86 checkpoint contexts](../docs/development/x86-
 for the wire format and verification limits.
 
 
-Hexagon engines write context format 10 with producer kind 9 (`RAXHX006`).
+Hexagon engines write context format 10 with producer kind 9
+(`RAXHX006` through `RAXHX009` for flat guests).
 The record includes packet-entry and working registers, forwarding state,
 pending input, deferred RAM writes, undelivered MMIO outputs, packet counts,
 the FP trap phase and the address and width of a live LL/SC reservation.
@@ -1063,7 +1070,10 @@ admitted words, forwarded vector inputs and selected new-value source even
 if guest code or data changes. Images before `RAXHX005` cannot resume
 unissued normal words. The reader still accepts a retained final duplex
 slot. The ISA and byte order must match.
-Raw packet counts survive restoration while `rax_emu_icount` restarts at zero.
+Both the raw packet total and guest C19:18 survive restoration while
+`rax_emu_icount` restarts at zero. A suspended PKTCOUNT transfer takes
+effect once when the packet finishes, including an increment that
+carries into the untouched half.
 Incompatible pending RAM bindings reject before engine replacement. Legacy
 formats 1/2 retain projection-only semantics. See [Hexagon checkpoint
 compatibility](../docs/development/hexagon-checkpoints/README.md) for the

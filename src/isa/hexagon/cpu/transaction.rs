@@ -4,7 +4,7 @@
 mod checkpoint;
 
 use super::*;
-use crate::isa::hexagon::fp;
+use crate::isa::hexagon::{counters, fp};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use vm_memory::GuestMemory;
@@ -22,6 +22,8 @@ struct FinishedPacket {
 pub(super) struct PacketEffects {
     /// Retained across MMIO exits until every packet effect is published.
     pub(super) floating_point: bool,
+    pub(super) packet_count_write: [Option<u32>; 2],
+    pub(super) software_trap: bool,
     /// Solo instruction. No MMIO or other slot can suspend this packet.
     pub(super) isync: bool,
     /// ISDB stops are solo and cannot straddle a device request.
@@ -46,6 +48,27 @@ impl HexagonVcpu {
         self.effects.initial.as_deref().unwrap_or(&self.regs)
     }
 
+    /// Set the User-mode PKTCOUNT grant between packets. None selects
+    /// the board default (granted on flat CPUs, denied to Comet User).
+    pub fn set_user_packet_count_access(&mut self, allow: Option<bool>) -> Result<()> {
+        if self.effects.initial.is_some() {
+            return Err(Error::Emulator(
+                "cannot change PKTCOUNT grant during a packet".into(),
+            ));
+        }
+        self.user_packet_count_access = allow;
+        Ok(())
+    }
+
+    pub(super) fn read_packet_control(&self, index: usize) -> u32 {
+        if matches!(index, 18 | 19)
+            && !counters::accessible(self.hvm.as_ref(), self.user_packet_count_access)
+        {
+            return 0;
+        }
+        self.old_regs().control(index)
+    }
+
     pub(super) fn write_packet_control(
         &mut self,
         index: usize,
@@ -60,6 +83,8 @@ impl HexagonVcpu {
                     (value >> (byte * 8)) as u8,
                 );
             }
+        } else if matches!(index, 18 | 19) {
+            self.effects.packet_count_write[index - 18] = Some(value);
         } else if index != 9 {
             // V68 §2.2.1. A write to PC, including the high half of
             // C9:8, cannot redirect this packet or change its link.
@@ -270,6 +295,20 @@ impl HexagonVcpu {
         );
         let fp_trap =
             self.effects.floating_point && fp::trap_pending(self.regs.usr(), self.fp_trap_enables);
+        if counters::supported(self._isa) {
+            let old = self.old_regs();
+            let entry = u64::from(old.c[18]) | (u64::from(old.c[19]) << 32);
+            let count = counters::retire(
+                entry,
+                old.usr(),
+                self.hvm.as_ref(),
+                self.user_packet_count_access,
+                fp_trap || self.effects.software_trap,
+                self.effects.packet_count_write,
+            );
+            self.regs.c[18] = count as u32;
+            self.regs.c[19] = (count >> 32) as u32;
+        }
         if let Some(trace) = self.effects.trace {
             let inputs = self.old_regs();
             self.debugger.trace.publish(trace, inputs.pc(), &inputs.r);

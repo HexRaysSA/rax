@@ -490,3 +490,35 @@ fn x86_legacy_code_decodes_without_effects() {
     );
     assert!(effects.is_empty());
 }
+
+#[test]
+fn hexagon_packet_count_effects_use_existing_control_ids() {
+    for word in [0x7f00_c000u32, 0x6812_c008, 0x6322_c012] {
+        let (summary, effects) = analyze(RaxArch::Hexagon, 0, &word.to_le_bytes());
+        assert_eq!(summary.flags & RAX_ANALYSIS_COMPLETE, RAX_ANALYSIS_COMPLETE);
+        effect(&effects, RAX_EFFECT_REGISTER, RAX_EFFECT_READ, 0x0308);
+        for id in [0x0312, 0x0313] {
+            for access in [RAX_EFFECT_READ, RAX_EFFECT_WRITE] {
+                let e = effect(
+                    &effects,
+                    RAX_EFFECT_REGISTER,
+                    access | RAX_EFFECT_CONDITIONAL,
+                    id,
+                );
+                assert_eq!(e.width_bits, 32);
+            }
+        }
+        if word == 0x6812_c008 {
+            for i in 0..2 {
+                let write = effect(&effects, RAX_EFFECT_REGISTER, RAX_EFFECT_WRITE, 0x0108 + i);
+                assert_eq!(write.value_kind, RAX_VALUE_REGISTER);
+                assert_eq!(write.source_reg, 0x0312 + i);
+            }
+        } else if word == 0x6322_c012 {
+            for reg in [0x0102, 0x0103] {
+                effect(&effects, RAX_EFFECT_REGISTER, RAX_EFFECT_READ, reg);
+            }
+        }
+        assert!(!effects.iter().any(|e| e.kind == RAX_EFFECT_MEMORY));
+    }
+}

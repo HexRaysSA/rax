@@ -13,7 +13,7 @@ impl HexagonLifter {
         addr: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
-        if (control | gpr) & 1 != 0 || gpr >= 32 || (control >= 14 && control != 16) {
+        if (control | gpr) & 1 != 0 || gpr >= 32 || (control >= 14 && !matches!(control, 16 | 18)) {
             return Err(LiftError::Unsupported {
                 addr,
                 mnemonic: if read { "tfrcpp" } else { "tfrpcp" }.into(),
@@ -157,6 +157,13 @@ impl HexagonLifter {
                 });
             }
             DecodedInsn::TfrRrCr { dst: 9, .. } => {}
+            DecodedInsn::TfrRrCr {
+                dst: c @ (18 | 19),
+                src,
+            } => push(OpKind::HexagonWritePacketCount {
+                high: c == 19,
+                src: self.hex_reg(src),
+            }),
             DecodedInsn::TfrRrCr { dst: 4, src } => {
                 for index in 0..4 {
                     let shifted = ctx.alloc_vreg();

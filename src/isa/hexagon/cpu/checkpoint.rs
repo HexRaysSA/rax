@@ -26,6 +26,10 @@ const HVM_FP_TAG: &[u8; 8] = b"RAXHM006";
 // Its mask byte is 0xff if USR and the effective enables already agree.
 const TRACE_TAG: &[u8; 8] = b"RAXHX008";
 const HVM_TRACE_TAG: &[u8; 8] = b"RAXHM007";
+// Explicit User permission or a PKTCOUNT write suspended at MMIO.
+// One flags byte, then the active FP mask and the RAXHX006/HM005 body.
+const COUNTER_TAG: &[u8; 8] = b"RAXHX009";
+const HVM_COUNTER_TAG: &[u8; 8] = b"RAXHM008";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -386,6 +390,16 @@ impl Image {
             }
             return Ok(());
         }
+        if self
+            .initial
+            .as_ref()
+            .is_some_and(|entry| entry.c[18..20] != self.registers.c[18..20])
+        {
+            // A prior writer could update C18 or C19 while issuing an
+            // instruction. Such a partial value cannot supply the write
+            // mask or establish whether a carry was still outstanding.
+            return Err(invalid("PKTCOUNT changed before retirement"));
+        }
         if self.packet.is_some() == self.finished.is_some()
             || (self.mmio.is_some() && self.packet.is_none())
         {
@@ -434,19 +448,21 @@ impl Image {
         &self,
         words: [Option<u32>; 4],
         tracing: bool,
-    ) -> Result<(bool, Option<Trace>)> {
+        counting: bool,
+    ) -> Result<(bool, Option<Trace>, [Option<u32>; 2])> {
         use crate::isa::hexagon::decode::{
             PacketRules, VectorSource, decode_duplex_extended, packet_word,
         };
         let packet = self.packet.as_ref();
-        if !tracing && packet.is_none_or(|p| p.pending_end) {
+        if !tracing && !counting && packet.is_none_or(|p| p.pending_end) {
             return if words == [None; 4] {
-                Ok((false, None))
+                Ok((false, None, [None; 2]))
             } else {
                 Err(invalid("unexpected retained words"))
             };
         }
         let mut trace = None;
+        let mut count_write = [None; 2];
         let mut has_io = false;
         let mut rules = PacketRules::default();
         let mut extension = None;
@@ -501,6 +517,20 @@ impl Image {
                 }
                 match op.insn {
                     DecodedInsn::Trace(instruction) => trace = Some(instruction),
+                    DecodedInsn::TfrRrCr {
+                        dst: dst @ (18 | 19),
+                        src,
+                    } if packet.is_none_or(|p| index < p.inst_index) => {
+                        count_write[(dst - 18) as usize] = Some(initial.r[src as usize]);
+                    }
+                    DecodedInsn::TfrRrCrPair { dst: 18, src }
+                        if packet.is_none_or(|p| index < p.inst_index) =>
+                    {
+                        count_write = [
+                            Some(initial.r[src as usize]),
+                            Some(initial.r[src as usize + 1]),
+                        ];
+                    }
                     DecodedInsn::ImmExt { value } => extension = Some(value),
                     DecodedInsn::VTemp { dst, high, .. } => {
                         forwarded[dst as usize] = true;
@@ -527,6 +557,9 @@ impl Image {
                     Some(VectorSource::Register(reg)) => Some(reg),
                     _ => None,
                 };
+                if (count_write != [None; 2]) != counting || (counting && !has_io) {
+                    return Err(invalid("invalid suspended PKTCOUNT write or device phase"));
+                }
                 if trace.is_some() != tracing
                     || (tracing && (!has_io || matches!(trace, Some(Trace::Etm(_)))))
                 {
@@ -552,7 +585,11 @@ impl Image {
                         "retained packet cursor or vector forwarding differs",
                     ));
                 }
-                return Ok((rules.vector_source() == Some(VectorSource::Gather), trace));
+                return Ok((
+                    rules.vector_source() == Some(VectorSource::Gather),
+                    trace,
+                    count_write,
+                ));
             }
         }
         Err(invalid("unterminated retained packet"))
@@ -624,6 +661,8 @@ impl Image {
             isync: false,
             breakpoint: false,
             trace: None,
+            software_trap: false,
+            packet_count_write: [None; 2],
             guest_write: None,
             paired_gather,
             scatter_adds,
@@ -701,12 +740,19 @@ impl HexagonVcpu {
         image.reservation = right.map(|r| r.address as u32);
         image.validate(self)?;
         let tracing = self.effects.trace.is_some();
-        let admitted = if tracing || image.packet.as_ref().is_some_and(|p| !p.pending_end) {
-            self.effects.admitted_words
-        } else {
-            [None; 4]
-        };
-        let (_, trace) = image.validate_words(admitted, tracing)?;
+        let counting = self.effects.packet_count_write != [None; 2];
+        let admitted =
+            if tracing || counting || image.packet.as_ref().is_some_and(|p| !p.pending_end) {
+                self.effects.admitted_words
+            } else {
+                [None; 4]
+            };
+        let (_, trace, count_write) = image.validate_words(admitted, tracing, counting)?;
+        if count_write != self.effects.packet_count_write {
+            return Err(invalid(
+                "pending PKTCOUNT write differs from admitted instruction",
+            ));
+        }
         if trace != self.effects.trace {
             return Err(invalid("pending trace differs from admitted instruction"));
         }
@@ -742,7 +788,25 @@ impl HexagonVcpu {
             (TAG, crate::codec::serialize_limited(&current, MAX_PAYLOAD))
         };
         let payload = payload.map_err(invalid)?;
-        let mut data = if tracing || self.fp_trap_enables.is_some() {
+        let mut data = if counting || self.user_packet_count_access.is_some() {
+            if payload.len() > MAX_PAYLOAD - 2 {
+                return Err(invalid("record exceeds budget"));
+            }
+            let mut data = if self.hvm.is_some() {
+                HVM_COUNTER_TAG
+            } else {
+                COUNTER_TAG
+            }
+            .to_vec();
+            let permission = match self.user_packet_count_access {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            };
+            data.push((permission << 2) | (u8::from(counting) << 1) | u8::from(tracing));
+            data.push(self.fp_trap_enables.unwrap_or(0xff));
+            data
+        } else if tracing || self.fp_trap_enables.is_some() {
             if payload.len() >= MAX_PAYLOAD {
                 return Err(invalid("record exceeds budget"));
             }
@@ -777,6 +841,7 @@ impl HexagonVcpu {
         let virtual_image = tag == HVM_TAG
             || tag == HVM_FP_TAG
             || tag == HVM_TRACE_TAG
+            || tag == HVM_COUNTER_TAG
             || tag == HVM_V4_TAG
             || tag == HVM_V1_TAG
             || tag == HVM_V2_TAG
@@ -791,6 +856,7 @@ impl HexagonVcpu {
             && tag != TAG
             && tag != FP_TAG
             && tag != TRACE_TAG
+            && tag != COUNTER_TAG
         {
             return Err(invalid("tag differs"));
         }
@@ -813,12 +879,36 @@ impl HexagonVcpu {
             return Err(invalid("legacy emulator projection differs"));
         }
         let (tag, payload) = raw.data.split_at(TAG.len());
-        let tracing = tag == TRACE_TAG || tag == HVM_TRACE_TAG;
-        let (tag, payload, active) = if tracing || tag == FP_TAG || tag == HVM_FP_TAG {
+        let extended = tag == COUNTER_TAG || tag == HVM_COUNTER_TAG;
+        let (payload, tracing, counting, grant) = if extended {
+            let (&flags, rest) = payload
+                .split_first()
+                .ok_or_else(|| invalid("missing PKTCOUNT flags"))?;
+            let grant = match flags >> 2 {
+                0 => None,
+                1 => Some(false),
+                2 => Some(true),
+                _ => return Err(invalid("reserved PKTCOUNT flags")),
+            };
+            let counting = flags & 2 != 0;
+            let tracing = flags & 1 != 0;
+            if (counting && tracing) || (!counting && grant.is_none()) {
+                return Err(invalid("inconsistent PKTCOUNT flags"));
+            }
+            (rest, tracing, counting, grant)
+        } else {
+            (
+                payload,
+                tag == TRACE_TAG || tag == HVM_TRACE_TAG,
+                false,
+                None,
+            )
+        };
+        let (tag, payload, active) = if extended || tracing || tag == FP_TAG || tag == HVM_FP_TAG {
             let (&mask, body) = payload
                 .split_first()
                 .ok_or_else(|| invalid("missing FP enable mask"))?;
-            if mask > 0x1f && !(tracing && mask == 0xff) {
+            if mask > 0x1f && !((tracing || extended) && mask == 0xff) {
                 return Err(invalid("reserved FP enable bits"));
             }
             let previous = if virtual_image { HVM_TAG } else { TAG };
@@ -1009,7 +1099,8 @@ impl HexagonVcpu {
         candidate.hvm = hvm;
         // Debugger attachment belongs to the receiving host session.
         candidate.debugger = self.debugger.clone();
-        let (paired_gather, trace) = image.validate_words(admitted, tracing)?;
+        let (paired_gather, trace, count_write) =
+            image.validate_words(admitted, tracing, counting)?;
         image.validate_increments(self, scatter_adds)?;
         image.install(
             &mut candidate,
@@ -1020,6 +1111,8 @@ impl HexagonVcpu {
         );
         candidate.effects.guest_write = guest_write;
         candidate.effects.trace = trace;
+        candidate.effects.packet_count_write = count_write;
+        candidate.user_packet_count_access = grant;
         // A suspended control transfer can have a different working USR.
         // The effective mask belongs to the last retired packet.
         if active == Some(fp::programmed_enables(candidate.old_regs().usr())) {

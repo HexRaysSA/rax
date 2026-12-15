@@ -700,7 +700,7 @@ fn isa_version(isa: HexagonIsa) -> u16 {
     }
 }
 
-fn isa_at_least(isa: HexagonIsa, min: HexagonIsa) -> bool {
+pub(crate) fn isa_at_least(isa: HexagonIsa, min: HexagonIsa) -> bool {
     isa_version(isa) >= isa_version(min)
 }
 

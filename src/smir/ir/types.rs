@@ -384,6 +384,9 @@ pub enum HexagonReg {
     FrameLimit,
     /// Saved link register XOR key, C17.
     FrameKey,
+    /// User/Guest visible halves of PKTCOUNT (C19:18).
+    PktCountLo,
+    PktCountHi,
     /// Global pointer
     Gp,
     /// Link register

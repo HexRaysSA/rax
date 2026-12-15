@@ -1,7 +1,7 @@
 # Hexagon private checkpoints
 
 Hexagon public registers show the packet-entry image while work is pending;
-they omit counters, local reservations, forwarding, queued input/output and
+they omit the emulator instruction total, local reservations, forwarding, queued input/output and
 deferred RAM writes. Three actual parent VMM-file regressions observed counter
 reset, discarded input completion and lost modeled LL/SC rights. A controlled
 local reversal of the C writer reproduced three exported-ABI state losses.
@@ -9,7 +9,7 @@ The intended writer was restored exactly before final validation. Raw evidence,
 source hashes and the reversal/restoration receipt are in
 [qualification.json](qualification.json).
 
-Producer kind 9 (`RAXHX006` through `RAXHX008` for flat guests) retains
+Producer kind 9 (`RAXHX006` through `RAXHX009` for flat guests) retains
 represented working and packet-entry
 registers, pending packet/input, deferred stores, undelivered outputs, finished
 state, GPR/predicate/HVX forwarding, temporary/gather state, profile, packet
@@ -34,7 +34,22 @@ packet boundaries and when no normal word remains to issue. It rejects a
 legacy suspended prefix with missing instruction positions or ambiguous
 multiple writes before publication.
 
-A DIAG instruction sharing a suspended packet with a device transfer
+The guest-visible PKTCOUNT value lives in C19:18. It counts only enabled,
+exception-free packets. The emulator's separate instruction total remains
+in the private image. With an explicit User permission or an outstanding
+PKTCOUNT write, `RAXHX009` (flat) and `RAXHM008` (HVM) prefix the
+`RAXHX006` or `RAXHM005` body with two bytes. The first byte contains
+DIAG pending in bit 0, PKTCOUNT write pending in bit 1 and the User
+permission in bits 3:2 (0 default, 1 deny, 2 grant). Bits 7:4 are zero.
+The second byte holds the effective FP mask or `0xff` for the USR value.
+
+DIAG and PKTCOUNT cannot both own slot 3. The reader rechecks the issued
+instruction and the device phase and reconstructs the pending half-writes
+from the saved packet-entry GPRs. The working counter must still equal
+the entry value. Older records default to the board permission and reject
+a counter already changed in the middle of a packet.
+
+With the default permission, a DIAG instruction sharing a suspended packet with a device transfer
 uses `RAXHX008` (flat) or `RAXHM007` (HVM). The byte after the tag holds
 the effective FP mask described below, or `0xff` when it agrees with USR.
 The remaining payload retains the complete admitted words even when

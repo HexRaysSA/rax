@@ -16,6 +16,8 @@ pub(super) fn boundary_sources() -> Vec<VReg> {
         HexagonReg::C5,
         HexagonReg::FrameLimit,
         HexagonReg::FrameKey,
+        HexagonReg::PktCountLo,
+        HexagonReg::PktCountHi,
         HexagonReg::Sp,
         HexagonReg::Fp,
         HexagonReg::Lr,

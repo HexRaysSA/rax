@@ -406,3 +406,36 @@ fn hexagon_unrelated_mapping_preserves_a_live_physical_reservation() {
     assert_eq!(word(cpu, 0x2000), 0x1122_3344);
     rax_engine_close(cpu);
 }
+
+#[test]
+fn hexagon_c_context_carries_before_publishing_a_suspended_low_half_write() {
+    let source = open(&[0x6223_4012, 0x9182_c001]);
+    let target = open(&[]);
+    for (id, value) in [
+        (0x0308, 1 << 10),
+        (0x0312, 0xffff_ffff),
+        (0x0313, 7),
+        (0x0102, 0xf000_0000),
+        (0x0103, 0xffff_ffff),
+    ] {
+        assert_eq!(rax_reg_write_u64(source, id, value), RaxStatus::Ok);
+    }
+    unsafe {
+        assert!(matches!(
+            (*source).vcpu.step_insn().unwrap(),
+            Some(rax_engine::vm::vcpu::VcpuExit::MmioRead { size: 4, .. })
+        ));
+    }
+    restored(source, target);
+    for e in [source, target] {
+        assert_eq!(unsafe { rd_u64(e, 0x0313) }, 7);
+        unsafe {
+            (*e).vcpu.complete_io_in(&0x1122_3344u32.to_le_bytes());
+        }
+        assert_eq!(step(e), 1);
+        assert_eq!(unsafe { rd_u64(e, 0x0312) }, 0xffff_ffff);
+        assert_eq!(unsafe { rd_u64(e, 0x0313) }, 8);
+        assert_eq!(rax_emu_icount(e), 1);
+        rax_engine_close(e);
+    }
+}

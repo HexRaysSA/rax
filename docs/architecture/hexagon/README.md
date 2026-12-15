@@ -244,7 +244,9 @@ reset defaults. `RAXHM001` also starts with no vector table and IE clear.
 Flat snapshots use `RAXHX006`. When a guest has reprogrammed floating-point
 traps and the effective mask still differs from USR, `RAXHX007` (flat) or
 `RAXHM006` (HVM) also saves the effective mask. A suspended DIAG packet
-uses `RAXHX008` or `RAXHM007` to retain its instruction and FP mask. See
+uses `RAXHX008` or `RAXHM007` to retain its instruction and FP mask. An
+explicit User packet-count grant or a pending PKTCOUNT write selects
+`RAXHX009` or `RAXHM008` and preserves those fields as well. See
 [Hexagon checkpoints](../../development/hexagon-checkpoints/README.md).
 Restoring a different profile or omitting the HVM envelope fails before any
 state is published.
@@ -348,6 +350,31 @@ tests all five sticky flags against that effective mask after commit
 ([V69 §§2.2.3 and 4.3.4](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=37)).
 The SMIR interpreter publishes the instruction fence through the memory
 backend and carries the effective mask across blocks.
+
+### Packet count
+
+On V62 and later selectors, C19:18 holds the per-thread 64-bit packet
+count. The oracle accepts `pktcountlo` and `pktcounthi` as aliases for C18
+and C19. A transfer uses slot 3. Reads see the packet-entry value.
+RAX samples USR at entry and adds one modulo 2⁶⁴ before applying
+explicit half-writes. A write of `0xffffffff` to C18 when the low word
+already holds that value still allows a carry into C19. Faults, software
+traps and post-commit FP exceptions suppress the increment. A suspended
+device access defers retirement until the packet completes.
+
+Flat and Comet User execution use PCUME (USR bit 10). Comet Guest uses
+PCGME (bit 11). The model has no physical Monitor mode to select PCMME
+(bit 12). The default User grant permits flat access and denies Comet
+User access. Use `HexagonVcpu::set_user_packet_count_access` or the
+`HexagonRegState::user_packet_count_access` field to override the grant.
+Guest mode retains access. Denied reads return zero. RAX treats denied
+writes as ineffective and continues counting independently of visibility.
+
+See [V69 §2.2.12](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=44).
+QEMU 11.0.3 user mode retains the halves without incrementing them even
+with PCUME set. The differential suite therefore checks transfers with
+counting disabled. The enabled cases use manual-derived expectations in
+the direct and lifted packet tests.
 
 ### Software stack
 

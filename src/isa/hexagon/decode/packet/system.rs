@@ -67,6 +67,7 @@ pub(crate) enum Violation {
     Acquire,
     UsrFp,
     Trace,
+    Counter,
 }
 
 impl Violation {
@@ -81,6 +82,7 @@ impl Violation {
             Self::Acquire => "illegal_acquire_packet",
             Self::UsrFp => "illegal_usr_fp_packet",
             Self::Trace => "illegal_trace_packet",
+            Self::Counter => "illegal_packet_counter_group",
         }
     }
 
@@ -95,6 +97,7 @@ impl Violation {
             Self::Acquire => "illegal Hexagon load-acquire packet grouping",
             Self::UsrFp => "Hexagon USR write grouped with floating-point instruction",
             Self::Trace => "illegal Hexagon trace packet grouping",
+            Self::Counter => "PKTCOUNT transfer requires Hexagon slot 3",
         }
     }
 }
@@ -102,6 +105,7 @@ impl Violation {
 #[derive(Default)]
 pub(super) struct Grouping {
     trace: Option<Trace>,
+    counter: bool,
     saw_usr_write: bool,
     saw_fp: bool,
     non_ax: bool,
@@ -183,6 +187,22 @@ impl PacketRules {
         let xtype = matches!(self.iclass, 8 | 0xc..=0xe);
         let upper_slot = self.slots < 2;
         let arithmetic = op.is_some() && (alu32 || (upper_slot && xtype && !fp));
+        // All four control-register transfers use slot 3. No second
+        // control instruction can follow a PKTCOUNT access.
+        if matches!(
+            insn,
+            DecodedInsn::TfrCrR { src: 18 | 19, .. }
+                | DecodedInsn::TfrCrRPair { src: 18, .. }
+                | DecodedInsn::TfrRrCr { dst: 18 | 19, .. }
+                | DecodedInsn::TfrRrCrPair { dst: 18, .. }
+        ) {
+            if self.slots != 0 || extended {
+                return Err(Violation::Counter);
+            }
+            state.counter = true;
+        } else if state.counter && self.iclass == 6 {
+            return Err(Violation::Counter);
+        }
         // V69 pp.357 and 365 put both ports in slot 3. Only ETM
         // requires all its companions to be arithmetic instructions.
         if let DecodedInsn::Trace(trace) = insn {

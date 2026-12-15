@@ -1050,9 +1050,29 @@ fn guest_registers_preserve_operand_bits_and_slot_limits() {
 }
 
 #[test]
-fn control_pairs_seed_and_publish_pointer_and_frame_registers() {
+fn control_pairs_seed_and_publish_pointer_frame_and_count_registers() {
     use rax::oracle::{OracleSeed, decode_to_json_with_seed};
     for (word, regs, expected) in [
+        (
+            0x6812_c008u32,
+            [
+                ("r8", 0),
+                ("r9", 0),
+                ("c18", 0xffff_ffff),
+                ("c19", 0x7654_3210),
+            ],
+            [("r8", "0xffffffff"), ("r9", "0x76543210")],
+        ),
+        (
+            0x6322_c012,
+            [
+                ("r2", 0x1234),
+                ("r3", 0x7654_3210),
+                ("pktcountlo", 0),
+                ("pktcounthi", 0),
+            ],
+            [("pktcountlo", "0x1234"), ("pktcounthi", "0x76543210")],
+        ),
         (
             0x6322_c010u32,
             [
@@ -1287,4 +1307,50 @@ fn frame_guard_is_observable_and_profile_and_pair_errors_reject_the_whole_packet
         assert_rejected(&v, "odd Hexagon frame destination pair");
         assert_eq!(v["packet_flags"]["warnings"][0], "reserved_frame_pair");
     }
+}
+
+#[test]
+fn packet_count_halves_are_observable_and_bad_transfers_have_no_partial_ir() {
+    let v = packet(&[0x6322_c012]);
+    let commit = v["smir"]["ops"].as_array().unwrap().last().unwrap();
+    assert_eq!(commit["writes"][0]["name"], "pktcountlo");
+    assert_eq!(commit["writes"][1]["name"], "pktcounthi");
+    let writes: Vec<_> = v["smir"]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op["opcode"] == "hexagon_write_packet_count")
+        .collect();
+    assert_eq!(writes.len(), 2);
+    for (i, w) in writes.into_iter().enumerate() {
+        assert_eq!(w["side_effects"], true);
+        assert_eq!(w["kind"]["high"], i == 1, "{w}");
+    }
+    for words in [
+        [0x6223_4012, 0x6224_c013],
+        [0x6223_4012, 0x6a12_c007],
+        [0x7f00_4000, 0x6812_c008],
+    ] {
+        let v = packet(&words);
+        assert_rejected(&v, "PKTCOUNT transfer");
+        assert_eq!(
+            v["packet_flags"]["warnings"][0],
+            "illegal_packet_counter_group"
+        );
+    }
+    let v = decode_to_json(
+        &0x6812_c008u32.to_le_bytes(),
+        &OracleOptions {
+            isa: OracleIsa::Hexagon,
+            pc: 0x1000,
+            hexagon_isa: rax::config::HexagonIsa::V60,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_rejected(&v, "PKTCOUNT requires V62");
+    assert_eq!(
+        v["packet_flags"]["warnings"][0],
+        "unsupported_hexagon_revision"
+    );
 }

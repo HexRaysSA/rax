@@ -206,7 +206,12 @@ impl SmirLifter for HexagonLifter {
                     },
                 ));
             }
-            ops.push(SmirOp::new(OpId(0), addr, OpKind::HexagonPacketCommit));
+            let commit = if crate::isa::hexagon::counters::supported(self.isa) {
+                OpKind::HexagonPacketCommit
+            } else {
+                OpKind::HexagonLegacyPacketCommit
+            };
+            ops.push(SmirOp::new(OpId(0), addr, commit));
         }
         for (index, op) in ops.iter_mut().enumerate() {
             op.id = OpId(index as u16);

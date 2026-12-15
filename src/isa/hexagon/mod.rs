@@ -1,3 +1,4 @@
+pub(crate) mod counters;
 mod cpu;
 pub mod decode;
 pub(crate) mod fp;

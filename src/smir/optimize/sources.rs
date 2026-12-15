@@ -29,9 +29,13 @@ impl OpKind {
                     .map(|n| VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n)))),
             ),
             OpKind::HexagonGuestRead { .. } | OpKind::HexagonBreak => {}
-            OpKind::HexagonGuestWrite { src, .. } => result.push(*src),
+            OpKind::HexagonGuestWrite { src, .. } | OpKind::HexagonWritePacketCount { src, .. } => {
+                result.push(*src)
+            }
             OpKind::HexagonCheckGprWrites { cond, .. } => result.extend(*cond),
-            OpKind::HexagonPacketBegin | OpKind::HexagonPacketCommit => {
+            OpKind::HexagonPacketBegin
+            | OpKind::HexagonPacketCommit
+            | OpKind::HexagonLegacyPacketCommit => {
                 result.extend(super::hexagon_packets::boundary_sources());
             }
             OpKind::X86Opmask(op) => result.extend(op.source_vregs()),

@@ -852,6 +852,10 @@ pub struct HexagonRegState {
     pub c5: u32,
     pub frame_limit: u32,
     pub frame_key: u32,
+    /// Hardware packet count, independent of the interpreter budget.
+    pub packet_count: u64,
+    /// None selects flat/Comet defaults for User accesses to C19:18.
+    pub user_packet_count_access: Option<bool>,
     /// Global pointer
     pub gp: u32,
     /// Link register (R31)
@@ -1187,6 +1191,18 @@ impl SmirContext {
                 HexagonReg::C5 => hex.c5 as u64,
                 HexagonReg::FrameLimit => hex.frame_limit as u64,
                 HexagonReg::FrameKey => hex.frame_key as u64,
+                HexagonReg::PktCountLo | HexagonReg::PktCountHi => {
+                    if !crate::isa::hexagon::counters::accessible(
+                        hex.hvm.as_ref(),
+                        hex.user_packet_count_access,
+                    ) {
+                        0
+                    } else if matches!(r, HexagonReg::PktCountHi) {
+                        hex.packet_count >> 32
+                    } else {
+                        hex.packet_count & 0xffff_ffff
+                    }
+                }
                 HexagonReg::Gp => hex.gp as u64,
                 HexagonReg::Lr => hex.lr as u64,
                 HexagonReg::Sp => hex.sp as u64,
@@ -1276,6 +1292,13 @@ impl SmirContext {
                 HexagonReg::C5 => hex.c5 = value as u32,
                 HexagonReg::FrameLimit => hex.frame_limit = value as u32,
                 HexagonReg::FrameKey => hex.frame_key = value as u32,
+                HexagonReg::PktCountLo => {
+                    hex.packet_count =
+                        (hex.packet_count & 0xffff_ffff_0000_0000) | (value & 0xffff_ffff)
+                }
+                HexagonReg::PktCountHi => {
+                    hex.packet_count = (hex.packet_count & 0xffff_ffff) | (value << 32)
+                }
                 HexagonReg::Gp => hex.gp = value as u32 & !0x3f,
                 HexagonReg::Lr => hex.set_r(31, value as u32),
                 HexagonReg::Sp => hex.set_r(29, value as u32),

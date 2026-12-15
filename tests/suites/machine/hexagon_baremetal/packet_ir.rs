@@ -217,6 +217,31 @@ fn malformed_packet_boundaries_reject_before_any_operation() {
             sp: VReg::imm(0),
             limit: VReg::imm(1),
         }],
+        vec![OpKind::HexagonWritePacketCount {
+            high: false,
+            src: VReg::imm(7),
+        }],
+        vec![OpKind::HexagonLegacyPacketCommit],
+        vec![
+            OpKind::HexagonPacketBegin,
+            OpKind::HexagonWritePacketCount {
+                high: true,
+                src: VReg::imm(2),
+            },
+            OpKind::HexagonLegacyPacketCommit,
+        ],
+        vec![
+            OpKind::HexagonPacketBegin,
+            OpKind::HexagonWritePacketCount {
+                high: false,
+                src: VReg::imm(2),
+            },
+            OpKind::HexagonWritePacketCount {
+                high: false,
+                src: VReg::imm(2),
+            },
+            OpKind::HexagonPacketCommit,
+        ],
         vec![OpKind::HexagonTrace(Trace::Etm(2))],
         vec![
             OpKind::HexagonPacketBegin,
@@ -279,11 +304,34 @@ fn malformed_packet_boundaries_reject_before_any_operation() {
 
 #[test]
 fn packet_boundaries_are_observable_optimization_and_native_admission_barriers() {
-    for boundary in [OpKind::HexagonPacketBegin, OpKind::HexagonPacketCommit] {
+    let src = VReg::Arch(ArchReg::Hexagon(HexagonReg::R(8)));
+    let write = OpKind::HexagonWritePacketCount { high: true, src };
+    assert!(write.has_side_effects());
+    assert_eq!(write.source_vregs(), vec![src]);
+    assert!(!write.is_jit_safe());
+    assert!(!SmirOp::new(OpId(0), 0x1000, write).is_jit_safe());
+    for boundary in [
+        OpKind::HexagonPacketBegin,
+        OpKind::HexagonPacketCommit,
+        OpKind::HexagonLegacyPacketCommit,
+    ] {
         assert!(boundary.has_side_effects());
+        let count_registers = [HexagonReg::PktCountLo, HexagonReg::PktCountHi]
+            .map(|reg| VReg::Arch(ArchReg::Hexagon(reg)));
+        assert_eq!(
+            boundary.dests(),
+            if matches!(boundary, OpKind::HexagonPacketCommit) {
+                count_registers.to_vec()
+            } else {
+                vec![]
+            }
+        );
         assert_eq!(
             boundary.writes_memory(),
-            matches!(boundary, OpKind::HexagonPacketCommit)
+            matches!(
+                boundary,
+                OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit
+            )
         );
         assert!(!boundary.is_jit_safe());
         let sources = boundary.source_vregs();
@@ -294,6 +342,8 @@ fn packet_boundaries_are_observable_optimization_and_native_admission_barriers()
             HexagonReg::Gp,
             HexagonReg::Ugp,
             HexagonReg::C5,
+            HexagonReg::PktCountLo,
+            HexagonReg::PktCountHi,
             HexagonReg::V(31),
             HexagonReg::Q(3),
         ] {

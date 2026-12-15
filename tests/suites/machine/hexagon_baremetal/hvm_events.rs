@@ -82,7 +82,11 @@ impl Guest {
 
     fn restore_cpu(&mut self) {
         let saved = self.cpu.capture_backend_context().unwrap().unwrap();
-        assert_eq!(&saved.data[..8], b"RAXHM005");
+        let explicit = matches!(&self.ctx.arch_regs, ArchRegState::Hexagon(h) if h.user_packet_count_access.is_some());
+        assert_eq!(
+            &saved.data[..8],
+            if explicit { b"RAXHM008" } else { b"RAXHM005" }
+        );
         let state = self.cpu.get_state().unwrap();
         let ram =
             Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), self.image.len())]).unwrap());
@@ -137,6 +141,11 @@ impl Guest {
         };
         assert_eq!(h.r, r.r, "{pc:#x} {words:x?}");
         assert_eq!(h.sp, r.r[29]);
+        assert_eq!(
+            h.packet_count,
+            u64::from(r.c[18]) | (u64::from(r.c[19]) << 32),
+            "PKTCOUNT at {pc:x}"
+        );
         assert_eq!(h.pc, to);
         r
     }
@@ -433,6 +442,52 @@ fn frame_overflow_delivers_the_faulting_packet_in_guest_and_user_modes() {
             assert_eq!(&record.r[..3], &[0x1404, ENABLED_USER | cause, 0x5000]);
             if cause == 0x23 {
                 assert_eq!(record.r[3], 0x4ff8);
+            }
+        }
+    }
+}
+
+#[test]
+fn packet_count_selects_the_entry_mode_and_excludes_virtual_traps() {
+    const READ: u32 = 0x6812_c008;
+    const WRITE: u32 = 0x6220_c012;
+    for level in LEVELS {
+        for mask in [0u32, 1 << 10, 1 << 11, 1 << 12, 7 << 10] {
+            for grant in [None, Some(true), Some(false)] {
+                let mut g = Guest::enter_user(
+                    level,
+                    &[WRITE, READ, TRAP],
+                    &[GETREGS],
+                    &[READ, GETREGS, RTE],
+                );
+                let mut r = regs(&g.cpu);
+                r.c[8] = mask;
+                r.c[18] = 99;
+                r.r[0] = 42;
+                g.cpu.update_state(&CpuState::hexagon(r)).unwrap();
+                g.cpu.set_user_packet_count_access(grant).unwrap();
+                let ArchRegState::Hexagon(h) = &mut g.ctx.arch_regs else {
+                    unreachable!()
+                };
+                h.usr = mask;
+                h.packet_count = 99;
+                h.r[0] = 42;
+                h.user_packet_count_access = grant;
+                g.restore_cpu();
+                let user = u32::from(mask & (1 << 10) != 0);
+                let guest = u32::from(mask & (1 << 11) != 0);
+                let after_store = if grant == Some(true) { 42 } else { 99 + user };
+                assert_eq!(g.step(0x1404, true).c[18], after_store);
+                let read = g.step(0x1408, true);
+                assert_eq!(read.r[8], if grant == Some(true) { 42 } else { 0 });
+                let after_user = after_store + user;
+                assert_eq!(read.c[18], after_user);
+                assert_eq!(g.step(0x1814, true).c[18], after_user);
+                let read = g.step(0x1818, true);
+                assert_eq!(read.r[8], after_user);
+                assert_eq!(read.c[18], after_user + guest);
+                assert_eq!(g.step(0x181c, true).c[18], after_user + guest);
+                assert_eq!(g.step(0x140c, true).c[18], after_user + guest);
             }
         }
     }

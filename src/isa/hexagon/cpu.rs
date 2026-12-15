@@ -226,6 +226,7 @@ pub struct HexagonVcpu {
     debugger: debugger::DebugState,
     /// Effective USR[29:25] while a control write awaits isync.
     fp_trap_enables: Option<u8>,
+    user_packet_count_access: Option<bool>,
     // One entry per non-extender instruction, preserved across MMIO.
     packet_producers: Vec<Option<u8>>,
     _isa: HexagonIsa,
@@ -277,6 +278,7 @@ impl HexagonVcpu {
             effects: Default::default(),
             debugger: Default::default(),
             fp_trap_enables: None,
+            user_packet_count_access: None,
             packet_producers: Vec::new(),
             _isa: isa,
             endian,

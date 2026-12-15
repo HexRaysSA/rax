@@ -1,4 +1,4 @@
-//! Software stack profile and the additional register writes of raw forms.
+//! Control-register profiles and the additional register writes of raw stack forms.
 use super::*;
 
 /// V60's exception table introduces the bound check in V61. V62
@@ -24,6 +24,9 @@ pub(super) fn check_operand(op: &DecodedOp, isa: HexagonIsa) -> Result<(), Opcod
         }
         _ => None,
     };
+    if matches!(control, Some(18 | 19)) && !crate::isa::hexagon::counters::supported(isa) {
+        return Err(OpcodeRestriction::PacketCounter);
+    }
     if matches!(control, Some(16 | 17)) && !has_frame_registers(isa) {
         return Err(OpcodeRestriction::FrameRegister);
     }

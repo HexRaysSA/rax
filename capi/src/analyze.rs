@@ -307,6 +307,30 @@ impl Analyzer {
             .cloned()
             .unwrap_or_default();
 
+        // A modern packet conditionally increments C19:18, even if
+        // there was no explicit control transfer. Neither USR nor the
+        // entry count appears as a typed operand of the commit marker.
+        if self.arch == RaxArch::Hexagon && opcode == "hexagon_packet_commit" && !writes.is_empty()
+        {
+            self.register_read(0x0308);
+            for write in &writes {
+                let Some(VKey::Arch(reg @ 0x0312..=0x0313)) = self.key(write) else {
+                    self.complete = false;
+                    continue;
+                };
+                for access in [RAX_EFFECT_READ, RAX_EFFECT_WRITE] {
+                    let mut effect = RaxAnalysisEffect::empty(
+                        RAX_EFFECT_REGISTER,
+                        access | RAX_EFFECT_CONDITIONAL,
+                    );
+                    effect.reg = reg;
+                    effect.width_bits = 32;
+                    self.push(effect);
+                }
+            }
+            return;
+        }
+
         // Every destination appears once in `kind` and once in `writes`.
         // Removing one occurrence per destination from the recursively found
         // VRegs leaves precisely the source occurrences, including a true
@@ -1087,6 +1111,8 @@ fn stable_named_reg(arch: RaxArch, name: &str) -> Option<i32> {
         RaxArch::Hexagon => match name {
             "pc" => Some(0x0300 + 9),
             "gp" => Some(0x0300 + 11),
+            "pktcountlo" => Some(0x0300 + 18),
+            "pktcounthi" => Some(0x0300 + 19),
             "lr" => Some(0x0100 + 31),
             "sp" => Some(0x0100 + 29),
             "fp" => Some(0x0100 + 30),

@@ -680,7 +680,7 @@ impl HexagonVcpu {
                 self.guest_transfer(access, new_r)?;
             }
             DecodedInsn::TfrCrR { dst, src } => {
-                new_r[dst as usize] = Some(self.old_regs().control(src as usize));
+                new_r[dst as usize] = Some(self.read_packet_control(src as usize));
             }
             DecodedInsn::TfrRrCr { dst, src } => {
                 let val = self.regs.r[src as usize];
@@ -688,8 +688,8 @@ impl HexagonVcpu {
             }
             DecodedInsn::TfrCrRPair { dst, src } => {
                 // Rdd = Css: read the even/odd control-register pair into a GPR pair.
-                new_r[dst as usize] = Some(self.old_regs().control(src as usize));
-                new_r[dst as usize + 1] = Some(self.old_regs().control(src as usize + 1));
+                new_r[dst as usize] = Some(self.read_packet_control(src as usize));
+                new_r[dst as usize + 1] = Some(self.read_packet_control(src as usize + 1));
             }
             DecodedInsn::TfrRrCrPair { dst, src } => {
                 // Cdd = Rss: write a GPR pair into the control-register pair.
