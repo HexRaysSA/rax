@@ -93,6 +93,7 @@ pub(crate) enum OpcodeRestriction {
     RegisterTrap,
     ReservedTrap,
     ReservedGuest,
+    ReservedTrace,
 }
 
 impl OpcodeRestriction {
@@ -102,6 +103,7 @@ impl OpcodeRestriction {
             Self::PairOrder => "unsupported_hvx_pair_order",
             Self::ReservedTrap => "reserved_trap_encoding",
             Self::ReservedGuest => "reserved_guest_register_encoding",
+            Self::ReservedTrace => "reserved_trace_encoding",
         }
     }
 }
@@ -114,6 +116,7 @@ impl std::fmt::Display for OpcodeRestriction {
             }
             Self::ReservedTrap => f.write_str("reserved bits in trap0"),
             Self::ReservedGuest => f.write_str("reserved G4 fields or odd register pair"),
+            Self::ReservedTrace => f.write_str("reserved trace subfunction or odd register pair"),
             Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
             Self::PairOrder => f.write_str("invalid HVX pair order before V69"),
         }
@@ -277,7 +280,17 @@ impl PacketRules {
     pub(crate) fn word(&mut self, word: u32) -> bool {
         let parse = (word >> 14) & 3;
         self.final_word = parse == 3;
-        self.iclass = (word >> 28) as u8;
+        // For SYSTEM grouping, a class-3 duplex supplies two ALU32
+        // companions. All other duplex classes include a load or store.
+        self.iclass = if parse == 0 {
+            if duplex::duplex_iclass(word) == 3 {
+                7
+            } else {
+                3
+            }
+        } else {
+            (word >> 28) as u8
+        };
         if self.words >= 4 || (parse == 2 && self.words >= 2) {
             return false;
         }

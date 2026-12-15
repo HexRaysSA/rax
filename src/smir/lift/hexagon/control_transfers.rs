@@ -69,6 +69,7 @@ impl HexagonLifter {
         };
         match *insn {
             DecodedInsn::Breakpoint => push(OpKind::HexagonBreak),
+            DecodedInsn::Trace(trace) => push(OpKind::HexagonTrace(trace)),
             DecodedInsn::Trap1 { reg, imm } => {
                 // Preserve both register-mapped variants and the distinction from trap0.
                 push(OpKind::Swi {

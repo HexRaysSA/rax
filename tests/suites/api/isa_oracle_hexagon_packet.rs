@@ -1195,3 +1195,47 @@ fn brkpt_is_a_conditional_debug_effect_with_fallthrough() {
         assert_rejected(&packet(&packet_words), "must execute alone");
     }
 }
+
+#[test]
+fn trace_reports_the_register_sources_and_rejects_reserved_combinations() {
+    for endian in [
+        rax::config::Endianness::Little,
+        rax::config::Endianness::Big,
+    ] {
+        for (word, opcode, sources) in [
+            (0x6242_c000, "Y4_trace", vec!["r2"]),
+            (0x6242_c020, "Y6_diag", vec!["r2"]),
+            (0x6242_c440, "Y6_diag0", vec!["r2", "r3", "r4", "r5"]),
+            (0x6242_c460, "Y6_diag1", vec!["r2", "r3", "r4", "r5"]),
+        ] {
+            let value = packet_endian(&[word], endian);
+            assert_eq!(value["decoded_ops"][0]["opcode"], opcode);
+            assert_eq!(value["control_flow"]["kind"], "fallthrough");
+            let ops = value["smir"]["ops"].as_array().unwrap();
+            assert_eq!(ops.len(), 3);
+            let op = &ops[1];
+            assert_eq!(op["opcode"], "hexagon_trace");
+            assert_eq!(op["kind"]["instruction"], opcode);
+            assert_eq!(op["kind"]["sources"], serde_json::json!(sources));
+            assert_eq!(op["writes"], serde_json::json!([]));
+            assert_eq!(op["side_effects"], true);
+        }
+        for word in [0x6243_c440, 0x6242_c540, 0x6242_c080] {
+            let value = packet_endian(&[word], endian);
+            assert_rejected(&value, "reserved trace");
+            assert_eq!(
+                value["packet_flags"]["warnings"][0],
+                "reserved_trace_encoding"
+            );
+        }
+        for words in [
+            [0x6242_4000, 0x9181_c006],
+            [0x9181_4006, 0x6242_c020],
+            [0x6242_4020, 0x6242_c440],
+        ] {
+            let value = packet_endian(&words, endian);
+            assert_rejected(&value, "trace packet grouping");
+            assert_eq!(value["packet_flags"]["warnings"][0], "illegal_trace_packet");
+        }
+    }
+}

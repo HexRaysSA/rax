@@ -1392,6 +1392,7 @@ impl HexagonLifter {
             }
 
             DecodedInsn::Breakpoint
+            | DecodedInsn::Trace(_)
             | DecodedInsn::Trap0 { .. }
             | DecodedInsn::Trap1 { .. }
             | DecodedInsn::GuestTransfer(_)

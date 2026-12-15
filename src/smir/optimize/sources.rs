@@ -22,6 +22,11 @@ impl OpKind {
             }
             OpKind::HvxIndexed(op) => result.extend(op.sources()),
             OpKind::HvxMemory(op) => result.extend(op.sources()),
+            OpKind::HexagonTrace(trace) => result.extend(
+                trace
+                    .registers()
+                    .map(|n| VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n)))),
+            ),
             OpKind::HexagonGuestRead { .. } | OpKind::HexagonBreak => {}
             OpKind::HexagonGuestWrite { src, .. } => result.push(*src),
             OpKind::HexagonCheckGprWrites { cond, .. } => result.extend(*cond),

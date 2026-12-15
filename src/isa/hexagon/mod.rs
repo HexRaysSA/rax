@@ -6,6 +6,11 @@ pub(crate) mod indexed;
 pub(crate) mod memory_access;
 pub(crate) mod opcode;
 mod semantics;
+mod trace;
+pub use trace::{
+    TraceEvent as HexagonTraceEvent, TraceInstruction as HexagonTraceInstruction,
+    TracePorts as HexagonTracePorts,
+};
 
 pub use cpu::HexagonVcpu;
 pub use hvm::{Hvm as HexagonHvm, mmu::Fault as HexagonHvmFault};

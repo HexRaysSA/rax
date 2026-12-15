@@ -303,8 +303,18 @@ impl SmirInterpreter {
         // Reject incomplete, nested or unmatched packets before executing any
         // operation. Unmarked instrumentation may surround complete packets.
         let mut active = None;
+        let mut saw_trace = false;
         for (index, op) in block.ops.iter().enumerate() {
             match op.kind {
+                OpKind::HexagonTrace(trace) => {
+                    if active != Some(op.guest_pc) || saw_trace || !trace.valid() {
+                        return BlockResult::Exit(ExitReason::Unsupported {
+                            addr: op.guest_pc,
+                            operation: "invalid Hexagon trace operation",
+                        });
+                    }
+                    saw_trace = true;
+                }
                 OpKind::HexagonBreak => {
                     let solo = active == Some(op.guest_pc)
                         && block.ops[..index]
@@ -335,7 +345,10 @@ impl SmirInterpreter {
                         operation: "invalid Hexagon GPR write guard",
                     });
                 }
-                OpKind::HexagonPacketBegin if active.is_none() => active = Some(op.guest_pc),
+                OpKind::HexagonPacketBegin if active.is_none() => {
+                    active = Some(op.guest_pc);
+                    saw_trace = false;
+                }
                 OpKind::HexagonPacketCommit if active.is_some() => active = None,
                 OpKind::HexagonPacketBegin | OpKind::HexagonPacketCommit => {
                     return BlockResult::Exit(ExitReason::Unsupported {
@@ -366,6 +379,7 @@ impl SmirInterpreter {
         let mut virtual_call = None;
         let mut floating_point = false;
         let mut isdb_stop = None;
+        let mut pending_trace = None;
         let mut written_gprs = 0u32;
         for (index, op) in block.ops.iter().enumerate() {
             if let OpKind::HexagonPacketBegin = op.kind {
@@ -408,6 +422,10 @@ impl SmirInterpreter {
             // translation snapshot in PacketMemory can predate an earlier
             // packet's G4 write and must not supply a later G4 read.
             match op.kind {
+                OpKind::HexagonTrace(trace) => {
+                    pending_trace = Some((trace, op.guest_pc as u32));
+                    continue;
+                }
                 OpKind::HexagonBreak => {
                     if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.isdb_enabled) {
                         isdb_stop = Some(op.guest_pc);
@@ -482,6 +500,9 @@ impl SmirInterpreter {
                     ArchRegState::Hexagon(h),
                 ) = (snapshot.as_ref(), &mut context.arch_regs)
                 {
+                    if let Some((trace, pc)) = pending_trace.take() {
+                        h.trace_ports.publish(trace, pc, &entry.r);
+                    }
                     h.fp_trap_enables =
                         fp::retire_enables(entry.fp_trap_enables, entry.usr, h.usr, isync);
                 }

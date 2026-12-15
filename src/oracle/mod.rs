@@ -1372,6 +1372,7 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         | OpKind::ArmInstructionBegin { .. }
         | OpKind::ArmInstructionCommit { .. } => arm_pauth::operation_json(kind),
         OpKind::HexagonBreak => op_json!("hexagon_break"),
+        OpKind::HexagonTrace(trace) => hexagon::trace_json(*trace),
         OpKind::HexagonPacketBegin => hexagon::packet_boundary_json(true),
         OpKind::HexagonPacketCommit => hexagon::packet_boundary_json(false),
         OpKind::HexagonGuestRead { index, dst } => op_json!("hexagon_guest_read", index, dst),

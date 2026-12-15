@@ -461,6 +461,7 @@ pub enum DecodedInsn {
     GuestTransfer(GuestTransfer),
     /// Solo ISDB handoff, or a no-op when the debugger is disabled.
     Breakpoint,
+    Trace(super::HexagonTraceInstruction),
     TfrCrR {
         dst: u8,
         src: u8,

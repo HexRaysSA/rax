@@ -243,7 +243,8 @@ An older `RAXHM002` image retains its event state and takes the controller
 reset defaults. `RAXHM001` also starts with no vector table and IE clear.
 Flat snapshots use `RAXHX006`. When a guest has reprogrammed floating-point
 traps and the effective mask still differs from USR, `RAXHX007` (flat) or
-`RAXHM006` (HVM) also saves the effective mask. See
+`RAXHM006` (HVM) also saves the effective mask. A suspended DIAG packet
+uses `RAXHX008` or `RAXHM007` to retain its instruction and FP mask. See
 [Hexagon checkpoints](../../development/hexagon-checkpoints/README.md).
 Restoring a different profile or omitting the HVM envelope fails before any
 state is published.
@@ -363,6 +364,28 @@ the selected packet without patching guest code. A single step covers
 the whole packet, including any device completions. A restored CPU keeps
 the target session's debugger settings. The guest checkpoint never
 contains the source debugger's attachment or breakpoints.
+
+## Trace ports
+
+Use `HexagonVcpu::set_trace_ports` or the SMIR Hexagon register state's
+`trace_ports` to connect a `HexagonTracePorts` observer. A connected
+ETM sender and `etm_permitted` enable `trace(Rs)` for that thread.
+The separate DIAG sender observes `diag(Rs)`, `diag0(Rss,Rtt)` and
+`diag1(Rss,Rtt)` from V67 onward. Earlier revisions ignore the selector
+bits and execute `trace(Rs)`. Both ports start disconnected.
+
+Each `HexagonTraceEvent` carries the packet PC and one 32-bit value or
+two 64-bit values from packet entry. A fault that cancels the packet
+sends nothing. An FP trap after commit leaves the event visible. A
+checkpoint retains pending work and uses the receiving debugger's ports
+and permission when execution resumes.
+
+RAX follows the slot 3 rules on the V69
+[TRACE](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=365)
+and [DIAG](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=357)
+instruction pages and LLVM's packet encodings. The general list in §3.3.4
+puts TRACE in slot 0. Only ALU32 and non-FPU XTYPE instructions may
+accompany TRACE. DIAG can share a packet with a load or store.
 
 ## Atomic memory
 

@@ -18,6 +18,7 @@ impl OpKind {
             OpKind::HexagonPacketBegin
                 | OpKind::HexagonPacketCommit
                 | OpKind::HexagonBreak
+                | OpKind::HexagonTrace(_)
                 | OpKind::HexagonGuestRead { .. }
                 | OpKind::HexagonGuestWrite { .. }
                 | OpKind::HexagonCheckGprWrites { .. }
@@ -749,6 +750,7 @@ impl OpKind {
             | OpKind::HexagonPacketCommit
             | OpKind::HexagonGuestWrite { .. }
             | OpKind::HexagonBreak
+            | OpKind::HexagonTrace(_)
             | OpKind::HexagonCheckGprWrites { .. }
             | OpKind::Nop
             | OpKind::Undefined { .. }

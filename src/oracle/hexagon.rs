@@ -109,6 +109,15 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 {"letter":"i", "bits":[12,11,10,9,8,4,3,2], "value":imm, "width":8},
             ]),
             HexInsn::Breakpoint => json!([]),
+            HexInsn::Trace(trace) => {
+                let (s, t) = trace.operands();
+                let mut fields =
+                    vec![json!({"letter":"s","bits":[20,19,18,17,16],"value":s,"width":5})];
+                if let Some(t) = t {
+                    fields.push(json!({"letter":"t","bits":[12,11,10,9,8],"value":t,"width":5}));
+                }
+                Value::Array(fields)
+            }
             HexInsn::GuestTransfer(transfer) => {
                 let (src, dst) = transfer.operands();
                 json!([
@@ -160,6 +169,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             "parse_bits": parse,
             "opcode": match decoded.insn {
                 HexInsn::Breakpoint => Some("Y2_break"),
+                HexInsn::Trace(trace)=>Some(trace.opcode()),
                 HexInsn::Trap1 { .. } => Some("J2_trap1"),
                 HexInsn::GuestTransfer(transfer) => Some(transfer.opcode()),
                 _ => decoded.opcode.map(hex_opcode::opcode_name),
@@ -297,6 +307,11 @@ pub(super) fn lift_packet(
 }
 
 /// Observable commit boundaries are part of the public packet IR.
+pub(super) fn trace_json(trace: crate::isa::hexagon::HexagonTraceInstruction) -> Value {
+    let sources: Vec<_> = trace.registers().map(|n| format!("r{n}")).collect();
+    json!({"opcode":"hexagon_trace","instruction":trace.opcode(),"sources":sources})
+}
+
 pub(super) fn packet_boundary_json(begin: bool) -> Value {
     json!({"opcode": if begin { "hexagon_packet_begin" } else { "hexagon_packet_commit" }})
 }

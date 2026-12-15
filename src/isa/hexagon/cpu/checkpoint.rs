@@ -1,5 +1,6 @@
 //! Private packet images, admitted before a detached CPU can execute.
 use super::*;
+use crate::isa::hexagon::HexagonTraceInstruction as Trace;
 use crate::isa::hexagon::fp;
 use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
 use crate::vm::snapshot::{BackendContext, EmulatorState, HEXAGON_CONTEXT};
@@ -17,10 +18,14 @@ const HVM_V2_TAG: &[u8; 8] = b"RAXHM002";
 const HVM_V3_TAG: &[u8; 8] = b"RAXHM003";
 const HVM_V4_TAG: &[u8; 8] = b"RAXHM004";
 const HVM_TAG: &[u8; 8] = b"RAXHM005";
-// Only an unsynchronized USR write needs the extra byte. The rest of
+// An unsynchronized USR write needs an extra byte. The rest of
 // each record is exactly its V6 flat or V5 HVM payload.
 const FP_TAG: &[u8; 8] = b"RAXHX007";
 const HVM_FP_TAG: &[u8; 8] = b"RAXHM006";
+// DIAG also retains the admitted words after the last device access.
+// Its mask byte is 0xff if USR and the effective enables already agree.
+const TRACE_TAG: &[u8; 8] = b"RAXHX008";
+const HVM_TRACE_TAG: &[u8; 8] = b"RAXHM007";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -425,17 +430,24 @@ impl Image {
     }
     /// Reconstruct packet structure from the retained image, never from
     /// target RAM. A pre-V5 image cannot identify unissued normal words.
-    fn validate_words(&self, words: [Option<u32>; 4]) -> Result<bool> {
+    fn validate_words(
+        &self,
+        words: [Option<u32>; 4],
+        tracing: bool,
+    ) -> Result<(bool, Option<Trace>)> {
         use crate::isa::hexagon::decode::{
             PacketRules, VectorSource, decode_duplex_extended, packet_word,
         };
-        let Some(packet) = self.packet.as_ref().filter(|p| !p.pending_end) else {
+        let packet = self.packet.as_ref();
+        if !tracing && packet.is_none_or(|p| p.pending_end) {
             return if words == [None; 4] {
-                Ok(false)
+                Ok((false, None))
             } else {
                 Err(invalid("unexpected retained words"))
             };
-        };
+        }
+        let mut trace = None;
+        let mut has_io = false;
         let mut rules = PacketRules::default();
         let mut extension = None;
         let mut forwarded = [false; 32];
@@ -447,25 +459,48 @@ impl Image {
             let w = word.ok_or_else(|| invalid("unfinished packet lacks admitted words"))?;
             let parse = (w >> 14) & 3;
             if !rules.word(w)
-                || (index == 0 && Some(parse) != packet.first_parse)
-                || (index == 1 && packet.inst_index > 1 && Some(parse) != packet.second_parse)
+                || packet.is_some_and(|p| {
+                    (index == 0 && Some(parse) != p.first_parse)
+                        || (index == 1 && p.inst_index > 1 && Some(parse) != p.second_parse)
+                })
             {
                 return Err(invalid("retained packet parse differs"));
             }
             if parse == 0 {
-                let (high, low) = decode_duplex_extended(w, self.isa, extension)
+                let (high, low) = decode_duplex_extended(w, self.isa, extension.take())
                     .ok_or_else(|| invalid("invalid retained duplex"))?;
                 if !rules.accept(&high.insn, high.opcode, self.isa)
                     || !rules.accept(&low.insn, low.opcode, self.isa)
                 {
                     return Err(invalid("invalid retained duplex group"));
                 }
+                match packet {
+                    Some(p) if p.inst_index == index + 1 => {
+                        has_io = if let Some(retained) = p.pending_duplex {
+                            retained == w && self.matches_input(&high.insn)
+                        } else {
+                            self.matches_input(&low.insn)
+                        };
+                    }
+                    None => {
+                        has_io |= Self::device_store(&high.insn) || Self::device_store(&low.insn)
+                    }
+                    _ => {}
+                }
             } else {
                 let (op, _) = packet_word(w, extension.take(), self.isa).map_err(invalid)?;
                 if !rules.accept(&op.insn, op.opcode, self.isa) {
                     return Err(invalid("invalid retained packet"));
                 }
+                match packet {
+                    Some(p) if p.inst_index == index + 1 => {
+                        has_io = p.pending_duplex.is_none() && self.matches_input(&op.insn);
+                    }
+                    None => has_io |= Self::device_store(&op.insn),
+                    _ => {}
+                }
                 match op.insn {
+                    DecodedInsn::Trace(instruction) => trace = Some(instruction),
                     DecodedInsn::ImmExt { value } => extension = Some(value),
                     DecodedInsn::VTemp { dst, high, .. } => {
                         forwarded[dst as usize] = true;
@@ -484,7 +519,7 @@ impl Image {
                     _ => {}
                 }
             }
-            if index + 1 == packet.inst_index && extension != packet.immext {
+            if packet.is_some_and(|p| index + 1 == p.inst_index && extension != p.immext) {
                 return Err(invalid("retained immediate extension differs"));
             }
             if matches!(parse, 0 | 3) {
@@ -492,24 +527,61 @@ impl Image {
                     Some(VectorSource::Register(reg)) => Some(reg),
                     _ => None,
                 };
+                if trace.is_some() != tracing
+                    || (tracing && (!has_io || matches!(trace, Some(Trace::Etm(_)))))
+                {
+                    return Err(invalid("invalid pending trace instruction or device phase"));
+                }
                 if !rules.valid_histogram()
-                    || index < packet.inst_index
+                    || packet.is_some_and(|p| {
+                        if p.pending_end {
+                            index + 1 != p.inst_index
+                        } else {
+                            index < p.inst_index
+                        }
+                    })
                     || words[index + 1..].iter().any(Option::is_some)
                     || self.last_v != selected
                     || !self
                         .new_v_tmp
                         .iter()
                         .zip(forwarded)
-                        .all(|(value, expected)| value.is_some() == expected)
+                        .all(|(value, expected)| value.is_some() == (packet.is_some() && expected))
                 {
                     return Err(invalid(
                         "retained packet cursor or vector forwarding differs",
                     ));
                 }
-                return Ok(rules.vector_source() == Some(VectorSource::Gather));
+                return Ok((rules.vector_source() == Some(VectorSource::Gather), trace));
             }
         }
         Err(invalid("unterminated retained packet"))
+    }
+    // Reads suspend at the requesting slot, even if a completion has
+    // already arrived. Writes suspend only after the whole packet ran.
+    fn matches_input(&self, insn: &DecodedInsn) -> bool {
+        let DecodedInsn::Load {
+            dst, width, sign, ..
+        } = insn
+        else {
+            return false;
+        };
+        let size = match width {
+            MemWidth::Byte => 1,
+            MemWidth::Half => 2,
+            MemWidth::Word => 4,
+            MemWidth::Double => return false,
+        };
+        self.mmio.as_ref().is_none_or(|input| {
+            input.dst == *dst
+                && input.size == size
+                && input.signed == (size < 4 && matches!(sign, MemSign::Signed))
+        })
+    }
+
+    fn device_store(insn: &DecodedInsn) -> bool {
+        matches!(insn, DecodedInsn::Store {width,..} | DecodedInsn::StoreImm {width,..}
+            if *width != MemWidth::Double)
     }
     fn validate_increments(&self, cpu: &HexagonVcpu, count: u8) -> Result<()> {
         if count == 0 {
@@ -551,6 +623,7 @@ impl Image {
         cpu.effects = PacketEffects {
             isync: false,
             breakpoint: false,
+            trace: None,
             guest_write: None,
             paired_gather,
             scatter_adds,
@@ -627,12 +700,16 @@ impl HexagonVcpu {
         let mut image = Image::capture(self)?;
         image.reservation = right.map(|r| r.address as u32);
         image.validate(self)?;
-        let admitted = if image.packet.as_ref().is_some_and(|p| !p.pending_end) {
+        let tracing = self.effects.trace.is_some();
+        let admitted = if tracing || image.packet.as_ref().is_some_and(|p| !p.pending_end) {
             self.effects.admitted_words
         } else {
             [None; 4]
         };
-        image.validate_words(admitted)?;
+        let (_, trace) = image.validate_words(admitted, tracing)?;
+        if trace != self.effects.trace {
+            return Err(invalid("pending trace differs from admitted instruction"));
+        }
         image.validate_increments(self, self.effects.scatter_adds)?;
         let current = CurrentImage {
             scatter_adds: self.effects.scatter_adds,
@@ -665,17 +742,18 @@ impl HexagonVcpu {
             (TAG, crate::codec::serialize_limited(&current, MAX_PAYLOAD))
         };
         let payload = payload.map_err(invalid)?;
-        let mut data = if let Some(active) = self.fp_trap_enables {
+        let mut data = if tracing || self.fp_trap_enables.is_some() {
             if payload.len() >= MAX_PAYLOAD {
                 return Err(invalid("record exceeds budget"));
             }
-            let mut data = if self.hvm.is_some() {
-                HVM_FP_TAG
-            } else {
-                FP_TAG
+            let mut data = match (self.hvm.is_some(), tracing) {
+                (true, true) => HVM_TRACE_TAG,
+                (false, true) => TRACE_TAG,
+                (true, false) => HVM_FP_TAG,
+                (false, false) => FP_TAG,
             }
             .to_vec();
-            data.push(active);
+            data.push(self.fp_trap_enables.unwrap_or(0xff));
             data
         } else {
             tag.to_vec()
@@ -698,6 +776,7 @@ impl HexagonVcpu {
             .ok_or_else(|| invalid("short tag"))?;
         let virtual_image = tag == HVM_TAG
             || tag == HVM_FP_TAG
+            || tag == HVM_TRACE_TAG
             || tag == HVM_V4_TAG
             || tag == HVM_V1_TAG
             || tag == HVM_V2_TAG
@@ -711,6 +790,7 @@ impl HexagonVcpu {
             && tag != V5_TAG
             && tag != TAG
             && tag != FP_TAG
+            && tag != TRACE_TAG
         {
             return Err(invalid("tag differs"));
         }
@@ -733,15 +813,16 @@ impl HexagonVcpu {
             return Err(invalid("legacy emulator projection differs"));
         }
         let (tag, payload) = raw.data.split_at(TAG.len());
-        let (tag, payload, active) = if tag == FP_TAG || tag == HVM_FP_TAG {
+        let tracing = tag == TRACE_TAG || tag == HVM_TRACE_TAG;
+        let (tag, payload, active) = if tracing || tag == FP_TAG || tag == HVM_FP_TAG {
             let (&mask, body) = payload
                 .split_first()
                 .ok_or_else(|| invalid("missing FP enable mask"))?;
-            if mask > 0x1f {
+            if mask > 0x1f && !(tracing && mask == 0xff) {
                 return Err(invalid("reserved FP enable bits"));
             }
             let previous = if virtual_image { HVM_TAG } else { TAG };
-            (previous.as_slice(), body, Some(mask))
+            (previous.as_slice(), body, (mask != 0xff).then_some(mask))
         } else {
             (tag, payload, None)
         };
@@ -928,7 +1009,7 @@ impl HexagonVcpu {
         candidate.hvm = hvm;
         // Debugger attachment belongs to the receiving host session.
         candidate.debugger = self.debugger.clone();
-        let paired_gather = image.validate_words(admitted)?;
+        let (paired_gather, trace) = image.validate_words(admitted, tracing)?;
         image.validate_increments(self, scatter_adds)?;
         image.install(
             &mut candidate,
@@ -938,6 +1019,7 @@ impl HexagonVcpu {
             scatter_adds,
         );
         candidate.effects.guest_write = guest_write;
+        candidate.effects.trace = trace;
         // A suspended control transfer can have a different working USR.
         // The effective mask belongs to the last retired packet.
         if active == Some(fp::programmed_enables(candidate.old_regs().usr())) {

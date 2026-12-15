@@ -1,6 +1,7 @@
 //! SYSTEM issue restrictions and the USR / floating-point interlock.
 //! V69 §§2.2.3 and 3.3.4, Table 10-6, and the instruction-specific notes.
 use super::*;
+use crate::isa::hexagon::HexagonTraceInstruction as Trace;
 
 /// Debug and supervisor exits omitted by the user-mode opcode table.
 pub(super) fn decode_exit(
@@ -11,6 +12,28 @@ pub(super) fn decode_exit(
     // Dash fields are not operands.
     if word & 0xffe0_00e0 == 0x6c20_0000 {
         return Ok(Some(DecodedInsn::Breakpoint));
+    }
+    // V5x through V66 leave bits 13:0 unused. V67 introduces
+    // DIAG0/1 and DIAG in the same opcode space (V69 pp.357,365).
+    if word & 0xffe0_0000 == 0x6240_0000 {
+        let s = ((word >> 16) & 31) as u8;
+        let t = ((word >> 8) & 31) as u8;
+        let selector = if isa_at_least(isa, HexagonIsa::V67) {
+            (word >> 5) & 7
+        } else {
+            0
+        };
+        let trace = match selector {
+            0 => Trace::Etm(s),
+            1 => Trace::Diag(s),
+            2 => Trace::Diag0(s, t),
+            3 => Trace::Diag1(s, t),
+            _ => return Err(OpcodeRestriction::ReservedTrace),
+        };
+        if !trace.valid() {
+            return Err(OpcodeRestriction::ReservedTrace);
+        }
+        return Ok(Some(DecodedInsn::Trace(trace)));
     }
     // V68 p.389. Keep the five reserved low bits and bit 13 out of
     // the supervisor call's service number.
@@ -43,6 +66,7 @@ pub(crate) enum Violation {
     Cache,
     Acquire,
     UsrFp,
+    Trace,
 }
 
 impl Violation {
@@ -56,6 +80,7 @@ impl Violation {
             Self::Cache => "illegal_cache_packet",
             Self::Acquire => "illegal_acquire_packet",
             Self::UsrFp => "illegal_usr_fp_packet",
+            Self::Trace => "illegal_trace_packet",
         }
     }
 
@@ -69,12 +94,14 @@ impl Violation {
             Self::Cache => "illegal Hexagon data cache packet grouping",
             Self::Acquire => "illegal Hexagon load-acquire packet grouping",
             Self::UsrFp => "Hexagon USR write grouped with floating-point instruction",
+            Self::Trace => "illegal Hexagon trace packet grouping",
         }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Grouping {
+    trace: Option<Trace>,
     saw_usr_write: bool,
     saw_fp: bool,
     non_ax: bool,
@@ -155,7 +182,20 @@ impl PacketRules {
         let alu32 = matches!(self.iclass, 7 | 0xb | 0xf);
         let xtype = matches!(self.iclass, 8 | 0xc..=0xe);
         let upper_slot = self.slots < 2;
-        state.non_ax |= op.is_none() || !(alu32 || (upper_slot && xtype && !fp));
+        let arithmetic = op.is_some() && (alu32 || (upper_slot && xtype && !fp));
+        // V69 pp.357 and 365 put both ports in slot 3. Only ETM
+        // requires all its companions to be arithmetic instructions.
+        if let DecodedInsn::Trace(trace) = insn {
+            if self.slots != 0 || extended {
+                return Err(Violation::Trace);
+            }
+            state.trace = Some(*trace);
+        } else if let Some(trace) = state.trace {
+            if self.iclass == 6 || (matches!(trace, Trace::Etm(_)) && !arithmetic) {
+                return Err(Violation::Trace);
+            }
+        }
+        state.non_ax |= !arithmetic;
         state.excludes_cache |= memory || (!upper_slot && !alu32);
         state.excludes_acquire |= state.memory || (!upper_slot && xtype);
         state.memory |= memory;

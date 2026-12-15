@@ -26,6 +26,8 @@ pub(super) struct PacketEffects {
     pub(super) isync: bool,
     /// ISDB stops are solo and cannot straddle a device request.
     pub(super) breakpoint: bool,
+    /// The trace instruction reads the saved packet-entry image at commit.
+    pub(super) trace: Option<crate::isa::hexagon::HexagonTraceInstruction>,
     pub(super) guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
@@ -268,6 +270,10 @@ impl HexagonVcpu {
         );
         let fp_trap =
             self.effects.floating_point && fp::trap_pending(self.regs.usr(), self.fp_trap_enables);
+        if let Some(trace) = self.effects.trace {
+            let inputs = self.old_regs();
+            self.debugger.trace.publish(trace, inputs.pc(), &inputs.r);
+        }
         let debug_exit = self
             .effects
             .breakpoint

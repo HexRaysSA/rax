@@ -9,7 +9,8 @@ The intended writer was restored exactly before final validation. Raw evidence,
 source hashes and the reversal/restoration receipt are in
 [qualification.json](qualification.json).
 
-Producer kind 9 (`RAXHX006` or `RAXHX007`) retains represented working and packet-entry
+Producer kind 9 (`RAXHX006` through `RAXHX008` for flat guests) retains
+represented working and packet-entry
 registers, pending packet/input, deferred stores, undelivered outputs, finished
 state, GPR/predicate/HVX forwarding, temporary/gather state, profile, packet
 counter, FP trap phase and any live reservation. A pending duplex slot keeps
@@ -32,6 +33,17 @@ writeback and pair destinations. The reader accepts `RAXHX001` records at
 packet boundaries and when no normal word remains to issue. It rejects a
 legacy suspended prefix with missing instruction positions or ambiguous
 multiple writes before publication.
+
+A DIAG instruction sharing a suspended packet with a device transfer
+uses `RAXHX008` (flat) or `RAXHM007` (HVM). The byte after the tag holds
+the effective FP mask described below, or `0xff` when it agrees with USR.
+The remaining payload retains the complete admitted words even when
+only device completion is pending. The reader rechecks packet grouping,
+the issue cursor and the DIAG operands without fetching modified code.
+The receiving thread sends the packet-entry values once at retirement.
+Observer channels, queued host events and ETM permission stay with the
+host session. At the next packet boundary the writer returns to the
+ordinary format.
 
 `RAXHX007` and `RAXHM006` are emitted only while the effective FP trap
 enables differ from the packet-entry USR. After the eight-byte tag, one

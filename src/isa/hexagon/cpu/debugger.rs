@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct DebugState {
     isdb: bool,
+    pub(super) trace: crate::isa::hexagon::HexagonTracePorts,
     #[cfg(feature = "debug")]
     pub(super) attached: bool,
     #[cfg(feature = "debug")]
@@ -14,6 +15,11 @@ pub(super) struct DebugState {
 }
 
 impl HexagonVcpu {
+    /// Connect external trace destinations and set this thread's ETM permission.
+    pub fn set_trace_ports(&mut self, ports: crate::isa::hexagon::HexagonTracePorts) {
+        self.debugger.trace = ports;
+    }
+
     /// Enable the on-chip debugger handoff independently of the GDB frontend.
     /// Calling run or step after the debug exit resumes at the following packet.
     pub fn set_isdb_enabled(&mut self, enabled: bool) {

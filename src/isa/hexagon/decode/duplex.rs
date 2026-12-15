@@ -490,7 +490,7 @@ fn decode_subinsn(
     })
 }
 
-fn duplex_iclass(word: u32) -> u8 {
+pub(super) fn duplex_iclass(word: u32) -> u8 {
     let low = ((word >> 13) & 0x1) as u8;
     let high = ((word >> 29) & 0x7) as u8;
     (high << 1) | low
