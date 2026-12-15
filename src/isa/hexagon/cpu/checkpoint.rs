@@ -632,8 +632,10 @@ impl Image {
     }
 
     fn device_store(insn: &DecodedInsn) -> bool {
+        // The admitted word still has its Nt field. Execution resolved
+        // StoreNew to Store before buffering the device output.
         matches!(insn, DecodedInsn::Store {width,..} | DecodedInsn::StoreImm {width,..}
-            if *width != MemWidth::Double)
+            | DecodedInsn::StoreNew {width,..} if *width != MemWidth::Double)
     }
     fn validate_increments(&self, cpu: &HexagonVcpu, count: u8) -> Result<()> {
         if count == 0 {

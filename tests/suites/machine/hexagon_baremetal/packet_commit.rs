@@ -501,26 +501,8 @@ fn queued_code_stores_do_not_replace_packet_entry_instruction_words() {
     assert_eq!(u32::from_le_bytes(bytes), 0x7f00c000);
 }
 
-#[test]
-fn unsupported_ordered_mmio_write_read_does_not_reverse_device_accesses() {
-    let port = rax::devices::map::HEXAGON_DEBUG_MMIO_BASE;
-    let (mut cpu, memory, mut before) =
-        machine(0xa1814200, port as u32, 0x1000, Endianness::Little);
-    before.r[4] = port as u32;
-    cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
-    memory
-        .write_slice(&0x9184c018_u32.to_le_bytes(), GuestAddress(0x1004))
-        .unwrap();
-    let error = cpu.step_insn().unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("ordered MMIO write/read packet is not supported")
-    );
-    assert_eq!(regs(&cpu).r, before.r);
-    assert_eq!(cpu.current_pc(), 0x1000);
-    assert_eq!(cpu.instruction_count(), 0);
-}
+#[path = "ordered_io.rs"]
+mod ordered_io;
 
 #[test]
 fn a_gp_transfer_does_not_replace_a_same_packet_old_gp_address() {

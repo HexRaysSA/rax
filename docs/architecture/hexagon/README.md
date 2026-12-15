@@ -405,6 +405,13 @@ slot 0. The assembler preserves this order with `:mem_noshuf`. On earlier
 profiles RAX rejects that pairing before evaluating predicates. A load in
 slot 1 still reads the old bytes before a slot 0 store on all profiles.
 
+[Device accesses](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=89)
+retain their side effects. For a device write followed by a device read,
+the CPU validates both slots before emitting the write. It then requests
+input from the device, even when the addresses match. A checkpoint after
+the write retains the pending input. The packet retires once the read
+completes.
+
 The 81 direct jump and compare-jump forms that gain slots 0 and 1
 in V62 retain their older slot 2 or 3 restriction on V4 through V60.
 A scalar counter read uses slot 3 and can coexist with a predicate

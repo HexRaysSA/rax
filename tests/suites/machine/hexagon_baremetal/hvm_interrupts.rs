@@ -281,3 +281,46 @@ fn monitor_can_restart_waiting_cpu_without_manufacturing_an_irq() {
     assert_eq!(g.cpu.instruction_count(), 2);
     assert_eq!(regs(&g.cpu).r[0], 0x1800);
 }
+
+#[test]
+fn ordered_io_defers_an_interrupt_between_the_write_and_read() {
+    // VMSETVEC, VMINTOP, VMSETIE, then { memw(r1)=r2; r24=memw(r4) }:mem_noshuf.
+    let mut guest = Guest::new(
+        OptLevel::O0,
+        &[
+            (
+                0x1000,
+                &[SETVEC, INTOP, SETIE, 0xa181_4200, 0x9184_c018, NOP],
+            ),
+            (0x181c, &[GETREGS]),
+        ],
+        0,
+    );
+    guest.step(0x1004, true);
+    assert_eq!(guest.intop(3, 3, 0), 0);
+    guest.args(&[1, 0xf000_0000, 0x7654_3210, 0, 0xf000_0004]);
+    guest.step(0x100c, true);
+    assert!(matches!(guest.cpu.step_insn().unwrap(),
+        Some(VcpuExit::MmioWrite{addr:0xf000_0000,data}) if data == 0x7654_3210u32.to_le_bytes()));
+    assert!(!guest.cpu.can_inject_interrupt());
+    assert!(guest.cpu.post_hvm_interrupt(3));
+    guest.restore_cpu();
+    assert!(matches!(
+        guest.cpu.step_insn().unwrap(),
+        Some(VcpuExit::MmioRead {
+            addr: 0xf000_0004,
+            size: 4
+        })
+    ));
+    assert_eq!(guest.cpu.instruction_count(), 3);
+    assert_eq!(guest.cpu.current_pc(), 0x100c);
+    guest.cpu.complete_io_in(&0x1122_3344u32.to_le_bytes());
+    assert!(guest.cpu.step_insn().unwrap().is_none());
+    assert_eq!(regs(&guest.cpu).r[24], 0x1122_3344);
+    assert_eq!(guest.cpu.current_pc(), 0x1014);
+    assert!(guest.cpu.step_insn().unwrap().is_none());
+    assert_eq!(guest.cpu.current_pc(), 0x181c);
+    assert_eq!(guest.cpu.instruction_count(), 4);
+    assert!(guest.cpu.step_insn().unwrap().is_none());
+    assert_eq!(&regs(&guest.cpu).r[..2], &[0x1014, 0x4000_0003]);
+}

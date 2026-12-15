@@ -97,9 +97,14 @@ impl HexagonVcpu {
                 self.effects.outputs.push_back(exit);
                 Ok(None)
             }
-            Some(VcpuExit::MmioRead { .. }) if !self.effects.outputs.is_empty() => Err(
-                Error::Emulator("Hexagon ordered MMIO write/read packet is not supported".into()),
-            ),
+            Some(read @ VcpuExit::MmioRead { .. }) => {
+                // V65+ permits a slot 1 store followed by a slot 0 load.
+                // Both addresses and write claims have now passed their
+                // checks. Deliver the buffered device write first. The
+                // outstanding input remains in pending_mmio, so the next
+                // step requests it without executing either slot again.
+                Ok(Some(self.effects.outputs.pop_front().unwrap_or(read)))
+            }
             result => Ok(result),
         }
     }
