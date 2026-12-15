@@ -222,3 +222,80 @@ fn engine_choice_ignores_the_machine_environment() {
         );
     }
 }
+
+#[test]
+fn arm32_profile_configures_arm926ejs_jazelle_xscale_and_iwmmxt2_registers() {
+    use crate::arm32_profile::*;
+
+    let e = open(RaxArch::Arm, RAX_MODE_ARM);
+    let mut cfg = RaxArm32Config {
+        size: std::mem::size_of::<RaxArm32Config>() as u32,
+        profile: RAX_ARM32_PROFILE_V5TEJ,
+        features: RAX_ARM32_FEATURE_VFP9_S,
+        board: RAX_ARM32_BOARD_VERSATILEPB,
+        reserved: [0; 4],
+    };
+    assert_eq!(rax_arm32_configure(e, &cfg), RaxStatus::Ok);
+
+    let mut queried = RaxArm32Config {
+        size: std::mem::size_of::<RaxArm32Config>() as u32,
+        profile: 0,
+        features: 0,
+        board: 0,
+        reserved: [0; 4],
+    };
+    assert_eq!(rax_arm32_get_config(e, &mut queried), RaxStatus::Ok);
+    assert_eq!(queried.profile, RAX_ARM32_PROFILE_V5TEJ);
+    assert_eq!(queried.features, RAX_ARM32_FEATURE_VFP9_S);
+    assert_eq!(queried.board, RAX_ARM32_BOARD_VERSATILEPB);
+
+    // Jazelle JIDR is read-only 0x4101_1010; JMCR is writable and survives across instructions.
+    unsafe {
+        assert_eq!(rd_u64(e, 0x1100), 0x4101_1010);
+        assert_eq!(rax_reg_write_u64(e, 0x1100, 0), RaxStatus::Reg);
+        assert_eq!(rax_reg_write_u64(e, 0x1102, 0x3), RaxStatus::Ok);
+        assert_eq!(rd_u64(e, 0x1102), 0x3);
+    }
+
+    // ARMv7 MOVW (0xe301_0234) is rejected on ARM926EJ-S -> vectors to 0x4 Undefined!
+    unsafe {
+        write(e, 0x1000, &0xe301_0234u32.to_le_bytes());
+        write(e, 0x0004, &0xe3a0_0055u32.to_le_bytes()); // mov r0, #0x55
+        assert_eq!(rax_emu_start(e, 0x1000, RAX_NO_ADDR, 0, 1), RaxStatus::Ok);
+        assert_eq!(rd_u64(e, ARM_R0), 0x55);
+        assert_eq!(rd_u64(e, REG_PSTATE) & 0x1F, 0x1B);
+    }
+
+    // Reconfigure as iwMMXt2, enable CPAR (CP0|CP1 = 3), write wR1 & wR2, execute `waddw wR0, wR1, wR2`!
+    cfg.profile = RAX_ARM32_PROFILE_IWMMXT2;
+    cfg.features = 0;
+    cfg.board = RAX_ARM32_BOARD_NONE;
+    assert_eq!(rax_arm32_configure(e, &cfg), RaxStatus::Ok);
+    assert_eq!(rax_engine_reset(e), RaxStatus::Ok);
+    // Selection survives reset!
+    assert_eq!(rax_arm32_get_config(e, &mut queried), RaxStatus::Ok);
+    assert_eq!(queried.profile, RAX_ARM32_PROFILE_IWMMXT2);
+
+    assert_eq!(rax_reg_write_u64(e, 0x1200, 0x3), RaxStatus::Ok); // CPAR = CP0 | CP1
+    assert_eq!(
+        rax_reg_write_u64(e, 0x1301, 0x0000_0010_0000_0020),
+        RaxStatus::Ok
+    ); // wR1
+    assert_eq!(
+        rax_reg_write_u64(e, 0x1302, 0x0000_0005_0000_0007),
+        RaxStatus::Ok
+    ); // wR2
+    unsafe {
+        // waddw wR0, wR1, wR2 (`cdp p1, 8, c0, c1, c2, 4` = 0xee81_0182)
+        write(e, 0x1000, &0xee81_0182u32.to_le_bytes());
+        assert_eq!(rax_emu_start(e, 0x1000, RAX_NO_ADDR, 0, 1), RaxStatus::Ok);
+        assert_eq!(rd_u64(e, 0x1300), 0x0000_0015_0000_0027);
+    }
+
+    // ARMv4 rejects RAX_MODE_THUMB engines!
+    let e_thumb = open(RaxArch::Arm, RAX_MODE_THUMB);
+    cfg.profile = RAX_ARM32_PROFILE_V4;
+    assert_eq!(rax_arm32_configure(e_thumb, &cfg), RaxStatus::Mode);
+    rax_engine_close(e_thumb);
+    rax_engine_close(e);
+}

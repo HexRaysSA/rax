@@ -176,3 +176,59 @@ fn arm64_fp_feature_constants_match_the_header() {
         assert_eq!(define(name), u64::from(value), "{name}");
     }
 }
+
+#[test]
+fn arm32_profile_and_prev6_register_ids_match_the_header() {
+    use crate::arm32_profile::*;
+    use crate::reg::rax_reg_size;
+    let arm = crate::arch::RaxArch::Arm as i32;
+    for (name, value) in [
+        ("RAX_ARM32_PROFILE_DEFAULT", RAX_ARM32_PROFILE_DEFAULT),
+        ("RAX_ARM32_PROFILE_V4", RAX_ARM32_PROFILE_V4),
+        ("RAX_ARM32_PROFILE_V4T", RAX_ARM32_PROFILE_V4T),
+        ("RAX_ARM32_PROFILE_V5T", RAX_ARM32_PROFILE_V5T),
+        ("RAX_ARM32_PROFILE_V5TE", RAX_ARM32_PROFILE_V5TE),
+        ("RAX_ARM32_PROFILE_V5TEJ", RAX_ARM32_PROFILE_V5TEJ),
+        ("RAX_ARM32_PROFILE_XSCALE", RAX_ARM32_PROFILE_XSCALE),
+        ("RAX_ARM32_PROFILE_IWMMXT", RAX_ARM32_PROFILE_IWMMXT),
+        ("RAX_ARM32_PROFILE_IWMMXT2", RAX_ARM32_PROFILE_IWMMXT2),
+        ("RAX_ARM32_PROFILE_V6", RAX_ARM32_PROFILE_V6),
+        ("RAX_ARM32_PROFILE_V6T2", RAX_ARM32_PROFILE_V6T2),
+        ("RAX_ARM32_PROFILE_V6K", RAX_ARM32_PROFILE_V6K),
+        ("RAX_ARM32_PROFILE_V7A", RAX_ARM32_PROFILE_V7A),
+        ("RAX_ARM32_PROFILE_V8A32", RAX_ARM32_PROFILE_V8A32),
+        ("RAX_ARM32_FEATURE_VFP9_S", RAX_ARM32_FEATURE_VFP9_S),
+        ("RAX_ARM32_FEATURES_SUPPORTED", RAX_ARM32_FEATURES_SUPPORTED),
+        ("RAX_ARM32_BOARD_NONE", RAX_ARM32_BOARD_NONE),
+        ("RAX_ARM32_BOARD_VERSATILEPB", RAX_ARM32_BOARD_VERSATILEPB),
+        ("RAX_ARM32_BOARD_INTEGRATORCP", RAX_ARM32_BOARD_INTEGRATORCP),
+    ] {
+        assert_eq!(define(name), u64::from(value), "{name}");
+    }
+    for (name, width) in [
+        ("RAX_ARM_REG_JIDR", 4),
+        ("RAX_ARM_REG_JOSCR", 4),
+        ("RAX_ARM_REG_JMCR", 4),
+        ("RAX_ARM_REG_XSCALE_CPAR", 4),
+        ("RAX_ARM_REG_XSCALE_ACC0_LO", 4),
+        ("RAX_ARM_REG_XSCALE_ACC0_HI", 4),
+        ("RAX_ARM_REG_WCID", 4),
+        ("RAX_ARM_REG_WCON", 4),
+        ("RAX_ARM_REG_WCSSF", 4),
+        ("RAX_ARM_REG_WCASF", 4),
+    ] {
+        assert_eq!(rax_reg_size(arm, define(name) as i32), width, "{name}");
+    }
+    for i in 0..16 {
+        assert_eq!(rax_reg_size(arm, 0x1300 + i), 8);
+    }
+    for i in 0..4 {
+        assert_eq!(rax_reg_size(arm, 0x1404 + i), 4);
+    }
+    for family in [
+        "#define RAX_ARM_WR(i)              (0x1300 + (i))",
+        "#define RAX_ARM_WCGR(i)            (0x1404 + (i))",
+    ] {
+        assert!(HEADER.contains(family), "{family}");
+    }
+}

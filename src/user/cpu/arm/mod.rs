@@ -291,16 +291,24 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
 
     /// Configure this user-mode CPU for a specific [`crate::config::Aarch32Isa`].
     pub fn configure_isa(&mut self, isa: crate::config::Aarch32Isa) {
-        self.configured_isa = Some(isa);
-        if isa == crate::config::Aarch32Isa::V5TEJ {
+        let profile = if isa == crate::config::Aarch32Isa::V5TEJ {
             // Linux user-mode `arm926ej-s` (`qemu-arm -cpu arm926`, Versatile/PB,
             // Integrator/CP) exposes the optional `VFP9-S` VFPv2 D16 coprocessor.
-            self.cpu.configure_core_profile(
-                crate::isa::arm::aarch32::profile::Aarch32CoreProfile::arm926ejs(true),
-            );
+            crate::isa::arm::aarch32::profile::Aarch32CoreProfile::arm926ejs(true)
         } else {
-            self.cpu.configure_isa(isa);
-        }
+            crate::isa::arm::aarch32::profile::Aarch32CoreProfile::for_isa(isa)
+        };
+        self.configure_core_profile(profile);
+    }
+
+    /// Configure this user-mode CPU with an explicit [`crate::isa::arm::aarch32::profile::Aarch32CoreProfile`].
+    pub fn configure_core_profile(
+        &mut self,
+        profile: crate::isa::arm::aarch32::profile::Aarch32CoreProfile,
+    ) {
+        let isa = profile.isa;
+        self.configured_isa = Some(isa);
+        self.cpu.configure_core_profile(profile);
         self.cpu.cp15.sctlr.set_a(false);
         if isa.is_pre_v6() && self.cpu.core_profile().has_xscale_acc0() {
             self.cpu.xscale.cpar = crate::isa::arm::aarch32::xscale::CPAR_CP0

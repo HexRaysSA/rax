@@ -49,7 +49,7 @@ extern "C" {
  * Versioning
  * ======================================================================== */
 #define RAX_API_MAJOR 1u
-#define RAX_API_MINOR 18u
+#define RAX_API_MINOR 19u
 #define RAX_API_PATCH 0u
 
 /* ===========================================================================
@@ -169,6 +169,43 @@ typedef struct rax_arm64_fp_config {
     uint32_t features;    /* RAX_ARM64_FEATURE_* */
     uint32_t reserved[6]; /* must be zero */
 } rax_arm64_fp_config;
+
+/* Optional 32-bit ARM core/ISA profile and ARM926EJ-S board selector (ABI 1.19).
+ * Defaults select RAX_ARM32_PROFILE_DEFAULT (ARMv8-A AArch32) and
+ * RAX_ARM32_BOARD_NONE. RAX_ARM32_FEATURE_VFP9_S attaches the VFP9-S VFPv2 D16
+ * coprocessor on RAX_ARM32_PROFILE_V5TEJ and is rejected on other profiles.
+ * Selecting RAX_ARM32_PROFILE_V4 on an engine opened in RAX_MODE_THUMB returns
+ * RAX_ERR_MODE. Selection survives reset and memory-map reconstruction.
+ * Configure/query require an idle RAX_ARCH_ARM engine and a 32-byte prefix. */
+#define RAX_ARM32_PROFILE_DEFAULT 0u
+#define RAX_ARM32_PROFILE_V4      1u
+#define RAX_ARM32_PROFILE_V4T     2u
+#define RAX_ARM32_PROFILE_V5T     3u
+#define RAX_ARM32_PROFILE_V5TE    4u
+#define RAX_ARM32_PROFILE_V5TEJ   5u /* ARM926EJ-S */
+#define RAX_ARM32_PROFILE_XSCALE  6u /* Intel XScale PXA255 */
+#define RAX_ARM32_PROFILE_IWMMXT  7u /* Intel Wireless MMX v1 PXA270 */
+#define RAX_ARM32_PROFILE_IWMMXT2 8u /* Intel/Marvell Wireless MMX v2 */
+#define RAX_ARM32_PROFILE_V6      9u
+#define RAX_ARM32_PROFILE_V6T2    10u
+#define RAX_ARM32_PROFILE_V6K     11u
+#define RAX_ARM32_PROFILE_V7A     12u
+#define RAX_ARM32_PROFILE_V8A32   13u
+
+#define RAX_ARM32_FEATURE_VFP9_S     (1u << 0)
+#define RAX_ARM32_FEATURES_SUPPORTED 0x1u
+
+#define RAX_ARM32_BOARD_NONE         0u
+#define RAX_ARM32_BOARD_VERSATILEPB  1u
+#define RAX_ARM32_BOARD_INTEGRATORCP 2u
+
+typedef struct rax_arm32_config {
+    uint32_t size;        /* >= sizeof(rax_arm32_config) */
+    uint32_t profile;     /* RAX_ARM32_PROFILE_* */
+    uint32_t features;    /* RAX_ARM32_FEATURE_* */
+    uint32_t board;       /* RAX_ARM32_BOARD_* */
+    uint32_t reserved[4]; /* must be zero */
+} rax_arm32_config;
 
 
 /* Memory protection flags (bitmask). */
@@ -398,6 +435,8 @@ RAX_API rax_status rax_arm64_pauth_configure(rax_engine *e, const rax_arm64_paut
 RAX_API rax_status rax_arm64_pauth_get_config(const rax_engine *e, rax_arm64_pauth_config *config);
 RAX_API rax_status rax_arm64_fp_configure(rax_engine *e, const rax_arm64_fp_config *config);
 RAX_API rax_status rax_arm64_fp_get_config(const rax_engine *e, rax_arm64_fp_config *config);
+RAX_API rax_status rax_arm32_configure(rax_engine *e, const rax_arm32_config *config);
+RAX_API rax_status rax_arm32_get_config(const rax_engine *e, rax_arm32_config *config);
 
 /* Open an engine for `arch` in `mode`, pre-mapping a default RAM region.
  * Writes a non-NULL handle to *out on success. */
@@ -857,6 +896,21 @@ RAX_API rax_status rax_context_restore(rax_engine *engine, const void *data, siz
  * guest instructions may write TPIDRURW but may only read TPIDRURO. */
 #define RAX_ARM_REG_TPIDRURW 0x1000
 #define RAX_ARM_REG_TPIDRURO 0x1001
+/* Since ABI 1.19: Jazelle DBX CP14, Intel XScale CP15 CPAR & 40-bit acc0, and
+ * Wireless MMX (iwMMXt / iwMMXt2) 64-bit wR0..wR15 & 32-bit control registers.
+ * JIDR and WCID are read-only architectural ID registers. */
+#define RAX_ARM_REG_JIDR           0x1100 /* CP14 JIDR (4 bytes, read-only) */
+#define RAX_ARM_REG_JOSCR          0x1101 /* CP14 JOSCR (4 bytes) */
+#define RAX_ARM_REG_JMCR           0x1102 /* CP14 JMCR (4 bytes) */
+#define RAX_ARM_REG_XSCALE_CPAR    0x1200 /* CP15 c15,c1,0 CPAR (4 bytes) */
+#define RAX_ARM_REG_XSCALE_ACC0_LO 0x1201 /* CP0 acc0[31:0] (4 bytes) */
+#define RAX_ARM_REG_XSCALE_ACC0_HI 0x1202 /* CP0 sign-extended acc0[39:32] (4 bytes) */
+#define RAX_ARM_WR(i)              (0x1300 + (i)) /* wR0..wR15 (8 bytes) */
+#define RAX_ARM_REG_WCID           0x1400 /* wCID (4 bytes, read-only) */
+#define RAX_ARM_REG_WCON           0x1401 /* wCon (4 bytes) */
+#define RAX_ARM_REG_WCSSF          0x1402 /* wCSSF (4 bytes) */
+#define RAX_ARM_REG_WCASF          0x1403 /* wCASF (4 bytes) */
+#define RAX_ARM_WCGR(i)            (0x1404 + (i)) /* wCGR0..wCGR3 (4 bytes) */
 
 /* ---- Cortex-M ------------------------------------------------------------ */
 /* The Cortex-M engine (since API 1.5) is a Cortex-M4 without the
@@ -1181,6 +1235,9 @@ typedef struct rax_process_result {
  * personality: "windows" (default), "linux" (ABI 1.9), "darwin" (ABI 1.10)
  * architecture: Darwin only, "x86_64" or "aarch64"; omitted selects x86-64
  *   first when present, then AArch64, independent of the host architecture
+ * arm_cpu: Linux only (ABI 1.19), "auto" (default, uses .ARM.attributes for
+ *   pre-v6 ELF32) or an explicit 32-bit ARM core/ISA name (e.g. "arm926ej-s",
+ *   "armv4", "armv4t", "armv5te", "xscale", "iwmmxt2")
  * guest_path: "C:\\program.exe" (default)
  * arguments: arguments after argv[0] (default [], at most 256)
  * command_line: Windows only (ABI 1.17), the entire command line including

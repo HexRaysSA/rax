@@ -12,7 +12,7 @@
 # Bare-metal builds need a nightly toolchain with the rust-src component (used by
 # build-std) and llvm-objcopy on PATH.
 
-.PHONY: all x86_64 aarch64 armv6 run usermode test-sde test-native clean
+.PHONY: all x86_64 aarch64 armv6 armv5tej run usermode test-sde test-native clean
 
 all:
 	./build.sh all
@@ -23,6 +23,8 @@ aarch64:
 	./build.sh aarch64
 armv6:
 	./build.sh armv6
+armv5tej:
+	./build.sh armv5tej
 
 # Boot all three under rax and check the result sentinels + cross-arch checksum.
 run:
@@ -51,4 +53,4 @@ test-sde: usermode
 
 clean:
 	cargo clean
-	rm -f microkernel-x86_64.bin microkernel-aarch64.bin microkernel-armv6.bin
+	rm -f microkernel-x86_64.bin microkernel-aarch64.bin microkernel-armv6.bin microkernel-armv5tej.bin

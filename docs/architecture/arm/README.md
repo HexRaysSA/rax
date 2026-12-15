@@ -27,6 +27,7 @@ The architecture selector exposes:
 
 ```text
 aarch64
+armv5tej
 armv7a
 armv8a32
 cortex_m
@@ -47,10 +48,13 @@ Default: `v8_0`.
 ### AArch32 profiles
 
 ```text
+v4, v4t, v5t, v5te, v5tej, xscale, iwmmxt, iwmmxt2,
 v6, v6_t2, v6_k, v7_a, v7_a_virt, v7_a_lpae, v8_a32
 ```
 
-Default: `v7_a`.
+Default: `v7_a` (`v5tej` / `ARM926EJ-S` when `--arch armv5tej` is selected).
+
+See [ARMv4–ARMv5TEJ and ARM926EJ-S provenance](../../specifications/arm/armv5/PROVENANCE.md) and [Hardware Jazelle DBX](jazelle/README.md) for pre-ARMv6 instruction-set gating, VMSAv4/v5 MMU, DTCM/ITCM, `VFP9-S`, Intel XScale `acc0` / `iwMMXt` / `iwMMXt2`, and RealView Versatile/PB (`--arm-board versatile-pb`) & ARM Integrator/CP (`--arm-board integrator-cp`) board details.
 
 ### Cortex-M profiles
 

@@ -3,11 +3,12 @@
 //!
 //! Three bare-metal targets plus an x86_64 "usermode" build (for Intel SDE):
 //!
-//! | arch    | entry @        | serial            | power-off                       |
-//! |---------|----------------|-------------------|---------------------------------|
-//! | x86_64  | 0x100_0000     | `out 0xE9, al`    | `out 0x604, 0x2000` (ACPI S5)   |
-//! | aarch64 | 0x4000_0000    | MMIO 0x0900_0000  | PSCI `SYSTEM_OFF` via `hvc`      |
-//! | armv6   | 0x5000_8000    | MMIO 0x7F00_5020  | magic store to 0x7E00_E000      |
+//! | arch     | entry @        | serial            | power-off                       |
+//! |----------|----------------|-------------------|---------------------------------|
+//! | x86_64   | 0x100_0000     | `out 0xE9, al`    | `out 0x604, 0x2000` (ACPI S5)   |
+//! | aarch64  | 0x4000_0000    | MMIO 0x0900_0000  | PSCI `SYSTEM_OFF` via `hvc`      |
+//! | armv6    | 0x5000_8000    | MMIO 0x7F00_5020  | magic store to 0x7E00_E000      |
+//! | armv5tej | 0x0000_8000    | MMIO 0x101F_1000  | magic store to 0x1000_E000      |
 
 use crate::harness::Harness;
 
@@ -130,7 +131,7 @@ mod imp {
 // ===========================================================================
 // ARMv6 / ARM1176 (bare metal, A32)
 // ===========================================================================
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", target_feature = "v6"))]
 mod imp {
     pub const ARCH_NAME: &str = "armv6";
     const UART_UTXH: *mut u32 = 0x7F00_5020 as *mut u32;
@@ -161,6 +162,46 @@ mod imp {
             core::ptr::write_volatile(POWEROFF, 0xDEAD_0FF0u32);
             loop {
                 core::arch::asm!("wfi", options(nostack, nomem));
+            }
+        }
+    }
+}
+
+// ===========================================================================
+// ARMv5TEJ / ARM926EJ-S (RealView Versatile/PB, bare metal, A32)
+// ===========================================================================
+#[cfg(all(target_arch = "arm", not(target_feature = "v6")))]
+mod imp {
+    pub const ARCH_NAME: &str = "armv5tej";
+    const UART_DR: *mut u32 = 0x101F_1000 as *mut u32;
+    const POWEROFF: *mut u32 = 0x1000_E000 as *mut u32;
+
+    #[unsafe(naked)]
+    #[unsafe(no_mangle)]
+    #[unsafe(link_section = ".text._start")]
+    extern "C" fn _start() -> ! {
+        core::arch::naked_asm!(
+            "ldr sp, =__stack_top",
+            "b {main}",
+            main = sym crate::kmain,
+        )
+    }
+
+    #[inline]
+    pub fn putc(b: u8) {
+        unsafe { core::ptr::write_volatile(UART_DR, b as u32) }
+    }
+
+    pub fn poweroff() -> ! {
+        unsafe {
+            core::ptr::write_volatile(POWEROFF, 0xDEAD_0FF0u32);
+            let zero = 0u32;
+            loop {
+                core::arch::asm!(
+                    "mcr p15, 0, {z}, c7, c0, 4",
+                    z = in(reg) zero,
+                    options(nostack, nomem),
+                );
             }
         }
     }
@@ -545,15 +586,66 @@ fn isa_impl(h: &mut Harness) {
     let prod = x as u64 * y as u64;
     h.check("umull", lo as u64 | ((hi as u64) << 32) == prod);
 
-    // clz / rev / rev16.
+    // clz (ARMv5T+) and ARMv6 rev / uxtb / sxtb vs ARMv5TEJ DSP / CP15 / CP14 checks.
     let v = 0x0012_34ABu32;
-    let (mut clz, mut rev): (u32, u32);
+    let mut clz: u32;
     unsafe {
         asm!("clz {o}, {i}", o = out(reg) clz, i = in(reg) v, options(nostack, pure, nomem));
-        asm!("rev {o}, {i}", o = out(reg) rev, i = in(reg) v, options(nostack, pure, nomem));
     }
     h.eq_u32("clz", clz, v.leading_zeros());
-    h.eq_u32("rev", rev, v.swap_bytes());
+
+    #[cfg(target_feature = "v6")]
+    {
+        let mut rev: u32;
+        unsafe {
+            asm!("rev {o}, {i}", o = out(reg) rev, i = in(reg) v, options(nostack, pure, nomem));
+        }
+        h.eq_u32("rev", rev, v.swap_bytes());
+
+        // uxtb / sxtb sign/zero extension of a byte.
+        let byteval = 0xF3u32;
+        let (mut ux, mut sx): (u32, u32);
+        unsafe {
+            asm!("uxtb {o}, {i}", o = out(reg) ux, i = in(reg) byteval, options(nostack, pure, nomem));
+            asm!("sxtb {o}, {i}", o = out(reg) sx, i = in(reg) byteval, options(nostack, pure, nomem));
+        }
+        h.eq_u32("uxtb", ux, 0xF3);
+        h.eq_u32("sxtb", sx, 0xFFFF_FFF3);
+    }
+
+    #[cfg(not(target_feature = "v6"))]
+    {
+        // ARMv5TE Enhanced DSP: QADD signed saturation & SMLABB 16x16+32 MAC.
+        let big = 0x7000_0000u32;
+        let mut qadd: u32;
+        unsafe {
+            asm!("qadd {o}, {a}, {b}", o = out(reg) qadd, a = in(reg) big, b = in(reg) big, options(nostack, nomem));
+        }
+        h.eq_u32("qadd_sat", qadd, 0x7FFF_FFFF);
+
+        let (m1, m2, macc) = (0x1234_FFFDu32, 0x5678_0007u32, 100u32);
+        let mut smlabb: i32;
+        unsafe {
+            asm!(
+                "smlabb {o}, {a}, {b}, {c}",
+                o = out(reg) smlabb,
+                a = in(reg) m1,
+                b = in(reg) m2,
+                c = in(reg) macc,
+                options(nostack, nomem),
+            );
+        }
+        h.eq_u32("smlabb", smlabb as u32, 79);
+
+        // ARM926EJ-S MIDR (0x4106_9265) and Jazelle DBX JIDR (0x4101_1010).
+        let (mut midr, mut jidr): (u32, u32);
+        unsafe {
+            asm!("mrc p15, 0, {o}, c0, c0, 0", o = out(reg) midr, options(nostack, nomem));
+            asm!("mrc p14, 7, {o}, c0, c0, 0", o = out(reg) jidr, options(nostack, nomem));
+        }
+        h.eq_u32("arm926_midr", midr, 0x4106_9265);
+        h.eq_u32("jazelle_jidr", jidr, 0x4101_1010);
+    }
 
     // Conditional execution: addeq taken when Z set.
     let mut cond = 10u32;
@@ -566,16 +658,6 @@ fn isa_impl(h: &mut Harness) {
         );
     }
     h.eq_u32("addeq", cond, 15);
-
-    // uxtb / sxtb sign/zero extension of a byte.
-    let byteval = 0xF3u32;
-    let (mut ux, mut sx): (u32, u32);
-    unsafe {
-        asm!("uxtb {o}, {i}", o = out(reg) ux, i = in(reg) byteval, options(nostack, pure, nomem));
-        asm!("sxtb {o}, {i}", o = out(reg) sx, i = in(reg) byteval, options(nostack, pure, nomem));
-    }
-    h.eq_u32("uxtb", ux, 0xF3);
-    h.eq_u32("sxtb", sx, 0xFFFF_FFF3);
 
     // ldm/stm block transfer, round-tripped through memory. Explicit r4/r5/r6
     // make the register-list order deterministic (ldm/stm transfer in register-

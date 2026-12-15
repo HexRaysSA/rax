@@ -2,7 +2,7 @@
 # Build the bare-metal microkernel for one (or all) architectures and emit a
 # flat binary `microkernel-<arch>.bin` next to this script.
 #
-#   ./build.sh x86_64 | aarch64 | armv6 | all
+#   ./build.sh x86_64 | aarch64 | armv6 | armv5tej | all
 #
 # Requires a nightly toolchain with the rust-src component (for build-std) and
 # llvm-objcopy on PATH. The aarch64 target is installed on demand.
@@ -27,22 +27,31 @@ build_one() {
         x86_64)
             target="x86_64-unknown-none"
             out="target/$target/release/microkernel"
-            cargo +nightly build --release --target "$target" $BUILDSTD
+            env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+                cargo +nightly build --release --target "$target" $BUILDSTD
             ;;
         aarch64)
             target="aarch64-unknown-none-softfloat"
             out="target/$target/release/microkernel"
             rustup target add "$target" >/dev/null 2>&1 || true
-            cargo +nightly build --release --target "$target" $BUILDSTD
+            env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+                cargo +nightly build --release --target "$target" $BUILDSTD
             ;;
         armv6)
             target="./armv6-rax-none-eabi.json"
             out="target/armv6-rax-none-eabi/release/microkernel"
-            cargo +nightly build --release --target "$target" \
+            env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+                cargo +nightly build --release --target "$target" \
                 $BUILDSTD -Z unstable-options -Z json-target-spec
             ;;
+        armv5tej)
+            target="armv5te-none-eabi"
+            out="target/$target/release/microkernel"
+            env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-cpu=arm926ej-s" \
+                cargo +nightly build --release --target "$target" $BUILDSTD
+            ;;
         *)
-            echo "unknown arch: $arch (want x86_64|aarch64|armv6|all)" >&2
+            echo "unknown arch: $arch (want x86_64|aarch64|armv6|armv5tej|all)" >&2
             exit 1
             ;;
     esac
@@ -53,7 +62,7 @@ build_one() {
 }
 
 if [ "${1:-all}" = "all" ]; then
-    for a in x86_64 aarch64 armv6; do build_one "$a"; done
+    for a in x86_64 aarch64 armv6 armv5tej; do build_one "$a"; done
 else
     build_one "$1"
 fi

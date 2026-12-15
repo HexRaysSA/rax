@@ -411,6 +411,42 @@ impl VCpu for ArmUserVcpu {
     fn instruction_count(&self) -> u64 {
         self.count
     }
+    fn aarch32_core_profile(
+        &self,
+    ) -> Option<rax_engine::isa::arm::aarch32::profile::Aarch32CoreProfile> {
+        Some(self.cpu.core().core_profile())
+    }
+    fn set_aarch32_core_profile(
+        &mut self,
+        profile: rax_engine::isa::arm::aarch32::profile::Aarch32CoreProfile,
+    ) -> Result<()> {
+        if !profile.has_thumb1() && self.cpu.thumb() {
+            return Err(Error::InvalidConfig(
+                "ARMv4 profile does not support Thumb execution state".into(),
+            ));
+        }
+        self.cpu.configure_core_profile(profile);
+        Ok(())
+    }
+    fn aarch32_prev6_ext(
+        &self,
+    ) -> Option<(
+        rax_engine::isa::arm::aarch32::jazelle::JazelleState,
+        rax_engine::isa::arm::aarch32::xscale::XscaleState,
+    )> {
+        let core = self.cpu.core();
+        Some((core.jazelle, core.xscale))
+    }
+    fn set_aarch32_prev6_ext(
+        &mut self,
+        jazelle: rax_engine::isa::arm::aarch32::jazelle::JazelleState,
+        xscale: rax_engine::isa::arm::aarch32::xscale::XscaleState,
+    ) -> Result<()> {
+        let core = self.cpu.core_mut();
+        core.jazelle = jazelle;
+        core.xscale = xscale;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -16,12 +16,15 @@ fn main() {
     }
 
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    let has_v6 = features.split(',').any(|f| f == "v6");
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
 
     let script = match arch.as_str() {
         "x86_64" => "linker/x86_64.ld",
         "aarch64" => "linker/aarch64.ld",
-        "arm" => "linker/armv6.ld",
+        "arm" if has_v6 => "linker/armv6.ld",
+        "arm" => "linker/armv5tej.ld",
         other => panic!("unsupported bare-metal target arch for microkernel: {other}"),
     };
 

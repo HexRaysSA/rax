@@ -36,6 +36,8 @@ pub struct Engine {
     pub(crate) arch: RaxArch,
     pub(crate) mode: u32,
     pub(crate) riscv_config: Option<RiscVConfig>,
+    pub(crate) arm32_profile: Option<rax_engine::isa::arm::aarch32::profile::Aarch32CoreProfile>,
+    pub(crate) arm32_board: u32,
     /// Mapped regions, kept sorted by base address and non-overlapping. The
     /// engine maintains the invariant that at least one region is always
     /// mapped (so the backing `GuestMemoryMmap` is never empty).
@@ -120,6 +122,11 @@ impl Engine {
                 vcpu.set_aarch64_fp_features(features)?;
             }
         }
+        if self.arch == RaxArch::Arm
+            && let Some(profile) = self.arm32_profile
+        {
+            vcpu.set_aarch32_core_profile(profile)?;
+        }
         Ok(vcpu)
     }
 }
@@ -200,6 +207,8 @@ fn open_internal(
         arch,
         mode,
         riscv_config,
+        arm32_profile: None,
+        arm32_board: crate::arm32_profile::RAX_ARM32_BOARD_NONE,
         regions: vec![region],
         mem,
         translation,

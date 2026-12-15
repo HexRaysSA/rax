@@ -632,8 +632,113 @@ fn arm32_set_d(r: &mut rax_engine::cpu::Aarch32Registers, i: usize, v: u64) {
 
 const ARM_TPIDRURW: i32 = 0x1000;
 const ARM_TPIDRURO: i32 = 0x1001;
+const ARM_JIDR: i32 = 0x1100;
+const ARM_JOSCR: i32 = 0x1101;
+const ARM_JMCR: i32 = 0x1102;
+const ARM_XSCALE_CPAR: i32 = 0x1200;
+const ARM_XSCALE_ACC0_LO: i32 = 0x1201;
+const ARM_XSCALE_ACC0_HI: i32 = 0x1202;
+const ARM_WR: i32 = 0x1300;
+const ARM_WCID: i32 = 0x1400;
+const ARM_WCON: i32 = 0x1401;
+const ARM_WCSSF: i32 = 0x1402;
+const ARM_WCASF: i32 = 0x1403;
+const ARM_WCGR0: i32 = 0x1404;
+const ARM_WCGR3: i32 = 0x1407;
+
+fn arm32_prev6_ext_size(id: i32) -> Option<usize> {
+    Some(match id {
+        ARM_JIDR
+        | ARM_JOSCR
+        | ARM_JMCR
+        | ARM_XSCALE_CPAR
+        | ARM_XSCALE_ACC0_LO
+        | ARM_XSCALE_ACC0_HI
+        | ARM_WCID
+        | ARM_WCON
+        | ARM_WCSSF
+        | ARM_WCASF
+        | ARM_WCGR0..=ARM_WCGR3 => 4,
+        _ if (ARM_WR..ARM_WR + 16).contains(&id) => 8,
+        _ => return None,
+    })
+}
+
+fn arm32_prev6_ext_read(
+    jazelle: &rax_engine::isa::arm::aarch32::jazelle::JazelleState,
+    xscale: &rax_engine::isa::arm::aarch32::xscale::XscaleState,
+    id: i32,
+    out: &mut [u8],
+) -> Option<usize> {
+    let size = arm32_prev6_ext_size(id)?;
+    match id {
+        ARM_JIDR => put_uint(out, u64::from(jazelle.jidr), 4),
+        ARM_JOSCR => put_uint(out, u64::from(jazelle.joscr), 4),
+        ARM_JMCR => put_uint(out, u64::from(jazelle.jmcr), 4),
+        ARM_XSCALE_CPAR => put_uint(out, u64::from(xscale.cpar), 4),
+        ARM_XSCALE_ACC0_LO => put_uint(out, xscale.wr[0] & 0xFFFF_FFFF, 4),
+        ARM_XSCALE_ACC0_HI => {
+            let hi = ((xscale.wr[0] as i64) >> 32) as u32;
+            put_uint(out, u64::from(hi), 4);
+        }
+        ARM_WCID => put_uint(out, u64::from(xscale.wcid), 4),
+        ARM_WCON => put_uint(out, u64::from(xscale.wcon), 4),
+        ARM_WCSSF => put_uint(out, u64::from(xscale.wcssf), 4),
+        ARM_WCASF => put_uint(out, u64::from(xscale.wcasf), 4),
+        ARM_WCGR0..=ARM_WCGR3 => {
+            put_uint(out, u64::from(xscale.wcgr[(id - ARM_WCGR0) as usize]), 4);
+        }
+        _ if (ARM_WR..ARM_WR + 16).contains(&id) => {
+            put_uint(out, xscale.wr[(id - ARM_WR) as usize], 8);
+        }
+        _ => return None,
+    }
+    Some(size)
+}
+
+fn arm32_prev6_ext_write(
+    jazelle: &mut rax_engine::isa::arm::aarch32::jazelle::JazelleState,
+    xscale: &mut rax_engine::isa::arm::aarch32::xscale::XscaleState,
+    id: i32,
+    inp: &[u8],
+) -> Option<usize> {
+    use rax_engine::isa::arm::aarch32::jazelle::{JMCR_MASK, JOSCR_MASK};
+    use rax_engine::isa::arm::aarch32::xscale::CPAR_MASK;
+    let size = arm32_prev6_ext_size(id)?;
+    match id {
+        // JIDR and WCID are architectural read-only ID registers.
+        ARM_JIDR | ARM_WCID => return None,
+        ARM_JOSCR => jazelle.joscr = (get_uint(inp, 4) as u32) & JOSCR_MASK,
+        ARM_JMCR => jazelle.jmcr = (get_uint(inp, 4) as u32) & JMCR_MASK,
+        ARM_XSCALE_CPAR => xscale.cpar = (get_uint(inp, 4) as u32) & CPAR_MASK,
+        ARM_XSCALE_ACC0_LO => {
+            let lo = get_uint(inp, 4) & 0xFFFF_FFFF;
+            let hi = xscale.wr[0] & !0xFFFF_FFFF;
+            xscale.wr[0] = hi | lo;
+        }
+        ARM_XSCALE_ACC0_HI => {
+            let hi_sext = (((get_uint(inp, 4) & 0xFF) as i64) << 56) >> 24;
+            let lo = (xscale.wr[0] & 0xFFFF_FFFF) as i64;
+            xscale.wr[0] = (hi_sext | lo) as u64;
+        }
+        ARM_WCON => xscale.wcon = (get_uint(inp, 4) as u32) & 0x3,
+        ARM_WCSSF => xscale.wcssf = (get_uint(inp, 4) as u32) & 0xFF,
+        ARM_WCASF => xscale.wcasf = get_uint(inp, 4) as u32,
+        ARM_WCGR0..=ARM_WCGR3 => {
+            xscale.wcgr[(id - ARM_WCGR0) as usize] = get_uint(inp, 4) as u32;
+        }
+        _ if (ARM_WR..ARM_WR + 16).contains(&id) => {
+            xscale.wr[(id - ARM_WR) as usize] = get_uint(inp, 8);
+        }
+        _ => return None,
+    }
+    Some(size)
+}
 
 fn arm32_size(id: i32) -> Option<usize> {
+    if let Some(ext) = arm32_prev6_ext_size(id) {
+        return Some(ext);
+    }
     let fam = id & !0xFF;
     let idx = (id & 0xFF) as usize;
     Some(match id {
@@ -1079,6 +1184,24 @@ pub extern "C" fn rax_reg_read(
             }
             return RaxStatus::Ok;
         }
+        if e.arch == RaxArch::Arm && arm32_prev6_ext_size(regid).is_some() {
+            let Some((jazelle, xscale)) = e.vcpu.aarch32_prev6_ext() else {
+                return e.fail(
+                    RaxStatus::Reg,
+                    "AArch32 Jazelle/XScale state is not available",
+                );
+            };
+            let Some(n) = arm32_prev6_ext_read(&jazelle, &xscale, regid, &mut tmp) else {
+                return e.fail(RaxStatus::Reg, "invalid register id for architecture");
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(tmp.as_ptr(), value, n);
+                if !out_size.is_null() {
+                    *out_size = n;
+                }
+            }
+            return RaxStatus::Ok;
+        }
         if e.arch == RaxArch::X86 && x86_emu_size(regid).is_some() {
             let Some(es) = e.vcpu.get_emulator_state() else {
                 return e.fail(RaxStatus::Reg, "register state is not available");
@@ -1149,6 +1272,21 @@ pub extern "C" fn rax_reg_write(engine: *mut Engine, regid: c_int, value: *const
             }
             e.vcpu.set_arm_user_state(state);
             return RaxStatus::Ok;
+        }
+        if e.arch == RaxArch::Arm && arm32_prev6_ext_size(regid).is_some() {
+            let Some((mut jazelle, mut xscale)) = e.vcpu.aarch32_prev6_ext() else {
+                return e.fail(
+                    RaxStatus::Reg,
+                    "AArch32 Jazelle/XScale state is not available",
+                );
+            };
+            if arm32_prev6_ext_write(&mut jazelle, &mut xscale, regid, inp).is_none() {
+                return e.fail(RaxStatus::Reg, "register is read-only or invalid");
+            }
+            return match e.vcpu.set_aarch32_prev6_ext(jazelle, xscale) {
+                Ok(()) => RaxStatus::Ok,
+                Err(err) => e.fail_engine(&err),
+            };
         }
         if e.arch == RaxArch::X86 && x86_emu_size(regid).is_some() {
             let Some(mut es) = e.vcpu.get_emulator_state() else {

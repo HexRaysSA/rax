@@ -442,6 +442,16 @@ impl Aarch32Vcpu {
         self.clear_jit_cache();
     }
 
+    /// Configure an explicit [`crate::isa::arm::aarch32::profile::Aarch32CoreProfile`]
+    /// (for example `ARM926EJ-S` with or without `VFP9-S`).
+    pub fn configure_core_profile(
+        &mut self,
+        profile: crate::isa::arm::aarch32::profile::Aarch32CoreProfile,
+    ) {
+        self.cpu.configure_core_profile(profile);
+        self.clear_jit_cache();
+    }
+
     pub(crate) fn configure_fp_profile(&mut self, isa: crate::config::Aarch32Isa) {
         self.configure_isa(isa);
     }
@@ -988,6 +998,44 @@ impl VCpu for Aarch32Vcpu {
 
     fn instruction_count(&self) -> u64 {
         self.insn_count
+    }
+
+    fn aarch32_core_profile(
+        &self,
+    ) -> Option<crate::isa::arm::aarch32::profile::Aarch32CoreProfile> {
+        Some(self.cpu.core_profile())
+    }
+
+    fn set_aarch32_core_profile(
+        &mut self,
+        profile: crate::isa::arm::aarch32::profile::Aarch32CoreProfile,
+    ) -> Result<()> {
+        if !profile.has_thumb1() && self.cpu.cpsr.t {
+            return Err(Error::InvalidConfig(
+                "ARMv4 profile does not support Thumb execution state".into(),
+            ));
+        }
+        self.configure_core_profile(profile);
+        Ok(())
+    }
+
+    fn aarch32_prev6_ext(
+        &self,
+    ) -> Option<(
+        crate::isa::arm::aarch32::jazelle::JazelleState,
+        crate::isa::arm::aarch32::xscale::XscaleState,
+    )> {
+        Some((self.cpu.jazelle, self.cpu.xscale))
+    }
+
+    fn set_aarch32_prev6_ext(
+        &mut self,
+        jazelle: crate::isa::arm::aarch32::jazelle::JazelleState,
+        xscale: crate::isa::arm::aarch32::xscale::XscaleState,
+    ) -> Result<()> {
+        self.cpu.jazelle = jazelle;
+        self.cpu.xscale = xscale;
+        Ok(())
     }
 }
 

@@ -606,6 +606,26 @@ Private/public conflicts and malformed records reject before engine replacement.
 This does not add a Floating-point Extension or shared-writer monitor coherence.
 
 
+ABI 1.19 adds 32-bit ARM pre-ARMv6 / ARM926EJ-S / Intel XScale / Wireless MMX
+profile configuration (`rax_arm32_configure`, `rax_arm32_get_config`, C++
+`configureArm32` / `arm32Config`), Jazelle DBX (`RAX_ARM_REG_JIDR`,
+`RAX_ARM_REG_JOSCR`, `RAX_ARM_REG_JMCR`), XScale (`RAX_ARM_REG_XSCALE_CPAR`,
+`RAX_ARM_REG_XSCALE_ACC0_LO`, `RAX_ARM_REG_XSCALE_ACC0_HI`), and Wireless MMX
+(`RAX_ARM_WR(0..15)`, `RAX_ARM_REG_WCID`, `RAX_ARM_REG_WCON`,
+`RAX_ARM_REG_WCSSF`, `RAX_ARM_REG_WCASF`, `RAX_ARM_WCGR(0..3)`) register IDs,
+plus the optional `"arm_cpu"` Linux `rax_process_open_image` option (`"auto"` or
+any 32-bit ARM core/ISA name such as `"arm926ej-s"`, `"armv4"`, `"armv4t"`,
+`"armv5te"`, `"xscale"`, or `"iwmmxt2"`).
+
+```c
+rax_arm32_config arm32 = {0};
+arm32.size = sizeof(arm32);
+arm32.profile = RAX_ARM32_PROFILE_V5TEJ;
+arm32.features = RAX_ARM32_FEATURE_VFP9_S;
+arm32.board = RAX_ARM32_BOARD_VERSATILEPB;
+rax_status status = rax_arm32_configure(engine, &arm32);
+```
+
 ABI 1.16 adds `rax_arm64_fp_configure` and `rax_arm64_fp_get_config` for the
 software AArch64 optional FP/Advanced SIMD profile. The C++ methods are
 `configureFp` and `fpConfig`. The 32-byte `rax_arm64_fp_config` has a caller-set

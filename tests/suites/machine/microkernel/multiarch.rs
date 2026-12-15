@@ -53,6 +53,11 @@ fn cases() -> Vec<Case> {
             arch: "armv7a",
             extra: vec!["--dtb".into(), dtb.to_string_lossy().into_owned()],
         },
+        Case {
+            label: "armv5tej",
+            arch: "armv5tej",
+            extra: vec!["--arm-board".into(), "versatile-pb".into()],
+        },
     ]
 }
 

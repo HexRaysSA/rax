@@ -96,6 +96,7 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
     const FIELDS: &[&str] = &[
         "personality",
         "architecture",
+        "arm_cpu",
         "guest_path",
         "arguments",
         "command_line",
@@ -134,6 +135,24 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
             "aarch64" => rax_engine::user::darwin::abi::DarwinAbi::Arm64,
             _ => return Err(bad("Darwin architecture must be x86_64 or aarch64")),
         })
+    } else {
+        None
+    };
+    let linux_arm_isa = if object.contains_key("arm_cpu") {
+        if personality != "linux" {
+            return Err(bad(
+                "arm_cpu selection is only available for Linux ELF images",
+            ));
+        }
+        let raw = text(&value, "arm_cpu", "")?;
+        if raw.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(
+                rax_engine::config::Aarch32Isa::parse_name(&raw)
+                    .ok_or_else(|| bad(format!("unknown Linux 32-bit ARM CPU/ISA {raw:?}")))?,
+            )
+        }
     } else {
         None
     };
@@ -257,6 +276,7 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
         cfg.arena_bytes = memory;
         cfg.slice_insns = slice;
         cfg.seed = seed;
+        cfg.cpu.arm_isa = linux_arm_isa;
         rax_engine::user::linux::embedding::validate(&cfg).map_err(|e| bad(e.to_string()))?;
         Ok(Config {
             backend: Backend::Linux(cfg),

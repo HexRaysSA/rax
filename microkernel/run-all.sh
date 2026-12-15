@@ -25,7 +25,7 @@ if [ -z "$RAX_BIN" ]; then
     RAX_BIN="$ROOT/target/debug/rax"
 fi
 
-for a in x86_64 aarch64 armv6; do
+for a in x86_64 aarch64 armv6 armv5tej; do
     if [ ! -f "$MK/microkernel-$a.bin" ] || [ "${FORCE_BUILD:-0}" = 1 ]; then
         "$MK/build.sh" "$a" >&2
     fi
@@ -58,10 +58,11 @@ run() {
 c_x86="$(run x86_64 x86-64)"
 c_a64="$(run aarch64 aarch64)"
 c_a32="$(run armv6 armv7a --dtb "$DTB")"
+c_v5="$(run armv5tej armv5tej --arm-board versatile-pb)"
 
-echo "[run-all] checksums: x86_64=$c_x86 aarch64=$c_a64 armv6=$c_a32" >&2
-if [ "$c_x86" != "$c_a64" ] || [ "$c_a64" != "$c_a32" ]; then
+echo "[run-all] checksums: x86_64=$c_x86 aarch64=$c_a64 armv6=$c_a32 armv5tej=$c_v5" >&2
+if [ "$c_x86" != "$c_a64" ] || [ "$c_a64" != "$c_a32" ] || [ "$c_a32" != "$c_v5" ]; then
     echo "[run-all] CROSS-ARCH CHECKSUM MISMATCH" >&2
     exit 1
 fi
-echo "[run-all] PASS: all three architectures green and deterministic" >&2
+echo "[run-all] PASS: all four architectures green and deterministic" >&2

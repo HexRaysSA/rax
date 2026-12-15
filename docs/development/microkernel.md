@@ -24,7 +24,8 @@ The Makefile builds bare-metal images for:
 
 - x86-64;
 - AArch64;
-- ARMv6.
+- ARMv6 (`smdk6410`);
+- ARMv5TEJ (`ARM926EJ-S` on `versatilepb`).
 
 It also builds a hosted x86-64 Linux form for optional Intel SDE comparison.
 

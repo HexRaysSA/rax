@@ -897,6 +897,45 @@ pub trait VCpu: Send {
         ))
     }
 
+    /// Selected software AArch32 core profile (`ARMv4`..=`V8A32`), when configurable.
+    fn aarch32_core_profile(
+        &self,
+    ) -> Option<crate::isa::arm::aarch32::profile::Aarch32CoreProfile> {
+        None
+    }
+
+    /// Select software AArch32 core profile (`ARMv4`..=`V8A32`, optional `VFP9-S`)
+    /// without replacing unrelated architectural register state.
+    fn set_aarch32_core_profile(
+        &mut self,
+        _profile: crate::isa::arm::aarch32::profile::Aarch32CoreProfile,
+    ) -> Result<()> {
+        Err(Error::InvalidConfig(
+            "backend has no configurable AArch32 core profile".into(),
+        ))
+    }
+
+    /// Read software AArch32 Jazelle DBX (`CP14`) and XScale (`CP0`/`CP1`/`CPAR`) state.
+    fn aarch32_prev6_ext(
+        &self,
+    ) -> Option<(
+        crate::isa::arm::aarch32::jazelle::JazelleState,
+        crate::isa::arm::aarch32::xscale::XscaleState,
+    )> {
+        None
+    }
+
+    /// Update software AArch32 Jazelle DBX (`CP14`) and XScale (`CP0`/`CP1`/`CPAR`) state.
+    fn set_aarch32_prev6_ext(
+        &mut self,
+        _jazelle: crate::isa::arm::aarch32::jazelle::JazelleState,
+        _xscale: crate::isa::arm::aarch32::xscale::XscaleState,
+    ) -> Result<()> {
+        Err(Error::InvalidConfig(
+            "backend has no AArch32 Jazelle/XScale state".into(),
+        ))
+    }
+
     fn x86_configuration(&self) -> Option<crate::isa::x86_64::X86_64Config> {
         None
     }

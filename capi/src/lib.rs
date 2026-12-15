@@ -37,6 +37,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 mod analyze;
 mod arch;
+mod arm32_profile;
 mod arm64_fp;
 mod arm_user;
 mod context;
@@ -59,6 +60,7 @@ mod x87;
 #[cfg(test)]
 mod tests;
 
+pub use arm32_profile::*;
 pub use arm64_fp::*;
 pub use fault::*;
 pub use instruction_info::*;
@@ -119,7 +121,7 @@ pub use user::{
 /// ABI major version. Incremented only on a breaking ABI change.
 pub const RAX_API_MAJOR: u32 = 1;
 /// ABI minor version. Incremented when backward-compatible additions are made.
-pub const RAX_API_MINOR: u32 = 18;
+pub const RAX_API_MINOR: u32 = 19;
 /// ABI patch version.
 pub const RAX_API_PATCH: u32 = 0;
 
@@ -185,7 +187,7 @@ pub extern "C" fn rax_version_string() -> *const c_char {
     concat!(
         env!("CARGO_PKG_VERSION"),
         " (rax-capi ABI ",
-        "1.18.0",
+        "1.19.0",
         ")\0"
     )
     .as_ptr() as *const c_char
