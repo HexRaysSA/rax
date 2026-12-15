@@ -229,7 +229,7 @@ impl Rng {
 
 /// Lift-verify a family: each (label, single-packet asm) over `n` random states.
 /// Compares the SMIR-lifted execution against the interpreter (GPRs, predicate
-/// truth and the integer overflow flag).
+/// truth and all USR bits).
 fn lift_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     let asms: Vec<String> = cases.iter().map(|(_, a)| a.to_string()).collect();
     let words_per = match assemble(&asms) {
@@ -244,8 +244,10 @@ fn lift_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     assert!(n > 0 && !cases.is_empty());
     assert_eq!(cases.len(), words_per.len());
     for ((label, _asm), words) in cases.iter().zip(words_per.iter()) {
-        for _ in 0..n {
+        for iteration in 0..n {
             let mut st = State::zeroed();
+            // Cycle FPRND independently of the random operand stream.
+            st.usr = ((iteration as u32 & 3) << 22) | ((iteration as u32 >> 2) & 0x3e);
             for r in st.r.iter_mut() {
                 *r = rng.next() as u32;
             }
@@ -303,11 +305,8 @@ fn lift_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
                             ));
                         }
                     }
-                    // USR:OVF (bit 0) — the sticky integer saturation/overflow
-                    // flag. Only bit 0 is compared; other USR bits (FP flags,
-                    // rounding mode) are not lifted and are irrelevant here.
-                    if (interp.usr & 1) != (lift.usr & 1) {
-                        diffs.push(format!("usr_ovf:i={},l={}", interp.usr & 1, lift.usr & 1));
+                    if interp.usr != lift.usr {
+                        diffs.push(format!("usr:i={:#010x},l={:#010x}", interp.usr, lift.usr));
                     }
                     if !diffs.is_empty() {
                         mismatches.push(format!("[{label}] {}", diffs.join(" ")));
@@ -3095,11 +3094,8 @@ fn lift_hist_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
                             ));
                         }
                     }
-                    // USR:OVF (bit 0) — the sticky integer saturation/overflow
-                    // flag. Only bit 0 is compared; other USR bits (FP flags,
-                    // rounding mode) are not lifted and are irrelevant here.
-                    if (interp.usr & 1) != (lift.usr & 1) {
-                        diffs.push(format!("usr_ovf:i={},l={}", interp.usr & 1, lift.usr & 1));
+                    if interp.usr != lift.usr {
+                        diffs.push(format!("usr:i={:#010x},l={:#010x}", interp.usr, lift.usr));
                     }
                     if !diffs.is_empty() {
                         mismatches.push(format!("[{label}] {}", diffs.join(" ")));
@@ -4647,11 +4643,7 @@ fn lift_extract_insert_rp_edges() {
                                 interp.r[r], lift.r[r]
                             );
                         }
-                        assert_eq!(
-                            interp.usr & 1,
-                            lift.usr & 1,
-                            "{label} off={off:#x} w={w}: usr_ovf"
-                        );
+                        assert_eq!(interp.usr, lift.usr, "{label} off={off:#x} w={w}: usr");
                     }
                     Ok(None) => panic!("{label}: UNLIFTED"),
                     Err(e) => panic!("{label}: {e}"),
@@ -6488,15 +6480,9 @@ fn lift_mem_pstorenew_modes() {
 }
 
 // ============================================================================
-// F2 scalar floating point (oracle-backed RESULT bits).
-//
-// The qemu-hexagon reference implements the full F2 family (sem/float.rs +
-// float_ext.rs), so run_interp produces a defined result for every op below and
-// nothing is auto-skipped. The harness compares the result GPR/predicate and
-// USR:OVF (bit0 — none of these set it); the FP exception sticky bits (USR
-// 1..5) are NOT compared, so the native-f32/f64 + default-NaN computation in
-// OpKind::HexFp matches bit-exactly. Random 32/64-bit GPR seeds routinely land
-// on NaN/inf/denormal/zero patterns, exercising every special-case branch.
+// F2 scalar floating point. Compare raw results and every USR bit under
+// all four rounding modes. The independent QEMU comparison in hexagon_float_diff
+// also checks direct and optimized SMIR execution against external results.
 // ============================================================================
 
 #[test]
@@ -6729,7 +6715,7 @@ const FP_SPECIAL: &[u32] = &[
 /// Lift-verify an F2 FP family whose register operands are seeded from
 /// `FP_SPECIAL` (plus some fully-random words) so the special-case / seed-table /
 /// scalbn branches are densely exercised. Compares ALL GPRs, ALL predicate bytes
-/// (the seed ops write the full Pe byte) and USR:OVF, like `lift_family`.
+/// (the seed ops write the full Pe byte) and full USR, like `lift_family`.
 fn lift_fp_special_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     let asms: Vec<String> = cases.iter().map(|(_, a)| a.to_string()).collect();
     let words_per = match assemble(&asms) {
@@ -6744,8 +6730,10 @@ fn lift_fp_special_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u6
     assert!(n > 0 && !cases.is_empty());
     assert_eq!(cases.len(), words_per.len());
     for ((label, _asm), words) in cases.iter().zip(words_per.iter()) {
-        for _ in 0..n {
+        for iteration in 0..n {
             let mut st = State::zeroed();
+            // Cycle FPRND independently of the random operand stream.
+            st.usr = ((iteration as u32 & 3) << 22) | ((iteration as u32 >> 2) & 0x3e);
             // Seed every GPR from the special pool (mostly) with occasional
             // fully-random words, so Rs/Rt (and pair halves) land on special
             // values regardless of which fields the opcode reads.
@@ -6781,8 +6769,8 @@ fn lift_fp_special_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u6
                             diffs.push(format!("p{k}:i={:#x},l={:#x}", interp.p[k], lift.p[k]));
                         }
                     }
-                    if (interp.usr & 1) != (lift.usr & 1) {
-                        diffs.push(format!("usr_ovf:i={},l={}", interp.usr & 1, lift.usr & 1));
+                    if interp.usr != lift.usr {
+                        diffs.push(format!("usr:i={:#010x},l={:#010x}", interp.usr, lift.usr));
                     }
                     if !diffs.is_empty() {
                         mismatches.push(format!("[{label}] {}", diffs.join(" ")));
@@ -6904,7 +6892,7 @@ const DF_SPECIAL: &[u64] = &[
 /// Lift-verify a double-precision F2 family whose register PAIRS are seeded from
 /// `DF_SPECIAL` so every special-case / classification branch is exercised. Each
 /// pair `R{2k+1}:R{2k}` is seeded as a whole f64 (even = low word, odd = high
-/// word). Compares ALL GPRs + USR:OVF (these ops never set OVF).
+/// word). Compare all GPRs and USR, including sticky flags and rounding mode.
 fn lift_df_special_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     let asms: Vec<String> = cases.iter().map(|(_, a)| a.to_string()).collect();
     let words_per = match assemble(&asms) {
@@ -6919,8 +6907,10 @@ fn lift_df_special_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u6
     assert!(n > 0 && !cases.is_empty());
     assert_eq!(cases.len(), words_per.len());
     for ((label, _asm), words) in cases.iter().zip(words_per.iter()) {
-        for _ in 0..n {
+        for iteration in 0..n {
             let mut st = State::zeroed();
+            // Cycle FPRND independently of the random operand stream.
+            st.usr = ((iteration as u32 & 3) << 22) | ((iteration as u32 >> 2) & 0x3e);
             // Seed each consecutive even/odd GPR pair as one f64 from the pool
             // (occasionally fully random) so Rss/Rtt/Rxx land on special values.
             for k in 0..(NREG / 2) {
@@ -6953,8 +6943,8 @@ fn lift_df_special_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u6
                             diffs.push(format!("p{k}:i={:#x},l={:#x}", interp.p[k], lift.p[k]));
                         }
                     }
-                    if (interp.usr & 1) != (lift.usr & 1) {
-                        diffs.push(format!("usr_ovf:i={},l={}", interp.usr & 1, lift.usr & 1));
+                    if interp.usr != lift.usr {
+                        diffs.push(format!("usr:i={:#010x},l={:#010x}", interp.usr, lift.usr));
                     }
                     if !diffs.is_empty() {
                         mismatches.push(format!("[{label}] {}", diffs.join(" ")));

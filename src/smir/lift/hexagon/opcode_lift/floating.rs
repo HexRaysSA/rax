@@ -302,7 +302,7 @@ impl OpcodeEmitter<'_> {
             }
 
             // single-precision fused multiply-add (Rx {+,-}= Rs*Rt)
-            // Single IEEE rounding (native fma); result bits match the sem.
+            // Round the exact fused sum once under USR.FPRND.
             // The library forms force nearest-even and apply the Hexagon
             // infinity, overflow and signed-zero rules in HexFp3.
             Opcode::F2_sffma | Opcode::F2_sffms | Opcode::F2_sffma_lib | Opcode::F2_sffms_lib => {
@@ -517,10 +517,8 @@ impl OpcodeEmitter<'_> {
                 let result = self.add_w64(accumulator, addend);
                 self.write_pair(rx_n, result);
             }
-            // Rxx += dfmpyhh(Rss, Rtt): EXACT high-32-bit-mantissa multiply,
-            // fixed-weight accumulate of Rxx (read-modify, field `x`), single
-            // round-to-nearest-even. Needs the EXACT f64 rounding core in the
-            // OpKind::HexFpDf interp arm (native f64 double-rounds).
+            // Rxx += dfmpyhh(Rss, Rtt) folds the fixed-weight partial product
+            // into the high mantissa product before rounding under USR.FPRND.
             Opcode::F2_dfmpyhh => {
                 let ss = self.read_pair(self.field(b's'));
                 let tt = self.read_pair(self.field(b't'));

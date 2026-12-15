@@ -4,9 +4,25 @@ use super::{OpKind, X86SatFpFormat, x86_sat_fp_to_int_controls, x86_sat_fp_to_in
 use crate::smir::ir::types::{FpRoundMode, OpWidth, VecElementType, X86FpBinaryOp};
 
 impl OpKind {
+    /// These forms read the current USR and may set sticky IEEE flags.
+    /// Classification, the exact denormal fixup and library FMA leave it alone.
+    pub(crate) fn updates_hexagon_fp_status(&self) -> bool {
+        use super::{HexDfOp, HexFpOp};
+        match self {
+            OpKind::HexFp { op, .. } => !matches!(op, HexFpOp::SfClass | HexFpOp::DfClass),
+            OpKind::HexFp3 { lib, .. } => !lib,
+            OpKind::HexFpRecip { .. } | OpKind::HexFpScFma { .. } => true,
+            OpKind::HexFpDf { op, .. } => *op == HexDfOp::DfMpyHh,
+            _ => false,
+        }
+    }
+
     /// Return whether execution can update architectural floating-point status
     /// or request a floating-point exception independently of the data result.
     pub(super) fn has_fp_status_side_effects(&self) -> bool {
+        if self.updates_hexagon_fp_status() {
+            return true;
+        }
         match self {
             OpKind::ArmSimdSaturating(_) => return true,
             OpKind::ArmSimdLong(operation) => {

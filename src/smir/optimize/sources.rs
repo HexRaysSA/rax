@@ -417,6 +417,12 @@ impl OpKind {
             | OpKind::FCmp { src1, src2, .. }
             | OpKind::X86FpCompare { src1, src2, .. }
             | OpKind::HexFp { src1, src2, .. }
+            | OpKind::HexFpDf {
+                src1,
+                src2,
+                op: crate::smir::ir::ops::HexDfOp::DfMpyFix,
+                ..
+            }
             | OpKind::HexFpRecip { src1, src2, .. }
             | OpKind::HexCabacDecBin { src1, src2, .. }
             | OpKind::HexTlbMatch { src1, src2, .. } => {
@@ -1882,6 +1888,9 @@ impl OpKind {
             | OpKind::X86XopPackedBit { .. } => result.extend(self.vector_source_vregs()),
         }
 
+        if self.updates_hexagon_fp_status() {
+            result.push(VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr)));
+        }
         result
     }
 }

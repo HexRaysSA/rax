@@ -1226,7 +1226,7 @@ impl SmirInterpreter {
             } => {
                 let a = ctx.read_vreg(*src1);
                 let b = ctx.read_vreg(*src2);
-                let r = hex_fp_eval(*op, a, b);
+                let r = with_hexagon_fp(ctx, |status| status.eval(*op, a, b));
                 ctx.write_vreg(*dst, r);
             }
 
@@ -1241,12 +1241,7 @@ impl SmirInterpreter {
                 let a = ctx.read_vreg(*src1) as u32;
                 let b = ctx.read_vreg(*src2) as u32;
                 let c = ctx.read_vreg(*src3) as u32;
-                let r = if *lib {
-                    // `:lib` form: exact-core fma + Hexagon post-fixups.
-                    hex_sf_fma_lib(a, b, c, *negate_product)
-                } else {
-                    hex_sf_fma(a, b, c, *negate_product)
-                };
+                let r = with_hexagon_fp(ctx, |status| status.fused(a, b, c, *negate_product, *lib));
                 ctx.write_vreg(*dst, r as u64);
             }
 
@@ -1259,7 +1254,7 @@ impl SmirInterpreter {
             } => {
                 let rs = ctx.read_vreg(*src1) as u32;
                 let rt = ctx.read_vreg(*src2) as u32;
-                let (rd, pe) = hex_fp_recip_eval(*kind, rs, rt);
+                let (rd, pe) = with_hexagon_fp(ctx, |status| status.reciprocal(*kind, rs, rt));
                 ctx.write_vreg(*dst, rd as u64);
                 if let Some(p) = pred {
                     // The seed ops (sfrecipa/sfinvsqrta) write the FULL Hexagon
@@ -1277,13 +1272,11 @@ impl SmirInterpreter {
             } => {
                 let a = ctx.read_vreg(*src1);
                 let b = ctx.read_vreg(*src2);
-                let r = match op {
-                    crate::smir::ir::ops::HexDfOp::DfMpyHh => {
-                        let acc = ctx.read_vreg(*src3);
-                        hr_df_mpyhh(a, b, acc)
-                    }
-                    crate::smir::ir::ops::HexDfOp::DfMpyFix => hr_df_mpyfix(a, b),
+                let acc = match op {
+                    crate::smir::ir::ops::HexDfOp::DfMpyHh => ctx.read_vreg(*src3),
+                    crate::smir::ir::ops::HexDfOp::DfMpyFix => 0,
                 };
+                let r = with_hexagon_fp(ctx, |status| status.double_product(*op, a, b, acc));
                 ctx.write_vreg(*dst, r);
             }
 
@@ -1298,7 +1291,7 @@ impl SmirInterpreter {
                 let rt = ctx.read_vreg(*src2) as u32;
                 let rx = ctx.read_vreg(*src3) as u32;
                 let pu = ctx.read_vreg(*scale) as u8;
-                let r = hex_sf_fma_scale(rs, rt, rx, pu);
+                let r = with_hexagon_fp(ctx, |status| status.scaled_fma(rs, rt, rx, pu));
                 ctx.write_vreg(*dst, r as u64);
             }
 

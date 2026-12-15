@@ -51,8 +51,7 @@ const ST_WORDS: usize = 44;
 
 const WIRE_MAGIC: u32 = 0x3158_4548; // 'H','E','X','1'
 
-// USR FP sticky exception bits (only these are produced by the float ops; the
-// rounding-mode and other USR bits stay 0 across these tests).
+// USR sticky exception field for single-result diagnostic probes.
 const USR_FP_MASK: u32 = 0b11_1110; // bits 1..5: invalid/divz/ovf/unf/inexact
 
 #[derive(Clone, Copy)]
@@ -117,6 +116,8 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Vec<HexState>
 
 #[path = "../../../support/hexagon_asm.rs"]
 mod hexagon_asm;
+
+mod float_modes;
 
 fn assemble_packets(packets: &[String]) -> Option<Vec<Vec<u32>>> {
     hexagon_asm::assemble(packets, &["-mcpu=hexagonv68"])
@@ -316,7 +317,7 @@ struct Mismatch {
     detail: String,
 }
 
-/// Compare `out_regs` plus the USR FP exception bits.
+/// Compare `out_regs` and the complete USR, including preserved fields.
 fn compare(
     label: &str,
     asm: &str,
@@ -346,10 +347,10 @@ fn compare(
             ));
         }
     }
-    let rax_fp = rax.w[I_USR] & USR_FP_MASK;
-    let hw_fp = oracle.w[I_USR] & USR_FP_MASK;
+    let rax_fp = rax.w[I_USR];
+    let hw_fp = oracle.w[I_USR];
     if rax_fp != hw_fp {
-        diffs.push(format!("USR(fp): rax={rax_fp:#04x} hw={hw_fp:#04x}"));
+        diffs.push(format!("USR: rax={rax_fp:#010x} hw={hw_fp:#010x}"));
     }
     if !diffs.is_empty() {
         mismatches.push(Mismatch {
@@ -854,10 +855,10 @@ fn run_recip_family(name: &str, asm: &str, binary: bool, check_pe: bool) {
                 diffs.push(format!("Pe(p0): rax={rax_pe:#04x} hw={hw_pe:#04x}"));
             }
         }
-        let rax_fp = rax.w[I_USR] & USR_FP_MASK;
-        let hw_fp = out.w[I_USR] & USR_FP_MASK;
+        let rax_fp = rax.w[I_USR];
+        let hw_fp = out.w[I_USR];
         if rax_fp != hw_fp {
-            diffs.push(format!("USR(fp): rax={rax_fp:#04x} hw={hw_fp:#04x}"));
+            diffs.push(format!("USR: rax={rax_fp:#010x} hw={hw_fp:#010x}"));
         }
         if !diffs.is_empty() {
             mismatches.push(Mismatch {
@@ -1010,12 +1011,8 @@ fn probe_recip_wide() {
                 out.w[I_PRED] & 0xff
             );
         }
-        if (rax.w[I_USR] & USR_FP_MASK) != (out.w[I_USR] & USR_FP_MASK) {
-            diff += &format!(
-                " USR rax={:#04x} hw={:#04x}",
-                rax.w[I_USR] & USR_FP_MASK,
-                out.w[I_USR] & USR_FP_MASK
-            );
+        if (rax.w[I_USR]) != (out.w[I_USR]) {
+            diff += &format!(" USR rax={:#04x} hw={:#04x}", rax.w[I_USR], out.w[I_USR]);
         }
         if !diff.is_empty() {
             bad += 1;

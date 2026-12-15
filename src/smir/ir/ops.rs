@@ -4396,18 +4396,9 @@ pub enum OpKind {
     // ========================================================================
     // HEXAGON SCALAR FLOATING POINT (F2_*)
     // ========================================================================
-    /// Hexagon scalar FP operation, computed bit-exactly against the
-    /// `qemu-hexagon` reference semantics (`sem/float.rs` / `sem/float_ext.rs`):
-    /// native f32/f64 arithmetic plus Hexagon's default-NaN canonicalisation
-    /// (all-ones), signed-zero min/max tie rules, and the int/float conversion
-    /// special cases. `src1`/`src2` carry the raw operand bits (f32 in the low
-    /// 32 bits, f64 in 64; conversion operands are raw ints). `dst` receives the
-    /// raw result bits (a GPR/pair value, or a 0x00/0xff Hexagon predicate byte
-    /// for the compare/classify forms). `src2` is ignored for the unary ops.
-    ///
-    /// Self-contained: the whole computation lives in the interp arm so it does
-    /// NOT depend on (or perturb) the generic `FAdd`/`FCmp`/... ops shared with
-    /// the other architectures.
+    /// Scalar Hexagon operation on raw integer or floating-point bits. A
+    /// predicate result is 0x00 or 0xff. Unary operations ignore src2.
+    /// The operation reads USR.FPRND and accumulates IEEE flags into USR.
     HexFp {
         dst: VReg,
         src1: VReg,
@@ -4415,11 +4406,9 @@ pub enum OpKind {
         op: HexFpOp,
     },
 
-    /// Hexagon single-precision fused multiply-add `Rx {+,-}= Rs*Rt` (single
-    /// IEEE rounding, native `f32::mul_add` + default-NaN canonicalisation).
-    /// `src1`=Rs, `src2`=Rt, `src3`=Rx (accumulator). Matches the F2_sffma /
-    /// F2_sffms reference result bits (the harness ignores the FP exception
-    /// flags). Self-contained, like [`OpKind::HexFp`].
+    /// Single-rounding fused multiply-add or subtract. The accumulator
+    /// is src3. The library form forces nearest-even, suppresses new flags
+    /// and applies the Hexagon zero and infinity fixups.
     HexFp3 {
         dst: VReg,
         src1: VReg,
@@ -4433,15 +4422,8 @@ pub enum OpKind {
         lib: bool,
     },
 
-    /// Hexagon reciprocal / inverse-sqrt seed + fixup family (F2_sfrecipa,
-    /// F2_sfinvsqrta, F2_sffixupn/d/r). A byte-for-byte port of QEMU's
-    /// `arch_sf_recip_common` / `arch_sf_invsqrt_common` (the extreme-exponent
-    /// `scalbn` adjusts, special-case canonicalisation, the 128-entry seed
-    /// tables, and the multi-bit `Pe` predicate). `src1`=Rs, `src2`=Rt (Rt is
-    /// ignored by the invsqrt/`sffixupr` kinds). `dst` receives the raw f32
-    /// result bits; `pred`, when `Some`, receives the FULL Hexagon predicate
-    /// byte `Pe` (the seed ops produce both Rd and Pe; the fixup ops produce
-    /// only Rd). Self-contained, like [`OpKind::HexFp`]; NOT JIT-whitelisted.
+    /// Reciprocal or inverse square root seed and fixup. Only a seed
+    /// writes the optional full-byte predicate. Exceptions accumulate into USR.
     HexFpRecip {
         dst: VReg,
         /// Predicate `Pe` output (sfrecipa/sfinvsqrta); `None` for the fixups.
@@ -4451,13 +4433,8 @@ pub enum OpKind {
         kind: HexFpRecipKind,
     },
 
-    /// Hexagon double-precision high-half multiply / fixup family
-    /// (F2_dfmpyhh / F2_dfmpyfix). An EXACT 64-bit-mantissa rounding core
-    /// (`hr_round_exact_to_f64`, the f64 analog of `hr_round_exact_to_f32`) is
-    /// required because native `f64` arithmetic double-rounds. `src1`/`src2`
-    /// carry the raw f64 bit patterns (64-bit register pairs); `src3` is the
-    /// read-modify accumulator `Rxx` for dfmpyhh (ignored by dfmpyfix). `dst`
-    /// receives the raw 64-bit result. Self-contained, like [`OpKind::HexFp`].
+    /// Double-precision high-half multiply with partial product src3,
+    /// or denormal fixup. The former rounds under USR.FPRND and raises flags.
     HexFpDf {
         dst: VReg,
         src1: VReg,
@@ -4466,12 +4443,8 @@ pub enum OpKind {
         op: HexDfOp,
     },
 
-    /// Hexagon single-precision scaled fused multiply-add `Rx += Rs*Rt` then
-    /// `* 2^Pu` (F2_sffma_sc). `Pu` is a two's-complement (signed-8) scale folded
-    /// into the EXACT product before the single rounding, so the exact integer
-    /// fma core (`hr_sf_fma`) carries it — native `f32::mul_add` then scale would
-    /// double-round. `src1`=Rs, `src2`=Rt, `src3`=Rx accumulator, `scale` holds
-    /// the raw `Pu` predicate byte (interpreted as i8). Self-contained.
+    /// Scaled single-precision fused multiply-add. The signed predicate
+    /// byte scales the exact sum before the sole rounding under USR.FPRND.
     HexFpScFma {
         dst: VReg,
         src1: VReg,
@@ -4596,96 +4569,7 @@ pub enum OpKind {
     Breakpoint,
 }
 
-/// Hexagon scalar floating-point sub-operation for [`OpKind::HexFp`]. Each
-/// variant mirrors a `F2_*` opcode's reference semantics exactly (result bits
-/// only — the harness compares result + USR:OVF, not the FP exception flags).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HexFpOp {
-    // --- compares -> predicate byte (0x00 / 0xff) ---
-    SfCmpEq,
-    SfCmpGt,
-    SfCmpGe,
-    SfCmpUo,
-    DfCmpEq,
-    DfCmpGt,
-    DfCmpGe,
-    DfCmpUo,
-    // --- classify -> predicate byte (src2 = class-mask immediate bits) ---
-    SfClass,
-    DfClass,
-    // --- min / max (operand bits returned; signed-zero + NaN tie rules) ---
-    SfMin,
-    SfMax,
-    DfMin,
-    DfMax,
-    // --- arithmetic (native round-to-nearest result + default-NaN) ---
-    SfAdd,
-    SfSub,
-    SfMpy,
-    DfAdd,
-    DfSub,
-    // --- conversions ---
-    /// f64 -> f32 narrowing
-    ConvDf2Sf,
-    /// f32 -> f64 widening
-    ConvSf2Df,
-    /// signed/unsigned int (W/D) -> f32/f64; encoded by the variant below
-    ConvW2Sf,
-    ConvUw2Sf,
-    ConvD2Sf,
-    ConvUd2Sf,
-    ConvW2Df,
-    ConvUw2Df,
-    ConvD2Df,
-    ConvUd2Df,
-    /// f32 -> signed/unsigned int, round-to-nearest-even (base) or chop
-    ConvSf2W,
-    ConvSf2WChop,
-    ConvSf2Uw,
-    ConvSf2UwChop,
-    ConvSf2D,
-    ConvSf2DChop,
-    ConvSf2Ud,
-    ConvSf2UdChop,
-    /// f64 -> signed/unsigned int
-    ConvDf2W,
-    ConvDf2WChop,
-    ConvDf2Uw,
-    ConvDf2UwChop,
-    ConvDf2D,
-    ConvDf2DChop,
-    ConvDf2Ud,
-    ConvDf2UdChop,
-}
-
-/// Reciprocal / inverse-sqrt seed + fixup sub-operation for
-/// [`OpKind::HexFpRecip`]. Each variant maps to one `F2_*` opcode and selects
-/// which value the byte-for-byte port of `arch_sf_recip_common` /
-/// `arch_sf_invsqrt_common` returns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HexFpRecipKind {
-    /// `Rd,Pe = sfrecipa(Rs,Rt)`: reciprocal seed of Rt (writes Rd + Pe).
-    SfRecipa,
-    /// `Rd,Pe = sfinvsqrta(Rs)`: inverse-sqrt seed of Rs (writes Rd + Pe).
-    SfInvSqrtA,
-    /// `Rd = sffixupn(Rs,Rt)`: recip_common's adjusted numerator (Rs).
-    SfFixupN,
-    /// `Rd = sffixupd(Rs,Rt)`: recip_common's adjusted denominator (Rt).
-    SfFixupD,
-    /// `Rd = sffixupr(Rs)`: invsqrt_common's adjusted radicand (Rs).
-    SfFixupR,
-}
-
-/// Double-precision high-half multiply / fixup sub-operation for
-/// [`OpKind::HexFpDf`]. Each variant maps to one `F2_*` opcode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HexDfOp {
-    /// `Rxx += dfmpyhh(Rss,Rtt)`: high-32-bit-mantissa multiply + fixed-weight
-    /// accumulate of `Rxx`, rounded once to nearest-even.
-    DfMpyHh,
-    /// `Rdd = dfmpyfix(Rss,Rtt)`: conditional exact `2^±52` denormal fixup.
-    DfMpyFix,
-}
+pub use crate::isa::hexagon::fp::{HexDfOp, HexFpOp, HexFpRecipKind};
 
 mod metadata;
 

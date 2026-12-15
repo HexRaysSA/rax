@@ -123,3 +123,204 @@ fn dfmpylh_accumulates_in_rxx_and_preserves_every_other_register() {
         }
     }
 }
+
+#[test]
+fn directed_rounding_ties_tiny_overflow_and_invalid() {
+    // PRM V68 §§2.2.3 and 4.3.4. The table order is RN, RZ, RM, RP.
+    // 2^-24 is half the spacing at 1.0, and the subnormal unit is 2^-149.
+    const ADD: u32 = 0xeb01_c200;
+    const MPY: u32 = 0xeb41_c200;
+    const CVT: u32 = 0x8b81_c000;
+    const CHOP: u32 = 0x8b81_c020;
+    for mode in 0..4 {
+        let usr = (mode << 22) | 0x05; // preserve integer overflow and FP divide-by-zero
+        let up = u32::from(mode == 3);
+        let down = u32::from(mode == 2);
+        for (word, a, b, result, flags) in [
+            (ADD, 0x3f80_0000, 0x3380_0000, 0x3f80_0000 + up, 0x20),
+            (ADD, 0xbf80_0000, 0xb380_0000, 0xbf80_0000 + down, 0x20),
+            (ADD, 0x3f80_0000, 0xbf80_0000, down << 31, 0),
+            (ADD, 0x8000_0000, 0x8000_0000, 0x8000_0000, 0),
+            (ADD, 0x7f80_0000, 0xff80_0000, u32::MAX, 0x02),
+            (ADD, 0x7f80_0011, 0x3f80_0000, u32::MAX, 0x02),
+            (ADD, 0xffc0_0001, 0x3f80_0000, u32::MAX, 0),
+            (MPY, 1, 0x3f00_0000, up, 0x30),
+            (MPY, 0x8000_0001, 0x3f00_0000, 0x8000_0000 | down, 0x30),
+            (MPY, 2, 0x3f00_0000, 1, 0),
+            (
+                MPY,
+                0x7f7f_ffff,
+                0x4000_0000,
+                0x7f7f_ffff + u32::from(mode == 0 || mode == 3),
+                0x28,
+            ),
+            (
+                MPY,
+                0xff7f_ffff,
+                0x4000_0000,
+                0xff7f_ffff + u32::from(mode == 0 || mode == 2),
+                0x28,
+            ),
+            (CVT, 0x3fc0_0000, 0, [2, 1, 1, 2][mode as usize], 0x20),
+            (
+                CVT,
+                0xbfc0_0000,
+                0,
+                [-2i32, -1, -2, -1][mode as usize] as u32,
+                0x20,
+            ),
+            (CHOP, 0xbfc0_0000, 0, u32::MAX, 0x20),
+            (CVT, 0xcf00_0000, 0, 0x8000_0000, 0),
+            (CVT, 0x4f00_0000, 0, 0x7fff_ffff, 0x02),
+        ] {
+            check(word, [0x5555_5555, a, b, 0], usr, 0, result, usr | flags);
+        }
+    }
+}
+
+#[test]
+fn fp_status_and_destination_commit_together() {
+    use super::packet_memory::assert_alignment;
+    use rax::error::MemoryAccessKind;
+    use vm_memory::{Bytes, GuestAddress};
+
+    // { r0=sfadd(r1,r2); r3=sfmpy(r5,r6) } raises inexact and invalid.
+    // Substitute r3=memw(r4) at an unaligned address to abort the packet.
+    for (second, fault) in [(0xeb45_c603u32, false), (0x9184_c003, true)] {
+        let words = [0xeb01_4200, second];
+        let (mut cpu, memory, mut before) = machine(words[0], 0, 0x1000, Endianness::Little);
+        memory
+            .write_slice(&second.to_le_bytes(), GuestAddress(0x1004))
+            .unwrap();
+        before.c[8] = (3 << 22) | 5;
+        before.r[..7].copy_from_slice(&[99, 0x3f80_0000, 0x3380_0000, 77, 0x2001, 0x7f80_0000, 0]);
+        cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        let mut expected = before.r;
+        if fault {
+            assert_alignment(
+                cpu.step_insn().unwrap_err(),
+                0x1000,
+                0x2001,
+                4,
+                MemoryAccessKind::Read,
+            );
+        } else {
+            assert!(cpu.step_insn().unwrap().is_none());
+            expected[0] = 0x3f80_0001;
+            expected[3] = u32::MAX;
+        }
+        let status = before.usr() | if fault { 0 } else { 0x22 };
+        let pc = if fault { 0x1000 } else { 0x1008 };
+        let after = regs(&cpu);
+        assert_eq!(after.r, expected);
+        assert_eq!(after.usr(), status);
+        assert_eq!(after.pc(), pc);
+        assert_eq!(cpu.instruction_count(), u64::from(!fault));
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let (state, _, exit) = lifted(&words, &before, level);
+            if fault {
+                assert!(
+                    matches!(
+                        exit,
+                        BlockResult::Exit(ExitReason::AlignmentFault {
+                            pc: 0x1000,
+                            address: 0x2001,
+                            ..
+                        })
+                    ),
+                    "{level:?} {exit:?}"
+                );
+                assert_eq!(state.pc, 0x1000);
+            } else {
+                assert!(
+                    matches!(exit, BlockResult::Exit(ExitReason::Halt)),
+                    "{level:?} {exit:?}"
+                );
+            }
+            let ArchRegState::Hexagon(h) = &state.arch_regs else {
+                unreachable!()
+            };
+            assert_eq!(h.r, expected, "{level:?}");
+            assert_eq!(h.usr, status, "{level:?}");
+            assert_eq!(state.insn_count, u64::from(!fault), "{level:?}");
+        }
+    }
+}
+
+#[test]
+fn dead_numeric_result_keeps_implicit_usr_effects() {
+    use rax::smir::ir::ops::{HexFpOp, OpKind};
+    use rax::smir::ir::types::{FunctionId, VReg};
+    use rax::smir::ir::{FunctionBuilder, Terminator, TrapKind};
+    use rax::smir::{FlatMemory, SmirContext, SmirInterpreter};
+
+    let usr = VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr));
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+        let add = OpKind::HexFp {
+            dst: VReg::virt(0),
+            src1: VReg::imm(0x3f80_0000),
+            src2: VReg::imm(0x3380_0000),
+            op: HexFpOp::SfAdd,
+        };
+        assert!(add.source_vregs().contains(&usr));
+        assert!(add.dests().contains(&usr));
+        assert!(add.has_side_effects());
+        assert!(!add.is_jit_safe());
+        builder.push_op(0x1000, add);
+        builder.set_terminator(Terminator::Trap {
+            kind: TrapKind::Halt,
+        });
+        let mut f = builder.finish();
+        assert!(!f.entry_block().unwrap().ops[0].is_jit_safe());
+        rax::smir::optimize::optimize_function(&mut f, level);
+        let mut state = SmirContext::new_hexagon();
+        let result = SmirInterpreter::new().execute_block(
+            &mut state,
+            &mut FlatMemory::new(0x100),
+            f.entry_block().unwrap(),
+        );
+        assert!(
+            matches!(result, BlockResult::Exit(ExitReason::Halt)),
+            "{result:?}"
+        );
+        assert_eq!(
+            state.read_arch_reg(ArchReg::Hexagon(HexagonReg::Usr)),
+            0x20,
+            "{level:?}"
+        );
+    }
+}
+
+#[test]
+fn dfmpyhh_unfixed_subnormal_retains_the_directed_residual() {
+    // R5:4 += dfmpyhh(R1:0,R3:2) without a preceding dfmpyfix.
+    // V68 QEMU distinguishes zero from the residual of a subnormal input.
+    let word = 0xea80_c264;
+    for mode in 0..4 {
+        for negative in [false, true] {
+            let sign = u32::from(negative) << 31;
+            let unit = u32::from(if negative { mode == 2 } else { mode == 3 });
+            let (mut cpu, _, mut before) = machine(word, 0, 0x1000, Endianness::Little);
+            before.r[..6].copy_from_slice(&[1, sign, 0, 0x3ff0_0000, 0, 0]);
+            before.c[8] = (mode << 22) | 0x01;
+            cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+            assert!(cpu.step_insn().unwrap().is_none());
+            let after = regs(&cpu);
+            assert_eq!(after.r[4..6], [unit, sign]);
+            assert_eq!(after.usr(), before.usr() | 0x30);
+            for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                let (state, _, exit) = lifted(&[word], &before, level);
+                assert!(
+                    matches!(exit, BlockResult::Exit(ExitReason::Halt)),
+                    "{exit:?}"
+                );
+                let ArchRegState::Hexagon(h) = &state.arch_regs else {
+                    unreachable!()
+                };
+                assert_eq!(h.r[4..6], [unit, sign], "{level:?}");
+                assert_eq!(h.usr, before.usr() | 0x30, "{level:?}");
+            }
+        }
+    }
+}

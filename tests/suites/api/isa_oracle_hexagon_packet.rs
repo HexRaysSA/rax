@@ -369,3 +369,59 @@ fn packet_wraps_destinations_and_call_continuations_to_32_bits() {
         serde_json::json!(["0x8", "0x10"])
     );
 }
+
+#[test]
+fn scalar_fp_publishes_status_effects_and_uses_seeded_rounding() {
+    use rax::oracle::{OracleSeed, decode_to_json_with_seed};
+    let options = OracleOptions {
+        isa: OracleIsa::Hexagon,
+        pc: 0x1000,
+        ..Default::default()
+    };
+    let seed = OracleSeed {
+        regs: vec![
+            ("r0".into(), 0),
+            ("r1".into(), 0x3f80_0000),
+            ("r2".into(), 0x3380_0000),
+            ("usr".into(), 0x00c0_0001),
+        ],
+        ..Default::default()
+    };
+    // R0=sfadd(R1,R2) returns 1 + 2^-23 when rounding up at the tie.
+    let value =
+        decode_to_json_with_seed(&0xeb01_c200u32.to_le_bytes(), &options, Some(&seed)).unwrap();
+    let fp = value["smir"]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["opcode"] == "hexfp")
+        .unwrap();
+    assert_eq!(fp["side_effects"], true);
+    assert!(
+        fp["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reg| reg["arch"] == "hexagon" && reg["name"] == "usr")
+    );
+    let regs = &value["side_effects"]["final_regs"];
+    assert_eq!(regs["r0"], "0x3f800001");
+    assert_eq!(regs["usr"], "0xc00021");
+
+    // Library forms discard all new exceptions and ignore FPRND.
+    let lib = packet(&[0xef02_c3c1]);
+    let fp = lib["smir"]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["opcode"] == "hexfp3")
+        .unwrap();
+    assert_eq!(fp["side_effects"], false);
+    assert!(
+        !fp["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reg| reg["name"] == "usr")
+    );
+}

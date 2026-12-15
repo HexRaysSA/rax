@@ -210,10 +210,6 @@ impl OpKind {
             | OpKind::FMin { dst, .. }
             | OpKind::FMax { dst, .. }
             | OpKind::FConvert { dst, .. }
-            | OpKind::HexFp { dst, .. }
-            | OpKind::HexFp3 { dst, .. }
-            | OpKind::HexFpDf { dst, .. }
-            | OpKind::HexFpScFma { dst, .. }
             | OpKind::HexTlbMatch { dst, .. }
             | OpKind::IntToFp { dst, .. }
             | OpKind::FpToInt { dst, .. }
@@ -456,14 +452,23 @@ impl OpKind {
                 v
             }
 
-            // Reciprocal/invsqrt seed (sfrecipa/sfinvsqrta) writes Rd AND the
-            // predicate Pe; the fixup ops write only Rd.
-            OpKind::HexFpRecip { dst, pred, .. } => {
-                let mut v = vec![*dst];
-                if let Some(p) = pred {
-                    v.push(*p);
+            OpKind::HexFp { dst, .. }
+            | OpKind::HexFp3 { dst, .. }
+            | OpKind::HexFpDf { dst, .. }
+            | OpKind::HexFpScFma { dst, .. }
+            | OpKind::HexFpRecip { dst, .. } => {
+                let mut writes = vec![*dst];
+                if let OpKind::HexFpRecip {
+                    pred: Some(predicate),
+                    ..
+                } = self
+                {
+                    writes.push(*predicate);
                 }
-                v
+                if self.updates_hexagon_fp_status() {
+                    writes.push(VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr)));
+                }
+                writes
             }
 
             // CABAC decode writes the Rdd pair (dst) AND the P0 predicate.
