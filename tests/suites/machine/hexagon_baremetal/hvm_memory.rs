@@ -285,6 +285,9 @@ fn forbidden_scalar_access_and_masked_store_are_precise() {
             0x22,
         ),
         (&[STORE][..], 0x3014, 0x6200, 0x5000, 0x23),
+        // memw(R4)+=R5 needs both read and write permission.
+        (&[0x3e44_c005][..], 0x3010, 0x6400, 0x4000, 0x22),
+        (&[0x3e44_c005][..], 0x3010, 0x6200, 0x4000, 0x23),
         // if (Q0) vmem(R5)=V0 with every byte masked off, V69 HVX §3.6.
         (&[0x2885_c000][..], 0x3014, 0x6200, 0x5000, 0x23),
         (&[LOAD][..], 0x3010, 0xe200, 0x4000, 0x22), // absent logical page
@@ -577,6 +580,77 @@ fn timer_aliases_translate_before_forwarding_and_keep_virtual_fault_addresses() 
                     "{result:?}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn cached_memory_update_rechecks_both_permissions_before_reusing_a_translation() {
+    // R5=#9 and memw(R4)+=R5. Use the same code and VA for every attempt.
+    let (mut image, before) = fixture(&[
+        0x780c_c000, // R0=#0x1800
+        0x5480_c008, // vmsetvec
+        0x7800_4125,
+        0x3e44_c005,
+    ]);
+    // The exception handler reads GELR, GSR, GOSP and GBADVA, then
+    // returns to the failed packet without changing the saved PC.
+    put(&mut image, 0x4808, 0x5480_c218); // vmgetregs
+    put(&mut image, 0x480c, 0x5480_c004); // vmrte
+    for level in LEVELS {
+        let (mut cpu, mem) = direct(&image, &before);
+        for _ in 0..2 {
+            assert!(cpu.step_insn().unwrap().is_none());
+        }
+        for (pte, cause) in [(0x6000u32, 0x22), (0x6400, 0x22), (0x6200, 0x23)] {
+            mem.write_obj(pte.to_le(), GuestAddress(0x3010)).unwrap();
+            assert_eq!(cpu.current_pc(), 0x100c);
+            let count = cpu.instruction_count();
+            assert!(cpu.step_jit(level).unwrap().is_none());
+            assert_eq!(cpu.current_pc(), 0x1808);
+            assert_eq!(cpu.instruction_count(), count);
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert_eq!(&regs(&cpu).r[..4], &[0x100c, cause, 0, 0x4000]);
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert_eq!(cpu.current_pc(), 0x100c);
+            assert_eq!(regs(&cpu).r[5], 0x5000);
+            assert_eq!(
+                mem.read_obj::<[u8; 4]>(GuestAddress(0x6000)).unwrap(),
+                DATA.to_le_bytes()
+            );
+        }
+        // On the fourth visit translate to a fresh read/write page.
+        mem.write_obj(0x8600u32.to_le(), GuestAddress(0x3010))
+            .unwrap();
+        mem.write_obj(0xffff_f800u32.to_le(), GuestAddress(0x8000))
+            .unwrap();
+        assert!(cpu.step_jit(level).unwrap().is_none());
+        assert_eq!(regs(&cpu).r[5], 9);
+        assert_eq!(cpu.current_pc(), 0x1014);
+        assert_eq!(cpu.instruction_count(), 10);
+        assert_eq!(
+            mem.read_obj::<[u8; 4]>(GuestAddress(0x6000)).unwrap(),
+            DATA.to_le_bytes()
+        );
+        assert_eq!(
+            mem.read_obj::<[u8; 4]>(GuestAddress(0x8000)).unwrap(),
+            0x4800u32.to_le_bytes()
+        );
+        if std::env::var_os("RAX_NO_JIT").is_none() {
+            let stats = cpu.jit_stats();
+            assert_eq!(
+                (
+                    stats.compilations,
+                    stats.cache_hits,
+                    stats.native_packets,
+                    stats.fallbacks
+                ),
+                (1, 3, 1, 0)
+            );
         }
     }
 }

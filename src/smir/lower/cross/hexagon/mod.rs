@@ -236,7 +236,7 @@ impl NativePacket {
         registers: &HexagonRegisters,
         frame: &mut Vec<u64>,
         state: &PacketState,
-        issue: impl FnOnce(Transfer) -> crate::error::Result<Option<u64>>,
+        mut issue: impl FnMut(Transfer) -> crate::error::Result<Option<u64>>,
     ) -> crate::error::Result<Option<bool>> {
         if frame.len() < self.layout.cells {
             frame.resize(self.layout.cells, 0);
@@ -271,13 +271,16 @@ impl NativePacket {
             if frame[CONFLICT] != 0 {
                 return Ok(Some(false));
             }
-            if !boundary.service(frame, issue)? {
+            if !boundary.service(frame, &mut issue)? {
                 return Ok(None);
             }
             // SAFETY: the same compiler checks both leaves against one
             // layout. All live values reside in the unchanged frame. The
             // checked service initialized the reply cell even on cancellation.
             unsafe { tail.run_hexagon(frame) };
+            if frame[CONFLICT] == 0 {
+                boundary.write_back(frame, issue)?;
+            }
         }
         Ok(Some(frame[CONFLICT] == 0))
     }

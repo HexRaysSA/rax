@@ -4,8 +4,21 @@ use super::*;
 use crate::isa::hexagon::memory_access::width_bytes;
 use crate::smir::lower::cross::hexagon::{Action, Transfer};
 
+/// A checked MEMOP mapping lives for this one call to NativePacket::compute.
+/// It never enters the executable cache or the guest register image.
+pub(super) struct Update {
+    address: u32,
+    width: MemWidth,
+    logical: u32,
+}
+
 impl HexagonVcpu {
-    pub(super) fn native_transfer(&self, pc: u32, request: Transfer) -> Result<Option<u64>> {
+    pub(super) fn native_transfer(
+        &self,
+        pc: u32,
+        request: Transfer,
+        update: &mut Option<Update>,
+    ) -> Result<Option<u64>> {
         let Transfer {
             address,
             width,
@@ -22,10 +35,29 @@ impl HexagonVcpu {
                 access,
             });
         }
-        let logical = if matches!(action, Action::Release | Action::LoadBytes) {
-            self.logical_address(address, access)?
-        } else {
-            self.scalar_address(address, access, width)?
+        let logical = match action {
+            Action::ModifyRead => {
+                let logical = self.memop_address(address, width)?;
+                *update = Some(Update {
+                    address,
+                    width,
+                    logical,
+                });
+                logical
+            }
+            Action::ModifyWrite => {
+                let Some(target) = update
+                    .take()
+                    .filter(|u| u.address == address && u.width == width)
+                else {
+                    return Err(Error::Emulator(
+                        "unmatched native Hexagon MEMOP write".into(),
+                    ));
+                };
+                target.logical
+            }
+            Action::Release | Action::LoadBytes => self.logical_address(address, access)?,
+            Action::Store | Action::Load => self.scalar_address(address, access, width)?,
         };
         if Self::is_mmio(logical) {
             // The direct engine owns the resumable cursor. No input has
@@ -35,8 +67,10 @@ impl HexagonVcpu {
         let reply = match action {
             Action::LoadBytes => u64::from(self.read_unpack_bytes(logical, alignment)?),
             Action::Load if width == MemWidth::Double => self.read_u64(logical)?,
-            Action::Load => u64::from(self.load_mem(logical, width, MemSign::Unsigned)?),
-            Action::Store | Action::Release => {
+            Action::Load | Action::ModifyRead => {
+                u64::from(self.load_mem(logical, width, MemSign::Unsigned)?)
+            }
+            Action::Store | Action::Release | Action::ModifyWrite => {
                 if width == MemWidth::Double {
                     self.write_u64(logical, value)?;
                 } else {

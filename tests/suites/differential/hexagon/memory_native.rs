@@ -14,6 +14,7 @@ fn required(words: &[u32], isa: HexagonIsa) -> bool {
             Load { .. }
             | LoadAlign { .. }
             | LoadUnpack { .. }
+            | MemOp { .. }
             | Store { .. }
             | StoreNew { .. }
             | StoreImm { .. }
@@ -22,11 +23,9 @@ fn required(words: &[u32], isa: HexagonIsa) -> bool {
             }
             | DeallocFrame { .. }
             | DeallocReturn { .. } => count += 1,
-            LoadLocked { .. }
-            | StoreCond { .. }
-            | MemOp { .. }
-            | AllocFrame { .. }
-            | DcZero { .. } => return false,
+            LoadLocked { .. } | StoreCond { .. } | AllocFrame { .. } | DcZero { .. } => {
+                return false;
+            }
             _ => {}
         }
         count <= 1

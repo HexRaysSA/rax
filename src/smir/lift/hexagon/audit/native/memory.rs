@@ -10,6 +10,7 @@ pub(super) fn single_access(enc: &opcode::Encoding, words: &[u32]) -> bool {
         DecodedInsn::Load { .. }
             | DecodedInsn::LoadAlign { .. }
             | DecodedInsn::LoadUnpack { .. }
+            | DecodedInsn::MemOp { .. }
             | DecodedInsn::Store { .. }
             | DecodedInsn::StoreImm { .. }
             | DecodedInsn::StoreNew { .. }
@@ -155,6 +156,6 @@ fn scalar_transfers_preserve_all_registers_and_ram_at_every_level() {
     eprintln!(
         "[audit] V69 {total} scalar transfer encodings, native invocations O0/O1/O2 {native:?}"
     );
-    assert_eq!(total, 441);
-    assert_eq!(native, if enabled { [441 * 2 * 4; 3] } else { [0; 3] });
+    assert_eq!(total, 465);
+    assert_eq!(native, if enabled { [465 * 2 * 4; 3] } else { [0; 3] });
 }

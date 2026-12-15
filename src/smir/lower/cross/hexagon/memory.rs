@@ -28,13 +28,18 @@ pub(crate) enum Action {
     LoadBytes,
     Store,
     Release,
+    ModifyRead,
+    ModifyWrite,
 }
 
 impl Action {
     pub(crate) fn access(self) -> MemoryAccessKind {
         match self {
             Self::Load | Self::LoadBytes => MemoryAccessKind::Read,
-            Self::Store | Self::Release => MemoryAccessKind::Write,
+            // A MEMOP reports a write alignment fault, even on its read phase.
+            Self::Store | Self::Release | Self::ModifyRead | Self::ModifyWrite => {
+                MemoryAccessKind::Write
+            }
         }
     }
 }
@@ -77,7 +82,7 @@ impl Boundary {
             address,
             width: self.width,
             action: self.action,
-            value: if self.action.access() == MemoryAccessKind::Write {
+            value: if matches!(self.action, Action::Store | Action::Release) {
                 frame[VALUE]
             } else {
                 0
@@ -88,5 +93,34 @@ impl Boundary {
         };
         frame[VALUE] = reply;
         Ok(true)
+    }
+
+    /// The second leaf has finished the arithmetic. A malformed write
+    /// address must never redirect the checked access or retry the read.
+    pub(super) fn write_back(
+        &self,
+        frame: &[u64],
+        issue: impl FnOnce(Transfer) -> crate::error::Result<Option<u64>>,
+    ) -> crate::error::Result<()> {
+        if !matches!(self.action, Action::ModifyRead) {
+            return Ok(());
+        }
+        if frame[ADDRESS] != frame[GUARD_ADDRESS] {
+            return Err(crate::error::Error::Emulator(
+                "native Hexagon MEMOP address changed".into(),
+            ));
+        }
+        let request = Transfer {
+            address: frame[ADDRESS] as u32,
+            width: self.width,
+            action: Action::ModifyWrite,
+            value: frame[VALUE],
+        };
+        if issue(request)?.is_none() {
+            return Err(crate::error::Error::Emulator(
+                "native Hexagon MEMOP write declined after read".into(),
+            ));
+        }
+        Ok(())
     }
 }

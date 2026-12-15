@@ -9,11 +9,12 @@ use crate::smir::ir::types::{Address, MemWidth, SignExtend};
 pub(super) struct Transfers {
     guard: Option<(MemWidth, MemoryAccessKind, bool)>,
     boundary: Option<memory::Boundary>,
+    modify_write: Option<MemWidth>,
 }
 
 impl Transfers {
     pub(super) fn finish(self) -> Option<Option<memory::Boundary>> {
-        self.guard.is_none().then_some(self.boundary)
+        (self.guard.is_none() && self.modify_write.is_none()).then_some(self.boundary)
     }
 }
 
@@ -137,7 +138,23 @@ impl<H: Host> Compiler<'_, H> {
                 ) {
                     return None;
                 }
-                self.boundary(addr, cond, width, Action::Load)?;
+                // V69 §11.6. A MEMOP has one write-alignment check, an
+                // unsigned read and a same-width store. Its ordinary SMIR
+                // arithmetic is emitted in the second leaf.
+                let action = if self.transfers.guard == Some((width, Write, false)) {
+                    if cond.is_some()
+                        || !matches!(width, MemWidth::B1 | MemWidth::B2 | MemWidth::B4)
+                        || !matches!(dst, VReg::Virtual(_))
+                        || sign != SignExtend::Zero
+                    {
+                        return None;
+                    }
+                    self.transfers.modify_write = Some(width);
+                    Action::ModifyRead
+                } else {
+                    Action::Load
+                };
+                self.boundary(addr, cond, width, action)?;
                 self.host.load(A, memory::VALUE);
                 if sign == SignExtend::Sign {
                     self.extract(0, width.bytes() * 8, true)?;
@@ -182,7 +199,16 @@ impl<H: Host> Compiler<'_, H> {
             } => {
                 self.read(A, src)?;
                 self.host.store(memory::VALUE, A);
-                self.boundary(addr, None, width, Action::Store)
+                if let Some(expected) = self.transfers.modify_write.take() {
+                    if width != expected {
+                        return None;
+                    }
+                    self.address(addr)?;
+                    self.host.store(memory::ADDRESS, A);
+                    Some(())
+                } else {
+                    self.boundary(addr, None, width, Action::Store)
+                }
             }
             K::PredStore {
                 ref src,

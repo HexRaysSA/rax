@@ -941,10 +941,18 @@ supplies halfword lane zero in either guest byte order. The native code
 extracts each byte and sign-extends or zero-extends it into its lane.
 The four-byte form cannot access the Comet timer.
 
-The native audit checks 441 scalar transfer encodings using independent
+All 24 scalar MEMOPs perform the ALU or bit operation in the second
+native leaf. Before the read, the vCPU checks both permissions and retains
+the translation for that packet. The store must use the same address
+and width as the read. The packet log receives the truncated result after
+the native leaf returns successfully. Other vCPUs can interleave between
+the read and store. Inter-thread synchronization requires locked accesses
+([V69 PRM, §§5.7 and 5.12](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=95)).
+
+The native audit checks 465 scalar transfer encodings using independent
 RAM images for both guest byte orders. The `hexagon_mem_diff` tests
 compare the register file and 256-byte arena with QEMU and assert actual
-native entry on the covered packets. Packets with multiple transfers,
+native entry on the covered packets. Packets with two memory instructions,
 locked operations, frame-limit checks and unsupported operation shapes
 continue through direct execution. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in

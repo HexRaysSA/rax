@@ -388,3 +388,117 @@ fn unpack_load_preserves_byte_order_and_updates_the_base_once() {
         }
     }
 }
+
+#[test]
+fn memory_update_uses_both_old_registers_and_obeys_byte_order() {
+    // LLVM 22.1.8: R4=#1 or R5=#9 in the same packet as memw(R4)+=R5.
+    // The third variant extends a negative byte displacement.
+    for endian in [Endianness::Little, Endianness::Big] {
+        let bytes = |n: u32| match endian {
+            Endianness::Little => n.to_le_bytes(),
+            Endianness::Big => n.to_be_bytes(),
+        };
+        for level in [O0, O1, O2] {
+            for (first, last, base, r4, r5) in [
+                (0x7800_4024, 0x3e44_c005, 0x2000, 1, 7),
+                (0x7800_4125, 0x3e44_c005, 0x2000, 0x2000, 9),
+                (0x0fff_7fff, 0x3e44_dc05, 0x2008, 0x2008, 7),
+            ] {
+                let (mut cpu, ram, mut entry) = machine(first, 0x2000, 0x1000, endian);
+                put(&ram, 0x1004, last, endian);
+                entry.r[4] = base;
+                entry.r[5] = 7;
+                cpu.set_state(&CpuState::hexagon(entry)).unwrap();
+                ram.write_slice(&bytes(0xffff_fffd), GuestAddress(0x2000))
+                    .unwrap();
+                assert!(cpu.step_jit(level).unwrap().is_none());
+                let out = regs(&cpu);
+                assert_eq!((out.r[4], out.r[5]), (r4, r5));
+                assert_eq!(cpu.current_pc(), 0x1008);
+                let mut data = [0; 8];
+                ram.read_slice(&mut data, GuestAddress(0x2000)).unwrap();
+                assert_eq!(&data[..4], &bytes(4));
+                assert_eq!(&data[4..], &[0xa5; 4]);
+                native(&cpu, 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn memory_update_faults_restore_the_packet_and_leave_a_reusable_cache_entry() {
+    for level in [O0, O1, O2] {
+        let (mut cpu, ram, mut entry) = machine(0x7800_4125, 0x2000, 0x1000, Endianness::Little);
+        put(&ram, 0x1004, 0x3e44_c005, Endianness::Little);
+        entry.r[5] = 7;
+        for address in [0x4001, 0x4000, 0xf000_0000] {
+            entry.r[4] = address;
+            cpu.set_state(&CpuState::hexagon(entry.clone())).unwrap();
+            let fault = cpu.step_jit(level).unwrap_err();
+            match address {
+                0x4001 => assert!(
+                    matches!(
+                        fault,
+                        Error::AlignmentFault {
+                            pc: 0x1000,
+                            address: 0x4001,
+                            alignment: 4,
+                            access: MemoryAccessKind::Write
+                        }
+                    ),
+                    "{fault:?}"
+                ),
+                0xf000_0000 => assert!(
+                    matches!(fault,Error::Emulator(ref e) if e.contains("memop on MMIO")),
+                    "{fault:?}"
+                ),
+                _ => {}
+            }
+            same(&regs(&cpu), &entry);
+            assert_eq!(cpu.instruction_count(), 0);
+            let mut data = [0; 4];
+            ram.read_slice(&mut data, GuestAddress(0x2000)).unwrap();
+            assert_eq!(data, [0xa5; 4]);
+        }
+        entry.r[4] = 0x2000;
+        cpu.set_state(&CpuState::hexagon(entry)).unwrap();
+        assert!(cpu.step_jit(level).unwrap().is_none());
+        assert_eq!(regs(&cpu).r[5], 9);
+        let mut data = [0; 4];
+        ram.read_slice(&mut data, GuestAddress(0x2000)).unwrap();
+        assert_eq!(data, [0xac, 0xa5, 0xa5, 0xa5]);
+        native(&cpu, 1);
+        if std::env::var_os("RAX_NO_JIT").is_none() {
+            let s = cpu.jit_stats();
+            assert_eq!((s.compilations, s.cache_hits, s.fallbacks), (1, 3, 0));
+        }
+    }
+}
+
+#[test]
+fn memory_update_uses_the_timer_bus_byte_order() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        for level in [O0, O1, O2] {
+            let (_, ram, mut entry) = machine(0xa184_c000, 0x2000, 0x1000, endian);
+            put(&ram, 0x1004, 0x3f44_c001, endian); // memw(R4)+=#1
+            put(&ram, 0x1008, 0x9184_c003, endian); // R3=memw(R4)
+            let mut cpu = HexagonVcpu::new_hvm(0, ram, V68, endian);
+            entry.r[0] = 0x0100_0000;
+            entry.r[4] = 0xab00_0008;
+            cpu.set_state(&CpuState::hexagon(entry)).unwrap();
+            for _ in 0..3 {
+                assert!(cpu.step_jit(level).unwrap().is_none());
+            }
+            // Only bits 1:0 of the little-endian control word are writable.
+            assert_eq!(
+                regs(&cpu).r[3],
+                if endian == Endianness::Little {
+                    1
+                } else {
+                    0x0100_0000
+                }
+            );
+            native(&cpu, 3);
+        }
+    }
+}

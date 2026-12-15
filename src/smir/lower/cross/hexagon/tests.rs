@@ -1337,3 +1337,121 @@ fn no_service_or_publication_if_computed_guard_disagrees_with_request() {
         assert_eq!((regs.r[0], regs.r[6]), (0x1234, 0));
     }
 }
+
+#[test]
+fn memop_admission_requires_a_complete_unsigned_update() {
+    use crate::error::MemoryAccessKind::Write;
+    use crate::smir::ir::types::{Address, MemWidth::*, SignExtend};
+    let temp = VReg::Virtual(VirtualId(0));
+    let guard = |width| K::CheckMemoryAlignment {
+        addr: Address::Direct(r(1)),
+        width,
+        access: Write,
+        cond: None,
+    };
+    let read = |dst, width, sign| K::Load {
+        dst,
+        addr: Address::Direct(r(1)),
+        width,
+        sign,
+    };
+    let store = |width| K::Store {
+        src: temp,
+        addr: Address::Direct(r(1)),
+        width,
+    };
+    for width in [B1, B2, B4, B8, B16] {
+        let ops = packet([
+            guard(width),
+            read(temp, width, SignExtend::Zero),
+            store(width),
+        ]);
+        assert_eq!(
+            lower_both(&ops, Profile::CycleAndTimer).is_some(),
+            matches!(width, B1 | B2 | B4)
+        );
+    }
+    let load = read(temp, B4, SignExtend::Zero);
+    for body in [
+        vec![guard(B4), load.clone()],
+        vec![guard(B4), load.clone(), store(B2)],
+        vec![guard(B4), load.clone(), store(B4), store(B4)],
+        vec![guard(B4), read(temp, B4, SignExtend::Sign), store(B4)],
+        vec![
+            guard(B4),
+            read(r(2), B4, SignExtend::Zero),
+            K::Store {
+                src: r(2),
+                addr: Address::Direct(r(1)),
+                width: B4,
+            },
+        ],
+        vec![
+            guard(B4),
+            load,
+            K::PredStore {
+                src: SrcOperand::Reg(temp),
+                cond: r(3),
+                addr: Address::Direct(r(1)),
+                width: B4,
+            },
+        ],
+    ] {
+        assert!(lower_both(&packet(body), Profile::CycleAndTimer).is_none());
+    }
+}
+
+#[test]
+fn memop_writeback_cannot_redirect_or_retry_the_original_read() {
+    use crate::error::MemoryAccessKind::Write;
+    use crate::smir::ir::types::{Address, MemWidth::B4, SignExtend::Zero};
+    let tmp = VReg::Virtual(VirtualId(0));
+    let leaf = lower_leaf(&packet([
+        K::CheckMemoryAlignment {
+            addr: Address::Direct(r(1)),
+            width: B4,
+            access: Write,
+            cond: None,
+        },
+        K::Load {
+            dst: tmp,
+            addr: Address::Direct(r(1)),
+            width: B4,
+            sign: Zero,
+        },
+        K::Add {
+            dst: tmp,
+            src1: tmp,
+            src2: SrcOperand::Imm(7),
+            width: W32,
+            flags: FlagUpdate::None,
+        },
+        K::Store {
+            src: tmp,
+            addr: Address::Direct(r(2)),
+            width: B4,
+        },
+    ]));
+    let mut regs = HexagonRegisters::default();
+    let mut frame = Vec::new();
+    regs.r[1] = 0x2000;
+    for target in [0x2000, 0x2004, 0x2000] {
+        regs.r[2] = target;
+        let mut requests = Vec::new();
+        let result = leaf.compute(&regs, &mut frame, &PacketState::default(), |request| {
+            assert_eq!(request.address, 0x2000);
+            requests.push(request);
+            Ok(Some(0xffff_fffd))
+        });
+        assert!(matches!(requests[0].action, Action::ModifyRead));
+        if target == 0x2000 {
+            assert_eq!(result.unwrap(), Some(true));
+            assert_eq!(requests.len(), 2);
+            assert!(matches!(requests[1].action, Action::ModifyWrite));
+            assert_eq!(requests[1].value, 4);
+        } else {
+            assert!(result.is_err());
+            assert_eq!(requests.len(), 1);
+        }
+    }
+}
