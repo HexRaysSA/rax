@@ -213,8 +213,8 @@ impl PacketRules {
         let xtype = matches!(self.iclass, 8 | 0xc..=0xe);
         let upper_slot = self.slots < 2;
         let arithmetic = op.is_some() && (alu32 || (upper_slot && xtype && !fp));
-        // All four control-register transfers use slot 3. No second
-        // control instruction can follow a counter access.
+        // All four control-register transfers use slot 3. A predicate
+        // logical instruction in the CR class can still use slot 2.
         if matches!(
             insn,
             DecodedInsn::TfrCrR {
@@ -235,7 +235,7 @@ impl PacketRules {
                 return Err(Violation::Counter);
             }
             state.counter = true;
-        } else if state.counter && self.iclass == 6 {
+        } else if state.counter && self.iclass == 6 && slots::allowed(insn, op, isa) == 8 {
             return Err(Violation::Counter);
         }
         // V69 pp.357 and 365 put both ports in slot 3. Only ETM

@@ -381,8 +381,8 @@ fn temporary_histogram_is_register_only_and_requires_one_vector() {
         &[0x1ea4_45e0, 0x1e00_e080],
         &[0x2804_4020, 0x1e00_e080], // .cur does not supply a histogram
         &[0x1e00_6080, 0x2804_c020],
-        &[0x2804_4040, 0x1e00_6080, 0x1e00_e080], // second histogram
-        &[0x2804_4040, 0x1c41_4002, 0x1e00_e080], // no vector ALU resource
+        &[0x1e00_6080, 0x1e00_6080, 0x2804_c040], // second histogram
+        &[0x1e00_6080, 0x1c41_4002, 0x2804_c040], // no vector ALU resource
     ] {
         let (_, mem, _) = machine(words[0], 0x2000, 0x1000, Endianness::Little);
         for (i, w) in words.iter().enumerate() {

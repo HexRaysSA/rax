@@ -262,3 +262,45 @@ fn conditional_alu_uses_the_new_predicate_in_both_word_orders() {
     }
     check_packets(&oracle, &packets, &words, &cases, 8);
 }
+
+#[test]
+fn diff_four_issue_slots_with_control_predicate_extender_and_duplex_forms() {
+    let Some(oracle) = oracle_path() else {
+        return oracle_wire::unavailable("Hexagon packet slot oracle unavailable");
+    };
+    let packets = [
+        "{ r4=usr; p0=and(p1,p2) }",
+        "{ r13=c3; p0=and(p1,p2); r17=add(r12,r16); r11=xor(r14,r19) }",
+        "{ r8=asl(r9,#3); r4=asl(r7,#1); r20=add(r3,r2); r13=xor(r1,r15) }",
+        "{ r8=asl(r9,#3); r4=asl(r7,#1); r20=add(r3,##0x76543210) }",
+        "{ r8=asl(r9,#3); r4=asl(r7,#1); r5=#4; r6=#5 }",
+        "{ r17=asr(r15,#4); p0=and(p1,p2); r29=add(r10,r14); r19=or(r11,r9) }",
+    ]
+    .map(str::to_owned);
+    let Some(words) = assemble_packets(&packets) else {
+        return oracle_wire::unavailable("Hexagon assembler unavailable");
+    };
+    // Two full XTYPE words leave exactly slots 1 and 0 for the duplex.
+    // In the preceding packet the extender occupies a word but no slot.
+    assert_eq!(words[4], [0x8c09_4348, 0x8c07_4144, 0x2845_2856]);
+    assert_eq!(
+        words[3],
+        [0x8c09_4348, 0x8c07_4144, 0x0765_50c8, 0xb003_c214]
+    );
+    let mut cases = Vec::new();
+    for program in &words {
+        for seed in 0..64u32 {
+            let mut input = HexState::zeroed();
+            for (i, value) in input.w[..NREG].iter_mut().enumerate() {
+                *value = 0x9e37_79b9u32
+                    .wrapping_mul(i as u32 + seed)
+                    .rotate_left(seed);
+            }
+            input.w[I_PRED] = 0x0180_7ffeu32.rotate_left(seed);
+            input.w[I_USR] = ((seed & 3) << 22) | seed;
+            cases.push((program.clone(), input));
+        }
+    }
+    assert_eq!(cases.len(), 384);
+    check_packets(&oracle, &packets, &words, &cases, 64);
+}

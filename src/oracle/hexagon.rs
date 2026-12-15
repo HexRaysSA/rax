@@ -206,6 +206,8 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         warnings.push("invalid_hvx_indexed_packet");
     } else if transfers.invalid_vector_source {
         warnings.push("unresolved_vector_new_value");
+    } else if transfers.invalid_slots {
+        warnings.push("invalid_hexagon_slot_assignment");
     } else if end_seen && !transfers.valid_histogram() {
         valid_order = false;
         warnings.push("invalid_hvx_histogram_packet");

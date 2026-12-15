@@ -92,7 +92,7 @@ fn enabled_general_writes_conflict_even_when_the_values_match() {
         // R4 only at issue, in both orders relative to the constant write.
         &[0xf201_4201, 0x7800_4024, 0xfb06_e724],
         &[0xf201_4201, 0xfb06_6724, 0x7800_c024],
-        &[0xa184_4200, 0x7800_4083, 0x7800_c0e3], // provisional store
+        &[0x7800_4083, 0x7800_40e3, 0xa184_c200], // provisional store
         &[0xf201_4200, 0x7800_4083, 0x7800_c0e3], // provisional predicate
     ] {
         verify(words, 0, 0, None);
@@ -131,13 +131,13 @@ fn overlapping_load_rejects_before_requesting_device_input_or_raising_alignment_
     for address in [0xf000_0000, 0x2001] {
         for words in [
             [0x7800_4083, 0x9184_c003], // constant; load
-            [0x9184_4003, 0x7800_c083], // load; constant
-            [0x9184_4003, 0xf505_c602], // high half of an ALU pair
+            [0xf505_4602, 0x9184_c003], // high half of an ALU pair; load
+            [0x9181_4003, 0x9184_c003], // second load may access a device
             [0x9184_4003, 0x9181_c003], // two loads
-            [0x4184_5803, 0x7e40_c083], // load if P3; constant if P2
-            [0x9184_4003, 0x7ec0_c083], // load; constant if !P2
+            [0x7e40_4083, 0x4184_d803], // constant if P2; load if P3
+            [0x7ec0_4083, 0x9184_c003], // constant if !P2; load
         ] {
-            let p2 = if words[1] == 0x7ec0_c083 { 0xfe } else { 0xff };
+            let p2 = if words[0] == 0x7ec0_4083 { 0xfe } else { 0xff };
             verify_at(&words, p2, 1, address, None);
         }
     }

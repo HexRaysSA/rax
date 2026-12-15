@@ -325,6 +325,40 @@ python3 tools/hexagon/gen_iset.py \
 cmp src/isa/hexagon/generated/opcodes.rs target/checked-hexagon-opcodes.rs
 ```
 
+### Packet issue slots
+
+RAX checks issue slots in binary order before any data access. Each
+instruction uses the highest permitted slot below the previous one.
+An extender occupies a word without using a slot. A duplex requires
+slots 1 and 0, in that order. A lone load or store goes in slot 0.
+A load in slot 1 can supply a new-value compare-jump in slot 0.
+See [V69 §§3.3.4–3.3.6](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=50).
+RAX rejects impossible placements. The manual leaves behavior on
+illegal scalar groups undefined.
+
+The 81 direct jump and compare-jump forms that gain slots 0 and 1
+in V62 retain their older slot 2 or 3 restriction on V4 through V60.
+A scalar counter read uses slot 3 and can coexist with a predicate
+logical operation in slot 2. A second transfer requiring slot 3 fails.
+
+One discrepancy concerns duplex word `0x9f40_2034`. LLVM 22 assembles
+it and QEMU 11.0.3 executes both the return and the store on V66–V69.
+The [duplex constraints](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=143)
+retain the individual slot restrictions. RAX applies the
+[`dealloc_return` slot 0 restriction](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=252)
+and rejects that slot 1 return. The LLVM scheduling definition for
+`SL2_return` also specifies slot 0.
+
+To reproduce the core slot table, point the generator at each release's
+`llvm/lib/Target/Hexagon` directory. It verifies the pinned instruction
+and scheduling file digests, including the V4 definitions from LLVM 7.1.0.
+
+```sh
+python3 tools/hexagon/gen_issue.py --llvm7 /path/to/llvm7/Hexagon \
+    --llvm22 /path/to/llvm22/Hexagon --out target/checked-hexagon-issue.rs
+cmp src/isa/hexagon/generated/issue.rs target/checked-hexagon-issue.rs
+```
+
 ### User control pairs
 
 The direct CPU and SMIR support single and aligned pair transfers of

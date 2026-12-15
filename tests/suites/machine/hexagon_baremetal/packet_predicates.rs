@@ -391,7 +391,7 @@ fn guarded_subtract_before_a_duplex_compare_and_return_uses_the_same_new_predica
 }
 
 #[test]
-fn new_load_considers_all_compares_even_when_they_follow_the_load() {
+fn new_load_considers_both_orders_of_the_compares_in_higher_slots() {
     let mut r = seed();
     // if (p0.new) r4=memw(r5), with P0 the AND of two comparisons.
     for old in [0, 0xff] {
@@ -402,8 +402,8 @@ fn new_load_considers_all_compares_even_when_they_follow_the_load() {
                 r.r[3] = if b { 1 } else { 3 };
                 r.r[5] = if a && b { 0x2000 } else { 0x5001 };
                 for words in [
-                    [0x4385_4004, 0xf201_4200, 0xf201_c300],
-                    [0xf201_4200, 0x4385_4004, 0xf201_c300],
+                    [0xf201_4200, 0xf201_4300, 0x4385_c004],
+                    [0xf201_4300, 0xf201_4200, 0x4385_c004],
                 ] {
                     compare_all(
                         &words,

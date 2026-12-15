@@ -382,10 +382,16 @@ fn fetch_fault_restores_the_packet_entry_reservation() {
 
 #[test]
 fn an_unterminated_packet_cannot_grow_the_write_log_past_four_words() {
-    let (mut cpu, memory, _) = machine(0xa1814200, 0x2000, 0x1000, Endianness::Little);
+    let (mut cpu, memory, _) = machine(0x7f004000, 0x2000, 0x1000, Endianness::Little);
+    // Keep the first four words in legal slot order. None ends the packet.
     for offset in [4, 8, 12, 16] {
+        let word: u32 = if offset == 12 {
+            0xa181_4200
+        } else {
+            0x7f00_4000
+        };
         memory
-            .write_slice(&0x7f004000_u32.to_le_bytes(), GuestAddress(0x1000 + offset))
+            .write_slice(&word.to_le_bytes(), GuestAddress(0x1000 + offset))
             .unwrap();
     }
     let error = cpu.step_insn().unwrap_err();
@@ -477,13 +483,18 @@ fn a_load_before_a_store_reads_the_old_memory_value() {
 #[test]
 fn queued_code_stores_do_not_replace_packet_entry_instruction_words() {
     let (mut cpu, memory, mut before) = machine(0xa1814200, 0x1004, 0x1000, Endianness::Little);
+    // Two stores occupy slots 1 and 0. The first overwrites the second
+    // instruction with a NOP, but the original store must still execute.
     before.r[2] = 0x7f00c000;
+    before.r[3] = 0x2000;
+    before.r[4] = 0x8765_4321;
     cpu.set_state(&CpuState::hexagon(before)).unwrap();
     memory
-        .write_slice(&0x7800c038_u32.to_le_bytes(), GuestAddress(0x1004))
+        .write_slice(&0xa183_c400_u32.to_le_bytes(), GuestAddress(0x1004))
         .unwrap();
     assert!(cpu.step_insn().unwrap().is_none());
-    assert_eq!(regs(&cpu).r[24], 1);
+    let data: u32 = memory.read_obj(GuestAddress(0x2000)).unwrap();
+    assert_eq!(u32::from_le(data), 0x8765_4321);
     assert_eq!(cpu.current_pc(), 0x1008);
     let mut bytes = [0; 4];
     memory.read_slice(&mut bytes, GuestAddress(0x1004)).unwrap();

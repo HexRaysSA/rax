@@ -18,17 +18,25 @@ fn vector_load_modes_control_forwarding_and_writeback_independently() {
         (0x2901_c120, true, true),
         (0x2901_c140, true, false),
     ] {
-        for words in [[ADD, load], [load & !0x8000, ADD | 0x8000]] {
+        // A single load occupies slot 0. Also exercise the same VMEM
+        // forwarding in slot 1 with a simultaneous scalar load in slot 0.
+        for words in [&[ADD, load][..], &[ADD, load & !0x8000, 0x9183_c004]] {
             let (mut cpu, mem, mut before) = machine(words[0], 0x207f, 0x1000, Endianness::Little);
-            mem.write_slice(&words[1].to_le_bytes(), GuestAddress(0x1004))
-                .unwrap();
+            for (index, word) in words.iter().enumerate().skip(1) {
+                mem.write_slice(&word.to_le_bytes(), GuestAddress(0x1000 + index as u64 * 4))
+                    .unwrap();
+            }
             mem.write_slice(&INPUT, GuestAddress(0x2000)).unwrap();
+            before.r[3] = 0x2040;
             before.v[0].fill(0x1111_1111);
             before.v[1].fill(0x7777_7777);
             cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
             assert!(cpu.step_insn().unwrap().is_none());
             let mut reference = before.clone();
             reference.r[1] = 0x20ff;
+            if words.len() == 3 {
+                reference.r[4] = 0x3333_3333;
+            }
             reference.v[2].fill(if forward { 0xaaaa_aaaa } else { 0x8888_8888 });
             if commit {
                 reference.v[0].fill(0x3333_3333);
@@ -41,7 +49,7 @@ fn vector_load_modes_control_forwarding_and_writeback_independently() {
                 unreachable!()
             };
             for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
-                let f = function(&words, level);
+                let f = function(words, level);
                 let mut state = context(&before);
                 let mut memory = FlatMemory::with_base(0x2000, 128);
                 memory.load(0, &INPUT);

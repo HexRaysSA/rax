@@ -111,6 +111,8 @@ impl HexagonLifter {
                     "invalid HVX scatter/gather packet"
                 } else if self.packet_flow.rules.invalid_vector_source {
                     "invalid HVX new-value store source or slot"
+                } else if self.packet_flow.rules.invalid_slots {
+                    "invalid Hexagon packet slot assignment"
                 } else {
                     "multiple Hexagon packet control-flow instructions in illegal order"
                 }

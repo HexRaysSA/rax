@@ -1,4 +1,7 @@
 use rax::oracle::{OracleIsa, OracleOptions, decode_to_json};
+#[path = "isa_oracle_hexagon_slots.rs"]
+mod slots;
+
 fn packet(words: &[u32]) -> serde_json::Value {
     packet_endian(words, rax::config::Endianness::Little)
 }
@@ -564,7 +567,7 @@ fn locked_access_owns_slot_zero_and_excludes_other_memory_and_fp() {
         // An XTYPE in third position would have to issue in slot 1.
         assert_rejected(
             &packet(&[0xf307_4806, 0xf30b_4c0a, 0xd30a_4ce8, locked]),
-            "locked packet grouping",
+            "slot assignment",
         );
         for words in [
             [locked & !0x8000, 0xf307_c806],
@@ -1026,10 +1029,7 @@ fn duplex_compare_supplies_the_guard_and_conditional_return_in_one_packet() {
         assert_eq!(flow["reg"], "r31");
         assert_eq!(flow["fallthrough"], "0x1008");
     }
-    assert_rejected(
-        &packet(&[0x4382_4001, 0x6220_c004]),
-        "packed predicate control write is not a .new producer",
-    );
+    assert_rejected(&packet(&[0x4382_4001, 0x6220_c004]), "slot assignment");
 }
 
 #[test]

@@ -203,7 +203,7 @@ fn loop_restrictions_reject_conflicts_and_allow_the_other_loops_control_register
     let mut expected = before.clone();
     expected.c[3] = 0x1234;
     expected.c[1] = 1;
-    verify(&[0x7f00_8000, 0x6224_c003], &before, &expected, 0x820);
+    verify(&[0x6224_8003, 0x7f00_c000], &before, &expected, 0x820);
     let mut expected = before.clone();
     expected.c[1] = 0x1234;
     expected.c[3] = 2;

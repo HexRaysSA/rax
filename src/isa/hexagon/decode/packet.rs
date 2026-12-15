@@ -4,6 +4,7 @@ use super::*;
 
 mod control;
 pub(crate) mod frames;
+mod slots;
 mod system;
 
 /// V68 Table 8-15, precise multiple writes to a general register.
@@ -290,6 +291,8 @@ impl FlowWord {
 pub(crate) struct PacketRules {
     words: u8,
     slots: u8,
+    issue: slots::Slots,
+    pub(crate) invalid_slots: bool,
     end_loops: u8,
     modified_loops: u8,
     setup: bool,
@@ -318,6 +321,7 @@ impl PacketRules {
         // For SYSTEM grouping, a class-3 duplex supplies two ALU32
         // companions. All other duplex classes include a load or store.
         self.iclass = if parse == 0 {
+            self.issue.duplex();
             if duplex::duplex_iclass(word) == 3 {
                 7
             } else {
@@ -359,6 +363,17 @@ impl PacketRules {
             self.extended = true;
             return true;
         }
+        if !self.accept_group(insn, op, isa) {
+            return false;
+        }
+        if !self.issue.claim(insn, op, isa, self.final_word) {
+            self.invalid_slots = true;
+            return false;
+        }
+        true
+    }
+
+    fn accept_group(&mut self, insn: &DecodedInsn, op: Option<Opcode>, isa: HexagonIsa) -> bool {
         let extended = std::mem::take(&mut self.extended);
         if let Err(error) = self.check_system(insn, op, isa, extended) {
             self.system_error.get_or_insert(error);

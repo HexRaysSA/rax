@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Extract Hexagon issue slots from pinned LLVM instruction itineraries.
+
+Inputs are the llvm/lib/Target/Hexagon directories of llvmorg-7.1.0
+(University of Illinois/NCSA) and llvmorg-22.1.8 (Apache-2.0 WITH
+LLVM-exception). Only the former has V4 scheduling definitions.
+Generation is offline and independent of installed LLVM tools.
+"""
+import argparse
+from collections import defaultdict
+from hashlib import sha256
+from pathlib import Path
+import re
+import textwrap
+
+HERE = Path(__file__).resolve().parent
+REVISIONS = (4, 5, 55, 60, 62, 65, 66, 67, 68, 69)
+PINS = {
+    (7, "InstrInfo"): "ac5192a3e5f5c6290bdf15990824a176dcf17f89e9aa1e5f80e7da2d514cab13",
+    (7, "IICScalar"): "7fab92c4623f5405688fa1292bf3c78a3633362879d4bb8d59ad8e18fb5b50a7",
+    (22, "InstrInfo"): "ba4c4403610b83161abc786a47d84a2dce92cd4199fd7aabf8996a24209caddf",
+    (22, "IICScalar"): "bd66529f1a315606691a14ac06549354650f05d0136b5af5e204414c453468dc",
+    (22, "IICHVX"): "a5f746dd11561782af1d62b9db6d75cefead5fb4cc59f64af9d8eac93bc8ccf5",
+}
+
+
+def source(directory: Path, release: int, name: str) -> str:
+    path = directory / f"HexagonDep{name}.td"
+    data = path.read_bytes()
+    if sha256(data).hexdigest() != PINS[release, name]:
+        raise SystemExit(f"unexpected LLVM {release} input: {path}")
+    return data.decode()
+
+
+def inventory(kind: str) -> dict[str, int]:
+    versions = {}
+    for line in (HERE / f"{kind}_versions.txt").read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        version, *tags = line.split()
+        for tag in tags:
+            if tag in versions:
+                raise SystemExit(f"duplicate {kind} instruction {tag}")
+            versions[tag] = int(version)
+    return versions
+
+
+def itineraries(definitions: str) -> dict[str, str]:
+    result = {}
+    for tag, body in re.findall(r"(?ms)^def (\w+) : HInst<(.*?)^\}", definitions):
+        if match := re.search(r"\b(tc_\w+),\s*Type\w+", body):
+            result[tag] = match[1]
+    return result
+
+
+def stages(table: str, kind: str, revision: int) -> dict[str, tuple[tuple[str, ...], ...]]:
+    marker = f"class Dep{kind}ItinV{revision} {{"
+    if marker not in table:
+        raise SystemExit(f"missing {marker}")
+    body = table.split(marker, 1)[1].split("}", 1)[0]
+    rows = re.split(r"InstrItinData\s*<(tc_\w+),", body)
+    result = {}
+    for name, row in zip(rows[1::2], rows[2::2], strict=True):
+        units = re.findall(r"InstrStage<\s*1\s*,\s*\[([^\]]+)\]", row)
+        result[name] = tuple(tuple(unit.strip() for unit in stage.split(",")) for stage in units)
+    return result
+
+
+def read_profiles(old: Path, current: Path):
+    info = {7: itineraries(source(old, 7, "InstrInfo")),
+            22: itineraries(source(current, 22, "InstrInfo"))}
+    for kind in ("Scalar", "HVX"):
+        tables = {22: source(current, 22, "IIC" + kind)}
+        if kind == "Scalar":
+            tables[7] = source(old, 7, "IICScalar")
+        schedules = {
+            v: stages(tables[7 if v == 4 else 22], kind, v)
+            for v in REVISIONS if kind == "Scalar" or v >= 60
+        }
+        for tag, minimum in inventory(kind.lower()).items():
+            # The two V73 forms remain represented in the decoder enum but
+            # have no legal slots in any of the public CPU profiles.
+            profile = {}
+            for v, schedule in schedules.items():
+                if v < minimum:
+                    continue
+                tc = info[7 if v == 4 else 22].get(tag)
+                if not schedule.get(tc):
+                    raise SystemExit(f"missing V{v} itinerary for {tag} ({tc})")
+                profile[v] = schedule[tc]
+            if not profile and minimum <= REVISIONS[-1]:
+                raise SystemExit(f"no issue information for {tag}")
+            yield tag, profile
+
+
+def core_mask(stage: tuple[str, ...]) -> int:
+    if any(not re.fullmatch("SLOT[0-3]", resource) for resource in stage):
+        raise SystemExit(f"invalid core stage {stage}")
+    return sum(1 << int(resource[-1]) for resource in stage)
+
+
+def arms(groups) -> str:
+    lines = []
+    for value, tags in sorted(groups.items()):
+        # Keep names as an exhaustive match. A new opcode will not compile
+        # until it has an itinerary, independent of enum numbering.
+        pattern = textwrap.fill(" | ".join(sorted(tags)), width=96,
+                                initial_indent="        ", subsequent_indent="        ",
+                                break_long_words=False, break_on_hyphens=False)
+        lines.append(f"{pattern}\n            => {value},")
+    return "\n".join(lines)
+
+
+def generate(profiles) -> str:
+    groups = defaultdict(list)
+    for tag, profile in profiles.items():
+        changes = []
+        for revision, resources in profile.items():
+            mask = core_mask(resources[0])
+            if not changes or changes[-1][1] != mask:
+                changes.append((revision, mask))
+        expression = f"0b{changes[0][1]:04b}" if changes else "0"
+        for revision, mask in changes[1:]:
+            expression = f"if revision >= {revision} {{ 0b{mask:04b} }} else {{ {expression} }}"
+        groups[expression].append(tag)
+    return f"""// Generated by tools/hexagon/gen_issue.py. Do not edit by hand.
+// LLVM 7.1.0 and 22.1.8 core issue units, after revision admission.
+// Bit n permits slot n. Extenders are handled before slot assignment.
+fn core_slots(opcode: Opcode, revision: u16) -> u8 {{
+    use Opcode::*;
+    match opcode {{
+{arms(groups)}
+    }}
+}}
+"""
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--llvm7", required=True, type=Path)
+    parser.add_argument("--llvm22", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+    profiles = dict(read_profiles(args.llvm7, args.llvm22))
+    data = generate(profiles)
+    args.out.write_text(data)
+    print(f"{len(profiles)} opcodes, {sum(map(len, profiles.values()))} available revision/opcode combinations")
+
+
+if __name__ == "__main__":
+    main()
