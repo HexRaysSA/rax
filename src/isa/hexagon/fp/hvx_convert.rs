@@ -1,5 +1,6 @@
-//! V68 HVX IEEE conversion. Each 32-bit slice is independent. The two
+//! V68 HVX IEEE and QFloat conversion. Each 32-bit slice is independent. The two
 //! results of widening occupy the same slice of separate V registers.
+use super::qfloat::{QF16, QF32};
 use super::{FpStatus, HALF, SINGLE};
 use crate::isa::hexagon::opcode::{DecodedOp, Opcode};
 
@@ -15,22 +16,37 @@ pub enum HvxConvertOp<R> {
     HalfToBytes { dst: R, src: [R; 2], signed: bool },
     HalfToIntegers { dst: R, src: R, signed: bool },
     HalfToSingle { dst: [R; 2], src: R },
+    Qf16ToHalf { dst: R, src: R },
+    Qf32ToSingle { dst: R, src: R },
+    Qf32ToHalf { dst: R, src: [R; 2] },
 }
 
 impl<R: Copy> HvxConvertOp<R> {
     pub(crate) fn decode(d: &DecodedOp, reg: impl Fn(u8) -> R) -> Option<Self> {
         use Opcode::*;
         let field = |key| d.field(key).map(|f| f.value as u8);
-        let pair = || {
-            let lo = field(b'd')?;
+        let pair = |key| {
+            let lo = field(key)?;
             Some([reg(lo), reg(lo ^ 1)])
         };
         let src = || field(b'u').map(&reg);
         let dst = || field(b'd').map(&reg);
         let inputs = || Some([src()?, reg(field(b'v')?)]);
         Some(match d.opcode {
+            V6_vconv_hf_qf16 => Self::Qf16ToHalf {
+                dst: dst()?,
+                src: src()?,
+            },
+            V6_vconv_sf_qf32 => Self::Qf32ToSingle {
+                dst: dst()?,
+                src: src()?,
+            },
+            V6_vconv_hf_qf32 => Self::Qf32ToHalf {
+                dst: dst()?,
+                src: pair(b'u')?,
+            },
             V6_vcvt_hf_b | V6_vcvt_hf_ub => Self::BytesToHalf {
-                dst: pair()?,
+                dst: pair(b'd')?,
                 src: src()?,
                 signed: d.opcode == V6_vcvt_hf_b,
             },
@@ -54,7 +70,7 @@ impl<R: Copy> HvxConvertOp<R> {
                 signed: d.opcode == V6_vcvt_h_hf,
             },
             V6_vcvt_sf_hf => Self::HalfToSingle {
-                dst: pair()?,
+                dst: pair(b'd')?,
                 src: src()?,
             },
             _ => return None,
@@ -63,10 +79,12 @@ impl<R: Copy> HvxConvertOp<R> {
 
     pub(crate) fn inputs(self) -> (R, Option<R>) {
         match self {
-            Self::HalfToBytes { src, .. } | Self::SingleToHalf { src, .. } => {
-                (src[0], Some(src[1]))
-            }
-            Self::BytesToHalf { src, .. }
+            Self::Qf32ToHalf { src, .. }
+            | Self::HalfToBytes { src, .. }
+            | Self::SingleToHalf { src, .. } => (src[0], Some(src[1])),
+            Self::Qf16ToHalf { src, .. }
+            | Self::Qf32ToSingle { src, .. }
+            | Self::BytesToHalf { src, .. }
             | Self::IntegersToHalf { src, .. }
             | Self::HalfToIntegers { src, .. }
             | Self::HalfToSingle { src, .. } => (src, None),
@@ -78,7 +96,10 @@ impl<R: Copy> HvxConvertOp<R> {
             Self::BytesToHalf { dst, .. } | Self::HalfToSingle { dst, .. } => {
                 (dst[0], Some(dst[1]))
             }
-            Self::IntegersToHalf { dst, .. }
+            Self::Qf16ToHalf { dst, .. }
+            | Self::Qf32ToSingle { dst, .. }
+            | Self::Qf32ToHalf { dst, .. }
+            | Self::IntegersToHalf { dst, .. }
             | Self::SingleToHalf { dst, .. }
             | Self::HalfToBytes { dst, .. }
             | Self::HalfToIntegers { dst, .. } => (dst, None),
@@ -88,6 +109,12 @@ impl<R: Copy> HvxConvertOp<R> {
     pub(crate) fn word(self, a: u32, b: u32) -> [u32; 2] {
         let half = |n: u32| (a >> (16 * n)) & 0xffff;
         match self {
+            Self::Qf16ToHalf { .. } => [
+                QF16.to_ieee(half(0), HALF) | (QF16.to_ieee(half(1), HALF) << 16),
+                0,
+            ],
+            Self::Qf32ToSingle { .. } => [QF32.to_ieee(a, SINGLE), 0],
+            Self::Qf32ToHalf { .. } => [QF32.to_ieee(a, HALF) | (QF32.to_ieee(b, HALF) << 16), 0],
             Self::BytesToHalf { signed, .. } => std::array::from_fn(|i| {
                 let x = half(i as u32);
                 from_integer(x & 0xff, 8, signed) | (from_integer(x >> 8, 8, signed) << 16)

@@ -10,6 +10,7 @@ V6_vsubbnq 00011110vv0--010PP1uuuuu001xxxxx legacy -
 V6_vsubhnq 00011110vv0--010PP1uuuuu010xxxxx legacy -
 V6_vsubwnq 00011110vv0--010PP1uuuuu011xxxxx legacy -
 V6_vsubwq 00011110vv0--010PP1uuuuu000xxxxx legacy -
+V6_vunpackob 00011110--0--000PP1uuuuu000xxxxx legacy -
 V6_vunpackoh 00011110--0--000PP1uuuuu001xxxxx legacy -
 V6_vwhist128 00011110--0--000PP1-010-100----- legacy -
 V6_vwhist128m 00011110--0--000PP1-011i100----- legacy -
@@ -63,3 +64,6 @@ V6_vmpy_sf_sf 00011111100vvvvvPP1uuuuu001ddddd d -
 V6_vsub_hf_hf 00011111011vvvvvPP1uuuuu000ddddd d -
 V6_vsub_sf_hf 00011111100vvvvvPP1uuuuu101ddddd dd d
 V6_vsub_sf_sf 00011111100vvvvvPP1uuuuu111ddddd d -
+V6_vconv_hf_qf16 00011110--0-0100PP1uuuuu011ddddd d -
+V6_vconv_hf_qf32 00011110--0-0100PP1uuuuu110ddddd d u
+V6_vconv_sf_qf32 00011110--0-0100PP1uuuuu000ddddd d -

@@ -823,6 +823,21 @@ combining the third. The tests compare raw results with Qualcomm’s
 and [fused reductions](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/mmvec/kvx_mac_reduce.c.inc)
 on V68 and V69.
 
+The three QFloat conversions decode the signed fraction above the low
+5-bit or 8-bit exponent. For QF16, sign-extend bits 15–5, double that
+integer, add one and scale it by 2^(exponent − 15 − 10). QF32 uses
+bits 31–8 and a scale of 2^(exponent − 127 − 23). Converting a pair
+of QF32 vectors to half precision interleaves the first input in even
+lanes and its XOR partner in odd lanes.
+
+These conversions round to nearest-even, with gradual underflow and
+saturation at the largest magnitude bit pattern. The conversion treats
+the all-ones exponent as numeric. For example, QF16 `0x401f` produces
+half bits `0x7c01`. This follows [V69 HVX §4.6 and p. 261](hexagon_v69_hvx.txt)
+and Qualcomm’s [conversion limits](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/mmvec/mmvec_qfloat.h).
+The IEEE arithmetic instructions interpret the resulting bits according
+to their own operand rules.
+
 The supplementary [encoding table](../../../tools/hexagon/hvx_float.txt)
 fixes bit 18 in older integer patterns that left this selector unused.
 The generator checks every new mask for collisions. To check the masks
@@ -1026,7 +1041,7 @@ compiler reserves 512 contiguous 64-bit cells and masks every bin index
 to nine bits on both hosts. Each contribution reads the counter left by
 the previous update. The temporary input and Q mask stay unchanged
 even when the source vector contains counters. Saturating halfword
-updates leave scalar USR unchanged. The native audit exercises all 442
+updates leave scalar USR unchanged. The native audit exercises all 445
 register-only HVX encodings at O0, O1 and O2, supplying a consumer for
 temporary assignments and a temporary source for each histogram.
 
@@ -1182,9 +1197,9 @@ The separate packet tests cover combinations and ordering.
 | Guest revision | V4 | V5 | V55 | V60 | V62 | V65 | V66 | V67 | V68 | V69 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Scalar and duplex per level | 1520 | 1587 | 1588 | 1600 | 1606 | 1607 | 1611 | 1637 | 1645 | 1645 |
-| HVX per level | 0 | 0 | 0 | 380 | 471 | 513 | 519 | 519 | 567 | 574 |
+| HVX per level | 0 | 0 | 0 | 380 | 471 | 513 | 519 | 519 | 570 | 577 |
 
-The HVX audit checks 574 encodings against all ten revisions, including
+The HVX audit checks 577 encodings against all ten revisions, including
 the pre-HVX profiles. It supplies a temporary VMEM input to histograms
 and uses ordinary even-first offset pairs, so the companion and operand
 order work on earlier revisions. A gather always has a consuming store

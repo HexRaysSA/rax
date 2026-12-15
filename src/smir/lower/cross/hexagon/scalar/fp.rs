@@ -15,6 +15,7 @@ mod compare;
 pub(super) mod convert;
 pub(super) mod hvx;
 mod product;
+pub(super) mod qfloat;
 mod reciprocal;
 mod round;
 

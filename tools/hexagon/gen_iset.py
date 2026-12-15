@@ -548,7 +548,10 @@ def add_hvx_float(
         digest = hashlib.sha256(data).hexdigest()
         if f"# SHA-256 {digest}" not in rows:
             raise SystemExit(f"unexpected encode_ext.def SHA-256: {digest}")
-        vendor = dict(re.findall(r'DEF_ENC\(\s*(V6_\w+),\s*"([^"]+)"', data.decode()))
+        # V6_vunpackob uses ICLASS_CJ instead of spelling out bits 31:28.
+        # The pinned encode_pp.def defines that class as binary 0001.
+        definitions = data.decode().replace('ICLASS_CJ"', '"0001')
+        vendor = dict(re.findall(r'DEF_ENC\(\s*(V6_\w+),\s*"([^"]+)"', definitions))
     index = {enc.tag: i for i, enc in enumerate(encs)}
     added = []
     for row in rows:

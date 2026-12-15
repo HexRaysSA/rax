@@ -850,6 +850,14 @@ fn hvx_conversion_shape_effects_and_native_admission() {
     };
     for (op, reads, writes) in [
         (expand(v(30), v(31)), vec![v(31)], vec![v(31), v(30)]),
+        (
+            K::HvxConvert(HvxConvertOp::Qf32ToHalf {
+                dst: v(30),
+                src: [v(31), v(30)],
+            }),
+            vec![v(31), v(30)],
+            vec![v(30)],
+        ),
         (narrow(v(3)), vec![v(31), v(3)], vec![v(3)]),
     ] {
         assert_eq!(op.source_vregs(), reads);
@@ -863,6 +871,10 @@ fn hvx_conversion_shape_effects_and_native_admission() {
     assert!(!admit(expand(v(32), v(0))));
     assert!(!admit(expand(v(30), r(3))));
     assert!(!admit(narrow(arch(HexagonReg::Q(1)))));
+    assert!(!admit(K::HvxConvert(HvxConvertOp::Qf32ToHalf {
+        dst: v(1),
+        src: [v(0), v(32)]
+    })));
     assert!(!admit(narrow(VReg::Virtual(VirtualId(0)))));
 }
 

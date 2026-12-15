@@ -117,12 +117,12 @@ fn hvx_admission_matches_every_public_revision() {
         .filter(|enc| enc.class == EncClass::ExtMmvec)
         .map(|enc| (enc.opcode, vmem::profile_packet(enc)))
         .collect();
-    assert_eq!(samples.len(), 574);
+    assert_eq!(samples.len(), 577);
     audit(
         Family::Hvx,
         samples,
         source,
-        [0, 0, 0, 380, 471, 513, 519, 519, 567, 574],
+        [0, 0, 0, 380, 471, 513, 519, 519, 570, 577],
         vmem::input,
     );
 }

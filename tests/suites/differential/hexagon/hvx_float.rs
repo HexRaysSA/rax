@@ -533,3 +533,111 @@ fn ieee_fused_cancellation_preserves_subnormals_and_midpoint_tails() {
         }
     }
 }
+
+fn seed_qfloat_conversion(c: &mut Case, half: bool, index: usize) {
+    // All possible exponent fields, on both sides of the sign boundary
+    // and around the two smallest and two largest fraction magnitudes.
+    const FRAC: [u32; 12] = [
+        0, 1, 2, 0x3f_ffff, 0x40_0000, 0x7f_fffe, 0x7f_ffff, 0x80_0000, 0x80_0001, 0xc0_0000,
+        0xff_fffe, 0xff_ffff,
+    ];
+    let (n, exp_bits) = if half { (2, 5) } else { (1, 8) };
+    for word in 0..VWORDS {
+        let start = (index * VWORDS + word) * n;
+        if start >= FRAC.len() << exp_bits {
+            break;
+        }
+        let mut packed = 0;
+        for i in 0..n {
+            let at = start + i;
+            let fraction = FRAC[at >> exp_bits];
+            let fraction = if half {
+                (fraction >> 13) | (fraction & 1)
+            } else {
+                fraction
+            };
+            let exp = (at & ((1 << exp_bits) - 1)) as u32;
+            packed |= ((fraction << exp_bits) | exp) << (16 * i);
+        }
+        c.v[4][word] = packed;
+        c.v[5][word] = !packed;
+    }
+}
+
+#[test]
+fn qfloat_conversion_exponents_and_aliases() {
+    let mut programs = Vec::new();
+    for dst in [31, 4, 5] {
+        for (src, to, half) in [
+            ("v4.qf16", "hf", true),
+            ("v4.qf32", "sf", false),
+            ("v5:4.qf32", "hf", false),
+        ] {
+            programs.push((format!("{{ v{dst}.{to} = {src} }}"), half));
+        }
+    }
+    run("hvx_qfloat_convert", &programs, 104, seed_qfloat_conversion);
+}
+
+#[test]
+fn qfloat_conversion_observes_implicit_one_and_reversed_pair_sources() {
+    // QF16 fraction 0 has an implicit 1 in units of 2^-10. Exponent
+    // field zero scales it by 2^-15, exactly halfway to the first half
+    // subnormal. A negative tie preserves the sign of the rounded zero.
+    let half = [
+        (0xffe0_0000, 0x8000_0000),
+        (0xffc0_0020, 0x8002_0002),
+        (0x401f_400f, 0x7c01_3c01),
+        (0x801f_7fff, 0xffff_7fff),
+    ];
+    let single = [
+        (0, 0, 0),
+        (1, 1, 0),
+        (0xffff_ff00, 0x8000_0000, 0x8000),
+        (0x4000_007f, 0x3f80_0001, 0x3c00),
+        (0x4000_00ff, 0x7f80_0001, 0x7fff),
+        (0x8000_00ff, 0xffff_ffff, 0xffff),
+        (0x7fff_ff8e, 0x477f_ffff, 0x7c00),
+        (0x8000_008e, 0xc77f_ffff, 0xfc00),
+    ];
+    for (isa, lo) in [(HexagonIsa::V68, 4usize), (HexagonIsa::V69, 5)] {
+        for mode in 0..4 {
+            let mut input = sample(&[0x1e04_e464], mode + 12, &mut Rng::new(0x6803));
+            input.v[4] = std::array::from_fn(|i| half[i % half.len()].0);
+            let mut output = Out {
+                st: input.st,
+                v: input.v,
+            };
+            output.v[4] = std::array::from_fn(|i| half[i % half.len()].1);
+            fixed(isa, input.clone(), output, 0);
+
+            input.words = vec![0x1e04_e404];
+            input.v[4] = std::array::from_fn(|i| single[i % single.len()].0);
+            input.v[5] = std::array::from_fn(|i| single[(i + 3) % single.len()].0);
+            let mut output = Out {
+                st: input.st,
+                v: input.v,
+            };
+            output.v[4] = std::array::from_fn(|i| single[i % single.len()].1);
+            fixed(isa, input.clone(), output, 0);
+
+            for dst in [4usize, 5] {
+                input.words = vec![0x1e04_e0c0 | ((lo as u32) << 8) | dst as u32];
+                let mut output = Out {
+                    st: input.st,
+                    v: input.v,
+                };
+                output.v[dst] = std::array::from_fn(|i| {
+                    let a = single[i % single.len()].2;
+                    let b = single[(i + 3) % single.len()].2;
+                    if lo == 4 {
+                        a | (b << 16)
+                    } else {
+                        b | (a << 16)
+                    }
+                });
+                fixed(isa, input.clone(), output, 0);
+            }
+        }
+    }
+}

@@ -1,12 +1,14 @@
-//! Hexagon scalar floating-point semantics shared by direct execution
+//! Hexagon scalar and HVX floating-point semantics shared by direct execution
 //! and SMIR. Inputs and outputs are raw register bits. V68 PRM §§2.2.3,
-//! 4.3.4 specify rounding, default NaNs and sticky IEEE exception flags.
+//! 4.3.4 specify scalar rounding and sticky IEEE exception flags. Vector
+//! instructions use their own rounding rules and leave scalar USR unchanged.
 
 mod arithmetic;
 mod compare;
 mod convert;
 mod hvx_arithmetic;
 mod hvx_convert;
+pub(crate) mod qfloat;
 pub use hvx_arithmetic::{HvxArithmeticOp, HvxBinary};
 pub use hvx_convert::HvxConvertOp;
 mod reciprocal;

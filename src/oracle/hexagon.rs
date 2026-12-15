@@ -538,6 +538,9 @@ pub(super) fn hvx_convert_json(op: crate::smir::ir::ops::HvxConvertOp<VReg>) -> 
         HalfToBytes { signed, .. } => ("f16", if signed { "i8" } else { "u8" }),
         HalfToIntegers { signed, .. } => ("f16", if signed { "i16" } else { "u16" }),
         HalfToSingle { .. } => ("f16", "f32"),
+        Qf16ToHalf { .. } => ("qf16", "f16"),
+        Qf32ToSingle { .. } => ("qf32", "f32"),
+        Qf32ToHalf { .. } => ("qf32", "f16"),
     };
     let (src, src2) = op.inputs();
     let (dst, dst_hi) = op.outputs();

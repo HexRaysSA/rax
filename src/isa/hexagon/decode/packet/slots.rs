@@ -330,5 +330,5 @@ fn hvx_issue_classes_match_decoded_memory_ports_for_every_revision() {
             );
         }
     }
-    assert_eq!(total, 574);
+    assert_eq!(total, 577);
 }

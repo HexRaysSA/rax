@@ -1,7 +1,12 @@
 //! Inline nearest-even conversions in the 64-bit HVX chunk loop. Both members
 //! of a pair are computed from immutable source spans before either is bound.
 use super::super::fp::convert::{vector_from_integer, vector_resize, vector_to_integer};
+use super::super::fp::qfloat::to_ieee;
 use super::*;
+use crate::isa::hexagon::fp::{
+    HALF, SINGLE,
+    qfloat::{QF16, QF32},
+};
 use crate::smir::ir::ops::HvxConvertOp;
 
 impl<H: Host> Compiler<'_, H> {
@@ -16,6 +21,16 @@ impl<H: Host> Compiler<'_, H> {
         };
         use HvxConvertOp::*;
         let result = match op {
+            Qf16ToHalf { .. } => pack(&e, 16, |i| {
+                Some(to_ieee(&e, lane(&e, a, i, 16, false), QF16, HALF))
+            })?,
+            Qf32ToSingle { .. } => pack(&e, 32, |i| {
+                Some(to_ieee(&e, lane(&e, a, i, 32, false), QF32, SINGLE))
+            })?,
+            Qf32ToHalf { .. } => pack(&e, 16, |i| {
+                let src = if i & 16 == 0 { a } else { b? };
+                Some(to_ieee(&e, lane(&e, src, i & 32, 32, false), QF32, HALF))
+            })?,
             BytesToHalf { dst, signed, .. } => {
                 let half = |side: u32| {
                     pack(&e, 16, |offset| {

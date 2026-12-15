@@ -24,7 +24,10 @@ fn vector(isa: HexagonIsa, endian: Endianness, w: u32) -> serde_json::Value {
 #[test]
 fn vector_conversion_metadata_identifies_the_exact_width_and_register_shape() {
     for (word, opcode, from, to, sources, destinations) in [
-        (0x1fc6_e4c0u32, "V6_vcvt_b_hf", "f16", "i8", 2, 1),
+        (0x1e04_e460u32, "V6_vconv_hf_qf16", "qf16", "f16", 1, 1),
+        (0x1e04_e400, "V6_vconv_sf_qf32", "qf32", "f32", 1, 1),
+        (0x1e04_e4c0, "V6_vconv_hf_qf32", "qf32", "f16", 2, 1),
+        (0x1fc6_e4c0, "V6_vcvt_b_hf", "f16", "i8", 2, 1),
         (0x1e06_e400, "V6_vcvt_h_hf", "f16", "i16", 1, 1),
         (0x1e04_e440, "V6_vcvt_hf_b", "i8", "f16", 1, 2),
         (0x1e04_e4e0, "V6_vcvt_hf_h", "i16", "f16", 1, 1),
@@ -56,7 +59,10 @@ fn vector_conversion_metadata_identifies_the_exact_width_and_register_shape() {
                 assert_eq!(op["writes"][0], kind["dst"]);
                 assert_eq!(op["writes"].as_array().unwrap().len(), destinations);
                 if sources == 2 {
-                    assert_eq!(kind["src2"]["name"], "v6");
+                    assert_eq!(
+                        kind["src2"]["name"],
+                        if from == "qf32" { "v5" } else { "v6" }
+                    );
                 } else {
                     assert!(kind["src2"].is_null());
                 }
@@ -232,5 +238,29 @@ fn vector_arithmetic_metadata_includes_both_old_operands_and_paired_writes() {
                 assert_eq!(op["memory"]["writes"], false);
             }
         }
+    }
+}
+
+#[test]
+fn qfloat_selector_and_reversed_narrowing_are_unambiguous() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        for isa in [
+            HexagonIsa::V60,
+            HexagonIsa::V67,
+            HexagonIsa::V68,
+            HexagonIsa::V69,
+        ] {
+            let integer = vector(isa, endian, 0x1e00_e400);
+            assert_eq!(integer["decoded_ops"][0]["opcode"], "V6_vunpackob");
+        }
+        // Only bit 18 distinguishes the conversion from the integer form.
+        let float = vector(HexagonIsa::V68, endian, 0x1e04_e400);
+        assert_eq!(float["decoded_ops"][0]["opcode"], "V6_vconv_sf_qf32");
+        let value = vector(HexagonIsa::V69, endian, 0x1e04_ffde);
+        let ops = value["smir"]["ops"].as_array().unwrap();
+        let kind = &ops.iter().find(|op| op["opcode"] == "hvx_convert").unwrap()["kind"];
+        assert_eq!(kind["src"]["name"], "v31");
+        assert_eq!(kind["src2"]["name"], "v30");
+        assert_eq!(kind["dst"]["name"], "v30");
     }
 }

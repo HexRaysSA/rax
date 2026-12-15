@@ -2052,7 +2052,7 @@ pub enum OpKind {
     /// round once to nearest-even and leave the scalar USR untouched.
     HvxArithmetic(HvxArithmeticOp<VReg>),
 
-    /// V68 HVX IEEE conversion. Read every source before publishing any
+    /// V68 HVX IEEE and QFloat conversion. Read all inputs before publishing any
     /// part of a paired result. Fixed nearest-even, no scalar USR changes.
     HvxConvert(HvxConvertOp<VReg>),
 
