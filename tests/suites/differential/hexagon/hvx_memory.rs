@@ -215,15 +215,7 @@ fn run_rax_isa(words: &[u32], c: &Case, varena: u32, isa: HexagonIsa) -> Option<
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    if !words.iter().any(|&word| {
-        use rax::isa::hexagon::decode::{DecodedInsn, decode};
-        matches!(
-            decode(word, None, isa).insn,
-            DecodedInsn::VGather { .. } | DecodedInsn::VScatter { .. }
-        )
-    }) {
-        memory_native::check(isa, words, &entry, &c.arena, varena, &regs, &arena);
-    }
+    memory_native::check(isa, words, &entry, &c.arena, varena, &regs, &arena);
     Some(Out {
         st,
         v: regs.v,

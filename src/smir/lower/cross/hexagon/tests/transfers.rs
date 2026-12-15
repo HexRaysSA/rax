@@ -253,7 +253,7 @@ fn memop_writeback_cannot_redirect_or_retry_the_original_read() {
         let mut requests = Vec::new();
         let result = leaf.compute(&regs, &mut frame, &PacketState::default(), |request| {
             assert_eq!(request.address, 0x2000);
-            assert!(request.line.is_none());
+            assert!(request.vector.is_none());
             requests.push((request.kind, request.value));
             Ok(Some(0xffff_fffd))
         });
@@ -402,6 +402,8 @@ fn frame_check_requires_an_unconditional_saved_pair_and_a_modern_profile() {
     }
 }
 
+#[path = "indexed.rs"]
+mod indexed;
 #[path = "pairs.rs"]
 mod pairs;
 #[path = "vmem.rs"]

@@ -5,6 +5,7 @@ use crate::smir::lower::cross::hexagon::{NativePacket, Outcome, PacketState};
 use crate::smir::optimize::OptLevel;
 use std::collections::HashMap;
 
+mod indexed;
 mod memory;
 
 const HOT: u8 = 8;
@@ -146,6 +147,7 @@ impl HexagonVcpu {
             packet.publish(&mut self.regs, &self.jit.frame, &mut state);
             self.effects.packet_count_write = state.count_write;
             self.effects.isync = state.isync;
+            self.effects.scatter_adds = service.scatter_adds;
         }
         Ok(Some(outcome))
     }

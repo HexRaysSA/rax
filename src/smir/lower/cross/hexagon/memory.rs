@@ -3,12 +3,19 @@
 //! The CPU receives a guest address and a typed request. A line zero
 //! carries no data and has no scalar width.
 use super::*;
+mod indexed;
 mod lines;
 use crate::error::MemoryAccessKind;
 use crate::isa::hexagon::decode::MemWidth;
 use crate::smir::ir::types::MemWidth as Width;
+pub(super) use indexed::{Direction as IndexDirection, Indexed};
+pub(crate) use indexed::{IndexedIo, Operation as IndexOp};
 pub(super) use lines::Line;
-pub(crate) use lines::LineIo;
+pub(crate) enum VectorIo<'a> {
+    Load(&'a mut [u64; 16]),
+    Store(&'a [u64; 16], Option<u128>),
+    Indexed(IndexedIo<'a>),
+}
 
 pub(super) const GUARD_ADDRESS: usize = SCRATCH + 12;
 pub(super) const GUARD_ENABLED: usize = GUARD_ADDRESS + 1;
@@ -55,6 +62,7 @@ pub(crate) enum TransferKind {
     StoreConditional(MemWidth),
     ZeroLine,
     Vector(Line),
+    Indexed(Indexed),
 }
 
 pub(super) struct Boundary {
@@ -63,7 +71,7 @@ pub(super) struct Boundary {
 }
 
 pub(crate) struct Transfer<'a> {
-    pub(crate) line: Option<LineIo<'a>>,
+    pub(crate) vector: Option<VectorIo<'a>>,
     pub(crate) address: u32,
     pub(crate) kind: TransferKind,
     pub(crate) value: u64,
@@ -78,6 +86,7 @@ pub(crate) struct Access {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Selection {
+    InvalidRegion,
     Cancelled,
     Enabled(Access),
 }
@@ -86,7 +95,14 @@ impl Boundary {
     /// A disagreement between the alignment guard and the actual operation
     /// rules out native execution. A cancelled operation has no address.
     fn select(&self, frame: &[u64]) -> Option<Selection> {
-        if let TransferKind::Vector(line) = self.kind {
+        if let TransferKind::Indexed(_) = self.kind {
+            // Validate the region even when every lane is disabled.
+            match frame[ENABLED] {
+                0 => return Some(Selection::InvalidRegion),
+                1 => {}
+                _ => return None,
+            }
+        } else if let TransferKind::Vector(line) = self.kind {
             // VMEM aligns down, VMEMU preserves the low address bits.
             // Neither instruction consumes a scalar alignment guard.
             match frame[ENABLED] {
@@ -133,7 +149,7 @@ impl Boundary {
             ));
         }
         let request = Transfer {
-            line: None,
+            vector: None,
             address: frame[ADDRESS] as u32,
             kind: TransferKind::Scalar(Action::ModifyWrite, width),
             value: frame[VALUE],
@@ -182,6 +198,11 @@ impl NativePacket {
                 return Ok(None);
             };
             frame[VALUE] = match selected {
+                Selection::InvalidRegion => {
+                    return Ok(Some(Outcome::Exception(
+                        crate::isa::hexagon::indexed::VMEM_ADDRESS_ERROR,
+                    )));
+                }
                 Selection::Cancelled => 0,
                 Selection::Enabled(access) => {
                     let mut following = None;
@@ -195,9 +216,20 @@ impl NativePacket {
                         if let TransferKind::Vector(line) = access.kind
                             && line.is_load()
                         {
-                            let Some(LineIo::Load(reply)) = line.payload(copy) else {
+                            let Some(VectorIo::Load(reply)) = line.payload(copy) else {
                                 return Ok(None);
                             };
+                            reply.fill(0);
+                        } else if let TransferKind::Indexed(plan) = access.kind {
+                            let Some(IndexedIo {
+                                operation: IndexOp::Gather(reply),
+                                ..
+                            }) = plan.payload(copy)
+                            else {
+                                return Ok(None);
+                            };
+                            // The generated validity mask is independent of
+                            // the read. Only the gathered bytes are unknown.
                             reply.fill(0);
                         }
                         // SAFETY: the middle leaf only touches the same checked
@@ -221,7 +253,12 @@ impl NativePacket {
                         kind: access.kind,
                         value: if data { frame[VALUE] } else { 0 },
                         following,
-                        line: match access.kind {
+                        vector: match access.kind {
+                            TransferKind::Indexed(plan) => {
+                                Some(VectorIo::Indexed(plan.payload(frame).ok_or_else(|| {
+                                    Error::Emulator("invalid native Hexagon index layout".into())
+                                })?))
+                            }
                             TransferKind::Vector(line) => {
                                 Some(line.payload(frame).ok_or_else(|| {
                                     Error::Emulator("invalid native Hexagon line layout".into())

@@ -68,6 +68,7 @@ impl<H: Host> Compiler<'_, H> {
             self.host.immediate(A, 1);
         }
         self.host.store(memory::ENABLED, A);
-        self.transfers.vector(line, self.host.finish())
+        self.transfers
+            .vector(TransferKind::Vector(line), self.host.finish())
     }
 }

@@ -3,6 +3,8 @@
 use super::*;
 use rax::error::{Error, MemoryAccessKind};
 
+#[path = "jit_indexed.rs"]
+mod indexed;
 #[path = "jit_pairs.rs"]
 mod pairs;
 #[path = "jit_vmem.rs"]

@@ -9,6 +9,7 @@ use Value::Chunk;
 
 mod carry;
 mod histogram;
+mod indexed;
 mod lanes;
 mod lookup;
 mod matrix;
@@ -111,6 +112,7 @@ impl<H: Host> Compiler<'_, H> {
     pub(super) fn vector_operation(&mut self, op: &OpKind) -> Option<()> {
         match *op {
             K::HvxMemory(op) => self.vector_memory(op),
+            K::HvxIndexed(op) => self.indexed_memory(op),
             K::VCondMove {
                 dst_lo,
                 dst_hi,

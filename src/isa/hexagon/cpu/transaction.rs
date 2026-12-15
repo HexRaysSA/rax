@@ -35,7 +35,7 @@ pub(super) struct PacketEffects {
     pub(super) admitted_words: [Option<u32>; 4],
     pub(super) paired_gather: bool,
     /// Number of final writes that are deferred element additions.
-    scatter_adds: u8,
+    pub(super) scatter_adds: u8,
     pub(super) initial: Option<Box<HexagonRegisters>>,
     writes: Mutex<Vec<MemoryWrite>>,
     pub(super) outputs: VecDeque<VcpuExit>,
@@ -229,13 +229,17 @@ impl HexagonVcpu {
     }
 
     pub(super) fn stage_scatter_add(&mut self, address: u32, addend: &[u8]) -> Result<()> {
+        self.buffer_increment(address, addend)?;
+        self.effects.scatter_adds += 1;
+        Ok(())
+    }
+
+    pub(super) fn buffer_increment(&self, address: u32, addend: &[u8]) -> Result<()> {
         // Scatter is terminal. Its contributions form a suffix of the
         // write log and are applied to live RAM only at packet publication.
         self.require_ram_span(address, addend.len())?;
         reservations::preflight_read(&self.mem, u64::from(address), addend.len())?;
-        self.write_packet_memory(address, addend)?;
-        self.effects.scatter_adds += 1;
-        Ok(())
+        self.write_packet_memory(address, addend)
     }
 
     fn publish_increment(&self, write: &MemoryWrite) -> Result<()> {

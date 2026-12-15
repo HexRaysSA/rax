@@ -944,6 +944,23 @@ scatter-release forms at all three optimization levels. The latter
 perform no data access or post-increment. Another 369 packets exercise
 paired transfers, including overlapping source and destination lines.
 
+For the 15 indexed encodings, generated code checks the region,
+interleaves wide halfword offsets, constructs 32-bit addresses and
+intersects the byte enables with the lane bounds. The largest permitted
+start offset for an element of `size` bytes is `M & ~(size - 1)`.
+Scatter-add aligns the offset before this comparison. The vCPU reads
+or stages only enabled runs. It applies accumulated increments to live
+memory under the same reservation lock as direct execution. A later
+fault discards all pending contributions, including repeated addresses.
+
+A gather supplies its data and byte enables to the paired `.new` store.
+A scalar predicate on the store can suppress its write and post-increment.
+A lone gather is dropped before region validation
+([V69 HVX, p. 94](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=94)).
+The native tests use the flat RAM model. They exercise all 15 indexed
+encodings in 66 packet arrangements. They do not establish hardware
+VTCM placement, page containment or power-state behavior.
+
 ### Scalar memory
 
 A packet with a single ordinary scalar transfer can run as two compiled

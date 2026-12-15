@@ -138,14 +138,15 @@ fn line_payload_preserves_merge_and_exposes_only_enabled_bytes() {
         let result = leaf
             .compute(&regs, &mut frame, &PacketState::default(), |request| {
                 calls += 1;
-                match request.line.unwrap() {
-                    LineIo::Load(cells) => {
+                match request.vector.unwrap() {
+                    VectorIo::Indexed(_) => panic!("unexpected indexed transfer"),
+                    VectorIo::Load(cells) => {
                         assert!(active && calls == 1);
                         assert_eq!(request.address, 0xffff_ff80);
                         assert_eq!(request.following.unwrap().address, 0x100);
                         cells.fill(0xface);
                     }
-                    LineIo::Store(cells, mask) => {
+                    VectorIo::Store(cells, mask) => {
                         assert!(request.following.is_none());
                         assert_eq!(request.address, 0x100);
                         assert_eq!(mask, Some(!0x8000_0000_0000_0008_0000_0004_8000_0001u128));

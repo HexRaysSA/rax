@@ -1,8 +1,8 @@
-//! Cover every VMEM addressing and predicate form. Keep the code,
-//! operand lines and writeback targets disjoint across the four visits.
+//! Exercise every VMEM and indexed form with independent RAM images,
+//! including aliases between input, offset and output lines.
 use super::*;
 
-fn input(seed: u32, _: &str) -> CpuState {
+fn input(seed: u32, name: &str) -> CpuState {
     let CpuState::Hexagon(mut state) = initial(seed, true) else {
         unreachable!()
     };
@@ -16,10 +16,26 @@ fn input(seed: u32, _: &str) -> CpuState {
     if seed < 2 {
         regs.q = [[0u32.wrapping_sub(seed); 4]; 4];
     }
+    if name.starts_with("V6_vgather") || name.starts_with("V6_vscatter") {
+        // V11:10 is reversed. Include unaligned, repeated, boundary
+        // and out-of-range values and both halves of each offset pair.
+        for r in [10, 11] {
+            for (i, dst) in regs.v[r].iter_mut().enumerate() {
+                let x = (i as u32 * 17 + r as u32 * 3 + seed * 31) % 512;
+                *dst = if name.contains("mh") && !name.contains("mhw") {
+                    x | ((511 - x) << 16)
+                } else if i == 31 {
+                    u32::MAX
+                } else {
+                    x
+                };
+            }
+        }
+    }
     CpuState::Hexagon(state)
 }
 
-fn line_packet(enc: &opcode::Encoding, name: &str) -> Vec<u32> {
+fn encoding(enc: &opcode::Encoding, name: &str, indexed: bool) -> u32 {
     let mut word = enc.value | 0xc000;
     for field in opcode::decode_word(word).unwrap().fields {
         let value = match field.letter {
@@ -27,6 +43,9 @@ fn line_packet(enc: &opcode::Encoding, name: &str) -> Vec<u32> {
             b't' | b'x' => 4,
             b's' if name.contains("_new") => 2,
             b's' => 5,
+            b'v' if indexed => 11,
+            b'w' if indexed => 8,
+            b'u' if indexed => 0,
             b'v' => 3,
             b'i' | b'u' => 1,
             _ => continue,
@@ -35,6 +54,11 @@ fn line_packet(enc: &opcode::Encoding, name: &str) -> Vec<u32> {
             word = (word & !(1 << bit)) | (((value >> n) & 1) << bit);
         }
     }
+    word
+}
+
+fn line_packet(enc: &opcode::Encoding, name: &str) -> Vec<u32> {
+    let word = encoding(enc, name, false);
     if name.contains("_new") {
         // V4.w = vadd(V1.w,V2.w), then store the result at distance 1.
         vec![0x1c42_4104, word]
@@ -90,4 +114,38 @@ fn paired_vector_transfers_preserve_registers_and_ram_at_every_level() {
         })
     });
     memory::compare_memory(369, cases, input);
+}
+
+#[test]
+fn indexed_transfers_preserve_registers_and_ram_at_every_level() {
+    use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC};
+    let cases = ENCODINGS_BY_ICLASS
+        .into_iter()
+        .flatten()
+        .chain(ENCODINGS_MISC)
+        .flat_map(|enc| {
+            let name = opcode::opcode_name(enc.opcode);
+            let mut cases = Vec::new();
+            if name.starts_with("V6_vgather") {
+                let word = encoding(enc, name, true);
+                cases.push((name, vec![word])); // Dropped without a store.
+                cases.push((name, vec![word & !0x8000, 0x282f_c022]));
+            } else if name.starts_with("V6_vscatter") {
+                let word = encoding(enc, name, true);
+                cases.push((name, vec![word]));
+                for first in [
+                    0x9192_4018, // R24 = memw(R18)
+                    0xa192_5400, // memw(R18) = R20
+                    0x280f_400e, // V14 = vmem(R15)
+                    0x280f_4028, // V8.cur = vmem(R15) supplies data
+                    0x280f_404b, // V11.tmp = vmem(R15) supplies offsets
+                ] {
+                    cases.push((name, vec![first, word]));
+                }
+            }
+            cases
+        });
+    // Six gathers, each paired and unpaired, plus six packets for
+    // each of nine scatters (including the three accumulating forms).
+    memory::compare_memory(66, cases, input);
 }

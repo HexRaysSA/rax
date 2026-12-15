@@ -2,7 +2,7 @@
 //! Resolve both active slots before either can require external MMIO.
 use super::*;
 use crate::isa::hexagon::memory_access::width_bytes;
-use crate::smir::lower::cross::hexagon::{Access, Action, LineIo, Transfer, TransferKind};
+use crate::smir::lower::cross::hexagon::{Access, Action, Transfer, TransferKind, VectorIo};
 
 /// A checked MEMOP mapping lives for this one call to NativePacket::compute.
 /// It never enters the executable cache or the guest register image.
@@ -15,6 +15,7 @@ struct Update {
 #[derive(Default)]
 pub(super) struct Service {
     update: Option<Update>,
+    pub(super) scatter_adds: u8,
     following: Option<(Access, Result<u32>)>,
 }
 
@@ -74,18 +75,24 @@ impl HexagonVcpu {
         true
     }
 
-    fn transfer_line(&self, address: u32, line: LineIo<'_>) -> Result<()> {
+    fn transfer_vector(
+        &self,
+        address: u32,
+        vector: VectorIo<'_>,
+        service: &mut Service,
+    ) -> Result<()> {
         // HVX byte lanes are independent of scalar byte order.
         let mut bytes = [0; 128];
-        match line {
-            LineIo::Load(cells) => {
+        match vector {
+            VectorIo::Indexed(io) => self.transfer_indexed(io, &mut service.scatter_adds),
+            VectorIo::Load(cells) => {
                 self.read_virtual(address, &mut bytes, true)?;
                 for (cell, chunk) in cells.iter_mut().zip(bytes.chunks_exact(8)) {
                     *cell = u64::from_le_bytes(chunk.try_into().unwrap());
                 }
                 Ok(())
             }
-            LineIo::Store(cells, mask) => {
+            VectorIo::Store(cells, mask) => {
                 for (chunk, cell) in bytes.chunks_exact_mut(8).zip(cells) {
                     chunk.copy_from_slice(&cell.to_le_bytes());
                 }
@@ -105,16 +112,18 @@ impl HexagonVcpu {
             kind,
             value,
             following,
-            line,
+            vector,
         } = request;
         let (action, width) = match kind {
-            TransferKind::Vector(_) => {
+            TransferKind::Vector(_) | TransferKind::Indexed(_) => {
                 if !self.prepare_following(pc, following, service) {
                     return Ok(None);
                 }
-                self.transfer_line(
+                self.transfer_vector(
                     address,
-                    line.ok_or_else(|| Error::Emulator("missing native Hexagon line".into()))?,
+                    vector
+                        .ok_or_else(|| Error::Emulator("missing native Hexagon vector".into()))?,
+                    service,
                 )?;
                 return Ok(Some(0));
             }

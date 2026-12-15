@@ -23,10 +23,18 @@ impl Transfers {
 
     fn accepts(&self, next: TransferKind) -> bool {
         use Action::*;
-        use TransferKind::{Scalar, Vector};
+        use TransferKind::{Indexed, Scalar, Vector};
         match self.boundaries.as_slice() {
             [] => true,
             [first] => match first.kind {
+                Indexed(plan) => plan.gather().is_some_and(
+                    |(result, mask)| matches!(next, Vector(line) if line.consumes(result, mask)),
+                ),
+                _ if matches!(next, Indexed(_)) => {
+                    matches!(next, Indexed(plan) if plan.gather().is_none())
+                        && (matches!(first.kind, Scalar(Load | LoadBytes | Store, _))
+                            || matches!(first.kind, Vector(line) if line.aligned() && line.is_load()))
+                }
                 Scalar(Load | LoadBytes, _) => {
                     matches!(next, Scalar(Load | LoadBytes | Store | ModifyRead, _))
                         || matches!(next, Vector(line) if line.aligned())
@@ -47,8 +55,12 @@ impl Transfers {
         }
     }
 
-    pub(super) fn vector(&mut self, line: memory::Line, resume: usize) -> Option<()> {
-        let kind = TransferKind::Vector(line);
+    fn pending_gather(&self) -> bool {
+        matches!(self.boundaries.last().map(|b| b.kind),
+            Some(TransferKind::Indexed(plan)) if plan.gather().is_some())
+    }
+
+    pub(super) fn vector(&mut self, kind: TransferKind, resume: usize) -> Option<()> {
         if self.guard.is_some() || self.modify_write.is_some() || !self.accepts(kind) {
             return None;
         }
@@ -60,6 +72,7 @@ impl Transfers {
     pub(super) fn finish(self, body: &[SmirOp]) -> Option<Vec<memory::Boundary>> {
         if self.guard.is_some()
             || self.modify_write.is_some()
+            || self.pending_gather()
             || (self.boundaries.len() == 2 && !independent_request(body))
         {
             return None;
@@ -68,9 +81,9 @@ impl Transfers {
     }
 }
 
-/// Only store *data* can be forwarded from an earlier load (V69 §5.6).
-/// Prove that the later guard, address and predicate are independent of
-/// the first reply. Track redefinitions as packet-entry views are restored.
+/// A scalar load may forward store data (V69 §5.6). HVX loads may also
+/// supply scatter offsets. Only the base address and enable take part
+/// in the preview, and both must be independent of the first reply.
 fn independent_request(body: &[SmirOp]) -> bool {
     use OpKind as K;
     let mut dependent = std::collections::HashSet::new();
@@ -80,6 +93,10 @@ fn independent_request(body: &[SmirOp]) -> bool {
         if !reading {
             match op.kind {
                 K::Store { .. } | K::PredStore { .. } => return true,
+                K::HvxIndexed(op) => {
+                    dependent.extend(op.dests());
+                    reading = true;
+                }
                 K::HvxMemory(op) => {
                     if !op.is_load() {
                         return true;
@@ -97,6 +114,10 @@ fn independent_request(body: &[SmirOp]) -> bool {
         }
         let uses_reply = |reg: &VReg| dependent.contains(reg);
         match &op.kind {
+            // A current or temporary line may supply scatter offsets and
+            // data. A scatter never hands off to an external device. Only
+            // its region (base, M) participates in the preview.
+            K::HvxIndexed(op) => return !uses_reply(&op.base) && !uses_reply(&op.modifier),
             K::HvxMemory(op) => {
                 return !uses_reply(&op.base) && !op.pred.is_some_and(|(p, _)| uses_reply(&p));
             }
