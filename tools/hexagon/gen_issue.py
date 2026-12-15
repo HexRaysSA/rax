@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract Hexagon issue slots from pinned LLVM instruction itineraries.
+"""Extract Hexagon issue slots and HVX resource requirements from pinned LLVM instruction itineraries.
 
 Inputs are the llvm/lib/Target/Hexagon directories of llvmorg-7.1.0
 (University of Illinois/NCSA) and llvmorg-22.1.8 (Apache-2.0 WITH
@@ -111,6 +111,48 @@ def arms(groups) -> str:
     return "\n".join(lines)
 
 
+def vector_issue(stages: tuple[tuple[str, ...], ...]) -> str:
+    """Check all issue stages, including VMEMU's extra core slot."""
+    port = "None"
+    if stages and stages[0] == ("SLOT1",):
+        if stages[1:] not in ((("CVI_LD",), ("CVI_XLANE",)),
+                              (("CVI_ST",), ("CVI_XLANE",))):
+            raise SystemExit(f"unknown unaligned itinerary {stages}")
+        port, stages = "Unaligned", stages[2:]
+    elif stages and stages[0] in (("CVI_LD",), ("CVI_ST",)):
+        port = "Load" if stages[0] == ("CVI_LD",) else "Store"
+        stages = stages[1:]
+    choices = {
+        (): "Free",
+        ("CVI_MPY0", "CVI_MPY1", "CVI_SHIFT", "CVI_XLANE"): "Any",
+        ("CVI_MPY01", "CVI_XLSHF"): "EitherPair",
+        ("CVI_SHIFT",): "Shift",
+        ("CVI_XLANE",): "Permute",
+        ("CVI_XLSHF",): "ShiftPermute",
+        ("CVI_MPY0", "CVI_MPY1"): "Multiply",
+        ("CVI_MPY01",): "BothMultiply",
+        ("CVI_ALL",): "All",
+    }
+    if len(stages) > 1 or (stages and stages[0] not in choices):
+        raise SystemExit(f"unknown HVX compute itinerary {stages}")
+    unit = choices[stages[0] if stages else ()]
+    return f"(Compute::{unit}, Port::{port})"
+
+
+def vector_arms(profiles) -> str:
+    groups = defaultdict(list)
+    for tag in inventory("hvx"):
+        previous = expression = None
+        for revision, resources in profiles[tag].items():
+            value = vector_issue(resources[1:])
+            if value != previous:
+                expression = (value if previous is None else
+                              f"if revision >= {revision} {{ {value} }} else {{ {expression} }}")
+                previous = value
+        groups[expression].append(tag)
+    return arms(groups)
+
+
 def generate(profiles) -> str:
     groups = defaultdict(list)
     for tag, profile in profiles.items():
@@ -131,6 +173,15 @@ fn core_slots(opcode: Opcode, revision: u16) -> u8 {{
     match opcode {{
 {arms(groups)}
     }}
+}}
+
+// One alternative per compute class must fit alongside the memory ports.
+fn vector_issue(opcode: Opcode, revision: u16) -> Option<(Compute, Port)> {{
+    use Opcode::*;
+    Some(match opcode {{
+{vector_arms(profiles)}
+        _ => return None,
+    }})
 }}
 """
 

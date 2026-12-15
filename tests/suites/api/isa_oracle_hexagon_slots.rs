@@ -46,3 +46,48 @@ fn slot_availability_changes_with_revision_for_direct_jumps() {
         }
     }
 }
+
+#[test]
+fn hvx_conflicts_are_distinct_from_core_slot_failures() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        for (words, warning, diagnostic) in [
+            (
+                &[0x1963_4120, 0x1965_c928][..],
+                "invalid_hvx_resources",
+                "HVX execution resources",
+            ),
+            (
+                &[0x2801_4000, 0x2801_c001],
+                "invalid_hvx_memory_pair",
+                "HVX memory slot pairing",
+            ),
+            (
+                &[0x9181_4007, 0x2801_c0e0],
+                "invalid_hvx_memory_pair",
+                "HVX memory slot pairing",
+            ),
+            (
+                &[0x9202_4021, 0xf304_c506],
+                "invalid_hvx_extract_packet",
+                "vextract",
+            ),
+            (
+                &[0x1e03_61e0, 0x2f04_4001, 0x2826_c024],
+                "invalid_hvx_indexed_packet",
+                "scatter/gather",
+            ),
+        ] {
+            let value = packet_endian(words, endian);
+            assert_eq!(
+                value["packet_flags"]["warnings"][0], warning,
+                "{words:08x?}"
+            );
+            assert_rejected(&value, diagnostic);
+        }
+        let legal = packet_endian(
+            &[0x1fa2_41c0, 0x1faa_49c8, 0x1967_5130, 0x198b_d918],
+            endian,
+        );
+        assert_eq!(legal["smir"]["bytes_consumed"], 16);
+    }
+}

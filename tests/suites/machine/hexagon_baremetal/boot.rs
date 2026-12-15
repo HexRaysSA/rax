@@ -5,6 +5,8 @@ mod packet_loops;
 #[path = "trace.rs"]
 mod trace;
 
+#[path = "hvx_resources.rs"]
+mod hvx_resources;
 #[path = "issue_slots.rs"]
 mod issue_slots;
 #[path = "packet_jumps.rs"]

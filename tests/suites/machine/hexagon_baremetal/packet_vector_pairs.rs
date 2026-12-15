@@ -397,9 +397,22 @@ fn temporary_histogram_is_register_only_and_requires_one_vector() {
         assert_eq!(regs(&cpu).pc(), before.pc());
         let mut lifter = HexagonLifter::new(HexagonIsa::V69);
         let mut ctx = LiftContext::new(SourceArch::Hexagon);
-        for (i, word) in words.iter().enumerate() {
-            let lifted = lifter.lift_insn(0x1000 + 4 * i as u64, &word.to_le_bytes(), &mut ctx);
-            assert_eq!(lifted.is_err(), i + 1 == words.len());
+        let (index, error) = words
+            .iter()
+            .enumerate()
+            .find_map(|(i, word)| {
+                lifter
+                    .lift_insn(0x1000 + 4 * i as u64, &word.to_le_bytes(), &mut ctx)
+                    .err()
+                    .map(|error| (i, error))
+            })
+            .expect("invalid histogram packet");
+        if words.len() == 3 {
+            // The first histogram already occupies every compute unit.
+            assert_eq!(index, 1);
+            assert!(error.to_string().contains("HVX execution resources"));
+        } else {
+            assert_eq!(index + 1, words.len());
         }
     }
 }

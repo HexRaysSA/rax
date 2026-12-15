@@ -462,3 +462,141 @@ fn core_slots(opcode: Opcode, revision: u16) -> u8 {
             => if revision >= 68 { 0b0011 } else { 0b0010 },
     }
 }
+
+// One alternative per compute class must fit alongside the memory ports.
+fn vector_issue(opcode: Opcode, revision: u16) -> Option<(Compute, Port)> {
+    use Opcode::*;
+    Some(match opcode {
+        V6_vhist | V6_vhistq | V6_vwhist128 | V6_vwhist128m | V6_vwhist128q | V6_vwhist128qm |
+        V6_vwhist256 | V6_vwhist256_sat | V6_vwhist256q | V6_vwhist256q_sat
+            => (Compute::All, Port::None),
+        V6_vL32b_ai | V6_vL32b_cur_ai | V6_vL32b_cur_npred_ai | V6_vL32b_cur_npred_pi |
+        V6_vL32b_cur_npred_ppu | V6_vL32b_cur_pi | V6_vL32b_cur_ppu | V6_vL32b_cur_pred_ai |
+        V6_vL32b_cur_pred_pi | V6_vL32b_cur_pred_ppu | V6_vL32b_npred_ai | V6_vL32b_npred_pi |
+        V6_vL32b_npred_ppu | V6_vL32b_nt_ai | V6_vL32b_nt_cur_ai | V6_vL32b_nt_cur_npred_ai |
+        V6_vL32b_nt_cur_npred_pi | V6_vL32b_nt_cur_npred_ppu | V6_vL32b_nt_cur_pi |
+        V6_vL32b_nt_cur_ppu | V6_vL32b_nt_cur_pred_ai | V6_vL32b_nt_cur_pred_pi |
+        V6_vL32b_nt_cur_pred_ppu | V6_vL32b_nt_npred_ai | V6_vL32b_nt_npred_pi |
+        V6_vL32b_nt_npred_ppu | V6_vL32b_nt_pi | V6_vL32b_nt_ppu | V6_vL32b_nt_pred_ai |
+        V6_vL32b_nt_pred_pi | V6_vL32b_nt_pred_ppu | V6_vL32b_pi | V6_vL32b_ppu |
+        V6_vL32b_pred_ai | V6_vL32b_pred_pi | V6_vL32b_pred_ppu | V6_vgathermh | V6_vgathermhq |
+        V6_vgathermw | V6_vgathermwq
+            => (Compute::Any, Port::Load),
+        V6_extractw | V6_pred_not | V6_vabsb | V6_vabsb_sat | V6_vabsh | V6_vabsh_sat | V6_vabsw
+        | V6_vabsw_sat | V6_vaddb | V6_vaddbnq | V6_vaddbq | V6_vaddbsat | V6_vaddcarry |
+        V6_vaddcarryo | V6_vaddcarrysat | V6_vaddh | V6_vaddhnq | V6_vaddhq | V6_vaddhsat |
+        V6_vaddubsat | V6_vaddububb_sat | V6_vadduhsat | V6_vadduwsat | V6_vaddw | V6_vaddwnq |
+        V6_vaddwq | V6_vaddwsat | V6_vand | V6_vandvnqv | V6_vandvqv | V6_vassign | V6_vavgb |
+        V6_vavgbrnd | V6_vavgh | V6_vavghrnd | V6_vavgub | V6_vavgubrnd | V6_vavguh |
+        V6_vavguhrnd | V6_vavguw | V6_vavguwrnd | V6_vavgw | V6_vavgwrnd | V6_vcmov | V6_veqb |
+        V6_veqb_and | V6_veqb_or | V6_veqb_xor | V6_veqh | V6_veqh_and | V6_veqh_or |
+        V6_veqh_xor | V6_veqw | V6_veqw_and | V6_veqw_or | V6_veqw_xor | V6_vgtb | V6_vgtb_and |
+        V6_vgtb_or | V6_vgtb_xor | V6_vgth | V6_vgth_and | V6_vgth_or | V6_vgth_xor | V6_vgtub |
+        V6_vgtub_and | V6_vgtub_or | V6_vgtub_xor | V6_vgtuh | V6_vgtuh_and | V6_vgtuh_or |
+        V6_vgtuh_xor | V6_vgtuw | V6_vgtuw_and | V6_vgtuw_or | V6_vgtuw_xor | V6_vgtw |
+        V6_vgtw_and | V6_vgtw_or | V6_vgtw_xor | V6_vmaxb | V6_vmaxh | V6_vmaxub | V6_vmaxuh |
+        V6_vmaxw | V6_vminb | V6_vminh | V6_vminub | V6_vminuh | V6_vminw | V6_vmux | V6_vnavgb
+        | V6_vnavgh | V6_vnavgub | V6_vnavgw | V6_vncmov | V6_vnot | V6_vor | V6_vsatdw |
+        V6_vsatuwuh | V6_vshufeh | V6_vshuffeb | V6_vshuffob | V6_vshufoh | V6_vsubb |
+        V6_vsubbnq | V6_vsubbq | V6_vsubbsat | V6_vsubcarry | V6_vsubcarryo | V6_vsubh |
+        V6_vsubhnq | V6_vsubhq | V6_vsubhsat | V6_vsububsat | V6_vsubububb_sat | V6_vsubuhsat |
+        V6_vsubuwsat | V6_vsubw | V6_vsubwnq | V6_vsubwq | V6_vsubwsat | V6_vxor
+            => (Compute::Any, Port::None),
+        V6_vS32b_ai | V6_vS32b_npred_ai | V6_vS32b_npred_pi | V6_vS32b_npred_ppu |
+        V6_vS32b_nqpred_ai | V6_vS32b_nqpred_pi | V6_vS32b_nqpred_ppu | V6_vS32b_nt_ai |
+        V6_vS32b_nt_npred_ai | V6_vS32b_nt_npred_pi | V6_vS32b_nt_npred_ppu |
+        V6_vS32b_nt_nqpred_ai | V6_vS32b_nt_nqpred_pi | V6_vS32b_nt_nqpred_ppu | V6_vS32b_nt_pi
+        | V6_vS32b_nt_ppu | V6_vS32b_nt_pred_ai | V6_vS32b_nt_pred_pi | V6_vS32b_nt_pred_ppu |
+        V6_vS32b_nt_qpred_ai | V6_vS32b_nt_qpred_pi | V6_vS32b_nt_qpred_ppu | V6_vS32b_pi |
+        V6_vS32b_ppu | V6_vS32b_pred_ai | V6_vS32b_pred_pi | V6_vS32b_pred_ppu |
+        V6_vS32b_qpred_ai | V6_vS32b_qpred_pi | V6_vS32b_qpred_ppu | V6_vscattermh |
+        V6_vscattermh_add | V6_vscattermhq | V6_vscattermw | V6_vscattermw_add | V6_vscattermwq
+            => (Compute::Any, Port::Store),
+        V6_v6mpyhubs10 | V6_v6mpyhubs10_vxx | V6_v6mpyvubs10 | V6_v6mpyvubs10_vxx | V6_vaddhw |
+        V6_vaddhw_acc | V6_vaddubh | V6_vaddubh_acc | V6_vadduhw | V6_vadduhw_acc |
+        V6_vdmpybus_dv | V6_vdmpybus_dv_acc | V6_vdmpyhb_dv | V6_vdmpyhb_dv_acc | V6_vdmpyhisat
+        | V6_vdmpyhisat_acc | V6_vdmpyhsuisat | V6_vdmpyhsuisat_acc | V6_vdmpyhvsat_acc |
+        V6_vdsaduh | V6_vdsaduh_acc | V6_vlut4 | V6_vmpabus | V6_vmpabus_acc | V6_vmpabusv |
+        V6_vmpabuu | V6_vmpabuu_acc | V6_vmpabuuv | V6_vmpahb | V6_vmpahb_acc | V6_vmpahhsat |
+        V6_vmpauhb | V6_vmpauhb_acc | V6_vmpauhuhsat | V6_vmpsuhuhsat | V6_vmpybus |
+        V6_vmpybus_acc | V6_vmpybusv | V6_vmpybusv_acc | V6_vmpybv | V6_vmpybv_acc | V6_vmpyewuh
+        | V6_vmpyewuh_64 | V6_vmpyh | V6_vmpyh_acc | V6_vmpyhsat_acc | V6_vmpyhus |
+        V6_vmpyhus_acc | V6_vmpyhv | V6_vmpyhv_acc | V6_vmpyiewh_acc | V6_vmpyiewuh |
+        V6_vmpyiewuh_acc | V6_vmpyih | V6_vmpyih_acc | V6_vmpyiowh | V6_vmpyiwh | V6_vmpyiwh_acc
+        | V6_vmpyowh | V6_vmpyowh_64_acc | V6_vmpyowh_rnd | V6_vmpyowh_rnd_sacc |
+        V6_vmpyowh_sacc | V6_vmpyub | V6_vmpyub_acc | V6_vmpyubv | V6_vmpyubv_acc | V6_vmpyuh |
+        V6_vmpyuh_acc | V6_vmpyuhv | V6_vmpyuhv_acc | V6_vrmpybusi | V6_vrmpybusi_acc |
+        V6_vrmpyubi | V6_vrmpyubi_acc | V6_vrsadubi | V6_vrsadubi_acc | V6_vsubhw | V6_vsububh |
+        V6_vsubuhw | V6_vtmpyb | V6_vtmpyb_acc | V6_vtmpybus | V6_vtmpybus_acc | V6_vtmpyhb |
+        V6_vtmpyhb_acc
+            => (Compute::BothMultiply, Port::None),
+        V6_vgathermhw | V6_vgathermhwq
+            => (Compute::EitherPair, Port::Load),
+        V6_pred_and | V6_pred_and_n | V6_pred_or | V6_pred_or_n | V6_pred_xor | V6_shuffeqh |
+        V6_shuffeqw | V6_vaddb_dv | V6_vaddbsat_dv | V6_vaddh_dv | V6_vaddhsat_dv |
+        V6_vaddubsat_dv | V6_vadduhsat_dv | V6_vadduwsat_dv | V6_vaddw_dv | V6_vaddwsat_dv |
+        V6_vccombine | V6_vcombine | V6_vnccombine | V6_vsb | V6_vsh | V6_vshufoeb | V6_vshufoeh
+        | V6_vsubb_dv | V6_vsubbsat_dv | V6_vsubh_dv | V6_vsubhsat_dv | V6_vsububsat_dv |
+        V6_vsubuhsat_dv | V6_vsubuwsat_dv | V6_vsubw_dv | V6_vsubwsat_dv | V6_vswap | V6_vzb |
+        V6_vzh
+            => (Compute::EitherPair, Port::None),
+        V6_vscattermhw | V6_vscattermhw_add | V6_vscattermhwq
+            => (Compute::EitherPair, Port::Store),
+        V6_vL32b_nt_tmp_ai | V6_vL32b_nt_tmp_npred_ai | V6_vL32b_nt_tmp_npred_pi |
+        V6_vL32b_nt_tmp_npred_ppu | V6_vL32b_nt_tmp_pi | V6_vL32b_nt_tmp_ppu |
+        V6_vL32b_nt_tmp_pred_ai | V6_vL32b_nt_tmp_pred_pi | V6_vL32b_nt_tmp_pred_ppu |
+        V6_vL32b_tmp_ai | V6_vL32b_tmp_npred_ai | V6_vL32b_tmp_npred_pi | V6_vL32b_tmp_npred_ppu
+        | V6_vL32b_tmp_pi | V6_vL32b_tmp_ppu | V6_vL32b_tmp_pred_ai | V6_vL32b_tmp_pred_pi |
+        V6_vL32b_tmp_pred_ppu
+            => (Compute::Free, Port::Load),
+        V6_vassign_tmp | V6_vcombine_tmp
+            => (Compute::Free, Port::None),
+        V6_vS32b_new_ai | V6_vS32b_new_npred_ai | V6_vS32b_new_npred_pi | V6_vS32b_new_npred_ppu
+        | V6_vS32b_new_pi | V6_vS32b_new_ppu | V6_vS32b_new_pred_ai | V6_vS32b_new_pred_pi |
+        V6_vS32b_new_pred_ppu | V6_vS32b_nt_new_ai | V6_vS32b_nt_new_npred_ai |
+        V6_vS32b_nt_new_npred_pi | V6_vS32b_nt_new_npred_ppu | V6_vS32b_nt_new_pi |
+        V6_vS32b_nt_new_ppu | V6_vS32b_nt_new_pred_ai | V6_vS32b_nt_new_pred_pi |
+        V6_vS32b_nt_new_pred_ppu | V6_vS32b_srls_ai | V6_vS32b_srls_pi | V6_vS32b_srls_ppu
+            => (Compute::Free, Port::Store),
+        V6_lvsplatb | V6_lvsplath | V6_lvsplatw | V6_vabsdiffh | V6_vabsdiffub | V6_vabsdiffuh |
+        V6_vabsdiffw | V6_vandnqrt | V6_vandnqrt_acc | V6_vandqrt | V6_vandqrt_acc | V6_vandvrt
+        | V6_vandvrt_acc | V6_vdmpybus | V6_vdmpybus_acc | V6_vdmpyhb | V6_vdmpyhb_acc |
+        V6_vinsertwr | V6_vmpyieoh | V6_vmpyihb | V6_vmpyihb_acc | V6_vmpyiwb | V6_vmpyiwb_acc |
+        V6_vmpyiwub | V6_vmpyiwub_acc | V6_vmpyuhe | V6_vmpyuhe_acc | V6_vmpyuhvs | V6_vrmpybus
+        | V6_vrmpybus_acc | V6_vrmpybusv | V6_vrmpybv | V6_vrmpyub | V6_vrmpyub_acc |
+        V6_vrmpyubv
+            => (Compute::Multiply, Port::None),
+        V6_pred_scalar2 | V6_pred_scalar2v2 | V6_valignb | V6_valignbi | V6_vdealb | V6_vdealb4w
+        | V6_vdealh | V6_vdelta | V6_vlalignb | V6_vlalignbi | V6_vlutvvb | V6_vlutvvb_nm |
+        V6_vlutvvbi | V6_vpackeb | V6_vpackeh | V6_vpackhb_sat | V6_vpackhub_sat | V6_vpackob |
+        V6_vpackoh | V6_vpackwh_sat | V6_vpackwuh_sat | V6_vrdelta | V6_vror | V6_vshuffb |
+        V6_vshuffh
+            => (Compute::Permute, Port::None),
+        V6_vL32Ub_ai | V6_vL32Ub_pi | V6_vL32Ub_ppu | V6_vS32Ub_ai | V6_vS32Ub_npred_ai |
+        V6_vS32Ub_npred_pi | V6_vS32Ub_npred_ppu | V6_vS32Ub_pi | V6_vS32Ub_ppu |
+        V6_vS32Ub_pred_ai | V6_vS32Ub_pred_pi | V6_vS32Ub_pred_ppu
+            => (Compute::Permute, Port::Unaligned),
+        V6_vaddclbh | V6_vaddclbw | V6_vaslh | V6_vaslh_acc | V6_vaslhv | V6_vaslw |
+        V6_vaslw_acc | V6_vaslwv | V6_vasrh | V6_vasrh_acc | V6_vasrhbrndsat | V6_vasrhbsat |
+        V6_vasrhubrndsat | V6_vasrhubsat | V6_vasrhv | V6_vasruhubrndsat | V6_vasruhubsat |
+        V6_vasruwuhrndsat | V6_vasruwuhsat | V6_vasrvuhubrndsat | V6_vasrvuhubsat |
+        V6_vasrvwuhrndsat | V6_vasrvwuhsat | V6_vasrw | V6_vasrw_acc | V6_vasrwh |
+        V6_vasrwhrndsat | V6_vasrwhsat | V6_vasrwuhrndsat | V6_vasrwuhsat | V6_vasrwv | V6_vcl0h
+        | V6_vcl0w | V6_vlsrb | V6_vlsrh | V6_vlsrhv | V6_vlsrw | V6_vlsrwv | V6_vnormamth |
+        V6_vnormamtw | V6_vpopcounth | V6_vprefixqb | V6_vprefixqh | V6_vprefixqw | V6_vrotr |
+        V6_vroundhb | V6_vroundhub | V6_vrounduhub | V6_vrounduwuh | V6_vroundwh | V6_vroundwuh
+            => (Compute::Shift, Port::None),
+        V6_vasr_into | V6_vdeal | V6_vdealvdd | V6_vlutvvb_oracc | V6_vlutvvb_oracci |
+        V6_vlutvwh | V6_vlutvwh_nm | V6_vlutvwh_oracc | V6_vlutvwh_oracci | V6_vlutvwhi |
+        V6_vshuff | V6_vshuffvdd | V6_vunpackb | V6_vunpackh | V6_vunpackob | V6_vunpackoh |
+        V6_vunpackub | V6_vunpackuh
+            => (Compute::ShiftPermute, Port::None),
+        V6_vsathub | V6_vsatwh
+            => if revision >= 62 { (Compute::Any, Port::None) } else { (Compute::Shift, Port::None) },
+        V6_vdmpyhsat | V6_vdmpyhsat_acc | V6_vdmpyhsusat | V6_vdmpyhsusat_acc | V6_vdmpyhvsat |
+        V6_vmpyhsrs | V6_vmpyhss | V6_vmpyhvsrs | V6_vrmpybusv_acc | V6_vrmpybv_acc |
+        V6_vrmpyubv_acc
+            => if revision >= 69 { (Compute::Multiply, Port::None) } else { (Compute::BothMultiply, Port::None) },
+        _ => return None,
+    })
+}

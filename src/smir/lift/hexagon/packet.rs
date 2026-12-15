@@ -107,12 +107,10 @@ impl HexagonLifter {
                     "Hexagon guest transfer requires exclusive use of slot 3"
                 } else if self.packet_flow.rules.invalid_temporary_group {
                     "multiple HVX temporary destinations"
-                } else if self.packet_flow.rules.invalid_indexed_group {
-                    "invalid HVX scatter/gather packet"
+                } else if let Some(error) = self.packet_flow.rules.issue_error {
+                    error.diagnostic()
                 } else if self.packet_flow.rules.invalid_vector_source {
                     "invalid HVX new-value store source or slot"
-                } else if self.packet_flow.rules.invalid_slots {
-                    "invalid Hexagon packet slot assignment"
                 } else {
                     "multiple Hexagon packet control-flow instructions in illegal order"
                 }

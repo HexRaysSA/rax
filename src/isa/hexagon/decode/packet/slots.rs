@@ -1,5 +1,6 @@
 //! V69 §§3.3.4, 3.3.6 and 10.3. The binary packet is already ordered
 //! by decreasing slot number. Never reshuffle it to make it fit.
+use super::resources::{Compute, Port, Resources, Slot, Violation};
 use super::*;
 
 include!("../../generated/issue.rs");
@@ -18,7 +19,8 @@ pub(super) fn allowed(insn: &DecodedInsn, op: Option<Opcode>, isa: HexagonIsa) -
 pub(super) struct Slots {
     unavailable: u8,
     duplex_remaining: u8,
-    memory_in_one: bool,
+    one: Slot,
+    resources: Resources,
 }
 
 impl Slots {
@@ -44,35 +46,48 @@ impl Slots {
         op: Option<Opcode>,
         isa: HexagonIsa,
         final_word: bool,
-    ) -> bool {
+        gather_source: bool,
+    ) -> Result<(), Violation> {
+        let revision = isa_version(isa);
         let mut mask = allowed(insn, op, isa);
         let duplex = self.duplex_remaining != 0;
         if duplex {
             self.duplex_remaining -= 1;
             mask &= 1 << self.duplex_remaining;
         }
-        // A lone memory instruction must occupy slot 0. A second memory
-        // instruction or a dedicated slot-0 operation can force it into
-        // slot 1 (e.g. the load in a load-compare-jump packet, §8.6).
-        // Duplex halves already have their positions fixed by the format.
-        let memory = matches!(
-            insn,
-            DecodedInsn::VLoad { .. }
-                | DecodedInsn::VStore { .. }
-                | DecodedInsn::VScatter { .. }
-                | DecodedInsn::VGather { .. }
-        ) || crate::isa::hexagon::memory_access::scalar_memory_access(insn).is_some();
-        if final_word && memory && !matches!(insn, DecodedInsn::VGather { .. }) {
+        let issue = op.and_then(|code| vector_issue(code, revision));
+        let current = Slot::classify(insn, issue.map_or(Port::None, |(_, port)| port));
+        // Gather always issues in slot 1. Its per-instruction definition
+        // drops a lone gather, without an implicit memory transaction.
+        if current == Slot::Gather {
+            if self.one != Slot::Empty {
+                return Err(Violation::Indexed);
+            }
+            mask &= 2;
+        } else if current == Slot::Scatter && !final_word {
+            return Err(Violation::Indexed);
+        } else if final_word && current.memory() {
             mask &= 1;
         }
-        if self.memory_in_one && !memory && mask != 1 {
-            return false;
+        // Check the memory pairing before placement to diagnose an
+        // unavailable second VMEM slot even if the core mask also fails.
+        if self.one != Slot::Empty || current == Slot::Unaligned {
+            self.one.check_pair(current, revision, gather_source)?;
         }
-        let Some(slot) = self.assign(mask) else {
-            return false;
-        };
-        self.memory_in_one = !duplex && slot == 2 && memory;
-        true
+        // A single scalar memory access occupies slot 0 unless a dedicated
+        // slot-0 operation follows (e.g. a new-value compare-jump, §8.6).
+        // Duplex halves already have their positions fixed by the format.
+        if !duplex && self.one.memory() && !current.memory() && mask != 1 {
+            return Err(Violation::Slots);
+        }
+        let slot = self.assign(mask).ok_or(Violation::Slots)?;
+        if slot == 2 {
+            self.one = current;
+        }
+        if let Some((compute, _)) = issue {
+            self.resources.claim(compute)?;
+        }
+        Ok(())
     }
 }
 
@@ -127,4 +142,44 @@ mod tests {
         }
         assert_eq!(widened, 81);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn hvx_issue_classes_match_decoded_memory_ports_for_every_revision() {
+    use HexagonIsa::*;
+    let mut total = 0;
+    for encoding in opcode::ENCODINGS_BY_ICLASS
+        .iter()
+        .flat_map(|group| group.iter())
+    {
+        let op = encoding.opcode;
+        let vector = encoding.class == opcode::EncClass::ExtMmvec;
+        assert_eq!(vector_issue(op, 69).is_some(), vector, "{op:?}");
+        if !vector {
+            continue;
+        }
+        total += 1;
+        for isa in [V60, V62, V65, V66, V67, V68, V69] {
+            let revision = isa_version(isa);
+            if revision < opcode::opcode_min_version(op) {
+                continue;
+            }
+            let decoded = decode(encoding.value | 0xc000, None, isa);
+            assert_eq!(decoded.opcode, Some(op), "{isa:?} {op:?}");
+            let port = match decoded.insn {
+                DecodedInsn::VLoad { aligned: false, .. }
+                | DecodedInsn::VStore { aligned: false, .. } => Port::Unaligned,
+                DecodedInsn::VLoad { .. } | DecodedInsn::VGather { .. } => Port::Load,
+                DecodedInsn::VStore { .. } | DecodedInsn::VScatter { .. } => Port::Store,
+                _ => Port::None,
+            };
+            assert_eq!(
+                vector_issue(op, revision).unwrap().1,
+                port,
+                "{isa:?} {op:?}"
+            );
+        }
+    }
+    assert_eq!(total, 530);
 }

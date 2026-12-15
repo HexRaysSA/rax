@@ -17,7 +17,7 @@ use vm_memory::{Bytes, GuestAddress};
 const PROFILES: [HexagonIsa; 10] = [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69];
 const JUMP: [u32; 3] = [0x8c09_4348, 0x8c07_4144, 0x5800_c008];
 
-fn check(isa: HexagonIsa, words: &[u32], legal: bool) {
+pub(super) fn check(isa: HexagonIsa, words: &[u32], legal: bool) {
     for endian in [Endianness::Little, Endianness::Big] {
         let (_, ram, mut before) = machine(words[0], 0xf000_0000, 0x1000, endian);
         for (i, w) in words.iter().enumerate() {
@@ -31,6 +31,9 @@ fn check(isa: HexagonIsa, words: &[u32], legal: bool) {
         let mut cpu = HexagonVcpu::new(0, ram, isa, endian);
         // Any spurious device request or alignment fault would precede
         // the intended diagnostic if admission inspected slots too late.
+        if legal {
+            before.r[1..4].copy_from_slice(&[0x2000, 0x2100, 0x2200]);
+        }
         before.r[4] = 0xf000_0000;
         before.r[5] = 0x2001;
         before.r[9] = 0x8000_0001;
@@ -49,14 +52,16 @@ fn check(isa: HexagonIsa, words: &[u32], legal: bool) {
             }
         } else {
             assert!(
-                step.is_err_and(|e| e.to_string().contains("invalid Hexagon packet")),
-                "{isa:?} {endian:?} {words:08x?}"
+                step.as_ref()
+                    .is_err_and(|e| e.to_string().contains("invalid Hexagon packet")),
+                "{isa:?} {endian:?} {words:08x?} {step:?}"
             );
             assert_eq!(cpu.instruction_count(), 0);
             assert_eq!(after.r, before.r);
             assert_eq!(after.p, before.p);
             assert_eq!(after.c, before.c);
             assert_eq!(after.v, before.v);
+            assert_eq!(after.q, before.q);
         }
     }
     let mut lifter = HexagonLifter::new(isa);

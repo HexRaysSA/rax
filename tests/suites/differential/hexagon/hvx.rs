@@ -9,6 +9,7 @@
 
 mod hvx_pairs;
 mod hvx_predicates;
+mod hvx_resources;
 mod hvx_temporaries;
 mod oracle_wire;
 

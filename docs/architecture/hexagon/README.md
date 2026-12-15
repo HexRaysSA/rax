@@ -349,7 +349,41 @@ retain the individual slot restrictions. RAX applies the
 and rejects that slot 1 return. The LLVM scheduling definition for
 `SL2_return` also specifies slot 0.
 
-To reproduce the core slot table, point the generator at each release's
+### HVX packet resources
+
+After core placement, each vector operation must fit the load, store,
+shift, permute and two multiply units. RAX keeps all feasible combinations
+of occupied compute units. Two flexible ALUs can therefore leave shift
+and permute available for subsequent words. A double ALU can take either
+pair. A histogram needs all four compute units and one temporary input.
+An unaligned load or store uses both memory slots and the permute unit,
+so even a scalar ALU in slot 1 conflicts. A `vextract` must issue alone.
+See [V69 HVX Tables 4-1 and 4-2](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=23).
+
+The [V69 changes](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=12) include additional 16 × 16 multiply
+capacity. The generic halfword multiply row of Table 4-1 still says both
+multiply units. RAX uses LLVM 22.1.8's per-opcode schedules for the
+eleven forms that gain single-unit placement on V69. LLVM accepts two
+`vmpy(...):<<1:sat` instructions in one packet on V69 and rejects the
+same pair on V68. Two pack instructions, `V6_vsathub` and `V6_vsatwh`,
+move from shift-only to any compute unit at V62.
+
+Memory pairings follow [V62 Table 4-3](https://docs.qualcomm.com/doc/80-N2040-37/80-N2040-37_REV_B_Hexagon_V62_HVX_ProgrammerS_Reference_Manual.pdf#page=22),
+[V65 Table 4-5](https://docs.qualcomm.com/doc/80-N2040-41/80-N2040-41_REV_B_Qualcomm_Hexagon_V65_HVX_Programmers_Reference_Manual.pdf#page=26),
+[V66 Table 4-5](https://docs.qualcomm.com/bundle/publicresource/80-N2040-44.pdf#page=28),
+[V68 Table 5-5](https://docs.qualcomm.com/doc/80-N2040-47/80-N2040-47_REV_E_Qualcomm_Hexagon_V68_HVX_ProgrammerS_Reference_Manual.pdf#page=27) and
+[V69 Table 4-5](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=26).
+A scalar load in slot 1 can accompany a vector load in slot 0. The
+opposite order first appears in the V68 table. RAX assumes V67 follows
+V66 for this pairing pending an independent V67 reference. A gather
+paired with a store must supply that store's `.new` value. An unpaired
+gather is dropped as specified in the individual instruction description.
+
+Invalid memory combinations cause an invalid-packet exception. For
+other oversubscribed combinations the manual leaves execution undefined.
+RAX rejects them before any data access. The HVM cause is `0x15`.
+
+To reproduce both issue tables, point the generator at each release's
 `llvm/lib/Target/Hexagon` directory. It verifies the pinned instruction
 and scheduling file digests, including the V4 definitions from LLVM 7.1.0.
 

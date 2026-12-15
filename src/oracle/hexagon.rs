@@ -202,12 +202,10 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         warnings.push("invalid_guest_register_packet");
     } else if transfers.invalid_temporary_group {
         warnings.push("multiple_hvx_temporaries");
-    } else if transfers.invalid_indexed_group {
-        warnings.push("invalid_hvx_indexed_packet");
+    } else if let Some(error) = transfers.issue_error {
+        warnings.push(error.warning());
     } else if transfers.invalid_vector_source {
         warnings.push("unresolved_vector_new_value");
-    } else if transfers.invalid_slots {
-        warnings.push("invalid_hexagon_slot_assignment");
     } else if end_seen && !transfers.valid_histogram() {
         valid_order = false;
         warnings.push("invalid_hvx_histogram_packet");
