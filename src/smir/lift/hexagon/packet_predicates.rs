@@ -95,16 +95,32 @@ impl PacketPredicates {
         if !(0..4).any(|index| reads[index] || writes[index]) {
             return Ok(operations);
         }
-        // A generated ALU assignment carries its Pu read mode. Leave
-        // unclassified, opaque consumers at the exact interpreter frontier.
-        if matches!(insn, DecodedInsn::Unknown(_))
+        // Fallback opcodes may consume P bytes as ordinary data (mux,
+        // predicate logic, scaled FP, etc.). Only admit a dependency the
+        // generated operand description can account for. An ALU guard
+        // already carries its own old/.new selection in scalar_write_predicate.
+        if let DecodedInsn::Unknown(word) = insn
             && scalar_write_predicate(insn).is_none()
-            && (0..4).any(|index| reads[index] && self.new[index].is_some())
+            && (0..4).any(|i| reads[i] && self.new[i].is_some())
         {
-            return Err(LiftError::Unsupported {
-                addr: address,
-                mnemonic: "opaque predicate consumer after a packet producer".into(),
-            });
+            let mut ordinary = [false; 4];
+            if let Some(decoded) = decode_word(*word) {
+                for &field in
+                    crate::isa::hexagon::opcode::scalar_predicate_data_fields(decoded.opcode)
+                {
+                    if let Some(input) = decoded.field(field)
+                        && let Some(slot) = ordinary.get_mut(input.value as usize)
+                    {
+                        *slot = true;
+                    }
+                }
+            }
+            if (0..4).any(|i| reads[i] && self.new[i].is_some() && !ordinary[i]) {
+                return Err(LiftError::Unsupported {
+                    addr: address,
+                    mnemonic: "opaque predicate consumer after a packet producer".into(),
+                });
+            }
         }
         let mut result = Vec::with_capacity(operations.len() + 16);
         let old = *self.old.get_or_insert_with(|| {

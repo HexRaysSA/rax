@@ -215,6 +215,27 @@ def hvx_result_fields(semantics_path: pathlib.Path) -> dict[str, str]:
     return result
 
 
+def scalar_predicate_data_fields(semantics_path: pathlib.Path) -> dict[str, str]:
+    """Ordinary predicate bytes used as data, not as assignment guards.
+
+    V68 §3.3.1. Only classify explicit RHS inputs of unguarded assignments.
+    In particular, do not infer an old read from an unknown .new form.
+    """
+    sources = {}
+    for statement in ast.parse(semantics_path.read_text()).body:
+        call = statement.value
+        if call.func.id != "SEMANTICS":
+            continue
+        tag, syntax = (ast.literal_eval(arg) for arg in call.args[:2])
+        if syntax.startswith("if ") or ".new" in syntax:
+            continue
+        rhs = syntax.partition("=")[2]
+        fields = sorted(set(re.findall(r"\bP([stuv])4\b", rhs)))
+        if fields:
+            sources[tag] = "".join(fields)
+    return sources
+
+
 def scalar_alu_predicates(semantics_path: pathlib.Path) -> dict[str, tuple[bool, bool]]:
     """Extract Pu guards for ALU writes, including pairs and .new consumers.
 
@@ -412,6 +433,7 @@ def write_rust(
     result_fields: dict[str, str],
     pair_fields: dict[str, str],
     alu_predicates: dict[str, tuple[bool, bool]],
+    predicate_data: dict[str, str],
     vector_pairs: dict[str, str],
     vector_results: dict[str, str],
     hvx_versions: dict[str, int],
@@ -549,6 +571,7 @@ def write_rust(
         lines.append("];\n\n")
 
     for name, mapping, doc in [
+        ("scalar_predicate_data_fields", predicate_data, "Ordinary packet-entry predicate operands used as data."),
         ("hvx_pair_fields", vector_pairs, "Raw field letters for all vector-pair operands of an opcode."),
         ("hvx_result_fields", vector_results, "Encoded vector result fields, ordered by new-value store selector."),
     ]:
@@ -700,7 +723,8 @@ def main() -> None:
     write_rust(
         out_path, encs, attrs, scalar_result_fields(semantics_path),
         scalar_result_fields(semantics_path, pair=True),
-        scalar_alu_predicates(semantics_path), hvx_pair_fields(semantics_path),
+        scalar_alu_predicates(semantics_path), scalar_predicate_data_fields(semantics_path),
+        hvx_pair_fields(semantics_path),
         vector_results, hvx_minimum_versions(encs, args.verify_hvx_tablegen, vector_results),
     )
 

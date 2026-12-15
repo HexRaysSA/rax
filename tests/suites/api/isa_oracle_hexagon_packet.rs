@@ -874,3 +874,19 @@ fn predicated_offsets_keep_the_extender_on_the_corresponding_memory_access() {
         assert_eq!(value["smir"]["bytes_consumed"], 12);
     }
 }
+
+#[test]
+fn packet_with_a_predicate_data_read_and_new_store_lifts_in_full() {
+    // Linux v6.12 calculate_node_totalpages. The mux sees old P0. The
+    // store sees R2.new even though the same packet clears P0.
+    let words = [0x6b60_4000, 0x7800_4032, 0x7396_4002, 0xa1a1_d200];
+    for endian in [
+        rax::config::Endianness::Little,
+        rax::config::Endianness::Big,
+    ] {
+        let value = packet_endian(&words, endian);
+        assert_eq!(value["smir"]["bytes_consumed"], 16);
+        assert_eq!(value["decoded_ops"][2]["opcode"], "C2_muxri");
+        assert_eq!(value["decoded_ops"][3]["opcode"], "S2_storerinew_io");
+    }
+}

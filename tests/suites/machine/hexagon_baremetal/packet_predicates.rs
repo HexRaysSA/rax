@@ -346,3 +346,18 @@ fn lifted_compound_jump_condition_uses_the_aggregate_at_every_opt_level() {
         }
     }
 }
+
+#[test]
+fn mux_observes_entry_lsb_while_the_same_packet_clears_the_predicate() {
+    // PRM §3.3.1. P0 = and(P0,!P0) always clears P0. The independent
+    // mux still looks at the old low bit, including non-canonical bytes.
+    for old in [0, 1, 0x7e, 0x81, 0xfe, 0xff] {
+        let mut regs = seed();
+        regs.r[22] = 0x7654_3210;
+        regs.p[0] = old;
+        let expected = if old & 1 == 0 { regs.r[22] } else { 0 };
+        for words in [[0x6b60_4000, 0x7396_c004], [0x7396_4004, 0x6b60_c000]] {
+            compare_all(&words, &regs, 0, expected);
+        }
+    }
+}

@@ -4645,6 +4645,42 @@ pub const SCALAR_PAIR_RESULT_FIELD: [u8; 2178] = [
     0, 0,
 ];
 
+/// Ordinary packet-entry predicate operands used as data.
+pub fn scalar_predicate_data_fields(op: Opcode) -> &'static [u8] {
+    match op {
+        Opcode::C2_all8
+        | Opcode::C2_any8
+        | Opcode::C2_not
+        | Opcode::C2_tfrpr => b"s",
+        Opcode::C2_and
+        | Opcode::C2_andn
+        | Opcode::C2_or
+        | Opcode::C2_orn
+        | Opcode::C2_vitpack
+        | Opcode::C2_xor
+        | Opcode::C4_fastcorner9
+        | Opcode::C4_fastcorner9_not => b"st",
+        Opcode::C4_and_and
+        | Opcode::C4_and_andn
+        | Opcode::C4_and_or
+        | Opcode::C4_and_orn
+        | Opcode::C4_or_and
+        | Opcode::C4_or_andn
+        | Opcode::C4_or_or
+        | Opcode::C4_or_orn => b"stu",
+        Opcode::C2_mask => b"t",
+        Opcode::C2_mux
+        | Opcode::C2_muxii
+        | Opcode::C2_muxir
+        | Opcode::C2_muxri
+        | Opcode::C2_vmux
+        | Opcode::F2_sffma_sc
+        | Opcode::S2_valignrb
+        | Opcode::S2_vsplicerb => b"u",
+        _ => b"",
+    }
+}
+
 /// Raw field letters for all vector-pair operands of an opcode.
 pub fn hvx_pair_fields(op: Opcode) -> &'static [u8] {
     match op {
