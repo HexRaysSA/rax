@@ -231,3 +231,34 @@ fn unpack_load_reports_one_raw_byte_sequence_in_static_analysis() {
         assert_eq!(reads[0]["side_effects"], true);
     }
 }
+
+#[test]
+fn slot_one_store_requires_v65_only_with_a_following_load() {
+    for isa in [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69] {
+        let options = OracleOptions {
+            isa: OracleIsa::Hexagon,
+            pc: 0x1000,
+            hexagon_isa: isa,
+            ..Default::default()
+        };
+        for (first, last, ordered) in [
+            (0xa181_4200u32, 0x9184_c018u32, true),
+            (0x4081_4200, 0x9184_c018, true),
+            (0x9184_4018, 0xa181_c200, false),
+            (0xa181_4200, 0xa164_c300, false),
+            (0x9184_4018, 0x9181_c019, false),
+        ] {
+            let bytes = [first, last].map(u32::to_le_bytes).concat();
+            let value = decode_to_json(&bytes, &options).unwrap();
+            if ordered && matches!(isa, V4 | V5 | V55 | V60 | V62) {
+                assert_rejected(&value, "requires V65");
+                assert_eq!(
+                    value["packet_flags"]["warnings"][0],
+                    "hexagon_store_before_load_requires_v65"
+                );
+            } else {
+                assert_eq!(value["smir"]["bytes_consumed"], 8, "{isa:?} {value}");
+            }
+        }
+    }
+}

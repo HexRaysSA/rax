@@ -168,3 +168,94 @@ fn predicate_logic_can_use_slot_two_after_a_counter_read() {
         }
     }
 }
+
+#[test]
+fn slot_one_store_with_slot_zero_load_requires_v65_before_predication() {
+    // V62 §5.3 only permits a store in slot 1 as part of a dual store.
+    // Even a disabled store cannot make this encoding available earlier.
+    for isa in [V4, V5, V55, V60, V62] {
+        for first in [0xa181_4200, 0x4081_4200] {
+            check(isa, &[first, 0x9184_c018], false);
+        }
+        // SETVEC, offending packet, GETREGS at the exception vector.
+        let (_, ram, mut before) = machine(0x5480_c008, 0x2000, 0x1000, Endianness::Little);
+        before.r[0] = 0x1800;
+        before.r[4] = 0x2000;
+        before.r[24] = 42;
+        for (addr, word) in [
+            (0x1004, 0xa181_4200u32),
+            (0x1008, 0x9184_c018),
+            (0x1808, 0x5480_c218),
+        ] {
+            ram.write_obj(word.to_le(), GuestAddress(addr)).unwrap();
+        }
+        let mut cpu = HexagonVcpu::new_hvm(0, ram.clone(), isa, Endianness::Little);
+        cpu.set_state(&CpuState::hexagon(before)).unwrap();
+        for pc in [0x1004, 0x1808, 0x180c] {
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert_eq!(cpu.current_pc(), pc, "{isa:?}");
+        }
+        let result = regs(&cpu);
+        assert_eq!(&result.r[..2], &[0x1004, 0x15]);
+        assert_eq!(result.r[24], 42);
+        assert_eq!(cpu.instruction_count(), 2);
+        assert_eq!(
+            ram.read_obj::<u32>(GuestAddress(0x2000)).unwrap(),
+            0xa5a5_a5a5
+        );
+    }
+}
+
+#[test]
+fn slot_one_store_forwards_only_overlapping_bytes_from_v65() {
+    use rax::isa::hexagon::HexagonHvm;
+    use rax::smir::ir::memory::SmirMemory;
+    // LLVM 22 for V65, { memh(r1)=r2; r24=memw(r4) }:mem_noshuf
+    let words = [0xa141_4200u32, 0x9184_c018];
+    for isa in [V65, V66, V67, V68, V69] {
+        for (endian, expected, bytes) in [
+            (Endianness::Little, 0x3344_a5a5, [0xa5, 0xa5, 0x44, 0x33]),
+            (Endianness::Big, 0xa5a5_3344, [0xa5, 0xa5, 0x33, 0x44]),
+        ] {
+            let (_, ram, mut before) = machine(words[0], 0x2002, 0x1000, endian);
+            before.r[4] = 0x2000;
+            let last = match endian {
+                Endianness::Little => words[1].to_le_bytes(),
+                Endianness::Big => words[1].to_be_bytes(),
+            };
+            ram.write_slice(&last, GuestAddress(0x1004)).unwrap();
+            let mut cpu = HexagonVcpu::new_hvm(0, ram.clone(), isa, endian);
+            cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert_eq!(regs(&cpu).r[24], expected);
+            let mut actual = [0; 4];
+            ram.read_slice(&mut actual, GuestAddress(0x2000)).unwrap();
+            assert_eq!(actual, bytes);
+            for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                let function = function_at(&words, level, isa, 0x1000);
+                let mut ctx = context(&before);
+                let ArchRegState::Hexagon(h) = &mut ctx.arch_regs else {
+                    unreachable!()
+                };
+                h.hvm = Some(HexagonHvm::new(endian));
+                let mut memory = FlatMemory::new(0x4000);
+                memory.load(0x2000, &[0xa5; 4]);
+                let result = SmirInterpreter::new().execute_block(
+                    &mut ctx,
+                    &mut memory,
+                    function.entry_block().unwrap(),
+                );
+                assert!(
+                    matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                    "{result:?}"
+                );
+                let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
+                    unreachable!()
+                };
+                assert_eq!(h.r[24], expected);
+                memory.read(0x2000, &mut actual).unwrap();
+                assert_eq!(actual, bytes);
+            }
+        }
+    }
+}

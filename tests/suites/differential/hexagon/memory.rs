@@ -1501,3 +1501,4 @@ fn diff_pred_load() {
 
 mod frame_memory;
 mod memory_extended;
+mod memory_pairs;

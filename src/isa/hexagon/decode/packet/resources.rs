@@ -1,10 +1,11 @@
-//! HVX execution resources and memory pairings. Core slots have a fixed
+//! HVX execution resources and scalar/vector memory pairings. Core slots have a fixed
 //! order, but the choice of a compute unit is independent of that order.
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Violation {
     Slots,
+    StoreLoad,
     Compute,
     Memory,
     Extract,
@@ -17,6 +18,7 @@ impl Violation {
     pub(crate) fn warning(self) -> &'static str {
         match self {
             Self::Slots => "invalid_hexagon_slot_assignment",
+            Self::StoreLoad => "hexagon_store_before_load_requires_v65",
             Self::Compute => "invalid_hvx_resources",
             Self::Memory => "invalid_hvx_memory_pair",
             Self::Extract => "invalid_hvx_extract_packet",
@@ -29,6 +31,7 @@ impl Violation {
     pub(crate) fn diagnostic(self) -> &'static str {
         match self {
             Self::Slots => "invalid Hexagon packet slot assignment",
+            Self::StoreLoad => "slot 1 store with slot 0 load requires V65 or newer",
             Self::Compute => "conflicting HVX execution resources",
             Self::Memory => "invalid HVX memory slot pairing",
             Self::Extract => "HVX vextract requires a packet of its own",
@@ -161,6 +164,9 @@ impl Slot {
     ) -> Result<(), Violation> {
         use Slot::*;
         let legal = match (self, zero) {
+            // V62 PRM §5.3 and V65 §5.5. The assembler's :mem_noshuf
+            // leaves this order in the binary. No separate flag is encoded.
+            (ScalarStore, ScalarLoad) if revision < 65 => return Err(Violation::StoreLoad),
             (Gather, VectorStore) => gather_source,
             (Gather, _) | (_, Gather) => false,
             (Empty, Unaligned) => true,

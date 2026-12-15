@@ -399,6 +399,12 @@ See [V69 §§3.3.4–3.3.6](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-5
 RAX rejects impossible placements. The manual leaves behavior on
 illegal scalar groups undefined.
 
+From [V65 onward](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=79),
+a scalar store in slot 1 can forward overlapping bytes to a load in
+slot 0. The assembler preserves this order with `:mem_noshuf`. On earlier
+profiles RAX rejects that pairing before evaluating predicates. A load in
+slot 1 still reads the old bytes before a slot 0 store on all profiles.
+
 The 81 direct jump and compare-jump forms that gain slots 0 and 1
 in V62 retain their older slot 2 or 3 restriction on V4 through V60.
 A scalar counter read uses slot 3 and can coexist with a predicate
