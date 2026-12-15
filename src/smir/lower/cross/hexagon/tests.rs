@@ -104,6 +104,41 @@ fn admission_rejects_bad_boundaries_and_unsupported_registers() {
             width: W32,
         },
         K::Mov {
+            dst: arch(HexagonReg::Usr),
+            src: SrcOperand::Imm(0),
+            width: W32,
+        },
+        K::SatN {
+            dst: r(1),
+            src: SrcOperand::Imm(-1),
+            sat_bits: 0,
+            signed: true,
+            set_ovf: true,
+            width: W64,
+        },
+        K::SatN {
+            dst: r(1),
+            src: SrcOperand::Imm(-1),
+            sat_bits: 64,
+            signed: false,
+            set_ovf: false,
+            width: W64,
+        },
+        K::BidirShift {
+            dst: r(1),
+            src: SrcOperand::Reg(r(2)),
+            amount: SrcOperand::Imm(64),
+            kind: 4,
+            width: W32,
+        },
+        K::SatOrigShl {
+            dst: r(1),
+            src: SrcOperand::Reg(r(2)),
+            amount: SrcOperand::Imm(63),
+            right: false,
+            width: W64,
+        },
+        K::Mov {
             dst: arch(HexagonReg::Pc),
             src: SrcOperand::Imm(0),
             width: W32,
@@ -220,6 +255,56 @@ fn raw_images_must_have_one_unbroken_fallthrough_packet() {
     }
 }
 
+fn lower_leaf(ops: &[SmirOp]) -> NativePacket {
+    let mut code = CodeBuffer::new();
+    #[cfg(target_arch = "x86_64")]
+    let mut emitter = x86_64::Emitter::new(&mut code);
+    #[cfg(target_arch = "aarch64")]
+    let mut emitter = aarch64::Emitter(&mut code);
+    let layout = scalar::lower(&mut emitter, ops, Profile::CycleAndTimer).unwrap();
+    NativePacket {
+        mapping: ExecMem::new(code.as_slice()).unwrap(),
+        layout,
+    }
+}
+
+#[test]
+fn signed_input_clamps_can_suppress_overflow_and_read_the_old_status() {
+    for set_ovf in [false, true] {
+        let ops = packet([
+            K::SatN {
+                dst: r(0),
+                src: SrcOperand::Reg(r(0)),
+                sat_bits: 8,
+                signed: false,
+                set_ovf,
+                width: W32,
+            },
+            K::Mov {
+                dst: r(1),
+                src: SrcOperand::Reg(arch(HexagonReg::Usr)),
+                width: W32,
+            },
+        ]);
+        let leaf = lower_leaf(&ops);
+        let mut frame = vec![u64::MAX; MAX_CELLS];
+        for value in [i32::MIN, -1, 0, 1, 255, 256, i32::MAX] {
+            for old in [0x0040_003eu32, 0x0040_003f] {
+                let mut regs = HexagonRegisters::default();
+                regs.set_usr(old);
+                regs.r[0] = value as u32;
+                assert!(leaf.execute(&mut regs, &mut frame, 0));
+                assert_eq!(regs.r[0], value.clamp(0, 255) as u32);
+                assert_eq!(regs.r[1], old);
+                assert_eq!(
+                    regs.usr(),
+                    old | u32::from(set_ovf && !(0..=255).contains(&value))
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn word_shift_counts_are_six_bits_in_the_native_leaf() {
     let amount = SrcOperand::Reg(r(1));
@@ -246,16 +331,7 @@ fn word_shift_counts_are_six_bits_in_the_native_leaf() {
             flags: FlagUpdate::None,
         },
     ]);
-    let mut code = CodeBuffer::new();
-    #[cfg(target_arch = "x86_64")]
-    let mut emitter = x86_64::Emitter::new(&mut code);
-    #[cfg(target_arch = "aarch64")]
-    let mut emitter = aarch64::Emitter(&mut code);
-    let layout = scalar::lower(&mut emitter, &ops, Profile::CycleAndTimer).unwrap();
-    let leaf = NativePacket {
-        mapping: ExecMem::new(code.as_slice()).unwrap(),
-        layout,
-    };
+    let leaf = lower_leaf(&ops);
     let mut frame = vec![u64::MAX; MAX_CELLS];
     for value in [0, 1, 0x8000_0000, 0x1234_5678, 0xfabc_def0, u32::MAX] {
         for count in [0, 1, 31, 32, 33, 63, 64, 127, u32::MAX] {

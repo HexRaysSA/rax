@@ -758,6 +758,13 @@ private array of 64-bit cells and makes no calls. A conflicting pair of
 enabled writes discards every result and raises exception `0x1d`.
 The vCPU retains packet retirement, guest clocks and debugger exits.
 
+Register shifts sign-extend the low seven bits of the count and reverse
+for negative values, including −64. Scalar and packed integer clamping
+accumulates `USR:OVF` across the packet. A coissued control transfer reads
+the entry USR. Overflow becomes visible only after a successful packet.
+The `native_shifts` differential tests cover all 128 counts and signed
+and unsigned saturation limits.
+
 Branches, loop ends, memory accesses, suspended MMIO, floating point,
 HVX and unrecognized operation shapes continue through direct execution
 at the original packet boundary. The generic SMIR hot-block gate remains

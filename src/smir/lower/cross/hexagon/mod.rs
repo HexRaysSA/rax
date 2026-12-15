@@ -27,7 +27,12 @@ const PRED: usize = 32;
 const OLD_PRED: usize = 36;
 const CLAIMS: usize = 40;
 const CONFLICT: usize = 41;
-const FIRST_TEMP: usize = 42;
+const OLD_USR: usize = 42;
+const OVERFLOW: usize = 43;
+// Scratch slots are private to a single operation. Every read follows
+// a write in that operation, even when reusing the vCPU's frame.
+const SCRATCH: usize = 44;
+const FIRST_TEMP: usize = SCRATCH + 4;
 // A64 unsigned scaled offsets have 12 bits. Both emitters use the same
 // bound even for a sparse virtual register numbering after optimization.
 const MAX_CELLS: usize = 4096;
@@ -175,12 +180,19 @@ impl NativePacket {
         }
         frame[CLAIMS] = 0;
         frame[CONFLICT] = 0;
+        frame[OLD_USR] = u64::from(registers.usr());
+        frame[OVERFLOW] = 0;
         // SAFETY: only compile constructs the pair. Every address is an
         // aligned, checked cell index below layout.cells. The immutable
         // executable mapping is live and frame is exclusively borrowed.
         unsafe { self.mapping.run_hexagon(frame) };
         if frame[CONFLICT] != 0 {
             return false;
+        }
+        // All overflow results are sticky. Neither a canceled packet
+        // nor an ordinary USR read in this packet sees this update.
+        if frame[OVERFLOW] != 0 {
+            registers.set_usr(registers.usr() | 1);
         }
         for (slot, value) in registers.r.iter_mut().zip(&frame[..PRED]) {
             *slot = *value as u32;

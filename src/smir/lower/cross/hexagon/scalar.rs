@@ -5,6 +5,8 @@ use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::types::{ArchReg, HexagonReg, SrcOperand, VReg};
 use OpWidth::{W8, W16, W32, W64};
 
+mod saturation;
+
 pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> Option<Layout> {
     let [first, body @ .., last] = ops else {
         return None;
@@ -89,6 +91,7 @@ impl<H: Host> Compiler<'_, H> {
     fn read(&mut self, reg: Reg, src: VReg) -> Option<()> {
         match src {
             VReg::Imm(value) => self.host.immediate(reg, value as u64),
+            VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr)) => self.host.load(reg, OLD_USR),
             VReg::Arch(arch) => self.host.load(reg, arch_cell(arch)?),
             VReg::Virtual(id) => {
                 let index = id.0 as usize;
@@ -244,6 +247,42 @@ impl<H: Host> Compiler<'_, H> {
         use OpKind as K;
         match *op {
             K::HexagonCheckGprWrites { mask, cond, sense } => self.claim(mask, cond, sense),
+            K::BidirShift {
+                dst,
+                ref src,
+                ref amount,
+                kind,
+                width,
+            } => {
+                self.bidirectional(src, amount, kind, width, false)?;
+                self.write(dst, width)
+            }
+            K::SatOrigShl {
+                dst,
+                ref src,
+                ref amount,
+                right,
+                width: W32,
+            } => {
+                self.bidirectional(src, amount, u8::from(right), W32, true)?;
+                self.clamp(32, true, true)?;
+                self.write(dst, W32)
+            }
+            K::SatN {
+                dst,
+                ref src,
+                sat_bits,
+                signed,
+                set_ovf,
+                width,
+            } if matches!(width, W32 | W64) => {
+                self.operand(A, src)?;
+                if width == W32 {
+                    self.extract(0, 32, true)?;
+                }
+                self.clamp(sat_bits, signed, set_ovf)?;
+                self.write(dst, width)
+            }
             K::Mov {
                 dst,
                 ref src,

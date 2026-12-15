@@ -8,6 +8,8 @@ use rax::smir::{BlockResult, ExitReason, FlatMemory, SmirInterpreter};
 mod extenders;
 #[path = "../../../support/hexagon_memory.rs"]
 mod fixture;
+#[path = "native_shifts.rs"]
+mod native_shifts;
 #[path = "packed_rounding.rs"]
 mod packed_rounding;
 

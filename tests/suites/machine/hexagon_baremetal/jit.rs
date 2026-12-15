@@ -214,7 +214,7 @@ fn run_promotes_hot_register_packets_and_retires_each_packet_once() {
 
 #[test]
 fn unsupported_computation_and_control_return_to_the_same_frontier() {
-    for words in [&[0xeb05_c604][..], &[0xf645_c604], &[0x59ff_fffe]] {
+    for words in [&[0xeb05_c604][..], &[0x59ff_fffe]] {
         for level in [O0, O1, O2] {
             parity(words, level, false);
         }
@@ -291,5 +291,79 @@ fn hvm_native_retirement_and_save_restore_include_guest_time_once() {
         assert_eq!(&after.r[..2], &[6, 0]);
         assert_eq!(after.c[14], 12);
         native(&fresh, 0);
+    }
+}
+
+#[test]
+fn sticky_overflow_publishes_only_on_success_and_uses_packet_old_inputs() {
+    for level in [O0, O1, O2] {
+        // The coissued USR read occupies slot 3. Only the next packet
+        // observes the new bit.
+        {
+            let words = [0x6a08_4007, 0xf645_c604u32];
+            let (mut cpu, ram, mut initial) = machine(words[0], 0, 0x1000, Endianness::Little);
+            ram.write_obj(words[1].to_le(), GuestAddress(0x1004))
+                .unwrap();
+            for (i, (a, b, old, out, new)) in [
+                (0x7fff_ffff, 1, 0, 0x7fff_ffff, 1),
+                (4, 3, 0, 7, 0),
+                (4, 3, 1, 7, 1),
+                (0x8000_0000, u32::MAX, 0, 0x8000_0000, 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                initial.r[5] = a;
+                initial.r[6] = b;
+                initial.c[8] = 0x0040_0002 | old;
+                cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+                assert!(cpu.step_jit(level).unwrap().is_none());
+                let after = regs(&cpu);
+                assert_eq!(after.r[4], out);
+                assert_eq!(after.r[7], initial.c[8]);
+                assert_eq!(after.c[8], 0x0040_0002 | new);
+                native(&cpu, (i + 1) as u64);
+            }
+        }
+
+        // Reversing the words would displace the slot-3 control transfer.
+        let (mut invalid, ram, initial) = machine(0xf645_4604, 1, 0x1000, Endianness::Little);
+        ram.write_obj(0x6a08_c007u32.to_le(), GuestAddress(0x1004))
+            .unwrap();
+        assert!(invalid.step_jit(level).is_err());
+        same(&initial, &regs(&invalid));
+        native(&invalid, 0);
+
+        // Raw encoding: competing conditional write to R4. Only the
+        // comparison result P0.new determines whether it is active.
+        let (mut cpu, ram, mut initial) = machine(0xf645_4604, 1, 0x1000, Endianness::Little);
+        ram.write_obj(0xf201_4200u32.to_le(), GuestAddress(0x1004))
+            .unwrap();
+        ram.write_obj(0x7e00_e0a4u32.to_le(), GuestAddress(0x1008))
+            .unwrap();
+        initial.r[5] = 0x7fff_ffff;
+        initial.r[6] = 1;
+        initial.r[2] = 1;
+        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+        assert!(matches!(
+            cpu.step_jit(level).unwrap(),
+            Some(VcpuExit::Exception(0x1d))
+        ));
+        same(&initial, &regs(&cpu));
+        native(&cpu, 1);
+        initial.r[2] = 0;
+        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+        assert!(cpu.step_jit(level).unwrap().is_none());
+        assert_eq!(regs(&cpu).c[8], 1);
+        native(&cpu, 2);
+
+        // A later misaligned load leaves no partial arithmetic effects.
+        ram.write_obj(0x9183_c007u32.to_le(), GuestAddress(0x1004))
+            .unwrap();
+        initial.r[3] = 0x2001;
+        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+        assert!(cpu.step_jit(level).is_err());
+        same(&initial, &regs(&cpu));
+        native(&cpu, 2);
     }
 }
