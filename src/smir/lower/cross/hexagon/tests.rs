@@ -773,3 +773,70 @@ fn vector_predicate_lowering_checks_banks_operations_and_carry_forms() {
         assert!(!admit(carry(v(3))));
     }
 }
+
+#[test]
+fn indexed_vector_reads_mask_before_adding_the_last_valid_span_base() {
+    // LLVM 22.1.8: andl $15,%eax / movq 32640(%rdi,%rax,8),%rax
+    let mut x = CodeBuffer::new();
+    x86_64::Emitter::new(&mut x).indexed_chunk(MAX_CELLS - 16);
+    assert_eq!(
+        x.as_slice(),
+        &[0x83, 0xe0, 0x0f, 0x48, 0x8b, 0x84, 0xc7, 0x80, 0x7f, 0, 0],
+    );
+    // ubfx x1,x1,#0,#4 / add x1,x1,#4080 / ldr x1,[x0,x1,lsl #3]
+    let mut a = CodeBuffer::new();
+    aarch64::Emitter(&mut a).indexed_chunk(MAX_CELLS - 16);
+    let words = [0xd340_0c21u32, 0x913f_c021, 0xf861_7801];
+    assert_eq!(a.as_slice(), words.map(u32::to_le_bytes).concat());
+}
+
+#[test]
+fn widening_rejects_bad_banks_unsupported_widths_and_inexact_saturation() {
+    use crate::smir::ir::types::VecElementType::*;
+    let v = |i| arch(HexagonReg::V(i));
+    let q = arch(HexagonReg::Q(0));
+    let admit = |op| lower_both(&packet([op]), Profile::CycleAndTimer).is_some();
+    let extend = |dst_hi, src, src_elem| K::VWidenExt {
+        dst_lo: v(31),
+        dst_hi,
+        src,
+        src_elem,
+        signed: true,
+        interleave: false,
+    };
+    assert!(admit(extend(v(30), v(31), I16)));
+    assert!(!admit(extend(v(31), v(30), I8)));
+    assert!(!admit(extend(q, v(30), I8)));
+    assert!(!admit(extend(v(30), q, I8)));
+    assert!(!admit(extend(v(30), v(31), I32)));
+    assert!(!admit(extend(v(30), v(31), F32)));
+    let product = |lanes, signed2, shift_left, sat_bits, out_shift| K::VMulShiftSat {
+        dst: v(31),
+        src1: v(31),
+        src2: v(30),
+        src_elem: I16,
+        lanes,
+        signed1: true,
+        signed2,
+        shift_left,
+        round: true,
+        sat_bits,
+        out_shift,
+    };
+    assert!(admit(product(64, true, 1, 32, 16)));
+    for op in [
+        product(65, true, 1, 32, 16),
+        product(64, false, 1, 32, 16),
+        product(64, true, 2, 32, 16),
+        product(64, true, 1, 16, 16),
+        product(64, true, 1, 32, 0),
+        K::VMpyHsatAcc {
+            dst_lo: v(1),
+            dst_hi: v(0),
+            src: v(31),
+            scalar: v(1),
+        },
+    ] {
+        assert!(!admit(op));
+    }
+}

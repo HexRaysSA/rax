@@ -26,6 +26,10 @@ fn required(group: &str, label: &str) -> bool {
             | "hvx_predop"
             | "hvx_carry"
             | "hvx_mask_lengths"
+            | "hvx_perm_widen"
+            | "hvx_mpyv"
+            | "hvx_addsub_dv"
+            | "hvx_v69"
     ) || matches!(
         label,
         "vmpyih"
@@ -47,7 +51,7 @@ fn required(group: &str, label: &str) -> bool {
             | "shuffeqw"
             | "pred_scalar2"
             | "vmux"
-    ) || (group == "hvx_addsub_dv" && label.ends_with("_dv"))
+    )
 }
 
 impl Coverage {

@@ -823,6 +823,14 @@ count across eight-byte chunks. The HVX differential suite checks mask
 lengths across the 128-byte boundary and counts a native fragment only
 when every packet in it ran natively.
 
+Widening arithmetic places even and odd elements in separate results.
+Unpack fills the first vector of a pair in order before filling the
+second. Its indexed reads mask the cell number to four bits within the
+16-cell source. Accumulators read both original halves, including
+reversed and overlapping pairs. A doubled signed halfword product
+uses 64-bit arithmetic through rounding and saturation, so the product
+of two minimum values saturates correctly before high-half extraction.
+
 Memory accesses, suspended MMIO, traps and unrecognized operation
 shapes continue through direct execution
 at the original packet boundary. The generic SMIR hot-block gate remains

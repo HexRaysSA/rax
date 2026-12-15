@@ -223,11 +223,10 @@ fn run_promotes_hot_register_packets_and_retires_each_packet_once() {
 }
 
 #[test]
-fn unsupported_vector_and_trap_return_to_the_same_frontier() {
-    for words in [&[0x1c02_c186][..], &[0x5400_c000]] {
-        for level in [O0, O1, O2] {
-            parity(words, level, false);
-        }
+fn widening_product_runs_natively_and_trap_keeps_the_same_frontier() {
+    for level in [O0, O1, O2] {
+        parity(&[0x1c02_c186], level, true);
+        parity(&[0x5400_c000], level, false);
     }
 }
 

@@ -88,6 +88,8 @@ trait Host {
     }
     /// Replace A by the packed row at FIRST_TEMP + (A & 63).
     fn cabac_row(&mut self);
+    /// Read cell A & 15 of an allocated 16-cell input span into A.
+    fn indexed_chunk(&mut self, base: usize);
     /// The chunk index is a private host counter. No guest operation can
     /// read or overwrite it. Each indexed access uses base + index.
     fn begin_chunks(&mut self) -> usize;
@@ -232,8 +234,9 @@ impl NativePacket {
         // aligned, checked cell index below layout.cells. DECbin masks
         // its index to six bits and has 64 reserved cells. Vector loops
         // traverse a checked span using a private counter from zero to
-        // the span length exclusive. The immutable
-        // executable mapping is live and frame is exclusively borrowed.
+        // the span length exclusive. Indexed vector reads mask the
+        // offset to four bits before adding a checked 16-cell base.
+        // The executable mapping is live and frame exclusively borrowed.
         unsafe { self.mapping.run_hexagon(frame) };
         if frame[CONFLICT] != 0 {
             return false;

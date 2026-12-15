@@ -31,6 +31,7 @@ enum Operation {
     Compare(Condition),
     Select(Value),
     LeadingZeros,
+    Indexed(vectors::Span),
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +64,11 @@ impl Expr {
 
     pub(super) fn select(&self, cond: Value, yes: impl Into<Value>, no: impl Into<Value>) -> Value {
         self.push(Operation::Select(cond), yes.into(), no.into())
+    }
+
+    /// Each indexed read stays within the immutable 16-cell input.
+    pub(super) fn indexed(&self, span: vectors::Span, index: Value) -> Value {
+        self.push(Operation::Indexed(span), index, 0.into())
     }
 
     pub(super) fn clz(&self, value: Value) -> Value {
@@ -191,11 +197,12 @@ impl Expr {
                 return None;
             }
             c.expression_input(A, node.left, &cells, count)?;
-            if !matches!(node.op, Operation::LeadingZeros) {
+            if !matches!(node.op, Operation::LeadingZeros | Operation::Indexed(_)) {
                 c.expression_input(B, node.right, &cells, count)?;
             }
             match node.op {
                 Operation::LeadingZeros => c.host.count_zeros(true, W64),
+                Operation::Indexed(span) => c.host.indexed_chunk(span.base(16)?),
                 Operation::Binary(op) => c.host.binary(op, W64),
                 Operation::Compare(cond) => c.host.compare(cond, W64)?,
                 Operation::Select(test) => {

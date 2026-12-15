@@ -109,6 +109,12 @@ impl Host for Emitter<'_> {
         self.0.emit_u32(0xf861_7801); // LDR X1,[X0,X1,LSL #3]
     }
 
+    fn indexed_chunk(&mut self, base: usize) {
+        self.0.emit_u32(0xd340_0c21); // UBFX X1,X1,#0,#4
+        self.0.emit_u32(0x9100_0021 | ((base as u32) << 10)); // ADD X1,X1,#base
+        self.0.emit_u32(0xf861_7801); // LDR X1,[X0,X1,LSL #3]
+    }
+
     fn begin_chunks(&mut self) -> usize {
         self.0.emit_u32(0xd280_0004); // MOV X4,#0
         let start = self.0.position();

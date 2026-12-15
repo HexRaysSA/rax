@@ -10,6 +10,7 @@ use Value::Chunk;
 mod carry;
 mod lanes;
 mod predicates;
+mod widen;
 
 fn lane_bits(elem: VecElementType, lanes: u8) -> Option<u32> {
     let bits = match elem {
@@ -68,6 +69,17 @@ impl<H: Host> Compiler<'_, H> {
         let result = self.vectors.allocate(shape)?;
         e.emit_chunks(self, &[(result, value)])?;
         self.bind_vector(dst, result)
+    }
+
+    fn result_pair(&mut self, dst: [VReg; 2], e: Expr, values: [Value; 2]) -> Option<()> {
+        if dst[0] == dst[1] {
+            return None;
+        }
+        let lo = self.vectors.allocate(Vector)?;
+        let hi = self.vectors.allocate(Vector)?;
+        e.emit_chunks(self, &[(lo, values[0]), (hi, values[1])])?;
+        self.bind_vector(dst[0], lo)?;
+        self.bind_vector(dst[1], hi)
     }
 
     pub(super) fn vector_operation(&mut self, op: &OpKind) -> Option<()> {
@@ -214,6 +226,14 @@ impl<H: Host> Compiler<'_, H> {
                 op,
                 signed,
             } => self.vector_unary(dst, src, lane_bits(elem, lanes)?, op, signed),
+            K::VWidenAddSub { .. }
+            | K::VWidenMul { .. }
+            | K::VWidenExt { .. }
+            | K::VUnpackOAcc { .. }
+            | K::VMulEvenWiden { .. }
+            | K::VMpyHsatAcc { .. }
+            | K::VMulShiftSat { .. }
+            | K::VAddSubMixedSat { .. } => self.widen_operation(op),
             _ => self.predicate_operation(op),
         }
     }

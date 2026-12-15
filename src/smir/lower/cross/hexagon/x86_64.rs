@@ -82,6 +82,11 @@ impl Host for Emitter<'_> {
         self.emit_mov_rm_sib(Rax, Some(Rdi), Rax, 8, (FIRST_TEMP * 8) as i32, W64);
     }
 
+    fn indexed_chunk(&mut self, base: usize) {
+        self.emit_and_ri(Rax, 15, W32);
+        self.emit_mov_rm_sib(Rax, Some(Rdi), Rax, 8, (base * 8) as i32, W64);
+    }
+
     fn begin_chunks(&mut self) -> usize {
         self.emit_xor_rr(R8, R8, W32);
         self.position()

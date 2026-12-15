@@ -3,6 +3,8 @@ use super::*;
 
 #[path = "jit_masks.rs"]
 mod masks;
+#[path = "jit_widen.rs"]
+mod widen;
 
 fn state(mut regs: HexagonRegisters, seed: u32) -> HexagonRegisters {
     for (i, dst) in regs.v.iter_mut().flatten().enumerate() {
