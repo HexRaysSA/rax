@@ -286,6 +286,28 @@ The scalar implementation spans ordinary integer arithmetic, logic, compare/pred
 
 Specialized operations documented by the former README include CABAC bin decode and reciprocal/square-root seed behavior. Such operations require table and corner-case validation; a mnemonic being decoded is not enough.
 
+### Constant extenders
+
+The generated operand table identifies 419 ordinary and two duplex
+operands that can use an extender. Of these, 96 absolute addressing
+forms require one, even when a predicate cancels the instruction. The
+14 GP-relative forms use an absolute address when extended. The extender
+must immediately precede the consumer in the same packet. In a duplex
+it can reach only the high subinstruction, `SA1_addi` or `SA1_seti`.
+A second immediate in the same instruction retains its own width.
+
+[V69 §10.9](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=148)
+assigns bits 31:6 to the prefix and bits 5:0 to the operand. Assemblers
+should clear any overlapping upper bits in the base word. Linked code
+can retain them, as in the Linux 6.12 packet `0x0c004083 0x3c5de0ec`.
+RAX uses the upper bits from the prefix and reports
+`overlapping_constant_extender_bits` in static analysis. Both this packet
+and the canonical `0x0c004083 0x3c5dc0ac` store `0xc00020ec` at `r29 + 4`.
+
+The scalar differential tests compare all 48 extended arithmetic forms
+handled through opcode dispatch. For `add(pc, ##imm)`, RAX and QEMU run
+the packet at the same linked address, including the prefix.
+
 ### Memory arithmetic and bit operations
 
 For the 24 byte, halfword and word MEMOP forms, the base register and

@@ -262,8 +262,8 @@ impl HexagonLifter {
         u64::from(packet_pc.wrapping_add(offset as u32) & !0x3)
     }
 
-    /// Probe one full-width word per imported scalar opcode at the default
-    /// revision. The returned failures include later-revision encodings and
+    /// Probe each imported scalar opcode with its required prefix or
+    /// consumer. The returned failures include later-revision encodings and
     /// .new consumers without producers. This checks recognition and lifting.
     pub fn audit_unlifted_scalar() -> Vec<(&'static str, String)> {
         use crate::isa::hexagon::opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, opcode_name};
@@ -286,8 +286,22 @@ impl HexagonLifter {
             // Zero parse bits describe a duplex container, not the ordinary
             // scalar opcode whose operand coverage is being probed here.
             let word = (enc.value & !0xc000) | 0xc000;
-            match lifter.lift_insn(0x1000, &word.to_le_bytes(), &mut ctx) {
-                Ok(_) => {}
+            let prefix_required = crate::isa::hexagon::opcode::extension_field(enc.opcode)
+                .is_some_and(|(_, required)| required);
+            let packet: &[u32] = if prefix_required {
+                &[0x0000_4000, word]
+            } else if enc.opcode == Opcode::A4_ext {
+                &[0x0000_4000, 0x7800_c000] // R0=##0
+            } else {
+                &[word]
+            };
+            let result = packet.iter().enumerate().try_for_each(|(index, part)| {
+                lifter
+                    .lift_insn(0x1000 + 4 * index as u64, &part.to_le_bytes(), &mut ctx)
+                    .map(|_| ())
+            });
+            match result {
+                Ok(()) => {}
                 Err(LiftError::Unsupported { mnemonic, .. }) => {
                     out.push((name, mnemonic));
                 }

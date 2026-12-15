@@ -20,9 +20,9 @@ fn decode_subinsn(
 ) -> Option<DecodedSub> {
     let decoded = opcode::decode_sub(sub, class)?;
     let opcode = decoded.opcode;
-    // V68 §10.3 permits a single extender for the add-immediate and
-    // set-immediate subinstructions, exclusively in Slot 1.
-    if immext.is_some() && !matches!(opcode, Opcode::SA1_addi | Opcode::SA1_seti) {
+    // Only the high subinstruction receives a prefix. The generated
+    // inventory permits SA1_addi and SA1_seti (V69 §10.3).
+    if immext.is_some() && !decoded.extension_operand(immext).ok()? {
         return None;
     }
     let insn = match opcode {

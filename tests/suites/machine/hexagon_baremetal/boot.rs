@@ -82,6 +82,8 @@ mod packet_addresses;
 #[path = "../../../support/hexagon_memory.rs"]
 mod packet_memory;
 
+#[path = "extenders.rs"]
+mod extenders;
 #[path = "packet_extended.rs"]
 mod packet_extended;
 

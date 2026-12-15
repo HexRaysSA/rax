@@ -48,12 +48,9 @@ fn test_lift_context_hexagon() {
     assert_eq!(not_extended, 0x30);
 }
 
-// Regression for issue #106: S2_mask's width (#u5) and offset (#U5) are
-// UNEXTENDED fields. A guest A4_ext before S2_mask leaves a pending extender;
-// the lift must ignore it for these fields (matching the interpreter, which
-// reads them without immext) rather than folding it in via fimm_u — which would
-// drive the shift amount well past 63 and panic the host on `1u64 << width` in
-// overflow-checked builds.
+// Regression for issue #106. S2_mask's width and offset are unextended.
+// Stale caller context must never make the shift exceed 63. A real A4_ext
+// before S2_mask is an invalid packet, covered by the bare-metal tests.
 #[test]
 fn issue_106_s2_mask_ignores_immext_and_does_not_panic() {
     fn mask_imm(ops: &[SmirOp]) -> Option<i64> {
@@ -81,10 +78,7 @@ fn issue_106_s2_mask_ignores_immext_and_does_not_panic() {
         "baseline S2_mask mask value"
     );
 
-    // With a pending maximum-width extender: the result must be
-    // UNCHANGED and, critically, the lift must not panic on an
-    // out-of-range shift (the pre-fix `fimm_u` made width ~
-    // 0x3ff_ffff << 6, panicking `1u64 << width` in checked builds).
+    // A previous packet left the maximum extender value in the caller's context.
     let mut lifter = HexagonLifter::default_isa();
     let mut ctx = LiftContext::new(SourceArch::Hexagon);
     ctx.set_extended_imm(0x03ff_ffff);

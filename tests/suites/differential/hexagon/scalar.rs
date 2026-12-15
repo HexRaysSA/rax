@@ -170,11 +170,15 @@ fn rax_pred_byte(regs: &HexagonRegisters) -> u32 {
 /// Returns `Some(out_state)` if rax executed the packet, `None` if it rejected
 /// the encoding or errored.
 fn run_rax(words: &[u32], st: &HexState) -> Option<HexState> {
-    let regions = vec![(GuestAddress(0), 0x10000usize)];
+    run_rax_at(words, st, CODE_ADDR)
+}
+
+fn run_rax_at(words: &[u32], st: &HexState, pc: u32) -> Option<HexState> {
+    let regions = vec![(GuestAddress(u64::from(pc & !0xfff)), 0x2000usize)];
     let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&regions).ok()?);
 
     // [test packet words][trap0]
-    let mut off = CODE_ADDR;
+    let mut off = pc;
     for &w in words {
         mem.write_slice(&w.to_le_bytes(), GuestAddress(off as u64))
             .ok()?;
@@ -184,8 +188,9 @@ fn run_rax(words: &[u32], st: &HexState) -> Option<HexState> {
         .ok()?;
 
     let mut vcpu = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
-    vcpu.set_state(&CpuState::hexagon(rax_regs_from_state(st)))
-        .ok()?;
+    let mut initial = rax_regs_from_state(st);
+    initial.set_pc(pc);
+    vcpu.set_state(&CpuState::hexagon(initial)).ok()?;
 
     let mut iters = 0;
     loop {
@@ -718,9 +723,8 @@ fn diff_shift_reg() {
 
 /// Scalar register-arithmetic forms with the audio extension: M7 complex multiplies, A7
 /// clip/vclip/cround (64-bit convergent round), and the C2 conditional `.new`
-/// combine. (C4_addipc is excluded: its result is `PC + #u` and the oracle's
-/// link address differs from the harness's fixed CODE_ADDR, so absolute results
-/// can never match — it is implemented but cannot be diff-verified here.)
+/// combine. The C4_addipc tests place each packet at the linked oracle's
+/// testslot address in both engines, including sums that wrap modulo 2^32.
 fn scalar_alu_ext_cases() -> Vec<(String, String)> {
     let mut v = Vec::new();
     for (name, asm) in [

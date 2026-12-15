@@ -1223,14 +1223,14 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
             //   jumprz   -> if (Rs != 0)   jumprnz  -> if (Rs == 0)
             //   jumprgtez-> if (Rs >= 0)   jumprltez-> if (Rs <= 0)
             let src = req!(field_u8(decoded, b's'));
-            let (offset, used) = req!(decode_field_scaled_simm(decoded, b'i', immext, 2));
+            let (offset, _) = req!(decode_field_scaled_simm(decoded, b'i', None, 2));
             let kind = match decoded.opcode {
                 Opcode::J2_jumprz | Opcode::J2_jumprzpt => CmpKind::Ne,
                 Opcode::J2_jumprnz | Opcode::J2_jumprnzpt => CmpKind::Eq,
                 Opcode::J2_jumprgtez | Opcode::J2_jumprgtezpt => CmpKind::Gte,
                 _ => CmpKind::Lte,
             };
-            (DecodedInsn::JumpRegZero { src, kind, offset }, used)
+            (DecodedInsn::JumpRegZero { src, kind, offset }, false)
         }
         Opcode::J4_jumpseti | Opcode::J4_jumpsetr => req!(compound::transfer(decoded, immext)),
         Opcode::A2_nop | Opcode::J2_pause => {

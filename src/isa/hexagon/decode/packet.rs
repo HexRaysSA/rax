@@ -3,6 +3,7 @@
 use super::*;
 
 mod control;
+mod extenders;
 pub(crate) mod frames;
 mod resources;
 mod slots;
@@ -92,6 +93,7 @@ pub(crate) fn predicate_producer(insn: &DecodedInsn) -> Option<usize> {
 /// to execute a known but unavailable opcode.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum OpcodeRestriction {
+    Extension(extenders::Violation),
     Revision { opcode: Opcode, minimum: u16 },
     PairOrder,
     RegisterTrap,
@@ -116,6 +118,7 @@ impl OpcodeRestriction {
             | Self::PacketCounter
             | Self::CycleCounter
             | Self::Qtimer => "unsupported_hexagon_revision",
+            Self::Extension(why) => why.warning(),
             Self::PairOrder => "unsupported_hvx_pair_order",
             Self::ReservedTrap => "reserved_trap_encoding",
             Self::ReservedGuest => "reserved_guest_register_encoding",
@@ -133,6 +136,7 @@ impl std::fmt::Display for OpcodeRestriction {
             Self::Revision { opcode, minimum } => {
                 write!(f, "{} requires V{minimum}", opcode::opcode_name(*opcode))
             }
+            Self::Extension(why) => f.write_str(why.diagnostic()),
             Self::ReservedTrap => f.write_str("reserved bits in trap0"),
             Self::ReservedGuest => f.write_str("reserved G4 fields or odd register pair"),
             Self::ReservedControl { index, read } => {
@@ -187,7 +191,10 @@ impl DecodedWord {
 /// Preserve the public single-word decoder's unknown result for unavailable
 /// opcodes. Packet execution and analysis also need the rejection reason.
 pub fn decode(word: u32, immext: Option<u32>, isa: HexagonIsa) -> DecodedWord {
-    packet_word(word, immext, isa).map_or_else(|_| DecodedWord::unknown(word), |result| result.0)
+    match packet_word(word, immext, isa) {
+        Ok((decoded, _)) if immext.is_none() || decoded.used_ext => decoded,
+        _ => DecodedWord::unknown(word),
+    }
 }
 
 pub(crate) fn packet_word(
@@ -213,10 +220,11 @@ pub(crate) fn packet_word(
     };
     op.opcode = branches::for_revision(op.opcode, isa);
     check_opcode(&op, isa)?;
-    let (insn, used_ext) = if op.opcode == Opcode::J2_trap0 {
-        (system::trap0(word, &op)?, false)
+    let used_ext = op.extension_operand(immext)?;
+    let insn = if op.opcode == Opcode::J2_trap0 {
+        system::trap0(word, &op)?
     } else {
-        decode_main(&op, word, immext)
+        decode_main(&op, word, immext.filter(|_| used_ext)).0
     };
     let dst = match insn {
         DecodedInsn::JumpSet { dst, .. } => Some(dst),
@@ -228,6 +236,8 @@ pub(crate) fn packet_word(
     Ok((
         DecodedWord {
             insn,
+            // Fallback opcodes consume the field in their semantic
+            // handlers. Their public decode still records the prefix.
             used_ext,
             opcode: Some(op.opcode),
         },
@@ -301,7 +311,8 @@ pub(crate) struct PacketRules {
     flow: Option<FlowWord>,
     final_word: bool,
     iclass: u8,
-    extended: bool,
+    extended: Option<u32>,
+    pub(crate) extension_error: Option<extenders::Violation>,
     system: system::Grouping,
     pub(crate) system_error: Option<system::Violation>,
     pub(crate) guest: Option<GuestTransfer>,
@@ -359,8 +370,8 @@ impl PacketRules {
         op: Option<Opcode>,
         isa: HexagonIsa,
     ) -> bool {
-        if matches!(insn, DecodedInsn::ImmExt { .. }) {
-            self.extended = true;
+        if let DecodedInsn::ImmExt { value } = insn {
+            self.extended = Some(*value);
             return true;
         }
         if !self.accept_group(insn, op, isa) {
@@ -385,7 +396,7 @@ impl PacketRules {
     }
 
     fn accept_group(&mut self, insn: &DecodedInsn, op: Option<Opcode>, isa: HexagonIsa) -> bool {
-        let extended = std::mem::take(&mut self.extended);
+        let extended = self.extended.take().is_some();
         if let Err(error) = self.check_system(insn, op, isa, extended) {
             self.system_error.get_or_insert(error);
             return false;
@@ -410,6 +421,10 @@ impl PacketRules {
             )
         {
             self.invalid_guest_group = true;
+            return false;
+        }
+        if extended && op.and_then(opcode::extension_field).is_none() {
+            self.extension_error = Some(extenders::Violation::Unexpected);
             return false;
         }
         if self.slots >= 4 {
@@ -559,10 +574,17 @@ mod tests {
                 continue;
             }
             words += 1;
-            let word = enc.value | 0xc000;
+            let parse = if enc.opcode == Opcode::A4_ext {
+                0x4000
+            } else {
+                0xc000
+            };
+            let word = enc.value | parse;
+            let prefix = opcode::extension_field(enc.opcode)
+                .and_then(|(_, mandatory)| mandatory.then_some(0));
             let mut recognized = false;
             for (index, isa) in profiles.into_iter().enumerate() {
-                match packet_word(word, None, isa) {
+                match packet_word(word, prefix, isa) {
                     Ok((decoded, _)) => {
                         let expected = match (isa, enc.opcode) {
                             (V4 | V5 | V55, Opcode::J2_jumptpt) => Opcode::J2_jumpt,
@@ -662,7 +684,9 @@ mod tests {
             (0xa1a2_d200, None),    // memw(R2)=R4.new
         ] {
             assert_eq!(
-                packet_word(word, None, HexagonIsa::V68).unwrap().1,
+                packet_word(word, (word == 0x9b81_5404).then_some(0), HexagonIsa::V68)
+                    .unwrap()
+                    .1,
                 dst,
                 "{word:08x}"
             );

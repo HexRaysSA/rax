@@ -52,6 +52,14 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             has_duplex = true;
             match hex_decode::decode_duplex_extended(word, opts.hexagon_isa, immext) {
                 Some((slot1, slot0)) => {
+                    // SA1_addi is the only extendable subinstruction
+                    // wider than six bits. Its i[6] is word bit 26.
+                    if immext.is_some()
+                        && slot1.opcode == Some(hex_opcode::Opcode::SA1_addi)
+                        && word & (1 << 26) != 0
+                    {
+                        warnings.push("overlapping_constant_extender_bits");
+                    }
                     for (slot, sub) in [(1u8, slot1), (0u8, slot0)] {
                         valid_order &= transfers.accept(&sub.insn, sub.opcode, opts.hexagon_isa);
                         let cf = hex_control_flow(&sub.insn, opts.pc, end_pc);
@@ -93,6 +101,11 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 warnings.push(why.warning());
                 (hex_decode::DecodedWord::unknown(word), None)
             });
+        if decoded.used_ext
+            && hex_opcode::decode_word(word).is_some_and(|op| op.extension_overlap())
+        {
+            warnings.push("overlapping_constant_extender_bits");
+        }
         let source = hex_decode::scalar_new_field(&decoded.insn).map(|field| {
             let register = hex_decode::scalar_new_source(&scalar_history, field);
             if register.is_none() {
@@ -200,6 +213,8 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         warnings.push(error.warning());
     } else if transfers.invalid_guest_group {
         warnings.push("invalid_guest_register_packet");
+    } else if let Some(error) = transfers.extension_error {
+        warnings.push(error.warning());
     } else if transfers.invalid_temporary_group {
         warnings.push("multiple_hvx_temporaries");
     } else if let Some(error) = transfers.issue_error {

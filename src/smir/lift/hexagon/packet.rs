@@ -105,6 +105,8 @@ impl HexagonLifter {
                     error.diagnostic()
                 } else if self.packet_flow.rules.invalid_guest_group {
                     "Hexagon guest transfer requires exclusive use of slot 3"
+                } else if let Some(error) = self.packet_flow.rules.extension_error {
+                    error.diagnostic()
                 } else if self.packet_flow.rules.invalid_temporary_group {
                     "multiple HVX temporary destinations"
                 } else if let Some(error) = self.packet_flow.rules.issue_error {

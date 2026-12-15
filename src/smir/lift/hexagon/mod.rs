@@ -86,12 +86,8 @@ pub struct HexagonLifter {
     packet_vectors: packet_vectors::PacketVectors,
 }
 
-impl SmirLifter for HexagonLifter {
-    fn source_arch(&self) -> SourceArch {
-        SourceArch::Hexagon
-    }
-
-    fn lift_insn(
+impl HexagonLifter {
+    fn lift_word(
         &mut self,
         addr: GuestAddr,
         bytes: &[u8],
@@ -127,6 +123,16 @@ impl SmirLifter for HexagonLifter {
             self.packet_start_pc = addr;
             self.packet_flow = Default::default();
         }
+        // A prefix belongs to the decoded packet, even when the caller
+        // changes or reuses its LiftContext between words.
+        ctx.extended_imm = self
+            .packet_flow
+            .rules
+            .prefix_at(self.packet_start_pc as u32, addr as u32)
+            .map_err(|why| LiftError::Unsupported {
+                addr,
+                mnemonic: why.to_string(),
+            })?;
         let parse = (word >> 14) & 0x3;
         if !self.packet_flow.rules.word(word) {
             return Err(LiftError::Unsupported {
@@ -225,6 +231,26 @@ impl SmirLifter for HexagonLifter {
             branch_targets,
         })
     }
+}
+
+impl SmirLifter for HexagonLifter {
+    fn source_arch(&self) -> SourceArch {
+        SourceArch::Hexagon
+    }
+
+    fn lift_insn(
+        &mut self,
+        addr: GuestAddr,
+        bytes: &[u8],
+        ctx: &mut LiftContext,
+    ) -> Result<LiftResult, LiftError> {
+        let result = self.lift_word(addr, bytes, ctx);
+        if matches!(&result, Err(error) if !matches!(error,LiftError::Incomplete{..})) {
+            self.prev_word_ended_packet = true;
+            ctx.extended_imm = None;
+        }
+        result
+    }
 
     fn lift_block(
         &mut self,
@@ -232,6 +258,9 @@ impl SmirLifter for HexagonLifter {
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
     ) -> Result<SmirBlock, LiftError> {
+        // Block entry is always a packet boundary, including a retry
+        // after a failed instruction fetch in the preceding block.
+        self.prev_word_ended_packet = true;
         let block_id = ctx.get_or_create_block(addr);
         let mut all_ops = Vec::new();
         let mut current_addr = addr;

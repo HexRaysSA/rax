@@ -1,4 +1,6 @@
 use rax::oracle::{OracleIsa, OracleOptions, decode_to_json};
+#[path = "isa_oracle_hexagon_extenders.rs"]
+mod extenders;
 #[path = "isa_oracle_hexagon_slots.rs"]
 mod slots;
 

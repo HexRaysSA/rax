@@ -449,8 +449,51 @@ def scalar_fp_operation(tag: str) -> bool:
     }
 
 
+def extension_fields(
+    semantics_path: pathlib.Path, encs: list[EncodingDef],
+) -> dict[str, tuple[str, bool]]:
+    """Identify the one extendable operand, even for two-immediate forms."""
+    encodings = {enc.tag: enc for enc in encs}
+    result = {}
+    for statement in ast.parse(semantics_path.read_text()).body:
+        call = statement.value
+        if call.func.id != "SEMANTICS":
+            continue
+        tag, _, semantics = (ast.literal_eval(arg) for arg in call.args)
+        if tag not in encodings or "IMMEXT(" not in semantics:
+            continue
+        targets = re.findall(r"f(MUST_)?IMMEXT\(([rsuRSU])iV\)", semantics)
+        if len(targets) != 1:
+            raise SystemExit(f"{tag}: ambiguous extension target {targets}")
+        required, target = targets[0]
+        field = "i" if target.islower() else "I"
+        if len(encodings[tag].fields.get(field, [])) < 6:
+            raise SystemExit(f"{tag}: missing low six bits of {field}")
+        result[tag] = (field, bool(required))
+    return result
+
+
+def llvm_extension_target(tag: str, definition: str) -> tuple[str, bool] | None:
+    # V69 §10.9. LLVM uses a separate absolute spelling for the same
+    # GP-relative bits. Its GP definition names the operand but leaves
+    # isExtendable clear so a prefix cannot silently discard GP in source.
+    gp = tag.endswith("gp") and "(gp+#$Ii)" in definition
+    if "let isExtendable = 1;" not in definition and not gp:
+        return None
+    operands = re.search(r"\(outs(.*?)\),\s*\(ins(.*?)\)", definition, re.S)
+    index = re.search(r"let opExtendable = (\d+);", definition)
+    if not operands or not index:
+        raise SystemExit(f"{tag}: missing LLVM extension operand")
+    names = re.findall(r"\$(\w+)", ",".join(operands.groups()))
+    name = names[int(index[1])]
+    if name not in ("Ii", "II"):
+        raise SystemExit(f"{tag}: unexpected LLVM extension field {name}")
+    return name[1], "let isExtended = 1;" in definition
+
+
 def scalar_minimum_versions(
     encs: list[EncodingDef], tables: list[pathlib.Path] | None, overflow: set[str],
+    extensions: dict[str, tuple[str, bool]],
 ) -> dict[str, int]:
     """The oldest retained LLVM predicates and the current ones are complementary."""
     expected = {enc.tag for enc in encs if enc.enc_class != "EXT_mmvec"}
@@ -475,6 +518,8 @@ def scalar_minimum_versions(
             raise SystemExit(f"{tag}: floating-point classification differs from LLVM")
         minimum = 4
         for definitions in sources:
+            if tag in definitions and llvm_extension_target(tag, definitions[tag]) != extensions.get(tag):
+                raise SystemExit(f"{tag}: extension field or requirement differs from LLVM")
             for predicates in re.findall(r"Requires<\[(.*?)\]>", definitions.get(tag, "")):
                 for predicate in predicates.split(","):
                     predicate = predicate.strip()
@@ -537,6 +582,7 @@ def write_rust(
     vector_results: dict[str, str],
     minimum_versions: dict[str, int],
     overflow: set[str],
+    extensions: dict[str, tuple[str, bool]],
 ) -> None:
     # Build opcode list
     tags = sorted({enc.tag for enc in encs})
@@ -685,6 +731,15 @@ def write_rust(
                 arms = "\n        | ".join(f"Opcode::{case}" for case in cases)
                 lines.append(f'        {arms} => b"{fields}",\n')
         lines.append('        _ => b"",\n    }\n}\n\n')
+
+    lines.append("/// (operand field, mandatory) for full-width and duplex constant extenders.\n")
+    lines.append("pub(crate) fn extension_field(op: Opcode) -> Option<(u8, bool)> {\n")
+    lines.append("    match op {\n")
+    for field, required in sorted(set(extensions.values())):
+        cases = [variant_map[tag] for tag in tags if extensions.get(tag) == (field, required)]
+        arms = "\n        | ".join(f"Opcode::{case}" for case in cases)
+        lines.append(f"        {arms} => Some((b'{field}', {str(required).lower()})),\n")
+    lines.append("        _ => None,\n    }\n}\n\n")
 
     lines.append("/// May set USR.OVF, even if the operation does not spell :sat.\n")
     lines.append("pub(crate) fn writes_overflow(op: Opcode) -> bool {\n")
@@ -840,14 +895,15 @@ def main() -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     vector_results = hvx_result_fields(semantics_path)
     overflow = scalar_overflow_writers(semantics_path, encs)
-    versions = scalar_minimum_versions(encs, args.verify_scalar_tablegen, overflow)
+    extensions = extension_fields(semantics_path, encs)
+    versions = scalar_minimum_versions(encs, args.verify_scalar_tablegen, overflow, extensions)
     versions.update(hvx_minimum_versions(encs, args.verify_hvx_tablegen, vector_results))
     write_rust(
         out_path, encs, attrs, scalar_result_fields(semantics_path),
         scalar_result_fields(semantics_path, pair=True),
         scalar_alu_predicates(semantics_path), scalar_predicate_data_fields(semantics_path),
         scalar_predicate_producers(semantics_path), hvx_pair_fields(semantics_path),
-        vector_results, versions, overflow,
+        vector_results, versions, overflow, extensions,
     )
 
 

@@ -1111,20 +1111,9 @@ impl HexagonVcpu {
 
             match decoded.insn {
                 DecodedInsn::ImmExt { value } => {
+                    // Admission guarantees a following consumer.
                     immext = Some(value);
                     pc = pc.wrapping_add(4);
-                    if parse == 0x3 {
-                        self.finish_packet(
-                            pc,
-                            packet_pc,
-                            new_r,
-                            new_p,
-                            branch,
-                            first_parse,
-                            second_parse,
-                        );
-                        return Ok(None);
-                    }
                     continue;
                 }
                 insn => {

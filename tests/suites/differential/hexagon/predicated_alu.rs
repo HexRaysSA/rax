@@ -4,6 +4,8 @@ use rax::smir::ir::context::ArchRegState;
 use rax::smir::optimize::OptLevel;
 use rax::smir::{BlockResult, ExitReason, FlatMemory, SmirInterpreter};
 
+#[path = "extenders.rs"]
+mod extenders;
 #[path = "../../../support/hexagon_memory.rs"]
 mod fixture;
 
@@ -72,15 +74,30 @@ fn check_packets(
     cases: &[(Vec<u32>, HexState)],
     inputs: usize,
 ) {
+    let reference = run_oracle(oracle, cases);
+    check_results(packets, words, cases, inputs, &reference, CODE_ADDR);
+}
+
+fn check_results(
+    packets: &[String],
+    words: &[Vec<u32>],
+    cases: &[(Vec<u32>, HexState)],
+    inputs: usize,
+    reference: &[HexState],
+    pc: u32,
+) {
     assert_eq!(packets.len(), words.len());
     assert_eq!(cases.len(), words.len() * inputs);
-    let reference = run_oracle(oracle, cases);
     assert_eq!(cases.len(), reference.len());
     let mut memory = FlatMemory::new(0x100);
     let mut interpreter = SmirInterpreter::new();
     for (i, encoding) in words.iter().enumerate() {
-        let functions = [OptLevel::O0, OptLevel::O1, OptLevel::O2]
-            .map(|level| (level, fixture::function(encoding, level)));
+        let functions = [OptLevel::O0, OptLevel::O1, OptLevel::O2].map(|level| {
+            (
+                level,
+                fixture::function_at(encoding, level, HexagonIsa::V68, u64::from(pc)),
+            )
+        });
         for index in inputs * i..inputs * (i + 1) {
             let state = &cases[index].1;
             let expected = &reference[index].w;
@@ -92,11 +109,13 @@ fn check_packets(
                     state.w[I_PRED]
                 )
             };
-            let cpu =
-                run_rax(encoding, state).unwrap_or_else(|| panic!("CPU rejected {}", detail()));
+            let cpu = run_rax_at(encoding, state, pc)
+                .unwrap_or_else(|| panic!("CPU rejected {}", detail()));
             assert_eq!(cpu.w[..=I_USR], expected[..=I_USR], "CPU {}", detail());
             for (level, function) in &functions {
-                let mut ctx = fixture::context(&rax_regs_from_state(state));
+                let mut initial = rax_regs_from_state(state);
+                initial.set_pc(pc);
+                let mut ctx = fixture::context(&initial);
                 let exit = interpreter.execute_block(
                     &mut ctx,
                     &mut memory,
