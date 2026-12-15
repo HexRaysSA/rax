@@ -1,0 +1,295 @@
+//! Execute the emitted host code through actual packet admission and retirement.
+use super::packet_memory::{machine, regs};
+use rax::config::{
+    Endianness,
+    HexagonIsa::{self, *},
+};
+use rax::isa::hexagon::HexagonVcpu;
+use rax::smir::optimize::OptLevel::{self, *};
+use rax::vm::vcpu::{CpuState, HexagonRegisters, VCpu, VcpuExit};
+use vm_memory::{Bytes, GuestAddress};
+
+fn native(cpu: &HexagonVcpu, expected: u64) {
+    let count = if std::env::var_os("RAX_NO_JIT").is_some() {
+        0
+    } else {
+        expected
+    };
+    assert_eq!(
+        cpu.jit_stats().native_packets,
+        count,
+        "{:?}",
+        cpu.jit_stats()
+    );
+}
+
+fn same(a: &HexagonRegisters, b: &HexagonRegisters) {
+    assert_eq!(a.r, b.r);
+    assert_eq!(a.p, b.p);
+    assert_eq!(a.c, b.c);
+    assert_eq!(a.v, b.v);
+    assert_eq!(a.q, b.q);
+}
+
+#[test]
+fn arithmetic_runs_natively_on_each_profile_and_single_step_stays_direct() {
+    for isa in [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            for level in [O0, O1, O2] {
+                let (_, ram, initial) = machine(0xf301_c200, 0xffff_ffff, 0x1000, endian);
+                let mut cpu = HexagonVcpu::new(0, ram, isa, endian);
+                cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+                assert!(cpu.step_insn().unwrap().is_none());
+                let direct = regs(&cpu);
+                assert_eq!(direct.r[0], 0x1122_3343);
+                native(&cpu, 0);
+                cpu.set_state(&CpuState::hexagon(initial)).unwrap();
+                assert!(cpu.step_jit(level).unwrap().is_none());
+                same(&direct, &regs(&cpu));
+                native(&cpu, 1);
+            }
+        }
+    }
+}
+
+fn parity(words: &[u32], level: OptLevel, expect_native: bool) {
+    let (mut reference, ram, mut initial) = machine(words[0], 0, 0x1000, Endianness::Little);
+    for (i, word) in words.iter().enumerate() {
+        ram.write_obj(word.to_le(), GuestAddress(0x1000 + 4 * i as u64))
+            .unwrap();
+    }
+    let mut cpu = HexagonVcpu::new(0, ram, V68, Endianness::Little);
+    for seed in 0..16u32 {
+        for (index, r) in initial.r.iter_mut().enumerate() {
+            *r = (seed + index as u32)
+                .wrapping_mul(0x9e37_79b9)
+                .rotate_right(seed);
+        }
+        if seed & 1 != 0 {
+            initial.r[2] = initial.r[1];
+        }
+        if seed & 2 != 0 {
+            initial.r[3] = initial.r[1];
+        }
+        initial.p = 0xfdfe_0100u32.rotate_left(seed).to_le_bytes();
+        initial.c[8] = 0x0080_0403;
+        initial.c[18] = u32::MAX;
+        initial.v[7].fill(0xff00_0123);
+        initial.q[1].fill(0x8034_bcd1);
+        let state = CpuState::hexagon(initial.clone());
+        reference.set_state(&state).unwrap();
+        cpu.set_state(&state).unwrap();
+        let direct = reference.step_insn().unwrap();
+        let result = cpu.step_jit(level).unwrap();
+        assert_eq!(
+            format!("{result:?}"),
+            format!("{direct:?}"),
+            "{words:08x?} {level:?}"
+        );
+        if expect_native && std::env::var_os("RAX_NO_JIT").is_none() {
+            assert_eq!(
+                cpu.jit_stats().native_packets,
+                u64::from(seed) + 1,
+                "{words:08x?} {level:?} {:?}",
+                cpu.jit_stats()
+            );
+        }
+        same(&regs(&reference), &regs(&cpu));
+        assert_eq!(reference.instruction_count(), cpu.instruction_count());
+    }
+    native(&cpu, if expect_native { 16 } else { 0 });
+    if expect_native && std::env::var_os("RAX_NO_JIT").is_none() {
+        let s = cpu.jit_stats();
+        assert_eq!((s.compilations, s.cache_hits, s.fallbacks), (1, 15, 0));
+    }
+}
+
+#[test]
+fn full_packets_preserve_old_and_forwarded_results_and_wrapping_pairs() {
+    // LLVM 22.1.8 V68. Include a reversed compare order and a duplex.
+    for words in [
+        &[0xb001_40a1, 0xf323_4108, 0xf201_4200, 0xfb05_e30a][..],
+        &[0xfb05_630a, 0xf201_c200],
+        &[0xf201_4200, 0x3a44_3a55],
+        &[0x8c09_4348, 0x8c07_4144, 0x2845_2856],
+        &[0x0123_5159, 0x7800_c708],
+        &[0x0fff_7fbf, 0x6a49_dc00],
+        &[0xd306_c8e4],                                        // pair add
+        &[0xe508_c904],                                        // signed multiply into a pair
+        &[0xf508_c904],                                        // combine
+        &[0x8006_e004],                                        // pair arithmetic shift by 32
+        &[0xf407_c804],                                        // predicate mux
+        &[0x8dc5_cb24],                                        // signed extract
+        &[0x8f07_cca4],                                        // insert
+        &[0x8124_d5a2],                                        // unsigned pair extract
+        &[0xed02_c304],                                        // low multiply
+        &[0x7e00_40c4, 0x7e80_c0e4],                           // same GPR, complementary guards
+        &[0xf201_4200, 0xf201_4301, 0x7e00_60a4, 0x7e20_e0c4], // dynamic collision
+    ] {
+        for level in [O0, O1, O2] {
+            parity(words, level, true);
+        }
+    }
+}
+
+#[test]
+fn no_native_prefix_before_a_data_fault_or_suspended_input() {
+    // Duplex { r3=add(r0,#1); r4=memw(r5) }.
+    for level in [O0, O1, O2] {
+        let (mut cpu, _, mut initial) = machine(0x5103_0054, 0, 0x1000, Endianness::Little);
+        initial.r[5] = 0x2001;
+        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+        let before = regs(&cpu);
+        assert!(cpu.step_jit(level).is_err());
+        same(&before, &regs(&cpu));
+        assert_eq!(cpu.instruction_count(), 0);
+
+        initial.r[5] = 0xf000_0000;
+        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                cpu.step_jit(level).unwrap(),
+                Some(VcpuExit::MmioRead { size: 4, .. })
+            ));
+            assert_eq!(regs(&cpu).r[3], initial.r[3]);
+            assert_eq!(cpu.instruction_count(), 0);
+        }
+        cpu.complete_io_in(&0x1234_5678u32.to_le_bytes());
+        assert!(cpu.step_jit(level).unwrap().is_none());
+        let after = regs(&cpu);
+        assert_eq!(
+            (after.r[3], after.r[4], cpu.instruction_count()),
+            (1, 0x1234_5678, 1)
+        );
+        native(&cpu, 0);
+        if std::env::var_os("RAX_NO_JIT").is_none() {
+            assert_eq!(cpu.jit_stats().fallbacks, 2);
+        }
+    }
+}
+
+#[test]
+fn patched_second_word_and_level_change_replace_cached_code() {
+    let (mut cpu, ram, initial) = machine(0x7800_4220, 0, 0x1000, Endianness::Little);
+    let mut visits = 0;
+    for (level, word, value) in [
+        (O0, 0x7800_dfe1u32, 255),
+        (O0, 0x7800_dfc1, 254),
+        (O2, 0x7800_dfc1, 254),
+    ] {
+        ram.write_obj(word.to_le(), GuestAddress(0x1004)).unwrap();
+        for _ in 0..2 {
+            cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+            assert!(cpu.step_jit(level).unwrap().is_none());
+            assert_eq!(&regs(&cpu).r[..2], &[17, value]);
+            visits += 1;
+            native(&cpu, visits);
+        }
+    }
+    if std::env::var_os("RAX_NO_JIT").is_none() {
+        let s = cpu.jit_stats();
+        assert_eq!((s.compilations, s.replacements, s.cache_hits), (3, 2, 3));
+    }
+    cpu.clear_jit_cache();
+    cpu.set_state(&CpuState::hexagon(initial)).unwrap();
+    assert!(cpu.step_jit(O2).unwrap().is_none());
+    native(&cpu, 7);
+    if std::env::var_os("RAX_NO_JIT").is_none() {
+        assert_eq!(cpu.jit_stats().compilations, 4);
+    }
+}
+
+#[test]
+fn run_promotes_hot_register_packets_and_retires_each_packet_once() {
+    let (mut cpu, ram, _) = machine(0xb000_c020, 0, 0x1000, Endianness::Little); // R0+=1
+    ram.write_obj(0x1070_eefeu32.to_le(), GuestAddress(0x1004))
+        .unwrap(); // while R0!=14
+    ram.write_obj(0x5400_c000u32.to_le(), GuestAddress(0x1008))
+        .unwrap();
+    assert!(matches!(cpu.run().unwrap(), VcpuExit::Shutdown));
+    assert_eq!(regs(&cpu).r[0], 14);
+    assert_eq!(cpu.instruction_count(), 29);
+    native(&cpu, 7); // iterations 8 through 14
+}
+
+#[test]
+fn unsupported_computation_and_control_return_to_the_same_frontier() {
+    for words in [&[0xeb05_c604][..], &[0xf645_c604], &[0x59ff_fffe]] {
+        for level in [O0, O1, O2] {
+            parity(words, level, false);
+        }
+    }
+}
+
+#[test]
+fn duplex_finishes_across_the_end_of_the_guest_address_space() {
+    // The full compare precedes a duplex, and the fallthrough is 0x4.
+    use std::sync::Arc;
+    use vm_memory::GuestMemoryMmap;
+    for level in [O0, O1, O2] {
+        let ram = Arc::new(
+            GuestMemoryMmap::from_ranges(&[
+                (GuestAddress(0), 0x1000),
+                (GuestAddress(0xffff_f000), 0x1000),
+            ])
+            .unwrap(),
+        );
+        ram.write_obj(0xf201_4200u32.to_le(), GuestAddress(0xffff_fffc))
+            .unwrap();
+        ram.write_obj(0x3a44_3a55u32.to_le(), GuestAddress(0))
+            .unwrap();
+        let mut initial = HexagonRegisters::default();
+        initial.set_pc(0xffff_fffc);
+        let mut cpu = HexagonVcpu::new(0, ram.clone(), V68, Endianness::Little);
+        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+        assert!(cpu.step_jit(level).unwrap().is_none());
+        assert_eq!(regs(&cpu).pc(), 4);
+        assert_eq!(regs(&cpu).p[0], 0xff);
+        native(&cpu, 1);
+        // Keep the first word and remove the final fetch mapping. No
+        // new result may be visible on a fault during packet admission.
+        let unmapped =
+            Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0xffff_f000), 0x1000)]).unwrap());
+        unmapped
+            .write_obj(0xf201_4200u32.to_le(), GuestAddress(0xffff_fffc))
+            .unwrap();
+        let mut cpu = HexagonVcpu::new(0, unmapped, V68, Endianness::Little);
+        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+        assert!(cpu.step_jit(level).is_err());
+        same(&initial, &regs(&cpu));
+        native(&cpu, 0);
+    }
+}
+
+#[test]
+fn hvm_native_retirement_and_save_restore_include_guest_time_once() {
+    use rax::vm::snapshot::EmulatorState;
+    for level in [O0, O1, O2] {
+        let (_, ram, mut initial) = machine(0xf301_c200, 17, 0x1000, Endianness::Little);
+        ram.write_obj(0x5480_c118u32.to_le(), GuestAddress(0x1004))
+            .unwrap(); // vmgettime
+        initial.c[8] = 1 << 11; // PCGME
+        let make = || HexagonVcpu::new_hvm(0, ram.clone(), V68, Endianness::Little);
+        let mut cpu = make();
+        cpu.set_state(&CpuState::hexagon(initial)).unwrap();
+        assert!(cpu.step_jit(level).unwrap().is_none());
+        native(&cpu, 1);
+        let state = cpu.get_state().unwrap();
+        let before = regs(&cpu);
+        assert_eq!(
+            (before.r[0], before.c[14], before.c[18]),
+            (0x1122_3355, 6, 1)
+        );
+        let saved = cpu.capture_backend_context().unwrap().unwrap();
+        let mut fresh = make();
+        fresh
+            .restore_checkpoint_context(&state, &EmulatorState::default(), Some(&saved))
+            .unwrap();
+        native(&fresh, 0);
+        assert!(fresh.step_jit(level).unwrap().is_none());
+        let after = regs(&fresh);
+        assert_eq!(&after.r[..2], &[6, 0]);
+        assert_eq!(after.c[14], 12);
+        native(&fresh, 0);
+    }
+}

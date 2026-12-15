@@ -120,6 +120,12 @@ impl Dependencies {
 }
 
 impl PacketRules {
+    /// Actual packet results, excluding temporary old/new views created
+    /// by the lifter for ordinary predicate reads.
+    pub(crate) fn predicate_writes(&self) -> u8 {
+        self.predicates.writes
+    }
+
     pub(crate) fn predicate_error(&self) -> Option<Violation> {
         let p = &self.predicates;
         if p.repeated & p.exclusive != 0 {

@@ -22,8 +22,9 @@ impl OpKind {
         }
     }
 
-    /// These effects require the Hexagon packet interpreter. Standalone
-    /// execution must reject them before any architectural side effect.
+    /// These effects require a complete Hexagon packet transaction. The
+    /// generic block JIT and standalone interpreter reject them. The
+    /// Hexagon vCPU can lower a validated packet as a single native leaf.
     pub(crate) fn requires_hexagon_packet(&self) -> bool {
         matches!(
             self,

@@ -9,6 +9,12 @@ mod trace;
 mod hvx_resources;
 #[path = "issue_slots.rs"]
 mod issue_slots;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "jit.rs"]
+mod jit;
 #[path = "packet_jumps.rs"]
 mod packet_jumps;
 #[path = "predicate_groups.rs"]

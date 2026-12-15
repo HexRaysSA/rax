@@ -18,7 +18,7 @@ impl HexagonVcpu {
 
     /// Executes (or resumes) one packet, counting it once it commits. A packet
     /// suspended at an MMIO exit commits when it is resumed and completes.
-    fn step_counted(&mut self) -> Result<Option<VcpuExit>> {
+    pub(super) fn step_counted(&mut self) -> Result<Option<VcpuExit>> {
         #[cfg(feature = "debug")]
         if self.effects.initial.is_none() && self.debugger.breakpoints.contains(&self.regs.pc()) {
             return Ok(Some(VcpuExit::GdbBreakpoint {
@@ -192,7 +192,17 @@ impl VCpu for HexagonVcpu {
             return Ok(VcpuExit::Hlt);
         }
         for _ in 0..RUN_BATCH_PACKETS {
-            if let Some(exit) = self.step_counted()? {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let step = self.step_hot();
+            #[cfg(not(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )))]
+            let step = self.step_counted();
+            if let Some(exit) = step? {
                 return Ok(exit);
             }
         }

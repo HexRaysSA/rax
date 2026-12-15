@@ -5,6 +5,16 @@ mod destinations;
 mod events;
 mod execute;
 mod indexed;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod jit;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use jit::HexagonJitStats;
 mod mapping;
 mod predicates;
 mod transaction;
@@ -224,6 +234,11 @@ pub struct HexagonVcpu {
     pending_packet: Option<PacketState>,
     effects: transaction::PacketEffects,
     debugger: debugger::DebugState,
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    jit: jit::Cache,
     /// Effective USR[29:25] while a control write awaits isync.
     fp_trap_enables: Option<u8>,
     user_packet_count_access: Option<bool>,
@@ -278,6 +293,11 @@ impl HexagonVcpu {
             pending_packet: None,
             effects: Default::default(),
             debugger: Default::default(),
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            jit: Default::default(),
             fp_trap_enables: None,
             user_packet_count_access: None,
             clocks: Default::default(),
@@ -814,6 +834,7 @@ impl HexagonVcpu {
                     forwarded.observe(&low.insn, None);
                     claims.record(self, &high.insn);
                     claims.record(self, &low.insn);
+                    scan_pc = scan_pc.wrapping_add(4);
                     break;
                 }
                 let prefix = extension.take();
@@ -868,7 +889,7 @@ impl HexagonVcpu {
                     _ => {}
                 }
                 scan_pc = scan_pc.wrapping_add(4);
-                if pb == 0b11 || pb == 0b00 {
+                if pb == 0b11 {
                     break;
                 }
             }
@@ -912,6 +933,28 @@ impl HexagonVcpu {
                 return Ok(Some(VcpuExit::Exception(
                     super::decode::MULTIPLE_GPR_WRITES,
                 )));
+            }
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            if let Some(success) = self.jit.execute(
+                self._isa,
+                state.packet_pc,
+                &admitted_words,
+                rules.predicate_writes(),
+                &mut self.regs,
+            ) {
+                if !success {
+                    return Ok(Some(VcpuExit::Exception(
+                        super::decode::MULTIPLE_GPR_WRITES,
+                    )));
+                }
+                // Native admission excludes transfers and loop-end markers.
+                // All other retirement, including HVM time and debugger
+                // exits, still goes through the normal packet transaction.
+                self.set_pc(scan_pc);
+                return Ok(None);
             }
             forwarded.resolve(self, &mut state)?;
             self.effects.paired_gather =

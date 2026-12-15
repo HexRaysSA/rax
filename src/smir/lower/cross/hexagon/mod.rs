@@ -1,0 +1,197 @@
+//! Native Hexagon packets use one private array of 64-bit cells. The first
+//! 32 are GPRs, the next four are predicate bytes. No guest address is ever
+//! a host pointer. The vCPU owns fetch, precise rollback and retirement.
+//!
+//! Only the complete result of the Hexagon lifter enters this target gate.
+//! The generic hot-block gate deliberately rejects packet operations.
+use crate::config::HexagonIsa;
+use crate::isa::hexagon::clocks::Profile;
+use crate::smir::HexagonLifter;
+use crate::smir::ir::ops::{OpKind, SmirOp};
+use crate::smir::ir::types::{Condition, FunctionId, OpWidth, SourceArch};
+use crate::smir::ir::{FunctionBuilder, SmirFunction, Terminator, TrapKind};
+use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
+use crate::smir::lower::{CodeBuffer, runtime::ExecMem};
+use crate::smir::optimize::{OptLevel, optimize_function};
+use crate::vm::vcpu::HexagonRegisters;
+
+#[cfg(any(test, target_arch = "aarch64"))]
+mod aarch64;
+mod scalar;
+#[cfg(test)]
+mod tests;
+#[cfg(any(test, target_arch = "x86_64"))]
+mod x86_64;
+
+const PRED: usize = 32;
+const OLD_PRED: usize = 36;
+const CLAIMS: usize = 40;
+const CONFLICT: usize = 41;
+const FIRST_TEMP: usize = 42;
+// A64 unsigned scaled offsets have 12 bits. Both emitters use the same
+// bound even for a sparse virtual register numbering after optimization.
+const MAX_CELLS: usize = 4096;
+
+#[derive(Clone, Copy)]
+enum Reg {
+    A,
+    B,
+    C,
+}
+#[derive(Clone, Copy)]
+enum Binary {
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    Mul,
+    Shl,
+    Shr,
+    Sar,
+    Rol,
+    Ror,
+}
+use Binary::*;
+use Reg::*;
+
+/// Caller-saved scratch registers. Binary operations replace A with A op B.
+/// Compare produces a boolean in A. Select uses C != 0 to choose A over B.
+trait Host {
+    fn load(&mut self, reg: Reg, cell: usize);
+    fn store(&mut self, cell: usize, reg: Reg);
+    fn immediate(&mut self, reg: Reg, value: u64);
+    fn copy(&mut self, dst: Reg, src: Reg, width: OpWidth);
+    fn binary(&mut self, op: Binary, width: OpWidth);
+    fn compare(&mut self, cond: Condition, width: OpWidth) -> Option<()>;
+    fn select(&mut self);
+    fn finish(&mut self);
+}
+
+struct Layout {
+    cells: usize,
+}
+
+fn lift(
+    isa: HexagonIsa,
+    pc: u32,
+    words: &[Option<u32>; 4],
+    level: OptLevel,
+) -> Option<SmirFunction> {
+    let mut lifter = HexagonLifter::new(isa);
+    let mut context = LiftContext::new(SourceArch::Hexagon);
+    let mut builder = FunctionBuilder::new(FunctionId(0), u64::from(pc));
+    let mut ended = false;
+    for (i, word) in words.iter().enumerate() {
+        let Some(word) = word else {
+            if !ended {
+                return None;
+            }
+            continue;
+        };
+        // Loops have their own PC, counter and P3 rules. No partial region
+        // or differently terminated word image can enter this leaf.
+        let parse = (word >> 14) & 3;
+        if ended || parse == 2 {
+            return None;
+        }
+        ended = matches!(parse, 0 | 3);
+        let addr = pc.wrapping_add(i as u32 * 4);
+        let result = lifter
+            .lift_insn(u64::from(addr), &word.to_le_bytes(), &mut context)
+            .ok()?;
+        if !matches!(result.control_flow, ControlFlow::Fallthrough) || result.bytes_consumed != 4 {
+            return None;
+        }
+        for op in result.ops {
+            if op.x86_hint.is_some() {
+                return None;
+            }
+            builder.push_op(op.guest_pc, op.kind);
+        }
+    }
+    if !ended {
+        return None;
+    }
+    // The sentinel keeps all live-out architectural effects at the boundary.
+    // The native code returns to direct retirement instead of executing it.
+    builder.set_terminator(Terminator::Trap {
+        kind: TrapKind::Halt,
+    });
+    let mut fun = builder.finish();
+    optimize_function(&mut fun, level);
+    Some(fun)
+}
+
+pub(crate) struct NativePacket {
+    mapping: ExecMem,
+    layout: Layout,
+}
+
+impl NativePacket {
+    pub(crate) fn compile(
+        isa: HexagonIsa,
+        pc: u32,
+        words: &[Option<u32>; 4],
+        level: OptLevel,
+    ) -> Option<Self> {
+        let function = lift(isa, pc, words, level)?;
+        let block = function.entry_block()?;
+        if function.blocks.len() != 1
+            || !matches!(
+                block.terminator,
+                Terminator::Trap {
+                    kind: TrapKind::Halt
+                }
+            )
+        {
+            return None;
+        }
+        let mut code = CodeBuffer::new();
+        #[cfg(target_arch = "x86_64")]
+        let mut emitter = x86_64::Emitter::new(&mut code);
+        #[cfg(target_arch = "aarch64")]
+        let mut emitter = aarch64::Emitter(&mut code);
+        let layout = scalar::lower(&mut emitter, &block.ops, Profile::for_isa(isa))?;
+        let mapping = ExecMem::new(code.as_slice()).ok()?;
+        Some(Self { mapping, layout })
+    }
+
+    /// The private frame is reused, but no temporary can be read before
+    /// definition. Discard all computed values on a failed write claim.
+    pub(crate) fn execute(
+        &self,
+        registers: &mut HexagonRegisters,
+        frame: &mut Vec<u64>,
+        predicate_writes: u8,
+    ) -> bool {
+        frame.resize(self.layout.cells, 0);
+        for (slot, value) in frame[..PRED].iter_mut().zip(registers.r) {
+            *slot = u64::from(value);
+        }
+        for (index, value) in registers.p.into_iter().enumerate() {
+            frame[PRED + index] = u64::from(value);
+            frame[OLD_PRED + index] = u64::from(value);
+        }
+        frame[CLAIMS] = 0;
+        frame[CONFLICT] = 0;
+        // SAFETY: only compile constructs the pair. Every address is an
+        // aligned, checked cell index below layout.cells. The immutable
+        // executable mapping is live and frame is exclusively borrowed.
+        unsafe { self.mapping.run_hexagon(frame) };
+        if frame[CONFLICT] != 0 {
+            return false;
+        }
+        for (slot, value) in registers.r.iter_mut().zip(&frame[..PRED]) {
+            *slot = *value as u32;
+        }
+        // A read-only predicate may have temporary old/new SMIR writes.
+        // Only actual packet writes may update the packed C4 backing word.
+        for i in 0..4 {
+            if predicate_writes & (1 << i) != 0 {
+                registers.set_predicate(i, frame[PRED + i] as u8);
+            }
+        }
+        true
+    }
+}

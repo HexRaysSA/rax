@@ -733,7 +733,38 @@ Hexagon bytes → Hexagon decode/semantics
              ↘ Hexagon lift → SMIR interpretation
 ```
 
-It does not automatically establish a live native-JIT machine path for arbitrary Hexagon programs. Lowering support, helper calls, memory boundaries, packet atomicity, and vector width all constrain native execution independently.
+## Native register packets
+
+With `smir-jit` on x86-64 or AArch64, `HexagonVcpu::run` attempts to
+compile a packet at O2 on its eighth visit. `step_insn` always uses direct
+execution. `step_jit(OptLevel)` requests compilation immediately for one
+packet. The presence of `RAX_NO_JIT` at vCPU construction disables both
+native entry points. `jit_stats()` reports compilations, actual invocations,
+cache hits, fallbacks and replacements. A cold visit before the threshold
+does not count as a fallback.
+
+Fetch, execute permissions and packet admission run on every visit. The
+per-vCPU cache compares the PC, all packet words, revision and optimization
+level. A mismatch replaces that entry, including cached rejections. Adding
+a new PC to a full 2,048-entry cache evicts all entries. Neither executable
+mappings nor counters appear in checkpoints.
+
+The Hexagon lowerer accepts a complete fallthrough packet with a matching
+begin and commit. It emits integer arithmetic, bit operations, shifts,
+rotates, comparisons, selects, widening products, predicate forwarding
+and conditional GPR write checks from supported SMIR forms. An extender
+or duplex can participate in the same packet. The host leaf receives a
+private array of 64-bit cells and makes no calls. A conflicting pair of
+enabled writes discards every result and raises exception `0x1d`.
+The vCPU retains packet retirement, guest clocks and debugger exits.
+
+Branches, loop ends, memory accesses, suspended MMIO, floating point,
+HVX and unrecognized operation shapes continue through direct execution
+at the original packet boundary. The generic SMIR hot-block gate remains
+closed to Hexagon packet operations. The `jit` tests in
+`hexagon_bare_metal` verify native invocation counts and exact fallback.
+The `predicated_alu` tests in `hexagon_diff` compare register results with
+QEMU and report native invocations separately at O0, O1 and O2.
 
 ## Known limitations and non-claims
 

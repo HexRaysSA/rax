@@ -150,3 +150,10 @@ mod tests {
         assert_eq!(required, [158, 122, 24, 6]);
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod native;

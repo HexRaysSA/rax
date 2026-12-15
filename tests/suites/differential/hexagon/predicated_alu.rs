@@ -8,6 +8,8 @@ use rax::smir::{BlockResult, ExitReason, FlatMemory, SmirInterpreter};
 mod extenders;
 #[path = "../../../support/hexagon_memory.rs"]
 mod fixture;
+#[path = "packed_rounding.rs"]
+mod packed_rounding;
 
 #[test]
 fn old_and_forwarded_alu_guards_with_a_compare_in_the_same_packet() {
@@ -64,7 +66,8 @@ fn old_and_forwarded_alu_guards_with_a_compare_in_the_same_packet() {
         }
     }
     assert_eq!(cases.len(), 2240);
-    check_packets(&oracle, &packets, &words, &cases, 40);
+    let counts = check_packets(&oracle, &packets, &words, &cases, 40);
+    require_native(counts, cases.len());
 }
 
 fn check_packets(
@@ -73,9 +76,9 @@ fn check_packets(
     words: &[Vec<u32>],
     cases: &[(Vec<u32>, HexState)],
     inputs: usize,
-) {
+) -> [u64; 3] {
     let reference = run_oracle(oracle, cases);
-    check_results(packets, words, cases, inputs, &reference, CODE_ADDR);
+    check_results(packets, words, cases, inputs, &reference, CODE_ADDR)
 }
 
 fn check_results(
@@ -85,12 +88,13 @@ fn check_results(
     inputs: usize,
     reference: &[HexState],
     pc: u32,
-) {
+) -> [u64; 3] {
     assert_eq!(packets.len(), words.len());
     assert_eq!(cases.len(), words.len() * inputs);
     assert_eq!(cases.len(), reference.len());
     let mut memory = FlatMemory::new(0x100);
     let mut interpreter = SmirInterpreter::new();
+    let mut native_counts = [0u64; 3];
     for (i, encoding) in words.iter().enumerate() {
         let functions = [OptLevel::O0, OptLevel::O1, OptLevel::O2].map(|level| {
             (
@@ -98,6 +102,26 @@ fn check_results(
                 fixture::function_at(encoding, level, HexagonIsa::V68, u64::from(pc)),
             )
         });
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let mut native = {
+            let ram = Arc::new(
+                GuestMemoryMmap::<()>::from_ranges(&[(
+                    GuestAddress(u64::from(pc & !0xfff)),
+                    0x2000,
+                )])
+                .unwrap(),
+            );
+            for (slot, word) in encoding.iter().enumerate() {
+                ram.write_obj(word.to_le(), GuestAddress(u64::from(pc) + 4 * slot as u64))
+                    .unwrap();
+            }
+            std::array::from_fn::<_, 3, _>(|_| {
+                HexagonVcpu::new(0, ram.clone(), HexagonIsa::V68, Endianness::Little)
+            })
+        };
         for index in inputs * i..inputs * (i + 1) {
             let state = &cases[index].1;
             let expected = &reference[index].w;
@@ -112,9 +136,29 @@ fn check_results(
             let cpu = run_rax_at(encoding, state, pc)
                 .unwrap_or_else(|| panic!("CPU rejected {}", detail()));
             assert_eq!(cpu.w[..=I_USR], expected[..=I_USR], "CPU {}", detail());
-            for (level, function) in &functions {
+            for (level_index, (level, function)) in functions.iter().enumerate() {
                 let mut initial = rax_regs_from_state(state);
                 initial.set_pc(pc);
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                {
+                    let jit = &mut native[level_index];
+                    jit.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+                    let exit = jit.step_jit(*level).unwrap();
+                    assert!(exit.is_none(), "{level:?} {exit:?} {}", detail());
+                    let result = fixture::regs(jit);
+                    assert_eq!(result.r, expected[..NREG], "JIT {level:?} {}", detail());
+                    assert_eq!(
+                        rax_pred_byte(&result),
+                        expected[I_PRED],
+                        "JIT {level:?} {}",
+                        detail()
+                    );
+                    assert_eq!(result.usr(), expected[I_USR], "JIT {level:?} {}", detail());
+                    assert_eq!(result.pc(), pc.wrapping_add(encoding.len() as u32 * 4));
+                }
                 let mut ctx = fixture::context(&initial);
                 let exit = interpreter.execute_block(
                     &mut ctx,
@@ -140,6 +184,35 @@ fn check_results(
                 assert_eq!(h.usr, expected[I_USR], "{level:?} {}", detail());
             }
         }
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        for (total, cpu) in native_counts.iter_mut().zip(&native) {
+            *total += cpu.jit_stats().native_packets;
+        }
+    }
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    eprintln!(
+        "Hexagon native packet counts at O0/O1/O2 {native_counts:?} of {}",
+        cases.len()
+    );
+    native_counts
+}
+
+fn require_native(counts: [u64; 3], inputs: usize) {
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if std::env::var_os("RAX_NO_JIT").is_none() {
+        assert_eq!(
+            counts, [inputs as u64; 3],
+            "a register packet ran via fallback"
+        );
     }
 }
 
@@ -415,4 +488,58 @@ fn diff_four_issue_slots_with_control_predicate_extender_and_duplex_forms() {
     }
     assert_eq!(cases.len(), 384);
     check_packets(&oracle, &packets, &words, &cases, 64);
+}
+
+#[test]
+fn register_pairs_and_old_sources_match_qemu_at_all_levels() {
+    let Some(oracle) = oracle_path() else {
+        return oracle_wire::unavailable("Hexagon register packet oracle unavailable");
+    };
+    let packets = [
+        "{r5:4=mpy(r4,r5)}",
+        "{r5:4=mpyu(r4,r5)}",
+        "{r5:4=add(r5:4,r7:6)}",
+        "{r5:4=sub(r7:6,r5:4)}",
+        "{r5:4=asr(r7:6,#32)}",
+        "{r5:4=combine(r4,r5)}",
+        "{r4=mux(p0,r7,r8)}",
+        "{r4=extract(r5,#11,#17)}",
+        "{r5:4=extractu(r3:2,#16,#32)}",
+        "{r7=insert(r4,#12,#5)}",
+        "{r4=mpyi(r2,r3)}",
+        "{r4=add(r5,##0x80000005)}",
+        "{r7=add(r8,r9);r8=xor(r7,r9)}",
+        "{r8=asl(r9,#3);r4=asl(r7,#1);r5=#4;r6=#5}",
+        "{p0=cmp.eq(r1,r2);p0=cmp.gt(r3,r4);if (p0.new) r7=add(r8,r9)}",
+        "{r6=mux(p0,r4,r5);p0=cmp.eq(r1,r2)}",
+    ]
+    .map(str::to_owned);
+    let Some(words) = assemble_packets(&packets) else {
+        return oracle_wire::unavailable("Hexagon register packet assembler unavailable");
+    };
+    let mut cases = Vec::new();
+    for program in &words {
+        for seed in 0..64u32 {
+            let mut initial = HexState::zeroed();
+            for (i, word) in initial.w[..NREG].iter_mut().enumerate() {
+                *word = (seed + i as u32)
+                    .wrapping_mul(0x9e37_79b9)
+                    .rotate_right(seed);
+            }
+            if seed & 1 == 0 {
+                initial.w[2] = initial.w[1];
+            }
+            if seed & 2 == 0 {
+                let edge = [0, 1, 0x8000_0000, u32::MAX];
+                initial.w[4] = edge[(seed >> 2 & 3) as usize];
+                initial.w[5] = edge[(seed >> 4 & 3) as usize];
+            }
+            initial.w[I_PRED] = 0x0180_feffu32.rotate_left(seed);
+            initial.w[I_USR] = ((seed & 3) << 22) | (seed & 0x3f);
+            cases.push((program.clone(), initial));
+        }
+    }
+    assert_eq!(cases.len(), 1024);
+    let counts = check_packets(&oracle, &packets, &words, &cases, 64);
+    require_native(counts, cases.len());
 }

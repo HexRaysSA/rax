@@ -1,0 +1,272 @@
+use super::*;
+use crate::smir::ir::flags::FlagUpdate;
+use crate::smir::ir::types::{ArchReg, HexagonReg, OpId, SrcOperand, VReg, VirtualId};
+use OpKind as K;
+use OpWidth::{W32, W64, W128};
+
+fn arch(reg: HexagonReg) -> VReg {
+    VReg::Arch(ArchReg::Hexagon(reg))
+}
+fn r(index: u8) -> VReg {
+    arch(HexagonReg::R(index))
+}
+
+fn packet(body: impl IntoIterator<Item = OpKind>) -> Vec<SmirOp> {
+    std::iter::once(K::HexagonPacketBegin)
+        .chain(body)
+        .chain([K::HexagonPacketCommit])
+        .enumerate()
+        .map(|(i, kind)| SmirOp::new(OpId(i as u16), 0x1000, kind))
+        .collect()
+}
+
+fn add() -> OpKind {
+    K::Add {
+        dst: r(0),
+        src1: r(1),
+        src2: SrcOperand::Reg(r(2)),
+        width: W32,
+        flags: FlagUpdate::None,
+    }
+}
+
+fn lower_both(ops: &[SmirOp], profile: Profile) -> Option<usize> {
+    let mut x = CodeBuffer::new();
+    let mut a = CodeBuffer::new();
+    let x = scalar::lower(&mut x86_64::Emitter::new(&mut x), ops, profile);
+    let a = scalar::lower(&mut aarch64::Emitter(&mut a), ops, profile);
+    let result = x.map(|layout| layout.cells);
+    assert_eq!(result, a.map(|layout| layout.cells));
+    result
+}
+
+#[test]
+fn explicit_host_leaf_bytes_match_llvm_mc() {
+    // LLVM 22.1.8: two 64-bit loads, 32-bit add and zero extension,
+    // a 64-bit store, and a return. No stack frame, call or callee saves.
+    let ops = packet([add()]);
+    let mut x = CodeBuffer::new();
+    let mut a = CodeBuffer::new();
+    scalar::lower(
+        &mut x86_64::Emitter::new(&mut x),
+        &ops,
+        Profile::CycleAndTimer,
+    )
+    .unwrap();
+    scalar::lower(&mut aarch64::Emitter(&mut a), &ops, Profile::CycleAndTimer).unwrap();
+    assert_eq!(
+        x.as_slice(),
+        &[
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x8b, 0x4f, 0x10, 0x01, 0xc8, 0x89, 0xc0, 0x48, 0x89,
+            0x07, 0xc3,
+        ]
+    );
+    let words = [
+        0xf940_0401u32,
+        0xf940_0802,
+        0x0b02_0021,
+        0x2a01_03e1,
+        0xf900_0001,
+        0xd65f_03c0,
+    ];
+    assert_eq!(a.as_slice(), words.map(u32::to_le_bytes).concat());
+}
+
+#[test]
+fn admission_rejects_bad_boundaries_and_unsupported_registers() {
+    let ops = packet([add()]);
+    assert!(!ops[0].is_jit_safe());
+    assert!(!ops[0].kind.is_jit_safe());
+    for bad in [&ops[..2], &ops[1..], &ops[..0]] {
+        assert!(lower_both(bad, Profile::CycleAndTimer).is_none());
+    }
+    for profile in [Profile::Cycle, Profile::None] {
+        assert!(lower_both(&ops, profile).is_none());
+    }
+    let missing = VReg::Virtual(VirtualId(0));
+    for op in [
+        K::HexagonPacketBegin,
+        K::HexagonPacketCommit,
+        K::HexagonBreak,
+        K::Mov {
+            dst: r(0),
+            src: SrcOperand::Reg(r(32)),
+            width: W32,
+        },
+        K::Mov {
+            dst: r(0),
+            src: SrcOperand::Reg(missing),
+            width: W32,
+        },
+        K::Mov {
+            dst: r(0),
+            src: SrcOperand::Reg(arch(HexagonReg::P(4))),
+            width: W32,
+        },
+        K::Mov {
+            dst: arch(HexagonReg::Pc),
+            src: SrcOperand::Imm(0),
+            width: W32,
+        },
+        K::Mov {
+            dst: r(0),
+            src: SrcOperand::Imm(0),
+            width: W128,
+        },
+        K::Mov {
+            dst: VReg::Imm(0),
+            src: SrcOperand::Imm(1),
+            width: W32,
+        },
+        K::Add {
+            dst: r(0),
+            src1: r(1),
+            src2: SrcOperand::Reg(r(2)),
+            width: W32,
+            flags: FlagUpdate::All,
+        },
+        K::HexagonCheckGprWrites {
+            mask: 1,
+            cond: Some(missing),
+            sense: true,
+        },
+        K::HexagonCheckGprWrites {
+            mask: 0,
+            cond: None,
+            sense: false,
+        },
+        K::Cmp {
+            src1: r(1),
+            src2: SrcOperand::Reg(r(2)),
+            width: W32,
+        },
+        K::SetCC {
+            dst: r(3),
+            cond: Condition::Eq,
+            width: W32,
+        },
+        K::Bfi {
+            dst: r(0),
+            dst_in: r(1),
+            src: r(2),
+            lsb: 63,
+            width_bits: 2,
+            op_width: W64,
+        },
+    ] {
+        let ops = packet([add(), op]);
+        assert!(
+            lower_both(&ops, Profile::CycleAndTimer).is_none(),
+            "{:?}",
+            ops[2].kind
+        );
+    }
+}
+
+#[test]
+fn last_encodable_cell_and_sparse_temporaries() {
+    let limit = (MAX_CELLS - FIRST_TEMP) as u32;
+    for id in [limit - 1, limit, u32::MAX] {
+        let dst = VReg::Virtual(VirtualId(id));
+        let ops = packet([
+            K::Mov {
+                dst,
+                src: SrcOperand::Imm(-1),
+                width: W64,
+            },
+            K::Mov {
+                dst: r(0),
+                src: SrcOperand::Reg(dst),
+                width: W32,
+            },
+        ]);
+        assert_eq!(
+            lower_both(&ops, Profile::CycleAndTimer),
+            (id < limit).then_some(MAX_CELLS)
+        );
+    }
+    let ops = packet([
+        K::Mov {
+            dst: VReg::Virtual(VirtualId(limit - 1)),
+            src: SrcOperand::Imm(1),
+            width: W32,
+        },
+        K::Mov {
+            dst: r(0),
+            src: SrcOperand::Reg(VReg::Virtual(VirtualId(0))),
+            width: W32,
+        },
+    ]);
+    assert!(lower_both(&ops, Profile::CycleAndTimer).is_none());
+}
+
+#[test]
+fn raw_images_must_have_one_unbroken_fallthrough_packet() {
+    for words in [
+        [None; 4],
+        [Some(0xf301_4200), None, None, None],
+        [Some(0xf301_4200), None, Some(0xf301_c201), None],
+        [Some(0xf301_c200), Some(0xf301_c201), None, None],
+        [Some(0xf301_8200), Some(0xf301_c201), None, None],
+        [Some(0x0000_c000), None, None, None],
+        [Some(0x59ff_fffe), None, None, None],
+    ] {
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            assert!(
+                lift(HexagonIsa::V69, 0x1000, &words, level).is_none(),
+                "{words:x?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn word_shift_counts_are_six_bits_in_the_native_leaf() {
+    let amount = SrcOperand::Reg(r(1));
+    let ops = packet([
+        K::Shl {
+            dst: r(3),
+            src: r(0),
+            amount: amount.clone(),
+            width: W32,
+            flags: FlagUpdate::None,
+        },
+        K::Shr {
+            dst: r(4),
+            src: r(0),
+            amount: amount.clone(),
+            width: W32,
+            flags: FlagUpdate::None,
+        },
+        K::Sar {
+            dst: r(0),
+            src: r(0),
+            amount,
+            width: W32,
+            flags: FlagUpdate::None,
+        },
+    ]);
+    let mut code = CodeBuffer::new();
+    #[cfg(target_arch = "x86_64")]
+    let mut emitter = x86_64::Emitter::new(&mut code);
+    #[cfg(target_arch = "aarch64")]
+    let mut emitter = aarch64::Emitter(&mut code);
+    let layout = scalar::lower(&mut emitter, &ops, Profile::CycleAndTimer).unwrap();
+    let leaf = NativePacket {
+        mapping: ExecMem::new(code.as_slice()).unwrap(),
+        layout,
+    };
+    let mut frame = vec![u64::MAX; MAX_CELLS];
+    for value in [0, 1, 0x8000_0000, 0x1234_5678, 0xfabc_def0, u32::MAX] {
+        for count in [0, 1, 31, 32, 33, 63, 64, 127, u32::MAX] {
+            let mut regs = HexagonRegisters::default();
+            regs.r[0] = value;
+            regs.r[1] = count;
+            assert!(leaf.execute(&mut regs, &mut frame, 0));
+            let amount = count & 63;
+            assert_eq!(regs.r[3], (u64::from(value) << amount) as u32);
+            assert_eq!(regs.r[4], (u64::from(value) >> amount) as u32);
+            assert_eq!(regs.r[0], (i64::from(value as i32) >> amount) as u32);
+        }
+    }
+}

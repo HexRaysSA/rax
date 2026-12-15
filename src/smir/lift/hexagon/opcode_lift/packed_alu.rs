@@ -918,7 +918,7 @@ impl OpcodeEmitter<'_> {
                 let (xx, base) = if acc_form {
                     (self.read_pair(self.field(b'x')), rx_n)
                 } else {
-                    (self.w64_zero(), rx_n)
+                    (self.w64_zero(), rd_n)
                 };
                 let res = self.w64_zero();
                 for w in 0u8..2 {

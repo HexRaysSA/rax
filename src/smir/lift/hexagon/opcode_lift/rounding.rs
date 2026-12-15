@@ -4,7 +4,7 @@ use super::{OpcodeEmitter, Registers};
 use crate::isa::hexagon::opcode::Opcode;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{Condition, OpWidth, SrcOperand};
+use crate::smir::ir::types::{Condition, OpWidth, SrcOperand, VReg};
 
 impl OpcodeEmitter<'_> {
     pub(super) fn rounding(&mut self) -> bool {
@@ -275,124 +275,35 @@ impl OpcodeEmitter<'_> {
                 });
             }
 
-            // convergent rounding (A4_cround_ri/rr, A7_croundd_ri/rr)
-            // conv_round(a,n): src=sxt(a); rndbit = (a & ((1<<(n-1))-1))==0
-            //   ? ((1<<n)&src)>>1 : (1<<(n-1));  result = (src + rndbit) >> n.
-            // A zero shift is the identity. The register forms use a dynamic mask.
-            Opcode::A4_cround_ri | Opcode::A7_croundd_ri => {
-                let is64 = op == Opcode::A7_croundd_ri;
-                let w = if is64 { OpWidth::W64 } else { OpWidth::W32 };
-                let nmask = if is64 { 0x3f } else { 0x1f };
-                let n = self.unsigned_imm(b'i') & nmask;
-                if n == 0 {
-                    // identity
-                    if is64 {
-                        let v = self.read_pair(self.field(b's'));
-                        self.write_pair(rd_n, v);
-                    } else {
-                        self.set_r(rs);
-                    }
+            Opcode::A4_cround_ri
+            | Opcode::A4_cround_rr
+            | Opcode::A7_croundd_ri
+            | Opcode::A7_croundd_rr => {
+                let pair = matches!(op, Opcode::A7_croundd_ri | Opcode::A7_croundd_rr);
+                let mask = if pair { 0x3f } else { 0x1f };
+                let shift = if matches!(op, Opcode::A4_cround_ri | Opcode::A7_croundd_ri) {
+                    SrcOperand::Imm(i64::from(self.unsigned_imm(b'i') & mask))
                 } else {
-                    // src = sign-extended source value (W32 -> already signed for
-                    // the >>; for W64 read the pair).
-                    let src = if is64 {
-                        self.read_pair(self.field(b's'))
-                    } else {
-                        let v = self.ctx.alloc_vreg();
-                        self.emit(OpKind::SignExtend {
-                            dst: v,
-                            src: rs,
-                            from_width: OpWidth::W32,
-                            to_width: OpWidth::W64,
-                        });
-                        v
-                    };
-                    // op width for the arithmetic: always W64 (matches i128/i64 sem,
-                    // 32-bit case is sxt to 64 then >>n keeps the result in range).
-                    let aw = OpWidth::W64;
-                    // tie = (low (n-1) bits of source == 0).  For the 32-bit form
-                    // the sem tests `a` (the raw u32) low bits; for 64-bit it tests
-                    // `src` low bits. Use the *source* value's low bits.
-                    let low_src = if is64 {
-                        src
-                    } else {
-                        // 32-bit: the tie test uses the raw u32 low bits; sxt does
-                        // not change the low n-1 (<31) bits, so `src` is fine.
-                        src
-                    };
-                    let tie_bits: i64 = (1i64 << (n - 1)) - 1;
-                    let masked = self.ctx.alloc_vreg();
+                    let n = self.ctx.alloc_vreg();
                     self.emit(OpKind::And {
-                        dst: masked,
-                        src1: low_src,
-                        src2: SrcOperand::Imm(tie_bits),
-                        width: aw,
+                        dst: n,
+                        src1: rt,
+                        src2: SrcOperand::Imm(i64::from(mask)),
+                        width: OpWidth::W32,
                         flags: FlagUpdate::None,
                     });
-                    let is_tie = self.ctx.alloc_vreg();
-                    self.emit(OpKind::Cmp {
-                        src1: masked,
-                        src2: SrcOperand::Imm(0),
-                        width: aw,
-                    });
-                    self.emit(OpKind::SetCC {
-                        dst: is_tie,
-                        cond: Condition::Eq,
-                        width: aw,
-                    });
-                    // tie rndbit = ((1<<n) & src) >> 1
-                    let bitn = self.ctx.alloc_vreg();
-                    self.emit(OpKind::And {
-                        dst: bitn,
-                        src1: src,
-                        src2: SrcOperand::Imm(1i64 << n),
-                        width: aw,
-                        flags: FlagUpdate::None,
-                    });
-                    let tie_rnd = self.ctx.alloc_vreg();
-                    self.emit(OpKind::Shr {
-                        dst: tie_rnd,
-                        src: bitn,
-                        amount: SrcOperand::Imm(1),
-                        width: aw,
-                        flags: FlagUpdate::None,
-                    });
-                    // non-tie rndbit = 1<<(n-1)
-                    let nt_rnd = self.ctx.alloc_vreg();
-                    self.emit(OpKind::Mov {
-                        dst: nt_rnd,
-                        src: SrcOperand::Imm(1i64 << (n - 1)),
-                        width: aw,
-                    });
-                    let rndbit = self.ctx.alloc_vreg();
-                    self.emit(OpKind::Select {
-                        dst: rndbit,
-                        cond: is_tie,
-                        src_true: tie_rnd,
-                        src_false: nt_rnd,
-                        width: aw,
-                    });
-                    let summ = self.ctx.alloc_vreg();
-                    self.emit(OpKind::Add {
-                        dst: summ,
-                        src1: src,
-                        src2: SrcOperand::Reg(rndbit),
-                        width: aw,
-                        flags: FlagUpdate::None,
-                    });
-                    let res = self.ctx.alloc_vreg();
-                    self.emit(OpKind::Sar {
-                        dst: res,
-                        src: summ,
-                        amount: SrcOperand::Imm(n as i64),
-                        width: aw,
-                        flags: FlagUpdate::None,
-                    });
-                    if is64 {
-                        self.write_pair(rd_n, res);
-                    } else {
-                        self.set_r(res);
-                    }
+                    SrcOperand::Reg(n)
+                };
+                let source = if pair {
+                    self.read_pair(self.field(b's'))
+                } else {
+                    self.word_se_w64(rs)
+                };
+                let result = self.convergent_round(source, shift);
+                if pair {
+                    self.write_pair(rd_n, result);
+                } else {
+                    self.set_r(result);
                 }
             }
 
@@ -1080,5 +991,75 @@ impl OpcodeEmitter<'_> {
             _ => return false,
         }
         true
+    }
+
+    /// Nearest even (V69 pp. 387–388). Adding the rounding bias before
+    /// shifting can overflow a signed 64-bit lane. Instead split the signed
+    /// source into q=floor(source/2^n) and an unsigned n-bit remainder.
+    /// Round up above half, and at exactly half only for odd q. With n=0
+    /// the remainder is zero and neither unsigned threshold (0 or MAX)
+    /// is exceeded. With n>0 the quotient always has room for the carry.
+    fn convergent_round(&mut self, source: VReg, amount: SrcOperand) -> VReg {
+        use OpWidth::W64;
+        let quotient = self.ctx.alloc_vreg();
+        self.emit(OpKind::Sar {
+            dst: quotient,
+            src: source,
+            amount: amount.clone(),
+            width: W64,
+            flags: FlagUpdate::None,
+        });
+        let one = self.ctx.alloc_vreg();
+        self.emit(OpKind::Mov {
+            dst: one,
+            src: SrcOperand::Imm(1),
+            width: W64,
+        });
+        let step = self.ctx.alloc_vreg();
+        self.emit(OpKind::Shl {
+            dst: step,
+            src: one,
+            amount,
+            width: W64,
+            flags: FlagUpdate::None,
+        });
+        let mask = self.sub_w64(step, one);
+        let remainder = self.ctx.alloc_vreg();
+        self.emit(OpKind::And {
+            dst: remainder,
+            src1: source,
+            src2: SrcOperand::Reg(mask),
+            width: W64,
+            flags: FlagUpdate::None,
+        });
+        let half = self.ctx.alloc_vreg();
+        self.emit(OpKind::Shr {
+            dst: half,
+            src: step,
+            amount: SrcOperand::Imm(1),
+            width: W64,
+            flags: FlagUpdate::None,
+        });
+        let odd = self.ctx.alloc_vreg();
+        self.emit(OpKind::And {
+            dst: odd,
+            src1: quotient,
+            src2: SrcOperand::Imm(1),
+            width: W64,
+            flags: FlagUpdate::None,
+        });
+        let threshold = self.sub_w64(half, odd);
+        let increment = self.ctx.alloc_vreg();
+        self.emit(OpKind::Cmp {
+            src1: remainder,
+            src2: SrcOperand::Reg(threshold),
+            width: W64,
+        });
+        self.emit(OpKind::SetCC {
+            dst: increment,
+            cond: Condition::Ugt,
+            width: W64,
+        });
+        self.add_w64(quotient, increment)
     }
 }

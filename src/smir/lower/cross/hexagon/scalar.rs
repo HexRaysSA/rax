@@ -1,0 +1,506 @@
+//! Shared scalar packet lowering. Every guest and temporary register is
+//! materialized in a cell so aliasing and old/new views follow SMIR order.
+use super::*;
+use crate::smir::ir::flags::FlagUpdate;
+use crate::smir::ir::types::{ArchReg, HexagonReg, SrcOperand, VReg};
+use OpWidth::{W8, W16, W32, W64};
+
+pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> Option<Layout> {
+    let [first, body @ .., last] = ops else {
+        return None;
+    };
+    if !matches!(first.kind, OpKind::HexagonPacketBegin)
+        || last.kind.hexagon_clock_profile() != Some(profile)
+        || ops.iter().any(|op| op.x86_hint.is_some())
+    {
+        return None;
+    }
+    let mut seen = 0;
+    let mut contested = 0;
+    for op in body {
+        if let OpKind::HexagonCheckGprWrites { mask, .. } = op.kind {
+            if mask == 0 {
+                return None;
+            }
+            contested |= seen & mask;
+            seen |= mask;
+        }
+    }
+    let mut compiler = Compiler {
+        host,
+        defined: Vec::new(),
+        contested,
+    };
+    let mut iter = body.iter();
+    while let Some(op) = iter.next() {
+        if let OpKind::Cmp {
+            src1,
+            ref src2,
+            width,
+        } = op.kind
+        {
+            // Consume flags as a single compare/set pair. A flag input
+            // from an earlier packet or any intermediate clobber declines.
+            let OpKind::SetCC {
+                dst,
+                cond,
+                width: dest_width,
+            } = iter.next()?.kind
+            else {
+                return None;
+            };
+            use Condition::*;
+            if !matches!(
+                cond,
+                Eq | Ne | Ult | Ule | Ugt | Uge | Slt | Sle | Sgt | Sge
+            ) || !matches!(width, W32 | W64)
+            {
+                return None;
+            }
+            compiler.read(A, src1)?;
+            compiler.operand(B, src2)?;
+            compiler.host.compare(cond, width)?;
+            compiler.write(dst, dest_width)?;
+        } else {
+            compiler.operation(&op.kind)?;
+        }
+    }
+    compiler.host.finish();
+    Some(Layout {
+        cells: FIRST_TEMP + compiler.defined.len(),
+    })
+}
+
+struct Compiler<'a, H> {
+    host: &'a mut H,
+    defined: Vec<bool>,
+    contested: u32,
+}
+
+fn arch_cell(reg: ArchReg) -> Option<usize> {
+    match reg {
+        ArchReg::Hexagon(HexagonReg::R(n @ 0..=31)) => Some(usize::from(n)),
+        ArchReg::Hexagon(HexagonReg::P(n @ 0..=3)) => Some(PRED + usize::from(n)),
+        _ => None,
+    }
+}
+
+impl<H: Host> Compiler<'_, H> {
+    fn read(&mut self, reg: Reg, src: VReg) -> Option<()> {
+        match src {
+            VReg::Imm(value) => self.host.immediate(reg, value as u64),
+            VReg::Arch(arch) => self.host.load(reg, arch_cell(arch)?),
+            VReg::Virtual(id) => {
+                let index = id.0 as usize;
+                if !*self.defined.get(index)? {
+                    return None;
+                }
+                self.host.load(reg, FIRST_TEMP + index);
+            }
+        }
+        Some(())
+    }
+
+    fn operand(&mut self, reg: Reg, src: &SrcOperand) -> Option<()> {
+        match *src {
+            SrcOperand::Reg(source) => self.read(reg, source),
+            SrcOperand::Imm(value) | SrcOperand::Imm64(value) => {
+                self.host.immediate(reg, value as u64);
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
+    fn truncate(&mut self, width: OpWidth) -> Option<()> {
+        match width {
+            W8 | W16 => self.constant(And, width.mask()),
+            W32 => self.host.copy(A, A, W32),
+            W64 => {}
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn write(&mut self, dst: VReg, width: OpWidth) -> Option<()> {
+        let cell = match dst {
+            VReg::Virtual(id) => {
+                let index = id.0 as usize;
+                if index >= MAX_CELLS - FIRST_TEMP {
+                    return None;
+                }
+                if self.defined.len() <= index {
+                    self.defined.resize(index + 1, false);
+                }
+                self.defined[index] = true;
+                FIRST_TEMP + index
+            }
+            VReg::Arch(arch) => arch_cell(arch)?,
+            VReg::Imm(_) => return None,
+        };
+        if width == OpWidth::W128 {
+            return None;
+        }
+        if (PRED..OLD_PRED).contains(&cell) {
+            self.truncate(W8)?;
+        } else if cell < PRED && width == W64 {
+            self.truncate(W32)?;
+        } else {
+            self.truncate(width)?;
+        }
+        self.host.store(cell, A);
+        Some(())
+    }
+
+    fn constant(&mut self, op: Binary, value: u64) {
+        self.host.immediate(B, value);
+        self.host.binary(op, W64);
+    }
+
+    /// Extract entirely in 64 bits. The two counts stay below 64 even
+    /// for the sign bit at bit 63 and a one-bit field.
+    fn extract(&mut self, lsb: u32, bits: u32, signed: bool) -> Option<()> {
+        if bits == 0 || bits + lsb > 64 {
+            return None;
+        }
+        if bits + lsb < 64 {
+            self.constant(Shl, u64::from(64 - bits - lsb));
+        }
+        if bits < 64 {
+            self.constant(if signed { Sar } else { Shr }, u64::from(64 - bits));
+        }
+        Some(())
+    }
+
+    fn binary(
+        &mut self,
+        op: Binary,
+        dst: VReg,
+        left: VReg,
+        right: &SrcOperand,
+        width: OpWidth,
+    ) -> Option<()> {
+        if !matches!(width, W32 | W64) {
+            return None;
+        }
+        self.read(A, left)?;
+        // SMIR masks Hexagon shifts to six bits, even for word results.
+        // Perform these as 64-bit shifts after clearing/sign-extending the
+        // word. Host word shifts would incorrectly turn 32 into zero.
+        let mut machine_width = width;
+        if matches!(op, Shl | Shr | Sar) && width == W32 {
+            self.extract(0, 32, matches!(op, Sar))?;
+            machine_width = W64;
+        }
+        self.operand(B, right)?;
+        self.host.binary(op, machine_width);
+        self.write(dst, width)
+    }
+
+    fn claim(&mut self, mask: u32, cond: Option<VReg>, sense: bool) -> Option<()> {
+        let mask = u64::from(mask & self.contested);
+        let source = match cond {
+            Some(VReg::Arch(ArchReg::Hexagon(HexagonReg::P(p @ 0..=3)))) => {
+                Some(OLD_PRED + usize::from(p))
+            }
+            Some(VReg::Virtual(id)) if *self.defined.get(id.0 as usize)? => {
+                Some(FIRST_TEMP + id.0 as usize)
+            }
+            None => None,
+            _ => return None,
+        };
+        if mask == 0 {
+            return Some(());
+        }
+        if let Some(cell) = source {
+            self.host.load(A, cell);
+            self.constant(And, 1);
+            // true sense selects 0 - bit, false sense selects bit - 1.
+            if sense {
+                self.host.copy(B, A, W64);
+                self.host.immediate(A, 0);
+                self.host.binary(Sub, W64);
+            } else {
+                self.constant(Sub, 1);
+            }
+            self.constant(And, mask);
+        } else {
+            self.host.immediate(A, mask);
+        }
+        self.host.copy(C, A, W64);
+        self.host.load(B, CLAIMS);
+        self.host.binary(And, W64);
+        self.host.load(B, CONFLICT);
+        self.host.binary(Or, W64);
+        self.host.store(CONFLICT, A);
+        self.host.copy(A, C, W64);
+        self.host.load(B, CLAIMS);
+        self.host.binary(Or, W64);
+        self.host.store(CLAIMS, A);
+        Some(())
+    }
+
+    fn operation(&mut self, op: &OpKind) -> Option<()> {
+        use OpKind as K;
+        match *op {
+            K::HexagonCheckGprWrites { mask, cond, sense } => self.claim(mask, cond, sense),
+            K::Mov {
+                dst,
+                ref src,
+                width,
+            } => {
+                self.operand(A, src)?;
+                self.write(dst, width)
+            }
+            K::Add {
+                dst,
+                src1,
+                ref src2,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Add, dst, src1, src2, width),
+            K::Sub {
+                dst,
+                src1,
+                ref src2,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Sub, dst, src1, src2, width),
+            K::And {
+                dst,
+                src1,
+                ref src2,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(And, dst, src1, src2, width),
+            K::Or {
+                dst,
+                src1,
+                ref src2,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Or, dst, src1, src2, width),
+            K::Xor {
+                dst,
+                src1,
+                ref src2,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Xor, dst, src1, src2, width),
+            K::Shl {
+                dst,
+                src,
+                ref amount,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Shl, dst, src, amount, width),
+            K::Shr {
+                dst,
+                src,
+                ref amount,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Shr, dst, src, amount, width),
+            K::Sar {
+                dst,
+                src,
+                ref amount,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Sar, dst, src, amount, width),
+            K::Rol {
+                dst,
+                src,
+                ref amount,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Rol, dst, src, amount, width),
+            K::Ror {
+                dst,
+                src,
+                ref amount,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Ror, dst, src, amount, width),
+            K::MulU {
+                dst_lo,
+                dst_hi: Some(hi),
+                src1,
+                ref src2,
+                width: W32,
+                flags: FlagUpdate::None,
+            }
+            | K::MulS {
+                dst_lo,
+                dst_hi: Some(hi),
+                src1,
+                ref src2,
+                width: W32,
+                flags: FlagUpdate::None,
+            } => {
+                // Capture both sources before either (possibly aliased)
+                // half of the 64-bit product is made visible.
+                let signed = matches!(op, K::MulS { .. });
+                self.read(A, src1)?;
+                self.extract(0, 32, signed)?;
+                self.host.copy(C, A, W64);
+                self.operand(A, src2)?;
+                self.extract(0, 32, signed)?;
+                self.host.copy(B, C, W64);
+                self.host.binary(Mul, W64);
+                self.host.copy(C, A, W64);
+                self.write(dst_lo, W32)?;
+                self.host.copy(A, C, W64);
+                self.constant(Shr, 32);
+                self.write(hi, W32)
+            }
+            K::MulU {
+                dst_lo,
+                dst_hi: None,
+                src1,
+                ref src2,
+                width,
+                flags: FlagUpdate::None,
+            }
+            | K::MulS {
+                dst_lo,
+                dst_hi: None,
+                src1,
+                ref src2,
+                width,
+                flags: FlagUpdate::None,
+            } => self.binary(Mul, dst_lo, src1, src2, width),
+            K::MulAdd {
+                dst,
+                acc,
+                src1,
+                src2,
+                width,
+            }
+            | K::MulSub {
+                dst,
+                acc,
+                src1,
+                src2,
+                width,
+            } if matches!(width, W32 | W64) => {
+                self.read(A, src1)?;
+                self.read(B, src2)?;
+                self.host.binary(Mul, width);
+                self.host.copy(B, A, W64);
+                self.read(A, acc)?;
+                self.host.binary(
+                    if matches!(op, K::MulAdd { .. }) {
+                        Add
+                    } else {
+                        Sub
+                    },
+                    width,
+                );
+                self.write(dst, width)
+            }
+            K::AndNot {
+                dst,
+                src1,
+                ref src2,
+                width,
+                flags: FlagUpdate::None,
+            } => {
+                self.operand(A, src2)?;
+                self.constant(Xor, u64::MAX);
+                self.read(B, src1)?;
+                self.host.binary(And, W64);
+                self.write(dst, width)
+            }
+            K::Not { dst, src, width } => {
+                self.read(A, src)?;
+                self.constant(Xor, u64::MAX);
+                self.write(dst, width)
+            }
+            K::Neg {
+                dst,
+                src,
+                width,
+                flags: FlagUpdate::None,
+            } => {
+                self.host.immediate(A, 0);
+                self.read(B, src)?;
+                self.host.binary(Sub, W64);
+                self.write(dst, width)
+            }
+            K::Select {
+                dst,
+                cond,
+                src_true,
+                src_false,
+                width,
+            } => {
+                self.read(C, cond)?;
+                self.read(A, src_true)?;
+                self.read(B, src_false)?;
+                self.host.select();
+                self.write(dst, width)
+            }
+            K::ZeroExtend {
+                dst,
+                src,
+                from_width,
+                to_width,
+            }
+            | K::SignExtend {
+                dst,
+                src,
+                from_width,
+                to_width,
+            } if from_width.bits() <= to_width.bits() => {
+                self.read(A, src)?;
+                self.extract(0, from_width.bits(), matches!(op, K::SignExtend { .. }))?;
+                self.write(dst, to_width)
+            }
+            K::Truncate {
+                dst,
+                src,
+                from_width,
+                to_width,
+            } if from_width.bits() <= 64 && to_width.bits() <= from_width.bits() => {
+                self.read(A, src)?;
+                self.write(dst, to_width)
+            }
+            K::Bfx {
+                dst,
+                src,
+                lsb,
+                width_bits,
+                sign_extend,
+                op_width,
+            } if width_bits < 64 && u32::from(lsb) + u32::from(width_bits) <= op_width.bits() => {
+                self.read(A, src)?;
+                self.extract(lsb.into(), width_bits.into(), sign_extend)?;
+                self.write(dst, op_width)
+            }
+            K::Bfi {
+                dst,
+                dst_in,
+                src,
+                lsb,
+                width_bits,
+                op_width,
+            } if (1..64).contains(&width_bits)
+                && u32::from(lsb) + u32::from(width_bits) <= op_width.bits()
+                && op_width.bits() <= 64 =>
+            {
+                let mask = ((1u64 << width_bits) - 1) << lsb;
+                self.read(A, src)?;
+                self.constant(Shl, lsb.into());
+                self.constant(And, mask);
+                self.host.copy(C, A, W64);
+                self.read(A, dst_in)?;
+                self.constant(And, !mask);
+                self.host.copy(B, C, W64);
+                self.host.binary(Or, W64);
+                self.write(dst, op_width)
+            }
+            _ => None,
+        }
+    }
+}

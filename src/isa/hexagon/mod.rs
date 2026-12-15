@@ -16,5 +16,10 @@ pub use trace::{
     TracePorts as HexagonTracePorts,
 };
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use cpu::HexagonJitStats;
 pub use cpu::HexagonVcpu;
 pub use hvm::{Hvm as HexagonHvm, mmu::Fault as HexagonHvmFault};

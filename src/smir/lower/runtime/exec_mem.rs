@@ -14,6 +14,24 @@ pub struct ExecMem {
 mod windows;
 
 impl ExecMem {
+    /// Invoke a complete Hexagon register packet at offset zero.
+    ///
+    /// # Safety
+    /// The caller must own the output of the current host's Hexagon
+    /// lowerer and supply its entire initialized slot array. No entry
+    /// offsets, guest pointers or runtime call targets are accepted.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub(crate) unsafe fn run_hexagon(&self, slots: &mut [u64]) {
+        #[cfg(target_arch = "x86_64")]
+        type Entry = unsafe extern "sysv64" fn(*mut u64);
+        #[cfg(target_arch = "aarch64")]
+        type Entry = unsafe extern "C" fn(*mut u64);
+        // SAFETY: the owner verifies the code and frame as a pair before
+        // mapping. Neither emitter saves the pointer beyond this call.
+        let entry: Entry = unsafe { core::mem::transmute(self.ptr) };
+        unsafe { entry(slots.as_mut_ptr()) };
+    }
+
     /// Map `code` into a fresh W^X region and make it executable.
     ///
     /// The mechanism is host-specific: x86-64 (and any non-aarch64 unix) map RW,
