@@ -91,6 +91,7 @@ trait Host {
     /// The chunk index is a private host counter. No guest operation can
     /// read or overwrite it. Each indexed access uses base + index.
     fn begin_chunks(&mut self) -> usize;
+    fn chunk_index(&mut self, reg: Reg);
     fn load_chunk(&mut self, reg: Reg, base: usize);
     fn store_chunk(&mut self, base: usize, reg: Reg);
     fn end_chunks(&mut self, start: usize, count: usize) -> Option<()>;

@@ -18,6 +18,14 @@ fn required(group: &str, label: &str) -> bool {
             | "hvx_minmax"
             | "hvx_lane_widths"
             | "hvx_conditional"
+            | "hvx_cmp"
+            | "hvx_cmp_self"
+            | "hvx_pred_logic"
+            | "hvx_vand_bridge"
+            | "hvx_cmpacc"
+            | "hvx_predop"
+            | "hvx_carry"
+            | "hvx_mask_lengths"
     ) || matches!(
         label,
         "vmpyih"
@@ -32,6 +40,13 @@ fn required(group: &str, label: &str) -> bool {
             | "vncmov"
             | "vccombine"
             | "vnccombine"
+            | "vprefixqb"
+            | "vprefixqh"
+            | "vprefixqw"
+            | "shuffeqh"
+            | "shuffeqw"
+            | "pred_scalar2"
+            | "vmux"
     ) || (group == "hvx_addsub_dv" && label.ends_with("_dv"))
 }
 
@@ -163,4 +178,48 @@ fn diff_hvx_lane_widths_and_rounding() {
         16,
         0x71a1,
     );
+}
+
+/// A full-width boundary is empty for vsetq and full for vsetq2.
+/// Observe every inclusive prefix, including the last byte, through
+/// the independent register oracle on all three element widths.
+#[test]
+fn diff_mask_boundaries_and_inclusive_prefixes() {
+    let Some(oracle) = oracle_hvx() else {
+        return oracle_wire::unavailable("[hexagon_hvx_diff] HVX prefix oracle unavailable");
+    };
+    let programs=["vsetq","vsetq2"].map(|op| format!(
+        "{{ q3 = {op}(r5) }}\n{{ v6.b = prefixsum(q3) }}\n{{ v7.h = prefixsum(q3) }}\n{{ v8.w = prefixsum(q3) }}"
+    ));
+    let words = assemble(&programs).expect("LLVM predicate-length programs");
+    let mut batch = Vec::new();
+    for program in words {
+        for n in (0..=128).chain([255, 256, u32::MAX]) {
+            let mut st = [0u32; ST_WORDS];
+            st[5] = n;
+            st[I_USR] = 0x20 | (n & 1);
+            let mut v = [[0u32; VWORDS]; VREGS];
+            v[6].fill(0xff00_ff00);
+            v[7].fill(0x8000_ffff);
+            v[8].fill(u32::MAX);
+            batch.push(Case {
+                words: program.clone(),
+                st,
+                v,
+            });
+        }
+    }
+    assert_eq!(batch.len(), 264);
+    let mut coverage = Coverage::default();
+    for (input, expected) in batch.iter().zip(run_oracle(&oracle, &batch)) {
+        let label = format!("{:08x?} r5={:#x}", input.words, input.st[5]);
+        let actual = run_rax(&input.words, input).unwrap_or_else(|| panic!("{label}"));
+        for r in 0..VREGS {
+            assert_eq!(actual.v[r], expected.v[r], "{label} V{r}");
+        }
+        assert_eq!(actual.st[..=I_USR], expected.st[..=I_USR], "{label}");
+        hvx_pairs::compare_smir(&input.words, input, &expected, &label);
+        coverage.check("hvx_mask_lengths", &label, &input.words, input, &expected);
+    }
+    coverage.report("hvx_mask_lengths", false);
 }

@@ -811,9 +811,17 @@ Register moves rebind an immutable value, preserving packet-entry operands
 and reversed pair aliases. Conditional combines capture both sources
 before either destination is written. A false scalar predicate keeps
 the previous enabled result or the original register, including when a
-temporary vector supplies an input. Vector results publish after the packet's GPR
-write checks. Saturation leaves scalar USR unchanged. The HVX differential
-suite counts a native fragment only when every packet in it ran natively.
+temporary vector supplies an input. Vector results publish after the
+packet's GPR write checks. Saturation leaves scalar USR unchanged.
+
+The private frame expands each Q bit to a byte mask. A comparison
+replicates its result across the element. A masked add or subtract
+computes the full element before selecting individual bytes. Word carries
+read the first bit of each Q nibble and write all four bits when the
+instruction returns a carry. Inclusive prefix sums preserve the population
+count across eight-byte chunks. The HVX differential suite checks mask
+lengths across the 128-byte boundary and counts a native fragment only
+when every packet in it ran natively.
 
 Memory accesses, suspended MMIO, traps and unrecognized operation
 shapes continue through direct execution

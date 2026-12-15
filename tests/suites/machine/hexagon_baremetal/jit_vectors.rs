@@ -1,6 +1,9 @@
 //! Exercise V and Q cells in both scalar byte orders. LLVM 22.1.8 encodings.
 use super::*;
 
+#[path = "jit_masks.rs"]
+mod masks;
+
 fn state(mut regs: HexagonRegisters, seed: u32) -> HexagonRegisters {
     for (i, dst) in regs.v.iter_mut().flatten().enumerate() {
         *dst = (i as u32 + seed)

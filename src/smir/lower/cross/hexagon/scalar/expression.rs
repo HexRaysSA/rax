@@ -9,6 +9,8 @@ pub(super) enum Value {
     Constant(u64),
     Register(VReg),
     Chunk(vectors::Span),
+    ChunkIndex,
+    Prefix,
     Result(usize),
 }
 
@@ -88,7 +90,7 @@ impl Expr {
             return None;
         }
         let roots = outputs.iter().map(|&(_, value)| value).chain([flags]);
-        let cells = self.generate(c, roots, 0)?;
+        let cells = self.generate(c, roots, 0, false)?;
 
         // A destination can alias a source or occupy an expression cell.
         // Capture every result before publishing either half of the operation.
@@ -116,12 +118,32 @@ impl Expr {
         c: &mut Compiler<'_, impl Host>,
         outputs: &[(vectors::Span, Value)],
     ) -> Option<()> {
+        self.emit_scan(c, outputs, None)
+    }
+
+    /// The optional prefix is the final population count of this chunk.
+    /// Initialize once per operation, then pass it to the next iteration.
+    pub(super) fn emit_scan(
+        self,
+        c: &mut Compiler<'_, impl Host>,
+        outputs: &[(vectors::Span, Value)],
+        prefix: Option<Value>,
+    ) -> Option<()> {
         let count = outputs.first()?.0.cells();
+        if prefix.is_some() {
+            c.host.immediate(A, 0);
+            c.host.store(SCRATCH, A);
+        }
         let start = c.host.begin_chunks();
-        let cells = self.generate(c, outputs.iter().map(|&(_, value)| value), count)?;
+        let roots = outputs.iter().map(|&(_, value)| value).chain(prefix);
+        let cells = self.generate(c, roots, count, prefix.is_some())?;
         for &(output, value) in outputs {
             c.expression_input(A, value, &cells, count)?;
             c.host.store_chunk(output.base(count)?, A);
+        }
+        if let Some(value) = prefix {
+            c.expression_input(A, value, &cells, count)?;
+            c.host.store(SCRATCH, A);
         }
         c.host.end_chunks(start, count)
     }
@@ -131,17 +153,20 @@ impl Expr {
         c: &mut Compiler<'_, impl Host>,
         roots: impl Iterator<Item = Value>,
         count: usize,
+        allow_prefix: bool,
     ) -> Option<Vec<Option<usize>>> {
         let nodes = self.0.into_inner();
         // Allocate only reachable expressions, immediately above the
         // highest live SMIR input. Future operations may reuse every cell.
         let mut live = vec![false; nodes.len()];
-        fn mark(live: &mut [bool], value: Value) -> Option<()> {
-            if let Value::Result(i) = value {
-                *live.get_mut(i)? = true;
+        let mark = |live: &mut [bool], value: Value| {
+            match value {
+                Value::Prefix if !allow_prefix => return None,
+                Value::Result(i) => *live.get_mut(i)? = true,
+                _ => {}
             }
             Some(())
-        }
+        };
         for value in roots {
             mark(&mut live, value)?;
         }
@@ -200,6 +225,9 @@ impl<H: Host> Compiler<'_, H> {
             Value::Constant(bits) => self.host.immediate(reg, bits),
             Value::Register(src) => self.read(reg, src)?,
             Value::Chunk(span) => self.host.load_chunk(reg, span.base(count)?),
+            Value::ChunkIndex if count != 0 => self.host.chunk_index(reg),
+            Value::Prefix if count != 0 => self.host.load(reg, SCRATCH),
+            Value::ChunkIndex | Value::Prefix => return None,
             Value::Result(index) => self.host.load(reg, (*cells.get(index)?)?),
         }
         Some(())

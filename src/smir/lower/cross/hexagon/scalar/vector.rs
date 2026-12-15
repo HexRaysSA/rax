@@ -7,7 +7,9 @@ use crate::smir::ir::types::{VLaneOp, VecElementType, VecWidth};
 use OpKind as K;
 use Value::Chunk;
 
+mod carry;
 mod lanes;
+mod predicates;
 
 fn lane_bits(elem: VecElementType, lanes: u8) -> Option<u32> {
     let bits = match elem {
@@ -212,7 +214,7 @@ impl<H: Host> Compiler<'_, H> {
                 op,
                 signed,
             } => self.vector_unary(dst, src, lane_bits(elem, lanes)?, op, signed),
-            _ => None,
+            _ => self.predicate_operation(op),
         }
     }
 }

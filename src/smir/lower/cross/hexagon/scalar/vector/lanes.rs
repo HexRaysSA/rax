@@ -5,7 +5,7 @@ use super::*;
 use Condition::{Sgt, Slt};
 use VLaneOp as L;
 
-fn clamp(e: &Expr, value: Value, bits: u32, signed: bool) -> Value {
+pub(super) fn clamp(e: &Expr, value: Value, bits: u32, signed: bool) -> Value {
     let (lo, hi) = if signed {
         let sign = 1u64 << (bits - 1);
         (sign.wrapping_neg(), sign - 1)

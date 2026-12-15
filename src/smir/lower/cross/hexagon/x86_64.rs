@@ -86,6 +86,9 @@ impl Host for Emitter<'_> {
         self.emit_xor_rr(R8, R8, W32);
         self.position()
     }
+    fn chunk_index(&mut self, reg: Reg) {
+        self.emit_mov_rr(scratch(reg), R8, W64);
+    }
     fn load_chunk(&mut self, reg: Reg, base: usize) {
         self.emit_mov_rm_sib(scratch(reg), Some(Rdi), R8, 8, (base * 8) as i32, W64);
     }

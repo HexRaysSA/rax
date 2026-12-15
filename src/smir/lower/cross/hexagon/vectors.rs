@@ -10,14 +10,10 @@ pub(super) enum Shape {
     Predicate,
 }
 
-impl Shape {
-    pub(super) fn cells(self) -> usize {
-        match self {
-            Self::Vector => 16,
-            Self::Predicate => 2,
-        }
-    }
-}
+// A predicate bit becomes a full 0x00 or 0xff byte in the private
+// frame. V and Q values then use the same chunk index. Guest Q state
+// remains four u32 words and only uses one bit per byte.
+const CELLS: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Span {
@@ -27,7 +23,7 @@ pub(super) struct Span {
 
 impl Span {
     pub(super) fn cells(self) -> usize {
-        self.shape.cells()
+        CELLS
     }
 
     /// All iterations of the emitted loop must be within this span.
@@ -54,20 +50,16 @@ impl Bank {
             _ => None,
         }
     }
+}
 
-    fn input(self, regs: &HexagonRegisters) -> &[u32] {
-        match self {
-            Self::Vector(i) => &regs.v[i],
-            Self::Predicate(i) => &regs.q[i],
-        }
-    }
+fn unpack_mask(byte: u8) -> u64 {
+    u64::from_le_bytes(std::array::from_fn(|i| 0u8.wrapping_sub((byte >> i) & 1)))
+}
 
-    fn output(self, regs: &mut HexagonRegisters) -> &mut [u32] {
-        match self {
-            Self::Vector(i) => &mut regs.v[i],
-            Self::Predicate(i) => &mut regs.q[i],
-        }
-    }
+fn pack_mask(value: u64) -> u8 {
+    // Fold one bit from each byte into the high byte of the product.
+    let low = value & 0x0101_0101_0101_0101;
+    (low.wrapping_mul(0x0102_0408_1020_4080) >> 56) as u8
 }
 
 #[derive(Default)]
@@ -79,18 +71,40 @@ pub(super) struct Plan {
 impl Plan {
     pub(super) fn load(&self, regs: &HexagonRegisters, frame: &mut [u64]) {
         for &(bank, span) in &self.inputs {
-            for (i, pair) in bank.input(regs).chunks_exact(2).enumerate() {
-                frame[span.base + i] = u64::from(pair[0]) | (u64::from(pair[1]) << 32);
+            let cells = &mut frame[span.base..span.base + CELLS];
+            match bank {
+                Bank::Vector(r) => {
+                    for (dst, pair) in cells.iter_mut().zip(regs.v[r].chunks_exact(2)) {
+                        *dst = u64::from(pair[0]) | (u64::from(pair[1]) << 32);
+                    }
+                }
+                Bank::Predicate(r) => {
+                    for (dst, byte) in cells
+                        .iter_mut()
+                        .zip(regs.q[r].into_iter().flat_map(u32::to_le_bytes))
+                    {
+                        *dst = unpack_mask(byte);
+                    }
+                }
             }
         }
     }
 
     pub(super) fn publish(&self, regs: &mut HexagonRegisters, frame: &[u64]) {
         for &(bank, span) in &self.outputs {
-            for (i, pair) in bank.output(regs).chunks_exact_mut(2).enumerate() {
-                let value = frame[span.base + i];
-                pair[0] = value as u32;
-                pair[1] = (value >> 32) as u32;
+            let cells = &frame[span.base..span.base + CELLS];
+            match bank {
+                Bank::Vector(r) => {
+                    for (pair, &value) in regs.v[r].chunks_exact_mut(2).zip(cells) {
+                        pair[0] = value as u32;
+                        pair[1] = (value >> 32) as u32;
+                    }
+                }
+                Bank::Predicate(r) => {
+                    for (word, group) in regs.q[r].iter_mut().zip(cells.chunks_exact(4)) {
+                        *word = u32::from_le_bytes(std::array::from_fn(|i| pack_mask(group[i])));
+                    }
+                }
             }
         }
     }
@@ -111,7 +125,7 @@ impl Allocator {
     }
 
     pub(super) fn allocate(&mut self, shape: Shape) -> Option<Span> {
-        self.used += shape.cells();
+        self.used += CELLS;
         Some(Span {
             base: MAX_CELLS.checked_sub(self.used)?,
             shape,
@@ -166,5 +180,39 @@ impl Allocator {
             },
             plan,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn predicate_frame_expands_and_packs_every_byte_in_guest_order() {
+        let q = |i| VReg::Arch(ArchReg::Hexagon(HexagonReg::Q(i)));
+        let mut allocator = Allocator::default();
+        let mask = allocator.read(q(3), Shape::Predicate).unwrap();
+        allocator.bind(q(0), mask).unwrap();
+        let (size, plan) = allocator.finish(FIRST_TEMP).unwrap();
+        let mut frame = vec![0x5555_5555_5555_5555; size];
+        let mut regs = HexagonRegisters::default();
+        for start in (0u16..=255).step_by(16) {
+            regs.q[3] = std::array::from_fn(|i| {
+                u32::from_le_bytes(std::array::from_fn(|j| start as u8 + (4 * i + j) as u8))
+            });
+            plan.load(&regs, &mut frame);
+            for offset in 0..16 {
+                let byte = start as u8 + offset as u8;
+                let expanded = frame[mask.base + offset].to_le_bytes();
+                for (i, &lane) in expanded.iter().enumerate() {
+                    assert_eq!(lane, if byte & (1 << i) == 0 { 0 } else { 0xff });
+                }
+            }
+            plan.publish(&mut regs, &frame);
+            assert_eq!(regs.q[0], regs.q[3]);
+            assert_eq!(regs.q[1], [0; 4]);
+            assert_eq!(regs.q[2], [0; 4]);
+            assert_eq!(frame[mask.base - 1], 0x5555_5555_5555_5555);
+        }
     }
 }

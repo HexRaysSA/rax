@@ -712,3 +712,64 @@ fn conditional_vector_capture_rejects_invalid_banks_and_duplicate_destinations()
         );
     }
 }
+
+#[test]
+fn vector_predicate_lowering_checks_banks_operations_and_carry_forms() {
+    use crate::smir::ir::types::{VLaneOp, VecCmpCond, VecElementType};
+    let admit = |op| lower_both(&packet([op]), Profile::CycleAndTimer).is_some();
+    let v = |index| arch(HexagonReg::V(index));
+    let q = |index| arch(HexagonReg::Q(index));
+    let compare = |dst, cond, accumulate| K::VCmpToQ {
+        dst,
+        src1: v(30),
+        src2: v(31),
+        cond,
+        elem: VecElementType::I16,
+        lanes: 64,
+        accumulate,
+    };
+    assert!(admit(compare(q(3), VecCmpCond::Gtu, Some(VLaneOp::Xor))));
+    assert!(!admit(compare(q(0), VecCmpCond::Ne, None)));
+    assert!(!admit(compare(v(0), VecCmpCond::Eq, None)));
+    assert!(!admit(compare(q(0), VecCmpCond::Eq, Some(VLaneOp::Add))));
+    let scan = |mask_q, lanes| K::VPrefixSumQ {
+        dst: v(31),
+        mask_q,
+        elem: VecElementType::I32,
+        lanes,
+    };
+    assert!(admit(scan(q(3), 32)));
+    assert!(!admit(scan(v(1), 32)));
+    assert!(!admit(scan(q(0), 16)));
+    for stride in [0, 1, 2, 3, 4, 255] {
+        assert_eq!(
+            admit(K::VShuffEqQ {
+                dst: q(2),
+                src1: q(0),
+                src2: q(1),
+                stride
+            }),
+            matches!(stride, 1 | 2)
+        );
+    }
+    // sub, has_cin, cin0, has_cout, sat in descending bit order.
+    for flags in 0u8..32 {
+        let bit = |mask: u8| flags & mask != 0;
+        let carry = |q_inout| K::VCarry {
+            dst: v(0),
+            src1: v(0),
+            src2: v(31),
+            q_inout,
+            sub: bit(16),
+            has_cin: bit(8),
+            cin0: bit(4),
+            has_cout: bit(2),
+            sat: bit(1),
+        };
+        assert_eq!(
+            admit(carry(q(3))),
+            matches!(flags, 0b00010 | 0b01010 | 0b01001 | 0b10110 | 0b11010)
+        );
+        assert!(!admit(carry(v(3))));
+    }
+}

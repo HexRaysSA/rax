@@ -115,6 +115,9 @@ impl Host for Emitter<'_> {
         self.0.emit_u32(0x8b04_0c05); // ADD X5,X0,X4,LSL #3
         start
     }
+    fn chunk_index(&mut self, reg: Reg) {
+        self.0.emit_u32(0xaa04_03e0 | scratch(reg)); // MOV Xd,X4
+    }
     fn load_chunk(&mut self, reg: Reg, base: usize) {
         self.0
             .emit_u32(0xf940_00a0 | (base as u32) << 10 | scratch(reg));
