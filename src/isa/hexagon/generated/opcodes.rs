@@ -4645,6 +4645,101 @@ pub const SCALAR_PAIR_RESULT_FIELD: [u8; 2178] = [
     0, 0,
 ];
 
+/// Explicit predicate-only results eligible for .new forwarding.
+pub fn scalar_predicate_result(op: Opcode) -> &'static [u8] {
+    match op {
+        Opcode::A2_vcmpbeq
+        | Opcode::A2_vcmpbgtu
+        | Opcode::A2_vcmpheq
+        | Opcode::A2_vcmphgt
+        | Opcode::A2_vcmphgtu
+        | Opcode::A2_vcmpweq
+        | Opcode::A2_vcmpwgt
+        | Opcode::A2_vcmpwgtu
+        | Opcode::A4_boundscheck_hi
+        | Opcode::A4_boundscheck_lo
+        | Opcode::A4_cmpbeq
+        | Opcode::A4_cmpbeqi
+        | Opcode::A4_cmpbgt
+        | Opcode::A4_cmpbgti
+        | Opcode::A4_cmpbgtu
+        | Opcode::A4_cmpbgtui
+        | Opcode::A4_cmpheq
+        | Opcode::A4_cmpheqi
+        | Opcode::A4_cmphgt
+        | Opcode::A4_cmphgti
+        | Opcode::A4_cmphgtu
+        | Opcode::A4_cmphgtui
+        | Opcode::A4_vcmpbeq_any
+        | Opcode::A4_vcmpbeqi
+        | Opcode::A4_vcmpbgt
+        | Opcode::A4_vcmpbgti
+        | Opcode::A4_vcmpbgtui
+        | Opcode::A4_vcmpheqi
+        | Opcode::A4_vcmphgti
+        | Opcode::A4_vcmphgtui
+        | Opcode::A4_vcmpweqi
+        | Opcode::A4_vcmpwgti
+        | Opcode::A4_vcmpwgtui
+        | Opcode::A6_vcmpbeq_notany
+        | Opcode::C2_all8
+        | Opcode::C2_and
+        | Opcode::C2_andn
+        | Opcode::C2_any8
+        | Opcode::C2_bitsclr
+        | Opcode::C2_bitsclri
+        | Opcode::C2_bitsset
+        | Opcode::C2_cmpeq
+        | Opcode::C2_cmpeqi
+        | Opcode::C2_cmpeqp
+        | Opcode::C2_cmpgt
+        | Opcode::C2_cmpgti
+        | Opcode::C2_cmpgtp
+        | Opcode::C2_cmpgtu
+        | Opcode::C2_cmpgtui
+        | Opcode::C2_cmpgtup
+        | Opcode::C2_not
+        | Opcode::C2_or
+        | Opcode::C2_orn
+        | Opcode::C2_tfrrp
+        | Opcode::C2_xor
+        | Opcode::C4_and_and
+        | Opcode::C4_and_andn
+        | Opcode::C4_and_or
+        | Opcode::C4_and_orn
+        | Opcode::C4_cmplte
+        | Opcode::C4_cmpltei
+        | Opcode::C4_cmplteu
+        | Opcode::C4_cmplteui
+        | Opcode::C4_cmpneq
+        | Opcode::C4_cmpneqi
+        | Opcode::C4_fastcorner9
+        | Opcode::C4_fastcorner9_not
+        | Opcode::C4_nbitsclr
+        | Opcode::C4_nbitsclri
+        | Opcode::C4_nbitsset
+        | Opcode::C4_or_and
+        | Opcode::C4_or_andn
+        | Opcode::C4_or_or
+        | Opcode::C4_or_orn
+        | Opcode::F2_dfclass
+        | Opcode::F2_dfcmpeq
+        | Opcode::F2_dfcmpge
+        | Opcode::F2_dfcmpgt
+        | Opcode::F2_dfcmpuo
+        | Opcode::F2_sfclass
+        | Opcode::F2_sfcmpeq
+        | Opcode::F2_sfcmpge
+        | Opcode::F2_sfcmpgt
+        | Opcode::F2_sfcmpuo
+        | Opcode::S2_tstbit_i
+        | Opcode::S2_tstbit_r
+        | Opcode::S4_ntstbit_i
+        | Opcode::S4_ntstbit_r => b"d",
+        _ => b"",
+    }
+}
+
 /// Ordinary packet-entry predicate operands used as data.
 pub fn scalar_predicate_data_fields(op: Opcode) -> &'static [u8] {
     match op {

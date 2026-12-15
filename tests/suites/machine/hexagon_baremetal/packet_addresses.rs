@@ -310,3 +310,51 @@ fn predicated_loads_have_independent_unscaled_extenders() {
         }
     }
 }
+
+#[test]
+fn a_new_predicate_and_new_store_data_have_independent_issue_dependencies() {
+    // The guard comes from the next word. The store reaches back across
+    // that comparison (Nt=4) to the guarded add. An inactive store must
+    // not check the deliberately misaligned and unmapped address.
+    let words = [0xfb06_6704, 0xf201_4200, 0x42a5_d400];
+    for enabled in [false, true] {
+        let (mut cpu, ram, mut r) = machine(words[0], 5, 0x1000, Endianness::Little);
+        r.r[2] = if enabled { 5 } else { 4 };
+        r.r[4] = 0x1234;
+        r.r[5] = if enabled { 0x2000 } else { 0x5001 };
+        r.r[6] = 0xcafe_0000;
+        r.r[7] = 0xbabe;
+        r.p[0] = if enabled { 0 } else { 0xff };
+        for (i, w) in words.iter().enumerate() {
+            ram.write_slice(&w.to_le_bytes(), GuestAddress(0x1000 + 4 * i as u64))
+                .unwrap();
+        }
+        cpu.set_state(&CpuState::hexagon(r.clone())).unwrap();
+        assert!(cpu.step_insn().unwrap().is_none());
+        let value = if enabled {
+            0xcafe_babe_u32
+        } else {
+            0xa5a5_a5a5
+        };
+        let r4 = if enabled { value } else { r.r[4] };
+        assert_eq!(regs(&cpu).r[4], r4);
+        assert_eq!(
+            ram.read_obj::<[u8; 4]>(GuestAddress(0x2000)).unwrap(),
+            value.to_le_bytes()
+        );
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let (after, mut mem, exit) = lifted(&words, &r, level);
+            assert!(
+                matches!(exit, BlockResult::Exit(ExitReason::Halt)),
+                "{exit:?}"
+            );
+            assert_eq!(
+                after.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(4))),
+                u64::from(r4)
+            );
+            let mut bytes = [0u8; 4];
+            mem.read(0x2000, &mut bytes).unwrap();
+            assert_eq!(bytes, value.to_le_bytes());
+        }
+    }
+}

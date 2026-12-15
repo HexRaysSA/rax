@@ -33,6 +33,54 @@ pub(crate) fn scalar_write_predicate(insn: &DecodedInsn) -> Option<PredCond> {
     }
 }
 
+/// A compound comparison both produces a predicate and transfers on
+/// the complete packet aggregate. Its transfer counts as a .new read.
+pub(crate) fn new_predicate_source(insn: &DecodedInsn) -> Option<usize> {
+    let condition: Option<PredCond> = match insn {
+        DecodedInsn::CompoundCmpJump {
+            write_pred: Some(pred),
+            ..
+        } => return Some(*pred as usize),
+        DecodedInsn::JumpCond {
+            pred,
+            pred_new: true,
+            ..
+        }
+        | DecodedInsn::JumpRegCond {
+            pred,
+            pred_new: true,
+            ..
+        } => return Some(*pred as usize),
+        DecodedInsn::Call { pred, .. } | DecodedInsn::CallReg { pred, .. } => *pred,
+        _ => scalar_write_predicate(insn),
+    };
+    condition
+        .filter(|condition| condition.pred_new)
+        .map(|condition| condition.pred as usize)
+}
+
+/// Predicate-only computations depend on entry registers and immediates.
+/// A compare-jump has a separate control effect which stays in slot order.
+pub(crate) fn predicate_producer(insn: &DecodedInsn) -> Option<usize> {
+    let pred = match *insn {
+        DecodedInsn::Cmp { pred, .. } | DecodedInsn::CmpImm { pred, .. } => pred,
+        DecodedInsn::CompoundCmpJump {
+            write_pred: Some(pred),
+            new_value: false,
+            ..
+        } => pred,
+        DecodedInsn::Unknown(word) => {
+            let op = opcode::decode_word(word)?;
+            let &[field] = opcode::scalar_predicate_result(op.opcode) else {
+                return None;
+            };
+            field_u8(&op, field)?
+        }
+        _ => return None,
+    };
+    (pred < 4).then_some(pred as usize)
+}
+
 /// Keep raw opcode identification separate from profile admission. In
 /// particular, the fallback semantics for Unknown(word) must never be able
 /// to execute a known but unavailable opcode.

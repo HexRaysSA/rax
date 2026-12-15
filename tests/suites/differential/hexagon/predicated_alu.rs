@@ -204,3 +204,61 @@ fn predicate_data_is_independent_of_the_encoded_producer_order() {
     }
     check_packets(&oracle, &packets, &words, &cases, 8);
 }
+
+#[test]
+fn conditional_alu_uses_the_new_predicate_in_both_word_orders() {
+    let Some(oracle) = oracle_path() else {
+        return oracle_wire::unavailable("Hexagon forwarding oracle unavailable");
+    };
+    let mut assembly = Vec::new();
+    for p in 0..4 {
+        for expr in [
+            "cmp.eq(r1,#0)",
+            "cmp.gtu(r8,r10)",
+            "bitsclr(r10,#0x8)",
+            "tstbit(r1,#0)",
+            "and(p2,p1)",
+            "r1",
+            "cmp.eq(r9:8,r11:10)",
+            "vcmpb.eq(r9:8,r11:10)",
+            "sfcmp.eq(r8,r10)",
+        ] {
+            for sense in ["", "!"] {
+                assembly.push(format!(
+                    "{{ p{p}={expr}; if ({sense}p{p}.new) r4=add(r5,r6) }}"
+                ));
+            }
+        }
+    }
+    let Some(encodings) = assemble_packets(&assembly) else {
+        return oracle_wire::unavailable("Hexagon forwarding assembler unavailable");
+    };
+    assert_eq!(encodings.len(), 72);
+    let mut words = Vec::new();
+    let mut packets = Vec::new();
+    let mut cases = Vec::new();
+    for (encoding, text) in encodings.iter().zip(assembly) {
+        assert_eq!(encoding.len(), 2, "{text}");
+        let reversed = vec![
+            (encoding[1] & !0xc000) | 0x4000,
+            (encoding[0] & !0xc000) | 0xc000,
+        ];
+        for pair in [encoding, &reversed] {
+            for old in [0x33ff_00ff, 0xcc00_ff00, 0x8102_8102, 0xfe01_fe01] {
+                for value in [0, 1] {
+                    let mut state = HexState::zeroed();
+                    for i in 0..NREG {
+                        state.w[i] = 0x3f80_0000 + 13 * i as u32;
+                    }
+                    state.w[1] = value;
+                    state.w[10] = state.w[8] + value;
+                    state.w[I_PRED] = old;
+                    cases.push((pair.clone(), state));
+                }
+            }
+            packets.push(format!("{text} {pair:08x?}"));
+            words.push(pair.clone());
+        }
+    }
+    check_packets(&oracle, &packets, &words, &cases, 8);
+}

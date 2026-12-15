@@ -5,6 +5,7 @@ mod events;
 mod execute;
 mod indexed;
 mod mapping;
+mod predicates;
 mod transaction;
 
 use std::sync::Arc;
@@ -577,6 +578,27 @@ impl HexagonVcpu {
         branch.get_or_insert(BranchTarget { target, is_call });
     }
 
+    fn semantic_inputs<'a>(
+        &'a self,
+        immext: Option<u32>,
+        new_r: &'a mut [Option<u32>; 32],
+        new_p: &'a mut [Option<u8>; 4],
+    ) -> super::semantics::SemCtx<'a> {
+        super::semantics::SemCtx {
+            isa: self._isa,
+            regs: self.effects.initial.as_deref().unwrap_or(&self.regs),
+            new_r: &mut *new_r,
+            new_p: &mut *new_p,
+            vnew: &self.new_v,
+            vtmp: &self.new_v_tmp,
+            v_writes: Vec::new(),
+            q_writes: Vec::new(),
+            invalid_hvx_access: std::cell::Cell::new(false),
+            immext,
+            usr_or: 0,
+        }
+    }
+
     /// Attempt to execute `word` via the direct opcode-dispatch semantic layer.
     /// Returns `Ok(true)` if a handler ran, `Ok(false)` if the opcode is not yet
     /// modelled there (caller treats it as a genuine decode failure).
@@ -592,21 +614,10 @@ impl HexagonVcpu {
         };
         super::decode::check_opcode(&dop, self._isa)
             .map_err(|why| Error::Emulator(format!("Hexagon {why} on {:?}", self._isa)))?;
+        let mut floating_point = false;
         let (usr_or, v_writes, q_writes) = {
-            let mut ctx = super::semantics::SemCtx {
-                isa: self._isa,
-                regs: self.effects.initial.as_deref().unwrap_or(&self.regs),
-                new_r: &mut *new_r,
-                new_p: &mut *new_p,
-                vnew: &self.new_v,
-                vtmp: &self.new_v_tmp,
-                v_writes: Vec::new(),
-                q_writes: Vec::new(),
-                invalid_hvx_access: std::cell::Cell::new(false),
-                immext,
-                usr_or: 0,
-            };
-            if !super::semantics::dispatch(&dop, &mut ctx, &mut self.effects.floating_point) {
+            let mut ctx = self.semantic_inputs(immext, new_r, new_p);
+            if !super::semantics::dispatch(&dop, &mut ctx, &mut floating_point) {
                 if ctx.invalid_hvx_access() {
                     return Err(Error::Emulator(format!(
                         "invalid HVX register operand for {:?}",
@@ -617,6 +628,7 @@ impl HexagonVcpu {
             }
             (ctx.usr_or, ctx.v_writes, ctx.q_writes)
         };
+        self.effects.floating_point |= floating_point;
         if let Some((i, _)) = v_writes
             .iter()
             .find(|(i, _)| (*i as usize) >= self.new_v.len())
@@ -746,6 +758,7 @@ impl HexagonVcpu {
             let mut scan_pc = state.pc;
             let mut rules = super::decode::PacketRules::default();
             let mut claims = destinations::PacketClaims::default();
+            let mut forwarded = predicates::Forwarding::default();
             let mut extension = None;
             for entry in &mut admitted_words {
                 let w = self.fetch_word(scan_pc)?;
@@ -773,12 +786,15 @@ impl HexagonVcpu {
                     if !rules.accept(&high.insn) || !rules.accept(&low.insn) {
                         return Err(illegal());
                     }
+                    forwarded.observe(&high.insn, extension);
+                    forwarded.observe(&low.insn, None);
                     claims.record(self, &high.insn);
                     claims.record(self, &low.insn);
                     break;
                 }
-                let (decoded, _) = super::decode::packet_word(w, extension.take(), self._isa)
-                    .map_err(|why| {
+                let prefix = extension.take();
+                let (decoded, _) =
+                    super::decode::packet_word(w, prefix, self._isa).map_err(|why| {
                         self.invalid_packet(
                             state.packet_pc,
                             format!("Hexagon {why} on {:?} at {scan_pc:#010x}", self._isa),
@@ -795,6 +811,7 @@ impl HexagonVcpu {
                     return Err(illegal());
                 }
                 if scan_pc != state.packet_pc || pb != 0b11 {
+                    forwarded.observe(&insn, prefix);
                     claims.record(self, &insn);
                 }
                 match insn {
@@ -851,6 +868,7 @@ impl HexagonVcpu {
                     super::decode::MULTIPLE_GPR_WRITES,
                 )));
             }
+            forwarded.resolve(self, &mut state)?;
             self.effects.paired_gather =
                 rules.vector_source() == Some(super::decode::VectorSource::Gather);
             if let Some(super::decode::VectorSource::Register(reg)) = rules.vector_source() {

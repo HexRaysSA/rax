@@ -1,13 +1,20 @@
 //! Packet-old predicate inputs and auto-AND outputs (V68 sections 3.3.1/6.1.3).
 
 use super::*;
-use crate::isa::hexagon::decode::{PredCond, scalar_write_predicate};
+use crate::isa::hexagon::decode::{
+    new_predicate_source, predicate_producer, scalar_write_predicate,
+};
 
 #[derive(Default)]
 pub(super) struct PacketPredicates {
     old: Option<[VReg; 4]>,
     new: [Option<VReg>; 4],
     packed_control_write: [bool; 4],
+    // Predicate-only computations use packet-entry values. Emit them once
+    // before consumers, leaving the transfer part of J4 in issue order.
+    inputs: Vec<SmirOp>,
+    early: [bool; 4],
+    forwarded: [Option<VReg>; 4],
 }
 
 fn predicate(register: VReg) -> Option<usize> {
@@ -19,26 +26,6 @@ fn predicate(register: VReg) -> Option<usize> {
 
 fn architectural(index: usize) -> VReg {
     VReg::Arch(ArchReg::Hexagon(HexagonReg::P(index as u8)))
-}
-
-fn new_source(insn: &DecodedInsn) -> Option<usize> {
-    let condition: Option<PredCond> = match insn {
-        DecodedInsn::JumpCond {
-            pred,
-            pred_new: true,
-            ..
-        }
-        | DecodedInsn::JumpRegCond {
-            pred,
-            pred_new: true,
-            ..
-        } => return Some(*pred as usize),
-        DecodedInsn::Call { pred, .. } | DecodedInsn::CallReg { pred, .. } => *pred,
-        _ => scalar_write_predicate(insn),
-    };
-    condition
-        .filter(|condition| condition.pred_new)
-        .map(|condition| condition.pred as usize)
 }
 
 fn push(ops: &mut Vec<SmirOp>, address: GuestAddr, kind: OpKind) {
@@ -70,7 +57,7 @@ impl PacketPredicates {
         address: GuestAddr,
         context: &mut LiftContext,
     ) -> Result<Vec<SmirOp>, LiftError> {
-        if let Some(index) = new_source(insn)
+        if let Some(index) = new_predicate_source(insn)
             && self.packed_control_write[index]
         {
             return Err(LiftError::Unsupported {
@@ -122,19 +109,20 @@ impl PacketPredicates {
                 });
             }
         }
+        let producer = predicate_producer(insn);
         let mut result = Vec::with_capacity(operations.len() + 16);
         let old = *self.old.get_or_insert_with(|| {
             std::array::from_fn(|index| {
                 let value = context.alloc_vreg();
-                copy(&mut result, address, value, architectural(index));
+                copy(&mut self.inputs, address, value, architectural(index));
                 value
             })
         });
-        let new_read = new_source(insn);
+        let new_read = new_predicate_source(insn);
         for index in 0..4 {
             if reads[index] {
-                let source = if new_read == Some(index) {
-                    self.new[index].unwrap_or(old[index])
+                let source = if new_read == Some(index) && producer.is_none() {
+                    *self.forwarded[index].get_or_insert_with(|| context.alloc_vreg())
                 } else {
                     old[index]
                 };
@@ -147,6 +135,14 @@ impl PacketPredicates {
         }
         for index in 0..4 {
             if writes[index] {
+                let early = producer == Some(index);
+                if self.new[index].is_some() && self.early[index] != early {
+                    return Err(LiftError::Unsupported {
+                        addr: address,
+                        mnemonic: "incompatible Hexagon predicate producers".into(),
+                    });
+                }
+                self.early[index] = early;
                 self.packed_control_write[index] =
                     matches!(insn, DecodedInsn::TfrRrCr { dst: 4, .. });
                 let computed = context.alloc_vreg();
@@ -170,13 +166,11 @@ impl PacketPredicates {
                 });
             }
             if reads[index] || writes[index] {
-                copy(
-                    &mut result,
-                    address,
-                    architectural(index),
-                    self.new[index].unwrap_or(old[index]),
-                );
+                copy(&mut result, address, architectural(index), old[index]);
             }
+        }
+        if producer.is_some() {
+            self.inputs.append(&mut result);
         }
         // A compound compare-jump is the packet's aggregate predicate write
         // followed by a .new consumer, not a branch on its comparison alone.
@@ -193,7 +187,8 @@ impl PacketPredicates {
                     address,
                     OpKind::And {
                         dst: truth,
-                        src1: architectural(*pred as usize),
+                        src1: *self.forwarded[*pred as usize]
+                            .get_or_insert_with(|| context.alloc_vreg()),
                         src2: SrcOperand::Imm(1),
                         width: OpWidth::W32,
                         flags: FlagUpdate::None,
@@ -219,5 +214,49 @@ impl PacketPredicates {
             }
         }
         Ok(result)
+    }
+
+    /// The vector layer buffers the complete packet body. Its input
+    /// registers, and the GPRs used by comparisons, are still packet-old
+    /// here. Bind each .new read to the final aggregate, even when the
+    /// consumer preceded some or all of its comparisons in memory.
+    pub(super) fn finish(
+        &mut self,
+        body: &mut Vec<SmirOp>,
+        address: GuestAddr,
+    ) -> Result<(), LiftError> {
+        let Some(old) = self.old else { return Ok(()) };
+        let mut ops = std::mem::take(&mut self.inputs);
+        for index in 0..4 {
+            if let Some(input) = self.forwarded[index] {
+                if self.new[index].is_some() && !self.early[index] {
+                    return Err(LiftError::Unsupported {
+                        addr: address,
+                        mnemonic: if self.packed_control_write[index] {
+                            "packed predicate control write is not a .new producer"
+                        } else {
+                            "ineligible Hexagon .new predicate producer"
+                        }
+                        .into(),
+                    });
+                }
+                // V68 §6.1.4 leaves missing-producer packets undefined.
+                // Keep the existing deterministic packet-entry value.
+                copy(
+                    &mut ops,
+                    address,
+                    input,
+                    self.new[index].unwrap_or(old[index]),
+                );
+            }
+        }
+        ops.append(body);
+        for (index, value) in self.new.iter().enumerate() {
+            if let Some(value) = value {
+                copy(&mut ops, address, architectural(index), *value);
+            }
+        }
+        *body = ops;
+        Ok(())
     }
 }

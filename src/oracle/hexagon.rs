@@ -128,7 +128,20 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             }
             _ => None,
         };
-        let cf = hex_control_flow(&decoded.insn, opts.pc, end_pc);
+        // A generated scalar ALU or comparison can use the semantic
+        // fallback even when it has a known opcode. Its predicate access
+        // adds no branch to a packet containing a real control transfer.
+        // Leave unrecognized or profile-rejected words unknown.
+        let cf = match (&decoded.insn, decoded.opcode) {
+            (HexInsn::Unknown(_), Some(op))
+                if hex_opcode::scalar_alu_predicate(op).is_some()
+                    || !hex_opcode::scalar_predicate_result(op).is_empty()
+                    || !hex_opcode::scalar_predicate_data_fields(op).is_empty() =>
+            {
+                fallthrough_json(end_pc)
+            }
+            _ => hex_control_flow(&decoded.insn, opts.pc, end_pc),
+        };
         if !is_fallthrough(&cf) {
             control_effects.push(cf.clone());
         }

@@ -890,3 +890,24 @@ fn packet_with_a_predicate_data_read_and_new_store_lifts_in_full() {
         assert_eq!(value["decoded_ops"][3]["opcode"], "S2_storerinew_io");
     }
 }
+
+#[test]
+fn duplex_compare_supplies_the_guard_and_conditional_return_in_one_packet() {
+    for endian in [
+        rax::config::Endianness::Little,
+        rax::config::Endianness::Big,
+    ] {
+        let value = packet_endian(&[0xfb20_6600, 0x5950_3fc6], endian);
+        assert_eq!(value["smir"]["bytes_consumed"], 8);
+        let flow = &value["control_flow"];
+        assert_eq!(flow["kind"], "cond_indirect_branch");
+        assert_eq!(flow["predicate"], 0);
+        assert_eq!(flow["pred_new"], true);
+        assert_eq!(flow["reg"], "r31");
+        assert_eq!(flow["fallthrough"], "0x1008");
+    }
+    assert_rejected(
+        &packet(&[0x4382_4001, 0x6220_c004]),
+        "packed predicate control write is not a .new producer",
+    );
+}

@@ -191,10 +191,13 @@ impl HexagonLifter {
         let ops = self
             .packet_registers
             .rewrite(ops, addr, ctx, final_slot, enable)?;
-        let ops = self
+        let mut ops = self
             .packet_vectors
             .rewrite(&insn, ops, addr, ctx, final_slot);
 
+        if final_slot {
+            self.packet_predicates.finish(&mut ops, addr)?;
+        }
         Ok((ops, control_flow))
     }
 }

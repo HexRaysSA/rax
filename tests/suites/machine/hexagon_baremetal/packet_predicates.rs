@@ -361,3 +361,110 @@ fn mux_observes_entry_lsb_while_the_same_packet_clears_the_predicate() {
         }
     }
 }
+
+#[test]
+fn guarded_subtract_before_a_duplex_compare_and_return_uses_the_same_new_predicate() {
+    // Linux v6.12 strcspn, from LLVM v68. The first instruction and
+    // duplex return consume the same comparison, even though its producer
+    // is encoded between them. The real input that found this was '#'.
+    for old in [0, 1, 0x7e, 0xff] {
+        for byte in [0, 0x23] {
+            let mut r = seed();
+            r.r[0] = 0xc03c_8a8f;
+            r.r[6] = 0xc03c_8a97;
+            r.r[5] = byte;
+            r.r[31] = 0x1014;
+            r.p[0] = old;
+            let mut expected = r.clone();
+            expected.p[0] = if byte == 0 { 0xff } else { 0 };
+            if byte == 0 {
+                expected.r[0] = 8;
+            }
+            super::packet_jumps::verify(
+                &[0xfb20_6600, 0x5950_3fc6],
+                &r,
+                &expected,
+                if byte == 0 { 0x1014 } else { 0x1008 },
+            );
+        }
+    }
+}
+
+#[test]
+fn new_load_considers_all_compares_even_when_they_follow_the_load() {
+    let mut r = seed();
+    // if (p0.new) r4=memw(r5), with P0 the AND of two comparisons.
+    for old in [0, 0xff] {
+        for a in [false, true] {
+            for b in [false, true] {
+                r.p[0] = old;
+                r.r[2] = if a { 1 } else { 2 };
+                r.r[3] = if b { 1 } else { 3 };
+                r.r[5] = if a && b { 0x2000 } else { 0x5001 };
+                for words in [
+                    [0x4385_4004, 0xf201_4200, 0xf201_c300],
+                    [0xf201_4200, 0x4385_4004, 0xf201_c300],
+                ] {
+                    compare_all(
+                        &words,
+                        &r,
+                        if a && b { 0xff } else { 0 },
+                        if a && b { 0x1234_5678 } else { r.r[4] },
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn late_extender_and_complementary_guards_use_one_complete_packet_view() {
+    for old in [0, 0xff] {
+        for same in [false, true] {
+            let mut r = seed();
+            r.p[0] = old;
+            r.r[1] = if same { 0x1234_5678 } else { 0x38 };
+            r.r[2] = 0x1234_5678;
+            r.r[6] = 10;
+            r.r[7] = 20;
+            let pred = if same { 0xff } else { 0 };
+            // if (p0.new) add before p0=cmp.eq(r1,##0x12345678).
+            compare_all(
+                &[0xfb06_6704, 0x0123_5159, 0x7501_c700],
+                &r,
+                pred,
+                if same { 30 } else { r.r[4] },
+            );
+            // Complementary guards write one destination, with their
+            // common comparison last. Only one of the writers can issue.
+            compare_all(
+                &[0xfb06_6784, 0x7406_6024, 0xf201_c200],
+                &r,
+                pred,
+                if same { 11 } else { 30 },
+            );
+        }
+    }
+}
+
+#[test]
+fn compound_jump_considers_a_later_auto_and_input() {
+    for first in [false, true] {
+        for second in [false, true] {
+            let mut r = seed();
+            r.r[1] = 1;
+            r.r[2] = if first { 1 } else { 2 };
+            r.r[3] = u32::from(!second);
+            let mut expected = r.clone();
+            expected.p[0] = if first && second { 0xff } else { 0 };
+            // J4 p0=cmp.eq(r1,r2); if(p0.new) jump:t +0x10,
+            // followed by p0=cmp.eq(r3,#0).
+            super::packet_jumps::verify(
+                &[0x1401_6208, 0x7503_c000],
+                &r,
+                &expected,
+                if first && second { 0x1010 } else { 0x1008 },
+            );
+        }
+    }
+}
