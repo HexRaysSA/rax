@@ -450,12 +450,14 @@ impl Image {
             if parse == 0 {
                 let (high, low) = decode_duplex_extended(w, self.isa, extension)
                     .ok_or_else(|| invalid("invalid retained duplex"))?;
-                if !rules.accept(&high.insn) || !rules.accept(&low.insn) {
+                if !rules.accept(&high.insn, high.opcode, self.isa)
+                    || !rules.accept(&low.insn, low.opcode, self.isa)
+                {
                     return Err(invalid("invalid retained duplex group"));
                 }
             } else {
                 let (op, _) = packet_word(w, extension.take(), self.isa).map_err(invalid)?;
-                if !rules.accept(&op.insn) {
+                if !rules.accept(&op.insn, op.opcode, self.isa) {
                     return Err(invalid("invalid retained packet"));
                 }
                 match op.insn {

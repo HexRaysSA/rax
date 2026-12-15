@@ -1104,3 +1104,59 @@ fn control_pairs_seed_and_publish_ugp_without_gp_alignment() {
         "packed predicate control write is not a .new producer",
     );
 }
+
+#[test]
+fn invalid_system_groups_never_publish_partial_packet_ir() {
+    use rax::config::Endianness;
+    for endian in [Endianness::Little, Endianness::Big] {
+        for (words, warning, reason) in [
+            (
+                [0xa181_4200, 0x57c0_c002],
+                "illegal_solo_packet",
+                "must execute alone",
+            ),
+            (
+                [0xf305_4406, 0xa800_c000],
+                "illegal_solo_packet",
+                "must execute alone",
+            ),
+            (
+                [0xeb02_4306, 0xa601_c200],
+                "illegal_prefetch_packet",
+                "L2 prefetch",
+            ),
+            (
+                [0x9181_4006, 0xa0c1_c000],
+                "illegal_cache_packet",
+                "data cache",
+            ),
+            (
+                [0x9201_4800, 0xf305_c406],
+                "illegal_acquire_packet",
+                "load-acquire",
+            ),
+            (
+                [0x6224_4008, 0xeb02_c306],
+                "illegal_usr_fp_packet",
+                "USR write",
+            ),
+            (
+                [0xeb02_4306, 0x6324_c008],
+                "illegal_usr_fp_packet",
+                "USR write",
+            ),
+        ] {
+            let value = packet_endian(&words, endian);
+            assert_rejected(&value, reason);
+            assert_eq!(
+                value["packet_flags"]["warnings"][0], warning,
+                "{words:08x?}"
+            );
+        }
+        // sfmake constructs bits and does not issue on the FP unit.
+        for words in [[0xd600_4006, 0xa601_c200], [0x6224_4008, 0xd600_c006]] {
+            let value = packet_endian(&words, endian);
+            assert_eq!(value["smir"]["bytes_consumed"], 8, "{words:08x?}");
+        }
+    }
+}

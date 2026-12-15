@@ -53,7 +53,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             match hex_decode::decode_duplex_extended(word, opts.hexagon_isa, immext) {
                 Some((slot1, slot0)) => {
                     for (slot, sub) in [(1u8, slot1), (0u8, slot0)] {
-                        valid_order &= transfers.accept(&sub.insn);
+                        valid_order &= transfers.accept(&sub.insn, sub.opcode, opts.hexagon_isa);
                         let cf = hex_control_flow(&sub.insn, opts.pc, end_pc);
                         if !is_fallthrough(&cf) {
                             control_effects.push(cf.clone());
@@ -117,7 +117,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             }
             _ => hex_fields(word),
         };
-        valid_order &= transfers.accept(&decoded.insn);
+        valid_order &= transfers.accept(&decoded.insn, decoded.opcode, opts.hexagon_isa);
         let vector_new_source = match &decoded.insn {
             HexInsn::VStore {
                 src,
@@ -184,12 +184,10 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         }
     }
 
-    if transfers.invalid_solo_group {
-        warnings.push("illegal_system_trap_packet");
+    if let Some(error) = transfers.system_error {
+        warnings.push(error.warning());
     } else if transfers.invalid_guest_group {
         warnings.push("invalid_guest_register_packet");
-    } else if transfers.invalid_locked_group {
-        warnings.push("illegal_locked_packet");
     } else if transfers.invalid_temporary_group {
         warnings.push("multiple_hvx_temporaries");
     } else if transfers.invalid_indexed_group {

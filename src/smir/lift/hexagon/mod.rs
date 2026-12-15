@@ -149,6 +149,7 @@ impl SmirLifter for HexagonLifter {
                     })?;
             self.lift_slot(
                 decoded.insn,
+                decoded.opcode,
                 result_gpr,
                 addr,
                 ctx,

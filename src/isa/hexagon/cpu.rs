@@ -794,7 +794,9 @@ impl HexagonVcpu {
                             format!("invalid Hexagon duplex at {scan_pc:#010x}"),
                         )
                     })?;
-                    if !rules.accept(&high.insn) || !rules.accept(&low.insn) {
+                    if !rules.accept(&high.insn, high.opcode, self._isa)
+                        || !rules.accept(&low.insn, low.opcode, self._isa)
+                    {
                         return Err(illegal());
                     }
                     forwarded.observe(&high.insn, extension);
@@ -818,7 +820,7 @@ impl HexagonVcpu {
                 {
                     return Err(illegal());
                 }
-                if !rules.accept(&insn) {
+                if !rules.accept(&insn, decoded.opcode, self._isa) {
                     return Err(illegal());
                 }
                 if scan_pc != state.packet_pc || pb != 0b11 {

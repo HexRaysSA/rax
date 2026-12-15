@@ -43,6 +43,8 @@ mod hvm_memory;
 mod hvx_profiles;
 #[path = "scalar_profiles.rs"]
 mod scalar_profiles;
+#[path = "system_groups.rs"]
+mod system_groups;
 
 #[path = "packet_vector_pairs.rs"]
 mod packet_vector_pairs;

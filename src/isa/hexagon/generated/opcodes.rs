@@ -5306,6 +5306,69 @@ pub fn hvx_result_fields(op: Opcode) -> &'static [u8] {
     }
 }
 
+/// Uses the scalar floating-point unit, including flag-suppressing forms.
+pub(crate) fn is_fp_operation(op: Opcode) -> bool {
+    matches!(op,
+        Opcode::F2_conv_d2df
+        | Opcode::F2_conv_d2sf
+        | Opcode::F2_conv_df2d
+        | Opcode::F2_conv_df2d_chop
+        | Opcode::F2_conv_df2sf
+        | Opcode::F2_conv_df2ud
+        | Opcode::F2_conv_df2ud_chop
+        | Opcode::F2_conv_df2uw
+        | Opcode::F2_conv_df2uw_chop
+        | Opcode::F2_conv_df2w
+        | Opcode::F2_conv_df2w_chop
+        | Opcode::F2_conv_sf2d
+        | Opcode::F2_conv_sf2d_chop
+        | Opcode::F2_conv_sf2df
+        | Opcode::F2_conv_sf2ud
+        | Opcode::F2_conv_sf2ud_chop
+        | Opcode::F2_conv_sf2uw
+        | Opcode::F2_conv_sf2uw_chop
+        | Opcode::F2_conv_sf2w
+        | Opcode::F2_conv_sf2w_chop
+        | Opcode::F2_conv_ud2df
+        | Opcode::F2_conv_ud2sf
+        | Opcode::F2_conv_uw2df
+        | Opcode::F2_conv_uw2sf
+        | Opcode::F2_conv_w2df
+        | Opcode::F2_conv_w2sf
+        | Opcode::F2_dfadd
+        | Opcode::F2_dfclass
+        | Opcode::F2_dfcmpeq
+        | Opcode::F2_dfcmpge
+        | Opcode::F2_dfcmpgt
+        | Opcode::F2_dfcmpuo
+        | Opcode::F2_dfmax
+        | Opcode::F2_dfmin
+        | Opcode::F2_dfmpyfix
+        | Opcode::F2_dfmpyhh
+        | Opcode::F2_dfsub
+        | Opcode::F2_sfadd
+        | Opcode::F2_sfclass
+        | Opcode::F2_sfcmpeq
+        | Opcode::F2_sfcmpge
+        | Opcode::F2_sfcmpgt
+        | Opcode::F2_sfcmpuo
+        | Opcode::F2_sffixupd
+        | Opcode::F2_sffixupn
+        | Opcode::F2_sffixupr
+        | Opcode::F2_sffma
+        | Opcode::F2_sffma_lib
+        | Opcode::F2_sffma_sc
+        | Opcode::F2_sffms
+        | Opcode::F2_sffms_lib
+        | Opcode::F2_sfinvsqrta
+        | Opcode::F2_sfmax
+        | Opcode::F2_sfmin
+        | Opcode::F2_sfmpy
+        | Opcode::F2_sfrecipa
+        | Opcode::F2_sfsub
+    )
+}
+
 /// (sense, read_new) for predicated scalar ALU assignments.
 pub fn scalar_alu_predicate(op: Opcode) -> Option<(bool, bool)> {
     match op {

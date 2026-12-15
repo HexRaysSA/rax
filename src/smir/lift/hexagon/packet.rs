@@ -27,8 +27,9 @@ impl HexagonLifter {
                 });
             }
         }
-        let (mut ops, high_flow) = self.lift_slot(high.insn, None, addr, ctx, false)?;
-        let (tail, low_flow) = self.lift_slot(low.insn, None, addr, ctx, true)?;
+        let (mut ops, high_flow) =
+            self.lift_slot(high.insn, high.opcode, None, addr, ctx, false)?;
+        let (tail, low_flow) = self.lift_slot(low.insn, low.opcode, None, addr, ctx, true)?;
         if high_flow.ends_block() && low_flow.ends_block() {
             return Err(LiftError::Unsupported {
                 addr,
@@ -91,20 +92,19 @@ impl HexagonLifter {
     pub(super) fn lift_slot(
         &mut self,
         insn: DecodedInsn,
+        opcode: Option<Opcode>,
         result_gpr: Option<u8>,
         addr: GuestAddr,
         ctx: &mut LiftContext,
         final_slot: bool,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
-        if !self.packet_flow.rules.accept(&insn) {
+        if !self.packet_flow.rules.accept(&insn, opcode, self.isa) {
             return Err(LiftError::Unsupported {
                 addr,
-                mnemonic: if self.packet_flow.rules.invalid_solo_group {
-                    "Hexagon system trap must be the only packet word"
+                mnemonic: if let Some(error) = self.packet_flow.rules.system_error {
+                    error.diagnostic()
                 } else if self.packet_flow.rules.invalid_guest_group {
                     "Hexagon guest transfer requires exclusive use of slot 3"
-                } else if self.packet_flow.rules.invalid_locked_group {
-                    "illegal Hexagon locked packet grouping"
                 } else if self.packet_flow.rules.invalid_temporary_group {
                     "multiple HVX temporary destinations"
                 } else if self.packet_flow.rules.invalid_indexed_group {

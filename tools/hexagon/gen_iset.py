@@ -421,6 +421,15 @@ def revision_inventory(
     return versions, lines
 
 
+def scalar_fp_operation(tag: str) -> bool:
+    # Immediate constructors assemble bits, and the two partial products
+    # are integer operations. None of these issue on the floating-point unit.
+    return tag.startswith("F2_") and tag not in {
+        "F2_sfimm_p", "F2_sfimm_n", "F2_dfimm_p", "F2_dfimm_n",
+        "F2_dfmpyll", "F2_dfmpylh",
+    }
+
+
 def scalar_minimum_versions(
     encs: list[EncodingDef], tables: list[pathlib.Path] | None,
 ) -> dict[str, int]:
@@ -441,6 +450,8 @@ def scalar_minimum_versions(
     for tag, version in versions.items():
         if tag not in current:
             raise SystemExit(f"{tag}: missing LLVM instruction")
+        if scalar_fp_operation(tag) != ("let isFP = 1;" in current[tag]):
+            raise SystemExit(f"{tag}: floating-point classification differs from LLVM")
         minimum = 4
         for definitions in sources:
             for predicates in re.findall(r"Requires<\[(.*?)\]>", definitions.get(tag, "")):
@@ -652,6 +663,13 @@ def write_rust(
                 arms = "\n        | ".join(f"Opcode::{case}" for case in cases)
                 lines.append(f'        {arms} => b"{fields}",\n')
         lines.append('        _ => b"",\n    }\n}\n\n')
+
+    lines.append("/// Uses the scalar floating-point unit, including flag-suppressing forms.\n")
+    lines.append("pub(crate) fn is_fp_operation(op: Opcode) -> bool {\n")
+    lines.append("    matches!(op,\n")
+    cases = [variant_map[tag] for tag in tags if scalar_fp_operation(tag)]
+    lines.append("        " + "\n        | ".join(f"Opcode::{case}" for case in cases))
+    lines.append("\n    )\n}\n\n")
 
     lines.append("/// (sense, read_new) for predicated scalar ALU assignments.\n")
     lines.append("pub fn scalar_alu_predicate(op: Opcode) -> Option<(bool, bool)> {\n")
