@@ -145,6 +145,19 @@ fn admitted_scalar_packets_match_direct_execution_at_all_levels() {
     }
 }
 
+fn vector_packet(name: &str, word: u32) -> Vec<u32> {
+    if name.starts_with("V6_vhist") || name.starts_with("V6_vwhist") {
+        // V31.tmp = V31. The source also contains live counters.
+        vec![0x1e01_5fdf, word]
+    } else if matches!(name, "V6_vassign_tmp" | "V6_vcombine_tmp") {
+        // Consume the temporary in a word add, reading both halves of a pair.
+        let d = word & 31;
+        vec![word & !0x8000, 0x1c40_c004 | (d << 8) | ((d ^ 1) << 16)]
+    } else {
+        vec![word]
+    }
+}
+
 #[test]
 fn admitted_vector_packets_preserve_all_v_and_q_values_at_all_levels() {
     use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass};
@@ -159,11 +172,10 @@ fn admitted_vector_packets_preserve_all_v_and_q_values_at_all_levels() {
     {
         total += 1;
         let name = opcode::opcode_name(enc.opcode);
-        // Unconsumed temporaries, dropped gathers and scatter barriers
-        // produce empty canonical packets. Count no arithmetic for those.
-        if name.starts_with("V6_vgather")
-            || name.starts_with("V6_vS32b_srls")
-            || matches!(name, "V6_vassign_tmp" | "V6_vcombine_tmp")
+        // Memory instructions require a mapped data fixture.
+        if ["V6_vL32", "V6_vS32", "V6_vgather", "V6_vscatter"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
         {
             continue;
         }
@@ -179,7 +191,12 @@ fn admitted_vector_packets_preserve_all_v_and_q_values_at_all_levels() {
             .into_iter()
             .enumerate()
         {
-            if !compare(&[word], level, name, &ram) {
+            let words = vector_packet(name, word);
+            if !compare(&words, level, name, &ram) {
+                assert!(
+                    std::env::var_os("RAX_NO_JIT").is_some(),
+                    "{name} {words:08x?} {level:?}"
+                );
                 continue;
             }
             admitted[i] += 1;
@@ -201,7 +218,7 @@ fn admitted_vector_packets_preserve_all_v_and_q_values_at_all_levels() {
                     }
                 }
                 assert!(
-                    compare(&[varied], level, name, &ram),
+                    compare(&vector_packet(name, varied), level, name, &ram),
                     "{name} {varied:08x} {level:?}"
                 );
             }
@@ -214,6 +231,6 @@ fn admitted_vector_packets_preserve_all_v_and_q_values_at_all_levels() {
     if std::env::var_os("RAX_NO_JIT").is_some() {
         assert_eq!(admitted, [0; 3]);
     } else {
-        assert!(admitted.iter().all(|&count| count >= 386), "{admitted:?}");
+        assert_eq!(admitted, [398; 3]);
     }
 }

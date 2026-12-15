@@ -115,6 +115,18 @@ impl Host for Emitter<'_> {
         self.0.emit_u32(0xf861_7801); // LDR X1,[X0,X1,LSL #3]
     }
 
+    fn load_bin(&mut self, bins: vectors::Bins) {
+        self.0.emit_u32(0xd340_2021); // UBFX X1,X1,#0,#9
+        self.0.emit_u32(0x9100_0021 | ((bins.base() as u32) << 10)); // ADD X1,X1,#base
+        self.0.emit_u32(0xf861_7801); // LDR X1,[X0,X1,LSL #3]
+    }
+
+    fn store_bin(&mut self, bins: vectors::Bins) {
+        self.0.emit_u32(0xd340_2042); // UBFX X2,X2,#0,#9
+        self.0.emit_u32(0x9100_0042 | ((bins.base() as u32) << 10)); // ADD X2,X2,#base
+        self.0.emit_u32(0xf822_7801); // STR X1,[X0,X2,LSL #3]
+    }
+
     fn begin_chunks(&mut self) -> usize {
         self.0.emit_u32(0xd280_0004); // MOV X4,#0
         let start = self.0.position();

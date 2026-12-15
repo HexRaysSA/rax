@@ -1,6 +1,8 @@
 //! Exercise V and Q cells in both scalar byte orders. LLVM 22.1.8 encodings.
 use super::*;
 
+#[path = "jit_histograms.rs"]
+mod histograms;
 #[path = "jit_masks.rs"]
 mod masks;
 #[path = "jit_permute.rs"]

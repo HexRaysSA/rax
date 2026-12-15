@@ -32,6 +32,7 @@ enum Operation {
     Select(Value),
     LeadingZeros,
     Indexed(vectors::Span),
+    BinCell(vectors::Bins),
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +70,28 @@ impl Expr {
     /// Each indexed read stays within the immutable 16-cell input.
     pub(super) fn indexed(&self, span: vectors::Span, index: Value) -> Value {
         self.push(Operation::Indexed(span), index, 0.into())
+    }
+
+    pub(super) fn bin_cell(&self, bins: vectors::Bins, index: Value) -> Value {
+        self.push(Operation::BinCell(bins), index, 0.into())
+    }
+
+    /// One ordered update inside the caller's input-cell loop. A new
+    /// expression sees the result of the previous update, including when
+    /// both contributions have exactly the same bin number.
+    pub(super) fn emit_bin(
+        self,
+        c: &mut Compiler<'_, impl Host>,
+        bins: vectors::Bins,
+        index: Value,
+        result: Value,
+    ) -> Option<()> {
+        let count = bins.register(0)?.cells();
+        let cells = self.generate(c, [index, result].into_iter(), count, false)?;
+        c.expression_input(A, result, &cells, count)?;
+        c.expression_input(B, index, &cells, count)?;
+        c.host.store_bin(bins);
+        Some(())
     }
 
     pub(super) fn clz(&self, value: Value) -> Value {
@@ -197,12 +220,16 @@ impl Expr {
                 return None;
             }
             c.expression_input(A, node.left, &cells, count)?;
-            if !matches!(node.op, Operation::LeadingZeros | Operation::Indexed(_)) {
+            if !matches!(
+                node.op,
+                Operation::LeadingZeros | Operation::Indexed(_) | Operation::BinCell(_)
+            ) {
                 c.expression_input(B, node.right, &cells, count)?;
             }
             match node.op {
                 Operation::LeadingZeros => c.host.count_zeros(true, W64),
                 Operation::Indexed(span) => c.host.indexed_chunk(span.base(16)?),
+                Operation::BinCell(bins) => c.host.load_bin(bins),
                 Operation::Binary(op) => c.host.binary(op, W64),
                 Operation::Compare(cond) => c.host.compare(cond, W64)?,
                 Operation::Select(test) => {

@@ -32,6 +32,31 @@ impl Span {
     }
 }
 
+/// An exclusive, contiguous copy of 32 original vectors. Each indexed
+/// host access masks the dynamic offset to exactly nine bits.
+#[derive(Clone, Copy)]
+pub(super) struct Bins {
+    base: usize,
+}
+
+// Both host emitters use a nine-bit cell index.
+const _: () = assert!(Bins::CELLS == 1 << 9);
+
+impl Bins {
+    const CELLS: usize = 32 * CELLS;
+
+    pub(super) fn base(self) -> usize {
+        self.base
+    }
+
+    pub(super) fn register(self, index: u8) -> Option<Span> {
+        (index < 32).then_some(Span {
+            base: self.base + usize::from(index) * CELLS,
+            shape: Shape::Vector,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Bank {
     Vector(usize),
@@ -130,6 +155,13 @@ impl Allocator {
             base: MAX_CELLS.checked_sub(self.used)?,
             shape,
         })
+    }
+
+    pub(super) fn allocate_bins(&mut self) -> Option<Bins> {
+        let used = self.used.checked_add(Bins::CELLS)?;
+        let base = MAX_CELLS.checked_sub(used)?;
+        self.used = used;
+        Some(Bins { base })
     }
 
     pub(super) fn read(&mut self, reg: VReg, shape: Shape) -> Option<Span> {

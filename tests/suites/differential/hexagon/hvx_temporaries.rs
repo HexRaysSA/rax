@@ -88,6 +88,7 @@ fn diff_hvx_histogram_input_alias() {
         .collect();
     assert_eq!(inputs.len(), 32);
     let reference = run_oracle(&bin, &inputs);
+    let mut native = hvx_native::Coverage::default();
     for (r, (input, expected)) in inputs.iter().zip(&reference).enumerate() {
         let alias = &words[2 * r + 1];
         assert_eq!(alias[0] ^ input.words[0], 1);
@@ -97,6 +98,9 @@ fn diff_hvx_histogram_input_alias() {
             assert_eq!(actual.v[i], expected.v[i], "V{r}.tmp, bin register V{i}");
         }
         assert_eq!(&actual.st[..=I_USR], &expected.st[..=I_USR]);
-        hvx_pairs::compare_smir(alias, input, expected, &packets[r * 2 + 1]);
+        let label = &packets[r * 2 + 1];
+        hvx_pairs::compare_smir(alias, input, expected, label);
+        native.check("hvx_histogram_alias", label, alias, input, expected);
     }
+    native.report("hvx_histogram_alias", false);
 }

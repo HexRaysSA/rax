@@ -1,13 +1,14 @@
 //! Inline HVX register operations. Each generated iteration computes a
 //! packed 64-bit portion of a value. Scalar guest sources stay invariant.
 use super::expression::{Expr, Value};
-use super::vectors::{Shape, Shape::*, Span};
+use super::vectors::{Bins, Shape, Shape::*, Span};
 use super::*;
 use crate::smir::ir::types::{VLaneOp, VecElementType, VecWidth};
 use OpKind as K;
 use Value::Chunk;
 
 mod carry;
+mod histogram;
 mod lanes;
 mod lookup;
 mod matrix;
@@ -276,6 +277,7 @@ impl<H: Host> Compiler<'_, H> {
             }
             K::VSlideReduceMul { .. } | K::VRotReduceMulPair { .. } => self.window_products(op),
             K::V6Mpy { .. } => self.matrix_product(op),
+            K::VHistReg { .. } => self.vector_histogram(op),
             K::VLut4 { .. } | K::VLut { .. } | K::VLut16 { .. } => self.vector_lookup(op),
             K::VDelta { .. }
             | K::VShuffleDeal { .. }

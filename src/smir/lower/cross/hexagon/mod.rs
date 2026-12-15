@@ -90,6 +90,10 @@ trait Host {
     fn cabac_row(&mut self);
     /// Read cell A & 15 of an allocated 16-cell input span into A.
     fn indexed_chunk(&mut self, base: usize);
+    /// A = bins[A & 511]. The store uses B as its index and A as data.
+    /// Both operations stay inside one private 512-cell histogram.
+    fn load_bin(&mut self, bins: vectors::Bins);
+    fn store_bin(&mut self, bins: vectors::Bins);
     /// The chunk index is a private host counter. No guest operation can
     /// read or overwrite it. Each indexed access uses base + index.
     fn begin_chunks(&mut self) -> usize;
@@ -236,6 +240,8 @@ impl NativePacket {
         // traverse a checked span using a private counter from zero to
         // the span length exclusive. Indexed vector reads mask the
         // offset to four bits before adding a checked 16-cell base.
+        // Histogram updates mask to nine bits within a separately
+        // allocated 512-cell copy, initialized before the update loop.
         // The executable mapping is live and frame exclusively borrowed.
         unsafe { self.mapping.run_hexagon(frame) };
         if frame[CONFLICT] != 0 {

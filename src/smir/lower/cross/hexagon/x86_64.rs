@@ -87,6 +87,16 @@ impl Host for Emitter<'_> {
         self.emit_mov_rm_sib(Rax, Some(Rdi), Rax, 8, (base * 8) as i32, W64);
     }
 
+    fn load_bin(&mut self, bins: vectors::Bins) {
+        self.emit_and_ri(Rax, 511, W32);
+        self.emit_mov_rm_sib(Rax, Some(Rdi), Rax, 8, (bins.base() * 8) as i32, W64);
+    }
+
+    fn store_bin(&mut self, bins: vectors::Bins) {
+        self.emit_and_ri(Rcx, 511, W32);
+        self.emit_mov_mr_sib(Some(Rdi), Rcx, 8, (bins.base() * 8) as i32, Rax, W64);
+    }
+
     fn begin_chunks(&mut self) -> usize {
         self.emit_xor_rr(R8, R8, W32);
         self.position()

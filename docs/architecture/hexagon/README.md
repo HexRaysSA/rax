@@ -898,6 +898,15 @@ high index bits disagree with the selector. The tests cover all 256
 indices, including OR accumulation when the destination overlaps the
 index or table.
 
+Register-fed histograms use a private copy of all 32 vectors. The
+compiler reserves 512 contiguous 64-bit cells and masks every bin index
+to nine bits on both hosts. Each contribution reads the counter left by
+the previous update. The temporary input and Q mask stay unchanged
+even when the source vector contains counters. Saturating halfword
+updates leave scalar USR unchanged. The native audit exercises all 398
+register-only HVX encodings at O0, O1 and O2, supplying a consumer for
+temporary assignments and a temporary source for each histogram.
+
 Memory accesses, suspended MMIO, traps and unrecognized operation
 shapes continue through direct execution at the original packet boundary. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in

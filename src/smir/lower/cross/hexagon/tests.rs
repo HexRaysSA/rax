@@ -1101,3 +1101,91 @@ fn vector_permutations_require_legal_shapes_selectors_and_distinct_outputs() {
         sel: r(2)
     }));
 }
+
+#[test]
+fn histogram_admission_checks_family_selector_and_register_banks() {
+    let v = arch(HexagonReg::V(31));
+    let q = arch(HexagonReg::Q(3));
+    let admit = |input, mask_q, kind, imm_match, sat| {
+        let op = K::VHistReg {
+            input,
+            mask_q,
+            kind,
+            imm_match,
+            sat,
+        };
+        lower_both(&packet([op]), Profile::CycleAndTimer).is_some()
+    };
+    for (kind, imm, sat) in [
+        (0, None, false),
+        (1, None, false),
+        (1, Some(0), false),
+        (1, Some(1), false),
+        (2, None, false),
+        (2, None, true),
+    ] {
+        assert!(admit(v, None, kind, imm, sat));
+        assert!(admit(v, Some(q), kind, imm, sat));
+    }
+    for (kind, imm, sat) in [
+        (3, None, false),
+        (0, Some(0), false),
+        (0, None, true),
+        (1, Some(2), false),
+        (1, None, true),
+        (2, Some(1), true),
+    ] {
+        assert!(!admit(v, Some(q), kind, imm, sat));
+    }
+    assert!(!admit(r(0), Some(q), 0, None, false));
+    assert!(!admit(v, Some(v), 0, None, false));
+    assert!(!admit(v, Some(arch(HexagonReg::Q(4))), 0, None, false));
+}
+
+#[test]
+fn histogram_load_and_store_confine_the_index_to_the_allocated_bank() {
+    let mut allocator = vectors::Allocator::default();
+    let bins = allocator.allocate_bins().unwrap();
+    assert_eq!(bins.base(), 3584);
+    assert_eq!(bins.register(31).unwrap().base(16), Some(4080));
+    assert!(bins.register(32).is_none());
+    for i in 1..8 {
+        assert_eq!(allocator.allocate_bins().unwrap().base(), 3584 - i * 512);
+    }
+    assert!(allocator.allocate_bins().is_none());
+    assert!(allocator.finish(1).is_none());
+
+    // LLVM 22.1.8: mask the cell index to 0x1ff, address the last
+    // bank at frame + 0x7000 and scale the cell offset by eight.
+    let mut a = CodeBuffer::new();
+    let mut ae = aarch64::Emitter(&mut a);
+    ae.load_bin(bins);
+    ae.store_bin(bins);
+    let words = [
+        0xd340_2021u32,
+        0x9138_0021,
+        0xf861_7801,
+        0xd340_2042,
+        0x9138_0042,
+        0xf822_7801,
+    ];
+    assert_eq!(
+        a.as_slice(),
+        words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>()
+    );
+
+    let mut x = CodeBuffer::new();
+    let mut xe = x86_64::Emitter::new(&mut x);
+    xe.load_bin(bins);
+    xe.store_bin(bins);
+    assert_eq!(
+        x.as_slice(),
+        &[
+            0x81, 0xe0, 0xff, 0x01, 0x00, 0x00, 0x48, 0x8b, 0x84, 0xc7, 0x00, 0x70, 0x00, 0x00,
+            0x81, 0xe1, 0xff, 0x01, 0x00, 0x00, 0x48, 0x89, 0x84, 0xcf, 0x00, 0x70, 0x00, 0x00,
+        ]
+    );
+}

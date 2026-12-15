@@ -61,9 +61,7 @@ impl Coverage {
                 }
                 assert!(steps > 0);
                 let actual = cpu.jit_stats().native_packets;
-                if !enabled || group != "hvx_register_histogram" {
-                    assert_eq!(actual, if enabled { steps } else { 0 }, "{}", detail());
-                }
+                assert_eq!(actual, if enabled { steps } else { 0 }, "{}", detail());
                 self.native[i] += u64::from(actual == steps);
                 let CpuState::Hexagon(after) = cpu.get_state().unwrap() else {
                     unreachable!()
