@@ -70,6 +70,43 @@ impl<H: Host> Compiler<'_, H> {
 
     pub(super) fn vector_operation(&mut self, op: &OpKind) -> Option<()> {
         match *op {
+            K::VCondMove {
+                dst_lo,
+                dst_hi,
+                src_lo,
+                src_hi,
+                pred,
+                negate,
+            } => {
+                if !matches!(
+                    pred,
+                    VReg::Arch(ArchReg::Hexagon(HexagonReg::P(0..=3)))
+                        | VReg::Virtual(_)
+                        | VReg::Imm(_)
+                ) || dst_hi == Some(dst_lo)
+                {
+                    return None;
+                }
+                let e = Expr::default();
+                let bit = e.bin(And, pred, 1);
+                let take = if negate { e.bin(Xor, bit, 1) } else { bit };
+                // Resolve both input bindings before publishing either half.
+                let mut half = |dst, src| -> Option<_> {
+                    let old = Chunk(self.vectors.read(dst, Vector)?);
+                    let new = Chunk(self.vectors.read(src, Vector)?);
+                    let result = self.vectors.allocate(Vector)?;
+                    Some((result, e.select(take, new, old)))
+                };
+                let low = half(dst_lo, src_lo)?;
+                if let Some(hi) = dst_hi {
+                    let high = half(hi, src_hi)?;
+                    e.emit_chunks(self, &[low, high])?;
+                    self.bind_vector(hi, high.0)?;
+                } else {
+                    e.emit_chunks(self, &[low])?;
+                }
+                self.bind_vector(dst_lo, low.0)
+            }
             K::VMov {
                 dst,
                 src,

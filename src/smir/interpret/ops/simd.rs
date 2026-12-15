@@ -1929,17 +1929,15 @@ impl SmirInterpreter {
                 pred,
                 negate,
             } => {
-                let p = ctx.read_vreg(*pred) & 1;
-                let take = if *negate { p == 0 } else { p != 0 };
-                if take {
+                if (ctx.read_vreg(*pred) & 1 != 0) != *negate {
+                    // Both sources can alias the opposite destination.
                     let lo = Self::read_vec(ctx, *src_lo);
+                    let hi = dst_hi.map(|dst| (dst, Self::read_vec(ctx, *src_hi)));
                     Self::write_vec(ctx, *dst_lo, lo);
-                    if let Some(hi) = dst_hi {
-                        let hv = Self::read_vec(ctx, *src_hi);
-                        Self::write_vec(ctx, *hi, hv);
+                    if let Some((dst, value)) = hi {
+                        Self::write_vec(ctx, dst, value);
                     }
                 }
-                // CANCEL (no write) when the condition is false.
             }
 
             OpKind::VPrefixSumQ {

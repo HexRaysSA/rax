@@ -74,13 +74,22 @@ impl PacketPredicates {
         }
         // Fallback opcodes may consume P bytes as ordinary data (mux,
         // predicate logic, scaled FP, etc.). Only admit a dependency the
-        // generated operand description can account for. An ALU guard
-        // already carries its own old/.new selection in scalar_write_predicate.
+        // generated operand description or a typed guard accounts for.
+        // scalar_write_predicate already selects old/.new for ALU guards.
         if let DecodedInsn::Unknown(word) = insn
             && scalar_write_predicate(insn).is_none()
             && (0..4).any(|i| reads[i] && self.new[i].is_some())
         {
             let mut ordinary = [false; 4];
+            // V69 HVX p.43. These conditional moves always test old
+            // Ps[0], even when a scalar producer is in the same packet.
+            for op in &operations {
+                if let OpKind::VCondMove { pred, .. } = op.kind
+                    && let Some(index) = predicate(pred)
+                {
+                    ordinary[index] = true;
+                }
+            }
             if let Some(decoded) = decode_word(*word) {
                 for &field in
                     crate::isa::hexagon::opcode::scalar_predicate_data_fields(decoded.opcode)

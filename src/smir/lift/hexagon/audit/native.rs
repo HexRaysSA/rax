@@ -207,6 +207,6 @@ fn admitted_vector_packets_preserve_all_v_and_q_values_at_all_levels() {
     if std::env::var_os("RAX_NO_JIT").is_some() {
         assert_eq!(admitted, [0; 3]);
     } else {
-        assert!(admitted.iter().all(|&count| count >= 96), "{admitted:?}");
+        assert!(admitted.iter().all(|&count| count >= 100), "{admitted:?}");
     }
 }

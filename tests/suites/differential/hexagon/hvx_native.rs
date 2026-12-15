@@ -17,6 +17,7 @@ fn required(group: &str, label: &str) -> bool {
             | "hvx_bitcount"
             | "hvx_minmax"
             | "hvx_lane_widths"
+            | "hvx_conditional"
     ) || matches!(
         label,
         "vmpyih"
@@ -27,6 +28,10 @@ fn required(group: &str, label: &str) -> bool {
             | "vassign"
             | "vcombine"
             | "vnot"
+            | "vcmov"
+            | "vncmov"
+            | "vccombine"
+            | "vnccombine"
     ) || (group == "hvx_addsub_dv" && label.ends_with("_dv"))
 }
 

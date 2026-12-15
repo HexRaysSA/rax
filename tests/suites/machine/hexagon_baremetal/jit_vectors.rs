@@ -128,3 +128,77 @@ fn parallel_and_temporary_hvx_inputs_obey_packet_entry_views() {
         }
     }
 }
+
+#[test]
+fn conditional_swap_captures_both_sources_and_uses_only_the_predicate_low_bit() {
+    for (word, negate) in [
+        (0x1a7f_de7e, false),
+        (0x1a5f_de7e, true),
+        (0x1a7e_df7f, false),
+    ] {
+        for level in [O0, O1, O2] {
+            let (_, ram, initial) = machine(word, 0, 0x1000, Endianness::Little);
+            let mut cpu = HexagonVcpu::new(0, ram, V69, Endianness::Little);
+            for p in 0..=u8::MAX {
+                let mut before = state(initial.clone(), u32::from(p));
+                before.p[3] = p;
+                cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+                assert!(cpu.step_jit(level).unwrap().is_none());
+                let mut expected = before.v;
+                if (p & 1 != 0) != negate {
+                    expected.swap(30, 31);
+                }
+                let actual = regs(&cpu);
+                assert_eq!(actual.v, expected, "{word:08x} {level:?} P3={p:#x}");
+                assert_eq!(actual.p, before.p);
+                assert_eq!(actual.usr(), before.usr());
+            }
+            native(&cpu, 256);
+        }
+    }
+}
+
+#[test]
+fn late_temporary_and_scalar_predicate_changes_preserve_the_cancelled_write() {
+    for level in [O0, O1, O2] {
+        for (case, packet) in [
+            &[0x1a61_4000, 0x1e01_c4c0][..],          // V0.tmp = V4 after combine
+            &[0x1e01_44c0, 0x1a66_4500, 0x1a20_c700], // temporary plus complementary writes
+            &[0xf201_4203, 0x1a61_c060],              // new P3 is false, old P3 gates combine
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (_, ram, initial) = machine(packet[0], 0, 0x1000, Endianness::Little);
+            for (i, &word) in packet.iter().enumerate() {
+                ram.write_obj(word.to_le(), GuestAddress(0x1000 + 4 * i as u64))
+                    .unwrap();
+            }
+            let mut cpu = HexagonVcpu::new(0, ram, V69, Endianness::Little);
+            for p in [0u8, 1, 0x80, 0xff] {
+                let mut before = state(initial.clone(), u32::from(p));
+                before.p = [p, 0, 0, p];
+                cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+                assert!(cpu.step_jit(level).unwrap().is_none());
+                let mut expected = before.v;
+                match (case, p & 1 != 0) {
+                    (0, true) => {
+                        expected[0] = before.v[1];
+                        expected[1] = before.v[4];
+                    }
+                    (1, true) => {
+                        expected[0] = before.v[6];
+                        expected[1] = before.v[5];
+                    }
+                    (1, false) => expected[0] = before.v[7],
+                    (2, true) => expected.swap(0, 1),
+                    _ => {}
+                }
+                let actual = regs(&cpu);
+                assert_eq!(actual.v, expected, "{packet:08x?} {level:?} P={p:#x}");
+                assert_eq!(actual.p[3], if case == 2 { 0 } else { p });
+            }
+            native(&cpu, 4);
+        }
+    }
+}

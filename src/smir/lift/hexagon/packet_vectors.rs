@@ -73,10 +73,26 @@ impl PacketVectors {
         }
     }
 
+    /// A cancelled move retains the previous real result. A temporary
+    /// overlay is an input to an enabled move only. Capture the original
+    /// register before installing any overlay, even one encoded later.
+    fn conditional_result(&mut self, dst: &mut VReg, pc: GuestAddr, ctx: &mut LiftContext) {
+        let reg = *dst;
+        let result = ctx.alloc_vreg();
+        if let Some((_, previous)) = self.pending.iter_mut().find(|(r, _)| *r == reg) {
+            copy(&mut self.delayed, pc, result, *previous);
+            *previous = result;
+        } else {
+            copy(&mut self.inputs, pc, result, reg);
+            self.pending.push((reg, result));
+        }
+        *dst = result;
+    }
+
     pub(super) fn rewrite(
         &mut self,
         insn: &DecodedInsn,
-        ops: Vec<SmirOp>,
+        mut ops: Vec<SmirOp>,
         pc: GuestAddr,
         ctx: &mut LiftContext,
         final_slot: bool,
@@ -94,6 +110,17 @@ impl PacketVectors {
             && self.renames.is_empty()
         {
             return ops;
+        }
+        // Each decoded slot contributes at most one conditional move.
+        // Its sources must still see the packet input view. Redirect
+        // just its destinations to the values used at retirement.
+        for op in &mut ops {
+            if let OpKind::VCondMove { dst_lo, dst_hi, .. } = &mut op.kind {
+                self.conditional_result(dst_lo, pc, ctx);
+                if let Some(hi) = dst_hi {
+                    self.conditional_result(hi, pc, ctx);
+                }
+            }
         }
         let mut writes = Vec::new();
         for dst in ops.iter().flat_map(|op| op.kind.dests()) {

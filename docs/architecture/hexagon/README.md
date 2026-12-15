@@ -808,7 +808,10 @@ Native HVX register arithmetic operates on 128-byte V registers and
 registers. The loop bound comes from the checked SMIR shape. The host
 counter and the private frame addresses are independent of guest data.
 Register moves rebind an immutable value, preserving packet-entry operands
-and reversed pair aliases. Vector results publish after the packet's GPR
+and reversed pair aliases. Conditional combines capture both sources
+before either destination is written. A false scalar predicate keeps
+the previous enabled result or the original register, including when a
+temporary vector supplies an input. Vector results publish after the packet's GPR
 write checks. Saturation leaves scalar USR unchanged. The HVX differential
 suite counts a native fragment only when every packet in it ran natively.
 

@@ -7,6 +7,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod hvx_conditional;
 mod hvx_native;
 mod hvx_pairs;
 mod hvx_predicates;

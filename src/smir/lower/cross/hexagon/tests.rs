@@ -679,3 +679,36 @@ fn vector_shapes_and_both_frame_boundaries_are_checked_before_entry() {
     assert!(!admit(vec![sparse, add(v(1), v(2), v(3))]));
     assert!(!admit(vec![add(v(1), v(2), v(3)); MAX_CELLS / 16]));
 }
+
+#[test]
+fn conditional_vector_capture_rejects_invalid_banks_and_duplicate_destinations() {
+    let v = |index| arch(HexagonReg::V(index));
+    let p = arch(HexagonReg::P(2));
+    let operation = |dst_hi, src_hi, pred| K::VCondMove {
+        dst_lo: v(0),
+        dst_hi,
+        src_lo: v(1),
+        src_hi,
+        pred,
+        negate: true,
+    };
+    for (op, accepted) in [
+        (operation(Some(v(1)), v(0), p), true),
+        (operation(Some(v(0)), v(1), p), false),
+        (operation(Some(v(1)), v(32), p), false),
+        (operation(Some(v(1)), v(0), arch(HexagonReg::P(4))), false),
+        (operation(Some(v(1)), v(0), r(2)), false),
+        (
+            operation(Some(v(1)), v(0), VReg::Virtual(VirtualId(0))),
+            false,
+        ),
+        (operation(Some(v(1)), arch(HexagonReg::Q(2)), p), false),
+        // src_hi is ignored on the single-register form.
+        (operation(None, VReg::Virtual(VirtualId(0)), p), true),
+    ] {
+        assert_eq!(
+            lower_both(&packet([op]), Profile::CycleAndTimer).is_some(),
+            accepted
+        );
+    }
+}
