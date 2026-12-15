@@ -3243,6 +3243,7 @@ impl SmirInterpreter {
                 }
             }
 
+            OpKind::HvxConvert(op) => Self::hvx_convert(ctx, *op),
             OpKind::HvxIndexed(op) => Self::hvx_indexed(ctx, memory, op)?,
             OpKind::HvxMemory(op) => Self::hvx_memory(ctx, memory, op)?,
 

@@ -74,15 +74,22 @@ fn seed_pairs(c: &mut Case, half: bool, index: usize) {
     }
 }
 
-fn run(name: &str, programs: &[(String, bool)], samples: usize) {
+fn oracle() -> Option<(PathBuf, PathBuf)> {
     let Some(path) = std::env::var_os("RAX_HEXAGON_QCOM_QEMU") else {
-        return oracle_wire::unavailable(
-            "set RAX_HEXAGON_QCOM_QEMU to the Qualcomm qemu-hexagon binary",
-        );
+        oracle_wire::unavailable("set RAX_HEXAGON_QCOM_QEMU to the Qualcomm qemu-hexagon binary");
+        return None;
     };
     let emulator = PathBuf::from(path);
     let Some(bin) = oracle_hvx() else {
-        return oracle_wire::unavailable("HVX oracle guest toolchain missing");
+        oracle_wire::unavailable("HVX oracle guest toolchain missing");
+        return None;
+    };
+    Some((emulator, bin))
+}
+
+fn run(name: &str, programs: &[(String, bool)], samples: usize, seed: fn(&mut Case, bool, usize)) {
+    let Some((emulator, bin)) = oracle() else {
+        return;
     };
     let sources: Vec<_> = programs.iter().map(|(src, _)| src.clone()).collect();
     let mut reference = None;
@@ -108,7 +115,7 @@ fn run(name: &str, programs: &[(String, bool)], samples: usize) {
         for (words, (_, half)) in assembled.iter().zip(programs) {
             for i in 0..samples {
                 let mut c = sample(words, i, &mut rng);
-                seed_pairs(&mut c, *half, i);
+                seed(&mut c, *half, i);
                 batch.push(c);
             }
         }
@@ -158,7 +165,7 @@ fn sign_order_extrema_and_predicates() {
         }
     }
     assert_eq!(programs.len(), 2 * 21);
-    run("hvx_float_selection", &programs, 18);
+    run("hvx_float_selection", &programs, 18, seed_pairs);
 }
 
 /// Fixed raw packets also exercise the three execution paths on machines
@@ -173,7 +180,6 @@ fn half_precision_special_values_and_mixed_byte_predicates() {
     let max = [0x0001_0000, 0x0000_0000, 0x7fff_7fff, 0x83ff_0400];
     let compare = [0, 0, 0, 0x0000_ffff];
     for isa in [HexagonIsa::V68, HexagonIsa::V69] {
-        let mut coverage = hvx_native::Coverage::default();
         for (words, dst, lanes) in [
             (&[0x1c66_e400][..], 0, min),
             (&[0x1c66_e440][..], 0, max),
@@ -191,38 +197,225 @@ fn half_precision_special_values_and_mixed_byte_predicates() {
                 v: input.v,
             };
             expected.v[dst] = std::array::from_fn(|i| lanes[i % 4]);
-            let label = format!("{isa:?} {words:08x?}");
-            hvx_pairs::compare_smir_isa(words, &input, &expected, &label, isa);
-            coverage.check_isa("hvx_float_fixed", &label, words, &input, &expected, isa);
-            let mut regs = HexagonRegisters::default();
-            regs.r.copy_from_slice(&input.st[..NREG]);
-            regs.c[8] = input.st[I_USR];
-            regs.p = input.st[I_PRED].to_le_bytes();
-            regs.v = input.v;
-            regs.set_pc(CODE_ADDR);
-            let ram = Arc::new(
-                GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(CODE_ADDR.into()), 4096)])
-                    .unwrap(),
-            );
-            for (i, &word) in words.iter().enumerate() {
-                ram.write_obj(
-                    word.to_le(),
-                    GuestAddress(u64::from(CODE_ADDR) + 4 * i as u64),
-                )
-                .unwrap();
-            }
-            let mut cpu = HexagonVcpu::new(0, ram, isa, Endianness::Little);
-            cpu.set_state(&CpuState::hexagon(regs)).unwrap();
-            for _ in words {
-                assert!(cpu.step_insn().unwrap().is_none(), "{label}");
-            }
-            let CpuState::Hexagon(after) = cpu.get_state().unwrap() else {
-                unreachable!()
-            };
-            assert_eq!(after.regs.v, expected.v, "{label}");
-            assert_eq!(after.regs.usr(), expected.st[I_USR], "{label}");
             let pred = if dst == 31 { 0x3000_3000 } else { 0 };
-            assert_eq!(after.regs.q, [[pred; 4], [0; 4], [0; 4], [0; 4]], "{label}");
+            fixed(isa, input, expected, pred);
+        }
+    }
+}
+
+fn fixed(isa: HexagonIsa, input: Case, expected: Out, pred: u32) {
+    let words = input.words.as_slice();
+    let mut coverage = hvx_native::Coverage::default();
+    let label = format!("{isa:?} {words:08x?}");
+    hvx_pairs::compare_smir_isa(words, &input, &expected, &label, isa);
+    coverage.check_isa("hvx_float_fixed", &label, words, &input, &expected, isa);
+    let mut regs = HexagonRegisters::default();
+    regs.r.copy_from_slice(&input.st[..NREG]);
+    regs.c[8] = input.st[I_USR];
+    regs.p = input.st[I_PRED].to_le_bytes();
+    regs.v = input.v;
+    regs.set_pc(CODE_ADDR);
+    let ram = Arc::new(
+        GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(CODE_ADDR.into()), 4096)]).unwrap(),
+    );
+    for (i, &word) in words.iter().enumerate() {
+        ram.write_obj(
+            word.to_le(),
+            GuestAddress(u64::from(CODE_ADDR) + 4 * i as u64),
+        )
+        .unwrap();
+    }
+    let mut cpu = HexagonVcpu::new(0, ram, isa, Endianness::Little);
+    cpu.set_state(&CpuState::hexagon(regs)).unwrap();
+    for _ in words {
+        assert!(cpu.step_insn().unwrap().is_none(), "{label}");
+    }
+    let CpuState::Hexagon(after) = cpu.get_state().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(after.regs.v, expected.v, "{label}");
+    assert_eq!(after.regs.usr(), expected.st[I_USR], "{label}");
+    assert_eq!(after.regs.q, [[pred; 4], [0; 4], [0; 4], [0; 4]], "{label}");
+}
+
+fn seed_conversions(c: &mut Case, half: bool, index: usize) {
+    // All four USR rounding modes see the same ties, saturation thresholds
+    // and neighboring binary32 encodings. The last samples retain random data.
+    const SINGLE_BOUNDARIES: [u32; 16] = [
+        0x32ff_ffff,
+        0x3300_0000,
+        0x3300_0001,
+        0x3380_0000,
+        0x387f_dfff,
+        0x387f_e000,
+        0x387f_e001,
+        0x3880_0000,
+        0x3f80_0fff,
+        0x3f80_1000,
+        0x3f80_1001,
+        0x3f80_3000,
+        0x477f_e000,
+        0x477f_efff,
+        0x477f_f000,
+        0x477f_f001,
+    ];
+    const HALF_BOUNDARIES: [u32; 16] = [
+        0x37ff, 0x3800, 0x3801, 0x3e00, 0x4100, 0x4300, 0x57e8, 0x57f8, 0x5800, 0x5bf4, 0x5bf8,
+        0x5bfc, 0x77ff, 0x7800, 0x7801, 0x7bff,
+    ];
+    const INTEGER: [u32; 16] = [
+        0, 1, 127, 128, 255, 256, 2047, 2048, 2049, 2051, 32767, 32768, 65504, 65519, 65520, 65535,
+    ];
+    match index {
+        0..=3 => {
+            for word in 0..32 {
+                let i = word % 16;
+                let x = if half {
+                    let v = HALF_BOUNDARIES[i];
+                    v | ((v ^ 0x8000) << 16)
+                } else {
+                    SINGLE_BOUNDARIES[i] ^ if word >= 16 { 1 << 31 } else { 0 }
+                };
+                c.v[4][word] = x;
+                c.v[6][word] = if half {
+                    x.rotate_left(16)
+                } else {
+                    x ^ (1 << 31)
+                };
+            }
+        }
+        4..=7 => {
+            for word in 0..32 {
+                let v = INTEGER[word % 16];
+                c.v[4][word] = v | (v.wrapping_neg() << 16);
+            }
+        }
+        _ => seed_pairs(c, half, index - 8),
+    }
+}
+
+#[test]
+fn conversions_pack_expand_alias_and_round() {
+    let mut programs = Vec::new();
+    for dst in [30, 4] {
+        for ty in ["b", "ub", "h", "uh", "sf"] {
+            let pair = matches!(ty, "b" | "ub");
+            let to_half = if pair {
+                format!("v{}:{dst}.hf = vcvt(v4.{ty})", dst + 1)
+            } else if ty == "sf" {
+                format!("v{dst}.hf = vcvt(v4.sf,v6.sf)")
+            } else {
+                format!("v{dst}.hf = vcvt(v4.{ty})")
+            };
+            let from_half = if pair {
+                format!("v{dst}.{ty} = vcvt(v4.hf,v6.hf)")
+            } else if ty == "sf" {
+                format!("v{}:{dst}.sf = vcvt(v4.hf)", dst + 1)
+            } else {
+                format!("v{dst}.{ty} = vcvt(v4.hf)")
+            };
+            programs.push((format!("{{ {to_half} }}"), ty != "sf"));
+            programs.push((format!("{{ {from_half} }}"), true));
+        }
+    }
+    assert_eq!(programs.len(), 20);
+    run("hvx_float_convert", &programs, 26, seed_conversions);
+}
+
+#[test]
+fn reversed_conversion_writes_the_xor_partner_including_source_aliases() {
+    // The pinned oracle assumes an even base for Vdd, including in V69
+    // mode. Obtain the two numerical answers in V1:0 and apply the V69
+    // §2.1.1 register permutation after the oracle has read its input.
+    let Some((emulator, bin)) = oracle() else {
+        return;
+    };
+    let mut rng = Rng::new(0xc0de_69);
+    let mut batch = Vec::new();
+    let mut variants = Vec::new();
+    for (from, to) in [("hf", "sf"), ("b", "hf"), ("ub", "hf")] {
+        for low in [5, 31] {
+            let source = |d: usize| format!("{{ v{}:{d}.{to} = vcvt(v4.{from}) }}", d ^ 1);
+            let assembled = hexagon_asm::assemble(
+                &[source(0), source(low)],
+                &["-mcpu=hexagonv69", "-mhvx", "-mattr=+hvx-ieee-fp"],
+            )
+            .unwrap();
+            assert_eq!(assembled[1], [assembled[0][0] | low as u32]);
+            for i in 0..12 {
+                batch.push(sample(&assembled[0], i, &mut rng));
+                variants.push((low, assembled[1].clone(), source(low)));
+            }
+        }
+    }
+    let expected = run_oracle_on(&emulator, &bin, "v69", &batch);
+    assert_eq!(expected.len(), variants.len());
+    let mut coverage = hvx_native::Coverage::default();
+    for ((mut input, mut answer), (lo, words, label)) in
+        batch.into_iter().zip(expected).zip(variants)
+    {
+        let pair = [answer.v[0], answer.v[1]];
+        answer.v = input.v;
+        [answer.v[lo], answer.v[lo ^ 1]] = pair;
+        input.words = words;
+        let direct = run_rax_isa(&input.words, &input, HexagonIsa::V69).expect("reversed vcvt");
+        assert_eq!(direct.v, answer.v, "{label}");
+        assert_eq!(&direct.st[..=I_USR], &answer.st[..=I_USR], "{label}");
+        hvx_pairs::compare_smir(&input.words, &input, &answer, &label);
+        coverage.check("hvx_convert", &label, &input.words, &input, &answer);
+    }
+    coverage.report("hvx_convert", true);
+}
+
+#[test]
+fn raw_conversions_preserve_ties_subnormals_and_pre_packet_sources() {
+    // The pair aliases its input. V68 writes the low result into the source
+    // register, V69 uses a reversed pair and writes the high result there.
+    for (isa, low) in [(HexagonIsa::V68, 4), (HexagonIsa::V69, 5)] {
+        for mode in 0..4 {
+            let mut input = sample(
+                &[0x1e04_e480 | low as u32],
+                mode + 12,
+                &mut Rng::new(0x6801),
+            );
+            let pairs = [0x4100_3e00, 0xc100_be00, 0x8000_0001, 0x7d55_fc00];
+            let even = [0x3fc0_0000, 0xbfc0_0000, 0x3380_0000, 0xff80_0000];
+            let odd = [0x4020_0000, 0xc020_0000, 0x8000_0000, 0x7fff_ffff];
+            input.v[4] = std::array::from_fn(|i| pairs[i % 4]);
+            let mut expected = Out {
+                st: input.st,
+                v: input.v,
+            };
+            expected.v[low] = std::array::from_fn(|i| even[i % 4]);
+            expected.v[low ^ 1] = std::array::from_fn(|i| odd[i % 4]);
+            fixed(isa, input.clone(), expected, 0);
+
+            // 1.5 and 2.5 tie at 2 in magnitude. Negative infinity
+            // saturates to the minimum and even a signaling NaN to the maximum.
+            input.words = vec![0x1e06_e404];
+            let mut expected = Out {
+                st: input.st,
+                v: input.v,
+            };
+            expected.v[4] =
+                std::array::from_fn(|i| [0x0002_0002, 0xfffe_fffe, 0, 0x7fff_8000][i % 4]);
+            fixed(isa, input.clone(), expected, 0);
+
+            input.words = vec![0x1f66_e426];
+            input.v[4] = std::array::from_fn(|i| {
+                [0x3f80_1000, 0x477f_f000, 0x3300_0000, 0x8000_0000][i % 4]
+            });
+            input.v[6] = std::array::from_fn(|i| {
+                [0x3f80_3000, 0x477f_efff, 0x3300_0001, 0xff80_0001][i % 4]
+            });
+            let mut expected = Out {
+                st: input.st,
+                v: input.v,
+            };
+            expected.v[6] = std::array::from_fn(|i| {
+                [0x3c02_3c00, 0x7bff_7c00, 0x0001_0000, 0x7fff_8000][i % 4]
+            });
+            fixed(isa, input, expected, 0);
         }
     }
 }

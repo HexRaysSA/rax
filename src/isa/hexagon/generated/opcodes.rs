@@ -2203,9 +2203,19 @@ pub enum Opcode {
     V6_vmax_sf,
     V6_vmin_hf,
     V6_vmin_sf,
+    V6_vcvt_b_hf,
+    V6_vcvt_h_hf,
+    V6_vcvt_hf_b,
+    V6_vcvt_hf_h,
+    V6_vcvt_hf_sf,
+    V6_vcvt_hf_ub,
+    V6_vcvt_hf_uh,
+    V6_vcvt_sf_hf,
+    V6_vcvt_ub_hf,
+    V6_vcvt_uh_hf,
 }
 
-pub const OPCODE_NAMES: [&str; 2199] = [
+pub const OPCODE_NAMES: [&str; 2209] = [
     "A2_abs",
     "A2_absp",
     "A2_abssat",
@@ -4405,9 +4415,19 @@ pub const OPCODE_NAMES: [&str; 2199] = [
     "V6_vmax_sf",
     "V6_vmin_hf",
     "V6_vmin_sf",
+    "V6_vcvt_b_hf",
+    "V6_vcvt_h_hf",
+    "V6_vcvt_hf_b",
+    "V6_vcvt_hf_h",
+    "V6_vcvt_hf_sf",
+    "V6_vcvt_hf_ub",
+    "V6_vcvt_hf_uh",
+    "V6_vcvt_sf_hf",
+    "V6_vcvt_ub_hf",
+    "V6_vcvt_uh_hf",
 ];
 
-pub const SCALAR_RESULT_FIELD: [u8; 2199] = [
+pub const SCALAR_RESULT_FIELD: [u8; 2209] = [
     b'd', 0, b'd', b'd', b'd', b'd', b'd', b'd', b'd', b'd', b'd', b'd', b'd', b'd', b'd', b'd',
     b'd', 0, 0, b'd', 0, 0, b'd', b'd', 0, b'd', b'd', b'd', b'd', b'd', b'd', 0,
     0, b'd', 0, b'd', 0, b'd', 0, b'd', 0, 0, b'd', 0, 0, b'd', b'd', 0,
@@ -4545,10 +4565,11 @@ pub const SCALAR_RESULT_FIELD: [u8; 2199] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0,
 ];
 
-pub const SCALAR_PAIR_RESULT_FIELD: [u8; 2199] = [
+pub const SCALAR_PAIR_RESULT_FIELD: [u8; 2209] = [
     0, b'd', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, b'd', b'd', 0, b'd', b'd', 0, 0, b'd', 0, 0, 0, 0, 0, 0, b'd',
     b'd', 0, b'd', 0, b'd', 0, b'd', 0, b'd', b'd', 0, 0, b'd', 0, 0, b'd',
@@ -4686,7 +4707,8 @@ pub const SCALAR_PAIR_RESULT_FIELD: [u8; 2199] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0,
 ];
 
 /// Explicit predicate-only results eligible for .new forwarding.
@@ -4859,7 +4881,10 @@ pub fn hvx_pair_fields(op: Opcode) -> &'static [u8] {
         | Opcode::V6_vunpackub
         | Opcode::V6_vunpackuh
         | Opcode::V6_vzb
-        | Opcode::V6_vzh => b"d",
+        | Opcode::V6_vzh
+        | Opcode::V6_vcvt_hf_b
+        | Opcode::V6_vcvt_hf_ub
+        | Opcode::V6_vcvt_sf_hf => b"d",
         Opcode::V6_vdmpybus_dv
         | Opcode::V6_vdmpyhb_dv
         | Opcode::V6_vdsaduh
@@ -5203,7 +5228,14 @@ pub fn hvx_result_fields(op: Opcode) -> &'static [u8] {
         | Opcode::V6_vmax_hf
         | Opcode::V6_vmax_sf
         | Opcode::V6_vmin_hf
-        | Opcode::V6_vmin_sf => b"d",
+        | Opcode::V6_vmin_sf
+        | Opcode::V6_vcvt_b_hf
+        | Opcode::V6_vcvt_h_hf
+        | Opcode::V6_vcvt_hf_h
+        | Opcode::V6_vcvt_hf_sf
+        | Opcode::V6_vcvt_hf_uh
+        | Opcode::V6_vcvt_ub_hf
+        | Opcode::V6_vcvt_uh_hf => b"d",
         Opcode::V6_v6mpyhubs10
         | Opcode::V6_v6mpyvubs10
         | Opcode::V6_vaddb_dv
@@ -5275,7 +5307,10 @@ pub fn hvx_result_fields(op: Opcode) -> &'static [u8] {
         | Opcode::V6_vunpackub
         | Opcode::V6_vunpackuh
         | Opcode::V6_vzb
-        | Opcode::V6_vzh => b"dd",
+        | Opcode::V6_vzh
+        | Opcode::V6_vcvt_hf_b
+        | Opcode::V6_vcvt_hf_ub
+        | Opcode::V6_vcvt_sf_hf => b"dd",
         Opcode::V6_vaddbnq
         | Opcode::V6_vaddbq
         | Opcode::V6_vaddhnq
@@ -6126,7 +6161,7 @@ pub fn scalar_alu_predicate(op: Opcode) -> Option<(bool, bool)> {
     }
 }
 
-pub const OPCODE_MIN_VERSION: [u16; 2199] = [
+pub const OPCODE_MIN_VERSION: [u16; 2209] = [
     4u16,
     4u16,
     4u16,
@@ -8305,6 +8340,16 @@ pub const OPCODE_MIN_VERSION: [u16; 2199] = [
     4u16,
     4u16,
     5u16,
+    68u16,
+    68u16,
+    68u16,
+    68u16,
+    68u16,
+    68u16,
+    68u16,
+    68u16,
+    68u16,
+    68u16,
     68u16,
     68u16,
     68u16,
@@ -15143,6 +15188,29 @@ pub const FIELD_POOL: &[FieldDesc] = &[
     FieldDesc { letter: b'd', bits: &BITS_1 },
     FieldDesc { letter: b'u', bits: &BITS_6 },
     FieldDesc { letter: b'v', bits: &BITS_3 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
+    FieldDesc { letter: b'v', bits: &BITS_3 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
+    FieldDesc { letter: b'v', bits: &BITS_3 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
+    FieldDesc { letter: b'v', bits: &BITS_3 },
+    FieldDesc { letter: b'd', bits: &BITS_1 },
+    FieldDesc { letter: b'u', bits: &BITS_6 },
 ];
 
 pub const ENCODINGS_ICLASS_0: &[Encoding] = &[
@@ -15150,8 +15218,11 @@ pub const ENCODINGS_ICLASS_0: &[Encoding] = &[
 ];
 
 pub const ENCODINGS_ICLASS_1: &[Encoding] = &[
-    Encoding { opcode: Opcode::V6_vwhist256, mask: 0xff232fe0, value: 0x1e002280, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 0u32 },
-    Encoding { opcode: Opcode::V6_vwhist256_sat, mask: 0xff232fe0, value: 0x1e002380, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 0u32 },
+    Encoding { opcode: Opcode::V6_vwhist256, mask: 0xff272fe0, value: 0x1e002280, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 0u32 },
+    Encoding { opcode: Opcode::V6_vwhist256_sat, mask: 0xff272fe0, value: 0x1e002380, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 0u32 },
+    Encoding { opcode: Opcode::V6_vhist, mask: 0xff272ee0, value: 0x1e002080, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 0u32 },
+    Encoding { opcode: Opcode::V6_vwhist128, mask: 0xff272ee0, value: 0x1e002480, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 0u32 },
+    Encoding { opcode: Opcode::V6_vwhist128m, mask: 0xff272ee0, value: 0x1e002680, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 1u32 },
     Encoding { opcode: Opcode::V6_vwhist256q, mask: 0xff2727e0, value: 0x1e022280, class: EncClass::ExtMmvec, fields_start: 6379u32, fields_len: 1u32 },
     Encoding { opcode: Opcode::V6_vwhist256q_sat, mask: 0xff2727e0, value: 0x1e022380, class: EncClass::ExtMmvec, fields_start: 6380u32, fields_len: 1u32 },
     Encoding { opcode: Opcode::V6_pred_and, mask: 0xff2320fc, value: 0x1e030000, class: EncClass::ExtMmvec, fields_start: 6281u32, fields_len: 3u32 },
@@ -15206,13 +15277,10 @@ pub const ENCODINGS_ICLASS_1: &[Encoding] = &[
     Encoding { opcode: Opcode::V6_vgtw_and, mask: 0xffe020fc, value: 0x1c802018, class: EncClass::ExtMmvec, fields_start: 6155u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vgtw_or, mask: 0xffe020fc, value: 0x1c802058, class: EncClass::ExtMmvec, fields_start: 6182u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vgtw_xor, mask: 0xffe020fc, value: 0x1c802098, class: EncClass::ExtMmvec, fields_start: 6209u32, fields_len: 3u32 },
-    Encoding { opcode: Opcode::V6_vhist, mask: 0xff232ee0, value: 0x1e002080, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 0u32 },
     Encoding { opcode: Opcode::V6_vhistq, mask: 0xff2726e0, value: 0x1e022080, class: EncClass::ExtMmvec, fields_start: 6378u32, fields_len: 1u32 },
     Encoding { opcode: Opcode::V6_vprefixqb, mask: 0xff2327e0, value: 0x1e032040, class: EncClass::ExtMmvec, fields_start: 6390u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vprefixqh, mask: 0xff2327e0, value: 0x1e032140, class: EncClass::ExtMmvec, fields_start: 6392u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vprefixqw, mask: 0xff2327e0, value: 0x1e032240, class: EncClass::ExtMmvec, fields_start: 6394u32, fields_len: 2u32 },
-    Encoding { opcode: Opcode::V6_vwhist128, mask: 0xff232ee0, value: 0x1e002480, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 0u32 },
-    Encoding { opcode: Opcode::V6_vwhist128m, mask: 0xff232ee0, value: 0x1e002680, class: EncClass::ExtMmvec, fields_start: 6341u32, fields_len: 1u32 },
     Encoding { opcode: Opcode::V6_vwhist128q, mask: 0xff2726e0, value: 0x1e022480, class: EncClass::ExtMmvec, fields_start: 6381u32, fields_len: 1u32 },
     Encoding { opcode: Opcode::V6_vwhist128qm, mask: 0xff2726e0, value: 0x1e022680, class: EncClass::ExtMmvec, fields_start: 6382u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_pred_scalar2, mask: 0xffe020ec, value: 0x19a00044, class: EncClass::ExtMmvec, fields_start: 5650u32, fields_len: 2u32 },
@@ -15221,16 +15289,26 @@ pub const ENCODINGS_ICLASS_1: &[Encoding] = &[
     Encoding { opcode: Opcode::V6_vabs_sf, mask: 0xff2f20e0, value: 0x1e0620a0, class: EncClass::ExtMmvec, fields_start: 6653u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vandvrt, mask: 0xffe020ec, value: 0x19a00048, class: EncClass::ExtMmvec, fields_start: 5652u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vassign_fp, mask: 0xff2f20e0, value: 0x1e062020, class: EncClass::ExtMmvec, fields_start: 6655u32, fields_len: 2u32 },
+    Encoding { opcode: Opcode::V6_vcvt_h_hf, mask: 0xff2f20e0, value: 0x1e062000, class: EncClass::ExtMmvec, fields_start: 6712u32, fields_len: 2u32 },
+    Encoding { opcode: Opcode::V6_vcvt_hf_b, mask: 0xff2f20e0, value: 0x1e042040, class: EncClass::ExtMmvec, fields_start: 6714u32, fields_len: 2u32 },
+    Encoding { opcode: Opcode::V6_vcvt_hf_h, mask: 0xff2f20e0, value: 0x1e0420e0, class: EncClass::ExtMmvec, fields_start: 6716u32, fields_len: 2u32 },
+    Encoding { opcode: Opcode::V6_vcvt_hf_ub, mask: 0xff2f20e0, value: 0x1e042020, class: EncClass::ExtMmvec, fields_start: 6721u32, fields_len: 2u32 },
+    Encoding { opcode: Opcode::V6_vcvt_hf_uh, mask: 0xff2f20e0, value: 0x1e0420a0, class: EncClass::ExtMmvec, fields_start: 6723u32, fields_len: 2u32 },
+    Encoding { opcode: Opcode::V6_vcvt_sf_hf, mask: 0xff2f20e0, value: 0x1e042080, class: EncClass::ExtMmvec, fields_start: 6725u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vfneg_hf, mask: 0xff2f20e0, value: 0x1e062040, class: EncClass::ExtMmvec, fields_start: 6669u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vfneg_sf, mask: 0xff2f20e0, value: 0x1e062060, class: EncClass::ExtMmvec, fields_start: 6671u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_lvsplatw, mask: 0xffe021e0, value: 0x19a00020, class: EncClass::ExtMmvec, fields_start: 5648u32, fields_len: 2u32 },
+    Encoding { opcode: Opcode::V6_vaddbq, mask: 0xff2720e0, value: 0x1e012000, class: EncClass::ExtMmvec, fields_start: 6342u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vandnqrt, mask: 0xffe024e0, value: 0x19a004a0, class: EncClass::ExtMmvec, fields_start: 5663u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vandnqrt_acc, mask: 0xffe024e0, value: 0x19602460, class: EncClass::ExtMmvec, fields_start: 5757u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vandqrt, mask: 0xffe024e0, value: 0x19a000a0, class: EncClass::ExtMmvec, fields_start: 5660u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vandqrt_acc, mask: 0xffe024e0, value: 0x19602060, class: EncClass::ExtMmvec, fields_start: 5754u32, fields_len: 3u32 },
+    Encoding { opcode: Opcode::V6_vcvt_uh_hf, mask: 0xff2720e0, value: 0x1e052000, class: EncClass::ExtMmvec, fields_start: 6730u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vsubbnq, mask: 0xff2720e0, value: 0x1e022020, class: EncClass::ExtMmvec, fields_start: 6369u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vsubhnq, mask: 0xff2720e0, value: 0x1e022040, class: EncClass::ExtMmvec, fields_start: 6372u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vsubwnq, mask: 0xff2720e0, value: 0x1e022060, class: EncClass::ExtMmvec, fields_start: 6375u32, fields_len: 3u32 },
+    Encoding { opcode: Opcode::V6_vsubwq, mask: 0xff2720e0, value: 0x1e022000, class: EncClass::ExtMmvec, fields_start: 6366u32, fields_len: 3u32 },
+    Encoding { opcode: Opcode::V6_vunpackoh, mask: 0xff2720e0, value: 0x1e002020, class: EncClass::ExtMmvec, fields_start: 6339u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_lvsplatb, mask: 0xffe020e0, value: 0x19c00040, class: EncClass::ExtMmvec, fields_start: 5675u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_lvsplath, mask: 0xffe020e0, value: 0x19c00020, class: EncClass::ExtMmvec, fields_start: 5673u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vabsb, mask: 0xff2320e0, value: 0x1e010080, class: EncClass::ExtMmvec, fields_start: 6259u32, fields_len: 2u32 },
@@ -15246,7 +15324,6 @@ pub const ENCODINGS_ICLASS_1: &[Encoding] = &[
     Encoding { opcode: Opcode::V6_vaddb, mask: 0xffe020e0, value: 0x1fa000c0, class: EncClass::ExtMmvec, fields_start: 6597u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vaddb_dv, mask: 0xffe020e0, value: 0x1c600080, class: EncClass::ExtMmvec, fields_start: 5975u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vaddbnq, mask: 0xff2320e0, value: 0x1e012060, class: EncClass::ExtMmvec, fields_start: 6351u32, fields_len: 3u32 },
-    Encoding { opcode: Opcode::V6_vaddbq, mask: 0xff2320e0, value: 0x1e012000, class: EncClass::ExtMmvec, fields_start: 6342u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vaddbsat, mask: 0xffe020e0, value: 0x1f000000, class: EncClass::ExtMmvec, fields_start: 6414u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vaddbsat_dv, mask: 0xffe020e0, value: 0x1ea00000, class: EncClass::ExtMmvec, fields_start: 6316u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vaddclbh, mask: 0xffe020e0, value: 0x1f002000, class: EncClass::ExtMmvec, fields_start: 6438u32, fields_len: 3u32 },
@@ -15315,6 +15392,9 @@ pub const ENCODINGS_ICLASS_1: &[Encoding] = &[
     Encoding { opcode: Opcode::V6_vcl0w, mask: 0xff2320e0, value: 0x1e0200a0, class: EncClass::ExtMmvec, fields_start: 6275u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vcombine, mask: 0xffe020e0, value: 0x1f4000e0, class: EncClass::ExtMmvec, fields_start: 6514u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vcombine_tmp, mask: 0xffe020e0, value: 0x1ea000e0, class: EncClass::ExtMmvec, fields_start: 6517u32, fields_len: 3u32 },
+    Encoding { opcode: Opcode::V6_vcvt_b_hf, mask: 0xffe020e0, value: 0x1fc020c0, class: EncClass::ExtMmvec, fields_start: 6709u32, fields_len: 3u32 },
+    Encoding { opcode: Opcode::V6_vcvt_hf_sf, mask: 0xffe020e0, value: 0x1f602020, class: EncClass::ExtMmvec, fields_start: 6718u32, fields_len: 3u32 },
+    Encoding { opcode: Opcode::V6_vcvt_ub_hf, mask: 0xffe020e0, value: 0x1fc020a0, class: EncClass::ExtMmvec, fields_start: 6727u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vdeal, mask: 0xffe020e0, value: 0x19e02040, class: EncClass::ExtMmvec, fields_start: 5808u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vdealb, mask: 0xff2320e0, value: 0x1e0000e0, class: EncClass::ExtMmvec, fields_start: 6249u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vdealb4w, mask: 0xffe020e0, value: 0x1f2000e0, class: EncClass::ExtMmvec, fields_start: 6482u32, fields_len: 3u32 },
@@ -15500,7 +15580,6 @@ pub const ENCODINGS_ICLASS_1: &[Encoding] = &[
     Encoding { opcode: Opcode::V6_vsubuwsat_dv, mask: 0xffe020e0, value: 0x1ea00060, class: EncClass::ExtMmvec, fields_start: 6325u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vsubw, mask: 0xffe020e0, value: 0x1c4000e0, class: EncClass::ExtMmvec, fields_start: 5960u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vsubw_dv, mask: 0xffe020e0, value: 0x1c8000a0, class: EncClass::ExtMmvec, fields_start: 6002u32, fields_len: 3u32 },
-    Encoding { opcode: Opcode::V6_vsubwq, mask: 0xff2320e0, value: 0x1e022000, class: EncClass::ExtMmvec, fields_start: 6366u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vsubwsat, mask: 0xffe020e0, value: 0x1c600060, class: EncClass::ExtMmvec, fields_start: 5972u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vsubwsat_dv, mask: 0xffe020e0, value: 0x1ca00020, class: EncClass::ExtMmvec, fields_start: 6014u32, fields_len: 3u32 },
     Encoding { opcode: Opcode::V6_vtmpyb, mask: 0xffe020e0, value: 0x19000000, class: EncClass::ExtMmvec, fields_start: 5532u32, fields_len: 3u32 },
@@ -15512,7 +15591,6 @@ pub const ENCODINGS_ICLASS_1: &[Encoding] = &[
     Encoding { opcode: Opcode::V6_vunpackb, mask: 0xff2320e0, value: 0x1e010040, class: EncClass::ExtMmvec, fields_start: 6255u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vunpackh, mask: 0xff2320e0, value: 0x1e010060, class: EncClass::ExtMmvec, fields_start: 6257u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vunpackob, mask: 0xff2320e0, value: 0x1e002000, class: EncClass::ExtMmvec, fields_start: 6337u32, fields_len: 2u32 },
-    Encoding { opcode: Opcode::V6_vunpackoh, mask: 0xff2320e0, value: 0x1e002020, class: EncClass::ExtMmvec, fields_start: 6339u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vunpackub, mask: 0xff2320e0, value: 0x1e010000, class: EncClass::ExtMmvec, fields_start: 6251u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vunpackuh, mask: 0xff2320e0, value: 0x1e010020, class: EncClass::ExtMmvec, fields_start: 6253u32, fields_len: 2u32 },
     Encoding { opcode: Opcode::V6_vxor, mask: 0xffe020e0, value: 0x1c2000e0, class: EncClass::ExtMmvec, fields_start: 5936u32, fields_len: 3u32 },

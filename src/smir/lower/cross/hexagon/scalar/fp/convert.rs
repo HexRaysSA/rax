@@ -17,6 +17,17 @@ fn resize(e: &Expr, x: Float, dest: Format) -> Outcome {
 }
 
 fn from_integer(e: &Expr, src: Value, bits: u32, signed: bool, dest: Format) -> Outcome {
+    encode_integer(e, src, bits, signed, dest, round::mode(e))
+}
+
+fn encode_integer(
+    e: &Expr,
+    src: Value,
+    bits: u32,
+    signed: bool,
+    dest: Format,
+    mode: Value,
+) -> Outcome {
     let mask = u64::MAX >> (64 - bits);
     let raw = e.bin(And, src, mask);
     let negative = if signed {
@@ -31,10 +42,15 @@ fn from_integer(e: &Expr, src: Value, bits: u32, signed: bool, dest: Format) -> 
         significand,
         exponent: 0.into(),
     }
-    .round(e, dest, round::mode(e), 0.into())
+    .round(e, dest, mode, 0.into())
 }
 
 fn to_integer(e: &Expr, x: Float, bits: u32, signed: bool, chop: bool) -> Outcome {
+    let mode = if chop { 1.into() } else { round::mode(e) };
+    decode_integer(e, x, bits, signed, mode)
+}
+
+fn decode_integer(e: &Expr, x: Float, bits: u32, signed: bool, mode: Value) -> Outcome {
     let mask = u64::MAX >> (64 - bits);
     let high = 1u64 << (bits - 1);
     let limit = if signed {
@@ -43,7 +59,6 @@ fn to_integer(e: &Expr, x: Float, bits: u32, signed: bool, chop: bool) -> Outcom
         mask.into()
     };
     let finite = x.finite(e);
-    let mode = if chop { 1.into() } else { round::mode(e) };
     let (magnitude, inexact) = round::shift(
         e,
         finite.significand,
@@ -69,6 +84,37 @@ fn to_integer(e: &Expr, x: Float, bits: u32, signed: bool, chop: bool) -> Outcom
     let bits = e.select(x.nan(e), mask, integer);
     let flags = e.select(invalid, u64::from(USR_FPINVF), flag(e, inexact, USR_FPINPF));
     Outcome { bits, flags }
+}
+
+// HVX discards scalar flags, always rounds nearest-even and chooses a
+// positive canonical NaN. Retain the scalar conversion's exact finite path.
+pub(in super::super) fn vector_resize(e: &Expr, src: Value, widen: bool) -> Value {
+    let (from, to) = if widen {
+        (HALF, SINGLE)
+    } else {
+        (SINGLE, HALF)
+    };
+    let x = Float::new(e, from, src);
+    let finite = x.finite(e).round(e, to, 0.into(), 0.into());
+    let infinity = e.select(x.negative, to.sign | to.inf, to.inf);
+    let special = e.select(x.nan(e), to.sign - 1, infinity);
+    e.select(e.cmp(Uge, x.abs, from.inf), special, finite.bits)
+}
+
+pub(in super::super) fn vector_from_integer(
+    e: &Expr,
+    src: Value,
+    bits: u32,
+    signed: bool,
+) -> Value {
+    encode_integer(e, src, bits, signed, HALF, 0.into()).bits
+}
+
+pub(in super::super) fn vector_to_integer(e: &Expr, src: Value, bits: u32, signed: bool) -> Value {
+    let x = Float::new(e, HALF, src);
+    let value = decode_integer(e, x, bits, signed, 0.into());
+    let max = (1u64 << (bits - u32::from(signed))) - 1;
+    e.select(x.nan(e), max, value.bits)
 }
 
 pub(super) fn lower(e: &Expr, op: HexFpOp, src: Value) -> Option<Outcome> {

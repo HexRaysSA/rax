@@ -5,12 +5,14 @@
 mod arithmetic;
 mod compare;
 mod convert;
+mod hvx_convert;
+pub use hvx_convert::HvxConvertOp;
 mod reciprocal;
 pub(crate) use reciprocal::{INVSQRT_LOOKUP, RECIP_LOOKUP};
 mod round;
 
 use round::Rounding;
-pub(crate) use round::{DOUBLE, Format, SINGLE};
+pub(crate) use round::{DOUBLE, Format, HALF, SINGLE};
 use std::cmp::Ordering;
 
 pub(crate) const USR_FPINVF: u32 = 1 << 1;

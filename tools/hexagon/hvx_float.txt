@@ -3,12 +3,20 @@
 # SHA-256 0278769ab805bdc531aa2d90ac9e2a41d33bfd77409ce0557adafee3262e673c
 # Original integer encodings with a newly fixed selector bit, followed by new forms.
 # Tag, 32-bit pattern (MSB first), vector result field or -, paired fields or -.
+V6_vaddbq 00011110vv0--001PP1uuuuu000xxxxx legacy -
+V6_vhist 00011110--0--000PP1-000-100----- legacy -
 V6_vhistq 00011110vv0--010PP1--00-100----- legacy -
 V6_vsubbnq 00011110vv0--010PP1uuuuu001xxxxx legacy -
 V6_vsubhnq 00011110vv0--010PP1uuuuu010xxxxx legacy -
 V6_vsubwnq 00011110vv0--010PP1uuuuu011xxxxx legacy -
+V6_vsubwq 00011110vv0--010PP1uuuuu000xxxxx legacy -
+V6_vunpackoh 00011110--0--000PP1uuuuu001xxxxx legacy -
+V6_vwhist128 00011110--0--000PP1-010-100----- legacy -
+V6_vwhist128m 00011110--0--000PP1-011i100----- legacy -
 V6_vwhist128q 00011110vv0--010PP1--10-100----- legacy -
 V6_vwhist128qm 00011110vv0--010PP1--11i100----- legacy -
+V6_vwhist256 00011110--0--000PP1-0010100----- legacy -
+V6_vwhist256_sat 00011110--0--000PP1-0011100----- legacy -
 V6_vwhist256q 00011110vv0--010PP1--010100----- legacy -
 V6_vwhist256q_sat 00011110vv0--010PP1--011100----- legacy -
 V6_vabs_hf 00011110--0-0110PP1uuuuu100ddddd d -
@@ -32,3 +40,13 @@ V6_vmax_hf 00011111110vvvvvPP1uuuuu011ddddd d -
 V6_vmax_sf 00011111110vvvvvPP1uuuuu001ddddd d -
 V6_vmin_hf 00011111110vvvvvPP1uuuuu100ddddd d -
 V6_vmin_sf 00011111110vvvvvPP1uuuuu010ddddd d -
+V6_vcvt_b_hf 00011111110vvvvvPP1uuuuu110ddddd d -
+V6_vcvt_h_hf 00011110--0-0110PP1uuuuu000ddddd d -
+V6_vcvt_hf_b 00011110--0-0100PP1uuuuu010ddddd dd d
+V6_vcvt_hf_h 00011110--0-0100PP1uuuuu111ddddd d -
+V6_vcvt_hf_sf 00011111011vvvvvPP1uuuuu001ddddd d -
+V6_vcvt_hf_ub 00011110--0-0100PP1uuuuu001ddddd dd d
+V6_vcvt_hf_uh 00011110--0-0100PP1uuuuu101ddddd d -
+V6_vcvt_sf_hf 00011110--0-0100PP1uuuuu100ddddd dd d
+V6_vcvt_ub_hf 00011111110vvvvvPP1uuuuu101ddddd d -
+V6_vcvt_uh_hf 00011110--0--101PP1uuuuu000ddddd d -

@@ -9,6 +9,7 @@ mod far_return;
 mod flags;
 mod fp;
 mod fp_compare;
+mod hvx_convert;
 mod hvx_hist;
 mod hvx_indexed;
 mod hvx_memory;

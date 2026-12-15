@@ -59,6 +59,12 @@ pub(crate) struct Format {
     pub bias: i32,
 }
 
+pub(crate) const HALF: Format = Format {
+    sign: 0x8000,
+    inf: 0x7c00,
+    fraction: 10,
+    bias: 15,
+};
 pub(crate) const SINGLE: Format = Format {
     sign: 0x8000_0000,
     inf: 0x7f80_0000,

@@ -4,7 +4,7 @@
 use super::expression::{Expr, Value};
 use super::*;
 use crate::isa::hexagon::fp::{
-    DOUBLE, Format, SINGLE, USR_FPDBZF, USR_FPINPF, USR_FPINVF, USR_FPOVFF, USR_FPUNFF,
+    DOUBLE, Format, HALF, SINGLE, USR_FPDBZF, USR_FPINPF, USR_FPINVF, USR_FPOVFF, USR_FPUNFF,
 };
 use crate::smir::ir::ops::{HexDfOp, HexFpOp, HexFpRecipKind};
 use Condition::{Eq, Ne, Sge, Sgt, Sle, Slt, Uge, Ugt, Ule, Ult};
@@ -12,7 +12,7 @@ use HexFpOp::*;
 
 mod arithmetic;
 mod compare;
-mod convert;
+pub(super) mod convert;
 mod product;
 mod reciprocal;
 mod round;
@@ -33,8 +33,8 @@ struct Float {
 
 impl Float {
     fn new(e: &Expr, format: Format, src: Value) -> Self {
-        let raw = if format.fraction == 23 {
-            e.bin(And, src, u64::from(u32::MAX))
+        let raw = if format.fraction < 52 {
+            e.bin(And, src, format.sign | (format.sign - 1))
         } else {
             src
         };

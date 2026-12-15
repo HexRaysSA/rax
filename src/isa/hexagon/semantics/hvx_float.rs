@@ -2,6 +2,7 @@
 //! These instructions leave scalar USR flags and FP enables untouched.
 
 use super::{SemCtx, fld};
+use crate::isa::hexagon::fp::HvxConvertOp;
 use crate::isa::hexagon::opcode::hvx_float::{Action, Combine, FloatLane};
 use crate::isa::hexagon::opcode::{DecodedOp, Opcode};
 
@@ -37,6 +38,22 @@ fn lane_value(op: FloatLane, a: u32, b: u32) -> u32 {
 }
 
 pub(super) fn exec(opcode: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
+    if let Some(convert) = HvxConvertOp::decode(d, |reg| reg) {
+        let (src, second) = convert.inputs();
+        let a = ctx.vread(src);
+        let b = second.map_or([0; 32], |v| ctx.vread(v));
+        let (mut lo, mut hi) = ([0; 32], [0; 32]);
+        for i in 0..32 {
+            [lo[i], hi[i]] = convert.word(a[i], b[i]);
+        }
+        let (dst, partner) = convert.outputs();
+        if partner.is_some() {
+            ctx.set_v_pair(dst, lo, hi);
+        } else {
+            ctx.set_v(dst, lo);
+        }
+        return true;
+    }
     let Some(op) = FloatLane::from_opcode(opcode) else {
         return false;
     };

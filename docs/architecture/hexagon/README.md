@@ -773,7 +773,7 @@ python3 tools/hexagon/gen_iset.py --verify-hvx-tablegen /path/to/HexagonDepInstr
 cmp src/isa/hexagon/generated/opcodes.rs target/hvx-opcodes.rs
 ```
 
-### HVX floating-point selection
+### HVX floating-point selection and conversion
 
 V68 and V69 include the optional half- and single-precision comparison,
 extremum and sign instructions, plus `vfmv`. The two min/max encodings
@@ -790,6 +790,21 @@ unclear. RAX follows Qualcomm’s
 and treats those inputs as signed zeros for greater-than. Single-precision
 comparisons and both widths of extrema preserve subnormals. This choice
 has been checked against the vendor emulator and awaits hardware confirmation.
+
+The ten IEEE `vcvt` forms convert between binary16 and binary32, or
+between binary16 and signed or unsigned 8-bit and 16-bit integers. They
+round to nearest with ties to even independently of USR. Integer outputs
+saturate, and either sign of NaN converts to the maximum positive integer.
+Floating-point NaNs have all bits set except the sign. See Qualcomm’s
+[conversion routines](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/mmvec/kvx_ieee.c)
+and [operand definitions](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/imported/mmvec/ext.idef#L3388-L3428).
+
+Each 32-bit slice widens its lower 16 bits into the first output vector
+and its upper 16 bits into the partner. Narrowing combines slices from
+two independent source vectors in that order. Both inputs are read before
+either result is written. The vendor emulator assumes an even base for
+paired conversion outputs. Reversed V69 tests obtain both numerical
+results in V1:0, then apply the architectural destination permutation.
 
 The supplementary [encoding table](../../../tools/hexagon/hvx_float.txt)
 fixes bit 18 in older integer patterns that left this selector unused.
@@ -994,7 +1009,7 @@ compiler reserves 512 contiguous 64-bit cells and masks every bin index
 to nine bits on both hosts. Each contribution reads the counter left by
 the previous update. The temporary input and Q mask stay unchanged
 even when the source vector contains counters. Saturating halfword
-updates leave scalar USR unchanged. The native audit exercises all 419
+updates leave scalar USR unchanged. The native audit exercises all 429
 register-only HVX encodings at O0, O1 and O2, supplying a consumer for
 temporary assignments and a temporary source for each histogram.
 
@@ -1150,9 +1165,9 @@ The separate packet tests cover combinations and ordering.
 | Guest revision | V4 | V5 | V55 | V60 | V62 | V65 | V66 | V67 | V68 | V69 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Scalar and duplex per level | 1520 | 1587 | 1588 | 1600 | 1606 | 1607 | 1611 | 1637 | 1645 | 1645 |
-| HVX per level | 0 | 0 | 0 | 380 | 471 | 513 | 519 | 519 | 544 | 551 |
+| HVX per level | 0 | 0 | 0 | 380 | 471 | 513 | 519 | 519 | 554 | 561 |
 
-The HVX audit checks 551 encodings against all ten revisions, including
+The HVX audit checks 561 encodings against all ten revisions, including
 the pre-HVX profiles. It supplies a temporary VMEM input to histograms
 and uses ordinary even-first offset pairs, so the companion and operand
 order work on earlier revisions. A gather always has a consuming store

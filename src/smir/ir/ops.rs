@@ -2048,6 +2048,10 @@ pub enum OpKind {
         signed: bool,
     },
 
+    /// V68 HVX IEEE conversion. Read every source before publishing any
+    /// part of a paired result. Fixed nearest-even, no scalar USR changes.
+    HvxConvert(HvxConvertOp<VReg>),
+
     /// Vector max
     VMax {
         dst: VReg,
@@ -4656,7 +4660,7 @@ pub enum OpKind {
     Breakpoint,
 }
 
-pub use crate::isa::hexagon::fp::{HexDfOp, HexFpOp, HexFpRecipKind};
+pub use crate::isa::hexagon::fp::{HexDfOp, HexFpOp, HexFpRecipKind, HvxConvertOp};
 
 mod metadata;
 

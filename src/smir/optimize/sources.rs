@@ -20,6 +20,11 @@ impl OpKind {
             | OpKind::ArmInstructionCommit { .. } => {
                 result.extend(crate::smir::ir::ops::arm_boundary_state());
             }
+            OpKind::HvxConvert(op) => {
+                let (first, second) = op.inputs();
+                result.push(first);
+                result.extend(second);
+            }
             OpKind::HvxIndexed(op) => result.extend(op.sources()),
             OpKind::HvxMemory(op) => result.extend(op.sources()),
             OpKind::HexagonCheckFrame { sp, limit } => result.extend([*sp, *limit]),

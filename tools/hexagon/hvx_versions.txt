@@ -100,6 +100,8 @@
 68 V6_vgthf_and V6_vgthf_or V6_vgthf_xor V6_vgtsf V6_vgtsf_and
 68 V6_vgtsf_or V6_vgtsf_xor V6_vmax_hf V6_vmax_sf V6_vmin_hf
 68 V6_vmin_sf
+68 V6_vcvt_b_hf V6_vcvt_h_hf V6_vcvt_hf_b V6_vcvt_hf_h V6_vcvt_hf_sf
+68 V6_vcvt_hf_ub V6_vcvt_hf_uh V6_vcvt_sf_hf V6_vcvt_ub_hf V6_vcvt_uh_hf
 
 69 V6_vasrvuhubrndsat V6_vasrvuhubsat V6_vasrvwuhrndsat V6_vasrvwuhsat V6_vassign_tmp
 69 V6_vcombine_tmp V6_vmpyuhvs

@@ -181,6 +181,10 @@ impl OpKind {
                 VReg::Arch(ArchReg::Hexagon(HexagonReg::UpCycleLo)),
                 VReg::Arch(ArchReg::Hexagon(HexagonReg::UpCycleHi)),
             ],
+            OpKind::HvxConvert(op) => {
+                let (dst, partner) = op.outputs();
+                std::iter::once(dst).chain(partner).collect()
+            }
             OpKind::HvxIndexed(op) => op.dests(),
             OpKind::HvxMemory(op) => op.dests(),
             OpKind::ArmPauth(operation) => operation.destinations(),

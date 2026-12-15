@@ -783,6 +783,42 @@ fn conditional_vector_capture_rejects_invalid_banks_and_duplicate_destinations()
 }
 
 #[test]
+fn hvx_conversion_shape_effects_and_native_admission() {
+    use crate::smir::ir::ops::HvxConvertOp;
+    let v = |index| arch(HexagonReg::V(index));
+    let admit = |op| lower_both(&packet([op]), Profile::CycleAndTimer).is_some();
+    let expand = |hi, src| {
+        K::HvxConvert(HvxConvertOp::HalfToSingle {
+            dst: [v(31), hi],
+            src,
+        })
+    };
+    let narrow = |second| {
+        K::HvxConvert(HvxConvertOp::HalfToBytes {
+            dst: v(3),
+            src: [v(31), second],
+            signed: true,
+        })
+    };
+    for (op, reads, writes) in [
+        (expand(v(30), v(31)), vec![v(31)], vec![v(31), v(30)]),
+        (narrow(v(3)), vec![v(31), v(3)], vec![v(3)]),
+    ] {
+        assert_eq!(op.source_vregs(), reads);
+        assert_eq!(op.dests(), writes);
+        assert!(!op.has_side_effects() && !op.reads_memory() && !op.writes_memory());
+        assert!(!op.is_jit_safe());
+        assert!(!SmirOp::new(OpId(0), 0x1000, op.clone()).is_jit_safe());
+        assert!(admit(op));
+    }
+    assert!(!admit(expand(v(31), v(0))));
+    assert!(!admit(expand(v(32), v(0))));
+    assert!(!admit(expand(v(30), r(3))));
+    assert!(!admit(narrow(arch(HexagonReg::Q(1)))));
+    assert!(!admit(narrow(VReg::Virtual(VirtualId(0)))));
+}
+
+#[test]
 fn vector_predicate_lowering_checks_banks_operations_and_carry_forms() {
     use crate::smir::ir::types::{VLaneOp, VecCmpCond, VecElementType};
     let admit = |op| lower_both(&packet([op]), Profile::CycleAndTimer).is_some();

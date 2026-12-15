@@ -5,6 +5,8 @@ mod extenders;
 mod predicate_groups;
 #[path = "isa_oracle_hexagon_slots.rs"]
 mod slots;
+#[path = "isa_oracle_hexagon_float.rs"]
+mod vector_float;
 
 fn packet(words: &[u32]) -> serde_json::Value {
     packet_endian(words, rax::config::Endianness::Little)

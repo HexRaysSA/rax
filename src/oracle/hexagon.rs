@@ -503,6 +503,25 @@ fn packet_control_flow(effects: Vec<Value>, valid_order: bool) -> Value {
     }
 }
 
+pub(super) fn hvx_convert_json(op: crate::smir::ir::ops::HvxConvertOp<VReg>) -> Value {
+    use crate::smir::ir::ops::HvxConvertOp::*;
+    let (from, to) = match op {
+        BytesToHalf { signed, .. } => (if signed { "i8" } else { "u8" }, "f16"),
+        IntegersToHalf { signed, .. } => (if signed { "i16" } else { "u16" }, "f16"),
+        SingleToHalf { .. } => ("f32", "f16"),
+        HalfToBytes { signed, .. } => ("f16", if signed { "i8" } else { "u8" }),
+        HalfToIntegers { signed, .. } => ("f16", if signed { "i16" } else { "u16" }),
+        HalfToSingle { .. } => ("f16", "f32"),
+    };
+    let (src, src2) = op.inputs();
+    let (dst, dst_hi) = op.outputs();
+    json!({
+        "opcode": "hvx_convert", "from": from, "to": to, "rounding": "nearest_even",
+        "src": src.oracle_json(), "src2": src2.oracle_json(),
+        "dst": dst.oracle_json(), "dst_hi": dst_hi.oracle_json(),
+    })
+}
+
 pub(super) fn hvx_memory_json(op: &crate::smir::ir::ops::HvxMemoryOp) -> Value {
     use crate::smir::ir::ops::HvxAccess;
     let guard = |(reg, sense): (VReg, bool)| json!({"reg": reg.oracle_json(), "sense": sense});
