@@ -54,6 +54,9 @@ mod vector_destinations;
 #[path = "packet_indexed.rs"]
 mod packet_indexed;
 
+#[path = "cache_zero.rs"]
+mod cache_zero;
+
 #[path = "packet_ir.rs"]
 mod packet_ir;
 

@@ -35,6 +35,7 @@ impl OpKind {
                 | OpKind::HexagonBreak
                 | OpKind::HexagonTrace(_)
                 | OpKind::HexagonCheckFrame { .. }
+                | OpKind::HexagonZeroLine { .. }
                 | OpKind::HexagonLoadBytes { .. }
                 | OpKind::HexagonGuestRead { .. }
                 | OpKind::HexagonGuestWrite { .. }
@@ -787,6 +788,7 @@ impl OpKind {
             | OpKind::HexagonBreak
             | OpKind::HexagonTrace(_)
             | OpKind::HexagonCheckFrame { .. }
+            | OpKind::HexagonZeroLine { .. }
             | OpKind::HexagonCheckGprWrites { .. }
             | OpKind::HexagonCheckVectorWrites(_)
             | OpKind::Nop
@@ -1063,6 +1065,7 @@ impl OpKind {
             OpKind::HexagonPacketCommit
                 | OpKind::HexagonCyclePacketCommit
                 | OpKind::HexagonLegacyPacketCommit
+                | OpKind::HexagonZeroLine { .. }
                 | OpKind::Store { .. }
                 | OpKind::PredStore { .. }
                 | OpKind::X86PackedFpConvertStore { .. }

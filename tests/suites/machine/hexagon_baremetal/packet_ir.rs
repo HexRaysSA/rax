@@ -90,35 +90,39 @@ fn a_backend_without_packet_publication_reports_unsupported_before_any_write() {
     let (_, _, mut before) = machine(0x78004038, 0x2000, 0x1000, Endianness::Little);
     before.r[24] = 0x99;
     for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
-        let function = function(&[0x78004038, 0xa181c200], level);
-        let mut state = context(&before);
-        let mut memory = NoPacketMemory {
-            memory: FlatMemory::new(0x4000),
-            writes: 0,
-            reads: Vec::new(),
-        };
-        memory.memory.write(0x2000, &[0xa5; 32]).unwrap();
-        let result = SmirInterpreter::new().execute_block(
-            &mut state,
-            &mut memory,
-            function.entry_block().unwrap(),
-        );
-        assert!(
-            matches!(
-                result,
-                BlockResult::Exit(ExitReason::Unsupported { addr: 0x1000, .. })
-            ),
-            "{result:?}"
-        );
-        assert_eq!(memory.writes, 0);
-        assert_eq!(
-            state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(24))),
-            0x99
-        );
-        assert_eq!(state.insn_count, 0);
-        let mut bytes = [0; 32];
-        memory.memory.read(0x2000, &mut bytes).unwrap();
-        assert_eq!(bytes, [0xa5; 32]);
+        for word in [0xa181_c200, 0xa0c1_c000] {
+            // memw(R1)=R2 and dczeroa(R1)
+            let function = function(&[0x78004038, word], level);
+            let mut state = context(&before);
+            let mut memory = NoPacketMemory {
+                memory: FlatMemory::new(0x4000),
+                writes: 0,
+                reads: Vec::new(),
+            };
+            memory.memory.write(0x2000, &[0xa5; 32]).unwrap();
+            let result = SmirInterpreter::new().execute_block(
+                &mut state,
+                &mut memory,
+                function.entry_block().unwrap(),
+            );
+            assert!(
+                matches!(
+                    result,
+                    BlockResult::Exit(ExitReason::Unsupported { addr: 0x1000, .. })
+                ),
+                "{result:?}"
+            );
+            assert_eq!(memory.writes, 0);
+            assert_eq!(
+                state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(24))),
+                0x99
+            );
+            assert_eq!(state.insn_count, 0);
+            let mut bytes = [0; 32];
+            memory.memory.read(0x2000, &mut bytes).unwrap();
+            assert_eq!(bytes, [0xa5; 32]);
+            assert!(memory.reads.is_empty());
+        }
     }
 }
 
@@ -220,6 +224,9 @@ fn malformed_packet_boundaries_reject_before_any_operation() {
     let tmp = VReg::Virtual(VirtualId(0));
     for operations in [
         vec![bytes(tmp, MemWidth::B2)],
+        vec![OpKind::HexagonZeroLine {
+            addr: Address::Absolute(0),
+        }],
         vec![
             OpKind::HexagonPacketBegin,
             bytes(tmp, MemWidth::B8),

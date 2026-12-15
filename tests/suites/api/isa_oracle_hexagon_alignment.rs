@@ -82,3 +82,32 @@ fn hexagon_memop_extension_reaches_alignment_read_and_write() {
         }
     }
 }
+
+#[test]
+fn hexagon_cache_zero_is_one_guarded_write_without_a_line_read() {
+    let options = OracleOptions {
+        isa: OracleIsa::Hexagon,
+        pc: 0x1000,
+        ..Default::default()
+    };
+    let value = decode_to_json(&0xa0c1_c000u32.to_le_bytes(), &options).unwrap();
+    let ops = value["smir"]["ops"].as_array().unwrap();
+    let effects: Vec<_> = ops
+        .iter()
+        .filter(|op| {
+            let name = op["opcode"].as_str().unwrap();
+            name == "check_memory_alignment"
+                || op["memory"]["reads"] == true
+                || (op["memory"]["writes"] == true && !name.ends_with("packet_commit"))
+        })
+        .collect();
+    assert_eq!(effects.len(), 2, "{ops:?}");
+    assert_eq!(effects[0]["opcode"], "check_memory_alignment");
+    assert_eq!(effects[0]["kind"]["access"], "write");
+    assert_eq!(effects[0]["kind"]["width"], "B32");
+    assert_eq!(effects[1]["opcode"], "hexagon_zero_line");
+    assert_eq!(effects[1]["kind"]["width"], "B32");
+    assert_eq!(effects[1]["memory"]["reads"], false);
+    assert_eq!(effects[1]["memory"]["writes"], true);
+    assert_eq!(effects[1]["side_effects"], true);
+}

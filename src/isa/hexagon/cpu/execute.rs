@@ -725,9 +725,7 @@ impl HexagonVcpu {
                 self.write_packet_control(dst as usize + 1, hi, new_p);
             }
             DecodedInsn::DcZero { base } => {
-                // Zero the 32-byte cache line containing Rs (aligned down to 32).
-                let ea = self.regs.r[base as usize] & !31;
-                self.write_virtual(ea, &[0u8; 32])?;
+                self.zero_cache_line(packet_pc, self.regs.r[base as usize])?;
             }
             DecodedInsn::LoopStartReg {
                 loop_id,

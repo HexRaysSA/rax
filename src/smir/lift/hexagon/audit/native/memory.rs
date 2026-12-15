@@ -11,6 +11,7 @@ pub(super) fn single_access(enc: &opcode::Encoding, words: &[u32]) -> bool {
             | DecodedInsn::LoadAlign { .. }
             | DecodedInsn::LoadUnpack { .. }
             | DecodedInsn::MemOp { .. }
+            | DecodedInsn::DcZero { .. }
             | DecodedInsn::Store { .. }
             | DecodedInsn::StoreImm { .. }
             | DecodedInsn::StoreNew { .. }
@@ -53,6 +54,9 @@ fn input(seed: u32, name: &str) -> CpuState {
     regs.set_pc(0x1000);
     for (i, r) in regs.r.iter_mut().enumerate() {
         *r = 0x2000 + ((i as u32 * 7 + seed * 3) & 63) * 8;
+    }
+    if name == "Y2_dczeroa" {
+        regs.r[6] &= !31;
     }
     if name.ends_with("_pbr") {
         // Reverse the low halfword to form an eight-byte aligned EA.
@@ -156,6 +160,6 @@ fn scalar_transfers_preserve_all_registers_and_ram_at_every_level() {
     eprintln!(
         "[audit] V69 {total} scalar transfer encodings, native invocations O0/O1/O2 {native:?}"
     );
-    assert_eq!(total, 465);
-    assert_eq!(native, if enabled { [465 * 2 * 4; 3] } else { [0; 3] });
+    assert_eq!(total, 466);
+    assert_eq!(native, if enabled { [466 * 2 * 4; 3] } else { [0; 3] });
 }

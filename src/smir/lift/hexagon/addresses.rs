@@ -129,6 +129,7 @@ pub(super) fn memory_address_mut(operation: &mut OpKind) -> Option<&mut Address>
     match operation {
         OpKind::Load { addr, .. }
         | OpKind::HexagonLoadBytes { addr, .. }
+        | OpKind::HexagonZeroLine { addr }
         | OpKind::Store { addr, .. }
         | OpKind::PredLoad { addr, .. }
         | OpKind::PredStore { addr, .. }

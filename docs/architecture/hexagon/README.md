@@ -949,7 +949,16 @@ the native leaf returns successfully. Other vCPUs can interleave between
 the read and store. Inter-thread synchronization requires locked accesses
 ([V69 PRM, §§5.7 and 5.12](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=95)).
 
-The native audit checks 465 scalar transfer encodings using independent
+DCZEROA reads the packet-entry base register and requires 32-byte
+alignment before address translation. A misaligned store faults at the
+original address. An aligned store clears exactly 32 bytes without a
+read, including on a cache miss
+([V69 PRM, §5.10.5 and p. 351](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=351)).
+SMIR reports one `hexagon_zero_line` write. The differential test uses
+aligned addresses because QEMU 11.0.3 rounds misaligned inputs down.
+Separate packet and HVM tests check the fault and original address.
+
+The native audit checks 466 scalar transfer encodings using independent
 RAM images for both guest byte orders. The `hexagon_mem_diff` tests
 compare the register file and 256-byte arena with QEMU and assert actual
 native entry on the covered packets. Packets with two memory instructions,

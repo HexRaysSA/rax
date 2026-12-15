@@ -79,7 +79,18 @@ impl<H: Host> Compiler<'_, H> {
         width: MemWidth,
         action: Action,
     ) -> Option<()> {
-        let access = action.access();
+        let kind = TransferKind::Scalar(action, memory::width(width)?);
+        self.checked_transfer(addr, cond, width, action.access(), kind)
+    }
+
+    fn checked_transfer(
+        &mut self,
+        addr: &Address,
+        cond: Option<VReg>,
+        width: MemWidth,
+        access: MemoryAccessKind,
+        kind: TransferKind,
+    ) -> Option<()> {
         let guard = self.transfers.guard.take()?;
         if guard != (width, access, cond.is_some()) || self.transfers.boundary.is_some() {
             return None;
@@ -87,8 +98,7 @@ impl<H: Host> Compiler<'_, H> {
         self.request(addr, cond, memory::ADDRESS, memory::ENABLED)?;
         self.transfers.boundary = Some(memory::Boundary {
             resume: self.host.finish(),
-            width: memory::width(width)?,
-            action,
+            kind,
         });
         Some(())
     }
@@ -109,7 +119,9 @@ impl<H: Host> Compiler<'_, H> {
                 if self.transfers.guard.is_some() || self.transfers.boundary.is_some() {
                     return None;
                 }
-                memory::width(width)?;
+                if (width, access, cond) != (MemWidth::B32, Write, None) {
+                    memory::width(width)?;
+                }
                 self.request(addr, cond, memory::GUARD_ADDRESS, memory::GUARD_ENABLED)?;
                 self.transfers.guard = Some((width, access, cond.is_some()));
                 Some(())
@@ -172,6 +184,9 @@ impl<H: Host> Compiler<'_, H> {
                     self.host.select();
                 }
                 self.write(dst, W64)
+            }
+            K::HexagonZeroLine { ref addr } => {
+                self.checked_transfer(addr, None, MemWidth::B32, Write, TransferKind::ZeroLine)
             }
             K::HexagonLoadBytes {
                 dst: dst @ VReg::Virtual(_),

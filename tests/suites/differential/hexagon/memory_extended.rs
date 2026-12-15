@@ -719,7 +719,13 @@ pub(super) fn check_lifted_memory(case: &Case, reference: &Out, base: u32, label
     check_lifted_isa(case, reference, base, label, HexagonIsa::V68);
 }
 
-fn check_lifted_isa(case: &Case, reference: &Out, base: u32, label: &str, isa: HexagonIsa) {
+pub(super) fn check_lifted_isa(
+    case: &Case,
+    reference: &Out,
+    base: u32,
+    label: &str,
+    isa: HexagonIsa,
+) {
     use rax::smir::ir::context::ArchRegState;
     use rax::smir::ir::memory::SmirMemory;
     use rax::smir::optimize::OptLevel;
@@ -1199,16 +1205,7 @@ fn diff_unpack_extended_displacements_and_index_wrap() {
         }
     }
     assert_eq!(batch.len(), 4 * (4 * 3 + 3) * 2);
-    use HexagonIsa::*;
-    // These forms are present since V4. QEMU linux-user starts at V66.
-    // Use its V66 results as a common semantic reference for earlier
-    // revisions, with matching CPU models for the four later selectors.
-    for (cpu, revisions) in [
-        ("v66", &[V4, V5, V55, V60, V62, V65, V66][..]),
-        ("v67", &[V67][..]),
-        ("v68", &[V68][..]),
-        ("v69", &[V69][..]),
-    ] {
+    for (cpu, revisions) in common_memory_profiles() {
         let replies = run_oracle_cpu(&bin, &batch, cpu);
         for &isa in revisions {
             for (i, (case, expected)) in batch.iter().zip(&replies).enumerate() {

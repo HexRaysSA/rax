@@ -572,3 +572,19 @@ fn hexagon_unpack_is_one_read_at_the_original_memory_width() {
         assert_eq!(read.width_bits, bits);
     }
 }
+
+#[test]
+fn hexagon_cache_zero_has_one_write_of_256_bits() {
+    let (_, effects) = analyze(RaxArch::Hexagon, 0, &0xa0c1_c000u32.to_le_bytes());
+    let accesses: Vec<_> = effects
+        .iter()
+        .filter(|e| e.kind == RAX_EFFECT_MEMORY)
+        .collect();
+    assert_eq!(accesses.len(), 1);
+    let zero = accesses[0];
+    assert_eq!(
+        zero.access & (RAX_EFFECT_READ | RAX_EFFECT_WRITE),
+        RAX_EFFECT_WRITE
+    );
+    assert_eq!(zero.width_bits, 32 * 8);
+}

@@ -1,6 +1,7 @@
 //! A scalar guest access is serviced between two native leaves. Only
 //! the compiler knows the entry offsets and the private frame layout.
-//! The CPU receives a guest address, a size and at most eight data bytes.
+//! The CPU receives a guest address and a typed request. A line zero
+//! carries no data and has no scalar width.
 use super::*;
 use crate::error::MemoryAccessKind;
 use crate::isa::hexagon::decode::MemWidth;
@@ -44,16 +45,20 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TransferKind {
+    Scalar(Action, MemWidth),
+    ZeroLine,
+}
+
 pub(super) struct Boundary {
     pub(super) resume: usize,
-    pub(super) width: MemWidth,
-    pub(super) action: Action,
+    pub(super) kind: TransferKind,
 }
 
 pub(crate) struct Transfer {
     pub(crate) address: u32,
-    pub(crate) width: MemWidth,
-    pub(crate) action: Action,
+    pub(crate) kind: TransferKind,
     pub(crate) value: u64,
 }
 
@@ -80,9 +85,11 @@ impl Boundary {
         }
         let request = Transfer {
             address,
-            width: self.width,
-            action: self.action,
-            value: if matches!(self.action, Action::Store | Action::Release) {
+            kind: self.kind,
+            value: if matches!(
+                self.kind,
+                TransferKind::Scalar(Action::Store | Action::Release, _)
+            ) {
                 frame[VALUE]
             } else {
                 0
@@ -102,9 +109,9 @@ impl Boundary {
         frame: &[u64],
         issue: impl FnOnce(Transfer) -> crate::error::Result<Option<u64>>,
     ) -> crate::error::Result<()> {
-        if !matches!(self.action, Action::ModifyRead) {
+        let TransferKind::Scalar(Action::ModifyRead, width) = self.kind else {
             return Ok(());
-        }
+        };
         if frame[ADDRESS] != frame[GUARD_ADDRESS] {
             return Err(crate::error::Error::Emulator(
                 "native Hexagon MEMOP address changed".into(),
@@ -112,8 +119,7 @@ impl Boundary {
         }
         let request = Transfer {
             address: frame[ADDRESS] as u32,
-            width: self.width,
-            action: Action::ModifyWrite,
+            kind: TransferKind::Scalar(Action::ModifyWrite, width),
             value: frame[VALUE],
         };
         if issue(request)?.is_none() {

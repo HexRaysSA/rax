@@ -303,6 +303,7 @@ impl OpKind {
 
             OpKind::Load { addr, .. }
             | OpKind::HexagonLoadBytes { addr, .. }
+            | OpKind::HexagonZeroLine { addr }
             | OpKind::AtomicLoad { addr, .. }
             | OpKind::LoadExclusive { addr, .. } => {
                 result.extend(addr.regs());

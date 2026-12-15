@@ -2,7 +2,7 @@
 //! The single transfer can decline before issuing any external MMIO.
 use super::*;
 use crate::isa::hexagon::memory_access::width_bytes;
-use crate::smir::lower::cross::hexagon::{Action, Transfer};
+use crate::smir::lower::cross::hexagon::{Action, Transfer, TransferKind};
 
 /// A checked MEMOP mapping lives for this one call to NativePacket::compute.
 /// It never enters the executable cache or the guest register image.
@@ -21,10 +21,13 @@ impl HexagonVcpu {
     ) -> Result<Option<u64>> {
         let Transfer {
             address,
-            width,
-            action,
+            kind,
             value,
         } = request;
+        let TransferKind::Scalar(action, width) = kind else {
+            self.zero_cache_line(pc, address)?;
+            return Ok(Some(0));
+        };
         let access = action.access();
         let alignment = width_bytes(width);
         if address % alignment != 0 {

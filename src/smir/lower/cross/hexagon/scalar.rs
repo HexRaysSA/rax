@@ -301,6 +301,7 @@ impl<H: Host> Compiler<'_, H> {
             | K::CheckMemoryAlignment { .. }
             | K::Load { .. }
             | K::HexagonLoadBytes { .. }
+            | K::HexagonZeroLine { .. }
             | K::PredLoad { .. }
             | K::Store { .. }
             | K::PredStore { .. }

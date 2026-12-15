@@ -481,7 +481,7 @@ pub enum DecodedInsn {
         dst: u8,
         src: u8,
     },
-    /// `dczeroa(Rs)`: zero the 32-byte cache line at `Rs & !31` (Y2_dczeroa).
+    /// `dczeroa(Rs)`: zero 32 bytes at a 32-byte aligned `Rs` (Y2_dczeroa).
     DcZero {
         base: u8,
     },

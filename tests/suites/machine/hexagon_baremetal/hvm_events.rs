@@ -303,7 +303,11 @@ fn vmsetie_uses_bit_zero_and_failed_vector_replacement_preserves_the_original() 
 #[test]
 fn misaligned_user_access_precedes_page_permissions_and_sets_gbadva() {
     for level in LEVELS {
-        for (access, cause) in [(0x9184_c003, 0x20), (0xa184_c000, 0x21)] {
+        for (access, cause) in [
+            (0x9184_c003, 0x20),
+            (0xa184_c000, 0x21),
+            (0xa0c4_c000, 0x21),
+        ] {
             let mut g = Guest::enter_user(level, &[0x7850_c024, access], &[GETREGS], &[]);
             assert_eq!(g.step(0x1404, true).r[4], 0x6001);
             g.step(0x1808, false);

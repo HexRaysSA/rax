@@ -102,6 +102,7 @@ fn timer_rejects_nonword_reserved_and_locked_accesses() {
         for (word, offset, cause) in [
             (0x9124_c003, 0, 0x22),
             (0xa104_c000, 0, 0x23),
+            (0xa0c4_c000, 0, 0x23), // dczeroa(R4) cannot clear an I/O register bank
             (0x9204_c003, 0, 0x22),
             (0x9024_c008, 0, 0x22), // R8=membh(R4)
             (0x90a4_c008, 0, 0x22), // R9:8=memubh(R4), four bytes but not scalar I/O

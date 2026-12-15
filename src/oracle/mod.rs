@@ -1786,6 +1786,10 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
             width,
             sign,
         } => op_json!("load", dst, addr, width, sign),
+        OpKind::HexagonZeroLine { addr } => {
+            let width = MemWidth::B32;
+            op_json!("hexagon_zero_line", addr, width)
+        }
         OpKind::HexagonLoadBytes { dst, addr, width } => {
             op_json!("hexagon_load_bytes", dst, addr, width)
         }

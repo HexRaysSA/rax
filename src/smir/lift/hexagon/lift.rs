@@ -1161,36 +1161,14 @@ impl HexagonLifter {
                 return self.lift_control_pair(*dst, *src, false, addr, ctx);
             }
             DecodedInsn::DcZero { base } => {
-                // `dczeroa(Rs)`: zero the 32-byte cache line at `Rs & !31`.
-                // Compute the aligned base address, materialize a zero register,
-                // then write 32 zero bytes via four 8-byte StorePairs (each
-                // StorePair{B4} stores src1 at EA and src2 at EA+4).
-                let aligned = ctx.alloc_vreg();
-                push_op!(OpKind::And {
-                    dst: aligned,
-                    src1: self.hex_reg(*base),
-                    src2: SrcOperand::Imm(0xFFFF_FFE0u32 as i64),
-                    width: OpWidth::W32,
-                    flags: FlagUpdate::None,
+                let address = Address::Direct(self.hex_reg(*base));
+                push_op!(OpKind::CheckMemoryAlignment {
+                    addr: address.clone(),
+                    width: MemWidth::B32,
+                    access: crate::error::MemoryAccessKind::Write,
+                    cond: None,
                 });
-                let zero = ctx.alloc_vreg();
-                push_op!(OpKind::Mov {
-                    dst: zero,
-                    src: SrcOperand::Imm(0),
-                    width: OpWidth::W32,
-                });
-                for i in 0..4i64 {
-                    push_op!(OpKind::StorePair {
-                        src1: zero,
-                        src2: zero,
-                        addr: Address::BaseOffset {
-                            base: aligned,
-                            offset: i * 8,
-                            disp_size: DispSize::Auto,
-                        },
-                        width: MemWidth::B4,
-                    });
-                }
+                push_op!(OpKind::HexagonZeroLine { addr: address });
                 ControlFlow::Fallthrough
             }
 

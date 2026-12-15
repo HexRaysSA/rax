@@ -21,7 +21,7 @@ mod aarch64;
 mod controls;
 mod flow;
 mod memory;
-pub(crate) use memory::{Action, Transfer};
+pub(crate) use memory::{Action, Transfer, TransferKind};
 mod scalar;
 mod vectors;
 pub(crate) use controls::PacketState;

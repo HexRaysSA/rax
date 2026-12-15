@@ -359,6 +359,12 @@ impl SmirInterpreter {
                         operation: "invalid Hexagon byte-sequence load",
                     });
                 }
+                OpKind::HexagonZeroLine { .. } if active.is_none() => {
+                    return BlockResult::Exit(ExitReason::Unsupported {
+                        addr: op.guest_pc,
+                        operation: "cache line zero outside Hexagon packet",
+                    });
+                }
                 OpKind::HexagonCheckFrame { .. } if active.is_none() => {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
@@ -751,6 +757,8 @@ impl SmirInterpreter {
                     .map(|()| {
                         context.write_vreg(dst, u64::from(u32::from_le_bytes(bytes)));
                     })
+            } else if let OpKind::HexagonZeroLine { ref addr } = op.kind {
+                memory.write(self.compute_address(context, addr), &[0; 32])
             } else {
                 self.execute_op(context, &mut memory, op)
             };

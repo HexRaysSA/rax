@@ -136,6 +136,20 @@ impl HexagonVcpu {
         })
     }
 
+    /// V69 §5.10.5. Check the original virtual address before translation.
+    /// This is a write-only transaction, even for an uncached line.
+    pub(super) fn zero_cache_line(&self, pc: u32, address: u32) -> Result<()> {
+        if address & 31 != 0 {
+            return Err(Error::AlignmentFault {
+                pc: u64::from(pc),
+                address: u64::from(address),
+                alignment: 32,
+                access: Write,
+            });
+        }
+        self.write_virtual(address, &[0; 32])
+    }
+
     pub(super) fn write_virtual(&self, address: u32, bytes: &[u8]) -> Result<()> {
         self.mapped_spans(address, bytes.len(), Write, |logical, span| {
             self.write_packet_memory(logical, &bytes[span])

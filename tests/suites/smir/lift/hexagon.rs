@@ -5922,7 +5922,7 @@ fn lift_a5_acs() {
     );
 }
 
-// Y2_dczeroa: zero the 32-byte cache line at `Rs & !31`. The mem harness forces
+// Y2_dczeroa zeroes 32 bytes at the aligned Rs. The mem harness forces
 // the base register r0 = DATA_ADDR (0x8000, already 32-byte aligned), so the
 // aligned address stays in the DATA region. The 32 bytes at DATA_ADDR must
 // become zero on BOTH sides and nothing else change (the byte-for-byte memory

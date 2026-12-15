@@ -731,22 +731,66 @@ fn diff_mem_store_pr() {
     });
 }
 
+// Use only for instructions with the same specified behavior across all
+// ten selectors. QEMU linux-user starts at V66.
+fn common_memory_profiles() -> [(&'static str, &'static [HexagonIsa]); 4] {
+    use HexagonIsa::*;
+    [
+        ("v66", &[V4, V5, V55, V60, V62, V65, V66]),
+        ("v67", &[V67]),
+        ("v68", &[V68]),
+        ("v69", &[V69]),
+    ]
+}
+
 #[test]
 fn diff_mem_dczeroa() {
-    // dczeroa(Rs) zeroes the 32-byte cache line at Rs & ~31. Point Rs inside the
-    // (non-zero-seeded) arena and confirm the same 32 bytes are zeroed on both.
-    run_custom(
-        "dczeroa",
-        &[("dczeroa", "{ dczeroa(r4) }")],
-        8,
-        0x7d20,
-        |rng, arena, st, ab| {
-            st[4] = arena + BASE_OFF; // 32-aligned base well inside the arena
-            for b in ab.iter_mut() {
-                *b = (rng.next() | 1) as u8; // non-zero so the zeroed line is observable
+    let Some((bin, base)) = oracle_mem() else {
+        return oracle_wire::unavailable("[hexagon_mem_diff] dczeroa requires QEMU");
+    };
+    // V69 PRM §5.10.5 requires 32-byte alignment. g_arena itself is
+    // only guaranteed to be 16-byte aligned. Test every complete line
+    // with an independent expectation and packet-old Rs.
+    let packets = assemble(&["{ dczeroa(r4) }".into(), "{ r4=#1; dczeroa(r4) }".into()])
+        .expect("assemble dczeroa");
+    assert_eq!(packets.len(), 2);
+    let mut batch = Vec::new();
+    for words in packets {
+        for address in (base.next_multiple_of(32)..=base + ARENA as u32 - 32).step_by(32) {
+            let mut st = [0; ST_WORDS];
+            st[4] = address;
+            st[I_PRED] = 0xff81_7e00;
+            st[I_USR] = 0x21;
+            batch.push(Case {
+                words: words.clone(),
+                st,
+                arena: std::array::from_fn(|i| (i as u8).wrapping_mul(37) | 1),
+            });
+        }
+    }
+    assert!(batch.len() >= 14);
+    for (cpu, revisions) in common_memory_profiles() {
+        let replies = run_oracle_cpu(&bin, &batch, cpu);
+        for (case, expected) in batch.iter().zip(&replies) {
+            let mut bytes = case.arena;
+            let start = (case.st[4] - base) as usize;
+            bytes[start..start + 32].fill(0);
+            let mut st = case.st;
+            if case.words.len() == 2 {
+                st[4] = 1;
             }
-        },
-    );
+            assert_eq!(expected.arena, bytes);
+            assert_eq!(expected.st[..=I_USR], st[..=I_USR]);
+            for &isa in revisions {
+                let label = format!("{isa:?} vs {cpu}: dczeroa at {:#x}", case.st[4]);
+                let direct = run_rax_isa(&case.words, case, base, isa)
+                    .unwrap_or_else(|| panic!("rejected {label}"));
+                assert_eq!(direct.st[..=I_USR], st[..=I_USR], "{label}");
+                assert_eq!(direct.arena, bytes, "{label}");
+                memory_extended::check_lifted_isa(case, expected, base, &label, isa);
+            }
+        }
+    }
 }
 
 /// Bit-reverse the low 16 bits of `v` (matches `fbrev`/`fEA_BREVR`).

@@ -1054,6 +1054,13 @@ pub enum OpKind {
         width: MemWidth,
     },
 
+    /// DCZEROA writes one 32-byte zero line without reading memory or
+    /// accessing scalar I/O. A B32 write alignment guard precedes the
+    /// access. Both use the unmodified packet-entry address.
+    HexagonZeroLine {
+        addr: Address,
+    },
+
     /// Store to memory
     Store {
         src: VReg,
