@@ -1,4 +1,4 @@
-//! Exercise the public CPU path for each admitted scalar encoding. The
+//! Exercise the public CPU path for admitted scalar and HVX encodings. The
 //! independent QEMU cases live in the differential tests. This sweep catches
 //! native-only discrepancies and accidental loss of native admission.
 use super::{encodings, opcode, packet};
@@ -9,7 +9,7 @@ use crate::vm::vcpu::{CpuState, HexagonRegisters, VCpu};
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
-fn initial(seed: u32) -> CpuState {
+fn initial(seed: u32, vector: bool) -> CpuState {
     let mut regs = HexagonRegisters::default();
     regs.set_pc(0x1000);
     for (i, value) in regs.r.iter_mut().enumerate() {
@@ -20,6 +20,22 @@ fn initial(seed: u32) -> CpuState {
     regs.p = 0xfdfe_0100u32.rotate_left(3 * seed).to_le_bytes();
     regs.c[8] = 0x0040_0402;
     regs.c[18] = u32::MAX;
+    if vector {
+        for (i, dst) in regs.v.iter_mut().flatten().enumerate() {
+            *dst = match seed {
+                0 => 0x7fff_8000,
+                1 => 0x8000_0000,
+                _ => (i as u32 + seed)
+                    .wrapping_mul(0xda0e_d52d)
+                    .rotate_right(i as u32 + seed * 7),
+            };
+        }
+        for (i, dst) in regs.q.iter_mut().flatten().enumerate() {
+            *dst = (i as u32 + seed * 51)
+                .wrapping_mul(0x728a_f479)
+                .rotate_right(seed * 3);
+        }
+    }
     CpuState::hexagon(regs)
 }
 
@@ -39,7 +55,7 @@ fn compare(words: &[u32], level: OptLevel, tag: &str, ram: &Arc<GuestMemoryMmap>
     let mut candidate = make();
     let mut reference = make();
     for (visit, seed) in [0, 1, 7, 15].into_iter().enumerate() {
-        let state = initial(seed);
+        let state = initial(seed, tag.starts_with("V6_"));
         candidate.set_state(&state).unwrap();
         let exit = candidate.step_jit(level);
         let native = candidate.jit_stats().native_packets;
@@ -126,5 +142,71 @@ fn admitted_scalar_packets_match_direct_execution_at_all_levels() {
         assert_eq!(admitted, [0; 3]);
     } else {
         assert!(admitted.iter().all(|&count| count >= 1122), "{admitted:?}");
+    }
+}
+
+#[test]
+fn admitted_vector_packets_preserve_all_v_and_q_values_at_all_levels() {
+    use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass};
+    let ram = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0x1000), 4096)]).unwrap());
+    let mut admitted = [0usize; 3];
+    let mut total = 0;
+    for enc in ENCODINGS_BY_ICLASS
+        .into_iter()
+        .flatten()
+        .chain(ENCODINGS_MISC)
+        .filter(|enc| enc.class == EncClass::ExtMmvec)
+    {
+        total += 1;
+        let name = opcode::opcode_name(enc.opcode);
+        // Unconsumed temporaries, dropped gathers and scatter barriers
+        // produce empty canonical packets. Count no arithmetic for those.
+        if name.starts_with("V6_vgather")
+            || name.starts_with("V6_vS32b_srls")
+            || matches!(name, "V6_vassign_tmp" | "V6_vcombine_tmp")
+        {
+            continue;
+        }
+        let word = enc.value | 0xc000;
+        for (i, level) in [OptLevel::O0, OptLevel::O1, OptLevel::O2]
+            .into_iter()
+            .enumerate()
+        {
+            if !compare(&[word], level, name, &ram) {
+                continue;
+            }
+            admitted[i] += 1;
+            // Break the all-zero aliases and exercise both pair orders.
+            for reverse in [0u32, 1] {
+                let mut varied = word;
+                for field in opcode::decode_word(word).unwrap().fields {
+                    let value = match (field.letter, field.bits.len()) {
+                        (b'd' | b'x', 5) => 30 | reverse,
+                        (b'u' | b's', 5) => 6 | reverse,
+                        (b'v' | b't', 5) => 20 | reverse,
+                        (b'd' | b'x', 2) => 3,
+                        (b'u', 2) => 1,
+                        (b'v', 2) => 2,
+                        _ => continue,
+                    };
+                    for (n, bit) in field.bits.iter().rev().enumerate() {
+                        varied = (varied & !(1 << bit)) | (((value >> n) & 1) << bit);
+                    }
+                }
+                assert!(
+                    compare(&[varied], level, name, &ram),
+                    "{name} {varied:08x} {level:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(total, 530);
+    eprintln!(
+        "[audit] V69 native canonical HVX packets O0/O1/O2 {admitted:?} from {total} encodings"
+    );
+    if std::env::var_os("RAX_NO_JIT").is_some() {
+        assert_eq!(admitted, [0; 3]);
+    } else {
+        assert!(admitted.iter().all(|&count| count >= 96), "{admitted:?}");
     }
 }

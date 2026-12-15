@@ -19,6 +19,11 @@ pub enum X86SegPrefix {
 }
 
 impl<'a> X86Emitter<'a> {
+    /// Byte offset of the next instruction, for local relative branches.
+    pub(crate) fn position(&self) -> usize {
+        self.code.position()
+    }
+
     /// Validate that an absolute 64-bit guest address fits in x86-64's
     /// sign-extended 32-bit SIB `[disp32]` encoding (`i32::MIN..=i32::MAX`).
     pub(crate) fn check_abs_disp32(&self, addr: u64) -> Result<i32, LowerError> {

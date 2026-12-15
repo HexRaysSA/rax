@@ -1,0 +1,181 @@
+//! Inline HVX register operations. Each generated iteration computes a
+//! packed 64-bit portion of a value. Scalar guest sources stay invariant.
+use super::expression::{Expr, Value};
+use super::vectors::{Shape, Shape::*, Span};
+use super::*;
+use crate::smir::ir::types::{VLaneOp, VecElementType, VecWidth};
+use OpKind as K;
+use Value::Chunk;
+
+mod lanes;
+
+fn lane_bits(elem: VecElementType, lanes: u8) -> Option<u32> {
+    let bits = match elem {
+        VecElementType::I8 => 8,
+        VecElementType::I16 => 16,
+        VecElementType::I32 => 32,
+        _ => return None,
+    };
+    (bits * u32::from(lanes) == 1024).then_some(bits)
+}
+
+fn mask(bits: u32) -> u64 {
+    u64::MAX >> (64 - bits)
+}
+
+/// Extract a lane to full precision before any arithmetic or comparison.
+fn lane(e: &Expr, input: Value, offset: u32, bits: u32, signed: bool) -> Value {
+    if signed {
+        let shifted = if offset + bits == 64 {
+            input
+        } else {
+            e.bin(Shl, input, u64::from(64 - offset - bits))
+        };
+        e.bin(Sar, shifted, u64::from(64 - bits))
+    } else {
+        let value = if offset == 0 {
+            input
+        } else {
+            e.bin(Shr, input, u64::from(offset))
+        };
+        e.bin(And, value, mask(bits))
+    }
+}
+
+/// Pack low bits only, so a wrapping lane cannot carry into its neighbor.
+fn pack(e: &Expr, bits: u32, mut value: impl FnMut(u32) -> Option<Value>) -> Option<Value> {
+    let mut result = e.bin(And, value(0)?, mask(bits));
+    for offset in (bits..64).step_by(bits as usize) {
+        let part = e.bin(And, value(offset)?, mask(bits));
+        result = e.bin(Or, result, e.bin(Shl, part, u64::from(offset)));
+    }
+    Some(result)
+}
+
+impl<H: Host> Compiler<'_, H> {
+    fn bind_vector(&mut self, dst: VReg, span: Span) -> Option<()> {
+        if let VReg::Virtual(id) = dst
+            && self.defined.get(id.0 as usize).copied().unwrap_or(false)
+        {
+            return None;
+        }
+        self.vectors.bind(dst, span)
+    }
+
+    fn result_vector(&mut self, dst: VReg, shape: Shape, e: Expr, value: Value) -> Option<()> {
+        let result = self.vectors.allocate(shape)?;
+        e.emit_chunks(self, &[(result, value)])?;
+        self.bind_vector(dst, result)
+    }
+
+    pub(super) fn vector_operation(&mut self, op: &OpKind) -> Option<()> {
+        match *op {
+            K::VMov {
+                dst,
+                src,
+                width: VecWidth::V128,
+            } => {
+                let input = self.vectors.read(src, Predicate)?;
+                self.bind_vector(dst, input)
+            }
+            K::VBroadcast {
+                dst,
+                scalar,
+                elem,
+                lanes,
+            } => {
+                let bits = lane_bits(elem, lanes)?;
+                let e = Expr::default();
+                let value = e.bin(Mul, e.bin(And, scalar, mask(bits)), u64::MAX / mask(bits));
+                self.result_vector(dst, Vector, e, value)
+            }
+            K::VLane {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                op,
+                signed,
+                set_ovf: false,
+            } => self.vector_binary(dst, src1, src2, elem, lanes, op, signed),
+            K::VAdd {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+            }
+            | K::VSub {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+            }
+            | K::VMul {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+            }
+            | K::VMax {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+            } => {
+                let kind = match op {
+                    K::VAdd { .. } => VLaneOp::Add,
+                    K::VSub { .. } => VLaneOp::Sub,
+                    K::VMul { .. } => VLaneOp::Mul,
+                    K::VMax { .. } => VLaneOp::Max,
+                    _ => return None,
+                };
+                lane_bits(elem, lanes)?;
+                self.vector_binary(dst, src1, src2, elem, lanes, kind, false)
+            }
+            K::VMin {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                signed,
+            } => {
+                lane_bits(elem, lanes)?;
+                self.vector_binary(dst, src1, src2, elem, lanes, VLaneOp::Min, signed)
+            }
+            K::VNavg {
+                dst,
+                src1,
+                src2,
+                elem,
+                lanes,
+                signed,
+            } => {
+                let bits = lane_bits(elem, lanes)?;
+                let a = Chunk(self.vectors.read(src1, Vector)?);
+                let b = Chunk(self.vectors.read(src2, Vector)?);
+                let e = Expr::default();
+                let value = pack(&e, bits, |offset| {
+                    let x = lane(&e, a, offset, bits, signed);
+                    let y = lane(&e, b, offset, bits, signed);
+                    Some(e.bin(Sar, e.bin(Sub, x, y), 1))
+                })?;
+                self.result_vector(dst, Vector, e, value)
+            }
+            K::VLaneUnary {
+                dst,
+                src,
+                elem,
+                lanes,
+                op,
+                signed,
+            } => self.vector_unary(dst, src, lane_bits(elem, lanes)?, op, signed),
+            _ => None,
+        }
+    }
+}

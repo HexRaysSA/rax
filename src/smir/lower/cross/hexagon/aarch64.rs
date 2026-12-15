@@ -1,4 +1,4 @@
-//! AAPCS64 leaf. X0 is the frame pointer, X1..X3 and NZCV are scratch.
+//! AAPCS64 leaf. X0 is the frame pointer, X1..X5 and NZCV are scratch.
 //! All offsets are unsigned cell indices scaled by the 8-byte access.
 use super::*;
 
@@ -107,6 +107,32 @@ impl Host for Emitter<'_> {
         self.0.emit_u32(0xd340_1421); // UBFX X1,X1,#0,#6
         self.0.emit_u32(0x9100_0021 | ((FIRST_TEMP as u32) << 10)); // ADD X1,X1,#base
         self.0.emit_u32(0xf861_7801); // LDR X1,[X0,X1,LSL #3]
+    }
+
+    fn begin_chunks(&mut self) -> usize {
+        self.0.emit_u32(0xd280_0004); // MOV X4,#0
+        let start = self.0.position();
+        self.0.emit_u32(0x8b04_0c05); // ADD X5,X0,X4,LSL #3
+        start
+    }
+    fn load_chunk(&mut self, reg: Reg, base: usize) {
+        self.0
+            .emit_u32(0xf940_00a0 | (base as u32) << 10 | scratch(reg));
+    }
+    fn store_chunk(&mut self, base: usize, reg: Reg) {
+        self.0
+            .emit_u32(0xf900_00a0 | (base as u32) << 10 | scratch(reg));
+    }
+    fn end_chunks(&mut self, start: usize, count: usize) -> Option<()> {
+        self.0.emit_u32(0x9100_0484); // ADD X4,X4,#1
+        self.0.emit_u32(0xf100_009f | (count as u32) << 10); // CMP X4,#count
+        let distance = self.0.position().checked_sub(start)?;
+        if distance % 4 != 0 || distance > (1 << 20) {
+            return None;
+        }
+        let imm19 = 0u32.wrapping_sub((distance / 4) as u32) & 0x7_ffff;
+        self.0.emit_u32(0x5400_0003 | imm19 << 5); // B.LO start
+        Some(())
     }
 
     fn finish(&mut self) {

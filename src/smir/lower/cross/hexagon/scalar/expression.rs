@@ -1,5 +1,5 @@
 //! Selection of straight-line, register-only 64-bit expressions for one
-//! scalar operation. Values are constants, SMIR inputs or earlier results.
+//! scalar operation or one iteration of a bounded HVX loop.
 //! This is a compile-time builder. It never interprets a guest operand.
 use super::*;
 use std::cell::RefCell;
@@ -8,6 +8,7 @@ use std::cell::RefCell;
 pub(super) enum Value {
     Constant(u64),
     Register(VReg),
+    Chunk(vectors::Span),
     Result(usize),
 }
 
@@ -86,6 +87,51 @@ impl Expr {
         {
             return None;
         }
+        let roots = outputs.iter().map(|&(_, value)| value).chain([flags]);
+        let cells = self.generate(c, roots, 0)?;
+
+        // A destination can alias a source or occupy an expression cell.
+        // Capture every result before publishing either half of the operation.
+        for (i, &(_, value)) in outputs.iter().enumerate() {
+            c.expression_input(A, value, &cells, 0)?;
+            c.host.store(SCRATCH + i, A);
+        }
+        if !matches!(flags, Value::Constant(0)) {
+            c.expression_input(A, flags, &cells, 0)?;
+            c.host.load(B, STICKY);
+            c.host.binary(Or, W64);
+            c.host.store(STICKY, A);
+        }
+        for (i, &(dst, _)) in outputs.iter().enumerate() {
+            c.host.load(A, SCRATCH + i);
+            c.write(dst, W64)?;
+        }
+        Some(())
+    }
+
+    /// Emit one loop over checked immutable inputs and fresh outputs.
+    /// The expressions never modify the counter or the input spans.
+    pub(super) fn emit_chunks(
+        self,
+        c: &mut Compiler<'_, impl Host>,
+        outputs: &[(vectors::Span, Value)],
+    ) -> Option<()> {
+        let count = outputs.first()?.0.cells();
+        let start = c.host.begin_chunks();
+        let cells = self.generate(c, outputs.iter().map(|&(_, value)| value), count)?;
+        for &(output, value) in outputs {
+            c.expression_input(A, value, &cells, count)?;
+            c.host.store_chunk(output.base(count)?, A);
+        }
+        c.host.end_chunks(start, count)
+    }
+
+    fn generate(
+        self,
+        c: &mut Compiler<'_, impl Host>,
+        roots: impl Iterator<Item = Value>,
+        count: usize,
+    ) -> Option<Vec<Option<usize>>> {
         let nodes = self.0.into_inner();
         // Allocate only reachable expressions, immediately above the
         // highest live SMIR input. Future operations may reuse every cell.
@@ -96,10 +142,9 @@ impl Expr {
             }
             Some(())
         }
-        for &(_, value) in outputs {
+        for value in roots {
             mark(&mut live, value)?;
         }
-        mark(&mut live, flags)?;
         for (i, node) in nodes.iter().enumerate().rev() {
             if live[i] {
                 mark(&mut live[..i], node.left)?;
@@ -120,16 +165,16 @@ impl Expr {
             if next >= MAX_CELLS {
                 return None;
             }
-            c.expression_input(A, node.left, &cells)?;
+            c.expression_input(A, node.left, &cells, count)?;
             if !matches!(node.op, Operation::LeadingZeros) {
-                c.expression_input(B, node.right, &cells)?;
+                c.expression_input(B, node.right, &cells, count)?;
             }
             match node.op {
                 Operation::LeadingZeros => c.host.count_zeros(true, W64),
                 Operation::Binary(op) => c.host.binary(op, W64),
                 Operation::Compare(cond) => c.host.compare(cond, W64)?,
                 Operation::Select(test) => {
-                    c.expression_input(C, test, &cells)?;
+                    c.expression_input(C, test, &cells, count)?;
                     c.host.select();
                 }
             }
@@ -139,31 +184,22 @@ impl Expr {
         }
         c.high_water = c.high_water.max(next);
 
-        // A destination can alias a source or occupy an expression cell.
-        // Capture every result before publishing either half of the operation.
-        for (i, &(_, value)) in outputs.iter().enumerate() {
-            c.expression_input(A, value, &cells)?;
-            c.host.store(SCRATCH + i, A);
-        }
-        if !matches!(flags, Value::Constant(0)) {
-            c.expression_input(A, flags, &cells)?;
-            c.host.load(B, STICKY);
-            c.host.binary(Or, W64);
-            c.host.store(STICKY, A);
-        }
-        for (i, &(dst, _)) in outputs.iter().enumerate() {
-            c.host.load(A, SCRATCH + i);
-            c.write(dst, W64)?;
-        }
-        Some(())
+        Some(cells)
     }
 }
 
 impl<H: Host> Compiler<'_, H> {
-    fn expression_input(&mut self, reg: Reg, value: Value, cells: &[Option<usize>]) -> Option<()> {
+    fn expression_input(
+        &mut self,
+        reg: Reg,
+        value: Value,
+        cells: &[Option<usize>],
+        count: usize,
+    ) -> Option<()> {
         match value {
             Value::Constant(bits) => self.host.immediate(reg, bits),
             Value::Register(src) => self.read(reg, src)?,
+            Value::Chunk(span) => self.host.load_chunk(reg, span.base(count)?),
             Value::Result(index) => self.host.load(reg, (*cells.get(index)?)?),
         }
         Some(())

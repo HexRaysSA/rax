@@ -1,7 +1,7 @@
-//! System V AMD64 leaf. RDI holds the frame. Only RAX, RCX, RDX and
+//! System V AMD64 leaf. RDI holds the frame. Only RAX, RCX, RDX, R8 and
 //! flags are clobbered. No stack adjustment or host feature above baseline.
 use super::*;
-use crate::smir::lower::regalloc::PhysReg::{self, Rax, Rcx, Rdi, Rdx};
+use crate::smir::lower::regalloc::PhysReg::{self, R8, Rax, Rcx, Rdi, Rdx};
 use crate::smir::lower::x86_64::X86Cond;
 pub(super) use crate::smir::lower::x86_64::X86Emitter as Emitter;
 use OpWidth::{W32, W64};
@@ -80,6 +80,25 @@ impl Host for Emitter<'_> {
     fn cabac_row(&mut self) {
         self.emit_and_ri(Rax, 63, W32);
         self.emit_mov_rm_sib(Rax, Some(Rdi), Rax, 8, (FIRST_TEMP * 8) as i32, W64);
+    }
+
+    fn begin_chunks(&mut self) -> usize {
+        self.emit_xor_rr(R8, R8, W32);
+        self.position()
+    }
+    fn load_chunk(&mut self, reg: Reg, base: usize) {
+        self.emit_mov_rm_sib(scratch(reg), Some(Rdi), R8, 8, (base * 8) as i32, W64);
+    }
+    fn store_chunk(&mut self, base: usize, reg: Reg) {
+        self.emit_mov_mr_sib(Some(Rdi), R8, 8, (base * 8) as i32, scratch(reg), W64);
+    }
+    fn end_chunks(&mut self, start: usize, count: usize) -> Option<()> {
+        self.emit_add_ri(R8, 1, W64);
+        self.emit_cmp_ri(R8, count as i64, W64);
+        // JB rel32 is six bytes. The displacement is from its end.
+        let distance = self.position().checked_add(6)?.checked_sub(start)?;
+        self.emit_jcc_rel32(X86Cond::B, -i32::try_from(distance).ok()?);
+        Some(())
     }
 
     fn finish(&mut self) {

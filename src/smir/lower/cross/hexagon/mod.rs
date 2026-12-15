@@ -21,6 +21,7 @@ mod aarch64;
 mod controls;
 mod flow;
 mod scalar;
+mod vectors;
 pub(crate) use controls::PacketState;
 #[cfg(test)]
 mod tests;
@@ -87,6 +88,12 @@ trait Host {
     }
     /// Replace A by the packed row at FIRST_TEMP + (A & 63).
     fn cabac_row(&mut self);
+    /// The chunk index is a private host counter. No guest operation can
+    /// read or overwrite it. Each indexed access uses base + index.
+    fn begin_chunks(&mut self) -> usize;
+    fn load_chunk(&mut self, reg: Reg, base: usize);
+    fn store_chunk(&mut self, base: usize, reg: Reg);
+    fn end_chunks(&mut self, start: usize, count: usize) -> Option<()>;
     fn finish(&mut self);
 }
 
@@ -94,6 +101,7 @@ struct Layout {
     cells: usize,
     cabac: bool,
     controls: controls::Controls,
+    vectors: vectors::Plan,
     constant_pc: Option<u32>,
 }
 
@@ -200,7 +208,10 @@ impl NativePacket {
         frame: &mut Vec<u64>,
         state: &mut PacketState,
     ) -> bool {
-        frame.resize(self.layout.cells, 0);
+        if frame.len() < self.layout.cells {
+            frame.resize(self.layout.cells, 0);
+        }
+        self.layout.vectors.load(registers, frame);
         for (slot, value) in frame[..PRED].iter_mut().zip(registers.r) {
             *slot = u64::from(value);
         }
@@ -218,13 +229,15 @@ impl NativePacket {
         }
         // SAFETY: only compile constructs the pair. Every address is an
         // aligned, checked cell index below layout.cells. DECbin masks
-        // its only dynamic index to six bits, and the layout reserves
-        // all 64 table cells whenever the operation occurs. The immutable
+        // its index to six bits and has 64 reserved cells. Vector loops
+        // traverse a checked span using a private counter from zero to
+        // the span length exclusive. The immutable
         // executable mapping is live and frame is exclusively borrowed.
         unsafe { self.mapping.run_hexagon(frame) };
         if frame[CONFLICT] != 0 {
             return false;
         }
+        self.layout.vectors.publish(registers, frame);
         self.layout.controls.publish(registers, state, frame);
         registers.set_pc(
             self.layout

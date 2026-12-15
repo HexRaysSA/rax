@@ -1,0 +1,130 @@
+//! Exercise V and Q cells in both scalar byte orders. LLVM 22.1.8 encodings.
+use super::*;
+
+fn state(mut regs: HexagonRegisters, seed: u32) -> HexagonRegisters {
+    for (i, dst) in regs.v.iter_mut().flatten().enumerate() {
+        *dst = (i as u32 + seed)
+            .wrapping_mul(0xda0e_d52d)
+            .rotate_right(i as u32 + seed * 7);
+    }
+    for (i, dst) in regs.q.iter_mut().flatten().enumerate() {
+        *dst = (i as u32 + 51 * seed)
+            .wrapping_mul(0x728a_f479)
+            .rotate_right(seed * 3);
+    }
+    regs.c[8] = 0x0080_041e;
+    regs
+}
+
+#[test]
+fn vector_and_predicate_loops_reuse_only_their_own_input_ranges() {
+    for isa in [V60, V62, V65, V66, V67, V68, V69] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            for level in [O0, O1, O2] {
+                let (_, ram, before) = machine(0x1c42_c100, 0, 0x1000, endian);
+                let mut cpu = HexagonVcpu::new(0, ram.clone(), isa, endian);
+                for seed in 0..6 {
+                    let before = state(before.clone(), seed);
+                    cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+                    for (i, w) in [0x1c42_c100u32, 0x1e83_c117, 0x1e00_df87]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let bytes = match endian {
+                            Endianness::Little => w.to_le_bytes(),
+                            Endianness::Big => w.to_be_bytes(),
+                        };
+                        ram.write_slice(&bytes, GuestAddress(0x1000 + i as u64 * 4))
+                            .unwrap();
+                        assert!(cpu.step_jit(level).unwrap().is_none());
+                    }
+                    let actual = regs(&cpu);
+                    let mut expected = before.v;
+                    expected[0] =
+                        std::array::from_fn(|i| before.v[1][i].wrapping_add(before.v[2][i]));
+                    expected[7] = before.v[31].map(|w| !w);
+                    assert_eq!(actual.v, expected);
+                    let mut predicates = before.q;
+                    predicates[3] = std::array::from_fn(|i| before.q[1][i] & !before.q[2][i]);
+                    assert_eq!(actual.q, predicates);
+                    assert_eq!(actual.usr(), before.usr());
+                    assert_eq!(actual.pc(), 0x100c);
+                }
+                native(&cpu, 18);
+            }
+        }
+    }
+}
+
+#[test]
+fn reversed_saturating_pair_reads_both_old_halves_and_preserves_usr() {
+    for level in [O0, O1, O2] {
+        // V0:1.h = vadd(V1:0.h,V3:2.h):sat
+        let (_, ram, before) = machine(0x1c82_c021, 0, 0x1000, Endianness::Little);
+        let mut cpu = HexagonVcpu::new(0, ram, V69, Endianness::Little);
+        for seed in 0..16 {
+            let mut before = state(before.clone(), seed);
+            before.v[0][31] = 0x7fff_8000;
+            before.v[2][31] = 0x0001_ffff;
+            let mut expected = before.v;
+            for k in 0..2 {
+                expected[1 - k] = std::array::from_fn(|i| {
+                    let a = before.v[k][i];
+                    let b = before.v[2 + k][i];
+                    let lo = (a as i16).saturating_add(b as i16);
+                    let hi = ((a >> 16) as i16).saturating_add((b >> 16) as i16);
+                    u32::from(lo as u16) | (u32::from(hi as u16) << 16)
+                });
+            }
+            cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+            assert!(cpu.step_jit(level).unwrap().is_none());
+            let actual = regs(&cpu);
+            assert_eq!(actual.v, expected);
+            assert_eq!(actual.usr(), before.usr());
+        }
+        native(&cpu, 16);
+    }
+}
+
+#[test]
+fn parallel_and_temporary_hvx_inputs_obey_packet_entry_views() {
+    for words in [
+        &[0x1c42_4108, 0x1c44_c3e1][..],          // V8=V1+V2, V1=V3-V4
+        &[0x1e01_43c1, 0x1c42_c100],              // V1.tmp=V3, V0=V1+V2
+        &[0x1c42_4100, 0x1e01_c3c1],              // same inputs in opposite order
+        &[0x1ebe_5fff, 0x1c5f_dee2],              // reversed temporary pair on V31
+        &[0xf301_4200, 0x1c46_c584],              // scalar and signed saturating vector add
+        &[0x7402_4001, 0x7423_4001, 0x1c46_c584], // known conflict denied before entry
+        &[0xf201_4200, 0x7404_6005, 0x7423_4005, 0x1c46_c584], // p0.new decided in native code
+    ] {
+        for level in [O0, O1, O2] {
+            let (_, ram, initial) = machine(words[0], 0, 0x1000, Endianness::Little);
+            for (i, &w) in words.iter().enumerate() {
+                ram.write_obj(w.to_le(), GuestAddress(0x1000 + 4 * i as u64))
+                    .unwrap();
+            }
+            let mut cpu = HexagonVcpu::new(0, ram.clone(), V69, Endianness::Little);
+            let mut direct = HexagonVcpu::new(0, ram, V69, Endianness::Little);
+            for seed in 0..16 {
+                let mut before = state(initial.clone(), seed);
+                before.r[1] = seed & 1;
+                before.r[2] = 1;
+                before.p = [(seed & 1) as u8, ((seed >> 1) & 1) as u8, 0, 0];
+                let snapshot = CpuState::hexagon(before.clone());
+                cpu.set_state(&snapshot).unwrap();
+                direct.set_state(&snapshot).unwrap();
+                let exit = cpu.step_jit(level).unwrap();
+                assert_eq!(
+                    format!("{exit:?}"),
+                    format!("{:?}", direct.step_insn().unwrap())
+                );
+                same(&regs(&direct), &regs(&cpu));
+                if words.len() >= 3 && seed & 3 == 3 {
+                    assert!(matches!(exit, Some(VcpuExit::Exception(0x1d))));
+                    same(&before, &regs(&cpu));
+                }
+            }
+            native(&cpu, if words.len() == 3 { 12 } else { 16 });
+        }
+    }
+}

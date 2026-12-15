@@ -11,6 +11,7 @@ mod expression;
 mod fp;
 mod products;
 mod saturation;
+mod vector;
 pub(super) use decbin::CABAC_TABLE;
 
 pub(super) fn lower(
@@ -46,6 +47,7 @@ pub(super) fn lower(
         defined: Vec::new(),
         high_water: 0,
         controls: controls::Controls::default(),
+        vectors: vectors::Allocator::default(),
         first_temp: FIRST_TEMP + if cabac { CABAC_ROWS } else { 0 },
         contested,
     };
@@ -91,10 +93,13 @@ pub(super) fn lower(
         None
     };
     compiler.host.finish();
+    let scalar_end = compiler
+        .high_water
+        .max(compiler.first_temp + compiler.defined.len());
+    let (cells, vectors) = compiler.vectors.finish(scalar_end)?;
     Some(Layout {
-        cells: compiler
-            .high_water
-            .max(compiler.first_temp + compiler.defined.len()),
+        cells,
+        vectors,
         cabac,
         controls: compiler.controls,
         constant_pc,
@@ -107,6 +112,7 @@ struct Compiler<'a, H> {
     first_temp: usize,
     high_water: usize,
     controls: controls::Controls,
+    vectors: vectors::Allocator,
     contested: u32,
 }
 
@@ -161,7 +167,7 @@ impl<H: Host> Compiler<'_, H> {
         let cell = match dst {
             VReg::Virtual(id) => {
                 let index = id.0 as usize;
-                if index >= MAX_CELLS - self.first_temp {
+                if index >= MAX_CELLS - self.first_temp || self.vectors.contains(dst) {
                     return None;
                 }
                 if self.defined.len() <= index {
@@ -616,7 +622,7 @@ impl<H: Host> Compiler<'_, H> {
                 self.host.binary(Or, W64);
                 self.write(dst, op_width)
             }
-            _ => None,
+            _ => self.vector_operation(op),
         }
     }
 }

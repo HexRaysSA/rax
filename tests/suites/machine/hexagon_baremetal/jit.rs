@@ -11,6 +11,8 @@ use vm_memory::{Bytes, GuestAddress};
 
 #[path = "jit_flow.rs"]
 mod flow;
+#[path = "jit_vectors.rs"]
+mod vectors;
 
 fn native(cpu: &HexagonVcpu, expected: u64) {
     let count = if std::env::var_os("RAX_NO_JIT").is_some() {
@@ -222,7 +224,7 @@ fn run_promotes_hot_register_packets_and_retires_each_packet_once() {
 
 #[test]
 fn unsupported_vector_and_trap_return_to_the_same_frontier() {
-    for words in [&[0x1c42_c100][..], &[0x5400_c000]] {
+    for words in [&[0x1c02_c186][..], &[0x5400_c000]] {
         for level in [O0, O1, O2] {
             parity(words, level, false);
         }

@@ -803,7 +803,16 @@ PKTCOUNT writes reach retirement after the conditional increment.
 An ISYNC packet makes pending floating-point trap enables effective
 through the same retirement path as direct execution.
 
-Memory accesses, suspended MMIO, HVX, traps and unrecognized operation
+Native HVX register arithmetic operates on 128-byte V registers and
+16-byte Q registers. Each iteration computes eight bytes in integer
+registers. The loop bound comes from the checked SMIR shape. The host
+counter and the private frame addresses are independent of guest data.
+Register moves rebind an immutable value, preserving packet-entry operands
+and reversed pair aliases. Vector results publish after the packet's GPR
+write checks. Saturation leaves scalar USR unchanged. The HVX differential
+suite counts a native fragment only when every packet in it ran natively.
+
+Memory accesses, suspended MMIO, traps and unrecognized operation
 shapes continue through direct execution
 at the original packet boundary. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in

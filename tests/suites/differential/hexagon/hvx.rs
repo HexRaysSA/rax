@@ -7,6 +7,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod hvx_native;
 mod hvx_pairs;
 mod hvx_predicates;
 mod hvx_resources;
@@ -230,6 +231,7 @@ fn run_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     }
     let outs = run_oracle(&bin, &batch);
     hvx_pairs::reversed(name, cases, n, &batch, &outs);
+    let mut coverage = hvx_native::Coverage::default();
     let mut mismatches = Vec::new();
     for (i, c) in batch.iter().enumerate() {
         let rax = match run_rax(&c.words, c) {
@@ -258,6 +260,7 @@ fn run_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
             }
         }
         hvx_pairs::compare_smir(&c.words, c, &outs[i], labels[i]);
+        coverage.check(name, labels[i], &c.words, c, &outs[i]);
         if rax.st[I_PRED] != outs[i].st[I_PRED] {
             diffs.push(format!(
                 "P3:0: rax={:#x}, qemu={:#x}",
@@ -274,6 +277,7 @@ fn run_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
             mismatches.push(format!("[{}] {}", labels[i], diffs.join(" ")));
         }
     }
+    coverage.report(name, false);
     if !mismatches.is_empty() {
         eprintln!("\n==== {name}: {} mismatches ====", mismatches.len());
         for m in mismatches.iter().take(20) {

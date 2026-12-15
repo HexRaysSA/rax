@@ -96,6 +96,7 @@ pub(super) fn reversed(
     }
     let words = assemble(&variants).expect("assemble V69 reversed HVX pairs");
     assert_eq!(words.len(), variants.len());
+    let mut coverage = hvx_native::Coverage::default();
     for ((label, words), (index, mask)) in variants.iter().zip(words).zip(source) {
         for sample in 0..n {
             let i = index * n + sample;
@@ -115,7 +116,9 @@ pub(super) fn reversed(
             assert_eq!(actual.st[I_PRED], expected.st[I_PRED], "{label} P3:0");
             assert_eq!(actual.st[I_USR], expected.st[I_USR], "{label} USR");
             compare_smir(&words, &input, &expected, label);
+            coverage.check(name, cases[index].0, &words, &input, &expected);
         }
     }
+    coverage.report(name, true);
     eprintln!("[hvx-pairs] {name}: {} reversed cases", variants.len() * n);
 }

@@ -591,3 +591,91 @@ fn reciprocal_seed_and_fixup_admission_requires_the_right_destinations() {
         }
     }
 }
+
+#[test]
+fn private_vector_loop_uses_only_the_host_counter_and_checked_offsets() {
+    // LLVM 22.1.8: load at byte offset 192, store at byte offset 320.
+    // The branch reaches the first indexed access, never the counter reset.
+    fn transfer(h: &mut impl Host) {
+        let start = h.begin_chunks();
+        h.load_chunk(A, 24);
+        h.store_chunk(40, A);
+        h.end_chunks(start, 16).unwrap();
+    }
+    let mut x = CodeBuffer::new();
+    transfer(&mut x86_64::Emitter::new(&mut x));
+    assert_eq!(
+        x.as_slice(),
+        &[
+            0x45, 0x31, 0xc0, 0x4a, 0x8b, 0x84, 0xc7, 0xc0, 0x00, 0x00, 0x00, 0x4a, 0x89, 0x84,
+            0xc7, 0x40, 0x01, 0x00, 0x00, 0x49, 0x83, 0xc0, 0x01, 0x49, 0x83, 0xf8, 0x10, 0x0f,
+            0x82, 0xe2, 0xff, 0xff, 0xff,
+        ]
+    );
+    let mut a = CodeBuffer::new();
+    transfer(&mut aarch64::Emitter(&mut a));
+    let words = [
+        0xd280_0004u32,
+        0x8b04_0c05,
+        0xf940_60a1,
+        0xf900_a0a1,
+        0x9100_0484,
+        0xf100_409f,
+        0x54ff_ff63,
+    ];
+    assert_eq!(a.as_slice(), words.map(u32::to_le_bytes).concat());
+}
+
+#[test]
+fn vector_shapes_and_both_frame_boundaries_are_checked_before_entry() {
+    use crate::smir::ir::types::{VLaneOp, VecElementType::*};
+    let v = |index| arch(HexagonReg::V(index));
+    let q = |index| arch(HexagonReg::Q(index));
+    let t = VReg::Virtual(VirtualId(0));
+    let op = |dst, src1, src2, elem, lanes, op, set_ovf| K::VLane {
+        dst,
+        src1,
+        src2,
+        elem,
+        lanes,
+        op,
+        signed: false,
+        set_ovf,
+    };
+    let add = |dst, x, y| op(dst, x, y, I8, 128, VLaneOp::Add, false);
+    let scalar = K::Mov {
+        dst: t,
+        src: SrcOperand::Imm(0),
+        width: W32,
+    };
+    let admit = |ops| lower_both(&packet(ops), Profile::CycleAndTimer).is_some();
+    assert!(admit(vec![add(t, v(0), v(31)), add(v(0), t, v(1))]));
+    for bad in [
+        add(v(32), v(1), v(2)),
+        add(v(0), v(32), v(2)),
+        add(v(1), r(2), r(3)),
+        add(q(0), v(1), v(2)),
+        add(v(0), q(0), v(1)),
+        add(v(0), t, v(1)),
+        op(v(0), v(1), v(2), I8, 127, VLaneOp::Add, false),
+        op(v(0), v(1), v(2), I32, 33, VLaneOp::Add, false),
+        op(v(0), v(1), v(2), F32, 32, VLaneOp::Add, false),
+        op(v(0), v(1), v(2), I32, 32, VLaneOp::AddSat, true),
+        op(q(0), q(1), q(2), I64, 2, VLaneOp::Add, false),
+        op(q(4), q(1), q(2), I64, 2, VLaneOp::Xor, false),
+    ] {
+        assert!(!admit(vec![bad]));
+    }
+    assert!(!admit(vec![scalar.clone(), add(t, v(0), v(1))]));
+    assert!(!admit(vec![add(t, v(0), v(1)), scalar]));
+    // Scalar virtual and expression cells grow upwards. V spans grow
+    // downwards. Neither may overlap the other, in either issue order.
+    let sparse = K::Mov {
+        dst: VReg::Virtual(VirtualId((MAX_CELLS - FIRST_TEMP - 1) as u32)),
+        src: SrcOperand::Imm(1),
+        width: W32,
+    };
+    assert!(!admit(vec![add(v(1), v(2), v(3)), sparse.clone()]));
+    assert!(!admit(vec![sparse, add(v(1), v(2), v(3))]));
+    assert!(!admit(vec![add(v(1), v(2), v(3)); MAX_CELLS / 16]));
+}
