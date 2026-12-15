@@ -110,9 +110,6 @@ fn unaligned_instruction_fetch_faults_before_decoding_valid_bytes() {
     assert_eq!(cpu.current_pc(), 0x1001);
 }
 
-#[path = "../../../support/hexagon.rs"]
-mod lifter_stack;
-
 #[test]
 fn lifted_scalar_alignment_faults_preserve_registers_and_memory_at_every_opt_level() {
     use rax::error::MemoryAccessKind;
@@ -343,9 +340,9 @@ fn extended_offsets_keep_the_packet_fault_pc_and_exact_address() {
 }
 
 #[test]
-fn duplex_loads_and_stores_fault_in_direct_execution_and_defer_in_the_lifter() {
-    use rax::smir::ir::types::SourceArch;
-    use rax::smir::{HexagonLifter, LiftContext, SmirLifter};
+fn duplex_loads_and_stores_fault_in_direct_and_lifted_execution() {
+    use rax::smir::optimize::OptLevel;
+    use rax::smir::{BlockResult, ExitReason};
     for (word, access) in [
         (0x00120043_u32, MemoryAccessKind::Read),
         (0xa0120043, MemoryAccessKind::Write),
@@ -360,18 +357,29 @@ fn duplex_loads_and_stores_fault_in_direct_execution_and_defer_in_the_lifter() {
             memory.read_slice(&mut bytes, GuestAddress(0x2000)).unwrap();
             assert_eq!(bytes, [0xa5; 32]);
         }
-        // Duplex SMIR remains outside this lifter's supported profile. It must
-        // reject the packet rather than emit an unchecked memory operation.
-        lifter_stack::run_on_large_lifter_stack("Hexagon duplex admission", || {
-            let result = HexagonLifter::default_isa().lift_insn(
-                0x1000,
-                &word.to_le_bytes(),
-                &mut LiftContext::new(SourceArch::Hexagon),
-            );
-            assert!(
-                matches!(result, Err(rax::smir::LiftError::Unsupported { .. })),
-                "{result:?}"
-            );
-        });
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            for (first, second) in [(0x2001, 0x2010), (0x2000, 0x2011)] {
+                let (_, _, mut before) = machine(word, first, 0x1000, Endianness::Little);
+                before.r[4] = second;
+                let (state, mut memory, result) = lifted(&[word], &before, level);
+                let fault = if first & 3 != 0 { first } else { second };
+                assert!(
+                    matches!(result,BlockResult::Exit(ExitReason::AlignmentFault {pc:0x1000,address,alignment:4,access:k}) if k==access && address==u64::from(fault)),
+                    "{result:?}"
+                );
+                use rax::smir::ir::memory::SmirMemory;
+                use rax::smir::ir::types::{ArchReg, HexagonReg};
+                for (reg, expected) in before.r.iter().enumerate() {
+                    assert_eq!(
+                        state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(reg as u8))),
+                        u64::from(*expected)
+                    );
+                }
+                let mut bytes = [0; 32];
+                memory.read(0x2000, &mut bytes).unwrap();
+                assert_eq!(bytes, [0xa5; 32]);
+                assert_eq!(state.insn_count, 0);
+            }
+        }
     }
 }

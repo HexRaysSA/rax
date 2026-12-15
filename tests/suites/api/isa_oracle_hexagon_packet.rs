@@ -45,7 +45,8 @@ fn packet_retains_the_final_branch() {
 }
 #[test]
 fn later_unsupported_word_rejects_the_whole_ir_result() {
-    let value = packet(&[0x78004024, 0x00120043]);
+    // Reserved duplex class 0xf after an otherwise liftable word.
+    let value = packet(&[0x78004024, 0xe0432012]);
     assert!(
         value["smir"]["error"]
             .as_str()

@@ -155,16 +155,9 @@ fn contract(word: u32, class: u8, low: Action, high: Action) {
         assert_eq!(decoded["decoded_ops"][0]["opcode"], high.opcode());
         assert_eq!(decoded["decoded_ops"][1]["duplex_slot"], 0);
         assert_eq!(decoded["decoded_ops"][1]["opcode"], low.opcode());
-        // Availability identifies the lifter; a rejected instruction carries
-        // an explicit error and no emitted operations in the existing schema.
-        assert_eq!(decoded["smir"]["available"], true);
-        assert!(
-            decoded["smir"]["error"]
-                .as_str()
-                .unwrap()
-                .contains("Hexagon duplex container")
-        );
-        assert!(decoded["smir"].get("ops").is_none());
+        assert_eq!(decoded["smir"]["bytes_consumed"], 4, "{decoded}");
+        assert!(decoded["smir"]["error"].is_null());
+        assert!(decoded["smir"]["ops"].as_array().unwrap().len() >= 4);
 
         let mut bytes = [0xa5; 32];
         for (index, value) in [(0, 0x1122eeff_u32), (16, 0x88775566)] {
@@ -185,6 +178,14 @@ fn contract(word: u32, class: u8, low: Action, high: Action) {
         let mut expected_memory = bytes;
         high.expected(&old, &mut expected, &mut expected_memory, &bytes, endian);
         low.expected(&old, &mut expected, &mut expected_memory, &bytes, endian);
+        if matches!(endian, Endianness::Little) {
+            let input = [0xa5; 32];
+            let mut out = input;
+            let mut expected = old.clone();
+            high.expected(&old, &mut expected, &mut out, &input, endian);
+            low.expected(&old, &mut expected, &mut out, &input, endian);
+            check_lifted(&[word], &old, &expected, &out);
+        }
         let mut cpu = HexagonVcpu::new(0, memory.clone(), HexagonIsa::V68, endian);
         cpu.set_state(&CpuState::hexagon(old)).unwrap();
         assert!(cpu.step_insn().unwrap().is_none());
@@ -251,4 +252,164 @@ fn ordinary_oracle_lifting_uses_the_same_word_in_both_guest_byte_orders() {
         decode_to_json(&word.to_be_bytes(), &options).unwrap()["smir"]["reason"],
         "disabled"
     );
+}
+
+#[test]
+fn slot_one_extenders_are_consumed_once_including_signed_add_and_read_alias() {
+    // LLVM 22 -mcpu=hexagonv68, V68 §10.3. The second subinstruction
+    // either assigns #1 or copies the entry value of R1.
+    const OLD: u32 = 0xfe01_2345;
+    for (ext, word, add, imm, low) in [
+        (0x0123_5159u32, 0x2b81_2812u32, false, 0x1234_5678u32, 1),
+        (0x0123_5159, 0x2b81_3012, false, 0x1234_5678, OLD),
+        (0x0923_5159, 0x2381_2812, true, 0x9234_5678, 1),
+        (0x0923_5159, 0x23f1_2812, true, 0x9234_567f, 1),
+        (0x0fff_7fff, 0x2801_2812, false, 0xffff_ffc0, 1),
+        (0x07ff_7fff, 0x23f1_2812, true, 0x7fff_ffff, 1),
+        (0x0800_4000, 0x2801_2812, false, 0x8000_0000, 1),
+        (0x0800_4000, 0x2001_2812, true, 0x8000_0000, 1),
+    ] {
+        let high = if add { OLD.wrapping_add(imm) } else { imm };
+        let mut initial = HexagonRegisters::default();
+        initial.set_pc(0x1000);
+        initial.r[1] = OLD;
+        for endian in [Endianness::Little, Endianness::Big] {
+            let code: Vec<_> = [ext, word]
+                .into_iter()
+                .flat_map(|w| match endian {
+                    Endianness::Little => w.to_le_bytes(),
+                    Endianness::Big => w.to_be_bytes(),
+                })
+                .collect();
+            let memory =
+                Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap());
+            memory.write_slice(&code, GuestAddress(0x1000)).unwrap();
+            let mut cpu = HexagonVcpu::new(0, memory, HexagonIsa::V68, endian);
+            cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+            assert!(cpu.step_insn().unwrap().is_none());
+            let got = super::packet_memory::regs(&cpu);
+            assert_eq!(got.r[1..3], [high, low], "{ext:08x} {word:08x}");
+            assert_eq!(cpu.current_pc(), 0x1008);
+            assert_eq!(cpu.instruction_count(), 1);
+
+            let options = rax::oracle::OracleOptions {
+                isa: rax::oracle::OracleIsa::Hexagon,
+                pc: 0x1000,
+                hexagon_isa: HexagonIsa::V68,
+                hexagon_endian: endian,
+                ..Default::default()
+            };
+            let decoded = rax::oracle::decode_to_json(&code, &options).unwrap();
+            assert_eq!(decoded["decoded_ops"][1]["used_ext"], true);
+            assert_eq!(decoded["decoded_ops"][2]["used_ext"], false);
+            assert!(
+                decoded["decoded_ops"][1]["op"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("imm: {}", imm as i32))
+            );
+            assert_eq!(decoded["smir"]["bytes_consumed"], 8);
+        }
+        let mut expected = initial.clone();
+        expected.r[1] = high;
+        expected.r[2] = low;
+        check_lifted(&[ext, word], &initial, &expected, &[0xa5; 32]);
+    }
+}
+
+fn check_lifted(
+    words: &[u32],
+    old: &HexagonRegisters,
+    expected: &HexagonRegisters,
+    bytes: &[u8; 32],
+) {
+    use rax::smir::ir::memory::SmirMemory;
+    use rax::smir::ir::types::{ArchReg, HexagonReg};
+    use rax::smir::optimize::OptLevel;
+    use rax::smir::{BlockResult, ExitReason};
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let (state, mut mem, result) = super::packet_memory::lifted(words, old, level);
+        assert!(
+            matches!(result, BlockResult::Exit(ExitReason::Halt)),
+            "{result:?}"
+        );
+        assert_eq!(state.insn_count, 1);
+        for (reg, expected) in expected.r.iter().enumerate() {
+            assert_eq!(
+                state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(reg as u8))),
+                u64::from(*expected),
+                "{level:?} R{reg} {words:08x?}"
+            );
+        }
+        for (reg, expected) in expected.p.iter().enumerate() {
+            assert_eq!(
+                state.read_arch_reg(ArchReg::Hexagon(HexagonReg::P(reg as u8))),
+                u64::from(*expected),
+                "{level:?} P{reg} {words:08x?}"
+            );
+        }
+        let mut after = [0; 32];
+        mem.read(0x2000, &mut after).unwrap();
+        assert_eq!(&after, bytes, "{level:?} {words:08x?}");
+    }
+}
+
+#[test]
+fn duplex_clear_uses_old_or_forwarded_p0_low_bit_and_preserves_a_canceled_destination() {
+    // LLVM V68 { p0=cmp.eq(r2,#2); if ([!]p0[.new]) r3=#0 }.
+    for (word, new, sense) in [
+        (0x3922_3a43, true, true),
+        (0x3922_3a53, true, false),
+        (0x3922_3a63, false, true),
+        (0x3922_3a73, false, false),
+    ] {
+        for p in [0, 1, 0x80, 0xfe, 0xff] {
+            for source in [2, 3] {
+                let (mut cpu, _, mut old) =
+                    super::packet_memory::machine(word, 0x2000, 0x1000, Endianness::Little);
+                old.p[0] = p;
+                old.r[2] = source;
+                let mut expected = old.clone();
+                expected.p[0] = if source == 2 { 0xff } else { 0 };
+                if (if new { source == 2 } else { p & 1 != 0 }) == sense {
+                    expected.r[3] = 0;
+                }
+                cpu.set_state(&CpuState::hexagon(old.clone())).unwrap();
+                assert!(cpu.step_insn().unwrap().is_none());
+                let got = super::packet_memory::regs(&cpu);
+                assert_eq!(got.r, expected.r);
+                assert_eq!(got.p, expected.p);
+                check_lifted(&[word], &old, &expected, &[0xa5; 32]);
+            }
+        }
+    }
+}
+
+#[test]
+fn duplex_rejects_extender_for_nonextendable_slot_one_before_either_write() {
+    for word in [0x3122_3133_u32, 0x0012_0043, 0x3122_2812] {
+        let (mut cpu, mem, before) =
+            super::packet_memory::machine(0x0123_5159, 0x2000, 0x1000, Endianness::Little);
+        mem.write_slice(&word.to_le_bytes(), GuestAddress(0x1004))
+            .unwrap();
+        assert!(cpu.step_insn().is_err());
+        assert_eq!(cpu.current_pc(), 0x1000);
+        assert_eq!(cpu.instruction_count(), 0);
+        assert_eq!(super::packet_memory::regs(&cpu).r, before.r);
+        let options = rax::oracle::OracleOptions {
+            isa: rax::oracle::OracleIsa::Hexagon,
+            pc: 0x1000,
+            ..Default::default()
+        };
+        let code = [0x0123_5159_u32, word].map(u32::to_le_bytes).concat();
+        let decoded = rax::oracle::decode_to_json(&code, &options).unwrap();
+        assert_eq!(decoded["decoded_ops"][1]["error"], "unknown_duplex");
+        assert!(
+            decoded["smir"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("duplex")
+        );
+        assert!(decoded["smir"].get("ops").is_none());
+    }
 }

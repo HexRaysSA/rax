@@ -1057,11 +1057,13 @@ impl HexagonVcpu {
             inst_index += 1;
 
             if parse == 0 {
-                let (slot1, slot0) = decode_duplex(word, self._isa).ok_or_else(|| {
-                    Error::Emulator(format!(
-                        "unknown duplex instruction 0x{word:08x} at pc=0x{pc:08x}"
-                    ))
-                })?;
+                let (slot1, slot0) =
+                    super::decode::decode_duplex_extended(word, self._isa, immext.take())
+                        .ok_or_else(|| {
+                            Error::Emulator(format!(
+                                "unknown duplex instruction 0x{word:08x} at pc=0x{pc:08x}"
+                            ))
+                        })?;
                 self.ensure_isa_supports(word, &slot1.insn, slot1.opcode)?;
                 self.ensure_isa_supports(word, &slot0.insn, slot0.opcode)?;
 

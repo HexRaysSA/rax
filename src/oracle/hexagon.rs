@@ -35,7 +35,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
 
         if parse == 0 {
             has_duplex = true;
-            match hex_decode::decode_duplex(word, opts.hexagon_isa) {
+            match hex_decode::decode_duplex_extended(word, opts.hexagon_isa, immext) {
                 Some((slot1, slot0)) => {
                     for (slot, sub) in [(1u8, slot1), (0u8, slot0)] {
                         let cf = hex_control_flow(&sub.insn, word_pc, opts.pc, false);
@@ -48,6 +48,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                             "word": hex_u32(word),
                             "parse_bits": parse,
                             "duplex_slot": slot,
+                            "used_ext": slot == 1 && immext.is_some(),
                             "opcode": sub.opcode.map(hex_opcode::opcode_name),
                             "op": format!("{:?}", sub.insn),
                             "control_flow": cf,
@@ -192,7 +193,7 @@ pub(super) fn lift_packet(
                     mnemonic: "multiple Hexagon packet control-flow instructions".into(),
                 });
             }
-            if parse != 3
+            if !matches!(parse, 0 | 3)
                 && matches!(
                     lifted.control_flow,
                     ControlFlow::Call { .. }
@@ -211,7 +212,7 @@ pub(super) fn lift_packet(
         }
         packet.ops.extend(lifted.ops);
         packet.bytes_consumed += 4;
-        if parse == 3 {
+        if matches!(parse, 0 | 3) {
             for (index, operation) in packet.ops.iter_mut().enumerate() {
                 operation.id = OpId(index as u16);
             }

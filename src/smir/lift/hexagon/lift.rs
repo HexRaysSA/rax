@@ -1958,13 +1958,8 @@ impl HexagonLifter {
                 ControlFlow::Fallthrough
             }
 
-            DecodedInsn::ClearCond { dst, pred: _ } => {
-                push_op!(OpKind::Mov {
-                    dst: self.hex_reg(*dst),
-                    src: SrcOperand::Imm(0),
-                    width: OpWidth::W32,
-                });
-                ControlFlow::Fallthrough
+            DecodedInsn::ClearCond { dst, pred } => {
+                return Ok(self.lift_duplex_clear(*dst, *pred, addr, ctx));
             }
 
             // New-value store (`memX(...)=Nt8.new`): the stored value is the

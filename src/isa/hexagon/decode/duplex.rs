@@ -16,9 +16,19 @@ fn subreg_pair(code: u8) -> u8 {
     }
 }
 
-fn decode_subinsn(sub: u16, class: EncClass, isa: HexagonIsa) -> Option<DecodedSub> {
+fn decode_subinsn(
+    sub: u16,
+    class: EncClass,
+    isa: HexagonIsa,
+    immext: Option<u32>,
+) -> Option<DecodedSub> {
     let decoded = opcode::decode_sub(sub, class)?;
     let opcode = decoded.opcode;
+    // V68 §10.3 permits a single extender for the add-immediate and
+    // set-immediate subinstructions, exclusively in Slot 1.
+    if immext.is_some() && !matches!(opcode, Opcode::SA1_addi | Opcode::SA1_seti) {
+        return None;
+    }
     let insn = match opcode {
         Opcode::SL1_loadri_io => {
             let base = subreg(field_u8(&decoded, b's')?);
@@ -305,7 +315,7 @@ fn decode_subinsn(sub: u16, class: EncClass, isa: HexagonIsa) -> Option<DecodedS
         }
         Opcode::SA1_addi => {
             let rx = subreg(field_u8(&decoded, b'x')?);
-            let imm = decode_simm_val(decode_field_uimm(&decoded, b'i', None)?.0, 7, None).0;
+            let imm = decode_field_simm(&decoded, b'i', immext)?.0;
             DecodedInsn::AddImm {
                 dst: rx,
                 src: rx,
@@ -323,7 +333,7 @@ fn decode_subinsn(sub: u16, class: EncClass, isa: HexagonIsa) -> Option<DecodedS
         }
         Opcode::SA1_seti => {
             let dst = subreg(field_u8(&decoded, b'd')?);
-            let imm = decode_field_uimm(&decoded, b'i', None)?.0 as i32;
+            let imm = decode_field_uimm(&decoded, b'i', immext)?.0 as i32;
             DecodedInsn::MovImm { dst, imm }
         }
         Opcode::SA1_setin1 => {
@@ -491,7 +501,15 @@ fn duplex_iclass(word: u32) -> u8 {
 }
 
 pub fn decode_duplex(word: u32, isa: HexagonIsa) -> Option<(DecodedSub, DecodedSub)> {
-    if !isa_supports_duplex(isa) {
+    decode_duplex_extended(word, isa, None)
+}
+
+pub(crate) fn decode_duplex_extended(
+    word: u32,
+    isa: HexagonIsa,
+    immext: Option<u32>,
+) -> Option<(DecodedSub, DecodedSub)> {
+    if (word >> 14) & 3 != 0 || !isa_supports_duplex(isa) {
         return None;
     }
     let iclass = duplex_iclass(word);
@@ -518,7 +536,7 @@ pub fn decode_duplex(word: u32, isa: HexagonIsa) -> Option<(DecodedSub, DecodedS
         _ => return None,
     };
 
-    let insn1 = decode_subinsn(slot1, class1, isa)?;
-    let insn0 = decode_subinsn(slot0, class0, isa)?;
+    let insn1 = decode_subinsn(slot1, class1, isa, immext)?;
+    let insn0 = decode_subinsn(slot0, class0, isa, None)?;
     Some((insn1, insn0))
 }

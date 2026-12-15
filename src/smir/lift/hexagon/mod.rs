@@ -34,6 +34,7 @@ mod frames;
 pub use emit::*;
 mod control_transfers;
 mod helpers;
+mod packet;
 mod packet_predicates;
 mod packet_registers;
 mod register_operands;
@@ -114,16 +115,6 @@ impl SmirLifter for HexagonLifter {
         }
 
         let word = u32::from_le_bytes(bytes[..4].try_into().unwrap());
-        // Parse 00 contains two subinstructions, not one ordinary opcode.
-        // Until this lifter expands both slots, reject the container before
-        // opcode decoding can misinterpret it or omit either access guard.
-        if (word >> 14) & 3 == 0 {
-            return Err(LiftError::Unsupported {
-                addr,
-                mnemonic: "Hexagon duplex container".into(),
-            });
-        }
-
         if (word >> 14) & 3 == 2 {
             return Err(LiftError::Unsupported {
                 addr,
@@ -147,55 +138,19 @@ impl SmirLifter for HexagonLifter {
         // `0b11` is a single-word end-of-packet (or a lone instruction).
         self.prev_word_ended_packet = parse == 0b11 || parse == 0b00;
 
-        // Use the existing Hexagon decoder
-        let (decoded, result_gpr) =
-            crate::isa::hexagon::decode::packet_word(word, ctx.extended_imm, self.isa);
-
-        let insn = decoded.insn;
-        ctx.guest_pc = addr;
-
-        // A pending histogram (set by a previous instruction) must be consumed by
-        // the very next `.tmp` vmem load in the same packet. If this instruction
-        // does NOT consume it, drop the stale entry so it can never leak into an
-        // unrelated later instruction/block.
-        let had_pending = self.pending_hist.is_some();
-
-        let mut alignment_prefix = self.alignment_prefix(&insn, addr, ctx);
-        let result = self.lift_insn_inner(&insn, addr, ctx);
-
-        // An extender belongs to the immediately following instruction only.
-        // Some decoded operands (notably absolute addresses) are already fully
-        // extended and do not call extend_imm during lowering. Consume their
-        // pending extender as well, including at packet boundaries.
-        if !matches!(insn, DecodedInsn::ImmExt { .. }) {
-            ctx.extended_imm = None;
-        }
-
-        if had_pending && self.pending_hist.is_some() {
-            self.pending_hist = None;
-        }
-
-        let (mut ops, mut control_flow) = result?;
-        self.rewrite_register_operands(&insn, &mut ops, addr, ctx)?;
-        alignment_prefix.extend(self.normalize_memory_addresses(ops, ctx));
-        for (index, op) in alignment_prefix.iter_mut().enumerate() {
-            op.id = OpId(index as u16);
-        }
-        let ops = self.packet_predicates.rewrite(
-            alignment_prefix,
-            &insn,
-            &mut control_flow,
-            addr,
-            ctx,
-        )?;
-
-        if !matches!(insn, DecodedInsn::ImmExt { .. }) {
-            self.packet_producers.push(result_gpr);
-        }
-
-        let mut ops = self
-            .packet_registers
-            .rewrite(ops, addr, ctx, self.prev_word_ended_packet)?;
+        let (mut ops, control_flow) = if parse == 0 {
+            self.lift_duplex(word, addr, ctx)?
+        } else {
+            let (decoded, result_gpr) =
+                crate::isa::hexagon::decode::packet_word(word, ctx.extended_imm, self.isa);
+            self.lift_slot(
+                decoded.insn,
+                result_gpr,
+                addr,
+                ctx,
+                self.prev_word_ended_packet,
+            )?
+        };
 
         if starts_packet {
             ops.insert(0, SmirOp::new(OpId(0), addr, OpKind::HexagonPacketBegin));

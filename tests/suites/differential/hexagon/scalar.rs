@@ -441,6 +441,49 @@ fn diff_misc_noop() {
 }
 
 #[test]
+fn diff_duplex_slot_one_extenders() {
+    // Ensure the assembler really used an extender followed by a duplex.
+    // Ordinary 32-bit instruction pairs would exercise another decode path.
+    let cases: Vec<_> = [
+        ("set", "{ r1 = ##0x12345678; r2 = #1 }"),
+        ("set_old", "{ r1 = ##0x12345678; r2 = r1 }"),
+        ("set_negative", "{ r1 = ##0xffffffc0; r2 = #1 }"),
+        ("add", "{ r1 = add(r1,##0x92345678); r2 = #1 }"),
+        ("add_max", "{ r1 = add(r1,##0x7fffffff); r2 = #1 }"),
+        ("add_min", "{ r1 = add(r1,##0x80000000); r2 = #1 }"),
+    ]
+    .into_iter()
+    .map(|(name, asm)| (name.to_owned(), asm.to_owned()))
+    .collect();
+    if oracle_path().is_none() {
+        return oracle_wire::unavailable("[hexagon_diff] duplex extender oracle unavailable");
+    }
+    let asm: Vec<_> = cases.iter().map(|(_, asm)| asm.clone()).collect();
+    let packets = assemble_packets(&asm).expect("duplex assembly");
+    assert_eq!(packets.len(), cases.len());
+    for words in packets {
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0] & 0xf000_c000, 0x4000);
+        assert_eq!(words[1] & 0xc000, 0);
+    }
+    run_family("duplex_ext", cases, 24, 0xd0e0);
+}
+
+#[test]
+fn diff_duplex_clear() {
+    let packets = ["p0", "!p0", "p0.new", "!p0.new"]
+        .into_iter()
+        .map(|cond| {
+            (
+                format!("clear_{cond}"),
+                format!("{{ p0 = cmp.eq(r2,#2); if ({cond}) r3 = #0 }}"),
+            )
+        })
+        .collect();
+    run_family("duplex_clear", packets, 32, 0xc1ea);
+}
+
+#[test]
 fn diff_sa1_addrx() {
     // SA1_addrx is a duplex A-slot sub-insn (Rx = add(Rx,Rs)); pairing a
     // register-add with a compatible sub-insn makes llvm-mc emit the duplex.
