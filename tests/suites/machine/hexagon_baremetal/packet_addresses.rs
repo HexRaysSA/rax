@@ -214,3 +214,57 @@ fn predicated_accesses_wrap_when_enabled_and_cancel_when_disabled() {
         }
     }
 }
+
+#[test]
+fn store_immediate_routes_the_extender_to_data_and_preserves_the_scaled_offset() {
+    // PRM V68 Store immediate. Independent LLVM words, full RAM and
+    // adjacent sentinel check. The first pair stores the Linux early_param
+    // callback address with R1 as the base instead of R29.
+    for (words, offset, bytes, p0) in [
+        (
+            &[0x0c00_4083, 0x3c41_c0ac][..],
+            4,
+            &[0xec, 0x20, 0x00, 0xc0][..],
+            0,
+        ),
+        (&[0x3c41_e100], 8, &[0x80, 0xff, 0xff, 0xff], 0),
+        (&[0x3c21_c1ff], 6, &[0x7f, 0], 0),
+        (&[0x3c01_e1df], 3, &[0xdf], 0),
+        (&[0x0800_4000, 0x3841_e111], 8, &[0x31, 0, 0, 0x80], 0xff),
+        (&[0x0800_4000, 0x3841_e111], 8, &[], 0),
+        (
+            &[0xf203_4300, 0x0000_4204, 0x3921_e083],
+            2,
+            &[0x23, 0x81],
+            0,
+        ),
+        (&[0x0000_4003, 0x3881_c383], 7, &[0xc3], 0),
+        (&[0x0000_4003, 0x3881_c383], 7, &[], 0xff),
+    ] {
+        let (mut cpu, ram, mut before) = machine(words[0], 0x2000, 0x1000, Endianness::Little);
+        before.p[0] = p0;
+        cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        for (i, w) in words.iter().enumerate() {
+            ram.write_slice(&w.to_le_bytes(), GuestAddress(0x1000 + 4 * i as u64))
+                .unwrap();
+        }
+        let mut expected = [0xa5; 32];
+        expected[offset..offset + bytes.len()].copy_from_slice(bytes);
+        assert!(cpu.step_insn().unwrap().is_none());
+        assert_eq!(cpu.instruction_count(), 1);
+        assert_eq!(regs(&cpu).r, before.r);
+        let mut data = [0; 32];
+        ram.read_slice(&mut data, GuestAddress(0x2000)).unwrap();
+        assert_eq!(data, expected, "direct {words:08x?}");
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let (after, mut memory, exit) = lifted(words, &before, level);
+            assert!(
+                matches!(exit, BlockResult::Exit(ExitReason::Halt)),
+                "{exit:?}"
+            );
+            assert_eq!(after.insn_count, 1);
+            memory.read(0x2000, &mut data).unwrap();
+            assert_eq!(data, expected, "{level:?} {words:08x?}");
+        }
+    }
+}

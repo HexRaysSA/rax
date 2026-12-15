@@ -2670,11 +2670,10 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
             ))
         }
         // ================================================================
-        // Store-immediate (S4_storeir<W>[cond]_io): mem = sign-extended #s6
-        // ================================================================
-        Opcode::S4_storeirb_io => req!(store_imm_io(decoded, MemWidth::Byte, None)),
-        Opcode::S4_storeirh_io => req!(store_imm_io(decoded, MemWidth::Half, None)),
-        Opcode::S4_storeiri_io => req!(store_imm_io(decoded, MemWidth::Word, None)),
+        // A store-immediate extender belongs to the data field.
+        Opcode::S4_storeirb_io => req!(store_imm_io(decoded, MemWidth::Byte, immext, None)),
+        Opcode::S4_storeirh_io => req!(store_imm_io(decoded, MemWidth::Half, immext, None)),
+        Opcode::S4_storeiri_io => req!(store_imm_io(decoded, MemWidth::Word, immext, None)),
         Opcode::S4_storeirbt_io
         | Opcode::S4_storeirbf_io
         | Opcode::S4_storeirbtnew_io
@@ -2682,6 +2681,7 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
             req!(store_imm_io(
                 decoded,
                 MemWidth::Byte,
+                immext,
                 Some(pstore_cond(decoded.opcode))
             ))
         }
@@ -2692,6 +2692,7 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
             req!(store_imm_io(
                 decoded,
                 MemWidth::Half,
+                immext,
                 Some(pstore_cond(decoded.opcode))
             ))
         }
@@ -2702,6 +2703,7 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
             req!(store_imm_io(
                 decoded,
                 MemWidth::Word,
+                immext,
                 Some(pstore_cond(decoded.opcode))
             ))
         }

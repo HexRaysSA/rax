@@ -350,7 +350,14 @@ impl HexagonLifter {
                 use crate::isa::hexagon::decode::CombineOperand;
 
                 let high_val = match high {
-                    CombineOperand::Reg(r) => SrcOperand::Reg(self.hex_reg(*r)),
+                    CombineOperand::Reg(r) => SrcOperand::Reg(self.combine_high(
+                        &mut ops,
+                        &mut op_id,
+                        addr,
+                        ctx,
+                        *dst,
+                        self.hex_reg(*r),
+                    )),
                     CombineOperand::Imm(i) => SrcOperand::Imm(*i as i64),
                 };
                 let low_val = match low {
@@ -1194,12 +1201,8 @@ impl HexagonLifter {
                 ControlFlow::Fallthrough
             }
 
-            // Predicated store-immediate (`if (Pv) memX(Rs+#u)=#s6` /
-            // `if (!Pv) ...`). CANCEL on a false predicate. Emit `PredStore`
-            // with an IMMEDIATE source operand (no temp register needed). Only
-            // the `_io` (Offset) addressing mode exists for the predicated
-            // store-imm; the extender (if any) is consumed but dropped to match
-            // the oracle (see the unconditional StoreImm arm's note).
+            // The decoder has already folded an extender into the data
+            // field. Consume the lifter copy before materializing the address.
             DecodedInsn::StoreImm {
                 value,
                 addr: store_addr,
@@ -1226,23 +1229,7 @@ impl HexagonLifter {
                 width,
                 pred: _,
             } => {
-                // EXTENDER ROUTING: for `S4_storeir{b,h,i}_io` a constant extender
-                // (`##big`) applies to the stored VALUE, not the address offset.
-                // The default `hex_addr(Offset{..})` path calls `extend_imm` on the
-                // OFFSET, which would WRONGLY consume the pending extender into the
-                // address. Take the extender here FIRST so the offset stays raw,
-                // then route it to the value.
-                //
-                // NOTE: the rax HexagonVcpu interpreter (the verification oracle)
-                // DROPS the store-immediate extender — its decoder calls
-                // `store_imm_io` with `immext = None`, so it stores only the
-                // sign-extended #s6 (`value`). To stay 0-divergence against the
-                // oracle we must match that, so we store `value` unchanged here and
-                // do NOT fold the extender into the value. We still consume the
-                // pending extender so it cannot leak into the address offset (which
-                // is the bug this routing fix prevents). See the structured-output
-                // note for the interp-side extender bug (a context/decode fix that
-                // is out of scope for the lifter).
+                // As in the predicated case, the offset is independent.
                 let _ext = ctx.take_extended_imm();
                 let smir_addr = self.hex_addr(addr, ctx);
                 let mem_width = self.hex_mem_width(*width);

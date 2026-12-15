@@ -410,3 +410,43 @@ fn new_compare_ignores_address_writeback_and_counts_nonwriters() {
         );
     }
 }
+
+#[test]
+fn combine_reads_both_sources_before_either_destination_changes() {
+    // LLVM 22 words. In each active form the incoming R0 must reach R1
+    // even though the same instruction replaces R0.
+    let a = 0xc044_158c;
+    let b = 0x0123_4567;
+    for (words, p0, source, changes) in [
+        (&[0x7300_e000][..], 0, 0, &[(0usize, 0), (1, a)][..]),
+        (
+            &[0x0c00_4083, 0x7300_e580],
+            0,
+            0,
+            &[(0, 0xc000_20ec), (1, a)],
+        ),
+        (&[0xf500_c100], 0, 0, &[(0, b), (1, a)]),
+        (&[0xfd00_c100], 0xff, 0, &[(0, b), (1, a)]),
+        (&[0xfd00_c100], 0, 0, &[]),
+        (&[0xfd00_c180], 0, 0, &[(0, b), (1, a)]),
+        (&[0xfd00_c180], 0xff, 0, &[]),
+        (&[0x7508_4000, 0xfd00_e100], 0, 0, &[(0, b), (1, a)]),
+        (&[0x7508_4000, 0xfd00_e100], 0xff, 1, &[]),
+        (&[0x7508_4000, 0xfd00_e180], 0xff, 1, &[(0, b), (1, a)]),
+        (&[0x7508_4000, 0xfd00_e180], 0, 0, &[]),
+        (&[0x2812_3d08], 0, 0, &[(0, 0), (1, a), (2, 1)]),
+    ] {
+        contract(
+            words,
+            1,
+            |r| {
+                r.r[0] = a;
+                r.r[1] = b;
+                r.r[8] = source;
+                r.p[0] = p0;
+            },
+            changes,
+            false,
+        );
+    }
+}

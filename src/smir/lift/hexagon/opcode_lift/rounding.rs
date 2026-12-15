@@ -739,6 +739,14 @@ impl OpcodeEmitter<'_> {
             | Opcode::C2_ccombinewf
             | Opcode::C2_ccombinewnewt
             | Opcode::C2_ccombinewnewf => {
+                let rs = self.lifter.combine_high(
+                    &mut self.ops,
+                    self.op_id,
+                    self.addr,
+                    self.ctx,
+                    rd_n,
+                    rs,
+                );
                 let sense_true = matches!(op, Opcode::C2_ccombinewt | Opcode::C2_ccombinewnewt);
                 let cond = self.pred_cond(self.field(b'u'));
                 let even = rd_n & !1;

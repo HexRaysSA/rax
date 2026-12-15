@@ -588,6 +588,14 @@ impl OpcodeEmitter<'_> {
             // A2 combine (pair + halfword) and A4 combine reg/imm
             // combine(Rs,Rt): word1 (high) = Rs, word0 (low) = Rt.
             Opcode::A2_combinew => {
+                let rs = self.lifter.combine_high(
+                    &mut self.ops,
+                    self.op_id,
+                    self.addr,
+                    self.ctx,
+                    rd_n,
+                    rs,
+                );
                 self.emit(OpKind::Mov {
                     dst: self.lifter.hex_reg(rd_n & !1),
                     src: SrcOperand::Reg(rt),
@@ -625,6 +633,14 @@ impl OpcodeEmitter<'_> {
             }
             // A4_combineri: combine(Rs,#s8) -> word1=Rs, word0=#s8 (extendable).
             Opcode::A4_combineri => {
+                let rs = self.lifter.combine_high(
+                    &mut self.ops,
+                    self.op_id,
+                    self.addr,
+                    self.ctx,
+                    rd_n,
+                    rs,
+                );
                 let lo = self.signed_imm(b'i');
                 self.emit(OpKind::Mov {
                     dst: self.lifter.hex_reg(rd_n & !1),

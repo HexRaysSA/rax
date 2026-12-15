@@ -5293,13 +5293,8 @@ fn lift_mem_loadalign_ur() {
     );
 }
 
-// Constant-extended store-immediate (`memX(Rs+#u) = ##big`). The constant
-// extender must NOT leak into the address offset (the bug the routing fix
-// prevents). NOTE: the rax HexagonVcpu interpreter (the verification oracle)
-// DROPS the store-imm extender (its decoder passes immext=None), so it stores
-// only the sign-extended #s6. The lift matches that (extender consumed but not
-// folded into the value) and is therefore 0-divergence; see the structured
-// notes for the interp-side extender bug.
+// Constant-extended store-immediate. The value carries the extension
+// while the unsigned offset remains scaled by the access width.
 #[test]
 fn lift_mem_store_imm_ext() {
     lift_mem_family(

@@ -967,3 +967,41 @@ fn diff_vsplice() {
         },
     );
 }
+
+#[test]
+fn diff_store_immediate_signed_ranges_and_extended_data() {
+    // PRM V68 Store immediate. Verify the whole arena, including each
+    // unmodified byte around a cancelled store or truncated value.
+    let mut cases = Vec::new();
+    for (width, offset) in [("b", 3), ("h", 6), ("w", 12)] {
+        for guard in [
+            "",
+            "if(p0)",
+            "if(!p0)",
+            "p0=cmp.eq(r2,r3); if(p0.new)",
+            "p0=cmp.eq(r2,r3); if(!p0.new)",
+        ] {
+            let inline: &[&str] = if guard.is_empty() {
+                &[
+                    "#-128", "#-127", "#-33", "#-32", "#31", "#32", "#126", "#127",
+                ]
+            } else {
+                &["#-32", "#-31", "#30", "#31"]
+            };
+            for imm in inline.iter().copied().chain([
+                "##0x80000000",
+                "##0xc00020ec",
+                "##0x12345678",
+                "##0x7fffffff",
+            ]) {
+                cases.push(format!("{{ {guard} mem{width}(r4+#{offset})={imm} }}"));
+            }
+        }
+        // Force satisfaction of the positive .new guard as well.
+        cases.push(format!(
+            "{{ p0=cmp.eq(r2,r2); if(p0.new) mem{width}(r4+#{offset})=##0x80000031 }}"
+        ));
+    }
+    let cases: Vec<_> = cases.iter().map(|s| (s.as_str(), s.as_str())).collect();
+    run_family("store_immediate_data", &cases, 4, 8, 0x68_53_38);
+}

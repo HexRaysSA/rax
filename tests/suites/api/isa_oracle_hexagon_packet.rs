@@ -829,3 +829,22 @@ fn compound_jump_fields_retain_bits_and_control_flow_names_the_real_gprs() {
     let immediate = packet(&[0x1608_ff04]); // r16=#63; jump .+8
     assert_eq!(immediate["control_flow"]["writes"], "r16 = Imm(63)");
 }
+
+#[test]
+fn store_immediate_reports_extension_on_the_value_and_keeps_the_byte_offset() {
+    // Linux v6.12 parse_early_param passes the callback as a stack argument.
+    let words = [0x0c00_4083, 0x3c5d_e0ec];
+    for endian in [
+        rax::config::Endianness::Little,
+        rax::config::Endianness::Big,
+    ] {
+        let value = packet_endian(&words, endian);
+        let store = &value["decoded_ops"][1];
+        assert_eq!(store["opcode"], "S4_storeiri_io");
+        assert_eq!(store["used_ext"], true);
+        let op = store["op"].as_str().unwrap();
+        assert!(op.contains(&format!("value: {}", 0xc000_20ec_u32)), "{op}");
+        assert!(op.contains("base: 29, offset: 4"), "{op}");
+        assert_eq!(value["smir"]["bytes_consumed"], 8);
+    }
+}

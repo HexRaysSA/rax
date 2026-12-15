@@ -1289,32 +1289,31 @@ pub(super) fn pred_store_new_abs(
     ))
 }
 
-/// Store-immediate `memX(Rs+#u6:N)=#s6` (`S4_storeir<W>[cond]_io`). Fields:
-/// `s` = base, `i` = unsigned offset (scaled by access size), `I` = signed #s6
-/// value, `v` = Pv (only for the predicated forms). The value is sign-extended
-/// from 6 bits. `pred` is `None` for the unconditional `S4_storeir<W>_io`.
+/// V68 store immediate. The data field I is signed S8 without
+/// predication and S6 with a predicate. Only I takes an extender. The
+/// address field i stays an unsigned, access-size-scaled u6.
 pub(super) fn store_imm_io(
     decoded: &DecodedOp,
     width: MemWidth,
+    immext: Option<u32>,
     pred: Option<(bool, bool)>,
 ) -> Option<(DecodedInsn, bool)> {
     let base = field_u8(decoded, b's')?;
     let (imm, _) = decode_field_uimm(decoded, b'i', None)?;
     let offset = (imm << width_shift(width)) as i32;
-    let raw = decode_field_uimm(decoded, b'I', None)?.0;
-    let value = sign_extend(raw, 6) as u32;
+    let (value, used) = decode_field_simm(decoded, b'I', immext)?;
     let pred = match pred {
         Some((sense, pred_new)) => Some(pred_cond(field_u8(decoded, b'v')?, sense, pred_new)),
         None => None,
     };
     Some((
         DecodedInsn::StoreImm {
-            value,
+            value: value as u32,
             addr: AddrMode::Offset { base, offset },
             width,
             pred,
         },
-        false,
+        used,
     ))
 }
 

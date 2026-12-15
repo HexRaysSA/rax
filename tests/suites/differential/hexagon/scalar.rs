@@ -1107,3 +1107,32 @@ fn diff_corpus_no_divergence() {
         );
     }
 }
+
+#[test]
+fn diff_pair_combine_word_aliases() {
+    let mut cases = Vec::new();
+    for lo in (0..32).step_by(2) {
+        let hi = lo + 1;
+        for operands in [
+            format!("r{lo},r{hi}"),
+            format!("r{lo},r{lo}"),
+            format!("r{lo},r12"),
+        ] {
+            for guard in [
+                "",
+                "if(p0)",
+                "if(!p0)",
+                "p0=cmp.eq(r8,#0); if(p0.new)",
+                "p0=cmp.eq(r8,#0); if(!p0.new)",
+            ] {
+                let packet = format!("{{ {guard} r{hi}:{lo}=combine({operands}) }}");
+                cases.push((packet.clone(), packet));
+            }
+        }
+        for imm in ["#0", "##0x81234567"] {
+            let packet = format!("{{ r{hi}:{lo}=combine(r{lo},{imm}) }}");
+            cases.push((packet.clone(), packet));
+        }
+    }
+    run_family("combine_word_aliases", cases, 4, 0x68_23_10);
+}

@@ -124,6 +124,35 @@ impl HexagonLifter {
         out
     }
 
+    /// Parallel assignment Rdd = combine(high, low). The low write
+    /// executes first in the IR. Save its old value if the high input
+    /// aliases it, including a swap or a conditional pair assignment.
+    pub(super) fn combine_high(
+        &self,
+        ops: &mut Vec<SmirOp>,
+        id: &mut u16,
+        pc: GuestAddr,
+        ctx: &mut LiftContext,
+        pair: u8,
+        high: VReg,
+    ) -> VReg {
+        if high != self.hex_reg(pair & !1) {
+            return high;
+        }
+        let saved = ctx.alloc_vreg();
+        ops.push(SmirOp::new(
+            OpId(*id),
+            pc,
+            OpKind::Mov {
+                dst: saved,
+                src: SrcOperand::Reg(high),
+                width: OpWidth::W32,
+            },
+        ));
+        *id += 1;
+        saved
+    }
+
     /// Combine a Hexagon register PAIR (`R{even}:R{even+1}`) into a fresh 64-bit
     /// VReg: `result = R(even) | (R(even+1) << 32)`. Hexagon GPRs are 32-bit, so
     /// the low half is zero-extended into the W64 value. Returns the temp VReg.
