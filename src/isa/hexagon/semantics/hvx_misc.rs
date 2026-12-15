@@ -101,7 +101,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         // ---- Vx.ub |= vand(Qu.ub, Rt.ub) / vand(!Qu.ub, Rt.ub) ----
         // VxV.ub[i] |= (Qu.bit[i] ^ neg) ? Rt.byte[i%4] : 0
         Opcode::V6_vandqrt_acc | Opcode::V6_vandnqrt_acc => {
-            let qu = ctx.qread_new(fld(d, b'u'));
+            let qu = ctx.qread(fld(d, b'u'));
             let rt = ctx.r(fld(d, b't')).to_le_bytes();
             let neg = matches!(op, Opcode::V6_vandnqrt_acc);
             let dst = fld(d, b'x');
@@ -121,7 +121,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             let vu = to_bytes(&ctx.vread(fld(d, b'u')));
             let rt = ctx.r(fld(d, b't')).to_le_bytes();
             let dst = fld(d, b'x');
-            let mut q = ctx.qread_new(dst);
+            let mut q = ctx.qread(dst);
             for i in 0..128 {
                 if (vu[i] & rt[i % 4]) != 0 {
                     set_qbit(&mut q, i, true);
@@ -133,7 +133,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
 
         // ---- Vd.b = prefixsum(Qv): running count of Q bits, byte lanes ----
         Opcode::V6_vprefixqb => {
-            let qv = ctx.qread_new(fld(d, b'v'));
+            let qv = ctx.qread(fld(d, b'v'));
             let mut o = [0u8; 128];
             let mut acc: u8 = 0;
             for i in 0..128 {
@@ -145,7 +145,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         }
         // ---- Vd.h = prefixsum(Qv): running count over halfword lanes ----
         Opcode::V6_vprefixqh => {
-            let qv = ctx.qread_new(fld(d, b'v'));
+            let qv = ctx.qread(fld(d, b'v'));
             let mut o = [0u8; 128];
             let mut acc: u16 = 0;
             for i in 0..64 {
@@ -158,7 +158,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         }
         // ---- Vd.w = prefixsum(Qv): running count over word lanes ----
         Opcode::V6_vprefixqw => {
-            let qv = ctx.qread_new(fld(d, b'v'));
+            let qv = ctx.qread(fld(d, b'v'));
             let mut o = [0u8; 128];
             let mut acc: u32 = 0;
             for i in 0..32 {
@@ -185,8 +185,8 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
 
         // ---- Qd.b = vshuffe(Qs.h, Qt.h): Qd.bit[i] = (i&1)?Qs[i-1]:Qt[i] ----
         Opcode::V6_shuffeqh => {
-            let qs = ctx.qread_new(fld(d, b's'));
-            let qt = ctx.qread_new(fld(d, b't'));
+            let qs = ctx.qread(fld(d, b's'));
+            let qt = ctx.qread(fld(d, b't'));
             let mut q = [0u32; 4];
             for i in 0..128 {
                 let v = if i & 1 != 0 {
@@ -201,8 +201,8 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         }
         // ---- Qd.h = vshuffe(Qs.w, Qt.w): Qd.bit[i] = (i&2)?Qs[i-2]:Qt[i] ----
         Opcode::V6_shuffeqw => {
-            let qs = ctx.qread_new(fld(d, b's'));
-            let qt = ctx.qread_new(fld(d, b't'));
+            let qs = ctx.qread(fld(d, b's'));
+            let qt = ctx.qread(fld(d, b't'));
             let mut q = [0u32; 4];
             for i in 0..128 {
                 let v = if i & 2 != 0 {

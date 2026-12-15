@@ -16,8 +16,7 @@ impl OpcodeEmitter<'_> {
             // HVX Q<->V and Q<->R bridge ops (vand* family)
             // vandvqv:  Vd.b[i] = Qv.bit[i]        ? Vu.b[i] : 0
             // vandvnqv: Vd.b[i] = (!Qv.bit[i])     ? Vu.b[i] : 0
-            // Fields (from opcode_generated.rs): d=Vd, u=Vu, v=Qv (matches the sem
-            // in hvx_cmp.rs which reads qread_new(self.field(d, b'v')) / vread(self.field(d, b'u'))).
+            // Fields d=Vd, u=Vu, v=Qv. Qv is the packet-entry value.
             Opcode::V6_vandvqv | Opcode::V6_vandvnqv => {
                 let negate = matches!(op, Opcode::V6_vandvnqv);
                 self.emit(OpKind::VMaskZero {
@@ -33,8 +32,7 @@ impl OpcodeEmitter<'_> {
             // vandnqrt: Vd.ub[i] = (!Qu.bit[i]) ? Rt.byte[i%4] : 0
             // Fields: d=Vd, t=Rt, u=Qu. Compose a per-byte Rt-replicated vector
             // (VBroadcast of Rt as 32x I32 lanes => byte[i]=Rt.byte[i%4]), then
-            // gate it by the Q mask. Mirrors the sem (qread_new(self.field(d, b'u')),
-            // r(self.field(d, b't'))).
+            // gate it by the packet-entry Q mask.
             Opcode::V6_vandqrt | Opcode::V6_vandnqrt => {
                 let negate = matches!(op, Opcode::V6_vandnqrt);
                 let t = self.ctx.alloc_vreg();

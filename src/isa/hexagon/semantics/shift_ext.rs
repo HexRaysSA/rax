@@ -1048,7 +1048,6 @@ mod tests {
         let new_r = Box::leak(Box::new([None; 32]));
         let new_p = Box::leak(Box::new([None; 4]));
         let vnone = Box::leak(Box::new([None; 32]));
-        let qnone = Box::leak(Box::new([None; 4]));
         let regs: &'static HexagonRegisters = Box::leak(Box::new(regs.clone()));
         let mut ctx = SemCtx {
             isa: crate::config::HexagonIsa::V68,
@@ -1059,7 +1058,6 @@ mod tests {
             usr_or: 0,
             vnew: vnone,
             vtmp: vnone,
-            qnew: qnone,
             v_writes: Vec::new(),
             q_writes: Vec::new(),
             invalid_hvx_access: std::cell::Cell::new(false),

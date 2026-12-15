@@ -36,12 +36,23 @@ fn bytes(a: [u32; 32], b: [u32; 32], op: fn(u8, u8) -> u8) -> [u32; 32] {
 }
 
 fn check(words: &[u32], packets: usize, expected: Vectors) {
+    let before = initial();
+    let mut reference = before.clone();
+    reference.v = expected;
+    check_vectors(words, packets, &before, &reference);
+}
+
+fn check_vectors(
+    words: &[u32],
+    packets: usize,
+    before: &HexagonRegisters,
+    expected: &HexagonRegisters,
+) {
     let (_, mem, _) = machine(words[0], 0x2000, 0x1000, Endianness::Little);
     for (i, word) in words.iter().enumerate() {
         mem.write_slice(&word.to_le_bytes(), GuestAddress(0x1000 + 4 * i as u64))
             .unwrap();
     }
-    let before = initial();
     let mut cpu = HexagonVcpu::new(0, mem, HexagonIsa::V69, Endianness::Little);
     cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
     for _ in 0..packets {
@@ -49,17 +60,16 @@ fn check(words: &[u32], packets: usize, expected: Vectors) {
     }
     let after = regs(&cpu);
     assert_eq!(after.pc(), 0x1000 + words.len() as u32 * 4);
-    for (i, v) in expected.iter().enumerate() {
+    for (i, v) in expected.v.iter().enumerate() {
         assert_eq!(after.v[i], *v, "direct V{i}, {words:x?}");
     }
-    let mut reference = before.clone();
-    reference.v = expected;
-    let ArchRegState::Hexagon(reference) = context(&reference).arch_regs else {
+    assert_eq!(after.q, expected.q, "direct Q, {words:x?}");
+    let ArchRegState::Hexagon(reference) = context(expected).arch_regs else {
         unreachable!()
     };
     for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
         let function = function_for_isa(words, level, HexagonIsa::V69);
-        let mut state = context(&before);
+        let mut state = context(before);
         let result = SmirInterpreter::new().execute_block(
             &mut state,
             &mut FlatMemory::new(0x4000),
@@ -72,8 +82,41 @@ fn check(words: &[u32], packets: usize, expected: Vectors) {
         let ArchRegState::Hexagon(actual) = state.arch_regs else {
             unreachable!()
         };
+        assert_eq!(actual.q, reference.q, "{level:?} Q, {words:x?}");
         for i in 0..32 {
             assert_eq!(actual.v[i], reference.v[i], "{level:?} V{i}, {words:x?}");
+        }
+    }
+}
+
+#[test]
+fn vector_predicate_reads_use_entry_bits_in_either_slot_order() {
+    // V68 §3.3.1 and V69 HVX §2.2. LLVM 22 assembles both orders of
+    // { Qd = vcmp.gt(V5.b,V5.b); V0 = vmux(Qd,V1,V2) }. The compare
+    // clears Qd, but every byte selection uses its incoming bit.
+    for q in 0..4 {
+        let cmp = 0x1f85_4510 | q as u32;
+        let mux = 0x1ee2_6100 | ((q as u32) << 5);
+        for mask in [
+            [0; 4],
+            [u32::MAX; 4],
+            [0x8000_0001, 0xaaaa_aaaa, 0x5555_5555, 0x7fff_fffe],
+        ] {
+            let mut before = initial();
+            before.q = std::array::from_fn(|i| [0x1111_1111 << i; 4]);
+            before.q[q] = mask;
+            let mut after = before.clone();
+            after.q[q] = [0; 4];
+            after.v[0] = std::array::from_fn(|w| {
+                u32::from_le_bytes(std::array::from_fn(|byte| {
+                    let i = w * 4 + byte;
+                    let select = (mask[i / 32] >> (i % 32)) & 1;
+                    before.v[2 - select as usize][w].to_le_bytes()[byte]
+                }))
+            });
+            for words in [[cmp, mux | 0x8000], [mux, cmp | 0x8000]] {
+                check_vectors(&words, 1, &before, &after);
+            }
         }
     }
 }

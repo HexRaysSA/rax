@@ -228,7 +228,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         // v[0].ub[i] = Qt[i] ? Vu.ub[i] : Vv.ub[i];
         // v[1].ub[i] = Qt[i] ? Vv.ub[i] : Vu.ub[i];
         Opcode::V6_vswap => {
-            let qt = ctx.qread_new(fld(d, b't'));
+            let qt = ctx.qread(fld(d, b't'));
             let vu = to_bytes(&ctx.vread(fld(d, b'u')));
             let vv = to_bytes(&ctx.vread(fld(d, b'v')));
             let (mut lo, mut hi) = ([0u8; 128], [0u8; 128]);

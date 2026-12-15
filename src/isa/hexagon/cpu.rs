@@ -593,7 +593,6 @@ impl HexagonVcpu {
                 new_p: &mut *new_p,
                 vnew: &self.new_v,
                 vtmp: &self.new_v_tmp,
-                qnew: &self.new_q,
                 v_writes: Vec::new(),
                 q_writes: Vec::new(),
                 invalid_hvx_access: std::cell::Cell::new(false),

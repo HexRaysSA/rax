@@ -8,6 +8,7 @@
 #![cfg(target_os = "linux")]
 
 mod hvx_pairs;
+mod hvx_predicates;
 mod hvx_temporaries;
 mod oracle_wire;
 

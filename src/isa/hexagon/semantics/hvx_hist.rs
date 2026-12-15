@@ -236,7 +236,6 @@ mod tests {
             vtmp[index] = Some([0; 32]);
         }
         let vnone = [None; 32];
-        let qnone = [None; 4];
         let mut ctx = SemCtx {
             isa: crate::config::HexagonIsa::V68,
             regs: &regs,
@@ -246,7 +245,6 @@ mod tests {
             usr_or: 0,
             vnew: &vnone,
             vtmp: &vtmp,
-            qnew: &qnone,
             v_writes: Vec::new(),
             q_writes: Vec::new(),
             invalid_hvx_access: std::cell::Cell::new(false),

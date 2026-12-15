@@ -85,8 +85,6 @@ pub struct SemCtx<'a> {
     /// Temporary register assignments and loads, visible to V inputs in
     /// every slot of this packet without an implicit architectural write.
     pub vtmp: &'a [Option<[u32; 32]>; 32],
-    /// In-flight HVX vector-predicate writes.
-    pub qnew: &'a [Option<[u32; 4]>; 4],
     /// HVX vector writes produced by this instruction (applied after dispatch).
     pub v_writes: Vec<(u8, [u32; 32])>,
     /// HVX vector-predicate writes produced by this instruction.
@@ -238,7 +236,9 @@ impl SemCtx<'_> {
         self.set_v(reg ^ 1, hi);
     }
 
-    /// Read a vector-predicate register Q0..Q3 (old), as 4 LE u32 (128 bits).
+    /// Read Q0..Q3 at packet entry as four little-endian u32 words.
+    /// Ordinary HVX predicate inputs never forward a pending Q write
+    /// (V68 §3.3.1, V69 HVX §2.2). Only the CPU owns the pending mask.
     #[inline]
     pub fn qread(&self, reg: u8) -> [u32; 4] {
         match self.regs.q.get(reg as usize) {
@@ -248,18 +248,6 @@ impl SemCtx<'_> {
                 [0u32; 4]
             }
         }
-    }
-
-    /// Read a vector-predicate's `.new` value (in-flight if produced earlier in
-    /// the packet, else the old architectural value).
-    #[inline]
-    pub fn qread_new(&self, reg: u8) -> [u32; 4] {
-        let i = reg as usize;
-        if i >= self.regs.q.len() {
-            self.mark_invalid_hvx_access();
-            return [0u32; 4];
-        }
-        self.qnew[i].unwrap_or(self.regs.q[i])
     }
 
     /// Write a vector-predicate register.
@@ -400,7 +388,6 @@ mod tests {
         let new_r = Box::leak(Box::new([None; 32]));
         let new_p = Box::leak(Box::new([None; 4]));
         let vnone = Box::leak(Box::new([None; 32]));
-        let qnone = Box::leak(Box::new([None; 4]));
         SemCtx {
             isa: crate::config::HexagonIsa::V68,
             regs,
@@ -410,7 +397,6 @@ mod tests {
             usr_or: 0,
             vnew: vnone,
             vtmp: vnone,
-            qnew: qnone,
             v_writes: Vec::new(),
             q_writes: Vec::new(),
             invalid_hvx_access: Cell::new(false),

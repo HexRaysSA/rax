@@ -13,11 +13,8 @@
 //! per-word compare therefore sets 4 contiguous bits per word lane, per-halfword
 //! 2 bits, per-byte 1 bit (`fSETQBITS(Q, W, mask, byte_index, ...)`).
 //!
-//! Not implemented here: the accumulating compare forms (`V6_veqb_and` etc.) and
-//! the `_acc` bridge forms (`vandqrt_acc`, `vandvrt_acc`, `vandnqrt_acc`), which
-//! read-modify their Q/V destination. Those require a Q/V value written by an
-//! earlier packet, which cannot be expressed in the single-packet differential
-//! harness, so they are left unverified rather than shipped wrong.
+//! Accumulating compares live in `hvx_cmpacc` and accumulating bridges
+//! in `hvx_misc`. Their read-modify-write operands also use packet-entry Q.
 
 use super::super::opcode::{DecodedOp, Opcode};
 use super::{SemCtx, fld};
@@ -142,8 +139,8 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         | Opcode::V6_pred_and_n
         | Opcode::V6_pred_or_n
         | Opcode::V6_pred_not => {
-            let qs = ctx.qread_new(fld(d, b's'));
-            let qt = ctx.qread_new(fld(d, b't'));
+            let qs = ctx.qread(fld(d, b's'));
+            let qt = ctx.qread(fld(d, b't'));
             let mut out = [0u32; 4];
             for k in 0..4 {
                 out[k] = match op {
@@ -162,7 +159,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
 
         // ---- vmux: Vd.b[i] = Qt.bit[i] ? Vu.b[i] : Vv.b[i] ----
         Opcode::V6_vmux => {
-            let qt = ctx.qread_new(fld(d, b't'));
+            let qt = ctx.qread(fld(d, b't'));
             let vu = to_bytes(&ctx.vread(fld(d, b'u')));
             let vv = to_bytes(&ctx.vread(fld(d, b'v')));
             let mut o = [0u8; 128];
@@ -175,7 +172,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
 
         // ---- vandvqv: Vd.b[i] = Qv.bit[i] ? Vu.b[i] : 0  (vandvnqv negates) ----
         Opcode::V6_vandvqv | Opcode::V6_vandvnqv => {
-            let qv = ctx.qread_new(fld(d, b'v'));
+            let qv = ctx.qread(fld(d, b'v'));
             let vu = to_bytes(&ctx.vread(fld(d, b'u')));
             let neg = matches!(op, Opcode::V6_vandvnqv);
             let mut o = [0u8; 128];
@@ -188,7 +185,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
 
         // ---- vandqrt: Vd.ub[i] = Qu.bit[i] ? Rt.byte[i%4] : 0  (n-form negates) ----
         Opcode::V6_vandqrt | Opcode::V6_vandnqrt => {
-            let qu = ctx.qread_new(fld(d, b'u'));
+            let qu = ctx.qread(fld(d, b'u'));
             let rt = ctx.r(fld(d, b't')).to_le_bytes();
             let neg = matches!(op, Opcode::V6_vandnqrt);
             let mut o = [0u8; 128];

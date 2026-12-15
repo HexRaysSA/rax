@@ -660,8 +660,7 @@ impl OpcodeEmitter<'_> {
 
             // --- HVX vmux: per-byte select by a Q vector-predicate ---
             // `Vd.b[i] = Qt.bit[i] ? Vu.b[i] : Vv.b[i]`. The Q is read from
-            // field `t` (sem uses qread_new(self.field(d, b't'))), true src = Vu,
-            // false src = Vv.
+            // field `t` at packet entry, before publishing any Q writes.
             Opcode::V6_vmux => self.emit(OpKind::VBlend {
                 dst: self.lifter.hex_v(self.field(b'd')),
                 mask_q: self.lifter.hex_q(self.field(b't')),
@@ -671,8 +670,7 @@ impl OpcodeEmitter<'_> {
 
             // --- HVX Q-predicate logic: Qd = OP(Qs, Qt) per-bit ---
             // Modeled as a VLane bitwise op over the 128-bit Q regs (two I64
-            // lanes). Field letters src1=s, src2=t, dst=d (sem/hvx_cmp.rs reads
-            // qread_new(self.field(d,b's'))/(b't')).
+            // lanes). Field letters src1=s, src2=t, dst=d.
             Opcode::V6_pred_and
             | Opcode::V6_pred_or
             | Opcode::V6_pred_xor
