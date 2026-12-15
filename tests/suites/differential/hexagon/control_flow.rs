@@ -1396,3 +1396,32 @@ fn diff_dual_jump_priority_and_compound_predicates() {
         .collect();
     run_family("dual_jumps", &pairs, 48, 0xb12a, true, AF_NONE);
 }
+
+#[test]
+fn cf_duplex_loop_ends_and_pipeline_replacement() {
+    run_family(
+        "loop_duplex",
+        &[
+            (
+                "inner",
+                "{ loop0(.Li,#3) }\n.Li:\n{ r1=add(r1,#1); r2=add(r2,#1) }:endloop0\n",
+            ),
+            (
+                "outer",
+                "{ loop1(.Lo,#4) }\n.Lo:\n{ r1=add(r1,#1); r2=add(r2,#1) }:endloop1\n",
+            ),
+            (
+                "both",
+                "{ loop1(.Lo,#2) }\n.Lo:\n{ loop0(.Li,#3) }\n.Li:\n{ r1=add(r1,#1); r2=add(r2,#1) }:endloop01\n",
+            ),
+            (
+                "replace",
+                "{ p3=sp3loop0(.Li,#6) }\n{ loop0(.Li,#2) }\n.Li:\n{ r1=add(r1,#1); r2=add(r2,#1) }:endloop0\n",
+            ),
+        ],
+        16,
+        0x100d,
+        true,
+        AF_SA,
+    );
+}

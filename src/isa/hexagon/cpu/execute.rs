@@ -689,9 +689,11 @@ impl HexagonVcpu {
                     self.regs.c[2] = sa;
                     self.regs.c[3] = count;
                 }
-                if let Some(n) = lpcfg {
-                    self.set_lpcfg(n as u32);
-                    new_p[3] = Some(0);
+                if loop_id == 0 {
+                    self.set_lpcfg(u32::from(lpcfg.unwrap_or(0)));
+                    if lpcfg.is_some() {
+                        new_p[3] = Some(0);
+                    }
                 }
             }
             DecodedInsn::LoopStartImm {
@@ -708,9 +710,11 @@ impl HexagonVcpu {
                     self.regs.c[2] = sa;
                     self.regs.c[3] = count;
                 }
-                if let Some(n) = lpcfg {
-                    self.set_lpcfg(n as u32);
-                    new_p[3] = Some(0);
+                if loop_id == 0 {
+                    self.set_lpcfg(u32::from(lpcfg.unwrap_or(0)));
+                    if lpcfg.is_some() {
+                        new_p[3] = Some(0);
+                    }
                 }
             }
             DecodedInsn::Trap0 => {

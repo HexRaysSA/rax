@@ -158,50 +158,6 @@ impl HexagonLifter {
         out
     }
 
-    /// Emit the `spNloop0` loop-config side effects (after SA0/LC0 are written):
-    ///   P3 = 0                              (`new_p[3] = Some(0)` in cpu.rs)
-    ///   USR = (USR & ~(0x3<<8)) | ((n&0x3)<<8)   (`set_lpcfg(n)`: bits 9:8)
-    /// `n` is the loop-config count (1/2/3). The `_cf` harness does not compare
-    /// USR, so the LPCFG write is architecturally-faithful but invisible there;
-    /// P3 IS compared (and must be 0).
-    pub(crate) fn emit_sploop_lpcfg(
-        &self,
-        ops: &mut Vec<SmirOp>,
-        op_id: &mut u16,
-        addr: GuestAddr,
-        ctx: &mut LiftContext,
-        n: u8,
-    ) {
-        let usr = VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr));
-        let cleared = ctx.alloc_vreg();
-        let mut push = |kind: OpKind| {
-            ops.push(SmirOp::new(OpId(*op_id), addr, kind));
-            *op_id += 1;
-        };
-        // P3 = 0 (full predicate byte clear).
-        push(OpKind::Mov {
-            dst: self.hex_pred(3),
-            src: SrcOperand::Imm(0),
-            width: OpWidth::W32,
-        });
-        // USR &= ~(0x3 << 8)
-        push(OpKind::And {
-            dst: cleared,
-            src1: usr,
-            src2: SrcOperand::Imm(!(0x3i64 << 8)),
-            width: OpWidth::W32,
-            flags: FlagUpdate::None,
-        });
-        // USR = cleared | ((n & 0x3) << 8)
-        push(OpKind::Or {
-            dst: usr,
-            src1: cleared,
-            src2: SrcOperand::Imm((((n & 0x3) as i64) << 8)),
-            width: OpWidth::W32,
-            flags: FlagUpdate::None,
-        });
-    }
-
     /// Emit the circular-buffer post-increment `base = fcirc_add(base, incr, M,
     /// CS)`, writing the result back into the GPR `base` (a `HexagonReg::R`
     /// VReg). `incr` is a VReg holding the (already byte-scaled) signed

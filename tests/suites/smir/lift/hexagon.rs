@@ -488,16 +488,14 @@ fn cf_sploop_setup() {
 // timing-only, not architectural state). The plain `lift_family` path runs both
 // sides from a fully-seeded register state and compares ALL of R/P/V/Q/USR-OVF —
 // so a faithful no-op must leave the entire seeded state untouched on both sides.
-//
-// NOTE: `{ nop }` (A2_nop, which lifts to `OpKind::Nop` via the pre-existing
-// `lift_unknown_op` path) is intentionally NOT exercised here: running a block
-// whose sole op is `OpKind::Nop` through `lift_and_run` blows the 2 MB default
-// test-thread stack (a pre-existing codegen/harness frame-size quirk in the
-// giant `execute_op` match, unrelated to this lift — `pause`'s empty-ops block
-// runs fine). A2_nop's lift is already covered by the audit.
 #[test]
 fn lift_pause() {
-    lift_family("pause", &[("pause", "{ pause(#3) }")], 40, 0xCF06);
+    lift_family(
+        "pause",
+        &[("pause", "{ pause(#3) }"), ("nop", "{ nop }")],
+        40,
+        0xCF06,
+    );
 }
 
 // ---- J4 compound compare-and-jump ----

@@ -33,7 +33,12 @@ fn entry(p0: u8, p1: u8) -> HexagonRegisters {
     before
 }
 
-fn verify(words: &[u32], before: &HexagonRegisters, expected: &HexagonRegisters, pc: u64) {
+pub(super) fn verify(
+    words: &[u32],
+    before: &HexagonRegisters,
+    expected: &HexagonRegisters,
+    pc: u64,
+) {
     let (mut cpu, mem, _) = machine(words[0], 0, 0x1000, Endianness::Little);
     for (i, w) in words.iter().enumerate() {
         mem.write_slice(&w.to_le_bytes(), GuestAddress(0x1000 + (4 * i) as u64))
@@ -46,6 +51,9 @@ fn verify(words: &[u32], before: &HexagonRegisters, expected: &HexagonRegisters,
     let out = regs(&cpu);
     assert_eq!(out.r, expected.r, "direct {words:08x?}");
     assert_eq!(out.p, expected.p, "direct {words:08x?}");
+    for i in [0, 1, 2, 3, 8] {
+        assert_eq!(out.c[i], expected.c[i], "direct C{i}, {words:08x?}");
+    }
     lifter_stack::run_on_large_lifter_stack("Hexagon control-flow contract", || {
         let mut ctx = LiftContext::new(SourceArch::Hexagon);
         // Without a module address map, the interpreter resolves external
@@ -71,6 +79,19 @@ fn verify(words: &[u32], before: &HexagonRegisters, expected: &HexagonRegisters,
                 "{words:08x?} {level:?} wanted {pc:x}, got {result:?}"
             );
             assert_eq!(state.insn_count, 1);
+            for (reg, index) in [
+                (HexagonReg::Sa0, 0),
+                (HexagonReg::Lc0, 1),
+                (HexagonReg::Sa1, 2),
+                (HexagonReg::Lc1, 3),
+                (HexagonReg::Usr, 8),
+            ] {
+                assert_eq!(
+                    state.read_arch_reg(ArchReg::Hexagon(reg)),
+                    u64::from(expected.c[index]),
+                    "{words:08x?} {level:?} C{index}"
+                );
+            }
             for (i, value) in expected.r.iter().enumerate() {
                 assert_eq!(
                     state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(i as u8))),

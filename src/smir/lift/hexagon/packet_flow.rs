@@ -2,12 +2,14 @@
 //! targets while old operands are in scope, then choose a destination and LR
 //! once the packet end address is known. See V68 §§8.3 and 8.7.
 
+mod loops;
+
 use super::*;
-use crate::isa::hexagon::decode::PacketTransfers;
+use crate::isa::hexagon::decode::PacketRules;
 
 #[derive(Default)]
 pub(super) struct PacketFlow {
-    pub(super) rules: PacketTransfers,
+    pub(super) rules: PacketRules,
     transfers: Vec<Transfer>,
     // Calls and predicated indirect jumps have no conditional variant in
     // ControlFlow. Their guard is a computed scalar, never an ambient flag.
@@ -151,7 +153,7 @@ impl PacketFlow {
                 guard: self.guard.take(),
             });
         }
-        if !final_word || self.transfers.is_empty() {
+        if !final_word {
             return Ok((ControlFlow::Fallthrough, Vec::new()));
         }
         let end = u64::from((addr as u32).wrapping_add(4));
@@ -160,6 +162,16 @@ impl PacketFlow {
             addr,
             mnemonic: "multiple Hexagon packet control-flow instructions".into(),
         };
+        let (inner, outer) = self.rules.loop_ends();
+        if inner || outer {
+            if !self.transfers.is_empty() {
+                return Err(invalid());
+            }
+            return Ok((emit.end_loops(inner, outer, end), vec![end]));
+        }
+        if self.transfers.is_empty() {
+            return Ok((ControlFlow::Fallthrough, Vec::new()));
+        }
         let last = self.transfers.pop().ok_or_else(invalid)?;
         let first = match self.transfers.pop() {
             None => None,

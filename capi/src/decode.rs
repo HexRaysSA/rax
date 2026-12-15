@@ -226,6 +226,11 @@ pub(crate) fn fill_from_json(value: &Value, out: &mut RaxDecoded) {
         "indirect_branch" | "indirect_branch_mem" | "cond_indirect_branch" => {
             out.flow = RAX_FLOW_INDIRECT_JUMP;
             out.is_indirect = 1;
+            if kind == "cond_indirect_branch"
+                && let Some(fallthrough) = hex_field(cf, "fallthrough")
+            {
+                out.fallthrough = fallthrough;
+            }
         }
         "call" | "cond_call" => {
             if let Some(t) = call_direct_target(cf) {

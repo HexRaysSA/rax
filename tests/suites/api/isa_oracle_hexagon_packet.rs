@@ -134,10 +134,21 @@ fn incomplete_packet_has_no_partial_ir() {
 }
 
 #[test]
-fn loop_end_packet_keeps_decoded_metadata_and_rejects_unmodeled_execution_ir() {
+fn loop_end_packet_reports_an_indirect_backedge_and_known_fallthrough() {
     let value = packet(&[0x7f008000, 0x7f00c000]);
     assert_eq!(value["packet_flags"]["loop0_end"], true);
-    assert_rejected(&value, "hardware-loop");
+    assert_eq!(value["smir"]["bytes_consumed"], 8);
+    assert_eq!(value["smir"]["branch_targets"][0], "0x1008");
+    let duplex = packet(&[0x7f008000, 0x31113122]);
+    assert_eq!(duplex["control_flow"]["kind"], "cond_indirect_branch");
+    assert_eq!(duplex["control_flow"]["loop_ends"][0]["target"], "sa0");
+    assert_eq!(duplex["control_flow"]["fallthrough"], "0x1008");
+    let both = packet(&[0x7f008000, 0x7f008000, 0x31113122]);
+    assert_eq!(both["control_flow"]["loop_ends"][1]["count"], "lc1");
+    assert_eq!(both["control_flow"]["fallthrough"], "0x100c");
+    assert_eq!(duplex["packet_flags"]["loop0_end"], true);
+    assert_eq!(duplex["smir"]["bytes_consumed"], 8);
+    assert_eq!(duplex["smir"]["branch_targets"][0], "0x1008");
 }
 
 #[test]

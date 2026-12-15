@@ -808,14 +808,7 @@ impl HexagonVcpu {
         self.commit_packet(&new_r, &new_p);
         let packet_end = pc;
 
-        let (loop0_end, loop1_end) = match (first_parse, second_parse) {
-            (Some(first), Some(second)) => {
-                let loop0 = first == 0b10 && second != 0;
-                let loop1 = second == 0b10 && first != 0;
-                (loop0, loop1)
-            }
-            _ => (false, false),
-        };
+        let (loop0_end, loop1_end) = super::decode::loop_ends(first_parse, second_parse);
 
         // Software-pipelined loop predicate (P3) maintenance: at every `endloop0`
         // (and the loop0 half of `endloop01`), if USR.LPCFG is non-zero then
@@ -899,7 +892,7 @@ impl HexagonVcpu {
             // BEFORE the producing `.tmp` load). Read-only here: the producing
             // load still runs normally in the main loop (post-increment, etc.).
             let mut scan_pc = state.pc;
-            let mut transfers = super::decode::PacketTransfers::default();
+            let mut rules = super::decode::PacketRules::default();
             let mut extension = None;
             for _ in 0..4 {
                 let w = match self.fetch_word(scan_pc) {
@@ -909,10 +902,13 @@ impl HexagonVcpu {
                 let pb = (w >> 14) & 0x3;
                 let illegal = || {
                     Error::Emulator(format!(
-                        "invalid Hexagon jump combination at {:#010x}",
+                        "invalid Hexagon packet at {:#010x}",
                         state.packet_pc
                     ))
                 };
+                if !rules.word(pb) {
+                    return Err(illegal());
+                }
                 if pb == 0 {
                     let (high, low) = super::decode::decode_duplex_extended(
                         w, self._isa, extension,
@@ -920,13 +916,13 @@ impl HexagonVcpu {
                     .ok_or_else(|| {
                         Error::Emulator(format!("invalid Hexagon duplex at {scan_pc:#010x}"))
                     })?;
-                    if !transfers.accept(&high.insn) || !transfers.accept(&low.insn) {
+                    if !rules.accept(&high.insn) || !rules.accept(&low.insn) {
                         return Err(illegal());
                     }
                     break;
                 }
                 let insn = decode(w, extension.take(), self._isa).insn;
-                if !transfers.accept(&insn) {
+                if !rules.accept(&insn) {
                     return Err(illegal());
                 }
                 match insn {

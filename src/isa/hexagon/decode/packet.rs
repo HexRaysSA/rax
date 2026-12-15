@@ -67,6 +67,101 @@ pub(crate) fn scalar_new_field(insn: &DecodedInsn) -> Option<u8> {
     }
 }
 
+/// Transfer positions in the encoded packet, independent of predicate values.
+/// Only a conditional direct jump or predicate-producing compare-jump may
+/// precede another jump. An ordinary direct jump or direct call may follow it.
+/// V68 Programmer's Reference Manual §8.7, Table 8-12.
+#[derive(Default)]
+pub(crate) struct PacketRules {
+    words: u8,
+    slots: u8,
+    end_loops: u8,
+    modified_loops: u8,
+    setup: bool,
+    illegal_with_setup: bool,
+    seen: bool,
+    permits_second: bool,
+}
+
+impl PacketRules {
+    /// Parse 10 is a loop marker in word zero or one, never an end-of-packet.
+    /// A final duplex is a word, including when it immediately follows 10.
+    pub(crate) fn word(&mut self, parse: u32) -> bool {
+        if self.words >= 4 || (parse == 2 && self.words >= 2) {
+            return false;
+        }
+        if parse == 2 {
+            self.end_loops |= 1 << self.words;
+        }
+        self.words += 1;
+        self.end_loops == 0
+            || (!self.seen && !self.setup && self.end_loops & self.modified_loops == 0)
+    }
+
+    pub(crate) fn loop_ends(&self) -> (bool, bool) {
+        (self.end_loops & 1 != 0, self.end_loops & 2 != 0)
+    }
+
+    pub(crate) fn accept(&mut self, insn: &DecodedInsn) -> bool {
+        if matches!(insn, DecodedInsn::ImmExt { .. }) {
+            return true;
+        }
+        if self.slots >= 4 {
+            return false;
+        }
+        self.slots += 1;
+        // The loop-specific destination check works in either encounter
+        // order, including a write preceding the word-1 endloop1 marker.
+        match insn {
+            DecodedInsn::LoopStartImm { .. } | DecodedInsn::LoopStartReg { .. } => {
+                self.setup = true
+            }
+            DecodedInsn::TfrRrCr { dst, .. } | DecodedInsn::TfrRrCrPair { dst, .. } if *dst < 4 => {
+                self.modified_loops |= 1 << (*dst / 2)
+            }
+            DecodedInsn::JumpRegCond { pred_new: true, .. }
+            | DecodedInsn::CompoundCmpJump {
+                new_value: true, ..
+            }
+            | DecodedInsn::DeallocReturn { .. } => self.illegal_with_setup = true,
+            _ => {}
+        }
+        if (self.setup && (self.illegal_with_setup || self.end_loops != 0))
+            || self.end_loops & self.modified_loops != 0
+        {
+            return false;
+        }
+        let (first, second) = match insn {
+            DecodedInsn::JumpCond { .. }
+            | DecodedInsn::CompoundCmpJump {
+                new_value: false,
+                write_pred: Some(_),
+                ..
+            } => (true, true),
+            DecodedInsn::Jump { .. } | DecodedInsn::Call { .. } => (false, true),
+            DecodedInsn::JumpReg { .. }
+            | DecodedInsn::JumpRegCond { .. }
+            | DecodedInsn::CallReg { .. }
+            | DecodedInsn::DeallocReturn { .. }
+            | DecodedInsn::CompoundCmpJump { .. }
+            | DecodedInsn::JumpSet { .. }
+            | DecodedInsn::JumpRegZero { .. }
+            | DecodedInsn::Trap0 => (false, false),
+            _ => return true,
+        };
+        let valid = self.end_loops == 0 && (!self.seen || self.permits_second && second);
+        self.permits_second = !self.seen && first;
+        self.seen = true;
+        valid
+    }
+}
+
+/// The suspended direct packet already stores the first two Parse fields.
+/// Its final word can be either an ordinary word (11) or a duplex (00).
+pub(crate) fn loop_ends(first: Option<u32>, second: Option<u32>) -> (bool, bool) {
+    (first == Some(2) && second.is_some(), second == Some(2))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,42 +197,5 @@ mod tests {
                 "{word:08x}"
             );
         }
-    }
-}
-
-/// Transfer positions in the encoded packet, independent of predicate values.
-/// Only a conditional direct jump or predicate-producing compare-jump may
-/// precede another jump. An ordinary direct jump or direct call may follow it.
-/// V68 Programmer's Reference Manual §8.7, Table 8-12.
-#[derive(Default)]
-pub(crate) struct PacketTransfers {
-    seen: bool,
-    permits_second: bool,
-}
-
-impl PacketTransfers {
-    pub(crate) fn accept(&mut self, insn: &DecodedInsn) -> bool {
-        let (first, second) = match insn {
-            DecodedInsn::JumpCond { .. }
-            | DecodedInsn::CompoundCmpJump {
-                new_value: false,
-                write_pred: Some(_),
-                ..
-            } => (true, true),
-            DecodedInsn::Jump { .. } | DecodedInsn::Call { .. } => (false, true),
-            DecodedInsn::JumpReg { .. }
-            | DecodedInsn::JumpRegCond { .. }
-            | DecodedInsn::CallReg { .. }
-            | DecodedInsn::DeallocReturn { .. }
-            | DecodedInsn::CompoundCmpJump { .. }
-            | DecodedInsn::JumpSet { .. }
-            | DecodedInsn::JumpRegZero { .. }
-            | DecodedInsn::Trap0 => (false, false),
-            _ => return true,
-        };
-        let valid = !self.seen || self.permits_second && second;
-        self.permits_second = !self.seen && first;
-        self.seen = true;
-        valid
     }
 }

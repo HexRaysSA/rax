@@ -1659,144 +1659,8 @@ impl HexagonLifter {
             // ================================================================
             // Loop Setup
             // ================================================================
-            // Software-pipelined loop setup (`spNloop0`, N = 1/2/3): like `loop0`
-            // (set SA0 = packet-relative start, LC0 = count) but ALSO sets the
-            // loop-config field USR.LPCFG (bits 9:8) = N and presets P3 = 0. The
-            // interpreter (cpu.rs) does exactly: SA0/LC0 write, `set_lpcfg(N)`,
-            // `new_p[3] = Some(0)`. The `sp*loop0` family is ALWAYS loop0, so
-            // `loop_id` is 0 here (SA0/LC0); `lpcfg` carries N. The `_cf` harness
-            // does NOT compare USR, so the LPCFG write is invisible there, but we
-            // model it anyway (read-modify-write USR bits 9:8) for correctness; P3
-            // (compared) and SA0/LC0 (compared) are observable. The `Reg` form
-            // sources the count from a GPR, the `Imm` form from a `#u10`.
-            DecodedInsn::LoopStartReg {
-                loop_id,
-                start_offset,
-                count_reg,
-                lpcfg: Some(n),
-            } => {
-                let target = self.pcrel_target(ctx, addr, *start_offset);
-                let sa = if *loop_id == 0 {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Sa0))
-                } else {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Sa1))
-                };
-                push_op!(OpKind::Mov {
-                    dst: sa,
-                    src: SrcOperand::Imm(target as i64),
-                    width: OpWidth::W32,
-                });
-                let lc = if *loop_id == 0 {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Lc0))
-                } else {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Lc1))
-                };
-                push_op!(OpKind::Mov {
-                    dst: lc,
-                    src: SrcOperand::Reg(self.hex_reg(*count_reg)),
-                    width: OpWidth::W32,
-                });
-                self.emit_sploop_lpcfg(&mut ops, &mut op_id, addr, ctx, *n);
-                ControlFlow::Fallthrough
-            }
-
-            DecodedInsn::LoopStartImm {
-                loop_id,
-                start_offset,
-                count,
-                lpcfg: Some(n),
-            } => {
-                let target = self.pcrel_target(ctx, addr, *start_offset);
-                let sa = if *loop_id == 0 {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Sa0))
-                } else {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Sa1))
-                };
-                push_op!(OpKind::Mov {
-                    dst: sa,
-                    src: SrcOperand::Imm(target as i64),
-                    width: OpWidth::W32,
-                });
-                let lc = if *loop_id == 0 {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Lc0))
-                } else {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Lc1))
-                };
-                push_op!(OpKind::Mov {
-                    dst: lc,
-                    src: SrcOperand::Imm(*count as i64),
-                    width: OpWidth::W32,
-                });
-                self.emit_sploop_lpcfg(&mut ops, &mut op_id, addr, ctx, *n);
-                ControlFlow::Fallthrough
-            }
-
-            DecodedInsn::LoopStartReg {
-                loop_id,
-                start_offset,
-                count_reg,
-                lpcfg: None,
-            } => {
-                let target = self.pcrel_target(ctx, addr, *start_offset);
-
-                // Set SA (loop start address)
-                let sa = if *loop_id == 0 {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Sa0))
-                } else {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Sa1))
-                };
-                push_op!(OpKind::Mov {
-                    dst: sa,
-                    src: SrcOperand::Imm(target as i64),
-                    width: OpWidth::W32,
-                });
-
-                // Set LC (loop count)
-                let lc = if *loop_id == 0 {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Lc0))
-                } else {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Lc1))
-                };
-                push_op!(OpKind::Mov {
-                    dst: lc,
-                    src: SrcOperand::Reg(self.hex_reg(*count_reg)),
-                    width: OpWidth::W32,
-                });
-
-                ControlFlow::Fallthrough
-            }
-
-            DecodedInsn::LoopStartImm {
-                loop_id,
-                start_offset,
-                count,
-                lpcfg: None,
-            } => {
-                let target = self.pcrel_target(ctx, addr, *start_offset);
-
-                let sa = if *loop_id == 0 {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Sa0))
-                } else {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Sa1))
-                };
-                push_op!(OpKind::Mov {
-                    dst: sa,
-                    src: SrcOperand::Imm(target as i64),
-                    width: OpWidth::W32,
-                });
-
-                let lc = if *loop_id == 0 {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Lc0))
-                } else {
-                    VReg::Arch(ArchReg::Hexagon(HexagonReg::Lc1))
-                };
-                push_op!(OpKind::Mov {
-                    dst: lc,
-                    src: SrcOperand::Imm(*count as i64),
-                    width: OpWidth::W32,
-                });
-
-                ControlFlow::Fallthrough
+            DecodedInsn::LoopStartReg { .. } | DecodedInsn::LoopStartImm { .. } => {
+                return self.lift_loop_setup(insn, addr, ctx);
             }
 
             DecodedInsn::ClearCond { dst, pred } => {
@@ -4532,7 +4396,7 @@ impl HexagonLifter {
             }
 
             // ============================================================
-            // A2 immediate logical / sub-reverse / halfword shifts / nop
+            // A2 immediate logical / sub-reverse / halfword shifts
             // ============================================================
             Opcode::A2_orir => {
                 let imm = fimm_s(b'i');
@@ -4583,10 +4447,6 @@ impl HexagonLifter {
                     flags: FlagUpdate::None,
                 });
             }
-            Opcode::A2_nop => {
-                push_op!(OpKind::Nop);
-            }
-
             // ============================================================
             // A2 combine (pair + halfword) and A4 combine reg/imm
             // ============================================================

@@ -339,3 +339,16 @@ fn truncated_arm64_is_ok_but_invalid() {
     assert_eq!(d.valid, 0);
     assert_eq!(d.size, 0);
 }
+
+#[test]
+fn hexagon_loop_backedges_are_conditional_indirect_transfers() {
+    for (pc, fallthrough) in [(0x1000, 0x1008), (0xffff_fff8, 0)] {
+        let code = [0x7f00_8000u32, 0x3111_3122].map(u32::to_le_bytes).concat();
+        let d = decode(RaxArch::Hexagon as i32, 0, pc, &code);
+        assert_eq!((d.valid, d.size, d.flow), (1, 8, RAX_FLOW_INDIRECT_JUMP));
+        assert_eq!(
+            (d.is_indirect, d.has_target, d.fallthrough),
+            (1, 0, fallthrough)
+        );
+    }
+}

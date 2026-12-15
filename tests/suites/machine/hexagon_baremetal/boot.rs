@@ -1,3 +1,6 @@
+#[path = "packet_loops.rs"]
+mod packet_loops;
+
 #[path = "packet_jumps.rs"]
 mod packet_jumps;
 

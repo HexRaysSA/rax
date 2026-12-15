@@ -117,13 +117,6 @@ impl SmirLifter for HexagonLifter {
         }
 
         let word = u32::from_le_bytes(bytes[..4].try_into().unwrap());
-        if (word >> 14) & 3 == 2 {
-            return Err(LiftError::Unsupported {
-                addr,
-                mnemonic: "Hexagon hardware-loop packet".into(),
-            });
-        }
-
         // PACKET-PRODUCER TRACKING (for new-value `.new` resolution): the GPR
         // producers list is per-packet. If the previous word ended its packet,
         // start a fresh producers list before lifting this (first-of-packet)
@@ -137,6 +130,12 @@ impl SmirLifter for HexagonLifter {
             self.packet_flow = Default::default();
         }
         let parse = (word >> 14) & 0x3;
+        if !self.packet_flow.rules.word(parse) {
+            return Err(LiftError::Unsupported {
+                addr,
+                mnemonic: "invalid Hexagon packet parse or hardware-loop combination".into(),
+            });
+        }
         // `0b00` is the duplex (two 16-bit sub-insns) end-of-packet marker;
         // `0b11` is a single-word end-of-packet (or a lone instruction).
         self.prev_word_ended_packet = parse == 0b11 || parse == 0b00;

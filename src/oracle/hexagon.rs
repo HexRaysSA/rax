@@ -20,7 +20,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         })
         .map_or(bytes.len(), |index| 4 * (index + 1));
     let end_pc = u64::from((opts.pc as u32).wrapping_add(extent as u32));
-    let mut transfers = hex_decode::PacketTransfers::default();
+    let mut transfers = hex_decode::PacketRules::default();
     let mut valid_order = true;
     let mut decoded_ops = Vec::new();
     let mut control_effects = Vec::new();
@@ -37,6 +37,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
     for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
         let word = word_from_bytes(chunk, opts.hexagon_endian);
         let parse = (word >> 14) & 0x3;
+        valid_order &= transfers.word(parse);
         parse_bits.push(parse);
         if idx == 0 {
             first_parse = Some(parse);
@@ -134,8 +135,20 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
     if !valid_order {
         warnings.push("illegal_packet_control_flow");
     }
-    let loop0_end = matches!((first_parse, second_parse), (Some(first), Some(second)) if first == 0b10 && second != 0);
-    let loop1_end = matches!((first_parse, second_parse), (Some(first), Some(second)) if second == 0b10 && first != 0);
+    let (loop0_end, loop1_end) = hex_decode::loop_ends(first_parse, second_parse);
+    if end_seen && valid_order && (loop0_end || loop1_end) {
+        let mut loops = Vec::new();
+        for (index, enabled) in [(0, loop0_end), (1, loop1_end)] {
+            if enabled {
+                loops.push(json!({"count":format!("lc{index}"),"target":format!("sa{index}")}));
+            }
+        }
+        control_effects.push(json!({
+            "kind":"cond_indirect_branch",
+            "loop_ends":loops,
+            "fallthrough":hex_u64(end_pc),
+        }));
+    }
     let smir = if opts.include_smir {
         lift_smir(SourceArch::Hexagon, &bytes[..consumed_words * 4], opts)
     } else {
@@ -195,15 +208,6 @@ pub(super) fn lift_packet(
         }
         let word = word_from_bytes(chunk, options.hexagon_endian);
         let parse = (word >> 14) & 3;
-        // A loop-end marker changes control flow after packet commit; the word
-        // lifter does not expose that effect. Retain decoded loop metadata but
-        // reject execution IR until the packet loop effect is represented.
-        if parse == 2 {
-            return Err(LiftError::Unsupported {
-                addr: pc,
-                mnemonic: "Hexagon hardware-loop packet".into(),
-            });
-        }
         let lifted = lifter.lift_insn(pc, &word.to_le_bytes(), context)?;
         if lifted.control_flow.ends_block() {
             packet.branch_targets = lifted.branch_targets;

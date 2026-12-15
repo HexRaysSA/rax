@@ -7,7 +7,7 @@ pub use duplex::decode_duplex;
 pub(crate) use duplex::decode_duplex_extended;
 use memory::*;
 pub use packet::decode;
-pub(crate) use packet::{PacketTransfers, packet_word, scalar_new_field, scalar_new_source};
+pub(crate) use packet::{PacketRules, loop_ends, packet_word, scalar_new_field, scalar_new_source};
 
 use super::opcode::{self, DecodedOp, FieldVal, Opcode};
 
@@ -1580,9 +1580,9 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
                 used,
             )
         }
-        Opcode::J2_pause => {
+        Opcode::A2_nop | Opcode::J2_pause => {
             // Architecturally a NOP for our purposes (no observable state change
-            // beyond advancing PC). The `#u8` operand is the pause cycle count.
+            // beyond advancing PC). Only pause carries a cycle count.
             (DecodedInsn::Nop, false)
         }
         Opcode::J2_jumpt

@@ -299,17 +299,36 @@ fn debugger_single_step_stops_after_one_complete_packet() {
 mod lifter_stack;
 
 #[test]
-fn hardware_loop_packets_reject_until_their_commit_control_flow_is_represented() {
-    use rax::smir::{HexagonLifter, LiftContext, SmirLifter};
+fn hardware_loop_transfers_only_after_the_packet_body() {
+    use rax::smir::{ControlFlow, HexagonLifter, LiftContext, SmirLifter};
     lifter_stack::run_on_large_lifter_stack("Hexagon loop packet admission", || {
         let mut lifter = HexagonLifter::default_isa();
         let mut lift = LiftContext::new(SourceArch::Hexagon);
-        let error = lifter
+        let head = lifter
             .lift_insn(0x1000, &0x7f008000_u32.to_le_bytes(), &mut lift)
-            .unwrap_err();
+            .unwrap();
+        assert!(!head.control_flow.ends_block());
+        assert!(
+            !head
+                .ops
+                .iter()
+                .any(|op| matches!(op.kind, OpKind::HexagonPacketCommit))
+        );
+        let tail = lifter
+            .lift_insn(0x1004, &0x7f00c000_u32.to_le_bytes(), &mut lift)
+            .unwrap();
         assert!(matches!(
-            error,
-            rax::smir::lift::LiftError::Unsupported { .. }
+            tail.control_flow,
+            ControlFlow::IndirectBranch { .. }
         ));
+        assert_eq!(tail.branch_targets, [0x1008]);
+        assert!(matches!(
+            tail.ops.last().unwrap().kind,
+            OpKind::HexagonPacketCommit
+        ));
+        let next = lifter
+            .lift_insn(0x1008, &0x7f00c000_u32.to_le_bytes(), &mut lift)
+            .unwrap();
+        assert!(!next.control_flow.ends_block());
     });
 }
