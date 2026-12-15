@@ -3,6 +3,7 @@
 use super::{Aarch32Vcpu, BridgeState};
 use crate::error::{Error, Result};
 use crate::isa::arm::aarch32::events::EventState;
+use crate::isa::arm::aarch32::jazelle::JazelleState;
 use crate::isa::arm::aarch32::tcm::TcmState;
 use crate::isa::arm::instructions::ExclusiveMonitor;
 use crate::isa::arm::{Armv7Cpu, ProcessorMode};
@@ -20,6 +21,13 @@ const TAG: &[u8; 8] = b"RAXA3202";
 const LEGACY_TAG: &[u8; 8] = b"RAXA3201";
 const MAX_PAYLOAD: usize = 64 * 1024;
 const MAX_PREV6_PAYLOAD: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PreV6ContextExt {
+    tcm: TcmState,
+    jazelle: JazelleState,
+    psr_j_bits: u8,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Context<C = Armv7Cpu> {
@@ -69,6 +77,9 @@ pub(crate) fn validate_cpu(cpu: &Armv7Cpu) -> Result<()> {
             return Err(invalid("status field exceeds its architectural width"));
         }
     }
+    if cpu.cpsr.j && cpu.cpsr.t {
+        return Err(invalid("reserved CPSR J=1, T=1 execution state"));
+    }
     if !matches!(cpu.instruction_size, 2 | 4) {
         return Err(invalid("invalid instruction width"));
     }
@@ -99,16 +110,18 @@ impl Context {
             return Err(invalid("context exceeds budget"));
         }
         let (mut context, hstr, physical) = if let Some(payload) = raw.strip_prefix(PREV6_TAG) {
-            let (mut context, hstr, physical, event, tcm): (
+            let (mut context, hstr, physical, event, ext): (
                 Self,
                 u32,
                 Option<Reservation>,
                 EventState,
-                TcmState,
+                PreV6ContextExt,
             ) = crate::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
                 .map_err(invalid)?;
             context.cpu.decode_event_state(event);
-            context.cpu.tcm = tcm;
+            context.cpu.tcm = ext.tcm;
+            context.cpu.jazelle = ext.jazelle;
+            context.cpu.restore_psr_j_bits(ext.psr_j_bits);
             (context, hstr, physical)
         } else if let Some(payload) = raw.strip_prefix(EVENT_TAG) {
             let (mut context, hstr, physical, event): (Self, u32, Option<Reservation>, EventState) =
@@ -252,14 +265,22 @@ impl Aarch32Vcpu {
         context.validate(self.id)?;
         let hstr = self.cpu.standalone_hstr.unwrap_or_default();
         let event = self.cpu.event_state();
+        let profile = self.cpu.core_profile();
+        let psr_j_bits = self.cpu.psr_j_bits();
+        let needs_prev6_ext = (profile.has_tcm() && !self.cpu.tcm.is_reset_default())
+            || (profile.has_jazelle_dbx() && !self.cpu.jazelle.is_reset_default())
+            || psr_j_bits != 0;
         // Keep the existing byte format when no live control needs a new field.
-        let (tag, payload) = if self.cpu.core_profile().has_tcm()
-            && !self.cpu.tcm.is_reset_default()
-        {
+        let (tag, payload) = if needs_prev6_ext {
+            let ext = PreV6ContextExt {
+                tcm: self.cpu.tcm.clone(),
+                jazelle: self.cpu.jazelle,
+                psr_j_bits,
+            };
             (
                 PREV6_TAG,
                 crate::codec::serialize_limited(
-                    &(&context, hstr, physical, event, &self.cpu.tcm),
+                    &(&context, hstr, physical, event, ext),
                     MAX_PREV6_PAYLOAD,
                 ),
             )

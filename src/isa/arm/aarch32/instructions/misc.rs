@@ -720,6 +720,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 self.cpu.cpsr.f = true;
             }
             self.cpu.cpsr.t = self.cpu.cp15.hsctlr.te();
+            self.cpu.cpsr.j = false;
             self.cpu.cpsr.e = self.cpu.cp15.hsctlr.ee();
             self.cpu.cpsr.il = false;
             self.cpu.cpsr.it_state = 0;
@@ -769,6 +770,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             self.cpu.cpsr.f = true; // Disable FIQ
         }
         self.cpu.cpsr.t = self.cpu.cp15.sctlr.te();
+        self.cpu.cpsr.j = false;
         self.cpu.cpsr.e = self.cpu.cp15.sctlr.ee();
         self.cpu.cpsr.il = false;
         self.cpu.cpsr.it_state = 0;
@@ -868,6 +870,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             saved.il = true;
             saved.ssbs = false;
         }
+        // Armv8-A AArch32 removed Jazelle execution state (SPSR.J is RES0).
+        saved.j = false;
         // Arm permits choosing zero for T and IT while IL is set.
         if saved.il {
             saved.t = false;
@@ -894,6 +898,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     pub(crate) fn exception_return_branch(&mut self, target: u32) -> ExecResult {
         if self.cpu.supports_event_register() {
             self.cpu.send_event(true);
+        }
+        if self.cpu.cpsr.j {
+            self.cpu.regs[14] = target;
+            return ExecResult::Branch(target);
         }
         ExecResult::Branch(target & if self.cpu.cpsr.t { !1 } else { !3 })
     }

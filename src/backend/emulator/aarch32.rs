@@ -388,6 +388,12 @@ impl ArmMemory for EmbedBridge {
         Ok(b[0])
     }
 
+    fn fetch_byte(&self, addr: u32) -> std::result::Result<u8, MemoryError> {
+        let mut b = [0u8; 1];
+        self.read(addr, &mut b, MemoryAccessKind::Fetch)?;
+        Ok(b[0])
+    }
+
     fn write_byte(&mut self, addr: u32, value: u8) -> std::result::Result<(), MemoryError> {
         self.write(addr, &[value])
     }
@@ -558,14 +564,54 @@ impl Aarch32Vcpu {
         }
         self.sync_mmu();
         let pc = self.cpu.regs[15];
+        let profile = self.cpu.core_profile();
+        let has_tcm = profile.has_tcm();
+
+        if self.cpu.cpsr.j {
+            if !profile.has_jazelle_dbx() || self.cpu.cpsr.t {
+                return Err(self.undefined(pc, 0));
+            }
+            if has_tcm {
+                std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
+            }
+            let vbar = self.cpu.cp15.sctlr.vector_base();
+            let outcome = {
+                let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
+                exec.exclusive_monitor = self.excl.clone();
+                let res = exec.step_jazelle();
+                self.excl = exec.exclusive_monitor.clone();
+                res
+            };
+            if has_tcm {
+                std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
+            }
+            use crate::isa::arm::aarch32::jazelle::JazelleStepResult;
+            return match outcome {
+                JazelleStepResult::Continue(next_pc) | JazelleStepResult::TrapToArm(next_pc) => {
+                    self.cpu.regs[15] = next_pc;
+                    self.insn_count = self.insn_count.wrapping_add(1);
+                    Ok(None)
+                }
+                JazelleStepResult::PrefetchFault { addr, .. } => {
+                    Err(self.take_fault(addr, MemoryAccessKind::Fetch))
+                }
+                JazelleStepResult::DataFault { addr, write, .. } => Err(self.take_fault(
+                    addr,
+                    if write {
+                        MemoryAccessKind::Write
+                    } else {
+                        MemoryAccessKind::Read
+                    },
+                )),
+            };
+        }
+
         let is_thumb = self.cpu.cpsr.t;
 
         // Decode bytes stay in memory order: a 32-bit Thumb instruction is
         // hw1 then hw2.
         let mut len = 4u32;
         let mut bytes = [0u8; 4];
-        let profile = self.cpu.core_profile();
-        let has_tcm = profile.has_tcm();
         if has_tcm {
             std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
         }

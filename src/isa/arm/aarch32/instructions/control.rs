@@ -66,17 +66,73 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     /// `BXJ Rm`: Branch and Exchange Jazelle (`ARMv5TEJ+`).
     ///
-    /// When Jazelle DBX is disabled (`JMCR.JE == 0`) or trivial (`ARMv7`/`ARMv8`),
-    /// `BXJ` behaves identically to `BX Rm`. CS4 extends this handler to enter
-    /// `CPSR.J = 1` hardware bytecode execution or `[R5 + 0xFF * 4]` handler trap
-    /// when `JMCR.JE == 1`.
+    /// - Without hardware Jazelle DBX (`ARMv7`/`ARMv8`) or when disabled
+    ///   (`JMCR.JE == 0 && JOSCR.OS == 0`), falls back to `BX Rm` (`CPSR.J = 0`).
+    /// - When `JOSCR.OS == 1` or `(JMCR.JE == 1 && JMCR.CV == 0)`, saves `R14 = Rm`,
+    ///   sets `CPSR.J = 0, CPSR.T = 0`, and branches to `Mem32[R5 - 4] & !3`
+    ///   (faulting cleanly with a precise Data Abort before mutating `R14`/`CPSR`
+    ///   if `[R5 - 4]` faults).
+    /// - When `JOSCR.OS == 0 && JMCR.JE == 1 && JMCR.CV == 1`, enters hardware
+    ///   Jazelle DBX state (`CPSR.J = 1, CPSR.T = 0, R14 = Rm, PC = Rm`).
     pub(crate) fn exec_bxj(&mut self, insn: &DecodedInsn) -> ExecResult {
-        if let Some(m) = self.decode_reg_operand(insn, 0) {
-            let target = self.reg(m);
-            self.bx_write_pc(target)
-        } else {
-            ExecResult::Undefined
+        let Some(m) = self.decode_reg_operand(insn, 0) else {
+            return ExecResult::Undefined;
+        };
+        if m == 15 {
+            return ExecResult::Undefined;
         }
+        let target = self.reg(m);
+        if !self.cpu.core_profile().has_jazelle_dbx() {
+            self.cpu.cpsr.j = false;
+            return self.bx_write_pc(target);
+        }
+
+        let je = self.cpu.jazelle.enabled();
+        let cv = self.cpu.jazelle.config_valid();
+        let os = self.cpu.jazelle.os_trap();
+
+        if !je && !os {
+            self.cpu.cpsr.j = false;
+            return self.bx_write_pc(target);
+        }
+
+        if os || (je && !cv) {
+            let vec_addr = self.cpu.regs[5].wrapping_sub(4);
+            return match crate::isa::arm::aarch32::jazelle::stack_cache::jazelle_read_word(
+                self.cpu, self.mem, vec_addr,
+            ) {
+                Ok(handler) => {
+                    self.cpu.regs[14] = target;
+                    self.cpu.cpsr.j = false;
+                    self.cpu.cpsr.t = false;
+                    ExecResult::Branch(handler & !3)
+                }
+                Err(crate::isa::arm::aarch32::jazelle::stack_cache::JazelleAccessError::Data {
+                    addr,
+                    err,
+                    ..
+                })
+                | Err(
+                    crate::isa::arm::aarch32::jazelle::stack_cache::JazelleAccessError::Prefetch {
+                        addr,
+                        err,
+                    },
+                ) => {
+                    if matches!(err, MemoryError::Unaligned(_))
+                        && self.cpu.core_profile().is_pre_v6()
+                    {
+                        self.cpu.cp15.dfsr = 0x01;
+                        self.cpu.cp15.dfar = addr;
+                    }
+                    ExecResult::MemoryFault(err)
+                }
+            };
+        }
+
+        self.cpu.cpsr.j = true;
+        self.cpu.cpsr.t = false;
+        self.cpu.regs[14] = target;
+        ExecResult::Branch(target)
     }
 
     pub(crate) fn exec_blx(&mut self, insn: &DecodedInsn) -> ExecResult {
@@ -286,7 +342,13 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
         let value = if r != 0 {
             if let Some(spsr) = self.cpu.get_current_spsr() {
-                spsr.to_u32()
+                let mut v = spsr.to_u32();
+                if self.cpu.fp_access_context.is_some()
+                    || self.cpu.configured_fp_isa == Some(crate::config::Aarch32Isa::V8A32)
+                {
+                    v &= !(1 << 24);
+                }
+                v
             } else {
                 return ExecResult::Undefined;
             }

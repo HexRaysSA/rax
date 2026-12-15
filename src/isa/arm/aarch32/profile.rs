@@ -13,7 +13,7 @@ use crate::config::Aarch32Isa;
 bitflags! {
     /// Fine-grained 32-bit ARM architectural & coprocessor capabilities.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-    pub struct Aarch32Extensions: u32 {
+    pub struct Aarch32Extensions: u64 {
         /// 16-bit Thumb-1 instruction set (`ARMv4T+`).
         const THUMB1         = 1 << 0;
         /// 32-bit Thumb-2 instruction set & `IT` blocks (`ARMv6T2`, `ARMv7+`).
@@ -78,6 +78,8 @@ bitflags! {
         const TCM            = 1 << 30;
         /// Fast Context Switch Extension (`CP15 c13, c0, 0` `FCSEIDR`).
         const FCSE           = 1 << 31;
+        /// Hardware Jazelle Direct Bytecode Execution (`CPSR.J = 1` + CP14 `opc1 = 7` `JIDR`/`JOSCR`/`JMCR`).
+        const JAZELLE_DBX    = 1 << 32;
     }
 }
 
@@ -252,6 +254,7 @@ impl Aarch32CoreProfile {
             extensions: Aarch32Extensions::from_bits_retain(
                 Self::armv5te_arm946es().extensions.bits()
                     | Aarch32Extensions::JAZELLE.bits()
+                    | Aarch32Extensions::JAZELLE_DBX.bits()
                     | Aarch32Extensions::TCM.bits()
                     | vfp_bits,
             ),
@@ -518,10 +521,16 @@ impl Aarch32CoreProfile {
         self.extensions.contains(Aarch32Extensions::EDSP)
     }
 
-    /// Returns `true` if Jazelle DBX (`BXJ`, `CPSR.J`, CP14 `opc1=7`) is supported (`ARMv5TEJ+`).
+    /// Returns `true` if `BXJ` instruction admission is supported (`ARMv5TEJ+`).
     #[inline]
     pub const fn has_jazelle(&self) -> bool {
         self.extensions.contains(Aarch32Extensions::JAZELLE)
+    }
+
+    /// Returns `true` if hardware Jazelle DBX (`CPSR.J = 1` & CP14 `opc1=7` `JIDR`/`JOSCR`/`JMCR`) is present.
+    #[inline]
+    pub const fn has_jazelle_dbx(&self) -> bool {
+        self.extensions.contains(Aarch32Extensions::JAZELLE_DBX)
     }
 
     /// Returns `true` if Intel XScale 40-bit `acc0` DSP (`MAR`, `MRA`, `MIA*`) and CP15 `CPAR` are present.
@@ -655,7 +664,7 @@ impl Aarch32CoreProfile {
         if self.has_thumb1() {
             mask |= 1 << 5; // T
         }
-        if self.has_jazelle() {
+        if self.has_jazelle_dbx() {
             mask |= 1 << 24; // J
         }
         if self.has_v6_media() {

@@ -181,6 +181,14 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
         self.load::<1>(addr).map(|b| b[0])
     }
 
+    fn fetch_byte(&self, addr: u32) -> Result<u8, MemoryError> {
+        let mut b = [0u8; 1];
+        self.space
+            .fetch(u64::from(addr), &mut b)
+            .map_err(|f| self.failed(f))?;
+        Ok(b[0])
+    }
+
     fn write_byte(&mut self, addr: u32, value: u8) -> Result<(), MemoryError> {
         self.store(addr, &[value])
     }
@@ -317,6 +325,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         };
         child.cpu.regs = self.cpu.regs;
         child.cpu.cpsr = self.cpu.cpsr.clone();
+        child.cpu.jazelle = self.cpu.jazelle;
         child.cpu.vfp.dregs = self.cpu.vfp.dregs;
         child.cpu.vfp.fpscr = self.cpu.vfp.fpscr;
         child.cpu.cp15.tpidrurw = self.cpu.cp15.tpidrurw;
@@ -448,7 +457,9 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         // Returning to the thread is an exception return, which takes the
         // PC's bit 0 (T32) or bits 1:0 (A32) as zero
         // (AArch64.ExceptionReturn).
-        self.cpu.regs[15] &= if self.cpu.cpsr.t { !1 } else { !3 };
+        if !self.cpu.cpsr.j {
+            self.cpu.regs[15] &= if self.cpu.cpsr.t { !1 } else { !3 };
+        }
         // The system counter advances with host time, CNTFRQ ticks a
         // second (computed in 128 bits so neither factor overflows).
         let freq = u128::from(self.cpu.cp15.cntfrq);
@@ -543,6 +554,61 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             Err(error) => return Some(A32Exit::Internal(error)),
         }
         let pc = self.cpu.regs[15];
+        if self.cpu.cpsr.j {
+            let profile = self.cpu.core_profile();
+            if !profile.has_jazelle_dbx() || self.cpu.cpsr.t {
+                return Some(self.undefined(
+                    pc,
+                    0,
+                    false,
+                    "Jazelle DBX execution state is not supported on this profile".into(),
+                ));
+            }
+            self.mem.fault.set(None);
+            let outcome = {
+                let mut exec = Executor::new(&mut self.cpu, &mut self.mem);
+                exec.exclusive_monitor = std::mem::take(&mut self.monitor);
+                let res = exec.step_jazelle();
+                self.monitor = std::mem::take(&mut exec.exclusive_monitor);
+                res
+            };
+            use crate::isa::arm::aarch32::jazelle::JazelleStepResult;
+            return match outcome {
+                JazelleStepResult::Continue(next_pc) | JazelleStepResult::TrapToArm(next_pc) => {
+                    self.cpu.regs[15] = next_pc;
+                    None
+                }
+                JazelleStepResult::PrefetchFault { addr, .. } => {
+                    Some(match self.mem.take_fault() {
+                        Some(f) => A32Exit::Fault(AccessFault::from_memory(f, u64::from(pc))),
+                        None => A32Exit::Fault(AccessFault {
+                            addr: u64::from(addr),
+                            access: MemoryAccessKind::Fetch,
+                            kind: AccessFaultKind::Unmapped,
+                            pc: u64::from(pc),
+                        }),
+                    })
+                }
+                JazelleStepResult::DataFault { addr, write, err } => {
+                    Some(match (self.mem.take_fault(), err) {
+                        (Some(f), _) => A32Exit::Fault(AccessFault::from_memory(f, u64::from(pc))),
+                        (None, MemoryError::Unaligned(a)) => A32Exit::Fault(AccessFault {
+                            addr: u64::from(a),
+                            access: if write {
+                                MemoryAccessKind::Write
+                            } else {
+                                MemoryAccessKind::Read
+                            },
+                            kind: AccessFaultKind::Alignment,
+                            pc: u64::from(pc),
+                        }),
+                        (None, e) => {
+                            A32Exit::Internal(format!("{e} at {pc:#x} without an access fault"))
+                        }
+                    })
+                }
+            };
+        }
         let thumb = self.cpu.cpsr.t;
         // An A32 PC that is not word-aligned (after a branch to one) takes a
         // PC alignment fault at the fetch.

@@ -3,6 +3,7 @@
 pub mod cp15;
 pub mod cpu;
 pub mod instructions;
+pub mod jazelle;
 pub mod mmu_v5;
 pub mod mmu_v6;
 pub mod profile;

@@ -373,6 +373,9 @@ pub struct Psr {
     pub c: bool,
     pub v: bool,
     pub q: bool,
+    /// Jazelle execution state bit (`CPSR[24]`, skipped in legacy positional bincode).
+    #[serde(skip)]
+    pub j: bool,
     /// ARMv8 AArch32 state fields (CPSR positions, not SPSR_ELx's DIT position).
     pub ssbs: bool,
     pub pan: bool,
@@ -405,6 +408,7 @@ impl Psr {
             c: ((value >> 29) & 1) != 0,
             v: ((value >> 28) & 1) != 0,
             q: ((value >> 27) & 1) != 0,
+            j: ((value >> 24) & 1) != 0,
             ssbs: value & (1 << 23) != 0,
             pan: value & (1 << 22) != 0,
             dit: value & (1 << 21) != 0,
@@ -448,6 +452,9 @@ impl Psr {
         value |= (it_hi as u32) << 10;
         if self.q {
             value |= 1 << 27;
+        }
+        if self.j {
+            value |= 1 << 24;
         }
         value |= ((self.ge & 0xF) as u32) << 16;
         if self.v {
@@ -650,6 +657,9 @@ pub struct Armv7Cpu {
     /// ARM926EJ-S DTCM / ITCM region registers and SRAM backing (`CP15 c9, c1, 0/1`).
     #[serde(skip)]
     pub tcm: super::tcm::TcmState,
+    /// ARM926EJ-S CP14 (`opc1 = 7`) Jazelle DBX state (`JIDR`, `JOSCR`, `JMCR`).
+    #[serde(skip)]
+    pub jazelle: super::jazelle::JazelleState,
     pub(crate) instruction_size: u8,
     /// Current register values R0-R15 (R15 = PC)
     pub regs: [u32; 16],
@@ -723,6 +733,7 @@ impl Armv7Cpu {
             standalone_hstr: None,
             events: Default::default(),
             tcm: Default::default(),
+            jazelle: Default::default(),
             instruction_size: 4,
             regs: [0; 16],
             cpsr: Psr::default(),
@@ -816,6 +827,15 @@ impl Armv7Cpu {
                 itcm: super::tcm::TcmBank::with_size_code(0),
                 dcache_lockdown: 0,
                 icache_lockdown: 0,
+            };
+        }
+        if profile.has_jazelle_dbx() {
+            self.jazelle = super::jazelle::JazelleState::new();
+        } else {
+            self.jazelle = super::jazelle::JazelleState {
+                jidr: 0,
+                joscr: 0,
+                jmcr: 0,
             };
         }
         if profile.has_vfp() {
@@ -1177,6 +1197,31 @@ impl Armv7Cpu {
             self.regs[15] = target;
         }
     }
+
+    /// Pack `Psr.j` across `[cpsr, spsr_fiq, spsr_irq, spsr_svc, spsr_mon, spsr_abt, spsr_und, spsr_hyp]`
+    /// for versioned pre-v6 checkpoint serialization (`RAXA3207`).
+    pub(crate) fn psr_j_bits(&self) -> u8 {
+        u8::from(self.cpsr.j)
+            | (u8::from(self.spsr_fiq.j) << 1)
+            | (u8::from(self.spsr_irq.j) << 2)
+            | (u8::from(self.spsr_svc.j) << 3)
+            | (u8::from(self.spsr_mon.j) << 4)
+            | (u8::from(self.spsr_abt.j) << 5)
+            | (u8::from(self.spsr_und.j) << 6)
+            | (u8::from(self.spsr_hyp.j) << 7)
+    }
+
+    /// Unpack `Psr.j` across `CPSR` and all banked `SPSR`s from a `RAXA3207` snapshot.
+    pub(crate) fn restore_psr_j_bits(&mut self, bits: u8) {
+        self.cpsr.j = (bits & (1 << 0)) != 0;
+        self.spsr_fiq.j = (bits & (1 << 1)) != 0;
+        self.spsr_irq.j = (bits & (1 << 2)) != 0;
+        self.spsr_svc.j = (bits & (1 << 3)) != 0;
+        self.spsr_mon.j = (bits & (1 << 4)) != 0;
+        self.spsr_abt.j = (bits & (1 << 5)) != 0;
+        self.spsr_und.j = (bits & (1 << 6)) != 0;
+        self.spsr_hyp.j = (bits & (1 << 7)) != 0;
+    }
 }
 
 // =============================================================================
@@ -1202,6 +1247,12 @@ pub trait ArmMemory {
 
     /// Read a byte from address.
     fn read_byte(&self, addr: u32) -> Result<u8, MemoryError>;
+
+    /// Fetch an instruction byte from address (distinguishes ITCM/IFSR/NX fetch paths
+    /// from data reads for Jazelle DBX bytecode streams).
+    fn fetch_byte(&self, addr: u32) -> Result<u8, MemoryError> {
+        self.read_byte(addr)
+    }
 
     /// Write a byte to address.
     fn write_byte(&mut self, addr: u32, value: u8) -> Result<(), MemoryError>;

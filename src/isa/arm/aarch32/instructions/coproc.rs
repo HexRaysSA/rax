@@ -62,6 +62,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             };
         }
 
+        if cp == 14 && self.cpu.core_profile().has_jazelle_dbx() {
+            return self.exec_jazelle_cp14_mcr(insn);
+        }
+
         if cp == 15 {
             let crm = (insn.raw & 0xF) as u8;
             let opc2 = ((insn.raw >> 5) & 0x7) as u8;
@@ -133,6 +137,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 self.cpu.regs[t] = value;
             }
             return ExecResult::Continue;
+        }
+
+        if cp == 14 && self.cpu.core_profile().has_jazelle_dbx() {
+            return self.exec_jazelle_cp14_mrc(insn);
         }
 
         if cp == 15 {

@@ -129,6 +129,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 if profile.has_edsp() {
                     spsr.q = ((value >> 27) & 1) != 0;
                 }
+                if profile.has_jazelle_dbx() {
+                    spsr.j = ((value >> 24) & 1) != 0;
+                }
                 if have_it {
                     spsr.it_state = (spsr.it_state & !3) | ((value >> 25) & 3) as u8;
                 }
