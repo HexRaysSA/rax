@@ -14,7 +14,8 @@ const TAG: &[u8; 8] = b"RAXHX006";
 const HVM_V1_TAG: &[u8; 8] = b"RAXHM001";
 const HVM_V2_TAG: &[u8; 8] = b"RAXHM002";
 const HVM_V3_TAG: &[u8; 8] = b"RAXHM003";
-const HVM_TAG: &[u8; 8] = b"RAXHM004";
+const HVM_V4_TAG: &[u8; 8] = b"RAXHM004";
+const HVM_TAG: &[u8; 8] = b"RAXHM005";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -102,11 +103,32 @@ struct CurrentImage {
     reservation_size: Option<u8>,
 }
 
+// Freeze the V3/V4 wire layout without skipping time in standalone
+// Hvm serialization. V5 appends both clocks after the V4 packet image.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "crate::isa::hexagon::hvm::Hvm")]
+struct HvmPrefix {
+    endian: Endianness,
+    map: crate::isa::hexagon::hvm::mmu::AddressSpace,
+    user: bool,
+    events: crate::isa::hexagon::hvm::events::EventState,
+    interrupts: crate::isa::hexagon::hvm::interrupts::Interrupts,
+    #[serde(skip)]
+    time: crate::isa::hexagon::hvm::time::Time,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HvmV5Image {
+    previous: HvmV4Image,
+    time: crate::isa::hexagon::hvm::time::Time,
+}
+
 /// Flat and HVM memory environments are not interchangeable. The HVM
 /// envelope embeds the unchanged V6 packet image. Addresses already in
 /// the pending store log and the LL witness are logical, never re-walked.
 #[derive(Serialize, Deserialize)]
 struct HvmImage {
+    #[serde(with = "HvmPrefix")]
     vm: crate::isa::hexagon::hvm::Hvm,
     cpu: CurrentImage,
 }
@@ -316,6 +338,9 @@ impl Image {
             if write.data.len() > MAX_WRITE_BYTES || total > MAX_PAYLOAD {
                 return Err(invalid("store log exceeds budget"));
             }
+            if target.hvm.is_some() && CometTimer::word(write.address) && write.data.len() == 4 {
+                continue;
+            }
             target
                 .require_ram_span(write.address, write.data.len())
                 .map_err(invalid)?;
@@ -497,6 +522,8 @@ impl Image {
             if increment.data.len() != size || addr % (size as u64) != 0 {
                 return Err(invalid("inconsistent scatter accumulation alignment"));
             }
+            cpu.require_ram_span(increment.address, size)
+                .map_err(invalid)?;
             reservations::preflight_read(&cpu.mem, addr, size).map_err(invalid)?;
         }
         Ok(())
@@ -617,6 +644,10 @@ impl HexagonVcpu {
                 guest_write: self.effects.guest_write,
             };
             image.validate()?;
+            let image = HvmV5Image {
+                previous: image,
+                time: vm.time,
+            };
             (
                 HVM_TAG,
                 crate::codec::serialize_limited(&image, MAX_PAYLOAD),
@@ -650,8 +681,11 @@ impl HexagonVcpu {
             .data
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
-        let virtual_image =
-            tag == HVM_TAG || tag == HVM_V1_TAG || tag == HVM_V2_TAG || tag == HVM_V3_TAG;
+        let virtual_image = tag == HVM_TAG
+            || tag == HVM_V4_TAG
+            || tag == HVM_V1_TAG
+            || tag == HVM_V2_TAG
+            || tag == HVM_V3_TAG;
         if virtual_image != self.hvm.is_some() {
             return Err(invalid("HVM execution profile differs"));
         }
@@ -678,9 +712,16 @@ impl HexagonVcpu {
             floating_point,
             reservation_size,
         } = if virtual_image {
-            let envelope: HvmImage = if tag == HVM_TAG {
-                let v4: HvmV4Image = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
-                    .map_err(invalid)?;
+            let envelope: HvmImage = if tag == HVM_TAG || tag == HVM_V4_TAG {
+                let v4: HvmV4Image = if tag == HVM_TAG {
+                    let mut v5: HvmV5Image =
+                        crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                            .map_err(invalid)?;
+                    v5.previous.previous.vm.time = v5.time;
+                    v5.previous
+                } else {
+                    crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+                };
                 v4.validate()?;
                 guest_write = v4.guest_write;
                 v4.previous
@@ -712,6 +753,18 @@ impl HexagonVcpu {
             } else {
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
             };
+            // An old packet could have targeted ordinary RAM in what
+            // is now the Comet aperture. Never turn it into a device write.
+            if tag != HVM_TAG
+                && envelope
+                    .cpu
+                    .core
+                    .writes
+                    .iter()
+                    .any(|w| CometTimer::contains(w.address))
+            {
+                return Err(invalid("legacy store overlaps Comet timer"));
+            }
             if !envelope.vm.valid(self.endian)
                 || ((envelope.vm.events.stopped || envelope.vm.interrupts.waiting)
                     && envelope.cpu.core.initial.is_some())

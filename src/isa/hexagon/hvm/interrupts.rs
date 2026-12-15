@@ -117,6 +117,11 @@ impl Hvm {
         if !self.events.ie && !self.interrupts.waiting {
             return None;
         }
+        // A posted line wins over future timer deadlines. A masked
+        // timer cannot advance time repeatedly while the VP is asleep.
+        if self.interrupts.waiting && self.interrupts.next().is_none() {
+            self.idle_until_timer();
+        }
         let Some(line) = self.interrupts.next() else {
             return self.interrupts.waiting.then_some(Resume::Wait);
         };

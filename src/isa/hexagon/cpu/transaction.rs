@@ -63,6 +63,12 @@ impl HexagonVcpu {
     pub(super) fn require_ram_span(&self, address: u32, size: usize) -> Result<()> {
         let start = u64::from(address);
         let end = start + size as u64;
+        if self.hvm.is_some() {
+            let base = u64::from(crate::devices::comet_timer::BASE);
+            if start < base + 0x1000 && end > base {
+                return Err(Error::Emulator("Comet timer is not RAM".into()));
+            }
+        }
         for (base, length) in [
             (SERIAL_MMIO_BASE, SERIAL_MMIO_LEN),
             (DEBUG_MMIO_BASE, DEBUG_MMIO_LEN),
@@ -105,6 +111,38 @@ impl HexagonVcpu {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn stage_timer(&self, address: u32, data: [u8; 4]) {
+        debug_assert!(self.effects.initial.is_some());
+        self.effects
+            .writes
+            .lock()
+            .expect("Hexagon store log")
+            .push(MemoryWrite {
+                address,
+                data: data.to_vec(),
+            });
+    }
+
+    // A later slot sees the device's masked value and CLEAR side effects,
+    // never a byte overlay of the raw store. Reads have no side effects.
+    pub(super) fn packet_timer(&self, mut timer: CometTimer) -> CometTimer {
+        for write in self
+            .effects
+            .writes
+            .lock()
+            .expect("Hexagon store log")
+            .iter()
+        {
+            if CometTimer::word(write.address) {
+                timer.write(
+                    write.address,
+                    write.data.as_slice().try_into().expect("timer word"),
+                );
+            }
+        }
+        timer
     }
 
     pub(super) fn write_packet_memory(&self, address: u32, data: &[u8]) -> Result<()> {
@@ -182,7 +220,17 @@ impl HexagonVcpu {
         // the first externally delivered MMIO write.
         let writes = std::mem::take(self.effects.writes.get_mut().expect("Hexagon store log"));
         let split = writes.len() - usize::from(self.effects.scatter_adds);
+        let mut timer = self.hvm.as_ref().map(|vm| vm.time.timer);
         for (index, write) in writes.iter().enumerate() {
+            if let Some(timer) = timer.as_mut()
+                && CometTimer::word(write.address)
+            {
+                timer.write(
+                    write.address,
+                    write.data.as_slice().try_into().expect("timer word"),
+                );
+                continue;
+            }
             let result = if index < split {
                 self.domain
                     .write(&self.mem, u64::from(write.address), &write.data)
@@ -201,6 +249,10 @@ impl HexagonVcpu {
             for half in 0..=u8::from(write.pair) {
                 record[(write.guest + half) as usize] = inputs[(write.gpr + half) as usize];
             }
+        }
+        if let (Some(vm), Some(timer)) = (&mut self.hvm, timer) {
+            vm.time.timer = timer;
+            vm.retire();
         }
         self.packets = self.packets.wrapping_add(1);
         let fp_trap =

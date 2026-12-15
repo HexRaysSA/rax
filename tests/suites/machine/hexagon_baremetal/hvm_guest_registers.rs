@@ -199,6 +199,13 @@ fn old_checkpoint_preserves_a_complete_record_and_rejects_an_idle_pending_write(
     g.args(&[0; 8]);
     let state = g.cpu.get_state().unwrap();
     let mut legacy = g.cpu.capture_backend_context().unwrap().unwrap();
+    // V5 appends a u64 and four u32 timer fields to V4.
+    assert_eq!(&legacy.data[..8], b"RAXHM005");
+    legacy.data.truncate(legacy.data.len() - 24);
+    legacy.data[..8].copy_from_slice(b"RAXHM004");
+    g.cpu
+        .restore_checkpoint_context(&state, &EmulatorState::default(), Some(&legacy))
+        .unwrap();
     // V4 keeps V3 byte for byte and appends the pending G4 option.
     assert_eq!(legacy.data.pop(), Some(0));
     let mut corrupt = legacy.clone();

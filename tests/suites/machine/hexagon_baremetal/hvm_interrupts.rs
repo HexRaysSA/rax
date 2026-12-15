@@ -9,7 +9,7 @@ const NOP: u32 = 0x7f00_c000;
 const FAIL: u32 = u32::MAX;
 
 impl Guest {
-    fn intop(&mut self, op: u32, line: u32, target: u32) -> u32 {
+    pub(super) fn intop(&mut self, op: u32, line: u32, target: u32) -> u32 {
         self.args(&[op, line, target]);
         self.step(self.ctx.pc as u32 + 4, true).r[0]
     }
@@ -103,7 +103,7 @@ impl Guest {
         assert!(h.hvm.as_mut().unwrap().post_interrupt(line));
     }
 
-    fn sleep(&mut self, first: bool) {
+    pub(super) fn sleep(&mut self, first: bool) {
         let pc = self.ctx.pc;
         let next = if first { pc + 4 } else { pc };
         let count = self.ctx.insn_count + u64::from(first);

@@ -404,7 +404,7 @@ fn mapped_mmio_and_checkpoints_keep_logical_targets_and_guest_addresses() {
         })
     ));
     let raw = source.capture_backend_context().unwrap().unwrap();
-    assert_eq!(&raw.data[..8], b"RAXHM004");
+    assert_eq!(&raw.data[..8], b"RAXHM005");
     let state = source.get_state().unwrap();
     let mut target = HexagonVcpu::new_hvm(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
     let mut flat = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
@@ -524,5 +524,59 @@ fn malformed_trap_group_never_installs_a_map_or_writes_a_register() {
         assert_eq!(cpu.instruction_count(), 0);
         // HVM §5.2 terminates execution before a vector has been registered.
         assert!(matches!(cpu.step_insn(), Ok(Some(VcpuExit::Shutdown))));
+    }
+}
+
+#[test]
+fn timer_aliases_translate_before_forwarding_and_keep_virtual_fault_addresses() {
+    // Comet Linux maps the physical timer page with PTE 0xab000701.
+    let packet = [STORE & !0x8000, LOAD];
+    for valid in [true, false] {
+        let (mut image, before) = fixture(&packet);
+        put(&mut image, 0x3010, 0xab00_0701);
+        put(
+            &mut image,
+            0x3014,
+            if valid { 0xab00_0701 } else { 0xab00_0301 },
+        );
+        let (mut cpu, _) = direct(&image, &before);
+        let result = cpu.step_insn();
+        if valid {
+            assert!(result.unwrap().is_none());
+            assert_eq!(regs(&cpu).r[3], VALUE);
+        } else {
+            assert!(matches!(
+                result,
+                Err(Error::PageFault {
+                    vaddr: 0x5000,
+                    error_code: 0x23
+                })
+            ));
+        }
+        for level in LEVELS {
+            let (mut ctx, mut mem) = lifted(&image, &before, level);
+            let result = run(&mut ctx, &mut mem, &packet, level);
+            if valid {
+                assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
+                let ArchRegState::Hexagon(r) = &ctx.arch_regs else {
+                    unreachable!()
+                };
+                assert_eq!(r.r[3], VALUE);
+            } else {
+                assert!(
+                    matches!(
+                        result,
+                        BlockResult::Exit(ExitReason::HexagonHvmFault {
+                            pc: 0x1004,
+                            fault: HexagonHvmFault::Access {
+                                address: 0x5000,
+                                cause: 0x23
+                            },
+                        })
+                    ),
+                    "{result:?}"
+                );
+            }
+        }
     }
 }

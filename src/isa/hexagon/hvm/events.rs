@@ -149,6 +149,11 @@ impl Hvm {
             3 => r[0] = u32::from(std::mem::replace(&mut state.ie, r[0] & 1 != 0)),
             4 => r[0] = u32::from(state.ie),
             5 => r[0] = self.interrupts.operation(r[0], r[1], r[2]),
+            14 => {
+                r[0] = self.time.timestamp as u32;
+                r[1] = (self.time.timestamp >> 32) as u32;
+            }
+            15 => self.time.timestamp = u64::from(r[0]) | (u64::from(r[1]) << 32),
             16 => return Ok(self.interrupts.wait(&mut r[0])),
             19 => {
                 state.stopped = true;

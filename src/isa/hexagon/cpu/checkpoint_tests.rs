@@ -879,11 +879,12 @@ fn hvm_state_requires_the_same_profile_and_a_well_formed_root() {
     let initial = target.capture_private(false).unwrap().data;
     for bad_endian in [false, true] {
         let mut bad = raw.clone();
-        let mut image: HvmImage = crate::codec::deserialize(&bad.data[8..]).unwrap();
+        let mut image: HvmV5Image = crate::codec::deserialize_strict(&bad.data[8..]).unwrap();
+        let vm = &mut image.previous.previous.vm;
         if bad_endian {
-            image.vm.endian = Endianness::Big;
+            vm.endian = Endianness::Big;
         } else {
-            image.vm.map = AddressSpace::Linear(0x1001);
+            vm.map = AddressSpace::Linear(0x1001);
         }
         bad.data = HVM_TAG.to_vec();
         bad.data.extend(crate::codec::serialize(&image).unwrap());
@@ -943,7 +944,8 @@ fn hvm_v1_map_migrates_with_disabled_interrupts_and_no_vector() {
     source.hvm = Some(Hvm::default());
     source.regs.r[0] = 23;
     let mut raw = source.capture_private(false).unwrap();
-    let image: HvmImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    let current: HvmV5Image = crate::codec::deserialize_strict(&raw.data[8..]).unwrap();
+    let image = current.previous.previous;
     let legacy = HvmV1Image {
         endian: Endianness::Little,
         map: AddressSpace::Bootstrap,
@@ -999,7 +1001,8 @@ fn hvm_v2_retains_the_vector_and_ie_but_starts_with_an_empty_controller() {
     source.regs.r[0] = 1;
     source.step_insn().unwrap();
     let mut raw = source.capture_private(false).unwrap();
-    let image: HvmImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    let current: HvmV5Image = crate::codec::deserialize_strict(&raw.data[8..]).unwrap();
+    let image = current.previous.previous;
     // V2 serialized the HVM fields as a nested record in this exact order.
     let old = (
         (
@@ -1022,7 +1025,12 @@ fn hvm_v2_retains_the_vector_and_ie_but_starts_with_an_empty_controller() {
             &raw,
         )
         .unwrap();
-    assert_eq!(target.hvm, source.hvm);
+    // V2 has neither a clock nor a controller. Check both reset,
+    // while all fields of the original event record remain intact.
+    let mut expected = source.hvm.unwrap();
+    assert_ne!(expected.time, Default::default());
+    expected.time = Default::default();
+    assert_eq!(target.hvm.as_ref(), Some(&expected));
     assert!(target.step_insn().unwrap().is_none());
     assert_eq!(target.regs.r[0], 1);
     assert!(target.step_insn().unwrap().is_none());
@@ -1038,10 +1046,11 @@ fn interrupt_wait_cannot_coexist_with_a_user_or_stopped_cpu() {
     let state = target.get_state().unwrap();
     for user in [false, true] {
         let mut bad = raw.clone();
-        let mut image: HvmImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
-        image.vm.interrupts.waiting = true;
-        image.vm.events.stopped = !user;
-        image.vm.user = user;
+        let mut image: HvmV5Image = crate::codec::deserialize_strict(&raw.data[8..]).unwrap();
+        let vm = &mut image.previous.previous.vm;
+        vm.interrupts.waiting = true;
+        vm.events.stopped = !user;
+        vm.user = user;
         bad.data = HVM_TAG.to_vec();
         bad.data.extend(crate::codec::serialize(&image).unwrap());
         assert!(

@@ -82,7 +82,7 @@ impl Guest {
 
     fn restore_cpu(&mut self) {
         let saved = self.cpu.capture_backend_context().unwrap().unwrap();
-        assert_eq!(&saved.data[..8], b"RAXHM004");
+        assert_eq!(&saved.data[..8], b"RAXHM005");
         let state = self.cpu.get_state().unwrap();
         let ram =
             Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), self.image.len())]).unwrap());
@@ -396,3 +396,6 @@ mod interrupts;
 
 #[path = "hvm_guest_registers.rs"]
 mod guest_registers;
+
+#[path = "hvm_time.rs"]
+mod time;

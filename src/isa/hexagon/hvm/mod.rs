@@ -1,9 +1,10 @@
 //! Guest-mode services of the Hexagon Virtual Machine (80-NB419-3).
 pub(crate) mod events;
-mod interrupts;
+pub(crate) mod interrupts;
 pub(crate) mod mmu;
 #[cfg(test)]
 mod mmu_tests;
+pub(crate) mod time;
 
 use mmu::AddressSpace;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ pub struct Hvm {
     pub(crate) user: bool,
     pub(crate) events: events::EventState,
     pub(crate) interrupts: interrupts::Interrupts,
+    pub(crate) time: time::Time,
 }
 
 impl Hvm {
@@ -30,6 +32,7 @@ impl Hvm {
         self.endian == endian
             && self.map.valid()
             && self.events.valid()
+            && self.time.timer.valid()
             && !(self.interrupts.waiting && (self.user || self.events.stopped))
     }
 

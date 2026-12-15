@@ -109,7 +109,7 @@ impl HexagonVcpu {
                     new_r[reg as usize] = Some(value);
                 }
 
-                let addr = self.logical_address(addr, Read)?;
+                let addr = self.scalar_address(addr, Read, width)?;
                 if Self::is_mmio(addr) {
                     let size = match width {
                         MemWidth::Byte => 1,
@@ -260,7 +260,7 @@ impl HexagonVcpu {
                     new_r[reg as usize] = Some(value);
                 }
 
-                let addr = self.logical_address(addr, Write)?;
+                let addr = self.scalar_address(addr, Write, width)?;
                 if width == MemWidth::Double {
                     let even = src & !1;
                     let odd = even.wrapping_add(1);
@@ -361,7 +361,7 @@ impl HexagonVcpu {
                     }
                 };
 
-                let addr = self.logical_address(addr, Write)?;
+                let addr = self.scalar_address(addr, Write, width)?;
                 if Self::is_mmio(addr) {
                     let data = match width {
                         MemWidth::Byte => vec![value as u8],
@@ -743,7 +743,7 @@ impl HexagonVcpu {
                 src,
             } => {
                 let ea = self.regs.r[base as usize].wrapping_add(offset as u32);
-                let ea = self.rmw_address(ea)?;
+                let ea = self.modify_address(ea, Some(width))?;
                 // A read-modify-write memop on the serial/debug MMIO range would
                 // need two device transactions (an MMIO read and an MMIO write)
                 // that the single-exit MMIO model can't express, and these

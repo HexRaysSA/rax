@@ -18,6 +18,7 @@ use super::decode::{
 };
 use super::opcode::Opcode;
 use crate::config::{Endianness, HexagonIsa};
+use crate::devices::comet_timer::CometTimer;
 use crate::error::{Error, Result};
 use crate::vm::memory::reservations::{self, MemoryDomain, Monitor, Reservation};
 use crate::vm::vcpu::{CpuState, HexagonRegisters, VCpu, VcpuExit};
@@ -304,7 +305,13 @@ impl HexagonVcpu {
 
     fn read_u32(&self, addr: u32) -> Result<u32> {
         let mut buf = [0u8; 4];
-        self.read_packet_data(addr, &mut buf)?;
+        if let Some(vm) = &self.hvm
+            && CometTimer::word(addr)
+        {
+            buf = self.packet_timer(vm.time.timer).read(addr);
+        } else {
+            self.read_packet_data(addr, &mut buf)?;
+        }
         Ok(match self.endian {
             Endianness::Little => u32::from_le_bytes(buf),
             Endianness::Big => u32::from_be_bytes(buf),
@@ -339,7 +346,11 @@ impl HexagonVcpu {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        self.write_packet_memory(addr, &bytes)?;
+        if self.hvm.is_some() && CometTimer::word(addr) {
+            self.stage_timer(addr, bytes);
+        } else {
+            self.write_packet_memory(addr, &bytes)?;
+        }
         Ok(())
     }
 

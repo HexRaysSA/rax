@@ -31,20 +31,20 @@ impl PacketMemory<'_> {
         let write = access == Write;
         let address = u32::try_from(addr).map_err(|_| MemoryError::OutOfBounds { addr })?;
         let mut missing = false;
-        let result =
-            vm.map.translate(
-                address,
-                access,
-                vm.user,
-                vm.endian,
-                |logical, bytes| match self.inner.hexagon_descriptor(logical, bytes) {
+        let result = vm
+            .map
+            .translate(address, access, vm.user, vm.endian, |logical, bytes| {
+                if CometTimer::contains(logical) {
+                    return false;
+                }
+                match self.inner.hexagon_descriptor(logical, bytes) {
                     Some(result) => result.is_ok(),
                     None => {
                         missing = true;
                         false
                     }
-                },
-            );
+                }
+            });
         let translated = result.map_err(|fault| {
             self.walk_failure.set(Some(if missing {
                 WalkFailure::NoDescriptorAccess
@@ -60,7 +60,15 @@ impl PacketMemory<'_> {
         let logical = u64::from(translated.logical);
         // HVM §9.2: an otherwise valid translation may select logical
         // memory outside the machine. Preserve the faulting virtual byte.
-        if let Err(MemoryError::OutOfBounds { .. }) = self.inner.probe(logical, 1, write) {
+        let assigned = if CometTimer::contains(translated.logical) {
+            access != Fetch && self.scalar_word && CometTimer::word(translated.logical)
+        } else {
+            !matches!(
+                self.inner.probe(logical, 1, write),
+                Err(MemoryError::OutOfBounds { .. })
+            )
+        };
+        if !assigned {
             self.walk_failure
                 .set(Some(WalkFailure::Fault(HexagonHvmFault::Access {
                     address,
@@ -76,7 +84,10 @@ impl PacketMemory<'_> {
                 user: vm.user,
             });
         }
-        Ok((logical, translated.remaining()))
+        Ok((
+            logical,
+            CometTimer::limit(translated.logical, translated.remaining()),
+        ))
     }
 
     /// Lifting a supplied byte slice does not grant permission to execute

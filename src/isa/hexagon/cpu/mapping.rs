@@ -20,7 +20,12 @@ impl HexagonVcpu {
         cpu
     }
 
-    fn translated(&self, address: u32, access: MemoryAccessKind) -> Result<(u32, usize)> {
+    fn translated(
+        &self,
+        address: u32,
+        access: MemoryAccessKind,
+        scalar_word: bool,
+    ) -> Result<(u32, usize)> {
         let Some(vm) = &self.hvm else {
             return Ok((address, usize::MAX));
         };
@@ -44,7 +49,12 @@ impl HexagonVcpu {
                 },
             })?;
         let logical = translation.logical;
-        if !self.mem.address_in_range(GuestAddress(u64::from(logical))) && !Self::is_mmio(logical) {
+        let assigned = if CometTimer::contains(logical) {
+            scalar_word && CometTimer::word(logical)
+        } else {
+            self.mem.address_in_range(GuestAddress(u64::from(logical))) || Self::is_mmio(logical)
+        };
+        if !assigned {
             // HVM §9.2: an otherwise valid page can refer to logical
             // memory outside the machine's assigned regions.
             return Err(Error::PageFault {
@@ -56,18 +66,41 @@ impl HexagonVcpu {
                 },
             });
         }
-        Ok((logical, translation.remaining()))
+        Ok((logical, CometTimer::limit(logical, translation.remaining())))
     }
 
     // Only naturally aligned scalars reach these paths. Every supported
     // scalar width divides the smallest (4096-byte) translation granule.
     pub(super) fn logical_address(&self, address: u32, access: MemoryAccessKind) -> Result<u32> {
-        self.translated(address, access).map(|(logical, _)| logical)
+        self.translated(address, access, false)
+            .map(|(logical, _)| logical)
+    }
+
+    pub(super) fn scalar_address(
+        &self,
+        address: u32,
+        access: MemoryAccessKind,
+        width: MemWidth,
+    ) -> Result<u32> {
+        self.translated(address, access, width == MemWidth::Word)
+            .map(|(logical, _)| logical)
     }
 
     pub(super) fn rmw_address(&self, address: u32) -> Result<u32> {
-        let logical = self.logical_address(address, Write)?;
-        if self.logical_address(address, Read)? != logical {
+        self.modify_address(address, None)
+    }
+
+    pub(super) fn modify_address(&self, address: u32, width: Option<MemWidth>) -> Result<u32> {
+        // A scalar MEMOP reads then writes. A scatter increment probes
+        // write permission first and cannot address a device.
+        let scalar_word = width == Some(MemWidth::Word);
+        let (first, second) = if width.is_some() {
+            (Read, Write)
+        } else {
+            (Write, Read)
+        };
+        let (logical, _) = self.translated(address, first, scalar_word)?;
+        if self.translated(address, second, scalar_word)?.0 != logical {
             return Err(Error::Emulator(
                 "HVM mapping changed during read-modify-write".into(),
             ));
@@ -84,7 +117,7 @@ impl HexagonVcpu {
     ) -> Result<()> {
         let mut offset = 0;
         while offset < size {
-            let (logical, remaining) = self.translated(address, access)?;
+            let (logical, remaining) = self.translated(address, access, false)?;
             let chunk = remaining.min(size - offset);
             apply(logical, offset..offset + chunk)?;
             offset += chunk;

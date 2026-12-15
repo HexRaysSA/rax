@@ -3,6 +3,7 @@
 mod hvm;
 
 use super::*;
+use crate::devices::comet_timer::CometTimer;
 use crate::isa::hexagon::fp;
 use crate::smir::ir::context::VRegFile;
 use crate::smir::ir::flags::FlagState;
@@ -50,6 +51,7 @@ struct PacketMemory<'a> {
     hvm: Option<crate::isa::hexagon::HexagonHvm>,
     walk_failure: std::cell::Cell<Option<hvm::WalkFailure>>,
     active: bool,
+    scalar_word: bool,
     writes: Vec<PacketWrite>,
     fences: Vec<FenceKind>,
 }
@@ -86,6 +88,13 @@ impl SmirMemory for PacketMemory<'_> {
             let (logical, remaining) = self.translate(at, false)?;
             let n = remaining.min(data.len() - offset);
             let chunk = &mut data[offset..offset + n];
+            if let Some(vm) = &self.hvm
+                && CometTimer::word(logical as u32)
+            {
+                chunk.copy_from_slice(&vm.time.timer.read(logical as u32));
+                offset += n;
+                continue;
+            }
             self.inner.read(logical, chunk)?;
             // A prior slot can store through a different virtual alias.
             for write in &self.writes {
@@ -113,6 +122,16 @@ impl SmirMemory for PacketMemory<'_> {
             let at = addr.wrapping_add(offset as u64);
             let (logical, remaining) = self.translate(at, true)?;
             let n = remaining.min(data.len() - offset);
+            if let Some(vm) = &mut self.hvm
+                && CometTimer::word(logical as u32)
+            {
+                vm.time.timer.write(
+                    logical as u32,
+                    data[offset..offset + n].try_into().expect("timer word"),
+                );
+                offset += n;
+                continue;
+            }
             self.inner.probe_write(logical, n)?;
             self.writes.push(PacketWrite {
                 addr: logical,
@@ -322,6 +341,7 @@ impl SmirInterpreter {
             hvm: hvm::state(context),
             walk_failure: Default::default(),
             active: false,
+            scalar_word: false,
             writes: Vec::new(),
             fences: Vec::new(),
         };
@@ -347,6 +367,11 @@ impl SmirInterpreter {
                     && let Some(result) = hvm::interrupt(context)
                 {
                     return result;
+                }
+                if memory.hvm.is_some() {
+                    // Interrupt polling can advance an idle timer. Take the
+                    // device shadow only after that boundary, on every packet.
+                    memory.hvm = hvm::state(context);
                 }
                 if memory.hvm.is_some()
                     && let Err(reason) = memory.check_fetch(op.guest_pc, &block.ops[index + 1..])
@@ -426,6 +451,15 @@ impl SmirInterpreter {
                     });
                 }
                 snapshot = None;
+                if let Some(shadow) = &memory.hvm
+                    && let ArchRegState::Hexagon(r) = &mut context.arch_regs
+                    && let Some(vm) = &mut r.hvm
+                {
+                    // Keep a live vmsettime, event record or controller change.
+                    // Only the MMIO device was modified on the shadow.
+                    vm.time.timer = shadow.time.timer;
+                    vm.retire();
+                }
                 if clears_reservation {
                     context.exclusive_monitor.clear();
                 }
@@ -507,6 +541,23 @@ impl SmirInterpreter {
                     operation: "non-Hexagon atomic operation inside a Hexagon packet",
                 });
             }
+            memory.scalar_word = memory.active
+                && matches!(
+                    op.kind,
+                    OpKind::Load {
+                        width: MemWidth::B4,
+                        ..
+                    } | OpKind::Store {
+                        width: MemWidth::B4,
+                        ..
+                    } | OpKind::PredLoad {
+                        width: MemWidth::B4,
+                        ..
+                    } | OpKind::PredStore {
+                        width: MemWidth::B4,
+                        ..
+                    }
+                );
             if let Err(error) = self.execute_op(context, &mut memory, op) {
                 let pc = if let Some(initial) = snapshot.take() {
                     let pc = initial.pc;

@@ -71,7 +71,7 @@ R0 supplies the logical root address. R1 selects a linked translation list
 returns `-1` in R0 and retains the old root. Supported pages range from
 4 KiB to 16 MiB in factors of four. Each access walks the current descriptors,
 so `trap1(#10)` (`vmclrmap`) has no stale translations to evict. The
-[HVM specification](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagin_Virtual_Machine_Specification.pdf#page=32)
+[HVM specification](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=32)
 defines both formats in chapter 9 and the calls in Appendix A.
 
 Translation checks fetch, read, write and user permissions before guest
@@ -141,10 +141,42 @@ line wakes the processor. Both wake paths put its number in R0. With IE
 clear the interrupt remains pending. With IE set the processor enters
 vector 7 with the following PC in GELR. See [HVM sections 5 and 6](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=24).
 
-HVM checkpoints use `RAXHM004` to retain a pending guest-register write
-alongside the `RAXHM003` mapping profile, event record, interrupt masks,
-pending lines, wait state and packet continuation. Earlier images
-start with no pending G4 write.
+### Comet time and timer interrupts
+
+The UP model uses the [Linux v6.12 Comet frequencies](https://github.com/torvalds/linux/blob/v6.12/arch/hexagon/kernel/setup.c#L47-L49).
+Each retired packet advances one 100 MHz thread cycle, or six 600 MHz
+processor cycles. This is a deterministic scheduling policy under
+[HVM section 10.2](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=39).
+It makes no prediction of physical instruction latency. In Guest mode
+`vmgettime` reads the packet-entry timestamp into R1:0. `vmsettime`
+rebases the timestamp before retirement. Both use arithmetic modulo
+2^64. Neither changes the sleep clock.
+
+The [Linux clockevent driver](https://github.com/torvalds/linux/blob/v6.12/arch/hexagon/kernel/time.c)
+uses IRQ 3 and the logical page at `0xab00_0000`. The timer accepts
+aligned little-endian 32-bit scalar transfers. All registers reset to
+zero. Access to other offsets, instruction fetches, vector transfers and
+locked accesses fault. Bare CPUs have no timer aperture.
+
+| Byte offset | Register | Behavior |
+|---|---|---|
+| 0 | Match | Stores the 32-bit comparison value |
+| 4 | Count | Read-only counter, wraps modulo 2^32 |
+| 8 | Enable | Bit 0 counts, bit 1 clears on match, other bits read zero |
+| 12 | Clear | Writing bit 0 clears the counter once, reads return zero |
+
+The 32 kHz source runs continuously. One tick takes 18,750 processor
+cycles, or 3,125 retired packets. A match on increment latches a pending
+edge. A zero match from zero requires a full counter revolution. A
+waiting VP with no eligible pending line advances to the next enabled,
+unmasked timer deadline when polled. This retires no extra packet.
+MMIO completion and checkpoint restore preserve the original clock phase.
+
+HVM checkpoints use `RAXHM005` to append the timestamp and timer state.
+Earlier images start with both clocks reset. `RAXHM004` added a pending
+guest-register write alongside the `RAXHM003` mapping profile, event
+record, interrupt masks, pending lines, wait state and packet continuation.
+Earlier images start with no pending G4 write.
 An older `RAXHM002` image retains its event state and takes the controller
 reset defaults. `RAXHM001` also starts with no vector table and IE clear.
 Flat snapshots keep `RAXHX006`.
