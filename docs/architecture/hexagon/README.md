@@ -59,13 +59,15 @@ A differential harness can compare only what its serialization format exports. â
 Select `--hexagon-board comet` or set `hexagon_board = "comet"` in TOML.
 The selector implies a Hexagon guest. Defaults are the emulator backend,
 V68, little-endian data, one processor and 128 MiB of RAM starting at zero.
-Use a raw Comet boot image with a built-in initramfs. For example, with
-a V68 Linux v6.12 build configured for this board, run
+Use a raw Comet boot image with a built-in initramfs. The
+[Comet guest builder](../../../tools/hexagon/comet/README.md) builds a
+Linux 6.12 kernel and BusyBox shell for each public ISA. To run V68, use
 
 ```sh
-llvm-objcopy -O binary vmlinux boot-68.bin
-cargo run --release --no-default-features --bin rax -- \
-    --hexagon-board comet --hexagon-isa v68 --kernel boot-68.bin
+python3 tools/hexagon/comet/build.py --isa v68
+cargo run --locked --release --no-default-features --bin rax -- \
+    --hexagon-board comet --hexagon-isa v68 \
+    --kernel target/hexagon-comet/v68/boot.bin
 ```
 
 The board uses the Linux Comet timer and a polling 16550A at

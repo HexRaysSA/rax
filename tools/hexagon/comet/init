@@ -1,0 +1,5 @@
+#!/bin/sh
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+exec /bin/busybox setsid -c /bin/sh -i </dev/ttyS0 >/dev/ttyS0 2>&1
