@@ -710,6 +710,22 @@ The HVX surface uses 1024-bit vector registers and vector predicates. The curren
 
 Memory and packet interactions are tested separately from pure register operations because faults, alignment, address generation, masking, and partial effects are different obligations.
 
+### Vector access to devices
+
+HVX accesses to the serial and debug ports raise precise VMEM address
+error `0x26`. In HVM the same rule applies to Comet timer registers and
+any translation marked Device Access (`C=4` in HVM Table 9-5). Uncached
+memory (`C=6`) permits vector accesses. Each span must pass translation
+and permission checks before the memory-type check. A fault rolls back
+the entire packet, including earlier stores and post-increments.
+
+The CPU, native memory service and SMIR check the full VMEM store line
+even when all Q bits are zero. VMEMU checks only the lines actually
+touched. See [V69 HVX §§3.4 and 3.6](hexagon_v69_hvx.txt) and V69
+Table 8-15. HVM Rev. A predates HVX and lists cause `0x26` as reserved.
+The Comet model delivers it through the general exception vector and
+leaves GBADVA unchanged, as it does for an invalid scatter/gather region.
+
 ### Revision checks
 
 Each imported HVX opcode has a minimum revision. The decoder, packet

@@ -283,7 +283,16 @@ fn masked_off_store_still_requires_write_permission_before_writeback() {
         let (mut cpu, _, mut before) = machine(0x2981_c102, base, 0x1000, Endianness::Little);
         before.q[0] = [0; 4];
         cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
-        assert!(cpu.step_insn().is_err());
+        let result = cpu.step_insn();
+        if base == 0xf000_0000 {
+            assert!(matches!(
+                result,
+                Ok(Some(rax::vm::vcpu::VcpuExit::Exception(0x26)))
+            ));
+        } else {
+            assert!(result.is_err(), "{result:?}");
+        }
+        assert_eq!(cpu.instruction_count(), 0);
         assert_eq!(regs(&cpu).r, before.r);
         assert_eq!(regs(&cpu).pc(), before.pc());
     }

@@ -77,6 +77,9 @@ impl SmirInterpreter {
                     }
                     // Earlier contributions to the same element are visible
                     // through the packet log. Discard carry out of the lane.
+                    // A scatter increment checks write permission first,
+                    // before the read used to compute its contribution.
+                    memory.probe_write(address, source.len())?;
                     let mut sum = [0u8; 4];
                     let result = &mut sum[..source.len()];
                     memory.read(address, result)?;

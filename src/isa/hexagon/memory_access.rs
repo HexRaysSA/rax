@@ -1,7 +1,54 @@
 //! Memory operand contracts shared by the CPU and lifter.
 
 use super::decode::{AddrMode, DecodedInsn, MemWidth, PredCond};
+use crate::devices::comet_timer::CometTimer;
 use crate::error::MemoryAccessKind;
+
+pub(super) const SERIAL_MMIO_BASE: u64 = 0xf000_0000;
+pub(super) const DEBUG_MMIO_BASE: u64 = crate::devices::map::HEXAGON_DEBUG_MMIO_BASE;
+
+/// Both external ports reserve eight bytes in the CPU address map.
+/// Limit a RAM operation starting just below a port to its leading bytes.
+pub(super) fn external_limit(address: u32) -> Option<usize> {
+    let at = u64::from(address);
+    for base in [SERIAL_MMIO_BASE, DEBUG_MMIO_BASE] {
+        if at < base {
+            return Some((base - at) as usize);
+        }
+        if at < base + 8 {
+            return None;
+        }
+    }
+    Some(usize::MAX)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    Ordinary,
+    ScalarWord,
+    Vector,
+}
+
+impl Target {
+    /// Apply V69 HVX §3.4 after checking the translation's permissions.
+    /// HVM Table 9-5 assigns Device Access to C=4 and uncached RAM to
+    /// C=6. Physical ports remain devices through any virtual alias.
+    /// For flat execution there is no HVM cache field or Comet timer.
+    pub(crate) fn extent(self, logical: u32, length: usize, cache: Option<u8>) -> Option<usize> {
+        let length = if cache.is_some() {
+            CometTimer::limit(logical, length)
+        } else {
+            length
+        };
+        if self != Self::Vector {
+            return Some(length);
+        }
+        if cache == Some(4) || (cache.is_some() && CometTimer::contains(logical)) {
+            return None;
+        }
+        Some(length.min(external_limit(logical)?))
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct ScalarMemoryAccess {

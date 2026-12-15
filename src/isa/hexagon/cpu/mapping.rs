@@ -3,6 +3,8 @@
 use super::*;
 use crate::error::MemoryAccessKind::{self, Fetch, Read, Write};
 use crate::isa::hexagon::hvm::{Hvm, mmu::Fault};
+use crate::isa::hexagon::indexed::VMEM_ADDRESS_ERROR;
+use crate::isa::hexagon::memory_access::Target;
 use std::ops::Range;
 use vm_memory::GuestMemory;
 
@@ -37,10 +39,19 @@ impl HexagonVcpu {
         &self,
         address: u32,
         access: MemoryAccessKind,
-        scalar_word: bool,
+        target: Target,
     ) -> Result<(u32, usize)> {
+        let device = || {
+            Self::hvm_fault(Fault::Access {
+                address,
+                cause: VMEM_ADDRESS_ERROR,
+            })
+        };
         let Some(vm) = &self.hvm else {
-            return Ok((address, usize::MAX));
+            let remaining = target
+                .extent(address, usize::MAX, None)
+                .ok_or_else(device)?;
+            return Ok((address, remaining));
         };
         let translation = vm
             .map
@@ -49,8 +60,11 @@ impl HexagonVcpu {
             })
             .map_err(Self::hvm_fault)?;
         let logical = translation.logical;
+        let remaining = target
+            .extent(logical, translation.remaining(), Some(translation.cache))
+            .ok_or_else(device)?;
         let assigned = if CometTimer::contains(logical) {
-            scalar_word && CometTimer::word(logical)
+            target == Target::ScalarWord && CometTimer::word(logical)
         } else {
             self.mem.address_in_range(GuestAddress(u64::from(logical))) || Self::is_mmio(logical)
         };
@@ -66,13 +80,13 @@ impl HexagonVcpu {
                 },
             });
         }
-        Ok((logical, CometTimer::limit(logical, translation.remaining())))
+        Ok((logical, remaining))
     }
 
     // Only naturally aligned scalars reach these paths. Every supported
     // scalar width divides the smallest (4096-byte) translation granule.
     pub(super) fn logical_address(&self, address: u32, access: MemoryAccessKind) -> Result<u32> {
-        self.translated(address, access, false)
+        self.translated(address, access, Target::Ordinary)
             .map(|(logical, _)| logical)
     }
 
@@ -82,7 +96,12 @@ impl HexagonVcpu {
         access: MemoryAccessKind,
         width: MemWidth,
     ) -> Result<u32> {
-        self.translated(address, access, width == MemWidth::Word)
+        let target = if width == MemWidth::Word {
+            Target::ScalarWord
+        } else {
+            Target::Ordinary
+        };
+        self.translated(address, access, target)
             .map(|(logical, _)| logical)
     }
 
@@ -93,14 +112,18 @@ impl HexagonVcpu {
     pub(super) fn modify_address(&self, address: u32, width: Option<MemWidth>) -> Result<u32> {
         // A scalar MEMOP reads then writes. A scatter increment probes
         // write permission first and cannot address a device.
-        let scalar_word = width == Some(MemWidth::Word);
+        let target = match width {
+            Some(MemWidth::Word) => Target::ScalarWord,
+            Some(_) => Target::Ordinary,
+            None => Target::Vector,
+        };
         let (first, second) = if width.is_some() {
             (Read, Write)
         } else {
             (Write, Read)
         };
-        let (logical, _) = self.translated(address, first, scalar_word)?;
-        if self.translated(address, second, scalar_word)?.0 != logical {
+        let (logical, _) = self.translated(address, first, target)?;
+        if self.translated(address, second, target)?.0 != logical {
             return Err(Error::Emulator(
                 "HVM mapping changed during read-modify-write".into(),
             ));
@@ -117,7 +140,7 @@ impl HexagonVcpu {
     ) -> Result<()> {
         let mut offset = 0;
         while offset < size {
-            let (logical, remaining) = self.translated(address, access, false)?;
+            let (logical, remaining) = self.translated(address, access, Target::Vector)?;
             let chunk = remaining.min(size - offset);
             apply(logical, offset..offset + chunk)?;
             offset += chunk;
@@ -147,7 +170,8 @@ impl HexagonVcpu {
                 access: Write,
             });
         }
-        self.write_virtual(address, &[0; 32])
+        // The aligned line cannot span two 4 KiB translations.
+        self.write_packet_memory(self.logical_address(address, Write)?, &[0; 32])
     }
 
     pub(super) fn write_virtual(&self, address: u32, bytes: &[u8]) -> Result<()> {

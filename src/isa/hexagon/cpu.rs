@@ -34,11 +34,9 @@ use crate::error::{Error, Result};
 use crate::vm::memory::reservations::{self, MemoryDomain, Monitor, Reservation};
 use crate::vm::vcpu::{CpuState, HexagonRegisters, VCpu, VcpuExit};
 
-const SERIAL_MMIO_BASE: u64 = 0xf000_0000;
-const SERIAL_MMIO_LEN: u64 = 8;
-/// Debug-console MMIO port (single byte sink/source); see `crate::devices::map`.
-const DEBUG_MMIO_BASE: u64 = crate::devices::map::HEXAGON_DEBUG_MMIO_BASE;
-const DEBUG_MMIO_LEN: u64 = 8;
+use super::memory_access::external_limit;
+#[cfg(test)]
+use super::memory_access::{DEBUG_MMIO_BASE, SERIAL_MMIO_BASE};
 
 /// 32-bit register-amount shift (`asl`/`asr`/`lsr`(Rs,Rt)).
 ///
@@ -442,9 +440,7 @@ impl HexagonVcpu {
     }
 
     fn is_mmio(addr: u32) -> bool {
-        let addr = addr as u64;
-        (addr >= SERIAL_MMIO_BASE && addr < SERIAL_MMIO_BASE + SERIAL_MMIO_LEN)
-            || (addr >= DEBUG_MMIO_BASE && addr < DEBUG_MMIO_BASE + DEBUG_MMIO_LEN)
+        external_limit(addr).is_none()
     }
 
     fn set_pc(&mut self, pc: u32) {

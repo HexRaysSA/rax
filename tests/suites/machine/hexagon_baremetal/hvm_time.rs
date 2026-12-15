@@ -125,6 +125,20 @@ fn timer_rejects_nonword_reserved_and_locked_accesses() {
 }
 
 #[test]
+fn vector_device_access_enters_the_exception_handler_at_the_faulting_packet() {
+    for level in LEVELS {
+        for word in [0x2804_c000, 0x2824_c000, 0x2884_c000] {
+            let mut g = Guest::new(level, &[(0x1000, &[SETVEC, word]), (0x1808, &[GETREGS])], 0);
+            g.step(0x1004, true);
+            g.args(&[0, 0, 0, 0, TIMER]);
+            g.step(0x1808, false);
+            let record = g.step(0x180c, true);
+            assert_eq!(&record.r[..2], &[0x1004, 0x26]);
+        }
+    }
+}
+
+#[test]
 fn timestamp_calls_are_guest_only() {
     for level in LEVELS {
         for word in [GET, SET] {

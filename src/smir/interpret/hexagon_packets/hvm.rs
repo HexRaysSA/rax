@@ -8,6 +8,7 @@ use crate::isa::hexagon::{HexagonHvm, HexagonHvmFault};
 #[derive(Clone, Copy)]
 pub(super) enum WalkFailure {
     NoDescriptorAccess,
+    VectorDevice,
     Fault(HexagonHvmFault),
 }
 
@@ -38,10 +39,27 @@ impl PacketMemory<'_> {
         addr: GuestAddr,
         access: MemoryAccessKind,
     ) -> Result<(GuestAddr, usize), MemoryError> {
-        let Some(vm) = &self.hvm else {
-            return Ok((addr, usize::MAX));
-        };
         let write = access == Write;
+        // A fetch can follow a vector operation in the preceding packet.
+        let target = if access == Fetch {
+            Target::Ordinary
+        } else {
+            self.target
+        };
+        let device = || {
+            self.walk_failure.set(Some(WalkFailure::VectorDevice));
+            MemoryError::PageFault {
+                addr,
+                write,
+                user: self.hvm.as_ref().is_some_and(|vm| vm.user),
+            }
+        };
+        let Some(vm) = &self.hvm else {
+            let remaining = target
+                .extent(addr as u32, usize::MAX, None)
+                .ok_or_else(device)?;
+            return Ok((addr, remaining));
+        };
         let address = u32::try_from(addr).map_err(|_| MemoryError::OutOfBounds { addr })?;
         let mut missing = false;
         let result = vm
@@ -62,10 +80,17 @@ impl PacketMemory<'_> {
             }
         })?;
         let logical = u64::from(translated.logical);
+        let remaining = target
+            .extent(
+                translated.logical,
+                translated.remaining(),
+                Some(translated.cache),
+            )
+            .ok_or_else(device)?;
         // HVM §9.2: an otherwise valid translation may select logical
         // memory outside the machine. Preserve the faulting virtual byte.
         let assigned = if CometTimer::contains(translated.logical) {
-            access != Fetch && self.scalar_word && CometTimer::word(translated.logical)
+            target == Target::ScalarWord && CometTimer::word(translated.logical)
         } else {
             !matches!(
                 self.inner.probe(logical, 1, write),
@@ -88,10 +113,7 @@ impl PacketMemory<'_> {
                 user: vm.user,
             });
         }
-        Ok((
-            logical,
-            CometTimer::limit(translated.logical, translated.remaining()),
-        ))
+        Ok((logical, remaining))
     }
 
     /// Lifting a supplied byte slice does not grant permission to execute
@@ -140,6 +162,9 @@ impl PacketMemory<'_> {
 
     pub(super) fn walk_exit(&self, pc: GuestAddr, error: MemoryError, write: bool) -> ExitReason {
         match self.walk_failure.take() {
+            Some(WalkFailure::VectorDevice) => ExitReason::Interrupt {
+                vector: crate::isa::hexagon::indexed::VMEM_ADDRESS_ERROR,
+            },
             Some(WalkFailure::NoDescriptorAccess) => ExitReason::Unsupported {
                 addr: pc,
                 operation: "backend cannot read Hexagon HVM descriptors",

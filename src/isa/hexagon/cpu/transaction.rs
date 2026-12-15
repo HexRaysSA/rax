@@ -4,7 +4,7 @@
 mod checkpoint;
 
 use super::*;
-use crate::isa::hexagon::{counters, fp, status};
+use crate::isa::hexagon::{counters, fp, indexed::VMEM_ADDRESS_ERROR, status};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use vm_memory::GuestMemory;
@@ -131,15 +131,10 @@ impl HexagonVcpu {
                 return Err(Error::Emulator("Comet timer is not RAM".into()));
             }
         }
-        for (base, length) in [
-            (SERIAL_MMIO_BASE, SERIAL_MMIO_LEN),
-            (DEBUG_MMIO_BASE, DEBUG_MMIO_LEN),
-        ] {
-            if start < base + length && end > base {
-                return Err(Error::Emulator(
-                    "Hexagon bulk/implicit MMIO access is not supported".into(),
-                ));
-            }
+        if external_limit(address).is_none_or(|length| length < size) {
+            return Err(Error::Emulator(
+                "Hexagon bulk/implicit MMIO access is not supported".into(),
+            ));
         }
         Ok(())
     }
@@ -383,6 +378,13 @@ impl HexagonVcpu {
         }
         let exit = match self.step_packet() {
             Ok(exit) => exit,
+            Err(Error::PageFault { error_code, .. })
+                if error_code == u64::from(VMEM_ADDRESS_ERROR) =>
+            {
+                // VMEM reports a precise packet exception, like a bad
+                // indexed region. Cancel all earlier writes below.
+                Some(VcpuExit::Exception(VMEM_ADDRESS_ERROR))
+            }
             Err(error) => {
                 self.abort_packet();
                 return Err(error);

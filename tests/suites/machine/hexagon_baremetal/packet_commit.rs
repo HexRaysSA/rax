@@ -427,8 +427,10 @@ fn bulk_accesses_cannot_bypass_mmio_routing_through_backing_ram() {
     before.v[2] = [0x11223344; 32];
     let mut cpu = HexagonVcpu::new(0, memory.clone(), HexagonIsa::V68, Endianness::Little);
     cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
-    let error = cpu.step_insn().unwrap_err();
-    assert!(error.to_string().contains("MMIO access is not supported"));
+    assert!(matches!(
+        cpu.step_insn(),
+        Ok(Some(rax::vm::vcpu::VcpuExit::Exception(0x26)))
+    ));
     let mut bytes = [0; 128];
     memory.read_slice(&mut bytes, GuestAddress(port)).unwrap();
     assert_eq!(bytes, [0xa5; 128]);

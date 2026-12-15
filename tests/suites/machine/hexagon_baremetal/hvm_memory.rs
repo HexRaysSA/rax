@@ -2,6 +2,9 @@
 //! The instruction at VA 0x1004 must be fetched through the newly installed
 //! map. Its old physical location holds an invalid word. No host mapping is
 //! involved in constructing the page tables or forming the expected bytes.
+#[path = "hvx_devices.rs"]
+mod hvx_devices;
+
 use super::packet_memory::{context, function_at, regs};
 use rax::config::{Endianness, HexagonIsa};
 use rax::error::Error;
@@ -361,9 +364,16 @@ fn forbidden_scalar_access_and_masked_store_are_precise() {
         (&[0x3e44_c005][..], 0x3010, 0x6200, 0x4000, 0x23),
         // if (Q0) vmem(R5)=V0 with every byte masked off, V69 HVX §3.6.
         (&[0x2885_c000][..], 0x3014, 0x6200, 0x5000, 0x23),
+        // Device pages still undergo the permission check first.
+        (&[0x2804_c000][..], 0x3010, 0x6500, 0x4000, 0x22),
+        (&[0x2885_c000][..], 0x3014, 0x6300, 0x5000, 0x23),
+        // Scatter-add requires write permission before its internal read.
+        (&[0x2f24_c182][..], 0x3010, 0x6300, 0x4000, 0x23),
+        (&[0x2f24_c182][..], 0x3010, 0x6000, 0x4000, 0x23),
         (&[LOAD][..], 0x3010, 0xe200, 0x4000, 0x22), // absent logical page
     ] {
-        let (mut image, before) = fixture(words);
+        let (mut image, mut before) = fixture(words);
+        before.c[6] = 3;
         put(&mut image, slot, pte);
         let (mut cpu, mem) = direct(&image, &before);
         let entry = regs(&cpu);

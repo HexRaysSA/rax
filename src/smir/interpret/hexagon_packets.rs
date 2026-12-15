@@ -4,7 +4,7 @@ mod hvm;
 
 use super::*;
 use crate::devices::comet_timer::CometTimer;
-use crate::isa::hexagon::{counters, fp};
+use crate::isa::hexagon::{counters, fp, memory_access::Target};
 use crate::smir::ir::context::VRegFile;
 use crate::smir::ir::flags::FlagState;
 use crate::smir::ir::memory::{
@@ -51,12 +51,30 @@ struct PacketMemory<'a> {
     hvm: Option<crate::isa::hexagon::HexagonHvm>,
     walk_failure: std::cell::Cell<Option<hvm::WalkFailure>>,
     active: bool,
-    scalar_word: bool,
+    target: Target,
     writes: Vec<PacketWrite>,
     fences: Vec<FenceKind>,
 }
 
 impl PacketMemory<'_> {
+    fn probe_spans(
+        &self,
+        addr: GuestAddr,
+        size: usize,
+        write: bool,
+        probe: impl Fn(GuestAddr, usize) -> Result<(), MemoryError>,
+    ) -> Result<(), MemoryError> {
+        let mut offset = 0;
+        while offset < size {
+            let at = addr.wrapping_add(offset as u64);
+            let (logical, remaining) = self.translate(at, write)?;
+            let n = remaining.min(size - offset);
+            probe(logical, n)?;
+            offset += n;
+        }
+        Ok(())
+    }
+
     fn commit(&mut self) -> Result<(), PacketCommitError> {
         self.inner.write_packet(&self.writes)?;
         for fence in self.fences.drain(..) {
@@ -143,15 +161,13 @@ impl SmirMemory for PacketMemory<'_> {
     }
 
     fn probe(&self, addr: GuestAddr, size: usize, write: bool) -> Result<(), MemoryError> {
-        let mut offset = 0;
-        while offset < size {
-            let at = addr.wrapping_add(offset as u64);
-            let (logical, remaining) = self.translate(at, write)?;
-            let n = remaining.min(size - offset);
-            self.inner.probe(logical, n, write)?;
-            offset += n;
-        }
-        Ok(())
+        self.probe_spans(addr, size, write, |at, n| self.inner.probe(at, n, write))
+    }
+
+    fn probe_write(&self, addr: GuestAddr, size: usize) -> Result<(), MemoryError> {
+        // Preserve the backend's data-write fault address. Its generic
+        // range probe may instead report the exclusive end of the range.
+        self.probe_spans(addr, size, true, |at, n| self.inner.probe_write(at, n))
     }
 
     fn hexagon_reservation_address(
@@ -445,7 +461,7 @@ impl SmirInterpreter {
             hvm: hvm::state(context),
             walk_failure: Default::default(),
             active: false,
-            scalar_word: false,
+            target: Target::Ordinary,
             writes: Vec::new(),
             fences: Vec::new(),
         };
@@ -725,23 +741,29 @@ impl SmirInterpreter {
                     operation: "non-Hexagon atomic operation inside a Hexagon packet",
                 });
             }
-            memory.scalar_word = memory.active
-                && matches!(
-                    op.kind,
-                    OpKind::Load {
-                        width: MemWidth::B4,
-                        ..
-                    } | OpKind::Store {
-                        width: MemWidth::B4,
-                        ..
-                    } | OpKind::PredLoad {
-                        width: MemWidth::B4,
-                        ..
-                    } | OpKind::PredStore {
-                        width: MemWidth::B4,
-                        ..
-                    }
-                );
+            memory.target = match op.kind {
+                _ if !memory.active => Target::Ordinary,
+                OpKind::Load {
+                    width: MemWidth::B4,
+                    ..
+                }
+                | OpKind::Store {
+                    width: MemWidth::B4,
+                    ..
+                }
+                | OpKind::PredLoad {
+                    width: MemWidth::B4,
+                    ..
+                }
+                | OpKind::PredStore {
+                    width: MemWidth::B4,
+                    ..
+                } => Target::ScalarWord,
+                OpKind::HvxMemory(_) | OpKind::HvxIndexed(_) | OpKind::VHist { .. } => {
+                    Target::Vector
+                }
+                _ => Target::Ordinary,
+            };
             let result = if let OpKind::HexagonLoadBytes {
                 dst,
                 ref addr,
@@ -749,7 +771,7 @@ impl SmirInterpreter {
             } = op.kind
             {
                 // Both legal widths were checked before the first packet.
-                // Keep scalar_word false even for the four-byte form.
+                // The four-byte form is still a byte sequence.
                 let address = self.compute_address(context, addr);
                 let mut bytes = [0; 4];
                 memory
