@@ -73,6 +73,8 @@ The packet model includes work for:
 
 PC-relative branch, call, and loop targets use the packet-start address in both direct execution and SMIR, including ordinary and constant-extended encodings. Target arithmetic wraps in the 32-bit address space. Decoded instruction execution lives in `src/isa/hexagon/cpu/execute.rs`.
 
+An enabled write claims each destination GPR, including both halves of a pair, an address update, or the link register of a taken call. Two slots writing the same GPR cause precise exception `0x1d` even if they compute the same bits (V68 §§3.3.5 and 6.1.5). The packet retires no instructions and publishes no stores or register changes. The CPU and SMIR check unconditional and packet-entry predicate claims before data accesses. Forwarded predicates and competing jumps determine the remaining claims during execution. Canceled writes claim nothing.
+
 Compare and predicate-register-transfer writes to the same predicate byte auto-AND within a legal packet. Direct execution buffers these writes, and SMIR keeps packet-old inputs separate from the aggregate read by `.new` consumers. Compound compare-jumps use that aggregate as their branch condition. The lifter rejects an opaque predicate consumer after a producer when its old/new read mode is unavailable; the direct CPU retains execution support.
 
 The `hexagon_bare_metal` target contains fixed-encoding packet-PC and wraparound contracts. The `hexagon_smir_lift` consistency target runs on hosts with `llvm-mc`; it compares local CPU and lifted execution and does not establish an independent hardware-oracle result. The QEMU differential targets retain their Linux requirement.

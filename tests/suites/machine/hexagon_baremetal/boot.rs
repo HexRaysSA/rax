@@ -16,6 +16,9 @@ mod fp_traps;
 #[path = "packet_controls.rs"]
 mod packet_controls;
 
+#[path = "packet_destinations.rs"]
+mod packet_destinations;
+
 #[path = "packet_ir.rs"]
 mod packet_ir;
 

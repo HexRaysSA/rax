@@ -7,7 +7,10 @@ pub use duplex::decode_duplex;
 pub(crate) use duplex::decode_duplex_extended;
 use memory::*;
 pub use packet::decode;
-pub(crate) use packet::{PacketRules, loop_ends, packet_word, scalar_new_field, scalar_new_source};
+pub(crate) use packet::{
+    MULTIPLE_GPR_WRITES, PacketRules, loop_ends, packet_word, scalar_new_field, scalar_new_source,
+    scalar_write_predicate,
+};
 
 use super::opcode::{self, DecodedOp, FieldVal, Opcode};
 
@@ -308,7 +311,7 @@ pub enum DecodedInsn {
     /// read-modify destination pair Ryy. The freshly loaded byte/halfword is
     /// shifted into the TOP of Ryy while the rest shifts right:
     /// `Ryy = (Ryy u>> w) | (zxt(load) << (64-w))`, where `w` is 8 (Byte) or
-    /// 16 (Half). Reads the OLD Ryy value (or the in-packet new value).
+    /// 16 (Half). Reads Ryy at packet entry.
     LoadAlign {
         dst_pair: u8,
         addr: AddrMode,

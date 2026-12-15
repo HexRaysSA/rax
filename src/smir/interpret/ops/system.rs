@@ -176,10 +176,12 @@ impl SmirInterpreter {
             // ==================================================================
             // SYSTEM / PRIVILEGED
             // ==================================================================
-            OpKind::HexagonPacketBegin | OpKind::HexagonPacketCommit => {
+            OpKind::HexagonPacketBegin
+            | OpKind::HexagonPacketCommit
+            | OpKind::HexagonCheckGprWrites { .. } => {
                 ctx.request_exit(ExitReason::Unsupported {
                     addr: op.guest_pc,
-                    operation: "Hexagon packet boundary outside a Hexagon execution context",
+                    operation: "Hexagon packet operation outside a Hexagon execution context",
                 });
             }
             OpKind::EbpfInstruction { .. } => {}

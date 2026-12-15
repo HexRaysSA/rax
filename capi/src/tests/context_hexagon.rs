@@ -333,3 +333,31 @@ fn hexagon_fp_trap_exports_vector_and_committed_packet_count() {
     assert_eq!(unsafe { rd_u64(cpu, 0x0104) }, 1);
     rax_engine_close(cpu);
 }
+
+#[test]
+fn hexagon_multiple_writes_abort_before_the_floating_point_trap() {
+    // V68 Table 8-15. An enabled inexact trap (0xbf) is post-commit,
+    // whereas two writers of R0 cause a precise packet exception (0x1d).
+    let cpu = open(&[0xeb01_4200, 0x7800_c020]);
+    let initial = [
+        (0x0100, 0x55aa),
+        (0x0101, 0x3f80_0000),
+        (0x0102, 0x3380_0000),
+        (0x0308, 0x20c0_0000),
+    ];
+    for (id, value) in initial {
+        assert_eq!(rax_reg_write_u64(cpu, id, value), RaxStatus::Ok);
+    }
+    assert_eq!(rax_emu_start(cpu, CODE, RAX_NO_ADDR, 0, 1), RaxStatus::Ok);
+    let mut exit = ExitInfo::none();
+    assert_eq!(rax_emu_last_exit(cpu, &mut exit), RaxStatus::Ok);
+    assert_eq!(exit.reason, crate::run::RAX_STOP_EXCEPTION);
+    assert_eq!(exit.intno, 0x1d);
+    assert_eq!(exit.value, 0);
+    assert_eq!(rax_emu_icount(cpu), 0);
+    for (id, value) in initial {
+        assert_eq!(unsafe { rd_u64(cpu, id) }, value);
+    }
+    assert_eq!(unsafe { rd_u64(cpu, 0x0309) }, CODE);
+    rax_engine_close(cpu);
+}

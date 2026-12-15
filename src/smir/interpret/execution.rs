@@ -220,7 +220,9 @@ impl SmirInterpreter {
             && block.ops.iter().any(|op| {
                 matches!(
                     op.kind,
-                    OpKind::HexagonPacketBegin | OpKind::HexagonPacketCommit
+                    OpKind::HexagonPacketBegin
+                        | OpKind::HexagonPacketCommit
+                        | OpKind::HexagonCheckGprWrites { .. }
                 )
             })
         {

@@ -1,4 +1,5 @@
 mod alignment;
+mod destinations;
 mod execute;
 mod transaction;
 
@@ -893,6 +894,7 @@ impl HexagonVcpu {
             // load still runs normally in the main loop (post-increment, etc.).
             let mut scan_pc = state.pc;
             let mut rules = super::decode::PacketRules::default();
+            let mut claims = destinations::PacketClaims::default();
             let mut extension = None;
             for _ in 0..4 {
                 let w = match self.fetch_word(scan_pc) {
@@ -919,11 +921,16 @@ impl HexagonVcpu {
                     if !rules.accept(&high.insn) || !rules.accept(&low.insn) {
                         return Err(illegal());
                     }
+                    claims.record(self, &high.insn);
+                    claims.record(self, &low.insn);
                     break;
                 }
                 let insn = decode(w, extension.take(), self._isa).insn;
                 if !rules.accept(&insn) {
                     return Err(illegal());
+                }
+                if scan_pc != state.packet_pc || pb != 0b11 {
+                    claims.record(self, &insn);
                 }
                 match insn {
                     DecodedInsn::ImmExt { value } => extension = Some(value),
@@ -978,6 +985,11 @@ impl HexagonVcpu {
                 if pb == 0b11 || pb == 0b00 {
                     break;
                 }
+            }
+            if claims.conflict {
+                return Ok(Some(VcpuExit::Exception(
+                    super::decode::MULTIPLE_GPR_WRITES,
+                )));
             }
         }
 

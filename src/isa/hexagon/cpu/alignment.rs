@@ -1,5 +1,6 @@
 //! V68 section 5.1.3 alignment, before execution or MMIO routing.
 
+use super::super::decode::MULTIPLE_GPR_WRITES;
 use super::*;
 use crate::error::MemoryAccessKind;
 use crate::isa::hexagon::memory_access::{ScalarMemoryAccess, scalar_memory_access, width_bytes};
@@ -38,7 +39,20 @@ impl HexagonVcpu {
                 .predicate
                 .is_some_and(|predicate| !self.eval_pred(predicate, new_p));
             if !cancelled {
+                // V68 Table 8-15 gives a duplicate GPR (0x1d) priority
+                // over alignment faults (0x20/0x21). Check load destinations
+                // before issuing an MMIO read, including the deferred result.
                 let (address, _) = self.resolve_addr(operand.address);
+                let mut mask = destinations::destinations(&insn);
+                while mask != 0 {
+                    let index = mask.trailing_zeros() as usize;
+                    if new_r[index].is_some()
+                        || (index == 31 && branch.as_ref().is_some_and(|b| b.is_call))
+                    {
+                        return Ok(Some(VcpuExit::Exception(MULTIPLE_GPR_WRITES)));
+                    }
+                    mask &= mask - 1;
+                }
                 let alignment = width_bytes(operand.width);
                 if address % alignment != 0 {
                     self.set_pc(packet_pc);
@@ -51,7 +65,24 @@ impl HexagonVcpu {
                 }
             }
         }
-        match self.execute_insn(insn, packet_pc, immext, new_r, new_p, branch)? {
+        // Each slot records its own write enables. Equal results still
+        // conflict, while a cancelled producer claims no register at all.
+        // Explicit .new consumers read the earlier slots through prior_r.
+        let mut slot = [None; 32];
+        let exit = self.execute_insn(insn, packet_pc, immext, new_r, &mut slot, new_p, branch)?;
+        if branch.as_ref().is_some_and(|b| b.is_call) && (new_r[31].is_some() || slot[31].is_some())
+        {
+            return Ok(Some(VcpuExit::Exception(MULTIPLE_GPR_WRITES)));
+        }
+        for (prior, result) in new_r.iter_mut().zip(slot) {
+            if let Some(value) = result {
+                if prior.is_some() {
+                    return Ok(Some(VcpuExit::Exception(MULTIPLE_GPR_WRITES)));
+                }
+                *prior = Some(value);
+            }
+        }
+        match exit {
             Some(exit @ VcpuExit::MmioWrite { .. }) => {
                 self.effects.outputs.push_back(exit);
                 Ok(None)

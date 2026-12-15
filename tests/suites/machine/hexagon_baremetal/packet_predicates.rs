@@ -169,24 +169,37 @@ fn predicate_aggregation_resets_between_packets() {
 }
 
 #[test]
-fn opaque_predicate_consumer_after_a_producer_defers_to_direct_execution() {
+fn conditional_alu_chooses_packet_old_or_forwarded_predicate() {
     let mut regs = seed();
-    regs.r[2] = 1;
     regs.r[6] = 4;
     regs.r[7] = 5;
-    // LLVM 23, V68: { p0=cmp.eq(r1,r2); if(p0.new) r4=add(r6,r7) }.
-    let words = [0xf2014200, 0xfb06e704];
-    assert_eq!(direct(&words, &regs).r[4], 9);
-    let mut lifter = HexagonLifter::default_isa();
-    let mut context = LiftContext::new(SourceArch::Hexagon);
-    lifter
-        .lift_insn(0x1000, &words[0].to_le_bytes(), &mut context)
-        .unwrap();
-    let result = lifter.lift_insn(0x1004, &words[1].to_le_bytes(), &mut context);
-    assert!(
-        matches!(result, Err(rax::smir::LiftError::Unsupported { ref mnemonic, .. })
-        if mnemonic == "opaque predicate consumer after a packet producer")
-    );
+    // LLVM V68: { P0=cmp.eq(R1,R2); if (P0[.new]) R4=add(R6,R7) }.
+    for old in [0, 0x01, 0xfe, 0xff] {
+        regs.p[0] = old;
+        for equal in [false, true] {
+            regs.r[2] = if equal { regs.r[1] } else { !regs.r[1] };
+            let pred = if equal { 0xff } else { 0 };
+            for (second, taken) in [(0xfb06_e704, equal), (0xfb06_c704, old & 1 != 0)] {
+                compare_all(
+                    &[0xf201_4200, second],
+                    &regs,
+                    pred,
+                    if taken { 9 } else { regs.r[4] },
+                );
+            }
+        }
+    }
+    // A canceled writer does not conflict with R4=#1, whether before
+    // or after it. P0 initially opposes the forwarded predicate.
+    regs.p[0] = 0xff;
+    regs.r[2] = !regs.r[1];
+    compare_all(&[0xf201_4200, 0x7800_4024, 0xfb06_e704], &regs, 0, 1);
+    compare_all(&[0xf201_4200, 0xfb06_6704, 0x7800_c024], &regs, 0, 1);
+    regs.p[0] = 0;
+    regs.r[2] = regs.r[1];
+    compare_all(&[0xf201_4200, 0x7800_4024, 0xfb06_e784], &regs, 0xff, 1);
+    compare_all(&[0xf201_4200, 0x7800_4024, 0xfb06_c704], &regs, 0xff, 1);
+
     // Without a preceding producer, an ordinary predicate consumer remains
     // supported and observes its architectural input byte.
     regs.p[0] = 0xff;

@@ -730,6 +730,7 @@ impl OpKind {
             | OpKind::EbpfInstruction { .. }
             | OpKind::HexagonPacketBegin
             | OpKind::HexagonPacketCommit
+            | OpKind::HexagonCheckGprWrites { .. }
             | OpKind::Nop
             | OpKind::Undefined { .. }
             | OpKind::Breakpoint => vec![],
@@ -754,6 +755,7 @@ impl OpKind {
                     | OpKind::EbpfInstruction { .. }
                     | OpKind::HexagonPacketBegin
                     | OpKind::HexagonPacketCommit
+                    | OpKind::HexagonCheckGprWrites { .. }
                     | OpKind::Store { .. }
                     | OpKind::PredStore { .. }
                     | OpKind::X86PackedFpConvertStore { .. }

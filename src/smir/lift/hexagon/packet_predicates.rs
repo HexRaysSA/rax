@@ -1,7 +1,7 @@
 //! Packet-old predicate inputs and auto-AND outputs (V68 sections 3.3.1/6.1.3).
 
 use super::*;
-use crate::isa::hexagon::decode::PredCond;
+use crate::isa::hexagon::decode::{PredCond, scalar_write_predicate};
 
 #[derive(Default)]
 pub(super) struct PacketPredicates {
@@ -33,19 +33,8 @@ fn new_source(insn: &DecodedInsn) -> Option<usize> {
             pred_new: true,
             ..
         } => return Some(*pred as usize),
-        DecodedInsn::Load { pred, .. }
-        | DecodedInsn::LoadAlign { pred, .. }
-        | DecodedInsn::LoadUnpack { pred, .. }
-        | DecodedInsn::Store { pred, .. }
-        | DecodedInsn::StoreImm { pred, .. }
-        | DecodedInsn::StoreNew { pred, .. }
-        | DecodedInsn::DeallocReturn { pred, .. }
-        | DecodedInsn::Call { pred, .. }
-        | DecodedInsn::CallReg { pred, .. }
-        | DecodedInsn::VLoad { pred, .. }
-        | DecodedInsn::VStore { pred, .. } => *pred,
-        DecodedInsn::ClearCond { pred, .. } => Some(*pred),
-        _ => None,
+        DecodedInsn::Call { pred, .. } | DecodedInsn::CallReg { pred, .. } => *pred,
+        _ => scalar_write_predicate(insn),
     };
     condition
         .filter(|condition| condition.pred_new)
@@ -106,10 +95,10 @@ impl PacketPredicates {
         if !(0..4).any(|index| reads[index] || writes[index]) {
             return Ok(operations);
         }
-        // Opaque opcode lifts do not expose whether a predicate read is .new.
-        // They remain valid without a producer; after a same-packet producer,
-        // defer rather than infer an architectural read mode from an opcode name.
+        // A generated ALU assignment carries its Pu read mode. Leave
+        // unclassified, opaque consumers at the exact interpreter frontier.
         if matches!(insn, DecodedInsn::Unknown(_))
+            && scalar_write_predicate(insn).is_none()
             && (0..4).any(|index| reads[index] && self.new[index].is_some())
         {
             return Err(LiftError::Unsupported {

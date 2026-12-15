@@ -161,15 +161,16 @@ def parse_attributes(semantics_path: pathlib.Path) -> dict:
     return attrs
 
 
-def scalar_result_fields(semantics_path: pathlib.Path) -> dict[str, str]:
-    """Get scalar .new destinations from the assignment, never an address update.
+def scalar_result_fields(semantics_path: pathlib.Path, *, pair: bool = False) -> dict[str, str]:
+    """Get scalar register destinations from the assignment, never an address update.
 
     V68 PRM §§5.6, 10.10 exclude pair results and address writeback. The
     imported syntax uses Rd32 for ordinary destinations and Rx32 or Ry32
     for read/modify/write destinations. Paired names have doubled letters.
     The Python parser concatenates adjacent strings emitted by the C macros.
     """
-    lhs = re.compile(r"(?:if \([^)]+\) )?R([dxy])(?:\.[LH])?32(?=,|[-+^&|]?=)")
+    letters = r"([dxy])\1" if pair else r"([dxy])"
+    lhs = re.compile(r"(?:if \([^)]+\) )?R" + letters + r"(?:\.[LH])?32(?=,|[-+^&|]?=)")
     fields = {}
     for statement in ast.parse(semantics_path.read_text()).body:
         call = statement.value
@@ -180,6 +181,24 @@ def scalar_result_fields(semantics_path: pathlib.Path) -> dict[str, str]:
         if result:
             fields[tag] = result[1]
     return fields
+
+
+def scalar_alu_predicates(semantics_path: pathlib.Path) -> dict[str, tuple[bool, bool]]:
+    """Extract Pu guards for ALU writes, including pairs and .new consumers.
+
+    The memory decoder supplies Pt/Pv itself. Pu guards come from the complete
+    assignment syntax, independent of how the lifter computes the result.
+    """
+    lhs = re.compile(r"if \((!?)Pu4(\.new)?\) R(?:d|dd|x|xx|y|yy)32(?=[,=])")
+    guards = {}
+    for statement in ast.parse(semantics_path.read_text()).body:
+        call = statement.value
+        if call.func.id == "SEMANTICS":
+            tag, syntax = (ast.literal_eval(arg) for arg in call.args[:2])
+            match = lhs.match(syntax)
+            if match:
+                guards[tag] = (not match[1], bool(match[2]))
+    return guards
 
 
 def preprocess_encodings(imported_dir: pathlib.Path) -> str:
@@ -314,6 +333,8 @@ def write_rust(
     encs: list[EncodingDef],
     attrs: dict,
     result_fields: dict[str, str],
+    pair_fields: dict[str, str],
+    alu_predicates: dict[str, tuple[bool, bool]],
 ) -> None:
     # Build opcode list
     tags = sorted({enc.tag for enc in encs})
@@ -434,13 +455,29 @@ def write_rust(
         lines.append(f"    \"{tag}\",\n")
     lines.append("];\n\n")
 
-    # Keep one byte per opcode. Zero means no eligible scalar register.
-    lines.append(f"pub const SCALAR_RESULT_FIELD: [u8; {len(tags)}] = [\n")
-    for start in range(0, len(tags), 16):
-        row = tags[start : start + 16]
-        fields = [f"b'{result_fields[tag]}'" if tag in result_fields else "0" for tag in row]
-        lines.append("    " + ", ".join(fields) + ",\n")
-    lines.append("];\n\n")
+    # Only a single GPR can be a .new producer. Pair destinations also
+    # participate in the packet-wide multiple-write check.
+    for name, mapping in [
+        ("SCALAR_RESULT_FIELD", result_fields),
+        ("SCALAR_PAIR_RESULT_FIELD", pair_fields),
+    ]:
+        lines.append(f"pub const {name}: [u8; {len(tags)}] = [\n")
+        for start in range(0, len(tags), 16):
+            row = tags[start : start + 16]
+            fields = [f"b'{mapping[tag]}'" if tag in mapping else "0" for tag in row]
+            lines.append("    " + ", ".join(fields) + ",\n")
+        lines.append("];\n\n")
+
+    lines.append("/// (sense, read_new) for predicated scalar ALU assignments.\n")
+    lines.append("pub fn scalar_alu_predicate(op: Opcode) -> Option<(bool, bool)> {\n")
+    lines.append("    match op {\n")
+    for guard in sorted(set(alu_predicates.values())):
+        cases = [variant_map[tag] for tag in tags if alu_predicates.get(tag) == guard]
+        if cases:
+            arms = "\n        | ".join(f"Opcode::{case}" for case in cases)
+            value = str(guard).lower()
+            lines.append(f"        {arms} => Some({value}),\n")
+    lines.append("        _ => None,\n    }\n}\n\n")
 
     lines.append("pub const OPCODE_MIN_VERSION: [u16; ")
     lines.append(str(len(tags)))
@@ -561,7 +598,11 @@ def main() -> None:
 
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    write_rust(out_path, encs, attrs, scalar_result_fields(semantics_path))
+    write_rust(
+        out_path, encs, attrs, scalar_result_fields(semantics_path),
+        scalar_result_fields(semantics_path, pair=True),
+        scalar_alu_predicates(semantics_path),
+    )
 
 
 if __name__ == "__main__":

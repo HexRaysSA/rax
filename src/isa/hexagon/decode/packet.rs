@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// V68 Table 8-15, precise multiple writes to a general register.
+pub(crate) const MULTIPLE_GPR_WRITES: u8 = 0x1d;
+
+/// Guard the entire architectural write, including a load's base update.
+/// A select used to implement min/max or a mux is an unconditional write,
+/// even when one operand happens to be the destination register.
+pub(crate) fn scalar_write_predicate(insn: &DecodedInsn) -> Option<PredCond> {
+    match insn {
+        DecodedInsn::Load { pred, .. }
+        | DecodedInsn::LoadAlign { pred, .. }
+        | DecodedInsn::LoadUnpack { pred, .. }
+        | DecodedInsn::Store { pred, .. }
+        | DecodedInsn::StoreImm { pred, .. }
+        | DecodedInsn::StoreNew { pred, .. }
+        | DecodedInsn::DeallocReturn { pred, .. }
+        | DecodedInsn::VLoad { pred, .. }
+        | DecodedInsn::VStore { pred, .. } => *pred,
+        DecodedInsn::ClearCond { pred, .. } => Some(*pred),
+        DecodedInsn::Unknown(word) => {
+            let decoded = opcode::decode_word(*word)?;
+            let (sense, pred_new) = opcode::scalar_alu_predicate(decoded.opcode)?;
+            Some(PredCond {
+                pred: field_u8(&decoded, b'u')?,
+                sense,
+                pred_new,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Preserve the public single-word decoder. Packet consumers also need the
 /// architectural destination encoded by this word, independently of writeback.
 pub fn decode(word: u32, immext: Option<u32>, isa: HexagonIsa) -> DecodedWord {

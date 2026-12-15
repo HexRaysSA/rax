@@ -69,6 +69,10 @@ pub(super) fn copy(operations: &mut Vec<SmirOp>, pc: GuestAddr, dst: VReg, src: 
 }
 
 impl PacketRegisters {
+    pub(super) fn wrote_gpr(&self) -> bool {
+        self.new[..32].iter().any(Option::is_some)
+    }
+
     pub(super) fn latest(&self, register: u8) -> Option<VReg> {
         self.new.get(register as usize).copied().flatten()
     }
@@ -82,13 +86,13 @@ impl PacketRegisters {
         pc: GuestAddr,
         context: &mut LiftContext,
         final_word: bool,
+        enable: Option<VReg>,
     ) -> Result<Vec<SmirOp>, LiftError> {
         if final_word && self.new.iter().all(Option::is_none) {
             return Ok(operations);
         }
         let mut reads = [false; REGISTER_COUNT];
         let mut writes = [false; REGISTER_COUNT];
-        let mut conditions = [None; REGISTER_COUNT];
         for operation in &operations {
             for source in operation.kind.source_vregs() {
                 if let Some(index) = packet_index(source) {
@@ -98,43 +102,14 @@ impl PacketRegisters {
             for destination in operation.kind.dests() {
                 if let Some(index) = packet_index(destination) {
                     writes[index] = true;
-                    conditions[index] = match operation.kind {
-                        OpKind::PredLoad { cond, .. } => Some((cond, true)),
-                        OpKind::Select {
-                            cond,
-                            src_false,
-                            src_true,
-                            ..
-                        } if packet_index(src_false) == Some(index)
-                            && packet_index(src_true) != Some(index) =>
-                        {
-                            Some((cond, true))
-                        }
-                        OpKind::Select {
-                            cond,
-                            src_true,
-                            src_false,
-                            ..
-                        } if packet_index(src_true) == Some(index)
-                            && packet_index(src_false) != Some(index) =>
-                        {
-                            Some((cond, false))
-                        }
-                        _ => None,
-                    };
                 }
             }
         }
-        for index in 0..REGISTER_COUNT {
-            if writes[index] && self.new[index].is_some() && conditions[index].is_none() {
+        for index in 32..REGISTER_COUNT {
+            if writes[index] && self.new[index].is_some() {
                 return Err(LiftError::Unsupported {
                     addr: pc,
-                    mnemonic: if index < 32 {
-                        "multiple nonconditional Hexagon GPR writes"
-                    } else {
-                        "multiple nonconditional Hexagon control-register writes"
-                    }
-                    .into(),
+                    mnemonic: "multiple nonconditional Hexagon control-register writes".into(),
                 });
             }
         }
@@ -163,9 +138,7 @@ impl PacketRegisters {
                 let computed = context.alloc_vreg();
                 copy(&mut result, pc, computed, architectural(index));
                 self.new[index] = Some(
-                    if let (Some(previous), Some((condition, when_true))) =
-                        (self.new[index], conditions[index])
-                    {
+                    if let (Some(previous), Some(condition)) = (self.new[index], enable) {
                         let merged = context.alloc_vreg();
                         push(
                             &mut result,
@@ -173,8 +146,8 @@ impl PacketRegisters {
                             OpKind::Select {
                                 dst: merged,
                                 cond: condition,
-                                src_true: if when_true { computed } else { previous },
-                                src_false: if when_true { previous } else { computed },
+                                src_true: computed,
+                                src_false: previous,
                                 width: OpWidth::W32,
                             },
                         );

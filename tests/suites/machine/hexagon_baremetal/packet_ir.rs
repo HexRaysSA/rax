@@ -210,6 +210,20 @@ fn malformed_packet_boundaries_reject_before_any_operation() {
     for operations in [
         vec![OpKind::HexagonPacketBegin],
         vec![OpKind::HexagonPacketCommit],
+        vec![OpKind::HexagonCheckGprWrites {
+            mask: 1,
+            cond: None,
+            sense: true,
+        }],
+        vec![
+            OpKind::HexagonPacketBegin,
+            OpKind::HexagonCheckGprWrites {
+                mask: 0,
+                cond: None,
+                sense: true,
+            },
+            OpKind::HexagonPacketCommit,
+        ],
         vec![
             OpKind::HexagonPacketBegin,
             OpKind::HexagonPacketBegin,
@@ -326,4 +340,48 @@ fn hardware_loop_transfers_only_after_the_packet_body() {
         .lift_insn(0x1008, &0x7f00c000_u32.to_le_bytes(), &mut lift)
         .unwrap();
     assert!(!next.control_flow.ends_block());
+}
+
+#[test]
+fn enabled_destination_guards_are_precise_and_never_admitted_to_native_code() {
+    let predicate = VReg::Arch(ArchReg::Hexagon(HexagonReg::P(0)));
+    let check = OpKind::HexagonCheckGprWrites {
+        mask: 1 << 31,
+        cond: Some(predicate),
+        sense: true,
+    };
+    assert!(check.has_side_effects());
+    assert!(check.dests().is_empty());
+    assert!(!check.reads_memory() && !check.writes_memory());
+    assert_eq!(check.source_vregs(), [predicate]);
+    assert!(!check.is_jit_safe());
+    let function = block(vec![
+        OpKind::HexagonPacketBegin,
+        OpKind::HexagonCheckGprWrites {
+            mask: 3 << 30,
+            cond: None,
+            sense: true,
+        },
+        check,
+        OpKind::HexagonPacketCommit,
+    ]);
+    assert!(!function.ops[2].is_jit_safe());
+    for pred in [0, 1, 0xfe, 0xff] {
+        let mut state = SmirContext::new_hexagon();
+        state.write_arch_reg(ArchReg::Hexagon(HexagonReg::P(0)), pred);
+        let result =
+            SmirInterpreter::new().execute_block(&mut state, &mut FlatMemory::new(16), &function);
+        if pred & 1 == 0 {
+            assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
+            assert_eq!(state.insn_count, 1);
+            assert_eq!(state.pc, 0x1004);
+        } else {
+            assert!(matches!(
+                result,
+                BlockResult::Exit(ExitReason::Interrupt { vector: 0x1d })
+            ));
+            assert_eq!(state.insn_count, 0);
+            assert_eq!(state.pc, 0x1000);
+        }
+    }
 }

@@ -1216,6 +1216,19 @@ pub enum OpKind {
     /// Publish the current Hexagon packet's validated memory/register effects.
     HexagonPacketCommit,
 
+    /// Claim general-register destinations for one Hexagon slot. Bit N of
+    /// mask denotes RN. An absent condition always claims the mask. For
+    /// an architectural register, bit 0 of its packet-entry value must
+    /// match sense. A temporary instead tests the forwarded value at issue.
+    /// Two enabled claims on the same GPR abort the packet with cause 0x1d,
+    /// even for equal data. This guard has no memory or register effects
+    /// outside the active transaction and is ineligible for native execution.
+    HexagonCheckGprWrites {
+        mask: u32,
+        cond: Option<VReg>,
+        sense: bool,
+    },
+
     /// Require natural byte-width alignment before a memory access. A clear
     /// predicate bit 0 cancels the check. Failure reports AlignmentFault at this
     /// operation's guest PC without accessing memory. Native admission must

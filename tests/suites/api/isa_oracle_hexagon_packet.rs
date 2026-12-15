@@ -437,3 +437,45 @@ fn scalar_fp_publishes_status_effects_and_uses_seeded_rounding() {
             .any(|reg| reg["name"] == "usr")
     );
 }
+
+#[test]
+fn conditional_write_conflicts_are_visible_to_static_and_seeded_queries() {
+    use rax::oracle::{OracleSeed, decode_to_json_with_seed};
+    // V68 §6.1.5: if (P2) R3=#4; if (P3) R3=#7.
+    let words = [0x7e40_4083_u32, 0x7e60_c0e3];
+    let code: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let options = OracleOptions {
+        isa: OracleIsa::Hexagon,
+        pc: 0x1000,
+        ..Default::default()
+    };
+    let static_value = packet(&words);
+    let mut guards = 0;
+    for op in static_value["smir"]["ops"].as_array().unwrap() {
+        if op["opcode"] == "hexagon_check_gpr_writes" {
+            guards += 1;
+            assert_eq!(op["kind"]["mask"], 8);
+            assert_eq!(op["kind"]["cond"]["kind"], "arch");
+            assert_eq!(op["kind"]["sense"], true);
+            assert_eq!(op["side_effects"], true);
+        }
+    }
+    assert_eq!(guards, 2);
+    for (p2, p3, output, trap) in [
+        (0, 0, "0x63", false),
+        (1, 0, "0x4", false),
+        (0, 1, "0x7", false),
+        (1, 1, "0x63", true),
+    ] {
+        let seed = OracleSeed {
+            regs: vec![("p2".into(), p2), ("p3".into(), p3), ("r3".into(), 99)],
+            ..Default::default()
+        };
+        let value = decode_to_json_with_seed(&code, &options, Some(&seed)).unwrap();
+        assert_eq!(value["side_effects"]["final_regs"]["r3"], output);
+        assert_eq!(
+            value["side_effects"]["exit"] == "Exit(Interrupt { vector: 29 })",
+            trap
+        );
+    }
+}

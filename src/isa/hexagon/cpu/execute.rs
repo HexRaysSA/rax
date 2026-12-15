@@ -9,6 +9,7 @@ impl HexagonVcpu {
         insn: DecodedInsn,
         packet_pc: u32,
         immext: Option<u32>,
+        prior_r: &[Option<u32>; 32],
         new_r: &mut [Option<u32>; 32],
         new_p: &mut [Option<u8>; 4],
         branch: &mut Option<BranchTarget>,
@@ -170,9 +171,10 @@ impl HexagonVcpu {
                         "invalid register pair for loadalign".to_string(),
                     ));
                 }
-                // Current Ryy (use the in-packet value if a producer set it).
-                let lo = self.read_reg_with_new(even, new_r) as u64;
-                let hi = self.read_reg_with_new(odd, new_r) as u64;
+                // The FIFO shift reads the packet-entry pair, even when
+                // the address update aliases one of its registers.
+                let lo = u64::from(self.regs.r[even as usize]);
+                let hi = u64::from(self.regs.r[odd as usize]);
                 let old = lo | (hi << 32);
                 // `w` = access width in bits (8 byte / 16 half). Shift Ryy right
                 // by w and insert the freshly-loaded value at the top:
@@ -268,12 +270,12 @@ impl HexagonVcpu {
                         ));
                     }
                     let even_val = if src_new {
-                        self.read_reg_with_new(even, new_r)
+                        self.read_reg_with_new(even, prior_r)
                     } else {
                         self.regs.r[even as usize]
                     };
                     let odd_val = if src_new {
-                        self.read_reg_with_new(odd, new_r)
+                        self.read_reg_with_new(odd, prior_r)
                     } else {
                         self.regs.r[odd as usize]
                     };
@@ -281,7 +283,7 @@ impl HexagonVcpu {
                     self.write_u64(addr, combined)?;
                 } else {
                     let mut val = if src_new {
-                        self.read_reg_with_new(src, new_r)
+                        self.read_reg_with_new(src, prior_r)
                     } else {
                         self.regs.r[src as usize]
                     };
@@ -523,7 +525,7 @@ impl HexagonVcpu {
                 // Resolution preserves the read mode: ordinary compares read
                 // packet-old inputs; only `_jumpnv` reads an in-flight GPR.
                 let a = if new_value {
-                    self.read_reg_with_new(src1, new_r)
+                    self.read_reg_with_new(src1, prior_r)
                 } else {
                     self.regs.r[src1 as usize]
                 };

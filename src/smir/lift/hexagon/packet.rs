@@ -128,6 +128,48 @@ impl HexagonLifter {
 
         let (mut ops, mut control_flow) = result?;
         self.rewrite_register_operands(&insn, &mut ops, addr, ctx)?;
+        // Claim destinations before the slot's alignment or memory checks.
+        // Generate the condition from the decoded predicate, independently
+        // of any selects or intermediate writes within the lowering.
+        let mut enable = None;
+        if !final_slot || addr != self.packet_start_pc || self.packet_registers.wrote_gpr() {
+            let mask = ops
+                .iter()
+                .flat_map(|op| op.kind.dests())
+                .filter_map(packet_registers::register_index)
+                .fold(0u32, |mask, index| mask | (1 << index));
+            if mask != 0 {
+                let mut prefix = Vec::new();
+                let predicate = crate::isa::hexagon::decode::scalar_write_predicate(&insn);
+                if let Some(pred) = predicate {
+                    let mut id = 0;
+                    enable = Some(self.emit_pred_truth(
+                        &mut prefix,
+                        &mut id,
+                        addr,
+                        ctx,
+                        pred.pred,
+                        pred.sense,
+                    ));
+                }
+                // Keep packet-entry predicates explicit for preflight, even
+                // if this slot follows a producer of the same P register.
+                let (cond, sense) = match predicate {
+                    Some(p) if !p.pred_new => (
+                        Some(VReg::Arch(ArchReg::Hexagon(HexagonReg::P(p.pred)))),
+                        p.sense,
+                    ),
+                    _ => (enable, true),
+                };
+                prefix.push(SmirOp::new(
+                    OpId(0),
+                    addr,
+                    OpKind::HexagonCheckGprWrites { mask, cond, sense },
+                ));
+                prefix.append(&mut alignment_prefix);
+                alignment_prefix = prefix;
+            }
+        }
         alignment_prefix.extend(self.normalize_memory_addresses(ops, ctx));
         for (index, op) in alignment_prefix.iter_mut().enumerate() {
             op.id = OpId(index as u16);
@@ -144,7 +186,9 @@ impl HexagonLifter {
             self.packet_producers.push(result_gpr);
         }
 
-        let ops = self.packet_registers.rewrite(ops, addr, ctx, final_slot)?;
+        let ops = self
+            .packet_registers
+            .rewrite(ops, addr, ctx, final_slot, enable)?;
 
         Ok((ops, control_flow))
     }

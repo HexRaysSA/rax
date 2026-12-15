@@ -198,6 +198,12 @@ impl HexagonVcpu {
                 return Err(error);
             }
         };
+        // A precise slot exception cancels the entire packet, including
+        // buffered stores, MMIO requests and any earlier status changes.
+        if matches!(exit, Some(VcpuExit::Exception(_))) {
+            self.abort_packet();
+            return Ok(exit);
+        }
         if self.pending_packet.is_some() {
             return Ok(exit);
         }

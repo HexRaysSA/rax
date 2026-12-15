@@ -166,6 +166,39 @@ fn memory_exit(error: MemoryError, write: bool, pc: GuestAddr) -> ExitReason {
     ExitReason::MemoryFault { addr, write }
 }
 
+fn write_conflict() -> BlockResult {
+    BlockResult::Exit(ExitReason::Interrupt {
+        vector: crate::isa::hexagon::decode::MULTIPLE_GPR_WRITES,
+    })
+}
+
+/// Table 8-15 orders a known multiple-write exception before data faults.
+/// Stop at this packet's commit, so a later collision cannot preempt a
+/// breakpoint, an instruction limit, or effects of an earlier packet.
+fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Option<u32> {
+    let mut claimed = 0;
+    for op in ops {
+        match op.kind {
+            OpKind::HexagonPacketCommit => break,
+            OpKind::HexagonCheckGprWrites { mask, cond, sense } => {
+                if let Some(source) = cond {
+                    if matches!(source, VReg::Virtual(_))
+                        || (context.read_vreg(source) & 1 != 0) != sense
+                    {
+                        continue;
+                    }
+                }
+                if claimed & mask != 0 {
+                    return None;
+                }
+                claimed |= mask;
+            }
+            _ => {}
+        }
+    }
+    Some(claimed)
+}
+
 impl SmirInterpreter {
     pub(super) fn execute_hexagon_packets(
         &self,
@@ -179,6 +212,12 @@ impl SmirInterpreter {
         let mut active = None;
         for op in &block.ops {
             match op.kind {
+                OpKind::HexagonCheckGprWrites { mask, .. } if active.is_none() || mask == 0 => {
+                    return BlockResult::Exit(ExitReason::Unsupported {
+                        addr: op.guest_pc,
+                        operation: "invalid Hexagon GPR write guard",
+                    });
+                }
                 OpKind::HexagonPacketBegin if active.is_none() => active = Some(op.guest_pc),
                 OpKind::HexagonPacketCommit if active.is_some() => active = None,
                 OpKind::HexagonPacketBegin | OpKind::HexagonPacketCommit => {
@@ -205,6 +244,7 @@ impl SmirInterpreter {
         let mut snapshot: Option<PacketSnapshot> = None;
         let mut retired = 0;
         let mut floating_point = false;
+        let mut written_gprs = 0u32;
         for (index, op) in block.ops.iter().enumerate() {
             if let OpKind::HexagonPacketBegin = op.kind {
                 context.pc = op.guest_pc;
@@ -219,8 +259,25 @@ impl SmirInterpreter {
                     return BlockResult::Exit(ExitReason::SingleStep);
                 }
                 floating_point = false;
+                let Some(claims) = entry_claims(&block.ops[index + 1..], context) else {
+                    return write_conflict();
+                };
+                written_gprs = claims;
                 snapshot = Some(PacketSnapshot::capture(context));
                 memory.active = true;
+                continue;
+            }
+            if let OpKind::HexagonCheckGprWrites { mask, cond, sense } = op.kind {
+                if let Some(predicate @ VReg::Virtual(_)) = cond
+                    && (context.read_vreg(predicate) & 1 != 0) == sense
+                {
+                    if written_gprs & mask != 0 {
+                        let initial = snapshot.take().expect("validated packet guard");
+                        initial.restore(context);
+                        return write_conflict();
+                    }
+                    written_gprs |= mask;
+                }
                 continue;
             }
             if let OpKind::HexagonPacketCommit = op.kind {

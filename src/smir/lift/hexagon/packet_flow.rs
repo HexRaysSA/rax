@@ -56,6 +56,19 @@ impl Emitter<'_> {
     }
 
     fn link(&mut self, end: GuestAddr, enabled: Option<VReg>, earlier_taken: Option<VReg>) {
+        // A call only claims the link register when its own predicate is
+        // true and no earlier jump won the packet.
+        let claim = match earlier_taken {
+            Some(earlier) => {
+                Some(self.select(earlier, VReg::imm(0), enabled.unwrap_or(VReg::imm(1))))
+            }
+            None => enabled,
+        };
+        self.emit(OpKind::HexagonCheckGprWrites {
+            mask: 1 << 31,
+            cond: claim,
+            sense: true,
+        });
         let lr = VReg::Arch(ArchReg::Hexagon(HexagonReg::R(31)));
         let mut value = self.constant(end);
         if let Some(cond) = enabled {

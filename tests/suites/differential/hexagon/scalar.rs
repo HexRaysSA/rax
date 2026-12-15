@@ -20,6 +20,7 @@
 
 mod oracle_wire;
 mod oracle_wire_tests;
+mod predicated_alu;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
