@@ -39,6 +39,7 @@ impl OpKind {
                 | OpKind::HexagonGuestWrite { .. }
                 | OpKind::HexagonWritePacketCount { .. }
                 | OpKind::HexagonCheckGprWrites { .. }
+                | OpKind::HexagonCheckVectorWrites(_)
         )
     }
 
@@ -785,6 +786,7 @@ impl OpKind {
             | OpKind::HexagonTrace(_)
             | OpKind::HexagonCheckFrame { .. }
             | OpKind::HexagonCheckGprWrites { .. }
+            | OpKind::HexagonCheckVectorWrites(_)
             | OpKind::Nop
             | OpKind::Undefined { .. }
             | OpKind::Breakpoint => vec![],

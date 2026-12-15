@@ -167,7 +167,14 @@ fn admitted_vector_packets_preserve_all_v_and_q_values_at_all_levels() {
         {
             continue;
         }
-        let word = enc.value | 0xc000;
+        // VDEAL and VSHUFF write independent Vy and Vx registers.
+        // Vy=Vx=0 would exercise the conflict path instead of arithmetic.
+        let word = enc.value
+            | 0xc000
+            | match name {
+                "V6_vdeal" | "V6_vshuff" => 1 << 8,
+                _ => 0,
+            };
         for (i, level) in [OptLevel::O0, OptLevel::O1, OptLevel::O2]
             .into_iter()
             .enumerate()

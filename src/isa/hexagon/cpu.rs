@@ -929,9 +929,9 @@ impl HexagonVcpu {
                 }
             }
             self.effects.admitted_words = admitted_words;
-            if claims.conflict {
+            if claims.conflict || rules.vector_write_conflict(&self.regs.p) {
                 return Ok(Some(VcpuExit::Exception(
-                    super::decode::MULTIPLE_GPR_WRITES,
+                    super::decode::MULTIPLE_REGISTER_WRITES,
                 )));
             }
             #[cfg(all(
@@ -941,7 +941,7 @@ impl HexagonVcpu {
             if let Some(success) = self.try_native(state.packet_pc, &admitted_words, &rules) {
                 if !success {
                     return Ok(Some(VcpuExit::Exception(
-                        super::decode::MULTIPLE_GPR_WRITES,
+                        super::decode::MULTIPLE_REGISTER_WRITES,
                     )));
                 }
                 self.effects.floating_point = rules.has_fp_operation();

@@ -57,6 +57,16 @@ fn hvx_conflicts_are_distinct_from_core_slot_failures() {
                 "HVX execution resources",
             ),
             (
+                &[0x1f81_4000, 0x1f83_c200],
+                "duplicate_hvx_predicate_write",
+                "duplicate HVX vector predicate",
+            ),
+            (
+                &[0x1c01_6084, 0x2801_c045],
+                "invalid_hvx_temporary_accumulator",
+                "HVX temporary",
+            ),
+            (
                 &[0x2801_4000, 0x2801_c001],
                 "invalid_hvx_memory_pair",
                 "HVX memory slot pairing",
@@ -120,5 +130,25 @@ fn v69_narrowing_restrictions_reach_static_analysis_in_both_word_orders() {
             );
             assert_rejected(&value, "HVX execution resources");
         }
+    }
+}
+
+#[test]
+fn vector_conflicts_have_separate_entry_predicate_guards() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        let value = packet_endian(&[0x1a00_411f, 0x1a20_c21f], endian);
+        let guards: Vec<_> = value["smir"]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["opcode"] == "hexagon_check_vector_writes")
+            .collect();
+        assert_eq!(guards.len(), 2, "{value}");
+        for guard in &guards {
+            assert_eq!(guard["kind"]["mask"], 1u32 << 31);
+            assert_eq!(guard["kind"]["cond"]["kind"], "arch");
+            assert_eq!(guard["side_effects"], true);
+        }
+        assert_ne!(guards[0]["kind"]["sense"], guards[1]["kind"]["sense"]);
     }
 }

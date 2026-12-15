@@ -577,6 +577,9 @@ impl Image {
                 if let Some(error) = rules.predicate_error() {
                     return Err(invalid(error.diagnostic()));
                 }
+                if rules.vector_write_conflict(&self.registers.p) {
+                    return Err(invalid("conflicting suspended vector writes"));
+                }
                 if !rules.valid_histogram()
                     || packet.is_some_and(|p| {
                         if p.pending_end {

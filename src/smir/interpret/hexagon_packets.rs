@@ -240,7 +240,7 @@ fn memory_exit(error: MemoryError, write: bool, pc: GuestAddr) -> ExitReason {
 
 fn write_conflict() -> BlockResult {
     BlockResult::Exit(ExitReason::Interrupt {
-        vector: crate::isa::hexagon::decode::MULTIPLE_GPR_WRITES,
+        vector: crate::isa::hexagon::decode::MULTIPLE_REGISTER_WRITES,
     })
 }
 
@@ -249,12 +249,22 @@ fn write_conflict() -> BlockResult {
 /// breakpoint, an instruction limit, or effects of an earlier packet.
 fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResult> {
     let mut claimed = 0;
+    let mut vectors = 0;
     let mut conflict = false;
     for op in ops {
         match op.kind {
             _ if op.kind.hexagon_clock_profile().is_some() => break,
             OpKind::HexagonGuestRead { index, .. } | OpKind::HexagonGuestWrite { index, .. } => {
                 hvm::check_guest_register(context, index).map_err(BlockResult::Exit)?;
+            }
+            OpKind::HexagonCheckVectorWrites(claim) => {
+                if claim
+                    .condition()
+                    .is_none_or(|source| (context.read_vreg(source) & 1 != 0) == claim.sense())
+                {
+                    conflict |= vectors & claim.mask != 0;
+                    vectors |= claim.mask;
+                }
             }
             OpKind::HexagonCheckGprWrites { mask, cond, sense } => {
                 if let Some(source) = cond {
@@ -362,6 +372,12 @@ impl SmirInterpreter {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
                         operation: "guest register outside Hexagon packet",
+                    });
+                }
+                OpKind::HexagonCheckVectorWrites(claim) if active.is_none() || !claim.valid() => {
+                    return BlockResult::Exit(ExitReason::Unsupported {
+                        addr: op.guest_pc,
+                        operation: "invalid Hexagon vector write guard",
                     });
                 }
                 OpKind::HexagonCheckGprWrites { mask, .. } if active.is_none() || mask == 0 => {
@@ -509,6 +525,10 @@ impl SmirInterpreter {
                         return BlockResult::Exit(reason);
                     }
                 }
+            }
+            // Vector guards always use the packet-entry P file.
+            if matches!(op.kind, OpKind::HexagonCheckVectorWrites(_)) {
+                continue;
             }
             if let OpKind::HexagonCheckGprWrites { mask, cond, sense } = op.kind {
                 if let Some(predicate @ VReg::Virtual(_)) = cond

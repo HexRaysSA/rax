@@ -647,6 +647,22 @@ fn diff_hvx_load_pred() {
         "hvx_load_pred",
         &[
             ("vL32b_pred_ai", "{ if (p0) v0 = vmem(r4+#0) }"),
+            (
+                "copy_or_load",
+                "{ if (p0) v0 = v2; if (!p0) v0 = vmem(r4++#1) }",
+            ),
+            (
+                "copy_or_cur",
+                "{ if (p1) v0 = v2; if (!p1) v0.cur = vmem(r4++#1) }",
+            ),
+            (
+                "combine_or_load",
+                "{ if (!p2) v1:0 = vcombine(v2,v3); if (p2) v1 = vmem(r4+#1) }",
+            ),
+            (
+                "combine_or_cur",
+                "{ if (!p3) v1:0 = vcombine(v2,v3); if (p3) v0.cur = vmem(r4+#1) }",
+            ),
             ("vL32b_npred_ai", "{ if (!p1) v0 = vmem(r4+#0) }"),
             ("vL32b_pred_pi", "{ if (p2) v0 = vmem(r4++#1) }"),
             ("vL32b_npred_pi", "{ if (!p3) v0 = vmem(r4++#1) }"),

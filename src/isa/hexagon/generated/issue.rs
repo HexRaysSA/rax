@@ -642,3 +642,41 @@ fn narrow_peer(opcode: Opcode) -> NarrowPeer {
         _ => NarrowPeer::Other,
     }
 }
+
+fn vector_dependency(opcode: Opcode) -> Dependency {
+    use Opcode::*;
+    match opcode {
+        V6_v6mpyhubs10_vxx | V6_v6mpyvubs10_vxx | V6_vaddhw_acc | V6_vaddubh_acc |
+        V6_vadduhw_acc | V6_vdmpybus_dv_acc | V6_vdmpyhb_dv_acc | V6_vdsaduh_acc |
+        V6_vlutvwh_oracc | V6_vlutvwh_oracci | V6_vmpabus_acc | V6_vmpabuu_acc | V6_vmpahb_acc |
+        V6_vmpauhb_acc | V6_vmpybus_acc | V6_vmpybusv_acc | V6_vmpybv_acc | V6_vmpyh_acc |
+        V6_vmpyhsat_acc | V6_vmpyhus_acc | V6_vmpyhv_acc | V6_vmpyowh_64_acc | V6_vmpyub_acc |
+        V6_vmpyubv_acc | V6_vmpyuh_acc | V6_vmpyuhv_acc | V6_vrmpybusi_acc | V6_vrmpyubi_acc |
+        V6_vrsadubi_acc | V6_vtmpyb_acc | V6_vtmpybus_acc | V6_vtmpyhb_acc | V6_vunpackob |
+        V6_vunpackoh
+            => Dependency::Pair,
+        V6_pred_and | V6_pred_and_n | V6_pred_not | V6_pred_or | V6_pred_or_n | V6_pred_scalar2
+        | V6_pred_scalar2v2 | V6_pred_xor | V6_shuffeqh | V6_shuffeqw | V6_vandvrt | V6_veqb |
+        V6_veqh | V6_veqw | V6_vgtb | V6_vgth | V6_vgtub | V6_vgtuh | V6_vgtuw | V6_vgtw
+            => Dependency::Predicate(b'd'),
+        V6_vaddcarryo | V6_vsubcarryo
+            => Dependency::Predicate(b'e'),
+        V6_vaddcarry | V6_vandvrt_acc | V6_veqb_and | V6_veqb_or | V6_veqb_xor | V6_veqh_and |
+        V6_veqh_or | V6_veqh_xor | V6_veqw_and | V6_veqw_or | V6_veqw_xor | V6_vgtb_and |
+        V6_vgtb_or | V6_vgtb_xor | V6_vgth_and | V6_vgth_or | V6_vgth_xor | V6_vgtub_and |
+        V6_vgtub_or | V6_vgtub_xor | V6_vgtuh_and | V6_vgtuh_or | V6_vgtuh_xor | V6_vgtuw_and |
+        V6_vgtuw_or | V6_vgtuw_xor | V6_vgtw_and | V6_vgtw_or | V6_vgtw_xor | V6_vsubcarry
+            => Dependency::Predicate(b'x'),
+        V6_vaddbnq | V6_vaddbq | V6_vaddhnq | V6_vaddhq | V6_vaddwnq | V6_vaddwq |
+        V6_vandnqrt_acc | V6_vandqrt_acc | V6_vaslh_acc | V6_vaslw_acc | V6_vasrh_acc |
+        V6_vasrw_acc | V6_vdmpybus_acc | V6_vdmpyhb_acc | V6_vdmpyhisat_acc | V6_vdmpyhsat_acc |
+        V6_vdmpyhsuisat_acc | V6_vdmpyhsusat_acc | V6_vdmpyhvsat_acc | V6_vlutvvb_oracc |
+        V6_vlutvvb_oracci | V6_vmpyiewh_acc | V6_vmpyiewuh_acc | V6_vmpyih_acc | V6_vmpyihb_acc
+        | V6_vmpyiwb_acc | V6_vmpyiwh_acc | V6_vmpyiwub_acc | V6_vmpyowh_rnd_sacc |
+        V6_vmpyowh_sacc | V6_vmpyuhe_acc | V6_vrmpybus_acc | V6_vrmpybusv_acc | V6_vrmpybv_acc |
+        V6_vrmpyub_acc | V6_vrmpyubv_acc | V6_vsubbnq | V6_vsubbq | V6_vsubhnq | V6_vsubhq |
+        V6_vsubwnq | V6_vsubwq
+            => Dependency::Single,
+        _ => Dependency::None,
+    }
+}

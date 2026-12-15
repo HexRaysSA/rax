@@ -66,9 +66,9 @@ impl PacketVectors {
     pub(super) fn forward_load(&mut self, op: SmirOp, reg: VReg, result: VReg, mode: VLoadMode) {
         self.inputs.push(op);
         self.renames.push((reg, result));
-        if mode == VLoadMode::Current {
-            self.pending.push((reg, result));
-        } else {
+        // Forwarding feeds consumers even when the load is encoded after
+        // them. Its architectural write, if any, stays in slot order.
+        if mode == VLoadMode::Temporary {
             self.histogram_input = Some(result);
         }
     }

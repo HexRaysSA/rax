@@ -39,6 +39,75 @@ impl NarrowPeer {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Dependency {
+    None,
+    Predicate(u8),
+    Single,
+    Pair,
+}
+
+#[derive(Default)]
+struct VectorDependencies {
+    q: u8,
+    load: u32,
+    assignment: u32,
+    accumulators: u32,
+    matrix: u32,
+}
+
+impl VectorDependencies {
+    fn observe(&mut self, insn: &DecodedInsn, opcode: Opcode) -> Result<(), Violation> {
+        let pair = |base: u8| 3u32 << (base & !1);
+        match *insn {
+            DecodedInsn::VLoad {
+                dst,
+                mode: VLoadMode::Temporary,
+                ..
+            } => self.load |= 1 << dst,
+            DecodedInsn::VTemp { dst, high, .. } => {
+                self.assignment |= if high.is_some() { pair(dst) } else { 1 << dst };
+            }
+            DecodedInsn::Unknown(word) => {
+                let dependency = vector_dependency(opcode);
+                if matches!(dependency, Dependency::None) {
+                    return Ok(());
+                }
+                let op = opcode::decode_word(word).ok_or(Violation::Slots)?;
+                let field = |letter| field_u8(&op, letter).ok_or(Violation::Slots);
+                match dependency {
+                    Dependency::Predicate(letter) => {
+                        let bit = 1u8 << field(letter)?;
+                        if self.q & bit != 0 {
+                            return Err(Violation::PredicateWrite);
+                        }
+                        self.q |= bit;
+                    }
+                    Dependency::Single => self.accumulators |= 1 << field(b'x')?,
+                    Dependency::Pair => {
+                        let mask = pair(field(b'x')?);
+                        self.accumulators |= mask;
+                        if matches!(
+                            opcode,
+                            Opcode::V6_v6mpyhubs10_vxx | Opcode::V6_v6mpyvubs10_vxx
+                        ) {
+                            self.matrix |= mask;
+                        }
+                    }
+                    Dependency::None => {}
+                }
+            }
+            _ => {}
+        }
+        // V69 HVX §4.2 excludes temporary loads. The 3×3 multiply in
+        // §6.7 also excludes a temporary assignment as the accumulator.
+        if self.load & self.accumulators != 0 || self.assignment & self.matrix != 0 {
+            return Err(Violation::TemporaryAccumulator);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Slots {
     unavailable: u8,
@@ -46,6 +115,7 @@ pub(super) struct Slots {
     one: Slot,
     resources: Resources,
     narrow: NarrowPeer,
+    dependencies: VectorDependencies,
 }
 
 impl Slots {
@@ -113,6 +183,7 @@ impl Slots {
             if revision >= 69 {
                 self.narrow.observe(code)?;
             }
+            self.dependencies.observe(insn, code)?;
             self.resources.claim(compute)?;
         }
         Ok(())

@@ -48,6 +48,8 @@ mod packet_status;
 
 #[path = "packet_destinations.rs"]
 mod packet_destinations;
+#[path = "vector_destinations.rs"]
+mod vector_destinations;
 
 #[path = "packet_indexed.rs"]
 mod packet_indexed;

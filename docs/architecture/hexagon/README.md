@@ -412,6 +412,31 @@ retain the individual slot restrictions. RAX applies the
 and rejects that slot 1 return. The LLVM scheduling definition for
 `SL2_return` also specifies slot 0.
 
+### HVX write dependencies
+
+RAX checks enabled V destinations before issuing a packet. Two writes to
+the same register conflict even when their data match. Reversed pairs
+claim both members, and the two independent outputs of `vdeal` and
+`vshuff` must be distinct. Conditional moves read the low bit of the
+packet-entry scalar predicate. Complementary guards may share a destination.
+A temporary supplies data without claiming a register.
+
+RAX uses cause `0x1d` for conflicting V writes. This is an inference from
+the general destination rule in [V69 §3.3.5 and Table 8-15](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf).
+The text explicitly guarantees the exception for general registers.
+Duplicate Q writes are rejected as undefined, including carry outputs.
+The scalar predicate auto-AND rule does not apply to Q.
+
+A temporary VMEM load cannot supply either half of an accumulator.
+[V69 HVX §4.2](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=24)
+defines this restriction. RAX applies it to earlier HVX revisions too,
+consistent with the revision-independent LLVM packet check. RAX checks
+both members of pairs and both forms of conditional accumulation on
+[p.81](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=81).
+LLVM 22.1.8 accepts some violations, including a temporary load into V5
+alongside a multiply accumulating into V5:4. The [3×3 multiply](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=115)
+also excludes temporary register assignments as accumulator sources.
+
 ### HVX packet resources
 
 After core placement, each vector operation must fit the load, store,
@@ -816,13 +841,14 @@ through the same retirement path as direct execution.
 Native HVX register arithmetic operates on 128-byte V registers and
 16-byte Q registers. Each iteration computes eight bytes in integer
 registers. The loop bound comes from the checked SMIR shape. The host
-counter and the private frame addresses are independent of guest data.
+counter is independent of guest data. Indexed reads mask the offset to
+four bits inside a checked 16-cell input span.
 Register moves rebind an immutable value, preserving packet-entry operands
 and reversed pair aliases. Conditional combines capture both sources
 before either destination is written. A false scalar predicate keeps
 the previous enabled result or the original register, including when a
 temporary vector supplies an input. Vector results publish after the
-packet's GPR write checks. Saturation leaves scalar USR unchanged.
+packet's scalar and vector write checks. Saturation leaves scalar USR unchanged.
 
 The private frame expands each Q bit to a byte mask. A comparison
 replicates its result across the element. A masked add or subtract

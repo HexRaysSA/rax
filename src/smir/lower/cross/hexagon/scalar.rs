@@ -34,13 +34,22 @@ pub(super) fn lower(
     let mut cabac = false;
     for op in body {
         cabac |= matches!(op.kind, OpKind::HexCabacDecBin { .. });
-        if let OpKind::HexagonCheckGprWrites { mask, .. } = op.kind {
-            if mask == 0 {
-                return None;
+        // One 64-bit claim cell holds disjoint R and V register sets.
+        let mask = match op.kind {
+            OpKind::HexagonCheckGprWrites { mask, .. } => u64::from(mask),
+            OpKind::HexagonCheckVectorWrites(claim) => {
+                if !claim.valid() {
+                    return None;
+                }
+                u64::from(claim.mask) << 32
             }
-            contested |= seen & mask;
-            seen |= mask;
+            _ => continue,
+        };
+        if mask == 0 {
+            return None;
         }
+        contested |= seen & mask;
+        seen |= mask;
     }
     let mut compiler = Compiler {
         host,
@@ -113,7 +122,7 @@ struct Compiler<'a, H> {
     high_water: usize,
     controls: controls::Controls,
     vectors: vectors::Allocator,
-    contested: u32,
+    contested: u64,
 }
 
 fn arch_cell(reg: ArchReg) -> Option<usize> {
@@ -238,8 +247,8 @@ impl<H: Host> Compiler<'_, H> {
         self.write(dst, width)
     }
 
-    fn claim(&mut self, mask: u32, cond: Option<VReg>, sense: bool) -> Option<()> {
-        let mask = u64::from(mask & self.contested);
+    fn claim(&mut self, mask: u64, cond: Option<VReg>, sense: bool) -> Option<()> {
+        let mask = mask & self.contested;
         let source = match cond {
             Some(VReg::Arch(ArchReg::Hexagon(HexagonReg::P(p @ 0..=3)))) => {
                 Some(OLD_PRED + usize::from(p))
@@ -284,7 +293,14 @@ impl<H: Host> Compiler<'_, H> {
     fn operation(&mut self, op: &OpKind) -> Option<()> {
         use OpKind as K;
         match *op {
-            K::HexagonCheckGprWrites { mask, cond, sense } => self.claim(mask, cond, sense),
+            K::HexagonCheckGprWrites { mask, cond, sense } => {
+                self.claim(u64::from(mask), cond, sense)
+            }
+            K::HexagonCheckVectorWrites(claim) => self.claim(
+                u64::from(claim.mask) << 32,
+                claim.condition(),
+                claim.sense(),
+            ),
             K::HexagonWritePacketCount { high, src } => {
                 self.read(A, src)?;
                 self.host.store(self.controls.write_count(high), A);

@@ -1,6 +1,6 @@
 //! V68 section 5.1.3 alignment, before execution or MMIO routing.
 
-use super::super::decode::MULTIPLE_GPR_WRITES;
+use super::super::decode::MULTIPLE_REGISTER_WRITES;
 use super::*;
 use crate::error::MemoryAccessKind;
 use crate::isa::hexagon::memory_access::{ScalarMemoryAccess, scalar_memory_access, width_bytes};
@@ -48,7 +48,7 @@ impl HexagonVcpu {
                 // over alignment faults (0x20/0x21). Check load destinations
                 // before issuing an MMIO read, including the deferred result.
                 if super::super::decode::frames::duplicate_frame_write(&insn).is_some() {
-                    return Ok(Some(VcpuExit::Exception(MULTIPLE_GPR_WRITES)));
+                    return Ok(Some(VcpuExit::Exception(MULTIPLE_REGISTER_WRITES)));
                 }
                 let (address, _) = self.resolve_addr(operand.address);
                 let mut mask = destinations::destinations(&insn);
@@ -57,7 +57,7 @@ impl HexagonVcpu {
                     if new_r[index].is_some()
                         || (index == 31 && branch.as_ref().is_some_and(|b| b.is_call))
                     {
-                        return Ok(Some(VcpuExit::Exception(MULTIPLE_GPR_WRITES)));
+                        return Ok(Some(VcpuExit::Exception(MULTIPLE_REGISTER_WRITES)));
                     }
                     mask &= mask - 1;
                 }
@@ -80,12 +80,12 @@ impl HexagonVcpu {
         let exit = self.execute_insn(insn, packet_pc, immext, new_r, &mut slot, new_p, branch)?;
         if branch.as_ref().is_some_and(|b| b.is_call) && (new_r[31].is_some() || slot[31].is_some())
         {
-            return Ok(Some(VcpuExit::Exception(MULTIPLE_GPR_WRITES)));
+            return Ok(Some(VcpuExit::Exception(MULTIPLE_REGISTER_WRITES)));
         }
         for (prior, result) in new_r.iter_mut().zip(slot) {
             if let Some(value) = result {
                 if prior.is_some() {
-                    return Ok(Some(VcpuExit::Exception(MULTIPLE_GPR_WRITES)));
+                    return Ok(Some(VcpuExit::Exception(MULTIPLE_REGISTER_WRITES)));
                 }
                 *prior = Some(value);
             }

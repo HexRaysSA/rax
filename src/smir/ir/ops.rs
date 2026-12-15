@@ -11,6 +11,8 @@ pub(crate) use arm_pauth::architectural_state as arm_boundary_state;
 mod arm_simd_resize;
 mod arm_simd_saturating;
 mod fp_side_effects;
+mod hexagon_claims;
+pub use hexagon_claims::HexagonVectorClaim;
 mod hvx_indexed;
 mod hvx_memory;
 mod hvx_products;
@@ -1264,12 +1266,15 @@ pub enum OpKind {
     /// match sense. A temporary instead tests the forwarded value at issue.
     /// Two enabled claims on the same GPR abort the packet with cause 0x1d,
     /// even for equal data. This guard has no memory or register effects
-    /// outside the active transaction and is ineligible for native execution.
+    /// outside the active transaction.
     HexagonCheckGprWrites {
         mask: u32,
         cond: Option<VReg>,
         sense: bool,
     },
+
+    /// Two enabled claims for one V register abort with cause 0x1d.
+    HexagonCheckVectorWrites(HexagonVectorClaim),
 
     /// Require natural byte-width alignment before a memory access. A clear
     /// predicate bit 0 cancels the check. Failure reports AlignmentFault at this

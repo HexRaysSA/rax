@@ -33,6 +33,7 @@ impl OpKind {
                 result.push(*src)
             }
             OpKind::HexagonCheckGprWrites { cond, .. } => result.extend(*cond),
+            OpKind::HexagonCheckVectorWrites(claim) => result.extend(claim.condition()),
             OpKind::HexagonPacketBegin
             | OpKind::HexagonPacketCommit
             | OpKind::HexagonCyclePacketCommit

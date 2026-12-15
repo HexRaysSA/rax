@@ -1,6 +1,7 @@
 //! A packet word has one ordinary instruction or two duplex slots. Both
 //! slots share the same old register file, transaction, PC and retirement.
 use super::*;
+use crate::smir::ir::ops::HexagonVectorClaim;
 
 impl HexagonLifter {
     pub(super) fn lift_duplex(
@@ -225,6 +226,15 @@ impl HexagonLifter {
 
         if final_slot {
             self.packet_predicates.finish(&mut ops, addr)?;
+            // Resolve once the whole packet is known. The preflight pass
+            // reads packet-entry P bits, independently of scalar forwarding.
+            for (mask, guard) in self.packet_flow.rules.contested_vectors() {
+                ops.push(SmirOp::new(
+                    OpId(ops.len() as u16),
+                    addr,
+                    OpKind::HexagonCheckVectorWrites(HexagonVectorClaim { mask, guard }),
+                ));
+            }
         }
         Ok((ops, control_flow))
     }

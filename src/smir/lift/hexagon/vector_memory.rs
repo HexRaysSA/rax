@@ -24,7 +24,7 @@ impl HexagonLifter {
                 post_inc_mod,
             } => {
                 let reg = self.hex_v(dst);
-                let result = if mode == VLoadMode::Normal {
+                let result = if mode == VLoadMode::Normal && pred.is_none() {
                     reg
                 } else {
                     ctx.alloc_vreg()
@@ -131,6 +131,26 @@ impl HexagonLifter {
             self.packet_vectors.forward_load(op, reg, result, mode);
         } else {
             ops.push(op);
+        }
+        // A cancelled load leaves its ordinary input unchanged, but
+        // retirement must retain any earlier enabled write to this V.
+        // Keep the forwarded input and the conditional write separate.
+        if let HvxAccess::Load { dst, merge, .. } = access
+            && dst != merge
+            && !matches!(forwarding, Some((_, _, VLoadMode::Temporary)))
+        {
+            let publish = match pred {
+                Some(guard) => OpKind::VCondMove {
+                    dst_lo: merge,
+                    dst_hi: None,
+                    src_lo: dst,
+                    src_hi: dst,
+                    pred: self.hex_pred(guard.pred),
+                    negate: !guard.sense,
+                },
+                None => packet_vectors::vector_copy(merge, dst),
+            };
+            ops.push(SmirOp::new(OpId(ops.len() as u16), pc, publish));
         }
         let amount = increment
             .map(|n| SrcOperand::Imm(i64::from(n)))

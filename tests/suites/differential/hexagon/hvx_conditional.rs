@@ -93,6 +93,8 @@ fn diff_cancelled_move_keeps_the_earlier_enabled_result() {
     conditional(&[
         "{ if (p0) v0 = v7; if (!p0) v0 = v4 }",
         "{ if (!p0) v1 = v4; if (p0) v1 = v7 }",
+        "{ if (p0) v1:0 = vcombine(v4,v5); if (!p0) v0 = v7 }",
+        "{ if (!p0) v1 = v4; if (p0) v1:0 = vcombine(v0,v1) }",
         "{ if (p0) v1:0 = vcombine(v0,v1); if (!p0) v1:0 = vcombine(v5,v6) }",
     ]);
 }
@@ -104,5 +106,7 @@ fn diff_conditional_hvx_uses_packet_old_scalar_predicate() {
         "{ p0 = cmp.eq(r1,r1); if (!p0) v1:0 = vcombine(v3,v0) }",
         "{ p0 = cmp.eq(r1,r2); if (p0) v0 = v3 }",
         "{ p0 = cmp.eq(r1,r1); if (!p0) v1 = v4 }",
+        "{ p0 = cmp.eq(r1,r2); if (!p0) v1 = v4; if (p0) v1 = v7 }",
+        "{ p0 = cmp.eq(r1,r1); if (p0) v1 = v4; if (!p0) v1 = v7 }",
     ]);
 }

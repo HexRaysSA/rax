@@ -510,3 +510,24 @@ fn packet_count_selects_the_entry_mode_and_excludes_virtual_traps() {
         }
     }
 }
+
+#[test]
+fn vector_collision_is_delivered_before_the_companion_load_in_both_modes() {
+    // { V5=V1; V5=V2; R3=memw(R4) }. The unmapped companion may
+    // neither replace the entry fault nor publish an earlier result.
+    let packet = [0x1e03_61e5, 0x1e03_62e5, 0x9184_c003];
+    for level in LEVELS {
+        let mut guest = Guest::new(
+            level,
+            &[(0x1000, &[SETVEC]), (0x1004, &packet), (0x1808, &[GETREGS])],
+            0,
+        );
+        guest.step(0x1004, true);
+        let user = Guest::enter_user(level, &packet, &[GETREGS], &[]);
+        for (mut machine, pc, status) in [(guest, 0x1004, 0), (user, 0x1400, ENABLED_USER)] {
+            machine.args(&[0, 0, 0, 42, 0x8000_0000]);
+            assert_eq!(machine.step(0x1808, false).r[3], 42);
+            assert_eq!(&machine.step(0x180c, true).r[..2], &[pc, status | 0x1d]);
+        }
+    }
+}

@@ -16,9 +16,9 @@ struct Producer {
 
 #[derive(Default)]
 pub(super) struct VectorHistory {
-    // At most three preceding operations are addressable. Slot zero is
-    // the immediately preceding HVX operation, irrespective of scalar slots.
-    recent: [Producer; 3],
+    // Keep all four slots for write claims. A .new store can address
+    // at most three preceding operations, most recent first.
+    recent: [Producer; 4],
     operations: u8,
     histograms: u8,
     single_input: bool,
@@ -30,6 +30,49 @@ fn register(reg: u8) -> Option<VectorSource> {
 }
 
 impl VectorHistory {
+    // Keep distinct results even when two destination fields alias. Os
+    // counts stores and temporary producers, neither of which writes V.
+    fn destinations(&self) -> impl Iterator<Item = (u32, Option<(u8, bool)>)> + '_ {
+        self.recent.iter().flat_map(|producer| {
+            producer
+                .results
+                .iter()
+                .filter_map(move |result| match result {
+                    Some(VectorSource::Register(index)) => Some((1u32 << index, producer.guard)),
+                    _ => None,
+                })
+        })
+    }
+
+    pub(super) fn write_conflict(&self, predicates: &[u8; 4]) -> bool {
+        if self.operations == 0 {
+            return false;
+        }
+        let mut claimed = 0;
+        self.destinations().any(|(mask, guard)| {
+            if let Some((index, sense)) = guard
+                && (predicates[index as usize] & 1 != 0) != sense
+            {
+                return false;
+            }
+            let conflict = claimed & mask != 0;
+            claimed |= mask;
+            conflict
+        })
+    }
+
+    // Only repeated destinations need run-time guards in the lifted packet.
+    pub(super) fn contested(&self) -> impl Iterator<Item = (u32, Option<(u8, bool)>)> + '_ {
+        let mut seen = 0;
+        let mut repeated = 0;
+        for (mask, _) in self.destinations() {
+            repeated |= seen & mask;
+            seen |= mask;
+        }
+        self.destinations()
+            .filter(move |(mask, _)| mask & repeated != 0)
+    }
+
     // V69 Tables 4-1 and 4-2. The histogram occupies every compute
     // resource and needs exactly one temporary vector, never a .cur load.
     pub(super) fn valid_histogram(&self) -> bool {

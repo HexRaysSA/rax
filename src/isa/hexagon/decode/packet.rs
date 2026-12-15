@@ -10,8 +10,8 @@ mod resources;
 mod slots;
 mod system;
 
-/// V68 Table 8-15, precise multiple writes to a general register.
-pub(crate) const MULTIPLE_GPR_WRITES: u8 = 0x1d;
+/// V69 Table 8-15, precise multiple writes to one destination register.
+pub(crate) const MULTIPLE_REGISTER_WRITES: u8 = 0x1d;
 
 /// Guard the entire architectural write, including a load's base update.
 /// A select used to implement min/max or a mux is an unconditional write,
@@ -360,6 +360,14 @@ impl PacketRules {
 
     pub(crate) fn valid_histogram(&self) -> bool {
         self.vectors.valid_histogram()
+    }
+
+    pub(crate) fn vector_write_conflict(&self, predicates: &[u8; 4]) -> bool {
+        self.vectors.write_conflict(predicates)
+    }
+
+    pub(crate) fn contested_vectors(&self) -> impl Iterator<Item = (u32, Option<(u8, bool)>)> + '_ {
+        self.vectors.contested()
     }
 
     pub(crate) fn vector_source(&self) -> Option<VectorSource> {

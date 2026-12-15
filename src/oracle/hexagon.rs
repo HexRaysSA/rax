@@ -324,12 +324,16 @@ pub(super) fn lift_packet(
     })
 }
 
-/// Observable commit boundaries are part of the public packet IR.
 pub(super) fn trace_json(trace: crate::isa::hexagon::HexagonTraceInstruction) -> Value {
     let sources: Vec<_> = trace.registers().map(|n| format!("r{n}")).collect();
     json!({"opcode":"hexagon_trace","instruction":trace.opcode(),"sources":sources})
 }
 
+pub(super) fn write_claim_json(opcode: &str, mask: u32, cond: Option<VReg>, sense: bool) -> Value {
+    json!({"opcode":opcode,"mask":mask,"cond":cond.oracle_json(),"sense":sense})
+}
+
+/// Observable commit boundaries are part of the public packet IR.
 pub(super) fn packet_boundary_json(begin: bool) -> Value {
     json!({"opcode": if begin { "hexagon_packet_begin" } else { "hexagon_packet_commit" }})
 }

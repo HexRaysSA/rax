@@ -211,3 +211,43 @@ fn late_temporary_and_scalar_predicate_changes_preserve_the_cancelled_write() {
         }
     }
 }
+
+#[test]
+fn vector_claims_use_old_predicates_even_when_p0_is_replaced() {
+    // { P0=cmp.eq(R1,R2); if (P0) V31=V1; if (P1) V31=V2 }
+    for level in [O0, O1, O2] {
+        let (_, ram, before) = machine(0xf201_4200, 0, 0x1000, Endianness::Little);
+        for (i, w) in [0x1a00_411fu32, 0x1a00_c23f].into_iter().enumerate() {
+            ram.write_slice(&w.to_le_bytes(), GuestAddress(0x1004 + 4 * i as u64))
+                .unwrap();
+        }
+        let mut cpu = HexagonVcpu::new(0, ram, V69, Endianness::Little);
+        let mut retired = 0;
+        for (p0, p1, source) in [
+            (0x55, 0x80, 1),
+            (0x80, 0x81, 2),
+            (0x55, 0x81, 31),
+            (0xaa, 0xfe, 31),
+        ] {
+            let mut initial = state(before.clone(), 5);
+            initial.r[1] = 7;
+            initial.r[2] = if p0 & 1 == 0 { 7 } else { 0 };
+            initial.p = [p0, p1, 0, 0];
+            cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+            let exit = cpu.step_jit(level).unwrap();
+            let after = regs(&cpu);
+            if p0 & p1 & 1 != 0 {
+                assert!(matches!(exit, Some(VcpuExit::Exception(0x1d))));
+                assert_eq!(after.p, initial.p);
+                assert_eq!(after.pc(), 0x1000);
+            } else {
+                assert!(exit.is_none(), "{exit:?}");
+                assert_eq!(after.p[0], if p0 & 1 == 0 { 255 } else { 0 });
+                assert_eq!(after.pc(), 0x100c);
+                retired += 1;
+            }
+            assert_eq!(after.v[31], initial.v[source]);
+            native(&cpu, retired);
+        }
+    }
+}

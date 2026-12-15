@@ -9,6 +9,8 @@ pub(crate) enum Violation {
     Memory,
     Extract,
     Indexed,
+    TemporaryAccumulator,
+    PredicateWrite,
 }
 
 impl Violation {
@@ -19,6 +21,8 @@ impl Violation {
             Self::Memory => "invalid_hvx_memory_pair",
             Self::Extract => "invalid_hvx_extract_packet",
             Self::Indexed => "invalid_hvx_indexed_packet",
+            Self::TemporaryAccumulator => "invalid_hvx_temporary_accumulator",
+            Self::PredicateWrite => "duplicate_hvx_predicate_write",
         }
     }
 
@@ -29,6 +33,8 @@ impl Violation {
             Self::Memory => "invalid HVX memory slot pairing",
             Self::Extract => "HVX vextract requires a packet of its own",
             Self::Indexed => "invalid HVX scatter/gather packet",
+            Self::TemporaryAccumulator => "HVX temporary cannot supply this accumulator",
+            Self::PredicateWrite => "duplicate HVX vector predicate destination",
         }
     }
 }

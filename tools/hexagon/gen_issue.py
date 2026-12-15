@@ -181,6 +181,35 @@ def narrow_companions(definitions: str) -> str:
     return arms(groups)
 
 
+def vector_dependencies(definitions: str) -> str:
+    """V69 HVX §§4.2, 6.2 and 6.7. Score actual Q writes and V accumulators.
+
+    TableGen marks conditional += as accumulating but omits conditional
+    -=. Both belong to the same conditional accumulate class (p.81).
+    Ordinary read/modify instructions such as vinsert are not accumulators.
+    """
+    bodies = dict(re.findall(r"(?ms)^def (\w+) : HInst<(.*?)^\}", definitions))
+    groups = defaultdict(list)
+    for tag in inventory("hvx"):
+        body = bodies[tag]
+        outputs = body.split("(ins", 1)[0]
+        if "HvxQR:" in outputs:
+            field = re.search(r"HvxQR:\$Q([dxe])4\b", outputs)
+            if field is None:
+                raise SystemExit(f"unknown Q output in {tag}")
+            groups[f"Dependency::Predicate(b'{field[1]}')"].append(tag)
+        elif "let isAccumulator = 1;" in body or re.search(r"\$Vx32\.[bhw] -= ", body):
+            if "HvxWR:$Vxx32" in outputs:
+                groups["Dependency::Pair"].append(tag)
+            elif "HvxVR:$Vx32" in outputs:
+                groups["Dependency::Single"].append(tag)
+            elif not tag.startswith("V6_vscatter"):
+                raise SystemExit(f"unknown accumulator in {tag}")
+    if sorted(map(len, groups.values())) != [2, 20, 30, 34, 42]:
+        raise SystemExit("unexpected HVX predicate or accumulator output counts")
+    return arms(groups)
+
+
 def generate(profiles, definitions: str) -> str:
     groups = defaultdict(list)
     for tag, profile in profiles.items():
@@ -218,6 +247,14 @@ fn narrow_peer(opcode: Opcode) -> NarrowPeer {{
     match opcode {{
 {narrow_companions(definitions)}
         _ => NarrowPeer::Other,
+    }}
+}}
+
+fn vector_dependency(opcode: Opcode) -> Dependency {{
+    use Opcode::*;
+    match opcode {{
+{vector_dependencies(definitions)}
+        _ => Dependency::None,
     }}
 }}
 """

@@ -1,5 +1,6 @@
 use super::*;
 use crate::smir::ir::flags::FlagUpdate;
+use crate::smir::ir::ops::HexagonVectorClaim;
 use crate::smir::ir::types::{ArchReg, HexagonReg, OpId, SrcOperand, VReg, VirtualId};
 use OpKind as K;
 use OpWidth::{W32, W64, W128};
@@ -187,6 +188,14 @@ fn admission_rejects_bad_boundaries_and_unsupported_registers() {
             width: W32,
             flags: FlagUpdate::All,
         },
+        K::HexagonCheckVectorWrites(HexagonVectorClaim {
+            mask: 1,
+            guard: Some((4, true)),
+        }),
+        K::HexagonCheckVectorWrites(HexagonVectorClaim {
+            mask: 0,
+            guard: None,
+        }),
         K::HexagonCheckGprWrites {
             mask: 1,
             cond: Some(missing),
@@ -336,6 +345,43 @@ fn lower_leaf(ops: &[SmirOp]) -> NativePacket {
     NativePacket {
         mapping: ExecMem::new(code.as_slice()).unwrap(),
         layout,
+    }
+}
+
+#[test]
+fn write_guards_keep_v31_and_r31_distinct_and_suppress_publication() {
+    let v31 = |p| {
+        K::HexagonCheckVectorWrites(HexagonVectorClaim {
+            mask: 1 << 31,
+            guard: Some((p, true)),
+        })
+    };
+    let ops = packet([
+        add(),
+        K::HexagonCheckGprWrites {
+            mask: 1 << 31,
+            cond: None,
+            sense: true,
+        },
+        v31(0),
+        v31(1),
+    ]);
+    let leaf = lower_leaf(&ops);
+    let mut frame = vec![u64::MAX; MAX_CELLS];
+    for p0 in [0x55, 0x80] {
+        for p1 in [0xff, 0xfe] {
+            let mut regs = HexagonRegisters::default();
+            regs.p = [p0, p1, 0, 0];
+            regs.r[0..3].copy_from_slice(&[42, 3, 5]);
+            regs.set_pc(0x1000);
+            let retire = p0 & p1 & 1 == 0;
+            assert_eq!(
+                leaf.execute(&mut regs, &mut frame, &mut PacketState::default()),
+                retire
+            );
+            assert_eq!(regs.r[0], if retire { 8 } else { 42 });
+            assert_eq!(regs.pc(), if retire { 0x1004 } else { 0x1000 });
+        }
     }
 }
 

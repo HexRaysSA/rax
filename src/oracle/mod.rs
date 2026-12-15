@@ -1383,8 +1383,14 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         }
         OpKind::HexagonGuestRead { index, dst } => op_json!("hexagon_guest_read", index, dst),
         OpKind::HexagonGuestWrite { index, src } => op_json!("hexagon_guest_write", index, src),
+        OpKind::HexagonCheckVectorWrites(claim) => hexagon::write_claim_json(
+            "hexagon_check_vector_writes",
+            claim.mask,
+            claim.condition(),
+            claim.sense(),
+        ),
         OpKind::HexagonCheckGprWrites { mask, cond, sense } => {
-            op_json!("hexagon_check_gpr_writes", mask, cond, sense)
+            hexagon::write_claim_json("hexagon_check_gpr_writes", *mask, *cond, *sense)
         }
         OpKind::EbpfInstruction {
             dialect,
