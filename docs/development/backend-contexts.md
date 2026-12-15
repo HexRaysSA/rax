@@ -223,9 +223,10 @@ See [Cortex-M checkpoints](cortex-m-checkpoints/README.md) for exact scope,
 controller side-effect tests, current-session debug ownership and qualification.
 
 
-Hexagon producer kind 9 (`RAXHX002`) retains represented packet/core and adapter
+Hexagon producer kind 9 (`RAXHX004`) retains represented packet/core and adapter
 phase, including working/packet-entry registers, input, undelivered output,
-deferred RAM, forwarding and local rights. C engines emit format 10. Matching
+deferred RAM, forwarding, FP trap phase and a width-qualified physical
+reservation. C engines emit format 10. Matching
 RAM publication guards detached CPUs; legacy absent sections and formats 1/2
 remain projection-only. See [Hexagon checkpoints](hexagon-checkpoints/README.md)
 for admission, exact output-boundary semantics and qualification.

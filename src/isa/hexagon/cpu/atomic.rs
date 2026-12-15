@@ -1,0 +1,72 @@
+//! V68 PRM §§3.3.4 and 5.12. A locked access occupies slot 0, after
+//! all faulting work in its packet. The shared physical monitor covers
+//! exactly four or eight bytes, independent of the guest's data byte order.
+
+use super::*;
+use crate::isa::hexagon::memory_access::width_bytes;
+
+impl HexagonVcpu {
+    pub(super) fn load_locked(
+        &self,
+        addr: u32,
+        width: MemWidth,
+        dst: u8,
+        results: &mut [Option<u32>; 32],
+    ) -> Result<()> {
+        let size = width_bytes(width) as usize;
+        self.require_ram_span(addr, size)?;
+        // A failed access must preserve the preceding LL. Validate the
+        // complete immutable mapping before installing a new reservation.
+        reservations::preflight_read(&self.mem, u64::from(addr), size)?;
+        let bytes = self
+            .monitor
+            .read_exclusive(&self.mem, u64::from(addr), size)?;
+        if width == MemWidth::Double {
+            let pair = usize::from(dst & !1);
+            let value = match self.endian {
+                Endianness::Little => u64::from_le_bytes(bytes.try_into().expect("doubleword LL")),
+                Endianness::Big => u64::from_be_bytes(bytes.try_into().expect("doubleword LL")),
+            };
+            results[pair] = Some(value as u32);
+            results[pair + 1] = Some((value >> 32) as u32);
+        } else {
+            results[usize::from(dst)] = Some(match self.endian {
+                Endianness::Little => u32::from_le_bytes(bytes.try_into().expect("word LL")),
+                Endianness::Big => u32::from_be_bytes(bytes.try_into().expect("word LL")),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn store_conditional(&self, addr: u32, width: MemWidth, src: u8) -> Result<bool> {
+        let size = width_bytes(width) as u8;
+        let address = u64::from(addr);
+        if self.monitor.get() != Some(Reservation { address, size }) {
+            // A mismatched SC consumes the right without probing the address.
+            self.monitor.clear();
+            return Ok(false);
+        }
+        self.require_ram_span(addr, usize::from(size))?;
+        reservations::preflight_write(&self.mem, address, usize::from(size))?;
+        // write_exclusive rechecks and consumes the reservation under the
+        // same allocation locks as invalidation and publication. Comparing
+        // loaded bytes would miss identical writes and ABA sequences.
+        let result = if width == MemWidth::Double {
+            let pair = usize::from(src & !1);
+            let value = u64::from(self.regs.r[pair]) | (u64::from(self.regs.r[pair + 1]) << 32);
+            let bytes = match self.endian {
+                Endianness::Little => value.to_le_bytes(),
+                Endianness::Big => value.to_be_bytes(),
+            };
+            self.monitor.write_exclusive(&self.mem, address, &bytes)?
+        } else {
+            let value = self.regs.r[usize::from(src)];
+            let bytes = match self.endian {
+                Endianness::Little => value.to_le_bytes(),
+                Endianness::Big => value.to_be_bytes(),
+            };
+            self.monitor.write_exclusive(&self.mem, address, &bytes)?
+        };
+        Ok(result)
+    }
+}

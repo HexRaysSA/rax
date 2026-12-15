@@ -99,8 +99,12 @@ impl HexagonLifter {
         if !self.packet_flow.rules.accept(&insn) {
             return Err(LiftError::Unsupported {
                 addr,
-                mnemonic: "multiple Hexagon packet control-flow instructions in illegal order"
-                    .into(),
+                mnemonic: if self.packet_flow.rules.invalid_locked_group {
+                    "illegal Hexagon locked packet grouping"
+                } else {
+                    "multiple Hexagon packet control-flow instructions in illegal order"
+                }
+                .into(),
             });
         }
         ctx.guest_pc = addr;

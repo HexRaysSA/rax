@@ -1,4 +1,5 @@
 mod alignment;
+mod atomic;
 mod destinations;
 mod execute;
 mod transaction;
@@ -14,6 +15,7 @@ use super::decode::{
 use super::opcode::Opcode;
 use crate::config::{Endianness, HexagonIsa};
 use crate::error::{Error, Result};
+use crate::vm::memory::reservations::{self, MemoryDomain, Monitor, Reservation};
 use crate::vm::vcpu::{CpuState, HexagonRegisters, VCpu, VcpuExit};
 
 const SERIAL_MMIO_BASE: u64 = 0xf000_0000;
@@ -240,18 +242,23 @@ pub struct HexagonVcpu {
     /// (`vmem(...) = V.new`) to its in-packet producer. `None` when no vector has
     /// been produced yet (then a `vmem=vtmp.new` store falls back to `gather_tmp`).
     last_v_produced: Option<u8>,
-    /// LL/SC reservation: the (word/dword-aligned) address reserved by the most
-    /// recent load-locked, or `None`. A store-conditional succeeds (and clears
-    /// it) only when this matches the SC address; otherwise the SC fails. Models
-    /// the qemu-hexagon behaviour where a bare store-conditional fails.
-    lock_addr: Option<u32>,
+    /// Physical byte-range monitor. Every tracked writer to the same
+    /// backing allocation can invalidate the LL, including aliased mappings.
+    monitor: Monitor,
+    domain: Arc<MemoryDomain>,
     /// Packets committed, reported as the vCPU instruction count.
     packets: u64,
-    checkpoint_publication: Option<Arc<std::sync::atomic::AtomicBool>>,
+    checkpoint_publication: Option<PendingPublication>,
+}
+
+struct PendingPublication {
+    completed: Arc<std::sync::atomic::AtomicBool>,
+    physical: Option<Reservation>,
 }
 
 impl HexagonVcpu {
     pub fn new(id: u32, mem: Arc<GuestMemoryMmap>, isa: HexagonIsa, endian: Endianness) -> Self {
+        let domain = MemoryDomain::for_memory(&mem);
         HexagonVcpu {
             id,
             regs: HexagonRegisters::default(),
@@ -268,7 +275,8 @@ impl HexagonVcpu {
             new_v_tmp: [None; 32],
             gather_tmp: None,
             last_v_produced: None,
-            lock_addr: None,
+            monitor: domain.register_exact(),
+            domain,
             packets: 0,
             checkpoint_publication: None,
         }
@@ -879,6 +887,9 @@ impl HexagonVcpu {
             .pending_packet
             .take()
             .unwrap_or_else(|| PacketState::new(self.regs.pc()));
+        // Execute the exact word image whose order and resource constraints
+        // were admitted. A second fetch could pick up a different operation.
+        let mut admitted_words = [None; 4];
         // Fresh packet: clear the in-flight HVX vector write buffers (they
         // persist across an MMIO suspend/resume of the same packet).
         if !resuming {
@@ -896,11 +907,9 @@ impl HexagonVcpu {
             let mut rules = super::decode::PacketRules::default();
             let mut claims = destinations::PacketClaims::default();
             let mut extension = None;
-            for _ in 0..4 {
-                let w = match self.fetch_word(scan_pc) {
-                    Ok(w) => w,
-                    Err(_) => break,
-                };
+            for entry in &mut admitted_words {
+                let w = self.fetch_word(scan_pc)?;
+                *entry = Some(w);
                 let pb = (w >> 14) & 0x3;
                 let illegal = || {
                     Error::Emulator(format!(
@@ -908,7 +917,7 @@ impl HexagonVcpu {
                         state.packet_pc
                     ))
                 };
-                if !rules.word(pb) {
+                if !rules.word(w) {
                     return Err(illegal());
                 }
                 if pb == 0 {
@@ -1072,7 +1081,10 @@ impl HexagonVcpu {
             if inst_index >= 4 {
                 return Err(Error::Emulator("Hexagon packet exceeds four words".into()));
             }
-            let word = self.fetch_word(pc)?;
+            let word = match admitted_words[inst_index] {
+                Some(word) => word,
+                None => self.fetch_word(pc)?,
+            };
             let parse = (word >> 14) & 0x3;
 
             if inst_index == 0 {
@@ -1201,6 +1213,20 @@ impl HexagonVcpu {
                     continue;
                 }
                 insn => {
+                    if (resuming || parse != 3)
+                        && matches!(
+                            insn,
+                            DecodedInsn::LoadLocked { .. }
+                                | DecodedInsn::StoreCond {
+                                    success_pred: Some(_),
+                                    ..
+                                }
+                        )
+                    {
+                        return Err(Error::Emulator(
+                            "invalid suspended or nonterminal locked access".into(),
+                        ));
+                    }
                     let insn = resolve_new_value(insn, &self.packet_producers)?;
                     // Capture the data destination before execution. Predicate
                     // cancellation cannot change Nt distances, and an MMIO resume

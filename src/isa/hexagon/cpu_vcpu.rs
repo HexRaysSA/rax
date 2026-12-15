@@ -20,11 +20,43 @@ impl VCpu for HexagonVcpu {
     fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
         self.capture_private(false).map(Some)
     }
+    fn capture_backend_context_in_scope(
+        &self,
+        scope: &crate::vm::memory::checkpoint::CheckpointPublication<'_>,
+    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+        self.capture_with_reservation(scope.capture_reservation(&self.monitor)?)
+            .map(Some)
+    }
     fn capture_backend_context_for_remap(
         &self,
     ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
         self.capture_private(true).map(Some)
     }
+    fn capture_backend_context_for_mapping(
+        &self,
+        memory: &GuestMemoryMmap,
+    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+        let right = self
+            .monitor
+            .get()
+            .filter(|&r| self.monitor.same_backing(memory, r));
+        self.capture_with_reservation(right).map(Some)
+    }
+
+    fn mapping_reservation(&self) -> Option<crate::vm::memory::MappingReservation> {
+        Some(self.monitor.mapping_witness())
+    }
+
+    fn reconcile_mapping_reservation(
+        &mut self,
+        source: &crate::vm::memory::MappingReservation,
+    ) -> Result<()> {
+        // A store between capture and reconstruction invalidates the source.
+        // Rechecking under the allocation locks prevents resurrecting its LL.
+        self.monitor.retain_from(source);
+        Ok(())
+    }
+
     fn validate_checkpoint_context(
         &self,
         state: &CpuState,
@@ -142,7 +174,7 @@ impl VCpu for HexagonVcpu {
             }
         };
         self.discard_packet();
-        self.lock_addr = None;
+        self.monitor.clear();
         self.regs = state.regs.clone();
         Ok(())
     }
@@ -165,7 +197,7 @@ impl VCpu for HexagonVcpu {
             }
             return Ok(());
         }
-        // Public register edits retain counters and local reservation rights.
+        // Public register edits retain counters and a still-live reservation.
         // Explicit set_state remains the legacy projection/reset operation.
         self.regs = state.regs.clone();
         Ok(())

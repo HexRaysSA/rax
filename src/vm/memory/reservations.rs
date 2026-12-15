@@ -45,6 +45,7 @@ impl Reservation {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PhysicalReservation {
     logical: Reservation,
+    granule: usize,
     // At most 16 distinct allocations/granules for the largest 16-byte access.
     granules: [usize; 16],
     count: u8,
@@ -55,7 +56,8 @@ impl PhysicalReservation {
         self.granules[..usize::from(self.count)]
             .iter()
             .any(|&granule| {
-                start < granule as u128 + GRANULE as u128 && start + size as u128 > granule as u128
+                start < granule as u128 + self.granule as u128
+                    && start + size as u128 > granule as u128
             })
     }
 }
@@ -234,18 +236,23 @@ impl MemoryDomain {
         let region = memory.find_region(GuestAddress(address))?;
         (region.as_ptr() as usize).checked_add((address - region.start_addr().0) as usize)
     }
-    fn physical_reservation(&self, logical: Reservation) -> Option<PhysicalReservation> {
+    fn physical_reservation(
+        &self,
+        logical: Reservation,
+        granule: usize,
+    ) -> Option<PhysicalReservation> {
         if !logical.valid() {
             return None;
         }
         let mut result = PhysicalReservation {
             logical,
+            granule,
             granules: [0; 16],
             count: 0,
         };
         for offset in 0..u64::from(logical.size) {
             let physical =
-                Self::physical_address(&self._backing, logical.address + offset)? & !(GRANULE - 1);
+                Self::physical_address(&self._backing, logical.address + offset)? & !(granule - 1);
             if !result.granules[..usize::from(result.count)].contains(&physical) {
                 result.granules[usize::from(result.count)] = physical;
                 result.count += 1;
@@ -262,6 +269,17 @@ impl MemoryDomain {
             })
     }
     pub fn register(self: &Arc<Self>) -> Monitor {
+        self.register_with_granule(GRANULE)
+    }
+
+    /// The V68 monitor covers only the bytes of the reserved word or
+    /// doubleword (PRM Table 5-15). It shares the allocation locks with
+    /// wider monitors, including on aliased views and across mapping edges.
+    pub(crate) fn register_exact(self: &Arc<Self>) -> Monitor {
+        self.register_with_granule(1)
+    }
+
+    fn register_with_granule(self: &Arc<Self>, granule: usize) -> Monitor {
         let slot = Arc::new(Mutex::new(None));
         let mut guards = self.lock();
         for state in guards.states() {
@@ -270,6 +288,7 @@ impl MemoryDomain {
         }
         Monitor {
             domain: self.clone(),
+            granule,
             slot,
         }
     }
@@ -377,8 +396,8 @@ impl FrozenDomain<'_> {
     pub(super) fn restore(&self, monitor: &Monitor, reservation: Option<Reservation>) {
         debug_assert!(self.owns(monitor));
         debug_assert!(reservation.is_none_or(|value| self.admits(value)));
-        *slot_lock(&monitor.slot) =
-            reservation.and_then(|value| monitor.domain.physical_reservation(value));
+        *slot_lock(&monitor.slot) = reservation
+            .and_then(|value| monitor.domain.physical_reservation(value, monitor.granule));
     }
     pub(super) fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
         preflight_write(&self.domain._backing, address, bytes.len())?;
@@ -487,6 +506,7 @@ fn preflight_access(
 #[derive(Clone)]
 pub(crate) struct Monitor {
     domain: Arc<MemoryDomain>,
+    granule: usize,
     slot: Arc<Slot>,
 }
 impl std::fmt::Debug for Monitor {
@@ -566,7 +586,7 @@ impl Monitor {
         let _domain = self.domain.lock();
         *slot_lock(&self.slot) = self
             .domain
-            .physical_reservation(Reservation { address, size });
+            .physical_reservation(Reservation { address, size }, self.granule);
     }
     pub fn check(&self, address: u64, size: u8) -> bool {
         let _domain = self.domain.lock();
@@ -586,7 +606,7 @@ impl Monitor {
             address,
             size: u8::try_from(size).unwrap_or(0),
         };
-        let Some(physical) = self.domain.physical_reservation(logical) else {
+        let Some(physical) = self.domain.physical_reservation(logical, self.granule) else {
             return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(address)));
         };
         let mut bytes = vec![0; size];

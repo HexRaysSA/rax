@@ -500,13 +500,21 @@ impl SmirInterpreter {
 
             OpKind::LoadExclusive { dst, addr, width } => {
                 let effective_addr = self.compute_address(ctx, addr);
-                let val = if ctx.source_arch == SourceArch::Hexagon {
-                    self.load_memory(memory, effective_addr, *width, SignExtend::Zero)?
+                let (val, ticket) = if ctx.source_arch == SourceArch::Hexagon {
+                    let ticket = memory
+                        .packet_reservations()
+                        .ok_or(MemoryError::ExclusiveFailed)?
+                        .reserve(effective_addr, width.bytes() as usize);
+                    (
+                        self.load_memory(memory, effective_addr, *width, SignExtend::Zero)?,
+                        Some(ticket),
+                    )
                 } else {
-                    memory.load_exclusive(effective_addr, *width)?
+                    (memory.load_exclusive(effective_addr, *width)?, None)
                 };
                 ctx.exclusive_monitor
                     .mark_exclusive(effective_addr, *width, val);
+                ctx.exclusive_monitor.packet = ticket;
                 ctx.write_vreg(*dst, val);
             }
 
@@ -519,9 +527,13 @@ impl SmirInterpreter {
                 let effective_addr = self.compute_address(ctx, addr);
                 let val = ctx.read_vreg(*src);
                 let success = if ctx.source_arch == SourceArch::Hexagon {
-                    let success = ctx
-                        .exclusive_monitor
-                        .check_exclusive(effective_addr, *width);
+                    let monitor = &ctx.exclusive_monitor;
+                    let success = monitor.check_exclusive(effective_addr, *width)
+                        && monitor.packet.as_ref().is_some_and(|ticket| {
+                            memory.packet_reservations().is_some_and(|reservations| {
+                                reservations.holds(ticket, effective_addr, width.bytes() as usize)
+                            })
+                        });
                     if success {
                         self.store_memory(memory, effective_addr, val, *width)?;
                     }

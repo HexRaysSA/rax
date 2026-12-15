@@ -22,6 +22,9 @@ mod packet_destinations;
 #[path = "packet_ir.rs"]
 mod packet_ir;
 
+#[path = "packet_reservations.rs"]
+mod packet_reservations;
+
 #[path = "packet_atomic.rs"]
 mod packet_atomic;
 

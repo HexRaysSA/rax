@@ -22,7 +22,6 @@ pub(super) struct PacketEffects {
     /// Retained across MMIO exits until every packet effect is published.
     pub(super) floating_point: bool,
     pub(super) initial: Option<Box<HexagonRegisters>>,
-    initial_reservation: Option<u32>,
     writes: Mutex<Vec<MemoryWrite>>,
     pub(super) outputs: VecDeque<VcpuExit>,
     finished: Option<FinishedPacket>,
@@ -53,7 +52,7 @@ impl HexagonVcpu {
         }
     }
 
-    fn require_ram_span(&self, address: u32, size: usize) -> Result<()> {
+    pub(super) fn require_ram_span(&self, address: u32, size: usize) -> Result<()> {
         let start = u64::from(address);
         let end = start + size as u64;
         for (base, length) in [
@@ -71,8 +70,8 @@ impl HexagonVcpu {
 
     pub(super) fn read_packet_ram(&self, address: u32, data: &mut [u8]) -> Result<()> {
         self.require_ram_span(address, data.len())?;
-        self.mem
-            .read_slice(data, GuestAddress(u64::from(address)))
+        self.monitor
+            .read_protected(&self.mem, u64::from(address), data)
             .map_err(Error::from)
     }
 
@@ -102,14 +101,8 @@ impl HexagonVcpu {
 
     pub(super) fn write_packet_memory(&self, address: u32, data: &[u8]) -> Result<()> {
         self.require_ram_span(address, data.len())?;
-        // GuestMemoryMmap's region map is immutable for the lifetime of this
-        // vCPU. Probe every slice before logging, including holes and spans.
-        for slice in self
-            .mem
-            .get_slices(GuestAddress(address as u64), data.len())
-        {
-            slice.map_err(Error::from)?;
-        }
+        // A fault after an MMIO output would be too late to cancel it.
+        reservations::preflight_write(&self.mem, u64::from(address), data.len())?;
         if self.effects.initial.is_some() {
             self.effects
                 .writes
@@ -120,8 +113,8 @@ impl HexagonVcpu {
                     data: data.to_vec(),
                 });
         } else {
-            self.mem
-                .write_slice(data, GuestAddress(address as u64))
+            self.domain
+                .write(&self.mem, u64::from(address), data)
                 .map_err(Error::from)?;
         }
         Ok(())
@@ -142,7 +135,6 @@ impl HexagonVcpu {
     fn abort_packet(&mut self) {
         if let Some(registers) = self.effects.initial.take() {
             self.regs = *registers;
-            self.lock_addr = self.effects.initial_reservation;
         }
         self.discard_packet();
     }
@@ -158,8 +150,8 @@ impl HexagonVcpu {
         let writes = std::mem::take(self.effects.writes.get_mut().expect("Hexagon store log"));
         for write in writes {
             if let Err(error) = self
-                .mem
-                .write_slice(&write.data, GuestAddress(write.address as u64))
+                .domain
+                .write(&self.mem, u64::from(write.address), &write.data)
             {
                 self.abort_packet();
                 return Err(Error::from(error));
@@ -189,7 +181,6 @@ impl HexagonVcpu {
         }
         if self.effects.initial.is_none() {
             self.effects.initial = Some(Box::new(self.regs.clone()));
-            self.effects.initial_reservation = self.lock_addr;
         }
         let exit = match self.step_packet() {
             Ok(exit) => exit,

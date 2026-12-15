@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const LEGACY_TAG: &[u8; 8] = b"RAXHX001";
 const V2_TAG: &[u8; 8] = b"RAXHX002";
-const TAG: &[u8; 8] = b"RAXHX003";
+const V3_TAG: &[u8; 8] = b"RAXHX003";
+const TAG: &[u8; 8] = b"RAXHX004";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -60,9 +61,18 @@ struct Gather {
 /// V3 adds the FP packet classification, which cannot be inferred from
 /// the working USR alone when an exact operation sees an old sticky bit.
 #[derive(Serialize, Deserialize)]
+struct V3Image {
+    core: Image,
+    floating_point: bool,
+}
+
+/// V4 adds the size of the physical reservation. The earlier address
+/// alone cannot distinguish a word LL from a doubleword LL.
+#[derive(Serialize, Deserialize)]
 struct CurrentImage {
     core: Image,
     floating_point: bool,
+    reservation_size: Option<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -145,7 +155,9 @@ impl Image {
             mmio: cpu.pending_mmio.clone(),
             packet: cpu.pending_packet.clone(),
             initial: cpu.effects.initial.clone(),
-            initial_reservation: cpu.effects.initial_reservation,
+            // Kept in the common V1-V4 wire prefix. Locked accesses are
+            // terminal and cannot be suspended alongside an MMIO request.
+            initial_reservation: None,
             writes: writes
                 .iter()
                 .map(|w| WriteImage {
@@ -176,7 +188,7 @@ impl Image {
                 }
             }),
             last_v: cpu.last_v_produced,
-            reservation: cpu.lock_addr,
+            reservation: None,
             packets: cpu.packets,
         })
     }
@@ -195,13 +207,8 @@ impl Image {
         {
             return Err(invalid("register indices or collection counts differ"));
         }
-        for address in [self.reservation, self.initial_reservation]
-            .into_iter()
-            .flatten()
-        {
-            if address & 3 != 0 || !target.mem.check_range(GuestAddress(u64::from(address)), 4) {
-                return Err(invalid("local reservation range differs"));
-            }
+        if self.initial_reservation.is_some() {
+            return Err(invalid("ambiguous suspended reservation"));
         }
         let mut total = 0usize;
         for write in &self.writes {
@@ -233,7 +240,6 @@ impl Image {
             if self.mmio.is_some()
                 || self.packet.is_some()
                 || self.finished.is_some()
-                || self.initial_reservation.is_some()
                 || !self.writes.is_empty()
                 || !self.outputs.is_empty()
                 || !self.producers.is_empty()
@@ -297,7 +303,6 @@ impl Image {
         cpu.effects = PacketEffects {
             floating_point,
             initial: self.initial,
-            initial_reservation: self.initial_reservation,
             writes: Mutex::new(
                 self.writes
                     .into_iter()
@@ -337,7 +342,6 @@ impl Image {
             )
         });
         cpu.last_v_produced = self.last_v;
-        cpu.lock_addr = self.reservation;
         cpu.packets = self.packets;
     }
 }
@@ -346,7 +350,7 @@ impl HexagonVcpu {
         if self
             .checkpoint_publication
             .as_ref()
-            .is_some_and(|p| !p.load(Ordering::Acquire))
+            .is_some_and(|p| !p.completed.load(Ordering::Acquire))
         {
             return Err(invalid("detached CPU has not been published"));
         }
@@ -358,16 +362,21 @@ impl HexagonVcpu {
         Ok(())
     }
     pub(crate) fn capture_private(&self, remap: bool) -> Result<BackendContext> {
+        self.capture_with_reservation(if remap { None } else { self.monitor.get() })
+    }
+
+    pub(crate) fn capture_with_reservation(
+        &self,
+        right: Option<Reservation>,
+    ) -> Result<BackendContext> {
         self.check_publication()?;
         let mut image = Image::capture(self)?;
-        if remap {
-            image.reservation = None;
-            image.initial_reservation = None;
-        }
+        image.reservation = right.map(|r| r.address as u32);
         image.validate(self)?;
         let current = CurrentImage {
             core: image,
             floating_point: self.effects.floating_point,
+            reservation_size: right.map(|r| r.size),
         };
         let payload = crate::codec::serialize_limited(&current, MAX_PAYLOAD).map_err(invalid)?;
         let mut data = TAG.to_vec();
@@ -396,7 +405,7 @@ impl HexagonVcpu {
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
         let legacy = tag == LEGACY_TAG;
-        if !legacy && tag != V2_TAG && tag != TAG {
+        if !legacy && tag != V2_TAG && tag != V3_TAG && tag != TAG {
             return Err(invalid("tag differs"));
         }
         if payload.len() > MAX_PAYLOAD {
@@ -405,8 +414,19 @@ impl HexagonVcpu {
         let CurrentImage {
             core: image,
             floating_point,
+            reservation_size,
         } = if tag == TAG {
             crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+        } else if tag == V3_TAG {
+            let V3Image {
+                core,
+                floating_point,
+            } = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            CurrentImage {
+                core,
+                floating_point,
+                reservation_size: None,
+            }
         } else {
             let core: Image =
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
@@ -422,7 +442,24 @@ impl HexagonVcpu {
             CurrentImage {
                 core,
                 floating_point: false,
+                reservation_size: None,
             }
+        };
+        let physical = match (image.reservation, reservation_size) {
+            (None, None) => None,
+            (Some(addr), Some(size @ (4 | 8))) => {
+                let address = u64::from(addr);
+                let right = Reservation { address, size };
+                if !right.valid() {
+                    return Err(invalid("unaligned reservation"));
+                }
+                self.require_ram_span(addr, usize::from(size))
+                    .map_err(invalid)?;
+                reservations::preflight_read(&self.mem, address, usize::from(size))
+                    .map_err(invalid)?;
+                Some(right)
+            }
+            _ => return Err(invalid("missing or ambiguous reservation width")),
         };
         if floating_point
             && (image.initial.is_none() || image.packet.as_ref().is_some_and(|p| p.inst_index < 2))
@@ -459,7 +496,10 @@ impl HexagonVcpu {
         {
             return Err(invalid("public registers disagree with private record"));
         }
-        candidate.checkpoint_publication = Some(Arc::new(AtomicBool::new(false)));
+        candidate.checkpoint_publication = Some(PendingPublication {
+            completed: Arc::new(AtomicBool::new(false)),
+            physical,
+        });
         Ok(candidate)
     }
     pub(crate) fn publication<'scope, 'bindings>(
@@ -467,9 +507,11 @@ impl HexagonVcpu {
         scope: &'scope CheckpointPublication<'bindings>,
     ) -> Result<CpuPublication<'scope, 'bindings>> {
         match &self.checkpoint_publication {
-            Some(done) if !done.load(Ordering::Acquire) => {
-                scope.prepare_detached(&self.mem, done.clone())
-            }
+            Some(pending) if !pending.completed.load(Ordering::Acquire) => scope.prepare_memory(
+                self.monitor.clone(),
+                pending.physical,
+                pending.completed.clone(),
+            ),
             _ => Ok(scope.empty()),
         }
     }

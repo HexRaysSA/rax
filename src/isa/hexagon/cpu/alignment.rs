@@ -25,7 +25,12 @@ impl HexagonVcpu {
             ..
         } = insn
         {
-            if self.lock_addr == Some(self.regs.r[base as usize]) {
+            if self.monitor.get()
+                == Some(Reservation {
+                    address: u64::from(self.regs.r[base as usize]),
+                    size: width_bytes(width) as u8,
+                })
+            {
                 operand = Some(ScalarMemoryAccess {
                     address: AddrMode::Offset { base, offset: 0 },
                     width,

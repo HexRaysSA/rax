@@ -87,6 +87,24 @@ The scalar implementation spans ordinary integer arithmetic, logic, compare/pred
 
 Specialized operations documented by the former README include CABAC bin decode and reciprocal/square-root seed behavior. Such operations require table and corner-case validation; a mnemonic being decoded is not enough.
 
+## Atomic memory
+
+The direct CPU reserves exactly the addressed word (4 bytes) or doubleword
+(8 bytes) with the shared physical-memory monitor. An overlapping tracked
+write invalidates the reservation even if the value stays the same. A
+store-conditional consumes its reservation on either outcome and writes
+`0xff` for success or `0x00` for failure to the predicate. The address and
+width must match. Locked accesses occupy slot 0 and may share a packet
+only with ALU32 and non-FP XTYPE instructions (V68 §§3.3.4 and 5.12).
+
+SMIR retains a reservation for each context on the originating memory
+backend. `FlatMemory` tracks committed writes, including direct writes and
+packet publication. An implementation of `SmirMemory` must opt into
+`packet_reservations` and provide exclusive access through publication to
+support this path. A backend without that contract rejects LL before it
+reads RAM. [Checkpoint compatibility](../../development/hexagon-checkpoints/README.md)
+describes the direct CPU's serialized state and mapping changes.
+
 ## HVX
 
 The HVX surface uses 1024-bit vector registers and vector predicates. The current high-level inventory includes:

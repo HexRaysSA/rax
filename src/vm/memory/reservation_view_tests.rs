@@ -105,3 +105,37 @@ fn sixteen_byte_reservation_tracks_every_fragmented_allocation() {
     write(&memory, 15, &[0]).unwrap();
     assert!(!monitor.write_exclusive(&memory, 0, &[1; 16]).unwrap());
 }
+
+#[test]
+fn exact_and_granule_monitors_share_locks_but_have_distinct_footprints() {
+    let (a, b) = views();
+    let domain = MemoryDomain::for_memory(&a);
+    let exact = domain.register_exact();
+    let granule = domain.register();
+    for (delta, survives) in [(0, false), (3, false), (4, true), (63, true)] {
+        exact.read_exclusive(&a, 128, 4).unwrap();
+        granule.read_exclusive(&a, 128, 4).unwrap();
+        write(&b, 128 + delta, &[0]).unwrap();
+        assert!(granule.get().is_none());
+        assert_eq!(exact.write_exclusive(&a, 128, &[0; 4]).unwrap(), survives);
+    }
+}
+
+#[test]
+fn exact_monitor_tracks_the_final_byte_across_fragmented_mappings() {
+    let regions = (0..9)
+        .map(|address| {
+            Arc::new(GuestRegionMmap::from_range(GuestAddress(address), 1, None).unwrap())
+        })
+        .collect();
+    let memory = GuestMemoryMmap::from_arc_regions(regions).unwrap();
+    let exact = MemoryDomain::for_memory(&memory).register_exact();
+    for index in 0..=8 {
+        exact.read_exclusive(&memory, 0, 8).unwrap();
+        write(&memory, index, &[0]).unwrap();
+        assert_eq!(
+            exact.write_exclusive(&memory, 0, &[0; 8]).unwrap(),
+            index == 8
+        );
+    }
+}

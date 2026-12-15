@@ -385,3 +385,30 @@ fn enabled_destination_guards_are_precise_and_never_admitted_to_native_code() {
         }
     }
 }
+
+#[test]
+fn memory_without_shared_reservations_cannot_execute_an_isolated_ll() {
+    let (_, _, mut before) = machine(0x9201_c004, 0x2000, 0x1000, Endianness::Little);
+    before.r[4] = 123;
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let function = function(&[0x7800_4038, 0x9201_c004], level);
+        let mut state = context(&before);
+        let mut memory = NoPacketMemory {
+            memory: FlatMemory::new(0x4000),
+            writes: 0,
+        };
+        let result = SmirInterpreter::new().execute_block(
+            &mut state,
+            &mut memory,
+            function.entry_block().unwrap(),
+        );
+        assert!(matches!(
+            result,
+            BlockResult::Exit(ExitReason::Unsupported { addr: 0x1000, .. })
+        ));
+        assert_eq!(state.insn_count, 0);
+        assert!(state.exclusive_monitor.addr.is_none());
+        assert_eq!(state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(24))), 0);
+        assert_eq!(state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(4))), 123);
+    }
+}

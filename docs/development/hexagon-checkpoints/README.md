@@ -9,10 +9,10 @@ The intended writer was restored exactly before final validation. Raw evidence,
 source hashes and the reversal/restoration receipt are in
 [qualification.json](qualification.json).
 
-Producer kind 9 (`RAXHX002`) retains represented working and packet-entry
+Producer kind 9 (`RAXHX004`) retains represented working and packet-entry
 registers, pending packet/input, deferred stores, undelivered outputs, finished
 state, GPR/predicate/HVX forwarding, temporary/gather state, profile, packet
-counter and current/rollback local rights. A pending duplex slot keeps its
+counter, FP trap phase and any live reservation. A pending duplex slot keeps its
 original word and decodes against the admitted ISA at resume, preserving it
 even if guest code changes after suspension. Target ISA and byte order must
 match; private/public registers and phase/cursor/index/range invariants are
@@ -22,7 +22,7 @@ adversarial public-API probe observed acceptance before this extra guard.
 Target memory ownership is retained. Idle PC/register overlays preserve private
 state. During a pending packet, identical-state and same-public-PC retries
 are no-ops; destructive register or PC changes reject before mutation. These
-non-reset paths also preserve restored local reservations in the C API.
+non-reset paths also preserve restored reservations in the C API.
 
 The scalar forwarding history stores one entry per ordinary instruction,
 including canceled and predicate-only instructions. Constant extenders do not
@@ -32,6 +32,22 @@ writeback and pair destinations. The reader accepts `RAXHX001` records at
 packet boundaries and where no remaining word needs ambiguous forwarding
 state. It rejects a legacy suspended prefix with missing instruction positions
 or ambiguous multiple writes before publication.
+
+`RAXHX003` introduced the pending floating-point instruction marker. Earlier
+suspended images are rejected if enabled sticky flags make that marker
+ambiguous. `RAXHX004` adds a 4-byte or 8-byte reservation size. Readers reject
+an older image with a live reservation because its address alone cannot
+determine the size. An unaligned, unmapped, unreadable or MMIO reservation
+also rejects before publication. Locked accesses execute last in slot 0
+and cannot share a packet with an MMIO instruction. There is no separate
+speculative reservation to restore on a packet fault.
+
+The publication permit installs the saved physical reservation after RAM
+restoration. CPU stores, tracked host writes and aliased memory views share
+allocation locks and invalidate every overlapping reservation. Even an
+identical write counts. A neighboring store outside the reserved bytes
+leaves the right intact. Raw untracked mmap writes require coordination
+by the embedding application.
 
 CPU preparation is detached. Capture and guest entry reject before a matching
 RAM publication permit is committed; cancellation and foreign scopes do not
@@ -43,8 +59,9 @@ existing interface and is not replayed.
 
 The C API writes format 10 with this producer, after preparing/copying the
 complete offside memory image. Raw packet counts survive; public
-`rax_emu_icount` restarts at zero. Mapping changes invalidate both current and
-rollback reservation rights, while preserving other represented phase. A map
+`rax_emu_icount` restarts at zero. Mapping changes retain a live reservation
+only when the entire reserved range keeps the same physical backing and
+the original monitor still holds it at publication. A map
 that cannot bind pending RAM rejects before replacing the engine. Legacy VMM
 files without private sections and C formats 1/2 retain projection-only
 semantics and cannot reconstruct omitted state.
@@ -66,7 +83,7 @@ auxiliary space, excluding address-map admission. Reservation/store admission
 also incurs memory-map lookup and region-visitation costs. RAM transfer moves
 O(R) bytes, with mapping costs separate. These are algorithmic bounds.
 
-Twenty-five focused tests passed. Basic counter and exact-image preservation covers
+The original checkpoint qualification recorded 25 passing focused tests. Basic counter and exact-image preservation covers
 ten ISA variants times both byte orders. V68 little-endian packet tests cover
 buffered GPR/HVX results, mutable-code duplex resume, returned output
 conservation, deferred RAM and cancellation. Actual 1/2/4-CPU files retain
@@ -82,7 +99,7 @@ Doctests executed zero examples with five ignored.
 | --- | --- | --- | --- |
 | HX1 | Counters require private bytes | Actual files and C restore | Parent/reversal failures and repaired continuation |
 | HX2 | Read completion/forwarding is pending packet state | Complete saved input without another read or early GPR commit | File/unit/C ABI cases passed |
-| HX3 | Checkpoints retain modeled local rights; maps may invalidate them | LL/save/restore/SC and reserved-range removal/readdition | Passed; no conflicting-writer assertion |
+| HX3 | Checkpoints retain modeled local rights; maps may invalidate them | LL/save/restore/SC and reserved-range removal/readdition | The original qualification covered disjoint addresses. Current packet tests also exercise competing writers |
 | HX4 | Pending duplex decoding uses its original word | Modify code after slot1 suspends | Original slot0 resumed |
 | HX5 | RAM/output/forwarding have distinct publication phases | Return one output, preserve the remainder and deferred RAM/HVX state | Passed |
 | HX6 | Admission is bounded and detached | Oversized field counts, cancellation/foreign scope, corrupt final CPU, legacy input | Passed |
@@ -90,7 +107,7 @@ Doctests executed zero examples with five ignored.
 | Impact | Remaining boundary |
 | --- | --- |
 | High | All four original full findings remain open, including native in-flight/IRQ/clock/replay, SMP and physical Intel requirements |
-| High | Local monitor preservation does not establish all-writer/global coherence or physical Hexagon conformance |
+| High | Untracked raw aliases and physical Hexagon execution remain outside the software monitor tests |
 | High | Existing unsupported ordered MMIO write/read packets are not enabled by this checkpoint work |
 
 Instruction words were checked with the installed LLVM 23 Hexagon assembler;

@@ -128,7 +128,7 @@ impl SmirLifter for HexagonLifter {
             self.packet_flow = Default::default();
         }
         let parse = (word >> 14) & 0x3;
-        if !self.packet_flow.rules.word(parse) {
+        if !self.packet_flow.rules.word(word) {
             return Err(LiftError::Unsupported {
                 addr,
                 mnemonic: "invalid Hexagon packet parse or hardware-loop combination".into(),

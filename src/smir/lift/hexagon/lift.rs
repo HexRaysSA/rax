@@ -1727,15 +1727,8 @@ impl HexagonLifter {
                 return self.lift_insn_inner(&store, addr, ctx);
             }
 
-            // Load-locked (`Rd=memw_locked(Rs)` / `Rdd=memd_locked(Rs)`): a plain
-            // load at `Rs+0` that ALSO arms an LL reservation on the accessed
-            // address (consumed by a later store-conditional). Maps to
-            // `OpKind::LoadExclusive`, which both loads and marks the FlatMemory
-            // exclusive monitor (initially clear, matching the interpreter's
-            // `lock_addr = None`). The arming is an invisible side effect here —
-            // LL and SC are always separate packets in this harness — but it is the
-            // architecturally-correct op. For `memw` the load width is B4 -> Rd; for
-            // `memd` (B8) the doubleword value is split into the even/odd GPR pair.
+            // The context and the packet memory backend share an LL
+            // witness at the access width. A B8 result splits into two GPRs.
             DecodedInsn::LoadLocked { dst, base, width } => {
                 let ea = Address::Direct(self.hex_reg(*base));
                 match width {

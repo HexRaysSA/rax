@@ -37,7 +37,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
     for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
         let word = word_from_bytes(chunk, opts.hexagon_endian);
         let parse = (word >> 14) & 0x3;
-        valid_order &= transfers.word(parse);
+        valid_order &= transfers.word(word);
         parse_bits.push(parse);
         if idx == 0 {
             first_parse = Some(parse);
@@ -132,7 +132,9 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         }
     }
 
-    if !valid_order {
+    if transfers.invalid_locked_group {
+        warnings.push("illegal_locked_packet");
+    } else if !valid_order {
         warnings.push("illegal_packet_control_flow");
     }
     let (loop0_end, loop1_end) = hex_decode::loop_ends(first_parse, second_parse);

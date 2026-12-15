@@ -361,3 +361,48 @@ fn hexagon_multiple_writes_abort_before_the_floating_point_trap() {
     assert_eq!(unsafe { rd_u64(cpu, 0x0309) }, CODE);
     rax_engine_close(cpu);
 }
+
+#[test]
+fn hexagon_host_writes_observe_the_exact_reserved_bytes_after_restore() {
+    for (ll, sc, size) in [(0x9202_c004, 0xa0a2_c300, 4), (0x9202_d004, 0xa0e2_c600, 8)] {
+        for delta in [size - 1, size] {
+            let source = open(&[ll, sc]);
+            let target = open(&[]);
+            assert_eq!(rax_reg_write_u64(source, 0x0102, 0x2000), RaxStatus::Ok);
+            for id in [0x0103, 0x0106, 0x0107] {
+                assert_eq!(rax_reg_write_u64(source, id, 0x5566_7788), RaxStatus::Ok);
+            }
+            assert_eq!(step(source), 1);
+            restored(source, target);
+            // An unchanged zero at the last byte must still invalidate LL.
+            unsafe {
+                write(target, 0x2000 + delta, &[0]);
+            }
+            assert_eq!(step(target), 1);
+            let success = delta == size;
+            assert_eq!(
+                unsafe { rd_u64(target, 0x0400) },
+                if success { 255 } else { 0 }
+            );
+            assert_eq!(word(target, 0x2000), if success { 0x5566_7788 } else { 0 });
+            rax_engine_close(source);
+            rax_engine_close(target);
+        }
+    }
+}
+
+#[test]
+fn hexagon_unrelated_mapping_preserves_a_live_physical_reservation() {
+    let cpu = open(&[0x9202_c004, 0xa0a2_c300]);
+    assert_eq!(rax_reg_write_u64(cpu, 0x0102, 0x2000), RaxStatus::Ok);
+    assert_eq!(rax_reg_write_u64(cpu, 0x0103, 0x1122_3344), RaxStatus::Ok);
+    assert_eq!(step(cpu), 1);
+    assert_eq!(
+        rax_mem_map(cpu, 0x8000, 0x1000, RAX_PROT_ALL),
+        RaxStatus::Ok
+    );
+    assert_eq!(step(cpu), 1);
+    assert_eq!(unsafe { rd_u64(cpu, 0x0400) }, 255);
+    assert_eq!(word(cpu, 0x2000), 0x1122_3344);
+    rax_engine_close(cpu);
+}

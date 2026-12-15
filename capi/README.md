@@ -1027,19 +1027,23 @@ mapping changes. See [software x86 checkpoint contexts](../docs/development/x86-
 for the wire format and verification limits.
 
 
-Hexagon engines write context format 10 with producer kind 9 (`RAXHX002`).
-This retains represented core and in-flight packet state: public packet-entry
-registers and private working/forwarding values, pending input, deferred RAM
-writes, undelivered MMIO outputs, packet counters and local reservation state.
-An output already returned by the CPU is treated as delivered and is not
-replayed. A suspended duplex slot retains its original word even if guest code
-memory changes. The target ISA and byte order must match the saved profile.
-Context restore preserves the raw packet count while `rax_emu_icount` restarts
-at zero. Mapping changes preserve represented packet/core phase and invalidate
-both current and packet-rollback local rights. Incompatible pending RAM bindings
-reject before replacing the engine. Legacy formats 1/2 retain projection-only
-semantics. This does not establish shared-writer reservation coherence or add
-unsupported mixed-MMIO packet semantics or physical Hexagon qualification.
+Hexagon engines write context format 10 with producer kind 9 (`RAXHX004`).
+The record includes packet-entry and working registers, forwarding state,
+pending input, deferred RAM writes, undelivered MMIO outputs, packet counts,
+the FP trap phase and the address and width of a live LL/SC reservation.
+The runtime publishes that reservation with restored RAM. Overlapping CPU
+stores and `rax_mem_write` invalidate it even when the bytes are unchanged.
+A mapping change preserves the reservation only if every reserved byte
+keeps the same live backing and no writer intervenes. Older private images
+with a live reservation lack its width and fail admission.
+
+A returned output counts as delivered. A suspended duplex slot retains its
+original word even if guest code changes. The ISA and byte order must match.
+Raw packet counts survive restoration while `rax_emu_icount` restarts at zero.
+Incompatible pending RAM bindings reject before engine replacement. Legacy
+formats 1/2 retain projection-only semantics. See [Hexagon checkpoint
+compatibility](../docs/development/hexagon-checkpoints/README.md) for the
+limits on in-flight packets and untracked memory aliases.
 
 Hexagon host register overlays and PC updates preserve private state at a
 packet boundary. During a pending packet, an identical public-state write or

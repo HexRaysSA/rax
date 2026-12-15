@@ -479,3 +479,39 @@ fn conditional_write_conflicts_are_visible_to_static_and_seeded_queries() {
         );
     }
 }
+
+#[test]
+fn locked_access_owns_slot_zero_and_excludes_other_memory_and_fp() {
+    // V68 §§3.3.4, 3.4 and Table 10-6. The ALU plus LL/SC forms
+    // are emitted in this order by LLVM even with reversed input.
+    for locked in [0x9201_c004, 0x9201_d004, 0xa0a1_c200, 0xa0e1_c200] {
+        for words in [
+            &[0xf307_4806, locked][..],
+            &[0xd30a_4ce8, locked],              // XTYPE add in slot 3 or 2
+            &[0x0002_4d15, 0xb007_44e7, locked], // extended ALU
+            &[0xf307_4806, 0xf30b_4c0a, 0xf30f_500e, locked],
+        ] {
+            let valid = packet(words);
+            assert_eq!(valid["smir"]["bytes_consumed"], words.len() * 4);
+        }
+        // An XTYPE in third position would have to issue in slot 1.
+        assert_rejected(
+            &packet(&[0xf307_4806, 0xf30b_4c0a, 0xd30a_4ce8, locked]),
+            "locked packet grouping",
+        );
+        for words in [
+            [locked & !0x8000, 0xf307_c806],
+            [0x0002_4d15, locked],
+            [0x9181_4006, locked],
+            [0xeb01_4206, locked],
+            [0x9201_4006, locked],
+        ] {
+            let value = packet(&words);
+            assert_rejected(&value, "locked packet grouping");
+            assert_eq!(
+                value["packet_flags"]["warnings"][0],
+                "illegal_locked_packet"
+            );
+        }
+    }
+}

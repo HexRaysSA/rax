@@ -8,7 +8,7 @@ use crate::smir::ir::types::*;
 mod endian_atomic;
 #[path = "packet_memory.rs"]
 mod packet_memory;
-pub use packet_memory::{PacketCommitError, PacketWrite};
+pub use packet_memory::{PacketCommitError, PacketReservation, PacketReservations, PacketWrite};
 
 // ============================================================================
 // Memory Error
@@ -154,6 +154,14 @@ pub trait SmirMemory: Send {
     /// fault-address convention of write(), which can differ from a range probe.
     fn probe_write(&self, addr: GuestAddr, size: usize) -> Result<(), MemoryError> {
         self.probe(addr, size, true)
+    }
+
+    /// Opt in to packet LL/SC. The backend must keep RAM exclusively
+    /// borrowed throughout a packet (including publication) and invalidate
+    /// every committed overlapping write. Shared callback-backed mappings
+    /// must decline unless they provide equivalent serialization.
+    fn packet_reservations(&mut self) -> Option<&mut PacketReservations> {
+        None
     }
 
     /// Publish a complete write set, or return an error without changing any
@@ -344,6 +352,7 @@ pub struct FlatMemory {
     exclusive_addr: Option<GuestAddr>,
     /// Exclusive monitor size
     exclusive_size: MemWidth,
+    packet_reservations: PacketReservations,
 }
 
 impl FlatMemory {
@@ -354,6 +363,7 @@ impl FlatMemory {
             base: 0,
             exclusive_addr: None,
             exclusive_size: MemWidth::B8,
+            packet_reservations: PacketReservations::default(),
         }
     }
 
@@ -364,6 +374,7 @@ impl FlatMemory {
             base,
             exclusive_addr: None,
             exclusive_size: MemWidth::B8,
+            packet_reservations: PacketReservations::default(),
         }
     }
 
@@ -392,14 +403,22 @@ impl FlatMemory {
 
     /// Load the memory with initial data
     pub fn load(&mut self, offset: usize, data: &[u8]) {
-        let end = offset + data.len();
-        if end <= self.data.len() {
+        if let Some(end) = offset.checked_add(data.len())
+            && end <= self.data.len()
+        {
+            if let Some(addr) = self.base.checked_add(offset as u64) {
+                self.packet_reservations.invalidate(addr, data.len());
+            }
             self.data[offset..end].copy_from_slice(data);
         }
     }
 }
 
 impl SmirMemory for FlatMemory {
+    fn packet_reservations(&mut self) -> Option<&mut PacketReservations> {
+        Some(&mut self.packet_reservations)
+    }
+
     fn probe_write(&self, addr: GuestAddr, size: usize) -> Result<(), MemoryError> {
         let start = self.offset(addr)?;
         self.end(start, addr, size).map(|_| ())
@@ -419,6 +438,7 @@ impl SmirMemory for FlatMemory {
     fn write(&mut self, addr: GuestAddr, data: &[u8]) -> Result<(), MemoryError> {
         let off = self.offset(addr)?;
         let end = self.end(off, addr, data.len())?;
+        self.packet_reservations.invalidate(addr, data.len());
         self.data[off..end].copy_from_slice(data);
 
         // A write overlapping the monitored range clears the reservation.
@@ -631,7 +651,7 @@ pub fn u64_to_bytes(value: u64, endian: Endian) -> [u8; 8] {
 // Exclusive Monitor
 // ============================================================================
 
-/// Exclusive monitor state for ARM LL/SC emulation
+/// Exclusive monitor state for LL/SC emulation
 #[derive(Clone, Debug, Default)]
 pub struct ExclusiveMonitor {
     /// Address being monitored (None if no exclusive)
@@ -640,6 +660,8 @@ pub struct ExclusiveMonitor {
     pub size: MemWidth,
     /// Value loaded (for comparison on store)
     pub value: u64,
+    /// Hexagon packet reservation on the originating memory backend.
+    pub packet: Option<PacketReservation>,
 }
 
 impl ExclusiveMonitor {
@@ -651,6 +673,7 @@ impl ExclusiveMonitor {
     /// Mark exclusive access (LDXR)
     pub fn mark_exclusive(&mut self, addr: GuestAddr, size: MemWidth, value: u64) {
         self.addr = Some(addr);
+        self.packet = None;
         self.size = size;
         self.value = value;
     }
@@ -666,14 +689,15 @@ impl ExclusiveMonitor {
     /// Clear exclusive monitor
     pub fn clear(&mut self) {
         self.addr = None;
+        self.packet = None;
     }
 
     /// Check if a store to this address should clear the monitor
     pub fn should_clear_for_store(&self, addr: GuestAddr, size: usize) -> bool {
         if let Some(excl_addr) = self.addr {
-            let excl_end = excl_addr + self.size.bytes() as u64;
-            let store_end = addr + size as u64;
-            !(store_end <= excl_addr || addr >= excl_end)
+            let excl_end = u128::from(excl_addr) + self.size.bytes() as u128;
+            let store_end = u128::from(addr) + size as u128;
+            size != 0 && u128::from(addr) < excl_end && u128::from(excl_addr) < store_end
         } else {
             false
         }

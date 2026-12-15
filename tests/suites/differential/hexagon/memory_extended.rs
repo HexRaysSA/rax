@@ -712,6 +712,50 @@ fn diff_store_gp() {
     );
 }
 
+#[path = "../../../support/hexagon_memory.rs"]
+mod locked_fixture;
+
+fn check_lifted_atomic(case: &Case, reference: &Out, base: u32, label: &str) {
+    use rax::smir::ir::context::ArchRegState;
+    use rax::smir::ir::memory::SmirMemory;
+    use rax::smir::optimize::OptLevel;
+    use rax::smir::{BlockResult, ExitReason, FlatMemory, SmirInterpreter};
+
+    let mut regs = HexagonRegisters::default();
+    regs.r.copy_from_slice(&case.st[..NREG]);
+    regs.p = case.st[I_PRED].to_le_bytes();
+    regs.c[8] = case.st[I_USR];
+    regs.set_pc(CODE_ADDR);
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let function = locked_fixture::function(&case.words, level);
+        let mut ctx = locked_fixture::context(&regs);
+        let mut memory = FlatMemory::with_base(u64::from(base), ARENA);
+        memory.load(0, &case.arena);
+        let result = SmirInterpreter::new().execute_block(
+            &mut ctx,
+            &mut memory,
+            function.entry_block().unwrap(),
+        );
+        assert!(
+            matches!(result, BlockResult::Exit(ExitReason::Halt)),
+            "{label} {level:?} {result:?}"
+        );
+        let ArchRegState::Hexagon(state) = &ctx.arch_regs else {
+            unreachable!()
+        };
+        assert_eq!(state.r, &reference.st[..NREG], "{label} {level:?}");
+        assert_eq!(
+            state.p,
+            reference.st[I_PRED].to_le_bytes(),
+            "{label} {level:?}"
+        );
+        assert_eq!(state.usr, reference.st[I_USR], "{label} {level:?}");
+        let mut bytes = [0; ARENA];
+        memory.read(u64::from(base), &mut bytes).unwrap();
+        assert_eq!(bytes, reference.arena, "{label} {level:?}");
+    }
+}
+
 #[test]
 fn diff_store_cond() {
     // Store-conditional (`memw_locked(Rs,Pd)=Rt`, `memd_locked(Rs,Pd)=Rtt`) and
@@ -754,6 +798,28 @@ fn diff_store_cond() {
             "stored_locked_p3",
             "{ r9:8 = memd_locked(r4) }",
             "{ memd_locked(r4,p3) = r5:4 }",
+        ),
+        // A companion ALU reads and writes packet-old inputs. Updating
+        // the base during LL makes the following SC use another address.
+        (
+            "word_companions",
+            "{ r6=add(r7,r8); r9=memw_locked(r4) }",
+            "{ r5=#7; memw_locked(r4,p1)=r5 }",
+        ),
+        (
+            "double_companions",
+            "{ r6=add(r7,r8); r9:8=memd_locked(r4) }",
+            "{ r5=#7; memd_locked(r4,p1)=r5:4 }",
+        ),
+        (
+            "word_changed_address",
+            "{ r4=add(r4,#8); r9=memw_locked(r4) }",
+            "{ memw_locked(r4,p0)=r5 }",
+        ),
+        (
+            "double_changed_address",
+            "{ r4=add(r4,#8); r9:8=memd_locked(r4) }",
+            "{ memd_locked(r4,p3)=r5:4 }",
         ),
         // Bare SC (no LL): fails on the oracle, Pd cleared, no store. rax must
         // model the reservation so it agrees (no store, Pd=0).
@@ -819,6 +885,11 @@ fn diff_store_cond() {
         }
     }
     let outs = run_oracle(&bin, &batch);
+    assert_eq!(batch.len(), 14 * 16);
+    assert_eq!(outs.len(), batch.len());
+    for (index, case) in batch.iter().enumerate() {
+        check_lifted_atomic(case, &outs[index], arena_addr, labels[index]);
+    }
     let mut mismatches = Vec::new();
     for (i, c) in batch.iter().enumerate() {
         let rax = match run_rax(&c.words, c, arena_addr) {

@@ -400,7 +400,7 @@ fn scalar_history_preserves_nonwriters_and_data_destinations_at_mmio() {
             source.complete_io_in(&input);
         }
         let raw = source.capture_private(false).unwrap();
-        assert_eq!(&raw.data[..8], b"RAXHX003");
+        assert_eq!(&raw.data[..8], b"RAXHX004");
         let current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
         assert_eq!(current.core.producers, [NO_SCALAR_RESULT, 4]);
         let mut target = m(&words);
@@ -535,4 +535,97 @@ fn checkpoint_validates_fp_phase_and_admits_unambiguous_v2() {
         "{error}"
     );
     assert_eq!(target.capture_private(false).unwrap().data, before);
+}
+
+#[test]
+fn legacy_rights_with_ambiguous_size_cannot_be_promoted_on_restore() {
+    let words = [0x9201_d004, 0xa0e1_c200];
+    let mut source = m(&words);
+    source.regs.r[1] = 0x2000;
+    source.regs.r[2] = 0x1122_3344;
+    source.regs.r[3] = 0x5566_7788;
+    let emulator = EmulatorState::default();
+    let mut target = m(&words);
+    let mut raw = source.capture_private(false).unwrap();
+    let idle: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    raw.data = V3_TAG.to_vec();
+    raw.data.extend(
+        crate::codec::serialize(&V3Image {
+            core: idle.core,
+            floating_point: idle.floating_point,
+        })
+        .unwrap(),
+    );
+    target
+        .restore_private(&source.get_state().unwrap(), &emulator, &raw)
+        .unwrap();
+    let before = target.capture_private(false).unwrap().data;
+    source.step_insn().unwrap();
+    let live = source.capture_private(false).unwrap();
+    let mut image: CurrentImage = crate::codec::deserialize(&live.data[8..]).unwrap();
+    assert_eq!(image.reservation_size, Some(8));
+    assert_eq!(image.core.reservation, Some(0x2000));
+    let state = source.get_state().unwrap();
+    for (size, address) in [
+        (None, 0x2000),
+        (Some(2), 0x2000),
+        (Some(8), 0x2004),
+        (Some(8), 0x10000),
+    ] {
+        image.reservation_size = size;
+        image.core.reservation = Some(address);
+        let mut bad = live.clone();
+        bad.data.truncate(8);
+        bad.data.extend(crate::codec::serialize(&image).unwrap());
+        assert!(target.restore_private(&state, &emulator, &bad).is_err());
+        assert_eq!(target.capture_private(false).unwrap().data, before);
+    }
+    image.core.reservation = Some(0x2000);
+    for tag in [LEGACY_TAG, V2_TAG, V3_TAG] {
+        let mut old = live.clone();
+        old.data = tag.to_vec();
+        old.data
+            .extend(crate::codec::serialize(&image.core).unwrap());
+        if tag == V3_TAG {
+            old.data.extend(crate::codec::serialize(&false).unwrap());
+        }
+        assert!(target.restore_private(&state, &emulator, &old).is_err());
+        assert_eq!(target.capture_private(false).unwrap().data, before);
+    }
+    restore(&source, &mut target);
+    assert_eq!(
+        target.monitor.get(),
+        Some(Reservation {
+            address: 0x2000,
+            size: 8
+        })
+    );
+    target.step_insn().unwrap();
+    assert_eq!(target.regs.p[0], 0xff);
+    assert_eq!(read(&target, 0x2000), 0x1122_3344);
+    assert_eq!(read(&target, 0x2004), 0x5566_7788);
+}
+
+#[test]
+fn interrupted_packet_cannot_resurrect_a_reservation_lost_during_mmio() {
+    let words = [0x9201_c004, 0x9186_4005, 0xa187_c200];
+    let mut source = m(&words);
+    source.regs.r[1] = 0x2000;
+    source.regs.r[6] = DEBUG_MMIO_BASE as u32;
+    source.regs.r[7] = 0x2001;
+    source.step_insn().unwrap();
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioRead { .. })
+    ));
+    let mut target = m(&words);
+    restore(&source, &mut target);
+    for cpu in [&mut source, &mut target] {
+        assert!(cpu.monitor.get().is_some());
+        crate::vm::memory::write_guest_memory(&cpu.mem, 0x2001, &[0]).unwrap();
+        cpu.complete_io_in(&[0; 4]);
+        assert!(matches!(cpu.step_insn(), Err(Error::AlignmentFault { .. })));
+        assert!(cpu.monitor.get().is_none());
+        assert_eq!(cpu.instruction_count(), 1);
+    }
 }

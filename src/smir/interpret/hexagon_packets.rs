@@ -4,7 +4,9 @@ use super::*;
 use crate::isa::hexagon::fp;
 use crate::smir::ir::context::VRegFile;
 use crate::smir::ir::flags::FlagState;
-use crate::smir::ir::memory::{ExclusiveMonitor, PacketCommitError, PacketWrite};
+use crate::smir::ir::memory::{
+    ExclusiveMonitor, PacketCommitError, PacketReservations, PacketWrite,
+};
 
 struct PacketSnapshot {
     registers: ArchRegState,
@@ -94,8 +96,12 @@ impl SmirMemory for PacketMemory<'_> {
         self.inner.probe(addr, size, write)
     }
 
-    // These operations are rejected before dispatch. Hexagon LL/SC uses the
-    // rollback-capable context reservation and ordinary staged reads/writes.
+    fn packet_reservations(&mut self) -> Option<&mut PacketReservations> {
+        self.inner.packet_reservations()
+    }
+
+    // Hexagon LL/SC uses a rollback-capable witness and staged RAM writes.
+    // Other atomic operations cannot bypass the packet publication boundary.
     fn atomic_load(
         &mut self,
         _: GuestAddr,
@@ -344,6 +350,18 @@ impl SmirInterpreter {
                     });
                 }
                 continue;
+            }
+            if matches!(op.kind, OpKind::LoadExclusive { .. })
+                && memory.packet_reservations().is_none()
+            {
+                let pc = snapshot.as_ref().map_or(op.guest_pc, |state| state.pc);
+                if let Some(initial) = snapshot.take() {
+                    initial.restore(context);
+                }
+                return BlockResult::Exit(ExitReason::Unsupported {
+                    addr: pc,
+                    operation: "memory backend lacks Hexagon packet reservations",
+                });
             }
             floating_point |= op.kind.is_hexagon_fp();
             if snapshot.is_some()

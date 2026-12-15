@@ -112,12 +112,25 @@ pub(crate) struct PacketRules {
     illegal_with_setup: bool,
     seen: bool,
     permits_second: bool,
+    final_word: bool,
+    alu_class: bool,
+    extended: bool,
+    incompatible_with_locked: bool,
+    pub(crate) invalid_locked_group: bool,
 }
 
 impl PacketRules {
     /// Parse 10 is a loop marker in word zero or one, never an end-of-packet.
     /// A final duplex is a word, including when it immediately follows 10.
-    pub(crate) fn word(&mut self, parse: u32) -> bool {
+    pub(crate) fn word(&mut self, word: u32) -> bool {
+        let parse = (word >> 14) & 3;
+        self.final_word = parse == 3;
+        // V68 Table 10-6, ALU32 and XTYPE. F2 operations in the latter
+        // class are excluded below. Extenders do not occupy a slot.
+        // Slot order is descending. Only the first two occupied slots
+        // can be 3 or 2, the legal XTYPE positions.
+        self.alu_class = matches!(word >> 28, 7 | 0xb | 0xf)
+            || (self.slots < 2 && matches!(word >> 28, 8 | 0xc..=0xe));
         if self.words >= 4 || (parse == 2 && self.words >= 2) {
             return false;
         }
@@ -135,12 +148,32 @@ impl PacketRules {
 
     pub(crate) fn accept(&mut self, insn: &DecodedInsn) -> bool {
         if matches!(insn, DecodedInsn::ImmExt { .. }) {
+            self.extended = true;
             return true;
         }
+        let extended = std::mem::take(&mut self.extended);
         if self.slots >= 4 {
             return false;
         }
         self.slots += 1;
+        // V68 §3.3.4. Locked operations execute in slot 0 (last word).
+        // No other memory access, jump or FP instruction may co-issue.
+        if matches!(
+            insn,
+            DecodedInsn::LoadLocked { .. }
+                | DecodedInsn::StoreCond {
+                    success_pred: Some(_),
+                    ..
+                }
+        ) && (extended || !self.final_word || self.incompatible_with_locked)
+        {
+            self.invalid_locked_group = true;
+            return false;
+        }
+        self.incompatible_with_locked |= !self.alu_class
+            || matches!(insn,
+            DecodedInsn::Unknown(word) if opcode::decode_word(*word)
+                .is_none_or(|decoded| opcode::opcode_name(decoded.opcode).starts_with("F2_")));
         // The loop-specific destination check works in either encounter
         // order, including a write preceding the word-1 endloop1 marker.
         match insn {

@@ -984,29 +984,7 @@ impl HexagonVcpu {
                 return Err(Error::Emulator("unresolved new-value store".to_string()));
             }
             DecodedInsn::LoadLocked { dst, base, width } => {
-                // Plain word/dword load at `Rs+0` that also sets the LL
-                // reservation on the accessed address.
-                let addr = self.regs.r[base as usize];
-                if Self::is_mmio(addr) {
-                    return Err(Error::Emulator(
-                        "atomic load from mmio not supported".to_string(),
-                    ));
-                }
-                if width == MemWidth::Double {
-                    let even = dst & !1;
-                    let odd = even.wrapping_add(1);
-                    if odd >= 32 {
-                        return Err(Error::Emulator(
-                            "invalid register pair for doubleword load".to_string(),
-                        ));
-                    }
-                    let val = self.read_u64(addr)?;
-                    new_r[even as usize] = Some(val as u32);
-                    new_r[odd as usize] = Some((val >> 32) as u32);
-                } else {
-                    new_r[dst as usize] = Some(self.read_u32(addr)?);
-                }
-                self.lock_addr = Some(addr);
+                self.load_locked(self.regs.r[base as usize], width, dst, new_r)?;
             }
             DecodedInsn::StoreCond {
                 src,
@@ -1014,44 +992,19 @@ impl HexagonVcpu {
                 width,
                 success_pred,
             } => {
-                // Store-conditional / store-release at `Rs+0`.
                 let addr = self.regs.r[base as usize];
-                if Self::is_mmio(addr) {
-                    return Err(Error::Emulator(
-                        "atomic store to mmio not supported".to_string(),
-                    ));
-                }
-                // A `_locked` store-conditional succeeds only when the LL
-                // reservation matches this address (a bare SC fails). Release
-                // stores (`success_pred == None`) always store unconditionally.
-                let succeed = match success_pred {
-                    Some(_) => self.lock_addr == Some(addr),
-                    None => true,
-                };
-                // Any store-conditional attempt clears the reservation.
-                if success_pred.is_some() {
-                    self.lock_addr = None;
-                }
-                if succeed {
-                    if width == MemWidth::Double {
-                        let even = src & !1;
-                        let odd = even.wrapping_add(1);
-                        if odd >= 32 {
-                            return Err(Error::Emulator(
-                                "invalid register pair for doubleword store".to_string(),
-                            ));
-                        }
-                        let combined = ((self.regs.r[odd as usize] as u64) << 32)
-                            | self.regs.r[even as usize] as u64;
-                        self.write_u64(addr, combined)?;
-                    } else {
-                        self.store_mem(addr, width, self.regs.r[src as usize])?;
-                    }
-                }
-                // The `_locked` forms set Pd to the success result (TRUE on a held
-                // reservation, FALSE otherwise); release stores set no predicate.
                 if let Some(pd) = success_pred {
-                    new_p[pd as usize] = Some(if succeed { 0xff } else { 0 });
+                    let success = self.store_conditional(addr, width, src)?;
+                    new_p[usize::from(pd)] = Some(if success { 0xff } else { 0 });
+                } else if width == MemWidth::Double {
+                    // A release store is unconditional and goes through the
+                    // same tracked packet publication as any ordinary store.
+                    let pair = usize::from(src & !1);
+                    let value =
+                        u64::from(self.regs.r[pair]) | (u64::from(self.regs.r[pair + 1]) << 32);
+                    self.write_u64(addr, value)?;
+                } else {
+                    self.store_mem(addr, width, self.regs.r[usize::from(src)])?;
                 }
             }
             DecodedInsn::Vsplice {
