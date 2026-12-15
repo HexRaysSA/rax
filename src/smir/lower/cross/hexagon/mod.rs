@@ -41,7 +41,17 @@ const STICKY: usize = 43;
 const CONTROL: usize = 44;
 const P3_SELECTED: usize = CONTROL + 32;
 const SCRATCH: usize = P3_SELECTED + 1;
-const FIRST_TEMP: usize = memory::VALUE + 1;
+const FRAME_FAULT: usize = memory::VALUE + 1;
+const FIRST_TEMP: usize = FRAME_FAULT + 1;
+
+/// A checked store can precede a precise frame exception. A rejected
+/// packet has no outcome and must use the direct engine instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Ready,
+    Exception(u8),
+}
+
 // DECbin reserves a bounded lookup table before its virtual registers.
 const CABAC_ROWS: usize = 64;
 // A64 unsigned scaled offsets have 12 bits. Both emitters use the same
@@ -237,7 +247,8 @@ impl NativePacket {
         frame: &mut Vec<u64>,
         state: &PacketState,
         mut issue: impl FnMut(Transfer) -> crate::error::Result<Option<u64>>,
-    ) -> crate::error::Result<Option<bool>> {
+    ) -> crate::error::Result<Option<Outcome>> {
+        use crate::isa::hexagon::decode::{MULTIPLE_REGISTER_WRITES, frames::FRAME_OVERFLOW};
         if frame.len() < self.layout.cells {
             frame.resize(self.layout.cells, 0);
         }
@@ -251,6 +262,7 @@ impl NativePacket {
         }
         frame[CLAIMS] = 0;
         frame[CONFLICT] = 0;
+        frame[FRAME_FAULT] = 0;
         frame[P3_SELECTED] = 0;
         self.layout.controls.load(registers, state, frame);
         frame[STICKY] = 0;
@@ -269,7 +281,7 @@ impl NativePacket {
         unsafe { self.mapping.run_hexagon(frame) };
         if let Some((boundary, tail)) = &self.continuation {
             if frame[CONFLICT] != 0 {
-                return Ok(Some(false));
+                return Ok(Some(Outcome::Exception(MULTIPLE_REGISTER_WRITES)));
             }
             if !boundary.service(frame, &mut issue)? {
                 return Ok(None);
@@ -282,7 +294,13 @@ impl NativePacket {
                 boundary.write_back(frame, issue)?;
             }
         }
-        Ok(Some(frame[CONFLICT] == 0))
+        Ok(Some(if frame[CONFLICT] != 0 {
+            Outcome::Exception(MULTIPLE_REGISTER_WRITES)
+        } else if frame[FRAME_FAULT] != 0 {
+            Outcome::Exception(FRAME_OVERFLOW)
+        } else {
+            Outcome::Ready
+        }))
     }
 
     pub(crate) fn publish(

@@ -1,7 +1,7 @@
 //! Packet-local JIT. The cache has no guest memory pointers. Lookup follows
 //! checked fetch and admission, so permissions and every word are current.
 use super::*;
-use crate::smir::lower::cross::hexagon::{NativePacket, PacketState};
+use crate::smir::lower::cross::hexagon::{NativePacket, Outcome, PacketState};
 use crate::smir::optimize::OptLevel;
 use std::collections::HashMap;
 
@@ -112,7 +112,7 @@ impl HexagonVcpu {
         pc: u32,
         words: &[Option<u32>; 4],
         rules: &crate::isa::hexagon::decode::PacketRules,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Option<Outcome>> {
         let Some(packet) = self.jit.lookup(self._isa, pc, words) else {
             return Ok(None);
         };
@@ -137,17 +137,17 @@ impl HexagonVcpu {
             self.native_transfer(pc, request, &mut update)
         });
         self.jit.frame = frame;
-        let Some(success) = result? else {
+        let Some(outcome) = result? else {
             self.jit.stats.fallbacks = self.jit.stats.fallbacks.wrapping_add(1);
             return Ok(None);
         };
         self.jit.stats.native_packets = self.jit.stats.native_packets.wrapping_add(1);
-        if success {
+        if outcome == Outcome::Ready {
             packet.publish(&mut self.regs, &self.jit.frame, &mut state);
             self.effects.packet_count_write = state.count_write;
             self.effects.isync = state.isync;
         }
-        Ok(Some(success))
+        Ok(Some(outcome))
     }
 
     /// Request native execution immediately for this one packet. If the

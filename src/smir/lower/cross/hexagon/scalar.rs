@@ -35,6 +35,11 @@ pub(super) fn lower(
     let mut cabac = false;
     for op in body {
         cabac |= matches!(op.kind, OpKind::HexCabacDecBin { .. });
+        // V62 introduced both the frame controls and the modern packet profile.
+        if matches!(op.kind, OpKind::HexagonCheckFrame { .. }) && profile != Profile::CycleAndTimer
+        {
+            return None;
+        }
         // One 64-bit claim cell holds disjoint R and V register sets.
         let mask = match op.kind {
             OpKind::HexagonCheckGprWrites { mask, .. } => u64::from(mask),
@@ -307,6 +312,7 @@ impl<H: Host> Compiler<'_, H> {
             | K::Load { .. }
             | K::HexagonLoadBytes { .. }
             | K::HexagonZeroLine { .. }
+            | K::HexagonCheckFrame { .. }
             | K::PredLoad { .. }
             | K::Store { .. }
             | K::PredStore { .. }

@@ -554,3 +554,42 @@ fn a_load_overlapping_its_address_update_takes_priority_over_translation() {
         }
     }
 }
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn native_frame_limit_preserves_the_original_user_stack_and_access_priority() {
+    // Both cases would cross the stack limit. User permission
+    // determines whether the stack check can be reached.
+    for level in LEVELS {
+        for (page, cause) in [(0xe25, 0x27), (0x825, 0x23)] {
+            let program = [0x6223_c010u32, 0xa09d_c002];
+            let mut u = Guest::enter_user_on_map(level, &program, &[GETREGS], &[], page);
+            u.args(&[0, 0, 0, 0x4fe9]);
+            u.step(0x1404, true);
+            let before = u.cpu.instruction_count();
+            let start = u.cpu.jit_stats();
+            assert!(u.cpu.step_jit(level).unwrap().is_none());
+            assert_eq!(u.cpu.current_pc(), 0x1808);
+            assert_eq!(u.cpu.instruction_count(), before);
+            assert_eq!(regs(&u.cpu).r[29], 0x4000);
+            let end = u.cpu.jit_stats();
+            if std::env::var_os("RAX_NO_JIT").is_none() {
+                assert_eq!(end.fallbacks, start.fallbacks);
+                assert_eq!(end.compilations, start.compilations + 1);
+                assert_eq!(
+                    end.native_packets - start.native_packets,
+                    u64::from(cause == 0x27)
+                );
+            }
+            assert!(u.cpu.step_insn().unwrap().is_none());
+            let record = regs(&u.cpu);
+            assert_eq!(&record.r[..3], &[0x1404, ENABLED_USER | cause, 0x5000]);
+            if cause == 0x23 {
+                assert_eq!(record.r[3], 0x4ff8);
+            }
+        }
+    }
+}

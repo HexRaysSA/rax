@@ -10,6 +10,7 @@ pub(super) struct Transfers {
     guard: Option<(MemWidth, MemoryAccessKind, bool)>,
     boundary: Option<memory::Boundary>,
     modify_write: Option<MemWidth>,
+    frame_store: bool,
 }
 
 impl Transfers {
@@ -232,6 +233,21 @@ impl<H: Host> Compiler<'_, H> {
                 self.host.load(A, memory::VALUE);
                 self.write(status, W32)
             }
+            K::HexagonCheckFrame {
+                sp: sp @ VReg::Virtual(_),
+                limit: limit @ VReg::Arch(ArchReg::Hexagon(HexagonReg::FrameLimit)),
+            } => {
+                // Check once, after the saved pair has been staged. The
+                // packet transaction drops that store if this check fails.
+                if !std::mem::take(&mut self.transfers.frame_store) {
+                    return None;
+                }
+                self.read(A, sp)?;
+                self.read(B, limit)?;
+                self.host.compare(Condition::Ult, W32)?;
+                self.host.store(FRAME_FAULT, A);
+                Some(())
+            }
             K::HexagonZeroLine { ref addr } => {
                 self.checked_transfer(addr, None, MemWidth::B32, Write, TransferKind::ZeroLine)
             }
@@ -269,7 +285,9 @@ impl<H: Host> Compiler<'_, H> {
                     self.host.store(memory::ADDRESS, A);
                     Some(())
                 } else {
-                    self.boundary(addr, None, width, Action::Store)
+                    self.boundary(addr, None, width, Action::Store)?;
+                    self.transfers.frame_store = width == MemWidth::B8;
+                    Some(())
                 }
             }
             K::PredStore {

@@ -938,11 +938,9 @@ impl HexagonVcpu {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            if let Some(success) = self.try_native(state.packet_pc, &admitted_words, &rules)? {
-                if !success {
-                    return Ok(Some(VcpuExit::Exception(
-                        super::decode::MULTIPLE_REGISTER_WRITES,
-                    )));
+            if let Some(outcome) = self.try_native(state.packet_pc, &admitted_words, &rules)? {
+                if let crate::smir::lower::cross::hexagon::Outcome::Exception(cause) = outcome {
+                    return Ok(Some(VcpuExit::Exception(cause)));
                 }
                 self.effects.floating_point = rules.has_fp_operation();
                 // The native leaf has selected the next packet PC and link.

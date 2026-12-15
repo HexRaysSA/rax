@@ -969,12 +969,18 @@ The second native leaf converts the returned store status into a predicate
 byte. The compiler rejects any potentially conflicting register claim
 after the locked access.
 
-The native audit checks 470 scalar transfer encodings using independent
+For ALLOCFRAME the first native leaf computes the saved pair, including
+the link XOR on V62 and later. The vCPU stages the doubleword store.
+Only then does the second leaf compare the wrapped candidate stack
+pointer against the packet-entry frame limit. A limit exception discards
+the pending store and register results. V4 through V60 omit both the key
+and the limit.
+
+The native audit checks 471 scalar transfer encodings using independent
 RAM images for both guest byte orders. The `hexagon_mem_diff` tests
 compare the register file and 256-byte arena with QEMU and assert actual
-native entry on the covered packets. Packets with two memory instructions,
-frame-limit checks and unsupported operation shapes
-continue through direct execution. The generic SMIR hot-block gate remains
+native entry on the covered packets. Packets with two memory instructions
+and unsupported operation shapes continue through direct execution. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in
 `hexagon_bare_metal` verify native invocation counts and exact fallback.
 The `predicated_alu` tests in `hexagon_diff` compare register results with

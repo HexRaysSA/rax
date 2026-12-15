@@ -21,11 +21,9 @@ fn required(words: &[u32], isa: HexagonIsa) -> bool {
             | StoreImm { .. }
             | LoadLocked { .. }
             | StoreCond { .. }
+            | AllocFrame { .. }
             | DeallocFrame { .. }
             | DeallocReturn { .. } => count += 1,
-            AllocFrame { .. } => {
-                return false;
-            }
             _ => {}
         }
         count <= 1

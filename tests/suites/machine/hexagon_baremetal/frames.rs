@@ -367,3 +367,10 @@ fn duplex_frames_save_and_restore_one_guest_endian_doubleword() {
         }
     }
 }
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "jit_frames.rs"]
+mod native;

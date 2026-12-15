@@ -145,7 +145,7 @@ fn no_service_or_publication_if_computed_guard_disagrees_with_request() {
                 Ok(Some(0xface_cafe))
             })
             .unwrap();
-        assert_eq!(completed, allowed.then_some(true));
+        assert_eq!(completed, allowed.then_some(Outcome::Ready));
         assert_eq!(called, allowed);
         assert_eq!((regs.r[0], regs.r[6]), (0x1234, 0));
     }
@@ -261,7 +261,7 @@ fn memop_writeback_cannot_redirect_or_retry_the_original_read() {
             TransferKind::Scalar(Action::ModifyRead, _)
         ));
         if target == 0x2000 {
-            assert_eq!(result.unwrap(), Some(true));
+            assert_eq!(result.unwrap(), Some(Outcome::Ready));
             assert_eq!(requests.len(), 2);
             assert!(matches!(
                 requests[1].kind,
@@ -325,4 +325,78 @@ fn locked_access_requires_a_final_conflict_free_boundary() {
     }
     // A real duplicate detected before the reservation service is safe.
     assert!(admit(vec![claim.clone(), claim, sc(B4, tmp)]));
+}
+
+#[test]
+fn frame_check_requires_an_unconditional_saved_pair_and_a_modern_profile() {
+    use crate::error::MemoryAccessKind::Write;
+    use crate::smir::ir::types::{Address, MemWidth::*};
+    let temp = VReg::Virtual(VirtualId(0));
+    let sp = K::Sub {
+        dst: temp,
+        src1: r(29),
+        src2: SrcOperand::Imm(24),
+        width: W32,
+        flags: FlagUpdate::None,
+    };
+    let check = K::HexagonCheckFrame {
+        sp: temp,
+        limit: arch(HexagonReg::FrameLimit),
+    };
+    let addr = Address::Direct(r(1));
+    let guard = |width, cond| K::CheckMemoryAlignment {
+        addr: addr.clone(),
+        width,
+        access: Write,
+        cond,
+    };
+    let store = |width| K::Store {
+        src: r(0),
+        addr: addr.clone(),
+        width,
+    };
+    let accept = |body| lower_both(&packet(body), Profile::CycleAndTimer).is_some();
+    let mut valid = packet([guard(B8, None), store(B8), sp.clone(), check.clone()]);
+    assert!(lower_both(&valid, Profile::CycleAndTimer).is_some());
+    for (profile, kind) in [
+        (Profile::None, K::HexagonLegacyPacketCommit),
+        (Profile::Cycle, K::HexagonCyclePacketCommit),
+    ] {
+        valid.last_mut().unwrap().kind = kind;
+        assert!(lower_both(&valid, profile).is_none());
+    }
+    for body in [
+        vec![sp.clone(), check.clone()],
+        vec![guard(B4, None), store(B4), sp.clone(), check.clone()],
+        vec![guard(B8, None), store(B8), check.clone()],
+        vec![
+            guard(B8, None),
+            store(B8),
+            sp.clone(),
+            check.clone(),
+            check.clone(),
+        ],
+        vec![
+            guard(B8, None),
+            store(B8),
+            sp.clone(),
+            K::HexagonCheckFrame {
+                sp: temp,
+                limit: r(16),
+            },
+        ],
+        vec![
+            guard(B8, Some(r(0))),
+            K::PredStore {
+                src: SrcOperand::Reg(r(3)),
+                addr: addr.clone(),
+                width: B8,
+                cond: r(0),
+            },
+            sp,
+            check,
+        ],
+    ] {
+        assert!(!accept(body));
+    }
 }

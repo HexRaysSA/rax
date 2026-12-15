@@ -352,14 +352,14 @@ impl NativePacket {
         frame: &mut Vec<u64>,
         state: &mut PacketState,
     ) -> bool {
-        let ok = self
+        let outcome = self
             .compute(regs, frame, state, |_| panic!("unexpected memory request"))
             .unwrap()
             .unwrap();
-        if ok {
+        if outcome == Outcome::Ready {
             self.publish(regs, frame, state);
         }
-        ok
+        outcome == Outcome::Ready
     }
 }
 
