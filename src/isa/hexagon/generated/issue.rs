@@ -463,6 +463,60 @@ fn core_slots(opcode: Opcode, revision: u16) -> u8 {
     }
 }
 
+// LLVM isRestrictNoSlot1Store on scalar opcodes. The HVX memory
+// port table separately describes vector and mixed pairs.
+fn excludes_slot_one_store(opcode: Opcode) -> bool {
+    use Opcode::*;
+    match opcode {
+        J4_cmpeq_f_jumpnv_nt | J4_cmpeq_f_jumpnv_t | J4_cmpeq_t_jumpnv_nt | J4_cmpeq_t_jumpnv_t
+        | J4_cmpeqi_f_jumpnv_nt | J4_cmpeqi_f_jumpnv_t | J4_cmpeqi_t_jumpnv_nt |
+        J4_cmpeqi_t_jumpnv_t | J4_cmpeqn1_f_jumpnv_nt | J4_cmpeqn1_f_jumpnv_t |
+        J4_cmpeqn1_t_jumpnv_nt | J4_cmpeqn1_t_jumpnv_t | J4_cmpgt_f_jumpnv_nt |
+        J4_cmpgt_f_jumpnv_t | J4_cmpgt_t_jumpnv_nt | J4_cmpgt_t_jumpnv_t | J4_cmpgti_f_jumpnv_nt
+        | J4_cmpgti_f_jumpnv_t | J4_cmpgti_t_jumpnv_nt | J4_cmpgti_t_jumpnv_t |
+        J4_cmpgtn1_f_jumpnv_nt | J4_cmpgtn1_f_jumpnv_t | J4_cmpgtn1_t_jumpnv_nt |
+        J4_cmpgtn1_t_jumpnv_t | J4_cmpgtu_f_jumpnv_nt | J4_cmpgtu_f_jumpnv_t |
+        J4_cmpgtu_t_jumpnv_nt | J4_cmpgtu_t_jumpnv_t | J4_cmpgtui_f_jumpnv_nt |
+        J4_cmpgtui_f_jumpnv_t | J4_cmpgtui_t_jumpnv_nt | J4_cmpgtui_t_jumpnv_t |
+        J4_cmplt_f_jumpnv_nt | J4_cmplt_f_jumpnv_t | J4_cmplt_t_jumpnv_nt | J4_cmplt_t_jumpnv_t
+        | J4_cmpltu_f_jumpnv_nt | J4_cmpltu_f_jumpnv_t | J4_cmpltu_t_jumpnv_nt |
+        J4_cmpltu_t_jumpnv_t | J4_tstbit0_f_jumpnv_nt | J4_tstbit0_f_jumpnv_t |
+        J4_tstbit0_t_jumpnv_nt | J4_tstbit0_t_jumpnv_t | L4_add_memopb_io | L4_add_memoph_io |
+        L4_add_memopw_io | L4_and_memopb_io | L4_and_memoph_io | L4_and_memopw_io |
+        L4_iadd_memopb_io | L4_iadd_memoph_io | L4_iadd_memopw_io | L4_iand_memopb_io |
+        L4_iand_memoph_io | L4_iand_memopw_io | L4_ior_memopb_io | L4_ior_memoph_io |
+        L4_ior_memopw_io | L4_isub_memopb_io | L4_isub_memoph_io | L4_isub_memopw_io |
+        L4_or_memopb_io | L4_or_memoph_io | L4_or_memopw_io | L4_return | L4_return_f |
+        L4_return_fnew_pnt | L4_return_fnew_pt | L4_return_t | L4_return_tnew_pnt |
+        L4_return_tnew_pt | L4_sub_memopb_io | L4_sub_memoph_io | L4_sub_memopw_io |
+        S2_pstorerbnewf_io | S2_pstorerbnewf_pi | S2_pstorerbnewfnew_pi | S2_pstorerbnewt_io |
+        S2_pstorerbnewt_pi | S2_pstorerbnewtnew_pi | S2_pstorerhnewf_io | S2_pstorerhnewf_pi |
+        S2_pstorerhnewfnew_pi | S2_pstorerhnewt_io | S2_pstorerhnewt_pi | S2_pstorerhnewtnew_pi
+        | S2_pstorerinewf_io | S2_pstorerinewf_pi | S2_pstorerinewfnew_pi | S2_pstorerinewt_io |
+        S2_pstorerinewt_pi | S2_pstorerinewtnew_pi | S2_storerbnew_io | S2_storerbnew_pbr |
+        S2_storerbnew_pci | S2_storerbnew_pcr | S2_storerbnew_pi | S2_storerbnew_pr |
+        S2_storerbnewgp | S2_storerhnew_io | S2_storerhnew_pbr | S2_storerhnew_pci |
+        S2_storerhnew_pcr | S2_storerhnew_pi | S2_storerhnew_pr | S2_storerhnewgp |
+        S2_storerinew_io | S2_storerinew_pbr | S2_storerinew_pci | S2_storerinew_pcr |
+        S2_storerinew_pi | S2_storerinew_pr | S2_storerinewgp | S4_pstorerbnewf_abs |
+        S4_pstorerbnewf_rr | S4_pstorerbnewfnew_abs | S4_pstorerbnewfnew_io |
+        S4_pstorerbnewfnew_rr | S4_pstorerbnewt_abs | S4_pstorerbnewt_rr |
+        S4_pstorerbnewtnew_abs | S4_pstorerbnewtnew_io | S4_pstorerbnewtnew_rr |
+        S4_pstorerhnewf_abs | S4_pstorerhnewf_rr | S4_pstorerhnewfnew_abs |
+        S4_pstorerhnewfnew_io | S4_pstorerhnewfnew_rr | S4_pstorerhnewt_abs | S4_pstorerhnewt_rr
+        | S4_pstorerhnewtnew_abs | S4_pstorerhnewtnew_io | S4_pstorerhnewtnew_rr |
+        S4_pstorerinewf_abs | S4_pstorerinewf_rr | S4_pstorerinewfnew_abs |
+        S4_pstorerinewfnew_io | S4_pstorerinewfnew_rr | S4_pstorerinewt_abs | S4_pstorerinewt_rr
+        | S4_pstorerinewtnew_abs | S4_pstorerinewtnew_io | S4_pstorerinewtnew_rr |
+        S4_storerbnew_ap | S4_storerbnew_rr | S4_storerbnew_ur | S4_storerhnew_ap |
+        S4_storerhnew_rr | S4_storerhnew_ur | S4_storerinew_ap | S4_storerinew_rr |
+        S4_storerinew_ur | SL2_return | SL2_return_f | SL2_return_fnew | SL2_return_t |
+        SL2_return_tnew | Y2_dcfetchbo
+            => true,
+        _ => false,
+    }
+}
+
 // One alternative per compute class must fit alongside the memory ports.
 fn vector_issue(opcode: Opcode, revision: u16) -> Option<(Compute, Port)> {
     use Opcode::*;

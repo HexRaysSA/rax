@@ -164,6 +164,12 @@ impl Slots {
         } else if final_word && current.memory() {
             mask &= 1;
         }
+        // V69 §§5.4–5.7 and 8.6. A second memory effect need not
+        // be an ST-class operation. Check the encoding before evaluating
+        // predicates or resolving a forwarded data register.
+        if self.one == Slot::ScalarStore && op.is_some_and(excludes_slot_one_store) {
+            return Err(Violation::StoreCompanion);
+        }
         // Check the memory pairing before placement to diagnose an
         // unavailable second VMEM slot even if the core mask also fails.
         if self.one != Slot::Empty || current == Slot::Unaligned {
@@ -241,6 +247,48 @@ mod tests {
         }
         assert_eq!(widened, 81);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scalar_store_companions_match_the_decoded_instruction_classes() {
+    // Check the schedule independently of the generated opcode names.
+    // Predicate forwarding by itself does not select the NV class.
+    let mut total = 0;
+    for enc in opcode::ENCODINGS_BY_ICLASS
+        .iter()
+        .flat_map(|group| group.iter())
+        .chain(opcode::ENCODINGS_MISC)
+    {
+        let op = enc.opcode;
+        let prefix = opcode::extension_field(op).and_then(|(_, mandatory)| mandatory.then_some(0));
+        let word = decode(enc.value | 0xc000, prefix, HexagonIsa::V69);
+        let restricted = scalar_new_field(&word.insn).is_some()
+            || matches!(
+                word.insn,
+                DecodedInsn::MemOp { .. } | DecodedInsn::DeallocReturn { .. }
+            )
+            || op == Opcode::Y2_dcfetchbo;
+        assert_eq!(excludes_slot_one_store(op), restricted, "{op:?}");
+        total += usize::from(restricted);
+    }
+    assert_eq!(total, 154);
+    let mut returns = 0;
+    for enc in opcode::SUBINSN_L2 {
+        // Class 5 has an ALU companion and an L2 subinstruction in slot 0.
+        let word = 0x4855_2000 | enc.value;
+        let (_, low) = decode_duplex(word, HexagonIsa::V69).unwrap();
+        assert_eq!(low.opcode, Some(enc.opcode));
+        let restricted = matches!(low.insn, DecodedInsn::DeallocReturn { .. });
+        assert_eq!(
+            excludes_slot_one_store(enc.opcode),
+            restricted,
+            "{:?}",
+            enc.opcode
+        );
+        returns += usize::from(restricted);
+    }
+    assert_eq!(returns, 5);
 }
 
 #[cfg(test)]

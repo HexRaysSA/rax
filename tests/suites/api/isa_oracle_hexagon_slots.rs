@@ -233,6 +233,26 @@ fn unpack_load_reports_one_raw_byte_sequence_in_static_analysis() {
 }
 
 #[test]
+fn restricted_slot_zero_operations_exclude_a_store_even_when_predicated_off() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        for words in [
+            &[0xa181_4200, 0x3f42_c001][..],
+            &[0xa181_4200, 0x9402_c000],
+            &[0x4081_4200, 0x9602_d008],
+            &[0x7800_4085, 0xa181_4200, 0xa1a2_d400],
+            &[0xf305_4603, 0xa181_4200, 0x2004_c408],
+        ] {
+            let value = packet_endian(words, endian);
+            assert_rejected(&value, "store in slot 1");
+            assert_eq!(
+                value["packet_flags"]["warnings"][0], "invalid_hexagon_slot_one_store",
+                "{words:08x?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn slot_one_store_requires_v65_only_with_a_following_load() {
     for isa in [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69] {
         let options = OracleOptions {

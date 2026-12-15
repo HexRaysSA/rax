@@ -89,9 +89,10 @@ fn pairs(enc: &opcode::Encoding, mut words: Vec<u32>) -> Vec<Vec<u32>> {
             *producer = LOAD;
             return vec![words];
         }
-        // MEMOP needs slot 0 and cannot follow a store (§§5.4 and 5.7).
-        MemOp { .. } => (false, false),
-        AllocFrame { .. } | DeallocReturn { .. } => (true, false),
+        // Both classes exclude a store in slot 1. Each still accepts
+        // the load companion, including all seven return forms.
+        MemOp { .. } | DeallocReturn { .. } => (false, false),
+        AllocFrame { .. } => (true, false),
         _ => (true, !matches!(enc.opcode, L2_loadw_aq | L4_loadd_aq)),
     };
     let mut samples = Vec::new();
@@ -118,7 +119,7 @@ fn scalar_transfers_preserve_all_registers_and_ram_at_every_level() {
 
 #[test]
 fn two_scalar_slots_preserve_all_registers_and_ram_at_every_level() {
-    sweep(1522, pairs);
+    sweep(1515, pairs);
 }
 
 fn sweep(expected: u64, samples: fn(&opcode::Encoding, Vec<u32>) -> Vec<Vec<u32>>) {

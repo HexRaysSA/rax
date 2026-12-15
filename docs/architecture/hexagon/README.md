@@ -405,6 +405,14 @@ slot 0. The assembler preserves this order with `:mem_noshuf`. On earlier
 profiles RAX rejects that pairing before evaluating predicates. A load in
 slot 1 still reads the old bytes before a slot 0 store on all profiles.
 
+A scalar store in slot 1 cannot accompany a new-value store, new-value
+compare-jump, MEMOP, `dcfetch` or `dealloc_return` in slot 0. This
+restriction also applies when a predicate would cancel either operation.
+An ordinary store using a forwarded predicate still belongs to the ST
+class, and `deallocframe` remains eligible for `:mem_noshuf`. The issue
+generator checks all 159 scalar encodings with this restriction against
+`isRestrictNoSlot1Store` in both pinned LLVM releases.
+
 [Device accesses](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=89)
 retain their side effects. For a device write followed by a device read,
 the CPU validates both slots before emitting the write. It then requests
@@ -1053,7 +1061,7 @@ pointer against the packet-entry frame limit. A limit exception discards
 the pending store and register results. V4 through V60 omit both the key
 and the limit.
 
-The native audit checks 471 scalar transfer encodings and 1,522 paired
+The native audit checks 471 scalar transfer encodings and 1,515 paired
 packets using independent RAM images for both guest byte orders. The
 `hexagon_mem_diff` tests compare registers and a 256-byte arena with
 QEMU and assert native entry on every packet in the suite when enabled.

@@ -120,6 +120,47 @@ fn no_reordering_for_late_control_or_memory_and_overfull_slots() {
 }
 
 #[test]
+fn slot_one_store_must_have_a_compatible_slot_zero_instruction() {
+    // V69 §§3.3.4, 5.4–5.7 and 8.6. For the two NV consumers
+    // distance two selects the ALU result across the store in slot 1.
+    for isa in PROFILES {
+        for store in [0xa181_4200, 0x4081_4200] {
+            for packet in [
+                &[store, 0x3f42_c001][..],          // memw(R2)+=#1
+                &[store, 0x9602_c008],              // dealloc_return
+                &[store, 0x9602_d008],              // if (P0) dealloc_return
+                &[store, 0x9402_c000],              // dcfetch(R2)
+                &[0x7800_4085, store, 0xa1a2_d400], // memw(R2)=R5.new
+                &[0xf305_4603, store, 0x2004_c408], // compare R3.new and jump
+            ] {
+                check(isa, packet, false);
+            }
+        }
+        invalid_store_exception(isa, 0x3f44_c001);
+        invalid_store_exception(isa, 0x9604_c008);
+        // Replacing the store with a load permits these combinations.
+        for packet in [
+            &[0x9181_4018, 0x3f42_c001][..],
+            &[0x9181_4018, 0x9602_c008],
+            &[0x9181_4018, 0x9602_d008],
+            &[0x9181_4018, 0x9402_c000],
+            &[0x7800_4085, 0x9181_4006, 0xa1a2_d400],
+            &[0xf305_4603, 0x9181_4007, 0x2004_c408],
+            // A new predicate on an ordinary store still uses class ST.
+            &[0xf207_4700, 0xa181_4200, 0x4282_c300],
+        ] {
+            check(isa, packet, true);
+        }
+        if matches!(isa, V65 | V66 | V67 | V68 | V69) {
+            check(isa, &[0xa181_4200, 0x9002_c008], true); // deallocframe
+        }
+        if matches!(isa, V68 | V69) {
+            check(isa, &[0xa181_4200, 0x9202_c805], true); // memw_aq
+        }
+    }
+}
+
+#[test]
 fn load_can_feed_a_slot_zero_new_value_jump() {
     // V69 §8.6. Read zero from data RAM and jump on the forwarded value.
     let (_, _, mut before) = machine(0x9181_4000, 0x3000, 0x1000, Endianness::Little);
@@ -177,33 +218,37 @@ fn slot_one_store_with_slot_zero_load_requires_v65_before_predication() {
         for first in [0xa181_4200, 0x4081_4200] {
             check(isa, &[first, 0x9184_c018], false);
         }
-        // SETVEC, offending packet, GETREGS at the exception vector.
-        let (_, ram, mut before) = machine(0x5480_c008, 0x2000, 0x1000, Endianness::Little);
-        before.r[0] = 0x1800;
-        before.r[4] = 0x2000;
-        before.r[24] = 42;
-        for (addr, word) in [
-            (0x1004, 0xa181_4200u32),
-            (0x1008, 0x9184_c018),
-            (0x1808, 0x5480_c218),
-        ] {
-            ram.write_obj(word.to_le(), GuestAddress(addr)).unwrap();
-        }
-        let mut cpu = HexagonVcpu::new_hvm(0, ram.clone(), isa, Endianness::Little);
-        cpu.set_state(&CpuState::hexagon(before)).unwrap();
-        for pc in [0x1004, 0x1808, 0x180c] {
-            assert!(cpu.step_insn().unwrap().is_none());
-            assert_eq!(cpu.current_pc(), pc, "{isa:?}");
-        }
-        let result = regs(&cpu);
-        assert_eq!(&result.r[..2], &[0x1004, 0x15]);
-        assert_eq!(result.r[24], 42);
-        assert_eq!(cpu.instruction_count(), 2);
-        assert_eq!(
-            ram.read_obj::<u32>(GuestAddress(0x2000)).unwrap(),
-            0xa5a5_a5a5
-        );
+        invalid_store_exception(isa, 0x9184_c018);
     }
+}
+
+fn invalid_store_exception(isa: HexagonIsa, slot_zero: u32) {
+    // SETVEC, offending packet, GETREGS at the exception vector.
+    let (_, ram, mut before) = machine(0x5480_c008, 0x2000, 0x1000, Endianness::Little);
+    before.r[0] = 0x1800;
+    before.r[4] = 0x2000;
+    before.r[24] = 42;
+    for (addr, word) in [
+        (0x1004, 0xa181_4200u32),
+        (0x1008, slot_zero),
+        (0x1808, 0x5480_c218),
+    ] {
+        ram.write_obj(word.to_le(), GuestAddress(addr)).unwrap();
+    }
+    let mut cpu = HexagonVcpu::new_hvm(0, ram.clone(), isa, Endianness::Little);
+    cpu.set_state(&CpuState::hexagon(before)).unwrap();
+    for pc in [0x1004, 0x1808, 0x180c] {
+        assert!(cpu.step_insn().unwrap().is_none());
+        assert_eq!(cpu.current_pc(), pc, "{isa:?}");
+    }
+    let result = regs(&cpu);
+    assert_eq!(&result.r[..2], &[0x1004, 0x15]);
+    assert_eq!(result.r[24], 42);
+    assert_eq!(cpu.instruction_count(), 2);
+    assert_eq!(
+        ram.read_obj::<u32>(GuestAddress(0x2000)).unwrap(),
+        0xa5a5_a5a5
+    );
 }
 
 #[test]

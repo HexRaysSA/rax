@@ -210,7 +210,23 @@ def vector_dependencies(definitions: str) -> str:
     return arms(groups)
 
 
-def generate(profiles, definitions: str) -> str:
+def store_restrictions(legacy: str, current: str) -> str:
+    """Cross-check scalar slot-one exclusions in the two pinned scheduling inputs."""
+    scalar = inventory("scalar")
+
+    def restricted(definitions: str) -> set[str]:
+        bodies = dict(re.findall(r"(?ms)^def (\w+) : HInst<(.*?)^\}", definitions))
+        return {tag for tag in scalar
+                if "isRestrictNoSlot1Store = 1;" in bodies.get(tag, "")}
+
+    old, new = restricted(legacy), restricted(current)
+    if old != new or len(new) != 159:
+        raise SystemExit(f"unexpected scalar slot-one store restrictions: "
+                         f"LLVM 7 {len(old)}, LLVM 22 {len(new)}, changed {sorted(old ^ new)}")
+    return arms({"true": new})
+
+
+def generate(profiles, definitions: str, legacy: str) -> str:
     groups = defaultdict(list)
     for tag, profile in profiles.items():
         changes = []
@@ -229,6 +245,16 @@ fn core_slots(opcode: Opcode, revision: u16) -> u8 {{
     use Opcode::*;
     match opcode {{
 {arms(groups)}
+    }}
+}}
+
+// LLVM isRestrictNoSlot1Store on scalar opcodes. The HVX memory
+// port table separately describes vector and mixed pairs.
+fn excludes_slot_one_store(opcode: Opcode) -> bool {{
+    use Opcode::*;
+    match opcode {{
+{store_restrictions(legacy, definitions)}
+        _ => false,
     }}
 }}
 
@@ -267,7 +293,8 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     profiles = dict(read_profiles(args.llvm7, args.llvm22))
-    data = generate(profiles, source(args.llvm22, 22, "InstrInfo"))
+    data = generate(profiles, source(args.llvm22, 22, "InstrInfo"),
+                    source(args.llvm7, 7, "InstrInfo"))
     args.out.write_text(data)
     print(f"{len(profiles)} opcodes, {sum(map(len, profiles.values()))} available revision/opcode combinations")
 

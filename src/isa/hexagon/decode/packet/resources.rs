@@ -6,6 +6,7 @@ use super::*;
 pub(crate) enum Violation {
     Slots,
     StoreLoad,
+    StoreCompanion,
     Compute,
     Memory,
     Extract,
@@ -19,6 +20,7 @@ impl Violation {
         match self {
             Self::Slots => "invalid_hexagon_slot_assignment",
             Self::StoreLoad => "hexagon_store_before_load_requires_v65",
+            Self::StoreCompanion => "invalid_hexagon_slot_one_store",
             Self::Compute => "invalid_hvx_resources",
             Self::Memory => "invalid_hvx_memory_pair",
             Self::Extract => "invalid_hvx_extract_packet",
@@ -32,6 +34,7 @@ impl Violation {
         match self {
             Self::Slots => "invalid Hexagon packet slot assignment",
             Self::StoreLoad => "slot 1 store with slot 0 load requires V65 or newer",
+            Self::StoreCompanion => "slot 0 operation excludes a store in slot 1",
             Self::Compute => "conflicting HVX execution resources",
             Self::Memory => "invalid HVX memory slot pairing",
             Self::Extract => "HVX vextract requires a packet of its own",
