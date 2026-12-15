@@ -805,3 +805,27 @@ fn trap0_preserves_the_split_cause_and_rejects_reserved_fields() {
         assert_ne!(value["control_flow"]["trap"], "trap0");
     }
 }
+
+#[test]
+fn compound_jump_fields_retain_bits_and_control_flow_names_the_real_gprs() {
+    // PRM V68 Table 10-3. Raw field 0xd selects R21 here, while a
+    // five-bit operand 0xd in a new-value jump still means R13.
+    let compare = packet(&[0x1440_cd06]);
+    assert_eq!(compare["control_flow"]["src1"], 0);
+    assert_eq!(compare["control_flow"]["src2"], 21);
+    let raw = compare["decoded_ops"][0]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["letter"] == "t")
+        .unwrap();
+    assert_eq!(raw["width"], 4);
+    assert_eq!(raw["value"], 13);
+    let nv = packet(&[0xb004_4025, 0x2002_ed06]);
+    assert_eq!(nv["control_flow"]["new_value"], true);
+    assert_eq!(nv["control_flow"]["src2"], 13);
+    let transfer = packet(&[0x1708_cf04]); // r23=r16; jump .+8
+    assert_eq!(transfer["control_flow"]["writes"], "r23 = Reg(16)");
+    let immediate = packet(&[0x1608_ff04]); // r16=#63; jump .+8
+    assert_eq!(immediate["control_flow"]["writes"], "r16 = Imm(63)");
+}

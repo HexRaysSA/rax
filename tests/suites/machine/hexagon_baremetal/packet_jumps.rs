@@ -277,3 +277,53 @@ fn illegal_pairs_reject_even_when_predication_cancels_both_transfers() {
         );
     }
 }
+
+#[test]
+fn compound_compare_and_transfer_map_both_four_bit_register_fields() {
+    // PRM V68 Table 10-3. Each operand has its own bank bit. Fill R8..15
+    // with values distinguishable from either valid bank. Displacement +12
+    // is encoded in the low bits of these LLVM 22 compounds.
+    let gprs = [0usize, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23];
+    let mut before = entry(0x55, 0xaa);
+    for (i, r) in before.r.iter_mut().enumerate() {
+        *r = 0x1000 + i as u32;
+    }
+    for (d, &dst) in gprs.iter().enumerate() {
+        let d = d as u32;
+        let mut out = before.clone();
+        out.r[dst] = 51;
+        verify(&[0x1600_f306 | (d << 16)], &before, &out, 0x100c); // jump; Rd=#51
+        for (s, &src) in gprs.iter().enumerate() {
+            let s = s as u32;
+            let mut out = before.clone();
+            out.r[dst] = before.r[src];
+            verify(&[0x1700_c006 | (s << 16) | (d << 8)], &before, &out, 0x100c);
+            // p0=cmp.eq(Rs,Rt); if (!p0.new) jump:nt .+12
+            let cmp = 0x1440_c006 | (s << 16) | (d << 8);
+            for equal in [false, true] {
+                let mut input = before.clone();
+                if equal {
+                    input.r[dst] = input.r[src];
+                }
+                let mut out = input.clone();
+                let taken = src != dst && !equal;
+                out.p[0] = if taken { 0 } else { 0xff };
+                verify(&[cmp], &input, &out, if taken { 0x100c } else { 0x1004 });
+            }
+        }
+    }
+}
+
+#[test]
+fn linux_printk_descriptor_compare_uses_r21_and_keeps_r13_independent() {
+    // Linux 6.12 prb_reserve. The expected descriptor ID is in R21 and
+    // the value read with memw_locked is in R0. Neither branch is taken.
+    let mut input = entry(0, 0);
+    input.r[0] = 0x3fff_dfff;
+    input.r[21] = input.r[0];
+    input.r[13] = 0;
+    let mut out = input.clone();
+    out.p[0] = 0xff;
+    verify(&[0x1440_cd06], &input, &out, 0x1004);
+    verify(&[0x1470_cd2a], &input, &out, 0x1004);
+}

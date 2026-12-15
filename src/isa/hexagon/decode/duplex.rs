@@ -3,10 +3,6 @@
 use super::*;
 use crate::isa::hexagon::opcode::EncClass;
 
-fn subreg(code: u8) -> u8 {
-    if code < 8 { code } else { code + 8 }
-}
-
 fn subreg_pair(code: u8) -> u8 {
     let code = code & 0x7;
     if code < 4 {

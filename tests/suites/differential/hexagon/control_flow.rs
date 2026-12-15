@@ -1425,3 +1425,43 @@ fn cf_duplex_loop_ends_and_pipeline_replacement() {
         AF_SA,
     );
 }
+
+#[test]
+fn diff_four_bit_register_banks_in_every_compound_family() {
+    // PRM V68 §8.5, §8.6. Force R16..23 into both source roles of
+    // all 72 fused compares and into each transfer operand. R12 and R13
+    // have independent values and cannot be aliases for R20 and R21.
+    let mut fragments = Vec::new();
+    for compare in [
+        "cmp.eq(r21,r20)",
+        "cmp.gt(r21,r20)",
+        "cmp.gtu(r21,r20)",
+        "cmp.eq(r21,#13)",
+        "cmp.gt(r21,#13)",
+        "cmp.gtu(r21,#13)",
+        "cmp.eq(r21,#-1)",
+        "cmp.gt(r21,#-1)",
+        "tstbit(r21,#0)",
+    ] {
+        for p in ["p0", "p1"] {
+            for test in ["", "!"] {
+                for hint in ["t", "nt"] {
+                    fragments.push(format!(
+                        "{{ {p}={compare}; if ({test}{p}.new) jump:{hint} .Lt }}\n\
+                        {{ r0=#100 }}\n{{ jump .Ld }}\n.Lt:\n{{ r0=#200 }}\n.Ld:\n{{ nop }}\n"
+                    ));
+                }
+            }
+        }
+    }
+    for transfer in ["r23=r16", "r16=#63"] {
+        fragments.push(format!(
+            "{{{transfer}; jump .Lt}}\n{{r7=#27}}\n.Lt:\n{{nop}}\n"
+        ));
+    }
+    let pairs: Vec<_> = fragments
+        .iter()
+        .map(|text| (text.as_str(), text.as_str()))
+        .collect();
+    run_family("compound_registers", &pairs, 24, 0x68_1023, true, AF_NONE);
+}

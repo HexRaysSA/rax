@@ -1,5 +1,6 @@
 use crate::config::HexagonIsa;
 
+mod compound;
 mod duplex;
 mod hvx;
 mod memory;
@@ -844,74 +845,10 @@ fn pload_cond(opcode: Opcode) -> (bool, bool) {
     }
 }
 
-/// Decode a J4 compound compare-and-jump (`J4_<cmp>_<cond>_jump[nv]_<hint>`) by
-/// parsing the mnemonic. Returns `(insn, used_ext)`. The branch displacement is
-/// the `i` field (signed, `<<2`); the immediate compares read `#u5`/`#u6` from
-/// the `I` field with the imm-extension applied (so a preceding `immext` widens
-/// the compare constant). Falls through to `None` for any unrecognised name.
-fn decode_compound_cmpjump(
-    decoded: &DecodedOp,
-    name: &str,
-    immext: Option<u32>,
-) -> Option<(DecodedInsn, bool)> {
-    // name == "J4_<cmp>_<cond>_jump[nv]_<hint>"
-    let body = name.strip_prefix("J4_")?;
-    // Split off the hint (last segment, "_t" or "_nt"): no architectural effect.
-    let body = body
-        .strip_suffix("_t")
-        .or_else(|| body.strip_suffix("_nt"))?;
-    let new_value = body.ends_with("_jumpnv");
-    let core = body
-        .strip_suffix("_jumpnv")
-        .or_else(|| body.strip_suffix("_jump"))?;
-    // core == "<cmp>_<cond>"; cond is the final "_<tp0|fp0|tp1|fp1|t|f>".
-    let (cmp, cond) = core.rsplit_once('_')?;
-
-    // Taken sense + predicate-to-write from the condition segment.
-    let (sense, write_pred) = match cond {
-        "tp0" => (true, Some(0u8)),
-        "fp0" => (false, Some(0u8)),
-        "tp1" => (true, Some(1u8)),
-        "fp1" => (false, Some(1u8)),
-        "t" => (true, None),
-        "f" => (false, None),
-        _ => return None,
-    };
-
-    // Only the branch offset (`ri`) is imm-extensible (`fIMMEXT(riV)`); the
-    // compare immediate `#u5` is a fixed 5-bit field and is never extended.
-    let (offset, used) = decode_field_scaled_simm(decoded, b'i', immext, 2)?;
-    let src1 = field_u8(decoded, b's')?;
-    // `Rt` (or `#u5`) operand depending on the compare form.
-    let src2 = field_u8(decoded, b't').unwrap_or(0);
-
-    let kind = match cmp {
-        "cmpeq" => CmpJumpKind::Eq,
-        "cmpgt" => CmpJumpKind::Gt,
-        "cmpgtu" => CmpJumpKind::Gtu,
-        "cmplt" => CmpJumpKind::Lt,
-        "cmpltu" => CmpJumpKind::Ltu,
-        "cmpeqn1" => CmpJumpKind::EqN1,
-        "cmpgtn1" => CmpJumpKind::GtN1,
-        "tstbit0" => CmpJumpKind::TstBit0,
-        "cmpeqi" => CmpJumpKind::EqImm(decode_field_uimm(decoded, b'I', None)?.0 as i32),
-        "cmpgti" => CmpJumpKind::GtImm(decode_field_uimm(decoded, b'I', None)?.0 as i32),
-        "cmpgtui" => CmpJumpKind::GtuImm(decode_field_uimm(decoded, b'I', None)?.0),
-        _ => return None,
-    };
-
-    Some((
-        DecodedInsn::CompoundCmpJump {
-            kind,
-            src1,
-            src2,
-            write_pred,
-            sense,
-            new_value,
-            offset,
-        },
-        used,
-    ))
+/// V68 Table 10-3. Four-bit scalar register fields in duplex and
+/// compound words select R0..R7 and R16..R23.
+fn subreg(code: u8) -> u8 {
+    if code < 8 { code } else { code + 8 }
 }
 
 fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedInsn, bool) {
@@ -1303,34 +1240,7 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
             };
             (DecodedInsn::JumpRegZero { src, kind, offset }, used)
         }
-        Opcode::J4_jumpseti => {
-            // `Rd = #u6 ; jump #r` — set a register then jump.
-            let dst = req!(field_u8(decoded, b'd'));
-            let imm = req!(decode_field_uimm(decoded, b'I', None)).0;
-            let (offset, used) = req!(decode_field_scaled_simm(decoded, b'i', immext, 2));
-            (
-                DecodedInsn::JumpSet {
-                    dst,
-                    value: JumpSetSrc::Imm(imm),
-                    offset,
-                },
-                used,
-            )
-        }
-        Opcode::J4_jumpsetr => {
-            // `Rd = Rs ; jump #r` — copy a register then jump.
-            let dst = req!(field_u8(decoded, b'd'));
-            let src = req!(field_u8(decoded, b's'));
-            let (offset, used) = req!(decode_field_scaled_simm(decoded, b'i', immext, 2));
-            (
-                DecodedInsn::JumpSet {
-                    dst,
-                    value: JumpSetSrc::Reg(src),
-                    offset,
-                },
-                used,
-            )
-        }
+        Opcode::J4_jumpseti | Opcode::J4_jumpsetr => req!(compound::transfer(decoded, immext)),
         Opcode::A2_nop | Opcode::J2_pause => {
             // Architecturally a NOP for our purposes (no observable state change
             // beyond advancing PC). Only pause carries a cycle count.
@@ -2821,11 +2731,9 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
         Opcode::L4_iand_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::ClrBit, true)),
         Opcode::L4_ior_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::SetBit, true)),
         // J4 compound compare-and-jump (`J4_<cmp>_<cond>_jump[nv]_<hint>`): there
-        // are 119 of these, decoded uniformly by parsing the mnemonic.
+        // are two encodings for the source roles. See V68 §§8.4–8.5.
         _ => hvx::decode_hvx(decoded)
-            .or_else(|| {
-                decode_compound_cmpjump(decoded, opcode::opcode_name(decoded.opcode), immext)
-            })
+            .or_else(|| compound::compare(decoded, opcode::opcode_name(decoded.opcode), immext))
             .unwrap_or((DecodedInsn::Unknown(word), false)),
     }
 }
