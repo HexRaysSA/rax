@@ -823,6 +823,24 @@ combining the third. The tests compare raw results with Qualcomm’s
 and [fused reductions](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/mmvec/kvx_mac_reduce.c.inc)
 on V68 and V69.
 
+The 20 QFloat arithmetic forms accept QF16 or QF32 fractions, half or
+single IEEE inputs, and the specified mixed pairs. Addition and subtraction
+align the larger-exponent operand only as far as the smaller exponent.
+A zero result uses the tiniest positive magnitude before any required
+sign restoration. Multiplication retains the full product, including
+the three widening forms that write separate even and odd vectors.
+Neither path changes scalar USR.
+
+For the ordinary QFloat rounding case, measure the aligned signed fraction
+in units of its implicit low bit. Within the interval from 4k to 4k+4,
+the candidates are 4k+1 and 4k+3 with the current exponent, plus 4k+2
+encoded as (2k+1) times two at the next exponent. Ties go to the
+lower candidate. A carry or exponent limit can remove the middle
+choice. RAX keeps 26 guard bits and an odd residual when aligning a
+distant addend. Tests check both thresholds, signed cancellation,
+saturation and mixed-input aliases against
+[Qualcomm’s QFloat model](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/mmvec/mmvec_qfloat.c).
+
 The three QFloat conversions decode the signed fraction above the low
 5-bit or 8-bit exponent. For QF16, sign-extend bits 15–5, double that
 integer, add one and scale it by 2^(exponent − 15 − 10). QF32 uses
@@ -1041,7 +1059,7 @@ compiler reserves 512 contiguous 64-bit cells and masks every bin index
 to nine bits on both hosts. Each contribution reads the counter left by
 the previous update. The temporary input and Q mask stay unchanged
 even when the source vector contains counters. Saturating halfword
-updates leave scalar USR unchanged. The native audit exercises all 445
+updates leave scalar USR unchanged. The native audit exercises all 465
 register-only HVX encodings at O0, O1 and O2, supplying a consumer for
 temporary assignments and a temporary source for each histogram.
 
@@ -1197,9 +1215,9 @@ The separate packet tests cover combinations and ordering.
 | Guest revision | V4 | V5 | V55 | V60 | V62 | V65 | V66 | V67 | V68 | V69 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Scalar and duplex per level | 1520 | 1587 | 1588 | 1600 | 1606 | 1607 | 1611 | 1637 | 1645 | 1645 |
-| HVX per level | 0 | 0 | 0 | 380 | 471 | 513 | 519 | 519 | 570 | 577 |
+| HVX per level | 0 | 0 | 0 | 380 | 471 | 513 | 519 | 519 | 590 | 597 |
 
-The HVX audit checks 577 encodings against all ten revisions, including
+The HVX audit checks 597 encodings against all ten revisions, including
 the pre-HVX profiles. It supplies a temporary VMEM input to histograms
 and uses ordinary even-first offset pairs, so the companion and operand
 order work on earlier revisions. A gather always has a consuming store

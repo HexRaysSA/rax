@@ -1,6 +1,7 @@
-//! V68 HVX IEEE arithmetic. All inputs to one 32-bit slice are captured
+//! V68 HVX IEEE and QFloat arithmetic. All inputs to one 32-bit slice are captured
 //! together. Binary16 products have at most 22 significant bits, and fit
 //! exactly in binary32 even at the binary16 subnormal and overflow limits.
+use super::qfloat::{self, HvxQFloat, HvxQInputs, QF16, QF32};
 use super::round::Finite;
 use super::{FpStatus, HALF, SINGLE};
 use crate::isa::hexagon::opcode::{DecodedOp, Opcode};
@@ -12,11 +13,21 @@ pub enum HvxBinary {
     Multiply,
 }
 
-/// IEEE register shapes. Accumulating forms read every old destination
+/// HVX register shapes. Accumulating forms read every old destination
 /// before publishing any result. Widening puts even lanes in the encoded
 /// register and odd lanes in its XOR partner, including reversed V69 pairs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HvxArithmeticOp<R> {
+    QFloat {
+        dst: R,
+        src: [R; 2],
+        op: HvxQFloat,
+    },
+    QFloatWiden {
+        dst: [R; 2],
+        src: [R; 2],
+        inputs: HvxQInputs,
+    },
     Half {
         dst: R,
         src: [R; 2],
@@ -56,7 +67,7 @@ impl<R: Copy> HvxArithmeticOp<R> {
             V6_vsub_hf_hf | V6_vsub_sf_sf | V6_vsub_sf_hf => Subtract,
             V6_vmpy_hf_hf | V6_vmpy_sf_sf | V6_vmpy_sf_hf | V6_vmpy_hf_hf_acc
             | V6_vmpy_sf_hf_acc | V6_vdmpy_sf_hf | V6_vdmpy_sf_hf_acc => Multiply,
-            _ => return None,
+            _ => return qfloat::decode(d, reg),
         };
         let field = |key| d.field(key).map(|f| f.value as u8);
         let src = [reg(field(b'u')?), reg(field(b'v')?)];
@@ -84,7 +95,9 @@ impl<R: Copy> HvxArithmeticOp<R> {
 
     pub fn inputs(self) -> [R; 2] {
         match self {
-            Self::Half { src, .. }
+            Self::QFloat { src, .. }
+            | Self::QFloatWiden { src, .. }
+            | Self::Half { src, .. }
             | Self::Single { src, .. }
             | Self::Widen { src, .. }
             | Self::HalfAcc { src, .. }
@@ -95,8 +108,11 @@ impl<R: Copy> HvxArithmeticOp<R> {
 
     pub fn outputs(self) -> (R, Option<R>) {
         match self {
-            Self::Widen { dst, .. } | Self::WidenAcc { dst, .. } => (dst[0], Some(dst[1])),
-            Self::Half { dst, .. }
+            Self::QFloatWiden { dst, .. }
+            | Self::Widen { dst, .. }
+            | Self::WidenAcc { dst, .. } => (dst[0], Some(dst[1])),
+            Self::QFloat { dst, .. }
+            | Self::Half { dst, .. }
             | Self::Single { dst, .. }
             | Self::HalfAcc { dst, .. }
             | Self::Dot { dst, .. } => (dst, None),
@@ -120,6 +136,10 @@ impl<R: Copy> HvxArithmeticOp<R> {
         let [x, y] = [a, b].map(halves);
         let wide = |i: usize| (widen(x[i]), widen(y[i]));
         match self {
+            Self::QFloat { op, .. } => [op.word(a, b), 0],
+            Self::QFloatWiden { inputs, .. } => std::array::from_fn(|i| {
+                qfloat::binary(HvxBinary::Multiply, inputs, QF16, QF32, x[i], y[i])
+            }),
             Self::Single { kind, .. } => [single(a, b, kind), 0],
             Self::Widen { kind, .. } => std::array::from_fn(|i| {
                 let (u, v) = wide(i);

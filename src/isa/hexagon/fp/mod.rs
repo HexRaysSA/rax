@@ -11,6 +11,7 @@ mod hvx_convert;
 pub(crate) mod qfloat;
 pub use hvx_arithmetic::{HvxArithmeticOp, HvxBinary};
 pub use hvx_convert::HvxConvertOp;
+pub use qfloat::{HvxQFloat, HvxQInputs};
 mod reciprocal;
 pub(crate) use reciprocal::{INVSQRT_LOOKUP, RECIP_LOOKUP};
 mod round;

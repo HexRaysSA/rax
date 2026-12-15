@@ -799,6 +799,7 @@ fn hvx_all_vector_pair_fields_gate_the_same_32_registers() {
     // Widening add, subtract, multiply and multiply-accumulate add
     // three Vdd and one Vxx field.
     // QF32-to-half reads one Vuu pair.
-    assert_eq!(opcodes.len(), 120 + 3 + 4 + 1);
-    assert_eq!(operands, 194 + 3 + 4 + 1);
+    // The three widening QFloat products each add one Vdd field.
+    assert_eq!(opcodes.len(), 120 + 3 + 4 + 1 + 3);
+    assert_eq!(operands, 194 + 3 + 4 + 1 + 3);
 }

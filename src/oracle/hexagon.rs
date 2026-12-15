@@ -504,13 +504,35 @@ fn packet_control_flow(effects: Vec<Value>, valid_order: bool) -> Value {
 }
 
 pub(super) fn hvx_arithmetic_json(op: crate::smir::ir::ops::HvxArithmeticOp<VReg>) -> Value {
-    use crate::smir::ir::ops::{HvxArithmeticOp::*, HvxBinary};
+    use crate::smir::ir::ops::{HvxArithmeticOp::*, HvxBinary, HvxQInputs};
     let binary = |kind| match kind {
         HvxBinary::Add => "add",
         HvxBinary::Subtract => "subtract",
         HvxBinary::Multiply => "multiply",
     };
     let (operation, from, to) = match op {
+        QFloat { op, .. } => {
+            let (kind, inputs, format) = op.details();
+            let (ieee, qf) = if format.bits() == 16 {
+                ("f16", "qf16")
+            } else {
+                ("f32", "qf32")
+            };
+            (
+                binary(kind),
+                if inputs == HvxQInputs::Ieee { ieee } else { qf },
+                qf,
+            )
+        }
+        QFloatWiden { inputs, .. } => (
+            "multiply",
+            if inputs == HvxQInputs::Ieee {
+                "f16"
+            } else {
+                "qf16"
+            },
+            "qf32",
+        ),
         Half { kind, .. } => (binary(kind), "f16", "f16"),
         Single { kind, .. } => (binary(kind), "f32", "f32"),
         Widen { kind, .. } => (binary(kind), "f16", "f32"),
@@ -518,11 +540,22 @@ pub(super) fn hvx_arithmetic_json(op: crate::smir::ir::ops::HvxArithmeticOp<VReg
         WidenAcc { .. } => ("multiply", "f16", "f32"),
         Dot { .. } => ("dot", "f16", "f32"),
     };
+    let inputs = match op {
+        QFloat { op, .. } => Some(op.details().1),
+        QFloatWiden { inputs, .. } => Some(inputs),
+        _ => None,
+    };
+    let from2 = if inputs == Some(HvxQInputs::Mixed) {
+        if from == "qf16" { "f16" } else { "f32" }
+    } else {
+        from
+    };
     let [a, b] = op.inputs();
     let (dst, dst_hi) = op.outputs();
     json!({
         "opcode": "hvx_arithmetic", "operation": operation,
-        "from": from, "to": to, "rounding": "nearest_even",
+        "from": from, "from2": from2, "to": to,
+        "rounding": if inputs.is_some() {"qfloat_odd"} else {"nearest_even"},
         "accumulate": op.accumulates(),
         "src": a.oracle_json(), "src2": b.oracle_json(),
         "dst": dst.oracle_json(), "dst_hi": dst_hi.oracle_json(),

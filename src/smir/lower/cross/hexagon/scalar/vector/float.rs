@@ -1,7 +1,9 @@
-//! Pack IEEE results in 64-bit chunks, retaining both source spans and
+//! Pack IEEE and QFloat results in 64-bit chunks, retaining both source spans and
 //! both old accumulator spans for a widening instruction with aliases.
 use super::super::fp::hvx::{binary, dot};
+use super::super::fp::qfloat;
 use super::*;
+use crate::isa::hexagon::fp::qfloat::{QF16, QF32};
 use crate::isa::hexagon::fp::{HALF, SINGLE};
 use crate::smir::ir::ops::{HvxArithmeticOp, HvxBinary};
 
@@ -15,10 +17,44 @@ impl<H: Host> Compiler<'_, H> {
         let at = |v, offset, bits| lane(&e, v, offset, bits, false);
         let old = |v, offset, bits| op.accumulates().then(|| at(v, offset, bits));
         let kind = match op {
+            QFloat { op, .. } => op.details().0,
+            QFloatWiden { .. } => HvxBinary::Multiply,
             Half { kind, .. } | Single { kind, .. } | Widen { kind, .. } => kind,
             HalfAcc { .. } | WidenAcc { .. } | Dot { .. } => HvxBinary::Multiply,
         };
         let result = match op {
+            QFloat { op, .. } => {
+                let (_, inputs, format) = op.details();
+                let bits = format.bits();
+                pack(&e, bits, |i| {
+                    Some(qfloat::binary(
+                        &e,
+                        kind,
+                        inputs,
+                        format,
+                        format,
+                        at(a, i, bits),
+                        at(b, i, bits),
+                    ))
+                })?
+            }
+            QFloatWiden { inputs, .. } => {
+                let member = |offset| {
+                    pack(&e, 32, |i| {
+                        Some(qfloat::binary(
+                            &e,
+                            kind,
+                            inputs,
+                            QF16,
+                            QF32,
+                            at(a, i + offset, 16),
+                            at(b, i + offset, 16),
+                        ))
+                    })
+                };
+                let pair = [member(0)?, member(16)?];
+                return self.result_pair([dst, partner?], e, pair);
+            }
             Half { .. } | HalfAcc { .. } => pack(&e, 16, |i| {
                 Some(binary(
                     &e,

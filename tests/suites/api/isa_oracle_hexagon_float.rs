@@ -264,3 +264,67 @@ fn qfloat_selector_and_reversed_narrowing_are_unambiguous() {
         assert_eq!(kind["dst"]["name"], "v30");
     }
 }
+
+#[test]
+fn qfloat_arithmetic_distinguishes_mixed_inputs_and_odd_results() {
+    // LLVM 22.1.8: V4 and V6 sources, first destination field zero.
+    let binary = [
+        (0x1f66_e440, 0x1f66_e4a0, "qf16", "qf16", "qf16"),
+        (0x1f66_e460, 0x1f66_e4c0, "f16", "f16", "qf16"),
+        (0x1f66_e480, 0x1f66_e4e0, "qf16", "f16", "qf16"),
+        (0x1fa6_e400, 0x1fa6_e460, "qf32", "qf32", "qf32"),
+        (0x1fa6_e420, 0x1fa6_e480, "f32", "f32", "qf32"),
+        (0x1fa6_e440, 0x1fa6_e4a0, "qf32", "f32", "qf32"),
+    ];
+    let products = [
+        (0x1fe6_e460, "qf16", "qf16", "qf16"),
+        (0x1fe6_e480, "f16", "f16", "qf16"),
+        (0x1fe6_e4a0, "qf16", "f16", "qf16"),
+        (0x1fe6_e400, "qf32", "qf32", "qf32"),
+        (0x1fe6_e420, "f32", "f32", "qf32"),
+        (0x1fe6_e4c0, "qf16", "qf16", "qf32"),
+        (0x1fe6_e4e0, "f16", "f16", "qf32"),
+        (0x1f86_e400, "qf16", "f16", "qf32"),
+    ];
+    let cases = binary
+        .into_iter()
+        .flat_map(|(add, sub, a, b, out)| [(add, "add", a, b, out), (sub, "subtract", a, b, out)])
+        .chain(
+            products
+                .into_iter()
+                .map(|(mul, a, b, out)| (mul, "multiply", a, b, out)),
+        );
+    for (word, op, a, b, out) in cases {
+        for endian in [Endianness::Little, Endianness::Big] {
+            assert_rejected(&vector(HexagonIsa::V67, endian, word), "requires V68");
+            for (isa, lo) in [(HexagonIsa::V68, 30), (HexagonIsa::V69, 31)] {
+                let value = vector(isa, endian, word | lo);
+                let ops = value["smir"]["ops"].as_array().unwrap();
+                let entry = ops
+                    .iter()
+                    .find(|op| op["opcode"] == "hvx_arithmetic")
+                    .unwrap();
+                let kind = &entry["kind"];
+                assert_eq!(kind["operation"], op);
+                assert_eq!(kind["from"], a);
+                assert_eq!(kind["from2"], b);
+                assert_eq!(kind["to"], out);
+                assert_eq!(kind["rounding"], "qfloat_odd");
+                assert_eq!(kind["accumulate"], false);
+                assert_eq!(kind["src"]["name"], "v4");
+                assert_eq!(kind["src2"]["name"], "v6");
+                assert_eq!(kind["dst"]["name"], format!("v{lo}"));
+                let pair = out == "qf32" && a.ends_with("16");
+                assert_eq!(
+                    entry["writes"].as_array().unwrap().len(),
+                    1 + usize::from(pair)
+                );
+                if pair {
+                    assert_eq!(kind["dst_hi"]["name"], format!("v{}", lo ^ 1));
+                } else {
+                    assert!(kind["dst_hi"].is_null());
+                }
+            }
+        }
+    }
+}

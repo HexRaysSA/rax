@@ -641,3 +641,145 @@ fn qfloat_conversion_observes_implicit_one_and_reversed_pair_sources() {
         }
     }
 }
+
+fn seed_qfloat_arithmetic(c: &mut Case, half: bool, index: usize) {
+    if index < 16 {
+        seed_pairs(c, half, index);
+    } else if index < 32 {
+        // Adjoining odd fractions, extreme exponents and non-normal inputs.
+        let values = if half {
+            [
+                0, 1, 0x1f, 0x20, 0xffe0, 0xffff, 0x400f, 0xc00f, 0x7fff, 0x801f, 0x8000, 0x7fe0,
+                0x1600, 0x1601, 0x1900, 0x1901, 0x3c00, 0xbc00, 0x0400, 0x8400,
+            ]
+        } else {
+            [
+                0,
+                1,
+                0xff,
+                0x100,
+                0xffff_ff00,
+                0xffff_ffff,
+                0x4000_007f,
+                0xc000_007f,
+                0x7fff_ffff,
+                0x8000_00ff,
+                0x8000_0000,
+                0x7fff_ff00,
+                0x3440_0000,
+                0x3440_0001,
+                0x34a0_0000,
+                0x34a0_0001,
+                0x3f80_0000,
+                0xbf80_0000,
+                0x0080_0000,
+                0x8080_0000,
+            ]
+        };
+        for i in 0..VWORDS {
+            let at = ((index - 16) * VWORDS + i) % values.len().pow(2);
+            let pack = |x: usize| {
+                if half {
+                    values[x] | (values[values.len() - 1 - x] << 16)
+                } else {
+                    values[x]
+                }
+            };
+            c.v[4][i] = pack(at / values.len());
+            c.v[6][i] = pack(at % values.len());
+        }
+    }
+}
+
+#[test]
+fn qfloat_arithmetic_rounding_signs_and_non_normal_inputs() {
+    let mut programs = Vec::new();
+    for alias in [false, true] {
+        let dst = if alias { "v4" } else { "v31" };
+        for (out, ty) in [("qf16", "hf"), ("qf32", "sf")] {
+            for (a, b) in [(out, out), (ty, ty), (out, ty)] {
+                for op in ["vadd", "vsub", "vmpy"] {
+                    if op == "vmpy" && out == "qf32" && a != b {
+                        continue;
+                    }
+                    programs.push((
+                        format!("{{ {dst}.{out} = {op}(v4.{a},v6.{b}) }}"),
+                        ty == "hf",
+                    ));
+                }
+            }
+        }
+        let dst = if alias { "v5:4" } else { "v31:30" };
+        for (a, b) in [("qf16", "qf16"), ("hf", "hf"), ("qf16", "hf")] {
+            programs.push((format!("{{ {dst}.qf32 = vmpy(v4.{a},v6.{b}) }}"), true));
+        }
+    }
+    assert_eq!(programs.len(), 40);
+    run(
+        "hvx_qfloat_arithmetic",
+        &programs,
+        48,
+        seed_qfloat_arithmetic,
+    );
+}
+
+#[test]
+fn qfloat_arithmetic_reversed_widening_preserves_the_original_lanes() {
+    reversed_pairs(
+        "hvx_qfloat_arithmetic",
+        &[
+            "qf32 = vmpy(v4.qf16,v6.qf16)",
+            "qf32 = vmpy(v4.hf,v6.hf)",
+            "qf32 = vmpy(v4.qf16,v6.hf)",
+        ],
+    );
+}
+
+#[test]
+fn qfloat_arithmetic_odd_rounding_and_exact_cancellation() {
+    // At 1, the scaled significand of a half has unit 2^-10. Adding
+    // 1.5 or 2.5 units and their immediate successors exercises both
+    // thresholds for representing a result at the next exponent.
+    let sums = [
+        (0x8000_3c00, 0x8000_3c00, 0xffe0_4010),
+        (0x3c00_3c00, 0x1601_1600, 0x2010_400f),
+        (0x3c00_3c00, 0x1901_1900, 0x402f_2010),
+        (0x7fff_7c00, 0x7c00_7fff, 0x7fff_7fff),
+    ];
+    // Zero after cancellation is encoded as the tiniest positive value.
+    // The full 255-step exponent gap must not wrap a host shift count.
+    let differences = [
+        (0x4000_007f, 0x4000_007f, 0),
+        (0x4000_007f, 0x4000_0000, 0x4000_007f),
+        (0, 0x4000_007f, 0xbfff_ff7f),
+        (0x7fff_ffff, 0x8000_00ff, 0x7fff_ffff),
+        (0x4000_00ff, 0, 0x4000_00ff),
+    ];
+    for isa in [HexagonIsa::V68, HexagonIsa::V69] {
+        for mode in 0..4 {
+            for (word, table) in [(0x1f66_e464, &sums[..]), (0x1fa6_e464, &differences[..])] {
+                let mut input = sample(&[word], mode + 12, &mut Rng::new(0x6804));
+                input.v[4] = std::array::from_fn(|i| table[i % table.len()].0);
+                input.v[6] = std::array::from_fn(|i| table[i % table.len()].1);
+                let mut out = Out {
+                    st: input.st,
+                    v: input.v,
+                };
+                out.v[4] = std::array::from_fn(|i| table[i % table.len()].2);
+                fixed(isa, input, out, 0);
+            }
+            // Even and odd half products are deposited in different registers.
+            let lo = if isa == HexagonIsa::V69 { 5usize } else { 4 };
+            let mut input = sample(&[0x1f86_e400 | lo as u32], mode + 12, &mut Rng::new(0x6805));
+            input.v[4] = [0x400f_c00f; VWORDS];
+            input.v[6] = [0xc000_4000; VWORDS];
+            let mut out = Out {
+                st: input.st,
+                v: input.v,
+            };
+            out.v[lo] = [0xc010_0080; VWORDS];
+            out.v[lo ^ 1] = [0xbfef_ff80; VWORDS];
+            fixed(isa, input, out, 0);
+        }
+    }
+}

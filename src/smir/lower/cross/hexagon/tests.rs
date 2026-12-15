@@ -784,7 +784,7 @@ fn conditional_vector_capture_rejects_invalid_banks_and_duplicate_destinations()
 
 #[test]
 fn hvx_arithmetic_tracks_accumulator_pairs_and_rejects_bad_shapes() {
-    use crate::smir::ir::ops::{HvxArithmeticOp as Op, HvxBinary};
+    use crate::smir::ir::ops::{HvxArithmeticOp as Op, HvxBinary, HvxQInputs};
     let v = |index| arch(HexagonReg::V(index));
     let admit = |op| lower_both(&packet([op]), Profile::CycleAndTimer).is_some();
     let mac = |hi, src| {
@@ -800,6 +800,13 @@ fn hvx_arithmetic_tracks_accumulator_pairs_and_rejects_bad_shapes() {
             accumulate,
         })
     };
+    let qfloat = |hi, src| {
+        K::HvxArithmetic(Op::QFloatWiden {
+            dst: [v(31), hi],
+            src: [v(2), src],
+            inputs: HvxQInputs::Mixed,
+        })
+    };
     let widened = K::HvxArithmetic(Op::Widen {
         dst: [v(31), v(30)],
         src: [v(2), v(3)],
@@ -807,6 +814,7 @@ fn hvx_arithmetic_tracks_accumulator_pairs_and_rejects_bad_shapes() {
     });
     for (op, reads, writes) in [
         (widened, vec![v(2), v(3)], vec![v(31), v(30)]),
+        (qfloat(v(30), v(3)), vec![v(2), v(3)], vec![v(31), v(30)]),
         (
             mac(v(30), v(3)),
             vec![v(2), v(3), v(31), v(30)],
@@ -822,6 +830,9 @@ fn hvx_arithmetic_tracks_accumulator_pairs_and_rejects_bad_shapes() {
         assert!(!SmirOp::new(OpId(0), 0x1000, op.clone()).is_jit_safe());
         assert!(admit(op));
     }
+    assert!(admit(qfloat(v(30), v(31))));
+    assert!(!admit(qfloat(v(31), v(2))));
+    assert!(!admit(qfloat(v(30), r(2))));
     assert!(admit(mac(v(30), v(31))));
     assert!(!admit(mac(v(31), v(0))));
     assert!(!admit(mac(v(32), v(0))));

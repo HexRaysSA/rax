@@ -2048,8 +2048,8 @@ pub enum OpKind {
         signed: bool,
     },
 
-    /// V68 HVX IEEE arithmetic. Fused operations consume old destinations,
-    /// round once to nearest-even and leave the scalar USR untouched.
+    /// V68 HVX arithmetic. IEEE operations round once to nearest-even,
+    /// QFloat uses an implicit odd fraction. Neither updates scalar USR.
     HvxArithmetic(HvxArithmeticOp<VReg>),
 
     /// V68 HVX IEEE and QFloat conversion. Read all inputs before publishing any
@@ -4665,7 +4665,8 @@ pub enum OpKind {
 }
 
 pub use crate::isa::hexagon::fp::{
-    HexDfOp, HexFpOp, HexFpRecipKind, HvxArithmeticOp, HvxBinary, HvxConvertOp,
+    HexDfOp, HexFpOp, HexFpRecipKind, HvxArithmeticOp, HvxBinary, HvxConvertOp, HvxQFloat,
+    HvxQInputs,
 };
 
 mod metadata;

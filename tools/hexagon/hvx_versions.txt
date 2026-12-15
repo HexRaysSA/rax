@@ -106,5 +106,10 @@
 68 V6_vmpy_hf_hf V6_vmpy_hf_hf_acc V6_vmpy_sf_hf V6_vmpy_sf_hf_acc V6_vmpy_sf_sf
 68 V6_vsub_hf_hf V6_vsub_sf_hf V6_vsub_sf_sf
 68 V6_vconv_hf_qf16 V6_vconv_hf_qf32 V6_vconv_sf_qf32
+68 V6_vadd_hf V6_vadd_qf16 V6_vadd_qf16_mix V6_vadd_qf32 V6_vadd_qf32_mix
+68 V6_vadd_sf V6_vmpy_qf16 V6_vmpy_qf16_hf V6_vmpy_qf16_mix_hf V6_vmpy_qf32
+68 V6_vmpy_qf32_hf V6_vmpy_qf32_mix_hf V6_vmpy_qf32_qf16 V6_vmpy_qf32_sf V6_vsub_hf
+68 V6_vsub_qf16 V6_vsub_qf16_mix V6_vsub_qf32 V6_vsub_qf32_mix V6_vsub_sf
+
 69 V6_vasrvuhubrndsat V6_vasrvuhubsat V6_vasrvwuhrndsat V6_vasrvwuhsat V6_vassign_tmp
 69 V6_vcombine_tmp V6_vmpyuhvs
