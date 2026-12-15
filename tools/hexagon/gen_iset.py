@@ -398,25 +398,74 @@ def sanitize_tag(tag: str) -> str:
     return sanitized
 
 
+def revision_inventory(
+    family: str, expected: set[str], allowed: set[int],
+) -> tuple[dict[str, int], list[str]]:
+    """Every imported tag must have one explicit minimum, including V4."""
+    lines = pathlib.Path(__file__).with_name(f"{family}_versions.txt").read_text().splitlines()
+    versions = {}
+    valid = {str(version) for version in allowed}
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        version, *tags = line.split()
+        if not tags or version not in valid:
+            raise SystemExit(f"bad {family} version row: {line}")
+        for tag in tags:
+            if tag in versions:
+                raise SystemExit(f"duplicate {family} version for {tag}")
+            versions[tag] = int(version)
+    if versions.keys() != expected:
+        delta = sorted(versions.keys() ^ expected)
+        raise SystemExit(f"{family} version inventory mismatch: {delta}")
+    return versions, lines
+
+
+def scalar_minimum_versions(
+    encs: list[EncodingDef], tables: list[pathlib.Path] | None,
+) -> dict[str, int]:
+    """The oldest retained LLVM predicates and the current ones are complementary."""
+    expected = {enc.tag for enc in encs if enc.enc_class != "EXT_mmvec"}
+    versions, lines = revision_inventory("scalar", expected, set(ISA_ATTRS.values()) | {73})
+    if tables is None:
+        return versions
+
+    sources = []
+    for path, release in zip(tables, ("7.1.0", "22.1.8"), strict=True):
+        source = path.read_bytes()
+        digest = hashlib.sha256(source).hexdigest()
+        if f"# {release} SHA-256 {digest}" not in lines:
+            raise SystemExit(f"unexpected LLVM {release} HexagonDepInstrInfo.td SHA-256: {digest}")
+        sources.append(dict(re.findall(r"(?ms)^def (\w+) : HInst<(.*?)^\}", source.decode())))
+    old, current = sources
+    for tag, version in versions.items():
+        if tag not in current:
+            raise SystemExit(f"{tag}: missing LLVM instruction")
+        minimum = 4
+        for definitions in sources:
+            for predicates in re.findall(r"Requires<\[(.*?)\]>", definitions.get(tag, "")):
+                for predicate in predicates.split(","):
+                    predicate = predicate.strip()
+                    # These optional extensions have no separate RAX selector.
+                    if predicate in {"UseAudio", "UseCompound", "UseCabac"}:
+                        continue
+                    match = re.fullmatch(r"HasV(\d+)", predicate)
+                    if not match:
+                        raise SystemExit(f"{tag}: unknown LLVM feature {predicate}")
+                    minimum = max(minimum, int(match[1]))
+        if tag not in old and minimum < 66:
+            raise SystemExit(f"{tag}: unverified pre-V66 minimum")
+        if minimum != version:
+            raise SystemExit(f"{tag}: inventory requires V{version}, LLVM requires V{minimum}")
+    return versions
+
+
 def hvx_minimum_versions(
     encs: list[EncodingDef], tablegen: pathlib.Path | None, results: dict[str, str],
 ) -> dict[str, int]:
     """The imported mmvec definitions omit their minimum HVX revisions."""
     expected = {enc.tag for enc in encs if enc.enc_class == "EXT_mmvec"}
-    data = pathlib.Path(__file__).with_name("hvx_versions.txt").read_text()
-    versions = {}
-    for line in data.splitlines():
-        if not line or line.startswith("#"):
-            continue
-        version, *tags = line.split()
-        if not tags or version not in {"60", "62", "65", "66", "67", "68", "69"}:
-            raise SystemExit(f"bad HVX version row: {line}")
-        for tag in tags:
-            if tag in versions:
-                raise SystemExit(f"duplicate HVX version for {tag}")
-            versions[tag] = int(version)
-    if versions.keys() != expected:
-        raise SystemExit(f"HVX version inventory mismatch: {sorted(versions.keys() ^ expected)}")
+    versions, lines = revision_inventory("hvx", expected, {60, 62, 65, 66, 67, 68, 69})
     for enc in encs:
         if enc.tag in results:
             if enc.tag not in expected or any(
@@ -426,7 +475,7 @@ def hvx_minimum_versions(
     if tablegen is not None:
         source = tablegen.read_bytes()
         digest = hashlib.sha256(source).hexdigest()
-        if f"# SHA-256 {digest}" not in data.splitlines():
+        if f"# SHA-256 {digest}" not in lines:
             raise SystemExit(f"unexpected HexagonDepInstrInfo.td SHA-256: {digest}")
         definitions = dict(re.findall(r"(?ms)^def (V6_\w+) : HInst<(.*?)^\}", source.decode()))
         for tag, version in versions.items():
@@ -454,7 +503,7 @@ def write_rust(
     predicate_producers: dict[str, str],
     vector_pairs: dict[str, str],
     vector_results: dict[str, str],
-    hvx_versions: dict[str, int],
+    minimum_versions: dict[str, int],
 ) -> None:
     # Build opcode list
     tags = sorted({enc.tag for enc in encs})
@@ -470,7 +519,7 @@ def write_rust(
     # Min ISA version per opcode
     min_versions = []
     for tag in tags:
-        v = hvx_versions.get(tag, 4)
+        v = minimum_versions[tag]
         for attr in attrs.get(tag, []):
             if attr in ISA_ATTRS:
                 v = max(v, ISA_ATTRS[attr])
@@ -720,6 +769,10 @@ def main() -> None:
         "--verify-hvx-tablegen", type=pathlib.Path, metavar="PATH",
         help="Verify every HVX minimum against LLVM 22.1.8 HexagonDepInstrInfo.td",
     )
+    parser.add_argument(
+        "--verify-scalar-tablegen", type=pathlib.Path, nargs=2, metavar=("LLVM7", "LLVM22"),
+        help="Verify scalar minima against LLVM 7.1.0 and 22.1.8 HexagonDepInstrInfo.td",
+    )
     args = parser.parse_args()
 
     qemu_dir = pathlib.Path(args.qemu_dir)
@@ -739,12 +792,14 @@ def main() -> None:
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     vector_results = hvx_result_fields(semantics_path)
+    versions = scalar_minimum_versions(encs, args.verify_scalar_tablegen)
+    versions.update(hvx_minimum_versions(encs, args.verify_hvx_tablegen, vector_results))
     write_rust(
         out_path, encs, attrs, scalar_result_fields(semantics_path),
         scalar_result_fields(semantics_path, pair=True),
         scalar_alu_predicates(semantics_path), scalar_predicate_data_fields(semantics_path),
         scalar_predicate_producers(semantics_path), hvx_pair_fields(semantics_path),
-        vector_results, hvx_minimum_versions(encs, args.verify_hvx_tablegen, vector_results),
+        vector_results, versions,
     )
 
 

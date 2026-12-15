@@ -1,7 +1,24 @@
 //! JR words with a 32-bit target in Rs. Register-versus-zero tests with
 //! a PC-relative target belong to the direct jump group.
 
-use super::{DecodedInsn, DecodedOp, Opcode, field_u8, pred_cond};
+use super::{DecodedInsn, DecodedOp, HexagonIsa, Opcode, field_u8, pred_cond};
+
+/// In V5x pp.239 and 248, bit 12 of an old-predicate jump is unused.
+/// V60 assigns it a direction hint. The source fields are identical and
+/// .new encodings have their own hint bit on every supported revision.
+pub(super) fn for_revision(opcode: Opcode, isa: HexagonIsa) -> Opcode {
+    use Opcode::*;
+    if !matches!(isa, HexagonIsa::V4 | HexagonIsa::V5 | HexagonIsa::V55) {
+        return opcode;
+    }
+    match opcode {
+        J2_jumptpt => J2_jumpt,
+        J2_jumpfpt => J2_jumpf,
+        J2_jumprtpt => J2_jumprt,
+        J2_jumprfpt => J2_jumprf,
+        _ => opcode,
+    }
+}
 
 pub(super) fn indirect(decoded: &DecodedOp) -> Option<DecodedInsn> {
     use Opcode::*;

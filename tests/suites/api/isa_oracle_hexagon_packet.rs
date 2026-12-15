@@ -579,6 +579,59 @@ fn reversed_hvx_pair_decode_and_lift_agree_on_revision() {
 }
 
 #[test]
+fn scalar_profile_rejection_omits_packet_ir_and_preserves_input_word() {
+    use rax::config::{Endianness, HexagonIsa::*};
+    for endian in [Endianness::Little, Endianness::Big] {
+        let decode = |isa, w: u32| {
+            let bytes = match endian {
+                Endianness::Little => w.to_le_bytes(),
+                Endianness::Big => w.to_be_bytes(),
+            };
+            decode_to_json(
+                &bytes,
+                &OracleOptions {
+                    isa: OracleIsa::Hexagon,
+                    hexagon_isa: isa,
+                    hexagon_endian: endian,
+                    pc: 0x1000,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        for (old, word, reason) in [
+            (V4, 0xeb01_c200, "F2_sfadd requires V5"),
+            (V5, 0xeaa2_c420, "A5_ACS requires V55"),
+            (V65, 0xe802_c460, "F2_dfadd requires V66"),
+            (V66, 0xe8a2_c460, "F2_dfmpyll requires V67"),
+            (V67, 0x9201_c800, "L2_loadw_aq requires V68"),
+            (V69, 0x52df_c000, "J2_jumprh requires V73"),
+            (V69, 0x50df_c000, "J2_callrh requires V73"),
+        ] {
+            let result = decode(old, word);
+            assert!(result["decoded_ops"][0]["opcode"].is_null());
+            assert_eq!(
+                result["packet_flags"]["warnings"][0],
+                "unsupported_hexagon_revision"
+            );
+            assert_rejected(&result, reason);
+        }
+
+        // Linux 6.12 memcpy_likely_aligned.S. On V5x the bit in
+        // position 12 has no meaning in the old-predicate encoding.
+        let old = decode(V55, 0x537f_d200);
+        let plain = decode(V55, 0x537f_c200);
+        assert_eq!(old["decoded_ops"][0]["word"], "0x537fd200");
+        assert_eq!(old["decoded_ops"][0]["opcode"], "J2_jumprf");
+        assert_eq!(old["control_flow"], plain["control_flow"]);
+        assert_eq!(old["smir"], plain["smir"]);
+        let newer = decode(V60, 0x537f_d200);
+        assert_eq!(newer["decoded_ops"][0]["opcode"], "J2_jumprfpt");
+        assert_eq!(newer["control_flow"], plain["control_flow"]);
+    }
+}
+
+#[test]
 fn unavailable_vector_word_rejects_the_entire_packet_in_both_byte_orders() {
     use rax::config::{Endianness, HexagonIsa};
     // { v0.uh = vmpy(v1.uh,v2.uh):>>16; memw(r1)=r2 }

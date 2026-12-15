@@ -480,7 +480,7 @@ fn decode_subinsn(
         _ => DecodedInsn::Unknown(sub as u32),
     };
 
-    if insn_uses_dotnew(&insn) && !isa_supports_dotnew(isa) {
+    if !isa_supports_insn(isa, &insn, Some(opcode)) {
         return None;
     }
 

@@ -253,14 +253,9 @@ impl HexagonLifter {
         u64::from(packet_pc.wrapping_add(offset as u32) & !0x3)
     }
 
-    /// TEST/AUDIT probe: re-scan the full Hexagon opcode table and report which
-    /// NON-V6 (scalar) opcodes still lift to `Unsupported`. For each opcode the
-    /// encoding table's `value` (operand fields = 0) is given packet-end parse
-    /// bits and fed through `lift_insn`. Returns the de-duplicated
-    /// sorted list of `(opcode_name, unsupported_mnemonic)` for opcodes whose
-    /// canonical word fails to lift. HVX (`V6_*`) opcodes are skipped (they are a
-    /// separate, complete subsystem). This is a coverage signal, not a semantic
-    /// check — it tells us which scalar ops remain genuinely unhandled.
+    /// Probe one full-width word per imported scalar opcode at the default
+    /// revision. The returned failures include later-revision encodings and
+    /// .new consumers without producers. This checks recognition and lifting.
     pub fn audit_unlifted_scalar() -> Vec<(&'static str, String)> {
         use crate::isa::hexagon::opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, opcode_name};
         let mut seen: std::collections::HashSet<&'static str> = std::collections::HashSet::new();

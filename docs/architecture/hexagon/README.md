@@ -278,6 +278,45 @@ The scalar implementation spans ordinary integer arithmetic, logic, compare/pred
 
 Specialized operations documented by the former README include CABAC bin decode and reciprocal/square-root seed behavior. Such operations require table and corner-case validation; a mnemonic being decoded is not enough.
 
+### Scalar revision checks
+
+The [scalar inventory](../../../tools/hexagon/scalar_versions.txt) records
+the earliest public profile for each normal word and duplex subinstruction.
+It combines the V4 and V5 distinctions retained by
+[LLVM 7.1.0](https://github.com/llvm/llvm-project/blob/llvmorg-7.1.0/llvm/lib/Target/Hexagon/HexagonDepInstrInfo.td)
+with the later instruction predicates in
+[LLVM 22.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/lib/Target/Hexagon/HexagonDepInstrInfo.td).
+RAX includes compound and CABAC instructions and the audio operations
+available from V67. The public CPU selectors have no individual switches
+for these extensions.
+
+Preflight rejects an unavailable instruction before the packet performs
+any data access. The decoder, SMIR lifter and static oracle use the same
+revision check. For instance, V4 excludes floating-point instructions and
+V5 excludes `vacsh`, in accordance with
+[V5x §1.5](https://docs.qualcomm.com/doc/80-N2040-8/80-N2040-8_REV_H_Hexagon_V5X_Programmers_Reference_Manual.pdf#page=27).
+The imported V73 `jumprh` and `callrh` encodings are unavailable on every
+public selector. The separate `hintjr` instruction occupies JR slot 2 and
+provides a prediction for a later indirect jump. It leaves the packet's
+successor and link register unchanged.
+
+Before V60, a conditional jump using an old predicate ignores bit 12.
+The decoder preserves the original word and reports the plain jump opcode.
+See the [V5x register jump encoding](https://docs.qualcomm.com/doc/80-N2040-8/80-N2040-8_REV_H_Hexagon_V5X_Programmers_Reference_Manual.pdf#page=239)
+and [immediate jump encoding](https://docs.qualcomm.com/doc/80-N2040-8/80-N2040-8_REV_H_Hexagon_V5X_Programmers_Reference_Manual.pdf#page=248).
+The `.new` forms carry their own prediction hints on all public profiles.
+
+To check both inventories, supply the two pinned `HexagonDepInstrInfo.td`
+files in release order. The generator verifies their SHA-256 digests.
+
+```sh
+python3 tools/hexagon/gen_iset.py \
+    --verify-scalar-tablegen /path/to/llvm7/HexagonDepInstrInfo.td /path/to/llvm22/HexagonDepInstrInfo.td \
+    --verify-hvx-tablegen /path/to/llvm22/HexagonDepInstrInfo.td \
+    --out target/checked-hexagon-opcodes.rs
+cmp src/isa/hexagon/generated/opcodes.rs target/checked-hexagon-opcodes.rs
+```
+
 ### User control pairs
 
 The direct CPU and SMIR support single and aligned pair transfers of

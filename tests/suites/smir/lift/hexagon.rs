@@ -8,7 +8,6 @@
 //! checks. Every supplied case must execute on both paths. Set
 //! RAX_HEXAGON_REQUIRE_ORACLE to make a missing llvm-mc a failure.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -330,6 +329,8 @@ fn lift_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
 
 #[path = "hexagon/packet_harness.rs"]
 mod packet_harness;
+#[path = "hexagon/revisions.rs"]
+mod revisions;
 use packet_harness::*;
 
 // ---- CF harness calibration + self-check ----
@@ -5961,27 +5962,6 @@ fn lift_a5_acs() {
         40,
         0xE00B,
     );
-}
-
-// Each full-width scalar opcode has a canonical single-word probe. Only
-// instructions whose .new source requires a preceding producer can fail it.
-// In particular, a missing system or floating-point lift is a regression.
-#[test]
-fn audit_final_scalar_gap_rescan() {
-    let unlifted = HexagonLifter::audit_unlifted_scalar();
-    let mut reasons = HashMap::new();
-    for (name, reason) in &unlifted {
-        let expected = match reason.as_str() {
-            "store_new_unresolved" | "pred_store_new_unresolved" => {
-                name.starts_with('S') && name.contains("new")
-            }
-            "compound_cmpjump_nv_unresolved" => name.starts_with("J4_") && name.contains("jumpnv"),
-            _ => false,
-        };
-        assert!(expected, "unhandled scalar opcode {name}: {reason}");
-        *reasons.entry(reason.as_str()).or_insert(0usize) += 1;
-    }
-    eprintln!("[audit] single-word probes requiring a .new producer: {reasons:?}");
 }
 
 // Y2_dczeroa: zero the 32-byte cache line at `Rs & !31`. The mem harness forces

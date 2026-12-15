@@ -172,9 +172,10 @@ pub(crate) fn packet_word(
             None,
         ));
     }
-    let Some(op) = opcode::decode_word(word) else {
+    let Some(mut op) = opcode::decode_word(word) else {
         return Ok((DecodedWord::unknown(word), None));
     };
+    op.opcode = branches::for_revision(op.opcode, isa);
     // LLVM J2_trap0 fixes all non-immediate bits except the parse field.
     // The generated user-mode table matches only the major opcode.
     if op.opcode == Opcode::J2_trap0 && word & 0x003f_20e3 != 0 {
@@ -496,6 +497,56 @@ mod tests {
                 DecodedInsn::Trap1 { .. }
             ));
         }
+    }
+
+    #[test]
+    fn scalar_revision_inventory_enforces_all_public_profiles() {
+        use super::opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass, opcode_name};
+        use HexagonIsa::*;
+        let profiles = [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69];
+        // Count full-width words independently of packet grouping. The
+        // four old-predicate hint words already have a plain pre-V60 form.
+        let mut totals = [0; 10];
+        let mut words = 0;
+        for enc in ENCODINGS_BY_ICLASS
+            .into_iter()
+            .flatten()
+            .chain(ENCODINGS_MISC)
+        {
+            if enc.class != EncClass::Normal {
+                continue;
+            }
+            words += 1;
+            let word = enc.value | 0xc000;
+            let mut recognized = false;
+            for (index, isa) in profiles.into_iter().enumerate() {
+                match packet_word(word, None, isa) {
+                    Ok((decoded, _)) => {
+                        let expected = match (isa, enc.opcode) {
+                            (V4 | V5 | V55, Opcode::J2_jumptpt) => Opcode::J2_jumpt,
+                            (V4 | V5 | V55, Opcode::J2_jumpfpt) => Opcode::J2_jumpf,
+                            (V4 | V5 | V55, Opcode::J2_jumprtpt) => Opcode::J2_jumprt,
+                            (V4 | V5 | V55, Opcode::J2_jumprfpt) => Opcode::J2_jumprf,
+                            _ => enc.opcode,
+                        };
+                        assert_eq!(decoded.opcode, Some(expected), "{word:#x} {isa:?}");
+                        totals[index] += 1;
+                        recognized = true;
+                    }
+                    Err(OpcodeRestriction::Revision { opcode, .. }) => {
+                        assert_eq!(opcode, enc.opcode);
+                        assert!(!recognized, "non-monotone {} {isa:?}", opcode_name(opcode));
+                        assert!(decode(word, None, isa).opcode.is_none());
+                    }
+                    Err(other) => panic!("{} {isa:?}: {other}", opcode_name(enc.opcode)),
+                }
+            }
+        }
+        assert_eq!(words, 1596);
+        assert_eq!(
+            totals,
+            [1469, 1536, 1537, 1549, 1555, 1556, 1560, 1586, 1594, 1594]
+        );
     }
 
     #[test]
