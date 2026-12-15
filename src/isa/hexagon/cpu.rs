@@ -754,7 +754,7 @@ impl HexagonVcpu {
                 immext,
                 usr_or: 0,
             };
-            if !super::semantics::dispatch(&dop, &mut ctx) {
+            if !super::semantics::dispatch(&dop, &mut ctx, &mut self.effects.floating_point) {
                 if ctx.invalid_hvx_access() {
                     return Err(Error::Emulator(format!(
                         "invalid HVX register operand for {:?}",

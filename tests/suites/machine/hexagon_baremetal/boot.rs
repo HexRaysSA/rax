@@ -10,6 +10,9 @@ mod packet_new_value;
 #[path = "packet_float.rs"]
 mod packet_float;
 
+#[path = "fp_traps.rs"]
+mod fp_traps;
+
 #[path = "packet_controls.rs"]
 mod packet_controls;
 

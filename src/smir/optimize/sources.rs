@@ -1888,7 +1888,7 @@ impl OpKind {
             | OpKind::X86XopPackedBit { .. } => result.extend(self.vector_source_vregs()),
         }
 
-        if self.updates_hexagon_fp_status() {
+        if self.is_hexagon_fp() {
             result.push(VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr)));
         }
         result

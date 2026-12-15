@@ -241,7 +241,8 @@ fn private_projection_profile_and_phase_conflicts_reject_without_mutation() {
         if mutation == 0 {
             bad.data[0] ^= 1;
         } else {
-            let mut image: Image = crate::codec::deserialize(&bad.data[8..]).unwrap();
+            let mut current: CurrentImage = crate::codec::deserialize(&bad.data[8..]).unwrap();
+            let image = &mut current.core;
             match mutation {
                 1 => image.id += 1,
                 2 => image.isa = HexagonIsa::V4,
@@ -250,7 +251,7 @@ fn private_projection_profile_and_phase_conflicts_reject_without_mutation() {
                 _ => unreachable!(),
             }
             bad.data.truncate(8);
-            bad.data.extend(crate::codec::serialize(&image).unwrap());
+            bad.data.extend(crate::codec::serialize(&current).unwrap());
         }
         assert!(
             target
@@ -320,11 +321,12 @@ fn non_duplex_parse_bits_reject_before_any_target_mutation() {
     let mut target = m(&[0x3020_1031]);
     let before = target.capture_private(false).unwrap().data;
     for parse in [1u32, 2, 3] {
-        let mut image: Image = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        let image = &mut current.core;
         image.packet.as_mut().unwrap().pending_duplex = Some(0x3020_1031 | (parse << 14));
         let mut bad = raw.clone();
         bad.data.truncate(8);
-        bad.data.extend(crate::codec::serialize(&image).unwrap());
+        bad.data.extend(crate::codec::serialize(&current).unwrap());
         let error = target
             .restore_private(&state, &EmulatorState::default(), &bad)
             .err()
@@ -398,9 +400,9 @@ fn scalar_history_preserves_nonwriters_and_data_destinations_at_mmio() {
             source.complete_io_in(&input);
         }
         let raw = source.capture_private(false).unwrap();
-        assert_eq!(&raw.data[..8], b"RAXHX002");
-        let image: Image = crate::codec::deserialize(&raw.data[8..]).unwrap();
-        assert_eq!(image.producers, [NO_SCALAR_RESULT, 4]);
+        assert_eq!(&raw.data[..8], b"RAXHX003");
+        let current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        assert_eq!(current.core.producers, [NO_SCALAR_RESULT, 4]);
         let mut target = m(&words);
         restore(&source, &mut target);
         if !delivered {
@@ -422,7 +424,10 @@ fn legacy_checkpoint_admits_idle_state_but_rejects_ambiguous_forwarding() {
     let mut target = m(&words);
     let emulator = EmulatorState::default();
     let mut legacy = source.capture_private(false).unwrap();
-    legacy.data[..8].copy_from_slice(LEGACY_TAG);
+    legacy.data = LEGACY_TAG.to_vec();
+    legacy
+        .data
+        .extend(crate::codec::serialize(&Image::capture(&source).unwrap()).unwrap());
     target
         .restore_private(&source.get_state().unwrap(), &emulator, &legacy)
         .unwrap();
@@ -440,6 +445,94 @@ fn legacy_checkpoint_admits_idle_state_but_rejects_ambiguous_forwarding() {
         target
             .restore_private(&source.get_state().unwrap(), &emulator, &legacy)
             .is_err()
+    );
+    assert_eq!(target.capture_private(false).unwrap().data, before);
+}
+
+#[test]
+fn suspended_fp_packet_reports_a_single_post_commit_trap_after_restore() {
+    // { R0=sfadd(R1,R2); R3=memw(R4) } or { ...; memw(R4)=R3 }.
+    // Exact 1 + 1 leaves the existing enabled sticky unchanged. Comparing
+    // old and working USR cannot recover whether an FP slot issued.
+    for (second, read) in [(0x9184_c003, true), (0xa184_c300, false)] {
+        let words = [0xeb01_4200, second, 0x7f00_c000];
+        let mut source = m(&words);
+        source.regs.r[1] = 0x3f80_0000;
+        source.regs.r[2] = 0x3f80_0000;
+        source.regs.r[3] = 99;
+        source.regs.r[4] = DEBUG_MMIO_BASE as u32;
+        source.regs.c[8] = 0x0200_0002;
+        let exit = source.step_insn().unwrap();
+        assert!(matches!(
+            (read, exit),
+            (true, Some(VcpuExit::MmioRead { size: 4, .. }))
+                | (false, Some(VcpuExit::MmioWrite { .. }))
+        ));
+        assert_eq!(source.old_regs().r[0], 0);
+        assert_eq!(source.instruction_count(), 0);
+        let mut target = m(&words);
+        restore(&source, &mut target);
+        for c in [&mut source, &mut target] {
+            if read {
+                c.complete_io_in(&77u32.to_le_bytes());
+            }
+            assert!(matches!(
+                c.step_insn().unwrap(),
+                Some(VcpuExit::Exception(0xbf))
+            ));
+            assert_eq!(c.instruction_count(), 1);
+            assert_eq!(c.regs.pc(), 0x1008);
+            assert_eq!(c.regs.r[0], 0x4000_0000);
+            assert_eq!(c.regs.r[3], if read { 77 } else { 99 });
+            assert_eq!(c.regs.usr(), 0x0200_0002);
+            assert!(c.step_insn().unwrap().is_none());
+            assert_eq!(c.instruction_count(), 2);
+        }
+    }
+}
+
+#[test]
+fn checkpoint_validates_fp_phase_and_admits_unambiguous_v2() {
+    let words = [0xeb01_4200, 0x9184_c003];
+    let mut source = m(&words);
+    source.regs.r[4] = DEBUG_MMIO_BASE as u32;
+    source.regs.c[8] = 0x0200_0002;
+    let mut target = m(&words);
+    let emulator = EmulatorState::default();
+    let mut raw = source.capture_private(false).unwrap();
+    let idle = target.capture_private(false).unwrap().data;
+    let mut image: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    image.floating_point = true;
+    raw.data.truncate(8);
+    raw.data.extend(crate::codec::serialize(&image).unwrap());
+    assert!(
+        target
+            .restore_private(&source.get_state().unwrap(), &emulator, &raw)
+            .is_err()
+    );
+    assert_eq!(target.capture_private(false).unwrap().data, idle);
+    raw.data = V2_TAG.to_vec();
+    raw.data
+        .extend(crate::codec::serialize(&image.core).unwrap());
+    target
+        .restore_private(&source.get_state().unwrap(), &emulator, &raw)
+        .unwrap();
+    let before = target.capture_private(false).unwrap().data;
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioRead { .. })
+    ));
+    raw.data.truncate(8);
+    raw.data
+        .extend(crate::codec::serialize(&Image::capture(&source).unwrap()).unwrap());
+    let error = target
+        .restore_private(&source.get_state().unwrap(), &emulator, &raw)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("ambiguous legacy floating-point trap"),
+        "{error}"
     );
     assert_eq!(target.capture_private(false).unwrap().data, before);
 }

@@ -17,6 +17,15 @@ const USR_FPOVFF: u32 = 1 << 3;
 const USR_FPUNFF: u32 = 1 << 4;
 const USR_FPINPF: u32 = 1 << 5;
 
+/// V68 PRM §4.3.4 and Table 8-15. An FP packet samples all five
+/// sticky flags at commit, including those set by earlier packets.
+pub(crate) const FP_TRAP: u8 = 0xbf;
+
+pub(crate) fn trap_pending(usr: u32) -> bool {
+    // Enables [29:25] correspond to sticky flags [5:1].
+    usr & (usr >> 24) & 0x3e != 0
+}
+
 /// IEEE rounding mode at packet entry and exceptions raised by one operation.
 /// The caller merges flags into USR as part of packet writeback.
 pub(crate) struct FpStatus {

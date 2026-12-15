@@ -408,7 +408,19 @@ fn scalar_fp_publishes_status_effects_and_uses_seeded_rounding() {
     assert_eq!(regs["r0"], "0x3f800001");
     assert_eq!(regs["usr"], "0xc00021");
 
-    // Library forms discard all new exceptions and ignore FPRND.
+    let mut enabled = seed;
+    enabled.regs.iter_mut().find(|r| r.0 == "usr").unwrap().1 |= 1 << 29;
+    let trap =
+        decode_to_json_with_seed(&0xeb01_c200u32.to_le_bytes(), &options, Some(&enabled)).unwrap();
+    assert_eq!(
+        trap["side_effects"]["exit"],
+        "Exit(Interrupt { vector: 191 })"
+    );
+    assert_eq!(trap["side_effects"]["final_regs"]["r0"], "0x3f800001");
+    assert_eq!(trap["side_effects"]["final_regs"]["usr"], "0x20c00021");
+
+    // Library forms discard new flags and ignore FPRND. An existing
+    // enabled sticky flag still makes this packet trap after retirement.
     let lib = packet(&[0xef02_c3c1]);
     let fp = lib["smir"]["ops"]
         .as_array()
@@ -416,7 +428,7 @@ fn scalar_fp_publishes_status_effects_and_uses_seeded_rounding() {
         .iter()
         .find(|op| op["opcode"] == "hexfp3")
         .unwrap();
-    assert_eq!(fp["side_effects"], false);
+    assert_eq!(fp["side_effects"], true);
     assert!(
         !fp["writes"]
             .as_array()

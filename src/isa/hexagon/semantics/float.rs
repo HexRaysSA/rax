@@ -4,7 +4,7 @@ use super::{SemCtx, fld};
 use crate::isa::hexagon::fp::{FpStatus, HexDfOp, HexFpOp, HexFpRecipKind};
 use crate::isa::hexagon::opcode::{DecodedOp, Opcode};
 
-pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
+pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx, packet_fp: &mut bool) -> bool {
     let mut status = FpStatus::new(ctx.regs.usr());
     let rd = fld(d, b'd');
     let x = fld(d, b'x');
@@ -125,6 +125,12 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         }
         _ => return false,
     }
+    // Immediate constructors only assemble bits. The remaining forms
+    // use the FP unit, including :lib and class tests that cancel new flags.
+    *packet_fp |= !matches!(
+        op,
+        Opcode::F2_sfimm_p | Opcode::F2_sfimm_n | Opcode::F2_dfimm_p | Opcode::F2_dfimm_n
+    );
     ctx.usr_or |= status.flags;
     true
 }

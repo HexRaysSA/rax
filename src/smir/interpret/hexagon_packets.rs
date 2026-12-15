@@ -1,6 +1,7 @@
 //! Explicit Hexagon packet boundaries, rollback and backend write publication.
 
 use super::*;
+use crate::isa::hexagon::fp;
 use crate::smir::ir::context::VRegFile;
 use crate::smir::ir::flags::FlagState;
 use crate::smir::ir::memory::{ExclusiveMonitor, PacketCommitError, PacketWrite};
@@ -203,7 +204,8 @@ impl SmirInterpreter {
         };
         let mut snapshot: Option<PacketSnapshot> = None;
         let mut retired = 0;
-        for op in &block.ops {
+        let mut floating_point = false;
+        for (index, op) in block.ops.iter().enumerate() {
             if let OpKind::HexagonPacketBegin = op.kind {
                 context.pc = op.guest_pc;
                 context.arch_regs.set_pc(op.guest_pc);
@@ -216,6 +218,7 @@ impl SmirInterpreter {
                 if context.debug.single_step && retired != 0 {
                     return BlockResult::Exit(ExitReason::SingleStep);
                 }
+                floating_point = false;
                 snapshot = Some(PacketSnapshot::capture(context));
                 memory.active = true;
                 continue;
@@ -246,8 +249,46 @@ impl SmirInterpreter {
                 context.arch_regs.set_pc(context.pc);
                 context.insn_count = context.insn_count.saturating_add(1);
                 retired += 1;
+                if floating_point
+                    && matches!(&context.arch_regs,
+                    ArchRegState::Hexagon(h) if fp::trap_pending(h.usr))
+                {
+                    // A terminator belongs only to the last packet. Resolve
+                    // this packet's taken branch or call before trapping, but
+                    // never run the next packet or a synthetic halt.
+                    let last_packet = !block.ops[index + 1..]
+                        .iter()
+                        .any(|op| matches!(op.kind, OpKind::HexagonPacketBegin));
+                    if last_packet
+                        && matches!(
+                            &block.terminator,
+                            Terminator::Branch { .. }
+                                | Terminator::CondBranch { .. }
+                                | Terminator::IndirectBranch { .. }
+                                | Terminator::Call {
+                                    target: CallTarget::GuestAddr(_) | CallTarget::Indirect(_),
+                                    ..
+                                }
+                                | Terminator::Return { .. }
+                        )
+                    {
+                        let next =
+                            match self.execute_terminator(context, memory.inner, &block.terminator)
+                            {
+                                BlockResult::Continue(addr)
+                                | BlockResult::Exit(ExitReason::Return { to: addr }) => addr,
+                                result => return result,
+                            };
+                        context.pc = u64::from(next as u32);
+                        context.arch_regs.set_pc(context.pc);
+                    }
+                    return BlockResult::Exit(ExitReason::Interrupt {
+                        vector: fp::FP_TRAP,
+                    });
+                }
                 continue;
             }
+            floating_point |= op.kind.is_hexagon_fp();
             if snapshot.is_some()
                 && matches!(
                     op.kind,

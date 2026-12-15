@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const LEGACY_TAG: &[u8; 8] = b"RAXHX001";
-const TAG: &[u8; 8] = b"RAXHX002";
+const V2_TAG: &[u8; 8] = b"RAXHX002";
+const TAG: &[u8; 8] = b"RAXHX003";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -56,6 +57,14 @@ struct Gather {
     data: [u32; 32],
     valid: [u32; 4],
 }
+/// V3 adds the FP packet classification, which cannot be inferred from
+/// the working USR alone when an exact operation sees an old sticky bit.
+#[derive(Serialize, Deserialize)]
+struct CurrentImage {
+    core: Image,
+    floating_point: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Image {
     id: u32,
@@ -280,12 +289,13 @@ impl Image {
         }
         Ok(())
     }
-    fn install(self, cpu: &mut HexagonVcpu) {
+    fn install(self, cpu: &mut HexagonVcpu, floating_point: bool) {
         cpu.regs = self.registers;
         cpu.halted = self.halted;
         cpu.pending_mmio = self.mmio;
         cpu.pending_packet = self.packet;
         cpu.effects = PacketEffects {
+            floating_point,
             initial: self.initial,
             initial_reservation: self.initial_reservation,
             writes: Mutex::new(
@@ -355,7 +365,11 @@ impl HexagonVcpu {
             image.initial_reservation = None;
         }
         image.validate(self)?;
-        let payload = crate::codec::serialize_limited(&image, MAX_PAYLOAD).map_err(invalid)?;
+        let current = CurrentImage {
+            core: image,
+            floating_point: self.effects.floating_point,
+        };
+        let payload = crate::codec::serialize_limited(&current, MAX_PAYLOAD).map_err(invalid)?;
         let mut data = TAG.to_vec();
         data.extend_from_slice(&payload);
         Ok(BackendContext {
@@ -377,16 +391,44 @@ impl HexagonVcpu {
         {
             return Err(invalid("legacy emulator projection differs"));
         }
-        let legacy = raw.data.starts_with(LEGACY_TAG);
-        let payload = raw
+        let (tag, payload) = raw
             .data
-            .strip_prefix(if legacy { LEGACY_TAG } else { TAG })
-            .ok_or_else(|| invalid("tag differs"))?;
+            .split_at_checked(TAG.len())
+            .ok_or_else(|| invalid("short tag"))?;
+        let legacy = tag == LEGACY_TAG;
+        if !legacy && tag != V2_TAG && tag != TAG {
+            return Err(invalid("tag differs"));
+        }
         if payload.len() > MAX_PAYLOAD {
             return Err(invalid("record exceeds budget"));
         }
-        let image: Image =
-            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+        let CurrentImage {
+            core: image,
+            floating_point,
+        } = if tag == TAG {
+            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+        } else {
+            let core: Image =
+                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            // Old images did not record an FP operation before suspension.
+            // Without a matching enable and sticky there is no pending trap
+            // to lose. A later FP operation will mark the packet itself.
+            if core.initial.is_some()
+                && core.packet.as_ref().is_none_or(|p| p.inst_index > 1)
+                && crate::isa::hexagon::fp::trap_pending(core.registers.usr())
+            {
+                return Err(invalid("ambiguous legacy floating-point trap"));
+            }
+            CurrentImage {
+                core,
+                floating_point: false,
+            }
+        };
+        if floating_point
+            && (image.initial.is_none() || image.packet.as_ref().is_some_and(|p| p.inst_index < 2))
+        {
+            return Err(invalid("floating-point state without an issued FP slot"));
+        }
         if legacy {
             // V1 stored only the lowest newly-written GPR per instruction.
             // If more words can consume these entries, a gap or an additional
@@ -411,7 +453,7 @@ impl HexagonVcpu {
         }
         image.validate(self)?;
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
-        image.install(&mut candidate);
+        image.install(&mut candidate, floating_point);
         if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
         {

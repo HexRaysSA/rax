@@ -349,14 +349,14 @@ pub(crate) fn fimm_u(d: &DecodedOp, letter: u8, immext: Option<u32>) -> u32 {
 
 /// Dispatch a decoded opcode to its class handler.
 /// Returns `true` if a handler executed the instruction.
-pub fn dispatch(d: &DecodedOp, ctx: &mut SemCtx) -> bool {
+pub fn dispatch(d: &DecodedOp, ctx: &mut SemCtx, packet_fp: &mut bool) -> bool {
     // Each class returns `false` for opcodes it does not own; try them in turn.
     let op = d.opcode;
     let handled = alu::exec(op, d, ctx)
         || alu_pred::exec(op, d, ctx)
         || bitmanip::exec(op, d, ctx)
         || compare::exec(op, d, ctx)
-        || float::exec(op, d, ctx)
+        || float::exec(op, d, ctx, packet_fp)
         || mpy::exec(op, d, ctx)
         || shift::exec(op, d, ctx)
         || vecalu::exec(op, d, ctx)
@@ -447,7 +447,9 @@ mod tests {
 
         let regs = HexagonRegisters::default();
         let mut ctx = test_ctx(&regs);
-        assert!(!dispatch(&decoded, &mut ctx));
+        let mut fp = false;
+        assert!(!dispatch(&decoded, &mut ctx, &mut fp));
+        assert!(!fp);
         assert!(ctx.invalid_hvx_access());
         assert!(ctx.v_writes.is_empty());
         assert!(ctx.q_writes.is_empty());

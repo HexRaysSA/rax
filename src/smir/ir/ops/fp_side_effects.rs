@@ -4,6 +4,19 @@ use super::{OpKind, X86SatFpFormat, x86_sat_fp_to_int_controls, x86_sat_fp_to_in
 use crate::smir::ir::types::{FpRoundMode, OpWidth, VecElementType, X86FpBinaryOp};
 
 impl OpKind {
+    /// Even a class test or library FMA can cause a post-commit trap
+    /// through a sticky flag already present at packet entry.
+    pub(crate) fn is_hexagon_fp(&self) -> bool {
+        matches!(
+            self,
+            OpKind::HexFp { .. }
+                | OpKind::HexFp3 { .. }
+                | OpKind::HexFpDf { .. }
+                | OpKind::HexFpRecip { .. }
+                | OpKind::HexFpScFma { .. }
+        )
+    }
+
     /// These forms read the current USR and may set sticky IEEE flags.
     /// Classification, the exact denormal fixup and library FMA leave it alone.
     pub(crate) fn updates_hexagon_fp_status(&self) -> bool {
@@ -20,7 +33,7 @@ impl OpKind {
     /// Return whether execution can update architectural floating-point status
     /// or request a floating-point exception independently of the data result.
     pub(super) fn has_fp_status_side_effects(&self) -> bool {
-        if self.updates_hexagon_fp_status() {
+        if self.is_hexagon_fp() {
             return true;
         }
         match self {

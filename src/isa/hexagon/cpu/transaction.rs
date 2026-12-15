@@ -19,6 +19,8 @@ struct FinishedPacket {
 
 #[derive(Default)]
 pub(super) struct PacketEffects {
+    /// Retained across MMIO exits until every packet effect is published.
+    pub(super) floating_point: bool,
     pub(super) initial: Option<Box<HexagonRegisters>>,
     initial_reservation: Option<u32>,
     writes: Mutex<Vec<MemoryWrite>>,
@@ -164,7 +166,12 @@ impl HexagonVcpu {
             }
         }
         self.packets = self.packets.wrapping_add(1);
+        let fp_trap =
+            self.effects.floating_point && super::super::fp::trap_pending(self.regs.usr());
         self.discard_packet();
+        if fp_trap {
+            return Ok(Some(VcpuExit::Exception(super::super::fp::FP_TRAP)));
+        }
         Ok(finished.exit)
     }
 

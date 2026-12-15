@@ -36,13 +36,30 @@ pub(super) fn verify(
     expected: &HexagonRegisters,
     pc: u64,
 ) {
+    verify_transfer(words, before, expected, pc, None);
+}
+
+pub(super) fn verify_transfer(
+    words: &[u32],
+    before: &HexagonRegisters,
+    expected: &HexagonRegisters,
+    pc: u64,
+    exception: Option<u8>,
+) {
     let (mut cpu, mem, _) = machine(words[0], 0, 0x1000, Endianness::Little);
     for (i, w) in words.iter().enumerate() {
         mem.write_slice(&w.to_le_bytes(), GuestAddress(0x1000 + (4 * i) as u64))
             .unwrap();
     }
     cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
-    assert!(cpu.step_insn().unwrap().is_none());
+    let exit = cpu.step_insn().unwrap();
+    match exception {
+        Some(cause) => assert!(
+            matches!(exit, Some(rax::vm::vcpu::VcpuExit::Exception(n)) if n == cause),
+            "{exit:?}"
+        ),
+        None => assert!(exit.is_none(), "{exit:?}"),
+    }
     assert_eq!(cpu.current_pc(), pc, "direct {words:08x?}");
     assert_eq!(cpu.instruction_count(), 1);
     let out = regs(&cpu);
@@ -70,10 +87,18 @@ pub(super) fn verify(
             &mut FlatMemory::new(0x4000),
             f.entry_block().unwrap(),
         );
-        assert!(
-            matches!(result, BlockResult::Continue(x) if x==pc),
-            "{words:08x?} {level:?} wanted {pc:x}, got {result:?}"
-        );
+        assert_eq!(state.pc, pc, "{words:08x?} {level:?}");
+        match exception {
+            Some(cause) => assert!(
+                matches!(result,
+                BlockResult::Exit(rax::smir::ExitReason::Interrupt { vector }) if vector == cause),
+                "{words:08x?} {level:?} {result:?}"
+            ),
+            None => assert!(
+                matches!(result, BlockResult::Continue(x) if x==pc),
+                "{words:08x?} {level:?} wanted {pc:x}, got {result:?}"
+            ),
+        }
         assert_eq!(state.insn_count, 1);
         for (reg, index) in [
             (HexagonReg::Sa0, 0),

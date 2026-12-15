@@ -303,3 +303,33 @@ fn hexagon_c_context_rejects_destructive_pending_edits_then_resumes_at_same_pc()
     rax_engine_close(source);
     rax_engine_close(target);
 }
+
+#[test]
+fn hexagon_fp_trap_exports_vector_and_committed_packet_count() {
+    let cpu = open(&[0xeb01_c200, 0x7800_c024]); // R0=sfadd(R1,R2), then R4=#1
+    for (id, value) in [
+        (0x0101, 0x3f80_0000),
+        (0x0102, 0x3380_0000),
+        (0x0308, 0x20c0_0000),
+    ] {
+        assert_eq!(rax_reg_write_u64(cpu, id, value), RaxStatus::Ok);
+    }
+    assert_eq!(rax_emu_start(cpu, CODE, RAX_NO_ADDR, 0, 2), RaxStatus::Ok);
+    let mut exit = ExitInfo::none();
+    assert_eq!(rax_emu_last_exit(cpu, &mut exit), RaxStatus::Ok);
+    assert_eq!(exit.reason, crate::run::RAX_STOP_EXCEPTION);
+    assert_eq!(exit.intno, 0xbf);
+    assert_eq!(exit.value, 1);
+    assert_eq!(rax_emu_icount(cpu), 1);
+    for (id, value) in [
+        (0x0100, 0x3f80_0001),
+        (0x0104, 0),
+        (0x0308, 0x20c0_0020),
+        (0x0309, CODE + 4),
+    ] {
+        assert_eq!(unsafe { rd_u64(cpu, id) }, value);
+    }
+    assert_eq!(step(cpu), 1);
+    assert_eq!(unsafe { rd_u64(cpu, 0x0104) }, 1);
+    rax_engine_close(cpu);
+}
