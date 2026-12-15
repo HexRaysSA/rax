@@ -1875,7 +1875,7 @@ impl SmirInterpreter {
                     let v10 = (hi2 << 8) | lo8;
                     ((v10 & 0x3ff) << 54) >> 54
                 };
-                let terms = Self::v6mpy_terms(*horizontal, *phase);
+                let terms = crate::smir::ir::ops::v6mpy_terms(*horizontal, *phase);
                 let mut o0 = if *acc {
                     Self::read_vec(ctx, *dst_lo)
                 } else {

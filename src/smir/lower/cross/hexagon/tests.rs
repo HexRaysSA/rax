@@ -907,3 +907,89 @@ fn shift_and_narrow_admission_requires_hvx_counts_and_shapes() {
         assert!(!admit(op));
     }
 }
+
+#[test]
+fn product_helpers_reject_invalid_widths_modes_and_unmodelled_side_effects() {
+    use crate::smir::ir::types::VecElementType::*;
+    let v = |index| arch(HexagonReg::V(index));
+    let admit = |op| lower_both(&packet([op]), Profile::CycleAndTimer).is_some();
+    let reduce = |src2_elem, taps, sat, set_ovf| K::VReduceMul {
+        dst: v(30),
+        src1: v(31),
+        src2: v(30),
+        src1_elem: I16,
+        src2_elem,
+        out_elem: I32,
+        taps,
+        signed1: true,
+        signed2: true,
+        acc: true,
+        sat,
+        set_ovf,
+    };
+    let word = |mode| K::VMulWord64Pair {
+        dst_lo: v(31),
+        dst_hi: v(30),
+        src1: v(31),
+        src2: v(30),
+        mode,
+    };
+    let matrix = |phase, src2_hi| K::V6Mpy {
+        dst_lo: v(31),
+        dst_hi: v(30),
+        src_lo: v(30),
+        src_hi: v(31),
+        src2_lo: v(28),
+        src2_hi,
+        horizontal: true,
+        phase,
+        acc: true,
+    };
+    assert!(admit(reduce(I16, 2, true, false)));
+    assert!(admit(reduce(I8, 2, false, false)));
+    assert!(admit(matrix(3, v(29))));
+    assert!(admit(word(1)));
+    for op in [
+        reduce(I16, 2, true, true),
+        reduce(I16, 4, true, false),
+        reduce(I32, 2, true, false),
+        reduce(F32, 0, false, false),
+        matrix(4, v(29)),
+        matrix(2, r(29)),
+        word(2),
+        K::VRotReduceMulPair {
+            dst_lo: v(0),
+            dst_hi: v(1),
+            src_lo: v(2),
+            src_hi: v(3),
+            src2: v(4),
+            src_elem: I8,
+            rt_elem: I8,
+            out_elem: I32,
+            imm: 2,
+            mode: 0,
+            signed1: false,
+            signed2: false,
+            acc: false,
+            abs_diff: false,
+        },
+        K::VSlideReduceMul {
+            dst_lo: v(0),
+            dst_hi: v(1),
+            src_lo: v(2),
+            src_hi: v(3),
+            src2: v(4),
+            src_elem: I8,
+            rt_elem: I8,
+            out_elem: I16,
+            mode: 3,
+            signed1: false,
+            signed2: true,
+            acc: false,
+            sat: false,
+            set_ovf: false,
+        },
+    ] {
+        assert!(!admit(op));
+    }
+}

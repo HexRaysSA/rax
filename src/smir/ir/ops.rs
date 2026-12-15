@@ -13,6 +13,7 @@ mod arm_simd_saturating;
 mod fp_side_effects;
 mod hvx_indexed;
 mod hvx_memory;
+mod hvx_products;
 pub(crate) use arm_simd_resize::ARM_FPSR_QC;
 pub use arm_simd_resize::{
     ArmSimdLongKind, ArmSimdLongOp, ArmSimdNarrowKind, ArmSimdNarrowMode, ArmSimdNarrowOp,
@@ -21,6 +22,7 @@ pub use arm_simd_resize::{
 pub use arm_simd_saturating::{ArmSimdSaturatingForm, ArmSimdSaturatingKind, ArmSimdSaturatingOp};
 pub use hvx_indexed::{HvxIndexedAccess, HvxIndexedOp, HvxOffsets};
 pub use hvx_memory::{HvxAccess, HvxMemoryOp};
+pub(crate) use hvx_products::v6mpy_terms;
 mod x86_sat_convert_types;
 pub use x86_sat_convert_types::X86SatFpFormat;
 pub(crate) use x86_sat_convert_types::{x86_sat_fp_to_int_controls, x86_sat_fp_to_int_widths};

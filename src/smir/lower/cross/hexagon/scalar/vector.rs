@@ -9,10 +9,14 @@ use Value::Chunk;
 
 mod carry;
 mod lanes;
+mod matrix;
 mod narrow;
 mod predicates;
+mod products;
+mod reduce;
 mod shifts;
 mod widen;
+mod windows;
 
 fn lane_bits(elem: VecElementType, lanes: u8) -> Option<u32> {
     let bits = match elem {
@@ -71,6 +75,21 @@ impl<H: Host> Compiler<'_, H> {
         let result = self.vectors.allocate(shape)?;
         e.emit_chunks(self, &[(result, value)])?;
         self.bind_vector(dst, result)
+    }
+
+    fn vector_pair(&mut self, pair: [VReg; 2]) -> Option<[Value; 2]> {
+        Some([
+            Chunk(self.vectors.read(pair[0], Vector)?),
+            Chunk(self.vectors.read(pair[1], Vector)?),
+        ])
+    }
+
+    fn vector_accumulator(&mut self, dst: VReg, enabled: bool) -> Option<Value> {
+        Some(if enabled {
+            Chunk(self.vectors.read(dst, Vector)?)
+        } else {
+            0.into()
+        })
     }
 
     fn result_pair(&mut self, dst: [VReg; 2], e: Expr, values: [Value; 2]) -> Option<()> {
@@ -244,6 +263,16 @@ impl<H: Host> Compiler<'_, H> {
             | K::VSatDW { .. }
             | K::VNarrowShiftSat { .. }
             | K::VNarrowShiftV { .. } => self.narrow_operation(op),
+            K::VMulSubLane { .. }
+            | K::VMulSubLaneFrac { .. }
+            | K::VMulSubLaneSh { .. }
+            | K::VMulWord64Pair { .. }
+            | K::VMpaHhSat { .. } => self.word_product(op),
+            K::VReduceMul { .. } | K::VPairReduceMul { .. } | K::VPairPairReduceMul { .. } => {
+                self.reduce_products(op)
+            }
+            K::VSlideReduceMul { .. } | K::VRotReduceMulPair { .. } => self.window_products(op),
+            K::V6Mpy { .. } => self.matrix_product(op),
             _ => self.predicate_operation(op),
         }
     }

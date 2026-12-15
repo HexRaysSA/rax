@@ -36,6 +36,11 @@ fn required(group: &str, label: &str) -> bool {
             | "hvx_shift_narrow"
             | "hvx_perm_pack"
             | "hvx_round"
+            | "hvx_mpyi"
+            | "hvx_mpys"
+            | "hvx_cmpy"
+            | "hvx_rmpy"
+            | "hvx_v6mpy"
     ) || matches!(
         label,
         "vmpyih"

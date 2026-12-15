@@ -848,6 +848,16 @@ bits and clears both result words for a count of −64. Narrowing shifts
 interleave the two inputs and round before saturation. Pack operations
 fill the low half of the result from the second input first.
 
+Grouped multiplies and sums of absolute differences select source
+lanes at each operand's own width. Sliding products can span both
+halves of a vector pair. Word products retain the low and high
+accumulators until the final rounding and saturation step. For
+`v6mpy`, the compiler selects the product terms for the encoded
+phase and direction. The native leaf reconstructs each signed 10-bit
+coefficient from its low byte and the two corresponding bits in byte
+three. The SMIR interpreter shares the term lists with the compiler.
+The direct CPU uses a separate implementation.
+
 Memory accesses, suspended MMIO, traps and unrecognized operation
 shapes continue through direct execution
 at the original packet boundary. The generic SMIR hot-block gate remains

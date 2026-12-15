@@ -3,6 +3,8 @@ use super::*;
 
 #[path = "jit_masks.rs"]
 mod masks;
+#[path = "jit_vprod.rs"]
+mod products;
 #[path = "jit_vshift.rs"]
 mod shifts;
 #[path = "jit_widen.rs"]
