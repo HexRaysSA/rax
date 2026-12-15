@@ -115,6 +115,8 @@ pub(crate) fn context(registers: &HexagonRegisters) -> rax::smir::SmirContext {
     let rax::smir::ir::context::ArchRegState::Hexagon(hexagon) = &mut state.arch_regs else {
         unreachable!();
     };
+    hexagon.c5 = registers.c[5];
+    hexagon.ugp = registers.c[10];
     hexagon.gp = registers.c[11] & !0x3f;
     hexagon.usr = registers.c[8];
     hexagon.sa = [registers.c[0], registers.c[2]];

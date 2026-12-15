@@ -262,6 +262,8 @@ fn packet_boundaries_are_observable_optimization_and_native_admission_barriers()
             HexagonReg::P(0),
             HexagonReg::Usr,
             HexagonReg::Gp,
+            HexagonReg::Ugp,
+            HexagonReg::C5,
             HexagonReg::V(31),
             HexagonReg::Q(3),
         ] {

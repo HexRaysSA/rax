@@ -184,6 +184,24 @@ The scalar implementation spans ordinary integer arithmetic, logic, compare/pred
 
 Specialized operations documented by the former README include CABAC bin decode and reciprocal/square-root seed behavior. Such operations require table and corner-case validation; a mnemonic being decoded is not enough.
 
+### User control pairs
+
+The direct CPU and SMIR support single and aligned pair transfers of
+the loop, predicate, modifier, status, PC, pointer and circular-start
+registers. C10 (UGP) preserves all 32 bits. C11 (GP) keeps bits 31:6.
+The [V68 register table](https://docs.qualcomm.com/doc/80-N2040-46/80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.pdf#page=43)
+lists bits 31:7. The [addressing definition](https://docs.qualcomm.com/doc/80-N2040-46/80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.pdf#page=86)
+specifies 26 data bits and 64-byte alignment. That definition agrees with
+[V69 Table 2-8](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=42)
+and QEMU 11 readback across V66 through V69.
+
+C9:8 reads the packet PC and USR. A raw write ignores the read-only PC
+half. The low word of C5:4 packs P0 through P3 from least to most
+significant byte. RAX preserves the reserved C5 high word across pair
+transfers for deterministic replay. No architectural meaning is assigned
+to those bits. The oracle accepts the names `ugp`, `c10`, `gp`, `c11`
+and `c5` for inspecting this state.
+
 ## Atomic memory
 
 The direct CPU reserves exactly the addressed word (4 bytes) or doubleword

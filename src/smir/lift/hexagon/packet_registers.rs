@@ -2,7 +2,7 @@
 
 use super::*;
 
-const REGISTER_COUNT: usize = 37;
+const REGISTER_COUNT: usize = 39;
 
 pub(super) struct PacketRegisters {
     old: [Option<VReg>; REGISTER_COUNT],
@@ -31,6 +31,8 @@ pub(super) fn register_index(register: VReg) -> Option<usize> {
 fn packet_index(register: VReg) -> Option<usize> {
     register_index(register).or_else(|| match register {
         VReg::Arch(ArchReg::Hexagon(HexagonReg::Gp)) => Some(32),
+        VReg::Arch(ArchReg::Hexagon(HexagonReg::Ugp)) => Some(37),
+        VReg::Arch(ArchReg::Hexagon(HexagonReg::C5)) => Some(38),
         VReg::Arch(ArchReg::Hexagon(HexagonReg::M(index))) if index < 2 => {
             Some(33 + index as usize)
         }
@@ -45,6 +47,8 @@ fn architectural(index: usize) -> VReg {
     let register = match index {
         0..32 => HexagonReg::R(index as u8),
         32 => HexagonReg::Gp,
+        37 => HexagonReg::Ugp,
+        38 => HexagonReg::C5,
         33..35 => HexagonReg::M((index - 33) as u8),
         35..37 => HexagonReg::Cs((index - 35) as u8),
         _ => unreachable!("packet scalar register index"),

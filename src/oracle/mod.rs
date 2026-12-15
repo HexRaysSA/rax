@@ -788,7 +788,7 @@ fn parse_arch_reg(source: SourceArch, name: &str) -> Option<ArchReg> {
         SourceArch::Aarch64 | SourceArch::Aarch32 | SourceArch::Thumb => {
             parse_arm_reg(&lower, source != SourceArch::Aarch64).map(ArchReg::Arm)
         }
-        SourceArch::Hexagon => parse_hexagon_reg(&lower).map(ArchReg::Hexagon),
+        SourceArch::Hexagon => hexagon::parse_hexagon_reg(&lower).map(ArchReg::Hexagon),
         SourceArch::RiscV64 | SourceArch::RiscV32 => parse_riscv_reg(&lower).map(ArchReg::RiscV),
         SourceArch::Ebpf => parse_ebpf_reg(&lower).map(ArchReg::Ebpf),
         _ => None,
@@ -855,38 +855,6 @@ fn parse_arm_reg(name: &str, aarch32: bool) -> Option<ArmReg> {
             let limit = if aarch32 { 15 } else { 30 };
             (idx <= limit).then_some(ArmReg::X(idx))
         }
-    }
-}
-
-fn parse_hexagon_reg(name: &str) -> Option<HexagonReg> {
-    match name {
-        "pc" => Some(HexagonReg::Pc),
-        "gp" => Some(HexagonReg::Gp),
-        "lr" => Some(HexagonReg::Lr),
-        "sp" => Some(HexagonReg::Sp),
-        "fp" => Some(HexagonReg::Fp),
-        "lc0" => Some(HexagonReg::Lc0),
-        "lc1" => Some(HexagonReg::Lc1),
-        "sa0" => Some(HexagonReg::Sa0),
-        "sa1" => Some(HexagonReg::Sa1),
-        "usr" => Some(HexagonReg::Usr),
-        _ if name.starts_with('r') => {
-            let idx = name.strip_prefix('r')?.parse::<u8>().ok()?;
-            (idx <= 31).then_some(HexagonReg::R(idx))
-        }
-        _ if name.starts_with('p') => {
-            let idx = name.strip_prefix('p')?.parse::<u8>().ok()?;
-            (idx <= 3).then_some(HexagonReg::P(idx))
-        }
-        _ if name.starts_with('m') => {
-            let idx = name.strip_prefix('m')?.parse::<u8>().ok()?;
-            (idx <= 1).then_some(HexagonReg::M(idx))
-        }
-        _ if name.starts_with("cs") => {
-            let idx = name.strip_prefix("cs")?.parse::<u8>().ok()?;
-            (idx <= 1).then_some(HexagonReg::Cs(idx))
-        }
-        _ => None,
     }
 }
 
@@ -4630,7 +4598,7 @@ fn arch_reg_json(reg: &ArchReg) -> Map<String, Value> {
         }
         ArchReg::Hexagon(reg) => {
             obj.insert("arch".to_string(), json!("hexagon"));
-            obj.insert("name".to_string(), json!(hexagon_reg_name(reg)));
+            obj.insert("name".to_string(), json!(hexagon::hexagon_reg_name(reg)));
         }
         ArchReg::RiscV(reg) => {
             obj.insert("arch".to_string(), json!("riscv"));
@@ -4700,27 +4668,6 @@ fn x86_reg_name(reg: &X86Reg) -> String {
         X86Reg::Ymm(n) => format!("ymm{n}"),
         X86Reg::Zmm(n) => format!("zmm{n}"),
         X86Reg::K(n) => format!("k{n}"),
-    }
-}
-
-fn hexagon_reg_name(reg: &HexagonReg) -> String {
-    match reg {
-        HexagonReg::R(n) => format!("r{n}"),
-        HexagonReg::P(n) => format!("p{n}"),
-        HexagonReg::Pc => "pc".to_string(),
-        HexagonReg::Gp => "gp".to_string(),
-        HexagonReg::Lr => "lr".to_string(),
-        HexagonReg::Sp => "sp".to_string(),
-        HexagonReg::Fp => "fp".to_string(),
-        HexagonReg::Lc0 => "lc0".to_string(),
-        HexagonReg::Lc1 => "lc1".to_string(),
-        HexagonReg::Sa0 => "sa0".to_string(),
-        HexagonReg::Sa1 => "sa1".to_string(),
-        HexagonReg::Usr => "usr".to_string(),
-        HexagonReg::V(n) => format!("v{n}"),
-        HexagonReg::Q(n) => format!("q{n}"),
-        HexagonReg::M(n) => format!("m{n}"),
-        HexagonReg::Cs(n) => format!("cs{n}"),
     }
 }
 

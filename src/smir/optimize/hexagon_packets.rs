@@ -12,6 +12,8 @@ pub(super) fn boundary_sources() -> Vec<VReg> {
     for register in [
         HexagonReg::Pc,
         HexagonReg::Gp,
+        HexagonReg::Ugp,
+        HexagonReg::C5,
         HexagonReg::Sp,
         HexagonReg::Fp,
         HexagonReg::Lr,

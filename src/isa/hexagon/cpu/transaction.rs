@@ -53,7 +53,9 @@ impl HexagonVcpu {
                     (value >> (byte * 8)) as u8,
                 );
             }
-        } else {
+        } else if index != 9 {
+            // V68 §2.2.1. A write to PC, including the high half of
+            // C9:8, cannot redirect this packet or change its link.
             self.regs.set_control(index, value);
         }
     }

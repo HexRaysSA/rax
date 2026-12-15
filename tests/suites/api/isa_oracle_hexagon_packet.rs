@@ -277,7 +277,7 @@ fn seeded_control_transfer_packet_reads_old_gp_and_reports_committed_gp() {
 
 #[test]
 fn unrepresented_control_register_has_no_complete_or_partial_ir() {
-    assert_rejected(&packet(&[0x6a0ac001]), "control-register read C10");
+    assert_rejected(&packet(&[0x6a14c001]), "control-register read C20");
 }
 
 #[test]
@@ -966,4 +966,60 @@ fn guest_registers_preserve_operand_bits_and_slot_limits() {
         );
         assert_rejected(&value, "reserved G4 fields or odd register pair");
     }
+}
+
+#[test]
+fn control_pairs_seed_and_publish_ugp_without_gp_alignment() {
+    use rax::oracle::{OracleSeed, decode_to_json_with_seed};
+    for (word, regs, expected) in [
+        (
+            0x6320_c00au32,
+            [
+                ("r0", 0x1234_567f),
+                ("r1", 0xffff_ffff),
+                ("ugp", 0),
+                ("gp", 0),
+            ],
+            [("ugp", "0x1234567f"), ("gp", "0xffffffc0")],
+        ),
+        (
+            0x680a_c01e,
+            [
+                ("r30", 0),
+                ("r31", 0),
+                ("c10", 0xba98_765f),
+                ("c11", 0x2040),
+            ],
+            [("r30", "0xba98765f"), ("r31", "0x2040")],
+        ),
+        (
+            0x6804_c006,
+            [("r6", 0), ("r7", 0), ("p3", 0x81), ("c5", 0x89ab_cdef)],
+            [("r6", "0x81000000"), ("r7", "0x89abcdef")],
+        ),
+    ] {
+        let v = decode_to_json_with_seed(
+            &word.to_le_bytes(),
+            &OracleOptions {
+                isa: OracleIsa::Hexagon,
+                pc: 0x1000,
+                ..Default::default()
+            },
+            Some(&OracleSeed {
+                regs: regs.map(|(k, n)| (k.to_owned(), n)).into(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        for (reg, value) in expected {
+            assert_eq!(
+                v["side_effects"]["changed_regs"][reg]["after"], value,
+                "{v}"
+            );
+        }
+    }
+    assert_rejected(
+        &packet(&[0x6320_4004, 0x4382_c001]),
+        "packed predicate control write is not a .new producer",
+    );
 }

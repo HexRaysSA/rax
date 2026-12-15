@@ -376,6 +376,10 @@ pub enum HexagonReg {
     P(u8),
     /// Program counter
     Pc,
+    /// User general pointer, C10.
+    Ugp,
+    /// Opaque reserved high word of C5:4 pair transfers.
+    C5,
     /// Global pointer
     Gp,
     /// Link register

@@ -842,6 +842,10 @@ pub struct HexagonRegState {
     pub p: [u8; 4],
     /// Program counter
     pub pc: u32,
+    /// User general pointer (C10), including low bits.
+    pub ugp: u32,
+    /// Opaque C5:4 high word preserved across pair transfers.
+    pub c5: u32,
     /// Global pointer
     pub gp: u32,
     /// Link register (R31)
@@ -1170,6 +1174,8 @@ impl SmirContext {
                 HexagonReg::R(n) => hex.get_r(n) as u64,
                 HexagonReg::P(n) => hex.p[n as usize] as u64,
                 HexagonReg::Pc => hex.pc as u64,
+                HexagonReg::Ugp => hex.ugp as u64,
+                HexagonReg::C5 => hex.c5 as u64,
                 HexagonReg::Gp => hex.gp as u64,
                 HexagonReg::Lr => hex.lr as u64,
                 HexagonReg::Sp => hex.sp as u64,
@@ -1255,7 +1261,9 @@ impl SmirContext {
                 HexagonReg::R(n) => hex.set_r(n, value as u32),
                 HexagonReg::P(n) => hex.p[n as usize] = value as u8,
                 HexagonReg::Pc => hex.pc = value as u32,
-                HexagonReg::Gp => hex.gp = value as u32,
+                HexagonReg::Ugp => hex.ugp = value as u32,
+                HexagonReg::C5 => hex.c5 = value as u32,
+                HexagonReg::Gp => hex.gp = value as u32 & !0x3f,
                 HexagonReg::Lr => hex.set_r(31, value as u32),
                 HexagonReg::Sp => hex.set_r(29, value as u32),
                 HexagonReg::Fp => hex.set_r(30, value as u32),

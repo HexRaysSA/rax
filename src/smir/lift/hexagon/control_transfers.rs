@@ -2,6 +2,59 @@
 use super::*;
 
 impl HexagonLifter {
+    /// V68 Table 2-4 and p.221. Apply the scalar contract independently to
+    /// each half, while retaining one instruction for packet write guards,
+    /// predicate dependencies and fault rollback.
+    pub(super) fn lift_control_pair(
+        &self,
+        control: u8,
+        gpr: u8,
+        read: bool,
+        addr: GuestAddr,
+        ctx: &mut LiftContext,
+    ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
+        if (control | gpr) & 1 != 0 || gpr >= 32 || control >= 14 {
+            return Err(LiftError::Unsupported {
+                addr,
+                mnemonic: if read { "tfrcpp" } else { "tfrpcp" }.into(),
+            });
+        }
+        let mut ops = Vec::new();
+        for half in 0..2 {
+            let c = control + half;
+            let r = gpr + half;
+            if c == 5 {
+                // C5 is reserved. Preserve the existing direct CPU's
+                // opaque pair high word, as QEMU does. This gives it no
+                // independent scalar or status-register semantics.
+                let backing = VReg::Arch(ArchReg::Hexagon(HexagonReg::C5));
+                let g = self.hex_reg(r);
+                let (dst, src) = if read { (g, backing) } else { (backing, g) };
+                ops.push(SmirOp::new(
+                    OpId(ops.len() as u16),
+                    addr,
+                    OpKind::Mov {
+                        dst,
+                        src: SrcOperand::Reg(src),
+                        width: OpWidth::W32,
+                    },
+                ));
+                continue;
+            }
+            let transfer = if read {
+                DecodedInsn::TfrCrR { dst: r, src: c }
+            } else {
+                DecodedInsn::TfrRrCr { dst: c, src: r }
+            };
+            let (part, _) = self.lift_control_transfer(&transfer, addr, ctx)?;
+            for mut op in part {
+                op.id = OpId(ops.len() as u16);
+                ops.push(op);
+            }
+        }
+        Ok((ops, ControlFlow::Fallthrough))
+    }
+
     pub(super) fn lift_control_transfer(
         &self,
         insn: &DecodedInsn,

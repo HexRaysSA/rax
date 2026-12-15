@@ -18,6 +18,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod control_pairs;
 mod oracle_wire;
 mod oracle_wire_tests;
 mod predicated_alu;

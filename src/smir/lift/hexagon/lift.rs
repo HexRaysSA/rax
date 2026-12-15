@@ -1412,74 +1412,12 @@ impl HexagonLifter {
                 return self.lift_control_transfer(insn, addr, ctx);
             }
 
-            // Control-register PAIR transfers.
-            //
-            // `Rdd = Css` (tfrcpp): read the even/odd control-register pair into a
-            // GPR pair. `src` is the EVEN control-register number of the pair (the
-            // encoding stores the c-reg number directly, e.g. `c7:6` -> src=6).
-            // The interpreter (cpu.rs) does
-            //   new_r[dst]   = control(src);
-            //   new_r[dst+1] = control(src+1);
-            // so lift to two Movs reading the SMIR c-reg value regs into the GPRs.
-            // Only lift when BOTH halves of the pair are modeled value registers
-            // (LC/SA/M/CS/USR/GP) — see `hex_creg_value`. A pair whose half is an
-            // unmodeled c-reg (C5 reserved, C10 UGP) or the PC (C9) is rejected.
-            DecodedInsn::TfrCrRPair { dst, src } => match self.hex_creg_pair_values(*src) {
-                Some((lo, hi)) => {
-                    push_op!(OpKind::Mov {
-                        dst: self.hex_reg(*dst),
-                        src: SrcOperand::Reg(lo),
-                        width: OpWidth::W32,
-                    });
-                    push_op!(OpKind::Mov {
-                        dst: self.hex_reg(*dst + 1),
-                        src: SrcOperand::Reg(hi),
-                        width: OpWidth::W32,
-                    });
-                    ControlFlow::Fallthrough
-                }
-                None => {
-                    return Err(LiftError::Unsupported {
-                        addr,
-                        mnemonic: "tfrcpp".to_string(),
-                    });
-                }
-            },
-            // `Cdd = Rss` (tfrpcp): write a GPR pair into the control-register pair.
-            // The interpreter does
-            //   set_control(dst,   r[src]);
-            //   set_control(dst+1, r[src+1]);
-            // Lift to two Movs writing the GPRs into the SMIR c-reg value regs.
-            // Same modeled-pair gating as tfrcpp, including the even-pair-base
-            // requirement. GP is defensively masked in case a modeled pair ever
-            // reaches it, matching set_control(11).
-            DecodedInsn::TfrRrCrPair { dst, src } => match self.hex_creg_pair_values(*dst) {
-                Some((lo, hi)) => {
-                    self.emit_creg_value_write(
-                        &mut ops,
-                        &mut op_id,
-                        addr,
-                        ctx,
-                        lo,
-                        self.hex_reg(*src),
-                    );
-                    self.emit_creg_value_write(
-                        &mut ops,
-                        &mut op_id,
-                        addr,
-                        ctx,
-                        hi,
-                        self.hex_reg(*src + 1),
-                    );
-                    ControlFlow::Fallthrough
-                }
-                None => {
-                    return Err(LiftError::Unsupported {
-                        addr,
-                        mnemonic: "tfrpcp".to_string(),
-                    });
-                }
-            },
+            DecodedInsn::TfrCrRPair { dst, src } => {
+                return self.lift_control_pair(*src, *dst, true, addr, ctx);
+            }
+            DecodedInsn::TfrRrCrPair { dst, src } => {
+                return self.lift_control_pair(*dst, *src, false, addr, ctx);
+            }
             DecodedInsn::DcZero { base } => {
                 // `dczeroa(Rs)`: zero the 32-byte cache line at `Rs & !31`.
                 // Compute the aligned base address, materialize a zero register,

@@ -143,22 +143,8 @@ impl HexagonLifter {
         VReg::Arch(ArchReg::Hexagon(HexagonReg::Cs(modsel & 1)))
     }
 
-    /// Map a Hexagon control-register index to the SMIR `HexagonReg` that models
-    /// it AS A PLAIN VALUE REGISTER, for the control-register PAIR transfers
-    /// (`tfrcpp`/`tfrpcp`). The interpreter stores control regs in `c[0..32]`
-    /// (see `HexagonRegisters::control`/`set_control` in cpu/state.rs):
-    ///   C0=SA0  C1=LC0  C2=SA1  C3=LC1  C4=P3:0  C5=(reserved)  C6=M0  C7=M1
-    ///   C8=USR  C9=PC   C10=UGP C11=GP  C12=CS0  C13=CS1
-    /// Returns `Some(vreg)` only for indices the SMIR `HexagonRegState` models as
-    /// a value register. Deliberately `None` for:
-    ///   - C4 (P3:0): packed predicates, not a single modeled register (and it is
-    ///     only ever the LOW half of the C5:C4 pair, whose high half is unmodeled);
-    ///   - C5 (reserved), C10 (UGP): unmodeled in `HexagonRegState`;
-    ///   - C9 (PC): modeled, but the program counter is NOT a plain data register
-    ///     in the per-instruction value-move model — writing it (`tfrpcp` to C9:C8)
-    ///     is a control transfer, and reading it depends on the packet-PC, neither
-    ///     of which this value-move lift captures. So the C9:C8 pair is rejected.
-    /// A pair transfer is lifted only when BOTH halves return `Some`.
+    /// Scalar value registers. PC uses packet-relative reads, C4 packs four
+    /// P bytes, and the reserved C5 is transferred only as part of C5:4.
     pub(crate) fn hex_creg_value(&self, idx: u8) -> Option<VReg> {
         let reg = match idx {
             0 => HexagonReg::Sa0,
@@ -168,19 +154,13 @@ impl HexagonLifter {
             6 => HexagonReg::M(0),
             7 => HexagonReg::M(1),
             8 => HexagonReg::Usr,
+            10 => HexagonReg::Ugp,
             11 => HexagonReg::Gp,
             12 => HexagonReg::Cs(0),
             13 => HexagonReg::Cs(1),
             _ => return None,
         };
         Some(VReg::Arch(ArchReg::Hexagon(reg)))
-    }
-
-    pub(crate) fn hex_creg_pair_values(&self, idx: u8) -> Option<(VReg, VReg)> {
-        if idx & 1 != 0 {
-            return None;
-        }
-        Some((self.hex_creg_value(idx)?, self.hex_creg_value(idx + 1)?))
     }
 
     /// Convert Hexagon shift kind to SMIR shift op

@@ -501,3 +501,60 @@ pub(super) fn hvx_indexed_json(op: &crate::smir::ir::ops::HvxIndexedOp) -> Value
     }
     value
 }
+
+pub(super) fn parse_hexagon_reg(name: &str) -> Option<HexagonReg> {
+    match name {
+        "pc" => Some(HexagonReg::Pc),
+        "gp" | "c11" => Some(HexagonReg::Gp),
+        "ugp" | "c10" => Some(HexagonReg::Ugp),
+        "c5" => Some(HexagonReg::C5),
+        "lr" => Some(HexagonReg::Lr),
+        "sp" => Some(HexagonReg::Sp),
+        "fp" => Some(HexagonReg::Fp),
+        "lc0" => Some(HexagonReg::Lc0),
+        "lc1" => Some(HexagonReg::Lc1),
+        "sa0" => Some(HexagonReg::Sa0),
+        "sa1" => Some(HexagonReg::Sa1),
+        "usr" => Some(HexagonReg::Usr),
+        _ if name.starts_with('r') => {
+            let idx = name.strip_prefix('r')?.parse::<u8>().ok()?;
+            (idx <= 31).then_some(HexagonReg::R(idx))
+        }
+        _ if name.starts_with('p') => {
+            let idx = name.strip_prefix('p')?.parse::<u8>().ok()?;
+            (idx <= 3).then_some(HexagonReg::P(idx))
+        }
+        _ if name.starts_with('m') => {
+            let idx = name.strip_prefix('m')?.parse::<u8>().ok()?;
+            (idx <= 1).then_some(HexagonReg::M(idx))
+        }
+        _ if name.starts_with("cs") => {
+            let idx = name.strip_prefix("cs")?.parse::<u8>().ok()?;
+            (idx <= 1).then_some(HexagonReg::Cs(idx))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn hexagon_reg_name(reg: &HexagonReg) -> String {
+    match reg {
+        HexagonReg::R(n) => format!("r{n}"),
+        HexagonReg::P(n) => format!("p{n}"),
+        HexagonReg::Pc => "pc".to_string(),
+        HexagonReg::Gp => "gp".to_string(),
+        HexagonReg::Ugp => "ugp".to_string(),
+        HexagonReg::C5 => "c5".to_string(),
+        HexagonReg::Lr => "lr".to_string(),
+        HexagonReg::Sp => "sp".to_string(),
+        HexagonReg::Fp => "fp".to_string(),
+        HexagonReg::Lc0 => "lc0".to_string(),
+        HexagonReg::Lc1 => "lc1".to_string(),
+        HexagonReg::Sa0 => "sa0".to_string(),
+        HexagonReg::Sa1 => "sa1".to_string(),
+        HexagonReg::Usr => "usr".to_string(),
+        HexagonReg::V(n) => format!("v{n}"),
+        HexagonReg::Q(n) => format!("q{n}"),
+        HexagonReg::M(n) => format!("m{n}"),
+        HexagonReg::Cs(n) => format!("cs{n}"),
+    }
+}

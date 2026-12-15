@@ -71,6 +71,8 @@ fn contract(
             6 => hex.m[0],
             7 => hex.m[1],
             8 => hex.usr,
+            5 => hex.c5,
+            10 => hex.ugp,
             11 => hex.gp,
             12 => hex.cs[0],
             13 => hex.cs[1],
@@ -186,7 +188,7 @@ fn circular_postincrement_uses_old_modifier_length() {
 
 #[test]
 fn scalar_control_reads_preserve_every_represented_value() {
-    for index in [0, 1, 2, 3, 6, 7, 8, 11, 12, 13] {
+    for index in [0, 1, 2, 3, 6, 7, 8, 10, 11, 12, 13] {
         let value = if index == 11 { 0x12345640 } else { 0x12345678 };
         contract(
             &[0x6a00c001 | ((index as u32) << 16)],
@@ -203,7 +205,7 @@ fn scalar_control_reads_preserve_every_represented_value() {
 }
 #[test]
 fn scalar_control_writes_commit_every_represented_value() {
-    for index in [0, 1, 2, 3, 6, 7, 8, 11, 12, 13] {
+    for index in [0, 1, 2, 3, 6, 7, 8, 10, 11, 12, 13] {
         let value = if index == 11 { 0x12345640 } else { 0x12345678 };
         contract(
             &[0x6220c000 | index as u32],
@@ -271,7 +273,7 @@ fn unrepresented_control_registers_reject_instead_of_using_system_stubs() {
     use rax::smir::lift::LiftError;
     use rax::smir::{HexagonLifter, LiftContext, SmirLifter};
     for index in [
-        5_u32, 10, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        5_u32, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
     ] {
         for word in [0x6a00c001 | (index << 16), 0x6220c000 | index] {
             let mut lifter = HexagonLifter::default_isa();
@@ -444,4 +446,178 @@ fn usr_read_in_the_next_packet_observes_the_committed_sticky_bit() {
         0x20001,
         false,
     );
+}
+
+#[test]
+fn linux_event_dispatch_saves_r24_to_r27_while_reading_gp_and_ugp() {
+    use rax::smir::ir::memory::SmirMemory;
+    // Linux v6.12 event_dispatch at 0xc001af24 in the V68 fixture.
+    // R31:30=C11:10 || memd(R0+#160)=R27:26 || memd(R0+#152)=R25:24.
+    let words = [0x680a_401eu32, 0xa1c0_5a14, 0xa1c0_d813];
+    let (mut cpu, ram, mut before) = machine(words[0], 0x2000, 0x1000, Endianness::Little);
+    for (i, w) in words.iter().enumerate() {
+        ram.write_slice(&w.to_le_bytes(), GuestAddress(0x1000 + 4 * i as u64))
+            .unwrap();
+    }
+    before.r[0] = 0x2000;
+    before.r[24..28].copy_from_slice(&[0x0246_8ace, 0x1357_9bdf, 0x9876_5432, 0xfedc_ba98]);
+    before.c[10] = 0x1234_567f;
+    before.c[11] = 0x2345_6740;
+    let bytes: Vec<_> = before.r[24..28]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    let mut expected = before.r;
+    expected[30] = 0x1234_567f;
+    expected[31] = 0x2345_6740;
+    cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+    assert!(cpu.step_insn().unwrap().is_none());
+    assert_eq!(regs(&cpu).r, expected);
+    assert_eq!(cpu.current_pc(), 0x100c);
+    let mut saved = [0; 16];
+    ram.read_slice(&mut saved, GuestAddress(0x2098)).unwrap();
+    assert_eq!(saved.as_slice(), bytes);
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let (state, mut mem, exit) = lifted(&words, &before, level);
+        assert!(matches!(exit, BlockResult::Exit(ExitReason::Halt)));
+        let ArchRegState::Hexagon(h) = state.arch_regs else {
+            panic!()
+        };
+        assert_eq!(h.r, expected);
+        assert_eq!((h.fp, h.lr, h.pc), (expected[30], expected[31], 0x100c));
+        mem.read(0x2098, &mut saved).unwrap();
+        assert_eq!(saved.as_slice(), bytes);
+    }
+}
+
+#[test]
+fn gp_pair_write_uses_old_gp_for_load_and_rolls_back_both_halves_on_fault() {
+    let words = [0x6322_400au32, 0x4980_c001];
+    for fault in [false, true] {
+        let (mut cpu, ram, mut before) = machine(words[0], 0x1234, 0x1000, Endianness::Little);
+        ram.write_slice(&words[1].to_le_bytes(), GuestAddress(0x1004))
+            .unwrap();
+        before.c[10] = 0x89ab_cdef;
+        before.c[11] = if fault { 0x4000 } else { 0x2000 };
+        before.r[2] = 0xffff_ffff;
+        before.r[3] = 0x307f;
+        cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        assert_eq!(cpu.step_insn().is_err(), fault);
+        let expected = if fault {
+            (0x1234, 0x89ab_cdef, 0x4000, 0x1000)
+        } else {
+            (0xa5a5_a5a5, 0xffff_ffff, 0x3040, 0x1008)
+        };
+        let r = regs(&cpu);
+        assert_eq!((r.r[1], r.c[10], r.c[11], r.pc()), expected);
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let (state, _, result) = lifted(&words, &before, level);
+            if fault {
+                assert!(matches!(
+                    result,
+                    BlockResult::Exit(ExitReason::MemoryFault {
+                        addr: 0x4000,
+                        write: false
+                    })
+                ));
+            } else {
+                assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
+            }
+            let ArchRegState::Hexagon(h) = state.arch_regs else {
+                panic!()
+            };
+            assert_eq!((h.r[1], h.ugp, h.gp, h.pc), expected);
+        }
+    }
+}
+
+#[test]
+fn pc_usr_pair_reads_packet_start_and_preserves_pc_on_raw_write() {
+    // LLVM rejects spelling a write to the read-only PC pair. The
+    // architectural C9 write has no effect (V68 §2.2.1). R0 supplies USR.
+    contract(
+        &[0x6320_c008, 0x6808_c002, 0x7063_c001],
+        |r| {
+            r.r[0] = 0x0080_0002;
+            r.r[1] = 0xabc0_0000;
+        },
+        0x1004,
+        0x0080_0002,
+        8,
+        0x0080_0002,
+        false,
+    );
+    // R3:2=C9:8 and a saturating add. R2 gets the original status.
+    contract(
+        &[0x6808_4002, 0xf645_c601],
+        |r| {
+            r.c[8] = 0x0002_0000;
+            r.r[5] = 0x7fff_ffff;
+            r.r[6] = 1;
+        },
+        0x7fff_ffff,
+        0x0002_0000,
+        8,
+        0x0002_0001,
+        false,
+    );
+}
+
+#[test]
+fn packed_pair_transfers_preserve_predicate_bytes_and_the_opaque_high_word() {
+    // C5:4=R1:0, R3:2=C5:4, R1=R3.
+    contract(
+        &[0x6320_c004, 0x6804_c002, 0x7063_c001],
+        |r| {
+            r.r[0] = 0x807f_00ff;
+            r.r[1] = 0x1020_3040;
+        },
+        0x1020_3040,
+        0x807f_00ff,
+        5,
+        0x1020_3040,
+        false,
+    );
+}
+
+#[test]
+fn packed_control_reads_never_see_a_coissued_compare() {
+    // PRM V68 §§3.3.1, 6.1.4. The packed C4 alias, like each P byte,
+    // is an ordinary input. QEMU 11 returns the new byte here when the
+    // extra explicit read of P0 is removed from the differential fixture.
+    for index in 0..4 {
+        for old in [0x807f_00ffu32, 0xffff_ffc0, 0x2180_a5fe, 0] {
+            for equal in [true, false] {
+                for read in [0x6804_4006u32, 0x6a04_4006] {
+                    let words = [read, 0xf201_c200 | index];
+                    let (mut cpu, ram, mut before) = machine(read, 7, 0x1000, Endianness::Little);
+                    before.set_control(4, old);
+                    before.c[5] = 0x1000_2001;
+                    before.r[2] = if equal { 7 } else { 3 };
+                    before.r[7] = 0xaaaa_5555;
+                    ram.write_slice(&words[1].to_le_bytes(), GuestAddress(0x1004))
+                        .unwrap();
+                    cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+                    assert!(cpu.step_insn().unwrap().is_none());
+                    let result = regs(&cpu);
+                    let mut expected = old.to_le_bytes();
+                    expected[index as usize] = if equal { 0xff } else { 0 };
+                    let high = if read == 0x6804_4006 {
+                        before.c[5]
+                    } else {
+                        before.r[7]
+                    };
+                    assert_eq!((result.r[6], result.r[7], result.p), (old, high, expected));
+                    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                        let (state, _, exit) = lifted(&words, &before, level);
+                        assert!(matches!(exit, BlockResult::Exit(ExitReason::Halt)));
+                        let ArchRegState::Hexagon(h) = state.arch_regs else {
+                            panic!()
+                        };
+                        assert_eq!((h.r[6], h.r[7], h.p), (old, high, expected));
+                    }
+                }
+            }
+        }
+    }
 }

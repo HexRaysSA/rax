@@ -143,8 +143,10 @@ impl PacketPredicates {
                     });
                 }
                 self.early[index] = early;
-                self.packed_control_write[index] =
-                    matches!(insn, DecodedInsn::TfrRrCr { dst: 4, .. });
+                self.packed_control_write[index] = matches!(
+                    insn,
+                    DecodedInsn::TfrRrCr { dst: 4, .. } | DecodedInsn::TfrRrCrPair { dst: 4, .. }
+                );
                 let computed = context.alloc_vreg();
                 copy(&mut result, address, computed, architectural(index));
                 self.new[index] = Some(if let Some(previous) = self.new[index] {
