@@ -31,6 +31,7 @@ mod doubleword;
 mod emit;
 mod exclusive;
 mod frames;
+mod unpack;
 pub use emit::*;
 mod control_transfers;
 mod helpers;

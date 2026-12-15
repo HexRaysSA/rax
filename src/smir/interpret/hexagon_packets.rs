@@ -349,6 +349,16 @@ impl SmirInterpreter {
                         operation: "PKTCOUNT write before V62",
                     });
                 }
+                OpKind::HexagonLoadBytes { width, dst, .. }
+                    if active.is_none()
+                        || !matches!(width, MemWidth::B2 | MemWidth::B4)
+                        || !matches!(dst, VReg::Virtual(_)) =>
+                {
+                    return BlockResult::Exit(ExitReason::Unsupported {
+                        addr: op.guest_pc,
+                        operation: "invalid Hexagon byte-sequence load",
+                    });
+                }
                 OpKind::HexagonCheckFrame { .. } if active.is_none() => {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
@@ -726,7 +736,25 @@ impl SmirInterpreter {
                         ..
                     }
                 );
-            if let Err(error) = self.execute_op(context, &mut memory, op) {
+            let result = if let OpKind::HexagonLoadBytes {
+                dst,
+                ref addr,
+                width,
+            } = op.kind
+            {
+                // Both legal widths were checked before the first packet.
+                // Keep scalar_word false even for the four-byte form.
+                let address = self.compute_address(context, addr);
+                let mut bytes = [0; 4];
+                memory
+                    .read(address, &mut bytes[..width.bytes() as usize])
+                    .map(|()| {
+                        context.write_vreg(dst, u64::from(u32::from_le_bytes(bytes)));
+                    })
+            } else {
+                self.execute_op(context, &mut memory, op)
+            };
+            if let Err(error) = result {
                 let pc = if let Some(initial) = snapshot.take() {
                     let pc = initial.pc;
                     initial.restore(context);

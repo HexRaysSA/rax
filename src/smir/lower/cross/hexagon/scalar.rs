@@ -300,6 +300,7 @@ impl<H: Host> Compiler<'_, H> {
             K::Lea { .. }
             | K::CheckMemoryAlignment { .. }
             | K::Load { .. }
+            | K::HexagonLoadBytes { .. }
             | K::PredLoad { .. }
             | K::Store { .. }
             | K::PredStore { .. }

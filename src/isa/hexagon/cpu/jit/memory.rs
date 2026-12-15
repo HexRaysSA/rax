@@ -22,7 +22,7 @@ impl HexagonVcpu {
                 access,
             });
         }
-        let logical = if matches!(action, Action::Release) {
+        let logical = if matches!(action, Action::Release | Action::LoadBytes) {
             self.logical_address(address, access)?
         } else {
             self.scalar_address(address, access, width)?
@@ -33,6 +33,7 @@ impl HexagonVcpu {
             return Ok(None);
         }
         let reply = match action {
+            Action::LoadBytes => u64::from(self.read_unpack_bytes(logical, alignment)?),
             Action::Load if width == MemWidth::Double => self.read_u64(logical)?,
             Action::Load => u64::from(self.load_mem(logical, width, MemSign::Unsigned)?),
             Action::Store | Action::Release => {

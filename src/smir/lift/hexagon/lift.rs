@@ -786,186 +786,21 @@ impl HexagonLifter {
 
                 ControlFlow::Fallthrough
             }
-            // Byte-unpack load (`L2_loadb{s,z}w{2,4}` + `_io/_pi/_pr/_pbr/_pci/
-            // _pcr/_ap/_ur`): load `count` (2 or 4) contiguous bytes starting at
-            // the EA and unpack each byte into a halfword lane — byte `i` (at
-            // EA+i) lands in halfword lane `i` (bits `16*i`), SIGN-extended for
-            // `membh` (bsw) or ZERO-extended for `memubh` (bzw). `count==2` writes
-            // the single 32-bit register `dst` (lanes 0,1); `count==4` writes the
-            // register PAIR whose even half is `dst` (even = lanes 0,1, odd =
-            // lanes 2,3). Mirrors the interpreter `LoadUnpack` arm exactly.
-            //
-            // None of these forms are predicated today (the decoder always sets
-            // `pred: None`), so reject any predicated form for safety.
+            DecodedInsn::LoadUnpack {
+                dst,
+                addr: mode,
+                count,
+                sign,
+                pred: None,
+            } => {
+                self.lift_unpack(&mut ops, addr, ctx, mode, *dst, *count, *sign)?;
+                ControlFlow::Fallthrough
+            }
             DecodedInsn::LoadUnpack { pred: Some(_), .. } => {
                 return Err(LiftError::Unsupported {
                     addr,
                     mnemonic: "pred_load_unpack".to_string(),
                 });
-            }
-            DecodedInsn::LoadUnpack {
-                dst,
-                addr: am,
-                count,
-                sign,
-                pred: None,
-            } => {
-                let count = *count as u32;
-                let sign_ext = self.hex_sign(*sign);
-
-                // --- effective address (bit-reversed base for `:brev`) ---
-                let ea = self
-                    .emit_postinc_load_ea(&mut ops, &mut op_id, addr, ctx, am)
-                    .unwrap_or_else(|| self.hex_addr(am, ctx));
-
-                // The address and unpacked result must have distinct destinations.
-                if let AddrMode::AbsSet { areg, addr: abs } = am {
-                    push_op!(OpKind::Mov {
-                        dst: self.hex_reg(*areg),
-                        src: SrcOperand::Imm(*abs as i32 as i64),
-                        width: OpWidth::W32,
-                    });
-                }
-
-                let staged_update =
-                    self.emit_postinc_update_value(&mut ops, &mut op_id, addr, ctx, am);
-
-                // Accumulate the unpacked halfword lanes into a 64-bit temp.
-                // `result |= zxt16(sxt/zxt-byte(load(EA+i))) << (16*i)`.
-                let result = ctx.alloc_vreg();
-                push_op!(OpKind::Mov {
-                    dst: result,
-                    src: SrcOperand::Imm(0),
-                    width: OpWidth::W64,
-                });
-                for i in 0..count {
-                    // Load byte i at EA+i, sign/zero-extended to 32 bits.
-                    let byte_addr = match &ea {
-                        Address::Direct(r) if i > 0 => {
-                            let off = ctx.alloc_vreg();
-                            push_op!(OpKind::Add {
-                                dst: off,
-                                src1: *r,
-                                src2: SrcOperand::Imm(i as i64),
-                                width: OpWidth::W32,
-                                flags: FlagUpdate::None,
-                            });
-                            Address::Direct(off)
-                        }
-                        Address::Direct(r) => Address::Direct(*r),
-                        Address::Absolute(a) => Address::Absolute(*a + i as u64),
-                        other => {
-                            // BaseOffset / GpRel / BaseIndexScale: fold the +i into
-                            // the displacement via a fresh BaseOffset on a computed
-                            // base is awkward; instead materialise the EA once.
-                            // For the common `_io`/`_ur`/`_gp` modes this branch
-                            // adds the lane offset onto the resolved displacement.
-                            match other {
-                                Address::BaseOffset {
-                                    base,
-                                    offset,
-                                    disp_size,
-                                } => Address::BaseOffset {
-                                    base: *base,
-                                    offset: offset + i as i64,
-                                    disp_size: *disp_size,
-                                },
-                                Address::GpRel { offset } => Address::GpRel {
-                                    offset: offset.wrapping_add(i as i32),
-                                },
-                                Address::BaseIndexScale {
-                                    base,
-                                    index,
-                                    scale,
-                                    disp,
-                                    disp_size,
-                                } => Address::BaseIndexScale {
-                                    base: *base,
-                                    index: *index,
-                                    scale: *scale,
-                                    disp: disp + i as i32,
-                                    disp_size: *disp_size,
-                                },
-                                _ => other.clone(),
-                            }
-                        }
-                    };
-                    let b = ctx.alloc_vreg();
-                    push_op!(OpKind::Load {
-                        dst: b,
-                        addr: byte_addr,
-                        width: MemWidth::B1,
-                        sign: sign_ext,
-                    });
-                    // Keep only the low 16 bits of the (sign/zero-)extended byte
-                    // so each lane is a clean halfword.
-                    let lane = ctx.alloc_vreg();
-                    push_op!(OpKind::And {
-                        dst: lane,
-                        src1: b,
-                        src2: SrcOperand::Imm(0xffff),
-                        width: OpWidth::W64,
-                        flags: FlagUpdate::None,
-                    });
-                    let shifted = if i == 0 {
-                        lane
-                    } else {
-                        let s = ctx.alloc_vreg();
-                        push_op!(OpKind::Shl {
-                            dst: s,
-                            src: lane,
-                            amount: SrcOperand::Imm((16 * i) as i64),
-                            width: OpWidth::W64,
-                            flags: FlagUpdate::None,
-                        });
-                        s
-                    };
-                    let acc = ctx.alloc_vreg();
-                    push_op!(OpKind::Or {
-                        dst: acc,
-                        src1: result,
-                        src2: SrcOperand::Reg(shifted),
-                        width: OpWidth::W64,
-                        flags: FlagUpdate::None,
-                    });
-                    push_op!(OpKind::Mov {
-                        dst: result,
-                        src: SrcOperand::Reg(acc),
-                        width: OpWidth::W64,
-                    });
-                }
-
-                // --- write the destination register(s) ---
-                self.emit_commit_postinc_update(&mut ops, &mut op_id, addr, staged_update);
-                if count == 2 {
-                    push_op!(OpKind::Mov {
-                        dst: self.hex_reg(*dst),
-                        src: SrcOperand::Reg(result),
-                        width: OpWidth::W32,
-                    });
-                } else {
-                    let even = *dst & !1;
-                    push_op!(OpKind::Mov {
-                        dst: self.hex_reg(even),
-                        src: SrcOperand::Reg(result),
-                        width: OpWidth::W32,
-                    });
-                    let hi = ctx.alloc_vreg();
-                    push_op!(OpKind::Shr {
-                        dst: hi,
-                        src: result,
-                        amount: SrcOperand::Imm(32),
-                        width: OpWidth::W64,
-                        flags: FlagUpdate::None,
-                    });
-                    push_op!(OpKind::Mov {
-                        dst: self.hex_reg(even + 1),
-                        src: SrcOperand::Reg(hi),
-                        width: OpWidth::W32,
-                    });
-                }
-
-                ControlFlow::Fallthrough
             }
 
             // Predicated stores CANCEL on a false predicate; new-value (`.new`)

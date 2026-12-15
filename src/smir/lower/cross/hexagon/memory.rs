@@ -25,6 +25,7 @@ pub(super) fn width(width: Width) -> Option<MemWidth> {
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
     Load,
+    LoadBytes,
     Store,
     Release,
 }
@@ -32,7 +33,7 @@ pub(crate) enum Action {
 impl Action {
     pub(crate) fn access(self) -> MemoryAccessKind {
         match self {
-            Self::Load => MemoryAccessKind::Read,
+            Self::Load | Self::LoadBytes => MemoryAccessKind::Read,
             Self::Store | Self::Release => MemoryAccessKind::Write,
         }
     }

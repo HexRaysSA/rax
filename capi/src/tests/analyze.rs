@@ -549,3 +549,26 @@ fn hexagon_clock_transfers_and_implicit_ticks_use_control_register_ids() {
         assert!(!effects.iter().any(|e| e.kind == RAX_EFFECT_MEMORY));
     }
 }
+
+#[test]
+fn hexagon_unpack_is_one_read_at_the_original_memory_width() {
+    for (word, bits) in [
+        (0x9026_c008u32, 16),
+        (0x9066_c008, 16),
+        (0x90e6_c008, 32),
+        (0x90a6_c008, 32),
+    ] {
+        let (_, effects) = analyze(RaxArch::Hexagon, 0, &word.to_le_bytes());
+        let accesses: Vec<_> = effects
+            .iter()
+            .filter(|e| e.kind == RAX_EFFECT_MEMORY)
+            .collect();
+        assert_eq!(accesses.len(), 1, "{word:08x}");
+        let read = accesses[0];
+        assert_eq!(
+            read.access & (RAX_EFFECT_READ | RAX_EFFECT_WRITE),
+            RAX_EFFECT_READ
+        );
+        assert_eq!(read.width_bits, bits);
+    }
+}

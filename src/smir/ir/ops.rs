@@ -1044,6 +1044,16 @@ pub enum OpKind {
         sign: SignExtend,
     },
 
+    /// One naturally aligned MEMBH or MEMUBH byte sequence inside a Hexagon
+    /// packet. Read B2 or B4 once. Byte i occupies bits 8*i+7:8*i regardless
+    /// of scalar byte order. Zero the remaining bits. This is a RAM access
+    /// and does not permit scalar word I/O. Lane extension follows in IR.
+    HexagonLoadBytes {
+        dst: VReg,
+        addr: Address,
+        width: MemWidth,
+    },
+
     /// Store to memory
     Store {
         src: VReg,

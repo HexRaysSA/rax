@@ -543,67 +543,80 @@ fn loadalign_postinc_alias_uses_staged_update_before_pair_write() {
 }
 
 #[test]
-fn loadunpack_postinc_alias_commits_writeback_after_byte_loads() {
-    let ops = lift_decoded(DecodedInsn::LoadUnpack {
-        dst: 0,
-        addr: AddrMode::PostIncReg { base: 0, modsel: 0 },
-        count: 2,
-        sign: MemSign::Unsigned,
-        pred: None,
-    });
-    let r0 = hex_r(0);
-    let (ea_idx, ea) = materialized_ea_from(&ops, r0);
-    let staged_idx = op_index(&ops, |kind| {
-        matches!(
-            kind,
-            OpKind::Add {
-                dst,
-                src1,
-                src2: SrcOperand::Reg(src2),
-                width: OpWidth::W32,
-                flags: FlagUpdate::None,
-            } if dst.is_virtual() && *src1 == r0 && *src2 == hex_m(0)
-        )
-    });
-    let first_load_idx = op_index(&ops, |kind| {
-        matches!(
-            kind,
-            OpKind::Load {
-                addr: Address::Direct(addr),
-                width: MemWidth::B1,
-                sign: SignExtend::Zero,
-                ..
-            } if *addr == ea
-        )
-    });
-    let commit_idx = op_index_after(&ops, first_load_idx, |kind| {
-        matches!(
-            kind,
-            OpKind::Mov {
-                dst,
-                src: SrcOperand::Reg(_),
-                width: OpWidth::W32,
-            } if *dst == r0
-        )
-    });
-    let final_write_idx = op_index_after(&ops, commit_idx, |kind| {
-        matches!(
-            kind,
-            OpKind::Mov {
-                dst,
-                src: SrcOperand::Reg(_),
-                width: OpWidth::W32,
-            } if *dst == r0
-        )
-    });
-
-    assert!(
-        ea_idx < staged_idx
-            && staged_idx < first_load_idx
-            && first_load_idx < commit_idx
-            && commit_idx < final_write_idx,
-        "expected unpack byte load before committed update and aliased write: {ops:#?}"
-    );
+fn loadunpack_postinc_stages_the_base_before_one_byte_sequence_read() {
+    // The raw emitter runs before packet write claims. Packet execution
+    // raises 0x1d for the R0 overlap, tested by the packet harness.
+    for (count, width, dst) in [(2, MemWidth::B2, 0), (4, MemWidth::B4, 4)] {
+        let ops = lift_decoded(DecodedInsn::LoadUnpack {
+            dst,
+            addr: AddrMode::PostIncReg { base: 0, modsel: 0 },
+            count,
+            sign: MemSign::Unsigned,
+            pred: None,
+        });
+        let r0 = hex_r(0);
+        let (ea_idx, ea) = materialized_ea_from(&ops, r0);
+        let staged_idx = op_index(&ops, |kind| {
+            matches!(
+                kind,
+                OpKind::Add {
+                    dst,
+                    src1,
+                    src2: SrcOperand::Reg(src2),
+                    width: OpWidth::W32,
+                    flags: FlagUpdate::None,
+                } if dst.is_virtual() && *src1 == r0 && *src2 == hex_m(0)
+            )
+        });
+        let load_idx = op_index(&ops, |kind| {
+            matches!(
+                kind,
+                OpKind::HexagonLoadBytes {
+                    addr: Address::Direct(addr),
+                    width: actual,
+                    ..
+                } if *addr == ea && *actual == width
+            )
+        });
+        let commit_idx = op_index_after(&ops, load_idx, |kind| {
+            matches!(
+                kind,
+                OpKind::Mov {
+                    dst,
+                    src: SrcOperand::Reg(_),
+                    width: OpWidth::W32,
+                } if *dst == r0
+            )
+        });
+        let final_write_idx = op_index_after(&ops, commit_idx, |kind| {
+            matches!(
+                kind,
+                OpKind::Bfi { dst: result, lsb: 16, width_bits: 16, op_width: OpWidth::W32, .. }
+                    if *result == hex_r(dst)
+            )
+        });
+        assert_eq!(ops.iter().filter(|op| op.kind.reads_memory()).count(), 1);
+        assert_eq!(
+            ops.iter()
+                .filter(|op| matches!(
+                    op.kind,
+                    OpKind::Bfx {
+                        width_bits: 8,
+                        sign_extend: false,
+                        ..
+                    }
+                ))
+                .count(),
+            usize::from(count)
+        );
+        assert!(
+            ea_idx < staged_idx
+                && staged_idx < load_idx
+                && load_idx < commit_idx
+                && commit_idx < final_write_idx,
+            "expected a single unpack read before base and result writes: {ops:#?}"
+        );
+    }
 }
 
 #[test]

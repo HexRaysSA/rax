@@ -212,7 +212,24 @@ fn block(operations: Vec<OpKind>) -> SmirBlock {
 #[test]
 fn malformed_packet_boundaries_reject_before_any_operation() {
     use rax::isa::hexagon::HexagonTraceInstruction as Trace;
+    let bytes = |dst, width| OpKind::HexagonLoadBytes {
+        dst,
+        addr: Address::Absolute(0),
+        width,
+    };
+    let tmp = VReg::Virtual(VirtualId(0));
     for operations in [
+        vec![bytes(tmp, MemWidth::B2)],
+        vec![
+            OpKind::HexagonPacketBegin,
+            bytes(tmp, MemWidth::B8),
+            OpKind::HexagonPacketCommit,
+        ],
+        vec![
+            OpKind::HexagonPacketBegin,
+            bytes(VReg::imm(0), MemWidth::B4),
+            OpKind::HexagonPacketCommit,
+        ],
         vec![OpKind::HexagonCheckFrame {
             sp: VReg::imm(0),
             limit: VReg::imm(1),
@@ -694,6 +711,48 @@ fn indexed_gather_reads_only_enabled_bytes_once_and_scatter_add_requires_exclusi
             assert_eq!(memory.reads, want_reads, "{words:x?} {level:?}");
             assert_eq!(memory.writes, 0);
             assert_eq!((state.insn_count, state.pc), (0, 0x1000));
+        }
+    }
+}
+
+#[test]
+fn unpack_load_uses_one_contiguous_read_even_when_the_offset_wraps() {
+    // V69 PRM p.254. Each byte of tmpV becomes one halfword.
+    for (words, size, lo, hi) in [
+        (&[0x9026_c008][..], 2, 0x007f_ff80, 0xdead_beef),
+        (&[0x9066_c008][..], 2, 0x007f_0080, 0xdead_beef),
+        (&[0x90e6_c008][..], 4, 0x007f_ff80, 0x0001_ffff),
+        (&[0x90a6_c008][..], 4, 0x007f_0080, 0x0001_00ff),
+        // r9:8 = memubh(r12 << #0 + ##0x7ffffffe)
+        (&[0x07ff_7fff, 0x9cac_df48][..], 4, 0x007f_0080, 0x0001_00ff),
+    ] {
+        let (_, _, mut before) = machine(words[0], 0x2000, 0x1000, Endianness::Little);
+        before.r[6] = 0x2000;
+        before.r[9] = 0xdead_beef;
+        before.r[12] = 0x8000_2002;
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let code = function(words, level);
+            let mut state = context(&before);
+            let mut memory = NoPacketMemory {
+                memory: FlatMemory::new(0x4000),
+                writes: 0,
+                reads: Vec::new(),
+            };
+            memory.memory.load(0x2000, &[0x80, 0x7f, 0xff, 1]);
+            let result = SmirInterpreter::new().execute_block(
+                &mut state,
+                &mut memory,
+                code.entry_block().unwrap(),
+            );
+            assert!(
+                matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                "{result:?}"
+            );
+            assert_eq!(memory.reads, [(0x2000, size)], "{words:08x?} {level:?}");
+            assert_eq!(memory.writes, 0);
+            assert_eq!(state.insn_count, 1);
+            assert_eq!(state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(8))), lo);
+            assert_eq!(state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(9))), hi);
         }
     }
 }

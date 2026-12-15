@@ -221,7 +221,7 @@ fn raw_load_overlaps_trap_before_alignment_or_mmio_and_cancel_as_one_slot() {
 }
 
 #[test]
-fn hvm_word_transfers_reach_the_timer_but_store_release_cannot() {
+fn hvm_timer_permits_scalar_words_and_rejects_release_and_byte_sequences() {
     const TIMER: u32 = 0xab00_0000;
     for level in [O0, O1, O2] {
         let (_, ram, mut initial) = machine(0x5480_c008, TIMER, 0x1000, Endianness::Little);
@@ -231,6 +231,7 @@ fn hvm_word_transfers_reach_the_timer_but_store_release_cannot() {
             (0x100c, 0xa0a4_c008), // memw_rl(R4):at=R0
             (0x1808, 0x5480_c218), // vmgetregs
             (0x180c, 0x9184_c003),
+            (0x1810, 0x90a4_c008), // R9:8=memubh(R4)
         ] {
             put(&ram, addr, word, Endianness::Little);
         }
@@ -258,9 +259,15 @@ fn hvm_word_transfers_reach_the_timer_but_store_release_cannot() {
         assert_eq!(&regs(&cpu).r[..4], &[0x100c, 0x23, 0, TIMER + 8]);
         assert!(cpu.step_jit(level).unwrap().is_none());
         assert_eq!(regs(&cpu).r[3], 3);
+        let before = cpu.instruction_count();
+        assert!(cpu.step_jit(level).unwrap().is_none());
+        assert_eq!(cpu.current_pc(), 0x1808);
+        assert_eq!(cpu.instruction_count(), before);
+        assert!(cpu.step_insn().unwrap().is_none());
+        assert_eq!(&regs(&cpu).r[..4], &[0x1810, 0x22, 0, TIMER + 8]);
         native(&cpu, 3);
         if std::env::var_os("RAX_NO_JIT").is_none() {
-            assert_eq!(cpu.jit_stats().compilations, 4);
+            assert_eq!(cpu.jit_stats().compilations, 5);
         }
     }
 }
@@ -332,6 +339,52 @@ fn cached_store_hands_off_once_then_returns_to_native_ram() {
                 (stats.compilations, stats.cache_hits, stats.fallbacks),
                 (1, 2, 1)
             );
+        }
+    }
+}
+
+#[test]
+fn unpack_load_preserves_byte_order_and_updates_the_base_once() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        for level in [O0, O1, O2] {
+            for (words, base, lo, hi) in [
+                (&[0x9a26_c028][..], 0x2002, 0x007f_ff80, 0xdead_beef),
+                (&[0x9aa6_c028][..], 0x2004, 0x007f_0080, 0x0001_00ff),
+                (&[0x90e6_c008][..], 0x2000, 0x007f_ff80, 0x0001_ffff),
+                (
+                    &[0x07ff_7fff, 0x9cac_df48][..],
+                    0x2000,
+                    0x007f_0080,
+                    0x0001_00ff,
+                ),
+            ] {
+                let (mut cpu, ram, mut initial) = machine(words[0], 0x2000, 0x1000, endian);
+                for (i, &word) in words.iter().enumerate() {
+                    put(&ram, 0x1000 + 4 * i as u64, word, endian);
+                }
+                initial.r[6] = 0x2000;
+                initial.r[9] = 0xdead_beef;
+                initial.r[12] = 0x8000_2002;
+                ram.write_slice(&[0x80, 0x7f, 0xff, 1], GuestAddress(0x2000))
+                    .unwrap();
+                for jit in [false, true] {
+                    cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+                    let exit = if jit {
+                        cpu.step_jit(level)
+                    } else {
+                        cpu.step_insn()
+                    }
+                    .unwrap();
+                    assert!(exit.is_none(), "{words:08x?} {exit:?}");
+                    let out = regs(&cpu);
+                    assert_eq!(
+                        (out.r[6], out.r[8], out.r[9]),
+                        (base, lo, hi),
+                        "{words:08x?}"
+                    );
+                }
+                native(&cpu, 1);
+            }
         }
     }
 }

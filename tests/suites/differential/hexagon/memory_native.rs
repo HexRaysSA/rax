@@ -5,7 +5,7 @@ use super::*;
 use rax::isa::hexagon::decode::{DecodedInsn, decode, decode_duplex};
 use rax::smir::optimize::OptLevel;
 
-fn required(words: &[u32]) -> bool {
+fn required(words: &[u32], isa: HexagonIsa) -> bool {
     use DecodedInsn::*;
     let mut prefix = None;
     let mut count = 0;
@@ -13,6 +13,7 @@ fn required(words: &[u32]) -> bool {
         match instruction {
             Load { .. }
             | LoadAlign { .. }
+            | LoadUnpack { .. }
             | Store { .. }
             | StoreNew { .. }
             | StoreImm { .. }
@@ -21,8 +22,7 @@ fn required(words: &[u32]) -> bool {
             }
             | DeallocFrame { .. }
             | DeallocReturn { .. } => count += 1,
-            LoadUnpack { .. }
-            | LoadLocked { .. }
+            LoadLocked { .. }
             | StoreCond { .. }
             | MemOp { .. }
             | AllocFrame { .. }
@@ -33,10 +33,10 @@ fn required(words: &[u32]) -> bool {
     };
     for &word in words {
         if (word >> 14) & 3 == 0 {
-            let (high, low) = decode_duplex(word, HexagonIsa::V68).unwrap();
+            let (high, low) = decode_duplex(word, isa).unwrap();
             return observe(high.insn) && observe(low.insn);
         }
-        let decoded = decode(word, prefix.take(), HexagonIsa::V68);
+        let decoded = decode(word, prefix.take(), isa);
         if let ImmExt { value } = decoded.insn {
             prefix = Some(value);
         } else if !observe(decoded.insn) {
@@ -47,6 +47,7 @@ fn required(words: &[u32]) -> bool {
 }
 
 pub(super) fn check(
+    isa: HexagonIsa,
     words: &[u32],
     entry: &CpuState,
     initial: &[u8; ARENA],
@@ -69,9 +70,9 @@ pub(super) fn check(
         memory
             .write_slice(initial, GuestAddress(base.into()))
             .unwrap();
-        let mut cpu = HexagonVcpu::new(0, memory.clone(), HexagonIsa::V68, Endianness::Little);
+        let mut cpu = HexagonVcpu::new(0, memory.clone(), isa, Endianness::Little);
         cpu.set_state(entry).unwrap();
-        let label = || format!("{level:?} words={words:08x?} entry={entry:?}");
+        let label = || format!("{isa:?} {level:?} words={words:08x?} entry={entry:?}");
         let mut pc = u64::from(CODE_ADDR);
         for packet in words.split_inclusive(|w| matches!((w >> 14) & 3, 0 | 3)) {
             let before = cpu.jit_stats().native_packets;
@@ -79,7 +80,7 @@ pub(super) fn check(
             assert!(matches!(exit, Ok(None)), "{} {exit:?}", label());
             pc += 4 * packet.len() as u64;
             assert_eq!(cpu.current_pc(), pc, "{}", label());
-            if !enabled || required(packet) {
+            if !enabled || required(packet, isa) {
                 assert_eq!(
                     cpu.jit_stats().native_packets - before,
                     u64::from(enabled),

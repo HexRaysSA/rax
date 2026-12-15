@@ -716,6 +716,10 @@ fn diff_store_gp() {
 mod locked_fixture;
 
 pub(super) fn check_lifted_memory(case: &Case, reference: &Out, base: u32, label: &str) {
+    check_lifted_isa(case, reference, base, label, HexagonIsa::V68);
+}
+
+fn check_lifted_isa(case: &Case, reference: &Out, base: u32, label: &str, isa: HexagonIsa) {
     use rax::smir::ir::context::ArchRegState;
     use rax::smir::ir::memory::SmirMemory;
     use rax::smir::optimize::OptLevel;
@@ -727,7 +731,7 @@ pub(super) fn check_lifted_memory(case: &Case, reference: &Out, base: u32, label
     regs.c[8] = case.st[I_USR];
     regs.set_pc(CODE_ADDR);
     for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
-        let function = locked_fixture::function(&case.words, level);
+        let function = locked_fixture::function_for_isa(&case.words, level, isa);
         let mut ctx = locked_fixture::context(&regs);
         let mut memory = FlatMemory::with_base(u64::from(base), ARENA);
         memory.load(0, &case.arena);
@@ -1145,5 +1149,76 @@ fn diff_memop_extended_byte_offsets() {
         assert_eq!(&direct.st[..=I_USR], &expected.st[..=I_USR], "{label}");
         assert_eq!(direct.arena, expected.arena, "{label}");
         check_lifted_memory(case, &expected, arena_addr, label);
+    }
+}
+
+#[test]
+fn diff_unpack_extended_displacements_and_index_wrap() {
+    let Some((bin, arena_addr)) = oracle_mem() else {
+        return oracle_wire::unavailable("[hexagon_mem_diff] extended unpack loads require QEMU");
+    };
+    // V69 PRM p.254. Make the effective address naturally aligned, even
+    // when adding the lane number to the signed displacement would overflow.
+    let mut samples = Vec::new();
+    let mut inputs = Vec::new();
+    for dst in ["r0", "r1:0"] {
+        for load in ["membh", "memubh"] {
+            for shift in 0..4 {
+                for base in [0x8000_0000u32, 0, 0x8000_0010] {
+                    let offset = base.wrapping_sub(1 << shift);
+                    samples.push(format!("{{ {dst}={load}(r6<<#{shift}+##0x{offset:x}) }}"));
+                    inputs.push((shift, offset));
+                }
+            }
+            for offset in [0x7fff_ffff, 0x8000_0000, 0xffff_ffff] {
+                samples.push(format!("{{ {dst}={load}(r6+##0x{offset:x}) }}"));
+                inputs.push((0, offset));
+            }
+        }
+    }
+    let encoded = assemble(&samples).expect("assemble extended unpack loads");
+    assert_eq!(encoded.len(), inputs.len());
+    let mut batch = Vec::new();
+    for (words, (shift, offset)) in encoded.into_iter().zip(inputs) {
+        assert_eq!(words.len(), 2);
+        for (start, data) in [(0, [0x80, 0x7f, 0xff, 0]), (248, [1, 255, 128, 127])] {
+            let mut st = [0; ST_WORDS];
+            st[1] = 0xa5a5_5a5a;
+            let address = arena_addr + start as u32;
+            st[6] = address.wrapping_sub(offset) >> shift;
+            assert_eq!(offset.wrapping_add(st[6] << shift), address);
+            st[I_PRED] = 0x017f_ff80;
+            st[I_USR] = 0x21;
+            let mut arena = [0xa5; ARENA];
+            arena[start..start + 4].copy_from_slice(&data);
+            batch.push(Case {
+                words: words.clone(),
+                st,
+                arena,
+            });
+        }
+    }
+    assert_eq!(batch.len(), 4 * (4 * 3 + 3) * 2);
+    use HexagonIsa::*;
+    // These forms are present since V4. QEMU linux-user starts at V66.
+    // Use its V66 results as a common semantic reference for earlier
+    // revisions, with matching CPU models for the four later selectors.
+    for (cpu, revisions) in [
+        ("v66", &[V4, V5, V55, V60, V62, V65, V66][..]),
+        ("v67", &[V67][..]),
+        ("v68", &[V68][..]),
+        ("v69", &[V69][..]),
+    ] {
+        let replies = run_oracle_cpu(&bin, &batch, cpu);
+        for &isa in revisions {
+            for (i, (case, expected)) in batch.iter().zip(&replies).enumerate() {
+                let label = format!("{isa:?} vs {cpu}: {}", samples[i / 2]);
+                let direct = run_rax_isa(&case.words, case, arena_addr, isa)
+                    .unwrap_or_else(|| panic!("rejected {label}"));
+                assert_eq!(&direct.st[..=I_USR], &expected.st[..=I_USR], "{label}");
+                assert_eq!(direct.arena, expected.arena, "{label}");
+                check_lifted_isa(case, expected, arena_addr, &label, isa);
+            }
+        }
     }
 }

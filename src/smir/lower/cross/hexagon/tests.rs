@@ -1228,6 +1228,20 @@ fn scalar_memory_requires_one_matching_guard_and_a_bounded_width() {
         width: B4,
     };
     for width in [B1, B2, B4, B8, B16, B32, B64] {
+        let raw = K::HexagonLoadBytes {
+            dst: VReg::Virtual(VirtualId(0)),
+            addr: address.clone(),
+            width,
+        };
+        assert_eq!(raw.source_vregs(), vec![r(1)]);
+        assert!(raw.reads_memory() && raw.has_side_effects() && !raw.writes_memory());
+        assert!(!raw.is_jit_safe());
+        let ops = packet([guard(width, Read, None), raw]);
+        assert!(!ops[1].is_jit_safe());
+        assert_eq!(
+            lower_both(&ops, Profile::CycleAndTimer).is_some(),
+            matches!(width, B2 | B4)
+        );
         let ops = packet([guard(width, Read, None), load(width)]);
         assert_eq!(
             lower_both(&ops, Profile::CycleAndTimer).is_some(),

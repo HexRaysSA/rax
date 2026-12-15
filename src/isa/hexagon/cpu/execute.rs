@@ -6,6 +6,18 @@ use crate::isa::hexagon::decode::frames::{FRAME_OVERFLOW, has_frame_registers};
 use crate::isa::hexagon::semantics::merge_predicate;
 
 impl HexagonVcpu {
+    /// V69 p.254 uses one read for the complete byte sequence. The first
+    /// addressed byte occupies lane zero even in the compatibility BE mode.
+    pub(super) fn read_unpack_bytes(&self, logical: u32, count: u32) -> Result<u32> {
+        let mut bytes = [0; 4];
+        match count {
+            2 => self.read_packet_data(logical, &mut bytes[..2])?,
+            4 => self.read_packet_data(logical, &mut bytes)?,
+            _ => return Err(Error::Emulator("invalid Hexagon unpack width".into())),
+        }
+        Ok(u32::from_le_bytes(bytes))
+    }
+
     /// V69 §7.3.2. Allocation and deallocation use the same XOR on
     /// the saved link only. Control-register writes in this packet retire later.
     fn frame_link(&self, link: u32) -> u32 {
@@ -227,9 +239,10 @@ impl HexagonVcpu {
                 // Load `count` contiguous bytes; unpack each into a halfword
                 // lane, sign- (membh) or zero-extended (memubh).
                 let addr = self.logical_address(addr, Read)?;
+                let packed = self.read_unpack_bytes(addr, u32::from(count))?;
                 let mut result: u64 = 0;
-                for i in 0..count as u32 {
-                    let b = self.read_u8(addr.wrapping_add(i))?;
+                for i in 0..u32::from(count) {
+                    let b = (packed >> (8 * i)) as u8;
                     let lane = match sign {
                         MemSign::Signed => (b as i8 as i16) as u16,
                         MemSign::Unsigned => b as u16,

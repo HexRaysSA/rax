@@ -156,6 +156,15 @@ impl<H: Host> Compiler<'_, H> {
                 }
                 self.write(dst, W64)
             }
+            K::HexagonLoadBytes {
+                dst: dst @ VReg::Virtual(_),
+                ref addr,
+                width: width @ (MemWidth::B2 | MemWidth::B4),
+            } => {
+                self.boundary(addr, None, width, Action::LoadBytes)?;
+                self.host.load(A, memory::VALUE);
+                self.write(dst, W32)
+            }
             K::AtomicStore {
                 src,
                 ref addr,

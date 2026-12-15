@@ -35,6 +35,7 @@ impl OpKind {
                 | OpKind::HexagonBreak
                 | OpKind::HexagonTrace(_)
                 | OpKind::HexagonCheckFrame { .. }
+                | OpKind::HexagonLoadBytes { .. }
                 | OpKind::HexagonGuestRead { .. }
                 | OpKind::HexagonGuestWrite { .. }
                 | OpKind::HexagonWritePacketCount { .. }
@@ -243,6 +244,7 @@ impl OpKind {
             | OpKind::Lea { dst, .. }
             | OpKind::X86Lea { dst, .. }
             | OpKind::Load { dst, .. }
+            | OpKind::HexagonLoadBytes { dst, .. }
             | OpKind::PredLoad { dst, .. }
             | OpKind::AtomicLoad { dst, .. }
             | OpKind::AtomicRmw { dst, .. }
@@ -940,6 +942,7 @@ impl OpKind {
         matches!(
             self,
             OpKind::Load { .. }
+                | OpKind::HexagonLoadBytes { .. }
                 | OpKind::PredLoad { .. }
                 | OpKind::LoadPair { .. }
                 | OpKind::AtomicLoad { .. }

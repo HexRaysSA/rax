@@ -1786,6 +1786,9 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
             width,
             sign,
         } => op_json!("load", dst, addr, width, sign),
+        OpKind::HexagonLoadBytes { dst, addr, width } => {
+            op_json!("hexagon_load_bytes", dst, addr, width)
+        }
         OpKind::Store { src, addr, width } => op_json!("store", src, addr, width),
         OpKind::PredLoad {
             dst,

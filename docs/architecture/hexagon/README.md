@@ -934,7 +934,14 @@ raises `0x1d` before an alignment or mapping fault. An immediate store's
 data extender leaves the address and reported fault address unchanged.
 GP-relative addresses ignore bits 5:0 of C11 even on raw input images.
 
-The native audit checks 409 scalar transfer encodings using independent
+MEMBH and MEMUBH read one naturally aligned sequence of two or four bytes
+([V69 PRM, p. 254](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=254)).
+SMIR represents this access as `hexagon_load_bytes`. The lowest address
+supplies halfword lane zero in either guest byte order. The native code
+extracts each byte and sign-extends or zero-extends it into its lane.
+The four-byte form cannot access the Comet timer.
+
+The native audit checks 441 scalar transfer encodings using independent
 RAM images for both guest byte orders. The `hexagon_mem_diff` tests
 compare the register file and 256-byte arena with QEMU and assert actual
 native entry on the covered packets. Packets with multiple transfers,

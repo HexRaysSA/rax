@@ -65,6 +65,10 @@ fn oracle_mem() -> Option<(PathBuf, u32)> {
 }
 
 fn run_oracle(bin: &PathBuf, cases: &[Case]) -> Vec<Out> {
+    run_oracle_cpu(bin, cases, "v68")
+}
+
+fn run_oracle_cpu(bin: &PathBuf, cases: &[Case], cpu: &str) -> Vec<Out> {
     let mut payload = Vec::new();
     payload.extend_from_slice(&WIRE_MAGIC.to_le_bytes());
     payload.extend_from_slice(&(cases.len() as u32).to_le_bytes());
@@ -79,7 +83,7 @@ fn run_oracle(bin: &PathBuf, cases: &[Case]) -> Vec<Out> {
         payload.extend_from_slice(&c.arena);
     }
     let count = cases.len();
-    let out = oracle_wire::run(bin, "v68", payload, count, 196 + ARENA, 184 + ARENA);
+    let out = oracle_wire::run(bin, cpu, payload, count, 196 + ARENA, 184 + ARENA);
     let mut res = Vec::with_capacity(count);
     let mut off = 8;
     for _ in 0..count {
@@ -113,6 +117,10 @@ fn trap0_word() -> u32 {
 }
 
 fn run_rax(words: &[u32], c: &Case, arena_addr: u32) -> Option<Out> {
+    run_rax_isa(words, c, arena_addr, HexagonIsa::V68)
+}
+
+fn run_rax_isa(words: &[u32], c: &Case, arena_addr: u32, isa: HexagonIsa) -> Option<Out> {
     let regions = vec![(GuestAddress(0), 0x20_0000usize)];
     let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&regions).ok()?);
     let mut off = CODE_ADDR;
@@ -141,7 +149,7 @@ fn run_rax(words: &[u32], c: &Case, arena_addr: u32) -> Option<Out> {
     regs.c[13] = c.st[I_CS1]; // CS1, circular-buffer base for M1
     regs.set_pc(CODE_ADDR);
 
-    let mut vcpu = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
+    let mut vcpu = HexagonVcpu::new(0, mem.clone(), isa, Endianness::Little);
     let entry = CpuState::hexagon(regs);
     vcpu.set_state(&entry).ok()?;
     let mut iters = 0;
@@ -177,7 +185,7 @@ fn run_rax(words: &[u32], c: &Case, arena_addr: u32) -> Option<Out> {
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    memory_native::check(words, &entry, &c.arena, arena_addr, &regs, &arena);
+    memory_native::check(isa, words, &entry, &c.arena, arena_addr, &regs, &arena);
     Some(Out { st, arena })
 }
 

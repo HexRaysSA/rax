@@ -209,3 +209,25 @@ fn release_stores_preserve_order_and_width_in_static_analysis() {
         assert!(!ops.iter().any(|op| op["opcode"] == "store_exclusive"));
     }
 }
+
+#[test]
+fn unpack_load_reports_one_raw_byte_sequence_in_static_analysis() {
+    for (word, width) in [
+        (0x9026_c008, "B2"),
+        (0x9066_c008, "B2"),
+        (0x90e6_c008, "B4"),
+        (0x90a6_c008, "B4"),
+    ] {
+        let value = packet(&[word]);
+        let ops = value["smir"]["ops"].as_array().unwrap();
+        let reads: Vec<_> = ops
+            .iter()
+            .filter(|op| op["memory"]["reads"] == true)
+            .collect();
+        assert_eq!(reads.len(), 1, "{word:08x} {reads:?}");
+        assert_eq!(reads[0]["opcode"], "hexagon_load_bytes");
+        assert_eq!(reads[0]["kind"]["width"], width);
+        assert_eq!(reads[0]["memory"]["writes"], false);
+        assert_eq!(reads[0]["side_effects"], true);
+    }
+}
