@@ -1,7 +1,6 @@
 //! Register, address, and control-register helpers
 
 use crate::smir::lift::hexagon::*;
-use std::collections::HashSet;
 
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{HexDfOp, HexFpOp, HexFpRecipKind, OpKind, SmirOp};
@@ -260,57 +259,5 @@ impl HexagonLifter {
         ctx.take_extended_imm();
         let packet_pc = self.packet_start_pc as u32;
         u64::from(packet_pc.wrapping_add(offset as u32) & !0x3)
-    }
-
-    /// Probe each imported scalar opcode with its required prefix or
-    /// consumer. The returned failures include later-revision encodings and
-    /// .new consumers without producers. This checks recognition and lifting.
-    pub fn audit_unlifted_scalar() -> Vec<(&'static str, String)> {
-        use crate::isa::hexagon::opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, opcode_name};
-        let mut seen: std::collections::HashSet<&'static str> = std::collections::HashSet::new();
-        let mut out: Vec<(&'static str, String)> = Vec::new();
-        let all = ENCODINGS_BY_ICLASS
-            .iter()
-            .flat_map(|t| t.iter())
-            .chain(ENCODINGS_MISC.iter());
-        for enc in all {
-            let name = opcode_name(enc.opcode);
-            if name.starts_with("V6_") {
-                continue;
-            }
-            if !seen.insert(name) {
-                continue;
-            }
-            let mut lifter = HexagonLifter::default_isa();
-            let mut ctx = LiftContext::new(SourceArch::Hexagon);
-            // Zero parse bits describe a duplex container, not the ordinary
-            // scalar opcode whose operand coverage is being probed here.
-            let word = (enc.value & !0xc000) | 0xc000;
-            let prefix_required = crate::isa::hexagon::opcode::extension_field(enc.opcode)
-                .is_some_and(|(_, required)| required);
-            let packet: &[u32] = if prefix_required {
-                &[0x0000_4000, word]
-            } else if enc.opcode == Opcode::A4_ext {
-                &[0x0000_4000, 0x7800_c000] // R0=##0
-            } else {
-                &[word]
-            };
-            let result = packet.iter().enumerate().try_for_each(|(index, part)| {
-                lifter
-                    .lift_insn(0x1000 + 4 * index as u64, &part.to_le_bytes(), &mut ctx)
-                    .map(|_| ())
-            });
-            match result {
-                Ok(()) => {}
-                Err(LiftError::Unsupported { mnemonic, .. }) => {
-                    out.push((name, mnemonic));
-                }
-                Err(_) => {
-                    out.push((name, "lift_error".to_string()));
-                }
-            }
-        }
-        out.sort_by(|a, b| a.0.cmp(b.0));
-        out
     }
 }

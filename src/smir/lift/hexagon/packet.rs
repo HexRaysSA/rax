@@ -119,6 +119,12 @@ impl HexagonLifter {
                 .into(),
             });
         }
+        if final_slot && let Some(error) = self.packet_flow.rules.predicate_error() {
+            return Err(LiftError::Unsupported {
+                addr,
+                mnemonic: error.diagnostic().into(),
+            });
+        }
         ctx.guest_pc = addr;
 
         let mut alignment_prefix = self.alignment_prefix(&insn, addr, ctx);

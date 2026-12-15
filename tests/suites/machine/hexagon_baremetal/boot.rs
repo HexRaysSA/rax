@@ -11,6 +11,8 @@ mod hvx_resources;
 mod issue_slots;
 #[path = "packet_jumps.rs"]
 mod packet_jumps;
+#[path = "predicate_groups.rs"]
+mod predicate_groups;
 
 #[path = "packet_new_value.rs"]
 mod packet_new_value;

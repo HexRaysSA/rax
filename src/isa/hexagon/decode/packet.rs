@@ -5,6 +5,7 @@ use super::*;
 mod control;
 mod extenders;
 pub(crate) mod frames;
+mod predicates;
 mod resources;
 mod slots;
 mod system;
@@ -303,6 +304,7 @@ pub(crate) struct PacketRules {
     words: u8,
     slots: u8,
     issue: slots::Slots,
+    predicates: predicates::Dependencies,
     pub(crate) issue_error: Option<resources::Violation>,
     end_loops: u8,
     modified_loops: u8,
@@ -392,6 +394,7 @@ impl PacketRules {
             self.issue_error.get_or_insert(error);
             return false;
         }
+        self.predicates.observe(insn, op);
         true
     }
 

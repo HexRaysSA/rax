@@ -231,16 +231,97 @@ fn conditional_alu_uses_the_new_predicate_in_both_word_orders() {
     };
     let mut assembly = Vec::new();
     for p in 0..4 {
+        // Explicit LLVM spellings for all 88 early predicate assignments.
+        // P0, P1 or P2 may also be an input to its own producer.
         for expr in [
-            "cmp.eq(r1,#0)",
-            "cmp.gtu(r8,r10)",
-            "bitsclr(r10,#0x8)",
-            "tstbit(r1,#0)",
-            "and(p2,p1)",
-            "r1",
-            "cmp.eq(r9:8,r11:10)",
             "vcmpb.eq(r9:8,r11:10)",
+            "vcmpb.gtu(r9:8,r11:10)",
+            "vcmph.eq(r9:8,r11:10)",
+            "vcmph.gt(r9:8,r11:10)",
+            "vcmph.gtu(r9:8,r11:10)",
+            "vcmpw.eq(r9:8,r11:10)",
+            "vcmpw.gt(r9:8,r11:10)",
+            "vcmpw.gtu(r9:8,r11:10)",
+            "boundscheck(r9:8,r11:10):raw:hi",
+            "boundscheck(r9:8,r11:10):raw:lo",
+            "cmpb.eq(r8,r10)",
+            "cmpb.eq(r8,#1)",
+            "cmpb.gt(r8,r10)",
+            "cmpb.gt(r8,#1)",
+            "cmpb.gtu(r8,r10)",
+            "cmpb.gtu(r8,#1)",
+            "cmph.eq(r8,r10)",
+            "cmph.eq(r8,#1)",
+            "cmph.gt(r8,r10)",
+            "cmph.gt(r8,#1)",
+            "cmph.gtu(r8,r10)",
+            "cmph.gtu(r8,#1)",
+            "any8(vcmpb.eq(r9:8,r11:10))",
+            "vcmpb.eq(r9:8,#1)",
+            "vcmpb.gt(r9:8,r11:10)",
+            "vcmpb.gt(r9:8,#1)",
+            "vcmpb.gtu(r9:8,#1)",
+            "vcmph.eq(r9:8,#1)",
+            "vcmph.gt(r9:8,#1)",
+            "vcmph.gtu(r9:8,#1)",
+            "vcmpw.eq(r9:8,#1)",
+            "vcmpw.gt(r9:8,#1)",
+            "vcmpw.gtu(r9:8,#1)",
+            "!any8(vcmpb.eq(r9:8,r11:10))",
+            "all8(p0)",
+            "and(p2,p1)",
+            "and(p1,!p0)",
+            "any8(p0)",
+            "bitsclr(r8,r10)",
+            "bitsclr(r10,#0x8)",
+            "bitsset(r8,r10)",
+            "cmp.eq(r8,r10)",
+            "cmp.eq(r1,#0)",
+            "cmp.eq(r9:8,r11:10)",
+            "cmp.gt(r8,r10)",
+            "cmp.gt(r8,#1)",
+            "cmp.gt(r9:8,r11:10)",
+            "cmp.gtu(r8,r10)",
+            "cmp.gtu(r8,#1)",
+            "cmp.gtu(r9:8,r11:10)",
+            "not(p0)",
+            "or(p1,p0)",
+            "or(p1,!p0)",
+            "r1",
+            "xor(p0,p1)",
+            "and(p0,and(p1,p2))",
+            "and(p0,and(p1,!p2))",
+            "and(p0,or(p1,p2))",
+            "and(p0,or(p1,!p2))",
+            "!cmp.gt(r8,r10)",
+            "!cmp.gt(r8,#1)",
+            "!cmp.gtu(r8,r10)",
+            "!cmp.gtu(r8,#1)",
+            "!cmp.eq(r8,r10)",
+            "!cmp.eq(r8,#1)",
+            "fastcorner9(p0,p1)",
+            "!fastcorner9(p0,p1)",
+            "!bitsclr(r8,r10)",
+            "!bitsclr(r8,#1)",
+            "!bitsset(r8,r10)",
+            "or(p0,and(p1,p2))",
+            "or(p0,and(p1,!p2))",
+            "or(p0,or(p1,p2))",
+            "or(p0,or(p1,!p2))",
+            "dfclass(r9:8,#1)",
+            "dfcmp.eq(r9:8,r11:10)",
+            "dfcmp.ge(r9:8,r11:10)",
+            "dfcmp.gt(r9:8,r11:10)",
+            "dfcmp.uo(r9:8,r11:10)",
+            "sfclass(r8,#1)",
             "sfcmp.eq(r8,r10)",
+            "sfcmp.ge(r8,r10)",
+            "sfcmp.gt(r8,r10)",
+            "sfcmp.uo(r8,r10)",
+            "tstbit(r1,#0)",
+            "tstbit(r8,r10)",
+            "!tstbit(r8,#1)",
+            "!tstbit(r8,r10)",
         ] {
             for sense in ["", "!"] {
                 assembly.push(format!(
@@ -252,12 +333,18 @@ fn conditional_alu_uses_the_new_predicate_in_both_word_orders() {
     let Some(encodings) = assemble_packets(&assembly) else {
         return oracle_wire::unavailable("Hexagon forwarding assembler unavailable");
     };
-    assert_eq!(encodings.len(), 72);
+    assert_eq!(encodings.len(), 4 * 88 * 2);
+    let mut opcodes = std::collections::BTreeSet::new();
     let mut words = Vec::new();
     let mut packets = Vec::new();
     let mut cases = Vec::new();
     for (encoding, text) in encodings.iter().zip(assembly) {
         assert_eq!(encoding.len(), 2, "{text}");
+        let producer = rax::isa::hexagon::decode::decode(encoding[0], None, HexagonIsa::V68);
+        opcodes.insert(format!(
+            "{:?}",
+            producer.opcode.expect("predicate producer")
+        ));
         let reversed = vec![
             (encoding[1] & !0xc000) | 0x4000,
             (encoding[0] & !0xc000) | 0xc000,
@@ -271,6 +358,10 @@ fn conditional_alu_uses_the_new_predicate_in_both_word_orders() {
                     }
                     state.w[1] = value;
                     state.w[10] = state.w[8] + value;
+                    if old == 0x8102_8102 && value == 0 {
+                        state.w[8] = 0x7f80_0123; // binary32 signaling NaN
+                        state.w[9] = 0x7ff0_0000; // binary64 signaling NaN
+                    }
                     state.w[I_PRED] = old;
                     cases.push((pair.clone(), state));
                 }
@@ -279,6 +370,8 @@ fn conditional_alu_uses_the_new_predicate_in_both_word_orders() {
             words.push(pair.clone());
         }
     }
+    assert_eq!(opcodes.len(), 88);
+    assert_eq!(cases.len(), 11264);
     check_packets(&oracle, &packets, &words, &cases, 8);
 }
 

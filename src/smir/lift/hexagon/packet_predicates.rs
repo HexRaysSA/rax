@@ -9,11 +9,9 @@ use crate::isa::hexagon::decode::{
 pub(super) struct PacketPredicates {
     old: Option<[VReg; 4]>,
     new: [Option<VReg>; 4],
-    packed_control_write: [bool; 4],
     // Predicate-only computations use packet-entry values. Emit them once
     // before consumers, leaving the transfer part of J4 in issue order.
     inputs: Vec<SmirOp>,
-    early: [bool; 4],
     forwarded: [Option<VReg>; 4],
 }
 
@@ -57,14 +55,6 @@ impl PacketPredicates {
         address: GuestAddr,
         context: &mut LiftContext,
     ) -> Result<Vec<SmirOp>, LiftError> {
-        if let Some(index) = new_predicate_source(insn)
-            && self.packed_control_write[index]
-        {
-            return Err(LiftError::Unsupported {
-                addr: address,
-                mnemonic: "packed predicate control write is not a .new producer".into(),
-            });
-        }
         let mut reads = [false; 4];
         let mut writes = [false; 4];
         for op in &operations {
@@ -135,18 +125,6 @@ impl PacketPredicates {
         }
         for index in 0..4 {
             if writes[index] {
-                let early = producer == Some(index);
-                if self.new[index].is_some() && self.early[index] != early {
-                    return Err(LiftError::Unsupported {
-                        addr: address,
-                        mnemonic: "incompatible Hexagon predicate producers".into(),
-                    });
-                }
-                self.early[index] = early;
-                self.packed_control_write[index] = matches!(
-                    insn,
-                    DecodedInsn::TfrRrCr { dst: 4, .. } | DecodedInsn::TfrRrCrPair { dst: 4, .. }
-                );
                 let computed = context.alloc_vreg();
                 copy(&mut result, address, computed, architectural(index));
                 self.new[index] = Some(if let Some(previous) = self.new[index] {
@@ -227,29 +205,19 @@ impl PacketPredicates {
         body: &mut Vec<SmirOp>,
         address: GuestAddr,
     ) -> Result<(), LiftError> {
-        let Some(old) = self.old else { return Ok(()) };
+        if self.old.is_none() {
+            return Ok(());
+        }
         let mut ops = std::mem::take(&mut self.inputs);
         for index in 0..4 {
             if let Some(input) = self.forwarded[index] {
-                if self.new[index].is_some() && !self.early[index] {
-                    return Err(LiftError::Unsupported {
-                        addr: address,
-                        mnemonic: if self.packed_control_write[index] {
-                            "packed predicate control write is not a .new producer"
-                        } else {
-                            "ineligible Hexagon .new predicate producer"
-                        }
-                        .into(),
-                    });
-                }
-                // V68 §6.1.4 leaves missing-producer packets undefined.
-                // Keep the existing deterministic packet-entry value.
-                copy(
-                    &mut ops,
-                    address,
-                    input,
-                    self.new[index].unwrap_or(old[index]),
-                );
+                // The packet admission check proves architectural eligibility.
+                // Still reject a lifter that failed to emit the required value.
+                let value = self.new[index].ok_or_else(|| LiftError::Unsupported {
+                    addr: address,
+                    mnemonic: "missing lifted Hexagon .new predicate result".into(),
+                })?;
+                copy(&mut ops, address, input, value);
             }
         }
         ops.append(body);

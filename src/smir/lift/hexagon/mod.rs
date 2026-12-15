@@ -26,6 +26,7 @@ use crate::isa::hexagon::opcode::{DecodedOp, Opcode, decode_word};
 // ---- module tree (auto-split) ----
 mod addresses;
 mod alignment;
+mod audit;
 mod doubleword;
 mod emit;
 mod frames;

@@ -1061,3 +1061,42 @@ fn interrupt_wait_cannot_coexist_with_a_user_or_stopped_cpu() {
         assert_eq!(target.capture_private(false).unwrap().data, raw.data);
     }
 }
+
+#[test]
+fn suspended_packets_recheck_predicate_dependencies_before_installation() {
+    // LLVM 22 { P0=cmp.eq(R1,R1); R0=memb(R2); if(P0.new) memw(R5)=R4 }.
+    let words = [0xf201_4100, 0x9102_4000, 0x4285_c400];
+    let mut source = m(&words);
+    source.regs.r[2] = SERIAL_MMIO_BASE as u32;
+    source.regs.r[4] = 0xcafe_beef;
+    source.regs.r[5] = 0x2000;
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioRead { size: 1, .. })
+    ));
+    let raw = source.capture_private(false).unwrap();
+    let state = source.get_state().unwrap();
+    let mut target = m(&words);
+    let before = target.capture_private(false).unwrap().data;
+    for producer in [0xf201_4101, 0x6324_4004, 0xd202_6760] {
+        let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        current.admitted[0] = Some(producer);
+        let mut bad = raw.clone();
+        bad.data.truncate(8);
+        bad.data.extend(crate::codec::serialize(&current).unwrap());
+        let error = target
+            .restore_private(&state, &EmulatorState::default(), &bad)
+            .unwrap_err();
+        assert!(error.to_string().contains("predicate"), "{error}");
+        assert_eq!(target.capture_private(false).unwrap().data, before);
+    }
+    restore(&source, &mut target);
+    for cpu in [&mut source, &mut target] {
+        cpu.complete_io_in(&[0x5a]);
+        assert!(cpu.step_insn().unwrap().is_none());
+        assert_eq!(
+            (cpu.regs.r[0], cpu.regs.p[0], read(cpu, 0x2000), cpu.packets),
+            (0x5a, 0xff, 0xcafe_beef, 1)
+        );
+    }
+}

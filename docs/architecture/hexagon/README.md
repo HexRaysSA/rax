@@ -274,7 +274,31 @@ PC-relative branch, call, and loop targets use the packet-start address in both 
 
 An enabled write claims each destination GPR, including both halves of a pair, an address update, or the link register of a taken call. Two slots writing the same GPR cause precise exception `0x1d` even if they compute the same bits (V68 §§3.3.5 and 6.1.5). The packet retires no instructions and publishes no stores or register changes. The CPU and SMIR check unconditional and packet-entry predicate claims before data accesses. Forwarded predicates and competing jumps determine the remaining claims during execution. Canceled writes claim nothing.
 
-Compare and predicate-register-transfer writes to the same predicate byte auto-AND within a legal packet. Direct execution buffers these writes, and SMIR keeps packet-old inputs separate from the aggregate read by `.new` consumers. Compound compare-jumps use that aggregate as their branch condition. The lifter rejects an opaque predicate consumer after a producer when its old/new read mode is unavailable; the direct CPU retains execution support.
+Ordinary compares and predicate-to-predicate transfers that write the
+same predicate byte combine their results with bitwise AND. A normal
+read observes the entry value. A `.new` read, including the branch of
+a compound compare-jump, observes the final aggregate even if a compare
+appears later in memory. An instruction can supply its own predicate
+only when it actually includes that comparison.
+
+[V69 §§6.1.3–4](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=100)
+distinguish forwarding from auto-AND. For example, `P0=R5` and
+`P0=sfcmp.eq(R3,R4)` can each supply `P0.new` but must be the only
+writer of P0. A packed write to P3:0 or C5:4 reserves all four bytes
+and supplies no forwarded predicate. A late result, such as a carry,
+store-conditional result, or software-pipeline setup, cannot forward
+or share its predicate. An endloop marker also forbids auto-AND on P3.
+LLVM 22 accepts some of these prohibited combinations, including
+`{ P0=R5; P0=cmp.eq(R1,R7) }`. RAX rejects them and missing producers
+before data accesses, including during validation of suspended packets.
+
+The scalar lifting audit builds packets with the required sources and
+prefixes. Among the full-width V69 forms, 158 require a separate
+predicate producer and 122 require a forwarded GPR. Of the 24 that
+need both, six also require an extender. This inventory measures
+recognition and lifting. The differential tests separately exercise
+the 88 early predicate assignments in both word orders and compare
+the CPU and optimized and unoptimized SMIR with QEMU.
 
 The `hexagon_bare_metal` target contains fixed-encoding packet-PC and wraparound contracts. The `hexagon_smir_lift` consistency target runs on hosts with `llvm-mc`; it compares local CPU and lifted execution and does not establish an independent hardware-oracle result. The QEMU differential targets retain their Linux requirement.
 

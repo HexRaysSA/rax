@@ -221,6 +221,9 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         warnings.push(error.warning());
     } else if transfers.invalid_vector_source {
         warnings.push("unresolved_vector_new_value");
+    } else if end_seen && let Some(error) = transfers.predicate_error() {
+        valid_order = false;
+        warnings.push(error.warning());
     } else if end_seen && !transfers.valid_histogram() {
         valid_order = false;
         warnings.push("invalid_hvx_histogram_packet");

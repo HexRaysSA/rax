@@ -881,6 +881,16 @@ impl HexagonVcpu {
                     self.invalid_packet(self.regs.pc(), "Hexagon packet exceeds four words".into())
                 );
             }
+            if let Some(error) = rules.predicate_error() {
+                return Err(self.invalid_packet(
+                    state.packet_pc,
+                    format!(
+                        "invalid Hexagon packet at {:#010x}: {}",
+                        state.packet_pc,
+                        error.diagnostic()
+                    ),
+                ));
+            }
             if !rules.valid_histogram() {
                 return Err(
                     self.invalid_packet(self.regs.pc(), "invalid HVX histogram packet".into())

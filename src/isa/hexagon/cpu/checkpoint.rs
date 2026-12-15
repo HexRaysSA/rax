@@ -574,6 +574,9 @@ impl Image {
                 {
                     return Err(invalid("invalid pending trace instruction or device phase"));
                 }
+                if let Some(error) = rules.predicate_error() {
+                    return Err(invalid(error.diagnostic()));
+                }
                 if !rules.valid_histogram()
                     || packet.is_some_and(|p| {
                         if p.pending_end {
