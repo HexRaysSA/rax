@@ -1,0 +1,191 @@
+//! Checked scalar transfers. The leaf before the access materializes
+//! the alignment guard and request. The next leaf consumes the reply.
+//! No host pointer or continuation address is present in guest state.
+use super::*;
+use crate::error::MemoryAccessKind::{self, Read, Write};
+use crate::smir::ir::types::{Address, MemWidth, SignExtend};
+
+#[derive(Default)]
+pub(super) struct Transfers {
+    guard: Option<(MemWidth, MemoryAccessKind, bool)>,
+    boundary: Option<memory::Boundary>,
+}
+
+impl Transfers {
+    pub(super) fn finish(self) -> Option<Option<memory::Boundary>> {
+        self.guard.is_none().then_some(self.boundary)
+    }
+}
+
+impl<H: Host> Compiler<'_, H> {
+    fn address(&mut self, addr: &Address) -> Option<()> {
+        match *addr {
+            Address::Direct(base) => self.read(A, base)?,
+            Address::BaseOffset { base, offset, .. } => {
+                self.read(A, base)?;
+                self.constant(Add, offset as u64);
+            }
+            Address::BaseIndexScale {
+                base,
+                index,
+                scale: scale @ (1 | 2 | 4 | 8),
+                disp,
+                ..
+            } => {
+                self.read(A, index)?;
+                if scale != 1 {
+                    self.constant(Shl, u64::from(scale.trailing_zeros()));
+                }
+                if let Some(base) = base {
+                    self.read(B, base)?;
+                    self.host.binary(Add, W64);
+                }
+                self.constant(Add, disp as i64 as u64);
+            }
+            Address::Absolute(value) => self.host.immediate(A, value),
+            Address::GpRel { offset } => {
+                self.read(A, VReg::Arch(ArchReg::Hexagon(HexagonReg::Gp)))?;
+                self.constant(Add, offset as i64 as u64);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn request(
+        &mut self,
+        addr: &Address,
+        cond: Option<VReg>,
+        address: usize,
+        enabled: usize,
+    ) -> Option<()> {
+        self.address(addr)?;
+        self.host.store(address, A);
+        if let Some(cond) = cond {
+            self.read(A, cond)?;
+            self.constant(And, 1);
+        } else {
+            self.host.immediate(A, 1);
+        }
+        self.host.store(enabled, A);
+        Some(())
+    }
+
+    fn boundary(
+        &mut self,
+        addr: &Address,
+        cond: Option<VReg>,
+        width: MemWidth,
+        action: Action,
+    ) -> Option<()> {
+        let access = action.access();
+        let guard = self.transfers.guard.take()?;
+        if guard != (width, access, cond.is_some()) || self.transfers.boundary.is_some() {
+            return None;
+        }
+        self.request(addr, cond, memory::ADDRESS, memory::ENABLED)?;
+        self.transfers.boundary = Some(memory::Boundary {
+            resume: self.host.finish(),
+            width: memory::width(width)?,
+            action,
+        });
+        Some(())
+    }
+
+    pub(super) fn transfer(&mut self, op: &OpKind) -> Option<()> {
+        use OpKind as K;
+        match *op {
+            K::Lea { dst, ref addr } => {
+                self.address(addr)?;
+                self.write(dst, W64)
+            }
+            K::CheckMemoryAlignment {
+                ref addr,
+                width,
+                access: access @ (Read | Write),
+                cond,
+            } => {
+                if self.transfers.guard.is_some() || self.transfers.boundary.is_some() {
+                    return None;
+                }
+                memory::width(width)?;
+                self.request(addr, cond, memory::GUARD_ADDRESS, memory::GUARD_ENABLED)?;
+                self.transfers.guard = Some((width, access, cond.is_some()));
+                Some(())
+            }
+            K::Load {
+                dst,
+                ref addr,
+                width,
+                sign,
+            }
+            | K::PredLoad {
+                dst,
+                ref addr,
+                width,
+                signed: sign,
+                ..
+            } => {
+                let cond = if let K::PredLoad { cond, .. } = *op {
+                    Some(cond)
+                } else {
+                    None
+                };
+                if !matches!(
+                    dst,
+                    VReg::Virtual(_) | VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31)))
+                ) {
+                    return None;
+                }
+                self.boundary(addr, cond, width, Action::Load)?;
+                self.host.load(A, memory::VALUE);
+                if sign == SignExtend::Sign {
+                    self.extract(0, width.bytes() * 8, true)?;
+                }
+                if cond.is_some() {
+                    // A fresh predicated pair temporary has a zero entry
+                    // value. Its two consumers are themselves guarded.
+                    if matches!(dst, VReg::Virtual(id) if !self.defined.get(id.0 as usize).copied().unwrap_or(false))
+                    {
+                        self.host.immediate(B, 0);
+                    } else {
+                        self.read(B, dst)?;
+                    }
+                    self.host.load(C, memory::ENABLED);
+                    self.host.select();
+                }
+                self.write(dst, W64)
+            }
+            K::AtomicStore {
+                src,
+                ref addr,
+                width: width @ (MemWidth::B4 | MemWidth::B8),
+                order: crate::smir::ir::types::MemoryOrder::Release,
+            } => {
+                self.read(A, src)?;
+                self.host.store(memory::VALUE, A);
+                self.boundary(addr, None, width, Action::Release)
+            }
+            K::Store {
+                src,
+                ref addr,
+                width,
+            } => {
+                self.read(A, src)?;
+                self.host.store(memory::VALUE, A);
+                self.boundary(addr, None, width, Action::Store)
+            }
+            K::PredStore {
+                ref src,
+                cond,
+                ref addr,
+                width,
+            } => {
+                self.operand(A, src)?;
+                self.host.store(memory::VALUE, A);
+                self.boundary(addr, Some(cond), width, Action::Store)
+            }
+            _ => None,
+        }
+    }
+}

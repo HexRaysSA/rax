@@ -15,8 +15,8 @@ impl HexagonLifter {
         };
         let mut operations = Vec::new();
         let mut id = 0;
-        // Internal frame/locked/RMW addresses are already fully decoded;
-        // their synthetic offsets must not consume an extender for another field.
+        // Frame, locked and RMW addresses are already decoded. A store
+        // immediate extends its data only, leaving the address independent.
         let saved_extender = context.extended_imm;
         if matches!(
             insn,
@@ -25,6 +25,7 @@ impl HexagonLifter {
                 | DecodedInsn::DeallocReturn { .. }
                 | DecodedInsn::LoadLocked { .. }
                 | DecodedInsn::StoreCond { .. }
+                | DecodedInsn::StoreImm { .. }
                 | DecodedInsn::MemOp { .. }
         ) {
             context.extended_imm = None;

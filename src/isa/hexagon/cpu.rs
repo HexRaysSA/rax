@@ -561,7 +561,7 @@ impl HexagonVcpu {
                 (base_val, Some((base, new_base)))
             }
             AddrMode::GpOffset { offset } => {
-                let gp = self.old_regs().control(11) & !0x3f; // GP low 6 bits hardwired zero
+                let gp = self.old_regs().control(11);
                 (gp.wrapping_add(offset as u32), None)
             }
             AddrMode::Abs { addr } => (addr, None),
@@ -938,7 +938,7 @@ impl HexagonVcpu {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            if let Some(success) = self.try_native(state.packet_pc, &admitted_words, &rules) {
+            if let Some(success) = self.try_native(state.packet_pc, &admitted_words, &rules)? {
                 if !success {
                     return Ok(Some(VcpuExit::Exception(
                         super::decode::MULTIPLE_REGISTER_WRITES,

@@ -103,6 +103,9 @@ fn timer_rejects_nonword_reserved_and_locked_accesses() {
             (0x9124_c003, 0, 0x22),
             (0xa104_c000, 0, 0x23),
             (0x9204_c003, 0, 0x22),
+            (0xa0a4_c008, 0, 0x23), // memw_rl(R4):at = R0
+            (0xa0a4_c028, 0, 0x23), // memw_rl(R4):st = R0
+            (0xa0e4_c008, 0, 0x23), // memd_rl(R4):at = R1:0
             (LOAD, 16, 0x22),
             (STORE, 0xffc, 0x23),
         ] {

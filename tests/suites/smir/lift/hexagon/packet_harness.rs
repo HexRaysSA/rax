@@ -20,10 +20,21 @@ use super::*;
 pub(super) const DATA_ADDR: u32 = 0x8000;
 const DATA_LEN: usize = 0x400;
 
+#[derive(Clone, Copy)]
+enum MemOutcome {
+    Retired,
+    DuplicateWrite,
+}
+
 /// Reference (interp) side of the `_mem` path: like `run_interp`, but seeds the
 /// DATA region with `data` before running and returns the DATA region read back
 /// out of guest memory alongside the resulting State.
-fn run_interp_mem(words: &[u32], init: &State, data: &[u8]) -> Option<(State, Vec<u8>)> {
+fn run_interp_mem(
+    words: &[u32],
+    init: &State,
+    data: &[u8],
+    outcome: MemOutcome,
+) -> Option<(State, Vec<u8>)> {
     let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x20000)]).ok()?);
     let mut off = CODE_ADDR;
     for &w in words {
@@ -52,17 +63,13 @@ fn run_interp_mem(words: &[u32], init: &State, data: &[u8]) -> Option<(State, Ve
     regs.set_pc(CODE_ADDR);
     let mut vcpu = HexagonVcpu::new(0, mem.clone(), ISA, Endianness::Little);
     vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
-    let mut iters = 0;
-    loop {
-        iters += 1;
-        if iters > 64 {
-            return None;
+    match (outcome, vcpu.run().ok()?) {
+        (MemOutcome::Retired, VcpuExit::Shutdown) => {}
+        (MemOutcome::DuplicateWrite, VcpuExit::Exception(0x1d)) => {
+            assert_eq!(vcpu.current_pc(), CODE_ADDR as u64);
+            assert_eq!(vcpu.instruction_count(), 0);
         }
-        match vcpu.run() {
-            Ok(VcpuExit::Shutdown) => break,
-            Ok(_) => return None,
-            Err(_) => return None,
-        }
+        (_, exit) => panic!("unexpected CPU exit for {words:08x?}: {exit:?}"),
     }
     let regs = match vcpu.get_state().ok()? {
         CpuState::Hexagon(s) => s.regs,
@@ -94,6 +101,7 @@ fn lift_and_run_mem(
     words: &[u32],
     init: &State,
     data: &[u8],
+    outcome: MemOutcome,
 ) -> Result<Option<(State, Vec<u8>)>, String> {
     let mut lifter = HexagonLifter::new(ISA);
     let mut lctx = LiftContext::new(SourceArch::Hexagon);
@@ -141,7 +149,18 @@ fn lift_and_run_mem(
     let mut mem = rax::smir::FlatMemory::with_base(0, 0x20000);
     // base==0 so the DATA offset is DATA_ADDR itself.
     mem.load(DATA_ADDR as usize, data);
-    interp.execute_block(&mut ctx, &mut mem, &block);
+    match (outcome, interp.execute_block(&mut ctx, &mut mem, &block)) {
+        (MemOutcome::Retired, BlockResult::Exit(ExitReason::Breakpoint { .. })) => {}
+        (MemOutcome::DuplicateWrite, BlockResult::Exit(ExitReason::Interrupt { vector: 0x1d })) => {
+            assert_eq!(ctx.pc, CODE_ADDR as u64);
+            assert_eq!(ctx.insn_count, 0);
+        }
+        (_, result) => {
+            return Err(format!(
+                "unexpected SMIR result for {words:08x?}: {result:?}"
+            ));
+        }
+    }
 
     let mut out = State::zeroed();
     for n in 0..NREG {
@@ -264,11 +283,11 @@ pub(super) fn lift_mem_family_idx(
             for b in data.iter_mut() {
                 *b = rng.next() as u8;
             }
-            let (interp, idata) = match run_interp_mem(words, &st, &data) {
+            let (interp, idata) = match run_interp_mem(words, &st, &data, MemOutcome::Retired) {
                 Some(x) => x,
                 None => panic!("direct interpreter rejected {words:08x?}"),
             };
-            match lift_and_run_mem(words, &st, &data) {
+            match lift_and_run_mem(words, &st, &data, MemOutcome::Retired) {
                 Ok(None) => panic!("{name} [{label}] unlifted {words:08x?}"),
                 Ok(Some((lift, ldata))) => {
                     let mut diffs = Vec::new();
@@ -334,34 +353,42 @@ pub(super) fn lift_mem_family_idx(
     }
 }
 
-pub(super) fn assert_lift_mem_words_match(
-    label: &str,
-    words: &[u32],
-    init: &State,
-    data: &[u8],
-) -> Option<State> {
-    let (interp, idata) = run_interp_mem(words, init, data)
-        .unwrap_or_else(|| panic!("{label}: interpreter rejected raw words"));
-    let (lift, ldata) = lift_and_run_mem(words, init, data)
-        .unwrap_or_else(|e| panic!("{label}: lift error: {e}"))
-        .unwrap_or_else(|| panic!("{label}: raw words were not lifted"));
-
-    assert_eq!(lift.r, interp.r, "{label}: GPR state");
-    assert_eq!(lift.p, interp.p, "{label}: predicate state");
-    assert_eq!(lift.usr & 1, interp.usr & 1, "{label}: USR.OVF");
-    assert_eq!(lift.m, interp.m, "{label}: modifier registers");
-    assert_eq!(lift.cs, interp.cs, "{label}: circular-start registers");
-    assert_eq!(lift.gp, interp.gp, "{label}: GP");
-    assert_eq!(ldata, idata, "{label}: DATA bytes");
-
-    Some(lift)
+// V69 §§3.3.5, 6.1.5 and Table 8-15 cover both the destination and the
+// implicit base write. A canceled conditional load performs neither write.
+pub(super) fn assert_postinc_alias(label: &str, word: u32, predicated: bool) {
+    for active in [true, false] {
+        if !active && !predicated {
+            continue;
+        }
+        let (mut st, data) = postinc_alias_fixture();
+        st.p[0] = if active { 0xff } else { 0 };
+        let outcome = if active {
+            MemOutcome::DuplicateWrite
+        } else {
+            MemOutcome::Retired
+        };
+        let direct = run_interp_mem(&[word], &st, &data, outcome)
+            .unwrap_or_else(|| panic!("{label}: interpreter rejected raw word"));
+        let lifted = lift_and_run_mem(&[word], &st, &data, outcome)
+            .unwrap_or_else(|e| panic!("{label}: {e}"))
+            .unwrap_or_else(|| panic!("{label}: raw word was not lifted"));
+        for (engine, (out, bytes)) in [("CPU", direct), ("SMIR", lifted)] {
+            let case = format!("{engine} {label} active={active}");
+            assert_eq!(out.r, st.r, "{case}");
+            assert_eq!(out.p, st.p, "{case}");
+            assert_eq!(out.usr, st.usr, "{case}");
+            assert_eq!(out.m, st.m, "{case}");
+            assert_eq!(out.cs, st.cs, "{case}");
+            assert_eq!(out.gp, st.gp, "{case}");
+            assert_eq!(bytes, data, "{case}");
+        }
+    }
 }
 
-pub(super) fn postinc_alias_fixture() -> (State, Vec<u8>) {
+fn postinc_alias_fixture() -> (State, Vec<u8>) {
     let mut st = State::zeroed();
     st.r[0] = DATA_ADDR;
     st.r[1] = 0x1122_3344;
-    st.p[0] = 0xff;
     st.m = [4, 4];
     st.cs = [DATA_ADDR, DATA_ADDR];
     st.gp = DATA_ADDR;

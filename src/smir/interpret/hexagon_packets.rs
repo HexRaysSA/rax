@@ -178,12 +178,26 @@ impl SmirMemory for PacketMemory<'_> {
     }
     fn atomic_store(
         &mut self,
-        _: GuestAddr,
-        _: u64,
-        _: MemWidth,
-        _: MemoryOrder,
+        addr: GuestAddr,
+        value: u64,
+        width: MemWidth,
+        order: MemoryOrder,
     ) -> Result<(), MemoryError> {
-        Err(MemoryError::ExclusiveFailed)
+        // V69 pp.286,303. A release is staged until packet publication.
+        // Never issue an unbuffered atomic operation on the backing store.
+        if !self.active
+            || order != MemoryOrder::Release
+            || !matches!(width, MemWidth::B4 | MemWidth::B8)
+            || addr % u64::from(width.bytes()) != 0
+        {
+            return Err(MemoryError::ExclusiveFailed);
+        }
+        let size = width.bytes() as usize;
+        let mut bytes = value.to_le_bytes();
+        if self.scalar_endian() == Endian::Big {
+            bytes[..size].reverse();
+        }
+        self.write(addr, &bytes[..size])
     }
     fn compare_and_swap(
         &mut self,
@@ -669,6 +683,14 @@ impl SmirInterpreter {
             }
             floating_point |= op.kind.is_hexagon_fp();
             if snapshot.is_some()
+                && !matches!(
+                    op.kind,
+                    OpKind::AtomicStore {
+                        width: MemWidth::B4 | MemWidth::B8,
+                        order: MemoryOrder::Release,
+                        ..
+                    }
+                )
                 && matches!(
                     op.kind,
                     OpKind::AtomicLoad { .. }

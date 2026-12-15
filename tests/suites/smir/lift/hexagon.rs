@@ -5163,43 +5163,20 @@ fn lift_mem_load_pcr() {
 
 #[test]
 fn lift_mem_postinc_load_base_dst_alias() {
-    let (st, data) = postinc_alias_fixture();
-
-    // Raw words are valid encodings derived from assembler-accepted non-alias
-    // forms by setting the destination field to r0. llvm-mc rejects the alias
-    // syntax with "register modified more than once", but the decoder accepts it.
-    for (label, word) in [
-        ("loadri_pi_r0_r0", 0x9b80_c020),
-        ("loadri_pr_r0_r0", 0x9d80_c000),
-        ("ploadrit_pi_r0_r0", 0x9b80_e020),
-    ] {
-        let Some(lift) = assert_lift_mem_words_match(label, &[word], &st, &data) else {
-            return;
-        };
-        assert_eq!(lift.r[0], 0x1234_5678, "{label}: loaded value wins");
-    }
+    assert_postinc_alias("loadri_pi_r0_r0", 0x9b80_c020, false);
+    assert_postinc_alias("loadri_pr_r0_r0", 0x9d80_c000, false);
+    assert_postinc_alias("ploadrit_pi_r0_r0", 0x9b80_e020, true);
 }
 
 #[test]
 fn lift_mem_postinc_loadpair_base_dst_alias() {
-    let (st, data) = postinc_alias_fixture();
-
-    for (label, word) in [
-        ("loadrd_pi_r1_0_r0", 0x9bc0_c020),
-        ("ploadrdt_pi_r1_0_r0", 0x9bc0_e020),
-    ] {
-        let Some(lift) = assert_lift_mem_words_match(label, &[word], &st, &data) else {
-            return;
-        };
-        assert_eq!(lift.r[0], 0x1234_5678, "{label}: low word wins");
-        assert_eq!(lift.r[1], 0x90ab_cdef, "{label}: high word wins");
-    }
+    assert_postinc_alias("loadrd_pi_r1_0_r0", 0x9bc0_c020, false);
+    assert_postinc_alias("ploadrdt_pi_r1_0_r0", 0x9bc0_e020, true);
 }
 
 #[test]
 fn lift_mem_loadalign_postinc_base_pair_alias() {
-    let (st, data) = postinc_alias_fixture();
-    let _ = assert_lift_mem_words_match("loadalignb_pi_r1_0_r0", &[0x9a80_c020], &st, &data);
+    assert_postinc_alias("loadalignb_pi_r1_0_r0", 0x9a80_c020, false);
 }
 
 #[test]
@@ -5375,33 +5352,14 @@ fn lift_mem_loadunpack_pr() {
 
 #[test]
 fn lift_mem_loadunpack_postinc_base_dst_alias() {
-    let (st, data) = postinc_alias_fixture();
-
-    for (label, word, expected) in [
-        ("loadbzw2_pi_r0_r0", 0x9a60_c020, 0x0056_0078),
-        ("loadbzw2_pr_r0_r0", 0x9c60_c000, 0x0056_0078),
-    ] {
-        let Some(lift) = assert_lift_mem_words_match(label, &[word], &st, &data) else {
-            return;
-        };
-        assert_eq!(lift.r[0], expected, "{label}: unpacked value wins");
-    }
+    assert_postinc_alias("loadbzw2_pi_r0_r0", 0x9a60_c020, false);
+    assert_postinc_alias("loadbzw2_pr_r0_r0", 0x9c60_c000, false);
 }
 
 #[test]
 fn lift_mem_loadunpack_postinc_base_pair_alias() {
-    let (st, data) = postinc_alias_fixture();
-
-    for (label, word) in [
-        ("loadbzw4_pi_r1_0_r0", 0x9aa0_c020),
-        ("loadbzw4_pr_r1_0_r0", 0x9ca0_c000),
-    ] {
-        let Some(lift) = assert_lift_mem_words_match(label, &[word], &st, &data) else {
-            return;
-        };
-        assert_eq!(lift.r[0], 0x0056_0078, "{label}: low unpacked lanes win");
-        assert_eq!(lift.r[1], 0x0012_0034, "{label}: high unpacked lanes win");
-    }
+    assert_postinc_alias("loadbzw4_pi_r1_0_r0", 0x9aa0_c020, false);
+    assert_postinc_alias("loadbzw4_pr_r1_0_r0", 0x9ca0_c000, false);
 }
 
 // Scaled-index absolute byte-unpack loads (`L4_loadb{s,z}w{2,4}_ur`):

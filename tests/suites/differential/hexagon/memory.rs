@@ -10,6 +10,11 @@
 
 #![cfg(target_os = "linux")]
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod memory_native;
 mod oracle_wire;
 
 use std::path::PathBuf;
@@ -137,7 +142,8 @@ fn run_rax(words: &[u32], c: &Case, arena_addr: u32) -> Option<Out> {
     regs.set_pc(CODE_ADDR);
 
     let mut vcpu = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
-    vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
+    let entry = CpuState::hexagon(regs);
+    vcpu.set_state(&entry).ok()?;
     let mut iters = 0;
     loop {
         iters += 1;
@@ -167,6 +173,11 @@ fn run_rax(words: &[u32], c: &Case, arena_addr: u32) -> Option<Out> {
     let mut arena = [0u8; ARENA];
     mem.read_slice(&mut arena, GuestAddress(arena_addr as u64))
         .ok()?;
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    memory_native::check(words, &entry, &c.arena, arena_addr, &regs, &arena);
     Some(Out { st, arena })
 }
 

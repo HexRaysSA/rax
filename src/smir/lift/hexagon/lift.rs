@@ -600,10 +600,8 @@ impl HexagonLifter {
                 let mem_width = self.hex_mem_width(*width);
                 let sign_ext = self.hex_sign(*sign);
 
-                // `memX(Re=##addr)` absolute-set: write the address register Re
-                // with the absolute address. Emit this BEFORE the load so that if
-                // Re == dst the load result wins (matches the interpreter, which
-                // applies the base update before the dst write).
+                // The absolute-set address is a separate destination. An
+                // enabled overlap with the load result traps at the guard.
                 if let AddrMode::AbsSet { areg, addr: abs } = load_addr {
                     push_op!(OpKind::Mov {
                         dst: self.hex_reg(*areg),
@@ -688,8 +686,7 @@ impl HexagonLifter {
                     .emit_postinc_load_ea(&mut ops, &mut op_id, addr, ctx, am)
                     .unwrap_or_else(|| self.hex_addr(am, ctx));
 
-                // `memX_fifo(Re=##addr)`: write Re BEFORE the access (matches the
-                // interp applying the base update, then loading).
+                // The write-claim guard excludes Re overlapping the FIFO pair.
                 if let AddrMode::AbsSet { areg, addr: abs } = am {
                     push_op!(OpKind::Mov {
                         dst: self.hex_reg(*areg),
@@ -821,9 +818,7 @@ impl HexagonLifter {
                     .emit_postinc_load_ea(&mut ops, &mut op_id, addr, ctx, am)
                     .unwrap_or_else(|| self.hex_addr(am, ctx));
 
-                // `memX(Re=##addr)` absolute-set: write Re BEFORE the access, so
-                // an Re==dst alias lets the loaded value win (matches the regular
-                // Load arm + the interpreter applying the base update first).
+                // The address and unpacked result must have distinct destinations.
                 if let AddrMode::AbsSet { areg, addr: abs } = am {
                     push_op!(OpKind::Mov {
                         dst: self.hex_reg(*areg),
@@ -1201,50 +1196,13 @@ impl HexagonLifter {
                 ControlFlow::Fallthrough
             }
 
-            // The decoder has already folded an extender into the data
-            // field. Consume the lifter copy before materializing the address.
             DecodedInsn::StoreImm {
                 value,
-                addr: store_addr,
+                addr: ea,
                 width,
-                pred: Some(pcond),
+                pred,
             } => {
-                let _ext = ctx.take_extended_imm();
-                let cond =
-                    self.emit_pred_truth(&mut ops, &mut op_id, addr, ctx, pcond.pred, pcond.sense);
-                let smir_addr = self.hex_addr(store_addr, ctx);
-                let mem_width = self.hex_mem_width(*width);
-                push_op!(OpKind::PredStore {
-                    src: SrcOperand::Imm(*value as i64),
-                    cond,
-                    addr: smir_addr,
-                    width: mem_width,
-                });
-                ControlFlow::Fallthrough
-            }
-
-            DecodedInsn::StoreImm {
-                value,
-                addr,
-                width,
-                pred: _,
-            } => {
-                // As in the predicated case, the offset is independent.
-                let _ext = ctx.take_extended_imm();
-                let smir_addr = self.hex_addr(addr, ctx);
-                let mem_width = self.hex_mem_width(*width);
-                let tmp = ctx.alloc_vreg();
-
-                push_op!(OpKind::Mov {
-                    dst: tmp,
-                    src: SrcOperand::Imm(*value as i64),
-                    width: OpWidth::W32,
-                });
-                push_op!(OpKind::Store {
-                    src: tmp,
-                    addr: smir_addr,
-                    width: mem_width,
-                });
+                self.lift_immediate_store(&mut ops, addr, ctx, ea, *width, *value, *pred);
                 ControlFlow::Fallthrough
             }
 
@@ -1483,83 +1441,26 @@ impl HexagonLifter {
                 return self.lift_insn_inner(&store, addr, ctx);
             }
 
-            // The context and the packet memory backend share an LL
-            // witness at the access width. A B8 result splits into two GPRs.
             DecodedInsn::LoadLocked { dst, base, width } => {
-                let ea = Address::Direct(self.hex_reg(*base));
-                match width {
-                    HexMemWidth::Double => {
-                        // LoadExclusive (B8) reads the full doubleword AND arms the
-                        // monitor at the SC width (B8). Split into even = low 32,
-                        // odd = high 32.
-                        let val64 = ctx.alloc_vreg();
-                        push_op!(OpKind::LoadExclusive {
-                            dst: val64,
-                            addr: ea,
-                            width: MemWidth::B8,
-                        });
-                        self.emit_loaded_pair(&mut ops, &mut op_id, addr, ctx, *dst, val64, None);
-                    }
-                    _ => {
-                        push_op!(OpKind::LoadExclusive {
-                            dst: self.hex_reg(*dst),
-                            addr: ea,
-                            width: MemWidth::B4,
-                        });
-                    }
-                }
+                self.lift_locked_load(&mut ops, &mut op_id, addr, ctx, *dst, *base, *width);
                 ControlFlow::Fallthrough
             }
-
-            // Store-conditional / store-release at `Rs+0`. The locked forms
-            // (`success_pred = Some(Pd)`) use the exclusive monitor and write the
-            // success predicate. Release stores (`success_pred = None`) are plain
-            // unconditional stores with no reservation or predicate side effect.
             DecodedInsn::StoreCond {
                 src,
                 base,
                 width,
                 success_pred,
             } => {
-                let ea = Address::Direct(self.hex_reg(*base));
-                // Materialise the value to store. For `memd` combine the even/odd
-                // GPR pair into a 64-bit value: `combined = even | (odd << 32)`.
-                let store_src = match width {
-                    HexMemWidth::Double => {
-                        self.emit_combine_pair(&mut ops, &mut op_id, addr, ctx, *src & !1)
-                    }
-                    _ => self.hex_reg(*src),
-                };
-                let sc_width = if matches!(width, HexMemWidth::Double) {
-                    MemWidth::B8
-                } else {
-                    MemWidth::B4
-                };
-                if let Some(pd) = success_pred {
-                    let status = ctx.alloc_vreg();
-                    push_op!(OpKind::StoreExclusive {
-                        status,
-                        src: store_src,
-                        addr: ea,
-                        width: sc_width,
-                    });
-                    // success_truth = status XOR 1  (0 -> 1 success, 1 -> 0 fail)
-                    let success_truth = ctx.alloc_vreg();
-                    push_op!(OpKind::Xor {
-                        dst: success_truth,
-                        src1: status,
-                        src2: SrcOperand::Imm(1),
-                        width: OpWidth::W32,
-                        flags: FlagUpdate::None,
-                    });
-                    self.emit_pred_full(&mut ops, &mut op_id, addr, ctx, *pd, success_truth);
-                } else {
-                    push_op!(OpKind::Store {
-                        src: store_src,
-                        addr: ea,
-                        width: sc_width,
-                    });
-                }
+                self.lift_conditional_or_release(
+                    &mut ops,
+                    &mut op_id,
+                    addr,
+                    ctx,
+                    *src,
+                    *base,
+                    *width,
+                    *success_pred,
+                );
                 ControlFlow::Fallthrough
             }
 

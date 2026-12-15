@@ -20,6 +20,43 @@ pub(crate) fn width_bytes(width: MemWidth) -> u32 {
     }
 }
 
+/// Explicit address updates are writes even when their increment is zero.
+pub(crate) fn address_result(addr: AddrMode) -> Option<u8> {
+    match addr {
+        AddrMode::PostIncImm { base, .. }
+        | AddrMode::PostIncReg { base, .. }
+        | AddrMode::PostIncBrev { base, .. }
+        | AddrMode::PostIncCircImm { base, .. }
+        | AddrMode::PostIncCircReg { base, .. }
+        | AddrMode::AbsSet { areg: base, .. } => Some(base),
+        _ => None,
+    }
+}
+
+/// V69 §§3.3.5, 6.1.5 and Table 8-15. An enabled instruction can
+/// itself perform two writes to one register. A union of destination
+/// bits would lose this conflict before the packet-level check.
+pub(crate) fn duplicate_write(insn: &DecodedInsn) -> Option<u8> {
+    use DecodedInsn::*;
+    let (dst, pair, addr) = match *insn {
+        Load {
+            dst, width, addr, ..
+        } => (dst, width == MemWidth::Double, addr),
+        LoadAlign { dst_pair, addr, .. } => (dst_pair, true, addr),
+        LoadUnpack {
+            dst, count, addr, ..
+        } => (dst, count == 4, addr),
+        _ => return super::decode::frames::duplicate_frame_write(insn),
+    };
+    let base = address_result(addr)?;
+    (if pair {
+        dst / 2 == base / 2
+    } else {
+        dst == base
+    })
+    .then_some(base)
+}
+
 pub(crate) fn scalar_memory_access(insn: &DecodedInsn) -> Option<ScalarMemoryAccess> {
     use MemoryAccessKind::{Read, Write};
     let (address, width, access, predicate) = match insn {

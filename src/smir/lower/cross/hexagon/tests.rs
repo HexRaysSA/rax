@@ -342,9 +342,24 @@ fn lower_leaf(ops: &[SmirOp]) -> NativePacket {
     let mut emitter = aarch64::Emitter(&mut code);
     let layout =
         scalar::lower(&mut emitter, ops, Profile::CycleAndTimer, VReg::imm(0x1004)).unwrap();
-    NativePacket {
-        mapping: ExecMem::new(code.as_slice()).unwrap(),
-        layout,
+    NativePacket::map(code.as_slice(), layout).unwrap()
+}
+
+impl NativePacket {
+    fn execute(
+        &self,
+        regs: &mut HexagonRegisters,
+        frame: &mut Vec<u64>,
+        state: &mut PacketState,
+    ) -> bool {
+        let ok = self
+            .compute(regs, frame, state, |_| panic!("unexpected memory request"))
+            .unwrap()
+            .unwrap();
+        if ok {
+            self.publish(regs, frame, state);
+        }
+        ok
     }
 }
 
@@ -1188,4 +1203,123 @@ fn histogram_load_and_store_confine_the_index_to_the_allocated_bank() {
             0x81, 0xe1, 0xff, 0x01, 0x00, 0x00, 0x48, 0x89, 0x84, 0xcf, 0x00, 0x70, 0x00, 0x00,
         ]
     );
+}
+
+#[test]
+fn scalar_memory_requires_one_matching_guard_and_a_bounded_width() {
+    use crate::error::MemoryAccessKind::{Fetch, Read, Write};
+    use crate::smir::ir::types::{Address, MemWidth::*, SignExtend};
+    let address = Address::Direct(r(1));
+    let guard = |width, access, cond| K::CheckMemoryAlignment {
+        addr: address.clone(),
+        width,
+        access,
+        cond,
+    };
+    let load = |width| K::Load {
+        dst: r(3),
+        addr: address.clone(),
+        width,
+        sign: SignExtend::Zero,
+    };
+    let store = K::Store {
+        src: r(0),
+        addr: address.clone(),
+        width: B4,
+    };
+    for width in [B1, B2, B4, B8, B16, B32, B64] {
+        let ops = packet([guard(width, Read, None), load(width)]);
+        assert_eq!(
+            lower_both(&ops, Profile::CycleAndTimer).is_some(),
+            width.bytes() <= 8
+        );
+    }
+    for body in [
+        vec![load(B4)],
+        vec![store.clone()],
+        vec![guard(B4, Read, None)],
+        vec![guard(B2, Read, None), load(B4)],
+        vec![guard(B4, Write, None), load(B4)],
+        vec![guard(B4, Fetch, None), load(B4)],
+        vec![guard(B4, Read, None), store.clone()],
+        vec![guard(B4, Read, Some(r(2))), load(B4)],
+        vec![guard(B4, Read, None), guard(B4, Read, None), load(B4)],
+        vec![guard(B4, Read, None), load(B4), store],
+        vec![
+            guard(B4, Write, None),
+            K::AtomicStore {
+                src: r(0),
+                addr: address.clone(),
+                width: B4,
+                order: crate::smir::ir::types::MemoryOrder::Relaxed,
+            },
+        ],
+        vec![
+            guard(B2, Write, None),
+            K::AtomicStore {
+                src: r(0),
+                addr: address.clone(),
+                width: B2,
+                order: crate::smir::ir::types::MemoryOrder::Release,
+            },
+        ],
+        vec![
+            guard(B4, Read, None),
+            K::Load {
+                dst: arch(HexagonReg::P(0)),
+                addr: address.clone(),
+                width: B4,
+                sign: SignExtend::Zero,
+            },
+        ],
+    ] {
+        let ops = packet(body);
+        assert!(
+            lower_both(&ops, Profile::CycleAndTimer).is_none(),
+            "{ops:?}"
+        );
+    }
+}
+
+#[test]
+fn no_service_or_publication_if_computed_guard_disagrees_with_request() {
+    use crate::error::MemoryAccessKind::Read;
+    use crate::smir::ir::types::{Address, MemWidth::B4, SignExtend};
+    let leaf = lower_leaf(&packet([
+        K::CheckMemoryAlignment {
+            addr: Address::Direct(r(1)),
+            width: B4,
+            access: Read,
+            cond: Some(r(2)),
+        },
+        add(),
+        K::PredLoad {
+            dst: r(6),
+            addr: Address::Direct(r(3)),
+            width: B4,
+            signed: SignExtend::Zero,
+            cond: r(4),
+        },
+    ]));
+    let mut regs = HexagonRegisters::default();
+    regs.r[0] = 0x1234;
+    let mut frame = Vec::new();
+    for (a, b, cond, allowed) in [(12, 16, 1, false), (12, 12, 0, false), (12, 12, 1, true)] {
+        regs.r[1] = a;
+        regs.r[2] = 1;
+        regs.r[3] = b;
+        regs.r[4] = cond;
+        let mut called = false;
+        let completed = leaf
+            .compute(&regs, &mut frame, &PacketState::default(), |request| {
+                called = true;
+                assert_eq!(request.address, 12);
+                assert_eq!(request.action.access(), Read);
+                Ok(Some(0xface_cafe))
+            })
+            .unwrap();
+        assert_eq!(completed, allowed.then_some(true));
+        assert_eq!(called, allowed);
+        assert_eq!((regs.r[0], regs.r[6]), (0x1234, 0));
+    }
 }

@@ -11,6 +11,7 @@ mod expression;
 mod fp;
 mod products;
 mod saturation;
+mod transfers;
 mod vector;
 pub(super) use decbin::CABAC_TABLE;
 
@@ -57,6 +58,7 @@ pub(super) fn lower(
         high_water: 0,
         controls: controls::Controls::default(),
         vectors: vectors::Allocator::default(),
+        transfers: transfers::Transfers::default(),
         first_temp: FIRST_TEMP + if cabac { CABAC_ROWS } else { 0 },
         contested,
     };
@@ -111,6 +113,7 @@ pub(super) fn lower(
         vectors,
         cabac,
         controls: compiler.controls,
+        transfer: compiler.transfers.finish()?,
         constant_pc,
     })
 }
@@ -122,6 +125,7 @@ struct Compiler<'a, H> {
     high_water: usize,
     controls: controls::Controls,
     vectors: vectors::Allocator,
+    transfers: transfers::Transfers,
     contested: u64,
 }
 
@@ -293,6 +297,13 @@ impl<H: Host> Compiler<'_, H> {
     fn operation(&mut self, op: &OpKind) -> Option<()> {
         use OpKind as K;
         match *op {
+            K::Lea { .. }
+            | K::CheckMemoryAlignment { .. }
+            | K::Load { .. }
+            | K::PredLoad { .. }
+            | K::Store { .. }
+            | K::PredStore { .. }
+            | K::AtomicStore { .. } => self.transfer(op),
             K::HexagonCheckGprWrites { mask, cond, sense } => {
                 self.claim(u64::from(mask), cond, sense)
             }

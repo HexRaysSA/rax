@@ -11,6 +11,8 @@ use vm_memory::{Bytes, GuestAddress};
 
 #[path = "jit_flow.rs"]
 mod flow;
+#[path = "jit_memory.rs"]
+mod memory;
 #[path = "jit_vectors.rs"]
 mod vectors;
 
@@ -138,7 +140,7 @@ fn full_packets_preserve_old_and_forwarded_results_and_wrapping_pairs() {
 }
 
 #[test]
-fn no_native_prefix_before_a_data_fault_or_suspended_input() {
+fn no_visible_native_prefix_before_a_data_fault_or_suspended_input() {
     // Duplex { r3=add(r0,#1); r4=memw(r5) }.
     for level in [O0, O1, O2] {
         let (mut cpu, _, mut initial) = machine(0x5103_0054, 0, 0x1000, Endianness::Little);
@@ -168,7 +170,13 @@ fn no_native_prefix_before_a_data_fault_or_suspended_input() {
         );
         native(&cpu, 0);
         if std::env::var_os("RAX_NO_JIT").is_none() {
-            assert_eq!(cpu.jit_stats().fallbacks, 2);
+            // The first invocation reports an alignment fault directly.
+            // Only the MMIO request hands off to the resumable CPU.
+            let stats = cpu.jit_stats();
+            assert_eq!(
+                (stats.compilations, stats.cache_hits, stats.fallbacks),
+                (1, 1, 1)
+            );
         }
     }
 }

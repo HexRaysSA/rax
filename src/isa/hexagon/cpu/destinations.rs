@@ -5,7 +5,7 @@
 
 use super::super::{decode::scalar_write_predicate, opcode};
 use super::*;
-use crate::isa::hexagon::memory_access::scalar_memory_access;
+use crate::isa::hexagon::memory_access::{address_result, duplicate_write, scalar_memory_access};
 
 fn single(register: u8) -> u32 {
     1u32 << register
@@ -13,18 +13,6 @@ fn single(register: u8) -> u32 {
 
 fn pair(register: u8) -> u32 {
     3u32 << (register & !1)
-}
-
-fn update(addr: AddrMode) -> u32 {
-    match addr {
-        AddrMode::PostIncImm { base, .. }
-        | AddrMode::PostIncReg { base, .. }
-        | AddrMode::PostIncBrev { base, .. }
-        | AddrMode::PostIncCircImm { base, .. }
-        | AddrMode::PostIncCircReg { base, .. }
-        | AddrMode::AbsSet { areg: base, .. } => single(base),
-        _ => 0,
-    }
 }
 
 /// One slot claims each distinct destination once. Its implicit writes
@@ -110,7 +98,10 @@ pub(super) fn destinations(insn: &DecodedInsn) -> u32 {
         }
         _ => 0,
     };
-    result | scalar_memory_access(insn).map_or(0, |operand| update(operand.address))
+    result
+        | scalar_memory_access(insn)
+            .and_then(|operand| address_result(operand.address))
+            .map_or(0, single)
 }
 
 #[derive(Default)]
@@ -139,8 +130,7 @@ impl PacketClaims {
             return;
         }
         let mask = destinations(insn);
-        self.conflict |= self.mask & mask != 0
-            || super::super::decode::frames::duplicate_frame_write(insn).is_some();
+        self.conflict |= self.mask & mask != 0 || duplicate_write(insn).is_some();
         self.mask |= mask;
     }
 }

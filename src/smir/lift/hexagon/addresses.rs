@@ -3,6 +3,52 @@
 use super::*;
 
 impl HexagonLifter {
+    /// S4_storeir* extends the data, never the offset. The decoder
+    /// already produced the final data and scaled the address field.
+    pub(super) fn lift_immediate_store(
+        &self,
+        ops: &mut Vec<SmirOp>,
+        pc: GuestAddr,
+        ctx: &mut LiftContext,
+        ea: &AddrMode,
+        width: HexMemWidth,
+        value: u32,
+        pred: Option<crate::isa::hexagon::decode::PredCond>,
+    ) {
+        ctx.take_extended_imm();
+        let addr = self.hex_addr(ea, ctx);
+        let width = self.hex_mem_width(width);
+        let src = SrcOperand::Imm(i64::from(value));
+        let mut id = ops.len() as u16;
+        let store = if let Some(pred) = pred {
+            let cond = self.emit_pred_truth(ops, &mut id, pc, ctx, pred.pred, pred.sense);
+            OpKind::PredStore {
+                src,
+                cond,
+                addr,
+                width,
+            }
+        } else {
+            let tmp = ctx.alloc_vreg();
+            ops.push(SmirOp::new(
+                OpId(id),
+                pc,
+                OpKind::Mov {
+                    dst: tmp,
+                    src,
+                    width: OpWidth::W32,
+                },
+            ));
+            id += 1;
+            OpKind::Store {
+                src: tmp,
+                addr,
+                width,
+            }
+        };
+        ops.push(SmirOp::new(OpId(id), pc, store));
+    }
+
     pub(super) fn emit_address32(
         &self,
         operations: &mut Vec<SmirOp>,
@@ -87,6 +133,7 @@ pub(super) fn memory_address_mut(operation: &mut OpKind) -> Option<&mut Address>
         | OpKind::PredStore { addr, .. }
         | OpKind::LoadPair { addr, .. }
         | OpKind::StorePair { addr, .. }
+        | OpKind::AtomicStore { addr, .. }
         | OpKind::LoadExclusive { addr, .. }
         | OpKind::StoreExclusive { addr, .. } => Some(addr),
         _ => None,

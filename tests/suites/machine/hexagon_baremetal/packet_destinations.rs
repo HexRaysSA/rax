@@ -142,3 +142,33 @@ fn overlapping_load_rejects_before_requesting_device_input_or_raising_alignment_
         }
     }
 }
+
+#[test]
+fn load_result_cannot_overwrite_its_own_address_update() {
+    // V69 §§3.3.5, 6.1.5, Table 8-15. LLVM rejects these overlaps,
+    // so use raw words to exercise the architectural exception.
+    for words in [
+        &[0x9b84_c024][..],          // R4=memw(R4++#4)
+        &[0x9bc4_c024],              // R5:4=memd(R4++#8)
+        &[0x9bc5_c024],              // R5:4=memd(R5++#8)
+        &[0x9d84_c004],              // M0 post-increment
+        &[0x9f44_c004],              // bit-reversed
+        &[0x9984_c024],              // circular immediate
+        &[0x9984_c204],              // circular register
+        &[0x9a84_c024],              // FIFO
+        &[0x9ae4_c024],              // unpack
+        &[0x0000_4000, 0x9b84_d024], // absolute-set R4
+        &[0x0000_4000, 0x9a85_d024], // absolute-set FIFO high half
+        &[0x0000_4000, 0x9aa5_d024], // absolute-set unpack high half
+        &[0x0000_4000, 0x9a80_d000], // R1:0=memb_fifo(R0=##0)
+        &[0xf201_4202, 0x9b84_f424], // P2.new enables both writes
+    ] {
+        for address in [0x2000, 0x2001, 0xf000_0000] {
+            verify_at(words, 0xfe, 0, address, None);
+        }
+    }
+    for (word, active) in [(0x9b84_e424, 1), (0x9b84_ec24, 0)] {
+        verify_at(&[word], active, 0, 0xf000_0000, None);
+        verify_at(&[word], active ^ 1, 0, 0x2001, Some(99));
+    }
+}

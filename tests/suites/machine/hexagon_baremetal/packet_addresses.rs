@@ -358,3 +358,71 @@ fn a_new_predicate_and_new_store_data_have_independent_issue_dependencies() {
         }
     }
 }
+
+#[test]
+fn data_extender_never_changes_a_store_alignment_fault_address() {
+    use rax::error::MemoryAccessKind::Write;
+    // The high bit extends the stored immediate, not the base offset.
+    for (word, offset, width) in [
+        (0x3c41_c080u32, 4, 4), // memw(R1+#4)=##0x80000000
+        (0x3821_c0c0, 2, 2),    // if (P2) memh(R1+#2)=##0x80000000
+    ] {
+        let words = [0x0800_4000, word];
+        let (mut cpu, ram, mut before) = machine(words[0], 0x2001, 0x1000, Endianness::Little);
+        ram.write_obj(word.to_le(), GuestAddress(0x1004)).unwrap();
+        before.p[2] = 1;
+        cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        super::packet_memory::assert_alignment(
+            cpu.step_insn().unwrap_err(),
+            0x1000,
+            0x2001 + offset,
+            width,
+            Write,
+        );
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let (_, _, result) = lifted(&words, &before, level);
+            assert!(
+                matches!(result,BlockResult::Exit(ExitReason::AlignmentFault {
+                pc:0x1000,address,alignment,access:Write
+            }) if address==0x2001+offset && alignment==width),
+                "{word:08x} {level:?} {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn raw_control_state_cannot_supply_low_gp_bits_to_reads_or_addresses() {
+    // V69 Table 2-8. Preserve bit 6 and ignore bits 5:0 of C11.
+    for (word, reg, expected) in [
+        (0x6a0b_c000, 0, 0x2000),      // R0=GP
+        (0x680a_c000, 1, 0x2000),      // R1:0=C11:10
+        (0x4980_c020, 0, 0xa5a5_a5a5), // R0=memw(GP+#4)
+    ] {
+        let (mut cpu, _, mut entry) = machine(word, 0, 0x1000, Endianness::Little);
+        for low in 0..64 {
+            entry.c[11] = 0x2000 | low;
+            assert_eq!(entry.control(11), 0x2000);
+            cpu.set_state(&CpuState::hexagon(entry.clone())).unwrap();
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert_eq!(regs(&cpu).r[reg], expected);
+            for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                let (state, _, result) = lifted(&[word], &entry, level);
+                assert!(
+                    matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                    "{result:?}"
+                );
+                assert_eq!(
+                    state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(reg as u8))),
+                    u64::from(expected)
+                );
+                assert_eq!(
+                    state.read_arch_reg(ArchReg::Hexagon(HexagonReg::Gp)),
+                    0x2000
+                );
+            }
+        }
+        entry.c[11] = 0x207f;
+        assert_eq!(entry.control(11), 0x2040);
+    }
+}

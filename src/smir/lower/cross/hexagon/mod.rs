@@ -20,6 +20,8 @@ use crate::vm::vcpu::HexagonRegisters;
 mod aarch64;
 mod controls;
 mod flow;
+mod memory;
+pub(crate) use memory::{Action, Transfer};
 mod scalar;
 mod vectors;
 pub(crate) use controls::PacketState;
@@ -39,7 +41,7 @@ const STICKY: usize = 43;
 const CONTROL: usize = 44;
 const P3_SELECTED: usize = CONTROL + 32;
 const SCRATCH: usize = P3_SELECTED + 1;
-const FIRST_TEMP: usize = SCRATCH + 12;
+const FIRST_TEMP: usize = memory::VALUE + 1;
 // DECbin reserves a bounded lookup table before its virtual registers.
 const CABAC_ROWS: usize = 64;
 // A64 unsigned scaled offsets have 12 bits. Both emitters use the same
@@ -101,7 +103,9 @@ trait Host {
     fn load_chunk(&mut self, reg: Reg, base: usize);
     fn store_chunk(&mut self, base: usize, reg: Reg);
     fn end_chunks(&mut self, start: usize, count: usize) -> Option<()>;
-    fn finish(&mut self);
+    /// End a leaf. The returned code length is a valid boundary
+    /// between two leaves, never a guest-selected branch target.
+    fn finish(&mut self) -> usize;
 }
 
 struct Layout {
@@ -109,6 +113,7 @@ struct Layout {
     cabac: bool,
     controls: controls::Controls,
     vectors: vectors::Plan,
+    transfer: Option<memory::Boundary>,
     constant_pc: Option<u32>,
 }
 
@@ -175,6 +180,7 @@ fn lift(
 
 pub(crate) struct NativePacket {
     mapping: ExecMem,
+    continuation: Option<(memory::Boundary, ExecMem)>,
     layout: Layout,
 }
 
@@ -203,18 +209,35 @@ impl NativePacket {
         #[cfg(target_arch = "aarch64")]
         let mut emitter = aarch64::Emitter(&mut code);
         let layout = scalar::lower(&mut emitter, &block.ops, Profile::for_isa(isa), target)?;
-        let mapping = ExecMem::new(code.as_slice()).ok()?;
-        Some(Self { mapping, layout })
+        Self::map(code.as_slice(), layout)
+    }
+
+    fn map(code: &[u8], mut layout: Layout) -> Option<Self> {
+        // Map complete leaves separately. Each starts at offset zero
+        // and returns before another leaf or any runtime code can run.
+        let (entry, continuation) = if let Some(step) = layout.transfer.take() {
+            let (entry, tail) = code.split_at_checked(step.resume)?;
+            (entry, Some((step, ExecMem::new(tail).ok()?)))
+        } else {
+            (code, None)
+        };
+        let mapping = ExecMem::new(entry).ok()?;
+        Some(Self {
+            mapping,
+            continuation,
+            layout,
+        })
     }
 
     /// The private frame is reused, but no temporary can be read before
     /// definition. Discard all computed values on a failed write claim.
-    pub(crate) fn execute(
+    pub(crate) fn compute(
         &self,
-        registers: &mut HexagonRegisters,
+        registers: &HexagonRegisters,
         frame: &mut Vec<u64>,
-        state: &mut PacketState,
-    ) -> bool {
+        state: &PacketState,
+        issue: impl FnOnce(Transfer) -> crate::error::Result<Option<u64>>,
+    ) -> crate::error::Result<Option<bool>> {
         if frame.len() < self.layout.cells {
             frame.resize(self.layout.cells, 0);
         }
@@ -244,9 +267,27 @@ impl NativePacket {
         // allocated 512-cell copy, initialized before the update loop.
         // The executable mapping is live and frame exclusively borrowed.
         unsafe { self.mapping.run_hexagon(frame) };
-        if frame[CONFLICT] != 0 {
-            return false;
+        if let Some((boundary, tail)) = &self.continuation {
+            if frame[CONFLICT] != 0 {
+                return Ok(Some(false));
+            }
+            if !boundary.service(frame, issue)? {
+                return Ok(None);
+            }
+            // SAFETY: the same compiler checks both leaves against one
+            // layout. All live values reside in the unchanged frame. The
+            // checked service initialized the reply cell even on cancellation.
+            unsafe { tail.run_hexagon(frame) };
         }
+        Ok(Some(frame[CONFLICT] == 0))
+    }
+
+    pub(crate) fn publish(
+        &self,
+        registers: &mut HexagonRegisters,
+        frame: &[u64],
+        state: &mut PacketState,
+    ) {
         self.layout.vectors.publish(registers, frame);
         self.layout.controls.publish(registers, state, frame);
         registers.set_pc(
@@ -272,6 +313,5 @@ impl NativePacket {
                 registers.set_predicate(i, frame[PRED + i] as u8);
             }
         }
-        true
     }
 }

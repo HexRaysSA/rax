@@ -122,7 +122,7 @@ pub(crate) fn context(registers: &HexagonRegisters) -> rax::smir::SmirContext {
     hexagon.utimer = u64::from(registers.c[30]) | (u64::from(registers.c[31]) << 32);
     hexagon.packet_count = u64::from(registers.c[18]) | (u64::from(registers.c[19]) << 32);
     hexagon.ugp = registers.c[10];
-    hexagon.gp = registers.c[11] & !0x3f;
+    hexagon.gp = registers.c[11];
     hexagon.usr = registers.c[8];
     hexagon.sa = [registers.c[0], registers.c[2]];
     hexagon.lc = [registers.c[1], registers.c[3]];

@@ -191,6 +191,9 @@ impl HexagonRegisters {
     pub fn control(&self, index: usize) -> u32 {
         if index == 4 {
             self.pack_predicates()
+        } else if index == 11 {
+            // V69 Table 2-8. Raw register images may contain low GP bits.
+            self.c[index] & !0x3f
         } else {
             self.c[index]
         }

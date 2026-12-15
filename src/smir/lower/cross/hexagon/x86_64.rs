@@ -119,7 +119,8 @@ impl Host for Emitter<'_> {
         Some(())
     }
 
-    fn finish(&mut self) {
+    fn finish(&mut self) -> usize {
         self.emit_ret();
+        self.position()
     }
 }

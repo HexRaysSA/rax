@@ -1222,7 +1222,7 @@ impl SmirContext {
                         }
                     }
                 }
-                HexagonReg::Gp => hex.gp as u64,
+                HexagonReg::Gp => u64::from(hex.gp & !0x3f),
                 HexagonReg::Lr => hex.lr as u64,
                 HexagonReg::Sp => hex.sp as u64,
                 HexagonReg::Fp => hex.fp as u64,

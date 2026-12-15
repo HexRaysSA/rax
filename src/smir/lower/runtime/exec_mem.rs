@@ -14,7 +14,7 @@ pub struct ExecMem {
 mod windows;
 
 impl ExecMem {
-    /// Invoke a complete Hexagon register packet at offset zero.
+    /// Invoke a single Hexagon packet leaf at offset zero.
     ///
     /// # Safety
     /// The caller must own the output of the current host's Hexagon

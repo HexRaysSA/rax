@@ -5,6 +5,8 @@ use crate::smir::lower::cross::hexagon::{NativePacket, PacketState};
 use crate::smir::optimize::OptLevel;
 use std::collections::HashMap;
 
+mod memory;
+
 const HOT: u8 = 8;
 const CAPACITY: usize = 2048;
 
@@ -12,11 +14,12 @@ const CAPACITY: usize = 2048;
 pub struct HexagonJitStats {
     /// Successfully compiled complete packets.
     pub compilations: u64,
-    /// Native invocations, including a rejected dynamic GPR write.
+    /// Packets completed by native code, including rejected write
+    /// claims. A fault or a handoff before a device access is excluded.
     pub native_packets: u64,
     /// Successful reuse of already compiled packet code.
     pub cache_hits: u64,
-    /// Packets declined before entry (including cached rejections).
+    /// Packets returned to direct execution before any guest effect.
     pub fallbacks: u64,
     /// Replacements after changed words, revision or optimization level.
     pub replacements: u64,
@@ -24,7 +27,7 @@ pub struct HexagonJitStats {
 
 enum State {
     Cold(u8),
-    Native(NativePacket),
+    Native(Arc<NativePacket>),
     Rejected,
 }
 struct Entry {
@@ -55,15 +58,12 @@ impl Default for Cache {
 }
 
 impl Cache {
-    /// None selects direct issue, Some(false) is a precise conflict.
-    pub(super) fn execute(
+    fn lookup(
         &mut self,
         isa: HexagonIsa,
         pc: u32,
         words: &[Option<u32>; 4],
-        state: &mut PacketState,
-        registers: &mut HexagonRegisters,
-    ) -> Option<bool> {
+    ) -> Option<Arc<NativePacket>> {
         let (level, threshold) = self.request?;
         if !self.enabled {
             return None;
@@ -90,7 +90,7 @@ impl Cache {
             entry.state = match NativePacket::compile(isa, pc, words, level) {
                 Some(packet) => {
                     self.stats.compilations = self.stats.compilations.wrapping_add(1);
-                    State::Native(packet)
+                    State::Native(Arc::new(packet))
                 }
                 None => State::Rejected,
             };
@@ -98,8 +98,7 @@ impl Cache {
             self.stats.cache_hits = self.stats.cache_hits.wrapping_add(1);
         }
         if let State::Native(packet) = &entry.state {
-            self.stats.native_packets = self.stats.native_packets.wrapping_add(1);
-            Some(packet.execute(registers, &mut self.frame, state))
+            Some(Arc::clone(packet))
         } else {
             self.stats.fallbacks = self.stats.fallbacks.wrapping_add(1);
             None
@@ -113,8 +112,10 @@ impl HexagonVcpu {
         pc: u32,
         words: &[Option<u32>; 4],
         rules: &crate::isa::hexagon::decode::PacketRules,
-    ) -> Option<bool> {
-        self.jit.request?;
+    ) -> Result<Option<bool>> {
+        let Some(packet) = self.jit.lookup(self._isa, pc, words) else {
+            return Ok(None);
+        };
         // These are dynamic per-thread grants. A cache entry contains
         // neither their values nor state from a previous packet.
         let mut state = PacketState {
@@ -128,14 +129,24 @@ impl HexagonVcpu {
             ),
             ..Default::default()
         };
-        let success = self
-            .jit
-            .execute(self._isa, pc, words, &mut state, &mut self.regs)?;
+        // Keep the frame private across checked accesses. The memory
+        // service only sees a typed request and the packet's entry state.
+        let mut frame = std::mem::take(&mut self.jit.frame);
+        let result = packet.compute(&self.regs, &mut frame, &state, |request| {
+            self.native_transfer(pc, request)
+        });
+        self.jit.frame = frame;
+        let Some(success) = result? else {
+            self.jit.stats.fallbacks = self.jit.stats.fallbacks.wrapping_add(1);
+            return Ok(None);
+        };
+        self.jit.stats.native_packets = self.jit.stats.native_packets.wrapping_add(1);
         if success {
+            packet.publish(&mut self.regs, &self.jit.frame, &mut state);
             self.effects.packet_count_write = state.count_write;
             self.effects.isync = state.isync;
         }
-        Some(success)
+        Ok(Some(success))
     }
 
     /// Request native execution immediately for this one packet. If the

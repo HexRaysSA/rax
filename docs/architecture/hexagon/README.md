@@ -768,15 +768,17 @@ Hexagon bytes → Hexagon decode/semantics
              ↘ Hexagon lift → SMIR interpretation
 ```
 
-## Native register packets
+## Native packet execution
 
 With `smir-jit` on x86-64 or AArch64, `HexagonVcpu::run` attempts to
 compile a packet at O2 on its eighth visit. `step_insn` always uses direct
 execution. `step_jit(OptLevel)` requests compilation immediately for one
 packet. The presence of `RAX_NO_JIT` at vCPU construction disables both
-native entry points. `jit_stats()` reports compilations, actual invocations,
-cache hits, fallbacks and replacements. A cold visit before the threshold
-does not count as a fallback.
+native entry points. `jit_stats()` reports compilations, native completions,
+cache hits, fallbacks and replacements. A failed write claim counts as a
+native completion when the generated code detects it. A memory fault
+before completion counts as neither a completion nor a fallback. A cold
+visit before the threshold leaves the fallback count unchanged.
 
 Fetch, execute permissions and packet admission run on every visit. The
 per-vCPU cache compares the PC, all packet words, revision and optimization
@@ -907,8 +909,37 @@ updates leave scalar USR unchanged. The native audit exercises all 398
 register-only HVX encodings at O0, O1 and O2, supplying a consumer for
 temporary assignments and a temporary source for each histogram.
 
-Memory accesses, suspended MMIO, traps and unrecognized operation
-shapes continue through direct execution at the original packet boundary. The generic SMIR hot-block gate remains
+### Scalar memory
+
+A packet with a single ordinary scalar transfer can run as two compiled
+leaves. The first computes the effective address, write data and
+predicate. Before issuing the access the vCPU checks the alignment
+guard against the request, translates the 32-bit guest address and
+applies the packet's memory permissions. A false predicate suppresses
+translation and writeback. The second leaf consumes the reply, performs
+sign extension and computes the remaining results. The two leaves share
+a private frame. Neither receives a pointer into guest memory.
+
+A fault discards private results and the buffered store log. An external
+MMIO address hands the packet back to direct execution before requesting
+input or queuing output. The existing MMIO cursor then handles suspension
+and checkpoint restore. Comet timer accesses stay inside the vCPU. A
+store-release excludes the timer aperture, as required for device memory
+by [V69 pages 286 and 303](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=303).
+The single-thread machine serializes both release scopes at publication.
+
+A load with an address update claims its result and the updated base
+separately. If the base overlaps either result half, an enabled load
+raises `0x1d` before an alignment or mapping fault. An immediate store's
+data extender leaves the address and reported fault address unchanged.
+GP-relative addresses ignore bits 5:0 of C11 even on raw input images.
+
+The native audit checks 409 scalar transfer encodings using independent
+RAM images for both guest byte orders. The `hexagon_mem_diff` tests
+compare the register file and 256-byte arena with QEMU and assert actual
+native entry on the covered packets. Packets with multiple transfers,
+locked operations, frame-limit checks and unsupported operation shapes
+continue through direct execution. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in
 `hexagon_bare_metal` verify native invocation counts and exact fallback.
 The `predicated_alu` tests in `hexagon_diff` compare register results with

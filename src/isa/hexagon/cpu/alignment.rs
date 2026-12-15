@@ -3,7 +3,9 @@
 use super::super::decode::MULTIPLE_REGISTER_WRITES;
 use super::*;
 use crate::error::MemoryAccessKind;
-use crate::isa::hexagon::memory_access::{ScalarMemoryAccess, scalar_memory_access, width_bytes};
+use crate::isa::hexagon::memory_access::{
+    ScalarMemoryAccess, duplicate_write, scalar_memory_access, width_bytes,
+};
 
 impl HexagonVcpu {
     pub(super) fn execute_aligned_insn(
@@ -47,7 +49,7 @@ impl HexagonVcpu {
                 // V68 Table 8-15 gives a duplicate GPR (0x1d) priority
                 // over alignment faults (0x20/0x21). Check load destinations
                 // before issuing an MMIO read, including the deferred result.
-                if super::super::decode::frames::duplicate_frame_write(&insn).is_some() {
+                if duplicate_write(&insn).is_some() {
                     return Ok(Some(VcpuExit::Exception(MULTIPLE_REGISTER_WRITES)));
                 }
                 let (address, _) = self.resolve_addr(operand.address);

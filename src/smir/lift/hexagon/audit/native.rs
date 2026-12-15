@@ -1,6 +1,8 @@
 //! Exercise the public CPU path for admitted scalar and HVX encodings. The
 //! independent QEMU cases live in the differential tests. This sweep catches
 //! native-only discrepancies and accidental loss of native admission.
+mod memory;
+
 use super::{encodings, opcode, packet};
 use crate::config::{Endianness, HexagonIsa::V69};
 use crate::isa::hexagon::HexagonVcpu;
@@ -93,6 +95,10 @@ fn admitted_scalar_packets_match_direct_execution_at_all_levels() {
         let name = opcode::opcode_name(enc.opcode);
         let words = packet(enc, V69).unwrap();
         total += 1;
+        if memory::single_access(enc, &words) {
+            // Differentiate memory in separate, initialized address spaces.
+            continue;
+        }
         for (i, level) in [OptLevel::O0, OptLevel::O1, OptLevel::O2]
             .into_iter()
             .enumerate()
@@ -136,7 +142,7 @@ fn admitted_scalar_packets_match_direct_execution_at_all_levels() {
     }
     assert_eq!(total, 1596);
     eprintln!(
-        "[audit] V69 native canonical scalar packets O0/O1/O2 {admitted:?} from {total} encodings"
+        "[audit] V69 native scalar packets outside the memory sweep O0/O1/O2 {admitted:?} from {total} encodings"
     );
     if std::env::var_os("RAX_NO_JIT").is_some() {
         assert_eq!(admitted, [0; 3]);

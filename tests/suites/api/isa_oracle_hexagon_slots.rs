@@ -152,3 +152,60 @@ fn vector_conflicts_have_separate_entry_predicate_guards() {
         assert_ne!(guards[0]["kind"]["sense"], guards[1]["kind"]["sense"]);
     }
 }
+
+#[test]
+fn predicated_load_exposes_both_write_claims_before_memory() {
+    use rax::oracle::{OracleSeed, decode_to_json_with_seed};
+    let word = 0x9b84_e424u32; // if (P2) R4=memw(R4++#4)
+    let value = packet(&[word]);
+    let ops = value["smir"]["ops"].as_array().unwrap();
+    let guards: Vec<_> = ops
+        .iter()
+        .filter(|op| op["opcode"] == "hexagon_check_gpr_writes")
+        .collect();
+    assert_eq!(guards.len(), 2);
+    for guard in guards {
+        assert_eq!(guard["kind"]["mask"], 16);
+        assert_eq!(guard["kind"]["sense"], true);
+        assert_eq!(guard["kind"]["cond"]["kind"], "arch");
+    }
+    let opts = OracleOptions {
+        isa: OracleIsa::Hexagon,
+        pc: 0x1000,
+        ..Default::default()
+    };
+    for p2 in [0xfe, 0xff] {
+        let seed = OracleSeed {
+            regs: vec![("r4".into(), 0x2001), ("p2".into(), p2)],
+            ..Default::default()
+        };
+        let result = decode_to_json_with_seed(&word.to_le_bytes(), &opts, Some(&seed)).unwrap();
+        assert_eq!(
+            result["side_effects"]["exit"] == "Exit(Interrupt { vector: 29 })",
+            p2 & 1 != 0
+        );
+        assert_eq!(result["side_effects"]["final_regs"]["r4"], "0x2001");
+    }
+}
+
+#[test]
+fn release_stores_preserve_order_and_width_in_static_analysis() {
+    for (word, width) in [
+        (0xa0a4_c008, "B4"),
+        (0xa0a4_c028, "B4"),
+        (0xa0e4_c008, "B8"),
+        (0xa0e4_c028, "B8"),
+    ] {
+        let value = packet(&[word]);
+        let ops = value["smir"]["ops"].as_array().unwrap();
+        let effects: Vec<_> = ops
+            .iter()
+            .filter(|op| op["opcode"] == "atomic_store")
+            .collect();
+        assert_eq!(effects.len(), 1, "{word:08x} {ops:?}");
+        assert_eq!(effects[0]["kind"]["order"], "Release");
+        assert_eq!(effects[0]["kind"]["width"], width);
+        assert_eq!(effects[0]["side_effects"], true);
+        assert!(!ops.iter().any(|op| op["opcode"] == "store_exclusive"));
+    }
+}

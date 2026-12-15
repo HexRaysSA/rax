@@ -29,6 +29,7 @@ mod alignment;
 mod audit;
 mod doubleword;
 mod emit;
+mod exclusive;
 mod frames;
 pub use emit::*;
 mod control_transfers;

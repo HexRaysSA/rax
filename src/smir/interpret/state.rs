@@ -117,10 +117,7 @@ impl SmirInterpreter {
                 base_pc.wrapping_add(*offset as u64)
             }
             Address::GpRel { offset } => {
-                let gp = match &ctx.arch_regs {
-                    ArchRegState::Hexagon(hex) => hex.gp as u64,
-                    _ => 0,
-                };
+                let gp = ctx.read_arch_reg(ArchReg::Hexagon(HexagonReg::Gp));
                 gp.wrapping_add(*offset as i64 as u64)
             }
             Address::Absolute(a) => *a,

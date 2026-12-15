@@ -671,7 +671,7 @@ fn test_hexagon_creg_value_write_masks_gp() {
 }
 
 #[test]
-fn store_release_lifts_as_unconditional_store() {
+fn store_release_lifts_with_ordering_and_without_a_reservation() {
     let mut lifter = HexagonLifter::default_isa();
     let mut ctx = LiftContext::new(SourceArch::Hexagon);
     let insn = DecodedInsn::StoreCond {
@@ -690,12 +690,17 @@ fn store_release_lifts_as_unconditional_store() {
             .any(|op| matches!(op.kind, OpKind::StoreExclusive { .. }))
     );
     match &ops[0].kind {
-        OpKind::Store { src, addr, width } => {
+        OpKind::AtomicStore {
+            src,
+            addr,
+            width,
+            order: MemoryOrder::Release,
+        } => {
             assert_eq!(*src, lifter.hex_reg(3));
             assert!(matches!(addr, Address::Direct(reg) if *reg == lifter.hex_reg(4)));
             assert_eq!(*width, MemWidth::B4);
         }
-        other => panic!("expected release store to lift as Store, got {other:?}"),
+        other => panic!("expected release ordering, got {other:?}"),
     }
 }
 

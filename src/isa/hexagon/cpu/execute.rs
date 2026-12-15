@@ -184,8 +184,8 @@ impl HexagonVcpu {
                         "invalid register pair for loadalign".to_string(),
                     ));
                 }
-                // The FIFO shift reads the packet-entry pair, even when
-                // the address update aliases one of its registers.
+                // The FIFO shift reads the packet-entry pair. An overlapping
+                // address update has already raised the duplicate-write fault.
                 let lo = u64::from(self.regs.r[even as usize]);
                 let hi = u64::from(self.regs.r[odd as usize]);
                 let old = lo | (hi << 32);
@@ -350,7 +350,7 @@ impl HexagonVcpu {
                         base_val.wrapping_add(offset as u32)
                     }
                     AddrMode::GpOffset { offset } => {
-                        let gp = self.old_regs().control(11) & !0x3f; // GP low 6 bits are hardwired zero
+                        let gp = self.old_regs().control(11);
                         gp.wrapping_add(offset as u32)
                     }
                     AddrMode::Abs { addr } => addr,

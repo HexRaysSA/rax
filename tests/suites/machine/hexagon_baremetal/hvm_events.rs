@@ -531,3 +531,22 @@ fn vector_collision_is_delivered_before_the_companion_load_in_both_modes() {
         }
     }
 }
+
+#[test]
+fn a_load_overlapping_its_address_update_takes_priority_over_translation() {
+    for level in LEVELS {
+        let packet = [0x9bc5_c024]; // R5:4=memd(R5++#8)
+        let mut guest = Guest::new(
+            level,
+            &[(0x1000, &[SETVEC]), (0x1004, &packet), (0x1808, &[GETREGS])],
+            0,
+        );
+        guest.step(0x1004, true);
+        let user = Guest::enter_user(level, &packet, &[GETREGS], &[]);
+        for (mut machine, pc, status) in [(guest, 0x1004, 0), (user, 0x1400, ENABLED_USER)] {
+            machine.args(&[0, 0, 0, 0, 42, 0x8000_0000]);
+            assert_eq!(&machine.step(0x1808, false).r[4..6], &[42, 0x8000_0000]);
+            assert_eq!(&machine.step(0x180c, true).r[..2], &[pc, status | 0x1d]);
+        }
+    }
+}
