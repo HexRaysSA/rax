@@ -56,54 +56,44 @@ fn test_lift_context_hexagon() {
 // overflow-checked builds.
 #[test]
 fn issue_106_s2_mask_ignores_immext_and_does_not_panic() {
-    // `lift_unknown_op` has a very large stack frame in debug builds, so run the
-    // lift on a thread with a generous stack: a plain 2 MiB test thread would
-    // overflow on the frame itself, which is unrelated to the bug under test.
-    std::thread::Builder::new()
-        .stack_size(64 * 1024 * 1024)
-        .spawn(|| {
-            fn mask_imm(ops: &[SmirOp]) -> Option<i64> {
-                ops.iter().find_map(|op| match &op.kind {
-                    OpKind::Mov {
-                        src: SrcOperand::Imm(m),
-                        ..
-                    } => Some(*m),
-                    _ => None,
-                })
-            }
-
-            // S2_mask: R1 = mask(#u5=4, #U5=0) -> ((1<<4)-1)<<0 = 0xF.
-            // Encoding 0x8d00e401 = base 0x8d002000 | parse[15:14]=11 (single
-            // insn, end-of-packet) | width(=4 at bits[12:8]) | Rd(=1 at [4:0]).
-            let word = 0x8d00_e401u32.to_le_bytes();
-
-            // Baseline (no pending extender): mask = 0xF.
-            let mut lifter = HexagonLifter::default_isa();
-            let mut ctx = LiftContext::new(SourceArch::Hexagon);
-            let base = lifter.lift_insn(0x1000, &word, &mut ctx).unwrap();
-            assert_eq!(
-                mask_imm(&base.ops),
-                Some(0xF),
-                "baseline S2_mask mask value"
-            );
-
-            // With a pending maximum-width extender: the result must be
-            // UNCHANGED and, critically, the lift must not panic on an
-            // out-of-range shift (the pre-fix `fimm_u` made width ~
-            // 0x3ff_ffff << 6, panicking `1u64 << width` in checked builds).
-            let mut lifter = HexagonLifter::default_isa();
-            let mut ctx = LiftContext::new(SourceArch::Hexagon);
-            ctx.set_extended_imm(0x03ff_ffff);
-            let ext = lifter.lift_insn(0x1000, &word, &mut ctx).unwrap();
-            assert_eq!(
-                mask_imm(&ext.ops),
-                Some(0xF),
-                "a pending immext must not change S2_mask width/offset (no panic)",
-            );
+    fn mask_imm(ops: &[SmirOp]) -> Option<i64> {
+        ops.iter().find_map(|op| match &op.kind {
+            OpKind::Mov {
+                src: SrcOperand::Imm(m),
+                ..
+            } => Some(*m),
+            _ => None,
         })
-        .unwrap()
-        .join()
-        .unwrap();
+    }
+
+    // S2_mask: R1 = mask(#u5=4, #U5=0) -> ((1<<4)-1)<<0 = 0xF.
+    // Encoding 0x8d00e401 = base 0x8d002000 | parse[15:14]=11 (single
+    // insn, end-of-packet) | width(=4 at bits[12:8]) | Rd(=1 at [4:0]).
+    let word = 0x8d00_e401u32.to_le_bytes();
+
+    // Baseline (no pending extender): mask = 0xF.
+    let mut lifter = HexagonLifter::default_isa();
+    let mut ctx = LiftContext::new(SourceArch::Hexagon);
+    let base = lifter.lift_insn(0x1000, &word, &mut ctx).unwrap();
+    assert_eq!(
+        mask_imm(&base.ops),
+        Some(0xF),
+        "baseline S2_mask mask value"
+    );
+
+    // With a pending maximum-width extender: the result must be
+    // UNCHANGED and, critically, the lift must not panic on an
+    // out-of-range shift (the pre-fix `fimm_u` made width ~
+    // 0x3ff_ffff << 6, panicking `1u64 << width` in checked builds).
+    let mut lifter = HexagonLifter::default_isa();
+    let mut ctx = LiftContext::new(SourceArch::Hexagon);
+    ctx.set_extended_imm(0x03ff_ffff);
+    let ext = lifter.lift_insn(0x1000, &word, &mut ctx).unwrap();
+    assert_eq!(
+        mask_imm(&ext.ops),
+        Some(0xF),
+        "a pending immext must not change S2_mask width/offset (no panic)",
+    );
 }
 
 fn assert_unsupported(
@@ -221,38 +211,30 @@ fn assert_vaddb_lane(kind: &OpKind, reg: u8) {
 
 #[test]
 fn hvx_vlane_dv_normalizes_raw_odd_pair_fields() {
-    // `lift_unknown_op` has a very large stack frame in debug builds.
-    std::thread::Builder::new()
-        .stack_size(64 * 1024 * 1024)
-        .spawn(|| {
-            let mut word = 0x1c60_0080u32;
-            let base = decode_word(word).expect("V6_vaddb_dv base word decodes");
-            assert_eq!(base.opcode, Opcode::V6_vaddb_dv);
+    let mut word = 0x1c60_0080u32;
+    let base = decode_word(word).expect("V6_vaddb_dv base word decodes");
+    assert_eq!(base.opcode, Opcode::V6_vaddb_dv);
 
-            for letter in [b'd', b'u', b'v'] {
-                set_decoded_field(&mut word, &base, letter, 31);
-            }
+    for letter in [b'd', b'u', b'v'] {
+        set_decoded_field(&mut word, &base, letter, 31);
+    }
 
-            let dop = decode_word(word).expect("mutated V6_vaddb_dv word decodes");
-            assert_eq!(dop.opcode, Opcode::V6_vaddb_dv);
-            assert_eq!(dop.field(b'd').unwrap().value, 31);
-            assert_eq!(dop.field(b'u').unwrap().value, 31);
-            assert_eq!(dop.field(b'v').unwrap().value, 31);
+    let dop = decode_word(word).expect("mutated V6_vaddb_dv word decodes");
+    assert_eq!(dop.opcode, Opcode::V6_vaddb_dv);
+    assert_eq!(dop.field(b'd').unwrap().value, 31);
+    assert_eq!(dop.field(b'u').unwrap().value, 31);
+    assert_eq!(dop.field(b'v').unwrap().value, 31);
 
-            let mut lifter = HexagonLifter::default_isa();
-            let mut ctx = LiftContext::new(SourceArch::Hexagon);
-            let (ops, flow) = lifter
-                .lift_insn_inner(&DecodedInsn::Unknown(word), 0x1000, &mut ctx)
-                .unwrap();
-
-            assert!(matches!(flow, ControlFlow::Fallthrough));
-            assert_eq!(ops.len(), 2);
-            assert_vaddb_lane(&ops[0].kind, 30);
-            assert_vaddb_lane(&ops[1].kind, 31);
-        })
-        .unwrap()
-        .join()
+    let mut lifter = HexagonLifter::default_isa();
+    let mut ctx = LiftContext::new(SourceArch::Hexagon);
+    let (ops, flow) = lifter
+        .lift_insn_inner(&DecodedInsn::Unknown(word), 0x1000, &mut ctx)
         .unwrap();
+
+    assert!(matches!(flow, ControlFlow::Fallthrough));
+    assert_eq!(ops.len(), 2);
+    assert_vaddb_lane(&ops[0].kind, 30);
+    assert_vaddb_lane(&ops[1].kind, 31);
 }
 
 #[test]

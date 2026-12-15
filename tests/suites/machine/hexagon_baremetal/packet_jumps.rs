@@ -11,9 +11,6 @@ use rax::smir::{BlockResult, FlatMemory, HexagonLifter, SmirInterpreter};
 use rax::vm::vcpu::{CpuState, HexagonRegisters, VCpu};
 use vm_memory::{Bytes, GuestAddress};
 
-#[path = "../../../support/hexagon.rs"]
-mod lifter_stack;
-
 struct Code<'a>(&'a [u32]);
 impl MemoryReader for Code<'_> {
     fn read(&self, addr: u64, size: usize) -> Result<Vec<u8>, MemoryError> {
@@ -54,60 +51,58 @@ pub(super) fn verify(
     for i in [0, 1, 2, 3, 8] {
         assert_eq!(out.c[i], expected.c[i], "direct C{i}, {words:08x?}");
     }
-    lifter_stack::run_on_large_lifter_stack("Hexagon control-flow contract", || {
-        let mut ctx = LiftContext::new(SourceArch::Hexagon);
-        // Without a module address map, the interpreter resolves external
-        // BlockIds as addresses. Supply these IDs to the real block lifter.
-        for addr in (0x1004..=0x1018).step_by(4) {
-            ctx.block_cache.insert(addr, BlockId(addr as u32));
-        }
-        let block = HexagonLifter::default_isa()
-            .lift_block(0x1000, &Code(words), &mut ctx)
-            .unwrap();
-        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
-            let mut f = SmirFunction::new(FunctionId(0), block.id, 0x1000);
-            f.add_block(block.clone());
-            optimize_function(&mut f, level);
-            let mut state = context(before);
-            let result = SmirInterpreter::new().execute_block(
-                &mut state,
-                &mut FlatMemory::new(0x4000),
-                f.entry_block().unwrap(),
+    let mut ctx = LiftContext::new(SourceArch::Hexagon);
+    // Without a module address map, the interpreter resolves external
+    // BlockIds as addresses. Supply these IDs to the real block lifter.
+    for addr in (0x1004..=0x1018).step_by(4) {
+        ctx.block_cache.insert(addr, BlockId(addr as u32));
+    }
+    let block = HexagonLifter::default_isa()
+        .lift_block(0x1000, &Code(words), &mut ctx)
+        .unwrap();
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let mut f = SmirFunction::new(FunctionId(0), block.id, 0x1000);
+        f.add_block(block.clone());
+        optimize_function(&mut f, level);
+        let mut state = context(before);
+        let result = SmirInterpreter::new().execute_block(
+            &mut state,
+            &mut FlatMemory::new(0x4000),
+            f.entry_block().unwrap(),
+        );
+        assert!(
+            matches!(result, BlockResult::Continue(x) if x==pc),
+            "{words:08x?} {level:?} wanted {pc:x}, got {result:?}"
+        );
+        assert_eq!(state.insn_count, 1);
+        for (reg, index) in [
+            (HexagonReg::Sa0, 0),
+            (HexagonReg::Lc0, 1),
+            (HexagonReg::Sa1, 2),
+            (HexagonReg::Lc1, 3),
+            (HexagonReg::Usr, 8),
+        ] {
+            assert_eq!(
+                state.read_arch_reg(ArchReg::Hexagon(reg)),
+                u64::from(expected.c[index]),
+                "{words:08x?} {level:?} C{index}"
             );
-            assert!(
-                matches!(result, BlockResult::Continue(x) if x==pc),
-                "{words:08x?} {level:?} wanted {pc:x}, got {result:?}"
-            );
-            assert_eq!(state.insn_count, 1);
-            for (reg, index) in [
-                (HexagonReg::Sa0, 0),
-                (HexagonReg::Lc0, 1),
-                (HexagonReg::Sa1, 2),
-                (HexagonReg::Lc1, 3),
-                (HexagonReg::Usr, 8),
-            ] {
-                assert_eq!(
-                    state.read_arch_reg(ArchReg::Hexagon(reg)),
-                    u64::from(expected.c[index]),
-                    "{words:08x?} {level:?} C{index}"
-                );
-            }
-            for (i, value) in expected.r.iter().enumerate() {
-                assert_eq!(
-                    state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(i as u8))),
-                    u64::from(*value),
-                    "{words:08x?} {level:?} R{i}"
-                );
-            }
-            for (i, value) in expected.p.iter().enumerate() {
-                assert_eq!(
-                    state.read_arch_reg(ArchReg::Hexagon(HexagonReg::P(i as u8))),
-                    u64::from(*value),
-                    "{words:08x?} {level:?} P{i}"
-                );
-            }
         }
-    });
+        for (i, value) in expected.r.iter().enumerate() {
+            assert_eq!(
+                state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(i as u8))),
+                u64::from(*value),
+                "{words:08x?} {level:?} R{i}"
+            );
+        }
+        for (i, value) in expected.p.iter().enumerate() {
+            assert_eq!(
+                state.read_arch_reg(ArchReg::Hexagon(HexagonReg::P(i as u8))),
+                u64::from(*value),
+                "{words:08x?} {level:?} P{i}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -249,13 +244,11 @@ fn illegal_pairs_reject_even_when_predication_cancels_both_transfers() {
         assert_eq!(cpu.current_pc(), 0x1000);
         assert_eq!(regs(&cpu).r, before.r);
         assert_eq!(cpu.instruction_count(), 0);
-        lifter_stack::run_on_large_lifter_stack("illegal transfers", || {
-            let mut ctx = LiftContext::new(SourceArch::Hexagon);
-            assert!(
-                HexagonLifter::default_isa()
-                    .lift_block(0x1000, &Code(words), &mut ctx)
-                    .is_err()
-            );
-        });
+        let mut ctx = LiftContext::new(SourceArch::Hexagon);
+        assert!(
+            HexagonLifter::default_isa()
+                .lift_block(0x1000, &Code(words), &mut ctx)
+                .is_err()
+        );
     }
 }

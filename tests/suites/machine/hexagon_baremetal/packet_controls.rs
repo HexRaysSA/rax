@@ -265,31 +265,26 @@ fn scalar_pc_write_has_no_effect() {
     );
 }
 
-#[path = "../../../support/hexagon.rs"]
-mod lifter_stack;
-
 #[test]
 fn unrepresented_control_registers_reject_instead_of_using_system_stubs() {
     use rax::smir::ir::types::SourceArch;
     use rax::smir::lift::LiftError;
     use rax::smir::{HexagonLifter, LiftContext, SmirLifter};
-    lifter_stack::run_on_large_lifter_stack("Hexagon control admission", || {
-        for index in [
-            5_u32, 10, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-        ] {
-            for word in [0x6a00c001 | (index << 16), 0x6220c000 | index] {
-                let mut lifter = HexagonLifter::default_isa();
-                let mut context = LiftContext::new(SourceArch::Hexagon);
-                assert!(
-                    matches!(
-                        lifter.lift_insn(0x1000, &word.to_le_bytes(), &mut context),
-                        Err(LiftError::Unsupported { addr: 0x1000, .. })
-                    ),
-                    "C{index}, word={word:x}"
-                );
-            }
+    for index in [
+        5_u32, 10, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    ] {
+        for word in [0x6a00c001 | (index << 16), 0x6220c000 | index] {
+            let mut lifter = HexagonLifter::default_isa();
+            let mut context = LiftContext::new(SourceArch::Hexagon);
+            assert!(
+                matches!(
+                    lifter.lift_insn(0x1000, &word.to_le_bytes(), &mut context),
+                    Err(LiftError::Unsupported { addr: 0x1000, .. })
+                ),
+                "C{index}, word={word:x}"
+            );
         }
-    });
+    }
 }
 
 #[test]
@@ -388,17 +383,15 @@ fn packed_control_write_is_not_admitted_as_a_new_predicate_producer() {
     use rax::smir::ir::types::SourceArch;
     use rax::smir::lift::LiftError;
     use rax::smir::{HexagonLifter, LiftContext, SmirLifter};
-    lifter_stack::run_on_large_lifter_stack("Hexagon packed predicate new rejection", || {
-        let mut lifter = HexagonLifter::default_isa();
-        let mut context = LiftContext::new(SourceArch::Hexagon);
-        lifter
-            .lift_insn(0x1000, &0x62204004_u32.to_le_bytes(), &mut context)
-            .unwrap();
-        assert!(matches!(
-            lifter.lift_insn(0x1004, &0x4382c001_u32.to_le_bytes(), &mut context),
-            Err(LiftError::Unsupported { addr: 0x1004, mnemonic }) if mnemonic == "packed predicate control write is not a .new producer"
-        ));
-    });
+    let mut lifter = HexagonLifter::default_isa();
+    let mut context = LiftContext::new(SourceArch::Hexagon);
+    lifter
+        .lift_insn(0x1000, &0x62204004_u32.to_le_bytes(), &mut context)
+        .unwrap();
+    assert!(matches!(
+        lifter.lift_insn(0x1004, &0x4382c001_u32.to_le_bytes(), &mut context),
+        Err(LiftError::Unsupported { addr: 0x1004, mnemonic }) if mnemonic == "packed predicate control write is not a .new producer"
+    ));
 }
 
 #[test]

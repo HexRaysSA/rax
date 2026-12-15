@@ -8,9 +8,6 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 pub(crate) const LOW_MEMORY: [u8; 8] = [0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
 
-#[path = "hexagon.rs"]
-mod lifter_stack;
-
 pub(crate) fn assert_alignment(
     error: Error,
     pc: u64,
@@ -56,15 +53,6 @@ pub(crate) fn regs(cpu: &HexagonVcpu) -> HexagonRegisters {
     state.regs
 }
 pub(crate) fn function(
-    words: &[u32],
-    level: rax::smir::optimize::OptLevel,
-) -> rax::smir::ir::SmirFunction {
-    lifter_stack::run_on_large_lifter_stack("Hexagon packet function", || {
-        function_inner(words, level)
-    })
-}
-
-fn function_inner(
     words: &[u32],
     level: rax::smir::optimize::OptLevel,
 ) -> rax::smir::ir::SmirFunction {
@@ -139,17 +127,15 @@ pub(crate) fn lifted(
     rax::smir::BlockResult,
 ) {
     use rax::smir::ir::memory::SmirMemory;
-    lifter_stack::run_on_large_lifter_stack("Hexagon packet contract", || {
-        let function = function_inner(words, level);
-        let mut state = context(registers);
-        let mut memory = rax::smir::FlatMemory::new(0x4000);
-        memory.write(0x2000, &[0xa5; 32]).unwrap();
-        memory.write(0x10, &LOW_MEMORY).unwrap();
-        let result = rax::smir::SmirInterpreter::new().execute_block(
-            &mut state,
-            &mut memory,
-            function.entry_block().unwrap(),
-        );
-        (state, memory, result)
-    })
+    let function = function(words, level);
+    let mut state = context(registers);
+    let mut memory = rax::smir::FlatMemory::new(0x4000);
+    memory.write(0x2000, &[0xa5; 32]).unwrap();
+    memory.write(0x10, &LOW_MEMORY).unwrap();
+    let result = rax::smir::SmirInterpreter::new().execute_block(
+        &mut state,
+        &mut memory,
+        function.entry_block().unwrap(),
+    );
+    (state, memory, result)
 }

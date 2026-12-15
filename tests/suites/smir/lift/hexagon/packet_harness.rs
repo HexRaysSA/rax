@@ -195,19 +195,6 @@ pub(super) fn lift_mem_family_idx(
     n: usize,
     seed: u64,
 ) {
-    run_on_large_lifter_stack(name, || {
-        lift_mem_family_idx_inner(name, cases, base_reg, index_regs, n, seed)
-    });
-}
-
-fn lift_mem_family_idx_inner(
-    name: &str,
-    cases: &[(&str, &str)],
-    base_reg: usize,
-    index_regs: &[usize],
-    n: usize,
-    seed: u64,
-) {
     let asms: Vec<String> = cases.iter().map(|(_, a)| a.to_string()).collect();
     let words_per = match assemble(&asms) {
         Some(w) => w,
@@ -348,17 +335,6 @@ fn lift_mem_family_idx_inner(
 }
 
 pub(super) fn assert_lift_mem_words_match(
-    label: &str,
-    words: &[u32],
-    init: &State,
-    data: &[u8],
-) -> Option<State> {
-    run_on_large_lifter_stack(label, || {
-        assert_lift_mem_words_match_inner(label, words, init, data)
-    })
-}
-
-fn assert_lift_mem_words_match_inner(
     label: &str,
     words: &[u32],
     init: &State,
@@ -611,18 +587,6 @@ pub(super) fn lift_cf_family(name: &str, cases: &[(&str, &str)], n: usize, seed:
 /// to PROVE the harness catches a wrong branch (the self-check): with it set, a
 /// CORRECT lift must be reported as a (forced) mismatch.
 pub(super) fn lift_cf_family_inner(
-    name: &str,
-    cases: &[(&str, &str)],
-    n: usize,
-    seed: u64,
-    invert_check: bool,
-) -> usize {
-    run_on_large_lifter_stack(name, || {
-        lift_cf_family_inner_large_stack(name, cases, n, seed, invert_check)
-    })
-}
-
-fn lift_cf_family_inner_large_stack(
     name: &str,
     cases: &[(&str, &str)],
     n: usize,

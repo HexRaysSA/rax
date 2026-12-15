@@ -1,5 +1,3 @@
-#[path = "../../support/hexagon.rs"]
-mod lifter_stack;
 use rax::oracle::{OracleIsa, OracleOptions, decode_to_json};
 fn packet(words: &[u32]) -> serde_json::Value {
     packet_endian(words, rax::config::Endianness::Little)
@@ -13,18 +11,16 @@ fn packet_endian(words: &[u32], endian: rax::config::Endianness) -> serde_json::
             rax::config::Endianness::Big => word.to_be_bytes(),
         })
         .collect();
-    lifter_stack::run_on_large_lifter_stack("Hexagon oracle packet contract", || {
-        decode_to_json(
-            &code,
-            &OracleOptions {
-                isa: OracleIsa::Hexagon,
-                pc: 0x1000,
-                hexagon_endian: endian,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-    })
+    decode_to_json(
+        &code,
+        &OracleOptions {
+            isa: OracleIsa::Hexagon,
+            pc: 0x1000,
+            hexagon_endian: endian,
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 #[test]
 fn extended_packet_includes_its_memory_consumer() {
@@ -99,9 +95,7 @@ fn static_and_seeded_lifting_cover_the_same_packet() {
         }],
         ..Default::default()
     };
-    let value = lifter_stack::run_on_large_lifter_stack("Hexagon seeded packet contract", || {
-        decode_to_json_with_seed(&code, &options, Some(&seed)).unwrap()
-    });
+    let value = decode_to_json_with_seed(&code, &options, Some(&seed)).unwrap();
     assert_eq!(value["smir"]["bytes_consumed"], 12);
     assert_eq!(value["side_effects"]["bytes_consumed"], 12);
     assert_eq!(value["side_effects"]["final_regs"]["r3"], "0x11223344");
@@ -250,29 +244,27 @@ fn seeded_control_transfer_packet_reads_old_gp_and_reports_committed_gp() {
     use rax::oracle::{OracleMemorySeed, OracleSeed, decode_to_json_with_seed};
     let words = [0x6220400b_u32, 0x4980c001];
     let code: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let value = lifter_stack::run_on_large_lifter_stack("Hexagon control oracle", || {
-        decode_to_json_with_seed(
-            &code,
-            &OracleOptions {
-                isa: OracleIsa::Hexagon,
-                pc: 0x1000,
-                ..Default::default()
-            },
-            Some(&OracleSeed {
-                regs: vec![
-                    ("r0".into(), 0x3000),
-                    ("r1".into(), 0),
-                    ("gp".into(), 0x2000),
-                ],
-                memory: vec![OracleMemorySeed {
-                    addr: 0x2000,
-                    bytes: vec![0xa5; 4],
-                }],
-                memory_size: Some(0x4000),
-            }),
-        )
-        .unwrap()
-    });
+    let value = decode_to_json_with_seed(
+        &code,
+        &OracleOptions {
+            isa: OracleIsa::Hexagon,
+            pc: 0x1000,
+            ..Default::default()
+        },
+        Some(&OracleSeed {
+            regs: vec![
+                ("r0".into(), 0x3000),
+                ("r1".into(), 0),
+                ("gp".into(), 0x2000),
+            ],
+            memory: vec![OracleMemorySeed {
+                addr: 0x2000,
+                bytes: vec![0xa5; 4],
+            }],
+            memory_size: Some(0x4000),
+        }),
+    )
+    .unwrap();
     assert_eq!(
         value["side_effects"]["changed_regs"]["r1"]["after"],
         "0xa5a5a5a5"
@@ -368,9 +360,7 @@ fn packet_wraps_destinations_and_call_continuations_to_32_bits() {
         pc: 0xffff_fff8,
         ..Default::default()
     };
-    let value = lifter_stack::run_on_large_lifter_stack("wrap dual", || {
-        decode_to_json(&bytes, &options).unwrap()
-    });
+    let value = decode_to_json(&bytes, &options).unwrap();
     assert_eq!(value["control_flow"]["effects"][0]["target"], "0x8");
     assert_eq!(value["control_flow"]["effects"][1]["target"], "0x10");
     assert_eq!(value["control_flow"]["effects"][1]["fallthrough"], "0x0");

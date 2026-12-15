@@ -1,8 +1,5 @@
 //! V68 sections 3.3.1 and 6.1.3: old predicate reads and packet auto-AND.
 
-#[path = "../../../support/hexagon.rs"]
-mod lifter_stack;
-
 use rax::config::{Endianness, HexagonIsa};
 use rax::isa::hexagon::HexagonVcpu;
 use rax::smir::ir::memory::SmirMemory;
@@ -50,9 +47,7 @@ fn direct(words: &[u32], regs: &HexagonRegisters) -> HexagonRegisters {
     state.regs
 }
 fn lifted(words: &[u32], regs: &HexagonRegisters, level: OptLevel) -> SmirContext {
-    lifter_stack::run_on_large_lifter_stack("Hexagon predicate contract", || {
-        lifted_inner(words, regs, level)
-    })
+    lifted_inner(words, regs, level)
 }
 
 fn lifted_inner(words: &[u32], regs: &HexagonRegisters, level: OptLevel) -> SmirContext {
@@ -182,18 +177,16 @@ fn opaque_predicate_consumer_after_a_producer_defers_to_direct_execution() {
     // LLVM 23, V68: { p0=cmp.eq(r1,r2); if(p0.new) r4=add(r6,r7) }.
     let words = [0xf2014200, 0xfb06e704];
     assert_eq!(direct(&words, &regs).r[4], 9);
-    lifter_stack::run_on_large_lifter_stack("opaque predicate admission", || {
-        let mut lifter = HexagonLifter::default_isa();
-        let mut context = LiftContext::new(SourceArch::Hexagon);
-        lifter
-            .lift_insn(0x1000, &words[0].to_le_bytes(), &mut context)
-            .unwrap();
-        let result = lifter.lift_insn(0x1004, &words[1].to_le_bytes(), &mut context);
-        assert!(
-            matches!(result, Err(rax::smir::LiftError::Unsupported { ref mnemonic, .. })
-            if mnemonic == "opaque predicate consumer after a packet producer")
-        );
-    });
+    let mut lifter = HexagonLifter::default_isa();
+    let mut context = LiftContext::new(SourceArch::Hexagon);
+    lifter
+        .lift_insn(0x1000, &words[0].to_le_bytes(), &mut context)
+        .unwrap();
+    let result = lifter.lift_insn(0x1004, &words[1].to_le_bytes(), &mut context);
+    assert!(
+        matches!(result, Err(rax::smir::LiftError::Unsupported { ref mnemonic, .. })
+        if mnemonic == "opaque predicate consumer after a packet producer")
+    );
     // Without a preceding producer, an ordinary predicate consumer remains
     // supported and observes its architectural input byte.
     regs.p[0] = 0xff;
@@ -261,84 +254,82 @@ fn compound_compare_jump_uses_the_aggregate_new_predicate() {
 
 #[test]
 fn lifted_compound_jump_condition_uses_the_aggregate_at_every_opt_level() {
-    lifter_stack::run_on_large_lifter_stack("compound predicate condition", || {
-        for (words, pred, sense, register_compare) in COMPOUND_PACKETS {
-            for first in [false, true] {
-                for second in [false, true] {
-                    for old in [0, 0xff] {
-                        let regs = compound_seed(pred, register_compare, first, second, old);
-                        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
-                            let mut lifter = HexagonLifter::default_isa();
-                            let mut context = LiftContext::new(SourceArch::Hexagon);
-                            let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
-                            let mut condition = None;
-                            for (index, word) in words.into_iter().enumerate() {
-                                let lifted = lifter
-                                    .lift_insn(
-                                        0x1000 + index as u64 * 4,
-                                        &word.to_le_bytes(),
-                                        &mut context,
-                                    )
-                                    .unwrap();
-                                for op in lifted.ops {
-                                    builder.push_op(op.guest_pc, op.kind);
-                                }
-                                if let rax::smir::ControlFlow::CondBranchReg { cond, .. } =
-                                    lifted.control_flow
-                                {
-                                    condition = Some(cond);
-                                }
+    for (words, pred, sense, register_compare) in COMPOUND_PACKETS {
+        for first in [false, true] {
+            for second in [false, true] {
+                for old in [0, 0xff] {
+                    let regs = compound_seed(pred, register_compare, first, second, old);
+                    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                        let mut lifter = HexagonLifter::default_isa();
+                        let mut context = LiftContext::new(SourceArch::Hexagon);
+                        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+                        let mut condition = None;
+                        for (index, word) in words.into_iter().enumerate() {
+                            let lifted = lifter
+                                .lift_insn(
+                                    0x1000 + index as u64 * 4,
+                                    &word.to_le_bytes(),
+                                    &mut context,
+                                )
+                                .unwrap();
+                            for op in lifted.ops {
+                                builder.push_op(op.guest_pc, op.kind);
                             }
-                            // Preserve the frontend's branch condition through optimization.
-                            builder.push_op(
-                                0x1004,
-                                rax::smir::ir::ops::OpKind::Mov {
-                                    dst: rax::smir::ir::types::VReg::Arch(ArchReg::Hexagon(
-                                        HexagonReg::R(30),
-                                    )),
-                                    src: rax::smir::ir::types::SrcOperand::Reg(
-                                        condition.expect("branch condition"),
-                                    ),
-                                    width: rax::smir::ir::types::OpWidth::W32,
-                                },
-                            );
-                            builder.set_terminator(Terminator::Trap {
-                                kind: TrapKind::Halt,
-                            });
-                            let mut function = builder.finish();
-                            optimize_function(&mut function, level);
-                            let mut state = SmirContext::new_hexagon();
-                            for n in 0..32 {
-                                state.write_arch_reg(
-                                    ArchReg::Hexagon(HexagonReg::R(n)),
-                                    regs.r[n as usize] as u64,
-                                );
+                            if let rax::smir::ControlFlow::CondBranchReg { cond, .. } =
+                                lifted.control_flow
+                            {
+                                condition = Some(cond);
                             }
-                            for n in 0..4 {
-                                state.write_arch_reg(
-                                    ArchReg::Hexagon(HexagonReg::P(n)),
-                                    regs.p[n as usize] as u64,
-                                );
-                            }
-                            let result = SmirInterpreter::new().execute_block(
-                                &mut state,
-                                &mut FlatMemory::new(0),
-                                function.entry_block().unwrap(),
-                            );
-                            assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
-                            assert_eq!(
-                                state.read_arch_reg(ArchReg::Hexagon(HexagonReg::P(pred))),
-                                if first && second { 0xff } else { 0 }
-                            );
-                            assert_eq!(
-                                state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(30))),
-                                u64::from((first && second) == sense),
-                                "{words:x?} {level:?}"
+                        }
+                        // Preserve the frontend's branch condition through optimization.
+                        builder.push_op(
+                            0x1004,
+                            rax::smir::ir::ops::OpKind::Mov {
+                                dst: rax::smir::ir::types::VReg::Arch(ArchReg::Hexagon(
+                                    HexagonReg::R(30),
+                                )),
+                                src: rax::smir::ir::types::SrcOperand::Reg(
+                                    condition.expect("branch condition"),
+                                ),
+                                width: rax::smir::ir::types::OpWidth::W32,
+                            },
+                        );
+                        builder.set_terminator(Terminator::Trap {
+                            kind: TrapKind::Halt,
+                        });
+                        let mut function = builder.finish();
+                        optimize_function(&mut function, level);
+                        let mut state = SmirContext::new_hexagon();
+                        for n in 0..32 {
+                            state.write_arch_reg(
+                                ArchReg::Hexagon(HexagonReg::R(n)),
+                                regs.r[n as usize] as u64,
                             );
                         }
+                        for n in 0..4 {
+                            state.write_arch_reg(
+                                ArchReg::Hexagon(HexagonReg::P(n)),
+                                regs.p[n as usize] as u64,
+                            );
+                        }
+                        let result = SmirInterpreter::new().execute_block(
+                            &mut state,
+                            &mut FlatMemory::new(0),
+                            function.entry_block().unwrap(),
+                        );
+                        assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
+                        assert_eq!(
+                            state.read_arch_reg(ArchReg::Hexagon(HexagonReg::P(pred))),
+                            if first && second { 0xff } else { 0 }
+                        );
+                        assert_eq!(
+                            state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(30))),
+                            u64::from((first && second) == sense),
+                            "{words:x?} {level:?}"
+                        );
                     }
                 }
             }
         }
-    });
+    }
 }

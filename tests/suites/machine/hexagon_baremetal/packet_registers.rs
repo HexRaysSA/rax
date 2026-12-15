@@ -8,9 +8,6 @@ use rax::smir::{BlockResult, ExitReason};
 use rax::vm::vcpu::{CpuState, HexagonRegisters, VCpu};
 use vm_memory::{Bytes, GuestAddress};
 
-#[path = "../../../support/hexagon.rs"]
-mod lifter_stack;
-
 fn contract(
     words: &[u32],
     packets: usize,
@@ -207,83 +204,81 @@ fn flow_contract(
         assert_eq!(regs(&cpu).r, expected, "direct raw frame registers");
     }
     for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
-        lifter_stack::run_on_large_lifter_stack("Hexagon register branch contract", || {
-            let mut lifter = HexagonLifter::default_isa();
-            let mut context = LiftContext::new(SourceArch::Hexagon);
-            let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
-            let mut observed_flow = None;
-            for (index, word) in words.iter().enumerate() {
-                let result = lifter
-                    .lift_insn(0x1000 + index as u64 * 4, &word.to_le_bytes(), &mut context)
-                    .unwrap();
-                if let ControlFlow::CondBranchReg {
-                    cond,
-                    taken,
-                    not_taken,
-                } = result.control_flow
-                {
-                    assert_eq!(taken, 0x1010);
-                    assert_eq!(not_taken, 0x1000 + 4 * words.len() as u64);
-                    observed_flow = Some((cond, MemWidth::B1));
-                } else if let ControlFlow::IndirectBranch { target } = result.control_flow {
-                    observed_flow = Some((target, MemWidth::B4));
-                }
-                for op in result.ops {
-                    builder.push_op(op.guest_pc, op.kind);
-                }
+        let mut lifter = HexagonLifter::default_isa();
+        let mut context = LiftContext::new(SourceArch::Hexagon);
+        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+        let mut observed_flow = None;
+        for (index, word) in words.iter().enumerate() {
+            let result = lifter
+                .lift_insn(0x1000 + index as u64 * 4, &word.to_le_bytes(), &mut context)
+                .unwrap();
+            if let ControlFlow::CondBranchReg {
+                cond,
+                taken,
+                not_taken,
+            } = result.control_flow
+            {
+                assert_eq!(taken, 0x1010);
+                assert_eq!(not_taken, 0x1000 + 4 * words.len() as u64);
+                observed_flow = Some((cond, MemWidth::B1));
+            } else if let ControlFlow::IndirectBranch { target } = result.control_flow {
+                observed_flow = Some((target, MemWidth::B4));
             }
-            // Keep the actual control-flow value live under optimization.
-            let (flow_value, flow_width) = observed_flow.unwrap();
-            builder.push_op(
-                0x1000,
-                OpKind::Store {
-                    src: flow_value,
-                    addr: Address::Absolute(0x3ff0),
-                    width: flow_width,
-                },
-            );
-            builder.set_terminator(Terminator::Trap {
-                kind: TrapKind::Halt,
-            });
-            let mut function = builder.finish();
-            rax::smir::optimize::optimize_function(&mut function, level);
-            let mut state = rax::smir::SmirContext::new_hexagon();
-            for index in 0..32 {
-                state.write_arch_reg(
-                    ArchReg::Hexagon(HexagonReg::R(index)),
-                    before.r[index as usize] as u64,
-                );
+            for op in result.ops {
+                builder.push_op(op.guest_pc, op.kind);
             }
-            for index in 0..4 {
-                state.write_arch_reg(
-                    ArchReg::Hexagon(HexagonReg::P(index)),
-                    before.p[index as usize] as u64,
-                );
-            }
-            let mut memory = rax::smir::FlatMemory::new(0x4000);
-            memory.write(0x2000, &frame_data).unwrap();
-            let result = rax::smir::SmirInterpreter::new().execute_block(
-                &mut state,
-                &mut memory,
-                function.entry_block().unwrap(),
-            );
-            assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
-            let mut value = [0; 4];
-            memory.read(0x3ff0, &mut value).unwrap();
-            if let Some(take) = branch_taken {
-                assert_eq!(value[0] != 0, take, "{level:?}");
-            } else {
-                assert_eq!(u32::from_le_bytes(value) as u64, expected_pc, "{level:?}");
-            }
-            let actual = regs(&cpu);
-            for index in 0..32 {
-                assert_eq!(
-                    state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(index))),
-                    actual.r[index as usize] as u64,
-                    "{level:?}, r{index}"
-                );
-            }
+        }
+        // Keep the actual control-flow value live under optimization.
+        let (flow_value, flow_width) = observed_flow.unwrap();
+        builder.push_op(
+            0x1000,
+            OpKind::Store {
+                src: flow_value,
+                addr: Address::Absolute(0x3ff0),
+                width: flow_width,
+            },
+        );
+        builder.set_terminator(Terminator::Trap {
+            kind: TrapKind::Halt,
         });
+        let mut function = builder.finish();
+        rax::smir::optimize::optimize_function(&mut function, level);
+        let mut state = rax::smir::SmirContext::new_hexagon();
+        for index in 0..32 {
+            state.write_arch_reg(
+                ArchReg::Hexagon(HexagonReg::R(index)),
+                before.r[index as usize] as u64,
+            );
+        }
+        for index in 0..4 {
+            state.write_arch_reg(
+                ArchReg::Hexagon(HexagonReg::P(index)),
+                before.p[index as usize] as u64,
+            );
+        }
+        let mut memory = rax::smir::FlatMemory::new(0x4000);
+        memory.write(0x2000, &frame_data).unwrap();
+        let result = rax::smir::SmirInterpreter::new().execute_block(
+            &mut state,
+            &mut memory,
+            function.entry_block().unwrap(),
+        );
+        assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
+        let mut value = [0; 4];
+        memory.read(0x3ff0, &mut value).unwrap();
+        if let Some(take) = branch_taken {
+            assert_eq!(value[0] != 0, take, "{level:?}");
+        } else {
+            assert_eq!(u32::from_le_bytes(value) as u64, expected_pc, "{level:?}");
+        }
+        let actual = regs(&cpu);
+        for index in 0..32 {
+            assert_eq!(
+                state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(index))),
+                actual.r[index as usize] as u64,
+                "{level:?}, r{index}"
+            );
+        }
     }
 }
 #[test]

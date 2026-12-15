@@ -193,60 +193,55 @@ fn noshuf_forwards_pending_store_bytes_before_publication() {
     }
 }
 
-#[path = "../../../support/hexagon.rs"]
-mod lifter_stack;
-
 #[test]
 fn block_lifting_executes_the_packet_tail_before_an_early_branch_retires() {
     use rax::smir::ir::types::SourceArch;
     use rax::smir::ir::{SmirBlock, Terminator, TrapKind};
     use rax::smir::{FlatMemory, HexagonLifter, LiftContext, SmirInterpreter, SmirLifter};
-    lifter_stack::run_on_large_lifter_stack("Hexagon early branch packet", || {
-        let mut memory = FlatMemory::new(0x4000);
-        memory.write(0x1000, &0x58004008_u32.to_le_bytes()).unwrap();
-        memory.write(0x1004, &0x7800c038_u32.to_le_bytes()).unwrap();
-        let mut lifter = HexagonLifter::default_isa();
-        let mut lift = LiftContext::new(SourceArch::Hexagon);
-        struct Instructions<'a>(&'a FlatMemory);
-        impl rax::smir::lift::MemoryReader for Instructions<'_> {
-            fn read(
-                &self,
-                addr: u64,
-                size: usize,
-            ) -> Result<Vec<u8>, rax::smir::ir::memory::MemoryError> {
-                rax::smir::ir::memory::MemoryReader::read(self.0, addr, size)
-            }
+    let mut memory = FlatMemory::new(0x4000);
+    memory.write(0x1000, &0x58004008_u32.to_le_bytes()).unwrap();
+    memory.write(0x1004, &0x7800c038_u32.to_le_bytes()).unwrap();
+    let mut lifter = HexagonLifter::default_isa();
+    let mut lift = LiftContext::new(SourceArch::Hexagon);
+    struct Instructions<'a>(&'a FlatMemory);
+    impl rax::smir::lift::MemoryReader for Instructions<'_> {
+        fn read(
+            &self,
+            addr: u64,
+            size: usize,
+        ) -> Result<Vec<u8>, rax::smir::ir::memory::MemoryError> {
+            rax::smir::ir::memory::MemoryReader::read(self.0, addr, size)
         }
-        let block = lifter
-            .lift_block(0x1000, &Instructions(&memory), &mut lift)
-            .unwrap();
-        let target = lift.get_or_create_block(0x1010);
-        let mut interpreter = SmirInterpreter::new();
-        interpreter.add_block(
-            0x1010,
-            SmirBlock {
-                id: target,
-                guest_pc: 0x1010,
-                phis: vec![],
-                ops: vec![],
-                terminator: Terminator::Trap {
-                    kind: TrapKind::Halt,
-                },
-                exec_count: 0,
+    }
+    let block = lifter
+        .lift_block(0x1000, &Instructions(&memory), &mut lift)
+        .unwrap();
+    let target = lift.get_or_create_block(0x1010);
+    let mut interpreter = SmirInterpreter::new();
+    interpreter.add_block(
+        0x1010,
+        SmirBlock {
+            id: target,
+            guest_pc: 0x1010,
+            phis: vec![],
+            ops: vec![],
+            terminator: Terminator::Trap {
+                kind: TrapKind::Halt,
             },
-        );
-        let mut state = rax::smir::SmirContext::new_hexagon();
-        let result = interpreter.execute_block(&mut state, &mut memory, &block);
-        assert!(
-            matches!(result, BlockResult::Continue(0x1010)),
-            "{result:?}"
-        );
-        assert_eq!(state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(24))), 1);
-        assert_eq!(state.pc, 0x1010);
-        assert_eq!(
-            state.read_arch_reg(ArchReg::Hexagon(HexagonReg::Pc)),
-            0x1010
-        );
-        assert_eq!(state.insn_count, 1);
-    });
+            exec_count: 0,
+        },
+    );
+    let mut state = rax::smir::SmirContext::new_hexagon();
+    let result = interpreter.execute_block(&mut state, &mut memory, &block);
+    assert!(
+        matches!(result, BlockResult::Continue(0x1010)),
+        "{result:?}"
+    );
+    assert_eq!(state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(24))), 1);
+    assert_eq!(state.pc, 0x1010);
+    assert_eq!(
+        state.read_arch_reg(ArchReg::Hexagon(HexagonReg::Pc)),
+        0x1010
+    );
+    assert_eq!(state.insn_count, 1);
 }

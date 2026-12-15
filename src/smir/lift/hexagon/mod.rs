@@ -20,10 +20,7 @@ use crate::isa::hexagon::decode::{
     AddrMode, CmpKind, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemSign,
     MemWidth as HexMemWidth, ShiftKind,
 };
-// Direct opcode-level decoding for the ~900 scalar ops that decode to
-// `DecodedInsn::Unknown` (handled only by the sem layer in cpu.rs). The lifter
-// re-decodes such words via `decode_word` and emits SMIR for the regular
-// scalar register ops; see `lift_unknown_op`.
+// Generated opcode dispatch is implemented in opcode_lift.
 use crate::isa::hexagon::opcode::{DecodedOp, Opcode, decode_word};
 
 // ---- module tree (auto-split) ----
@@ -34,6 +31,7 @@ mod frames;
 pub use emit::*;
 mod control_transfers;
 mod helpers;
+mod opcode_lift;
 mod packet;
 mod packet_flow;
 mod packet_predicates;

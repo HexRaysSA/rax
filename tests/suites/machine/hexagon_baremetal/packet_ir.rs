@@ -295,40 +295,35 @@ fn debugger_single_step_stops_after_one_complete_packet() {
     assert_eq!(state.insn_count, 1);
 }
 
-#[path = "../../../support/hexagon.rs"]
-mod lifter_stack;
-
 #[test]
 fn hardware_loop_transfers_only_after_the_packet_body() {
     use rax::smir::{ControlFlow, HexagonLifter, LiftContext, SmirLifter};
-    lifter_stack::run_on_large_lifter_stack("Hexagon loop packet admission", || {
-        let mut lifter = HexagonLifter::default_isa();
-        let mut lift = LiftContext::new(SourceArch::Hexagon);
-        let head = lifter
-            .lift_insn(0x1000, &0x7f008000_u32.to_le_bytes(), &mut lift)
-            .unwrap();
-        assert!(!head.control_flow.ends_block());
-        assert!(
-            !head
-                .ops
-                .iter()
-                .any(|op| matches!(op.kind, OpKind::HexagonPacketCommit))
-        );
-        let tail = lifter
-            .lift_insn(0x1004, &0x7f00c000_u32.to_le_bytes(), &mut lift)
-            .unwrap();
-        assert!(matches!(
-            tail.control_flow,
-            ControlFlow::IndirectBranch { .. }
-        ));
-        assert_eq!(tail.branch_targets, [0x1008]);
-        assert!(matches!(
-            tail.ops.last().unwrap().kind,
-            OpKind::HexagonPacketCommit
-        ));
-        let next = lifter
-            .lift_insn(0x1008, &0x7f00c000_u32.to_le_bytes(), &mut lift)
-            .unwrap();
-        assert!(!next.control_flow.ends_block());
-    });
+    let mut lifter = HexagonLifter::default_isa();
+    let mut lift = LiftContext::new(SourceArch::Hexagon);
+    let head = lifter
+        .lift_insn(0x1000, &0x7f008000_u32.to_le_bytes(), &mut lift)
+        .unwrap();
+    assert!(!head.control_flow.ends_block());
+    assert!(
+        !head
+            .ops
+            .iter()
+            .any(|op| matches!(op.kind, OpKind::HexagonPacketCommit))
+    );
+    let tail = lifter
+        .lift_insn(0x1004, &0x7f00c000_u32.to_le_bytes(), &mut lift)
+        .unwrap();
+    assert!(matches!(
+        tail.control_flow,
+        ControlFlow::IndirectBranch { .. }
+    ));
+    assert_eq!(tail.branch_targets, [0x1008]);
+    assert!(matches!(
+        tail.ops.last().unwrap().kind,
+        OpKind::HexagonPacketCommit
+    ));
+    let next = lifter
+        .lift_insn(0x1008, &0x7f00c000_u32.to_le_bytes(), &mut lift)
+        .unwrap();
+    assert!(!next.control_flow.ends_block());
 }
