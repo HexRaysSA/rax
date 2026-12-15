@@ -119,3 +119,60 @@ fn hvm_reports_invalid_memory_pairs_before_any_access_or_register_effect() {
         assert_eq!(cpu.instruction_count(), 2);
     }
 }
+
+#[test]
+fn three_source_narrowing_requires_unary_alu_and_excludes_permute_in_either_order() {
+    // V69 HVX p.259. LLVM 22 accepts even the forbidden pairs.
+    for shift in [0x1d03_c002u32, 0x1d03_c022, 0x1d03_c042, 0x1d03_c062] {
+        for (other, legal) in [
+            (0x1e03_e8e7, true),  // v7=v8
+            (0x1e00_c887, true),  // v7=vnot(v8)
+            (0x1e00_c847, true),  // v7.w=vabs(v8.w)
+            (0x1a00_c807, true),  // if (p0) v7=v8
+            (0x1e02_c866, true),  // v7:6.h=vsxt(v8.b)
+            (0x1c49_c807, false), // v7.w=vadd(v8.w,v9.w)
+            (0x1fa8_c8c7, false), // v7.b=vadd(v8.b,v8.b)
+            (0x1f89_c808, false), // q0=vcmp.eq(v8.w,v9.w)
+            (0x1e00_c8e7, false), // v7.b=vdeal(v8.b)
+            (0x1f49_cae6, false), // v7:6=vcombine(v10,v9)
+            (0x1c68_cac6, false), // v7:6.w=vadd(v11:10.w,v9:8.w)
+        ] {
+            check(V69, &[shift & !0x8000, other], legal);
+            check(V69, &[other & !0x8000, shift], legal);
+        }
+        check(V69, &[0x1944_4827, shift], true); // independent multiply
+    }
+}
+
+#[test]
+fn bad_narrowing_companion_cancels_the_whole_packet_including_a_store() {
+    use super::packet_memory::{machine, regs};
+    use rax::config::Endianness;
+    use rax::isa::hexagon::HexagonVcpu;
+    use rax::vm::vcpu::{CpuState, VCpu};
+    use vm_memory::{Bytes, GuestAddress};
+
+    // v2.ub=vasr(v1:0.uh,v3.ub):rnd:sat; v7.w=vadd(v8.w,v9.w); vmem(r1)=v8
+    let (_, ram, mut initial) = machine(0x1d03_4062, 0, 0x1000, Endianness::Little);
+    ram.write_obj(0x1c49_4807u32.to_le(), GuestAddress(0x1004))
+        .unwrap();
+    ram.write_obj(0x2821_c008u32.to_le(), GuestAddress(0x1008))
+        .unwrap();
+    initial.r[1] = 0x2000;
+    initial.v[8].fill(u32::MAX);
+    ram.write_slice(&[0x5a; 128], GuestAddress(0x2000)).unwrap();
+    let mut cpu = HexagonVcpu::new(0, ram.clone(), V69, Endianness::Little);
+    cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+    assert!(
+        cpu.step_insn()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid Hexagon packet")
+    );
+    assert_eq!(cpu.instruction_count(), 0);
+    assert_eq!(regs(&cpu).v, initial.v);
+    assert_eq!(cpu.current_pc(), 0x1000);
+    let mut actual = [0; 128];
+    ram.read_slice(&mut actual, GuestAddress(0x2000)).unwrap();
+    assert_eq!(actual, [0x5a; 128]);
+}

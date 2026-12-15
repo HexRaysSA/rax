@@ -129,3 +129,26 @@ fn diff_flexible_alu_placement_in_every_word_order() {
         hvx_pairs::compare_smir(words, input, expected, &format!("{words:08x?}"));
     }
 }
+
+#[test]
+fn diff_v69_vector_narrowing_and_legal_companions() {
+    // All four forms from V69 HVX p.259. Check both source orders
+    // through the pair permutation runner as well.
+    run_family(
+        "hvx_v69_narrow",
+        &[
+            ("vasrvuhubrndsat", "{ v2.ub=vasr(v1:0.uh,v3.ub):rnd:sat }"),
+            ("vasrvuhubsat", "{ v2.ub=vasr(v1:0.uh,v3.ub):sat }"),
+            ("vasrvwuhrndsat", "{ v2.uh=vasr(v1:0.w,v3.uh):rnd:sat }"),
+            ("vasrvwuhsat", "{ v2.uh=vasr(v1:0.w,v3.uh):sat }"),
+            ("unary", "{ v2.ub=vasr(v1:0.uh,v3.ub):sat; v7=vnot(v8) }"),
+            ("move", "{ v2.uh=vasr(v1:0.w,v3.uh):sat; v7=v8 }"),
+            (
+                "multiply",
+                "{ v2.uh=vasr(v1:0.w,v3.uh):rnd:sat; v7.h=vmpy(v8.h,r4.h):<<1:sat }",
+            ),
+        ],
+        24,
+        0x6925_9000,
+    );
+}

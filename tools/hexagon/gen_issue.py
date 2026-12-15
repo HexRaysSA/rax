@@ -153,7 +153,35 @@ def vector_arms(profiles) -> str:
     return arms(groups)
 
 
-def generate(profiles) -> str:
+def narrow_companions(definitions: str) -> str:
+    """V69 HVX p.259. Check instruction classes, not allocated units.
+
+    A VMEM operation can occupy an ALU or permute unit without itself
+    being an ALU or permute instruction. For ALU operations count source
+    operands, including an accumulator but excluding a scalar guard.
+    isHVXALU2SRC is also set on unary vabs/vnot, so use the operand list.
+    """
+    bodies = dict(re.findall(r"(?ms)^def (\w+) : HInst<(.*?)^\}", definitions))
+    groups = defaultdict(list)
+    for tag in inventory("hvx"):
+        body = bodies[tag]
+        if "let hasUnaryRestriction = 1;" in body:
+            groups["NarrowPeer::Shift"].append(tag)
+        elif re.search(r"\bTypeCVI_VP(?:_VS)?>", body):
+            groups["NarrowPeer::Conflict"].append(tag)
+        elif re.search(r"\bTypeCVI_VA(?:_DV)?>", body):
+            inputs = re.search(r"\(ins (.*?)\)", body)[1]
+            count = len(re.findall(r"\bHvx[WQV]R:", inputs))
+            if count == 0:
+                raise SystemExit(f"unknown HVX ALU operand shape in {tag}")
+            if count > 1:
+                groups["NarrowPeer::Conflict"].append(tag)
+    if len(groups["NarrowPeer::Shift"]) != 4 or len(groups["NarrowPeer::Conflict"]) != 187:
+        raise SystemExit("unexpected V69 narrowing shift restrictions")
+    return arms(groups)
+
+
+def generate(profiles, definitions: str) -> str:
     groups = defaultdict(list)
     for tag, profile in profiles.items():
         changes = []
@@ -183,6 +211,15 @@ fn vector_issue(opcode: Opcode, revision: u16) -> Option<(Compute, Port)> {{
         _ => return None,
     }})
 }}
+
+// V69 HVX p.259. Three-input shifts exclude permutes and non-unary ALUs.
+fn narrow_peer(opcode: Opcode) -> NarrowPeer {{
+    use Opcode::*;
+    match opcode {{
+{narrow_companions(definitions)}
+        _ => NarrowPeer::Other,
+    }}
+}}
 """
 
 
@@ -193,7 +230,7 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     profiles = dict(read_profiles(args.llvm7, args.llvm22))
-    data = generate(profiles)
+    data = generate(profiles, source(args.llvm22, 22, "InstrInfo"))
     args.out.write_text(data)
     print(f"{len(profiles)} opcodes, {sum(map(len, profiles.values()))} available revision/opcode combinations")
 

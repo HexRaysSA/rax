@@ -91,3 +91,34 @@ fn hvx_conflicts_are_distinct_from_core_slot_failures() {
         assert_eq!(legal["smir"]["bytes_consumed"], 16);
     }
 }
+
+#[test]
+fn v69_narrowing_restrictions_reach_static_analysis_in_both_word_orders() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        for words in [[0x1d03_4062u32, 0x1c49_c807], [0x1e00_48e7, 0x1d03_c002]] {
+            let code: Vec<_> = words
+                .into_iter()
+                .flat_map(|w| match endian {
+                    Endianness::Little => w.to_le_bytes(),
+                    Endianness::Big => w.to_be_bytes(),
+                })
+                .collect();
+            let value = decode_to_json(
+                &code,
+                &OracleOptions {
+                    isa: OracleIsa::Hexagon,
+                    pc: 0x1000,
+                    hexagon_isa: V69,
+                    hexagon_endian: endian,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                value["packet_flags"]["warnings"][0],
+                "invalid_hvx_resources"
+            );
+            assert_rejected(&value, "HVX execution resources");
+        }
+    }
+}

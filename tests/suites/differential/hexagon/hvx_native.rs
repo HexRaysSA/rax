@@ -30,6 +30,12 @@ fn required(group: &str, label: &str) -> bool {
             | "hvx_mpyv"
             | "hvx_addsub_dv"
             | "hvx_v69"
+            | "hvx_v69_narrow"
+            | "hvx_shift_scalar"
+            | "hvx_shift_vector"
+            | "hvx_shift_narrow"
+            | "hvx_perm_pack"
+            | "hvx_round"
     ) || matches!(
         label,
         "vmpyih"

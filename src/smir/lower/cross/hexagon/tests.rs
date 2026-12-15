@@ -840,3 +840,70 @@ fn widening_rejects_bad_banks_unsupported_widths_and_inexact_saturation() {
         assert!(!admit(op));
     }
 }
+
+#[test]
+fn shift_and_narrow_admission_requires_hvx_counts_and_shapes() {
+    use crate::smir::ir::types::{ShiftOp, VecElementType::*};
+    let v = |index| arch(HexagonReg::V(index));
+    let admit = |op| lower_both(&packet([op]), Profile::CycleAndTimer).is_some();
+    let shift = |shift, elem, lanes| K::VShift {
+        dst: v(1),
+        src: v(0),
+        amount: SrcOperand::Reg(r(3)),
+        shift,
+        elem,
+        lanes,
+    };
+    let narrow = |amount, sat, set_ovf| K::VNarrowShiftSat {
+        dst: v(1),
+        src_lo: v(2),
+        src_hi: v(3),
+        src_elem: I16,
+        amount,
+        arith: true,
+        round: true,
+        sat,
+        set_ovf,
+    };
+    let pack = |src_lanes, block_lanes| K::VPackSat {
+        dst: v(0),
+        src1: v(1),
+        src2: v(2),
+        src_elem: I32,
+        to_unsigned: true,
+        src_lanes,
+        block_lanes,
+    };
+    assert!(admit(shift(ShiftOp::Lsr, I8, 128)));
+    assert!(admit(narrow(SrcOperand::Imm(8), 1, false)));
+    assert!(admit(pack(32, 32)));
+    for op in [
+        shift(ShiftOp::Lsl, I8, 128),
+        shift(ShiftOp::Ror, I16, 64),
+        shift(ShiftOp::Asr, I32, 16),
+        narrow(SrcOperand::Imm(64), 1, false),
+        narrow(SrcOperand::Reg(r(5)), 3, false),
+        narrow(SrcOperand::Reg(r(5)), 2, true),
+        narrow(SrcOperand::Reg(v(1)), 1, false),
+        pack(32, 16),
+        pack(16, 16),
+        pack(32, 0),
+        K::VAsrInto {
+            dst_lo: v(0),
+            dst_hi: v(0),
+            src: v(1),
+            amount: v(2),
+        },
+        K::VNarrowShiftV {
+            dst: v(0),
+            src_lo: v(1),
+            src_hi: v(2),
+            amount: v(3),
+            src_elem: I16,
+            arith: true,
+            round: true,
+        },
+    ] {
+        assert!(!admit(op));
+    }
+}

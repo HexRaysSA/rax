@@ -423,6 +423,16 @@ An unaligned load or store uses both memory slots and the permute unit,
 so even a scalar ALU in slot 1 conflicts. A `vextract` must issue alone.
 See [V69 HVX Tables 4-1 and 4-2](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=23).
 
+[V69 HVX p.259](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=259) restricts the four
+vector-controlled narrowing shifts. A packet with one of these shifts
+can contain a unary HVX ALU operation. It cannot contain a permute or
+a multi-input HVX ALU operation, even when separate compute units are
+available. RAX counts V and Q input operands, including an accumulator.
+A scalar guard does not change the input count. LLVM 22.1.8 accepts
+some prohibited combinations, including a shift with a vector add.
+Its scheduling flag `isHVXALU2SRC` also covers unary `vabs` and `vnot`.
+The generator uses the instruction class and input list for this check.
+
 The [V69 changes](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=12) include additional 16 × 16 multiply
 capacity. The generic halfword multiply row of Table 4-1 still says both
 multiply units. RAX uses LLVM 22.1.8's per-opcode schedules for the
@@ -830,6 +840,13 @@ second. Its indexed reads mask the cell number to four bits within the
 reversed and overlapping pairs. A doubled signed halfword product
 uses 64-bit arithmetic through rounding and saturation, so the product
 of two minimum values saturates correctly before high-half extraction.
+
+Scalar-controlled vector shifts wrap the distance at the lane width.
+Vector-controlled bidirectional shifts sign-extend a five-bit halfword
+or six-bit word count. The paired `vasrinto` overlay instead uses seven
+bits and clears both result words for a count of −64. Narrowing shifts
+interleave the two inputs and round before saturation. Pack operations
+fill the low half of the result from the second input first.
 
 Memory accesses, suspended MMIO, traps and unrecognized operation
 shapes continue through direct execution

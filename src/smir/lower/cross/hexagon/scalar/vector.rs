@@ -9,7 +9,9 @@ use Value::Chunk;
 
 mod carry;
 mod lanes;
+mod narrow;
 mod predicates;
+mod shifts;
 mod widen;
 
 fn lane_bits(elem: VecElementType, lanes: u8) -> Option<u32> {
@@ -234,6 +236,14 @@ impl<H: Host> Compiler<'_, H> {
             | K::VMpyHsatAcc { .. }
             | K::VMulShiftSat { .. }
             | K::VAddSubMixedSat { .. } => self.widen_operation(op),
+            K::VShift { .. } | K::VShiftAcc { .. } | K::VShiftV { .. } | K::VAsrInto { .. } => {
+                self.shift_operation(op)
+            }
+            K::VPack { .. }
+            | K::VPackSat { .. }
+            | K::VSatDW { .. }
+            | K::VNarrowShiftSat { .. }
+            | K::VNarrowShiftV { .. } => self.narrow_operation(op),
             _ => self.predicate_operation(op),
         }
     }

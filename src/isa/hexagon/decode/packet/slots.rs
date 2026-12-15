@@ -15,12 +15,37 @@ pub(super) fn allowed(insn: &DecodedInsn, op: Option<Opcode>, isa: HexagonIsa) -
     }
 }
 
+// This constraint applies even when the compute allocator could place
+// both operations on disjoint units. Keep the first non-neutral kind.
+#[derive(Clone, Copy, Default)]
+enum NarrowPeer {
+    #[default]
+    Other,
+    Shift,
+    Conflict,
+}
+
+impl NarrowPeer {
+    fn observe(&mut self, opcode: Opcode) -> Result<(), Violation> {
+        use NarrowPeer::*;
+        match (*self, narrow_peer(opcode)) {
+            (Shift, Conflict) | (Conflict, Shift) => Err(Violation::Compute),
+            (Other, current) => {
+                *self = current;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Slots {
     unavailable: u8,
     duplex_remaining: u8,
     one: Slot,
     resources: Resources,
+    narrow: NarrowPeer,
 }
 
 impl Slots {
@@ -84,7 +109,10 @@ impl Slots {
         if slot == 2 {
             self.one = current;
         }
-        if let Some((compute, _)) = issue {
+        if let (Some((compute, _)), Some(code)) = (issue, op) {
+            if revision >= 69 {
+                self.narrow.observe(code)?;
+            }
             self.resources.claim(compute)?;
         }
         Ok(())
