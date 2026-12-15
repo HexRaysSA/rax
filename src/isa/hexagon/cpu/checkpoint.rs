@@ -36,7 +36,8 @@ const CLOCK_TAG: &[u8; 8] = b"RAXHX010";
 const HVM_CLOCK_TAG: &[u8; 8] = b"RAXHM009";
 // The monitor record always includes clock and access flags. An in-flight
 // transfer is re-derived from the admitted words and register snapshot.
-const HARDWARE_TAG: &[u8; 8] = b"RAXHS001";
+const HARDWARE_V1_TAG: &[u8; 8] = b"RAXHS001";
+const HARDWARE_TAG: &[u8; 8] = b"RAXHS002";
 
 #[derive(Default)]
 struct Retained {
@@ -94,11 +95,16 @@ struct Gather {
     data: [u32; 32],
     valid: [u32; 4],
 }
+// Keep one packet image on the heap through every version envelope.
+// Each includes three vector files. Copying that storage into every
+// decoder variant exhausts the default debug-test stack during restore.
+// Box is transparent to the legacy fixed-width wire codec.
+//
 /// V3 adds the FP packet classification, which cannot be inferred from
 /// the working USR alone when an exact operation sees an old sticky bit.
 #[derive(Serialize, Deserialize)]
 struct V3Image {
-    core: Image,
+    core: Box<Image>,
     floating_point: bool,
 }
 
@@ -106,7 +112,7 @@ struct V3Image {
 /// alone cannot distinguish a word LL from a doubleword LL.
 #[derive(Serialize, Deserialize)]
 struct V4Image {
-    core: Image,
+    core: Box<Image>,
     floating_point: bool,
     reservation_size: Option<u8>,
 }
@@ -116,7 +122,7 @@ struct V4Image {
 #[derive(Serialize, Deserialize)]
 struct V5Image {
     admitted: [Option<u32>; 4],
-    core: Image,
+    core: Box<Image>,
     floating_point: bool,
     reservation_size: Option<u8>,
 }
@@ -127,7 +133,7 @@ struct V5Image {
 struct CurrentImage {
     scatter_adds: u8,
     admitted: [Option<u32>; 4],
-    core: Image,
+    core: Box<Image>,
     floating_point: bool,
     reservation_size: Option<u8>,
 }
@@ -716,6 +722,7 @@ impl Image {
             guest_write: None,
             supervisor: None,
             cache: None,
+            tlb: None,
             paired_gather,
             scatter_adds,
             admitted_words,
@@ -825,7 +832,7 @@ impl HexagonVcpu {
         let current = CurrentImage {
             scatter_adds: self.effects.scatter_adds,
             admitted,
-            core: image,
+            core: Box::new(image),
             floating_point: self.effects.floating_point,
             reservation_size: right.map(|r| r.size),
         };
@@ -914,7 +921,8 @@ impl HexagonVcpu {
     /// Identify the saved execution profile before constructing the machine.
     /// Full payload validation still precedes publication of CPU or RAM state.
     pub(crate) fn checkpoint_is_hardware(raw: &BackendContext) -> bool {
-        raw.kind == HEXAGON_CONTEXT && raw.data.starts_with(HARDWARE_TAG)
+        raw.kind == HEXAGON_CONTEXT
+            && (raw.data.starts_with(HARDWARE_TAG) || raw.data.starts_with(HARDWARE_V1_TAG))
     }
 
     pub(crate) fn checkpoint_is_hvm(raw: &BackendContext) -> Result<bool> {
@@ -946,6 +954,7 @@ impl HexagonVcpu {
             && tag != TRACE_TAG
             && tag != COUNTER_TAG
             && tag != HARDWARE_TAG
+            && tag != HARDWARE_V1_TAG
             && tag != CLOCK_TAG
         {
             return Err(invalid("tag differs"));
@@ -969,7 +978,10 @@ impl HexagonVcpu {
             return Err(invalid("legacy emulator projection differs"));
         }
         let (tag, payload) = raw.data.split_at(TAG.len());
-        let hardware_image = tag == HARDWARE_TAG;
+        // Keep the original hardware version across the generic clock,
+        // counter and FP envelope removal below.
+        let legacy_hardware = tag == HARDWARE_V1_TAG;
+        let hardware_image = tag == HARDWARE_TAG || legacy_hardware;
         if hardware_image != self.hardware.is_some() {
             return Err(invalid("hardware execution profile differs"));
         }
@@ -1041,8 +1053,15 @@ impl HexagonVcpu {
             floating_point,
             reservation_size,
         } = if hardware_image {
-            let (hw, cpu): (Box<Hardware>, CurrentImage) =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            let (hw, cpu): (Box<Hardware>, CurrentImage) = if legacy_hardware {
+                let (banks, cpu) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                    .map_err(invalid)?;
+                let hw = Hardware::from_registers(banks)
+                    .ok_or_else(|| invalid("locked legacy hardware image"))?;
+                (Box::new(hw), cpu)
+            } else {
+                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+            };
             if !hw.valid(self._isa) || !hw.matches_clocks(&cpu.core.registers.c) {
                 return Err(invalid("invalid hardware register file"));
             }
@@ -1152,7 +1171,7 @@ impl HexagonVcpu {
                 reservation_size: None,
             }
         } else {
-            let core: Image =
+            let core: Box<Image> =
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             // Old images did not record an FP operation before suspension.
             // Without a matching enable and sticky there is no pending trap

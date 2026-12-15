@@ -151,6 +151,7 @@ impl HexagonVcpu {
             self.effects.packet_count_write = state.count_write;
             self.effects.isync = state.isync;
             self.effects.scatter_adds = service.scatter_adds;
+            self.effects.tlb = service.tlb;
         }
         Ok(Some(outcome))
     }

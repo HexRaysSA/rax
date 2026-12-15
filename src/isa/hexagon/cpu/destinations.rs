@@ -20,7 +20,7 @@ fn pair(register: u8) -> u32 {
 pub(super) fn destinations(insn: &DecodedInsn) -> u32 {
     use DecodedInsn::*;
     let result = match *insn {
-        System(operation) => operation.destination().map_or(0, single),
+        System(operation) => operation.destinations().fold(0, |mask, r| mask | single(r)),
         SupervisorTransfer(access) if access.writes_gpr() => {
             if access.pair {
                 pair(access.gpr)

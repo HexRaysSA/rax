@@ -59,6 +59,7 @@ impl Action {
 pub(crate) enum TransferKind {
     Scalar(Action, MemWidth),
     Physical,
+    Tlb(crate::isa::hexagon::decode::TlbCommand),
     LoadLocked(MemWidth),
     StoreConditional(MemWidth),
     ZeroLine,
@@ -96,6 +97,13 @@ impl Boundary {
     /// A disagreement between the alignment guard and the actual operation
     /// rules out native execution. A cancelled operation has no address.
     fn select(&self, frame: &[u64]) -> Option<Selection> {
+        if matches!(self.kind, TransferKind::Tlb(_)) {
+            // ADDRESS carries the 32-bit index or packed ASID/VPN, never a pointer.
+            return Some(Selection::Enabled(Access {
+                address: u32::try_from(frame[ADDRESS]).ok()?,
+                kind: self.kind,
+            }));
+        }
         if self.kind == TransferKind::Physical {
             // No virtual address, predicate, peer or alignment guard.
             return Some(Selection::Enabled(Access {
@@ -256,6 +264,7 @@ impl NativePacket {
                         TransferKind::Scalar(Action::Store | Action::Release, _)
                             | TransferKind::StoreConditional(_)
                             | TransferKind::Physical
+                            | TransferKind::Tlb(_)
                     );
                     let transfer = Transfer {
                         address: access.address,

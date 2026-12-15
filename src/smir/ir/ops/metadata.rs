@@ -394,7 +394,7 @@ impl OpKind {
             | OpKind::HexagonGuestRead { dst, .. }
             | OpKind::ReadSysReg { dst, .. } => vec![*dst],
 
-            OpKind::HexagonSystem(op) => op.destination().into_iter().collect(),
+            OpKind::HexagonSystem(op) => op.destinations().collect(),
             OpKind::HexagonSupervisor(op) => op.destination().into_iter().collect(),
             OpKind::ArmDpRegShift { dst, .. } => dst.iter().copied().collect(),
 

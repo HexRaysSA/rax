@@ -50,10 +50,19 @@ impl HexagonVcpu {
     }
 
     pub(super) fn system_result(
-        &self,
+        &mut self,
         op: SystemOperation<u8>,
         new_r: &mut [Option<u32>; 32],
     ) -> Result<()> {
+        if let SystemOperation::Tlb(operation) = op {
+            let (arg, entry) = operation.inputs(|r| self.old_regs().r[usize::from(r)]);
+            let reply = self
+                .hardware()
+                .ok_or_else(|| Error::Emulator("missing Hexagon JTLB".into()))?
+                .request_tlb(operation.command, arg, entry);
+            operation.publish(reply.value, |r, value| new_r[usize::from(r)] = Some(value));
+            self.effects.tlb = reply.change;
+        }
         if let SystemOperation::PhysicalLoad { dst, low, high } = op {
             let r = &self.old_regs().r;
             let address = physical_word_address(r[low as usize], r[high as usize]);
@@ -106,6 +115,9 @@ impl HexagonVcpu {
             let config = hw.read(18);
             if let Some(transfer) = self.effects.supervisor {
                 transfer.publish(hw);
+            }
+            if let Some(change) = self.effects.tlb {
+                hw.publish_tlb(change);
             }
             hw.retire(config);
             self.regs.c[14] = hw.read(30);

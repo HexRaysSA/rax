@@ -755,7 +755,7 @@ fn previous_checkpoint_can_resume_a_final_mmio_word() {
     raw.data = V4_TAG.to_vec();
     raw.data.extend(
         crate::codec::serialize(&V4Image {
-            core: Image::capture(&source).unwrap(),
+            core: Box::new(Image::capture(&source).unwrap()),
             floating_point: false,
             reservation_size: None,
         })

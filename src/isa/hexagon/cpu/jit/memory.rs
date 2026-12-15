@@ -16,6 +16,7 @@ struct Update {
 pub(super) struct Service {
     update: Option<Update>,
     pub(super) scatter_adds: u8,
+    pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
     following: Option<(Access, Result<u32>)>,
 }
 
@@ -126,6 +127,20 @@ impl HexagonVcpu {
                     service,
                 )?;
                 return Ok(Some(0));
+            }
+            TransferKind::Tlb(command) => {
+                let Some(hw) = self
+                    .hardware()
+                    .filter(|hw| hw.monitor() && !hw.lock_busy(command))
+                else {
+                    return Ok(None);
+                };
+                if following.is_some() {
+                    return Ok(None);
+                }
+                let reply = hw.request_tlb(command, address, value);
+                service.tlb = reply.change;
+                return Ok(Some(reply.value));
             }
             TransferKind::Physical => {
                 if following.is_some() || value >= (1 << 36) || value & 3 != 0 {

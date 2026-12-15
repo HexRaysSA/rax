@@ -1350,3 +1350,71 @@ fn monitor_native_admission_requires_solo_and_real_physical_load_gprs() {
         }
     }
 }
+
+#[test]
+fn tlb_admission_validates_pairs_and_rejects_malformed_commands() {
+    use crate::isa::hexagon::decode::{SystemOperation, TlbCommand, TlbOperation};
+    let read = TlbOperation {
+        command: TlbCommand::Read,
+        argument: Some(r(0)),
+        entry: None,
+        result: Some(r(30)),
+        upper: Some(r(31)),
+    };
+    let write = TlbOperation {
+        command: TlbCommand::ConditionalWrite,
+        argument: Some(r(1)),
+        entry: Some([r(2), r(3)]),
+        result: Some(r(2)),
+        upper: None,
+    };
+    let lower = |operation| {
+        let ops = packet([K::HexagonSystem(SystemOperation::Tlb(operation))]);
+        assert!(!ops[1].is_jit_safe());
+        assert!(!ops[1].kind.is_jit_safe());
+        lower_both(&ops, Profile::CycleAndTimer).is_some()
+    };
+    assert!(lower(read));
+    assert!(lower(write));
+    for operation in [
+        TlbOperation {
+            upper: None,
+            ..read
+        },
+        TlbOperation {
+            upper: Some(r(0)),
+            ..read
+        },
+        TlbOperation {
+            result: Some(r(1)),
+            upper: Some(r(2)),
+            ..read
+        },
+        TlbOperation {
+            result: None,
+            ..read
+        },
+        TlbOperation {
+            entry: Some([r(3), r(4)]),
+            ..write
+        },
+        TlbOperation {
+            argument: None,
+            ..write
+        },
+        TlbOperation {
+            command: TlbCommand::AcquireTlb,
+            ..write
+        },
+        TlbOperation {
+            command: TlbCommand::Overlap,
+            ..write
+        },
+        TlbOperation {
+            command: TlbCommand::Write,
+            ..write
+        },
+    ] {
+        assert!(!lower(operation));
+    }
+}

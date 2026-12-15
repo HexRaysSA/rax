@@ -305,6 +305,10 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
                     vector: crate::isa::hexagon::decode::SUPERVISOR_PRIVILEGE,
                 }));
             }
+            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Tlb(op)) if matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| hw.lock_busy(op.command))) =>
+            {
+                return Err(BlockResult::Exit(ExitReason::Halt));
+            }
             OpKind::HexagonGuestRead { index, .. } | OpKind::HexagonGuestWrite { index, .. } => {
                 hvm::check_guest_register(context, index).map_err(BlockResult::Exit)?;
             }
@@ -590,6 +594,24 @@ impl SmirInterpreter {
                     use crate::isa::hexagon::decode::{SystemOperation, physical_word_address};
                     match operation {
                         SystemOperation::Invalidate(_) => memory.fence(FenceKind::Full),
+                        SystemOperation::Tlb(tlb) => {
+                            let (argument, entry) = tlb.inputs(|reg| context.read_vreg(reg) as u32);
+                            let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
+                                return BlockResult::Exit(ExitReason::Unsupported {
+                                    addr: op.guest_pc,
+                                    operation: "missing Hexagon hardware",
+                                });
+                            };
+                            // The packet snapshot also covers the JTLB and lock bits.
+                            let hw = h.hardware.as_deref_mut().expect("admitted TLB operation");
+                            let reply = hw.request_tlb(tlb.command, argument, entry);
+                            if let Some(change) = reply.change {
+                                hw.publish_tlb(change);
+                            }
+                            tlb.publish(reply.value, |reg, v| {
+                                context.write_vreg(reg, u64::from(v))
+                            });
+                        }
                         SystemOperation::PhysicalLoad { dst, low, high } => {
                             let address = physical_word_address(
                                 context.read_vreg(low) as u32,

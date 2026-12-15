@@ -347,3 +347,85 @@ fn cache_reset_and_physical_load() {
     };
     check(&cases, &image, &expected);
 }
+
+#[test]
+fn tlb_management_and_hardware_locks() {
+    let mut cases = Vec::new();
+    for (name, code) in [
+        ("TLB lock", "tlblock"),
+        ("Lock both", "k0lock"),
+        ("Read-only lock bits", "r7=#0\n syscfg=r7"),
+        ("Release TLB", "tlbunlock"),
+        ("Release K0", "k0unlock"),
+    ] {
+        cases.push((name.to_owned(), format!("{code}\n r2=syscfg")));
+    }
+    // Both endpoints and both adjacent pages. Keep the candidate's
+    // low six PPD bits nonzero for the conditional and overlap cases.
+    for ordinal in 0..=5 {
+        let pages = 1u32 << (2 * ordinal);
+        let marker = 1u32 << ordinal;
+        let key = 0x07f8_0000u32;
+        let slot = if ordinal == 0 { 0 } else { 127 };
+        cases.push((
+            format!("write {pages} pages"),
+            format!(
+                "r4=##{:#x}\n r5=##{:#x}\n r6=#{slot}\n tlbw(r5:4,r6)\n r3:2=tlbr(r6)",
+                0xf480_0000 | marker,
+                0xa000_0000 | key
+            ),
+        ));
+        cases.push((
+            "read wrapped index".into(),
+            format!("r7=#{}\n r3:2=tlbr(r7)\n r2=r3", slot + 128),
+        ));
+        for offset in [key - 1, key, key + pages - 1, key + pages, key ^ (1 << 20)] {
+            cases.push((
+                format!("{pages} pages probe {offset:#x}"),
+                format!("r7=##{offset:#x}\n r2=tlbp(r7)"),
+            ));
+        }
+        cases.push((
+            "overlap same VPN, V clear".into(),
+            format!("r5=##{key:#x}\n r2=tlboc(r5:4)"),
+        ));
+        cases.push(("overlap write denied".into(), "r2=ctlbw(r5:4,r6)".into()));
+        cases.push((
+            "invalidate ASID".into(),
+            format!("r7=##{key:#x}\n tlbinvasid(r7)\n r2=tlbp(r7)"),
+        ));
+        cases.push(("preserve entry bits".into(), "r3:2=tlbr(r6)\n r2=r3".into()));
+        cases.push((
+            "conditional write".into(),
+            "r5=setbit(r5,#31)\n r2=ctlbw(r5:4,r6)".into(),
+        ));
+        cases.push((
+            "read back then clear".into(),
+            "r3:2=tlbr(r6)\n tlbinvasid(r7)".into(),
+        ));
+    }
+    for (name, code) in [
+        (
+            "local",
+            "r4=#1\n r5=##0x81240000\n r6=#7\n tlbw(r5:4,r6)\n r2=tlboc(r5:4)",
+        ),
+        ("G ignored on query", "r5=##0x41340000\n r2=tlboc(r5:4)"),
+        (
+            "global",
+            "r5=##0xc2340001\n r6=#15\n tlbw(r5:4,r6)\n r5=##0x41340000\n r4=#4\n r2=tlboc(r5:4)",
+        ),
+        ("two overlaps", "r5=##0x01240000\n r2=tlboc(r5:4)"),
+        ("two overlaps, reject write", "r2=ctlbw(r5:4,r6)"),
+        (
+            "retain global",
+            "r7=##0x02340001\n tlbinvasid(r7)\n r2=tlbp(r7)",
+        ),
+        ("read alias", "r7:6=tlbr(r6)\n r2=r7"),
+    ] {
+        cases.push((name.into(), code.into()));
+    }
+    let Some((image, expected)) = oracle(&firmware(&cases), cases.len()) else {
+        return;
+    };
+    check(&cases, &image, &expected);
+}

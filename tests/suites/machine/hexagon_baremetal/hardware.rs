@@ -301,7 +301,7 @@ fn suspended_io_reconstructs_old_inputs_and_rejects_foreign_or_modified_images()
         assert_eq!(cpu.hardware().unwrap().read(0), 0);
         let state = cpu.get_state().unwrap();
         let saved = cpu.capture_backend_context().unwrap().unwrap();
-        assert_eq!(&saved.data[..8], b"RAXHS001");
+        assert_eq!(&saved.data[..8], b"RAXHS002");
         let emulator = EmulatorState::default();
         for mut other in [
             HexagonVcpu::new(0, ram.clone(), isa, Endianness::Little),
@@ -671,3 +671,5 @@ fn instruction_invalidation_evicts_the_native_packet_at_retirement() {
         }
     }
 }
+
+mod tlb;

@@ -106,3 +106,42 @@ fn monitor_cache_and_physical_access_report_exact_operands_and_effects() {
         assert_rejected(&value, "must execute alone");
     }
 }
+
+#[test]
+fn tlb_commands_validate_pairs_and_report_all_gpr_dependencies() {
+    for (word, tag, fields, writers) in [
+        (0x6c1e_dfff, "Y2_tlbw", 2, 0),
+        (0x6c5f_fffe, "Y2_tlbr", 2, 2),
+        (0x6c9f_ffff, "Y2_tlbp", 2, 1),
+        (0x6cbf_ffff, "Y5_tlbasidi", 1, 0),
+        (0x6cde_dfff, "Y5_ctlbw", 3, 1),
+        (0x6cfe_ffff, "Y5_tlboc", 2, 1),
+        (0x6c3f_ff3f, "Y2_tlblock", 0, 0),
+        (0x6c3f_ff5f, "Y2_tlbunlock", 0, 0),
+        (0x6c3f_ff7f, "Y2_k0lock", 0, 0),
+        (0x6c3f_ff9f, "Y2_k0unlock", 0, 0),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let value = packet_endian(&[word], endian);
+            let d = &value["decoded_ops"][0];
+            assert_eq!(d["opcode"], tag, "{word:08x}");
+            assert_eq!(d["fields"].as_array().unwrap().len(), fields);
+            let op = value["smir"]["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| op["opcode"] == "hexagon_tlb")
+                .unwrap();
+            assert_eq!(op["kind"]["command"], tag);
+            assert_eq!(op["writes"].as_array().unwrap().len(), writers);
+            assert_eq!(op["side_effects"], true);
+            assert_eq!(op["memory"]["reads"], false);
+            assert_eq!(op["memory"]["writes"], false);
+        }
+        let value = packet(&[word & !(1 << 15), 0x7f00_c000]);
+        assert_rejected(&value, "must execute alone");
+    }
+    for word in [0x6c01_c200, 0x6c40_c01f, 0x6cc1_c602, 0x6cff_c000] {
+        assert_rejected(&packet(&[word]), "odd supervisor register pair");
+    }
+}

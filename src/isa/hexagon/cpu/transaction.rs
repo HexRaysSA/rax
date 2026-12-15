@@ -32,6 +32,7 @@ pub(super) struct PacketEffects {
     pub(super) trace: Option<crate::isa::hexagon::HexagonTraceInstruction>,
     pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(super) cache: Option<crate::isa::hexagon::decode::Cache>,
+    pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
     pub(super) guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
@@ -401,7 +402,11 @@ impl HexagonVcpu {
         };
         // A precise slot exception cancels the entire packet, including
         // buffered stores, MMIO requests and any earlier status changes.
-        if matches!(exit, Some(VcpuExit::Exception(_))) {
+        // A hardware lock wait has not acquired ownership. Leave the
+        // PC, packet count and old state intact for a retry.
+        if matches!(exit, Some(VcpuExit::Exception(_)))
+            || (self.hardware.is_some() && matches!(exit, Some(VcpuExit::Hlt)))
+        {
             self.abort_packet();
             return Ok(exit);
         }

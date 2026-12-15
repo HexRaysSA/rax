@@ -170,9 +170,11 @@ UM and GM bits. With EX clear, UM selects unprivileged execution and
 GM distinguishes Guest from User. The CPU exposes the committed file
 through `hardware()`. It reads both sides of an SGP exchange at packet
 entry. A peer fault cancels both writes. A peer device request suspends
-the transfer until the packet retires. The `RAXHS001` checkpoint retains
-the register file, clock controls and the admitted packet words. Resume
-reconstructs the transfer from those words and the original GPRs.
+the transfer until the packet retires. The `RAXHS002` checkpoint retains
+the register file, clock controls, admitted packet words, hardware locks
+and 128 JTLB entries. Resume reconstructs the transfer from those words
+and the original GPRs. The older `RAXHS001` format has an empty TLB and
+cannot carry an acquired hardware lock.
 
 The register map follows the pinned Qualcomm
 [sim DSP](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/hex_regs.h)
@@ -221,6 +223,31 @@ lines. Offset `0x48` reports thread mask 1. On V60 and later `0x6c`
 reports log2 of the 128-byte vector length. The remaining words in that
 window read as zero. These are configuration reads for firmware startup.
 They do not model physical cache tags or cache timing.
+
+### Monitor translation table and locks
+
+The [TLB instructions](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=344)
+occupy slot 3 alone. `tlbw` and `tlbr` transfer a complete 64-bit entry
+through an even register pair. The index wraps modulo 128 on the Monitor
+board. `tlbp` searches with a 20-bit virtual page number and 7-bit ASID,
+returning `0x80000000` on a miss. `tlbinvasid` clears the valid bit of
+matching non-global entries. Both operations preserve global mappings.
+
+`tlboc` and `ctlbw` compare the aligned virtual ranges of the candidate
+and each valid entry. Only the resident global bit bypasses the ASID
+comparison. One overlap returns its index, multiple overlaps return
+`0xffffffff`, and no overlap returns `0x80000000`. Only the last result
+allows `ctlbw` to install the original entry, including its original
+valid and global bits. The PRM leaves these checks undefined for zero
+in the low six physical page descriptor bits. RAX follows the
+[simulator's page size decoding](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/hw/hexagon/hexagon_tlb.c#L110-L145)
+in that case. No portable guest behavior relies on this choice.
+
+`tlblock` and `k0lock` set SYSCFG bits 11 and 12 respectively. A
+repeated acquisition waits at the same PC and returns a halt exit with
+no retirement. `tlbunlock` and `k0unlock` clear the corresponding bits.
+Writing SYSCFG directly preserves both bits. This board models one
+thread. Cross-thread arbitration requires a multi-thread machine.
 
 ### Guest event registers
 

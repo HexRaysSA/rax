@@ -240,6 +240,42 @@ impl<H: Host> Compiler<'_, H> {
         Some(())
     }
 
+    pub(super) fn tlb_request(
+        &mut self,
+        op: crate::isa::hexagon::decode::TlbOperation<VReg>,
+    ) -> Option<()> {
+        if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
+            return None;
+        }
+        // Keep the 32-bit key and 64-bit entry independent. The VM owns
+        // the associative table. Generated code owns both register pairs.
+        self.read(A, op.argument.unwrap_or(VReg::imm(0)))?;
+        self.host.store(memory::ADDRESS, A);
+        if let Some([low, high]) = op.entry {
+            self.read(A, high)?;
+            self.constant(Shl, 32);
+            self.read(B, low)?;
+            self.host.binary(Or, W64);
+        } else {
+            self.host.immediate(A, 0);
+        }
+        self.host.store(memory::VALUE, A);
+        self.transfers.boundaries.push(memory::Boundary {
+            resume: self.host.finish(),
+            kind: TransferKind::Tlb(op.command),
+        });
+        if let Some(dst) = op.result {
+            self.host.load(A, memory::VALUE);
+            self.write(dst, W32)?;
+        }
+        if let Some(dst) = op.upper {
+            self.host.load(A, memory::VALUE);
+            self.constant(Shr, 32);
+            self.write(dst, W32)?;
+        }
+        Some(())
+    }
+
     pub(super) fn physical_load(&mut self, dst: VReg, low: VReg, high: VReg) -> Option<()> {
         if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
             return None;

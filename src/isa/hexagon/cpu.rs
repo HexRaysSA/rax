@@ -928,6 +928,11 @@ impl HexagonVcpu {
                     super::decode::SUPERVISOR_PRIVILEGE,
                 )));
             }
+            if let Some(super::decode::SystemOperation::Tlb(op)) = rules.machine
+                && self.hardware().is_some_and(|hw| hw.lock_busy(op.command))
+            {
+                return Ok(Some(VcpuExit::Hlt));
+            }
             if let Some(transfer) = rules.guest {
                 let Some(vm) = &self.hvm else {
                     return Err(self.invalid_packet(

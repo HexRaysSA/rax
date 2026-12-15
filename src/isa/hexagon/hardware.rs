@@ -4,6 +4,7 @@
 //! (hexagon-sysemu-28-sept-2026, hex_regs.h, genptr.c, hexagon_globalreg.c).
 use crate::config::HexagonIsa;
 use serde::{Deserialize, Serialize};
+pub(crate) mod tlb;
 
 const BADVA0: u8 = 4;
 const SSR: u8 = 6;
@@ -28,6 +29,7 @@ pub enum Privilege {
 pub struct Hardware {
     // Split into banks to keep the checkpoint fixed size.
     banks: [[u32; 32]; 4],
+    tlb: tlb::Tlb,
 }
 
 impl Hardware {
@@ -47,6 +49,7 @@ impl Hardware {
         };
         let mut hw = Self {
             banks: [[0; 32]; 4],
+            tlb: tlb::Tlb::default(),
         };
         hw.set(SSR, EX);
         hw.set(12, 0x8fff_0000); // VWCTRL
@@ -62,7 +65,7 @@ impl Hardware {
     pub(crate) fn config_word(&self, address: u64) -> Option<u32> {
         let offset = address.checked_sub(u64::from(self.get(27)) << 16)?;
         Some(match offset {
-            0x2c => 128, // JTLB entries
+            0x2c => tlb::COUNT, // JTLB entries
             0x40 | 0x44 => 0x400,
             0x48 => 1,   // implemented thread mask
             0x50 => 128, // L2 line size in bytes
@@ -186,11 +189,21 @@ impl Hardware {
         }
     }
 
+    pub(crate) fn from_registers(banks: [[u32; 32]; 4]) -> Option<Self> {
+        // HS001 could not acquire a lock and contained no TLB file.
+        let hw = Self {
+            banks,
+            tlb: tlb::Tlb::default(),
+        };
+        (hw.get(SYSCFG) & tlb::LOCK_MASK == 0).then_some(hw)
+    }
+
     pub(crate) fn valid(&self, isa: HexagonIsa) -> bool {
         let reset = Self::new(isa);
         (0..128).all(|index| {
+            let locks = if index == SYSCFG { tlb::LOCK_MASK } else { 0 };
             matches!(index, 56 | 57)
-                || (self.get(index) ^ reset.get(index)) & !Self::writable(index) == 0
+                || (self.get(index) ^ reset.get(index)) & !(Self::writable(index) | locks) == 0
         })
     }
 }

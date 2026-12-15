@@ -35,9 +35,29 @@ impl crate::isa::hexagon::decode::SystemOperation<VReg> {
     /// Solo SYSTEM operands are encoded GPRs. Reject synthetic operands
     /// before entering a packet or touching the physical address space.
     pub(crate) fn valid(self) -> bool {
+        use crate::isa::hexagon::decode::{SystemOperation, TlbCommand};
         use crate::smir::ir::types::{ArchReg, HexagonReg};
+        if let SystemOperation::Tlb(op) = self {
+            fn pair([lo, hi]: [VReg; 2]) -> bool {
+                matches!((lo,hi),
+                    (VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n))), VReg::Arch(ArchReg::Hexagon(HexagonReg::R(m))))
+                    if n < 32 && n&1==0 && m==n+1)
+            }
+            if op.command.has_pair() != op.entry.is_some()
+                || op.command.has_argument() != op.argument.is_some()
+                || op.command.has_result() != op.result.is_some()
+                || (op.command == TlbCommand::Read) != op.upper.is_some()
+                || op.entry.is_some_and(|regs| !pair(regs))
+                || op
+                    .result
+                    .zip(op.upper)
+                    .is_some_and(|(lo, hi)| !pair([lo, hi]))
+            {
+                return false;
+            }
+        }
         self.sources()
-            .chain(self.destination())
+            .chain(self.destinations())
             .all(|reg| matches!(reg, VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31)))))
     }
 }
