@@ -66,6 +66,21 @@ impl HexagonLifter {
                 });
                 return Ok((ops, ControlFlow::Syscall));
             }
+            DecodedInsn::SupervisorTransfer(access) => {
+                use crate::isa::hexagon::decode::SupervisorOperation;
+                use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write};
+                for half in 0..=u8::from(access.pair) {
+                    let index = access.system + half;
+                    let gpr = self.hex_reg(access.gpr + half);
+                    // CRSWAP takes both inputs at packet entry.
+                    if access.operation != SupervisorOperation::Read {
+                        push(OpKind::HexagonSupervisor(Write { index, src: gpr }));
+                    }
+                    if access.writes_gpr() {
+                        push(OpKind::HexagonSupervisor(Read { index, dst: gpr }));
+                    }
+                }
+            }
             DecodedInsn::GuestTransfer(access) => {
                 for half in 0..=u8::from(access.pair) {
                     let index = access.guest + half;

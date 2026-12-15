@@ -12,7 +12,9 @@ mod arm_simd_resize;
 mod arm_simd_saturating;
 mod fp_side_effects;
 mod hexagon_claims;
+mod hexagon_supervisor;
 pub use hexagon_claims::HexagonVectorClaim;
+pub use hexagon_supervisor::HexagonSupervisorOp;
 mod hvx_indexed;
 mod hvx_memory;
 mod hvx_products;
@@ -1264,6 +1266,10 @@ pub enum OpKind {
         sp: VReg,
         limit: VReg,
     },
+
+    /// A slot-3 monitor transfer. Check privilege before any claimed
+    /// GPR or memory operation and retain even dead reads.
+    HexagonSupervisor(HexagonSupervisorOp),
 
     /// One 32-bit half of a G4 access to the HVM event record. Check
     /// privilege even for dead reads. Both halves of a pair retire or

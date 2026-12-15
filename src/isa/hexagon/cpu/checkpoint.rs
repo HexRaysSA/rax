@@ -525,6 +525,11 @@ impl Image {
                     _ => {}
                 }
                 match op.insn {
+                    // Both execution profiles must take the privilege
+                    // exception before a peer can suspend on device I/O.
+                    DecodedInsn::SupervisorTransfer(_) => {
+                        return Err(invalid("retained supervisor transfer"));
+                    }
                     DecodedInsn::Trace(instruction) => trace = Some(instruction),
                     DecodedInsn::TfrRrCr {
                         dst: dst @ (18 | 19),

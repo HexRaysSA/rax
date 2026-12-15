@@ -106,6 +106,14 @@ fn admission_rejects_bad_boundaries_and_unsupported_registers() {
         K::HexagonPacketBegin,
         K::HexagonPacketCommit,
         K::HexagonBreak,
+        K::HexagonSupervisor(crate::smir::ir::ops::HexagonSupervisorOp::Read {
+            index: 18,
+            dst: r(0),
+        }),
+        K::HexagonSupervisor(crate::smir::ir::ops::HexagonSupervisorOp::Write {
+            index: 6,
+            src: r(1),
+        }),
         K::Mov {
             dst: r(0),
             src: SrcOperand::Reg(r(32)),

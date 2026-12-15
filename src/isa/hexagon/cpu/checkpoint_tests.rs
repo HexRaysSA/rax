@@ -1063,6 +1063,42 @@ fn interrupt_wait_cannot_coexist_with_a_user_or_stopped_cpu() {
 }
 
 #[test]
+fn suspended_packets_cannot_bypass_supervisor_privilege_at_restore() {
+    // Replace R1=R3 with a same-destination privileged read. The UART
+    // input could never have been issued by the altered packet.
+    // The trailing store keeps the UART access in the middle of
+    // the packet, where the checkpoint retains its complete word image.
+    let words = [0x7063_4001, 0x9102_4000, 0xa185_c400];
+    let mut source = m(&words);
+    source.regs.r[5] = 0x2000;
+    source.regs.r[2] = SERIAL_MMIO_BASE as u32;
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioRead { size: 1, .. })
+    ));
+    let mut raw = source.capture_private(false).unwrap();
+    let mut image: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    assert_eq!(image.admitted[0], Some(words[0]));
+    image.admitted[0] = Some(0x6e92_4001);
+    raw.data.truncate(8);
+    raw.data.extend(crate::codec::serialize(&image).unwrap());
+    let mut target = m(&words);
+    let before = target.capture_private(false).unwrap().data;
+    let error = target
+        .restore_private(
+            &source.get_state().unwrap(),
+            &EmulatorState::default(),
+            &raw,
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("retained supervisor transfer"),
+        "{error}"
+    );
+    assert_eq!(target.capture_private(false).unwrap().data, before);
+}
+
+#[test]
 fn suspended_packets_recheck_predicate_dependencies_before_installation() {
     // LLVM 22 { P0=cmp.eq(R1,R1); R0=memb(R2); if(P0.new) memw(R5)=R4 }.
     let words = [0xf201_4100, 0x9102_4000, 0x4285_c400];

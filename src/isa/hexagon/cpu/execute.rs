@@ -702,6 +702,11 @@ impl HexagonVcpu {
                 let rt = self.regs.r[amt as usize];
                 new_r[dst as usize] = Some(hex_reg_shift32(val, rt, kind));
             }
+            DecodedInsn::SupervisorTransfer(_) => {
+                return Ok(Some(VcpuExit::Exception(
+                    crate::isa::hexagon::decode::SUPERVISOR_PRIVILEGE,
+                )));
+            }
             DecodedInsn::GuestTransfer(access) => {
                 self.guest_transfer(access, new_r)?;
             }

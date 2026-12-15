@@ -100,6 +100,7 @@ pub(crate) enum OpcodeRestriction {
     RegisterTrap,
     ReservedTrap,
     ReservedGuest,
+    ReservedSupervisor,
     ReservedControl { index: u8, read: bool },
     ControlEncoding,
     ReservedTrace,
@@ -123,6 +124,7 @@ impl OpcodeRestriction {
             Self::PairOrder => "unsupported_hvx_pair_order",
             Self::ReservedTrap => "reserved_trap_encoding",
             Self::ReservedGuest => "reserved_guest_register_encoding",
+            Self::ReservedSupervisor => "reserved_supervisor_register_encoding",
             Self::ReservedControl { .. } => "reserved_control_register",
             Self::ControlEncoding => "reserved_control_register_encoding",
             Self::ReservedTrace => "reserved_trace_encoding",
@@ -140,6 +142,7 @@ impl std::fmt::Display for OpcodeRestriction {
             Self::Extension(why) => f.write_str(why.diagnostic()),
             Self::ReservedTrap => f.write_str("reserved bits in trap0"),
             Self::ReservedGuest => f.write_str("reserved G4 fields or odd register pair"),
+            Self::ReservedSupervisor => f.write_str("odd supervisor register pair"),
             Self::ReservedControl { index, read } => {
                 let access = if *read { "read" } else { "write" };
                 write!(f, "reserved control-register {access} C{index}")
@@ -212,6 +215,9 @@ pub(crate) fn packet_word(
             },
             None,
         ));
+    }
+    if let Some(access) = SupervisorTransfer::decode(word)? {
+        return Ok(access.decoded());
     }
     if let Some(access) = GuestTransfer::decode(word)? {
         return Ok(access.decoded());
@@ -317,6 +323,7 @@ pub(crate) struct PacketRules {
     pub(crate) extension_error: Option<extenders::Violation>,
     system: system::Grouping,
     pub(crate) system_error: Option<system::Violation>,
+    pub(crate) supervisor: Option<SupervisorTransfer>,
     pub(crate) guest: Option<GuestTransfer>,
     pub(crate) invalid_guest_group: bool,
     vectors: vector_new::VectorHistory,
@@ -411,6 +418,9 @@ impl PacketRules {
         if let Err(error) = self.check_system(insn, op, isa, extended) {
             self.system_error.get_or_insert(error);
             return false;
+        }
+        if let DecodedInsn::SupervisorTransfer(transfer) = insn {
+            self.supervisor = Some(*transfer);
         }
         // LLVM G4 TypeCR uses only slot 3, the first occupied slot.
         // Neither the guest transfer nor its operands take an extender.

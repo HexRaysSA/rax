@@ -216,6 +216,7 @@ fn block(operations: Vec<OpKind>) -> SmirBlock {
 #[test]
 fn malformed_packet_boundaries_reject_before_any_operation() {
     use rax::isa::hexagon::HexagonTraceInstruction as Trace;
+    use rax::smir::ir::ops::HexagonSupervisorOp;
     let bytes = |dst, width| OpKind::HexagonLoadBytes {
         dst,
         addr: Address::Absolute(0),
@@ -224,6 +225,18 @@ fn malformed_packet_boundaries_reject_before_any_operation() {
     let tmp = VReg::Virtual(VirtualId(0));
     for operations in [
         vec![bytes(tmp, MemWidth::B2)],
+        vec![OpKind::HexagonSupervisor(HexagonSupervisorOp::Read {
+            index: 18,
+            dst: tmp,
+        })],
+        vec![
+            OpKind::HexagonPacketBegin,
+            OpKind::HexagonSupervisor(HexagonSupervisorOp::Write {
+                index: 128,
+                src: tmp,
+            }),
+            OpKind::HexagonPacketCommit,
+        ],
         vec![OpKind::HexagonZeroLine {
             addr: Address::Absolute(0),
         }],
@@ -330,6 +343,22 @@ fn malformed_packet_boundaries_reject_before_any_operation() {
 #[test]
 fn packet_boundaries_are_observable_optimization_and_native_admission_barriers() {
     let src = VReg::Arch(ArchReg::Hexagon(HexagonReg::R(8)));
+    use rax::smir::ir::ops::HexagonSupervisorOp;
+    let read = OpKind::HexagonSupervisor(HexagonSupervisorOp::Read {
+        index: 18,
+        dst: src,
+    });
+    let store = OpKind::HexagonSupervisor(HexagonSupervisorOp::Write { index: 6, src });
+    assert_eq!(read.dests(), vec![src]);
+    assert!(read.source_vregs().is_empty());
+    assert_eq!(store.source_vregs(), vec![src]);
+    assert!(store.dests().is_empty());
+    for op in [read, store] {
+        assert!(op.has_side_effects());
+        assert!(!op.reads_memory() && !op.writes_memory());
+        assert!(!op.is_jit_safe());
+        assert!(!SmirOp::new(OpId(0), 0x1000, op).is_jit_safe());
+    }
     let write = OpKind::HexagonWritePacketCount { high: true, src };
     assert!(write.has_side_effects());
     assert_eq!(write.source_vregs(), vec![src]);

@@ -131,6 +131,22 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 }
                 Value::Array(fields)
             }
+            HexInsn::SupervisorTransfer(transfer) => {
+                use hex_decode::SupervisorOperation::*;
+                match transfer.operation {
+                    Read => json!([
+                        {"letter":"s","bits":[22,21,20,19,18,17,16],"value":transfer.system,"width":7},
+                        {"letter":"d","bits":[4,3,2,1,0],"value":transfer.gpr,"width":5},
+                    ]),
+                    Write => json!([
+                        {"letter":"s","bits":[20,19,18,17,16],"value":transfer.gpr,"width":5},
+                        {"letter":"d","bits":[6,5,4,3,2,1,0],"value":transfer.system,"width":7},
+                    ]),
+                    Swap => json!([
+                        {"letter":"x","bits":[20,19,18,17,16],"value":transfer.gpr,"width":5},
+                    ]),
+                }
+            }
             HexInsn::GuestTransfer(transfer) => {
                 let (src, dst) = transfer.operands();
                 json!([
@@ -184,6 +200,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 HexInsn::Breakpoint => Some("Y2_break"),
                 HexInsn::Trace(trace)=>Some(trace.opcode()),
                 HexInsn::Trap1 { .. } => Some("J2_trap1"),
+                HexInsn::SupervisorTransfer(transfer) => Some(transfer.opcode()),
                 HexInsn::GuestTransfer(transfer) => Some(transfer.opcode()),
                 _ => decoded.opcode.map(hex_opcode::opcode_name),
             },
@@ -322,6 +339,18 @@ pub(super) fn lift_packet(
         have: packet.bytes_consumed,
         need: packet.bytes_consumed + 4,
     })
+}
+
+pub(super) fn supervisor_json(op: crate::smir::ir::ops::HexagonSupervisorOp) -> Value {
+    use crate::smir::ir::ops::HexagonSupervisorOp::*;
+    match op {
+        Read { index, dst } => {
+            json!({"opcode":"hexagon_supervisor_read","index":index,"dst":dst.oracle_json()})
+        }
+        Write { index, src } => {
+            json!({"opcode":"hexagon_supervisor_write","index":index,"src":src.oracle_json()})
+        }
+    }
 }
 
 pub(super) fn trace_json(trace: crate::isa::hexagon::HexagonTraceInstruction) -> Value {

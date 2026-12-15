@@ -7,10 +7,13 @@ mod guest;
 mod hvx;
 mod memory;
 mod packet;
+mod supervisor;
 mod vector_new;
 pub use duplex::decode_duplex;
 pub(crate) use duplex::decode_duplex_extended;
 pub use guest::GuestTransfer;
+pub use supervisor::{SupervisorOperation, SupervisorTransfer};
+pub(crate) const SUPERVISOR_PRIVILEGE: u8 = 0x1b;
 use memory::*;
 pub use packet::decode;
 pub(crate) use packet::frames;
@@ -667,6 +670,8 @@ pub enum DecodedInsn {
         offset: i32,
     },
     Unknown(u32),
+    /// TypeCR supervisor-register move or SGP exchange in slot 3.
+    SupervisorTransfer(SupervisorTransfer),
 }
 
 pub struct DecodedWord {

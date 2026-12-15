@@ -297,6 +297,13 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
     for op in ops {
         match op.kind {
             _ if op.kind.hexagon_clock_profile().is_some() => break,
+            // Check the whole packet before issuing any operation. Both
+            // flat User and Comet Guest lack monitor privilege.
+            OpKind::HexagonSupervisor(_) => {
+                return Err(BlockResult::Exit(ExitReason::Interrupt {
+                    vector: crate::isa::hexagon::decode::SUPERVISOR_PRIVILEGE,
+                }));
+            }
             OpKind::HexagonGuestRead { index, .. } | OpKind::HexagonGuestWrite { index, .. } => {
                 hvm::check_guest_register(context, index).map_err(BlockResult::Exit)?;
             }
@@ -424,6 +431,14 @@ impl SmirInterpreter {
                             operation: "non-solo Hexagon BRKPT",
                         });
                     }
+                }
+                OpKind::HexagonSupervisor(access)
+                    if active != Some(op.guest_pc) || access.index() >= 128 =>
+                {
+                    return BlockResult::Exit(ExitReason::Unsupported {
+                        addr: op.guest_pc,
+                        operation: "invalid Hexagon supervisor transfer",
+                    });
                 }
                 OpKind::HexagonGuestRead { .. } | OpKind::HexagonGuestWrite { .. }
                     if active.is_none() =>

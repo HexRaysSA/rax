@@ -428,6 +428,9 @@ mod interrupts;
 #[path = "hvm_guest_registers.rs"]
 mod guest_registers;
 
+#[path = "supervisor_registers.rs"]
+mod supervisor_registers;
+
 #[path = "hvm_time.rs"]
 mod time;
 

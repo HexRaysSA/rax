@@ -37,6 +37,7 @@ impl OpKind {
                 | OpKind::HexagonCheckFrame { .. }
                 | OpKind::HexagonZeroLine { .. }
                 | OpKind::HexagonLoadBytes { .. }
+                | OpKind::HexagonSupervisor(_)
                 | OpKind::HexagonGuestRead { .. }
                 | OpKind::HexagonGuestWrite { .. }
                 | OpKind::HexagonWritePacketCount { .. }
@@ -384,6 +385,7 @@ impl OpKind {
             | OpKind::HexagonGuestRead { dst, .. }
             | OpKind::ReadSysReg { dst, .. } => vec![*dst],
 
+            OpKind::HexagonSupervisor(op) => op.destination().into_iter().collect(),
             OpKind::ArmDpRegShift { dst, .. } => dst.iter().copied().collect(),
 
             OpKind::X86ReadTsc(op) => {

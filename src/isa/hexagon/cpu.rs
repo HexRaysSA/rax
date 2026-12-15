@@ -913,6 +913,14 @@ impl HexagonVcpu {
                     self.invalid_packet(self.regs.pc(), "invalid HVX histogram packet".into())
                 );
             }
+            // Table 8-15. An invalid packet takes priority. A valid
+            // supervisor access faults before write conflicts, speculative
+            // vector inputs or any memory operation in another slot.
+            if rules.supervisor.is_some() {
+                return Ok(Some(VcpuExit::Exception(
+                    super::decode::SUPERVISOR_PRIVILEGE,
+                )));
+            }
             if let Some(transfer) = rules.guest {
                 let Some(vm) = &self.hvm else {
                     return Err(self.invalid_packet(

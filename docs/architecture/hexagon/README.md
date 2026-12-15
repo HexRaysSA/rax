@@ -145,6 +145,22 @@ An event before vector registration terminates this virtual processor.
 The initial fault remains visible to the monitor. Subsequent steps stop,
 as they do after `vmstop` (#19).
 
+### Supervisor register access
+
+The [V69 register transfers](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=346)
+and [SGP exchanges](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=312) use slot 3.
+The four transfer encodings carry a seven-bit S register number. A single
+SGP exchange selects S0 or S1. The pair exchange uses S1:0. Register pairs
+start at an even index. Only single GPR results supply a new value.
+
+The flat User and Comet Guest profiles have no monitor privilege.
+After packet validation, a supervisor transfer raises precise exception
+`0x1b` before any other slot can issue a memory request or claim a
+destination. This includes reads whose result is unused. HVM delivers
+the packet PC to the general exception handler. A malformed packet still
+takes priority. Recognizing an encoded S index does not establish that
+a particular processor implements that register.
+
 ### Guest event registers
 
 [HVM Table 5-1](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=21)

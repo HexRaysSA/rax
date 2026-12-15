@@ -1036,6 +1036,9 @@ fn duplex_compare_supplies_the_guard_and_conditional_return_in_one_packet() {
     assert_rejected(&packet(&[0x4382_4001, 0x6220_c004]), "slot assignment");
 }
 
+#[path = "isa_oracle_hexagon_supervisor.rs"]
+mod supervisor_registers;
+
 #[test]
 fn guest_registers_preserve_operand_bits_and_slot_limits() {
     for (word, opcode, operation, indices) in [

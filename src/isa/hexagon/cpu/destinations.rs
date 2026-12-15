@@ -20,6 +20,13 @@ fn pair(register: u8) -> u32 {
 pub(super) fn destinations(insn: &DecodedInsn) -> u32 {
     use DecodedInsn::*;
     let result = match *insn {
+        SupervisorTransfer(access) if access.writes_gpr() => {
+            if access.pair {
+                pair(access.gpr)
+            } else {
+                single(access.gpr)
+            }
+        }
         GuestTransfer(access) if !access.to_guest => {
             if access.pair {
                 pair(access.gpr)
