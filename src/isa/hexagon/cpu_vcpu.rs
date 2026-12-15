@@ -1,6 +1,7 @@
 //! The architecture-neutral [`VCpu`] interface of the Hexagon vCPU.
 
 use super::*;
+use crate::isa::hexagon::fp::programmed_enables;
 
 /// Packets per `run` batch before the vCPU yields to its caller.
 const RUN_BATCH_PACKETS: u64 = 100_000;
@@ -204,6 +205,7 @@ impl VCpu for HexagonVcpu {
         };
         self.discard_packet();
         self.monitor.clear();
+        self.fp_trap_enables = None;
         self.regs = state.regs.clone();
         Ok(())
     }
@@ -227,7 +229,11 @@ impl VCpu for HexagonVcpu {
             return Ok(());
         }
         // Public register edits retain counters and a still-live reservation.
-        // Explicit set_state remains the legacy projection/reset operation.
+        // An external edit to the enable mask takes effect immediately.
+        // Leave an outstanding guest write alone on unrelated overlays.
+        if programmed_enables(self.regs.usr()) != programmed_enables(state.regs.usr()) {
+            self.fp_trap_enables = None;
+        }
         self.regs = state.regs.clone();
         Ok(())
     }

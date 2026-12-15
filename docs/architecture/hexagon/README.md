@@ -241,7 +241,10 @@ record, interrupt masks, pending lines, wait state and packet continuation.
 Earlier images start with no pending G4 write.
 An older `RAXHM002` image retains its event state and takes the controller
 reset defaults. `RAXHM001` also starts with no vector table and IE clear.
-Flat snapshots keep `RAXHX006`.
+Flat snapshots use `RAXHX006`. When a guest has reprogrammed floating-point
+traps and the effective mask still differs from USR, `RAXHX007` (flat) or
+`RAXHM006` (HVM) also saves the effective mask. See
+[Hexagon checkpoints](../../development/hexagon-checkpoints/README.md).
 Restoring a different profile or omitting the HVM envelope fails before any
 state is published.
 
@@ -334,6 +337,16 @@ significant byte. RAX preserves the reserved C5 high word across pair
 transfers for deterministic replay. No architectural meaning is assigned
 to those bits. The oracle accepts the names `ugp`, `c10`, `gp`, `c11`
 and `c5` for inspecting this state.
+
+A write to USR, including a C9:8 pair transfer, cannot issue with a
+floating-point instruction. USR readback, sticky flags and rounding mode
+change on packet retirement. The exception enables in bits 29 through 25
+take effect only when a subsequent `isync` retires. Repeated writes before
+`isync` leave the old mask in force. A packet containing an FP operation
+tests all five sticky flags against that effective mask after commit
+([V69 §§2.2.3 and 4.3.4](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=37)).
+The SMIR interpreter publishes the instruction fence through the memory
+backend and carries the effective mask across blocks.
 
 ## Atomic memory
 

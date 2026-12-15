@@ -1,5 +1,6 @@
 //! Private packet images, admitted before a detached CPU can execute.
 use super::*;
+use crate::isa::hexagon::fp;
 use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
 use crate::vm::snapshot::{BackendContext, EmulatorState, HEXAGON_CONTEXT};
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,10 @@ const HVM_V2_TAG: &[u8; 8] = b"RAXHM002";
 const HVM_V3_TAG: &[u8; 8] = b"RAXHM003";
 const HVM_V4_TAG: &[u8; 8] = b"RAXHM004";
 const HVM_TAG: &[u8; 8] = b"RAXHM005";
+// Only an unsynchronized USR write needs the extra byte. The rest of
+// each record is exactly its V6 flat or V5 HVM payload.
+const FP_TAG: &[u8; 8] = b"RAXHX007";
+const HVM_FP_TAG: &[u8; 8] = b"RAXHM006";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -544,6 +549,7 @@ impl Image {
         cpu.pending_mmio = self.mmio;
         cpu.pending_packet = self.packet;
         cpu.effects = PacketEffects {
+            isync: false,
             guest_write: None,
             paired_gather,
             scatter_adds,
@@ -658,7 +664,21 @@ impl HexagonVcpu {
             (TAG, crate::codec::serialize_limited(&current, MAX_PAYLOAD))
         };
         let payload = payload.map_err(invalid)?;
-        let mut data = tag.to_vec();
+        let mut data = if let Some(active) = self.fp_trap_enables {
+            if payload.len() >= MAX_PAYLOAD {
+                return Err(invalid("record exceeds budget"));
+            }
+            let mut data = if self.hvm.is_some() {
+                HVM_FP_TAG
+            } else {
+                FP_TAG
+            }
+            .to_vec();
+            data.push(active);
+            data
+        } else {
+            tag.to_vec()
+        };
         data.extend_from_slice(&payload);
         Ok(BackendContext {
             kind: HEXAGON_CONTEXT,
@@ -676,6 +696,7 @@ impl HexagonVcpu {
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
         let virtual_image = tag == HVM_TAG
+            || tag == HVM_FP_TAG
             || tag == HVM_V4_TAG
             || tag == HVM_V1_TAG
             || tag == HVM_V2_TAG
@@ -688,6 +709,7 @@ impl HexagonVcpu {
             && tag != V4_TAG
             && tag != V5_TAG
             && tag != TAG
+            && tag != FP_TAG
         {
             return Err(invalid("tag differs"));
         }
@@ -710,6 +732,18 @@ impl HexagonVcpu {
             return Err(invalid("legacy emulator projection differs"));
         }
         let (tag, payload) = raw.data.split_at(TAG.len());
+        let (tag, payload, active) = if tag == FP_TAG || tag == HVM_FP_TAG {
+            let (&mask, body) = payload
+                .split_first()
+                .ok_or_else(|| invalid("missing FP enable mask"))?;
+            if mask > 0x1f {
+                return Err(invalid("reserved FP enable bits"));
+            }
+            let previous = if virtual_image { HVM_TAG } else { TAG };
+            (previous.as_slice(), body, Some(mask))
+        } else {
+            (tag, payload, None)
+        };
         if virtual_image != self.hvm.is_some() {
             return Err(invalid("HVM execution profile differs"));
         }
@@ -833,7 +867,7 @@ impl HexagonVcpu {
             // to lose. A later FP operation will mark the packet itself.
             if core.initial.is_some()
                 && core.packet.as_ref().is_none_or(|p| p.inst_index > 1)
-                && crate::isa::hexagon::fp::trap_pending(core.registers.usr())
+                && fp::trap_pending(core.registers.usr(), None)
             {
                 return Err(invalid("ambiguous legacy floating-point trap"));
             }
@@ -901,6 +935,12 @@ impl HexagonVcpu {
             scatter_adds,
         );
         candidate.effects.guest_write = guest_write;
+        // A suspended control transfer can have a different working USR.
+        // The effective mask belongs to the last retired packet.
+        if active == Some(fp::programmed_enables(candidate.old_regs().usr())) {
+            return Err(invalid("redundant FP enable mask"));
+        }
+        candidate.fp_trap_enables = active;
         if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
         {

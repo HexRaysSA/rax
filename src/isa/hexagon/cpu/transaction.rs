@@ -4,6 +4,7 @@
 mod checkpoint;
 
 use super::*;
+use crate::isa::hexagon::fp;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use vm_memory::GuestMemory;
@@ -21,6 +22,8 @@ struct FinishedPacket {
 pub(super) struct PacketEffects {
     /// Retained across MMIO exits until every packet effect is published.
     pub(super) floating_point: bool,
+    /// Solo instruction. No MMIO or other slot can suspend this packet.
+    pub(super) isync: bool,
     pub(super) guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
@@ -255,11 +258,17 @@ impl HexagonVcpu {
             vm.retire();
         }
         self.packets = self.packets.wrapping_add(1);
+        self.fp_trap_enables = fp::retire_enables(
+            self.fp_trap_enables,
+            self.old_regs().usr(),
+            self.regs.usr(),
+            self.effects.isync,
+        );
         let fp_trap =
-            self.effects.floating_point && super::super::fp::trap_pending(self.regs.usr());
+            self.effects.floating_point && fp::trap_pending(self.regs.usr(), self.fp_trap_enables);
         self.discard_packet();
         if fp_trap {
-            return Ok(Some(VcpuExit::Exception(super::super::fp::FP_TRAP)));
+            return Ok(Some(VcpuExit::Exception(fp::FP_TRAP)));
         }
         Ok(finished.exit)
     }

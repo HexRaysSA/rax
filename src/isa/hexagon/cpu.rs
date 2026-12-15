@@ -222,6 +222,8 @@ pub struct HexagonVcpu {
     pending_mmio: Option<MmioPending>,
     pending_packet: Option<PacketState>,
     effects: transaction::PacketEffects,
+    /// Effective USR[29:25] while a control write awaits isync.
+    fp_trap_enables: Option<u8>,
     // One entry per non-extender instruction, preserved across MMIO.
     packet_producers: Vec<Option<u8>>,
     _isa: HexagonIsa,
@@ -271,6 +273,7 @@ impl HexagonVcpu {
             pending_mmio: None,
             pending_packet: None,
             effects: Default::default(),
+            fp_trap_enables: None,
             packet_producers: Vec::new(),
             _isa: isa,
             endian,
@@ -640,6 +643,7 @@ impl HexagonVcpu {
             (ctx.usr_or, ctx.v_writes, ctx.q_writes)
         };
         self.effects.floating_point |= floating_point;
+        self.effects.isync |= dop.opcode == Opcode::Y2_isync;
         if let Some((i, _)) = v_writes
             .iter()
             .find(|(i, _)| (*i as usize) >= self.new_v.len())

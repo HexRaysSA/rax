@@ -860,6 +860,9 @@ pub struct HexagonRegState {
     pub sa: [u32; 2],
     /// User status register
     pub usr: u32,
+    /// Effective five-bit FP enable mask if USR[29:25] awaits isync.
+    /// A newly initialized register file uses USR directly.
+    pub fp_trap_enables: Option<u8>,
     /// HVX vector registers V0-V31 (1024-bit each)
     pub v: [VecValue; 32],
     /// HVX vector predicate registers Q0-Q3 (128-bit; stored in lanes 0-1)

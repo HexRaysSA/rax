@@ -1160,3 +1160,20 @@ fn invalid_system_groups_never_publish_partial_packet_ir() {
         }
     }
 }
+
+#[test]
+fn isync_publishes_a_single_instruction_fence_at_the_packet_boundary() {
+    for endian in [
+        rax::config::Endianness::Little,
+        rax::config::Endianness::Big,
+    ] {
+        let value = packet_endian(&[0x57c0_c002], endian);
+        let ops = value["smir"]["ops"].as_array().unwrap();
+        let fences: Vec<_> = ops.iter().filter(|op| op["opcode"] == "fence").collect();
+        assert_eq!(fences.len(), 1, "{ops:?}");
+        assert_eq!(fences[0]["kind"]["kind"], "ISync", "{ops:?}");
+        assert_eq!(fences[0]["side_effects"], true);
+        assert_eq!(ops.first().unwrap()["opcode"], "hexagon_packet_begin");
+        assert_eq!(ops.last().unwrap()["opcode"], "hexagon_packet_commit");
+    }
+}

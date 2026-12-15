@@ -60,8 +60,8 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         | Opcode::Y2_syncht
         | Opcode::R6_release_at_vi
         | Opcode::R6_release_st_vi => {
-            // Memory-hierarchy / synchronization / memory-ordering hints only;
-            // they leave all architectural registers unchanged.
+            // No register results. The packet commit path handles isync
+            // separately so that it cannot change the active mask early.
         }
 
         _ => return false,

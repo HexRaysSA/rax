@@ -4,7 +4,7 @@ use super::{OpcodeEmitter, Registers};
 use crate::isa::hexagon::opcode::Opcode;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{Condition, OpWidth, SrcOperand};
+use crate::smir::ir::types::{Condition, FenceKind, OpWidth, SrcOperand};
 
 impl OpcodeEmitter<'_> {
     pub(super) fn pack(&mut self) -> bool {
@@ -1088,13 +1088,20 @@ impl OpcodeEmitter<'_> {
             // The current IR omits the memory-ordering effects of release instructions.
             Opcode::R6_release_at_vi | Opcode::R6_release_st_vi => {}
 
-            // Cache and synchronization operations currently emit no ordering effects.
+            // The packet interpreter activates newly programmed USR
+            // trap enables only after publishing this solo fence.
+            Opcode::Y2_isync => {
+                self.emit(OpKind::Fence {
+                    kind: FenceKind::ISync,
+                });
+            }
+
+            // Other cache and synchronization operations emit no ordering effects.
             // The decoder handles DCZEROA separately as a memory write.
             Opcode::Y2_dccleana
             | Opcode::Y2_dccleaninva
             | Opcode::Y2_dcinva
             | Opcode::Y2_icinva
-            | Opcode::Y2_isync
             | Opcode::Y2_syncht
             | Opcode::Y2_barrier
             | Opcode::Y2_dcfetchbo

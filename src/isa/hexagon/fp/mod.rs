@@ -21,9 +21,26 @@ const USR_FPINPF: u32 = 1 << 5;
 /// sticky flags at commit, including those set by earlier packets.
 pub(crate) const FP_TRAP: u8 = 0xbf;
 
-pub(crate) fn trap_pending(usr: u32) -> bool {
-    // Enables [29:25] correspond to sticky flags [5:1].
-    usr & (usr >> 24) & 0x3e != 0
+pub(crate) fn programmed_enables(usr: u32) -> u8 {
+    ((usr >> 25) & 0x1f) as u8
+}
+
+/// V68 §2.2.3. Only USR[29:25] waits for isync. Keep the old five bits
+/// while they differ from the visible register. Repeated writes cannot
+/// activate an intermediate value, even across a packet or block boundary.
+pub(crate) fn retire_enables(
+    active: Option<u8>,
+    entry: u32,
+    retired: u32,
+    isync: bool,
+) -> Option<u8> {
+    let effective = active.unwrap_or_else(|| programmed_enables(entry));
+    (!isync && effective != programmed_enables(retired)).then_some(effective)
+}
+
+pub(crate) fn trap_pending(usr: u32, active: Option<u8>) -> bool {
+    let flags = ((usr >> 1) & 0x1f) as u8;
+    active.unwrap_or_else(|| programmed_enables(usr)) & flags != 0
 }
 
 /// IEEE rounding mode at packet entry and exceptions raised by one operation.

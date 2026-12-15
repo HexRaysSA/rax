@@ -438,6 +438,7 @@ impl SmirInterpreter {
                         .exclusive_monitor
                         .should_clear_for_store(write.addr, write.data.len())
                 });
+                let isync = memory.fences.contains(&FenceKind::ISync);
                 if let Err(error) = memory.commit() {
                     let initial = snapshot.take().unwrap();
                     let pc = initial.pc;
@@ -449,6 +450,17 @@ impl SmirInterpreter {
                         },
                         PacketCommitError::Memory(error) => memory_exit(error, true, pc),
                     });
+                }
+                if let (
+                    Some(PacketSnapshot {
+                        registers: ArchRegState::Hexagon(entry),
+                        ..
+                    }),
+                    ArchRegState::Hexagon(h),
+                ) = (snapshot.as_ref(), &mut context.arch_regs)
+                {
+                    h.fp_trap_enables =
+                        fp::retire_enables(entry.fp_trap_enables, entry.usr, h.usr, isync);
                 }
                 snapshot = None;
                 if let Some(shadow) = &memory.hvm
@@ -472,7 +484,7 @@ impl SmirInterpreter {
                 }
                 if floating_point
                     && matches!(&context.arch_regs,
-                    ArchRegState::Hexagon(h) if fp::trap_pending(h.usr))
+                    ArchRegState::Hexagon(h) if fp::trap_pending(h.usr, h.fp_trap_enables))
                 {
                     // A terminator belongs only to the last packet. Resolve
                     // this packet's taken branch or call before trapping, but
