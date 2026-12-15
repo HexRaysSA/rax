@@ -225,9 +225,32 @@ pub(crate) fn scalar_new_field(insn: &DecodedInsn) -> Option<u8> {
     }
 }
 
+/// The JR slot consumed by hintjr participates in issue constraints even
+/// though the hint has no control-flow effect (V69 §§3.3.4, 8.7–8.8, p.204).
+#[derive(Clone, Copy)]
+enum FlowWord {
+    Conditional,
+    Direct,
+    Call,
+    ConditionalCall,
+    Hint,
+    Exclusive,
+}
+
+impl FlowWord {
+    fn permits(self, next: Self) -> bool {
+        use FlowWord::*;
+        match self {
+            Conditional => matches!(next, Conditional | Direct | Call | ConditionalCall | Hint),
+            // After a slot-2 hint only jumps executable in slots 0/1 fit.
+            Hint => matches!(next, Conditional | Direct),
+            ConditionalCall => matches!(next, Hint),
+            Direct | Call | Exclusive => false,
+        }
+    }
+}
+
 /// Transfer positions in the encoded packet, independent of predicate values.
-/// Only a conditional direct jump or predicate-producing compare-jump may
-/// precede another jump. An ordinary direct jump or direct call may follow it.
 /// V68 Programmer's Reference Manual §8.7, Table 8-12.
 #[derive(Default)]
 pub(crate) struct PacketRules {
@@ -237,8 +260,7 @@ pub(crate) struct PacketRules {
     modified_loops: u8,
     setup: bool,
     illegal_with_setup: bool,
-    seen: bool,
-    permits_second: bool,
+    flow: Option<FlowWord>,
     final_word: bool,
     alu_class: bool,
     extended: bool,
@@ -274,7 +296,7 @@ impl PacketRules {
         }
         self.words += 1;
         self.end_loops == 0
-            || (!self.seen && !self.setup && self.end_loops & self.modified_loops == 0)
+            || (self.flow.is_none() && !self.setup && self.end_loops & self.modified_loops == 0)
     }
 
     pub(crate) fn loop_ends(&self) -> (bool, bool) {
@@ -393,14 +415,24 @@ impl PacketRules {
         {
             return false;
         }
-        let (first, second) = match insn {
+        let next = match insn {
             DecodedInsn::JumpCond { .. }
             | DecodedInsn::CompoundCmpJump {
                 new_value: false,
                 write_pred: Some(_),
                 ..
-            } => (true, true),
-            DecodedInsn::Jump { .. } | DecodedInsn::Call { .. } => (false, true),
+            } => FlowWord::Conditional,
+            DecodedInsn::Jump { .. } => FlowWord::Direct,
+            DecodedInsn::Call { pred: None, .. } => FlowWord::Call,
+            DecodedInsn::Call { pred: Some(_), .. } => FlowWord::ConditionalCall,
+            DecodedInsn::HintJumpReg { .. } => {
+                // Slots descend in encoding order. Only slot 3 can precede
+                // a slot-2 hint, and the hint takes no extended immediate.
+                if self.slots > 2 || extended {
+                    return false;
+                }
+                FlowWord::Hint
+            }
             DecodedInsn::JumpReg { .. }
             | DecodedInsn::JumpRegCond { .. }
             | DecodedInsn::CallReg { .. }
@@ -409,13 +441,18 @@ impl PacketRules {
             | DecodedInsn::JumpSet { .. }
             | DecodedInsn::JumpRegZero { .. }
             | DecodedInsn::Trap1 { .. }
-            | DecodedInsn::Trap0 { .. } => (false, false),
+            | DecodedInsn::Trap0 { .. } => FlowWord::Exclusive,
             _ => return true,
         };
-        let valid = self.end_loops == 0 && (!self.seen || self.permits_second && second);
-        self.permits_second = !self.seen && first;
-        self.seen = true;
-        valid
+        if self.end_loops != 0 {
+            return false;
+        }
+        self.flow = Some(match self.flow {
+            None => next,
+            Some(first) if first.permits(next) => FlowWord::Exclusive,
+            Some(_) => return false,
+        });
+        true
     }
 }
 

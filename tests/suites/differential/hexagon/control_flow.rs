@@ -1314,11 +1314,8 @@ fn diff_cf_calls_loops() {
     ];
     run_family("cf_jumpset", jumpset, 8, 0xC0FF, false, AF_NONE);
 
-    // Miscellaneous specials: `pause` (architectural NOP) and `hintjr` (a
-    // jump-register hint that behaves exactly like `jumpr Rs`). For hintjr the
-    // target is computed PC-relative into r5 so the fragment reconverges; r5 is
-    // cleared afterwards to keep the (base-dependent) target out of the raw
-    // comparison.
+    // V69 §8.8: hintjr must fall through even when the target would
+    // skip an observable update. Clear the PC-dependent value afterwards.
     let misc = &[
         (
             // pause is a NOP: the surrounding adds must accumulate normally.
@@ -1329,14 +1326,32 @@ fn diff_cf_calls_loops() {
         ),
         (
             "hintjr",
-            "{ r5 = add(pc,#8) }\n\
+            "{ r5 = add(pc,#12) }\n\
              { hintjr(r5) }\n\
-             { r0 = #99 }\n\
-             { r0 = #7 }\n\
+             { r0 = add(r0,#99) }\n\
+             { r0 = add(r0,#7) }\n\
              { r5 = #0 }\n",
         ),
     ];
     run_family("cf_misc", misc, 8, 0xC100, false, AF_NONE);
+    let hints = &[
+        (
+            "hint_then_jump",
+            "{ hintjr(r5); if (p0) jump .Lt }\n\
+            { r0=add(r0,#9) }\n.Lt:\n{ r0=add(r0,#7) }\n",
+        ),
+        (
+            "jump_then_hint",
+            "{ if (p0) jump .Lt; hintjr(r5) }\n\
+            { r0=add(r0,#9) }\n.Lt:\n{ r0=add(r0,#7) }\n",
+        ),
+        (
+            "hint_then_cmpjump",
+            "{ hintjr(r5); p0=cmp.eq(r3,r4); if(p0.new) jump:t .Lt }\n\
+            { r0=add(r0,#9) }\n.Lt:\n{ r0=add(r0,#7) }\n",
+        ),
+    ];
+    run_family("cf_hintjr", hints, 32, 0xC101, false, AF_NONE);
 }
 
 /// A plain conditional jump *inside* a hardware-loop body: each iteration picks

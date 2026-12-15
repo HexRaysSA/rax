@@ -1,5 +1,6 @@
 use crate::config::HexagonIsa;
 
+mod branches;
 mod compound;
 mod duplex;
 mod guest;
@@ -410,7 +411,10 @@ pub enum DecodedInsn {
         value: JumpSetSrc,
         offset: i32,
     },
-    /// Architectural NOP (e.g. `J2_pause`): advances PC only.
+    /// Target prediction for a later indirect jump. Occupies JR slot 2.
+    HintJumpReg {
+        src: u8,
+    },
     Nop,
     Call {
         offset: i32,
@@ -1194,33 +1198,21 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
                 used,
             )
         }
-        Opcode::J2_jumpr | Opcode::J2_jumprh => {
-            // `jumprh` is a jump-register with a prefetch hint; same effect.
-            let src = req!(field_u8(decoded, b's'));
-            (DecodedInsn::JumpReg { src }, false)
-        }
-        Opcode::J4_hintjumpr => {
-            // Jump-register hint: behaves exactly like `jumpr Rs`.
-            let src = req!(field_u8(decoded, b's'));
-            (DecodedInsn::JumpReg { src }, false)
-        }
-        Opcode::J2_callr | Opcode::J2_callrh => {
-            // `callrh` is a call-register with a prefetch hint; same effect.
-            let src = req!(field_u8(decoded, b's'));
-            (DecodedInsn::CallReg { src, pred: None }, false)
-        }
-        Opcode::J2_callrt | Opcode::J2_callrf => {
-            let src = req!(field_u8(decoded, b's'));
-            let pred = req!(field_u8(decoded, b'u'));
-            let sense = matches!(decoded.opcode, Opcode::J2_callrt);
-            (
-                DecodedInsn::CallReg {
-                    src,
-                    pred: Some(pred_cond(pred, sense, false)),
-                },
-                false,
-            )
-        }
+        Opcode::J2_jumpr
+        | Opcode::J2_jumprh
+        | Opcode::J4_hintjumpr
+        | Opcode::J2_callr
+        | Opcode::J2_callrh
+        | Opcode::J2_callrt
+        | Opcode::J2_callrf
+        | Opcode::J2_jumprt
+        | Opcode::J2_jumprtpt
+        | Opcode::J2_jumprtnew
+        | Opcode::J2_jumprtnewpt
+        | Opcode::J2_jumprf
+        | Opcode::J2_jumprfpt
+        | Opcode::J2_jumprfnew
+        | Opcode::J2_jumprfnewpt => (req!(branches::indirect(decoded)), false),
         Opcode::J2_jumprz
         | Opcode::J2_jumprzpt
         | Opcode::J2_jumprnz
@@ -1274,32 +1266,6 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
                     pred_new,
                 },
                 used,
-            )
-        }
-        Opcode::J2_jumprt
-        | Opcode::J2_jumprtpt
-        | Opcode::J2_jumprtnew
-        | Opcode::J2_jumprtnewpt
-        | Opcode::J2_jumprf
-        | Opcode::J2_jumprfpt
-        | Opcode::J2_jumprfnew
-        | Opcode::J2_jumprfnewpt => {
-            let src = req!(field_u8(decoded, b's'));
-            let pred = req!(field_u8(decoded, b'u'));
-            let (sense, pred_new) = match decoded.opcode {
-                Opcode::J2_jumprt | Opcode::J2_jumprtpt => (true, false),
-                Opcode::J2_jumprf | Opcode::J2_jumprfpt => (false, false),
-                Opcode::J2_jumprtnew | Opcode::J2_jumprtnewpt => (true, true),
-                _ => (false, true),
-            };
-            (
-                DecodedInsn::JumpRegCond {
-                    src,
-                    pred,
-                    sense,
-                    pred_new,
-                },
-                false,
             )
         }
         Opcode::J2_loop0r

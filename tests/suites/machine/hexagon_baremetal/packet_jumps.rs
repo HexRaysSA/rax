@@ -130,6 +130,63 @@ pub(super) fn verify_transfer(
     }
 }
 
+// V69 §8.8 and p.204. A JR hint occupies slot 2 and never redirects
+// execution. Only a separate, real branch can change the packet successor.
+#[test]
+fn hintjr_preserves_the_next_packet_and_link_in_every_register() {
+    for src in 0..32 {
+        let mut before = entry(0xff, 0);
+        before.r[src] = 0xff00_0001 | (src as u32) << 6;
+        let word = 0x52a0_c000 | (src as u32) << 16;
+        let (mut cpu, _, _) = machine(word, 0, 0x1000, Endianness::Little);
+        cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        assert!(cpu.step_insn().unwrap().is_none());
+        assert_eq!(cpu.current_pc(), 0x1004);
+        assert_eq!(regs(&cpu).r, before.r);
+
+        // A real block must keep lifting past the hint. A following
+        // packet with a direct jump establishes an observable terminator.
+        let mut ctx = LiftContext::new(SourceArch::Hexagon);
+        ctx.block_cache.insert(0x1010, BlockId(0x1010));
+        let block = HexagonLifter::default_isa()
+            .lift_block(0x1000, &Code(&[word, 0x5800_c006]), &mut ctx)
+            .unwrap();
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let mut f = SmirFunction::new(FunctionId(0), block.id, 0x1000);
+            f.add_block(block.clone());
+            optimize_function(&mut f, level);
+            let mut state = context(&before);
+            let result = SmirInterpreter::new().execute_block(
+                &mut state,
+                &mut FlatMemory::new(0x4000),
+                f.entry_block().unwrap(),
+            );
+            assert!(
+                matches!(result, BlockResult::Continue(0x1010)),
+                "{result:?}"
+            );
+            assert_eq!(state.insn_count, 2);
+            for (i, &expected) in before.r.iter().enumerate() {
+                let reg = ArchReg::Hexagon(HexagonReg::R(i as u8));
+                assert_eq!(state.read_arch_reg(reg), u64::from(expected));
+            }
+        }
+    }
+    for p0 in [0x00, 0xff] {
+        let mut before = entry(p0, 0xaa);
+        before.r[5] = 0x1018;
+        let target = if p0 == 0 { 0x1008 } else { 0x1010 };
+        verify(&[0x52a5_4000, 0x5c00_c008], &before, &before, target);
+        verify(&[0x5c00_4008, 0x52a5_c000], &before, &before, target);
+        verify(&[0x52a5_4000, 0x5800_c008], &before, &before, 0x1010);
+        let mut expected = before.clone();
+        if p0 != 0 {
+            expected.r[31] = 0x1008;
+        }
+        verify(&[0x5d00_4008, 0x52a5_c000], &before, &expected, target);
+    }
+}
+
 #[test]
 fn ordered_dual_jumps_and_calls_use_packet_pc_and_conditional_link() {
     for p0 in [0x00, 0x01, 0xfe, 0xff] {
@@ -257,6 +314,13 @@ fn illegal_pairs_reject_even_when_predication_cancels_both_transfers() {
         &[0x5c00_4008, 0x535f_c000],
         &[0x5c00_4008, 0x511f_c000],
         &[0x5c00_4008, 0x5c00_410c, 0x5800_c008],
+        &[0x52a5_4000, 0x52a3_c000],
+        &[0x52a5_4000, 0x5283_c000],
+        &[0x52a5_4000, 0x5a00_c008],
+        &[0x52a5_8000, 0x7800_c021],
+        &[0x7800_4021, 0x7800_4042, 0x52a5_c000],
+        &[0x52a5_4000, 0x5c00_4008, 0x5800_c008],
+        &[0x0000_4000, 0x52a5_c000],
     ] {
         let before = entry(0, 0);
         let (mut cpu, mem, _) = machine(words[0], 0, 0x1000, Endianness::Little);

@@ -2112,15 +2112,11 @@ impl HexagonLifter {
                 ControlFlow::Branch { target }
             }
 
-            // Architectural NOP (`A2_nop`, `J2_pause`, ...): the decoder maps these
-            // to `DecodedInsn::Nop`, which the interpreter treats as having NO
-            // observable state change beyond advancing PC (see `load_atomic`/the
-            // `J2_pause` decode comment: "no observable state change beyond
-            // advancing PC"; the `#u8` pause cycle count is timing-only and not
-            // architectural state). The PC advance is the block fall-through, so
-            // lift to an EMPTY op list with `Fallthrough` — no registers, memory,
-            // or predicates are touched.
-            DecodedInsn::Nop | DecodedInsn::VTemp { .. } => ControlFlow::Fallthrough,
+            // V69 §8.8: hintjr feeds prediction only. The actual jumpr is
+            // a separate instruction. Temporary moves use the packet overlay.
+            DecodedInsn::Nop | DecodedInsn::HintJumpReg { .. } | DecodedInsn::VTemp { .. } => {
+                ControlFlow::Fallthrough
+            }
 
             // ================================================================
             // Unknown to the DecodedInsn path — re-decode at the opcode level

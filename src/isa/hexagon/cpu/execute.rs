@@ -517,7 +517,7 @@ impl HexagonVcpu {
                 let target = packet_pc.wrapping_add(offset as u32) & !0x3;
                 self.set_branch(branch, target, false);
             }
-            DecodedInsn::Nop => {}
+            DecodedInsn::Nop | DecodedInsn::HintJumpReg { .. } => {}
             DecodedInsn::CompoundCmpJump {
                 kind,
                 src1,

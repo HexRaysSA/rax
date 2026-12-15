@@ -165,6 +165,34 @@ fn bytes_after_the_first_packet_are_not_added_to_its_ir() {
 }
 
 #[test]
+fn hintjr_has_no_indirect_edge_and_keeps_its_slot_constraints() {
+    use rax::config::Endianness;
+    for endian in [Endianness::Little, Endianness::Big] {
+        let value = packet_endian(&[0x52a5_c000], endian);
+        assert_eq!(value["decoded_ops"][0]["opcode"], "J4_hintjumpr");
+        assert_eq!(value["control_flow"]["kind"], "fallthrough");
+        assert_eq!(value["smir"]["bytes_consumed"], 4);
+        assert_eq!(value["smir"]["branch_targets"], serde_json::json!([]));
+        let with_jump = packet_endian(&[0x52a5_4000, 0x5800_c008], endian);
+        assert_eq!(with_jump["control_flow"]["target"], "0x1010");
+        assert_eq!(with_jump["smir"]["bytes_consumed"], 8);
+        for words in [
+            &[0x52a5_4000, 0x52a3_c000][..],          // two slot-2 hints
+            &[0x52a5_4000, 0x5283_c000],              // slot-2 jumpr
+            &[0x52a5_4000, 0x5a00_c008],              // no remaining call slot
+            &[0x52a5_8000, 0x7800_c021],              // hardware loop end
+            &[0x7800_4021, 0x7800_4042, 0x52a5_c000], // too late for slot 2
+            &[0x52a5_4000, 0x5c00_4008, 0x5800_c008], // three flow words
+        ] {
+            assert_rejected(
+                &packet_endian(words, endian),
+                "multiple Hexagon packet control-flow",
+            );
+        }
+    }
+}
+
+#[test]
 fn an_early_branch_keeps_the_later_packet_data_operation() {
     let value = packet(&[0x58004004, 0x7800c024]);
     assert_eq!(value["smir"]["bytes_consumed"], 8);
