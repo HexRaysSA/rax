@@ -1088,3 +1088,62 @@ fn diff_predicated_extended_offsets() {
         check_lifted_memory(case, &expected, arena_addr, label);
     }
 }
+
+#[test]
+fn diff_memop_extended_byte_offsets() {
+    let Some((bin, arena_addr)) = oracle_mem() else {
+        return oracle_wire::unavailable("[hexagon_mem_diff] extended memops require QEMU");
+    };
+    // V69 §11.6. Force an extender even when the value fits in the
+    // unextended field. Keep the 5-bit data operand independent.
+    let mut samples = Vec::new();
+    let mut offsets = Vec::new();
+    for width in ["b", "h", "w"] {
+        for operation in [
+            "+=r5",
+            "-=r5",
+            "&=r5",
+            "|=r5",
+            "+=#31",
+            "-=#29",
+            "=setbit(#5)",
+            "=clrbit(#3)",
+        ] {
+            for offset in [0, 4, 60, 68, 0xffff_ffd0u32, 0x7fff_fff0, 0x8000_0010] {
+                samples.push(format!("{{ mem{width}(r4+##0x{offset:x}){operation} }}"));
+                offsets.push(offset);
+            }
+        }
+    }
+    let encoded = assemble(&samples).expect("assemble extended MEMOPs");
+    let mut batch = Vec::new();
+    for (words, offset) in encoded.into_iter().zip(offsets) {
+        assert_eq!(words.len(), 2);
+        for (i, fill) in [0, 0xff, 0x8c, 0x73].into_iter().enumerate() {
+            let mut st = [0; ST_WORDS];
+            // Vary the target, including both ends of the observable arena.
+            let destination = arena_addr + [0, 252, 128, 28][i];
+            st[4] = destination.wrapping_sub(offset);
+            st[5] = [0x8000_0001, 0xff, 0x81d0_49e7, 0xffff_ffff][i];
+            st[I_PRED] = 0xff00_ff00;
+            st[I_USR] = [0, 1, 0x20, 0x21][i];
+            let mut arena = std::array::from_fn(|j| (j as u8).wrapping_mul(37).wrapping_add(0x87));
+            let start = (destination - arena_addr) as usize;
+            arena[start..start + 4].fill(fill);
+            batch.push(Case {
+                words: words.clone(),
+                st,
+                arena,
+            });
+        }
+    }
+    assert_eq!(batch.len(), 24 * 7 * 4);
+    for (i, (case, expected)) in batch.iter().zip(run_oracle(&bin, &batch)).enumerate() {
+        let label = &samples[i / 4];
+        let direct =
+            run_rax(&case.words, case, arena_addr).unwrap_or_else(|| panic!("rejected {label}"));
+        assert_eq!(&direct.st[..=I_USR], &expected.st[..=I_USR], "{label}");
+        assert_eq!(direct.arena, expected.arena, "{label}");
+        check_lifted_memory(case, &expected, arena_addr, label);
+    }
+}

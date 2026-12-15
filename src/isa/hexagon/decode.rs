@@ -2536,34 +2536,8 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
                 Some(pstore_cond(decoded.opcode))
             ))
         }
-        // ---- read-modify-write memops (memX(Rs+#u6:N) OP= Rt | #U5) ----
-        Opcode::L4_add_memopb_io => req!(memop(decoded, MemWidth::Byte, MemOpKind::Add, false)),
-        Opcode::L4_sub_memopb_io => req!(memop(decoded, MemWidth::Byte, MemOpKind::Sub, false)),
-        Opcode::L4_and_memopb_io => req!(memop(decoded, MemWidth::Byte, MemOpKind::And, false)),
-        Opcode::L4_or_memopb_io => req!(memop(decoded, MemWidth::Byte, MemOpKind::Or, false)),
-        Opcode::L4_iadd_memopb_io => req!(memop(decoded, MemWidth::Byte, MemOpKind::Add, true)),
-        Opcode::L4_isub_memopb_io => req!(memop(decoded, MemWidth::Byte, MemOpKind::Sub, true)),
-        Opcode::L4_iand_memopb_io => req!(memop(decoded, MemWidth::Byte, MemOpKind::ClrBit, true)),
-        Opcode::L4_ior_memopb_io => req!(memop(decoded, MemWidth::Byte, MemOpKind::SetBit, true)),
-        Opcode::L4_add_memoph_io => req!(memop(decoded, MemWidth::Half, MemOpKind::Add, false)),
-        Opcode::L4_sub_memoph_io => req!(memop(decoded, MemWidth::Half, MemOpKind::Sub, false)),
-        Opcode::L4_and_memoph_io => req!(memop(decoded, MemWidth::Half, MemOpKind::And, false)),
-        Opcode::L4_or_memoph_io => req!(memop(decoded, MemWidth::Half, MemOpKind::Or, false)),
-        Opcode::L4_iadd_memoph_io => req!(memop(decoded, MemWidth::Half, MemOpKind::Add, true)),
-        Opcode::L4_isub_memoph_io => req!(memop(decoded, MemWidth::Half, MemOpKind::Sub, true)),
-        Opcode::L4_iand_memoph_io => req!(memop(decoded, MemWidth::Half, MemOpKind::ClrBit, true)),
-        Opcode::L4_ior_memoph_io => req!(memop(decoded, MemWidth::Half, MemOpKind::SetBit, true)),
-        Opcode::L4_add_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::Add, false)),
-        Opcode::L4_sub_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::Sub, false)),
-        Opcode::L4_and_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::And, false)),
-        Opcode::L4_or_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::Or, false)),
-        Opcode::L4_iadd_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::Add, true)),
-        Opcode::L4_isub_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::Sub, true)),
-        Opcode::L4_iand_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::ClrBit, true)),
-        Opcode::L4_ior_memopw_io => req!(memop(decoded, MemWidth::Word, MemOpKind::SetBit, true)),
-        // J4 compound compare-and-jump (`J4_<cmp>_<cond>_jump[nv]_<hint>`): there
-        // are two encodings for the source roles. See V68 §§8.4–8.5.
-        _ => hvx::decode_hvx(decoded)
+        _ => memop(decoded, immext)
+            .or_else(|| hvx::decode_hvx(decoded))
             .or_else(|| compound::compare(decoded, opcode::opcode_name(decoded.opcode), immext))
             .unwrap_or((DecodedInsn::Unknown(word), false)),
     }

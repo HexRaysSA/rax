@@ -248,3 +248,105 @@ fn absolute_access_then_literal(word: u32) {
         );
     }
 }
+
+#[test]
+fn memop_extends_only_the_byte_address_and_wraps_at_32_bits() {
+    use super::packet_memory::{context, function};
+    use rax::isa::hexagon::HexagonHvm;
+    use rax::smir::ir::context::ArchRegState;
+    use rax::smir::{FlatMemory, SmirInterpreter};
+
+    // LLVM 22.1.8 encodings. Each address wraps or adds to 0x2010.
+    // The target bytes start at 0xa5. R2 holds 0x1122_3344.
+    for (words, offset, width, value) in [
+        (&[0x0fff_7fffu32, 0x3e41_c802][..], -48, 4, 0xb6c7_d8e9u64), // += r2
+        (&[0x07ff_7fff, 0x3e41_d802], 0x7fff_fff0, 4, 0xb6c7_d8e9),   // += r2
+        (
+            &[0x0800_4000, 0x3f21_c83f],
+            0x8000_0010u32 as i32,
+            2,
+            0xa586,
+        ), // -= #31
+        (&[0x0123_5140, 0x3f01_c863], 0x1234_5010, 1, 0xad),          // setbit(#3)
+        (&[0x0000_4000, 0x3f41_c803], 16, 4, 0xa5a5_a5a8),            // ##16, += #3
+        (&[0x3f41_c203], 16, 4, 0xa5a5_a5a8),                         // #16, += #3
+    ] {
+        let prefix = (words.len() == 2).then_some((offset as u32) >> 6);
+        let decoded = decode(*words.last().unwrap(), prefix, HexagonIsa::V68);
+        assert_eq!(decoded.used_ext, prefix.is_some());
+        assert!(matches!(decoded.insn, DecodedInsn::MemOp {base:1,offset:n,..} if n == offset));
+        let base = 0x2010u32.wrapping_sub(offset as u32);
+        for endian in [Endianness::Little, Endianness::Big] {
+            let (mut cpu, ram, before) = machine(words[0], base, 0x1000, endian);
+            write_packet(&ram, words, endian);
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert_eq!(regs(&cpu).r, before.r);
+            assert_eq!(regs(&cpu).pc(), 0x1000 + words.len() as u32 * 4);
+            let (_, expected) = expected(Store(width, value), &before, endian);
+            let mut observed = [0; 32];
+            ram.read_slice(&mut observed, GuestAddress(0x2000)).unwrap();
+            assert_eq!(observed, expected, "direct {words:08x?} {endian:?}");
+            for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                let f = function(words, level);
+                let mut state = context(&before);
+                let ArchRegState::Hexagon(h) = &mut state.arch_regs else {
+                    unreachable!()
+                };
+                h.hvm = Some(HexagonHvm::new(endian));
+                let mut memory = FlatMemory::new(0x4000);
+                memory.write(0x2000, &[0xa5; 32]).unwrap();
+                let result = SmirInterpreter::new().execute_block(
+                    &mut state,
+                    &mut memory,
+                    f.entry_block().unwrap(),
+                );
+                assert!(
+                    matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                    "{words:08x?} {result:?}"
+                );
+                memory.read(0x2000, &mut observed).unwrap();
+                assert_eq!(observed, expected, "{words:08x?} {endian:?} {level:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn misaligned_extended_memop_rolls_back_to_packet_start() {
+    // { r4=#1; memw(r1+##65)=clrbit(#3) } must not modify r4 or memw(r1+#4).
+    let words = [0x7800_4024, 0x0000_4001, 0x3f41_c0c3];
+    for endian in [Endianness::Little, Endianness::Big] {
+        let (mut cpu, ram, before) = machine(words[0], 0x2000, 0x1000, endian);
+        write_packet(&ram, &words, endian);
+        assert_alignment(
+            cpu.step_insn().unwrap_err(),
+            0x1000,
+            0x2041,
+            4,
+            MemoryAccessKind::Write,
+        );
+        assert_eq!(regs(&cpu).r, before.r);
+        assert_eq!(regs(&cpu).pc(), 0x1000);
+        let mut observed = [0; 32];
+        ram.read_slice(&mut observed, GuestAddress(0x2000)).unwrap();
+        assert_eq!(observed, [0xa5; 32]);
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let (state, mut memory, result) = lifted(&words, &before, level);
+            assert!(
+                matches!(
+                    result,
+                    BlockResult::Exit(ExitReason::AlignmentFault {
+                        pc: 0x1000,
+                        address: 0x2041,
+                        alignment: 4,
+                        access: MemoryAccessKind::Write
+                    })
+                ),
+                "{result:?}"
+            );
+            assert_eq!(state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(4))), 0);
+            memory.read(0x2000, &mut observed).unwrap();
+            assert_eq!(observed, [0xa5; 32]);
+        }
+    }
+}

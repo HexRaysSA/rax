@@ -141,21 +141,24 @@ pub(super) fn store_new_io(
 /// V68 §10.9. Only an unextended u6 is scaled by the access width.
 /// An extender supplies bits 31:6 of a byte displacement, so even an
 /// unsigned offset field can encode an address below the base.
+fn scaled_u6_offset(
+    decoded: &DecodedOp,
+    width: MemWidth,
+    immext: Option<u32>,
+) -> Option<(i32, bool)> {
+    let (imm, used) = decode_field_uimm(decoded, b'i', immext)?;
+    let offset = if used { imm } else { imm << width_shift(width) };
+    Some((offset as i32, used))
+}
+
 fn pred_offset(
     decoded: &DecodedOp,
     width: MemWidth,
     immext: Option<u32>,
 ) -> Option<(AddrMode, bool)> {
     let base = field_u8(decoded, b's')?;
-    let (imm, used) = decode_field_uimm(decoded, b'i', immext)?;
-    let offset = if used { imm } else { imm << width_shift(width) };
-    Some((
-        AddrMode::Offset {
-            base,
-            offset: offset as i32,
-        },
-        used,
-    ))
+    let (offset, used) = scaled_u6_offset(decoded, width, immext)?;
+    Some((AddrMode::Offset { base, offset }, used))
 }
 
 /// Predicated new-value store (`if ([!]Pv[.new]) memX(Rs+#u6:N)=Nt8.new`). The
@@ -1329,18 +1332,39 @@ pub(super) fn store_imm_io(
     ))
 }
 
-/// Decode a read-modify-write memop (`memX(Rs+#u6:N) OP= Rt|#U5`).
-/// `op` selects the operation; `imm_src` chooses the `#U5` immediate operand
-/// (field `I`) over the register operand (field `t`).
-pub(super) fn memop(
-    decoded: &DecodedOp,
-    width: MemWidth,
-    op: MemOpKind,
-    imm_src: bool,
-) -> Option<(DecodedInsn, bool)> {
+/// V69 §11.6. The extender belongs to the address field i of a MEMOP.
+/// The data operand is either a register t or an independent unsigned I:5.
+pub(super) fn memop(decoded: &DecodedOp, immext: Option<u32>) -> Option<(DecodedInsn, bool)> {
+    use Opcode::*;
+    let (width, op, imm_src) = match decoded.opcode {
+        L4_add_memopb_io => (MemWidth::Byte, MemOpKind::Add, false),
+        L4_sub_memopb_io => (MemWidth::Byte, MemOpKind::Sub, false),
+        L4_and_memopb_io => (MemWidth::Byte, MemOpKind::And, false),
+        L4_or_memopb_io => (MemWidth::Byte, MemOpKind::Or, false),
+        L4_iadd_memopb_io => (MemWidth::Byte, MemOpKind::Add, true),
+        L4_isub_memopb_io => (MemWidth::Byte, MemOpKind::Sub, true),
+        L4_iand_memopb_io => (MemWidth::Byte, MemOpKind::ClrBit, true),
+        L4_ior_memopb_io => (MemWidth::Byte, MemOpKind::SetBit, true),
+        L4_add_memoph_io => (MemWidth::Half, MemOpKind::Add, false),
+        L4_sub_memoph_io => (MemWidth::Half, MemOpKind::Sub, false),
+        L4_and_memoph_io => (MemWidth::Half, MemOpKind::And, false),
+        L4_or_memoph_io => (MemWidth::Half, MemOpKind::Or, false),
+        L4_iadd_memoph_io => (MemWidth::Half, MemOpKind::Add, true),
+        L4_isub_memoph_io => (MemWidth::Half, MemOpKind::Sub, true),
+        L4_iand_memoph_io => (MemWidth::Half, MemOpKind::ClrBit, true),
+        L4_ior_memoph_io => (MemWidth::Half, MemOpKind::SetBit, true),
+        L4_add_memopw_io => (MemWidth::Word, MemOpKind::Add, false),
+        L4_sub_memopw_io => (MemWidth::Word, MemOpKind::Sub, false),
+        L4_and_memopw_io => (MemWidth::Word, MemOpKind::And, false),
+        L4_or_memopw_io => (MemWidth::Word, MemOpKind::Or, false),
+        L4_iadd_memopw_io => (MemWidth::Word, MemOpKind::Add, true),
+        L4_isub_memopw_io => (MemWidth::Word, MemOpKind::Sub, true),
+        L4_iand_memopw_io => (MemWidth::Word, MemOpKind::ClrBit, true),
+        L4_ior_memopw_io => (MemWidth::Word, MemOpKind::SetBit, true),
+        _ => return None,
+    };
     let base = field_u8(decoded, b's')?;
-    let imm = decode_field_uimm(decoded, b'i', None)?.0;
-    let offset = (imm << width_shift(width)) as i32;
+    let (offset, used) = scaled_u6_offset(decoded, width, immext)?;
     let src = if imm_src {
         MemOpSrc::Imm(decode_field_uimm(decoded, b'I', None)?.0)
     } else {
@@ -1354,6 +1378,6 @@ pub(super) fn memop(
             op,
             src,
         },
-        false,
+        used,
     ))
 }

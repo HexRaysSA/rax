@@ -286,6 +286,23 @@ The scalar implementation spans ordinary integer arithmetic, logic, compare/pred
 
 Specialized operations documented by the former README include CABAC bin decode and reciprocal/square-root seed behavior. Such operations require table and corner-case validation; a mnemonic being decoded is not enough.
 
+### Memory arithmetic and bit operations
+
+For the 24 byte, halfword and word MEMOP forms, the base register and
+offset select one address for both the read and the write. An ordinary
+unsigned 6-bit displacement scales by 1, 2 or 4 bytes respectively. An
+extender supplies bits 31:6 of a byte displacement. The base addition
+wraps modulo 2³². For example, an encoded field of `0x10` in a word
+operation means 64 bytes when unextended. With an extender of
+`0x03ff_ffff` it means `0xffff_ffd0`, or −48 bytes. The 5-bit data or
+bit-position operand remains independent.
+
+The immediate subtract pseudocode in [V69 §11.6](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=264)
+also shows a sign choice on the address. RAX always adds the displacement
+and subtracts the data operand, consistent with the instruction syntax,
+[§5.8.6](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=82)
+and the QEMU memory comparison.
+
 ### Scalar revision checks
 
 The [scalar inventory](../../../tools/hexagon/scalar_versions.txt) records
