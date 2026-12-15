@@ -20,6 +20,16 @@ fn permute(file: &mut [[u32; VWORDS]; VREGS], mask: u32) {
 }
 
 pub(super) fn compare_smir(words: &[u32], input: &Case, expected: &Out, label: &str) {
+    compare_smir_isa(words, input, expected, label, HexagonIsa::V69);
+}
+
+pub(super) fn compare_smir_isa(
+    words: &[u32],
+    input: &Case,
+    expected: &Out,
+    label: &str,
+    isa: HexagonIsa,
+) {
     let mut before = HexagonRegisters::default();
     before.set_pc(CODE_ADDR);
     before.r.copy_from_slice(&input.st[..NREG]);
@@ -32,7 +42,7 @@ pub(super) fn compare_smir(words: &[u32], input: &Case, expected: &Out, label: &
         unreachable!()
     };
     for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
-        let f = packet_memory::function_for_isa(words, level, HexagonIsa::V69);
+        let f = packet_memory::function_for_isa(words, level, isa);
         let mut state = packet_memory::context(&before);
         let result = SmirInterpreter::new().execute_block(
             &mut state,

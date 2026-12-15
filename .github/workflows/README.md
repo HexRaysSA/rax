@@ -73,7 +73,10 @@ Experimental build-only wasm: wasm32-wasip2 and wasm32-unknown-unknown.
   `qemu-<arch>`, `llvm-mc`, `clang`/`cc`, etc. and skip when absent — that keeps
   `ci.yml` green without them. The scheduled Hexagon job sets
   `RAX_HEXAGON_REQUIRE_ORACLE=1` and fails on missing tools, bad guest replies,
-  rejected corpus cases, or unlifted test packets.
+  rejected corpus cases, or unlifted test packets. For HVX floating point it
+  builds [Qualcomm’s pinned QEMU](../../tools/hexagon-diff/build_qcom.sh)
+  and passes its path in `RAX_HEXAGON_QCOM_QEMU`. The other fixtures keep
+  using the distribution’s `qemu-hexagon`.
 - **Shared setup** lives in [`../actions/setup-rust`](../actions/setup-rust):
   toolchain install + `Swatinem/rust-cache` + CI build defaults.
 

@@ -176,7 +176,7 @@ def narrow_companions(definitions: str) -> str:
                 raise SystemExit(f"unknown HVX ALU operand shape in {tag}")
             if count > 1:
                 groups["NarrowPeer::Conflict"].append(tag)
-    if len(groups["NarrowPeer::Shift"]) != 4 or len(groups["NarrowPeer::Conflict"]) != 187:
+    if len(groups["NarrowPeer::Shift"]) != 4 or len(groups["NarrowPeer::Conflict"]) != 199:
         raise SystemExit("unexpected V69 narrowing shift restrictions")
     return arms(groups)
 
@@ -205,7 +205,7 @@ def vector_dependencies(definitions: str) -> str:
                 groups["Dependency::Single"].append(tag)
             elif not tag.startswith("V6_vscatter"):
                 raise SystemExit(f"unknown accumulator in {tag}")
-    if sorted(map(len, groups.values())) != [2, 20, 30, 34, 42]:
+    if sorted(map(len, groups.values())) != [2, 22, 34, 36, 42]:
         raise SystemExit("unexpected HVX predicate or accumulator output counts")
     return arms(groups)
 

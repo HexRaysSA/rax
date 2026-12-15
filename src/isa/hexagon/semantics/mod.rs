@@ -43,6 +43,7 @@ mod hvx_cmp;
 mod hvx_cmpacc;
 mod hvx_cmpy;
 mod hvx_conv;
+mod hvx_float;
 mod hvx_hist;
 mod hvx_lut;
 mod hvx_minmax;
@@ -351,6 +352,7 @@ pub fn dispatch(d: &DecodedOp, ctx: &mut SemCtx, packet_fp: &mut bool) -> bool {
         || vecalu::exec(op, d, ctx)
         || extra::exec(op, d, ctx)
         || extra2::exec(op, d, ctx)
+        || hvx_float::exec(op, d, ctx)
         || hvx::exec(op, d, ctx)
         || hvx_mpy::exec(op, d, ctx)
         || hvx_perm::exec(op, d, ctx)

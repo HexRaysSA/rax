@@ -133,8 +133,28 @@ pub(super) fn run(
     input_stride: usize,
     output_stride: usize,
 ) -> Vec<u8> {
+    run_on(
+        Path::new("qemu-hexagon"),
+        oracle,
+        cpu,
+        payload,
+        count,
+        input_stride,
+        output_stride,
+    )
+}
+
+pub(super) fn run_on(
+    emulator: &Path,
+    oracle: &Path,
+    cpu: &str,
+    payload: Vec<u8>,
+    count: usize,
+    input_stride: usize,
+    output_stride: usize,
+) -> Vec<u8> {
     check_frame(&payload, count, input_stride).expect("malformed oracle request");
-    let mut child = Command::new("qemu-hexagon")
+    let mut child = Command::new(emulator)
         .args(["-cpu", cpu])
         // The guest overwrites testslot on every iteration. Keep the translation
         // block at the packet boundary across writes (QEMU 11 linux-user).

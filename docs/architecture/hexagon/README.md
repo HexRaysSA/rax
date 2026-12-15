@@ -773,6 +773,42 @@ python3 tools/hexagon/gen_iset.py --verify-hvx-tablegen /path/to/HexagonDepInstr
 cmp src/isa/hexagon/generated/opcodes.rs target/hvx-opcodes.rs
 ```
 
+### HVX floating-point selection
+
+V68 and V69 include the optional half- and single-precision comparison,
+extremum and sign instructions, plus `vfmv`. The two min/max encodings
+use different execution resources. Sign operations preserve the payload,
+including signaling NaNs. Either NaN input to an extremum produces
+`0x7fff` or `0x7fff_ffff`. Min prefers negative zero and max prefers positive
+zero. An unordered comparison is false. Each lane contributes two or
+four identical predicate bits before the optional AND, OR or XOR.
+
+The [V69 HVX manual](hexagon_v69_hvx.txt) gives the comparison and
+predicate rules but leaves the handling of half-precision subnormals
+unclear. RAX follows Qualcomm’s
+[`cmpgt_hf_wrap`](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/op_helper.c#L2456-L2485)
+and treats those inputs as signed zeros for greater-than. Single-precision
+comparisons and both widths of extrema preserve subnormals. This choice
+has been checked against the vendor emulator and awaits hardware confirmation.
+
+The supplementary [encoding table](../../../tools/hexagon/hvx_float.txt)
+fixes bit 18 in older integer patterns that left this selector unused.
+The generator checks every new mask for collisions. To check the masks
+and run the differential suite with the pinned Qualcomm oracle, install
+the build dependencies listed in the [scheduled workflow](../../../.github/workflows/differential.yml)
+and run these commands from the repository root with LLVM 22 on PATH.
+
+```sh
+tools/hexagon-diff/build_qcom.sh target/hexagon-qcom
+export RAX_HEXAGON_QCOM_QEMU="$PWD/target/hexagon-qcom/build/qemu-hexagon"
+python3 tools/hexagon/gen_iset.py --verify-hvx-float \
+  target/hexagon-qcom/source/target/hexagon/imported/mmvec/encode_ext.def \
+  --out target/hvx-opcodes.rs
+cmp src/isa/hexagon/generated/opcodes.rs target/hvx-opcodes.rs
+RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
+  --features smir-jit --test hexagon_hvx_diff hvx_float:: -- --nocapture
+```
+
 ### Register order and packet visibility
 
 V69 accepts both orders of a vector pair. The register on the right is the low
@@ -958,7 +994,7 @@ compiler reserves 512 contiguous 64-bit cells and masks every bin index
 to nine bits on both hosts. Each contribution reads the counter left by
 the previous update. The temporary input and Q mask stay unchanged
 even when the source vector contains counters. Saturating halfword
-updates leave scalar USR unchanged. The native audit exercises all 398
+updates leave scalar USR unchanged. The native audit exercises all 419
 register-only HVX encodings at O0, O1 and O2, supplying a consumer for
 temporary assignments and a temporary source for each histogram.
 
@@ -1114,9 +1150,9 @@ The separate packet tests cover combinations and ordering.
 | Guest revision | V4 | V5 | V55 | V60 | V62 | V65 | V66 | V67 | V68 | V69 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Scalar and duplex per level | 1520 | 1587 | 1588 | 1600 | 1606 | 1607 | 1611 | 1637 | 1645 | 1645 |
-| HVX per level | 0 | 0 | 0 | 380 | 471 | 513 | 519 | 519 | 523 | 530 |
+| HVX per level | 0 | 0 | 0 | 380 | 471 | 513 | 519 | 519 | 544 | 551 |
 
-The HVX audit checks 530 encodings against all ten revisions, including
+The HVX audit checks 551 encodings against all ten revisions, including
 the pre-HVX profiles. It supplies a temporary VMEM input to histograms
 and uses ordinary even-first offset pairs, so the companion and operand
 order work on earlier revisions. A gather always has a consuming store

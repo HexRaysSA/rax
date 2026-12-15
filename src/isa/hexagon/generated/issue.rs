@@ -344,18 +344,20 @@ fn core_slots(opcode: Opcode, revision: u16) -> u8 {
         S6_rol_i_r_acc | S6_rol_i_r_and | S6_rol_i_r_nac | S6_rol_i_r_or | S6_rol_i_r_xacc |
         S6_vsplatrbp | S6_vtrunehb_ppp | S6_vtrunohb_ppp | V6_lvsplatb | V6_lvsplath |
         V6_lvsplatw | V6_v6mpyhubs10 | V6_v6mpyhubs10_vxx | V6_v6mpyvubs10 | V6_v6mpyvubs10_vxx
-        | V6_vabsdiffh | V6_vabsdiffub | V6_vabsdiffuh | V6_vabsdiffw | V6_vaddhw |
-        V6_vaddhw_acc | V6_vaddubh | V6_vaddubh_acc | V6_vadduhw | V6_vadduhw_acc | V6_vandnqrt
-        | V6_vandnqrt_acc | V6_vandqrt | V6_vandqrt_acc | V6_vandvrt | V6_vandvrt_acc |
-        V6_vdmpybus | V6_vdmpybus_acc | V6_vdmpybus_dv | V6_vdmpybus_dv_acc | V6_vdmpyhb |
-        V6_vdmpyhb_acc | V6_vdmpyhb_dv | V6_vdmpyhb_dv_acc | V6_vdmpyhisat | V6_vdmpyhisat_acc |
-        V6_vdmpyhsat | V6_vdmpyhsat_acc | V6_vdmpyhsuisat | V6_vdmpyhsuisat_acc | V6_vdmpyhsusat
-        | V6_vdmpyhsusat_acc | V6_vdmpyhvsat | V6_vdmpyhvsat_acc | V6_vdsaduh | V6_vdsaduh_acc |
-        V6_vinsertwr | V6_vmpabus | V6_vmpabus_acc | V6_vmpabusv | V6_vmpabuu | V6_vmpabuu_acc |
-        V6_vmpabuuv | V6_vmpahb | V6_vmpahb_acc | V6_vmpauhb | V6_vmpauhb_acc | V6_vmpybus |
-        V6_vmpybus_acc | V6_vmpybusv | V6_vmpybusv_acc | V6_vmpybv | V6_vmpybv_acc | V6_vmpyewuh
-        | V6_vmpyewuh_64 | V6_vmpyh | V6_vmpyh_acc | V6_vmpyhsat_acc | V6_vmpyhsrs | V6_vmpyhss
-        | V6_vmpyhus | V6_vmpyhus_acc | V6_vmpyhv | V6_vmpyhv_acc | V6_vmpyhvsrs | V6_vmpyieoh |
+        | V6_vabs_hf | V6_vabs_sf | V6_vabsdiffh | V6_vabsdiffub | V6_vabsdiffuh | V6_vabsdiffw
+        | V6_vaddhw | V6_vaddhw_acc | V6_vaddubh | V6_vaddubh_acc | V6_vadduhw | V6_vadduhw_acc
+        | V6_vandnqrt | V6_vandnqrt_acc | V6_vandqrt | V6_vandqrt_acc | V6_vandvrt |
+        V6_vandvrt_acc | V6_vassign_fp | V6_vdmpybus | V6_vdmpybus_acc | V6_vdmpybus_dv |
+        V6_vdmpybus_dv_acc | V6_vdmpyhb | V6_vdmpyhb_acc | V6_vdmpyhb_dv | V6_vdmpyhb_dv_acc |
+        V6_vdmpyhisat | V6_vdmpyhisat_acc | V6_vdmpyhsat | V6_vdmpyhsat_acc | V6_vdmpyhsuisat |
+        V6_vdmpyhsuisat_acc | V6_vdmpyhsusat | V6_vdmpyhsusat_acc | V6_vdmpyhvsat |
+        V6_vdmpyhvsat_acc | V6_vdsaduh | V6_vdsaduh_acc | V6_vfmax_hf | V6_vfmax_sf |
+        V6_vfmin_hf | V6_vfmin_sf | V6_vfneg_hf | V6_vfneg_sf | V6_vinsertwr | V6_vmpabus |
+        V6_vmpabus_acc | V6_vmpabusv | V6_vmpabuu | V6_vmpabuu_acc | V6_vmpabuuv | V6_vmpahb |
+        V6_vmpahb_acc | V6_vmpauhb | V6_vmpauhb_acc | V6_vmpybus | V6_vmpybus_acc | V6_vmpybusv
+        | V6_vmpybusv_acc | V6_vmpybv | V6_vmpybv_acc | V6_vmpyewuh | V6_vmpyewuh_64 | V6_vmpyh
+        | V6_vmpyh_acc | V6_vmpyhsat_acc | V6_vmpyhsrs | V6_vmpyhss | V6_vmpyhus |
+        V6_vmpyhus_acc | V6_vmpyhv | V6_vmpyhv_acc | V6_vmpyhvsrs | V6_vmpyieoh |
         V6_vmpyiewh_acc | V6_vmpyiewuh | V6_vmpyiewuh_acc | V6_vmpyih | V6_vmpyih_acc |
         V6_vmpyihb | V6_vmpyihb_acc | V6_vmpyiowh | V6_vmpyiwb | V6_vmpyiwb_acc | V6_vmpyiwh |
         V6_vmpyiwh_acc | V6_vmpyiwub | V6_vmpyiwub_acc | V6_vmpyowh | V6_vmpyowh_64_acc |
@@ -406,13 +408,15 @@ fn core_slots(opcode: Opcode, revision: u16) -> u8 {
         V6_vdealvdd | V6_vdelta | V6_veqb | V6_veqb_and | V6_veqb_or | V6_veqb_xor | V6_veqh |
         V6_veqh_and | V6_veqh_or | V6_veqh_xor | V6_veqw | V6_veqw_and | V6_veqw_or |
         V6_veqw_xor | V6_vgtb | V6_vgtb_and | V6_vgtb_or | V6_vgtb_xor | V6_vgth | V6_vgth_and |
-        V6_vgth_or | V6_vgth_xor | V6_vgtub | V6_vgtub_and | V6_vgtub_or | V6_vgtub_xor |
-        V6_vgtuh | V6_vgtuh_and | V6_vgtuh_or | V6_vgtuh_xor | V6_vgtuw | V6_vgtuw_and |
-        V6_vgtuw_or | V6_vgtuw_xor | V6_vgtw | V6_vgtw_and | V6_vgtw_or | V6_vgtw_xor | V6_vhist
-        | V6_vhistq | V6_vlalignb | V6_vlalignbi | V6_vlsrb | V6_vlsrh | V6_vlsrhv | V6_vlsrw |
-        V6_vlsrwv | V6_vlutvvb | V6_vlutvvb_nm | V6_vlutvvb_oracc | V6_vlutvvb_oracci |
-        V6_vlutvvbi | V6_vlutvwh | V6_vlutvwh_nm | V6_vlutvwh_oracc | V6_vlutvwh_oracci |
-        V6_vlutvwhi | V6_vmaxb | V6_vmaxh | V6_vmaxub | V6_vmaxuh | V6_vmaxw | V6_vminb |
+        V6_vgth_or | V6_vgth_xor | V6_vgthf | V6_vgthf_and | V6_vgthf_or | V6_vgthf_xor |
+        V6_vgtsf | V6_vgtsf_and | V6_vgtsf_or | V6_vgtsf_xor | V6_vgtub | V6_vgtub_and |
+        V6_vgtub_or | V6_vgtub_xor | V6_vgtuh | V6_vgtuh_and | V6_vgtuh_or | V6_vgtuh_xor |
+        V6_vgtuw | V6_vgtuw_and | V6_vgtuw_or | V6_vgtuw_xor | V6_vgtw | V6_vgtw_and |
+        V6_vgtw_or | V6_vgtw_xor | V6_vhist | V6_vhistq | V6_vlalignb | V6_vlalignbi | V6_vlsrb
+        | V6_vlsrh | V6_vlsrhv | V6_vlsrw | V6_vlsrwv | V6_vlutvvb | V6_vlutvvb_nm |
+        V6_vlutvvb_oracc | V6_vlutvvb_oracci | V6_vlutvvbi | V6_vlutvwh | V6_vlutvwh_nm |
+        V6_vlutvwh_oracc | V6_vlutvwh_oracci | V6_vlutvwhi | V6_vmax_hf | V6_vmax_sf | V6_vmaxb
+        | V6_vmaxh | V6_vmaxub | V6_vmaxuh | V6_vmaxw | V6_vmin_hf | V6_vmin_sf | V6_vminb |
         V6_vminh | V6_vminub | V6_vminuh | V6_vminw | V6_vmux | V6_vnavgb | V6_vnavgh |
         V6_vnavgub | V6_vnavgw | V6_vnccombine | V6_vncmov | V6_vnormamth | V6_vnormamtw |
         V6_vnot | V6_vor | V6_vpackeb | V6_vpackeh | V6_vpackhb_sat | V6_vpackhub_sat |
@@ -545,14 +549,16 @@ fn vector_issue(opcode: Opcode, revision: u16) -> Option<(Compute, Port)> {
         V6_vavguhrnd | V6_vavguw | V6_vavguwrnd | V6_vavgw | V6_vavgwrnd | V6_vcmov | V6_veqb |
         V6_veqb_and | V6_veqb_or | V6_veqb_xor | V6_veqh | V6_veqh_and | V6_veqh_or |
         V6_veqh_xor | V6_veqw | V6_veqw_and | V6_veqw_or | V6_veqw_xor | V6_vgtb | V6_vgtb_and |
-        V6_vgtb_or | V6_vgtb_xor | V6_vgth | V6_vgth_and | V6_vgth_or | V6_vgth_xor | V6_vgtub |
-        V6_vgtub_and | V6_vgtub_or | V6_vgtub_xor | V6_vgtuh | V6_vgtuh_and | V6_vgtuh_or |
-        V6_vgtuh_xor | V6_vgtuw | V6_vgtuw_and | V6_vgtuw_or | V6_vgtuw_xor | V6_vgtw |
-        V6_vgtw_and | V6_vgtw_or | V6_vgtw_xor | V6_vmaxb | V6_vmaxh | V6_vmaxub | V6_vmaxuh |
-        V6_vmaxw | V6_vminb | V6_vminh | V6_vminub | V6_vminuh | V6_vminw | V6_vmux | V6_vnavgb
-        | V6_vnavgh | V6_vnavgub | V6_vnavgw | V6_vncmov | V6_vnot | V6_vor | V6_vsatdw |
-        V6_vsatuwuh | V6_vshufeh | V6_vshuffeb | V6_vshuffob | V6_vshufoh | V6_vsubb |
-        V6_vsubbnq | V6_vsubbq | V6_vsubbsat | V6_vsubcarry | V6_vsubcarryo | V6_vsubh |
+        V6_vgtb_or | V6_vgtb_xor | V6_vgth | V6_vgth_and | V6_vgth_or | V6_vgth_xor | V6_vgthf |
+        V6_vgthf_and | V6_vgthf_or | V6_vgthf_xor | V6_vgtsf | V6_vgtsf_and | V6_vgtsf_or |
+        V6_vgtsf_xor | V6_vgtub | V6_vgtub_and | V6_vgtub_or | V6_vgtub_xor | V6_vgtuh |
+        V6_vgtuh_and | V6_vgtuh_or | V6_vgtuh_xor | V6_vgtuw | V6_vgtuw_and | V6_vgtuw_or |
+        V6_vgtuw_xor | V6_vgtw | V6_vgtw_and | V6_vgtw_or | V6_vgtw_xor | V6_vmax_hf |
+        V6_vmax_sf | V6_vmaxb | V6_vmaxh | V6_vmaxub | V6_vmaxuh | V6_vmaxw | V6_vmin_hf |
+        V6_vmin_sf | V6_vminb | V6_vminh | V6_vminub | V6_vminuh | V6_vminw | V6_vmux |
+        V6_vnavgb | V6_vnavgh | V6_vnavgub | V6_vnavgw | V6_vncmov | V6_vnot | V6_vor |
+        V6_vsatdw | V6_vsatuwuh | V6_vshufeh | V6_vshuffeb | V6_vshuffob | V6_vshufoh | V6_vsubb
+        | V6_vsubbnq | V6_vsubbq | V6_vsubbsat | V6_vsubcarry | V6_vsubcarryo | V6_vsubh |
         V6_vsubhnq | V6_vsubhq | V6_vsubhsat | V6_vsububsat | V6_vsubububb_sat | V6_vsubuhsat |
         V6_vsubuwsat | V6_vsubw | V6_vsubwnq | V6_vsubwq | V6_vsubwsat | V6_vxor
             => (Compute::Any, Port::None),
@@ -612,13 +618,14 @@ fn vector_issue(opcode: Opcode, revision: u16) -> Option<(Compute, Port)> {
         V6_vS32b_nt_new_ppu | V6_vS32b_nt_new_pred_ai | V6_vS32b_nt_new_pred_pi |
         V6_vS32b_nt_new_pred_ppu | V6_vS32b_srls_ai | V6_vS32b_srls_pi | V6_vS32b_srls_ppu
             => (Compute::Free, Port::Store),
-        V6_lvsplatb | V6_lvsplath | V6_lvsplatw | V6_vabsdiffh | V6_vabsdiffub | V6_vabsdiffuh |
-        V6_vabsdiffw | V6_vandnqrt | V6_vandnqrt_acc | V6_vandqrt | V6_vandqrt_acc | V6_vandvrt
-        | V6_vandvrt_acc | V6_vdmpybus | V6_vdmpybus_acc | V6_vdmpyhb | V6_vdmpyhb_acc |
-        V6_vinsertwr | V6_vmpyieoh | V6_vmpyihb | V6_vmpyihb_acc | V6_vmpyiwb | V6_vmpyiwb_acc |
-        V6_vmpyiwub | V6_vmpyiwub_acc | V6_vmpyuhe | V6_vmpyuhe_acc | V6_vmpyuhvs | V6_vrmpybus
-        | V6_vrmpybus_acc | V6_vrmpybusv | V6_vrmpybv | V6_vrmpyub | V6_vrmpyub_acc |
-        V6_vrmpyubv
+        V6_lvsplatb | V6_lvsplath | V6_lvsplatw | V6_vabs_hf | V6_vabs_sf | V6_vabsdiffh |
+        V6_vabsdiffub | V6_vabsdiffuh | V6_vabsdiffw | V6_vandnqrt | V6_vandnqrt_acc |
+        V6_vandqrt | V6_vandqrt_acc | V6_vandvrt | V6_vandvrt_acc | V6_vassign_fp | V6_vdmpybus
+        | V6_vdmpybus_acc | V6_vdmpyhb | V6_vdmpyhb_acc | V6_vfmax_hf | V6_vfmax_sf |
+        V6_vfmin_hf | V6_vfmin_sf | V6_vfneg_hf | V6_vfneg_sf | V6_vinsertwr | V6_vmpyieoh |
+        V6_vmpyihb | V6_vmpyihb_acc | V6_vmpyiwb | V6_vmpyiwb_acc | V6_vmpyiwub |
+        V6_vmpyiwub_acc | V6_vmpyuhe | V6_vmpyuhe_acc | V6_vmpyuhvs | V6_vrmpybus |
+        V6_vrmpybus_acc | V6_vrmpybusv | V6_vrmpybv | V6_vrmpyub | V6_vrmpyub_acc | V6_vrmpyubv
             => (Compute::Multiply, Port::None),
         V6_pred_scalar2 | V6_pred_scalar2v2 | V6_valignb | V6_valignbi | V6_vdealb | V6_vdealb4w
         | V6_vdealh | V6_vdelta | V6_vlalignb | V6_vlalignbi | V6_vlutvvb | V6_vlutvvb_nm |
@@ -672,24 +679,26 @@ fn narrow_peer(opcode: Opcode) -> NarrowPeer {
         V6_vdealb | V6_vdealb4w | V6_vdealh | V6_vdealvdd | V6_vdelta | V6_veqb | V6_veqb_and |
         V6_veqb_or | V6_veqb_xor | V6_veqh | V6_veqh_and | V6_veqh_or | V6_veqh_xor | V6_veqw |
         V6_veqw_and | V6_veqw_or | V6_veqw_xor | V6_vgtb | V6_vgtb_and | V6_vgtb_or |
-        V6_vgtb_xor | V6_vgth | V6_vgth_and | V6_vgth_or | V6_vgth_xor | V6_vgtub | V6_vgtub_and
-        | V6_vgtub_or | V6_vgtub_xor | V6_vgtuh | V6_vgtuh_and | V6_vgtuh_or | V6_vgtuh_xor |
-        V6_vgtuw | V6_vgtuw_and | V6_vgtuw_or | V6_vgtuw_xor | V6_vgtw | V6_vgtw_and |
-        V6_vgtw_or | V6_vgtw_xor | V6_vlalignb | V6_vlalignbi | V6_vlutvvb | V6_vlutvvb_nm |
-        V6_vlutvvb_oracc | V6_vlutvvb_oracci | V6_vlutvvbi | V6_vlutvwh | V6_vlutvwh_nm |
-        V6_vlutvwh_oracc | V6_vlutvwh_oracci | V6_vlutvwhi | V6_vmaxb | V6_vmaxh | V6_vmaxub |
-        V6_vmaxuh | V6_vmaxw | V6_vminb | V6_vminh | V6_vminub | V6_vminuh | V6_vminw | V6_vmux
-        | V6_vnavgb | V6_vnavgh | V6_vnavgub | V6_vnavgw | V6_vnccombine | V6_vor | V6_vpackeb |
-        V6_vpackeh | V6_vpackhb_sat | V6_vpackhub_sat | V6_vpackob | V6_vpackoh | V6_vpackwh_sat
-        | V6_vpackwuh_sat | V6_vrdelta | V6_vror | V6_vsatdw | V6_vsathub | V6_vsatuwuh |
-        V6_vsatwh | V6_vshufeh | V6_vshuff | V6_vshuffb | V6_vshuffeb | V6_vshuffh | V6_vshuffob
-        | V6_vshuffvdd | V6_vshufoeb | V6_vshufoeh | V6_vshufoh | V6_vsubb | V6_vsubb_dv |
-        V6_vsubbnq | V6_vsubbq | V6_vsubbsat | V6_vsubbsat_dv | V6_vsubcarry | V6_vsubcarryo |
-        V6_vsubh | V6_vsubh_dv | V6_vsubhnq | V6_vsubhq | V6_vsubhsat | V6_vsubhsat_dv |
-        V6_vsububsat | V6_vsububsat_dv | V6_vsubububb_sat | V6_vsubuhsat | V6_vsubuhsat_dv |
-        V6_vsubuwsat | V6_vsubuwsat_dv | V6_vsubw | V6_vsubw_dv | V6_vsubwnq | V6_vsubwq |
-        V6_vsubwsat | V6_vsubwsat_dv | V6_vswap | V6_vunpackb | V6_vunpackh | V6_vunpackob |
-        V6_vunpackoh | V6_vunpackub | V6_vunpackuh | V6_vxor
+        V6_vgtb_xor | V6_vgth | V6_vgth_and | V6_vgth_or | V6_vgth_xor | V6_vgthf | V6_vgthf_and
+        | V6_vgthf_or | V6_vgthf_xor | V6_vgtsf | V6_vgtsf_and | V6_vgtsf_or | V6_vgtsf_xor |
+        V6_vgtub | V6_vgtub_and | V6_vgtub_or | V6_vgtub_xor | V6_vgtuh | V6_vgtuh_and |
+        V6_vgtuh_or | V6_vgtuh_xor | V6_vgtuw | V6_vgtuw_and | V6_vgtuw_or | V6_vgtuw_xor |
+        V6_vgtw | V6_vgtw_and | V6_vgtw_or | V6_vgtw_xor | V6_vlalignb | V6_vlalignbi |
+        V6_vlutvvb | V6_vlutvvb_nm | V6_vlutvvb_oracc | V6_vlutvvb_oracci | V6_vlutvvbi |
+        V6_vlutvwh | V6_vlutvwh_nm | V6_vlutvwh_oracc | V6_vlutvwh_oracci | V6_vlutvwhi |
+        V6_vmax_hf | V6_vmax_sf | V6_vmaxb | V6_vmaxh | V6_vmaxub | V6_vmaxuh | V6_vmaxw |
+        V6_vmin_hf | V6_vmin_sf | V6_vminb | V6_vminh | V6_vminub | V6_vminuh | V6_vminw |
+        V6_vmux | V6_vnavgb | V6_vnavgh | V6_vnavgub | V6_vnavgw | V6_vnccombine | V6_vor |
+        V6_vpackeb | V6_vpackeh | V6_vpackhb_sat | V6_vpackhub_sat | V6_vpackob | V6_vpackoh |
+        V6_vpackwh_sat | V6_vpackwuh_sat | V6_vrdelta | V6_vror | V6_vsatdw | V6_vsathub |
+        V6_vsatuwuh | V6_vsatwh | V6_vshufeh | V6_vshuff | V6_vshuffb | V6_vshuffeb | V6_vshuffh
+        | V6_vshuffob | V6_vshuffvdd | V6_vshufoeb | V6_vshufoeh | V6_vshufoh | V6_vsubb |
+        V6_vsubb_dv | V6_vsubbnq | V6_vsubbq | V6_vsubbsat | V6_vsubbsat_dv | V6_vsubcarry |
+        V6_vsubcarryo | V6_vsubh | V6_vsubh_dv | V6_vsubhnq | V6_vsubhq | V6_vsubhsat |
+        V6_vsubhsat_dv | V6_vsububsat | V6_vsububsat_dv | V6_vsubububb_sat | V6_vsubuhsat |
+        V6_vsubuhsat_dv | V6_vsubuwsat | V6_vsubuwsat_dv | V6_vsubw | V6_vsubw_dv | V6_vsubwnq |
+        V6_vsubwq | V6_vsubwsat | V6_vsubwsat_dv | V6_vswap | V6_vunpackb | V6_vunpackh |
+        V6_vunpackob | V6_vunpackoh | V6_vunpackub | V6_vunpackuh | V6_vxor
             => NarrowPeer::Conflict,
         V6_vasrvuhubrndsat | V6_vasrvuhubsat | V6_vasrvwuhrndsat | V6_vasrvwuhsat
             => NarrowPeer::Shift,
@@ -711,13 +720,15 @@ fn vector_dependency(opcode: Opcode) -> Dependency {
             => Dependency::Pair,
         V6_pred_and | V6_pred_and_n | V6_pred_not | V6_pred_or | V6_pred_or_n | V6_pred_scalar2
         | V6_pred_scalar2v2 | V6_pred_xor | V6_shuffeqh | V6_shuffeqw | V6_vandvrt | V6_veqb |
-        V6_veqh | V6_veqw | V6_vgtb | V6_vgth | V6_vgtub | V6_vgtuh | V6_vgtuw | V6_vgtw
+        V6_veqh | V6_veqw | V6_vgtb | V6_vgth | V6_vgthf | V6_vgtsf | V6_vgtub | V6_vgtuh |
+        V6_vgtuw | V6_vgtw
             => Dependency::Predicate(b'd'),
         V6_vaddcarryo | V6_vsubcarryo
             => Dependency::Predicate(b'e'),
         V6_vaddcarry | V6_vandvrt_acc | V6_veqb_and | V6_veqb_or | V6_veqb_xor | V6_veqh_and |
         V6_veqh_or | V6_veqh_xor | V6_veqw_and | V6_veqw_or | V6_veqw_xor | V6_vgtb_and |
-        V6_vgtb_or | V6_vgtb_xor | V6_vgth_and | V6_vgth_or | V6_vgth_xor | V6_vgtub_and |
+        V6_vgtb_or | V6_vgtb_xor | V6_vgth_and | V6_vgth_or | V6_vgth_xor | V6_vgthf_and |
+        V6_vgthf_or | V6_vgthf_xor | V6_vgtsf_and | V6_vgtsf_or | V6_vgtsf_xor | V6_vgtub_and |
         V6_vgtub_or | V6_vgtub_xor | V6_vgtuh_and | V6_vgtuh_or | V6_vgtuh_xor | V6_vgtuw_and |
         V6_vgtuw_or | V6_vgtuw_xor | V6_vgtw_and | V6_vgtw_or | V6_vgtw_xor | V6_vsubcarry
             => Dependency::Predicate(b'x'),

@@ -8,6 +8,7 @@
 #![cfg(target_os = "linux")]
 
 mod hvx_conditional;
+mod hvx_float;
 mod hvx_native;
 mod hvx_pairs;
 mod hvx_predicates;
@@ -53,6 +54,15 @@ fn oracle_hvx() -> Option<PathBuf> {
 }
 
 fn run_oracle(bin: &PathBuf, cases: &[Case]) -> Vec<Out> {
+    run_oracle_on(std::path::Path::new("qemu-hexagon"), bin, "v69", cases)
+}
+
+fn run_oracle_on(
+    emulator: &std::path::Path,
+    bin: &std::path::Path,
+    cpu: &str,
+    cases: &[Case],
+) -> Vec<Out> {
     let case_size = CASE_VOFF + VREGS * VWORDS * 4;
     let mut payload = Vec::new();
     payload.extend_from_slice(&WIRE_MAGIC.to_le_bytes());
@@ -77,7 +87,7 @@ fn run_oracle(bin: &PathBuf, cases: &[Case]) -> Vec<Out> {
     }
     let count = cases.len();
     let out_size = case_size;
-    let out = oracle_wire::run(bin, "v69", payload, count, case_size, out_size);
+    let out = oracle_wire::run_on(emulator, bin, cpu, payload, count, case_size, out_size);
     let mut res = Vec::with_capacity(count);
     let mut off = 8;
     for _ in 0..count {
@@ -116,6 +126,10 @@ fn trap0_word() -> u32 {
 }
 
 fn run_rax(words: &[u32], c: &Case) -> Option<Out> {
+    run_rax_isa(words, c, HexagonIsa::V69)
+}
+
+fn run_rax_isa(words: &[u32], c: &Case, isa: HexagonIsa) -> Option<Out> {
     let regions = vec![(GuestAddress(0), 0x10000usize)];
     let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&regions).ok()?);
     let mut off = CODE_ADDR;
@@ -140,7 +154,7 @@ fn run_rax(words: &[u32], c: &Case) -> Option<Out> {
     regs.v = c.v;
     regs.set_pc(CODE_ADDR);
 
-    let mut vcpu = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V69, Endianness::Little);
+    let mut vcpu = HexagonVcpu::new(0, mem.clone(), isa, Endianness::Little);
     vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
     let mut iters = 0;
     loop {

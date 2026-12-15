@@ -1,5 +1,7 @@
 // Table-driven Hexagon opcode decoding.
 
+pub(crate) mod hvx_float;
+
 include!("generated/opcodes.rs");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

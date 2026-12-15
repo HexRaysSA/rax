@@ -382,6 +382,8 @@ fn scheduled_differential_separates_oracles_diagnostics_and_assembler_capabiliti
         "if: matrix.arch == 'hexagon' run: echo \"RAX_HEXAGON_REQUIRE_ORACLE=1\" >> \"$GITHUB_ENV\""
     ));
     for required in [
+        "tools/hexagon-diff/build_qcom.sh \"$RUNNER_TEMP/hexagon-qcom\"",
+        "RAX_HEXAGON_QCOM_QEMU=$RUNNER_TEMP/hexagon-qcom/build/qemu-hexagon",
         "--include-ignored",
         "--skip report_evex_spec_forms_rejected_by_smir_lifter",
         "--skip qemu_evex_unimplemented_avx512_corpus_matches_rax_when_enabled",

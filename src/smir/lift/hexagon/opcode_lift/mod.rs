@@ -15,6 +15,7 @@ mod compound;
 mod floating;
 mod halfword_multiply;
 mod hvx_arithmetic;
+mod hvx_float;
 mod hvx_lanes;
 mod hvx_products;
 mod hvx_widen;
@@ -95,6 +96,7 @@ impl HexagonLifter {
             || emitter.shifts()
             || emitter.pack()
             || emitter.multiply()
+            || emitter.hvx_float()
             || emitter.hvx_arithmetic()
             || emitter.hvx_widen()
             || emitter.hvx_products()

@@ -17,6 +17,18 @@ impl Coverage {
         input: &Case,
         expected: &Out,
     ) {
+        self.check_isa(group, label, words, input, expected, HexagonIsa::V69);
+    }
+
+    pub(super) fn check_isa(
+        &mut self,
+        group: &str,
+        label: &str,
+        words: &[u32],
+        input: &Case,
+        expected: &Out,
+        isa: HexagonIsa,
+    ) {
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -48,7 +60,7 @@ impl Coverage {
                 .enumerate()
             {
                 let detail = || format!("{group}/{label} {level:?} {words:08x?}");
-                let mut cpu = HexagonVcpu::new(0, ram.clone(), HexagonIsa::V69, Endianness::Little);
+                let mut cpu = HexagonVcpu::new(0, ram.clone(), isa, Endianness::Little);
                 cpu.set_state(&state).unwrap();
                 let end = u64::from(CODE_ADDR) + 4 * words.len() as u64;
                 let mut steps = 0;

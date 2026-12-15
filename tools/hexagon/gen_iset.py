@@ -537,6 +537,53 @@ def scalar_minimum_versions(
     return versions
 
 
+def add_hvx_float(
+    encs: list[EncodingDef], results: dict[str, str], pairs: dict[str, str],
+    source: pathlib.Path | None,
+) -> list[str]:
+    """Supplement QEMU 9's integer-only map with the vendor HVX FP map."""
+    rows = pathlib.Path(__file__).with_name("hvx_float.txt").read_text().splitlines()
+    if source is not None:
+        data = source.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if f"# SHA-256 {digest}" not in rows:
+            raise SystemExit(f"unexpected encode_ext.def SHA-256: {digest}")
+        vendor = dict(re.findall(r'DEF_ENC\(\s*(V6_\w+),\s*"([^"]+)"', data.decode()))
+    index = {enc.tag: i for i, enc in enumerate(encs)}
+    added = []
+    for row in rows:
+        if not row or row.startswith("#"):
+            continue
+        tag, pattern, result, pair = row.split()
+        if source is not None and vendor.get(tag, "").replace(" ", "") != pattern:
+            raise SystemExit(f"{tag}: encoding differs from Qualcomm encode_ext.def")
+        enc = build_encoding(tag, pattern, "EXT_mmvec")
+        if result == "legacy":
+            # QEMU 9 left the FP selector unused. Retain all original fields
+            # and fix only bit 18, the only discriminator for these shapes.
+            old = encs[index[tag]]
+            if (old.mask ^ enc.mask != 1 << 18 or old.value != enc.value
+                    or old.fields != enc.fields or old.enc_class != enc.enc_class):
+                raise SystemExit(f"{tag}: invalid legacy selector refinement")
+            encs[index[tag]] = enc
+            continue
+        if tag in index or tag in added or result not in ("-", "d", "dd", "x", "xx"):
+            raise SystemExit(f"{tag}: duplicate or invalid HVX FP result")
+        if result != "-":
+            results[tag] = result
+        if pair != "-":
+            pairs[tag] = pair
+        added.append(tag)
+        encs.append(enc)
+    for enc in encs[-len(added):]:
+        for other in encs:
+            if other is enc or other.bits_len != 32:
+                continue
+            if (other.value ^ enc.value) & (other.mask & enc.mask) == 0:
+                raise SystemExit(f"{enc.tag}: ambiguous encoding with {other.tag}")
+    return added
+
+
 def hvx_minimum_versions(
     encs: list[EncodingDef], tablegen: pathlib.Path | None, results: dict[str, str],
 ) -> dict[str, int]:
@@ -583,9 +630,10 @@ def write_rust(
     minimum_versions: dict[str, int],
     overflow: set[str],
     extensions: dict[str, tuple[str, bool]],
+    supplement: list[str],
 ) -> None:
-    # Build opcode list
-    tags = sorted({enc.tag for enc in encs})
+    # Preserve the numeric order of the original imported opcodes.
+    tags = sorted({enc.tag for enc in encs} - set(supplement)) + supplement
     variant_map = {}
     variants = []
     for tag in tags:
@@ -868,6 +916,10 @@ def main() -> None:
     )
     parser.add_argument("--force", action="store_true", help="Refetch QEMU files")
     parser.add_argument(
+        "--verify-hvx-float", type=pathlib.Path, metavar="PATH",
+        help="Verify supplementary HVX encodings against Qualcomm mmvec/encode_ext.def",
+    )
+    parser.add_argument(
         "--verify-hvx-tablegen", type=pathlib.Path, metavar="PATH",
         help="Verify every HVX minimum against LLVM 22.1.8 HexagonDepInstrInfo.td",
     )
@@ -894,6 +946,8 @@ def main() -> None:
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     vector_results = hvx_result_fields(semantics_path)
+    pairs = hvx_pair_fields(semantics_path)
+    supplement = add_hvx_float(encs, vector_results, pairs, args.verify_hvx_float)
     overflow = scalar_overflow_writers(semantics_path, encs)
     extensions = extension_fields(semantics_path, encs)
     versions = scalar_minimum_versions(encs, args.verify_scalar_tablegen, overflow, extensions)
@@ -902,8 +956,8 @@ def main() -> None:
         out_path, encs, attrs, scalar_result_fields(semantics_path),
         scalar_result_fields(semantics_path, pair=True),
         scalar_alu_predicates(semantics_path), scalar_predicate_data_fields(semantics_path),
-        scalar_predicate_producers(semantics_path), hvx_pair_fields(semantics_path),
-        vector_results, versions, overflow, extensions,
+        scalar_predicate_producers(semantics_path), pairs,
+        vector_results, versions, overflow, extensions, supplement,
     )
 
 
