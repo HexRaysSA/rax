@@ -986,6 +986,35 @@ closed to Hexagon packet operations. The `jit` tests in
 The `predicated_alu` tests in `hexagon_diff` compare register results with
 QEMU and report native invocations separately at O0, O1 and O2.
 
+### Revision and encoding audit
+
+Run the CPU-level audit on an x86-64 or AArch64 host with native execution
+enabled. It uses the checked-in LLVM revision inventory in
+[`scalar_versions.txt`](../../../tools/hexagon/scalar_versions.txt).
+
+```sh
+cargo test --locked --no-default-features --features smir-jit --lib \
+  scalar_and_duplex_admission_matches_every_public_revision -- --nocapture
+```
+
+For each of 1,596 ordinary encoding entries and 52 duplex subinstructions,
+the test constructs a complete packet, supplies dependencies, and checks
+the actual native entry count on each revision at O0, O1 and O2. It also
+compares direct and native register state, 128 KiB of RAM, exits and
+packet counts. Each duplex sample uses the low slot with an ALU companion.
+The separate packet tests cover combinations and ordering.
+
+| Guest revision | V4 | V5 | V55 | V60 | V62 | V65 | V66 | V67 | V68 | V69 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Native samples per level | 1520 | 1587 | 1588 | 1600 | 1606 | 1607 | 1611 | 1637 | 1645 | 1645 |
+
+On V68 and V69 the three remaining samples are the runtime exit
+`J2_trap0` and the V73 encodings `J2_callrh` and `J2_jumprh`. On older
+profiles the census also accounts for the four old-predicate branch
+hints that execute as ordinary branches before V60. These numbers measure
+one legal operand selection per available encoding. Differential and
+fault tests exercise additional operands and compare independent results.
+
 ## Known limitations and non-claims
 
 - Comet models a single HVM virtual processor. Linux requires board glue for the UART and the contiguous memory map.

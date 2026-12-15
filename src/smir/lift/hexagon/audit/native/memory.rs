@@ -23,7 +23,7 @@ pub(super) fn single_access(enc: &opcode::Encoding, words: &[u32]) -> bool {
     )
 }
 
-fn operands(words: &mut [u32]) {
+pub(super) fn operands(words: &mut [u32]) {
     // Separate both halves of each pair from its base and index. Keep
     // new-value distances, predicate indices and extender fields intact.
     let word = words.last_mut().unwrap();
@@ -48,7 +48,7 @@ fn operands(words: &mut [u32]) {
     }
 }
 
-fn input(seed: u32, name: &str) -> CpuState {
+pub(super) fn input(seed: u32, name: &str) -> CpuState {
     let mut regs = HexagonRegisters::default();
     regs.set_pc(0x1000);
     for (i, r) in regs.r.iter_mut().enumerate() {

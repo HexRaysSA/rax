@@ -2,6 +2,7 @@
 //! independent QEMU cases live in the differential tests. This sweep catches
 //! native-only discrepancies and accidental loss of native admission.
 mod memory;
+mod profiles;
 
 use super::{encodings, opcode, packet};
 use crate::config::{Endianness, HexagonIsa::V69};
@@ -147,7 +148,7 @@ fn admitted_scalar_packets_match_direct_execution_at_all_levels() {
     if std::env::var_os("RAX_NO_JIT").is_some() {
         assert_eq!(admitted, [0; 3]);
     } else {
-        assert!(admitted.iter().all(|&count| count >= 1122), "{admitted:?}");
+        assert_eq!(admitted, [1122; 3]);
     }
 }
 
