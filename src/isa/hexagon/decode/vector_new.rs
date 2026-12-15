@@ -22,6 +22,9 @@ pub(super) struct VectorHistory {
     operations: u8,
     histograms: u8,
     single_input: bool,
+    memories: u8,
+    gather: bool,
+    scatter_conflict: bool,
     pub(super) resolved: Option<VectorSource>,
 }
 
@@ -34,6 +37,34 @@ impl VectorHistory {
     // resource and needs exactly one temporary vector, never a .cur load.
     pub(super) fn valid_histogram(&self) -> bool {
         self.histograms == 0 || (self.histograms == 1 && self.operations == 2 && self.single_input)
+    }
+
+    /// Table 4-5. A scatter occupies slot zero and can only share one
+    /// earlier memory slot. A gather consumes both slots with its store.
+    pub(super) fn indexed_group(&mut self, insn: &DecodedInsn, final_word: bool) -> bool {
+        let valid = match insn {
+            DecodedInsn::VGather { .. } => {
+                self.gather = true;
+                self.memories == 0
+            }
+            DecodedInsn::VScatter { .. } => {
+                final_word && !self.gather && !self.scatter_conflict && self.memories < 2
+            }
+            DecodedInsn::VStore { new_value, .. } => {
+                self.scatter_conflict = true;
+                !self.gather || *new_value
+            }
+            DecodedInsn::VLoad { aligned, .. } => {
+                self.scatter_conflict |= !aligned;
+                !self.gather
+            }
+            _ if crate::isa::hexagon::memory_access::scalar_memory_access(insn).is_some() => {
+                !self.gather
+            }
+            _ => return true,
+        };
+        self.memories += 1;
+        valid
     }
 
     pub(super) fn observe(&mut self, insn: &DecodedInsn, final_word: bool) -> bool {

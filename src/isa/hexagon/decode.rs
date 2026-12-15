@@ -538,15 +538,15 @@ pub enum DecodedInsn {
         srls: bool,
     },
     /// HVX V65 scatter: for each element, store (or accumulate) the data element
-    /// to `Rt + offset[i]` when the (aligned) effective address lies within the
-    /// region `[Rt, Rt+Mu]`. See `cpu.rs` for the element/range semantics.
+    /// to `Rt + offset[i]` when the complete element lies within the
+    /// region. Only scatter-accumulate aligns the offset. See `indexed.rs`.
     VScatter {
         /// Region base register `Rt`.
         base: u8,
         /// Modifier select for `Mu` (0 => M0/C6, 1 => M1/C7); holds `length-1`.
         modsel: u8,
-        /// Offset vector register `Vv` (for `hw` forms, the even base of the
-        /// `Vvv` register pair).
+        /// Offset vector register `Vv`, or the encoded first vector of the
+        /// `Vvv` register pair for wide offsets.
         offsets: u8,
         /// Data vector register `Vw`.
         data: u8,
@@ -563,7 +563,7 @@ pub enum DecodedInsn {
     /// HVX V65 gather: read in-range (and, for `q` forms, predicate-on) elements
     /// from `Rt + offset[i]` into the per-packet gather scratch. A paired
     /// `vmem(Rs+#k)=vtmp.new` store commits only the gathered bytes (the rest of
-    /// the destination is preserved). See `cpu.rs`.
+    /// the destination is preserved). See `indexed.rs`.
     VGather {
         base: u8,
         modsel: u8,

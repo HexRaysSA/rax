@@ -9,11 +9,12 @@ The intended writer was restored exactly before final validation. Raw evidence,
 source hashes and the reversal/restoration receipt are in
 [qualification.json](qualification.json).
 
-Producer kind 9 (`RAXHX005`) retains represented working and packet-entry
+Producer kind 9 (`RAXHX006`) retains represented working and packet-entry
 registers, pending packet/input, deferred stores, undelivered outputs, finished
 state, GPR/predicate/HVX forwarding, temporary/gather state, profile, packet
 counter, FP trap phase and any live reservation. A pending duplex slot keeps
-its original word and decodes against the admitted ISA at resume. Target ISA and byte order must
+its original word and decodes against the admitted ISA at resume. Target ISA
+and byte order must
 match; private/public registers and phase/cursor/index/range invariants are
 checked before publication. Retained duplex parse bits must classify a duplex
 word; all three normal-word parse values reject before target mutation. An
@@ -28,8 +29,16 @@ including canceled and predicate-only instructions. Constant extenders do not
 take an entry. Each byte identifies R0 through R31 or holds `0xff` for an
 instruction with no eligible scalar destination. The history excludes address
 writeback and pair destinations. The reader accepts `RAXHX001` records at
-packet boundaries and when no normal word remains to issue. It rejects a legacy suspended prefix with missing instruction positions
-or ambiguous multiple writes before publication.
+packet boundaries and when no normal word remains to issue. It rejects a
+legacy suspended prefix with missing instruction positions or ambiguous
+multiple writes before publication.
+
+`RAXHX006` adds a count of pending scatter-accumulate elements at the end of
+the write log. Each carries an aligned address and a 2-byte or 4-byte addend.
+The addition uses live RAM under the shared allocation lock after queued
+outputs are acknowledged. A second CPU can therefore modify the target
+during suspension without losing an update. Earlier images retain ordinary
+store semantics for their entire write log.
 
 `RAXHX005` retains all admitted words when a normal word remains to issue.
 The reader checks the packet shape, cursor, forwarded vector inputs and

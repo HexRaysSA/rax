@@ -285,6 +285,30 @@ fn temporary_store_and_scatter_use_forwarded_data_and_offsets() {
         mem.read_slice(&mut actual, GuestAddress(0x1800)).unwrap();
         assert_eq!(actual.as_slice(), expected, "word={word:08x}");
         assert_eq!(regs(&cpu).v, before.v);
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            use rax::smir::ir::memory::SmirMemory;
+            let f = function_for_isa(&[0x1e01_45c1, word], level, HexagonIsa::V69);
+            let mut state = context(&before);
+            let mut ram = FlatMemory::with_base(0x1800, 128);
+            let result = SmirInterpreter::new().execute_block(
+                &mut state,
+                &mut ram,
+                f.entry_block().unwrap(),
+            );
+            assert!(
+                matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                "{result:?}"
+            );
+            ram.read(0x1800, &mut actual).unwrap();
+            assert_eq!(actual.as_slice(), expected, "{level:?} {word:08x}");
+            let ArchRegState::Hexagon(after) = state.arch_regs else {
+                unreachable!()
+            };
+            let ArchRegState::Hexagon(initial) = context(&before).arch_regs else {
+                unreachable!()
+            };
+            assert_eq!(after.v, initial.v);
+        }
     }
 }
 

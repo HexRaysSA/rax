@@ -50,6 +50,8 @@ pub(super) struct PacketVectors {
     delayed: Vec<SmirOp>,
     renames: Vec<(VReg, VReg)>,
     pub(super) histogram_input: Option<VReg>,
+    /// Emit the gather only if its slot-zero store selects it.
+    pub(super) gather: Option<(GuestAddr, crate::smir::ir::ops::HvxIndexedOp)>,
 }
 
 impl PacketVectors {

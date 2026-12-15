@@ -131,6 +131,7 @@ impl OpKind {
     /// Get destination register(s) if any
     pub fn dests(&self) -> Vec<VReg> {
         match self {
+            OpKind::HvxIndexed(op) => op.dests(),
             OpKind::HvxMemory(op) => op.dests(),
             OpKind::ArmPauth(operation) => operation.destinations(),
             OpKind::ArmInstructionBegin { .. } | OpKind::ArmInstructionCommit { .. } => {
@@ -757,6 +758,7 @@ impl OpKind {
                     | OpKind::HexagonPacketBegin
                     | OpKind::HexagonPacketCommit
                     | OpKind::HexagonCheckGprWrites { .. }
+                    | OpKind::HvxIndexed(..)
                     | OpKind::HvxMemory(..)
                     | OpKind::Store { .. }
                     | OpKind::PredStore { .. }
@@ -871,6 +873,9 @@ impl OpKind {
 
     /// Check if this operation reads memory
     pub fn reads_memory(&self) -> bool {
+        if let OpKind::HvxIndexed(op) = self {
+            return op.reads_memory();
+        }
         if let OpKind::HvxMemory(op) = self {
             return op.is_load();
         }
@@ -992,6 +997,9 @@ impl OpKind {
 
     /// Check if this operation writes memory
     pub fn writes_memory(&self) -> bool {
+        if let OpKind::HvxIndexed(op) = self {
+            return op.writes_memory();
+        }
         if let OpKind::HvxMemory(op) = self {
             return !op.is_load();
         }

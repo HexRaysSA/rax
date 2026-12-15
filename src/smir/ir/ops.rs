@@ -11,6 +11,7 @@ pub(crate) use arm_pauth::architectural_state as arm_boundary_state;
 mod arm_simd_resize;
 mod arm_simd_saturating;
 mod fp_side_effects;
+mod hvx_indexed;
 mod hvx_memory;
 pub(crate) use arm_simd_resize::ARM_FPSR_QC;
 pub use arm_simd_resize::{
@@ -18,6 +19,7 @@ pub use arm_simd_resize::{
     ArmSimdPart,
 };
 pub use arm_simd_saturating::{ArmSimdSaturatingForm, ArmSimdSaturatingKind, ArmSimdSaturatingOp};
+pub use hvx_indexed::{HvxIndexedAccess, HvxIndexedOp, HvxOffsets};
 pub use hvx_memory::{HvxAccess, HvxMemoryOp};
 mod x86_sat_convert_types;
 pub use x86_sat_convert_types::X86SatFpFormat;
@@ -3219,6 +3221,9 @@ pub enum OpKind {
     /// A 128-byte HVX transfer with optional predicate and per-byte mask.
     /// The enclosing packet provides precise rollback and publication.
     HvxMemory(HvxMemoryOp),
+    /// Bounded HVX indexed accesses with explicit offset vectors and byte
+    /// enablement. Scatter-add requires exclusive, rollback-capable RAM.
+    HvxIndexed(HvxIndexedOp),
 
     /// Vector load
     VLoad {

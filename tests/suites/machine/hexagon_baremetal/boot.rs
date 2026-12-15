@@ -19,6 +19,9 @@ mod packet_controls;
 #[path = "packet_destinations.rs"]
 mod packet_destinations;
 
+#[path = "packet_indexed.rs"]
+mod packet_indexed;
+
 #[path = "packet_ir.rs"]
 mod packet_ir;
 

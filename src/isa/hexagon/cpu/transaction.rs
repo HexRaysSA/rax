@@ -23,6 +23,9 @@ pub(super) struct PacketEffects {
     pub(super) floating_point: bool,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
+    pub(super) paired_gather: bool,
+    /// Number of final writes that are deferred element additions.
+    scatter_adds: u8,
     pub(super) initial: Option<Box<HexagonRegisters>>,
     writes: Mutex<Vec<MemoryWrite>>,
     pub(super) outputs: VecDeque<VcpuExit>,
@@ -122,6 +125,31 @@ impl HexagonVcpu {
         Ok(())
     }
 
+    pub(super) fn stage_scatter_add(&mut self, address: u32, addend: &[u8]) -> Result<()> {
+        // Scatter is terminal. Its contributions form a suffix of the
+        // write log and are applied to live RAM only at packet publication.
+        self.require_ram_span(address, addend.len())?;
+        reservations::preflight_read(&self.mem, u64::from(address), addend.len())?;
+        self.write_packet_memory(address, addend)?;
+        self.effects.scatter_adds += 1;
+        Ok(())
+    }
+
+    fn publish_increment(&self, write: &MemoryWrite) -> Result<()> {
+        let mut bytes = [0; 8];
+        bytes[..write.data.len()].copy_from_slice(&write.data);
+        self.domain.read_modify_write(
+            &self.mem,
+            u64::from(write.address),
+            write.data.len() as u8,
+            crate::devices::bus::MmioRmwOp::Add {
+                value: u64::from_le_bytes(bytes),
+                carry: false,
+            },
+        )?;
+        Ok(())
+    }
+
     pub(super) fn discard_packet(&mut self) {
         self.effects = Default::default();
         self.pending_packet = None;
@@ -150,13 +178,18 @@ impl HexagonVcpu {
         // against the same immutable RAM map. No instruction can fault after
         // the first externally delivered MMIO write.
         let writes = std::mem::take(self.effects.writes.get_mut().expect("Hexagon store log"));
-        for write in writes {
-            if let Err(error) = self
-                .domain
-                .write(&self.mem, u64::from(write.address), &write.data)
-            {
+        let split = writes.len() - usize::from(self.effects.scatter_adds);
+        for (index, write) in writes.iter().enumerate() {
+            let result = if index < split {
+                self.domain
+                    .write(&self.mem, u64::from(write.address), &write.data)
+                    .map_err(Error::from)
+            } else {
+                self.publish_increment(write)
+            };
+            if let Err(error) = result {
                 self.abort_packet();
-                return Err(Error::from(error));
+                return Err(error);
             }
         }
         self.packets = self.packets.wrapping_add(1);

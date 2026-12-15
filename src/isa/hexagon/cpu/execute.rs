@@ -833,7 +833,7 @@ impl HexagonVcpu {
                     }
                     // V69 HVX §3.6. Q enables bytes, never permissions.
                     // Even Q=0 requires write access to the full VMEM line.
-                    if qmask.is_some() {
+                    if qmask.is_some() || (new_value && self.effects.paired_gather) {
                         self.require_ram_span(ea, 128)?;
                         reservations::preflight_write(&self.mem, u64::from(ea), 128)?;
                     }
@@ -902,33 +902,8 @@ impl HexagonVcpu {
                     }
                 }
             }
-            // HVX V65 scatter: store/accumulate elements into the region.
-            DecodedInsn::VScatter {
-                base,
-                modsel,
-                offsets,
-                data,
-                esz,
-                off_pair,
-                add,
-                pred,
-            } => {
-                self.exec_scatter(base, modsel, offsets, data, esz, off_pair, add, pred)?;
-            }
-            // HVX V65 gather: build the gathered vector into the per-packet scratch
-            // (`gather_tmp`), consumed by the paired `vmem=vtmp.new` store. The
-            // gather is also pre-run at packet start (the assembler encodes it
-            // AFTER its consuming store); re-running here is idempotent.
-            DecodedInsn::VGather {
-                base,
-                modsel,
-                offsets,
-                esz,
-                off_pair,
-                pred,
-            } => {
-                self.gather_tmp =
-                    Some(self.exec_gather(base, modsel, offsets, esz, off_pair, pred)?);
+            DecodedInsn::VScatter { .. } | DecodedInsn::VGather { .. } => {
+                return self.indexed_memory(insn);
             }
             // Absolute value: Rd = |Rs|, with optional saturation
             DecodedInsn::Abs { dst, src, sat } => {

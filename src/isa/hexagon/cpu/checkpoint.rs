@@ -9,7 +9,8 @@ const LEGACY_TAG: &[u8; 8] = b"RAXHX001";
 const V2_TAG: &[u8; 8] = b"RAXHX002";
 const V3_TAG: &[u8; 8] = b"RAXHX003";
 const V4_TAG: &[u8; 8] = b"RAXHX004";
-const TAG: &[u8; 8] = b"RAXHX005";
+const V5_TAG: &[u8; 8] = b"RAXHX005";
+const TAG: &[u8; 8] = b"RAXHX006";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -79,7 +80,18 @@ struct V4Image {
 /// V5 binds unfinished packets to their admitted words. When a store is
 /// still to issue, last_v identifies its selected producer, if any.
 #[derive(Serialize, Deserialize)]
+struct V5Image {
+    admitted: [Option<u32>; 4],
+    core: Image,
+    floating_point: bool,
+    reservation_size: Option<u8>,
+}
+
+/// A V6 terminal scatter-accumulate stores addends instead of speculative
+/// sums. Only a suffix of the write log can belong to slot zero.
+#[derive(Serialize, Deserialize)]
 struct CurrentImage {
+    scatter_adds: u8,
     admitted: [Option<u32>; 4],
     core: Image,
     floating_point: bool,
@@ -308,13 +320,13 @@ impl Image {
     }
     /// Reconstruct packet structure from the retained image, never from
     /// target RAM. A pre-V5 image cannot identify unissued normal words.
-    fn validate_words(&self, words: [Option<u32>; 4]) -> Result<()> {
+    fn validate_words(&self, words: [Option<u32>; 4]) -> Result<bool> {
         use crate::isa::hexagon::decode::{
             PacketRules, VectorSource, decode_duplex_extended, packet_word,
         };
         let Some(packet) = self.packet.as_ref().filter(|p| !p.pending_end) else {
             return if words == [None; 4] {
-                Ok(())
+                Ok(false)
             } else {
                 Err(invalid("unexpected retained words"))
             };
@@ -387,22 +399,49 @@ impl Image {
                         "retained packet cursor or vector forwarding differs",
                     ));
                 }
-                return Ok(());
+                return Ok(rules.vector_source() == Some(VectorSource::Gather));
             }
         }
         Err(invalid("unterminated retained packet"))
     }
+    fn validate_increments(&self, cpu: &HexagonVcpu, count: u8) -> Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        let count = usize::from(count);
+        if count > self.writes.len() || self.finished.is_none() {
+            return Err(invalid("invalid scatter accumulation phase or count"));
+        }
+        let increments = &self.writes[self.writes.len() - count..];
+        let size = increments[0].data.len();
+        if !matches!(size, 2 | 4) || count > 128 / size {
+            return Err(invalid("invalid scatter accumulation width"));
+        }
+        for increment in increments {
+            let addr = u64::from(increment.address);
+            if increment.data.len() != size || addr % (size as u64) != 0 {
+                return Err(invalid("inconsistent scatter accumulation alignment"));
+            }
+            reservations::preflight_read(&cpu.mem, addr, size).map_err(invalid)?;
+        }
+        Ok(())
+    }
+
     fn install(
         self,
         cpu: &mut HexagonVcpu,
         floating_point: bool,
         admitted_words: [Option<u32>; 4],
+        paired_gather: bool,
+        scatter_adds: u8,
     ) {
         cpu.regs = self.registers;
         cpu.halted = self.halted;
         cpu.pending_mmio = self.mmio;
         cpu.pending_packet = self.packet;
         cpu.effects = PacketEffects {
+            paired_gather,
+            scatter_adds,
             admitted_words,
             floating_point,
             initial: self.initial,
@@ -482,7 +521,9 @@ impl HexagonVcpu {
             [None; 4]
         };
         image.validate_words(admitted)?;
+        image.validate_increments(self, self.effects.scatter_adds)?;
         let current = CurrentImage {
+            scatter_adds: self.effects.scatter_adds,
             admitted,
             core: image,
             floating_point: self.effects.floating_point,
@@ -515,19 +556,35 @@ impl HexagonVcpu {
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
         let legacy = tag == LEGACY_TAG;
-        if !legacy && tag != V2_TAG && tag != V3_TAG && tag != V4_TAG && tag != TAG {
+        if !legacy && tag != V2_TAG && tag != V3_TAG && tag != V4_TAG && tag != V5_TAG && tag != TAG
+        {
             return Err(invalid("tag differs"));
         }
         if payload.len() > MAX_PAYLOAD {
             return Err(invalid("record exceeds budget"));
         }
         let CurrentImage {
+            scatter_adds,
             admitted,
             core: image,
             floating_point,
             reservation_size,
         } = if tag == TAG {
             crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+        } else if tag == V5_TAG {
+            let V5Image {
+                core,
+                admitted,
+                floating_point,
+                reservation_size,
+            } = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            CurrentImage {
+                core,
+                admitted,
+                floating_point,
+                reservation_size,
+                scatter_adds: 0,
+            }
         } else if tag == V4_TAG {
             let V4Image {
                 core,
@@ -535,6 +592,7 @@ impl HexagonVcpu {
                 reservation_size,
             } = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             CurrentImage {
+                scatter_adds: 0,
                 core,
                 floating_point,
                 reservation_size,
@@ -546,6 +604,7 @@ impl HexagonVcpu {
                 floating_point,
             } = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             CurrentImage {
+                scatter_adds: 0,
                 admitted: [None; 4],
                 core,
                 floating_point,
@@ -564,6 +623,7 @@ impl HexagonVcpu {
                 return Err(invalid("ambiguous legacy floating-point trap"));
             }
             CurrentImage {
+                scatter_adds: 0,
                 admitted: [None; 4],
                 core,
                 floating_point: false,
@@ -615,8 +675,15 @@ impl HexagonVcpu {
         }
         image.validate(self)?;
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
-        image.validate_words(admitted)?;
-        image.install(&mut candidate, floating_point, admitted);
+        let paired_gather = image.validate_words(admitted)?;
+        image.validate_increments(self, scatter_adds)?;
+        image.install(
+            &mut candidate,
+            floating_point,
+            admitted,
+            paired_gather,
+            scatter_adds,
+        );
         if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
         {

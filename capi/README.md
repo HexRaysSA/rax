@@ -1047,7 +1047,7 @@ mapping changes. See [software x86 checkpoint contexts](../docs/development/x86-
 for the wire format and verification limits.
 
 
-Hexagon engines write context format 10 with producer kind 9 (`RAXHX005`).
+Hexagon engines write context format 10 with producer kind 9 (`RAXHX006`).
 The record includes packet-entry and working registers, forwarding state,
 pending input, deferred RAM writes, undelivered MMIO outputs, packet counts,
 the FP trap phase and the address and width of a live LL/SC reservation.
@@ -1057,6 +1057,7 @@ A mapping change preserves the reservation only if every reserved byte
 keeps the same live backing and no writer intervenes. Images before `RAXHX004`
 with a live reservation lack its width and fail admission.
 
+Pending scatter-adds retain the addends and use live RAM at retirement.
 A returned output counts as delivered. Suspended packets retain their
 admitted words, forwarded vector inputs and selected new-value source even
 if guest code or data changes. Images before `RAXHX005` cannot resume

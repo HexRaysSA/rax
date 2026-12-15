@@ -158,6 +158,8 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         warnings.push("illegal_locked_packet");
     } else if transfers.invalid_temporary_group {
         warnings.push("multiple_hvx_temporaries");
+    } else if transfers.invalid_indexed_group {
+        warnings.push("invalid_hvx_indexed_packet");
     } else if transfers.invalid_vector_source {
         warnings.push("unresolved_vector_new_value");
     } else if end_seen && !transfers.valid_histogram() {
@@ -423,6 +425,41 @@ pub(super) fn hvx_memory_json(op: &crate::smir::ir::ops::HvxMemoryOp) -> Value {
             value["opcode"] = json!("hvx_store");
             value["src"] = src.oracle_json();
             value["mask"] = json!(mask.map(guard));
+        }
+    }
+    value
+}
+
+pub(super) fn hvx_indexed_json(op: &crate::smir::ir::ops::HvxIndexedOp) -> Value {
+    use crate::smir::ir::ops::{HvxIndexedAccess, HvxOffsets};
+    let (width, offset_width, offsets) = match op.offsets {
+        HvxOffsets::Halfwords(reg) => (2, 2, vec![reg.oracle_json()]),
+        HvxOffsets::Words(reg) => (4, 4, vec![reg.oracle_json()]),
+        HvxOffsets::WideHalfwords { even, odd } => {
+            (2, 4, vec![even.oracle_json(), odd.oracle_json()])
+        }
+    };
+    let mut value = json!({
+        "base":op.base.oracle_json(),
+        "modifier":op.modifier.oracle_json(),
+        "element_bytes":width,
+        "offset_bytes":offset_width,
+        "offsets":offsets,
+        "mask":op.mask.oracle_json(),
+    });
+    match op.access {
+        HvxIndexedAccess::Gather { dst, valid } => {
+            value["opcode"] = json!("hvx_gather");
+            value["dst"] = dst.oracle_json();
+            value["valid"] = valid.oracle_json();
+        }
+        HvxIndexedAccess::Scatter { data, accumulate } => {
+            value["opcode"] = json!(if accumulate {
+                "hvx_scatter_add"
+            } else {
+                "hvx_scatter"
+            });
+            value["data"] = data.oracle_json();
         }
     }
     value

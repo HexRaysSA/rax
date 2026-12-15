@@ -20,6 +20,7 @@ impl OpKind {
             | OpKind::ArmInstructionCommit { .. } => {
                 result.extend(crate::smir::ir::ops::arm_boundary_state());
             }
+            OpKind::HvxIndexed(op) => result.extend(op.sources()),
             OpKind::HvxMemory(op) => result.extend(op.sources()),
             OpKind::HexagonCheckGprWrites { cond, .. } => result.extend(*cond),
             OpKind::HexagonPacketBegin | OpKind::HexagonPacketCommit => {

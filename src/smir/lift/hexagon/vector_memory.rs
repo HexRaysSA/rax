@@ -1,8 +1,8 @@
 //! VMEM accesses are one 128-byte operation, even when predicated. Compute
 //! the post-increment with the original base and the same scalar guard.
 use super::*;
-use crate::isa::hexagon::decode::{PredCond, VLoadMode};
-use crate::smir::ir::ops::{HvxAccess, HvxMemoryOp};
+use crate::isa::hexagon::decode::{PredCond, VLoadMode, VectorSource};
+use crate::smir::ir::ops::{HvxAccess, HvxIndexedAccess, HvxIndexedOp, HvxMemoryOp, HvxOffsets};
 
 impl HexagonLifter {
     pub(super) fn lift_vector_memory(
@@ -60,25 +60,46 @@ impl HexagonLifter {
                 new_value,
                 ..
             } => {
-                let source = if new_value {
-                    let Some(crate::isa::hexagon::decode::VectorSource::Register(reg)) =
-                        self.packet_flow.rules.vector_source()
-                    else {
-                        return Err(LiftError::Unsupported {
-                            addr: pc,
-                            mnemonic: "HVX gather store".into(),
-                        });
-                    };
-                    self.packet_vectors
-                        .result(reg)
-                        .ok_or_else(|| LiftError::Unsupported {
-                            addr: pc,
-                            mnemonic: "missing selected HVX vector result".into(),
-                        })?
+                let (source, mask) = if new_value {
+                    match self.packet_flow.rules.vector_source() {
+                        Some(VectorSource::Register(reg)) => {
+                            let value = self.packet_vectors.result(reg).ok_or_else(|| {
+                                LiftError::Unsupported {
+                                    addr: pc,
+                                    mnemonic: "missing selected HVX vector result".into(),
+                                }
+                            })?;
+                            (value, None)
+                        }
+                        Some(VectorSource::Gather) => {
+                            let Some((origin, gather)) = self.packet_vectors.gather.take() else {
+                                return Err(LiftError::Unsupported {
+                                    addr: pc,
+                                    mnemonic: "missing HVX gather".into(),
+                                });
+                            };
+                            let HvxIndexedAccess::Gather { dst, valid } = gather.access else {
+                                return Err(LiftError::Unsupported {
+                                    addr: pc,
+                                    mnemonic: "invalid HVX gather result".into(),
+                                });
+                            };
+                            ops.push(SmirOp::new(OpId(0), origin, OpKind::HvxIndexed(gather)));
+                            (dst, Some((valid, true)))
+                        }
+                        None => {
+                            return Err(LiftError::Unsupported {
+                                addr: pc,
+                                mnemonic: "unresolved HVX new-value store".into(),
+                            });
+                        }
+                    }
                 } else {
-                    self.hex_v(src)
+                    (
+                        self.hex_v(src),
+                        qmask.map(|(q, sense)| (self.hex_q(q), sense)),
+                    )
                 };
-                let mask = qmask.map(|(q, sense)| (self.hex_q(q), sense));
                 (
                     base,
                     offset,
@@ -117,6 +138,90 @@ impl HexagonLifter {
         if let Some(amount) = amount {
             self.vector_post_increment(&mut ops, pc, ctx, base, pred, amount);
         }
+        Ok((ops, ControlFlow::Fallthrough))
+    }
+
+    pub(super) fn lift_indexed_memory(
+        &mut self,
+        insn: &DecodedInsn,
+        pc: GuestAddr,
+        ctx: &mut LiftContext,
+    ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
+        let (base, modifier, first, width, pair, mask, access) = match *insn {
+            DecodedInsn::VScatter {
+                base,
+                modsel,
+                offsets,
+                esz,
+                off_pair,
+                pred,
+                data,
+                add,
+            } => (
+                base,
+                modsel,
+                offsets,
+                esz,
+                off_pair,
+                pred,
+                HvxIndexedAccess::Scatter {
+                    data: self.hex_v(data),
+                    accumulate: add,
+                },
+            ),
+            DecodedInsn::VGather {
+                base,
+                modsel,
+                offsets,
+                esz,
+                off_pair,
+                pred,
+            } => (
+                base,
+                modsel,
+                offsets,
+                esz,
+                off_pair,
+                pred,
+                HvxIndexedAccess::Gather {
+                    dst: ctx.alloc_vreg(),
+                    valid: ctx.alloc_vreg(),
+                },
+            ),
+            _ => {
+                return Err(LiftError::Unsupported {
+                    addr: pc,
+                    mnemonic: "invalid HVX indexed access".into(),
+                });
+            }
+        };
+        let offsets = match (width, pair) {
+            (2, false) => HvxOffsets::Halfwords(self.hex_v(first)),
+            (4, false) => HvxOffsets::Words(self.hex_v(first)),
+            (2, true) => HvxOffsets::WideHalfwords {
+                even: self.hex_v(first),
+                odd: self.hex_v(first ^ 1),
+            },
+            _ => {
+                return Err(LiftError::Unsupported {
+                    addr: pc,
+                    mnemonic: "invalid HVX indexed element".into(),
+                });
+            }
+        };
+        let op = HvxIndexedOp {
+            base: self.hex_reg(base),
+            modifier: self.hex_mod(modifier),
+            offsets,
+            mask: mask.map(|q| self.hex_q(q)),
+            access,
+        };
+        let ops = if matches!(access, HvxIndexedAccess::Gather { .. }) {
+            self.packet_vectors.gather = Some((pc, op));
+            Vec::new()
+        } else {
+            vec![SmirOp::new(OpId(0), pc, OpKind::HvxIndexed(op))]
+        };
         Ok((ops, ControlFlow::Fallthrough))
     }
 

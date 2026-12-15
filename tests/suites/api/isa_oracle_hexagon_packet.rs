@@ -695,3 +695,60 @@ fn invalid_os_or_missing_vector_producer_has_no_partial_ir() {
         assert_rejected(&value, "invalid HVX new-value store source or slot");
     }
 }
+
+#[test]
+fn indexed_vector_access_exposes_offset_shape_memory_effects_and_gather_dataflow() {
+    for (word, opcode, reads, writes) in [
+        (0x2f24_c042, "hvx_scatter", false, true),
+        (0x2f24_c0c2, "hvx_scatter_add", true, true),
+        (0x2f04_4600, "hvx_gather", true, false),
+    ] {
+        let words = if writes {
+            vec![word]
+        } else {
+            vec![word, 0x2826_c022]
+        };
+        let v = packet(&words);
+        let ops = v["smir"]["ops"].as_array().unwrap();
+        let op = ops.iter().find(|op| op["opcode"] == opcode).unwrap();
+        assert_eq!(op["kind"]["element_bytes"], 2);
+        assert_eq!(op["kind"]["offset_bytes"], 4);
+        assert_eq!(op["kind"]["offsets"].as_array().unwrap().len(), 2);
+        assert_eq!(op["memory"]["reads"], reads);
+        assert_eq!(op["memory"]["writes"], writes);
+        assert_eq!(op["side_effects"], true);
+        if !writes {
+            let store = ops.iter().find(|op| op["opcode"] == "hvx_store").unwrap();
+            assert_eq!(v["decoded_ops"][1]["vector_new_source"]["gather"], true);
+            assert_eq!(store["kind"]["src"], op["kind"]["dst"]);
+            assert_eq!(store["kind"]["mask"]["reg"], op["kind"]["valid"]);
+            assert_eq!(store["kind"]["mask"]["sense"], true);
+            assert!(!op["kind"]["mask"].is_null());
+        }
+    }
+    let unpaired = packet(&[0x2f04_c001]);
+    assert!(
+        unpaired["smir"]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["memory"]["reads"] == false)
+    );
+}
+
+#[test]
+fn indexed_group_conflict_rejects_the_whole_packet() {
+    for words in [
+        &[0x2f04_4001u32, 0x2f24_c102][..],       // gather + scatter
+        &[0x2f24_4182, 0x7800_c038],              // scatter not in slot zero
+        &[0x2f04_4001, 0x2826_c002],              // ordinary store with gather
+        &[0x9105_4000, 0x2f04_4001, 0x2826_c022], // extra memory slot
+    ] {
+        let value = packet(words);
+        assert_eq!(
+            value["packet_flags"]["warnings"][0], "invalid_hvx_indexed_packet",
+            "{words:x?}"
+        );
+        assert_rejected(&value, "invalid HVX scatter/gather packet");
+    }
+}

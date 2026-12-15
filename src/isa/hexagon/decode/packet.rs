@@ -166,6 +166,7 @@ pub(crate) struct PacketRules {
     pub(crate) invalid_locked_group: bool,
     vectors: vector_new::VectorHistory,
     pub(crate) invalid_vector_source: bool,
+    pub(crate) invalid_indexed_group: bool,
     temporary: bool,
     pub(crate) invalid_temporary_group: bool,
 }
@@ -215,6 +216,10 @@ impl PacketRules {
             return false;
         }
         self.slots += 1;
+        if !self.vectors.indexed_group(insn, self.final_word) {
+            self.invalid_indexed_group = true;
+            return false;
+        }
         if !self.vectors.observe(insn, self.final_word) {
             self.invalid_vector_source = true;
             return false;

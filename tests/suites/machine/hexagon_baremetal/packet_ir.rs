@@ -541,3 +541,60 @@ fn masked_off_vector_store_neither_reads_nor_publishes_any_byte() {
         );
     }
 }
+
+#[test]
+fn indexed_gather_reads_only_enabled_bytes_once_and_scatter_add_requires_exclusion() {
+    // All word offsets except the first one are outside M0=3. Q0 enables
+    // disjoint bytes 0 and 2, so the load must never see bytes 1 and 3.
+    for (words, want_reads, load, store) in [
+        (
+            &[0x2f04_4401u32, 0x2826_c022][..],
+            vec![(0x2000, 1), (0x2002, 1)],
+            true,
+            false,
+        ),
+        (&[0x2f24_c182], vec![], true, true),
+        (&[0x2f84_c102], vec![], false, true),
+    ] {
+        let (_, _, mut before) = machine(words[0], 0, 0x1000, Endianness::Little);
+        before.r[4] = 0x2000;
+        before.r[6] = 0x2100;
+        before.c[6] = 3;
+        before.q[0] = [5, 0, 0, 0];
+        before.v[1].fill(4);
+        before.v[1][0] = 0;
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let f = function(words, level);
+            let block = f.entry_block().unwrap();
+            let indexed: Vec<_> = block
+                .ops
+                .iter()
+                .filter(|op| matches!(op.kind, OpKind::HvxIndexed(_)))
+                .collect();
+            assert_eq!(indexed.len(), 1);
+            let op = indexed[0];
+            assert_eq!(op.kind.reads_memory(), load);
+            assert_eq!(op.kind.writes_memory(), store);
+            assert_eq!(op.kind.dests().len(), if store { 0 } else { 2 });
+            assert!(op.kind.has_side_effects());
+            assert!(!op.kind.is_jit_safe() && !op.is_jit_safe());
+            let mut state = context(&before);
+            let mut memory = NoPacketMemory {
+                memory: FlatMemory::with_base(0x2000, 512),
+                reads: Vec::new(),
+                writes: 0,
+            };
+            let result = SmirInterpreter::new().execute_block(&mut state, &mut memory, block);
+            assert!(
+                matches!(
+                    result,
+                    BlockResult::Exit(ExitReason::Unsupported { addr: 0x1000, .. })
+                ),
+                "{result:?}"
+            );
+            assert_eq!(memory.reads, want_reads, "{words:x?} {level:?}");
+            assert_eq!(memory.writes, 0);
+            assert_eq!((state.insn_count, state.pc), (0, 0x1000));
+        }
+    }
+}

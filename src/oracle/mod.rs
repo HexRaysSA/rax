@@ -3382,6 +3382,7 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         OpKind::VSwap { .. } => op_json!("vswap"),
         OpKind::VCondMove { .. } => op_json!("vcond_move"),
         OpKind::VPrefixSumQ { .. } => op_json!("vprefix_sum_q"),
+        OpKind::HvxIndexed(access) => hexagon::hvx_indexed_json(access),
         OpKind::HvxMemory(access) => hexagon::hvx_memory_json(access),
         OpKind::VHist { .. } => op_json!("vhist"),
         OpKind::VHistReg {

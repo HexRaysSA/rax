@@ -2,6 +2,7 @@ mod alignment;
 mod atomic;
 mod destinations;
 mod execute;
+mod indexed;
 mod transaction;
 
 use std::sync::Arc;
@@ -355,157 +356,6 @@ impl HexagonVcpu {
             v[i] = u32::from_le_bytes([buf[i * 4], buf[i * 4 + 1], buf[i * 4 + 2], buf[i * 4 + 3]]);
         }
         Ok(v)
-    }
-
-    /// Read element `idx` (0-based) of an HVX vector register `vreg` as an
-    /// `esz`-byte little-endian value (`esz` = 2 or 4).
-    fn velem(&self, vreg: u8, esz: u8, idx: usize) -> u32 {
-        let Some(reg) = self.regs.v.get(vreg as usize) else {
-            return 0;
-        };
-
-        // A scatter may use the packet temporary for offsets or data.
-        let bytes = vec_to_bytes(self.new_v_tmp[vreg as usize].as_ref().unwrap_or(reg));
-        let off = idx * esz as usize;
-        match esz {
-            2 => u16::from_le_bytes([bytes[off], bytes[off + 1]]) as u32,
-            _ => u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]),
-        }
-    }
-
-    /// Vector-byte predicate bit `i` (0..128) of vector predicate register `q`.
-    /// Predicated scatter/gather mask per byte: byte `b` of element `k` is gated
-    /// on bit `k*esz + b` (qemu's byte-granular scatter/gather predicate).
-    fn qbit(&self, q: u8, i: usize) -> bool {
-        let qv = self.regs.q[q as usize];
-        (qv[i / 32] >> (i % 32)) & 1 != 0
-    }
-
-    /// HVX V65 scatter. For each element the (data) effective address is
-    /// `EA = Rt + offset[i]`; the element is committed only if `Rt <= EA <= Rt+Mu`
-    /// (and, for the `q` forms, its predicate bit is set). `_add` forms align the
-    /// offset (`offset &= ~(esz-1)`) and accumulate (`*EA += data`); plain forms
-    /// store (`*EA = data`). Elements are processed in order (later wins).
-    #[allow(clippy::too_many_arguments)]
-    fn exec_scatter(
-        &mut self,
-        base: u8,
-        modsel: u8,
-        offsets: u8,
-        data: u8,
-        esz: u8,
-        off_pair: bool,
-        add: bool,
-        pred: Option<u8>,
-    ) -> Result<()> {
-        let mask = (esz as u32) - 1;
-        let rt = self.regs.r[base as usize] & !mask;
-        let mu = self.modifier(modsel) | mask;
-        let rt_hi = rt.wrapping_add(mu);
-        // hw (off_pair) forms: 64 halfword elements, each from a word offset in
-        // the Vvv pair; element k's offset is word (k>>1) of vector (offsets ^ (k & 1)).
-        let nelem = if off_pair { 64 } else { 128 / esz as usize };
-        let width = if esz == 2 {
-            MemWidth::Half
-        } else {
-            MemWidth::Word
-        };
-        let esz = esz as usize;
-        for k in 0..nelem {
-            let mut off = if off_pair {
-                self.velem(offsets ^ (k & 1) as u8, 4, k >> 1)
-            } else {
-                self.velem(offsets, esz as u8, k)
-            };
-            if add {
-                off &= !mask;
-            }
-            let ea = rt.wrapping_add(off);
-            if ea < rt || ea > rt_hi {
-                continue;
-            }
-            let datum = self.velem(data, esz as u8, k);
-            if add {
-                // Accumulate forms are never predicated (no `q` variant); RMW the
-                // whole element width, wrapping at that width.
-                let cur = self.load_mem(ea, width, MemSign::Unsigned)?;
-                let sum = match esz {
-                    2 => (cur as u16).wrapping_add(datum as u16) as u32,
-                    _ => cur.wrapping_add(datum),
-                };
-                self.store_mem(ea, width, sum)?;
-            } else {
-                // Plain store. The `q` forms mask PER BYTE: byte `b` of element
-                // `k` is written iff predicate bit `k*esz + b` is set (matching
-                // qemu's byte-granular scatter predicate).
-                let bytes = datum.to_le_bytes();
-                for b in 0..esz {
-                    if let Some(q) = pred {
-                        if !self.qbit(q, k * esz + b) {
-                            continue;
-                        }
-                    }
-                    self.store_mem(ea.wrapping_add(b as u32), MemWidth::Byte, bytes[b] as u32)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// HVX V65 gather: read elements from `Rt + offset[i]` into a 128-byte vector,
-    /// returning `(data, valid)`. Byte `b` is gathered (`valid[b] = true`) iff its
-    /// element's effective address is in range and (for the `q` forms) its
-    /// predicate bit is set; non-valid bytes are left for the paired store to
-    /// preserve from the destination memory (matching hardware, where the gather
-    /// temp is initialised from the destination and only valid lanes overwrite).
-    fn exec_gather(
-        &self,
-        base: u8,
-        modsel: u8,
-        offsets: u8,
-        esz: u8,
-        off_pair: bool,
-        pred: Option<u8>,
-    ) -> Result<([u8; 128], [bool; 128])> {
-        let mask = (esz as u32) - 1;
-        let rt = self.regs.r[base as usize] & !mask;
-        let mu = self.modifier(modsel) | mask;
-        let rt_hi = rt.wrapping_add(mu);
-        let nelem = if off_pair { 64 } else { 128 / esz as usize };
-        let width = if esz == 2 {
-            MemWidth::Half
-        } else {
-            MemWidth::Word
-        };
-        let esz = esz as usize;
-        let mut out = [0u8; 128];
-        let mut valid = [false; 128];
-        for k in 0..nelem {
-            let off = if off_pair {
-                self.velem(offsets ^ (k & 1) as u8, 4, k >> 1)
-            } else {
-                self.velem(offsets, esz as u8, k)
-            };
-            let ea = rt.wrapping_add(off);
-            if ea < rt || ea > rt_hi {
-                continue;
-            }
-            let datum = self.load_mem(ea, width, MemSign::Unsigned)?;
-            let bytes = datum.to_le_bytes();
-            let dst = k * esz;
-            // The `q` forms gather PER BYTE: byte `b` of element `k` is gathered
-            // iff predicate bit `k*esz + b` is set.
-            for b in 0..esz {
-                if let Some(q) = pred {
-                    if !self.qbit(q, k * esz + b) {
-                        continue;
-                    }
-                }
-                out[dst + b] = bytes[b];
-                valid[dst + b] = true;
-            }
-        }
-        Ok((out, valid))
     }
 
     fn fetch_word(&self, pc: u32) -> Result<u32> {
@@ -959,24 +809,6 @@ impl HexagonVcpu {
                             vector_inputs.push((dst, ea));
                         }
                     }
-                    // Pre-run the gather: its result (`gather_tmp`) feeds the
-                    // paired `vmem=vtmp.new` store, which the assembler encodes
-                    // BEFORE the gather. The gather instruction itself still runs
-                    // in the main loop (recomputing the same scratch).
-                    DecodedInsn::VGather {
-                        base,
-                        modsel,
-                        offsets,
-                        esz,
-                        off_pair,
-                        pred,
-                    } => {
-                        if let Ok(vec) =
-                            self.exec_gather(base, modsel, offsets, esz, off_pair, pred)
-                        {
-                            self.gather_tmp = Some(vec);
-                        }
-                    }
                     _ => {}
                 }
                 scan_pc = scan_pc.wrapping_add(4);
@@ -1000,6 +832,8 @@ impl HexagonVcpu {
                     super::decode::MULTIPLE_GPR_WRITES,
                 )));
             }
+            self.effects.paired_gather =
+                rules.vector_source() == Some(super::decode::VectorSource::Gather);
             if let Some(super::decode::VectorSource::Register(reg)) = rules.vector_source() {
                 self.vector_store_source = Some(reg);
             }

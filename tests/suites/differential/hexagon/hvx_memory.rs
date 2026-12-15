@@ -939,10 +939,9 @@ fn hvx_scatter_gather_reversed_offset_pair_is_revision_gated() {
             run_rax(&c.words, &c, varena).is_none(),
             "{label} accepted reversed offsets on V68"
         );
-        assert!(
-            run_rax_isa(&c.words, &c, varena, HexagonIsa::V69).is_some(),
-            "{label} rejected reversed offsets on V69"
-        );
+        let result = run_rax_isa(&c.words, &c, varena, HexagonIsa::V69)
+            .unwrap_or_else(|| panic!("{label} rejected reversed offsets on V69"));
+        hvx_vmem::check(&c, &result, varena, HexagonIsa::V69, label);
     }
 
     // Distinguish V30 from both V31 and an out-of-range read yielding zero.
@@ -955,4 +954,15 @@ fn hvx_scatter_gather_reversed_offset_pair_is_revision_gated() {
     let mut expected = [0; ARENA];
     expected[8..10].copy_from_slice(&0x1234u16.to_le_bytes());
     assert_eq!(out.arena, expected);
+    hvx_vmem::check(
+        &c,
+        &Out {
+            arena: expected,
+            st: c.st,
+            v: c.v,
+        },
+        varena,
+        HexagonIsa::V69,
+        "V31:30 offsets",
+    );
 }

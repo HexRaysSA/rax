@@ -103,6 +103,8 @@ impl HexagonLifter {
                     "illegal Hexagon locked packet grouping"
                 } else if self.packet_flow.rules.invalid_temporary_group {
                     "multiple HVX temporary destinations"
+                } else if self.packet_flow.rules.invalid_indexed_group {
+                    "invalid HVX scatter/gather packet"
                 } else if self.packet_flow.rules.invalid_vector_source {
                     "invalid HVX new-value store source or slot"
                 } else {

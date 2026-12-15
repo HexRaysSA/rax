@@ -400,7 +400,7 @@ fn scalar_history_preserves_nonwriters_and_data_destinations_at_mmio() {
             source.complete_io_in(&input);
         }
         let raw = source.capture_private(false).unwrap();
-        assert_eq!(&raw.data[..8], b"RAXHX005");
+        assert_eq!(&raw.data[..8], b"RAXHX006");
         let current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
         assert_eq!(current.core.producers, [NO_SCALAR_RESULT, 4]);
         let mut target = m(&words);
@@ -771,4 +771,95 @@ fn previous_checkpoint_can_resume_a_final_mmio_word() {
     target.complete_io_in(&[43]);
     assert!(target.step_insn().unwrap().is_none());
     assert_eq!((target.regs.r[0], target.packets), (43, 1));
+}
+
+#[test]
+fn scatter_add_after_mmio_restores_the_addend_and_uses_live_ram_once() {
+    // LLVM 22 { memw(r5)=r0; vscatter(r4,m0,v1.w).w+=v2 }.
+    let words = [0xa185_4000, 0x2f24_c182, 0x7f00_c000];
+    let mut source = m(&words);
+    source.regs.r[4] = 0x2000;
+    source.regs.r[5] = DEBUG_MMIO_BASE as u32;
+    source.regs.c[6] = 3;
+    source.regs.v[1].fill(3); // unaligned, rounds down to the same word
+    source.regs.v[2].fill(1);
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioWrite { .. })
+    ));
+    assert_eq!(read(&source, 0x2000), 0);
+    let mut target = m(&words);
+    let before = target.capture_private(false).unwrap().data;
+    let raw = source.capture_private(false).unwrap();
+    let state = source.get_state().unwrap();
+    for corruption in 0..4 {
+        let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        assert_eq!(current.scatter_adds, 32);
+        match corruption {
+            0 => current.scatter_adds = 33,
+            1 => current.core.writes[31].address += 1,
+            2 => current.core.writes[31].data.truncate(1),
+            _ => current.core.writes[0].data.truncate(2),
+        }
+        let mut bad = raw.clone();
+        bad.data.truncate(8);
+        bad.data.extend(crate::codec::serialize(&current).unwrap());
+        assert!(
+            target
+                .restore_private(&state, &EmulatorState::default(), &bad)
+                .is_err()
+        );
+        assert_eq!(target.capture_private(false).unwrap().data, before);
+    }
+    restore(&source, &mut target);
+    for c in [&mut source, &mut target] {
+        // A writer intervenes while the MMIO output is being delivered.
+        c.mem
+            .write_slice(&0xffff_fff0u32.to_le_bytes(), GuestAddress(0x2000))
+            .unwrap();
+        assert!(c.step_insn().unwrap().is_none());
+        assert_eq!(read(c, 0x2000), 16);
+        assert!(c.step_insn().unwrap().is_none());
+        assert_eq!(read(c, 0x2000), 16);
+        assert_eq!(c.packets, 2);
+    }
+}
+
+#[test]
+fn previous_word_image_restores_ordinary_stores_without_reinterpreting_data() {
+    let words = [0xa185_4000, 0xa184_c000];
+    let mut source = m(&words);
+    source.regs.r[4] = 0x2000;
+    source.regs.r[5] = DEBUG_MMIO_BASE as u32;
+    source.regs.r[0] = 23;
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioWrite { .. })
+    ));
+    let mut raw = source.capture_private(false).unwrap();
+    let current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    raw.data = V5_TAG.to_vec();
+    raw.data.extend(
+        crate::codec::serialize(&V5Image {
+            core: current.core,
+            admitted: current.admitted,
+            floating_point: current.floating_point,
+            reservation_size: current.reservation_size,
+        })
+        .unwrap(),
+    );
+    let mut target = m(&words);
+    target
+        .mem
+        .write_slice(&17u32.to_le_bytes(), GuestAddress(0x2000))
+        .unwrap();
+    target
+        .restore_private(
+            &source.get_state().unwrap(),
+            &EmulatorState::default(),
+            &raw,
+        )
+        .unwrap();
+    assert!(target.step_insn().unwrap().is_none());
+    assert_eq!(read(&target, 0x2000), 23);
 }

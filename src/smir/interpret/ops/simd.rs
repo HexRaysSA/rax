@@ -3245,6 +3245,7 @@ impl SmirInterpreter {
                 }
             }
 
+            OpKind::HvxIndexed(op) => Self::hvx_indexed(ctx, memory, op)?,
             OpKind::HvxMemory(op) => Self::hvx_memory(ctx, memory, op)?,
 
             OpKind::VStore { src, addr, width } => {

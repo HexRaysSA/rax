@@ -159,6 +159,12 @@ fn run_family_sg(name: &str, cases: &[(&str, &str, SgKind)], n: usize, seed: u64
         let expected = model(c, label, kind, gather, &mut dropped, &mut masked);
         let got = run_rax(&c.words, c, varena).expect("mixed scatter/gather rejected");
         check_result(label, i, c, &got, &expected);
+        let reference = Out {
+            st: c.st,
+            v: c.v,
+            arena: expected,
+        };
+        hvx_vmem::check(c, &reference, varena, HexagonIsa::V68, label);
         seed_offsets(&mut c.v, kind, region, &mut rng, false);
     }
     assert!(
@@ -175,6 +181,7 @@ fn run_family_sg(name: &str, cases: &[(&str, &str, SgKind)], n: usize, seed: u64
         let expected = model(c, label, kind, gather, &mut bounded_drops, &mut masked);
         assert_eq!(bounded_drops, 0);
         check_result(label, i, c, &outs[i], &expected);
+        hvx_vmem::check(c, &outs[i], varena, HexagonIsa::V68, label);
         let got = run_rax(&c.words, c, varena).expect("bounded scatter/gather rejected");
         check_result(label, i, c, &got, &expected);
     }
@@ -338,4 +345,72 @@ fn diff_hvx_gather() {
         0x6a73,
         true,
     );
+}
+
+#[test]
+fn indexed_memory_in_complete_packets() {
+    let Some((bin, base)) = oracle() else {
+        oracle_wire::unavailable("indexed packet oracle");
+        return;
+    };
+    let packets = [
+        "{ v0.tmp=vmem(r5+#0); vscatter(r4,m0,v1.w).w=v0 }",
+        "{ v0.cur=vmem(r5+#0); vscatter(r4,m0,v1.w).w=v0 }",
+        "{ v2.w=vadd(v3.w,v4.w); vscatter(r4,m0,v1.w).w=v2 }",
+        "{ r0=memb(r5); vscatter(r4,m0,v1.w).w+=v2 }",
+        "{ vtmp.w=vgather(r4,m0,v1.w).w; vmem(r6++#1)=vtmp.new }",
+        "{ vtmp.w=vgather(r4,m0,v1.w).w; if (p0) vmem(r6+#0)=vtmp.new }",
+        "{ v0=v1; vtmp.w=vgather(r4,m0,v1.w).w; vmem(r6+#0)=vtmp.new }",
+        "{ if (q0) vtmp.w=vgather(r4,m0,v1.w).w; vmem(r6++m1)=vtmp.new }",
+    ];
+    let asm: Vec<_> = packets.iter().map(|s| s.to_string()).collect();
+    let encodings = assemble(&asm).expect("LLVM indexed packet assembly");
+    let mut batch = Vec::new();
+    let mut rng = Rng::new(0x69_98_12);
+    for words in encodings {
+        for i in 0..16 {
+            let mut st = [0u32; ST_WORDS];
+            st[4] = base;
+            st[5] = base + 768;
+            st[6] = base + GATHER_OFF;
+            st[I_PRED] = if i & 1 == 0 { 0xff } else { 0 };
+            st[I_M0] = 511;
+            st[I_M1] = if i & 2 == 0 { 64 } else { (-128i32) as u32 };
+            let mut v = std::array::from_fn(|_| std::array::from_fn(|_| rng.next() as u32));
+            seed_offsets(&mut v, SgKind::Word, 512, &mut rng, false);
+            let arena = std::array::from_fn(|_| rng.next() as u8);
+            let qsrc = std::array::from_fn(|_| std::array::from_fn(|_| rng.next() as u8));
+            batch.push(Case {
+                words: words.clone(),
+                st,
+                v,
+                arena,
+                qsrc,
+            });
+        }
+    }
+    assert_eq!(batch.len(), 16 * packets.len());
+    let reference = run_oracle(&bin, &batch);
+    for (i, (case, expected)) in batch.iter().zip(&reference).enumerate() {
+        let label = packets[i / 16];
+        let got = run_rax(&case.words, case, base).unwrap_or_else(|| panic!("{label} rejected"));
+        assert_eq!(
+            &got.st[..NREG],
+            &expected.st[..NREG],
+            "{label} case {i} GPRs"
+        );
+        assert_eq!(got.v, expected.v, "{label} case {i} vectors");
+        if let Some(b) = got
+            .arena
+            .iter()
+            .zip(&expected.arena)
+            .position(|(a, b)| a != b)
+        {
+            panic!(
+                "{label} case {i} arena[{b}] = {} expected {}",
+                got.arena[b], expected.arena[b]
+            );
+        }
+        hvx_vmem::check(case, expected, base, HexagonIsa::V68, label);
+    }
 }

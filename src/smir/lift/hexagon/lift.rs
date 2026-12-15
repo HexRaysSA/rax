@@ -2123,12 +2123,8 @@ impl HexagonLifter {
             DecodedInsn::VLoad { .. } | DecodedInsn::VStore { .. } => {
                 return self.lift_vector_memory(insn, addr, ctx);
             }
-            // HVX V65 scatter/gather are handled by the interpreter path.
             DecodedInsn::VScatter { .. } | DecodedInsn::VGather { .. } => {
-                return Err(LiftError::Unsupported {
-                    addr,
-                    mnemonic: "vscatter_gather".to_string(),
-                });
+                return self.lift_indexed_memory(insn, addr, ctx);
             }
 
             // New-value compound compare-and-branch (`_jumpnv`): `src1` is an
