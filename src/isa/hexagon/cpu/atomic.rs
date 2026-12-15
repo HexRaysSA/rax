@@ -13,6 +13,7 @@ impl HexagonVcpu {
         dst: u8,
         results: &mut [Option<u32>; 32],
     ) -> Result<()> {
+        let addr = self.logical_address(addr, crate::error::MemoryAccessKind::Read)?;
         let size = width_bytes(width) as usize;
         self.require_ram_span(addr, size)?;
         // A failed access must preserve the preceding LL. Validate the
@@ -40,8 +41,19 @@ impl HexagonVcpu {
 
     pub(super) fn store_conditional(&self, addr: u32, width: MemWidth, src: u8) -> Result<bool> {
         let size = width_bytes(width) as u8;
+        // The low 12 bits are identical in every HVM page size. Without
+        // a possible match there is no memory or page-table access.
+        let Some(right) = self
+            .monitor
+            .get()
+            .filter(|right| right.size == size && (right.address as u32 ^ addr) & 0xfff == 0)
+        else {
+            self.monitor.clear();
+            return Ok(false);
+        };
+        let addr = self.logical_address(addr, crate::error::MemoryAccessKind::Write)?;
         let address = u64::from(addr);
-        if self.monitor.get() != Some(Reservation { address, size }) {
+        if right.address != address {
             // A mismatched SC consumes the right without probing the address.
             self.monitor.clear();
             return Ok(false);

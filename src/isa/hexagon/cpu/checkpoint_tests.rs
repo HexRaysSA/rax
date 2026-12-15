@@ -863,3 +863,71 @@ fn previous_word_image_restores_ordinary_stores_without_reinterpreting_data() {
     assert!(target.step_insn().unwrap().is_none());
     assert_eq!(read(&target, 0x2000), 23);
 }
+
+#[test]
+fn hvm_state_requires_the_same_profile_and_a_well_formed_root() {
+    use crate::isa::hexagon::hvm::{Hvm, mmu::AddressSpace};
+    let mut source = m(&[0x5480_c10c, 0x7800_c6e8]);
+    source.hvm = Some(Hvm::default());
+    source.regs.r[0] = 0x2000;
+    source.regs.r[1] = 1;
+    source.step_insn().unwrap();
+    let raw = source.capture_private(false).unwrap();
+    let state = source.get_state().unwrap();
+    let mut target = m(&[0x5480_c10c, 0x7800_c6e8]);
+    target.hvm = Some(Hvm::default());
+    let initial = target.capture_private(false).unwrap().data;
+    for bad_endian in [false, true] {
+        let mut bad = raw.clone();
+        let mut image: HvmImage = crate::codec::deserialize(&bad.data[8..]).unwrap();
+        if bad_endian {
+            image.vm.endian = Endianness::Big;
+        } else {
+            image.vm.map = AddressSpace::Linear(0x1001);
+        }
+        bad.data = HVM_TAG.to_vec();
+        bad.data.extend(crate::codec::serialize(&image).unwrap());
+        assert!(
+            target
+                .restore_private(&state, &EmulatorState::default(), &bad)
+                .is_err()
+        );
+        assert_eq!(target.capture_private(false).unwrap().data, initial);
+    }
+    restore(&source, &mut target);
+    assert_eq!(
+        target.hvm.as_ref().unwrap().map,
+        AddressSpace::Table(0x2000)
+    );
+    // The target owns the page table. An empty leaf denies execution.
+    assert!(matches!(
+        target.step_insn(),
+        Err(Error::PageFault {
+            vaddr: 0x1004,
+            error_code: 0x11
+        })
+    ));
+}
+
+#[test]
+fn hvm_user_mode_cannot_install_or_invalidate_address_maps() {
+    for word in [0x5480_c108, 0x5480_c10c] {
+        let mut user = m(&[word]);
+        let mut vm = crate::isa::hexagon::HexagonHvm::default();
+        vm.user = true;
+        vm.map = crate::isa::hexagon::hvm::mmu::AddressSpace::Table(0x2000);
+        // 4 MiB identity mapping with U and X, no data permission.
+        user.mem
+            .write_slice(&0x825u32.to_le_bytes(), GuestAddress(0x2000))
+            .unwrap();
+        user.hvm = Some(vm);
+        user.regs.r[0] = 0x3000;
+        user.regs.r[1] = 1;
+        let before = user.capture_private(false).unwrap().data;
+        assert!(matches!(
+            user.step_insn().unwrap(),
+            Some(VcpuExit::Exception(0x1b))
+        ));
+        assert_eq!(user.capture_private(false).unwrap().data, before);
+    }
+}

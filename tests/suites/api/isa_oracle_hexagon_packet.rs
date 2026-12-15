@@ -752,3 +752,35 @@ fn indexed_group_conflict_rejects_the_whole_packet() {
         assert_rejected(&value, "invalid HVX scatter/gather packet");
     }
 }
+
+#[test]
+fn trap1_reports_service_register_and_solo_packet_constraints() {
+    // LLVM 22 J2_trap1: implicit R0 on earlier machines, explicit Rx on V65+.
+    for (word, reg, service) in [(0x5480_c10c, 0, 11), (0x549f_df1c, 31, 255)] {
+        let little = packet(&[word]);
+        let big = packet_endian(&[word], rax::config::Endianness::Big);
+        for value in [little, big] {
+            assert_eq!(value["decoded_ops"][0]["opcode"], "J2_trap1");
+            assert_eq!(value["decoded_ops"][0]["fields"][0]["value"], reg);
+            assert_eq!(value["decoded_ops"][0]["fields"][1]["value"], service);
+            assert_eq!(value["control_flow"]["trap"], "trap1");
+            assert_eq!(value["control_flow"]["register"], reg);
+            assert_eq!(value["control_flow"]["immediate"], service);
+            assert_eq!(value["smir"]["bytes_consumed"], 4, "{value}");
+        }
+    }
+    for word in [0x5480_c10c, 0x5400_c000] {
+        for words in [
+            [0x7800_46e8, word],
+            [word & !0x8000, 0x7800_c6e8],
+            [0x0000_4000, word],
+        ] {
+            let value = packet(&words);
+            assert_eq!(
+                value["packet_flags"]["warnings"][0], "illegal_system_trap_packet",
+                "{words:x?}"
+            );
+            assert_rejected(&value, "system trap must be the only packet word");
+        }
+    }
+}

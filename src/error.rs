@@ -40,6 +40,9 @@ pub enum Error {
     },
     #[error("Emulator error: {0}")]
     Emulator(String),
+    /// HVM virtual machine check (80-NB419-3 Table 7-2).
+    #[error("Hexagon virtual machine check {cause:#x} at logical address {address:#x}")]
+    HexagonMachineCheck { cause: u16, address: u32 },
     #[error("Page fault at vaddr {vaddr:#x} (error_code={error_code:#x})")]
     PageFault { vaddr: u64, error_code: u64 },
     /// Architectural alignment failure before a guest access occurs.

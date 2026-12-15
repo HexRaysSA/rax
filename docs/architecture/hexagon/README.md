@@ -54,6 +54,38 @@ The Hexagon state represented by the implementation and tests includes:
 
 A differential harness can compare only what its serialization format exports. “Zero divergence” means no difference in that projection for the executed corpus, not proof over hidden state or every input.
 
+## HVM virtual memory
+
+Rust callers can start a guest processor with `HexagonVcpu::new_hvm`. The
+ordinary constructor and bare-metal CLI retain flat addressing. In SMIR,
+initialize `HexagonRegState.hvm` with `Some(HexagonHvm::new(endian))` and
+supply a memory backend that can read logical RAM descriptors without device
+callbacks. `FlatMemory` implements this contract. The lifter takes canonical
+little-endian instruction words. Guest scalar data and mapping descriptors
+use the configured byte order. HVX transfers preserve byte order in memory.
+
+The bootstrap identity map covers addresses below `0xff00_0000`. The
+guest installs a map with the solo instruction `trap1(#11)` (`vmnewmap`).
+R0 supplies the logical root address. R1 selects a linked translation list
+(0) or a page table (1). The root must be word aligned. A malformed request
+returns `-1` in R0 and retains the old root. Supported pages range from
+4 KiB to 16 MiB in factors of four. Each access walks the current descriptors,
+so `trap1(#10)` (`vmclrmap`) has no stale translations to evict. The
+[HVM specification](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagin_Virtual_Machine_Specification.pdf#page=32)
+defines both formats in chapter 9 and the calls in Appendix A.
+
+Translation checks fetch, read, write and user permissions before guest
+effects. Cross-page vector transfers resolve each chunk separately. The
+store log, MMIO exits and load-locked reservations use logical addresses,
+so aliases refer to the same storage. A failed walk retains the packet PC.
+Table 7-1 gives the access causes. An unusable descriptor raises machine
+check `0x03` on use. A backend without descriptor reads exits as unsupported.
+
+HVM checkpoints use `RAXHM001` to retain the mapping profile and the
+packet continuation. Flat snapshots keep `RAXHX006`. Restoring a different
+profile or omitting the HVM envelope fails before any state is published.
+The memory services alone do not provide a complete guest operating system.
+
 ## Packet semantics
 
 Hexagon is packetized. Instructions grouped into a packet conceptually observe the packet’s old architectural state and commit their effects at packet completion. Correct implementation therefore requires more than executing encodings one after another.

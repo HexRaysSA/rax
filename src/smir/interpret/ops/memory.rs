@@ -500,20 +500,25 @@ impl SmirInterpreter {
 
             OpKind::LoadExclusive { dst, addr, width } => {
                 let effective_addr = self.compute_address(ctx, addr);
-                let (val, ticket) = if ctx.source_arch == SourceArch::Hexagon {
+                let (val, ticket, witness) = if ctx.source_arch == SourceArch::Hexagon {
+                    let logical = memory.hexagon_reservation_address(effective_addr, false)?;
                     let ticket = memory
                         .packet_reservations()
                         .ok_or(MemoryError::ExclusiveFailed)?
-                        .reserve(effective_addr, width.bytes() as usize);
+                        .reserve(logical, width.bytes() as usize);
                     (
                         self.load_memory(memory, effective_addr, *width, SignExtend::Zero)?,
                         Some(ticket),
+                        logical,
                     )
                 } else {
-                    (memory.load_exclusive(effective_addr, *width)?, None)
+                    (
+                        memory.load_exclusive(effective_addr, *width)?,
+                        None,
+                        effective_addr,
+                    )
                 };
-                ctx.exclusive_monitor
-                    .mark_exclusive(effective_addr, *width, val);
+                ctx.exclusive_monitor.mark_exclusive(witness, *width, val);
                 ctx.exclusive_monitor.packet = ticket;
                 ctx.write_vreg(*dst, val);
             }
@@ -528,12 +533,23 @@ impl SmirInterpreter {
                 let val = ctx.read_vreg(*src);
                 let success = if ctx.source_arch == SourceArch::Hexagon {
                     let monitor = &ctx.exclusive_monitor;
-                    let success = monitor.check_exclusive(effective_addr, *width)
-                        && monitor.packet.as_ref().is_some_and(|ticket| {
-                            memory.packet_reservations().is_some_and(|reservations| {
-                                reservations.holds(ticket, effective_addr, width.bytes() as usize)
+                    // Do not walk an address that cannot possibly match a
+                    // live physical reservation. HVM pages are at least 4 KiB.
+                    let possible = monitor.size == *width
+                        && monitor
+                            .addr
+                            .is_some_and(|addr| (addr ^ effective_addr) & 0xfff == 0);
+                    let success = if possible {
+                        let logical = memory.hexagon_reservation_address(effective_addr, true)?;
+                        monitor.check_exclusive(logical, *width)
+                            && monitor.packet.as_ref().is_some_and(|ticket| {
+                                memory.packet_reservations().is_some_and(|reservations| {
+                                    reservations.holds(ticket, logical, width.bytes() as usize)
+                                })
                             })
-                        });
+                    } else {
+                        false
+                    };
                     if success {
                         self.store_memory(memory, effective_addr, val, *width)?;
                     }

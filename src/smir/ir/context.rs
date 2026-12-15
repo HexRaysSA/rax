@@ -16,6 +16,11 @@ use crate::smir::ir::{X86Segment, X86StringIoKind};
 /// Reason for execution exit
 #[derive(Clone, Debug)]
 pub enum ExitReason {
+    /// A guest translation fault or an invalid logical HVM descriptor.
+    HexagonHvmFault {
+        pc: GuestAddr,
+        fault: crate::isa::hexagon::HexagonHvmFault,
+    },
     /// Exact AArch64 CPU fault before retirement; no inferred generic syndrome.
     Aarch64Fault {
         pc: GuestAddr,
@@ -827,6 +832,8 @@ impl Aarch64RegState {
 /// Hexagon register state
 #[derive(Clone, Debug, Default)]
 pub struct HexagonRegState {
+    /// Guest mode is opt-in. The ordinary Hexagon interpreter uses flat memory.
+    pub hvm: Option<crate::isa::hexagon::HexagonHvm>,
     /// General purpose registers R0-R31
     pub r: [u32; 32],
     /// Predicate registers P0-P3 (full 8-bit value: 0x00/0xff for scalar

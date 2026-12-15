@@ -84,6 +84,27 @@ impl std::error::Error for MemoryError {}
 
 /// Memory interface for SMIR execution
 pub trait SmirMemory: Send {
+    /// Side-effect-free logical RAM read for an HVM page walk. An
+    /// implementation without this facility cannot run translated HVM
+    /// accesses. Descriptors must never be routed to a device callback.
+    fn hexagon_descriptor(
+        &self,
+        _address: u32,
+        _bytes: &mut [u8],
+    ) -> Option<Result<(), MemoryError>> {
+        None
+    }
+
+    /// LL/SC witnesses identify the storage selected by the issued access.
+    /// On a flat backend the effective address already names that storage.
+    fn hexagon_reservation_address(
+        &self,
+        addr: GuestAddr,
+        _write: bool,
+    ) -> Result<GuestAddr, MemoryError> {
+        Ok(addr)
+    }
+
     /// Optional authoritative source-page GP lookup at this guest instruction.
     /// A translated backend may return an exact instruction-fetch fault.
     fn aarch64_instruction_guarded(
@@ -142,6 +163,12 @@ pub trait SmirMemory: Send {
             failure_order,
             endian,
         )
+    }
+
+    /// Byte order for typed scalar loads and stores. Byte streams, vector
+    /// lanes and operations with explicit endianness are unaffected.
+    fn scalar_endian(&self) -> Endian {
+        Endian::Little
     }
 
     /// Read bytes from memory
@@ -415,6 +442,19 @@ impl FlatMemory {
 }
 
 impl SmirMemory for FlatMemory {
+    fn hexagon_descriptor(
+        &self,
+        address: u32,
+        bytes: &mut [u8],
+    ) -> Option<Result<(), MemoryError>> {
+        let addr = u64::from(address);
+        Some(self.offset(addr).and_then(|start| {
+            let end = self.end(start, addr, bytes.len())?;
+            bytes.copy_from_slice(&self.data[start..end]);
+            Ok(())
+        }))
+    }
+
     fn packet_reservations(&mut self) -> Option<&mut PacketReservations> {
         Some(&mut self.packet_reservations)
     }

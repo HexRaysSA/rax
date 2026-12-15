@@ -3,6 +3,7 @@ mod atomic;
 mod destinations;
 mod execute;
 mod indexed;
+mod mapping;
 mod transaction;
 
 use std::sync::Arc;
@@ -213,6 +214,7 @@ pub struct HexagonVcpu {
     id: u32,
     regs: HexagonRegisters,
     mem: Arc<GuestMemoryMmap>,
+    hvm: Option<super::hvm::Hvm>,
     halted: bool,
     pending_mmio: Option<MmioPending>,
     pending_packet: Option<PacketState>,
@@ -261,6 +263,7 @@ impl HexagonVcpu {
             id,
             regs: HexagonRegisters::default(),
             mem,
+            hvm: None,
             halted: false,
             pending_mmio: None,
             pending_packet: None,
@@ -280,6 +283,8 @@ impl HexagonVcpu {
         }
     }
 
+    // Scalar helpers take issued logical addresses. Effective-address
+    // calculation, writeback and alignment checking use virtual addresses.
     fn read_u8(&self, addr: u32) -> Result<u8> {
         let mut buf = [0u8; 1];
         self.read_packet_data(addr, &mut buf)?;
@@ -350,7 +355,7 @@ impl HexagonVcpu {
     /// the words use the same LE packing as the `v[]` register storage.
     fn read_vec(&self, addr: u32) -> Result<[u32; 32]> {
         let mut buf = [0u8; 128];
-        self.read_packet_data(addr, &mut buf)?;
+        self.read_virtual(addr, &mut buf, true)?;
         let mut v = [0u32; 32];
         for i in 0..32 {
             v[i] = u32::from_le_bytes([buf[i * 4], buf[i * 4 + 1], buf[i * 4 + 2], buf[i * 4 + 3]]);
@@ -370,7 +375,8 @@ impl HexagonVcpu {
         // Instruction words belong to the packet-entry image even when a
         // pending store overlaps a later word of this same packet.
         let mut bytes = [0; 4];
-        self.read_packet_ram(pc, &mut bytes)?;
+        let logical = self.logical_address(pc, crate::error::MemoryAccessKind::Fetch)?;
+        self.read_packet_ram(logical, &mut bytes)?;
         Ok(match self.endian {
             Endianness::Little => u32::from_le_bytes(bytes),
             Endianness::Big => u32::from_be_bytes(bytes),

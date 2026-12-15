@@ -1,5 +1,7 @@
 //! Explicit Hexagon packet boundaries, rollback and backend write publication.
 
+mod hvm;
+
 use super::*;
 use crate::isa::hexagon::fp;
 use crate::smir::ir::context::VRegFile;
@@ -45,6 +47,8 @@ impl PacketSnapshot {
 
 struct PacketMemory<'a> {
     inner: &'a mut dyn SmirMemory,
+    hvm: Option<crate::isa::hexagon::HexagonHvm>,
+    walk_failure: std::cell::Cell<Option<hvm::WalkFailure>>,
     active: bool,
     writes: Vec<PacketWrite>,
     fences: Vec<FenceKind>,
@@ -63,37 +67,80 @@ impl PacketMemory<'_> {
 }
 
 impl SmirMemory for PacketMemory<'_> {
+    fn scalar_endian(&self) -> Endian {
+        if self
+            .hvm
+            .as_ref()
+            .is_some_and(|vm| vm.endian == crate::config::Endianness::Big)
+        {
+            Endian::Big
+        } else {
+            Endian::Little
+        }
+    }
+
     fn read(&mut self, addr: GuestAddr, data: &mut [u8]) -> Result<(), MemoryError> {
-        self.inner.read(addr, data)?;
-        for write in &self.writes {
-            for (index, byte) in data.iter_mut().enumerate() {
-                let location = u128::from(addr) + index as u128;
-                if let Some(offset) = location.checked_sub(u128::from(write.addr))
-                    && let Ok(offset) = usize::try_from(offset)
-                    && let Some(value) = write.data.get(offset)
-                {
-                    *byte = *value;
+        let mut offset = 0;
+        while offset < data.len() {
+            let at = addr.wrapping_add(offset as u64);
+            let (logical, remaining) = self.translate(at, false)?;
+            let n = remaining.min(data.len() - offset);
+            let chunk = &mut data[offset..offset + n];
+            self.inner.read(logical, chunk)?;
+            // A prior slot can store through a different virtual alias.
+            for write in &self.writes {
+                for (index, byte) in chunk.iter_mut().enumerate() {
+                    let location = u128::from(logical) + index as u128;
+                    if let Some(delta) = location.checked_sub(u128::from(write.addr))
+                        && let Ok(delta) = usize::try_from(delta)
+                        && let Some(value) = write.data.get(delta)
+                    {
+                        *byte = *value;
+                    }
                 }
             }
+            offset += n;
         }
         Ok(())
     }
 
     fn write(&mut self, addr: GuestAddr, data: &[u8]) -> Result<(), MemoryError> {
-        if self.active {
-            self.inner.probe_write(addr, data.len())?;
-            self.writes.push(PacketWrite {
-                addr,
-                data: data.to_vec(),
-            });
-            Ok(())
-        } else {
-            self.inner.write(addr, data)
+        if !self.active {
+            return self.inner.write(addr, data);
         }
+        let mut offset = 0;
+        while offset < data.len() {
+            let at = addr.wrapping_add(offset as u64);
+            let (logical, remaining) = self.translate(at, true)?;
+            let n = remaining.min(data.len() - offset);
+            self.inner.probe_write(logical, n)?;
+            self.writes.push(PacketWrite {
+                addr: logical,
+                data: data[offset..offset + n].to_vec(),
+            });
+            offset += n;
+        }
+        Ok(())
     }
 
     fn probe(&self, addr: GuestAddr, size: usize, write: bool) -> Result<(), MemoryError> {
-        self.inner.probe(addr, size, write)
+        let mut offset = 0;
+        while offset < size {
+            let at = addr.wrapping_add(offset as u64);
+            let (logical, remaining) = self.translate(at, write)?;
+            let n = remaining.min(size - offset);
+            self.inner.probe(logical, n, write)?;
+            offset += n;
+        }
+        Ok(())
+    }
+
+    fn hexagon_reservation_address(
+        &self,
+        addr: GuestAddr,
+        write: bool,
+    ) -> Result<GuestAddr, MemoryError> {
+        self.translate(addr, write).map(|(logical, _)| logical)
     }
 
     fn packet_reservations(&mut self) -> Option<&mut PacketReservations> {
@@ -243,12 +290,15 @@ impl SmirInterpreter {
         }
         let mut memory = PacketMemory {
             inner: memory,
+            hvm: hvm::state(context),
+            walk_failure: Default::default(),
             active: false,
             writes: Vec::new(),
             fences: Vec::new(),
         };
         let mut snapshot: Option<PacketSnapshot> = None;
         let mut retired = 0;
+        let mut virtual_call = false;
         let mut floating_point = false;
         let mut written_gprs = 0u32;
         for (index, op) in block.ops.iter().enumerate() {
@@ -264,6 +314,11 @@ impl SmirInterpreter {
                 if context.debug.single_step && retired != 0 {
                     return BlockResult::Exit(ExitReason::SingleStep);
                 }
+                if memory.hvm.is_some()
+                    && let Err(reason) = memory.check_fetch(op.guest_pc, &block.ops[index + 1..])
+                {
+                    return BlockResult::Exit(reason);
+                }
                 floating_point = false;
                 let Some(claims) = entry_claims(&block.ops[index + 1..], context) else {
                     return write_conflict();
@@ -272,6 +327,22 @@ impl SmirInterpreter {
                 snapshot = Some(PacketSnapshot::capture(context));
                 memory.active = true;
                 continue;
+            }
+            if let OpKind::Swi { imm } = op.kind
+                && memory.hvm.is_some()
+                && snapshot.is_some()
+            {
+                match hvm::call(context, imm) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        virtual_call = true;
+                        continue;
+                    }
+                    Err(reason) => {
+                        snapshot.take().expect("HVM packet").restore(context);
+                        return BlockResult::Exit(reason);
+                    }
+                }
             }
             if let OpKind::HexagonCheckGprWrites { mask, cond, sense } = op.kind {
                 if let Some(predicate @ VReg::Virtual(_)) = cond
@@ -312,6 +383,11 @@ impl SmirInterpreter {
                 context.arch_regs.set_pc(context.pc);
                 context.insn_count = context.insn_count.saturating_add(1);
                 retired += 1;
+                if virtual_call {
+                    // The syscall terminator denotes the unhandled supervisor
+                    // exit. An HVM service instead resumes after the solo word.
+                    return BlockResult::Continue(context.pc);
+                }
                 if floating_point
                     && matches!(&context.arch_regs,
                     ArchRegState::Hexagon(h) if fp::trap_pending(h.usr))
@@ -391,7 +467,7 @@ impl SmirInterpreter {
                 } else {
                     op.guest_pc
                 };
-                return BlockResult::Exit(memory_exit(error, op.kind.writes_memory(), pc));
+                return BlockResult::Exit(memory.walk_exit(pc, error, op.kind.writes_memory()));
             }
             if let Some(mut reason) = context.exit_reason.take() {
                 if let Some(initial) = snapshot.take() {

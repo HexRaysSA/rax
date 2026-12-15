@@ -489,6 +489,11 @@ pub enum DecodedInsn {
         lpcfg: Option<u8>,
     },
     Trap0,
+    /// Solo system instruction. R0 is implicit in the historical form.
+    Trap1 {
+        reg: u8,
+        imm: u8,
+    },
     /// V69 temporary assignment. Rename this packet's V sources without
     /// writing the register file. A pair's second destination is dst xor 1.
     VTemp {

@@ -1,6 +1,7 @@
 //! Decoded scalar, control-flow, and vector instruction execution.
 
 use super::*;
+use crate::error::MemoryAccessKind::{Read, Write};
 use crate::isa::hexagon::semantics::merge_predicate;
 
 impl HexagonVcpu {
@@ -108,6 +109,7 @@ impl HexagonVcpu {
                     new_r[reg as usize] = Some(value);
                 }
 
+                let addr = self.logical_address(addr, Read)?;
                 if Self::is_mmio(addr) {
                     let size = match width {
                         MemWidth::Byte => 1,
@@ -179,6 +181,7 @@ impl HexagonVcpu {
                 // `w` = access width in bits (8 byte / 16 half). Shift Ryy right
                 // by w and insert the freshly-loaded value at the top:
                 //   Ryy = (Ryy u>> w) | (zxt(load) << (64-w)).
+                let addr = self.logical_address(addr, Read)?;
                 let (w, loaded) = match width {
                     MemWidth::Byte => (8u32, self.read_u8(addr)? as u64),
                     MemWidth::Half => (16u32, self.read_u16(addr)? as u64),
@@ -212,6 +215,7 @@ impl HexagonVcpu {
                 }
                 // Load `count` contiguous bytes; unpack each into a halfword
                 // lane, sign- (membh) or zero-extended (memubh).
+                let addr = self.logical_address(addr, Read)?;
                 let mut result: u64 = 0;
                 for i in 0..count as u32 {
                     let b = self.read_u8(addr.wrapping_add(i))?;
@@ -256,6 +260,7 @@ impl HexagonVcpu {
                     new_r[reg as usize] = Some(value);
                 }
 
+                let addr = self.logical_address(addr, Write)?;
                 if width == MemWidth::Double {
                     let even = src & !1;
                     let odd = even.wrapping_add(1);
@@ -356,6 +361,7 @@ impl HexagonVcpu {
                     }
                 };
 
+                let addr = self.logical_address(addr, Write)?;
                 if Self::is_mmio(addr) {
                     let data = match width {
                         MemWidth::Byte => vec![value as u8],
@@ -386,7 +392,7 @@ impl HexagonVcpu {
                 let fp = self.regs.r[30];
                 let lr = self.regs.r[31];
                 let value = ((lr as u64) << 32) | fp as u64;
-                self.write_u64(ea, value)?;
+                self.write_u64(self.logical_address(ea, Write)?, value)?;
                 let new_sp = ea.wrapping_sub(size);
                 new_r[base as usize] = Some(new_sp);
                 new_r[30] = Some(ea);
@@ -397,7 +403,7 @@ impl HexagonVcpu {
                 update_lr_fp,
             } => {
                 let addr = self.regs.r[base as usize];
-                let value = self.read_u64(addr)?;
+                let value = self.read_u64(self.logical_address(addr, Read)?)?;
                 let fp = (value & 0xffff_ffff) as u32;
                 let lr = (value >> 32) as u32;
                 if let Some(dst) = dst {
@@ -427,7 +433,7 @@ impl HexagonVcpu {
                     }
                 }
                 let addr = self.regs.r[base as usize];
-                let value = self.read_u64(addr)?;
+                let value = self.read_u64(self.logical_address(addr, Read)?)?;
                 let fp = (value & 0xffff_ffff) as u32;
                 let lr = (value >> 32) as u32;
                 if let Some(dst) = dst {
@@ -674,7 +680,7 @@ impl HexagonVcpu {
             DecodedInsn::DcZero { base } => {
                 // Zero the 32-byte cache line containing Rs (aligned down to 32).
                 let ea = self.regs.r[base as usize] & !31;
-                self.write_packet_memory(ea, &[0u8; 32])?;
+                self.write_virtual(ea, &[0u8; 32])?;
             }
             DecodedInsn::LoopStartReg {
                 loop_id,
@@ -719,6 +725,9 @@ impl HexagonVcpu {
                     }
                 }
             }
+            DecodedInsn::Trap1 { reg, imm } => {
+                return self.virtual_instruction(reg, imm, new_r);
+            }
             DecodedInsn::Trap0 => {
                 return Ok(Some(VcpuExit::Shutdown));
             }
@@ -731,6 +740,7 @@ impl HexagonVcpu {
                 src,
             } => {
                 let ea = self.regs.r[base as usize].wrapping_add(offset as u32);
+                let ea = self.rmw_address(ea)?;
                 // A read-modify-write memop on the serial/debug MMIO range would
                 // need two device transactions (an MMIO read and an MMIO write)
                 // that the single-exit MMIO model can't express, and these
@@ -834,8 +844,7 @@ impl HexagonVcpu {
                     // V69 HVX §3.6. Q enables bytes, never permissions.
                     // Even Q=0 requires write access to the full VMEM line.
                     if qmask.is_some() || (new_value && self.effects.paired_gather) {
-                        self.require_ram_span(ea, 128)?;
-                        reservations::preflight_write(&self.mem, u64::from(ea), 128)?;
+                        self.probe_virtual_write(ea, 128)?;
                     }
                     // Scatter release is a barrier with no vector source.
                     let bytes = if srls {
@@ -857,7 +866,7 @@ impl HexagonVcpu {
                             for span in
                                 crate::isa::hexagon::memory_access::vector_store_runs(enable)
                             {
-                                self.write_packet_memory(
+                                self.write_virtual(
                                     ea.wrapping_add(span.start as u32),
                                     &data[span],
                                 )?;
@@ -879,10 +888,7 @@ impl HexagonVcpu {
                             if sense { bits } else { !bits }
                         });
                         for span in crate::isa::hexagon::memory_access::vector_store_runs(mask) {
-                            self.write_packet_memory(
-                                ea.wrapping_add(span.start as u32),
-                                &bytes[span],
-                            )?;
+                            self.write_virtual(ea.wrapping_add(span.start as u32), &bytes[span])?;
                         }
                     }
                     // Post-increment: `pi` by the (vector-unit) immediate, `ppu` by
@@ -989,9 +995,13 @@ impl HexagonVcpu {
                     let pair = usize::from(src & !1);
                     let value =
                         u64::from(self.regs.r[pair]) | (u64::from(self.regs.r[pair + 1]) << 32);
-                    self.write_u64(addr, value)?;
+                    self.write_u64(self.logical_address(addr, Write)?, value)?;
                 } else {
-                    self.store_mem(addr, width, self.regs.r[usize::from(src)])?;
+                    self.store_mem(
+                        self.logical_address(addr, Write)?,
+                        width,
+                        self.regs.r[usize::from(src)],
+                    )?;
                 }
             }
             DecodedInsn::Vsplice {

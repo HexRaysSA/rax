@@ -205,6 +205,9 @@ impl SmirInterpreter {
         let mut buf = [0u8; 8];
         let size = width.bytes() as usize;
         memory.read(addr, &mut buf[..size])?;
+        if size > 1 && memory.scalar_endian() == Endian::Big {
+            buf[..size].reverse();
+        }
 
         let raw = u64::from_le_bytes(buf);
 
@@ -235,8 +238,11 @@ impl SmirInterpreter {
         value: u64,
         width: MemWidth,
     ) -> Result<(), MemoryError> {
-        let bytes = value.to_le_bytes();
+        let mut bytes = value.to_le_bytes();
         let size = width.bytes() as usize;
+        if size > 1 && memory.scalar_endian() == Endian::Big {
+            bytes[..size].reverse();
+        }
         memory.write(addr, &bytes[..size])
     }
 }

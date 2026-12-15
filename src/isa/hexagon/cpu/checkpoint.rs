@@ -11,6 +11,7 @@ const V3_TAG: &[u8; 8] = b"RAXHX003";
 const V4_TAG: &[u8; 8] = b"RAXHX004";
 const V5_TAG: &[u8; 8] = b"RAXHX005";
 const TAG: &[u8; 8] = b"RAXHX006";
+const HVM_TAG: &[u8; 8] = b"RAXHM001";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -96,6 +97,15 @@ struct CurrentImage {
     core: Image,
     floating_point: bool,
     reservation_size: Option<u8>,
+}
+
+/// Flat and HVM memory environments are not interchangeable. The HVM
+/// envelope embeds the unchanged V6 packet image. Addresses already in
+/// the pending store log and the LL witness are logical, never re-walked.
+#[derive(Serialize, Deserialize)]
+struct HvmImage {
+    vm: crate::isa::hexagon::hvm::Hvm,
+    cpu: CurrentImage,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -529,8 +539,23 @@ impl HexagonVcpu {
             floating_point: self.effects.floating_point,
             reservation_size: right.map(|r| r.size),
         };
-        let payload = crate::codec::serialize_limited(&current, MAX_PAYLOAD).map_err(invalid)?;
-        let mut data = TAG.to_vec();
+        let (tag, payload) = if let Some(vm) = &self.hvm {
+            if !vm.valid(self.endian) {
+                return Err(invalid("invalid HVM page-table root"));
+            }
+            let image = HvmImage {
+                vm: vm.clone(),
+                cpu: current,
+            };
+            (
+                HVM_TAG,
+                crate::codec::serialize_limited(&image, MAX_PAYLOAD),
+            )
+        } else {
+            (TAG, crate::codec::serialize_limited(&current, MAX_PAYLOAD))
+        };
+        let payload = payload.map_err(invalid)?;
+        let mut data = tag.to_vec();
         data.extend_from_slice(&payload);
         Ok(BackendContext {
             kind: HEXAGON_CONTEXT,
@@ -555,21 +580,39 @@ impl HexagonVcpu {
             .data
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
+        if (tag == HVM_TAG) != self.hvm.is_some() {
+            return Err(invalid("HVM execution profile differs"));
+        }
         let legacy = tag == LEGACY_TAG;
-        if !legacy && tag != V2_TAG && tag != V3_TAG && tag != V4_TAG && tag != V5_TAG && tag != TAG
+        if tag != HVM_TAG
+            && !legacy
+            && tag != V2_TAG
+            && tag != V3_TAG
+            && tag != V4_TAG
+            && tag != V5_TAG
+            && tag != TAG
         {
             return Err(invalid("tag differs"));
         }
         if payload.len() > MAX_PAYLOAD {
             return Err(invalid("record exceeds budget"));
         }
+        let mut hvm = None;
         let CurrentImage {
             scatter_adds,
             admitted,
             core: image,
             floating_point,
             reservation_size,
-        } = if tag == TAG {
+        } = if tag == HVM_TAG {
+            let envelope: HvmImage =
+                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            if !envelope.vm.valid(self.endian) {
+                return Err(invalid("invalid HVM page-table root"));
+            }
+            hvm = Some(envelope.vm);
+            envelope.cpu
+        } else if tag == TAG {
             crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
         } else if tag == V5_TAG {
             let V5Image {
@@ -675,6 +718,7 @@ impl HexagonVcpu {
         }
         image.validate(self)?;
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
+        candidate.hvm = hvm;
         let paired_gather = image.validate_words(admitted)?;
         image.validate_increments(self, scatter_adds)?;
         image.install(

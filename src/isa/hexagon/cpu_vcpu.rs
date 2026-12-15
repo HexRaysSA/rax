@@ -6,6 +6,15 @@ use super::*;
 const RUN_BATCH_PACKETS: u64 = 100_000;
 
 impl HexagonVcpu {
+    fn require_hvm_context(&self, present: bool) -> Result<()> {
+        if self.hvm.is_some() && !present {
+            return Err(Error::InvalidConfig(
+                "Hexagon HVM checkpoint lacks its address space".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Executes (or resumes) one packet, counting it once it commits. A packet
     /// suspended at an MMIO exit commits when it is resumed and completes.
     fn step_counted(&mut self) -> Result<Option<VcpuExit>> {
@@ -64,6 +73,7 @@ impl VCpu for HexagonVcpu {
         context: Option<&crate::vm::snapshot::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
+        self.require_hvm_context(context.is_some())?;
         if let Some(raw) = context {
             self.prepare_private(state, emulator, raw)?;
         }
@@ -77,6 +87,7 @@ impl VCpu for HexagonVcpu {
         _resources: &crate::vm::snapshot::PreparedResources,
     ) -> Result<Option<Box<dyn VCpu>>> {
         self.validate_checkpoint_state(state, emulator)?;
+        self.require_hvm_context(context.is_some())?;
         context
             .map(|raw| {
                 self.prepare_private(state, emulator, raw)
@@ -97,6 +108,7 @@ impl VCpu for HexagonVcpu {
         context: Option<&crate::vm::snapshot::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
+        self.require_hvm_context(context.is_some())?;
         match context {
             Some(raw) => self.restore_private(state, emulator, raw),
             None => {

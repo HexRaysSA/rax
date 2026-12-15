@@ -40,12 +40,13 @@ pub(crate) fn scalar_write_predicate(insn: &DecodedInsn) -> Option<PredCond> {
 pub(crate) enum OpcodeRestriction {
     Revision { opcode: Opcode, minimum: u16 },
     PairOrder,
+    RegisterTrap,
 }
 
 impl OpcodeRestriction {
     pub(crate) fn warning(self) -> &'static str {
         match self {
-            Self::Revision { .. } => "unsupported_hexagon_revision",
+            Self::Revision { .. } | Self::RegisterTrap => "unsupported_hexagon_revision",
             Self::PairOrder => "unsupported_hvx_pair_order",
         }
     }
@@ -57,6 +58,7 @@ impl std::fmt::Display for OpcodeRestriction {
             Self::Revision { opcode, minimum } => {
                 write!(f, "{} requires V{minimum}", opcode::opcode_name(*opcode))
             }
+            Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
             Self::PairOrder => f.write_str("invalid HVX pair order before V69"),
         }
     }
@@ -97,6 +99,22 @@ pub(crate) fn packet_word(
     immext: Option<u32>,
     isa: HexagonIsa,
 ) -> Result<(DecodedWord, Option<u8>), OpcodeRestriction> {
+    // V68 p.389 and LLVM J2_trap1. The source opcode table comes
+    // from a user-mode emulator and omits the supervisor trap entirely.
+    // Keep the five reserved low bits and bit 13 out of the immediate.
+    if let Some((reg, imm)) = crate::isa::hexagon::hvm::trap_operands(word) {
+        if reg != 0 && !isa_at_least(isa, HexagonIsa::V65) {
+            return Err(OpcodeRestriction::RegisterTrap);
+        }
+        return Ok((
+            DecodedWord {
+                insn: DecodedInsn::Trap1 { reg, imm },
+                used_ext: false,
+                opcode: None,
+            },
+            None,
+        ));
+    }
     let Some(op) = opcode::decode_word(word) else {
         return Ok((DecodedWord::unknown(word), None));
     };
@@ -164,6 +182,7 @@ pub(crate) struct PacketRules {
     extended: bool,
     incompatible_with_locked: bool,
     pub(crate) invalid_locked_group: bool,
+    pub(crate) invalid_solo_group: bool,
     vectors: vector_new::VectorHistory,
     pub(crate) invalid_vector_source: bool,
     pub(crate) invalid_indexed_group: bool,
@@ -210,6 +229,14 @@ impl PacketRules {
         if matches!(insn, DecodedInsn::ImmExt { .. }) {
             self.extended = true;
             return true;
+        }
+        // V68 p.389 and HVM Appendix A: system traps are solo. Checking
+        // the word count also disallows an otherwise unconsumed extender.
+        if matches!(insn, DecodedInsn::Trap0 | DecodedInsn::Trap1 { .. })
+            && (self.words != 1 || !self.final_word)
+        {
+            self.invalid_solo_group = true;
+            return false;
         }
         let extended = std::mem::take(&mut self.extended);
         if self.slots >= 4 {
@@ -295,6 +322,7 @@ impl PacketRules {
             | DecodedInsn::CompoundCmpJump { .. }
             | DecodedInsn::JumpSet { .. }
             | DecodedInsn::JumpRegZero { .. }
+            | DecodedInsn::Trap1 { .. }
             | DecodedInsn::Trap0 => (false, false),
             _ => return true,
         };
@@ -314,6 +342,38 @@ pub(crate) fn loop_ends(first: Option<u32>, second: Option<u32>) -> (bool, bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trap1_register_forms_and_split_service_immediate() {
+        use HexagonIsa::*;
+        // LLVM 22 J2_trap1: Rx bits 20..16 and Ii bits 12..8,4..2.
+        // Old assemblers also emit the implicit R0 encoding.
+        for isa in [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69] {
+            for reg in 0..32u8 {
+                for imm in 0..=u8::MAX {
+                    let word = 0x5480_c000
+                        | u32::from(reg) * 65536
+                        | u32::from(imm / 8) * 256
+                        | u32::from(imm % 8) * 4;
+                    if reg != 0 && matches!(isa, V4 | V5 | V55 | V60 | V62) {
+                        assert!(matches!(
+                            packet_word(word, None, isa),
+                            Err(OpcodeRestriction::RegisterTrap)
+                        ));
+                    } else {
+                        assert!(matches!(decode(word, None, isa).insn,
+                            DecodedInsn::Trap1 { reg: r, imm: i } if r == reg && i == imm));
+                    }
+                }
+            }
+        }
+        for bit in [0, 1, 5, 6, 7, 13, 21, 22] {
+            assert!(!matches!(
+                decode(0x5480_c10c | (1 << bit), None, V69).insn,
+                DecodedInsn::Trap1 { .. }
+            ));
+        }
+    }
 
     #[test]
     fn hvx_revision_inventory_enforces_all_public_profiles() {

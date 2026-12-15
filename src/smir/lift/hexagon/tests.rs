@@ -406,7 +406,7 @@ fn predicated_postinc_imm_load_alias_commits_after_predload() {
 }
 
 #[test]
-fn postinc_reg_loadpair_alias_commits_writeback_after_loadpair() {
+fn postinc_reg_memd_alias_commits_writeback_between_load_and_pair_write() {
     let ops = lift_decoded(DecodedInsn::Load {
         dst: 0,
         addr: AddrMode::PostIncReg { base: 0, modsel: 0 },
@@ -428,44 +428,47 @@ fn postinc_reg_loadpair_alias_commits_writeback_after_loadpair() {
             } if dst.is_virtual() && *src1 == r0 && *src2 == hex_m(0)
         )
     });
-    let load_idx = op_index(&ops, |kind| {
-        matches!(
-            kind,
-            OpKind::LoadPair {
-                dst1,
-                dst2,
+    let [(load_idx, value)] = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, op)| match &op.kind {
+            OpKind::Load {
+                dst,
                 addr: Address::Direct(addr),
-                width: MemWidth::B4,
-            } if dst1.is_virtual() && dst2.is_virtual() && *addr == ea
-        )
-    });
-    let commit_idx = op_index_after(&ops, load_idx, |kind| {
-        matches!(
-            kind,
-            OpKind::Mov {
-                dst,
-                src: SrcOperand::Reg(_),
-                width: OpWidth::W32,
-            } if *dst == r0
-        )
-    });
-    let final_idx = op_index_after(&ops, commit_idx, |kind| {
-        matches!(
-            kind,
-            OpKind::Mov {
-                dst,
-                src: SrcOperand::Reg(_),
-                width: OpWidth::W32,
-            } if *dst == r0
-        )
-    });
-
+                width: MemWidth::B8,
+                sign: SignExtend::Zero,
+            } if dst.is_virtual() && *addr == ea => Some((idx, *dst)),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("expected one 64-bit load from the old base");
     assert!(
-        ea_idx < staged_idx
-            && staged_idx < load_idx
-            && load_idx < commit_idx
-            && commit_idx < final_idx,
-        "expected staged M0 writeback, load pair, committed update, then aliased pair write: {ops:#?}"
+        !ops.iter()
+            .any(|op| matches!(op.kind, OpKind::LoadPair { .. }))
+    );
+    let OpKind::Add { dst: updated, .. } = &ops[staged_idx].kind else {
+        unreachable!()
+    };
+    let write = |after, reg, value| {
+        op_index_after(&ops, after, |kind| {
+            matches!(kind, OpKind::Mov {dst, src: SrcOperand::Reg(src),width: OpWidth::W32}
+            if *dst == reg && *src == value)
+        })
+    };
+    let commit_idx = write(load_idx, r0, *updated);
+    let shift_idx = op_index_after(&ops, load_idx, |kind| {
+        matches!(kind,
+        OpKind::Shr {src, amount: SrcOperand::Imm(32), width: OpWidth::W64, ..} if *src == value)
+    });
+    let OpKind::Shr { dst: high, .. } = &ops[shift_idx].kind else {
+        unreachable!()
+    };
+    write(commit_idx, r0, value);
+    write(commit_idx.max(shift_idx), hex_r(1), *high);
+    assert!(
+        ea_idx < staged_idx && staged_idx < load_idx,
+        "expected the old base, staged M0 writeback, then memd: {ops:#?}"
     );
 }
 

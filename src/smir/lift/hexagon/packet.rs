@@ -99,7 +99,9 @@ impl HexagonLifter {
         if !self.packet_flow.rules.accept(&insn) {
             return Err(LiftError::Unsupported {
                 addr,
-                mnemonic: if self.packet_flow.rules.invalid_locked_group {
+                mnemonic: if self.packet_flow.rules.invalid_solo_group {
+                    "Hexagon system trap must be the only packet word"
+                } else if self.packet_flow.rules.invalid_locked_group {
                     "illegal Hexagon locked packet grouping"
                 } else if self.packet_flow.rules.invalid_temporary_group {
                     "multiple HVX temporary destinations"

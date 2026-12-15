@@ -485,79 +485,20 @@ impl HexagonLifter {
                 };
 
                 if matches!(width, HexMemWidth::Double) {
-                    // `memd` predicated load writes a register PAIR conditionally
-                    // (two PredLoad: lo at EA, hi at EA+4, sharing `cond`).
-                    // MATERIALISE the EA into a temp first (a pure `Lea`, no
-                    // memory access / no fault) so the high-half access does NOT
-                    // recompute through the base/index registers — for the `_rr`
-                    // form the EVEN dst can BE the index register (`r3:2` with
-                    // index r2), and the committed low-half load would otherwise
-                    // clobber it before the high-half EA is computed. The interp
-                    // reads the doubleword atomically off one EA, so we must too.
-                    let even = *dst & !1;
-                    let ea_tmp = ctx.alloc_vreg();
-                    push_op!(OpKind::Lea {
-                        dst: ea_tmp,
-                        addr: smir_addr,
-                    });
+                    let value = self.emit_doubleword_load(
+                        &mut ops,
+                        &mut op_id,
+                        addr,
+                        ctx,
+                        smir_addr,
+                        Some(cond),
+                    );
                     if let Some((base, inc)) = pred_postinc {
-                        let lo = ctx.alloc_vreg();
-                        let hi = ctx.alloc_vreg();
-                        push_op!(OpKind::PredLoad {
-                            dst: lo,
-                            cond,
-                            addr: Address::Direct(ea_tmp),
-                            width: MemWidth::B4,
-                            signed: SignExtend::Zero,
-                        });
-                        push_op!(OpKind::PredLoad {
-                            dst: hi,
-                            cond,
-                            addr: Address::BaseOffset {
-                                base: ea_tmp,
-                                offset: 4,
-                                disp_size: DispSize::Auto,
-                            },
-                            width: MemWidth::B4,
-                            signed: SignExtend::Zero,
-                        });
                         self.emit_gated_postinc_imm(
                             &mut ops, &mut op_id, addr, ctx, base, inc, cond,
                         );
-                        push_op!(OpKind::Select {
-                            dst: self.hex_reg(even),
-                            cond,
-                            src_true: lo,
-                            src_false: self.hex_reg(even),
-                            width: OpWidth::W32,
-                        });
-                        push_op!(OpKind::Select {
-                            dst: self.hex_reg(even + 1),
-                            cond,
-                            src_true: hi,
-                            src_false: self.hex_reg(even + 1),
-                            width: OpWidth::W32,
-                        });
-                    } else {
-                        push_op!(OpKind::PredLoad {
-                            dst: self.hex_reg(even),
-                            cond,
-                            addr: Address::Direct(ea_tmp),
-                            width: MemWidth::B4,
-                            signed: SignExtend::Zero,
-                        });
-                        push_op!(OpKind::PredLoad {
-                            dst: self.hex_reg(even + 1),
-                            cond,
-                            addr: Address::BaseOffset {
-                                base: ea_tmp,
-                                offset: 4,
-                                disp_size: DispSize::Auto,
-                            },
-                            width: MemWidth::B4,
-                            signed: SignExtend::Zero,
-                        });
                     }
+                    self.emit_loaded_pair(&mut ops, &mut op_id, addr, ctx, *dst, value, Some(cond));
                 } else {
                     if let Some((base, inc)) = pred_postinc {
                         let loaded = ctx.alloc_vreg();
@@ -617,26 +558,10 @@ impl HexagonLifter {
                 let staged_update =
                     self.emit_postinc_update_value(&mut ops, &mut op_id, addr, ctx, am);
                 if matches!(width, HexMemWidth::Double) {
-                    let even = *dst & !1;
-                    let lo = ctx.alloc_vreg();
-                    let hi = ctx.alloc_vreg();
-                    push_op!(OpKind::LoadPair {
-                        dst1: lo,
-                        dst2: hi,
-                        addr: ea,
-                        width: MemWidth::B4,
-                    });
+                    let value =
+                        self.emit_doubleword_load(&mut ops, &mut op_id, addr, ctx, ea, None);
                     self.emit_commit_postinc_update(&mut ops, &mut op_id, addr, staged_update);
-                    push_op!(OpKind::Mov {
-                        dst: self.hex_reg(even),
-                        src: SrcOperand::Reg(lo),
-                        width: OpWidth::W32,
-                    });
-                    push_op!(OpKind::Mov {
-                        dst: self.hex_reg(even + 1),
-                        src: SrcOperand::Reg(hi),
-                        width: OpWidth::W32,
-                    });
+                    self.emit_loaded_pair(&mut ops, &mut op_id, addr, ctx, *dst, value, None);
                 } else {
                     let loaded = ctx.alloc_vreg();
                     push_op!(OpKind::Load {
@@ -684,40 +609,10 @@ impl HexagonLifter {
                     self.emit_postinc_update_value(&mut ops, &mut op_id, addr, ctx, load_addr);
 
                 if matches!(width, HexMemWidth::Double) {
-                    // `memd` writes a register PAIR (Rdd): the even register gets
-                    // the low 32 bits at the EA, the odd register the high 32 bits
-                    // at EA+4. A single 64-bit Load to R(even) would truncate to 32
-                    // bits and leave R(odd) stale, so emit a LoadPair (two 32-bit
-                    // loads at EA and EA+4) instead.
-                    let even = *dst & !1;
-                    if staged_update.is_some() {
-                        let lo = ctx.alloc_vreg();
-                        let hi = ctx.alloc_vreg();
-                        push_op!(OpKind::LoadPair {
-                            dst1: lo,
-                            dst2: hi,
-                            addr: smir_addr,
-                            width: MemWidth::B4,
-                        });
-                        self.emit_commit_postinc_update(&mut ops, &mut op_id, addr, staged_update);
-                        push_op!(OpKind::Mov {
-                            dst: self.hex_reg(even),
-                            src: SrcOperand::Reg(lo),
-                            width: OpWidth::W32,
-                        });
-                        push_op!(OpKind::Mov {
-                            dst: self.hex_reg(even + 1),
-                            src: SrcOperand::Reg(hi),
-                            width: OpWidth::W32,
-                        });
-                    } else {
-                        push_op!(OpKind::LoadPair {
-                            dst1: self.hex_reg(even),
-                            dst2: self.hex_reg(even + 1),
-                            addr: smir_addr,
-                            width: MemWidth::B4,
-                        });
-                    }
+                    let value =
+                        self.emit_doubleword_load(&mut ops, &mut op_id, addr, ctx, smir_addr, None);
+                    self.emit_commit_postinc_update(&mut ops, &mut op_id, addr, staged_update);
+                    self.emit_loaded_pair(&mut ops, &mut op_id, addr, ctx, *dst, value, None);
                 } else {
                     if staged_update.is_some() {
                         let loaded = ctx.alloc_vreg();
@@ -1119,21 +1014,13 @@ impl HexagonLifter {
                 };
 
                 if matches!(width, HexMemWidth::Double) {
-                    // `memd` predicated store writes a register PAIR
-                    // conditionally: two PredStore (even at EA, odd at EA+4).
-                    let even = src_reg & !1;
-                    let ea_hi = self.offset_addr(&smir_addr, 4);
+                    let value =
+                        self.emit_combine_pair(&mut ops, &mut op_id, addr, ctx, src_reg & !1);
                     push_op!(OpKind::PredStore {
-                        src: SrcOperand::Reg(self.hex_reg(even)),
+                        src: SrcOperand::Reg(value),
                         cond,
                         addr: smir_addr,
-                        width: MemWidth::B4,
-                    });
-                    push_op!(OpKind::PredStore {
-                        src: SrcOperand::Reg(self.hex_reg(even + 1)),
-                        cond,
-                        addr: ea_hi,
-                        width: MemWidth::B4,
+                        width: MemWidth::B8,
                     });
                 } else {
                     // `storerf` high-half store: store Rt[31:16]. Shift right by
@@ -1222,12 +1109,11 @@ impl HexagonLifter {
                     self.hex_reg(*src)
                 };
                 if matches!(width, HexMemWidth::Double) {
-                    let even = *src & !1;
-                    push_op!(OpKind::StorePair {
-                        src1: self.hex_reg(even),
-                        src2: self.hex_reg(even + 1),
+                    let value = self.emit_combine_pair(&mut ops, &mut op_id, addr, ctx, *src & !1);
+                    push_op!(OpKind::Store {
+                        src: value,
                         addr: ea,
-                        width: MemWidth::B4,
+                        width: MemWidth::B8
                     });
                 } else {
                     push_op!(OpKind::Store {
@@ -1242,13 +1128,13 @@ impl HexagonLifter {
 
             DecodedInsn::Store {
                 src,
-                addr,
+                addr: store_addr,
                 width,
                 pred: _,
                 src_new: _,
                 high_half,
             } => {
-                let smir_addr = self.hex_addr(addr, ctx);
+                let smir_addr = self.hex_addr(store_addr, ctx);
                 let mem_width = self.hex_mem_width(*width);
 
                 // `storerf` high-half store: the stored halfword is Rt[31:16].
@@ -1269,16 +1155,11 @@ impl HexagonLifter {
                 };
 
                 if matches!(width, HexMemWidth::Double) {
-                    // `memd` stores a register PAIR (Rss): combined = (odd<<32)|even.
-                    // A single 64-bit Store of R(even) reads only its 32 bits and
-                    // writes the high 4 bytes as zero, so emit a StorePair (two
-                    // 32-bit stores: even at EA, odd at EA+4) instead.
-                    let even = *src & !1;
-                    push_op!(OpKind::StorePair {
-                        src1: self.hex_reg(even),
-                        src2: self.hex_reg(even + 1),
+                    let value = self.emit_combine_pair(&mut ops, &mut op_id, addr, ctx, *src & !1);
+                    push_op!(OpKind::Store {
+                        src: value,
                         addr: smir_addr,
-                        width: MemWidth::B4,
+                        width: MemWidth::B8
                     });
                 } else {
                     push_op!(OpKind::Store {
@@ -1289,7 +1170,7 @@ impl HexagonLifter {
                 }
 
                 // Handle post-increment
-                if let AddrMode::PostIncImm { base, offset } = addr {
+                if let AddrMode::PostIncImm { base, offset } = store_addr {
                     let offset = ctx.extend_imm(*offset);
                     push_op!(OpKind::Add {
                         dst: self.hex_reg(*base),
@@ -1303,7 +1184,7 @@ impl HexagonLifter {
                 // address. Emit AFTER the store so that if Re == src the store
                 // reads the OLD src value (matches the interpreter, which stores
                 // self.regs.r[src] before/independently of the base update).
-                if let AddrMode::AbsSet { areg, addr: abs } = addr {
+                if let AddrMode::AbsSet { areg, addr: abs } = store_addr {
                     push_op!(OpKind::Mov {
                         dst: self.hex_reg(*areg),
                         src: SrcOperand::Imm(*abs as i32 as i64),
@@ -1483,7 +1364,7 @@ impl HexagonLifter {
                 // FP = SP + framesize
                 let sp = self.hex_reg(29);
                 let fp = self.hex_reg(30);
-                let lr = self.hex_reg(31);
+                let saved = self.emit_combine_pair(&mut ops, &mut op_id, addr, ctx, 30);
 
                 let total_size = *size + 8;
 
@@ -1496,26 +1377,15 @@ impl HexagonLifter {
                     flags: FlagUpdate::None,
                 });
 
-                // Store FP at [SP + size]
+                // LR:FP is one doubleword in guest data byte order.
                 push_op!(OpKind::Store {
-                    src: fp,
+                    src: saved,
                     addr: Address::BaseOffset {
                         base: sp,
                         offset: *size as i64,
                         disp_size: DispSize::Auto,
                     },
-                    width: MemWidth::B4,
-                });
-
-                // Store LR at [SP + size + 4]
-                push_op!(OpKind::Store {
-                    src: lr,
-                    addr: Address::BaseOffset {
-                        base: sp,
-                        offset: (*size + 4) as i64,
-                        disp_size: DispSize::Auto,
-                    },
-                    width: MemWidth::B4,
+                    width: MemWidth::B8,
                 });
 
                 // FP = SP + size
@@ -1532,6 +1402,14 @@ impl HexagonLifter {
 
             DecodedInsn::DeallocFrame { .. } | DecodedInsn::DeallocReturn { .. } => {
                 return self.lift_deallocation(insn, addr, ctx);
+            }
+
+            DecodedInsn::Trap1 { reg, imm } => {
+                // Keep the complete solo encoding at the supervisor exit.
+                // This distinguishes all register-mapped variants from trap0.
+                let word = crate::isa::hexagon::hvm::trap_word(*reg, *imm);
+                push_op!(OpKind::Swi { imm: word });
+                ControlFlow::Syscall
             }
 
             DecodedInsn::Trap0 => {
@@ -1742,25 +1620,7 @@ impl HexagonLifter {
                             addr: ea,
                             width: MemWidth::B8,
                         });
-                        let even = *dst & !1;
-                        push_op!(OpKind::Mov {
-                            dst: self.hex_reg(even),
-                            src: SrcOperand::Reg(val64),
-                            width: OpWidth::W32,
-                        });
-                        let hi = ctx.alloc_vreg();
-                        push_op!(OpKind::Shr {
-                            dst: hi,
-                            src: val64,
-                            amount: SrcOperand::Imm(32),
-                            width: OpWidth::W64,
-                            flags: FlagUpdate::None,
-                        });
-                        push_op!(OpKind::Mov {
-                            dst: self.hex_reg(even + 1),
-                            src: SrcOperand::Reg(hi),
-                            width: OpWidth::W32,
-                        });
+                        self.emit_loaded_pair(&mut ops, &mut op_id, addr, ctx, *dst, val64, None);
                     }
                     _ => {
                         push_op!(OpKind::LoadExclusive {
@@ -1788,24 +1648,7 @@ impl HexagonLifter {
                 // GPR pair into a 64-bit value: `combined = even | (odd << 32)`.
                 let store_src = match width {
                     HexMemWidth::Double => {
-                        let even = *src & !1;
-                        let hi = ctx.alloc_vreg();
-                        push_op!(OpKind::Shl {
-                            dst: hi,
-                            src: self.hex_reg(even + 1),
-                            amount: SrcOperand::Imm(32),
-                            width: OpWidth::W64,
-                            flags: FlagUpdate::None,
-                        });
-                        let combined = ctx.alloc_vreg();
-                        push_op!(OpKind::Or {
-                            dst: combined,
-                            src1: self.hex_reg(even),
-                            src2: SrcOperand::Reg(hi),
-                            width: OpWidth::W64,
-                            flags: FlagUpdate::None,
-                        });
-                        combined
+                        self.emit_combine_pair(&mut ops, &mut op_id, addr, ctx, *src & !1)
                     }
                     _ => self.hex_reg(*src),
                 };

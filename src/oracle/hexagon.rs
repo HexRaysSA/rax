@@ -103,7 +103,13 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         if !matches!(decoded.insn, HexInsn::ImmExt { .. }) {
             scalar_history.push(result_gpr);
         }
-        let fields = hex_fields(word);
+        let fields = match decoded.insn {
+            HexInsn::Trap1 { reg, imm } => json!([
+                {"letter":"x", "bits":[20,19,18,17,16], "value":reg, "width":5},
+                {"letter":"i", "bits":[12,11,10,9,8,4,3,2], "value":imm, "width":8},
+            ]),
+            _ => hex_fields(word),
+        };
         valid_order &= transfers.accept(&decoded.insn);
         let vector_new_source = match &decoded.insn {
             HexInsn::VStore {
@@ -131,7 +137,10 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             "pc": hex_u64(word_pc),
             "word": hex_u32(word),
             "parse_bits": parse,
-            "opcode": decoded.opcode.map(hex_opcode::opcode_name),
+            "opcode": match decoded.insn {
+                HexInsn::Trap1 { .. } => Some("J2_trap1"),
+                _ => decoded.opcode.map(hex_opcode::opcode_name),
+            },
             "op": format!("{:?}", decoded.insn),
             "used_ext": decoded.used_ext,
             "scalar_new_source": source,
@@ -154,7 +163,9 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         }
     }
 
-    if transfers.invalid_locked_group {
+    if transfers.invalid_solo_group {
+        warnings.push("illegal_system_trap_packet");
+    } else if transfers.invalid_locked_group {
         warnings.push("illegal_locked_packet");
     } else if transfers.invalid_temporary_group {
         warnings.push("multiple_hvx_temporaries");
@@ -350,6 +361,9 @@ fn hex_control_flow(insn: &HexInsn, packet_pc: u64, end_pc: u64) -> Value {
             "write_pred": write_pred,
             "target": relative(*offset),
             "fallthrough": hex_u64(end_pc),
+        }),
+        HexInsn::Trap1 { reg, imm } => json!({
+            "kind": "syscall", "trap": "trap1", "register": reg, "immediate": imm
         }),
         HexInsn::Trap0 => json!({"kind": "syscall", "trap": "trap0"}),
         HexInsn::LoopStartReg {

@@ -69,13 +69,14 @@ impl HexagonVcpu {
             let data = self.indexed_vector(reg);
             indexed.visit(add, |addr, range| {
                 if add {
-                    self.stage_scatter_add(addr, &data[range])
+                    self.stage_scatter_add(self.rmw_address(addr)?, &data[range])
                 } else {
-                    self.write_packet_memory(addr, &data[range])
+                    self.write_virtual(addr, &data[range])
                 }
             })?;
         } else {
-            let (data, mask) = indexed.gather(|addr, bytes| self.read_packet_ram(addr, bytes))?;
+            let (data, mask) =
+                indexed.gather(|addr, bytes| self.read_virtual(addr, bytes, false))?;
             self.gather_tmp = Some((data, std::array::from_fn(|i| (mask >> i) & 1 != 0)));
         }
         Ok(None)
