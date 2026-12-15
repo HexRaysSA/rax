@@ -31,6 +31,7 @@ pub(super) struct PacketEffects {
     /// The trace instruction reads the saved packet-entry image at commit.
     pub(super) trace: Option<crate::isa::hexagon::HexagonTraceInstruction>,
     pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
+    pub(super) cache: Option<crate::isa::hexagon::decode::Cache>,
     pub(super) guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],

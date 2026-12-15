@@ -8,6 +8,7 @@ include!("../../generated/issue.rs");
 pub(super) fn allowed(insn: &DecodedInsn, op: Option<Opcode>, isa: HexagonIsa) -> u8 {
     match insn {
         // These formats are decoded outside the imported user-mode table.
+        DecodedInsn::System(operation) => operation.slots(),
         DecodedInsn::SupervisorTransfer(_)
         | DecodedInsn::GuestTransfer(_)
         | DecodedInsn::Trace(_) => 0b1000,

@@ -919,8 +919,10 @@ impl HexagonVcpu {
             // Table 8-15. An invalid packet takes priority. A valid
             // supervisor access faults before write conflicts, speculative
             // vector inputs or any memory operation in another slot.
-            if let Some(access) = rules.supervisor
-                && !self.admit_supervisor(access)
+            if rules.machine.is_some_and(|op| !self.admit_system(op))
+                || rules
+                    .supervisor
+                    .is_some_and(|access| !self.admit_supervisor(access))
             {
                 return Ok(Some(VcpuExit::Exception(
                     super::decode::SUPERVISOR_PRIVILEGE,

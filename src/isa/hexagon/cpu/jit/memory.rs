@@ -127,6 +127,14 @@ impl HexagonVcpu {
                 )?;
                 return Ok(Some(0));
             }
+            TransferKind::Physical => {
+                if following.is_some() || value >= (1 << 36) || value & 3 != 0 {
+                    return Ok(None);
+                }
+                return self
+                    .read_physical_word(value)
+                    .map(|word| Some(u64::from(word)));
+            }
             TransferKind::ZeroLine => {
                 self.zero_cache_line(pc, address)?;
                 return Ok(Some(0));

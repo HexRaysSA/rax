@@ -1,6 +1,8 @@
 //! Opt-in hardware reset, distinct from flat User or virtualized Guest.
 use super::*;
-use crate::isa::hexagon::decode::SupervisorTransfer;
+use crate::isa::hexagon::decode::{
+    Cache, SupervisorTransfer, SystemOperation, physical_word_address,
+};
 use crate::isa::hexagon::hardware::{Hardware, Transfer};
 
 impl HexagonVcpu {
@@ -18,6 +20,46 @@ impl HexagonVcpu {
 
     pub fn hardware(&self) -> Option<&Hardware> {
         self.hardware.as_deref()
+    }
+
+    pub(super) fn admit_system(&mut self, op: SystemOperation<u8>) -> bool {
+        if !self.hardware().is_some_and(Hardware::monitor) {
+            return false;
+        }
+        if let SystemOperation::Invalidate(cache) = op {
+            self.effects.cache = Some(cache);
+        }
+        true
+    }
+
+    pub(super) fn read_physical_word(&self, address: u64) -> Result<u32> {
+        let hw = self.hardware().filter(|hw| hw.monitor()).ok_or_else(|| {
+            Error::Emulator("Hexagon physical load without monitor privilege".into())
+        })?;
+        if let Some(value) = hw.config_word(address) {
+            return Ok(value);
+        }
+        let mut bytes = [0; 4];
+        self.monitor
+            .read_protected(&self.mem, address, &mut bytes)
+            .map_err(Error::from)?;
+        Ok(match self.endian {
+            Endianness::Little => u32::from_le_bytes(bytes),
+            Endianness::Big => u32::from_be_bytes(bytes),
+        })
+    }
+
+    pub(super) fn system_result(
+        &self,
+        op: SystemOperation<u8>,
+        new_r: &mut [Option<u32>; 32],
+    ) -> Result<()> {
+        if let SystemOperation::PhysicalLoad { dst, low, high } = op {
+            let r = &self.old_regs().r;
+            let address = physical_word_address(r[low as usize], r[high as usize]);
+            new_r[dst as usize] = Some(self.read_physical_word(address)?);
+        }
+        Ok(())
     }
 
     pub(super) fn admit_supervisor(&mut self, access: SupervisorTransfer) -> bool {
@@ -47,6 +89,19 @@ impl HexagonVcpu {
     }
 
     pub(super) fn retire_hardware(&mut self) {
+        // Data stores are coherent at retirement. There are no dirty
+        // simulated lines to discard. Drop translated code after the
+        // invalidating packet has returned from its native leaf.
+        if self.effects.cache.is_some() {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            if self.effects.cache == Some(Cache::Instruction) {
+                self.clear_jit_cache();
+            }
+        }
         if let Some(hw) = self.hardware.as_deref_mut() {
             let config = hw.read(18);
             if let Some(transfer) = self.effects.supervisor {

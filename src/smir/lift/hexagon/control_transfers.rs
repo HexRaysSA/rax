@@ -66,6 +66,7 @@ impl HexagonLifter {
                 });
                 return Ok((ops, ControlFlow::Syscall));
             }
+            DecodedInsn::System(op) => push(OpKind::HexagonSystem(op.map(|r| self.hex_reg(r)))),
             DecodedInsn::SupervisorTransfer(access) => {
                 use crate::isa::hexagon::decode::SupervisorOperation;
                 use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write};

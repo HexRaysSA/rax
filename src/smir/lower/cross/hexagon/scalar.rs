@@ -34,6 +34,11 @@ pub(super) fn lower(
     let mut contested = 0;
     let mut cabac = false;
     for op in body {
+        if let OpKind::HexagonSystem(operation) = op.kind
+            && (body.len() != 1 || !operation.valid())
+        {
+            return None;
+        }
         cabac |= matches!(op.kind, OpKind::HexCabacDecBin { .. });
         // V62 introduced both the frame controls and the modern packet profile.
         if matches!(op.kind, OpKind::HexagonCheckFrame { .. }) && profile != Profile::CycleAndTimer
@@ -307,6 +312,16 @@ impl<H: Host> Compiler<'_, H> {
     fn operation(&mut self, op: &OpKind) -> Option<()> {
         use OpKind as K;
         match *op {
+            K::HexagonSystem(operation) => {
+                use crate::isa::hexagon::decode::SystemOperation;
+                match operation {
+                    // CPU admission stages an invalidate for successful retirement.
+                    SystemOperation::Invalidate(_) => Some(()),
+                    SystemOperation::PhysicalLoad { dst, low, high } => {
+                        self.physical_load(dst, low, high)
+                    }
+                }
+            }
             K::HexagonSupervisor(access) => {
                 use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write};
                 match access {

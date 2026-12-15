@@ -30,3 +30,14 @@ impl HexagonSupervisorOp {
         }
     }
 }
+
+impl crate::isa::hexagon::decode::SystemOperation<VReg> {
+    /// Solo SYSTEM operands are encoded GPRs. Reject synthetic operands
+    /// before entering a packet or touching the physical address space.
+    pub(crate) fn valid(self) -> bool {
+        use crate::smir::ir::types::{ArchReg, HexagonReg};
+        self.sources()
+            .chain(self.destination())
+            .all(|reg| matches!(reg, VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31)))))
+    }
+}

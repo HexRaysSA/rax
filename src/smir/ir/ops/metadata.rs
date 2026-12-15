@@ -37,6 +37,7 @@ impl OpKind {
                 | OpKind::HexagonCheckFrame { .. }
                 | OpKind::HexagonZeroLine { .. }
                 | OpKind::HexagonLoadBytes { .. }
+                | OpKind::HexagonSystem(_)
                 | OpKind::HexagonSupervisor(_)
                 | OpKind::HexagonGuestRead { .. }
                 | OpKind::HexagonGuestWrite { .. }
@@ -393,6 +394,7 @@ impl OpKind {
             | OpKind::HexagonGuestRead { dst, .. }
             | OpKind::ReadSysReg { dst, .. } => vec![*dst],
 
+            OpKind::HexagonSystem(op) => op.destination().into_iter().collect(),
             OpKind::HexagonSupervisor(op) => op.destination().into_iter().collect(),
             OpKind::ArmDpRegShift { dst, .. } => dst.iter().copied().collect(),
 
@@ -954,6 +956,9 @@ impl OpKind {
         matches!(
             self,
             OpKind::Load { .. }
+                | OpKind::HexagonSystem(
+                    crate::isa::hexagon::decode::SystemOperation::PhysicalLoad { .. }
+                )
                 | OpKind::HexagonLoadBytes { .. }
                 | OpKind::PredLoad { .. }
                 | OpKind::LoadPair { .. }

@@ -240,6 +240,29 @@ impl<H: Host> Compiler<'_, H> {
         Some(())
     }
 
+    pub(super) fn physical_load(&mut self, dst: VReg, low: VReg, high: VReg) -> Option<()> {
+        if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
+            return None;
+        }
+        // Keep all 36 bits in VALUE. The ordinary ADDRESS cell is for
+        // virtual reads only. Materialize both inputs before writing Rd.
+        self.read(A, high)?;
+        self.constant(And, 0x01ff_ffff);
+        self.constant(Shl, 11);
+        self.host.store(memory::VALUE, A);
+        self.read(A, low)?;
+        self.constant(And, 0x7fc);
+        self.host.load(B, memory::VALUE);
+        self.host.binary(Or, W64);
+        self.host.store(memory::VALUE, A);
+        self.transfers.boundaries.push(memory::Boundary {
+            resume: self.host.finish(),
+            kind: TransferKind::Physical,
+        });
+        self.host.load(A, memory::VALUE);
+        self.write(dst, W32)
+    }
+
     pub(super) fn transfer(&mut self, op: &OpKind) -> Option<()> {
         use OpKind as K;
         match *op {

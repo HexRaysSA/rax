@@ -1321,3 +1321,32 @@ fn histogram_load_and_store_confine_the_index_to_the_allocated_bank() {
 }
 
 mod transfers;
+
+#[test]
+fn monitor_native_admission_requires_solo_and_real_physical_load_gprs() {
+    use crate::isa::hexagon::decode::{Cache, SystemOperation::*};
+    let read = |dst, low, high| K::HexagonSystem(PhysicalLoad { dst, low, high });
+    for op in [
+        read(r(0), r(31), r(0)),
+        K::HexagonSystem(Invalidate(Cache::Instruction)),
+        K::HexagonSystem(Invalidate(Cache::Data)),
+        K::HexagonSystem(Invalidate(Cache::Unified)),
+    ] {
+        assert!(!op.is_jit_safe());
+        assert!(op.has_side_effects());
+        let ops = packet([op.clone()]);
+        assert!(!ops[1].is_jit_safe());
+        assert!(lower_both(&ops, Profile::CycleAndTimer).is_some());
+        assert!(lower_both(&packet([add(), op.clone()]), Profile::CycleAndTimer).is_none());
+        assert!(lower_both(&packet([op, add()]), Profile::CycleAndTimer).is_none());
+    }
+    for bad in [r(32), VReg::imm(0), arch(HexagonReg::P(0))] {
+        for op in [
+            read(bad, r(1), r(2)),
+            read(r(0), bad, r(2)),
+            read(r(0), r(1), bad),
+        ] {
+            assert!(lower_both(&packet([op]), Profile::CycleAndTimer).is_none());
+        }
+    }
+}

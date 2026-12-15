@@ -1,0 +1,82 @@
+//! Solo Monitor operations outside the imported User instruction table.
+//! V69 PRM pp.314,326,329,334. Ignore dash bits, keep parse bits for
+//! the packet decoder and do not inherit an immediate extender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cache {
+    Instruction,
+    Data,
+    Unified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemOperation<R> {
+    Invalidate(Cache),
+    PhysicalLoad { dst: R, low: R, high: R },
+}
+
+impl SystemOperation<u8> {
+    pub(super) fn decode(word: u32) -> Option<Self> {
+        Some(match word {
+            _ if word & 0xffe0_2060 == 0x9200_2000 => Self::PhysicalLoad {
+                dst: (word & 31) as u8,
+                low: ((word >> 16) & 31) as u8,
+                high: ((word >> 8) & 31) as u8,
+            },
+            _ if word & 0xffe0_3800 == 0x56c0_1000 => Self::Invalidate(Cache::Instruction),
+            _ if word & 0xffe0_0000 == 0xa200_0000 => Self::Invalidate(Cache::Data),
+            _ if word & 0xffe0_1c00 == 0xa820_0000 => Self::Invalidate(Cache::Unified),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn slots(self) -> u8 {
+        match self {
+            Self::Invalidate(Cache::Instruction) => 0b0100,
+            _ => 0b0001,
+        }
+    }
+
+    pub(crate) fn map<T>(self, mut reg: impl FnMut(u8) -> T) -> SystemOperation<T> {
+        match self {
+            Self::Invalidate(cache) => SystemOperation::Invalidate(cache),
+            Self::PhysicalLoad { dst, low, high } => SystemOperation::PhysicalLoad {
+                dst: reg(dst),
+                low: reg(low),
+                high: reg(high),
+            },
+        }
+    }
+}
+
+impl<R: Copy> SystemOperation<R> {
+    pub(crate) fn opcode(self) -> &'static str {
+        match self {
+            Self::Invalidate(Cache::Instruction) => "Y2_ickill",
+            Self::Invalidate(Cache::Data) => "Y2_dckill",
+            Self::Invalidate(Cache::Unified) => "Y2_l2kill",
+            Self::PhysicalLoad { .. } => "L4_loadw_phys",
+        }
+    }
+
+    pub(crate) fn sources(self) -> impl Iterator<Item = R> {
+        match self {
+            Self::Invalidate(_) => None,
+            Self::PhysicalLoad { low, high, .. } => Some([low, high]),
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    pub(crate) fn destination(self) -> Option<R> {
+        match self {
+            Self::Invalidate(_) => None,
+            Self::PhysicalLoad { dst, .. } => Some(dst),
+        }
+    }
+}
+
+/// Rt[24:0] supplies PA[35:11]. Hardware clears PA[1:0] even when the
+/// supplied Rs[10:0] is not word aligned.
+pub(crate) fn physical_word_address(low: u32, high: u32) -> u64 {
+    (u64::from(high & 0x01ff_ffff) << 11) | u64::from(low & 0x7fc)
+}

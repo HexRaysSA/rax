@@ -175,7 +175,9 @@ impl PacketRules {
         let slot_zero = self.final_word && !extended;
         let ax = slot_zero && !state.non_ax;
         match op {
-            _ if matches!(insn, DecodedInsn::Breakpoint) && !solo => return Err(Violation::Solo),
+            _ if matches!(insn, DecodedInsn::Breakpoint | DecodedInsn::System(_)) && !solo => {
+                return Err(Violation::Solo);
+            }
             _ if matches!(insn, DecodedInsn::Trap0 { .. } | DecodedInsn::Trap1 { .. }) && !solo => {
                 return Err(Violation::Trap);
             }

@@ -329,3 +329,21 @@ fn system_register_masks_and_exchange() {
     image[at..at + 8].copy_from_slice(&0x7f00_c000_6d82_c000u64.to_le_bytes());
     check(&cases, &image, &expected);
 }
+
+#[test]
+fn cache_reset_and_physical_load() {
+    let mut cases = vec![(
+        "RAM after cache reset".into(),
+        "dckill\n ickill\n l2kill\n r0=#0\n r1=#14\n r3=##0xabcde123\n r4=##0x7000\n memw(r4)=r3\n r2=memw_phys(r0,r1)".into(),
+    )];
+    for offset in [0x2c, 0x40, 0x44, 0x50, 0x6c] {
+        cases.push((
+            format!("CFGBASE+{offset:#x}"),
+            format!("r0=#{offset}\n r1=cfgbase\n r1=asl(r1,#5)\n r2=memw_phys(r0,r1)"),
+        ));
+    }
+    let Some((image, expected)) = oracle(&firmware(&cases), cases.len()) else {
+        return;
+    };
+    check(&cases, &image, &expected);
+}

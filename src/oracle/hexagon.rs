@@ -131,6 +131,14 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 }
                 Value::Array(fields)
             }
+            HexInsn::System(hex_decode::SystemOperation::PhysicalLoad { dst, low, high }) => {
+                json!([
+                    {"letter":"s","bits":[20,19,18,17,16],"value":low,"width":5},
+                    {"letter":"t","bits":[12,11,10,9,8],"value":high,"width":5},
+                    {"letter":"d","bits":[4,3,2,1,0],"value":dst,"width":5},
+                ])
+            }
+            HexInsn::System(_) => json!([]),
             HexInsn::SupervisorTransfer(transfer) => {
                 use hex_decode::SupervisorOperation::*;
                 match transfer.operation {
@@ -200,6 +208,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 HexInsn::Breakpoint => Some("Y2_break"),
                 HexInsn::Trace(trace)=>Some(trace.opcode()),
                 HexInsn::Trap1 { .. } => Some("J2_trap1"),
+                HexInsn::System(op) => Some(op.opcode()),
                 HexInsn::SupervisorTransfer(transfer) => Some(transfer.opcode()),
                 HexInsn::GuestTransfer(transfer) => Some(transfer.opcode()),
                 _ => decoded.opcode.map(hex_opcode::opcode_name),
@@ -339,6 +348,18 @@ pub(super) fn lift_packet(
         have: packet.bytes_consumed,
         need: packet.bytes_consumed + 4,
     })
+}
+
+pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
+    match op {
+        hex_decode::SystemOperation::Invalidate(cache) => {
+            json!({"opcode":"hexagon_invalidate","cache":format!("{cache:?}")})
+        }
+        hex_decode::SystemOperation::PhysicalLoad { dst, low, high } => json!({
+            "opcode":"hexagon_physical_load", "dst":dst.oracle_json(), "low":low.oracle_json(),
+            "high":high.oracle_json(), "address_bits":36, "width":4, "alignment":4
+        }),
+    }
 }
 
 pub(super) fn supervisor_json(op: crate::smir::ir::ops::HexagonSupervisorOp) -> Value {

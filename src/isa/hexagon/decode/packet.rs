@@ -206,7 +206,10 @@ pub(crate) fn packet_word(
     immext: Option<u32>,
     isa: HexagonIsa,
 ) -> Result<(DecodedWord, Option<u8>), OpcodeRestriction> {
-    if let Some(insn) = system::decode_exit(word, isa)? {
+    if let Some(insn) = SystemOperation::decode(word)
+        .map(DecodedInsn::System)
+        .or(system::decode_exit(word, isa)?)
+    {
         return Ok((
             DecodedWord {
                 insn,
@@ -324,6 +327,7 @@ pub(crate) struct PacketRules {
     system: system::Grouping,
     pub(crate) system_error: Option<system::Violation>,
     pub(crate) supervisor: Option<SupervisorTransfer>,
+    pub(crate) machine: Option<SystemOperation<u8>>,
     pub(crate) guest: Option<GuestTransfer>,
     pub(crate) invalid_guest_group: bool,
     vectors: vector_new::VectorHistory,
@@ -418,6 +422,9 @@ impl PacketRules {
         if let Err(error) = self.check_system(insn, op, isa, extended) {
             self.system_error.get_or_insert(error);
             return false;
+        }
+        if let DecodedInsn::System(operation) = insn {
+            self.machine = Some(*operation);
         }
         if let DecodedInsn::SupervisorTransfer(transfer) = insn {
             self.supervisor = Some(*transfer);

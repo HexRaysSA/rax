@@ -5,7 +5,10 @@ mod compound;
 mod duplex;
 mod guest;
 mod hvx;
+mod machine;
 mod memory;
+pub(crate) use machine::physical_word_address;
+pub use machine::{Cache, SystemOperation};
 mod packet;
 mod supervisor;
 mod vector_new;
@@ -672,6 +675,7 @@ pub enum DecodedInsn {
     Unknown(u32),
     /// TypeCR supervisor-register move or SGP exchange in slot 3.
     SupervisorTransfer(SupervisorTransfer),
+    System(SystemOperation<u8>),
 }
 
 pub struct DecodedWord {

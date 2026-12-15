@@ -299,7 +299,7 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
             _ if op.kind.hexagon_clock_profile().is_some() => break,
             // Check the whole packet before issuing any operation. Both
             // flat User and Comet Guest lack monitor privilege.
-            OpKind::HexagonSupervisor(_) if !matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| hw.monitor())) =>
+            OpKind::HexagonSystem(_) | OpKind::HexagonSupervisor(_) if !matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| hw.monitor())) =>
             {
                 return Err(BlockResult::Exit(ExitReason::Interrupt {
                     vector: crate::isa::hexagon::decode::SUPERVISOR_PRIVILEGE,
@@ -417,8 +417,9 @@ impl SmirInterpreter {
                     }
                     saw_trace = true;
                 }
-                OpKind::HexagonBreak => {
-                    let solo = active == Some(op.guest_pc)
+                OpKind::HexagonBreak | OpKind::HexagonSystem(_) => {
+                    let solo = !matches!(op.kind, OpKind::HexagonSystem(operation) if !operation.valid())
+                        && active == Some(op.guest_pc)
                         && block.ops[..index]
                             .last()
                             .is_some_and(|begin| matches!(begin.kind, OpKind::HexagonPacketBegin))
@@ -429,7 +430,10 @@ impl SmirInterpreter {
                     if !solo {
                         return BlockResult::Exit(ExitReason::Unsupported {
                             addr: op.guest_pc,
-                            operation: "non-solo Hexagon BRKPT",
+                            operation: match op.kind {
+                                OpKind::HexagonBreak => "non-solo Hexagon BRKPT",
+                                _ => "invalid solo Hexagon monitor operation",
+                            },
                         });
                     }
                 }
@@ -579,6 +583,49 @@ impl SmirInterpreter {
                 OpKind::HexagonBreak => {
                     if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.isdb_enabled) {
                         isdb_stop = Some(op.guest_pc);
+                    }
+                    continue;
+                }
+                OpKind::HexagonSystem(operation) => {
+                    use crate::isa::hexagon::decode::{SystemOperation, physical_word_address};
+                    match operation {
+                        SystemOperation::Invalidate(_) => memory.fence(FenceKind::Full),
+                        SystemOperation::PhysicalLoad { dst, low, high } => {
+                            let address = physical_word_address(
+                                context.read_vreg(low) as u32,
+                                context.read_vreg(high) as u32,
+                            );
+                            let ArchRegState::Hexagon(h) = &context.arch_regs else {
+                                return BlockResult::Exit(ExitReason::Unsupported {
+                                    addr: op.guest_pc,
+                                    operation: "missing Hexagon hardware",
+                                });
+                            };
+                            // Bypass the virtual packet walker, retaining the full PA.
+                            let value = if let Some(word) =
+                                h.hardware.as_deref().and_then(|hw| hw.config_word(address))
+                            {
+                                word
+                            } else {
+                                let mut bytes = [0; 4];
+                                if let Err(fault) = memory.inner.read(address, &mut bytes) {
+                                    snapshot
+                                        .take()
+                                        .expect("validated physical load")
+                                        .restore(context);
+                                    return BlockResult::Exit(memory_exit(
+                                        fault,
+                                        false,
+                                        op.guest_pc,
+                                    ));
+                                }
+                                match memory.inner.scalar_endian() {
+                                    Endian::Little => u32::from_le_bytes(bytes),
+                                    Endian::Big => u32::from_be_bytes(bytes),
+                                }
+                            };
+                            context.write_vreg(dst, u64::from(value));
+                        }
                     }
                     continue;
                 }

@@ -69,3 +69,40 @@ fn supervisor_transfers_preserve_seven_bit_indices_and_swap_operands() {
         assert_rejected(&value, "odd supervisor register pair");
     }
 }
+
+#[test]
+fn monitor_cache_and_physical_access_report_exact_operands_and_effects() {
+    for (word, tag, access) in [
+        (0xa21f_ffff, "Y2_dckill", false),
+        (0x56df_d7ff, "Y2_ickill", false),
+        (0xa83f_e3ff, "Y2_l2kill", false),
+        (0x921f_fe9d, "L4_loadw_phys", true),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let value = packet_endian(&[word], endian);
+            let d = &value["decoded_ops"][0];
+            assert_eq!(d["opcode"], tag, "{word:08x}");
+            let fields = d["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), if access { 3 } else { 0 });
+            if access {
+                for (field, (letter, n)) in fields.iter().zip([("s", 31), ("t", 30), ("d", 29)]) {
+                    assert_eq!(field["letter"], letter);
+                    assert_eq!(field["value"], n);
+                }
+            }
+            let ops = value["smir"]["ops"].as_array().unwrap();
+            let name = if access {
+                "hexagon_physical_load"
+            } else {
+                "hexagon_invalidate"
+            };
+            let op = ops.iter().find(|op| op["opcode"] == name).unwrap();
+            assert_eq!(op["memory"]["reads"], access);
+            assert_eq!(op["memory"]["writes"], false);
+            assert_eq!(op["side_effects"], true);
+            assert_eq!(op["writes"].as_array().unwrap().len(), usize::from(access));
+        }
+        let value = packet(&[0x7f00_4000, word]);
+        assert_rejected(&value, "must execute alone");
+    }
+}

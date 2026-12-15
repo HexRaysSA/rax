@@ -197,6 +197,31 @@ MMU translation, event delivery, cache contents, performance monitoring
 and thread scheduling require additional processor behavior. A set
 SYSCFG.MMUEN currently stops execution before the next fetch.
 
+### Monitor cache reset and physical reads
+
+The Monitor board has one hardware thread and coherent RAM. Stores reach
+RAM at packet retirement, so `dckill` and `l2kill` have no dirty lines to
+discard. All three global invalidations serialize memory. `ickill` also
+evicts translated packets after the native leaf returns. Each instruction
+requires a solo packet and Monitor privilege, including on cache hits.
+
+`Rd=memw_phys(Rs,Rt)` reads one word without virtual translation. The
+address in bytes is `((Rt & 0x01ff_ffff) << 11) | (Rs & 0x7fc)` in 64-bit
+arithmetic. The full 36-bit address reaches the memory interface. Unmapped
+RAM stops the packet before updating Rd. The
+[V69 PRM, p. 334](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf)
+requires clearing bits 1 and 0. Qualcomm's pinned system emulator reads
+unaligned bytes for offsets 1 through 3. The tests use the PRM for these
+inputs and compare aligned loads against the system emulator.
+
+The first 256 bytes at `CFGBASE << 16` (physical `0xde00_0000`) expose
+the board geometry. Offsets `0x2c`, `0x40`, `0x44`, and `0x50` report
+128 JTLB entries, the two L2 size fields of `0x400`, and 128-byte L2
+lines. Offset `0x48` reports thread mask 1. On V60 and later `0x6c`
+reports log2 of the 128-byte vector length. The remaining words in that
+window read as zero. These are configuration reads for firmware startup.
+They do not model physical cache tags or cache timing.
+
 ### Guest event registers
 
 [HVM Table 5-1](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=21)

@@ -56,6 +56,22 @@ impl Hardware {
         hw
     }
 
+    /// Monitor board configuration page. Addresses are physical bytes.
+    /// The geometry follows the V68 sim. Only hardware thread 0 is present.
+    /// Absent peripherals and unassigned words read as zero.
+    pub(crate) fn config_word(&self, address: u64) -> Option<u32> {
+        let offset = address.checked_sub(u64::from(self.get(27)) << 16)?;
+        Some(match offset {
+            0x2c => 128, // JTLB entries
+            0x40 | 0x44 => 0x400,
+            0x48 => 1,   // implemented thread mask
+            0x50 => 128, // L2 line size in bytes
+            0x6c if self.get(29) & 0xff >= 0x60 => 7,
+            0x00..=0xff => 0,
+            _ => return None,
+        })
+    }
+
     fn get(&self, index: u8) -> u32 {
         self.banks[usize::from(index >> 5)][usize::from(index & 31)]
     }

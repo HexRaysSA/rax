@@ -542,6 +542,9 @@ impl Image {
                     _ => {}
                 }
                 match op.insn {
+                    DecodedInsn::System(_) => {
+                        return Err(invalid("retained solo monitor instruction"));
+                    }
                     DecodedInsn::SupervisorTransfer(_)
                         if !hardware.is_some_and(Hardware::monitor) =>
                     {
@@ -712,6 +715,7 @@ impl Image {
             packet_count_write: [None; 2],
             guest_write: None,
             supervisor: None,
+            cache: None,
             paired_gather,
             scatter_adds,
             admitted_words,

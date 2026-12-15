@@ -58,6 +58,7 @@ impl Action {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TransferKind {
     Scalar(Action, MemWidth),
+    Physical,
     LoadLocked(MemWidth),
     StoreConditional(MemWidth),
     ZeroLine,
@@ -95,6 +96,13 @@ impl Boundary {
     /// A disagreement between the alignment guard and the actual operation
     /// rules out native execution. A cancelled operation has no address.
     fn select(&self, frame: &[u64]) -> Option<Selection> {
+        if self.kind == TransferKind::Physical {
+            // No virtual address, predicate, peer or alignment guard.
+            return Some(Selection::Enabled(Access {
+                address: 0,
+                kind: self.kind,
+            }));
+        }
         if let TransferKind::Indexed(_) = self.kind {
             // Validate the region even when every lane is disabled.
             match frame[ENABLED] {
@@ -247,6 +255,7 @@ impl NativePacket {
                         access.kind,
                         TransferKind::Scalar(Action::Store | Action::Release, _)
                             | TransferKind::StoreConditional(_)
+                            | TransferKind::Physical
                     );
                     let transfer = Transfer {
                         address: access.address,

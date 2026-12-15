@@ -41,6 +41,7 @@ impl OpKind {
                     .registers()
                     .map(|n| VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n)))),
             ),
+            OpKind::HexagonSystem(op) => result.extend(op.sources()),
             OpKind::HexagonSupervisor(op) => result.extend(op.source()),
             OpKind::HexagonGuestRead { .. } | OpKind::HexagonBreak => {}
             OpKind::HexagonGuestWrite { src, .. } | OpKind::HexagonWritePacketCount { src, .. } => {

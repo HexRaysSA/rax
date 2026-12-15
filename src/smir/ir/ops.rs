@@ -1271,6 +1271,10 @@ pub enum OpKind {
     /// GPR or memory operation and retain even dead reads.
     HexagonSupervisor(HexagonSupervisorOp),
 
+    /// One solo Monitor operation. Physical loads bypass translation,
+    /// have a 36-bit address and always clear the two low address bits.
+    HexagonSystem(crate::isa::hexagon::decode::SystemOperation<VReg>),
+
     /// One 32-bit half of a G4 access to the HVM event record. Check
     /// privilege even for dead reads. Both halves of a pair retire or
     /// roll back with the packet. Neither operation admits native lowering.

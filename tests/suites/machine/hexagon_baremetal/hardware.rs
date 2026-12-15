@@ -456,3 +456,218 @@ fn pcycle_counts_only_packets_that_started_with_the_clock_enabled() {
     assert_eq!(&after.r[6..10], &[u32::MAX - 2, 0, 3, 1]);
     assert_eq!([hw.read(30), hw.read(31)], [3, 1]);
 }
+
+const LOAD_PHYS: u32 = 0x9200_e102; // R2=memw_phys(R0,R1)
+const DC_KILL: u32 = 0xa200_c000;
+const IC_KILL: u32 = 0x56c0_d000;
+const L2_KILL: u32 = 0xa820_c000;
+
+#[test]
+fn monitor_cache_reset_and_physical_config_reads() {
+    // PRM V69 p.334 forces PA[1:0] to zero. R0 and R1 each have junk
+    // above their 11- and 25-bit fields. Rd may alias either source.
+    for offset in 0..4 {
+        let mut initial = HexagonRegisters::default();
+        initial.r[0] = 0xffff_f800 | 0x2c | offset;
+        initial.r[1] = 0xfe00_0000 | (0xde00_0000 >> 11);
+        initial.r[3] = initial.r[1];
+        let (after, _) = traced(
+            &[
+                DC_KILL,
+                IC_KILL,
+                L2_KILL,
+                LOAD_PHYS,
+                LOAD_PHYS - 1,
+                0x9200_e300,
+            ],
+            initial,
+        );
+        assert_eq!(&after.r[..3], &[128, 128, 128]);
+    }
+}
+
+#[test]
+fn monitor_physical_word_uses_the_entire_36_bit_address() {
+    use Endianness::*;
+    const HIGH: u64 = 0xf_1234_5000;
+    for endian in [Little, Big] {
+        for mapped in [true, false] {
+            let mut ranges = vec![
+                (GuestAddress(0), 0x1000),
+                (GuestAddress(0x1234_5000), 0x1000),
+            ];
+            if mapped {
+                ranges.push((GuestAddress(HIGH), 0x1000));
+            }
+            let ram = Arc::new(GuestMemoryMmap::from_ranges(&ranges).unwrap());
+            let bytes = match endian {
+                Little => LOAD_PHYS.to_le_bytes(),
+                Big => LOAD_PHYS.to_be_bytes(),
+            };
+            ram.write_slice(&bytes, GuestAddress(0)).unwrap();
+            ram.write_slice(&[0x55; 4], GuestAddress(0x1234_57fc))
+                .unwrap();
+            if mapped {
+                ram.write_slice(&[0x12, 0x34, 0x56, 0x78], GuestAddress(HIGH + 0x7fc))
+                    .unwrap();
+            }
+            let mut initial = HexagonRegisters::default();
+            initial.r[0] = u32::MAX;
+            initial.r[1] = (HIGH >> 11) as u32;
+            initial.r[2] = 0xcafe;
+            for level in [
+                None,
+                Some(OptLevel::O0),
+                Some(OptLevel::O1),
+                Some(OptLevel::O2),
+            ] {
+                let mut cpu = HexagonVcpu::new_hardware(0, ram.clone(), HexagonIsa::V68, endian);
+                cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+                let result = match level {
+                    #[cfg(all(
+                        feature = "smir-jit",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    ))]
+                    Some(level) => {
+                        let step = cpu.step_jit(level);
+                        if mapped && std::env::var_os("RAX_NO_JIT").is_none() {
+                            assert_eq!(
+                                cpu.jit_stats().native_packets,
+                                1,
+                                "{level:?} {endian:?} {step:?}"
+                            );
+                        }
+                        step
+                    }
+                    #[cfg(not(all(
+                        feature = "smir-jit",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    )))]
+                    Some(_) => continue,
+                    None => cpu.step_insn(),
+                };
+                if mapped {
+                    assert!(matches!(result, Ok(None)), "{result:?}");
+                    assert_eq!(
+                        regs(&cpu).r[2],
+                        match endian {
+                            Little => 0x7856_3412,
+                            Big => 0x1234_5678,
+                        }
+                    );
+                } else {
+                    assert!(result.is_err());
+                    assert_eq!(cpu.current_pc(), 0);
+                    assert_eq!(cpu.instruction_count(), 0);
+                    assert_eq!(regs(&cpu).r, initial.r);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn monitor_cache_and_physical_access_require_privilege_and_solo_issue() {
+    for word in [DC_KILL, IC_KILL, L2_KILL, LOAD_PHYS] {
+        for prefix in [None, Some(0x7f00_4000)] {
+            let words: Vec<_> = prefix.into_iter().chain([word]).collect();
+            let ram = image(&words, Endianness::Little);
+            let mut cpu = HexagonVcpu::new(0, ram, HexagonIsa::V68, Endianness::Little);
+            let result = cpu.step_insn();
+            if prefix.is_some() {
+                assert!(result.is_err(), "{word:x} {result:?}");
+            } else {
+                assert!(
+                    matches!(result, Ok(Some(VcpuExit::Exception(0x1b)))),
+                    "{word:x} {result:?}"
+                );
+            }
+            assert_eq!(cpu.current_pc(), 0);
+            assert_eq!(cpu.instruction_count(), 0);
+        }
+    }
+}
+
+#[test]
+fn smir_physical_top_word_preserves_operand_alias_and_fault_state() {
+    let isa = HexagonIsa::V68;
+    const TOP: u64 = 0xf_ffff_fffc;
+    for level in LEVELS {
+        let f = function_at(&[LOAD_PHYS - 1], level, isa, 0);
+        for (monitor, base) in [(true, TOP), (true, 0xffff_fffc), (false, TOP)] {
+            let mut initial = HexagonRegisters::default();
+            initial.r[..2].fill(u32::MAX);
+            let mut ctx = context(&initial);
+            if let ArchRegState::Hexagon(h) = &mut ctx.arch_regs {
+                h.hardware = monitor.then(|| Box::new(HexagonHardware::new(isa)));
+            }
+            let mut mem = FlatMemory::with_base(base, 4);
+            mem.load(0, &0x8765_4321u32.to_le_bytes());
+            let result =
+                SmirInterpreter::new().execute_block(&mut ctx, &mut mem, f.entry_block().unwrap());
+            let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
+                unreachable!()
+            };
+            if monitor && base == TOP {
+                assert!(
+                    matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                    "{result:?}"
+                );
+                assert_eq!(h.r[1], 0x8765_4321);
+                assert_eq!(ctx.pc, 4);
+                assert_eq!(ctx.insn_count, 1);
+            } else {
+                if monitor {
+                    assert!(
+                        matches!(
+                            result,
+                            BlockResult::Exit(ExitReason::MemoryFault {
+                                addr: TOP,
+                                write: false
+                            })
+                        ),
+                        "{result:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(
+                            result,
+                            BlockResult::Exit(ExitReason::Interrupt { vector: 0x1b })
+                        ),
+                        "{result:?}"
+                    );
+                }
+                assert_eq!(h.r, initial.r);
+                assert_eq!((ctx.pc, ctx.insn_count), (0, 0));
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn instruction_invalidation_evicts_the_native_packet_at_retirement() {
+    for (word, hits) in [(IC_KILL, 0), (DC_KILL, 1), (L2_KILL, 1)] {
+        let mut cpu = HexagonVcpu::new_hardware(
+            0,
+            image(&[word], Endianness::Little),
+            HexagonIsa::V68,
+            Endianness::Little,
+        );
+        for _ in 0..2 {
+            cpu.set_state(&CpuState::hexagon(HexagonRegisters::default()))
+                .unwrap();
+            assert!(cpu.step_jit(OptLevel::O2).unwrap().is_none());
+        }
+        let stats = cpu.jit_stats();
+        if std::env::var_os("RAX_NO_JIT").is_none() {
+            assert_eq!(stats.cache_hits, hits, "{word:x}");
+            assert_eq!(stats.native_packets, 2);
+        } else {
+            assert_eq!(stats.native_packets, 0);
+        }
+    }
+}

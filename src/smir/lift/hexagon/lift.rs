@@ -1148,6 +1148,7 @@ impl HexagonLifter {
             | DecodedInsn::Trace(_)
             | DecodedInsn::Trap0 { .. }
             | DecodedInsn::Trap1 { .. }
+            | DecodedInsn::System(_)
             | DecodedInsn::SupervisorTransfer(_)
             | DecodedInsn::GuestTransfer(_)
             | DecodedInsn::TfrCrR { .. }

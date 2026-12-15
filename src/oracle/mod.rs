@@ -1371,6 +1371,7 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         OpKind::ArmPauth(..)
         | OpKind::ArmInstructionBegin { .. }
         | OpKind::ArmInstructionCommit { .. } => arm_pauth::operation_json(kind),
+        OpKind::HexagonSystem(op) => hexagon::system_json(*op),
         OpKind::HexagonSupervisor(op) => hexagon::supervisor_json(*op),
         OpKind::HexagonBreak => op_json!("hexagon_break"),
         OpKind::HexagonTrace(trace) => hexagon::trace_json(*trace),
