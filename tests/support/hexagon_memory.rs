@@ -56,10 +56,18 @@ pub(crate) fn function(
     words: &[u32],
     level: rax::smir::optimize::OptLevel,
 ) -> rax::smir::ir::SmirFunction {
+    function_for_isa(words, level, HexagonIsa::V68)
+}
+
+pub(crate) fn function_for_isa(
+    words: &[u32],
+    level: rax::smir::optimize::OptLevel,
+    isa: HexagonIsa,
+) -> rax::smir::ir::SmirFunction {
     use rax::smir::ir::types::{FunctionId, SourceArch};
     use rax::smir::ir::{FunctionBuilder, Terminator, TrapKind};
     use rax::smir::{HexagonLifter, LiftContext, SmirLifter};
-    let mut lifter = HexagonLifter::default_isa();
+    let mut lifter = HexagonLifter::new(isa);
     let mut context = LiftContext::new(SourceArch::Hexagon);
     let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
     for (index, word) in words.iter().enumerate() {

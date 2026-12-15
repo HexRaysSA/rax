@@ -36,6 +36,7 @@ impl HexagonLifter {
             packet_flow: Default::default(),
             packet_predicates: Default::default(),
             packet_registers: Default::default(),
+            packet_vectors: Default::default(),
         }
     }
 
@@ -61,11 +62,6 @@ impl HexagonLifter {
     /// Convert an HVX vector register V0..V31 to an SMIR vector VReg.
     pub(crate) fn hex_v(&self, n: u8) -> VReg {
         VReg::Arch(ArchReg::Hexagon(HexagonReg::V(n)))
-    }
-
-    /// Normalize a decoded HVX vector-pair field to its even architectural base.
-    pub(crate) fn hex_v_pair_base(n: u8) -> u8 {
-        n & !1
     }
 
     /// Convert an HVX vector predicate register Q0..Q3 to an SMIR vector VReg.

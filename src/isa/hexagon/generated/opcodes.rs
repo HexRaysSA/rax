@@ -4645,6 +4645,133 @@ pub const SCALAR_PAIR_RESULT_FIELD: [u8; 2178] = [
     0, 0,
 ];
 
+/// Raw field letters for all vector-pair operands of an opcode.
+pub fn hvx_pair_fields(op: Opcode) -> &'static [u8] {
+    match op {
+        Opcode::V6_vaddhw
+        | Opcode::V6_vaddubh
+        | Opcode::V6_vadduhw
+        | Opcode::V6_vccombine
+        | Opcode::V6_vcombine
+        | Opcode::V6_vcombine_tmp
+        | Opcode::V6_vdealvdd
+        | Opcode::V6_vlutvwh
+        | Opcode::V6_vlutvwh_nm
+        | Opcode::V6_vlutvwhi
+        | Opcode::V6_vmpybus
+        | Opcode::V6_vmpybusv
+        | Opcode::V6_vmpybv
+        | Opcode::V6_vmpyewuh_64
+        | Opcode::V6_vmpyh
+        | Opcode::V6_vmpyhus
+        | Opcode::V6_vmpyhv
+        | Opcode::V6_vmpyub
+        | Opcode::V6_vmpyubv
+        | Opcode::V6_vmpyuh
+        | Opcode::V6_vmpyuhv
+        | Opcode::V6_vnccombine
+        | Opcode::V6_vsb
+        | Opcode::V6_vsh
+        | Opcode::V6_vshuffvdd
+        | Opcode::V6_vshufoeb
+        | Opcode::V6_vshufoeh
+        | Opcode::V6_vsubhw
+        | Opcode::V6_vsububh
+        | Opcode::V6_vsubuhw
+        | Opcode::V6_vswap
+        | Opcode::V6_vunpackb
+        | Opcode::V6_vunpackh
+        | Opcode::V6_vunpackub
+        | Opcode::V6_vunpackuh
+        | Opcode::V6_vzb
+        | Opcode::V6_vzh => b"d",
+        Opcode::V6_vdmpybus_dv
+        | Opcode::V6_vdmpyhb_dv
+        | Opcode::V6_vdsaduh
+        | Opcode::V6_vmpabus
+        | Opcode::V6_vmpabuu
+        | Opcode::V6_vmpahb
+        | Opcode::V6_vmpauhb
+        | Opcode::V6_vrmpybusi
+        | Opcode::V6_vrmpyubi
+        | Opcode::V6_vrsadubi
+        | Opcode::V6_vtmpyb
+        | Opcode::V6_vtmpybus
+        | Opcode::V6_vtmpyhb => b"du",
+        Opcode::V6_v6mpyhubs10
+        | Opcode::V6_v6mpyvubs10
+        | Opcode::V6_vaddb_dv
+        | Opcode::V6_vaddbsat_dv
+        | Opcode::V6_vaddh_dv
+        | Opcode::V6_vaddhsat_dv
+        | Opcode::V6_vaddubsat_dv
+        | Opcode::V6_vadduhsat_dv
+        | Opcode::V6_vadduwsat_dv
+        | Opcode::V6_vaddw_dv
+        | Opcode::V6_vaddwsat_dv
+        | Opcode::V6_vmpabusv
+        | Opcode::V6_vmpabuuv
+        | Opcode::V6_vsubb_dv
+        | Opcode::V6_vsubbsat_dv
+        | Opcode::V6_vsubh_dv
+        | Opcode::V6_vsubhsat_dv
+        | Opcode::V6_vsububsat_dv
+        | Opcode::V6_vsubuhsat_dv
+        | Opcode::V6_vsubuwsat_dv
+        | Opcode::V6_vsubw_dv
+        | Opcode::V6_vsubwsat_dv => b"duv",
+        Opcode::V6_vasrvuhubrndsat
+        | Opcode::V6_vasrvuhubsat
+        | Opcode::V6_vasrvwuhrndsat
+        | Opcode::V6_vasrvwuhsat
+        | Opcode::V6_vdmpyhisat
+        | Opcode::V6_vdmpyhisat_acc
+        | Opcode::V6_vdmpyhsuisat
+        | Opcode::V6_vdmpyhsuisat_acc => b"u",
+        Opcode::V6_v6mpyhubs10_vxx
+        | Opcode::V6_v6mpyvubs10_vxx => b"uvx",
+        Opcode::V6_vdmpybus_dv_acc
+        | Opcode::V6_vdmpyhb_dv_acc
+        | Opcode::V6_vdsaduh_acc
+        | Opcode::V6_vmpabus_acc
+        | Opcode::V6_vmpabuu_acc
+        | Opcode::V6_vmpahb_acc
+        | Opcode::V6_vmpauhb_acc
+        | Opcode::V6_vrmpybusi_acc
+        | Opcode::V6_vrmpyubi_acc
+        | Opcode::V6_vrsadubi_acc
+        | Opcode::V6_vtmpyb_acc
+        | Opcode::V6_vtmpybus_acc
+        | Opcode::V6_vtmpyhb_acc => b"ux",
+        Opcode::V6_vgathermhw
+        | Opcode::V6_vgathermhwq
+        | Opcode::V6_vscattermhw
+        | Opcode::V6_vscattermhw_add
+        | Opcode::V6_vscattermhwq => b"v",
+        Opcode::V6_vaddhw_acc
+        | Opcode::V6_vaddubh_acc
+        | Opcode::V6_vadduhw_acc
+        | Opcode::V6_vasr_into
+        | Opcode::V6_vlutvwh_oracc
+        | Opcode::V6_vlutvwh_oracci
+        | Opcode::V6_vmpybus_acc
+        | Opcode::V6_vmpybusv_acc
+        | Opcode::V6_vmpybv_acc
+        | Opcode::V6_vmpyh_acc
+        | Opcode::V6_vmpyhsat_acc
+        | Opcode::V6_vmpyhus_acc
+        | Opcode::V6_vmpyhv_acc
+        | Opcode::V6_vmpyowh_64_acc
+        | Opcode::V6_vmpyub_acc
+        | Opcode::V6_vmpyubv_acc
+        | Opcode::V6_vmpyuh_acc
+        | Opcode::V6_vmpyuhv_acc
+        | Opcode::V6_vunpackob
+        | Opcode::V6_vunpackoh => b"x",
+        _ => b"",
+    }
+}
+
 /// (sense, read_new) for predicated scalar ALU assignments.
 pub fn scalar_alu_predicate(op: Opcode) -> Option<(bool, bool)> {
     match op {

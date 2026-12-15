@@ -8,6 +8,19 @@
 use super::super::opcode::{DecodedOp, Opcode};
 use super::{SemCtx, fld};
 
+/// HVX fVSAT operations clamp the lane without updating the scalar USR:OVF.
+/// The HVX instruction definitions distinguish these from scalar fSAT.
+#[inline]
+pub(super) fn sat_signed(value: i64, bits: u32) -> i64 {
+    let sign = 1i64 << (bits - 1);
+    value.clamp(-sign, sign - 1)
+}
+
+#[inline]
+pub(super) fn sat_unsigned(value: i64, bits: u32) -> i64 {
+    value.clamp(0, (1i64 << bits) - 1)
+}
+
 /// 128-byte vector viewed as raw bytes (little-endian within each u32 word).
 type Bytes = [u8; 128];
 

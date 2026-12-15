@@ -210,7 +210,7 @@ fn assert_vaddb_lane(kind: &OpKind, reg: u8) {
 }
 
 #[test]
-fn hvx_vlane_dv_normalizes_raw_odd_pair_fields() {
+fn hvx_vlane_dv_preserves_v69_reversed_pair_fields() {
     let mut word = 0x1c60_0080u32;
     let base = decode_word(word).expect("V6_vaddb_dv base word decodes");
     assert_eq!(base.opcode, Opcode::V6_vaddb_dv);
@@ -227,14 +227,21 @@ fn hvx_vlane_dv_normalizes_raw_odd_pair_fields() {
 
     let mut lifter = HexagonLifter::default_isa();
     let mut ctx = LiftContext::new(SourceArch::Hexagon);
+    assert!(
+        lifter
+            .lift_insn_inner(&DecodedInsn::Unknown(word), 0x1000, &mut ctx)
+            .is_err()
+    );
+    let mut lifter = HexagonLifter::new(crate::config::HexagonIsa::V69);
+    let mut ctx = LiftContext::new(SourceArch::Hexagon);
     let (ops, flow) = lifter
         .lift_insn_inner(&DecodedInsn::Unknown(word), 0x1000, &mut ctx)
         .unwrap();
 
     assert!(matches!(flow, ControlFlow::Fallthrough));
     assert_eq!(ops.len(), 2);
-    assert_vaddb_lane(&ops[0].kind, 30);
-    assert_vaddb_lane(&ops[1].kind, 31);
+    assert_vaddb_lane(&ops[0].kind, 31);
+    assert_vaddb_lane(&ops[1].kind, 30);
 }
 
 #[test]
@@ -730,4 +737,47 @@ fn store_conditional_still_lifts_as_exclusive_store() {
             ..
         } if *dst == lifter.hex_pred(2)
     )));
+}
+
+#[test]
+fn hvx_all_vector_pair_fields_gate_the_same_32_registers() {
+    use crate::config::HexagonIsa;
+    use crate::isa::hexagon::opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, hvx_pair_fields};
+    let mut opcodes = std::collections::BTreeSet::new();
+    let mut operands = 0;
+    for enc in ENCODINGS_BY_ICLASS
+        .into_iter()
+        .flatten()
+        .chain(ENCODINGS_MISC)
+    {
+        let letters = hvx_pair_fields(enc.opcode);
+        if letters.is_empty() {
+            continue;
+        }
+        let seed = enc.value | 0xc000;
+        let op = decode_word(seed).unwrap();
+        assert_eq!(op.opcode, enc.opcode);
+        assert!(op.supports_hvx_pairs(HexagonIsa::V68));
+        opcodes.insert(op.opcode as usize);
+        for &letter in letters {
+            operands += 1;
+            for register in 0..32 {
+                let mut word = seed;
+                set_decoded_field(&mut word, &op, letter, register);
+                let changed = decode_word(word).unwrap();
+                assert_eq!(changed.opcode, op.opcode);
+                assert_eq!(changed.field(letter).unwrap().value, register);
+                assert_eq!(
+                    changed.supports_hvx_pairs(HexagonIsa::V68),
+                    register & 1 == 0,
+                    "{:?} field {} = {register}",
+                    op.opcode,
+                    letter as char
+                );
+                assert!(changed.supports_hvx_pairs(HexagonIsa::V69));
+            }
+        }
+    }
+    assert_eq!(opcodes.len(), 120);
+    assert_eq!(operands, 194);
 }

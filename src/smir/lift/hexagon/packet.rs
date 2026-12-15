@@ -193,6 +193,7 @@ impl HexagonLifter {
         let ops = self
             .packet_registers
             .rewrite(ops, addr, ctx, final_slot, enable)?;
+        let ops = self.packet_vectors.rewrite(ops, addr, ctx, final_slot);
 
         Ok((ops, control_flow))
     }

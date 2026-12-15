@@ -183,6 +183,20 @@ def scalar_result_fields(semantics_path: pathlib.Path, *, pair: bool = False) ->
     return fields
 
 
+def hvx_pair_fields(semantics_path: pathlib.Path) -> dict[str, str]:
+    """Collect every double-vector operand, including accumulator and offset pairs."""
+    pairs = {}
+    for statement in ast.parse(semantics_path.read_text()).body:
+        call = statement.value
+        if call.func.id != "SEMANTICS":
+            continue
+        tag, syntax = (ast.literal_eval(arg) for arg in call.args[:2])
+        fields = set(re.findall(r"V([a-z])\1\d+", syntax))
+        if fields:
+            pairs[tag] = "".join(sorted(fields))
+    return pairs
+
+
 def scalar_alu_predicates(semantics_path: pathlib.Path) -> dict[str, tuple[bool, bool]]:
     """Extract Pu guards for ALU writes, including pairs and .new consumers.
 
@@ -335,6 +349,7 @@ def write_rust(
     result_fields: dict[str, str],
     pair_fields: dict[str, str],
     alu_predicates: dict[str, tuple[bool, bool]],
+    vector_pairs: dict[str, str],
 ) -> None:
     # Build opcode list
     tags = sorted({enc.tag for enc in encs})
@@ -467,6 +482,16 @@ def write_rust(
             fields = [f"b'{mapping[tag]}'" if tag in mapping else "0" for tag in row]
             lines.append("    " + ", ".join(fields) + ",\n")
         lines.append("];\n\n")
+
+    lines.append("/// Raw field letters for all vector-pair operands of an opcode.\n")
+    lines.append("pub fn hvx_pair_fields(op: Opcode) -> &'static [u8] {\n")
+    lines.append("    match op {\n")
+    for fields in sorted(set(vector_pairs.values())):
+        cases = [variant_map[tag] for tag in tags if vector_pairs.get(tag) == fields]
+        if cases:
+            arms = "\n        | ".join(f"Opcode::{case}" for case in cases)
+            lines.append(f'        {arms} => b"{fields}",\n')
+    lines.append('        _ => b"",\n    }\n}\n\n')
 
     lines.append("/// (sense, read_new) for predicated scalar ALU assignments.\n")
     lines.append("pub fn scalar_alu_predicate(op: Opcode) -> Option<(bool, bool)> {\n")
@@ -601,7 +626,7 @@ def main() -> None:
     write_rust(
         out_path, encs, attrs, scalar_result_fields(semantics_path),
         scalar_result_fields(semantics_path, pair=True),
-        scalar_alu_predicates(semantics_path),
+        scalar_alu_predicates(semantics_path), hvx_pair_fields(semantics_path),
     )
 
 

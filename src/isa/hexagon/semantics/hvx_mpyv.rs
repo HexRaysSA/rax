@@ -86,14 +86,14 @@ fn rt_uhalf(rt: u32, n: usize) -> i32 {
     ((rt >> (n * 16)) & 0xffff) as i32
 }
 
-/// Read a vector-register pair (even base `reg`, odd `reg+1`) as 256 bytes split
+/// Read a vector-register pair in encoded order as 256 bytes split
 /// into (low, high) 128-byte halves.
 #[inline]
 fn read_pair(ctx: &SemCtx, reg: u8) -> (Bytes, Bytes) {
     let (lo, hi) = ctx.vread_pair(reg);
     (to_bytes(&lo), to_bytes(&hi))
 }
-/// Write a vector-register pair: `lo` -> Vd[reg] (even), `hi` -> Vd[reg+1] (odd).
+/// Write a vector-register pair: the first register receives the low half.
 #[inline]
 fn write_pair(ctx: &mut SemCtx, reg: u8, lo: &Bytes, hi: &Bytes) {
     ctx.set_v_pair(reg, from_bytes(lo), from_bytes(hi));
@@ -239,7 +239,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             for i in 0..64 {
                 let prod = (get_h(&vu, i) as i64 * get_h(&vv, i) as i64) << 1;
                 let rnd = prod + 0x8000;
-                let s32 = ctx.sat_n(rnd, 32);
+                let s32 = super::hvx::sat_signed(rnd, 32);
                 let h1 = (s32 >> 16) & 0xffff;
                 set_h(&mut out, i, h1 as u16);
             }
@@ -321,8 +321,8 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             for i in 0..32 {
                 let p0 = get_h(&vu, 2 * i) as i64 * rt_half(rt, 0) as i64;
                 let p1 = get_h(&vu, 2 * i + 1) as i64 * rt_half(rt, 1) as i64;
-                let s0 = ctx.sat_n(get_w(&lo, i) as i64 + p0, 32);
-                let s1 = ctx.sat_n(get_w(&hi, i) as i64 + p1, 32);
+                let s0 = super::hvx::sat_signed(get_w(&lo, i) as i64 + p0, 32);
+                let s1 = super::hvx::sat_signed(get_w(&hi, i) as i64 + p1, 32);
                 set_w(&mut lo, i, s0 as u32);
                 set_w(&mut hi, i, s1 as u32);
             }
@@ -359,8 +359,8 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             for i in 0..32 {
                 let p0 = ((get_h(&vu, 2 * i) as i64) * (rt_half(rt, 0) as i64)) << 1;
                 let p1 = ((get_h(&vu, 2 * i + 1) as i64) * (rt_half(rt, 1) as i64)) << 1;
-                let h0 = (ctx.sat_n(p0, 32) >> 16) & 0xffff;
-                let h1 = (ctx.sat_n(p1, 32) >> 16) & 0xffff;
+                let h0 = (super::hvx::sat_signed(p0, 32) >> 16) & 0xffff;
+                let h1 = (super::hvx::sat_signed(p1, 32) >> 16) & 0xffff;
                 set_h(&mut out, 2 * i, h0 as u16);
                 set_h(&mut out, 2 * i + 1, h1 as u16);
             }
@@ -374,8 +374,8 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             for i in 0..32 {
                 let p0 = (((get_h(&vu, 2 * i) as i64) * (rt_half(rt, 0) as i64)) << 1) + 0x8000;
                 let p1 = (((get_h(&vu, 2 * i + 1) as i64) * (rt_half(rt, 1) as i64)) << 1) + 0x8000;
-                let h0 = (ctx.sat_n(p0, 32) >> 16) & 0xffff;
-                let h1 = (ctx.sat_n(p1, 32) >> 16) & 0xffff;
+                let h0 = (super::hvx::sat_signed(p0, 32) >> 16) & 0xffff;
+                let h1 = (super::hvx::sat_signed(p1, 32) >> 16) & 0xffff;
                 set_h(&mut out, 2 * i, h0 as u16);
                 set_h(&mut out, 2 * i + 1, h1 as u16);
             }

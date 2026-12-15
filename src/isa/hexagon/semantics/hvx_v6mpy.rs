@@ -183,16 +183,16 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
     let ubase = fld(d, b'u');
     let vbase = fld(d, b'v');
     let dbase = if acc { fld(d, b'x') } else { fld(d, b'd') };
-    // These operands are vector-register PAIR bases, which must be even so that
-    // base+1 stays within V0..V31. An odd base (e.g. 31) would read/write
-    // V[32] out of bounds and abort the emulator; reject such encodings.
-    if ubase & 1 != 0 || vbase & 1 != 0 || dbase & 1 != 0 {
+    if ![ubase, vbase, dbase]
+        .into_iter()
+        .all(|r| ctx.validate_v_pair_base(r))
+    {
         return false;
     }
-    let u0 = to_bytes(&ctx.vread(ubase)); // Vuu.v[0]
-    let u1 = to_bytes(&ctx.vread(ubase + 1)); // Vuu.v[1]
-    let cv0 = to_bytes(&ctx.vread(vbase)); // Vvv.v[0] -> c0j
-    let cv1 = to_bytes(&ctx.vread(vbase + 1)); // Vvv.v[1] -> c1j
+    let (u0, u1) = ctx.vread_pair(ubase);
+    let (u0, u1) = (to_bytes(&u0), to_bytes(&u1));
+    let (cv0, cv1) = ctx.vread_pair(vbase);
+    let (cv0, cv1) = (to_bytes(&cv0), to_bytes(&cv1));
     let phase = (fimm_u(d, b'i', ctx.immext) & 3) as usize;
     let terms = terms_tbl[phase];
     let mut o0 = if acc {
@@ -201,7 +201,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         [0u8; 128]
     };
     let mut o1 = if acc {
-        to_bytes(&ctx.vread(dbase + 1))
+        to_bytes(&ctx.vread(dbase ^ 1))
     } else {
         [0u8; 128]
     };
@@ -231,8 +231,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         set_w(&mut o1, i, s1 as u32);
     }
 
-    ctx.set_v(dbase, from_bytes(&o0));
-    ctx.set_v(dbase + 1, from_bytes(&o1));
+    ctx.set_v_pair(dbase, from_bytes(&o0), from_bytes(&o1));
     true
 }
 
@@ -245,8 +244,7 @@ mod tests {
     #[test]
     fn v6mpy_rejects_odd_pair_base_no_abort() {
         // V6_v6mpyhubs10 with the destination pair base d (bits[4:0]) == 31.
-        // base+1 == 32 would index V[32] out of bounds and abort; the handler
-        // must reject the encoding (return false) without touching V[32].
+        // Before V69 a reversed pair must fail before any register is written.
         let word = 0x1f40_2080u32 | 0x1F; // d = 31 (odd pair base)
         let decoded = decode_word(word).expect("decodes to V6_v6mpyhubs10");
         assert_eq!(decoded.opcode, Opcode::V6_v6mpyhubs10);
@@ -257,6 +255,7 @@ mod tests {
         let vnone = [None; 32];
         let qnone = [None; 4];
         let mut ctx = SemCtx {
+            isa: crate::config::HexagonIsa::V68,
             regs: &regs,
             new_r: &mut new_r,
             new_p: &mut new_p,

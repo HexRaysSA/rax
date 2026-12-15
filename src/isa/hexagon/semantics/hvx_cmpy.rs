@@ -88,7 +88,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             let mut out = [0u8; 128];
             for i in 0..32 {
                 let prod = (get_w(&vu, i) as i64) * (vv_h1(&vv, i) as i64);
-                let r = ctx.sat_n(prod >> 15, 32);
+                let r = super::hvx::sat_signed(prod >> 15, 32);
                 set_w(&mut out, i, r as u32);
             }
             ctx.set_v(fld(d, b'd'), from_bytes(&out));
@@ -100,7 +100,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             let mut out = [0u8; 128];
             for i in 0..32 {
                 let prod = (get_w(&vu, i) as i64) * (vv_h1(&vv, i) as i64);
-                let r = ctx.sat_n(((prod >> 14) + 1) >> 1, 32);
+                let r = super::hvx::sat_signed(((prod >> 14) + 1) >> 1, 32);
                 set_w(&mut out, i, r as u32);
             }
             ctx.set_v(fld(d, b'd'), from_bytes(&out));
@@ -114,7 +114,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             let mut out = [0u8; 128];
             for i in 0..32 {
                 let acc = (get_w(&vx, i) as i64) + (get_w(&vu, i) as i64) * (vv_h1(&vv, i) as i64);
-                let r = ctx.sat_n(acc >> 15, 32);
+                let r = super::hvx::sat_signed(acc >> 15, 32);
                 set_w(&mut out, i, r as u32);
             }
             ctx.set_v(x, from_bytes(&out));
@@ -128,7 +128,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             let mut out = [0u8; 128];
             for i in 0..32 {
                 let acc = (get_w(&vx, i) as i64) + (get_w(&vu, i) as i64) * (vv_h1(&vv, i) as i64);
-                let r = ctx.sat_n(((acc >> 14) + 1) >> 1, 32);
+                let r = super::hvx::sat_signed(((acc >> 14) + 1) >> 1, 32);
                 set_w(&mut out, i, r as u32);
             }
             ctx.set_v(x, from_bytes(&out));

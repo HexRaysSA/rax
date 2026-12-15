@@ -1051,6 +1051,7 @@ mod tests {
         let qnone = Box::leak(Box::new([None; 4]));
         let regs: &'static HexagonRegisters = Box::leak(Box::new(regs.clone()));
         let mut ctx = SemCtx {
+            isa: crate::config::HexagonIsa::V68,
             regs,
             new_r,
             new_p,

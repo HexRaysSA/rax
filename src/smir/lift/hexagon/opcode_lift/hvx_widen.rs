@@ -15,7 +15,7 @@ impl OpcodeEmitter<'_> {
             //
             // widen-extend a single vector into a register PAIR
             // `OpKind::VWidenExt` zero/sign-extends each narrow lane to double
-            // width into the pair (dst_lo = V[base], dst_hi = V[base+1]). The
+            // width into the pair (dst_lo = V[base], dst_hi = V[base ^ 1]). The
             // INTERLEAVED forms (vzxt/vsxt: vzb/vsb/vzh/vsh) route even narrow
             // lanes -> dst_lo and odd -> dst_hi, exactly matching the sem's
             // `set_h(lo, i, byte 2i)` / `set_h(hi, i, byte 2i+1)` interleave.
@@ -25,7 +25,7 @@ impl OpcodeEmitter<'_> {
             // signed = sign-extend (vsxt/vunpackb/vunpackh) vs zero (vzxt/...ub).
             Opcode::V6_vzb => self.emit(OpKind::VWidenExt {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 src_elem: VecElementType::I8,
                 signed: false,
@@ -33,7 +33,7 @@ impl OpcodeEmitter<'_> {
             }),
             Opcode::V6_vsb => self.emit(OpKind::VWidenExt {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 src_elem: VecElementType::I8,
                 signed: true,
@@ -41,7 +41,7 @@ impl OpcodeEmitter<'_> {
             }),
             Opcode::V6_vzh => self.emit(OpKind::VWidenExt {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 src_elem: VecElementType::I16,
                 signed: false,
@@ -49,7 +49,7 @@ impl OpcodeEmitter<'_> {
             }),
             Opcode::V6_vsh => self.emit(OpKind::VWidenExt {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 src_elem: VecElementType::I16,
                 signed: true,
@@ -57,7 +57,7 @@ impl OpcodeEmitter<'_> {
             }),
             Opcode::V6_vunpackub => self.emit(OpKind::VWidenExt {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 src_elem: VecElementType::I8,
                 signed: false,
@@ -65,7 +65,7 @@ impl OpcodeEmitter<'_> {
             }),
             Opcode::V6_vunpackb => self.emit(OpKind::VWidenExt {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 src_elem: VecElementType::I8,
                 signed: true,
@@ -73,7 +73,7 @@ impl OpcodeEmitter<'_> {
             }),
             Opcode::V6_vunpackuh => self.emit(OpKind::VWidenExt {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 src_elem: VecElementType::I16,
                 signed: false,
@@ -81,28 +81,14 @@ impl OpcodeEmitter<'_> {
             }),
             Opcode::V6_vunpackh => self.emit(OpKind::VWidenExt {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 src_elem: VecElementType::I16,
                 signed: true,
                 interleave: false,
             }),
 
-            // vcombine: Vdd = vcombine(Vu, Vv)
-            // sem (hvx_perm.rs): set_v(rd, Vv) [low := Vv], set_v(rd+1, Vu)
-            // [high := Vu]. Emit two full-vector copies in that exact mapping.
-            Opcode::V6_vcombine => {
-                self.emit(OpKind::VMov {
-                    dst: self.lifter.hex_v(rd_n),
-                    src: self.lifter.hex_v(self.field(b'v')),
-                    width: VecWidth::V512,
-                });
-                self.emit(OpKind::VMov {
-                    dst: self.lifter.hex_v(rd_n + 1),
-                    src: self.lifter.hex_v(self.field(b'u')),
-                    width: VecWidth::V512,
-                });
-            }
+            Opcode::V6_vcombine => self.combine(),
 
             // vector arithmetic right shift by scalar Rt
             // sem (hvx_shift.rs): vasrh = map_h(|x| ((x as i16) >> (rt & 15)));
@@ -215,7 +201,7 @@ impl OpcodeEmitter<'_> {
                 });
                 self.emit(OpKind::VWidenMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: t,
                     src_elem,
@@ -320,7 +306,6 @@ impl OpcodeEmitter<'_> {
                     arith,
                     round,
                     sat,
-                    // vasr*sat narrows use a bare `clamp` (hvx_shift.rs) -> no OVF.
                     set_ovf: false,
                 });
             }
@@ -359,8 +344,7 @@ impl OpcodeEmitter<'_> {
                     arith,
                     round: true,
                     sat,
-                    // vround* sem (hvx_round.rs) saturates via ctx.sat_n/satu_n.
-                    set_ovf: true,
+                    set_ovf: false,
                 });
             }
 
@@ -388,8 +372,7 @@ impl OpcodeEmitter<'_> {
                     arith,
                     round: false,
                     sat,
-                    // vsat* sem (hvx_round.rs) saturates via ctx.sat_n/satu_n.
-                    set_ovf: true,
+                    set_ovf: false,
                 });
             }
 
@@ -423,7 +406,7 @@ impl OpcodeEmitter<'_> {
                 self.emit(OpKind::VNarrowShiftV {
                     dst: self.lifter.hex_v(self.field(b'd')),
                     src_lo: self.lifter.hex_v(ubase),
-                    src_hi: self.lifter.hex_v(ubase + 1),
+                    src_hi: self.lifter.hex_v(ubase ^ 1),
                     amount: self.lifter.hex_v(self.field(b'v')),
                     src_elem,
                     arith,
@@ -793,9 +776,7 @@ impl OpcodeEmitter<'_> {
                     signed1: true,
                     signed2,
                     sat,
-                    // vdmpyhsat(_acc)/vdmpyhsusat(_acc) sem uses ctx.sat_n -> OVF;
-                    // vdmpyhb(_acc) does not saturate (sat=false, no OVF).
-                    set_ovf: sat,
+                    set_ovf: false,
                     acc,
                 });
             }

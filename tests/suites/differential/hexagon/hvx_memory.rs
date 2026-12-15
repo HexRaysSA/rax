@@ -134,6 +134,10 @@ fn trap0_word() -> u32 {
 }
 
 fn run_rax(words: &[u32], c: &Case, varena: u32) -> Option<Out> {
+    run_rax_isa(words, c, varena, HexagonIsa::V68)
+}
+
+fn run_rax_isa(words: &[u32], c: &Case, varena: u32, isa: HexagonIsa) -> Option<Out> {
     let regions = vec![(GuestAddress(0), 0x20_0000usize)];
     let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&regions).ok()?);
     let mut off = CODE_ADDR;
@@ -172,7 +176,7 @@ fn run_rax(words: &[u32], c: &Case, varena: u32) -> Option<Out> {
     }
     regs.set_pc(CODE_ADDR);
 
-    let mut vcpu = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
+    let mut vcpu = HexagonVcpu::new(0, mem.clone(), isa, Endianness::Little);
     vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
     let mut iters = 0;
     loop {
@@ -867,35 +871,19 @@ fn diff_hvx_srls() {
     );
 }
 
-/// Regression for the HVX `.w` (off_pair) scatter/gather out-of-bounds offset
-/// read. These forms take element offsets from a vector PAIR `(Vv, Vv+1)`; the
-/// odd elements read `Vv+1`. The decoder accepts the raw 5-bit offset-vector
-/// field without enforcing even alignment, so an *odd* pair base of V31 makes
-/// the odd elements read the nonexistent V32 — which indexed the 32-entry `v[]`
-/// register file out of bounds and panicked the emulator on a crafted guest
-/// packet (e.g. `vscattermhw`). `velem` now bounds-checks and yields 0 for the
-/// missing register.
-///
-/// rax-only — needs neither qemu nor llvm-mc — because an odd pair base is not
-/// assembler-producible (HVX register pairs are even-aligned). The words are the
-/// `v1:0.w` (offset field 0) encodings with the offset-vector field forced to
-/// 31. Without the fix the first odd element panics on `self.regs.v[32]`; with
-/// it, every off_pair form runs to completion. The plain `vscattermhw` case
-/// additionally pins the guarded read's result to exactly 0.
+/// V69 HVX §2.1.1 makes the boundary case V30:31 legal. V31 supplies
+/// even-element offsets, V30 the odd ones. Earlier CPUs must reject this
+/// order before they perform a memory access.
 #[test]
-fn hvx_scatter_gather_oob_offset_no_panic() {
-    // `v1:0.w` base encodings (`llvm-mc -triple=hexagon -mcpu=hexagonv68 -mhvx
-    // -show-encoding`). The offset-vector field is bits[12:8] for scatter and
-    // bits[4:0] for the `vgather` word; forcing it to 31 selects the odd pair
-    // base V31, whose +1 partner is the nonexistent V32.
+fn hvx_scatter_gather_reversed_offset_pair_is_revision_gated() {
     const VSCATTERMHW: u32 = 0x2f24_c042; // { vscatter(r4,m0,v1:0.w).h=v2 }
     const VSCATTERMHW_ADD: u32 = 0x2f24_c0c2; // { vscatter(r4,m0,v1:0.w).h+=v2 }
     const VSCATTERMHWQ: u32 = 0x2fa4_c002; // { if (q0) vscatter(r4,m0,v1:0.w).h=v2 }
     const VGATHERMHW: u32 = 0x2f04_4200; // vtmp.h=vgather(r4,m0,v1:0.w).h
     const VGATHERMHWQ: u32 = 0x2f04_4600; // if (q0) vtmp.h=vgather(r4,m0,v1:0.w).h
     const VMEM_VTMP: u32 = 0x2826_c022; // vmem(r6+#0)=vtmp.new (gather store)
-    let scatter_oob = |w: u32| (w & !(0x1f << 8)) | (0x1f << 8); // offsets := V31
-    let gather_oob = |w: u32| (w & !0x1f) | 0x1f; // offsets := V31
+    let scatter_reversed = |w: u32| (w & !(0x1f << 8)) | (0x1f << 8); // offsets := V31
+    let gather_reversed = |w: u32| (w & !0x1f) | 0x1f; // offsets := V31
 
     let varena = 0x1_0000u32; // 128-aligned, inside run_rax's 0..2 MiB map
 
@@ -916,10 +904,6 @@ fn hvx_scatter_gather_oob_offset_no_panic() {
         }
     };
 
-    // Part 1: none of the five `.w` off_pair forms may panic. V31 (even
-    // elements, offset+0) holds zero offsets and V32 (odd elements, offset+1)
-    // is OOB -> 0, so every element resolves to the in-range base address and
-    // the guarded read is exercised for all 64 elements of each form.
     let mut rng = Rng::new(0x5ca7_7e60);
     let mut v = [[0u32; VWORDS]; VREGS];
     for reg in v.iter_mut() {
@@ -933,40 +917,32 @@ fn hvx_scatter_gather_oob_offset_no_panic() {
         *b = rng.next() as u8;
     }
     let forms: [(&str, Vec<u32>); 5] = [
-        ("vscattermhw", vec![scatter_oob(VSCATTERMHW)]),
-        ("vscattermhw_add", vec![scatter_oob(VSCATTERMHW_ADD)]),
-        ("vscattermhwq", vec![scatter_oob(VSCATTERMHWQ)]),
-        ("vgathermhw", vec![gather_oob(VGATHERMHW), VMEM_VTMP]),
-        ("vgathermhwq", vec![gather_oob(VGATHERMHWQ), VMEM_VTMP]),
+        ("vscattermhw", vec![scatter_reversed(VSCATTERMHW)]),
+        ("vscattermhw_add", vec![scatter_reversed(VSCATTERMHW_ADD)]),
+        ("vscattermhwq", vec![scatter_reversed(VSCATTERMHWQ)]),
+        ("vgathermhw", vec![gather_reversed(VGATHERMHW), VMEM_VTMP]),
+        ("vgathermhwq", vec![gather_reversed(VGATHERMHWQ), VMEM_VTMP]),
     ];
     for (label, words) in forms {
         let c = mk_case(words, v, arena);
         assert!(
-            run_rax(&c.words, &c, varena).is_some(),
-            "{label}: crafted off_pair packet with offset vector V31 must not \
-             panic and must run to completion (OOB read of V32 guarded in velem)"
+            run_rax(&c.words, &c, varena).is_none(),
+            "{label} accepted reversed offsets on V68"
+        );
+        assert!(
+            run_rax_isa(&c.words, &c, varena, HexagonIsa::V69).is_some(),
+            "{label} rejected reversed offsets on V69"
         );
     }
 
-    // Part 2: pin the guarded read to exactly 0 for the plain scatter. V31 (even
-    // elements) is forced fully out of range, so ONLY the odd elements commit;
-    // each reads V32 (OOB). If the read yields 0 the effective address is the
-    // base and the store lands; any non-zero result would move or drop it. The
-    // data vector V2 is 0x1234 in every halfword, so the base halfword must end
-    // up 0x1234 and nothing else may be written.
+    // Distinguish V30 from both V31 and an out-of-range read yielding zero.
     let mut v = [[0u32; VWORDS]; VREGS];
-    v[31] = [0xFFFF_FFFFu32; VWORDS]; // even elements: EA = base-1 -> dropped
-    v[2] = [0x1234_1234u32; VWORDS]; // data: every halfword = 0x1234
-    let arena = [0u8; ARENA];
-    let c = mk_case(vec![scatter_oob(VSCATTERMHW)], v, arena);
-    let out = run_rax(&c.words, &c, varena).expect("plain off_pair scatter must run");
-    assert_eq!(
-        &out.arena[0..2],
-        &[0x34, 0x12],
-        "OOB offset read must yield 0 so odd elements store 0x1234 at the base"
-    );
-    assert!(
-        out.arena[2..].iter().all(|&b| b == 0),
-        "no arena bytes other than the base halfword may be written"
-    );
+    v[31] = [u32::MAX; VWORDS]; // even elements: EA = base-1, outside the region
+    v[30] = [8; VWORDS];
+    v[2] = [0x1234_abcd; VWORDS];
+    let c = mk_case(vec![scatter_reversed(VSCATTERMHW)], v, [0; ARENA]);
+    let out = run_rax_isa(&c.words, &c, varena, HexagonIsa::V69).expect("V69 scatter");
+    let mut expected = [0; ARENA];
+    expected[8..10].copy_from_slice(&0x1234u16.to_le_bytes());
+    assert_eq!(out.arena, expected);
 }

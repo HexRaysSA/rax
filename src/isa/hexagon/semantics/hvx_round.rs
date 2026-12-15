@@ -6,8 +6,7 @@
 //! `2*i` comes from `Vv` element `i`, output element `2*i+1` from `Vu` element
 //! `i` (matching `fSETHALF(0/1, VdV.w[i], …)` / `fSETBYTE(0/1, VdV.h[i], …)`).
 //!
-//! Saturation uses the Hexagon `fVSAT{B,UB,H,UH,W,DW}` primitives, which clamp
-//! and flag USR overflow via `ctx.sat_n` / `ctx.satu_n`. Rounding (`:rnd`) adds
+//! Saturation clamps each lane without modifying scalar USR. Rounding adds
 //! the round bias `1 << (shamt-1)` (or `0x80` / `0x8000` for the fixed-width
 //! rounds) BEFORE the arithmetic right shift, matching `fVROUND`.
 //!
@@ -100,14 +99,14 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             let mut out = [0u8; 128];
             match op {
                 // half -> byte
-                Opcode::V6_vroundhb => round_hb(ctx, &vu, &vv, &mut out, get_h, NarrowKind::Hb),
-                Opcode::V6_vroundhub => round_hb(ctx, &vu, &vv, &mut out, get_h, NarrowKind::Hub),
-                Opcode::V6_vrounduhub => round_hb(ctx, &vu, &vv, &mut out, get_uh, NarrowKind::Hub),
+                Opcode::V6_vroundhb => round_hb(&vu, &vv, &mut out, get_h, NarrowKind::Hb),
+                Opcode::V6_vroundhub => round_hb(&vu, &vv, &mut out, get_h, NarrowKind::Hub),
+                Opcode::V6_vrounduhub => round_hb(&vu, &vv, &mut out, get_uh, NarrowKind::Hub),
                 // word -> half
-                Opcode::V6_vroundwh => round_wh(ctx, &vu, &vv, &mut out, get_w, NarrowKind::Wh),
-                Opcode::V6_vroundwuh => round_wh(ctx, &vu, &vv, &mut out, get_w, NarrowKind::Wuh),
+                Opcode::V6_vroundwh => round_wh(&vu, &vv, &mut out, get_w, NarrowKind::Wh),
+                Opcode::V6_vroundwuh => round_wh(&vu, &vv, &mut out, get_w, NarrowKind::Wuh),
                 // V6_vrounduwuh
-                _ => round_wh(ctx, &vu, &vv, &mut out, get_uw, NarrowKind::Wuh),
+                _ => round_wh(&vu, &vv, &mut out, get_uw, NarrowKind::Wuh),
             }
             ctx.set_v(fld(d, b'd'), from_bytes(&out));
             true
@@ -122,26 +121,18 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 // half -> unsigned byte
                 Opcode::V6_vsathub => {
                     for i in 0..64 {
-                        set_b(&mut out, 2 * i, satb(ctx, get_h(&vv, i), NarrowKind::Hub));
-                        set_b(
-                            &mut out,
-                            2 * i + 1,
-                            satb(ctx, get_h(&vu, i), NarrowKind::Hub),
-                        );
+                        set_b(&mut out, 2 * i, satb(get_h(&vv, i), NarrowKind::Hub));
+                        set_b(&mut out, 2 * i + 1, satb(get_h(&vu, i), NarrowKind::Hub));
                     }
                 }
                 // word -> signed half
                 Opcode::V6_vsatwh => {
                     for i in 0..32 {
-                        set_h(
-                            &mut out,
-                            2 * i,
-                            sath(ctx, get_w(&vv, i), NarrowKind::Wh) as u16,
-                        );
+                        set_h(&mut out, 2 * i, sath(get_w(&vv, i), NarrowKind::Wh) as u16);
                         set_h(
                             &mut out,
                             2 * i + 1,
-                            sath(ctx, get_w(&vu, i), NarrowKind::Wh) as u16,
+                            sath(get_w(&vu, i), NarrowKind::Wh) as u16,
                         );
                     }
                 }
@@ -151,12 +142,12 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                         set_h(
                             &mut out,
                             2 * i,
-                            sath(ctx, get_uw(&vv, i), NarrowKind::Wuh) as u16,
+                            sath(get_uw(&vv, i), NarrowKind::Wuh) as u16,
                         );
                         set_h(
                             &mut out,
                             2 * i + 1,
-                            sath(ctx, get_uw(&vu, i), NarrowKind::Wuh) as u16,
+                            sath(get_uw(&vu, i), NarrowKind::Wuh) as u16,
                         );
                     }
                 }
@@ -174,7 +165,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 let hi = get_w(&vu, i); // sign of the 64-bit value
                 let lo = get_uw(&vv, i); // low 32 bits, zero-extended
                 let val = (hi << 32) | lo;
-                let s = ctx.sat_n(val, 32);
+                let s = super::hvx::sat_signed(val, 32);
                 set_w(&mut out, i, s as u32);
             }
             ctx.set_v(fld(d, b'd'), from_bytes(&out));
@@ -201,10 +192,10 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                     for i in 0..32 {
                         let s0 = (get_uh(&vv, 2 * i) & 0xF) as u32;
                         let r0 = shift_round(get_w(&v0, i), s0, rnd);
-                        set_h(&mut out, 2 * i, sath(ctx, r0, NarrowKind::Wuh) as u16);
+                        set_h(&mut out, 2 * i, sath(r0, NarrowKind::Wuh) as u16);
                         let s1 = (get_uh(&vv, 2 * i + 1) & 0xF) as u32;
                         let r1 = shift_round(get_w(&v1, i), s1, rnd);
-                        set_h(&mut out, 2 * i + 1, sath(ctx, r1, NarrowKind::Wuh) as u16);
+                        set_h(&mut out, 2 * i + 1, sath(r1, NarrowKind::Wuh) as u16);
                     }
                 }
                 // unsigned half -> unsigned byte, shamt = Vv.ub[2i+{0,1}] & 0x7
@@ -213,10 +204,10 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                     for i in 0..64 {
                         let s0 = (vv[2 * i] & 0x7) as u32;
                         let r0 = shift_round(get_uh(&v0, i), s0, rnd);
-                        set_b(&mut out, 2 * i, satb(ctx, r0, NarrowKind::Hub));
+                        set_b(&mut out, 2 * i, satb(r0, NarrowKind::Hub));
                         let s1 = (vv[2 * i + 1] & 0x7) as u32;
                         let r1 = shift_round(get_uh(&v1, i), s1, rnd);
-                        set_b(&mut out, 2 * i + 1, satb(ctx, r1, NarrowKind::Hub));
+                        set_b(&mut out, 2 * i + 1, satb(r1, NarrowKind::Hub));
                     }
                 }
             }
@@ -320,23 +311,23 @@ fn x0_word(b: &Bytes, i: usize) -> u32 {
     u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]])
 }
 
-/// Saturate to a byte (signed `b` / unsigned `ub`), flagging USR overflow.
+/// Saturate to a byte (signed `b` / unsigned `ub`).
 #[inline]
-fn satb(ctx: &mut SemCtx, v: i64, k: NarrowKind) -> u8 {
+fn satb(v: i64, k: NarrowKind) -> u8 {
     match k {
-        NarrowKind::Hb => ctx.sat_n(v, 8) as u8,
+        NarrowKind::Hb => super::hvx::sat_signed(v, 8) as u8,
         // Hub
-        _ => ctx.satu_n(v, 8) as u8,
+        _ => super::hvx::sat_unsigned(v, 8) as u8,
     }
 }
 
-/// Saturate to a half (signed `h` / unsigned `uh`), flagging USR overflow.
+/// Saturate to a half (signed `h` / unsigned `uh`).
 #[inline]
-fn sath(ctx: &mut SemCtx, v: i64, k: NarrowKind) -> i16 {
+fn sath(v: i64, k: NarrowKind) -> i16 {
     match k {
-        NarrowKind::Wh => ctx.sat_n(v, 16) as i16,
+        NarrowKind::Wh => super::hvx::sat_signed(v, 16) as i16,
         // Wuh
-        _ => ctx.satu_n(v, 16) as i16,
+        _ => super::hvx::sat_unsigned(v, 16) as i16,
     }
 }
 
@@ -353,35 +344,21 @@ fn shift_round(val: i64, shamt: u32, rnd: bool) -> i64 {
 }
 
 /// half -> byte round: out[2i]=Vv, out[2i+1]=Vu; bias 0x80, >>8, saturate.
-fn round_hb(
-    ctx: &mut SemCtx,
-    vu: &Bytes,
-    vv: &Bytes,
-    out: &mut Bytes,
-    rd: fn(&Bytes, usize) -> i64,
-    k: NarrowKind,
-) {
+fn round_hb(vu: &Bytes, vv: &Bytes, out: &mut Bytes, rd: fn(&Bytes, usize) -> i64, k: NarrowKind) {
     for i in 0..64 {
         let lo = (rd(vv, i) + 0x80) >> 8;
         let hi = (rd(vu, i) + 0x80) >> 8;
-        set_b(out, 2 * i, satb(ctx, lo, k));
-        set_b(out, 2 * i + 1, satb(ctx, hi, k));
+        set_b(out, 2 * i, satb(lo, k));
+        set_b(out, 2 * i + 1, satb(hi, k));
     }
 }
 
 /// word -> half round: out[2i]=Vv, out[2i+1]=Vu; bias 0x8000, >>16, saturate.
-fn round_wh(
-    ctx: &mut SemCtx,
-    vu: &Bytes,
-    vv: &Bytes,
-    out: &mut Bytes,
-    rd: fn(&Bytes, usize) -> i64,
-    k: NarrowKind,
-) {
+fn round_wh(vu: &Bytes, vv: &Bytes, out: &mut Bytes, rd: fn(&Bytes, usize) -> i64, k: NarrowKind) {
     for i in 0..32 {
         let lo = (rd(vv, i) + 0x8000) >> 16;
         let hi = (rd(vu, i) + 0x8000) >> 16;
-        set_h(out, 2 * i, sath(ctx, lo, k) as u16);
-        set_h(out, 2 * i + 1, sath(ctx, hi, k) as u16);
+        set_h(out, 2 * i, sath(lo, k) as u16);
+        set_h(out, 2 * i + 1, sath(hi, k) as u16);
     }
 }

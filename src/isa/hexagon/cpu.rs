@@ -373,9 +373,6 @@ impl HexagonVcpu {
     /// Read element `idx` (0-based) of an HVX vector register `vreg` as an
     /// `esz`-byte little-endian value (`esz` = 2 or 4).
     fn velem(&self, vreg: u8, esz: u8, idx: usize) -> u32 {
-        // `.w` (off_pair) scatter/gather reads offsets from a vector PAIR
-        // (Vv, Vv+1); an odd pair base such as V31 implies the nonexistent V32.
-        // Guard the index so a crafted packet can't panic the emulator.
         let Some(reg) = self.regs.v.get(vreg as usize) else {
             return 0;
         };
@@ -418,7 +415,7 @@ impl HexagonVcpu {
         let mu = self.modifier(modsel) | mask;
         let rt_hi = rt.wrapping_add(mu);
         // hw (off_pair) forms: 64 halfword elements, each from a word offset in
-        // the Vvv pair; element k's offset is word (k>>1) of vector (offsets+(k&1)).
+        // the Vvv pair; element k's offset is word (k>>1) of vector (offsets ^ (k & 1)).
         let nelem = if off_pair { 64 } else { 128 / esz as usize };
         let width = if esz == 2 {
             MemWidth::Half
@@ -428,7 +425,7 @@ impl HexagonVcpu {
         let esz = esz as usize;
         for k in 0..nelem {
             let mut off = if off_pair {
-                self.velem(offsets + (k & 1) as u8, 4, k >> 1)
+                self.velem(offsets ^ (k & 1) as u8, 4, k >> 1)
             } else {
                 self.velem(offsets, esz as u8, k)
             };
@@ -497,7 +494,7 @@ impl HexagonVcpu {
         let mut valid = [false; 128];
         for k in 0..nelem {
             let off = if off_pair {
-                self.velem(offsets + (k & 1) as u8, 4, k >> 1)
+                self.velem(offsets ^ (k & 1) as u8, 4, k >> 1)
             } else {
                 self.velem(offsets, esz as u8, k)
             };
@@ -745,12 +742,14 @@ impl HexagonVcpu {
         new_r: &mut [Option<u32>; 32],
         new_p: &mut [Option<u8>; 4],
     ) -> Result<bool> {
-        let dop = match super::opcode::decode_word(word) {
-            Some(d) => d,
-            None => return Ok(false),
-        };
+        let dop =
+            match super::opcode::decode_word(word).filter(|op| op.supports_hvx_pairs(self._isa)) {
+                Some(d) => d,
+                None => return Ok(false),
+            };
         let (usr_or, v_writes, q_writes) = {
             let mut ctx = super::semantics::SemCtx {
+                isa: self._isa,
                 regs: self.effects.initial.as_deref().unwrap_or(&self.regs),
                 new_r: &mut *new_r,
                 new_p: &mut *new_p,
@@ -934,7 +933,14 @@ impl HexagonVcpu {
                     claims.record(self, &low.insn);
                     break;
                 }
-                let insn = decode(w, extension.take(), self._isa).insn;
+                let decoded = decode(w, extension.take(), self._isa);
+                if decoded.opcode.is_none() && super::opcode::decode_word(w).is_some() {
+                    return Err(Error::Emulator(format!(
+                        "invalid HVX pair for {:?} at {scan_pc:#010x}",
+                        self._isa
+                    )));
+                }
+                let insn = decoded.insn;
                 if !rules.accept(&insn) {
                     return Err(illegal());
                 }

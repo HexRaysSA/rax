@@ -68,6 +68,7 @@ pub const USR_OVF: u32 = 1 << 0;
 
 /// Mutable execution context handed to each per-class handler.
 pub struct SemCtx<'a> {
+    pub isa: crate::config::HexagonIsa,
     /// Old architectural register file (read side).
     pub regs: &'a HexagonRegisters,
     /// In-flight GPR writes for this packet.
@@ -193,24 +194,24 @@ impl SemCtx<'_> {
         self.vnew[i].or(self.vtmp[i]).unwrap_or(self.regs.v[i])
     }
 
-    /// Validate an even-aligned HVX vector-register pair base.
+    /// Validate the first register in a double-vector operand.
     #[inline]
     pub fn validate_v_pair_base(&self, reg: u8) -> bool {
-        if reg & 1 != 0 {
+        if reg >= 32 || (reg & 1 != 0 && self.isa != crate::config::HexagonIsa::V69) {
             self.mark_invalid_hvx_access();
             return false;
         }
         true
     }
 
-    /// Read an even-aligned HVX vector-register pair. Odd pair bases are
-    /// architecturally invalid and must be rejected instead of wrapping to V32.
+    /// The encoded register is the low half. V69 reversed pairs exchange
+    /// the two halves within the same pair (V30:31 uses V31, then V30).
     #[inline]
     pub fn vread_pair(&self, reg: u8) -> ([u32; 32], [u32; 32]) {
         if !self.validate_v_pair_base(reg) {
             return ([0u32; 32], [0u32; 32]);
         }
-        (self.vread(reg), self.vread(reg + 1))
+        (self.vread(reg), self.vread(reg ^ 1))
     }
 
     /// Write an HVX vector register.
@@ -226,7 +227,7 @@ impl SemCtx<'_> {
         self.v_writes.push((reg, value));
     }
 
-    /// Write an even-aligned HVX vector-register pair.
+    /// Write both halves in the order encoded by the operand.
     #[inline]
     pub fn set_v_pair(&mut self, reg: u8, lo: [u32; 32], hi: [u32; 32]) {
         if !self.validate_v_pair_base(reg) {
@@ -234,7 +235,7 @@ impl SemCtx<'_> {
             return;
         }
         self.set_v(reg, lo);
-        self.set_v(reg + 1, hi);
+        self.set_v(reg ^ 1, hi);
     }
 
     /// Read a vector-predicate register Q0..Q3 (old), as 4 LE u32 (128 bits).
@@ -401,6 +402,7 @@ mod tests {
         let vnone = Box::leak(Box::new([None; 32]));
         let qnone = Box::leak(Box::new([None; 4]));
         SemCtx {
+            isa: crate::config::HexagonIsa::V68,
             regs,
             new_r,
             new_p,

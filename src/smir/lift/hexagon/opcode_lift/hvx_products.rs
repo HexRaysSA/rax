@@ -201,12 +201,12 @@ impl OpcodeEmitter<'_> {
 
             // HVX vswap: Vdd = vswap(Qt, Vu, Vv) (pair Q-blend)
             // v[0].b[i]=Qt[i]?Vu:Vv; v[1].b[i]=Qt[i]?Vv:Vu. Fields d=Vdd, t=Qt,
-            // u=Vu, v=Vv (sem/hvx_permx.rs). The encoded pair base is even.
+            // u=Vu, v=Vv (sem/hvx_permx.rs).
             Opcode::V6_vswap => {
                 let dd = self.field(b'd');
                 self.emit(OpKind::VSwap {
                     dst_lo: self.lifter.hex_v(dd),
-                    dst_hi: self.lifter.hex_v(dd + 1),
+                    dst_hi: self.lifter.hex_v(dd ^ 1),
                     mask_q: self.lifter.hex_q(self.field(b't')),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: self.lifter.hex_v(self.field(b'v')),
@@ -234,7 +234,7 @@ impl OpcodeEmitter<'_> {
                 let dd = self.field(b'd');
                 self.emit(OpKind::VCondMove {
                     dst_lo: self.lifter.hex_v(dd),           // Vdd.v[0] = Vv (low)
-                    dst_hi: Some(self.lifter.hex_v(dd + 1)), // Vdd.v[1] = Vu (high)
+                    dst_hi: Some(self.lifter.hex_v(dd ^ 1)), // Vdd.v[1] = Vu (high)
                     src_lo: self.lifter.hex_v(self.field(b'v')),
                     src_hi: self.lifter.hex_v(self.field(b'u')),
                     pred: self.lifter.hex_pred(self.field(b's')),
@@ -511,9 +511,9 @@ impl OpcodeEmitter<'_> {
                 });
                 self.emit(OpKind::VPairReduceMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src_lo: self.lifter.hex_v(self.field(b'u')),
-                    src_hi: self.lifter.hex_v(self.field(b'u') + 1),
+                    src_hi: self.lifter.hex_v(self.field(b'u') ^ 1),
                     src2: t,
                     pair_elem,
                     rt_elem,
@@ -538,11 +538,11 @@ impl OpcodeEmitter<'_> {
                 let signed2 = matches!(op, Opcode::V6_vmpabusv);
                 self.emit(OpKind::VPairPairReduceMul {
                     dst_lo: self.lifter.hex_v(rd_n),
-                    dst_hi: self.lifter.hex_v(rd_n + 1),
+                    dst_hi: self.lifter.hex_v(rd_n ^ 1),
                     src_lo: self.lifter.hex_v(self.field(b'u')),
-                    src_hi: self.lifter.hex_v(self.field(b'u') + 1),
+                    src_hi: self.lifter.hex_v(self.field(b'u') ^ 1),
                     src2_lo: self.lifter.hex_v(self.field(b'v')),
-                    src2_hi: self.lifter.hex_v(self.field(b'v') + 1),
+                    src2_hi: self.lifter.hex_v(self.field(b'v') ^ 1),
                     narrow_elem: VecElementType::I8,
                     out_elem: VecElementType::I16,
                     signed1: false,
@@ -587,9 +587,9 @@ impl OpcodeEmitter<'_> {
                 });
                 self.emit(OpKind::VSlideReduceMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src_lo: self.lifter.hex_v(self.field(b'u')),
-                    src_hi: self.lifter.hex_v(self.field(b'u') + 1),
+                    src_hi: self.lifter.hex_v(self.field(b'u') ^ 1),
                     src2: t,
                     src_elem,
                     rt_elem: VecElementType::I8,
@@ -640,9 +640,9 @@ impl OpcodeEmitter<'_> {
                 });
                 self.emit(OpKind::VSlideReduceMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src_lo: self.lifter.hex_v(self.field(b'u')),
-                    src_hi: self.lifter.hex_v(self.field(b'u') + 1),
+                    src_hi: self.lifter.hex_v(self.field(b'u') ^ 1),
                     src2: t,
                     src_elem,
                     rt_elem: VecElementType::I8,
@@ -681,7 +681,7 @@ impl OpcodeEmitter<'_> {
                     dst_lo: dst,
                     dst_hi: dst, // pair -> single: only dst_lo is written
                     src_lo: self.lifter.hex_v(self.field(b'u')),
-                    src_hi: self.lifter.hex_v(self.field(b'u') + 1),
+                    src_hi: self.lifter.hex_v(self.field(b'u') ^ 1),
                     src2: t,
                     src_elem: VecElementType::I16,
                     rt_elem: VecElementType::I16,
@@ -690,8 +690,7 @@ impl OpcodeEmitter<'_> {
                     signed1: true, // Vuu.h signed (get_h)
                     signed2,
                     sat: true,
-                    // vdmpyhisat(_acc)/vdmpyhsuisat(_acc) sem uses ctx.sat_n -> OVF.
-                    set_ovf: true,
+                    set_ovf: false,
                     acc,
                 });
             }
@@ -784,9 +783,9 @@ impl OpcodeEmitter<'_> {
                 });
                 self.emit(OpKind::VRotReduceMulPair {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src_lo: self.lifter.hex_v(self.field(b'u')),
-                    src_hi: self.lifter.hex_v(self.field(b'u') + 1),
+                    src_hi: self.lifter.hex_v(self.field(b'u') ^ 1),
                     src2: t,
                     src_elem,
                     rt_elem,
@@ -811,7 +810,7 @@ impl OpcodeEmitter<'_> {
             // lo := Vv, hi := Vu.
             Opcode::V6_vshuffvdd => self.emit(OpKind::VShuffVdd {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src_lo: self.lifter.hex_v(self.field(b'v')),
                 src_hi: self.lifter.hex_v(self.field(b'u')),
                 amount: SrcOperand::Reg(self.lifter.hex_reg(self.field(b't'))),
@@ -837,7 +836,7 @@ impl OpcodeEmitter<'_> {
                 };
                 self.emit(OpKind::VShuffleEOPair {
                     dst_lo: self.lifter.hex_v(rd_n),
-                    dst_hi: self.lifter.hex_v(rd_n + 1),
+                    dst_hi: self.lifter.hex_v(rd_n ^ 1),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: self.lifter.hex_v(self.field(b'v')),
                     elem,
@@ -856,7 +855,7 @@ impl OpcodeEmitter<'_> {
             // vdealvdd: Vdd = vdeal(Vu,Vv,Rt). lo := Vv, hi := Vu (deal direction).
             Opcode::V6_vdealvdd => self.emit(OpKind::VDealVdd {
                 dst_lo: self.lifter.hex_v(rd_n),
-                dst_hi: self.lifter.hex_v(rd_n + 1),
+                dst_hi: self.lifter.hex_v(rd_n ^ 1),
                 src_lo: self.lifter.hex_v(self.field(b'v')),
                 src_hi: self.lifter.hex_v(self.field(b'u')),
                 amount: SrcOperand::Reg(self.lifter.hex_reg(self.field(b't'))),
@@ -872,7 +871,7 @@ impl OpcodeEmitter<'_> {
                 };
                 self.emit(OpKind::VUnpackOAcc {
                     dst_lo: self.lifter.hex_v(rx_n),
-                    dst_hi: self.lifter.hex_v(rx_n + 1),
+                    dst_hi: self.lifter.hex_v(rx_n ^ 1),
                     src: self.lifter.hex_v(self.field(b'u')),
                     src_elem,
                 });
@@ -919,10 +918,8 @@ impl OpcodeEmitter<'_> {
             }
 
             // vsubuwsat: Vd.uw = sat_u32(Vu.uw - Vv.uw) — plain per-lane SubSat.
-            // sem (hvx_carry.rs) uses `ctx.satu_n(s, 32)`, so it DOES set USR:OVF
-            // (set_ovf=true), unlike its bare-`clamp` VLane siblings.
             Opcode::V6_vsubuwsat => {
-                self.vlane(VLaneOp::SubSat, VecElementType::I32, 32, false, true);
+                self.vlane(VLaneOp::SubSat, VecElementType::I32, 32, false);
             }
 
             // vsetq / vsetq2: build a Q vector predicate from a scalar length.
@@ -974,7 +971,7 @@ impl OpcodeEmitter<'_> {
             // vmpyhsat_acc: Vxx.w += vmpy(Vu.h, Rt.h):sat (saturating word accumulate).
             Opcode::V6_vmpyhsat_acc => self.emit(OpKind::VMpyHsatAcc {
                 dst_lo: self.lifter.hex_v(rx_n),
-                dst_hi: self.lifter.hex_v(rx_n + 1),
+                dst_hi: self.lifter.hex_v(rx_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 scalar: self.lifter.hex_reg(self.field(b't')),
             }),
@@ -982,7 +979,7 @@ impl OpcodeEmitter<'_> {
             // vasr_into: shift Vu.w into the running accumulator pair Vxx.
             Opcode::V6_vasr_into => self.emit(OpKind::VAsrInto {
                 dst_lo: self.lifter.hex_v(rx_n),
-                dst_hi: self.lifter.hex_v(rx_n + 1),
+                dst_hi: self.lifter.hex_v(rx_n ^ 1),
                 src: self.lifter.hex_v(self.field(b'u')),
                 amount: self.lifter.hex_v(self.field(b'v')),
             }),
@@ -999,11 +996,11 @@ impl OpcodeEmitter<'_> {
                 let vbase = self.field(b'v');
                 self.emit(OpKind::V6Mpy {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src_lo: self.lifter.hex_v(ubase),
-                    src_hi: self.lifter.hex_v(ubase + 1),
+                    src_hi: self.lifter.hex_v(ubase ^ 1),
                     src2_lo: self.lifter.hex_v(vbase),
-                    src2_hi: self.lifter.hex_v(vbase + 1),
+                    src2_hi: self.lifter.hex_v(vbase ^ 1),
                     horizontal,
                     phase: (self.unsigned_imm(b'i') & 3) as u8,
                     acc,
@@ -1060,23 +1057,11 @@ impl OpcodeEmitter<'_> {
 
             // .tmp register moves: for a single-instruction lift these behave
             // exactly like vassign / vcombine (no in-packet .tmp consumer here).
-            Opcode::V6_vassign_tmp => self.emit(OpKind::VMov {
-                dst: self.lifter.hex_v(self.field(b'd')),
-                src: self.lifter.hex_v(self.field(b'u')),
-                width: VecWidth::V512,
-            }),
-            Opcode::V6_vcombine_tmp => {
-                self.emit(OpKind::VMov {
-                    dst: self.lifter.hex_v(rd_n),
-                    src: self.lifter.hex_v(self.field(b'v')),
-                    width: VecWidth::V512,
-                });
-                self.emit(OpKind::VMov {
-                    dst: self.lifter.hex_v(rd_n + 1),
-                    src: self.lifter.hex_v(self.field(b'u')),
-                    width: VecWidth::V512,
-                });
-            }
+            Opcode::V6_vassign_tmp => self.emit(super::super::packet_vectors::vector_copy(
+                self.lifter.hex_v(self.field(b'd')),
+                self.lifter.hex_v(self.field(b'u')),
+            )),
+            Opcode::V6_vcombine_tmp => self.combine(),
 
             // vlut32 byte lookup-table: vlutvvb(i)/_nm/_oracc(i).
             Opcode::V6_vlutvvb
@@ -1124,7 +1109,7 @@ impl OpcodeEmitter<'_> {
                 let base = if oracc { rx_n } else { rd_n };
                 self.emit(OpKind::VLut16 {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src_idx: self.lifter.hex_v(self.field(b'u')),
                     table: self.lifter.hex_v(self.field(b'v')),
                     sel,
@@ -1205,20 +1190,20 @@ impl OpcodeEmitter<'_> {
             // vmpyewuh_64 / vmpyowh_64_acc: even/odd word*half multiply repacked
             // into a 64-bit (vector-pair) result. Modeled by VMulWord64Pair (mode
             // selects the exact repack — see ir/ops.rs). Both write a register pair
-            // Vdd = (V[base], V[base+1]); the _acc form reads that pair first.
+            // Vdd = (V[base], V[base ^ 1]); the _acc form reads that pair first.
             //   vmpyewuh_64 (mode 0): prod = Vu.w[i]*Vv.uh0; hi=prod>>16, lo=prod<<16.
             //   vmpyowh_64_acc (mode 1): prod = Vu.w[i]*Vv.h1 + Vxx.hi.w[i];
             //     hi = prod>>16; lo repacks (prod low half << 16) | (old lo high half).
             Opcode::V6_vmpyewuh_64 => self.emit(OpKind::VMulWord64Pair {
                 dst_lo: self.lifter.hex_v(self.field(b'd')),
-                dst_hi: self.lifter.hex_v(self.field(b'd') + 1),
+                dst_hi: self.lifter.hex_v(self.field(b'd') ^ 1),
                 src1: self.lifter.hex_v(self.field(b'u')),
                 src2: self.lifter.hex_v(self.field(b'v')),
                 mode: 0,
             }),
             Opcode::V6_vmpyowh_64_acc => self.emit(OpKind::VMulWord64Pair {
                 dst_lo: self.lifter.hex_v(rx_n),
-                dst_hi: self.lifter.hex_v(rx_n + 1),
+                dst_hi: self.lifter.hex_v(rx_n ^ 1),
                 src1: self.lifter.hex_v(self.field(b'u')),
                 src2: self.lifter.hex_v(self.field(b'v')),
                 mode: 1,

@@ -36,6 +36,7 @@ mod packet;
 mod packet_flow;
 mod packet_predicates;
 mod packet_registers;
+mod packet_vectors;
 mod register_operands;
 pub use helpers::*;
 mod lift;
@@ -86,6 +87,7 @@ pub struct HexagonLifter {
     packet_flow: packet_flow::PacketFlow,
     packet_predicates: packet_predicates::PacketPredicates,
     packet_registers: packet_registers::PacketRegisters,
+    packet_vectors: packet_vectors::PacketVectors,
 }
 
 impl SmirLifter for HexagonLifter {
@@ -124,6 +126,7 @@ impl SmirLifter for HexagonLifter {
             self.packet_producers.clear();
             self.packet_predicates = Default::default();
             self.packet_registers = Default::default();
+            self.packet_vectors = Default::default();
             self.packet_start_pc = addr;
             self.packet_flow = Default::default();
         }

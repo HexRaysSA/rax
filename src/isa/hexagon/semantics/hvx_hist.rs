@@ -241,6 +241,7 @@ mod tests {
         let vnone = [None; 32];
         let qnone = [None; 4];
         let mut ctx = SemCtx {
+            isa: crate::config::HexagonIsa::V68,
             regs: &regs,
             new_r: &mut new_r,
             new_p: &mut new_p,

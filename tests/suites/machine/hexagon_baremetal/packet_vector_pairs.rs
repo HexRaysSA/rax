@@ -1,0 +1,163 @@
+//! V69 HVX §2.1.1 and V73 HVX §2.1.1. The low-numbered operand field
+//! selects the right-hand vector, even in a reversed pair like V30:31.
+//! Use the printed operands to derive expectations independently of QEMU's
+//! destination indexing and the order in which the interpreter writes lanes.
+use super::packet_memory::{context, function_for_isa, machine, regs};
+use rax::config::{Endianness, HexagonIsa};
+use rax::isa::hexagon::HexagonVcpu;
+use rax::smir::ir::context::ArchRegState;
+use rax::smir::ir::types::SourceArch;
+use rax::smir::optimize::OptLevel;
+use rax::smir::{
+    BlockResult, ExitReason, FlatMemory, HexagonLifter, LiftContext, SmirInterpreter, SmirLifter,
+};
+use rax::vm::vcpu::{CpuState, HexagonRegisters, VCpu};
+use vm_memory::{Bytes, GuestAddress};
+
+type Vectors = [[u32; 32]; 32];
+
+fn initial() -> HexagonRegisters {
+    let mut before = HexagonRegisters::default();
+    before.set_pc(0x1000);
+    before.v = std::array::from_fn(|r| {
+        std::array::from_fn(|i| {
+            ((1 + r as u32) * 0x07050301).wrapping_add((i as u32).wrapping_mul(0x19171513))
+        })
+    });
+    before
+}
+
+fn bytes(a: [u32; 32], b: [u32; 32], op: fn(u8, u8) -> u8) -> [u32; 32] {
+    std::array::from_fn(|i| {
+        u32::from_le_bytes(std::array::from_fn(|j| {
+            op(a[i].to_le_bytes()[j], b[i].to_le_bytes()[j])
+        }))
+    })
+}
+
+fn check(words: &[u32], packets: usize, expected: Vectors) {
+    let (_, mem, _) = machine(words[0], 0x2000, 0x1000, Endianness::Little);
+    for (i, word) in words.iter().enumerate() {
+        mem.write_slice(&word.to_le_bytes(), GuestAddress(0x1000 + 4 * i as u64))
+            .unwrap();
+    }
+    let before = initial();
+    let mut cpu = HexagonVcpu::new(0, mem, HexagonIsa::V69, Endianness::Little);
+    cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+    for _ in 0..packets {
+        assert!(cpu.step_insn().unwrap().is_none());
+    }
+    let after = regs(&cpu);
+    assert_eq!(after.pc(), 0x1000 + words.len() as u32 * 4);
+    for (i, v) in expected.iter().enumerate() {
+        assert_eq!(after.v[i], *v, "direct V{i}, {words:x?}");
+    }
+    let mut reference = before.clone();
+    reference.v = expected;
+    let ArchRegState::Hexagon(reference) = context(&reference).arch_regs else {
+        unreachable!()
+    };
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let function = function_for_isa(words, level, HexagonIsa::V69);
+        let mut state = context(&before);
+        let result = SmirInterpreter::new().execute_block(
+            &mut state,
+            &mut FlatMemory::new(0x4000),
+            function.entry_block().unwrap(),
+        );
+        assert!(
+            matches!(result, BlockResult::Exit(ExitReason::Halt)),
+            "{level:?}: {result:?}"
+        );
+        let ArchRegState::Hexagon(actual) = state.arch_regs else {
+            unreachable!()
+        };
+        for i in 0..32 {
+            assert_eq!(actual.v[i], reference.v[i], "{level:?} V{i}, {words:x?}");
+        }
+    }
+}
+
+#[test]
+fn reversed_pairs_read_both_inputs_before_either_result() {
+    // All eight operand orders, each end of the register file, and crossed
+    // aliases between the two input pairs and the destination pair.
+    let old = initial().v;
+    for (dl, dh) in [(0, 1), (1, 0), (6, 7), (7, 6), (30, 31), (31, 30)] {
+        for (ul, uh) in [(dl, dh), (dh, dl), (2, 3), (3, 2)] {
+            for (vl, vh) in [(dl, dh), (dh, dl), (4, 5), (5, 4)] {
+                let mut expected = old;
+                expected[dl] = bytes(old[ul], old[vl], u8::wrapping_sub);
+                expected[dh] = bytes(old[uh], old[vh], u8::wrapping_sub);
+                // vsubb_dv: Vdd = Vuu - Vvv. LLVM V69 emits 0x1c80c160
+                // for v1:0.b = vsub(v0:1.b,v1:0.b).
+                let word = 0x1c80_c060 | dl as u32 | ((ul as u32) << 8) | ((vl as u32) << 16);
+                check(&[word], 1, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn vcombine_swaps_overlapping_sources_in_both_orders() {
+    let mut expected = initial().v;
+    expected.swap(30, 31);
+    // v31:30 = vcombine(v30,v31) and v30:31 = vcombine(v31,v30).
+    for word in [0x1f5f_defe, 0x1f5e_dfff] {
+        check(&[word], 1, expected);
+    }
+}
+
+#[test]
+fn ordinary_vector_reads_see_packet_entry_then_the_committed_value() {
+    let old = initial().v;
+    let mut expected = old;
+    // { v0.b = vadd(v4.b,v5.b); v2.b = vsub(v0.b,v1.b) }
+    expected[0] = bytes(old[4], old[5], u8::wrapping_add);
+    expected[2] = bytes(old[0], old[1], u8::wrapping_sub);
+    check(&[0x1fa5_44c0, 0x1c41_c0a2], 1, expected);
+    expected[2] = bytes(expected[0], old[1], u8::wrapping_sub);
+    check(&[0x1fa5_44c0, 0x1c41_c0a2, 0x1c41_c0a2], 2, expected);
+}
+
+#[test]
+fn reversed_source_destination_and_offset_pairs_require_v69() {
+    for isa in [
+        HexagonIsa::V4,
+        HexagonIsa::V5,
+        HexagonIsa::V55,
+        HexagonIsa::V60,
+        HexagonIsa::V62,
+        HexagonIsa::V65,
+        HexagonIsa::V66,
+        HexagonIsa::V67,
+        HexagonIsa::V68,
+    ] {
+        for word in [
+            0x1c64_c287u32,
+            0x1c64_df9e,
+            0x1c65_c286,
+            0x1f5e_dfff,
+            0x2f24_df42,
+        ] {
+            let (_, mem, _) = machine(word, 0x2000, 0x1000, Endianness::Little);
+            let mut cpu = HexagonVcpu::new(0, mem, isa, Endianness::Little);
+            let before = initial();
+            cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+            assert!(cpu.step_insn().is_err(), "{isa:?} {word:#x}");
+            assert_eq!(regs(&cpu).v, before.v);
+            assert_eq!(regs(&cpu).pc(), before.pc());
+            let mut lifter = HexagonLifter::new(isa);
+            assert!(
+                lifter
+                    .lift_insn(
+                        0x1000,
+                        &word.to_le_bytes(),
+                        &mut LiftContext::new(SourceArch::Hexagon)
+                    )
+                    .is_err(),
+                "{isa:?} {word:#x}"
+            );
+        }
+    }
+}

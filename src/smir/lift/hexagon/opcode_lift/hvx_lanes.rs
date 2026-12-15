@@ -1,6 +1,6 @@
 //! HVX single-vector and paired lane emitters.
 
-use super::super::HexagonLifter;
+use super::super::packet_vectors::vector_copy;
 use super::OpcodeEmitter;
 use crate::smir::ir::ops::OpKind;
 use crate::smir::ir::types::{VLaneOp, VecElementType};
@@ -9,23 +9,16 @@ impl OpcodeEmitter<'_> {
     // Emit a single-vector HVX elementwise op `Vd = op(Vu, Vv)` over the
     // full 1024-bit vector (`lanes` elements of `elem` bits, `signed`).
     // Field layout mirrors the VV-form sem (dest `d`, sources `u`/`v`).
-    pub(super) fn vlane(
-        &mut self,
-        op: VLaneOp,
-        elem: VecElementType,
-        lanes: u8,
-        signed: bool,
-        set_ovf: bool,
-    ) {
+    pub(super) fn vlane(&mut self, op: VLaneOp, elem: VecElementType, lanes: u8, signed: bool) {
         self.emit(OpKind::VLane {
             dst: self.lifter.hex_v(self.field(b'd')),
             src1: self.lifter.hex_v(self.field(b'u')),
             src2: self.lifter.hex_v(self.field(b'v')),
-            elem: elem,
-            lanes: lanes,
-            op: op,
-            signed: signed,
-            set_ovf: set_ovf,
+            elem,
+            lanes,
+            op,
+            signed,
+            set_ovf: false,
         });
     }
 
@@ -35,44 +28,53 @@ impl OpcodeEmitter<'_> {
         self.emit(OpKind::VLaneUnary {
             dst: self.lifter.hex_v(self.field(b'd')),
             src: self.lifter.hex_v(self.field(b'u')),
-            elem: elem,
-            lanes: lanes,
-            op: op,
-            signed: signed,
+            elem,
+            lanes,
+            op,
+            signed,
         });
     }
 
-    // Emit a dual-vector HVX elementwise op `Vdd = op(Vuu, Vvv)` as two
-    // independent elementwise ops over the even and odd registers of each
-    // pair, matching the sem's `dv_*` dispatch. Decode exposes raw full-width
-    // fields, so normalize each pair base before emitting base and base+1.
+    // A combine can swap two registers. The low result must not overwrite
+    // the still-unread source for the high result.
+    pub(super) fn combine(&mut self) {
+        let d = self.field(b'd');
+        let u = self.lifter.hex_v(self.field(b'u'));
+        let v = self.lifter.hex_v(self.field(b'v'));
+        let low = self.lifter.hex_v(d);
+        let target = if u == low { self.ctx.alloc_vreg() } else { low };
+        self.emit(vector_copy(target, v));
+        self.emit(vector_copy(self.lifter.hex_v(d ^ 1), u));
+        if target != low {
+            self.emit(vector_copy(low, target));
+        }
+    }
+
+    /// V69 pairs can overlap in opposite orders. Keep the low result
+    /// temporary exactly when a high source still needs that register.
     pub(super) fn vlane_dv(&mut self, op: VLaneOp, elem: VecElementType, lanes: u8, signed: bool) {
-        let (dd, uu, vv) = (
-            HexagonLifter::hex_v_pair_base(self.field(b'd')),
-            HexagonLifter::hex_v_pair_base(self.field(b'u')),
-            HexagonLifter::hex_v_pair_base(self.field(b'v')),
-        );
-        // The `_dv` saturating add/sub use a bare `clamp` in their sem and
-        // set NO USR:OVF, so set_ovf stays false here.
-        self.emit(OpKind::VLane {
-            dst: self.lifter.hex_v(dd),
-            src1: self.lifter.hex_v(uu),
-            src2: self.lifter.hex_v(vv),
-            elem: elem,
-            lanes: lanes,
-            op: op,
-            signed: signed,
-            set_ovf: false,
-        });
-        self.emit(OpKind::VLane {
-            dst: self.lifter.hex_v(dd + 1),
-            src1: self.lifter.hex_v(uu + 1),
-            src2: self.lifter.hex_v(vv + 1),
-            elem: elem,
-            lanes: lanes,
-            op: op,
-            signed: signed,
-            set_ovf: false,
-        });
+        let (dd, uu, vv) = (self.field(b'd'), self.field(b'u'), self.field(b'v'));
+        let low = self.lifter.hex_v(dd);
+        let target = if dd == (uu ^ 1) || dd == (vv ^ 1) {
+            self.ctx.alloc_vreg()
+        } else {
+            low
+        };
+        for (half, dst) in [(0, target), (1, self.lifter.hex_v(dd ^ 1))] {
+            self.emit(OpKind::VLane {
+                dst,
+                src1: self.lifter.hex_v(uu ^ half),
+                src2: self.lifter.hex_v(vv ^ half),
+                elem,
+                lanes,
+                op,
+                signed,
+                // Saturating double-vector add/sub do not set USR:OVF.
+                set_ovf: false,
+            });
+        }
+        if target != low {
+            self.emit(vector_copy(low, target));
+        }
     }
 }

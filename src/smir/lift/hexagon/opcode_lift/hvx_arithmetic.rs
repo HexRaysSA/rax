@@ -241,12 +241,10 @@ impl OpcodeEmitter<'_> {
             }),
 
             // vassign: Vd = Vu (full-vector copy)
-            // VMov uses read_vec/write_vec over the full 1024-bit VecValue.
-            Opcode::V6_vassign => self.emit(OpKind::VMov {
-                dst: self.lifter.hex_v(self.field(b'd')),
-                src: self.lifter.hex_v(self.field(b'u')),
-                width: VecWidth::V512,
-            }),
+            Opcode::V6_vassign => self.emit(super::super::packet_vectors::vector_copy(
+                self.lifter.hex_v(self.field(b'd')),
+                self.lifter.hex_v(self.field(b'u')),
+            )),
 
             // HVX elementwise VLane ops
             //
@@ -256,65 +254,40 @@ impl OpcodeEmitter<'_> {
             // `self.field(b'u')`/`self.field(b'v')`, matching the existing VAdd/VSub arms.
             //
             // `vlane`     — single-vector  Vd = op(Vu, Vv).
-            // `vlane_dv`  — dual-vector    Vdd = op(Vuu, Vvv): two independent
-            //                elementwise ops over the even/odd register of each
-            //                pair (sem dispatches via `dv_*`; raw decoded fields
-            //                are normalized to even pair bases before `+1`).
+            // The double-vector form preserves each pair's encoded order.
             // ---- bitwise logical (elem/lanes irrelevant; span 1024 bits as
             // 32 x I32). sem: map_w(a&b / a|b / a^b). ----
-            Opcode::V6_vand => self.vlane(VLaneOp::And, VecElementType::I32, 32, false, false),
-            Opcode::V6_vor => self.vlane(VLaneOp::Or, VecElementType::I32, 32, false, false),
-            Opcode::V6_vxor => self.vlane(VLaneOp::Xor, VecElementType::I32, 32, false, false),
+            Opcode::V6_vand => self.vlane(VLaneOp::And, VecElementType::I32, 32, false),
+            Opcode::V6_vor => self.vlane(VLaneOp::Or, VecElementType::I32, 32, false),
+            Opcode::V6_vxor => self.vlane(VLaneOp::Xor, VecElementType::I32, 32, false),
 
             // signed min/max (sem hvx_minmax: (a as iN).min/max)
-            Opcode::V6_vmaxb => self.vlane(VLaneOp::Max, VecElementType::I8, 128, true, false),
-            Opcode::V6_vmaxh => self.vlane(VLaneOp::Max, VecElementType::I16, 64, true, false),
-            Opcode::V6_vmaxw => self.vlane(VLaneOp::Max, VecElementType::I32, 32, true, false),
-            Opcode::V6_vminb => self.vlane(VLaneOp::Min, VecElementType::I8, 128, true, false),
-            Opcode::V6_vminh => self.vlane(VLaneOp::Min, VecElementType::I16, 64, true, false),
-            Opcode::V6_vminw => self.vlane(VLaneOp::Min, VecElementType::I32, 32, true, false),
+            Opcode::V6_vmaxb => self.vlane(VLaneOp::Max, VecElementType::I8, 128, true),
+            Opcode::V6_vmaxh => self.vlane(VLaneOp::Max, VecElementType::I16, 64, true),
+            Opcode::V6_vmaxw => self.vlane(VLaneOp::Max, VecElementType::I32, 32, true),
+            Opcode::V6_vminb => self.vlane(VLaneOp::Min, VecElementType::I8, 128, true),
+            Opcode::V6_vminh => self.vlane(VLaneOp::Min, VecElementType::I16, 64, true),
+            Opcode::V6_vminw => self.vlane(VLaneOp::Min, VecElementType::I32, 32, true),
             // ---- unsigned min/max (sem: a.min/max on the raw lane). vmaxub/uh
             // use the VMax operation above.
-            Opcode::V6_vminub => self.vlane(VLaneOp::Min, VecElementType::I8, 128, false, false),
-            Opcode::V6_vminuh => self.vlane(VLaneOp::Min, VecElementType::I16, 64, false, false),
+            Opcode::V6_vminub => self.vlane(VLaneOp::Min, VecElementType::I8, 128, false),
+            Opcode::V6_vminuh => self.vlane(VLaneOp::Min, VecElementType::I16, 64, false),
 
             // ---- signed saturating add/sub (single vector). sem clamps the
             // widened signed sum/difference to the lane's signed range. ----
-            Opcode::V6_vaddbsat => {
-                self.vlane(VLaneOp::AddSat, VecElementType::I8, 128, true, false)
-            }
-            Opcode::V6_vaddhsat => {
-                self.vlane(VLaneOp::AddSat, VecElementType::I16, 64, true, false)
-            }
-            Opcode::V6_vaddwsat => {
-                self.vlane(VLaneOp::AddSat, VecElementType::I32, 32, true, false)
-            }
-            Opcode::V6_vsubbsat => {
-                self.vlane(VLaneOp::SubSat, VecElementType::I8, 128, true, false)
-            }
-            Opcode::V6_vsubhsat => {
-                self.vlane(VLaneOp::SubSat, VecElementType::I16, 64, true, false)
-            }
-            Opcode::V6_vsubwsat => {
-                self.vlane(VLaneOp::SubSat, VecElementType::I32, 32, true, false)
-            }
+            Opcode::V6_vaddbsat => self.vlane(VLaneOp::AddSat, VecElementType::I8, 128, true),
+            Opcode::V6_vaddhsat => self.vlane(VLaneOp::AddSat, VecElementType::I16, 64, true),
+            Opcode::V6_vaddwsat => self.vlane(VLaneOp::AddSat, VecElementType::I32, 32, true),
+            Opcode::V6_vsubbsat => self.vlane(VLaneOp::SubSat, VecElementType::I8, 128, true),
+            Opcode::V6_vsubhsat => self.vlane(VLaneOp::SubSat, VecElementType::I16, 64, true),
+            Opcode::V6_vsubwsat => self.vlane(VLaneOp::SubSat, VecElementType::I32, 32, true),
             // ---- unsigned saturating add/sub (single vector). sem clamps to the
             // lane's unsigned range (checked_add / saturating_sub). ----
-            Opcode::V6_vaddubsat => {
-                self.vlane(VLaneOp::AddSat, VecElementType::I8, 128, false, false)
-            }
-            Opcode::V6_vadduhsat => {
-                self.vlane(VLaneOp::AddSat, VecElementType::I16, 64, false, false)
-            }
-            Opcode::V6_vadduwsat => {
-                self.vlane(VLaneOp::AddSat, VecElementType::I32, 32, false, false)
-            }
-            Opcode::V6_vsububsat => {
-                self.vlane(VLaneOp::SubSat, VecElementType::I8, 128, false, false)
-            }
-            Opcode::V6_vsubuhsat => {
-                self.vlane(VLaneOp::SubSat, VecElementType::I16, 64, false, false)
-            }
+            Opcode::V6_vaddubsat => self.vlane(VLaneOp::AddSat, VecElementType::I8, 128, false),
+            Opcode::V6_vadduhsat => self.vlane(VLaneOp::AddSat, VecElementType::I16, 64, false),
+            Opcode::V6_vadduwsat => self.vlane(VLaneOp::AddSat, VecElementType::I32, 32, false),
+            Opcode::V6_vsububsat => self.vlane(VLaneOp::SubSat, VecElementType::I8, 128, false),
+            Opcode::V6_vsubuhsat => self.vlane(VLaneOp::SubSat, VecElementType::I16, 64, false),
 
             // plain (wrapping) add/sub, dual-vector (Vdd = op(Vuu, Vvv))
             // sem dv_b/dv_h/dv_w apply wrapping add/sub to each vector of the pair.
@@ -355,50 +328,30 @@ impl OpcodeEmitter<'_> {
 
             // truncating average (a+b)>>1 (sem hvx_minmax: avg(...,0))
             // unsigned
-            Opcode::V6_vavgub => self.vlane(VLaneOp::Avg, VecElementType::I8, 128, false, false),
-            Opcode::V6_vavguh => self.vlane(VLaneOp::Avg, VecElementType::I16, 64, false, false),
-            Opcode::V6_vavguw => self.vlane(VLaneOp::Avg, VecElementType::I32, 32, false, false),
+            Opcode::V6_vavgub => self.vlane(VLaneOp::Avg, VecElementType::I8, 128, false),
+            Opcode::V6_vavguh => self.vlane(VLaneOp::Avg, VecElementType::I16, 64, false),
+            Opcode::V6_vavguw => self.vlane(VLaneOp::Avg, VecElementType::I32, 32, false),
             // signed
-            Opcode::V6_vavgb => self.vlane(VLaneOp::Avg, VecElementType::I8, 128, true, false),
-            Opcode::V6_vavgh => self.vlane(VLaneOp::Avg, VecElementType::I16, 64, true, false),
-            Opcode::V6_vavgw => self.vlane(VLaneOp::Avg, VecElementType::I32, 32, true, false),
+            Opcode::V6_vavgb => self.vlane(VLaneOp::Avg, VecElementType::I8, 128, true),
+            Opcode::V6_vavgh => self.vlane(VLaneOp::Avg, VecElementType::I16, 64, true),
+            Opcode::V6_vavgw => self.vlane(VLaneOp::Avg, VecElementType::I32, 32, true),
             // rounding average (a+b+1)>>1 (sem: avg(...,1))
             // unsigned
-            Opcode::V6_vavgubrnd => {
-                self.vlane(VLaneOp::AvgRnd, VecElementType::I8, 128, false, false)
-            }
-            Opcode::V6_vavguhrnd => {
-                self.vlane(VLaneOp::AvgRnd, VecElementType::I16, 64, false, false)
-            }
-            Opcode::V6_vavguwrnd => {
-                self.vlane(VLaneOp::AvgRnd, VecElementType::I32, 32, false, false)
-            }
+            Opcode::V6_vavgubrnd => self.vlane(VLaneOp::AvgRnd, VecElementType::I8, 128, false),
+            Opcode::V6_vavguhrnd => self.vlane(VLaneOp::AvgRnd, VecElementType::I16, 64, false),
+            Opcode::V6_vavguwrnd => self.vlane(VLaneOp::AvgRnd, VecElementType::I32, 32, false),
             // signed
-            Opcode::V6_vavgbrnd => {
-                self.vlane(VLaneOp::AvgRnd, VecElementType::I8, 128, true, false)
-            }
-            Opcode::V6_vavghrnd => {
-                self.vlane(VLaneOp::AvgRnd, VecElementType::I16, 64, true, false)
-            }
-            Opcode::V6_vavgwrnd => {
-                self.vlane(VLaneOp::AvgRnd, VecElementType::I32, 32, true, false)
-            }
+            Opcode::V6_vavgbrnd => self.vlane(VLaneOp::AvgRnd, VecElementType::I8, 128, true),
+            Opcode::V6_vavghrnd => self.vlane(VLaneOp::AvgRnd, VecElementType::I16, 64, true),
+            Opcode::V6_vavgwrnd => self.vlane(VLaneOp::AvgRnd, VecElementType::I32, 32, true),
 
             // absolute difference |a-b| (non-saturating)
             // unsigned (sem: if a>b {a-b} else {b-a} on the raw lane)
-            Opcode::V6_vabsdiffub => {
-                self.vlane(VLaneOp::AbsDiff, VecElementType::I8, 128, false, false)
-            }
-            Opcode::V6_vabsdiffuh => {
-                self.vlane(VLaneOp::AbsDiff, VecElementType::I16, 64, false, false)
-            }
+            Opcode::V6_vabsdiffub => self.vlane(VLaneOp::AbsDiff, VecElementType::I8, 128, false),
+            Opcode::V6_vabsdiffuh => self.vlane(VLaneOp::AbsDiff, VecElementType::I16, 64, false),
             // signed (sem: (a as iN - b as iN).unsigned_abs())
-            Opcode::V6_vabsdiffh => {
-                self.vlane(VLaneOp::AbsDiff, VecElementType::I16, 64, true, false)
-            }
-            Opcode::V6_vabsdiffw => {
-                self.vlane(VLaneOp::AbsDiff, VecElementType::I32, 32, true, false)
-            }
+            Opcode::V6_vabsdiffh => self.vlane(VLaneOp::AbsDiff, VecElementType::I16, 64, true),
+            Opcode::V6_vabsdiffw => self.vlane(VLaneOp::AbsDiff, VecElementType::I32, 32, true),
 
             // ---- per-lane UNARY ops (OpKind::VLaneUnary). u8 discriminants:
             //   0=Not 1=Abs 2=AbsSat 3=Clz 4=Popcount 5=NormAmt 6=Neg ----
@@ -494,7 +447,7 @@ impl OpcodeEmitter<'_> {
             // `Vdd.<2w> = vmpy(Vu.<w>, Vv.<w>)` (and the `Vxx += ...` acc form):
             // each pair of adjacent NARROW lanes is multiplied into a
             // double-width product; the EVEN narrow lanes' products go to the
-            // low vector (V[base]) and the ODD lanes' to the high (V[base+1]).
+            // low vector (V[base]) and the ODD lanes' to the high (V[base ^ 1]).
             // OpKind::VWidenMul models exactly this layout (see interpret.rs):
             // even/odd split, per-operand signedness, and `acc` read-modify-
             // write of the dst pair. `src_elem` is the NARROW lane type — I8
@@ -520,7 +473,7 @@ impl OpcodeEmitter<'_> {
                 };
                 self.emit(OpKind::VWidenMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: self.lifter.hex_v(self.field(b'v')),
                     src_elem: VecElementType::I8,
@@ -537,7 +490,7 @@ impl OpcodeEmitter<'_> {
                 };
                 self.emit(OpKind::VWidenMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: self.lifter.hex_v(self.field(b'v')),
                     src_elem: VecElementType::I8,
@@ -554,7 +507,7 @@ impl OpcodeEmitter<'_> {
                 };
                 self.emit(OpKind::VWidenMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: self.lifter.hex_v(self.field(b'v')),
                     src_elem: VecElementType::I8,
@@ -571,7 +524,7 @@ impl OpcodeEmitter<'_> {
                 };
                 self.emit(OpKind::VWidenMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: self.lifter.hex_v(self.field(b'v')),
                     src_elem: VecElementType::I16,
@@ -588,7 +541,7 @@ impl OpcodeEmitter<'_> {
                 };
                 self.emit(OpKind::VWidenMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: self.lifter.hex_v(self.field(b'v')),
                     src_elem: VecElementType::I16,
@@ -605,7 +558,7 @@ impl OpcodeEmitter<'_> {
                 };
                 self.emit(OpKind::VWidenMul {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: self.lifter.hex_v(self.field(b'v')),
                     src_elem: VecElementType::I16,
@@ -618,7 +571,7 @@ impl OpcodeEmitter<'_> {
             // HVX vector-by-vector WIDENING add/sub -> register PAIR
             // (OpKind::VWidenAddSub). Same even/odd interleave layout as the
             // widening multiplies: even narrow lanes' results -> low vector
-            // (V[base]), odd lanes' -> high (V[base+1]). The dest base is
+            // (V[base]), odd lanes' -> high (V[base ^ 1]). The dest base is
             // `self.field(b'd')` for the plain form and `self.field(b'x')` for the `_acc`
             // form (which reads+writes that pair, sign-extending the existing
             // wide lane). Mapping confirmed against sem/hvx_addsub.rs
@@ -655,7 +608,7 @@ impl OpcodeEmitter<'_> {
                 };
                 self.emit(OpKind::VWidenAddSub {
                     dst_lo: self.lifter.hex_v(base),
-                    dst_hi: self.lifter.hex_v(base + 1),
+                    dst_hi: self.lifter.hex_v(base ^ 1),
                     src1: self.lifter.hex_v(self.field(b'u')),
                     src2: self.lifter.hex_v(self.field(b'v')),
                     src_elem,
@@ -757,8 +710,7 @@ impl OpcodeEmitter<'_> {
                     signed1: true,
                     signed2: true,
                     sat: true,
-                    // vdmpyhvsat(_acc) sem (hvx_rmpy.rs) uses ctx.sat_n -> sets OVF.
-                    set_ovf: true,
+                    set_ovf: false,
                     acc,
                 });
             }

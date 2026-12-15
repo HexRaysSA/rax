@@ -515,3 +515,37 @@ fn locked_access_owns_slot_zero_and_excludes_other_memory_and_fp() {
         }
     }
 }
+
+#[test]
+fn reversed_hvx_pair_decode_and_lift_agree_on_revision() {
+    use rax::config::HexagonIsa;
+    // v6:7.b = vadd(v2:3.b, v4:5.b), V69 HVX §2.1.1.
+    let decode = |hexagon_isa| {
+        decode_to_json(
+            &0x1c65_c387u32.to_le_bytes(),
+            &OracleOptions {
+                isa: OracleIsa::Hexagon,
+                hexagon_isa,
+                pc: 0x1000,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let older = decode(HexagonIsa::V68);
+    assert_eq!(
+        older["packet_flags"]["warnings"][0],
+        "unsupported_hvx_pair_order"
+    );
+    assert!(older["decoded_ops"][0]["opcode"].is_null());
+    assert_rejected(&older, "invalid HVX pair order");
+    let v69 = decode(HexagonIsa::V69);
+    assert_eq!(v69["decoded_ops"][0]["opcode"], "V6_vaddb_dv");
+    assert_eq!(v69["packet_flags"]["warnings"], serde_json::json!([]));
+    assert_eq!(v69["smir"]["bytes_consumed"], 4);
+    assert!(
+        v69["smir"]["ops"]
+            .as_array()
+            .is_some_and(|ops| !ops.is_empty())
+    );
+}

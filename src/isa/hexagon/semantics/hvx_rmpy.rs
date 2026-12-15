@@ -370,7 +370,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 let mut s = prev;
                 s += get_h(&vu, i * 2 + 0) * rt_h(rt, 0);
                 s += get_h(&vu, i * 2 + 1) * rt_h(rt, 1);
-                let sat = ctx.sat_n(s, 32);
+                let sat = super::hvx::sat_signed(s, 32);
                 set_w(&mut out, i, sat as u32);
             }
             ctx.set_v(dst, from_bytes(&out));
@@ -391,7 +391,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 let mut s = prev;
                 s += get_h(&vu, i * 2 + 0) * rt_uh(rt, 0);
                 s += get_h(&vu, i * 2 + 1) * rt_uh(rt, 1);
-                let sat = ctx.sat_n(s, 32);
+                let sat = super::hvx::sat_signed(s, 32);
                 set_w(&mut out, i, sat as u32);
             }
             ctx.set_v(dst, from_bytes(&out));
@@ -414,7 +414,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 // Vuu.v[0].w[i].h[1] and Vuu.v[1].w[i].h[0]
                 s += get_h(&v0, i * 2 + 1) * rt_h(rt, 0);
                 s += get_h(&v1, i * 2 + 0) * rt_h(rt, 1);
-                let sat = ctx.sat_n(s, 32);
+                let sat = super::hvx::sat_signed(s, 32);
                 set_w(&mut out, i, sat as u32);
             }
             ctx.set_v(dst, from_bytes(&out));
@@ -436,7 +436,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 let mut s = prev;
                 s += get_h(&v0, i * 2 + 1) * rt_uh(rt, 0);
                 s += get_h(&v1, i * 2 + 0) * rt_uh(rt, 1);
-                let sat = ctx.sat_n(s, 32);
+                let sat = super::hvx::sat_signed(s, 32);
                 set_w(&mut out, i, sat as u32);
             }
             ctx.set_v(dst, from_bytes(&out));
@@ -458,7 +458,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 if acc {
                     s += get_w(&out, i);
                 }
-                let sat = ctx.sat_n(s, 32);
+                let sat = super::hvx::sat_signed(s, 32);
                 set_w(&mut out, i, sat as u32);
             }
             ctx.set_v(dst, from_bytes(&out));

@@ -42,9 +42,9 @@ pub fn decode(word: u32, immext: Option<u32>, isa: HexagonIsa) -> DecodedWord {
 pub(crate) fn packet_word(
     word: u32,
     immext: Option<u32>,
-    _isa: HexagonIsa,
+    isa: HexagonIsa,
 ) -> (DecodedWord, Option<u8>) {
-    let Some(op) = opcode::decode_word(word) else {
+    let Some(op) = opcode::decode_word(word).filter(|op| op.supports_hvx_pairs(isa)) else {
         return (
             DecodedWord {
                 insn: DecodedInsn::Unknown(word),

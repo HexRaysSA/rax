@@ -123,6 +123,28 @@ The HVX surface uses 1024-bit vector registers and vector predicates. The curren
 
 Memory and packet interactions are tested separately from pure register operations because faults, alignment, address generation, masking, and partial effects are different obligations.
 
+### Register order and packet visibility
+
+V69 accepts both orders of a vector pair. The register on the right is the low
+half and its partner is obtained by toggling bit 0. For example, V30:31 uses
+V31 followed by V30. Earlier selectors reject reversed operands, including
+scatter and gather offset pairs. See the [V69 HVX manual](hexagon_v69_hvx.txt)
+§2.1.1 and the [V73 HVX manual](https://docs.qualcomm.com/doc/80-N2040-54/80-N2040-54_REV_AB_Qualcomm_Hexagon_V73_HVX_Programmers_Reference_Manual.pdf#page=14)
+§2.1.1 for the revision boundary. LLVM 22 also assembles these operands on
+V67 and V68, so assembly success alone cannot establish legality.
+
+An ordinary register read observes the packet's entry value. Both halves of
+a pair read their inputs before either result becomes visible. HVX lane
+saturation leaves the scalar USR overflow bit unchanged. The register suite
+checks the full USR with both initial overflow states.
+
+QEMU 11.0.3 writes the partner of an odd destination to the next register in
+the vaddb double-vector probe. The differential suite therefore runs the
+aligned instruction on QEMU and applies a register permutation to both its
+input and output. LLVM assembles the corresponding reversed operands for
+direct execution and SMIR. The bare-metal tests independently check crossed
+operands, the register-file boundary and writes to unrelated registers.
+
 ## Differential suites
 
 | Cargo target | Scope |

@@ -7,6 +7,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod hvx_pairs;
 mod oracle_wire;
 
 use std::path::PathBuf;
@@ -157,6 +158,7 @@ fn run_rax(words: &[u32], c: &Case) -> Option<Out> {
         st[i] = regs.r[i];
     }
     st[I_USR] = regs.c[8];
+    st[I_PRED] = u32::from_le_bytes(regs.p);
     Some(Out { st, v: regs.v })
 }
 
@@ -192,12 +194,14 @@ fn run_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     let mut batch = Vec::new();
     let mut labels = Vec::new();
     for ((label, _), words) in cases.iter().zip(words_per.iter()) {
-        for _ in 0..n {
+        for sample in 0..n {
             let mut st = [0u32; ST_WORDS];
             for r in 0..NREG {
                 st[r] = rng.next() as u32;
             }
-            st[I_USR] = 0;
+            // Preserve a pre-existing scalar OVF, and catch spurious writes
+            // when it was clear. Retain the unrelated sticky FP flags too.
+            st[I_USR] = [0, 1, 0x20, 0x21][sample % 4];
             // Each scalar predicate P0..P3 independently all-0 / all-1, so
             // scalar-predicated vector ops exercise both branches.
             let mut pred = 0u32;
@@ -222,6 +226,7 @@ fn run_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
         }
     }
     let outs = run_oracle(&bin, &batch);
+    hvx_pairs::reversed(name, cases, n, &batch, &outs);
     let mut mismatches = Vec::new();
     for (i, c) in batch.iter().enumerate() {
         let rax = match run_rax(&c.words, c) {
@@ -248,6 +253,19 @@ fn run_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
             if rax.st[r] != outs[i].st[r] {
                 diffs.push(format!("r{r}:rax={:#x},hw={:#x}", rax.st[r], outs[i].st[r]));
             }
+        }
+        hvx_pairs::compare_smir(&c.words, c, &outs[i], labels[i]);
+        if rax.st[I_PRED] != outs[i].st[I_PRED] {
+            diffs.push(format!(
+                "P3:0: rax={:#x}, qemu={:#x}",
+                rax.st[I_PRED], outs[i].st[I_PRED]
+            ));
+        }
+        if rax.st[I_USR] != outs[i].st[I_USR] {
+            diffs.push(format!(
+                "USR: rax={:#x}, qemu={:#x}",
+                rax.st[I_USR], outs[i].st[I_USR]
+            ));
         }
         if !diffs.is_empty() {
             mismatches.push(format!("[{}] {}", labels[i], diffs.join(" ")));

@@ -343,7 +343,7 @@ fn ububb_sat(d: &DecodedOp, ctx: &mut SemCtx, add: bool) {
         let a = vu[i] as i32; // unsigned byte
         let b = vv[i] as i8 as i32; // signed byte
         let r = if add { a + b } else { a - b };
-        out[i] = ctx.satu_n(r as i64, 8) as u8;
+        out[i] = super::hvx::sat_unsigned(r as i64, 8) as u8;
     }
     ctx.set_v(fld(d, b'd'), from_bytes(&out));
 }

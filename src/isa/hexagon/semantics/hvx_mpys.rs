@@ -270,7 +270,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 let u = sh(&vu, i);
                 let idx = ((raw_h(&vu, i) >> 14) & 0x3) as usize;
                 let prod = ((x * u) << 1) + (rtt_sh(rtt, idx) << 15);
-                let r = ctx.sat_n(prod >> 16, 16);
+                let r = super::hvx::sat_signed(prod >> 16, 16);
                 set_h(&mut out, i, r as u16);
             }
             ctx.set_v(xreg, from_bytes(&out));
@@ -287,7 +287,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 let u = uh(&vu, i);
                 let idx = ((raw_h(&vu, i) >> 14) & 0x3) as usize;
                 let prod = (x * u) + (rtt_uh(rtt, idx) << 15);
-                let r = ctx.sat_n(prod >> 16, 16);
+                let r = super::hvx::sat_signed(prod >> 16, 16);
                 set_h(&mut out, i, r as u16);
             }
             ctx.set_v(xreg, from_bytes(&out));
@@ -304,7 +304,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 let u = uh(&vu, i);
                 let idx = ((raw_h(&vu, i) >> 14) & 0x3) as usize;
                 let prod = (x * u) - (rtt_uh(rtt, idx) << 15);
-                let r = ctx.sat_n(prod >> 16, 16);
+                let r = super::hvx::sat_signed(prod >> 16, 16);
                 set_h(&mut out, i, r as u16);
             }
             ctx.set_v(xreg, from_bytes(&out));

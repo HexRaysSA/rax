@@ -17,6 +17,16 @@ pub struct DecodedOp {
 }
 
 impl DecodedOp {
+    /// V69 HVX §2.1.1 permits both orders within the same adjacent pair.
+    /// The V73 HVX manual explicitly identifies V69 as the first revision.
+    pub(crate) fn supports_hvx_pairs(&self, isa: crate::config::HexagonIsa) -> bool {
+        hvx_pair_fields(self.opcode).iter().all(|&letter| {
+            self.field(letter).is_some_and(|field| {
+                field.value < 32 && (field.value & 1 == 0 || isa == crate::config::HexagonIsa::V69)
+            })
+        })
+    }
+
     pub fn field(&self, letter: u8) -> Option<FieldVal> {
         for field in self.fields {
             if field.letter == letter {

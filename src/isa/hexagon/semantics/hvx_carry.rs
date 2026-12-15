@@ -147,7 +147,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             for i in 0..32 {
                 let cin = qcarry_in(&qs, i) as i64;
                 let s = uw(&vu, i) as i32 as i64 + uw(&vv, i) as i32 as i64 + cin;
-                let sat = ctx.sat_n(s, 32);
+                let sat = super::hvx::sat_signed(s, 32);
                 set_w(&mut out, i, sat as u32);
             }
             ctx.set_v(fld(d, b'd'), from_bytes(&out));
@@ -161,7 +161,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             let mut out = [0u8; 128];
             for i in 0..32 {
                 let s = uw(&vu, i) as i64 - uw(&vv, i) as i64;
-                let sat = ctx.satu_n(s, 32);
+                let sat = super::hvx::sat_unsigned(s, 32);
                 set_w(&mut out, i, sat as u32);
             }
             ctx.set_v(fld(d, b'd'), from_bytes(&out));
