@@ -720,17 +720,10 @@ impl HexagonVcpu {
         }
     }
 
-    fn set_branch(
-        &self,
-        branch: &mut Option<BranchTarget>,
-        target: u32,
-        is_call: bool,
-    ) -> Result<()> {
-        if branch.is_some() {
-            return Err(Error::Emulator("multiple branches in packet".to_string()));
-        }
-        *branch = Some(BranchTarget { target, is_call });
-        Ok(())
+    // The pair is validated before taking any branch. In encoded order the
+    // first taken jump wins, including its call/link side effect (V68 §8.7).
+    fn set_branch(&self, branch: &mut Option<BranchTarget>, target: u32, is_call: bool) {
+        branch.get_or_insert(BranchTarget { target, is_call });
     }
 
     /// Attempt to execute `word` via the direct opcode-dispatch semantic layer.
@@ -906,13 +899,38 @@ impl HexagonVcpu {
             // BEFORE the producing `.tmp` load). Read-only here: the producing
             // load still runs normally in the main loop (post-increment, etc.).
             let mut scan_pc = state.pc;
+            let mut transfers = super::decode::PacketTransfers::default();
+            let mut extension = None;
             for _ in 0..4 {
                 let w = match self.fetch_word(scan_pc) {
                     Ok(w) => w,
                     Err(_) => break,
                 };
                 let pb = (w >> 14) & 0x3;
-                match decode(w, None, self._isa).insn {
+                let illegal = || {
+                    Error::Emulator(format!(
+                        "invalid Hexagon jump combination at {:#010x}",
+                        state.packet_pc
+                    ))
+                };
+                if pb == 0 {
+                    let (high, low) = super::decode::decode_duplex_extended(
+                        w, self._isa, extension,
+                    )
+                    .ok_or_else(|| {
+                        Error::Emulator(format!("invalid Hexagon duplex at {scan_pc:#010x}"))
+                    })?;
+                    if !transfers.accept(&high.insn) || !transfers.accept(&low.insn) {
+                        return Err(illegal());
+                    }
+                    break;
+                }
+                let insn = decode(w, extension.take(), self._isa).insn;
+                if !transfers.accept(&insn) {
+                    return Err(illegal());
+                }
+                match insn {
+                    DecodedInsn::ImmExt { value } => extension = Some(value),
                     DecodedInsn::VLoad {
                         dst,
                         base,

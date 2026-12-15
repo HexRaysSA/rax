@@ -180,10 +180,18 @@ fn multiple_control_transfers_have_no_partial_ir() {
 }
 
 #[test]
-fn a_call_before_packet_end_defers_until_packet_link_effects_are_modeled() {
+fn a_call_before_packet_end_links_to_the_complete_packet_end() {
     // Fixed LLVM 23 V68: { call #8; r4=#1 }.
     let value = packet(&[0x5a004004, 0x7800c024]);
-    assert_rejected(&value, "call/return/trap before packet end");
+    assert_eq!(value["smir"]["bytes_consumed"], 8);
+    assert_eq!(value["smir"]["branch_targets"][0], "0x1008");
+    assert!(
+        value["smir"]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["kind"]["dst"]["name"] == "r31")
+    );
 }
 
 #[test]
@@ -309,4 +317,54 @@ fn reserved_or_missing_scalar_new_source_rejects_the_whole_lift() {
         assert!(decoded["smir"]["error"].is_string(), "{decoded}");
         assert!(decoded["smir"].get("ops").is_none());
     }
+}
+
+#[test]
+fn dual_jump_uses_one_packet_base_and_exposes_three_ordered_outcomes() {
+    for endian in [
+        rax::config::Endianness::Little,
+        rax::config::Endianness::Big,
+    ] {
+        let value = packet_endian(
+            &[0x5c00_4008, 0x5c00_410c, 0x7800_c044, 0x7f00_c000],
+            endian,
+        );
+        assert_eq!(value["control_flow"]["selection"], "first_taken");
+        let effects = &value["control_flow"]["effects"];
+        assert_eq!(effects[0]["target"], "0x1010");
+        assert_eq!(effects[1]["target"], "0x1018");
+        assert_eq!(effects[0]["fallthrough"], "0x100c");
+        assert_eq!(effects[1]["fallthrough"], "0x100c");
+        assert_eq!(
+            value["smir"]["branch_targets"],
+            serde_json::json!(["0x1010", "0x1018", "0x100c"])
+        );
+        assert_eq!(value["smir"]["bytes_consumed"], 12);
+        let invalid = packet_endian(&[0x5800_4008, 0x5800_c00c], endian);
+        assert_eq!(
+            invalid["packet_flags"]["warnings"][0],
+            "illegal_packet_control_flow"
+        );
+        assert!(invalid["control_flow"].get("selection").is_none());
+    }
+}
+
+#[test]
+fn packet_wraps_destinations_and_call_continuations_to_32_bits() {
+    let bytes = [0x5c00_4008u32, 0x5a00_c00c].map(u32::to_le_bytes).concat();
+    let options = OracleOptions {
+        isa: OracleIsa::Hexagon,
+        pc: 0xffff_fff8,
+        ..Default::default()
+    };
+    let value = lifter_stack::run_on_large_lifter_stack("wrap dual", || {
+        decode_to_json(&bytes, &options).unwrap()
+    });
+    assert_eq!(value["control_flow"]["effects"][0]["target"], "0x8");
+    assert_eq!(value["control_flow"]["effects"][1]["target"], "0x10");
+    assert_eq!(value["control_flow"]["effects"][1]["fallthrough"], "0x0");
+    assert_eq!(
+        value["smir"]["branch_targets"],
+        serde_json::json!(["0x8", "0x10"])
+    );
 }

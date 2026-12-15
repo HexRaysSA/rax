@@ -442,11 +442,11 @@ impl HexagonVcpu {
                     new_r[31] = Some(lr);
                 }
                 new_r[29] = Some(addr.wrapping_add(8));
-                self.set_branch(branch, lr & !0x3, false)?;
+                self.set_branch(branch, lr & !0x3, false);
             }
             DecodedInsn::Jump { offset } => {
                 let target = packet_pc.wrapping_add(offset as u32) & !0x3;
-                self.set_branch(branch, target, false)?;
+                self.set_branch(branch, target, false);
             }
             DecodedInsn::JumpCond {
                 offset,
@@ -461,12 +461,12 @@ impl HexagonVcpu {
                 };
                 if self.eval_pred(cond, new_p) {
                     let target = packet_pc.wrapping_add(offset as u32) & !0x3;
-                    self.set_branch(branch, target, false)?;
+                    self.set_branch(branch, target, false);
                 }
             }
             DecodedInsn::JumpReg { src } => {
                 let target = self.regs.r[src as usize] & !0x3;
-                self.set_branch(branch, target, false)?;
+                self.set_branch(branch, target, false);
             }
             DecodedInsn::JumpRegCond {
                 src,
@@ -481,7 +481,7 @@ impl HexagonVcpu {
                 };
                 if self.eval_pred(cond, new_p) {
                     let target = self.regs.r[src as usize] & !0x3;
-                    self.set_branch(branch, target, false)?;
+                    self.set_branch(branch, target, false);
                 }
             }
             DecodedInsn::JumpRegZero { src, kind, offset } => {
@@ -497,7 +497,7 @@ impl HexagonVcpu {
                 };
                 if take {
                     let target = packet_pc.wrapping_add(offset as u32) & !0x3;
-                    self.set_branch(branch, target, false)?;
+                    self.set_branch(branch, target, false);
                 }
             }
             DecodedInsn::JumpSet { dst, value, offset } => {
@@ -507,7 +507,7 @@ impl HexagonVcpu {
                 };
                 new_r[dst as usize] = Some(val);
                 let target = packet_pc.wrapping_add(offset as u32) & !0x3;
-                self.set_branch(branch, target, false)?;
+                self.set_branch(branch, target, false);
             }
             DecodedInsn::Nop => {}
             DecodedInsn::CompoundCmpJump {
@@ -552,21 +552,21 @@ impl HexagonVcpu {
                 // new-value register comparisons branch on their own result.
                 if branch_result == sense {
                     let target = packet_pc.wrapping_add(offset as u32) & !0x3;
-                    self.set_branch(branch, target, false)?;
+                    self.set_branch(branch, target, false);
                 }
             }
             DecodedInsn::Call { offset, pred } => {
                 let take = pred.map_or(true, |cond| self.eval_pred(cond, new_p));
                 if take {
                     let target = packet_pc.wrapping_add(offset as u32) & !0x3;
-                    self.set_branch(branch, target, true)?;
+                    self.set_branch(branch, target, true);
                 }
             }
             DecodedInsn::CallReg { src, pred } => {
                 let take = pred.map_or(true, |cond| self.eval_pred(cond, new_p));
                 if take {
                     let target = self.regs.r[src as usize] & !0x3;
-                    self.set_branch(branch, target, true)?;
+                    self.set_branch(branch, target, true);
                 }
             }
             DecodedInsn::Cmp {

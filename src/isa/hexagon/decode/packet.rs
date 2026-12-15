@@ -104,3 +104,40 @@ mod tests {
         }
     }
 }
+
+/// Transfer positions in the encoded packet, independent of predicate values.
+/// Only a conditional direct jump or predicate-producing compare-jump may
+/// precede another jump. An ordinary direct jump or direct call may follow it.
+/// V68 Programmer's Reference Manual §8.7, Table 8-12.
+#[derive(Default)]
+pub(crate) struct PacketTransfers {
+    seen: bool,
+    permits_second: bool,
+}
+
+impl PacketTransfers {
+    pub(crate) fn accept(&mut self, insn: &DecodedInsn) -> bool {
+        let (first, second) = match insn {
+            DecodedInsn::JumpCond { .. }
+            | DecodedInsn::CompoundCmpJump {
+                new_value: false,
+                write_pred: Some(_),
+                ..
+            } => (true, true),
+            DecodedInsn::Jump { .. } | DecodedInsn::Call { .. } => (false, true),
+            DecodedInsn::JumpReg { .. }
+            | DecodedInsn::JumpRegCond { .. }
+            | DecodedInsn::CallReg { .. }
+            | DecodedInsn::DeallocReturn { .. }
+            | DecodedInsn::CompoundCmpJump { .. }
+            | DecodedInsn::JumpSet { .. }
+            | DecodedInsn::JumpRegZero { .. }
+            | DecodedInsn::Trap0 => (false, false),
+            _ => return true,
+        };
+        let valid = !self.seen || self.permits_second && second;
+        self.permits_second = !self.seen && first;
+        self.seen = true;
+        valid
+    }
+}

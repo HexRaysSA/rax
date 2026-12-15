@@ -1,3 +1,6 @@
+#[path = "packet_jumps.rs"]
+mod packet_jumps;
+
 #[path = "packet_new_value.rs"]
 mod packet_new_value;
 

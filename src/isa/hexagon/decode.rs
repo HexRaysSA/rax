@@ -7,7 +7,7 @@ pub use duplex::decode_duplex;
 pub(crate) use duplex::decode_duplex_extended;
 use memory::*;
 pub use packet::decode;
-pub(crate) use packet::{packet_word, scalar_new_field, scalar_new_source};
+pub(crate) use packet::{PacketTransfers, packet_word, scalar_new_field, scalar_new_source};
 
 use super::opcode::{self, DecodedOp, FieldVal, Opcode};
 

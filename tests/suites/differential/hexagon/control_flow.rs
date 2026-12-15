@@ -1362,3 +1362,37 @@ fn cf_loop_with_branch() {
     )];
     run_family("loop_with_branch", cases, 6, 0xC0F6, true, AF_SA);
 }
+
+#[test]
+fn diff_dual_jump_priority_and_compound_predicates() {
+    // All paths reconverge. R7 marks the winner and R4 checks that the
+    // rest of a packet still executes. Ignored-call LR is separately covered
+    // by the architectural regression in packet_jumps.rs (PRM §8.7).
+    let cases = [
+        ("direct", "if (p0) jump:t .La; jump .Lb"),
+        ("conditional", "if (!p0) jump:nt .La; if (p1) jump:t .Lb"),
+        (
+            "nonterminal",
+            "if (p0) jump:nt .La; if (p1) jump:nt .Lb; r4=#2",
+        ),
+        (
+            "compare_first",
+            "p0=cmp.eq(r1,#0); if(p0.new) jump:t .La; jump .Lb",
+        ),
+        (
+            "compare_second",
+            "if (p0) jump:t .La; p1=cmp.eq(r2,#0); if(p1.new) jump:t .Lb",
+        ),
+        (
+            "two_compares",
+            "p0=cmp.eq(r1,#0); if(p0.new) jump:t .La; p1=cmp.eq(r2,#0); if(p1.new) jump:t .Lb",
+        ),
+    ];
+    let fragments: Vec<_> = cases.iter().map(|(_,body)|format!("{{ {body} }}\n{{ r7=#3 }}\n{{ jump .Lend }}\n.La:\n{{ r7=#1 }}\n{{ jump .Lend }}\n.Lb:\n{{ r7=#2 }}\n.Lend:\n{{ nop }}\n")).collect();
+    let pairs: Vec<_> = cases
+        .iter()
+        .zip(&fragments)
+        .map(|((name, _), src)| (*name, src.as_str()))
+        .collect();
+    run_family("dual_jumps", &pairs, 48, 0xb12a, true, AF_NONE);
+}

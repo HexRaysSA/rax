@@ -35,6 +35,7 @@ pub use emit::*;
 mod control_transfers;
 mod helpers;
 mod packet;
+mod packet_flow;
 mod packet_predicates;
 mod packet_registers;
 mod register_operands;
@@ -84,6 +85,7 @@ pub struct HexagonLifter {
     /// compound compare-jump (which is NOT the first word of its packet) needs
     /// this. Updated at every packet boundary alongside `packet_producers`.
     packet_start_pc: GuestAddr,
+    packet_flow: packet_flow::PacketFlow,
     packet_predicates: packet_predicates::PacketPredicates,
     packet_registers: packet_registers::PacketRegisters,
 }
@@ -132,6 +134,7 @@ impl SmirLifter for HexagonLifter {
             self.packet_predicates = Default::default();
             self.packet_registers = Default::default();
             self.packet_start_pc = addr;
+            self.packet_flow = Default::default();
         }
         let parse = (word >> 14) & 0x3;
         // `0b00` is the duplex (two 16-bit sub-insns) end-of-packet marker;
@@ -155,6 +158,13 @@ impl SmirLifter for HexagonLifter {
         if starts_packet {
             ops.insert(0, SmirOp::new(OpId(0), addr, OpKind::HexagonPacketBegin));
         }
+        let (control_flow, branch_targets) = self.packet_flow.finish_word(
+            control_flow,
+            self.prev_word_ended_packet,
+            addr,
+            ctx,
+            &mut ops,
+        )?;
         if self.prev_word_ended_packet {
             if self.pending_hist.is_some() {
                 return Err(LiftError::Unsupported {
@@ -166,27 +176,6 @@ impl SmirLifter for HexagonLifter {
         }
         for (index, op) in ops.iter_mut().enumerate() {
             op.id = OpId(index as u16);
-        }
-
-        let mut branch_targets = Vec::new();
-        match &control_flow {
-            ControlFlow::Branch { target } => {
-                branch_targets.push(*target);
-            }
-            ControlFlow::CondBranch {
-                target,
-                fallthrough,
-                ..
-            } => {
-                branch_targets.push(*target);
-                branch_targets.push(*fallthrough);
-            }
-            ControlFlow::Call {
-                target: CallTarget::GuestAddr(target),
-            } => {
-                branch_targets.push(*target);
-            }
-            _ => {}
         }
 
         Ok(LiftResult {
@@ -206,7 +195,6 @@ impl SmirLifter for HexagonLifter {
         let block_id = ctx.get_or_create_block(addr);
         let mut all_ops = Vec::new();
         let mut current_addr = addr;
-        let mut packet_flow = ControlFlow::Fallthrough;
         let mut packet_words = 0;
 
         loop {
@@ -228,45 +216,27 @@ impl SmirLifter for HexagonLifter {
             // Lift the instruction
             let result = self.lift_insn(current_addr, &bytes, ctx)?;
             all_ops.extend(result.ops);
-            current_addr += result.bytes_consumed as u64;
-
-            if result.control_flow.ends_block() {
-                if packet_flow.ends_block() {
-                    return Err(LiftError::Unsupported {
-                        addr: current_addr,
-                        mnemonic: "multiple Hexagon control-flow instructions in a packet".into(),
-                    });
-                }
-                packet_flow = result.control_flow;
-            }
+            current_addr =
+                u64::from((current_addr as u32).wrapping_add(result.bytes_consumed as u32));
             if self.prev_word_ended_packet {
                 packet_words = 0;
             }
-            // Control transfers retire after the complete packet, including
-            // instructions physically encoded after the branch word.
-            if self.prev_word_ended_packet && packet_flow.ends_block() {
-                if let ControlFlow::CondBranchReg { not_taken, .. } = &mut packet_flow {
-                    *not_taken = current_addr;
-                }
+            // Only the final word exposes a transfer. In particular a pair
+            // of jumps is represented by one decision for the entire packet.
+            if result.control_flow.ends_block() {
+                let packet_flow = result.control_flow;
                 let terminator = match packet_flow {
-                    ControlFlow::Fallthrough | ControlFlow::NextInsn => unreachable!(),
+                    ControlFlow::Fallthrough | ControlFlow::NextInsn => continue,
                     ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
                         Terminator::Branch {
                             target: ctx.get_or_create_block(target),
                         }
                     }
-                    ControlFlow::CondBranch {
-                        cond: _,
-                        target,
-                        fallthrough,
-                    } => {
-                        // Need a condition vreg - use the last op if it's a SetCC
-                        let cond_vreg = ctx.alloc_vreg();
-                        Terminator::CondBranch {
-                            cond: cond_vreg,
-                            true_target: ctx.get_or_create_block(target),
-                            false_target: ctx.get_or_create_block(fallthrough),
-                        }
+                    ControlFlow::CondBranch { .. } => {
+                        return Err(LiftError::Unsupported {
+                            addr,
+                            mnemonic: "Hexagon branch without a condition register".into(),
+                        });
                     }
                     ControlFlow::CondBranchReg {
                         cond,
@@ -279,7 +249,11 @@ impl SmirLifter for HexagonLifter {
                     },
                     ControlFlow::IndirectBranch { target } => Terminator::IndirectBranch {
                         target,
-                        possible_targets: vec![],
+                        possible_targets: result
+                            .branch_targets
+                            .into_iter()
+                            .map(|pc| ctx.get_or_create_block(pc))
+                            .collect(),
                     },
                     ControlFlow::IndirectBranchMem { addr } => Terminator::IndirectBranchMem {
                         addr,
@@ -338,7 +312,9 @@ impl SmirLifter for HexagonLifter {
             if block.guest_pc < min_addr {
                 min_addr = block.guest_pc;
             }
-            let block_end = block.guest_pc + (block.ops.len() * 4) as u64;
+            // A word emits a variable number of IR operations, including two
+            // subinstructions for a duplex. Only guest words determine extent.
+            let block_end = block.ops.last().map_or(addr, |op| op.guest_pc + 4);
             if block_end > max_addr {
                 max_addr = block_end;
             }

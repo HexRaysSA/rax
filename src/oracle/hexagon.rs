@@ -8,6 +8,20 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         return Err("Hexagon packet bytes must be a non-empty multiple of 4".to_string());
     }
 
+    // Branch displacement, link and fallthrough are packet-relative. Resolve
+    // the end before describing an early branch, ignoring any following packet.
+    let extent = bytes
+        .chunks_exact(4)
+        .position(|chunk| {
+            matches!(
+                (word_from_bytes(chunk, opts.hexagon_endian) >> 14) & 3,
+                0 | 3
+            )
+        })
+        .map_or(bytes.len(), |index| 4 * (index + 1));
+    let end_pc = u64::from((opts.pc as u32).wrapping_add(extent as u32));
+    let mut transfers = hex_decode::PacketTransfers::default();
+    let mut valid_order = true;
     let mut decoded_ops = Vec::new();
     let mut control_effects = Vec::new();
     let mut parse_bits = Vec::new();
@@ -30,7 +44,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             second_parse = Some(parse);
         }
 
-        let word_pc = opts.pc.wrapping_add((idx * 4) as u64);
+        let word_pc = u64::from((opts.pc as u32).wrapping_add((idx * 4) as u32));
         consumed_words = idx + 1;
 
         if parse == 0 {
@@ -38,7 +52,8 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             match hex_decode::decode_duplex_extended(word, opts.hexagon_isa, immext) {
                 Some((slot1, slot0)) => {
                     for (slot, sub) in [(1u8, slot1), (0u8, slot0)] {
-                        let cf = hex_control_flow(&sub.insn, word_pc, opts.pc, false);
+                        valid_order &= transfers.accept(&sub.insn);
+                        let cf = hex_control_flow(&sub.insn, opts.pc, end_pc);
                         if !is_fallthrough(&cf) {
                             control_effects.push(cf.clone());
                         }
@@ -84,7 +99,8 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             scalar_history.push(result_gpr);
         }
         let fields = hex_fields(word);
-        let cf = hex_control_flow(&decoded.insn, word_pc, opts.pc, decoded.used_ext);
+        valid_order &= transfers.accept(&decoded.insn);
+        let cf = hex_control_flow(&decoded.insn, opts.pc, end_pc);
         if !is_fallthrough(&cf) {
             control_effects.push(cf.clone());
         }
@@ -115,6 +131,9 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         }
     }
 
+    if !valid_order {
+        warnings.push("illegal_packet_control_flow");
+    }
     let loop0_end = matches!((first_parse, second_parse), (Some(first), Some(second)) if first == 0b10 && second != 0);
     let loop1_end = matches!((first_parse, second_parse), (Some(first), Some(second)) if second == 0b10 && first != 0);
     let smir = if opts.include_smir {
@@ -142,7 +161,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             "loop1_end": loop1_end,
             "warnings": warnings,
         },
-        "control_flow": packet_control_flow(control_effects),
+        "control_flow": packet_control_flow(control_effects, valid_order),
         "smir": smir,
         "side_effects": side_effects_not_run(),
     }))
@@ -167,7 +186,7 @@ pub(super) fn lift_packet(
     let mut lifter = HexagonLifter::new(options.hexagon_isa);
     let mut packet = LiftResult::fallthrough(Vec::new(), 0);
     for (index, chunk) in bytes.chunks_exact(4).enumerate() {
-        let pc = options.pc.wrapping_add(index as u64 * 4);
+        let pc = u64::from((options.pc as u32).wrapping_add(index as u32 * 4));
         if index == 4 {
             return Err(LiftError::Unsupported {
                 addr: pc,
@@ -187,27 +206,7 @@ pub(super) fn lift_packet(
         }
         let lifted = lifter.lift_insn(pc, &word.to_le_bytes(), context)?;
         if lifted.control_flow.ends_block() {
-            if packet.control_flow.ends_block() {
-                return Err(LiftError::Unsupported {
-                    addr: pc,
-                    mnemonic: "multiple Hexagon packet control-flow instructions".into(),
-                });
-            }
-            if !matches!(parse, 0 | 3)
-                && matches!(
-                    lifted.control_flow,
-                    ControlFlow::Call { .. }
-                        | ControlFlow::Return
-                        | ControlFlow::Trap { .. }
-                        | ControlFlow::Syscall
-                )
-            {
-                return Err(LiftError::Unsupported {
-                    addr: pc,
-                    mnemonic: "Hexagon call/return/trap before packet end".into(),
-                });
-            }
-            packet.branch_targets = lifted.control_flow.direct_targets();
+            packet.branch_targets = lifted.branch_targets;
             packet.control_flow = lifted.control_flow;
         }
         packet.ops.extend(lifted.ops);
@@ -229,4 +228,137 @@ pub(super) fn lift_packet(
 /// Observable commit boundaries are part of the public packet IR.
 pub(super) fn packet_boundary_json(begin: bool) -> Value {
     json!({"opcode": if begin { "hexagon_packet_begin" } else { "hexagon_packet_commit" }})
+}
+
+fn hex_control_flow(insn: &HexInsn, packet_pc: u64, end_pc: u64) -> Value {
+    let relative = |offset: i32| {
+        let target = (packet_pc as u32).wrapping_add(offset as u32) & !3;
+        hex_u64(u64::from(target))
+    };
+    match insn {
+        HexInsn::Jump { offset } => json!({
+            "kind": "branch",
+            "target": relative(*offset),
+        }),
+        HexInsn::JumpCond {
+            offset,
+            pred,
+            sense,
+            pred_new,
+        } => json!({
+            "kind": "cond_branch",
+            "target": relative(*offset),
+            "fallthrough": hex_u64(end_pc),
+            "predicate": pred,
+            "sense": sense,
+            "pred_new": pred_new,
+        }),
+        HexInsn::JumpReg { src } => json!({"kind": "indirect_branch", "reg": format!("r{src}")}),
+        HexInsn::JumpRegCond {
+            src,
+            pred,
+            sense,
+            pred_new,
+        } => json!({
+            "kind": "cond_indirect_branch",
+            "reg": format!("r{src}"),
+            "fallthrough": hex_u64(end_pc),
+            "predicate": pred,
+            "sense": sense,
+            "pred_new": pred_new,
+        }),
+        HexInsn::JumpRegZero { src, kind, offset } => json!({
+            "kind": "cond_branch",
+            "condition": format!("{kind:?}"),
+            "src": format!("r{src}"),
+            "target": relative(*offset),
+            "fallthrough": hex_u64(end_pc),
+        }),
+        HexInsn::JumpSet { dst, value, offset } => json!({
+            "kind": "branch",
+            "target": relative(*offset),
+            "writes": format!("r{dst} = {value:?}"),
+        }),
+        HexInsn::Call { offset, pred } => json!({
+            "kind": if pred.is_some() { "cond_call" } else { "call" },
+            "target": relative(*offset),
+            "fallthrough": hex_u64(end_pc),
+            "predicate": pred.map(|p| format!("{p:?}")),
+        }),
+        HexInsn::CallReg { src, pred } => json!({
+            "kind": if pred.is_some() { "cond_indirect_call" } else { "indirect_call" },
+            "reg": format!("r{src}"),
+            "fallthrough": hex_u64(end_pc),
+            "predicate": pred.map(|p| format!("{p:?}")),
+        }),
+        HexInsn::DeallocReturn { pred, .. } => json!({
+            "kind": if pred.is_some() { "cond_return" } else { "return" },
+            "predicate": pred.map(|p| format!("{p:?}")),
+        }),
+        HexInsn::CompoundCmpJump {
+            kind,
+            src1,
+            src2,
+            sense,
+            new_value,
+            offset,
+            write_pred,
+        } => json!({
+            "kind": "cond_branch",
+            "condition": format!("{kind:?}"),
+            "src1": src1,
+            "src2": src2,
+            "sense": sense,
+            "new_value": new_value,
+            "write_pred": write_pred,
+            "target": relative(*offset),
+            "fallthrough": hex_u64(end_pc),
+        }),
+        HexInsn::Trap0 => json!({"kind": "syscall", "trap": "trap0"}),
+        HexInsn::LoopStartReg {
+            loop_id,
+            start_offset,
+            count_reg,
+            lpcfg,
+        } => json!({
+            "kind": "loop_setup",
+            "loop_id": loop_id,
+            "start": relative(*start_offset),
+            "count_reg": count_reg,
+            "lpcfg": lpcfg,
+        }),
+        HexInsn::LoopStartImm {
+            loop_id,
+            start_offset,
+            count,
+            lpcfg,
+        } => json!({
+            "kind": "loop_setup",
+            "loop_id": loop_id,
+            "start": relative(*start_offset),
+            "count": count,
+            "lpcfg": lpcfg,
+        }),
+        HexInsn::Unknown(_) => json!({"kind": "unknown"}),
+        _ => fallthrough_json(end_pc),
+    }
+}
+
+fn packet_control_flow(effects: Vec<Value>, valid_order: bool) -> Value {
+    if effects.is_empty() {
+        json!({"kind": "fallthrough"})
+    } else if effects.len() == 1 {
+        effects.into_iter().next().unwrap()
+    } else if valid_order
+        && effects.len() == 2
+        && effects[0]["kind"] == "cond_branch"
+        && matches!(
+            effects[1]["kind"].as_str(),
+            Some("branch" | "cond_branch" | "call" | "cond_call")
+        )
+    {
+        json!({"kind":"packet_multi", "selection":"first_taken", "effects":effects})
+    } else {
+        json!({"kind": "packet_multi", "effects": effects})
+    }
 }

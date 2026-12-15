@@ -96,6 +96,13 @@ impl HexagonLifter {
         ctx: &mut LiftContext,
         final_slot: bool,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
+        if !self.packet_flow.rules.accept(&insn) {
+            return Err(LiftError::Unsupported {
+                addr,
+                mnemonic: "multiple Hexagon packet control-flow instructions in illegal order"
+                    .into(),
+            });
+        }
         ctx.guest_pc = addr;
 
         // A pending histogram (set by a previous instruction) must be consumed by
