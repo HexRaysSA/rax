@@ -161,6 +161,42 @@ the packet PC to the general exception handler. A malformed packet still
 takes priority. Recognizing an encoded S index does not establish that
 a particular processor implements that register.
 
+Use `--hexagon-board monitor` or `HexagonVcpu::new_hardware` for a
+single firmware thread. The raw and ELF loaders are the same as for
+bare metal. For SMIR initialize `HexagonRegState.hardware` with
+`Some(Box::new(HexagonHardware::new(isa)))` and leave `hvm` empty.
+The hardware profile starts with SSR.EX set. EX overrides the saved
+UM and GM bits. With EX clear, UM selects unprivileged execution and
+GM distinguishes Guest from User. The CPU exposes the committed file
+through `hardware()`. It reads both sides of an SGP exchange at packet
+entry. A peer fault cancels both writes. A peer device request suspends
+the transfer until the packet retires. The `RAXHS001` checkpoint retains
+the register file, clock controls and the admitted packet words. Resume
+reconstructs the transfer from those words and the original GPRs.
+
+The register map follows the pinned Qualcomm
+[sim DSP](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/hex_regs.h)
+where it extends the PRM diagram. This includes GEVB, VWCTRL, the
+additional PMU registers and the separate high-numbered IPEND and IAD.
+Unimplemented numbers read as zero and ignore writes. The BADVA view
+selects BADVA0 or BADVA1 using SSR.BVS. REV has the simulator family
+prefix `0x8d00` and the selected revision in packed decimal. Qualcomm's
+sim machine reports `0x8d68` for all tested selectors, so only V68 has
+an independent REV comparison. IMASK retains all 32 bits as in the
+sim emulator and the interrupt mask instructions. This conflicts with
+the upper-half expectation in Qualcomm's pre-V81
+[register test](https://github.com/qualcomm/qemu-hexagon-testing/blob/498c1e855439fcee8474f52cc4526e0fa2af48d9/hexagon-arch-tests/src/bin/test_sys_regs.rs#L49-L82).
+
+The monitor register suite compares 249 observations with the Qualcomm
+V68 system emulator. Its [pair exchange translator](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/gen_tcg_sys.h#L54-L60)
+aborts before executing `crswap(Rxx,sgp1:0)`. The suite checks two
+single exchanges on both engines, then substitutes a pair exchange and
+a NOP on RAX and requires the same result. Separate packet tests check
+both halves and rollback. This verifies register transfers. Hardware
+MMU translation, event delivery, cache contents, performance monitoring
+and thread scheduling require additional processor behavior. A set
+SYSCFG.MMUEN currently stops execution before the next fetch.
+
 ### Guest event registers
 
 [HVM Table 5-1](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=21)
@@ -590,6 +626,12 @@ making V62 the first public selector with it. See
 Both counters read the packet-entry value. Guest instructions cannot
 write them. The host can seed the halves through the register interface.
 
+The single-thread Monitor follows the simulator's
+[three cycles per enabled packet](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/translate.c#L1234).
+SYSCFG.PCYCLEEN is sampled at packet entry. SSR.CE controls reads of
+UPCYCLE, an alias of PCYCLE. The sim configuration has no ticking
+external Qtimer, so TIMER and UTIMER retain the initial host value.
+
 Flat execution and Comet use six processor cycles per retired packet.
 A Comet processor sleeping until a timer deadline also advances through
 the elapsed idle cycles. `vmsettime` changes only the HVM timestamp.
@@ -866,6 +908,9 @@ and run these commands from the repository root with LLVM 22 on PATH.
 ```sh
 tools/hexagon-diff/build_qcom.sh target/hexagon-qcom
 export RAX_HEXAGON_QCOM_QEMU="$PWD/target/hexagon-qcom/build/qemu-hexagon"
+export RAX_HEXAGON_QCOM_SYSTEM="$PWD/target/hexagon-qcom/build/qemu-system-hexagon"
+RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
+  --features smir-jit --test hexagon_cf_diff monitor:: -- --nocapture
 python3 tools/hexagon/gen_iset.py --verify-hvx-float \
   target/hexagon-qcom/source/target/hexagon/imported/mmvec/encode_ext.def \
   --out target/hvx-opcodes.rs

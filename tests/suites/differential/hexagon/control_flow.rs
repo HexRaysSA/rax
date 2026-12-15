@@ -26,6 +26,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod monitor;
 mod oracle_wire;
 
 #[cfg(all(

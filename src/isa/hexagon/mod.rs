@@ -4,6 +4,8 @@ pub(crate) mod counters;
 mod cpu;
 pub mod decode;
 pub(crate) mod fp;
+pub(crate) mod hardware;
+pub use hardware::{Hardware as HexagonHardware, Privilege as HexagonPrivilege};
 pub(crate) mod hvm;
 pub(crate) mod indexed;
 pub(crate) mod memory_access;

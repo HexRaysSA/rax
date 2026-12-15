@@ -490,3 +490,66 @@ fn comet_loader_checks_the_whole_image_before_publication() {
     assert_eq!(state.regs.pc(), 0x1ffc);
     assert_eq!(ram.read_obj::<u8>(GuestAddress(0x1fff)).unwrap(), 0x81);
 }
+
+#[test]
+fn monitor_board_round_trips_the_system_file_without_changing_flat_boot() {
+    use crate::config::HexagonBoardKind::{Baremetal, Comet, Monitor};
+    let f = Fixture::new();
+    let words = [0x7800_c6e2u32, 0x6702_c000, 0x6e80_c003]; // R2=55, SGP0=R2, R3=SGP0
+    std::fs::write(
+        &f.kernel,
+        words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let setup = |count| {
+        VmConfig::from_sources(
+            CliConfig {
+                hexagon_board: Some(Monitor),
+                kernel: Some(f.kernel.clone()),
+                memory: Some(MemorySize(128 << 20)),
+                vcpus: Some(count),
+                ..Default::default()
+            },
+            None,
+        )
+    };
+    assert!(setup(2).is_err());
+    let config = setup(1).unwrap();
+    assert_eq!(config.arch, ArchKind::Hexagon);
+    assert_eq!(config.backend, BackendKind::Emulator);
+    let mut vm = Vmm::new(config).unwrap();
+    let cpu = &mut vm.vcpus[0];
+    assert_eq!(cpu.current_pc(), 0);
+    for _ in 0..2 {
+        assert!(cpu.step_insn().unwrap().is_none());
+    }
+    assert_eq!(regs(&**cpu).r[2], 55);
+    vm.take_snapshot_bundle(1)
+        .unwrap()
+        .save(&f.checkpoint)
+        .unwrap();
+    let saved = SnapshotBundle::load(&f.checkpoint).unwrap();
+    for board in [Baremetal, Comet] {
+        assert!(
+            VmConfig::from_checkpoint_bundle(
+                &saved,
+                CliConfig {
+                    hexagon_board: Some(board),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+    }
+    let inferred = VmConfig::from_checkpoint_bundle(&saved, CliConfig::default()).unwrap();
+    assert_eq!(inferred.hexagon_board, Some(Monitor));
+    let mut resumed = Vmm::new_resume_bundle(inferred, &saved).unwrap();
+    let cpu = &mut resumed.vcpus[0];
+    assert_eq!(cpu.current_pc(), 8);
+    assert!(cpu.step_insn().unwrap().is_none());
+    assert_eq!(regs(&**cpu).r[3], 55);
+    assert_eq!(cpu.instruction_count(), 3);
+}

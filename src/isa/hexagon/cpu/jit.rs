@@ -120,9 +120,11 @@ impl HexagonVcpu {
         // These are dynamic per-thread grants. A cache entry contains
         // neither their values nor state from a previous packet.
         let mut state = PacketState {
+            supervisor: self.effects.supervisor,
             predicates: rules.predicate_writes(),
             inner_end: rules.loop_ends().0,
-            upcycle: self.clocks.accessible(self.hvm.as_ref(), false),
+            upcycle: self.clocks.accessible(self.hvm.as_ref(), false)
+                && self.hardware().is_none_or(|hw| hw.cycle_access()),
             utimer: self.clocks.accessible(self.hvm.as_ref(), true),
             packet_count: crate::isa::hexagon::counters::accessible(
                 self.hvm.as_ref(),
@@ -145,6 +147,7 @@ impl HexagonVcpu {
         self.jit.stats.native_packets = self.jit.stats.native_packets.wrapping_add(1);
         if outcome == Outcome::Ready {
             packet.publish(&mut self.regs, &self.jit.frame, &mut state);
+            self.effects.supervisor = state.supervisor;
             self.effects.packet_count_write = state.count_write;
             self.effects.isync = state.isync;
             self.effects.scatter_adds = service.scatter_adds;

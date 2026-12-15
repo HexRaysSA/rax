@@ -307,6 +307,20 @@ impl<H: Host> Compiler<'_, H> {
     fn operation(&mut self, op: &OpKind) -> Option<()> {
         use OpKind as K;
         match *op {
+            K::HexagonSupervisor(access) => {
+                use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write};
+                match access {
+                    Read { index, dst } => {
+                        self.host.load(A, self.controls.system_cell(index, false)?);
+                        self.write(dst, W32)
+                    }
+                    Write { index, src } => {
+                        self.read(A, src)?;
+                        self.host.store(self.controls.system_cell(index, true)?, A);
+                        Some(())
+                    }
+                }
+            }
             K::Lea { .. }
             | K::CheckMemoryAlignment { .. }
             | K::Load { .. }

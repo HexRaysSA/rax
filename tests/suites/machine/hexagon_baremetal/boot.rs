@@ -69,6 +69,8 @@ mod packet_atomic;
 #[path = "packet_commit.rs"]
 mod packet_commit;
 
+mod hardware;
+
 #[path = "hvm_events.rs"]
 mod hvm_events;
 #[path = "hvm_memory.rs"]

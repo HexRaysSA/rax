@@ -42,7 +42,9 @@ const CONTROL: usize = 44;
 const P3_SELECTED: usize = CONTROL + 32;
 const SCRATCH: usize = P3_SELECTED + 1;
 const FRAME_FAULT: usize = memory::VALUE + 1;
-const FIRST_TEMP: usize = FRAME_FAULT + 1;
+const SYSTEM_IN: usize = FRAME_FAULT + 1;
+const SYSTEM_OUT: usize = SYSTEM_IN + 2;
+const FIRST_TEMP: usize = SYSTEM_OUT + 2;
 
 /// A checked store can precede a precise frame exception. A rejected
 /// packet has no outcome and must use the direct engine instead.
@@ -277,6 +279,9 @@ impl NativePacket {
         frame[CONFLICT] = 0;
         frame[FRAME_FAULT] = 0;
         frame[P3_SELECTED] = 0;
+        if !self.layout.controls.load_supervisor(state, frame) {
+            return Ok(None);
+        }
         self.layout.controls.load(registers, state, frame);
         frame[STICKY] = 0;
         if self.layout.cabac {

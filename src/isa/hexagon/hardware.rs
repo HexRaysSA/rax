@@ -1,0 +1,214 @@
+//! Single-thread system register file. The instruction carries a seven-bit
+//! number. The selected processor defines which of those addresses exist.
+//! V69 PRM pp.312,346–347 and Qualcomm's Hexagon sim DSP register map
+//! (hexagon-sysemu-28-sept-2026, hex_regs.h, genptr.c, hexagon_globalreg.c).
+use crate::config::HexagonIsa;
+use serde::{Deserialize, Serialize};
+
+const BADVA0: u8 = 4;
+const SSR: u8 = 6;
+const MODECTL: u8 = 17;
+const SYSCFG: u8 = 18;
+const PCYCLE: u8 = 30;
+const IPEND: u8 = 101;
+const IAD: u8 = 102;
+const UM: u32 = 1 << 16;
+const EX: u32 = 1 << 17;
+const GM: u32 = 1 << 19;
+const BVS: u32 = 1 << 22;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Privilege {
+    Monitor,
+    Guest,
+    User,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hardware {
+    // Split into banks to keep the checkpoint fixed size.
+    banks: [[u32; 32]; 4],
+}
+
+impl Hardware {
+    pub fn new(isa: HexagonIsa) -> Self {
+        use HexagonIsa::*;
+        let revision = match isa {
+            V4 => 0x04,
+            V5 => 0x05,
+            V55 => 0x55,
+            V60 => 0x60,
+            V62 => 0x62,
+            V65 => 0x65,
+            V66 => 0x66,
+            V67 => 0x67,
+            V68 => 0x68,
+            V69 => 0x69,
+        };
+        let mut hw = Self {
+            banks: [[0; 32]; 4],
+        };
+        hw.set(SSR, EX);
+        hw.set(12, 0x8fff_0000); // VWCTRL
+        hw.set(MODECTL, 1); // Thread zero running
+        hw.set(27, 0xde00); // CFGBASE in 64 KiB units
+        hw.set(29, 0x8d00 | revision);
+        hw
+    }
+
+    fn get(&self, index: u8) -> u32 {
+        self.banks[usize::from(index >> 5)][usize::from(index & 31)]
+    }
+
+    fn set(&mut self, index: u8, value: u32) {
+        self.banks[usize::from(index >> 5)][usize::from(index & 31)] = value;
+    }
+
+    /// The EX bit overrides the saved UM and GM during exception entry.
+    pub fn privilege(&self) -> Privilege {
+        let ssr = self.get(SSR);
+        if ssr & EX != 0 || ssr & UM == 0 {
+            Privilege::Monitor
+        } else if ssr & GM != 0 {
+            Privilege::Guest
+        } else {
+            Privilege::User
+        }
+    }
+
+    pub(crate) fn monitor(&self) -> bool {
+        self.privilege() == Privilege::Monitor
+    }
+
+    pub(crate) fn cycle_access(&self) -> bool {
+        self.get(SSR) & (1 << 23) != 0
+    }
+
+    pub(crate) fn pcycle(&self) -> u64 {
+        u64::from(self.get(PCYCLE)) | (u64::from(self.get(PCYCLE + 1)) << 32)
+    }
+
+    pub(crate) fn seed_clocks(&mut self, c: &[u32; 32]) {
+        for (reg, control) in [(PCYCLE, 14), (56, 30)] {
+            self.set(reg, c[control]);
+            self.set(reg + 1, c[control + 1]);
+        }
+    }
+
+    pub(crate) fn matches_clocks(&self, c: &[u32; 32]) -> bool {
+        self.get(PCYCLE) == c[14]
+            && self.get(PCYCLE + 1) == c[15]
+            && self.get(56) == c[30]
+            && self.get(57) == c[31]
+    }
+
+    pub(crate) fn mmu_enabled(&self) -> bool {
+        self.get(SYSCFG) & 1 != 0
+    }
+
+    /// Inspect an S register without changing the execution privilege.
+    /// Unimplemented addresses in this model read as zero.
+    pub fn read(&self, index: u8) -> u32 {
+        match index {
+            9 => self.get(BADVA0 + u8::from(self.get(SSR) & BVS != 0)),
+            20 => (self.get(IPEND) & 0xffff) | (self.get(IAD) << 16),
+            0..=105 => self.get(index),
+            _ => 0,
+        }
+    }
+
+    fn writable(index: u8) -> u32 {
+        match index {
+            2 => 0x00ff_00ff,  // STID
+            3 | 36 | 38 => !3, // ELR and breakpoint PCs
+            SSR => !0x8000,
+            7 => 0xef1f_00db, // CCR
+            11 | 16 => !0xff, // GEVB and EVB
+            SYSCFG => 0x7fff_e3ff,
+            21 | 22 => 0x03ff_03ff, // VID and VID1
+            23 => 0x1ff,
+            25 => 0x11f,
+            33 => 0x1fff_ffff,
+            37 | 39 => 0x03ff_8fff,
+            42 => 1,
+            0
+            | 1
+            | 4
+            | 5
+            | 10
+            | 12
+            | 24
+            | 26
+            | 28
+            | 30
+            | 31
+            | 34
+            | 35
+            | 41
+            | 43..=55
+            | 58
+            | 77
+            | 80 => u32::MAX,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn write(&mut self, index: u8, value: u32) {
+        let mask = Self::writable(index);
+        if mask != 0 {
+            self.set(index, (self.get(index) & !mask) | (value & mask));
+        }
+    }
+
+    pub(crate) fn retire(&mut self, entry_config: u32) {
+        if entry_config & (1 << 6) != 0 {
+            // Qualcomm sim translate.c PCYCLES_PER_PACKET. PCYCLE is
+            // advanced after a write. TIMER has no source on this board.
+            let time = self.pcycle().wrapping_add(3);
+            self.set(PCYCLE, time as u32);
+            self.set(PCYCLE + 1, (time >> 32) as u32);
+        }
+    }
+
+    pub(crate) fn valid(&self, isa: HexagonIsa) -> bool {
+        let reset = Self::new(isa);
+        (0..128).all(|index| {
+            matches!(index, 56 | 57)
+                || (self.get(index) ^ reset.get(index)) & !Self::writable(index) == 0
+        })
+    }
+}
+
+use super::decode::{SupervisorOperation, SupervisorTransfer};
+
+/// Both sides of the transfer at packet entry. Publication waits for
+/// retirement even if a different slot has already completed device I/O.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Transfer {
+    pub access: SupervisorTransfer,
+    pub system: [u32; 2],
+    pub gpr: [u32; 2],
+}
+
+impl Transfer {
+    pub(crate) fn new(access: SupervisorTransfer, hardware: &Hardware, r: &[u32; 32]) -> Self {
+        let mut transfer = Self {
+            access,
+            system: [0; 2],
+            gpr: [0; 2],
+        };
+        for half in 0..=u8::from(access.pair) {
+            transfer.system[half as usize] = hardware.read(access.system + half);
+            transfer.gpr[half as usize] = r[(access.gpr + half) as usize];
+        }
+        transfer
+    }
+
+    pub(crate) fn publish(self, hardware: &mut Hardware) {
+        if self.access.operation != SupervisorOperation::Read {
+            for half in 0..=u8::from(self.access.pair) {
+                hardware.write(self.access.system + half, self.gpr[half as usize]);
+            }
+        }
+    }
+}

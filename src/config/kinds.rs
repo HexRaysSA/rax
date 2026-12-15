@@ -81,6 +81,7 @@ impl Default for Endianness {
 pub enum HexagonBoardKind {
     Baremetal,
     Comet,
+    Monitor,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum, PartialEq, Eq)]

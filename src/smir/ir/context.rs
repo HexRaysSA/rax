@@ -838,6 +838,8 @@ pub struct HexagonRegState {
     pub trace_ports: crate::isa::hexagon::HexagonTracePorts,
     /// Guest mode is opt-in. The ordinary Hexagon interpreter uses flat memory.
     pub hvm: Option<crate::isa::hexagon::HexagonHvm>,
+    /// Hardware Monitor state and virtualized HVM state are mutually exclusive.
+    pub hardware: Option<Box<crate::isa::hexagon::HexagonHardware>>,
     /// General purpose registers R0-R31
     pub r: [u32; 32],
     /// Predicate registers P0-P3 (full 8-bit value: 0x00/0xff for scalar
@@ -1211,7 +1213,9 @@ impl SmirContext {
                 | HexagonReg::UTimerLo
                 | HexagonReg::UTimerHi => {
                     let timer = matches!(r, HexagonReg::UTimerLo | HexagonReg::UTimerHi);
-                    if !hex.clocks.accessible(hex.hvm.as_ref(), timer) {
+                    if (!timer && hex.hardware.as_deref().is_some_and(|hw| !hw.cycle_access()))
+                        || !hex.clocks.accessible(hex.hvm.as_ref(), timer)
+                    {
                         0
                     } else {
                         let ticks = if timer { hex.utimer } else { hex.upcycle };

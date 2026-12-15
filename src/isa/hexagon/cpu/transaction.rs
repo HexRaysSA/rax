@@ -30,6 +30,7 @@ pub(super) struct PacketEffects {
     pub(super) breakpoint: bool,
     /// The trace instruction reads the saved packet-entry image at commit.
     pub(super) trace: Option<crate::isa::hexagon::HexagonTraceInstruction>,
+    pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(super) guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
@@ -80,6 +81,9 @@ impl HexagonVcpu {
     pub(super) fn read_packet_control(&self, index: usize) -> u32 {
         if index == 8 {
             return self.old_regs().usr() & status::readable(self._isa);
+        }
+        if matches!(index, 14 | 15) && self.hardware().is_some_and(|hw| !hw.cycle_access()) {
+            return 0;
         }
         if matches!(index, 14 | 15 | 30 | 31)
             && !self.clocks.accessible(self.hvm.as_ref(), index >= 30)
@@ -315,11 +319,15 @@ impl HexagonVcpu {
             vm.time.timer = timer;
             vm.retire();
         }
-        self.clocks.advance_registers(
-            self._isa,
-            &mut self.regs.c,
-            crate::isa::hexagon::clocks::PACKET_CYCLES,
-        );
+        if self.hardware.is_some() {
+            self.retire_hardware();
+        } else {
+            self.clocks.advance_registers(
+                self._isa,
+                &mut self.regs.c,
+                crate::isa::hexagon::clocks::PACKET_CYCLES,
+            );
+        }
         self.packets = self.packets.wrapping_add(1);
         self.fp_trap_enables = fp::retire_enables(
             self.fp_trap_enables,

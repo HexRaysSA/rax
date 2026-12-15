@@ -6,6 +6,7 @@ use crate::smir::ir::types::{ArchReg, HexagonReg};
 
 #[derive(Default)]
 pub(crate) struct PacketState {
+    pub(crate) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(crate) predicates: u8,
     pub(crate) inner_end: bool,
     pub(crate) upcycle: bool,
@@ -17,6 +18,8 @@ pub(crate) struct PacketState {
 
 #[derive(Default)]
 pub(super) struct Controls {
+    supervisor_reads: u128,
+    supervisor_writes: u128,
     reads: u32,
     writes: u32,
     pub(super) isync: bool,
@@ -108,6 +111,59 @@ impl Controls {
                 regs.set_control(i, value);
             }
         }
+        if let Some(transfer) = &mut state.supervisor
+            && self.supervisor_writes != 0
+        {
+            for half in 0..=u8::from(transfer.access.pair) {
+                transfer.gpr[half as usize] =
+                    frame[SYSTEM_OUT + usize::from((transfer.access.system + half) & 1)] as u32;
+            }
+        }
         state.isync = self.isync;
+    }
+}
+
+impl Controls {
+    // At most one slot-3 instruction owns the two halves. Separate input
+    // and output cells keep a swap independent of emission order.
+    pub(super) fn system_cell(&mut self, index: u8, write: bool) -> Option<usize> {
+        let bit = 1u128.checked_shl(u32::from(index))?;
+        let (seen, cell) = if write {
+            (&mut self.supervisor_writes, SYSTEM_OUT)
+        } else {
+            (&mut self.supervisor_reads, SYSTEM_IN)
+        };
+        if *seen & bit != 0 || *seen & !(3u128 << (index & !1)) != 0 {
+            return None;
+        }
+        *seen |= bit;
+        Some(cell + usize::from(index & 1))
+    }
+
+    pub(super) fn load_supervisor(&self, state: &PacketState, frame: &mut [u64]) -> bool {
+        use crate::isa::hexagon::decode::SupervisorOperation;
+        let Some(transfer) = state.supervisor else {
+            return self.supervisor_reads == 0 && self.supervisor_writes == 0;
+        };
+        let access = transfer.access;
+        let mask = (if access.pair { 3u128 } else { 1u128 }) << access.system;
+        let reads = if access.operation == SupervisorOperation::Write {
+            0
+        } else {
+            mask
+        };
+        let writes = if access.operation == SupervisorOperation::Read {
+            0
+        } else {
+            mask
+        };
+        if reads != self.supervisor_reads || writes != self.supervisor_writes {
+            return false;
+        }
+        for half in 0..=u8::from(access.pair) {
+            frame[SYSTEM_IN + usize::from((access.system + half) & 1)] =
+                u64::from(transfer.system[half as usize]);
+        }
+        true
     }
 }

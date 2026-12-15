@@ -8,6 +8,11 @@ const RUN_BATCH_PACKETS: u64 = 100_000;
 
 impl HexagonVcpu {
     fn require_hvm_context(&self, present: bool) -> Result<()> {
+        if self.hardware.is_some() && !present {
+            return Err(Error::InvalidConfig(
+                "Hexagon hardware checkpoint lacks its system registers".into(),
+            ));
+        }
         if self.hvm.is_some() && !present {
             return Err(Error::InvalidConfig(
                 "Hexagon HVM checkpoint lacks its address space".into(),
@@ -27,6 +32,11 @@ impl HexagonVcpu {
         }
         #[cfg(feature = "debug")]
         let previous = self.packets;
+        if self.hardware().is_some_and(|hw| hw.mmu_enabled()) {
+            return Err(Error::Emulator(
+                "Hexagon hardware MMU translation unavailable".into(),
+            ));
+        }
         let exit = if self.hvm.is_some() {
             self.step_hvm()
         } else {
@@ -273,6 +283,9 @@ impl VCpu for HexagonVcpu {
         self.fp_trap_enables = None;
         self.clocks.reseed();
         self.regs = state.regs.clone();
+        if let Some(hw) = self.hardware.as_deref_mut() {
+            hw.seed_clocks(&self.regs.c);
+        }
         Ok(())
     }
 
@@ -304,6 +317,9 @@ impl VCpu for HexagonVcpu {
             self.fp_trap_enables = None;
         }
         self.regs = state.regs.clone();
+        if let Some(hw) = self.hardware.as_deref_mut() {
+            hw.seed_clocks(&self.regs.c);
+        }
         Ok(())
     }
 

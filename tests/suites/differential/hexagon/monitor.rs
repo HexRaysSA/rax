@@ -1,0 +1,331 @@
+//! Run one firmware image with the Qualcomm system emulator and every
+//! RAX execution path. The trap handler and character transport belong
+//! to the oracle. Compare the complete result area before the first trap.
+use super::*;
+use rax::isa::hexagon::HexagonHardware;
+use rax::smir::ir::{context::ArchRegState, memory::SmirMemory};
+use rax::smir::optimize::OptLevel;
+use rax::smir::{BlockResult, ExitReason, FlatMemory, SmirInterpreter};
+
+#[path = "../../../support/hexagon_memory.rs"]
+mod packet;
+
+const START: usize = 0x100;
+const DATA: usize = 0x8000;
+const ISA: HexagonIsa = HexagonIsa::V68;
+
+struct Files(PathBuf);
+impl Drop for Files {
+    fn drop(&mut self) {
+        for name in ["probe.s", "probe.o", "probe.elf", "probe.bin"] {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+fn oracle(source: &str, count: usize) -> Option<(Vec<u8>, Vec<u8>)> {
+    let Some(qemu) = std::env::var_os("RAX_HEXAGON_QCOM_SYSTEM") else {
+        oracle_wire::unavailable("set RAX_HEXAGON_QCOM_SYSTEM to the pinned qemu-system-hexagon");
+        return None;
+    };
+    for tool in ["llvm-mc", "ld.lld", "llvm-objcopy", "timeout"] {
+        if oracle_wire::which(tool).is_none() {
+            oracle_wire::unavailable(&format!("monitor oracle requires {tool}"));
+            return None;
+        }
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "rax-monitor-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let files = Files(dir);
+    std::fs::write(files.0.join("probe.s"), source).unwrap();
+    for (program, args) in [
+        (
+            "llvm-mc",
+            &[
+                "-triple=hexagon",
+                "-mcpu=hexagonv68",
+                "-filetype=obj",
+                "probe.s",
+                "-o",
+                "probe.o",
+            ][..],
+        ),
+        (
+            "ld.lld",
+            &[
+                "--entry=_start",
+                "--image-base=0",
+                "-Ttext=0",
+                "probe.o",
+                "-o",
+                "probe.elf",
+            ],
+        ),
+        (
+            "llvm-objcopy",
+            &["-j", ".text", "-O", "binary", "probe.elf", "probe.bin"],
+        ),
+    ] {
+        let result = Command::new(program)
+            .current_dir(&files.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{program}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let image = std::fs::read(files.0.join("probe.bin")).unwrap();
+    assert!(image.len() <= DATA && image.len() % 4 == 0);
+    let response = Command::new("timeout")
+        .arg("15")
+        .arg(qemu)
+        .args([
+            "-M",
+            "sim",
+            "-cpu",
+            "v68",
+            "-nographic",
+            "-monitor",
+            "none",
+            "-serial",
+            "stdio",
+            "-kernel",
+        ])
+        .arg(files.0.join("probe.elf"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        response.status.success(),
+        "{:?} {}",
+        response.status,
+        String::from_utf8_lossy(&response.stderr)
+    );
+    // SYS_WRITEC uses the semihosting console. Accept only one stream
+    // and exactly four octets per recorded observation.
+    assert!(response.stdout.is_empty() || response.stderr.is_empty());
+    let data = if response.stdout.is_empty() {
+        response.stderr
+    } else {
+        response.stdout
+    };
+    assert_eq!(
+        data.len(),
+        4 * count,
+        "invalid monitor reply: {:?}",
+        &data[..data.len().min(64)]
+    );
+    Some((image, data))
+}
+
+fn firmware(cases: &[(String, String)]) -> String {
+    use std::fmt::Write as _;
+    let mut source = format!(
+        ".text\n.global _start\n_start:\n jump body\n .org 0x20\n rte\n .org {START}\nbody:\n r10=ssr\n r0=#0\n ssr=r0\n isync\n r12=##{DATA}\n"
+    );
+    for (_, code) in cases {
+        writeln!(source, "{code}\n memw(r12++#4)=r2").unwrap();
+    }
+    // A real EVB entry at 8*4 returns from each character call.
+    writeln!(source," r1=##{DATA}\n r6=##{}\nloop:\n r0=#3\n trap0(#0)\n r1=add(r1,#1)\n r6=add(r6,#-1)\n {{p0=cmp.gt(r6,#0)\n if(p0.new) jump:t loop}}\n r0=#24\n r1=#0\n trap0(#0)\n jump .",cases.len()*4).unwrap();
+    source
+}
+
+fn compare(cases: &[(String, String)], path: &str, expected: &[u8], actual: &[u8]) {
+    assert_eq!(expected.len(), actual.len());
+    for (((name, _), a), b) in cases
+        .iter()
+        .zip(expected.chunks_exact(4))
+        .zip(actual.chunks_exact(4))
+    {
+        assert_eq!(
+            u32::from_le_bytes(a.try_into().unwrap()),
+            u32::from_le_bytes(b.try_into().unwrap()),
+            "{path} {name}"
+        );
+    }
+}
+
+fn check(cases: &[(String, String)], image: &[u8], expected: &[u8]) {
+    let size = DATA + expected.len() + 4096;
+    let host = |level: Option<OptLevel>| {
+        let ram = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), size)]).unwrap());
+        ram.write_slice(&image, GuestAddress(0)).unwrap();
+        let mut cpu = HexagonVcpu::new_hardware(0, ram.clone(), ISA, Endianness::Little);
+        let mut initial = HexagonRegisters::default();
+        initial.set_pc(START as u32);
+        let mut ctx = packet::context(&initial);
+        cpu.set_state(&CpuState::hexagon(initial)).unwrap();
+        let ArchRegState::Hexagon(h) = &mut ctx.arch_regs else {
+            unreachable!()
+        };
+        h.hardware = Some(Box::new(HexagonHardware::new(ISA)));
+        let mut mem = FlatMemory::new(size);
+        mem.load(0, &image);
+        let mut start = START;
+        let mut reached = false;
+        for (i, word) in image.chunks_exact(4).enumerate().skip(START / 4) {
+            let raw = u32::from_le_bytes(word.try_into().unwrap());
+            if raw == 0x5400_c000 {
+                reached = true;
+                break;
+            }
+            if !matches!(raw >> 14 & 3, 0 | 3) {
+                continue;
+            }
+            let pc = start as u64;
+            let end = (i + 1) * 4;
+            let words: Vec<_> = image[start..end]
+                .chunks_exact(4)
+                .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+                .collect();
+            let step = match level {
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                Some(level) => {
+                    let before = cpu.jit_stats().native_packets;
+                    let step = cpu.step_jit(level);
+                    if std::env::var_os("RAX_NO_JIT").is_none() {
+                        assert_eq!(
+                            cpu.jit_stats().native_packets,
+                            before + 1,
+                            "{level:?} fallback at {pc:x} {words:x?} {step:?}"
+                        );
+                    }
+                    step
+                }
+                _ => cpu.step_insn(),
+            };
+            assert!(matches!(step, Ok(None)), "{pc:x} {words:x?} {step:?}");
+            assert_eq!(cpu.current_pc(), end as u64);
+            if let Some(level) = level {
+                let f = packet::function_at(&words, level, ISA, pc);
+                let result = SmirInterpreter::new().execute_block(
+                    &mut ctx,
+                    &mut mem,
+                    f.entry_block().unwrap(),
+                );
+                assert!(
+                    matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                    "{pc:x} {words:x?} {result:?}"
+                );
+                let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
+                    unreachable!()
+                };
+                assert_eq!(h.hardware.as_deref(), cpu.hardware(), "{pc:x} {level:?}");
+                assert_eq!(h.r, packet::regs(&cpu).r, "{pc:x} {level:?}");
+            }
+            start = end;
+        }
+        assert!(reached);
+        let mut actual = vec![0; expected.len()];
+        ram.read_slice(&mut actual, GuestAddress(DATA as u64))
+            .unwrap();
+        compare(cases, &format!("CPU {level:?}"), &expected, &actual);
+        if level.is_some() {
+            mem.read(DATA as u64, &mut actual).unwrap();
+            compare(cases, &format!("SMIR {level:?}"), &expected, &actual);
+        }
+    };
+    host(None);
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        host(Some(level));
+    }
+    eprintln!(
+        "Hexagon V68 monitor: {} register observations checked",
+        cases.len()
+    );
+}
+
+#[test]
+fn system_register_masks_and_exchange() {
+    let mut cases = vec![("reset SSR".into(), "r2=r10".into())];
+    // Single-word masks cover controls with read-only fields, SGP,
+    // aliases, PCYCLE, timer and the vendor's high-numbered registers.
+    for index in [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+        29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 48, 52, 53, 54, 55, 56, 57,
+        58, 77, 78, 79, 80, 101, 102, 103, 104, 105,
+    ] {
+        let read = 0x6e80_c000u32 | (index << 16);
+        let write = 0x6700_c000u32 | index;
+        cases.push((format!("S{index} reset"), format!(".word {:#x}", read | 2)));
+        for pattern in [u32::MAX, 0xa5a5_5a5a, 0x55aa_f00f] {
+            let value = match index {
+                6 => pattern & 0x81f4_ffff,  // Stay in Monitor.
+                18 => pattern & 0x7fff_ffbe, // MMU and PCYCLE remain disabled.
+                _ => pattern,
+            };
+            cases.push((
+                format!("S{index} <- {value:08x}"),
+                format!(
+                    ".word {:#x}\n r5=##{value:#x}\n .word {:#x}\n .word {:#x}\n .word {:#x}",
+                    read | 7,
+                    write | (5 << 16),
+                    read | 2,
+                    write | (7 << 16)
+                ),
+            ));
+        }
+    }
+    for (name, code) in [
+        (
+            "SGP pair low",
+            "r5:4=combine(#97,#12)\n .word 0x6d04c000\n .word 0x6f00c002",
+        ),
+        ("SGP pair high", "r2=r3"),
+        ("SGP0 swap", "r2=#42\n .word 0x6502c000"),
+        ("SGP1 swap", "r2=#99\n .word 0x6522c000"),
+        (
+            "SGP pair swap",
+            "r3:2=combine(#31,#18)\n .word 0x6502c000\n .word 0x6523c000",
+        ),
+        ("swapped high", "r2=r3"),
+        ("new low", "r2=sgp0"),
+        ("new high", "r2=sgp1"),
+        // Three cycles per enabled packet on the sim DSP. Save both
+        // samples before emitting any stores to the result area.
+        (
+            "PCYCLE initial",
+            "r2=#64\n r5=#0\n r4=#-3\n .word 0x6d04c01e\n syscfg=r2\n .word 0x6f1ec006\n syscfg=r0\n .word 0x6f1ec008\n r15:14=upcycle\n r2=##0x800000\n ssr=r2\n r17:16=upcycle\n r2=r6",
+        ),
+        ("PCYCLE initial high", "r2=r7"),
+        ("PCYCLE stopped", "r2=r8"),
+        ("PCYCLE stopped high", "r2=r9"),
+        ("UPCYCLE disabled", "r2=r14"),
+        ("UPCYCLE disabled high", "r2=r15"),
+        ("UPCYCLE enabled", "r2=r16"),
+        ("UPCYCLE enabled high", "r2=r17"),
+    ] {
+        cases.push((name.into(), code.into()));
+    }
+    let Some((mut image, expected)) = oracle(&firmware(&cases), cases.len()) else {
+        return;
+    };
+    check(&cases, &image, &expected);
+
+    // The pinned Qualcomm system translator explicitly aborts on
+    // Y4_crswap10. Compare that one pair against the two independent
+    // exchanges from the same input state. Keep the two packet boundaries.
+    let split = 0x6523_c000_6502_c000u64.to_le_bytes();
+    let offsets: Vec<_> = image
+        .windows(8)
+        .enumerate()
+        .filter(|(i, w)| i % 4 == 0 && *w == split)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(offsets.len(), 1);
+    let at = offsets[0];
+    image[at..at + 8].copy_from_slice(&0x7f00_c000_6d82_c000u64.to_le_bytes());
+    check(&cases, &image, &expected);
+}

@@ -56,7 +56,7 @@ struct Cli {
     dtb: Option<PathBuf>,
     #[arg(long)]
     cmdline: Option<String>,
-    /// Hexagon board (flat bare metal by default, Comet for HVM guests)
+    /// Hexagon board (flat bare metal by default, Monitor for firmware, Comet for HVM guests)
     #[arg(long, value_enum)]
     hexagon_board: Option<HexagonBoardKind>,
     #[arg(long, value_enum)]

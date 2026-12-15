@@ -130,6 +130,7 @@ impl Backend for EmulatorBackend {
                     "Hexagon board requires a Hexagon CPU".into(),
                 ));
             }
+            vm.hexagon_monitor = board == HexagonBoardKind::Monitor;
             if board == HexagonBoardKind::Comet {
                 vm.machine = MachineFamily::Comet;
             }
@@ -145,6 +146,7 @@ impl Backend for EmulatorBackend {
 /// Emulated VM instance.
 pub struct EmulatorVm {
     machine: MachineFamily,
+    hexagon_monitor: bool,
     aarch32_isa: Aarch32Isa,
     checkpoint_targets: bool,
     arm_cluster: OnceLock<Arc<aarch64::cluster::ArmCluster>>,
@@ -169,6 +171,7 @@ impl EmulatorVm {
     ) -> Self {
         EmulatorVm {
             machine: MachineFamily::from_env(arch),
+            hexagon_monitor: false,
             aarch32_isa: Aarch32Isa::default(),
             checkpoint_targets: false,
             arm_cluster: OnceLock::new(),
@@ -242,6 +245,11 @@ impl Vm for EmulatorVm {
     }
 
     fn configure_cpu_topology(&self, count: u8, ram_end: u64) -> Result<()> {
+        if self.hexagon_monitor && count != 1 {
+            return Err(Error::InvalidConfig(
+                "Hexagon monitor requires exactly one vCPU".into(),
+            ));
+        }
         if self.machine == MachineFamily::Comet {
             return HexagonBoardKind::validate_comet_topology(count, ram_end);
         }
@@ -332,6 +340,19 @@ impl Vm for EmulatorVm {
         }
         let cpu: Result<Box<dyn VCpu>> = match self.arch {
             ArchKind::X86_64 => Ok(Box::new(X86_64Vcpu::new(id, mem))),
+            ArchKind::Hexagon if self.hexagon_monitor => {
+                if id != 0 || !created.is_empty() {
+                    return Err(Error::InvalidConfig(
+                        "Hexagon monitor has only vCPU 0".into(),
+                    ));
+                }
+                Ok(Box::new(HexagonVcpu::new_hardware(
+                    id,
+                    mem,
+                    self.hexagon_isa,
+                    self.hexagon_endian,
+                )))
+            }
             ArchKind::Hexagon if self.machine == MachineFamily::Comet => {
                 if id != 0 || !created.is_empty() {
                     return Err(Error::InvalidConfig("Comet has only vCPU 0".into()));

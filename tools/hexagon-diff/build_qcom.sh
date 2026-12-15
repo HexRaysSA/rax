@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Build the independent HVX floating-point oracle outside the source tree.
-# Configure requires the subprojects even for a linux-user build.
+# Build the independent HVX and monitor oracles outside the source tree.
 set -euo pipefail
 
 out=${1:?usage: build_qcom.sh OUTPUT_DIRECTORY}
@@ -23,6 +22,8 @@ unpack() {
 
 unpack qualcomm/qemu refs/tags/hexagon-sysemu-28-sept-2026 \
     289d61ea151c80cdc7b5e03c412948c633d6e584f9797872d746d450a7cf5d17 source
+unpack qemu/dtc b6910bec11614980a21e46fbccc35934b671bd81 \
+    e115f987eec23a1ba25150a46ced1675de3716072d3b4905afb3a9cda0f007c7 source/subprojects/dtc
 unpack qemu/keycodemapdb f5772a62ec52591ff6870b7e8ef32482371f22c6 \
     d014b53382dbb17b8196ad12f50de7f20d0ef1b9f7d54b0be51a6cbb14209195 source/subprojects/keycodemapdb
 unpack qemu/berkeley-softfloat-3 b64af41c3276f97f0e181920400ee056b9c88037 \
@@ -34,9 +35,10 @@ for dep in berkeley-softfloat-3 berkeley-testfloat-3; do
 done
 mkdir -p build
 cd build
-../source/configure --target-list=hexagon-linux-user --disable-download \
-    --disable-docs --disable-werror --disable-tools --disable-system \
+../source/configure --target-list=hexagon-linux-user,hexagon-softmmu --disable-download \
+    --disable-docs --disable-werror --disable-tools --enable-fdt=internal \
     --disable-guest-agent --disable-rust --disable-plugins --disable-slirp \
     --disable-gtk --disable-opengl --disable-sdl --disable-vnc --disable-curl --disable-kvm
-ninja -j "${JOBS:-3}" qemu-hexagon
+ninja -j "${JOBS:-3}" qemu-hexagon qemu-system-hexagon
 ./qemu-hexagon --version
+./qemu-system-hexagon --version

@@ -299,7 +299,8 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
             _ if op.kind.hexagon_clock_profile().is_some() => break,
             // Check the whole packet before issuing any operation. Both
             // flat User and Comet Guest lack monitor privilege.
-            OpKind::HexagonSupervisor(_) => {
+            OpKind::HexagonSupervisor(_) if !matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| hw.monitor())) =>
+            {
                 return Err(BlockResult::Exit(ExitReason::Interrupt {
                     vector: crate::isa::hexagon::decode::SUPERVISOR_PRIVILEGE,
                 }));
@@ -506,6 +507,16 @@ impl SmirInterpreter {
             if let OpKind::HexagonPacketBegin = op.kind {
                 context.pc = op.guest_pc;
                 context.arch_regs.set_pc(op.guest_pc);
+                if let ArchRegState::Hexagon(h) = &context.arch_regs
+                    && let Some(hw) = h.hardware.as_deref()
+                {
+                    if h.hvm.is_some() || hw.mmu_enabled() {
+                        return BlockResult::Exit(ExitReason::Unsupported {
+                            addr: op.guest_pc,
+                            operation: "invalid or untranslated Hexagon hardware context",
+                        });
+                    }
+                }
                 if context.debug.has_breakpoint(op.guest_pc) {
                     return BlockResult::Exit(ExitReason::Breakpoint { addr: op.guest_pc });
                 }
@@ -568,6 +579,39 @@ impl SmirInterpreter {
                 OpKind::HexagonBreak => {
                     if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.isdb_enabled) {
                         isdb_stop = Some(op.guest_pc);
+                    }
+                    continue;
+                }
+                OpKind::HexagonSupervisor(access) => {
+                    use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write};
+                    // The snapshot keeps the pre-packet S file across a pair
+                    // exchange and rolls back a write if a peer access fails.
+                    match access {
+                        Read { index, dst } => {
+                            let Some(ArchRegState::Hexagon(entry)) =
+                                snapshot.as_ref().map(|s| &s.registers)
+                            else {
+                                return BlockResult::Exit(ExitReason::Unsupported {
+                                    addr: op.guest_pc,
+                                    operation: "missing Hexagon packet entry",
+                                });
+                            };
+                            let value = entry
+                                .hardware
+                                .as_deref()
+                                .expect("admitted supervisor transfer")
+                                .read(index);
+                            context.write_vreg(dst, u64::from(value));
+                        }
+                        Write { index, src } => {
+                            let value = context.read_vreg(src) as u32;
+                            if let ArchRegState::Hexagon(h) = &mut context.arch_regs {
+                                h.hardware
+                                    .as_deref_mut()
+                                    .expect("admitted supervisor transfer")
+                                    .write(index, value);
+                            }
+                        }
                     }
                     continue;
                 }
@@ -644,17 +688,25 @@ impl SmirInterpreter {
                     ArchRegState::Hexagon(h),
                 ) = (snapshot.as_ref(), &mut context.arch_regs)
                 {
+                    if let (Some(hw), Some(old)) =
+                        (h.hardware.as_deref_mut(), entry.hardware.as_deref())
+                    {
+                        hw.retire(old.read(18));
+                        h.upcycle = hw.pcycle();
+                    }
                     if let Some((trace, pc)) = pending_trace.take() {
                         h.trace_ports.publish(trace, pc, &entry.r);
                     }
                     h.fp_trap_enables =
                         fp::retire_enables(entry.fp_trap_enables, entry.usr, h.usr, isync);
-                    h.clocks.advance(
-                        profile,
-                        &mut h.upcycle,
-                        &mut h.utimer,
-                        crate::isa::hexagon::clocks::PACKET_CYCLES,
-                    );
+                    if h.hardware.is_none() {
+                        h.clocks.advance(
+                            profile,
+                            &mut h.upcycle,
+                            &mut h.utimer,
+                            crate::isa::hexagon::clocks::PACKET_CYCLES,
+                        );
+                    }
                     if matches!(op.kind, OpKind::HexagonPacketCommit) {
                         let fp_trap = floating_point && fp::trap_pending(h.usr, h.fp_trap_enables);
                         h.packet_count = counters::retire(

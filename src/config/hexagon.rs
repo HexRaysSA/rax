@@ -26,6 +26,13 @@ impl HexagonBoardKind {
                     ));
                 }
                 saved = Self::Comet;
+            } else if HexagonVcpu::checkpoint_is_hardware(raw) {
+                if entries.len() != 1 {
+                    return Err(Error::InvalidConfig(
+                        "Hexagon monitor checkpoint requires one CPU".into(),
+                    ));
+                }
+                saved = Self::Monitor;
             }
         }
         if requested.is_some_and(|board| board != saved) {
@@ -67,6 +74,11 @@ impl VmConfig {
         if board.is_some() && self.arch != ArchKind::Hexagon {
             return Err(Error::InvalidConfig(
                 "hexagon-board requires a Hexagon guest".into(),
+            ));
+        }
+        if board == Some(HexagonBoardKind::Monitor) && self.vcpus != 1 {
+            return Err(Error::InvalidConfig(
+                "Hexagon monitor requires exactly one vCPU".into(),
             ));
         }
         if board == Some(HexagonBoardKind::Comet) {

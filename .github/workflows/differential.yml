@@ -137,7 +137,7 @@ jobs:
             echo '::notice::Skipping generated EVEX differential corpora: installed llvm-mc does not assemble every required selector/form.'
           fi
 
-      - name: Build the Qualcomm HVX floating-point oracle
+      - name: Build the Qualcomm HVX and monitor oracles
         if: matrix.arch == 'hexagon'
         run: |
           set -euo pipefail
@@ -146,6 +146,7 @@ jobs:
             python3-venv python3-pip python3-setuptools python3-wheel
           tools/hexagon-diff/build_qcom.sh "$RUNNER_TEMP/hexagon-qcom"
           echo "RAX_HEXAGON_QCOM_QEMU=$RUNNER_TEMP/hexagon-qcom/build/qemu-hexagon" >> "$GITHUB_ENV"
+          echo "RAX_HEXAGON_QCOM_SYSTEM=$RUNNER_TEMP/hexagon-qcom/build/qemu-system-hexagon" >> "$GITHUB_ENV"
 
       - name: Require every Hexagon oracle fixture
         if: matrix.arch == 'hexagon'

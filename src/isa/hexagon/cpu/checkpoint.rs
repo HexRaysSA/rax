@@ -2,6 +2,7 @@
 use super::*;
 use crate::isa::hexagon::HexagonTraceInstruction as Trace;
 use crate::isa::hexagon::fp;
+use crate::isa::hexagon::hardware::{Hardware, Transfer};
 use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
 use crate::vm::snapshot::{BackendContext, EmulatorState, HEXAGON_CONTEXT};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,17 @@ const HVM_COUNTER_TAG: &[u8; 8] = b"RAXHM008";
 // Two additional bytes for clock grants and the Qtimer phase bias.
 const CLOCK_TAG: &[u8; 8] = b"RAXHX010";
 const HVM_CLOCK_TAG: &[u8; 8] = b"RAXHM009";
+// The monitor record always includes clock and access flags. An in-flight
+// transfer is re-derived from the admitted words and register snapshot.
+const HARDWARE_TAG: &[u8; 8] = b"RAXHS001";
+
+#[derive(Default)]
+struct Retained {
+    paired_gather: bool,
+    trace: Option<Trace>,
+    count_write: [Option<u32>; 2],
+    supervisor: Option<Transfer>,
+}
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -458,14 +470,19 @@ impl Image {
         words: [Option<u32>; 4],
         tracing: bool,
         counting: bool,
-    ) -> Result<(bool, Option<Trace>, [Option<u32>; 2])> {
+        hardware: Option<&Hardware>,
+    ) -> Result<Retained> {
         use crate::isa::hexagon::decode::{
             PacketRules, VectorSource, decode_duplex_extended, packet_word,
         };
         let packet = self.packet.as_ref();
-        if !tracing && !counting && packet.is_none_or(|p| p.pending_end) {
+        if !tracing
+            && !counting
+            && !(hardware.is_some() && self.initial.is_some())
+            && packet.is_none_or(|p| p.pending_end)
+        {
             return if words == [None; 4] {
-                Ok((false, None, [None; 2]))
+                Ok(Retained::default())
             } else {
                 Err(invalid("unexpected retained words"))
             };
@@ -525,9 +542,9 @@ impl Image {
                     _ => {}
                 }
                 match op.insn {
-                    // Both execution profiles must take the privilege
-                    // exception before a peer can suspend on device I/O.
-                    DecodedInsn::SupervisorTransfer(_) => {
+                    DecodedInsn::SupervisorTransfer(_)
+                        if !hardware.is_some_and(Hardware::monitor) =>
+                    {
                         return Err(invalid("retained supervisor transfer"));
                     }
                     DecodedInsn::Trace(instruction) => trace = Some(instruction),
@@ -605,11 +622,19 @@ impl Image {
                         "retained packet cursor or vector forwarding differs",
                     ));
                 }
-                return Ok((
-                    rules.vector_source() == Some(VectorSource::Gather),
+                if hardware.is_some() && !has_io {
+                    return Err(invalid("retained hardware packet has no device access"));
+                }
+                let supervisor = rules
+                    .supervisor
+                    .zip(hardware)
+                    .map(|(access, hw)| Transfer::new(access, hw, &initial.r));
+                return Ok(Retained {
+                    paired_gather: rules.vector_source() == Some(VectorSource::Gather),
                     trace,
                     count_write,
-                ));
+                    supervisor,
+                });
             }
         }
         Err(invalid("unterminated retained packet"))
@@ -686,6 +711,7 @@ impl Image {
             software_trap: false,
             packet_count_write: [None; 2],
             guest_write: None,
+            supervisor: None,
             paired_gather,
             scatter_adds,
             admitted_words,
@@ -763,13 +789,26 @@ impl HexagonVcpu {
         image.validate(self)?;
         let tracing = self.effects.trace.is_some();
         let counting = self.effects.packet_count_write != [None; 2];
-        let admitted =
-            if tracing || counting || image.packet.as_ref().is_some_and(|p| !p.pending_end) {
-                self.effects.admitted_words
-            } else {
-                [None; 4]
-            };
-        let (_, trace, count_write) = image.validate_words(admitted, tracing, counting)?;
+        let admitted = if tracing
+            || counting
+            || (self.hardware.is_some() && image.initial.is_some())
+            || image.packet.as_ref().is_some_and(|p| !p.pending_end)
+        {
+            self.effects.admitted_words
+        } else {
+            [None; 4]
+        };
+        let Retained {
+            trace,
+            count_write,
+            supervisor,
+            ..
+        } = image.validate_words(admitted, tracing, counting, self.hardware())?;
+        if supervisor != self.effects.supervisor {
+            return Err(invalid(
+                "pending S transfer differs from admitted instruction",
+            ));
+        }
         if count_write != self.effects.packet_count_write {
             return Err(invalid(
                 "pending PKTCOUNT write differs from admitted instruction",
@@ -786,7 +825,18 @@ impl HexagonVcpu {
             floating_point: self.effects.floating_point,
             reservation_size: right.map(|r| r.size),
         };
-        let (tag, payload) = if let Some(vm) = &self.hvm {
+        let (tag, payload) = if let Some(hw) = self.hardware() {
+            if self.hvm.is_some()
+                || !hw.valid(self._isa)
+                || !hw.matches_clocks(&current.core.registers.c)
+            {
+                return Err(invalid("invalid hardware register file"));
+            }
+            (
+                HARDWARE_TAG,
+                crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
+            )
+        } else if let Some(vm) = &self.hvm {
             if !vm.valid(self.endian) {
                 return Err(invalid("invalid HVM execution state"));
             }
@@ -810,7 +860,7 @@ impl HexagonVcpu {
             (TAG, crate::codec::serialize_limited(&current, MAX_PAYLOAD))
         };
         let payload = payload.map_err(invalid)?;
-        let clock_image = self.clocks != Default::default();
+        let clock_image = self.hardware.is_some() || self.clocks != Default::default();
         let mut data = if clock_image || counting || self.user_packet_count_access.is_some() {
             let prefix = if clock_image { 4 } else { 2 };
             if payload.len() > MAX_PAYLOAD - prefix {
@@ -818,6 +868,7 @@ impl HexagonVcpu {
             }
             let mut data = match (self.hvm.is_some(), clock_image) {
                 (true, true) => HVM_CLOCK_TAG,
+                (false, true) if self.hardware.is_some() => HARDWARE_TAG,
                 (false, true) => CLOCK_TAG,
                 (true, false) => HVM_COUNTER_TAG,
                 (false, false) => COUNTER_TAG,
@@ -858,6 +909,10 @@ impl HexagonVcpu {
     }
     /// Identify the saved execution profile before constructing the machine.
     /// Full payload validation still precedes publication of CPU or RAM state.
+    pub(crate) fn checkpoint_is_hardware(raw: &BackendContext) -> bool {
+        raw.kind == HEXAGON_CONTEXT && raw.data.starts_with(HARDWARE_TAG)
+    }
+
     pub(crate) fn checkpoint_is_hvm(raw: &BackendContext) -> Result<bool> {
         if raw.kind != HEXAGON_CONTEXT {
             return Err(invalid("producer differs"));
@@ -886,6 +941,7 @@ impl HexagonVcpu {
             && tag != FP_TAG
             && tag != TRACE_TAG
             && tag != COUNTER_TAG
+            && tag != HARDWARE_TAG
             && tag != CLOCK_TAG
         {
             return Err(invalid("tag differs"));
@@ -909,13 +965,23 @@ impl HexagonVcpu {
             return Err(invalid("legacy emulator projection differs"));
         }
         let (tag, payload) = raw.data.split_at(TAG.len());
-        let clock_image = tag == CLOCK_TAG || tag == HVM_CLOCK_TAG;
+        let hardware_image = tag == HARDWARE_TAG;
+        if hardware_image != self.hardware.is_some() {
+            return Err(invalid("hardware execution profile differs"));
+        }
+        let clock_image = hardware_image || tag == CLOCK_TAG || tag == HVM_CLOCK_TAG;
         let (payload, clocks) = if clock_image {
             let (bytes, rest) = payload
                 .split_first_chunk::<2>()
                 .ok_or_else(|| invalid("missing clock state"))?;
-            let clocks = crate::isa::hexagon::HexagonClockControls::decode(*bytes, self._isa)
-                .ok_or_else(|| invalid("invalid clock grants or Qtimer phase"))?;
+            // HX010/HM009 are optional extensions and reject redundant
+            // default clocks. HS001 always stores the two bytes.
+            let clocks = if hardware_image && *bytes == [0, 0] {
+                Default::default()
+            } else {
+                crate::isa::hexagon::HexagonClockControls::decode(*bytes, self._isa)
+                    .ok_or_else(|| invalid("invalid clock grants or Qtimer phase"))?
+            };
             (rest, clocks)
         } else {
             (payload, Default::default())
@@ -962,6 +1028,7 @@ impl HexagonVcpu {
         }
         let legacy = tag == LEGACY_TAG;
         let mut hvm = None;
+        let mut hardware = None;
         let mut guest_write = None;
         let CurrentImage {
             scatter_adds,
@@ -969,7 +1036,15 @@ impl HexagonVcpu {
             core: image,
             floating_point,
             reservation_size,
-        } = if virtual_image {
+        } = if hardware_image {
+            let (hw, cpu): (Box<Hardware>, CurrentImage) =
+                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            if !hw.valid(self._isa) || !hw.matches_clocks(&cpu.core.registers.c) {
+                return Err(invalid("invalid hardware register file"));
+            }
+            hardware = Some(hw);
+            cpu
+        } else if virtual_image {
             let envelope: HvmImage = if tag == HVM_TAG || tag == HVM_V4_TAG {
                 let v4: HvmV4Image = if tag == HVM_TAG {
                     let mut v5: HvmV5Image =
@@ -1138,10 +1213,15 @@ impl HexagonVcpu {
         image.validate(self)?;
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
         candidate.hvm = hvm;
+        candidate.hardware = hardware;
         // Debugger attachment belongs to the receiving host session.
         candidate.debugger = self.debugger.clone();
-        let (paired_gather, trace, count_write) =
-            image.validate_words(admitted, tracing, counting)?;
+        let Retained {
+            paired_gather,
+            trace,
+            count_write,
+            supervisor,
+        } = image.validate_words(admitted, tracing, counting, candidate.hardware())?;
         image.validate_increments(self, scatter_adds)?;
         image.install(
             &mut candidate,
@@ -1151,6 +1231,7 @@ impl HexagonVcpu {
             scatter_adds,
         );
         candidate.effects.guest_write = guest_write;
+        candidate.effects.supervisor = supervisor;
         candidate.effects.trace = trace;
         candidate.effects.packet_count_write = count_write;
         candidate.user_packet_count_access = grant;

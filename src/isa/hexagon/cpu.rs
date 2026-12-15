@@ -4,6 +4,7 @@ mod debugger;
 mod destinations;
 mod events;
 mod execute;
+mod hardware;
 mod indexed;
 #[cfg(all(
     feature = "smir-jit",
@@ -227,6 +228,7 @@ pub struct HexagonVcpu {
     regs: HexagonRegisters,
     mem: Arc<GuestMemoryMmap>,
     hvm: Option<super::hvm::Hvm>,
+    hardware: Option<Box<super::hardware::Hardware>>,
     halted: bool,
     pending_mmio: Option<MmioPending>,
     pending_packet: Option<PacketState>,
@@ -286,6 +288,7 @@ impl HexagonVcpu {
             regs: HexagonRegisters::default(),
             mem,
             hvm: None,
+            hardware: None,
             halted: false,
             pending_mmio: None,
             pending_packet: None,
@@ -916,7 +919,9 @@ impl HexagonVcpu {
             // Table 8-15. An invalid packet takes priority. A valid
             // supervisor access faults before write conflicts, speculative
             // vector inputs or any memory operation in another slot.
-            if rules.supervisor.is_some() {
+            if let Some(access) = rules.supervisor
+                && !self.admit_supervisor(access)
+            {
                 return Ok(Some(VcpuExit::Exception(
                     super::decode::SUPERVISOR_PRIVILEGE,
                 )));
