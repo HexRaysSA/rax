@@ -56,6 +56,32 @@ impl Host for Emitter<'_> {
         self.emit_test_rr(Rdx, Rdx, W64);
         self.emit_cmovcc(X86Cond::E, Rax, Rcx, W64);
     }
+    fn count_zeros(&mut self, leading: bool, width: OpWidth) {
+        // BSF/BSR leave the destination undefined on zero. Replace it
+        // using ZF before consuming any result. BSR returns an index, so
+        // flip its low 5 or 6 bits to obtain the leading-zero count.
+        let bits = i64::from(width.bits());
+        self.emit_mov_ri(Rcx, if leading { 2 * bits - 1 } else { bits }, W32);
+        if leading {
+            self.emit_bsr(Rax, Rax, width);
+        } else {
+            self.emit_bsf(Rax, Rax, width);
+        }
+        self.emit_cmovcc(X86Cond::E, Rax, Rcx, width);
+        if leading {
+            self.emit_xor_ri(Rax, bits - 1, width);
+        }
+    }
+
+    fn byte_reverse(&mut self, width: OpWidth) {
+        self.emit_bswap(Rax, width);
+    }
+
+    fn cabac_row(&mut self) {
+        self.emit_and_ri(Rax, 63, W32);
+        self.emit_mov_rm_sib(Rax, Some(Rdi), Rax, 8, (FIRST_TEMP * 8) as i32, W64);
+    }
+
     fn finish(&mut self) {
         self.emit_ret();
     }

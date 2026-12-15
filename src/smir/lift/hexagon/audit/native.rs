@@ -125,6 +125,6 @@ fn admitted_scalar_packets_match_direct_execution_at_all_levels() {
     if std::env::var_os("RAX_NO_JIT").is_some() {
         assert_eq!(admitted, [0; 3]);
     } else {
-        assert!(admitted.iter().all(|&count| count >= 857), "{admitted:?}");
+        assert!(admitted.iter().all(|&count| count >= 900), "{admitted:?}");
     }
 }

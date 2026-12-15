@@ -83,6 +83,32 @@ impl Host for Emitter<'_> {
         self.0.emit_u32(0xf100_007f); // CMP X3,#0
         self.0.emit_u32(0x9a82_1021); // CSEL X1,X1,X2,NE
     }
+    fn count_zeros(&mut self, leading: bool, width: OpWidth) {
+        if !leading {
+            self.bit_reverse(width);
+        }
+        self.0.emit_u32(sf(width) | 0x5ac0_1021); // CLZ R1,R1
+    }
+
+    fn byte_reverse(&mut self, width: OpWidth) {
+        self.0.emit_u32(if width == OpWidth::W64 {
+            0xdac0_0c21
+        } else {
+            0x5ac0_0821
+        }); // REV
+    }
+
+    fn bit_reverse(&mut self, width: OpWidth) -> bool {
+        self.0.emit_u32(sf(width) | 0x5ac0_0021); // RBIT R1,R1
+        true
+    }
+
+    fn cabac_row(&mut self) {
+        self.0.emit_u32(0xd340_1421); // UBFX X1,X1,#0,#6
+        self.0.emit_u32(0x9100_0021 | ((FIRST_TEMP as u32) << 10)); // ADD X1,X1,#base
+        self.0.emit_u32(0xf861_7801); // LDR X1,[X0,X1,LSL #3]
+    }
+
     fn finish(&mut self) {
         self.0.emit_u32(0xd65f_03c0); // RET
     }

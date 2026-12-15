@@ -32,7 +32,9 @@ const OVERFLOW: usize = 43;
 // Scratch slots are private to a single operation. Every read follows
 // a write in that operation, even when reusing the vCPU's frame.
 const SCRATCH: usize = 44;
-const FIRST_TEMP: usize = SCRATCH + 4;
+const FIRST_TEMP: usize = SCRATCH + 12;
+// DECbin reserves a bounded lookup table before its virtual registers.
+const CABAC_ROWS: usize = 64;
 // A64 unsigned scaled offsets have 12 bits. Both emitters use the same
 // bound even for a sparse virtual register numbering after optimization.
 const MAX_CELLS: usize = 4096;
@@ -70,11 +72,21 @@ trait Host {
     fn binary(&mut self, op: Binary, width: OpWidth);
     fn compare(&mut self, cond: Condition, width: OpWidth) -> Option<()>;
     fn select(&mut self);
+    /// Return the number of zero bits at one end, including for zero.
+    fn count_zeros(&mut self, leading: bool, width: OpWidth);
+    fn byte_reverse(&mut self, width: OpWidth);
+    /// True if the host emitted a direct bit reversal instruction.
+    fn bit_reverse(&mut self, _width: OpWidth) -> bool {
+        false
+    }
+    /// Replace A by the packed row at FIRST_TEMP + (A & 63).
+    fn cabac_row(&mut self);
     fn finish(&mut self);
 }
 
 struct Layout {
     cells: usize,
+    cabac: bool,
 }
 
 fn lift(
@@ -182,8 +194,13 @@ impl NativePacket {
         frame[CONFLICT] = 0;
         frame[OLD_USR] = u64::from(registers.usr());
         frame[OVERFLOW] = 0;
+        if self.layout.cabac {
+            frame[FIRST_TEMP..FIRST_TEMP + CABAC_ROWS].copy_from_slice(&scalar::CABAC_TABLE);
+        }
         // SAFETY: only compile constructs the pair. Every address is an
-        // aligned, checked cell index below layout.cells. The immutable
+        // aligned, checked cell index below layout.cells. DECbin masks
+        // its only dynamic index to six bits, and the layout reserves
+        // all 64 table cells whenever the operation occurs. The immutable
         // executable mapping is live and frame is exclusively borrowed.
         unsafe { self.mapping.run_hexagon(frame) };
         if frame[CONFLICT] != 0 {

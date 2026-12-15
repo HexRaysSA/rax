@@ -5,7 +5,11 @@ use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::types::{ArchReg, HexagonReg, SrcOperand, VReg};
 use OpWidth::{W8, W16, W32, W64};
 
+mod bits;
+mod decbin;
+mod products;
 mod saturation;
+pub(super) use decbin::CABAC_TABLE;
 
 pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> Option<Layout> {
     let [first, body @ .., last] = ops else {
@@ -19,7 +23,9 @@ pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> O
     }
     let mut seen = 0;
     let mut contested = 0;
+    let mut cabac = false;
     for op in body {
+        cabac |= matches!(op.kind, OpKind::HexCabacDecBin { .. });
         if let OpKind::HexagonCheckGprWrites { mask, .. } = op.kind {
             if mask == 0 {
                 return None;
@@ -31,6 +37,7 @@ pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> O
     let mut compiler = Compiler {
         host,
         defined: Vec::new(),
+        first_temp: FIRST_TEMP + if cabac { CABAC_ROWS } else { 0 },
         contested,
     };
     let mut iter = body.iter();
@@ -69,13 +76,15 @@ pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> O
     }
     compiler.host.finish();
     Some(Layout {
-        cells: FIRST_TEMP + compiler.defined.len(),
+        cells: compiler.first_temp + compiler.defined.len(),
+        cabac,
     })
 }
 
 struct Compiler<'a, H> {
     host: &'a mut H,
     defined: Vec<bool>,
+    first_temp: usize,
     contested: u32,
 }
 
@@ -98,7 +107,7 @@ impl<H: Host> Compiler<'_, H> {
                 if !*self.defined.get(index)? {
                     return None;
                 }
-                self.host.load(reg, FIRST_TEMP + index);
+                self.host.load(reg, self.first_temp + index);
             }
         }
         Some(())
@@ -129,14 +138,14 @@ impl<H: Host> Compiler<'_, H> {
         let cell = match dst {
             VReg::Virtual(id) => {
                 let index = id.0 as usize;
-                if index >= MAX_CELLS - FIRST_TEMP {
+                if index >= MAX_CELLS - self.first_temp {
                     return None;
                 }
                 if self.defined.len() <= index {
                     self.defined.resize(index + 1, false);
                 }
                 self.defined[index] = true;
-                FIRST_TEMP + index
+                self.first_temp + index
             }
             VReg::Arch(arch) => arch_cell(arch)?,
             VReg::Imm(_) => return None,
@@ -207,7 +216,7 @@ impl<H: Host> Compiler<'_, H> {
                 Some(OLD_PRED + usize::from(p))
             }
             Some(VReg::Virtual(id)) if *self.defined.get(id.0 as usize)? => {
-                Some(FIRST_TEMP + id.0 as usize)
+                Some(self.first_temp + id.0 as usize)
             }
             None => None,
             _ => return None,
@@ -247,6 +256,25 @@ impl<H: Host> Compiler<'_, H> {
         use OpKind as K;
         match *op {
             K::HexagonCheckGprWrites { mask, cond, sense } => self.claim(mask, cond, sense),
+            K::Bswap { dst, src, width }
+            | K::Rbit { dst, src, width }
+            | K::Clz { dst, src, width }
+            | K::Ctz { dst, src, width }
+            | K::Popcnt { dst, src, width }
+                if matches!(width, W32 | W64) =>
+            {
+                self.read(A, src)?;
+                self.bit_operation(op, width)?;
+                self.write(dst, width)
+            }
+            K::HexTlbMatch { dst, src1, src2 } => self.tlb_match(dst, src1, src2),
+            K::HexCabacDecBin {
+                dst,
+                pred,
+                src1,
+                src2,
+            } => self.decbin(dst, pred, src1, src2),
+            K::ClMul { .. } | K::CmpyW128Sat { .. } => self.product(op),
             K::BidirShift {
                 dst,
                 ref src,
@@ -505,6 +533,8 @@ impl<H: Host> Compiler<'_, H> {
                 self.read(A, src)?;
                 self.write(dst, to_width)
             }
+            // A pair input can supply a 32-bit address from the upper half
+            // of a VRMAX accumulator. op_width masks only the result.
             K::Bfx {
                 dst,
                 src,
@@ -512,7 +542,10 @@ impl<H: Host> Compiler<'_, H> {
                 width_bits,
                 sign_extend,
                 op_width,
-            } if width_bits < 64 && u32::from(lsb) + u32::from(width_bits) <= op_width.bits() => {
+            } if width_bits < 64
+                && u32::from(width_bits) <= op_width.bits()
+                && u32::from(lsb) + u32::from(width_bits) <= 64 =>
+            {
                 self.read(A, src)?;
                 self.extract(lsb.into(), width_bits.into(), sign_extend)?;
                 self.write(dst, op_width)

@@ -346,3 +346,84 @@ fn word_shift_counts_are_six_bits_in_the_native_leaf() {
         }
     }
 }
+
+#[test]
+fn cabac_table_address_is_bounded_before_indexing() {
+    // LLVM 22.1.8: andl $63,%eax followed by movq disp(%rdi,%rax,8),%rax.
+    let mut x = CodeBuffer::new();
+    x86_64::Emitter::new(&mut x).cabac_row();
+    let mut expected = vec![0x83, 0xe0, 0x3f, 0x48, 0x8b, 0x84, 0xc7];
+    expected.extend_from_slice(&((FIRST_TEMP * 8) as i32).to_le_bytes());
+    assert_eq!(x.as_slice(), expected);
+
+    // ubfx x1,x1,#0,#6 / add x1,x1,#FIRST_TEMP / ldr x1,[x0,x1,lsl #3].
+    let mut a = CodeBuffer::new();
+    aarch64::Emitter(&mut a).cabac_row();
+    let words = [
+        0xd340_1421u32,
+        0x9100_0021 | ((FIRST_TEMP as u32) << 10),
+        0xf861_7801,
+    ];
+    assert_eq!(a.as_slice(), words.map(u32::to_le_bytes).concat());
+
+    let limit = (MAX_CELLS - FIRST_TEMP - CABAC_ROWS) as u32;
+    for id in [limit - 1, limit, u32::MAX] {
+        let ops = packet([K::HexCabacDecBin {
+            dst: VReg::Virtual(VirtualId(id)),
+            pred: arch(HexagonReg::P(0)),
+            src1: r(2),
+            src2: r(3),
+        }]);
+        assert_eq!(
+            lower_both(&ops, Profile::CycleAndTimer),
+            (id < limit).then_some(MAX_CELLS)
+        );
+    }
+}
+
+#[test]
+fn decline_malformed_integer_operations_before_native_entry() {
+    let clmul = |dst_hi, elem_bits, lanes| K::ClMul {
+        dst: r(0),
+        dst_hi,
+        src1: SrcOperand::Reg(r(2)),
+        src2: SrcOperand::Reg(r(3)),
+        elem_bits,
+        lanes,
+        acc: false,
+    };
+    for bad in [
+        clmul(Some(r(1)), 64, 1),
+        clmul(Some(r(1)), 16, 1),
+        clmul(Some(r(0)), 32, 1),
+        clmul(None, 32, 1),
+        K::Bfx {
+            dst: r(0),
+            src: r(1),
+            lsb: 63,
+            width_bits: 2,
+            sign_extend: false,
+            op_width: W32,
+        },
+        K::CmpyW128Sat {
+            dst: r(0),
+            rss_lo: r(2),
+            rss_hi: r(3),
+            rtt_lo: r(4),
+            rtt_hi: r(5),
+            w0: 0,
+            w1: 0,
+            w2: 2,
+            w3: 1,
+            add: false,
+            rnd: true,
+        },
+    ] {
+        let ops = packet([add(), bad]);
+        assert!(
+            lower_both(&ops, Profile::CycleAndTimer).is_none(),
+            "{:?}",
+            ops[2].kind
+        );
+    }
+}

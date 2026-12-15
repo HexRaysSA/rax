@@ -765,6 +765,16 @@ the entry USR. Overflow becomes visible only after a successful packet.
 The `native_shifts` differential tests cover all 128 counts and signed
 and unsigned saturation limits.
 
+Bit counts and reversals, packed reductions, carry-less products and
+scaled complex products use baseline integer instructions on both hosts.
+The complex product splits each signed term at bit 31 before addition,
+so a positive sum of 2⁶³ retains its carry. `tlbmatch` compares its two
+operands without consulting the MMU. For `decbin`, only packets that
+need the CABAC table reserve its 64 private cells. The host masks the
+state to six bits before loading the four ranges and two successor states
+packed in one cell. The `native_integer` tests cover every combination of
+state, range bucket, MPS bit and decoded symbol.
+
 Branches, loop ends, memory accesses, suspended MMIO, floating point,
 HVX and unrecognized operation shapes continue through direct execution
 at the original packet boundary. The generic SMIR hot-block gate remains
