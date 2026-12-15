@@ -66,6 +66,7 @@ pub(crate) enum Violation {
     Cache,
     Acquire,
     UsrFp,
+    UsrField,
     Trace,
     Counter,
 }
@@ -81,6 +82,7 @@ impl Violation {
             Self::Cache => "illegal_cache_packet",
             Self::Acquire => "illegal_acquire_packet",
             Self::UsrFp => "illegal_usr_fp_packet",
+            Self::UsrField => "illegal_usr_field_packet",
             Self::Trace => "illegal_trace_packet",
             Self::Counter => "illegal_packet_counter_group",
         }
@@ -96,6 +98,7 @@ impl Violation {
             Self::Cache => "illegal Hexagon data cache packet grouping",
             Self::Acquire => "illegal Hexagon load-acquire packet grouping",
             Self::UsrFp => "Hexagon USR write grouped with floating-point instruction",
+            Self::UsrField => "Hexagon USR write grouped with a USR field writer",
             Self::Trace => "illegal Hexagon trace packet grouping",
             Self::Counter => "UPCYCLE, UTIMER or PKTCOUNT transfer requires Hexagon slot 3",
         }
@@ -107,6 +110,7 @@ pub(super) struct Grouping {
     trace: Option<Trace>,
     counter: bool,
     saw_usr_write: bool,
+    saw_usr_field: bool,
     saw_fp: bool,
     non_ax: bool,
     excludes_cache: bool,
@@ -134,6 +138,28 @@ impl PacketRules {
         );
         if state.saw_usr_write && state.saw_fp {
             return Err(Violation::UsrFp);
+        }
+
+        // V69 §3.3.5 excludes whole USR writes with another potential
+        // status result, independent of the actual arithmetic inputs.
+        // Loop0 setup also writes LPCFG, including the ordinary form
+        // that clears it. Multiple implicit OVF writes alone are legal.
+        state.saw_usr_field |= op.is_some_and(|op| {
+            opcode::writes_overflow(op)
+                || matches!(
+                    op,
+                    J2_loop0i
+                        | J2_loop0r
+                        | J2_ploop1si
+                        | J2_ploop1sr
+                        | J2_ploop2si
+                        | J2_ploop2sr
+                        | J2_ploop3si
+                        | J2_ploop3sr
+                )
+        });
+        if state.saw_usr_write && state.saw_usr_field {
+            return Err(Violation::UsrField);
         }
 
         let solo = self.words == 1 && self.final_word;

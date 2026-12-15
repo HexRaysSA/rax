@@ -421,6 +421,25 @@ def revision_inventory(
     return versions, lines
 
 
+def scalar_overflow_writers(semantics_path: pathlib.Path, encs: list[EncodingDef]) -> set[str]:
+    """V69 §3.3.5. Include implicit saturation and saturating shift helpers.
+
+    Some scalar operations (satb, vcrotate, vacsh, etc.) set USR.OVF
+    without spelling :sat. Conversely an HVX :sat never sets scalar OVF.
+    Verify the resulting set independently against LLVM's USR_OVF defs.
+    """
+    scalar = {enc.tag for enc in encs if enc.enc_class != "EXT_mmvec"}
+    writers = set()
+    for statement in ast.parse(semantics_path.read_text()).body:
+        call = statement.value
+        if call.func.id != "SEMANTICS":
+            continue
+        tag, syntax, body = (ast.literal_eval(arg) for arg in call.args[:3])
+        if tag in scalar and (":sat" in syntax or "fSAT" in body):
+            writers.add(tag)
+    return writers
+
+
 def scalar_fp_operation(tag: str) -> bool:
     # Immediate constructors assemble bits, and the two partial products
     # are integer operations. None of these issue on the floating-point unit.
@@ -431,7 +450,7 @@ def scalar_fp_operation(tag: str) -> bool:
 
 
 def scalar_minimum_versions(
-    encs: list[EncodingDef], tables: list[pathlib.Path] | None,
+    encs: list[EncodingDef], tables: list[pathlib.Path] | None, overflow: set[str],
 ) -> dict[str, int]:
     """The oldest retained LLVM predicates and the current ones are complementary."""
     expected = {enc.tag for enc in encs if enc.enc_class != "EXT_mmvec"}
@@ -450,6 +469,8 @@ def scalar_minimum_versions(
     for tag, version in versions.items():
         if tag not in current:
             raise SystemExit(f"{tag}: missing LLVM instruction")
+        if (tag in overflow) != ("let Defs = [USR_OVF];" in current[tag]):
+            raise SystemExit(f"{tag}: scalar overflow classification differs from LLVM")
         if scalar_fp_operation(tag) != ("let isFP = 1;" in current[tag]):
             raise SystemExit(f"{tag}: floating-point classification differs from LLVM")
         minimum = 4
@@ -515,6 +536,7 @@ def write_rust(
     vector_pairs: dict[str, str],
     vector_results: dict[str, str],
     minimum_versions: dict[str, int],
+    overflow: set[str],
 ) -> None:
     # Build opcode list
     tags = sorted({enc.tag for enc in encs})
@@ -664,6 +686,13 @@ def write_rust(
                 lines.append(f'        {arms} => b"{fields}",\n')
         lines.append('        _ => b"",\n    }\n}\n\n')
 
+    lines.append("/// May set USR.OVF, even if the operation does not spell :sat.\n")
+    lines.append("pub(crate) fn writes_overflow(op: Opcode) -> bool {\n")
+    lines.append("    matches!(op,\n")
+    cases = [variant_map[tag] for tag in tags if tag in overflow]
+    lines.append("        " + "\n        | ".join(f"Opcode::{case}" for case in cases))
+    lines.append("\n    )\n}\n\n")
+
     lines.append("/// Uses the scalar floating-point unit, including flag-suppressing forms.\n")
     lines.append("pub(crate) fn is_fp_operation(op: Opcode) -> bool {\n")
     lines.append("    matches!(op,\n")
@@ -810,14 +839,15 @@ def main() -> None:
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     vector_results = hvx_result_fields(semantics_path)
-    versions = scalar_minimum_versions(encs, args.verify_scalar_tablegen)
+    overflow = scalar_overflow_writers(semantics_path, encs)
+    versions = scalar_minimum_versions(encs, args.verify_scalar_tablegen, overflow)
     versions.update(hvx_minimum_versions(encs, args.verify_hvx_tablegen, vector_results))
     write_rust(
         out_path, encs, attrs, scalar_result_fields(semantics_path),
         scalar_result_fields(semantics_path, pair=True),
         scalar_alu_predicates(semantics_path), scalar_predicate_data_fields(semantics_path),
         scalar_predicate_producers(semantics_path), hvx_pair_fields(semantics_path),
-        vector_results, versions,
+        vector_results, versions, overflow,
     )
 
 

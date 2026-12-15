@@ -1432,3 +1432,19 @@ fn clock_profiles_report_only_implemented_counters_and_reject_unavailable_transf
         );
     }
 }
+
+#[test]
+fn whole_usr_write_and_field_writer_have_a_specific_packet_warning() {
+    for transfer in [0x6224_c008, 0x6324_c008] {
+        for writer in [0xf643_c702, 0x6900_c003, 0x69a0_c003] {
+            for [first, last] in [[writer, transfer], [transfer, writer]] {
+                let value = packet(&[first & !0x8000, last]);
+                assert_rejected(&value, "USR field writer");
+                assert_eq!(
+                    value["packet_flags"]["warnings"][0],
+                    "illegal_usr_field_packet"
+                );
+            }
+        }
+    }
+}

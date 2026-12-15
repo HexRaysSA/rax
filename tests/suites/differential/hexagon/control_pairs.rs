@@ -36,6 +36,9 @@ fn diff_scalar_and_paired_control_readback() {
         // read unless there is also an explicit old P0 source. The raw
         // two-slot form is tested against §3.3.1 in packet_controls.rs.
         "{ c5:4=r1:0 }\n{ r7:6=c5:4; p0=cmp.eq(r1,r2); r8=p0 }",
+        "{ usr=r0 }\n{ r6=usr }",
+        "{ usr=r0 }\n{ r3:2=c9:8 }\n{ r3=#0 }",
+        "{ r6=usr; r2=add(r3,r7):sat }",
     ]
     .map(str::to_owned);
     let Some(encodings) = assemble_packets(&programs) else {
@@ -56,11 +59,18 @@ fn diff_scalar_and_paired_control_readback() {
             }
             input.w[I_PRED] = 0x5500_807f ^ seed;
             input.w[I_USR] = ((seed & 3) << 22) | (seed & 0x3f);
+            // QEMU 11 genptr.c permits bits 19:17 even on V68. Compare
+            // all other fields and exercise those three separately against
+            // the architecture's reserved-bit rules in packet_status.rs.
+            if words[0] == 0x6220_c008 {
+                let bit = 1u32 << (seed & 31);
+                input.w[0] = (if seed < 32 { bit } else { !bit }) & !0x000e_0000;
+            }
             input.w[I_GP] = 0x3fc0;
             cases.push((words.clone(), input));
         }
     }
-    assert_eq!(cases.len(), 896);
+    assert_eq!(cases.len(), 1088);
     let reference = run_oracle(&oracle, &cases);
     assert_eq!(reference.len(), cases.len());
     let mut mem = FlatMemory::new(0x100);

@@ -9,6 +9,7 @@ pub(crate) mod indexed;
 pub(crate) mod memory_access;
 pub(crate) mod opcode;
 mod semantics;
+pub(crate) mod status;
 mod trace;
 pub use trace::{
     TraceEvent as HexagonTraceEvent, TraceInstruction as HexagonTraceInstruction,

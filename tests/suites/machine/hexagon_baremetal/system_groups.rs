@@ -166,3 +166,19 @@ fn usr_writes_exclude_fp_in_either_order_including_control_pairs() {
     }
     check(V68, &[0x6a08_c007, FP], true); // r7=usr
 }
+
+#[test]
+fn whole_usr_writes_exclude_field_writers_before_any_access() {
+    const SAT: u32 = 0xf643_c702; // r2=add(r3,r7):sat
+    for transfer in [0x6224_c008, 0x6324_c008] {
+        // OVF, loop0 and sp1loop0. A non-saturating input does not make
+        // the grouping legal. Check an earlier load to RAM or MMIO too.
+        for companion in [SAT, 0x6900_c003, 0x69a0_c003] {
+            check(V69, &[transfer, companion], false);
+            check(V69, &[companion, transfer], false);
+            check(V69, &[LOAD, transfer, companion], false);
+        }
+    }
+    check(V69, &[0x6a08_c007, SAT], true);
+    check(V69, &[0xf643_c706, SAT], true);
+}

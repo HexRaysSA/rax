@@ -4,7 +4,7 @@
 mod checkpoint;
 
 use super::*;
-use crate::isa::hexagon::{counters, fp};
+use crate::isa::hexagon::{counters, fp, status};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use vm_memory::GuestMemory;
@@ -78,6 +78,9 @@ impl HexagonVcpu {
     }
 
     pub(super) fn read_packet_control(&self, index: usize) -> u32 {
+        if index == 8 {
+            return self.old_regs().usr() & status::readable(self._isa);
+        }
         if matches!(index, 14 | 15 | 30 | 31)
             && !self.clocks.accessible(self.hvm.as_ref(), index >= 30)
         {
@@ -105,6 +108,9 @@ impl HexagonVcpu {
                     (value >> (byte * 8)) as u8,
                 );
             }
+        } else if index == 8 {
+            self.regs.c[8] =
+                (self.old_regs().usr() & status::PFA) | (value & status::writable(self._isa));
         } else if matches!(index, 18 | 19) {
             self.effects.packet_count_write[index - 18] = Some(value);
         } else if !matches!(index, 9 | 14 | 15 | 30 | 31) {

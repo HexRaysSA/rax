@@ -343,8 +343,24 @@ transfers for deterministic replay. No architectural meaning is assigned
 to those bits. The oracle accepts the names `ugp`, `c10`, `gp`, `c11`
 and `c5` for inspecting this state.
 
+Guest reads of USR return zero for reserved bits. Writes preserve PFA
+(bit 31), which reports hardware prefetch activity. The writable mask is
+`0x3ec1_ff3f` on V60 through V69 and `0x3ecd_e33f` on V5 and V55.
+The latter have HFIL2 in bits 19:18 and lack the packet count enables.
+RAX uses `0x000d_e301` on V4, assuming the V5x prefetch fields and
+omitting the floating-point fields introduced in V5. The V4 prefetch
+allocation still needs independent confirmation. See
+[V5x §1.5 and Table 2-6](https://docs.qualcomm.com/doc/80-N2040-8/80-N2040-8_REV_H_Hexagon_V5X_Programmers_Reference_Manual.pdf#page=39)
+and [V69 Table 2-3](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=38).
+[QEMU 11.0.3](https://github.com/qemu/qemu/blob/v11.0.3/target/hexagon/genptr.c#L48-L56)
+allows V68 writes to reserved bits 19:17. The transfer tests compare all
+other bits with QEMU and check the full register against the manual.
+
 A write to USR, including a C9:8 pair transfer, cannot issue with a
-floating-point instruction. USR readback, sticky flags and rounding mode
+floating-point instruction or an instruction that can set OVF or write
+LPCFG. The packet check applies even when the arithmetic would fit.
+Multiple saturating instructions can set OVF in one packet.
+USR readback, sticky flags and rounding mode
 change on packet retirement. The exception enables in bits 29 through 25
 take effect only when a subsequent `isync` retires. Repeated writes before
 `isync` leave the old mask in force. A packet containing an FP operation

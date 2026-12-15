@@ -29,6 +29,8 @@ mod packet_clocks;
 mod packet_controls;
 #[path = "packet_count.rs"]
 mod packet_count;
+#[path = "packet_status.rs"]
+mod packet_status;
 
 #[path = "packet_destinations.rs"]
 mod packet_destinations;

@@ -195,7 +195,7 @@ fn scalar_control_reads_preserve_every_represented_value() {
             |r| {
                 r.c[index] = value;
             },
-            value,
+            if index == 8 { 0x1200_5638 } else { value },
             0x11223344,
             index,
             value,
@@ -215,7 +215,7 @@ fn scalar_control_writes_commit_every_represented_value() {
             0x2000,
             0x11223344,
             index,
-            value,
+            if index == 8 { 0x1200_5638 } else { value },
             false,
         );
     }
@@ -376,14 +376,14 @@ fn usr_read_observes_packet_entry_while_saturation_commits_the_sticky_bit() {
     contract(
         &[0x6a084001, 0xf643c402],
         |r| {
-            r.c[8] = 0x20000;
+            r.c[8] = 0x10000;
             r.r[3] = 0x7fffffff;
             r.r[4] = 1;
         },
-        0x20000,
+        0x10000,
         0x7fffffff,
         8,
-        0x20001,
+        0x10001,
         false,
     );
 }
@@ -461,14 +461,14 @@ fn usr_read_in_the_next_packet_observes_the_committed_sticky_bit() {
     contract(
         &[0xf643c402, 0x6a08c001],
         |r| {
-            r.c[8] = 0x20000;
+            r.c[8] = 0x10000;
             r.r[3] = 0x7fffffff;
             r.r[4] = 1;
         },
-        0x20001,
+        0x10001,
         0x7fffffff,
         8,
-        0x20001,
+        0x10001,
         false,
     );
 }
@@ -576,14 +576,14 @@ fn pc_usr_pair_reads_packet_start_and_preserves_pc_on_raw_write() {
     contract(
         &[0x6808_4002, 0xf645_c601],
         |r| {
-            r.c[8] = 0x0002_0000;
+            r.c[8] = 0x0001_0000;
             r.r[5] = 0x7fff_ffff;
             r.r[6] = 1;
         },
         0x7fff_ffff,
-        0x0002_0000,
+        0x0001_0000,
         8,
-        0x0002_0001,
+        0x0001_0001,
         false,
     );
 }

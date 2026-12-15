@@ -1,5 +1,6 @@
 //! Control and guest register transfers. PC is packet-relative and read-only.
 use super::*;
+use crate::isa::hexagon::status;
 
 impl HexagonLifter {
     /// V68 Table 2-4 and p.221. Apply the scalar contract independently to
@@ -93,6 +94,37 @@ impl HexagonLifter {
                         OpKind::HexagonGuestRead { index, dst: gpr }
                     });
                 }
+            }
+            DecodedInsn::TfrCrR { dst, src: 8 } => push(OpKind::And {
+                dst: self.hex_reg(dst),
+                src1: VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr)),
+                src2: SrcOperand::Imm(i64::from(status::readable(self.isa))),
+                width: OpWidth::W32,
+                flags: FlagUpdate::None,
+            }),
+            DecodedInsn::TfrRrCr { dst: 8, src } => {
+                let usr = VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr));
+                let pfa = ctx.alloc_vreg();
+                let fields = ctx.alloc_vreg();
+                for (dst, src1, mask) in [
+                    (pfa, usr, status::PFA),
+                    (fields, self.hex_reg(src), status::writable(self.isa)),
+                ] {
+                    push(OpKind::And {
+                        dst,
+                        src1,
+                        src2: SrcOperand::Imm(i64::from(mask)),
+                        width: OpWidth::W32,
+                        flags: FlagUpdate::None,
+                    });
+                }
+                push(OpKind::Or {
+                    dst: usr,
+                    src1: pfa,
+                    src2: SrcOperand::Reg(fields),
+                    width: OpWidth::W32,
+                    flags: FlagUpdate::None,
+                });
             }
             DecodedInsn::TfrCrR { dst, src: 9 } => push(OpKind::Mov {
                 dst: self.hex_reg(dst),
