@@ -68,11 +68,15 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         true
     }
 
-    /// Check coprocessor number availability on pre-v6 cores (`CP10`/`CP11` require VFP).
+    /// Check coprocessor number availability on pre-v6 cores (`CP10`/`CP11` require VFP;
+    /// `CP0`/`CP1` require Intel XScale / Wireless MMX).
     #[inline]
     fn admit_pre_v6_coproc_num(&self, raw: u32, profile: Aarch32CoreProfile) -> bool {
         let cp = (raw >> 8) & 0xF;
         if (cp == 10 || cp == 11) && !profile.has_vfp() {
+            return false;
+        }
+        if (cp == 0 || cp == 1) && !profile.has_xscale_acc0() {
             return false;
         }
         true

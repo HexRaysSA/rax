@@ -9,6 +9,7 @@ pub mod mmu_v6;
 pub mod profile;
 pub mod tcm;
 pub mod vfp;
+pub mod xscale;
 
 pub(crate) mod checkpoint;
 pub(crate) mod events;

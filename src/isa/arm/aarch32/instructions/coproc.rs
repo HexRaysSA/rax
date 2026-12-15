@@ -62,6 +62,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             };
         }
 
+        if (cp == 0 || cp == 1) && self.cpu.core_profile().has_xscale_acc0() {
+            return self.exec_xscale_mcr(insn);
+        }
+
         if cp == 14 && self.cpu.core_profile().has_jazelle_dbx() {
             return self.exec_jazelle_cp14_mcr(insn);
         }
@@ -139,6 +143,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return ExecResult::Continue;
         }
 
+        if (cp == 0 || cp == 1) && self.cpu.core_profile().has_xscale_acc0() {
+            return self.exec_xscale_mrc(insn);
+        }
+
         if cp == 14 && self.cpu.core_profile().has_jazelle_dbx() {
             return self.exec_jazelle_cp14_mrc(insn);
         }
@@ -214,6 +222,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let t = ((insn.raw >> 12) & 0xF) as usize;
         let t2 = ((insn.raw >> 16) & 0xF) as usize;
         let cp = (insn.raw >> 8) & 0xF;
+        if cp == 0 && self.cpu.core_profile().has_xscale_acc0() {
+            return self.exec_xscale_mrrc(insn);
+        }
         let opc1 = (insn.raw >> 4) & 0xF;
         let crm = insn.raw & 0xF;
         if cp != 15 || t == 15 || t2 == 15 || t == t2 || insn.raw >> 28 == 0xF {
@@ -241,6 +252,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let t = (insn.raw >> 12) & 15;
         let t2 = (insn.raw >> 16) & 15;
         let cp = (insn.raw >> 8) & 15;
+        if cp == 0 && self.cpu.core_profile().has_xscale_acc0() {
+            return self.exec_xscale_mcrr(insn);
+        }
         if cp != 15 || t == 15 || t2 == 15 || insn.raw >> 28 == 15 || !self.cpu.is_privileged() {
             return ExecResult::Undefined;
         }

@@ -300,6 +300,22 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             Mnemonic::MRC => self.exec_mrc(insn),
             Mnemonic::MCRR => self.exec_mcrr(insn),
             Mnemonic::MRRC => self.exec_mrrc(insn),
+            Mnemonic::CDP | Mnemonic::CDP2 => {
+                let cp = (insn.raw >> 8) & 0xF;
+                if (cp == 0 || cp == 1) && self.cpu.core_profile().has_iwmmxt() {
+                    self.exec_xscale_cdp(insn)
+                } else {
+                    ExecResult::Undefined
+                }
+            }
+            Mnemonic::LDC | Mnemonic::STC => {
+                let cp = (insn.raw >> 8) & 0xF;
+                if (cp == 0 || cp == 1) && self.cpu.core_profile().has_iwmmxt() {
+                    self.exec_xscale_ldc_stc(insn)
+                } else {
+                    ExecResult::Undefined
+                }
+            }
             Mnemonic::VMSR => self.exec_mcr(insn),
             Mnemonic::VMRS => self.exec_mrc(insn),
             Mnemonic::VLDR => self.exec_vldr(insn),

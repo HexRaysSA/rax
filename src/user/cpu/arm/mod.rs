@@ -297,6 +297,10 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         if isa.is_pre_v6() {
             // Version-gated SMIR user-mode JIT admission for pre-v6 lands in CS7.
             self.jit.set_enabled(false);
+            if self.cpu.core_profile().has_xscale_acc0() {
+                self.cpu.xscale.cpar = crate::isa::arm::aarch32::xscale::CPAR_CP0
+                    | crate::isa::arm::aarch32::xscale::CPAR_CP1;
+            }
         } else if self.cpu.core_profile().has_vfp() {
             self.cpu.cp15.cpacr.enable_vfp();
             self.cpu.vfp.fpexc = 1 << 30;
@@ -326,6 +330,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         child.cpu.regs = self.cpu.regs;
         child.cpu.cpsr = self.cpu.cpsr.clone();
         child.cpu.jazelle = self.cpu.jazelle;
+        child.cpu.xscale = self.cpu.xscale;
         child.cpu.vfp.dregs = self.cpu.vfp.dregs;
         child.cpu.vfp.fpscr = self.cpu.vfp.fpscr;
         child.cpu.cp15.tpidrurw = self.cpu.cp15.tpidrurw;

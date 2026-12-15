@@ -294,6 +294,7 @@ impl LegacyArmv7Cpu {
             events: Default::default(),
             tcm: Default::default(),
             jazelle: Default::default(),
+            xscale: Default::default(),
             instruction_size: self.instruction_size,
             regs: self.regs,
             cpsr: self.cpsr,

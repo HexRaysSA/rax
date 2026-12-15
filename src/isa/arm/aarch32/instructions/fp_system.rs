@@ -247,8 +247,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 self.cpu.cp15.midr
             }),
             (0, 0, 3..=7) => Some(self.cpu.cp15.midr),
-            // CRn=1: Control Register (`SCTLR` only; no `CPACR`/`SCR`/`NSACR`).
+            // CRn=1: Control Register (`SCTLR`), plus XScale Auxiliary Control (`c1, c0, 1`).
             (1, 0, 0) => Some(self.cpu.cp15.sctlr.bits()),
+            (1, 0, 1) if profile.has_xscale_acc0() => Some(self.cpu.xscale.aux_cr),
             // CRn=2: Single Translation Table Base Register (`TTBR0` only).
             (2, 0, 0) => Some(self.cpu.cp15.ttbr0 as u32),
             // CRn=3: Domain Access Control Register (`DACR`).
@@ -269,6 +270,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             // CRn=13: FCSE PID (`c13, c0, 0`) and Context/Process ID (`c13, c0, 1`); no `TPIDR*`.
             (13, 0, 0) => Some(self.cpu.cp15.fcseidr & 0xFE00_0000),
             (13, 0, 1) => Some(self.cpu.cp15.contextidr),
+            // CRn=15: Intel XScale Coprocessor Access Register (`CPAR`: `c15, c1, 0`).
+            (15, 1, 0) if profile.has_xscale_acc0() => Some(self.cpu.xscale.cpar),
             _ => None,
         }
     }
@@ -290,6 +293,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 let writable = 0x0000_FF87; // M, A, C, B, S, R, Z, I, V, RR, L4
                 let merged = (value & writable) | fixed_ones;
                 self.cpu.cp15.sctlr = crate::isa::arm::aarch32::cp15::Sctlr::from_bits(merged);
+                true
+            }
+            (1, 0, 1) if profile.has_xscale_acc0() => {
+                self.cpu.xscale.aux_cr = value & 0x3;
                 true
             }
             (2, 0, 0) => {
@@ -346,6 +353,11 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
             (13, 0, 1) => {
                 self.cpu.cp15.contextidr = value;
+                true
+            }
+            // CRn=15: Intel XScale Coprocessor Access Register (`CPAR`: `c15, c1, 0`).
+            (15, 1, 0) if profile.has_xscale_acc0() => {
+                self.cpu.xscale.cpar = value & crate::isa::arm::aarch32::xscale::CPAR_MASK;
                 true
             }
             _ => false,

@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::isa::arm::aarch32::events::EventState;
 use crate::isa::arm::aarch32::jazelle::JazelleState;
 use crate::isa::arm::aarch32::tcm::TcmState;
+use crate::isa::arm::aarch32::xscale::XscaleState;
 use crate::isa::arm::instructions::ExclusiveMonitor;
 use crate::isa::arm::{Armv7Cpu, ProcessorMode};
 use crate::vm::memory::checkpoint::CheckpointBindings;
@@ -27,6 +28,7 @@ struct PreV6ContextExt {
     tcm: TcmState,
     jazelle: JazelleState,
     psr_j_bits: u8,
+    xscale: XscaleState,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -122,6 +124,7 @@ impl Context {
             context.cpu.tcm = ext.tcm;
             context.cpu.jazelle = ext.jazelle;
             context.cpu.restore_psr_j_bits(ext.psr_j_bits);
+            context.cpu.xscale = ext.xscale;
             (context, hstr, physical)
         } else if let Some(payload) = raw.strip_prefix(EVENT_TAG) {
             let (mut context, hstr, physical, event): (Self, u32, Option<Reservation>, EventState) =
@@ -269,6 +272,7 @@ impl Aarch32Vcpu {
         let psr_j_bits = self.cpu.psr_j_bits();
         let needs_prev6_ext = (profile.has_tcm() && !self.cpu.tcm.is_reset_default())
             || (profile.has_jazelle_dbx() && !self.cpu.jazelle.is_reset_default())
+            || (profile.has_xscale_acc0() && !self.cpu.xscale.is_reset_default(profile.isa))
             || psr_j_bits != 0;
         // Keep the existing byte format when no live control needs a new field.
         let (tag, payload) = if needs_prev6_ext {
@@ -276,6 +280,7 @@ impl Aarch32Vcpu {
                 tcm: self.cpu.tcm.clone(),
                 jazelle: self.cpu.jazelle,
                 psr_j_bits,
+                xscale: self.cpu.xscale,
             };
             (
                 PREV6_TAG,

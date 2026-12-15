@@ -660,6 +660,9 @@ pub struct Armv7Cpu {
     /// ARM926EJ-S CP14 (`opc1 = 7`) Jazelle DBX state (`JIDR`, `JOSCR`, `JMCR`).
     #[serde(skip)]
     pub jazelle: super::jazelle::JazelleState,
+    /// Intel XScale (`acc0` + `CPAR`) and Wireless MMX (`iwMMXt` / `iwMMXt2`) state.
+    #[serde(skip)]
+    pub xscale: super::xscale::XscaleState,
     pub(crate) instruction_size: u8,
     /// Current register values R0-R15 (R15 = PC)
     pub regs: [u32; 16],
@@ -734,6 +737,7 @@ impl Armv7Cpu {
             events: Default::default(),
             tcm: Default::default(),
             jazelle: Default::default(),
+            xscale: Default::default(),
             instruction_size: 4,
             regs: [0; 16],
             cpsr: Psr::default(),
@@ -838,6 +842,7 @@ impl Armv7Cpu {
                 jmcr: 0,
             };
         }
+        self.xscale = super::xscale::XscaleState::new_for_isa(profile.isa);
         if profile.has_vfp() {
             // ARM926EJ-S + VFP9-S has no CP15 CPACR; CP10/CP11 are permanently wired
             // and VFP enablement is gated solely by FPEXC.EN (reset 0).
