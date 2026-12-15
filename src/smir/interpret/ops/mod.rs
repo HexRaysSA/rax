@@ -9,6 +9,7 @@ mod far_return;
 mod flags;
 mod fp;
 mod fp_compare;
+mod hvx_hist;
 mod logic;
 mod memory;
 mod meta;

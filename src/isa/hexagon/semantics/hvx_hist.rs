@@ -6,13 +6,10 @@
 //! (`tests/suites/differential/hexagon/hvx_memory.rs`).
 //!
 //! ## Input vector
-//! These instructions are unusual: their input is the data from a `.tmp` vector
-//! load that must appear earlier in the SAME packet (qemu asserts exactly one
-//! `.tmp` load is present; a bare `{ vhist }` faults). The canonical idiom is
-//! `{ v0.tmp = vmem(Rx+#0); vhist }`. rax forwards a `.tmp` load into the
-//! per-packet scratch buffer (`new_v_tmp`, never committed), so `vread_new(0)`
-//! returns the loaded bytes — matching qemu's `tmp_VRegs[0]` for the standard
-//! `v0.tmp` form.
+//! A histogram consumes the single temporary vector, regardless of the
+//! producer's destination. V69 HVX §4.5.1 uses V31.tmp. Both a temporary
+//! assignment and a temporary load supply data. The original register file
+//! holds the bins, including the register named by the producer.
 //!
 //! ## Histogram model (PRM)
 //! The register file is treated as 8 independent 128-bit "slices" (lanes), one
@@ -68,17 +65,18 @@ fn store_file(ctx: &mut SemCtx, f: &File) {
     }
 }
 
-/// The histogram input: 128 bytes of the `.tmp`-loaded vector. The standard
-/// idiom loads into V0, which rax forwards into the packet scratch buffer, so
-/// `vread_new(0)` returns the loaded bytes (qemu's `tmp_VRegs[0]`).
-#[inline]
-fn input_bytes(ctx: &SemCtx) -> [u8; 128] {
-    let v = ctx.vread_new(0);
-    let mut b = [0u8; 128];
-    for w in 0..32 {
-        b[w * 4..w * 4 + 4].copy_from_slice(&v[w].to_le_bytes());
+/// A bare histogram and a two-vector temporary have no unique input.
+fn input_bytes(ctx: &SemCtx) -> Option<[u8; 128]> {
+    let mut inputs = ctx.vtmp.iter().flatten();
+    let v = inputs.next()?;
+    if inputs.next().is_some() {
+        return None;
     }
-    b
+    let mut bytes = [0; 128];
+    for (chunk, word) in bytes.chunks_exact_mut(4).zip(v) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    Some(bytes)
 }
 
 /// Read vector-byte predicate bit `i` (0..128) from a Q register value.
@@ -124,17 +122,15 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             | Opcode::V6_vwhist256q
             | Opcode::V6_vwhist256q_sat
     );
-    // Every histogram consumes a same-packet `.tmp` vector load forwarded into
-    // V0's scratch slot. If that producer is absent (e.g. a bare `{ vhist }`,
-    // or a `.tmp` load targeting another register), the packet is malformed:
-    // reject it instead of silently tallying stale architectural V0 bytes.
-    if is_hist && ctx.vtmp[0].is_none() {
+    if !is_hist {
         return false;
     }
+    let Some(inp) = input_bytes(ctx) else {
+        return false;
+    };
     match op {
         // ---- vhist / vhist(Qv): 8 lanes x 16 bytes -> uh bins, +1 ----
         Opcode::V6_vhist | Opcode::V6_vhistq => {
-            let inp = input_bytes(ctx);
             let qv = if op == Opcode::V6_vhistq {
                 Some(ctx.qread(fld(d, b'v')))
             } else {
@@ -165,7 +161,6 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         | Opcode::V6_vwhist128m
         | Opcode::V6_vwhist128q
         | Opcode::V6_vwhist128qm => {
-            let inp = input_bytes(ctx);
             let qv = matches!(op, Opcode::V6_vwhist128q | Opcode::V6_vwhist128qm)
                 .then(|| ctx.qread(fld(d, b'v')));
             let imm = matches!(op, Opcode::V6_vwhist128m | Opcode::V6_vwhist128qm)
@@ -197,7 +192,6 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         | Opcode::V6_vwhist256_sat
         | Opcode::V6_vwhist256q
         | Opcode::V6_vwhist256q_sat => {
-            let inp = input_bytes(ctx);
             let qv = matches!(op, Opcode::V6_vwhist256q | Opcode::V6_vwhist256q_sat)
                 .then(|| ctx.qread(fld(d, b'v')));
             let sat = matches!(op, Opcode::V6_vwhist256_sat | Opcode::V6_vwhist256q_sat);
@@ -231,14 +225,16 @@ mod tests {
     use crate::isa::hexagon::opcode::decode_word;
     use crate::vm::vcpu::HexagonRegisters;
 
-    fn run_vhist(vtmp0: Option<[u32; 32]>) -> bool {
+    fn run_vhist(inputs: &[usize]) -> bool {
         let decoded = decode_word(0x1e00_2080).expect("decodes to V6_vhist");
         assert_eq!(decoded.opcode, Opcode::V6_vhist);
         let regs = HexagonRegisters::default();
         let mut new_r = [None; 32];
         let mut new_p = [None; 4];
         let mut vtmp = [None; 32];
-        vtmp[0] = vtmp0;
+        for &index in inputs {
+            vtmp[index] = Some([0; 32]);
+        }
         let vnone = [None; 32];
         let qnone = [None; 4];
         let mut ctx = SemCtx {
@@ -259,11 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn vhist_requires_tmp_load_into_v0() {
-        // Without a same-packet `.tmp` load seeding V0, vhist must be rejected
-        // (return false) rather than tallying stale architectural V0 bytes.
-        assert!(!run_vhist(None));
-        // With the `.tmp` producer present, the histogram executes.
-        assert!(run_vhist(Some([0u32; 32])));
+    fn vhist_requires_one_temporary_vector_named_by_any_register() {
+        assert!(!run_vhist(&[]));
+        assert!(!run_vhist(&[0, 1]));
+        for reg in 0..32 {
+            assert!(run_vhist(&[reg]));
+        }
     }
 }

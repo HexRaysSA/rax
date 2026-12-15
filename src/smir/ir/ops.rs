@@ -2734,6 +2734,17 @@ pub enum OpKind {
         kind: u8,
     },
 
+    /// Histogram with a 128-byte register input (V69 temporary assignment).
+    /// Uses the same bins and family codes as VHist. All V registers are
+    /// read before any is written, including the input register itself.
+    VHistReg {
+        input: VReg,
+        mask_q: Option<VReg>,
+        imm_match: Option<u8>,
+        sat: bool,
+        kind: u8,
+    },
+
     /// Scalar-predicate-gated whole-vector conditional move / combine. Models HVX
     /// `vcmov`/`vncmov` (`if (Ps[.lsb]) Vd = Vu`; CANCEL/no-write when false) and
     /// `vccombine`/`vnccombine` (`if (Ps) { Vdd.v[0]=Vv; Vdd.v[1]=Vu }`). The gate

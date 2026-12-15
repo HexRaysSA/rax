@@ -1519,6 +1519,11 @@ impl OpKind {
             // The histogram family read-modify-writes the WHOLE V0..V31 file and
             // reads the input vector from memory (the `.tmp` load's address) plus
             // the q-mask for the q-forms.
+            OpKind::VHistReg { input, mask_q, .. } => {
+                result.push(*input);
+                result.extend(*mask_q);
+                result.extend((0..32).map(|n| VReg::Arch(ArchReg::Hexagon(HexagonReg::V(n)))));
+            }
             OpKind::VHist {
                 input,
                 mask_q,

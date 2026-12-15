@@ -1007,15 +1007,8 @@ impl OpcodeEmitter<'_> {
                 });
             }
 
-            // HVX histogram family (vhist / vhistq / vwhist128* / vwhist256*).
-            // These tally values from the same-packet `.tmp`-loaded input vector
-            // into bins spread across the WHOLE V0..V31 file. The histogram opcode
-            // carries no register operand for its input and is decoded BEFORE its
-            // producing `.tmp` load, so we record it in `self.lifter.pending_hist` and
-            // emit the actual `VHist` op when the `.tmp` load arrives (splicing in
-            // that load's effective address). The histogram word itself emits no
-            // ops here; if no `.tmp` load follows in the packet (a bare `{ vhist }`,
-            // which faults on real hardware) the pending entry is simply dropped.
+            // The input is implicit. Resolve the matching VMEM load or
+            // temporary assignment in this packet before updating bins.
             Opcode::V6_vhist
             | Opcode::V6_vhistq
             | Opcode::V6_vwhist128

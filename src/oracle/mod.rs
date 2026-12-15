@@ -3383,6 +3383,15 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         OpKind::VCondMove { .. } => op_json!("vcond_move"),
         OpKind::VPrefixSumQ { .. } => op_json!("vprefix_sum_q"),
         OpKind::VHist { .. } => op_json!("vhist"),
+        OpKind::VHistReg {
+            input,
+            mask_q,
+            imm_match,
+            sat,
+            kind,
+        } => {
+            op_json!("vhist_reg", input, mask_q, imm_match, sat, kind)
+        }
         OpKind::VBlend {
             dst,
             mask_q,

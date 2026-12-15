@@ -424,7 +424,7 @@ impl OpKind {
             | OpKind::VQFromVAndR { dst, .. } => vec![*dst],
 
             // The histogram family read-modify-writes the WHOLE V0..V31 file.
-            OpKind::VHist { .. } => (0..32)
+            OpKind::VHist { .. } | OpKind::VHistReg { .. } => (0..32)
                 .map(|n| VReg::Arch(ArchReg::Hexagon(HexagonReg::V(n))))
                 .collect(),
 

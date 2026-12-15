@@ -48,14 +48,8 @@ mod tests;
 // Hexagon Lifter
 // ============================================================================
 
-/// A histogram opcode lifted earlier in the current packet, awaiting the
-/// same-packet `.tmp` vmem load that supplies its 128-byte input. The histogram
-/// instruction word is decoded BEFORE its producing `.tmp` load (the assembler
-/// emits it first), and the histogram opcode itself has no register operand for
-/// its input — the data comes from the per-packet `.tmp` scratch (qemu's
-/// `tmp_VRegs[0]`). We therefore defer emitting the `VHist` op until we see the
-/// `.tmp` load, whose effective address we splice into `input` so the interp can
-/// re-read the same 128 bytes from guest memory.
+/// The histogram word has no input register field. Its one input is the
+/// packet temporary, which can be encoded in either word order.
 #[derive(Clone)]
 struct PendingHist {
     mask_q: VReg,
@@ -69,7 +63,7 @@ struct PendingHist {
 pub struct HexagonLifter {
     /// ISA version for feature detection
     isa: crate::config::HexagonIsa,
-    /// A histogram opcode awaiting its same-packet `.tmp` load (see PendingHist).
+    /// A histogram opcode awaiting its same-packet temporary.
     pending_hist: Option<PendingHist>,
     /// One position per non-extender instruction. Only scalar data
     /// destinations are eligible for Nt/Ns forwarding (V68 §10.10).
@@ -124,6 +118,7 @@ impl SmirLifter for HexagonLifter {
         let starts_packet = self.prev_word_ended_packet;
         if starts_packet {
             self.packet_producers.clear();
+            self.pending_hist = None;
             self.packet_predicates = Default::default();
             self.packet_registers = Default::default();
             self.packet_vectors = Default::default();
@@ -170,11 +165,25 @@ impl SmirLifter for HexagonLifter {
             &mut ops,
         )?;
         if self.prev_word_ended_packet {
-            if self.pending_hist.is_some() {
-                return Err(LiftError::Unsupported {
+            if let Some(hist) = self.pending_hist.take() {
+                let input =
+                    self.packet_vectors
+                        .histogram_input
+                        .ok_or_else(|| LiftError::Unsupported {
+                            addr,
+                            mnemonic: "Hexagon histogram without packet input".into(),
+                        })?;
+                ops.push(SmirOp::new(
+                    OpId(0),
                     addr,
-                    mnemonic: "Hexagon histogram without packet input".into(),
-                });
+                    OpKind::VHistReg {
+                        input,
+                        mask_q: hist.use_q.then_some(hist.mask_q),
+                        imm_match: hist.imm_match,
+                        sat: hist.sat,
+                        kind: hist.kind,
+                    },
+                ));
             }
             ops.push(SmirOp::new(OpId(0), addr, OpKind::HexagonPacketCommit));
         }

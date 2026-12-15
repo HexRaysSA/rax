@@ -46,6 +46,7 @@ pub(super) struct PacketVectors {
     // first V input and everything after it until the final slot is known.
     delayed: Vec<SmirOp>,
     renames: Vec<(VReg, VReg)>,
+    pub(super) histogram_input: Option<VReg>,
 }
 
 impl PacketVectors {
@@ -58,6 +59,7 @@ impl PacketVectors {
         final_slot: bool,
     ) -> Vec<SmirOp> {
         if let DecodedInsn::VTemp { dst, low, high } = *insn {
+            self.histogram_input = high.is_none().then_some(vector(low));
             self.renames.push((vector(dst), vector(low)));
             if let Some(high) = high {
                 self.renames.push((vector(dst ^ 1), vector(high)));

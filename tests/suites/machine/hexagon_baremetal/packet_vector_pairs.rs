@@ -235,3 +235,100 @@ fn temporary_destination_resource_is_exclusive_before_issue() {
         }
     }
 }
+
+#[test]
+fn temporary_histogram_uses_the_single_input_without_replacing_bins() {
+    // V69 HVX §4.5. Input bytes select a register and one of the eight
+    // counters belonging to their 128-bit slice. Count into the old bins.
+    let old = initial().v;
+    let mut expected = old;
+    for (word, input) in old[5].into_iter().enumerate() {
+        for bucket in input.to_le_bytes() {
+            let r = usize::from(bucket >> 3);
+            let half = 8 * (word / 4) + usize::from(bucket & 7);
+            let cell = &mut expected[r][half / 2];
+            let shift = (half % 2) * 16;
+            let incremented = ((*cell >> shift) as u16).wrapping_add(1);
+            *cell = (*cell & !(0xffff << shift)) | (u32::from(incremented) << shift);
+        }
+    }
+    for dst in [0, 1, 5, 31] {
+        check(&[0x1e01_45c0 | dst, 0x1e00_e080], 1, expected);
+        check(&[0x1e00_6080, 0x1e01_c5c0 | dst], 1, expected);
+    }
+}
+
+#[test]
+fn temporary_store_and_scatter_use_forwarded_data_and_offsets() {
+    for (word, source, index) in [
+        (0x2821_c001, 5, None),    // vmem(r1) = v1
+        (0x2f21_c221, 5, Some(2)), // vscatter(r1,m0,v2.h).h = v1
+        (0x2f21_c123, 3, Some(5)), // vscatter(r1,m0,v1.h).h = v3
+    ] {
+        let (_, mem, _) = machine(0x1e01_45c1, 0x2000, 0x1000, Endianness::Little);
+        mem.write_slice(&u32::to_le_bytes(word), GuestAddress(0x1004))
+            .unwrap();
+        let mut cpu = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V69, Endianness::Little);
+        let mut before = initial();
+        before.r[1] = 0x1800;
+        before.c[6] = 0x7f;
+        if let Some(reg) = index {
+            before.v[reg] = std::array::from_fn(|i| {
+                let offset = i as u32 * 4;
+                offset | ((offset + 2) << 16)
+            });
+        }
+        let expected: Vec<_> = before.v[source]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        assert!(cpu.step_insn().unwrap().is_none());
+        let mut actual = [0; 128];
+        mem.read_slice(&mut actual, GuestAddress(0x1800)).unwrap();
+        assert_eq!(actual.as_slice(), expected, "word={word:08x}");
+        assert_eq!(regs(&cpu).v, before.v);
+    }
+}
+
+#[test]
+fn temporary_histogram_is_register_only_and_requires_one_vector() {
+    use rax::smir::OpKind;
+    use rax::smir::ir::types::{ArchReg, HexagonReg, VReg};
+    let f = function_for_isa(&[0x1e01_45df, 0x1e00_e080], OptLevel::O0, HexagonIsa::V69);
+    let op = f
+        .entry_block()
+        .unwrap()
+        .ops
+        .iter()
+        .find(|op| matches!(op.kind, OpKind::VHistReg { .. }))
+        .unwrap();
+    let file: Vec<_> = (0..32)
+        .map(|i| VReg::Arch(ArchReg::Hexagon(HexagonReg::V(i))))
+        .collect();
+    assert_eq!(op.kind.dests(), file);
+    let sources = op.kind.source_vregs();
+    assert!(file.iter().all(|v| sources.contains(v)));
+    assert!(!op.kind.reads_memory() && !op.kind.writes_memory());
+    assert!(!op.kind.is_jit_safe() && !op.is_jit_safe());
+
+    for words in [&[0x1e00_e080u32][..], &[0x1ea4_45e0, 0x1e00_e080]] {
+        let (_, mem, _) = machine(words[0], 0x2000, 0x1000, Endianness::Little);
+        for (i, w) in words.iter().enumerate() {
+            mem.write_slice(&w.to_le_bytes(), GuestAddress(0x1000 + 4 * i as u64))
+                .unwrap();
+        }
+        let mut cpu = HexagonVcpu::new(0, mem, HexagonIsa::V69, Endianness::Little);
+        let before = initial();
+        cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        assert!(cpu.step_insn().is_err());
+        assert_eq!(regs(&cpu).v, before.v);
+        assert_eq!(regs(&cpu).pc(), before.pc());
+        let mut lifter = HexagonLifter::new(HexagonIsa::V69);
+        let mut ctx = LiftContext::new(SourceArch::Hexagon);
+        for (i, word) in words.iter().enumerate() {
+            let lifted = lifter.lift_insn(0x1000 + 4 * i as u64, &word.to_le_bytes(), &mut ctx);
+            assert_eq!(lifted.is_err(), i + 1 == words.len());
+        }
+    }
+}

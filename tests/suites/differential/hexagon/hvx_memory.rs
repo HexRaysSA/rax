@@ -550,17 +550,19 @@ fn diff_hvx_load_pi() {
 
 #[test]
 fn diff_hvx_hist() {
-    // HVX histogram family. The input is a `.tmp` vector load that MUST live in
-    // the same packet as the histogram op (qemu asserts exactly one `.tmp` load;
-    // a bare `{ vhist }` faults). We load V0.tmp from the 128-aligned arena (r4),
-    // which rax forwards into its per-packet scratch buffer (matching qemu's
-    // tmp_VRegs[0]); the op then tallies those bytes into bins spread across the
-    // register file. The Qv-gated forms read the OLD architectural Q, seeded via
-    // the `qsrc` block on both the oracle (vandvrt) and rax — so `run_family_q`.
+    // V69 HVX §4.5.1 names V31.tmp. The temporary input name is
+    // independent of the register holding each bin. Seed OLD Q from qsrc.
     run_family_q(
         "hvx_hist",
         &[
             ("vhist", "{ v0.tmp = vmem(r4+#0); vhist }"),
+            ("vhist_v31", "{ v31.tmp = vmem(r4+#0); vhist }"),
+            ("vhist_v1", "{ v1.tmp = vmem(r4+#0); vhist(q2) }"),
+            ("vwhist128_v27", "{ v27.tmp = vmem(r4+#1); vwhist128(#0) }"),
+            (
+                "vwhist256_v13",
+                "{ v13.tmp = vmem(r4+#2); vwhist256(q1):sat }",
+            ),
             ("vhistq", "{ v0.tmp = vmem(r4+#0); vhist(q0) }"),
             ("vwhist128", "{ v0.tmp = vmem(r4+#0); vwhist128 }"),
             ("vwhist128m", "{ v0.tmp = vmem(r4+#0); vwhist128(#1) }"),

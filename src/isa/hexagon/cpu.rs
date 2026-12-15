@@ -376,7 +376,8 @@ impl HexagonVcpu {
             return 0;
         };
 
-        let bytes = vec_to_bytes(reg);
+        // A scatter may use the packet temporary for offsets or data.
+        let bytes = vec_to_bytes(self.new_v_tmp[vreg as usize].as_ref().unwrap_or(reg));
         let off = idx * esz as usize;
         match esz {
             2 => u16::from_le_bytes([bytes[off], bytes[off + 1]]) as u32,

@@ -111,12 +111,6 @@ impl HexagonLifter {
         }
         ctx.guest_pc = addr;
 
-        // A pending histogram (set by a previous instruction) must be consumed by
-        // the very next `.tmp` vmem load in the same packet. If this instruction
-        // does NOT consume it, drop the stale entry so it can never leak into an
-        // unrelated later instruction/block.
-        let had_pending = self.pending_hist.is_some();
-
         let mut alignment_prefix = self.alignment_prefix(&insn, addr, ctx);
         let result = self.lift_insn_inner(&insn, addr, ctx);
 
@@ -126,10 +120,6 @@ impl HexagonLifter {
         // pending extender as well, including at packet boundaries.
         if !matches!(insn, DecodedInsn::ImmExt { .. }) {
             ctx.extended_imm = None;
-        }
-
-        if had_pending && self.pending_hist.is_some() {
-            self.pending_hist = None;
         }
 
         let (mut ops, mut control_flow) = result?;
