@@ -252,7 +252,7 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
     let mut conflict = false;
     for op in ops {
         match op.kind {
-            OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit => break,
+            _ if op.kind.hexagon_clock_profile().is_some() => break,
             OpKind::HexagonGuestRead { index, .. } | OpKind::HexagonGuestWrite { index, .. } => {
                 hvm::check_guest_register(context, index).map_err(BlockResult::Exit)?;
             }
@@ -317,7 +317,9 @@ impl SmirInterpreter {
                     }
                     *written = true;
                 }
-                OpKind::HexagonLegacyPacketCommit if count_writes != [false; 2] => {
+                OpKind::HexagonLegacyPacketCommit | OpKind::HexagonCyclePacketCommit
+                    if count_writes != [false; 2] =>
+                {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
                         operation: "PKTCOUNT write before V62",
@@ -344,10 +346,8 @@ impl SmirInterpreter {
                             .last()
                             .is_some_and(|begin| matches!(begin.kind, OpKind::HexagonPacketBegin))
                         && block.ops.get(index + 1).is_some_and(|end| {
-                            matches!(
-                                end.kind,
-                                OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit
-                            ) && end.guest_pc == op.guest_pc
+                            end.kind.hexagon_clock_profile().is_some()
+                                && end.guest_pc == op.guest_pc
                         });
                     if !solo {
                         return BlockResult::Exit(ExitReason::Unsupported {
@@ -375,13 +375,10 @@ impl SmirInterpreter {
                     saw_trace = false;
                     count_writes = [false; 2];
                 }
-                OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit
-                    if active.is_some() =>
-                {
-                    active = None
-                }
+                _ if active.is_some() && op.kind.hexagon_clock_profile().is_some() => active = None,
                 OpKind::HexagonPacketBegin
                 | OpKind::HexagonPacketCommit
+                | OpKind::HexagonCyclePacketCommit
                 | OpKind::HexagonLegacyPacketCommit => {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
@@ -429,7 +426,7 @@ impl SmirInterpreter {
                     return BlockResult::Exit(ExitReason::SingleStep);
                 }
                 if memory.hvm.is_some()
-                    && let Some(result) = hvm::interrupt(context)
+                    && let Some(result) = hvm::interrupt(context, &block.ops[index + 1..])
                 {
                     return result;
                 }
@@ -526,7 +523,7 @@ impl SmirInterpreter {
                 }
                 continue;
             }
-            if let OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit = op.kind {
+            if let Some(profile) = op.kind.hexagon_clock_profile() {
                 let clears_reservation = memory.writes.iter().any(|write| {
                     context
                         .exclusive_monitor
@@ -558,6 +555,12 @@ impl SmirInterpreter {
                     }
                     h.fp_trap_enables =
                         fp::retire_enables(entry.fp_trap_enables, entry.usr, h.usr, isync);
+                    h.clocks.advance(
+                        profile,
+                        &mut h.upcycle,
+                        &mut h.utimer,
+                        crate::isa::hexagon::clocks::PACKET_CYCLES,
+                    );
                     if matches!(op.kind, OpKind::HexagonPacketCommit) {
                         let fp_trap = floating_point && fp::trap_pending(h.usr, h.fp_trap_enables);
                         h.packet_count = counters::retire(

@@ -279,13 +279,25 @@ fn frame_and_count_controls_lift_and_unrepresented_control_registers_still_rejec
             let mut lifter = HexagonLifter::default_isa();
             let mut context = LiftContext::new(SourceArch::Hexagon);
             let result = lifter.lift_insn(0x1000, &word.to_le_bytes(), &mut context);
-            if matches!(index, 16..=19) {
+            if matches!(index, 14..=19 | 30 | 31) {
+                if matches!(index, 14 | 15 | 30 | 31) && word >> 24 == 0x62 {
+                    let ops = result.unwrap().ops;
+                    assert!(
+                        ops.iter().all(|op| matches!(
+                            op.kind,
+                            rax::smir::OpKind::HexagonPacketBegin
+                                | rax::smir::OpKind::HexagonPacketCommit
+                        )),
+                        "C{index}, {ops:?}"
+                    );
+                    continue;
+                }
                 let transfer = result.unwrap();
                 assert!(
                     transfer
                         .ops
                         .iter()
-                        .any(|op| if index >= 18 && word >> 24 == 0x62 {
+                        .any(|op| if matches!(index,18|19) && word >> 24 == 0x62 {
                             matches!(op.kind, rax::smir::OpKind::HexagonWritePacketCount { high, .. } if high == (index == 19))
                         } else {
                             matches!(op.kind, rax::smir::OpKind::Mov { .. })

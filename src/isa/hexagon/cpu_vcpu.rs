@@ -261,6 +261,7 @@ impl VCpu for HexagonVcpu {
         self.discard_packet();
         self.monitor.clear();
         self.fp_trap_enables = None;
+        self.clocks.reseed();
         self.regs = state.regs.clone();
         Ok(())
     }
@@ -282,6 +283,9 @@ impl VCpu for HexagonVcpu {
                 ));
             }
             return Ok(());
+        }
+        if self.regs.c[14..16] != state.regs.c[14..16] {
+            self.clocks.reseed();
         }
         // Public register edits retain counters and a still-live reservation.
         // An external edit to the enable mask takes effect immediately.

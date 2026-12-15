@@ -1054,6 +1054,26 @@ fn control_pairs_seed_and_publish_pointer_frame_and_count_registers() {
     use rax::oracle::{OracleSeed, decode_to_json_with_seed};
     for (word, regs, expected) in [
         (
+            0x680e_c008u32,
+            [
+                ("r8", 0),
+                ("r9", 0),
+                ("upcyclelo", 0xffff_ffff),
+                ("c15", 0xae12),
+            ],
+            [("r8", "0xffffffff"), ("r9", "0xae12")],
+        ),
+        (
+            0x681e_c008u32,
+            [
+                ("r8", 0),
+                ("r9", 0),
+                ("c30", 0xbeda),
+                ("utimerhi", 0x8000_0000),
+            ],
+            [("r8", "0xbeda"), ("r9", "0x80000000")],
+        ),
+        (
             0x6812_c008u32,
             [
                 ("r8", 0),
@@ -1353,4 +1373,62 @@ fn packet_count_halves_are_observable_and_bad_transfers_have_no_partial_ir() {
         v["packet_flags"]["warnings"][0],
         "unsupported_hexagon_revision"
     );
+}
+
+#[test]
+fn clock_profiles_report_only_implemented_counters_and_reject_unavailable_transfers() {
+    use rax::config::HexagonIsa::*;
+    let analyze = |isa, word: u32| {
+        decode_to_json(
+            &word.to_le_bytes(),
+            &OracleOptions {
+                isa: OracleIsa::Hexagon,
+                pc: 0x1000,
+                hexagon_isa: isa,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    for isa in [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69] {
+        let v = analyze(isa, 0x7f00_c000);
+        let commit = v["smir"]["ops"].as_array().unwrap().last().unwrap();
+        let names = commit["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        let has_cycle = !matches!(isa, V4 | V5);
+        let has_timer = !matches!(isa, V4 | V5 | V55 | V60);
+        for name in ["upcyclelo", "upcyclehi"] {
+            assert_eq!(names.contains(&name), has_cycle);
+        }
+        for name in ["utimerlo", "utimerhi"] {
+            assert_eq!(names.contains(&name), has_timer);
+        }
+        for (word, valid, err) in [
+            (0x680e_c008, has_cycle, "UPCYCLE requires V55"),
+            (0x681e_c00a, has_timer, "UTIMER requires V62"),
+        ] {
+            let v = analyze(isa, word);
+            if valid {
+                assert_eq!(v["smir"]["bytes_consumed"], 4);
+            } else {
+                assert_rejected(&v, err);
+                assert_eq!(
+                    v["packet_flags"]["warnings"][0],
+                    "unsupported_hexagon_revision"
+                );
+            }
+        }
+    }
+    for last in [0x681e_c00a, 0x680e_c008, 0x6223_c00f, 0x6322_c01e] {
+        let v = packet(&[0x7f00_4000, last]);
+        assert_rejected(&v, "requires Hexagon slot 3");
+        assert_eq!(
+            v["packet_flags"]["warnings"][0],
+            "illegal_packet_counter_group"
+        );
+    }
 }

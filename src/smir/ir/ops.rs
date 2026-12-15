@@ -1219,7 +1219,9 @@ pub enum OpKind {
 
     /// Publish the current Hexagon packet's validated memory/register effects.
     HexagonPacketCommit,
-    /// V4 through V60 retire without PKTCOUNT, even when reserved
+    /// V55 and V60 advance UPCYCLE but lack PKTCOUNT and UTIMER.
+    HexagonCyclePacketCommit,
+    /// V4 and V5 retire without these counters, even when reserved
     /// control bits have been populated by a host register image.
     HexagonLegacyPacketCommit,
     /// Stage one half of C19:18 for publication after this packet's

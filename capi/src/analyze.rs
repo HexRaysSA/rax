@@ -312,17 +312,22 @@ impl Analyzer {
         // entry count appears as a typed operand of the commit marker.
         if self.arch == RaxArch::Hexagon && opcode == "hexagon_packet_commit" && !writes.is_empty()
         {
-            self.register_read(0x0308);
             for write in &writes {
-                let Some(VKey::Arch(reg @ 0x0312..=0x0313)) = self.key(write) else {
+                let Some(VKey::Arch(reg @ (0x030e | 0x030f | 0x0312 | 0x0313 | 0x031e | 0x031f))) =
+                    self.key(write)
+                else {
                     self.complete = false;
                     continue;
                 };
+                let conditional = if matches!(reg, 0x0312 | 0x0313) {
+                    self.register_read(0x0308);
+                    RAX_EFFECT_CONDITIONAL
+                } else {
+                    0
+                };
                 for access in [RAX_EFFECT_READ, RAX_EFFECT_WRITE] {
-                    let mut effect = RaxAnalysisEffect::empty(
-                        RAX_EFFECT_REGISTER,
-                        access | RAX_EFFECT_CONDITIONAL,
-                    );
+                    let mut effect =
+                        RaxAnalysisEffect::empty(RAX_EFFECT_REGISTER, access | conditional);
                     effect.reg = reg;
                     effect.width_bits = 32;
                     self.push(effect);
@@ -1111,6 +1116,10 @@ fn stable_named_reg(arch: RaxArch, name: &str) -> Option<i32> {
         RaxArch::Hexagon => match name {
             "pc" => Some(0x0300 + 9),
             "gp" => Some(0x0300 + 11),
+            "upcyclelo" => Some(0x0300 + 14),
+            "upcyclehi" => Some(0x0300 + 15),
+            "utimerlo" => Some(0x0300 + 30),
+            "utimerhi" => Some(0x0300 + 31),
             "pktcountlo" => Some(0x0300 + 18),
             "pktcounthi" => Some(0x0300 + 19),
             "lr" => Some(0x0100 + 31),

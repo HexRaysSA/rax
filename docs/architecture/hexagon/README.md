@@ -246,7 +246,9 @@ traps and the effective mask still differs from USR, `RAXHX007` (flat) or
 `RAXHM006` (HVM) also saves the effective mask. A suspended DIAG packet
 uses `RAXHX008` or `RAXHM007` to retain its instruction and FP mask. An
 explicit User packet-count grant or a pending PKTCOUNT write selects
-`RAXHX009` or `RAXHM008` and preserves those fields as well. See
+`RAXHX009` or `RAXHM008` and preserves those fields as well. A clock
+permission override or a Qtimer phase correction selects `RAXHX010`
+or `RAXHM009`. See
 [Hexagon checkpoints](../../development/hexagon-checkpoints/README.md).
 Restoring a different profile or omitting the HVM envelope fails before any
 state is published.
@@ -350,6 +352,35 @@ tests all five sticky flags against that effective mask after commit
 ([V69 §§2.2.3 and 4.3.4](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=37)).
 The SMIR interpreter publishes the instruction fence through the memory
 backend and carries the effective mask across blocks.
+
+### Processor cycle count and Qtimer
+
+The processor cycle count (UPCYCLE, C15:14) starts at V55. LLVM 7 accepts
+the register spellings on V4 and V5, but the
+[V5x register description](https://docs.qualcomm.com/doc/80-N2040-8/80-N2040-8_REV_H_Hexagon_V5X_Programmers_Reference_Manual.pdf#page=44)
+specifies V55. The Qtimer reference (UTIMER, C31:30) starts at V61,
+making V62 the first public selector with it. See
+[V60/V61 Table 2-3](https://docs.qualcomm.com/doc/80-N2040-33/80-N2040-33_REV_E_Qualcomm_Hexagon_V60_V61_ProgrammerS_Reference_Manual.pdf#page=36).
+Both counters read the packet-entry value. Guest instructions cannot
+write them. The host can seed the halves through the register interface.
+
+Flat execution and Comet use six processor cycles per retired packet.
+A Comet processor sleeping until a timer deadline also advances through
+the elapsed idle cycles. `vmsettime` changes only the HVM timestamp.
+The Qtimer uses the [Qualcomm reference frequency](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/hw/timer/qct-qtimer.c#L23)
+of 19.2 MHz. At 600 MHz this is exactly 4/125 tick per processor
+cycle. RAX carries the fraction between packets and across 64-bit wrap.
+For example, 125 packets take 750 cycles and advance the Qtimer 24 ticks.
+Neither clock depends on the host's elapsed wall time.
+
+Flat User access defaults to granted. Comet Guest has access and Comet
+User reads zero until granted. Set the two User grants independently with
+`HexagonVcpu::set_user_clock_access` or `HexagonRegState::clocks`.
+See [V69 §2.2.9](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=43)
+and [§2.2.13](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=45).
+The QEMU 11.0.3 user-mode tests cover ungranted reads and writes.
+Enabled tests compare direct and lifted execution to a rational clock
+calculation including rollover and idle deadlines.
 
 ### Packet count
 

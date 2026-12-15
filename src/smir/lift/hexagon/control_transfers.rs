@@ -13,7 +13,7 @@ impl HexagonLifter {
         addr: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
-        if (control | gpr) & 1 != 0 || gpr >= 32 || (control >= 14 && !matches!(control, 16 | 18)) {
+        if (control | gpr) & 1 != 0 || gpr >= 32 || (control >= 20 && control != 30) {
             return Err(LiftError::Unsupported {
                 addr,
                 mnemonic: if read { "tfrcpp" } else { "tfrpcp" }.into(),
@@ -156,7 +156,10 @@ impl HexagonLifter {
                     width: OpWidth::W32,
                 });
             }
-            DecodedInsn::TfrRrCr { dst: 9, .. } => {}
+            DecodedInsn::TfrRrCr {
+                dst: 9 | 14 | 15 | 30 | 31,
+                ..
+            } => {}
             DecodedInsn::TfrRrCr {
                 dst: c @ (18 | 19),
                 src,

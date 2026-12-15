@@ -101,3 +101,82 @@ fn diff_scalar_and_paired_control_readback() {
         }
     }
 }
+
+#[test]
+fn diff_clocks_without_a_user_grant() {
+    // QEMU 11 linux-user exposes zero for these hardware clocks. Test the
+    // ungranted state with nonzero physical counts. Progress with grants
+    // enabled has a separate rational-time model in the bare-metal tests.
+    let Some(oracle) = oracle_path() else {
+        return oracle_wire::unavailable("Hexagon clock oracle unavailable");
+    };
+    let programs = [
+        "{ c15:14=r1:0 }\n{ r7:6=c15:14 }",
+        "{ c31:30=r1:0 }\n{ r7:6=c31:30 }",
+        "{ c14=r0 }\n{ c15=r1 }\n{ r7:6=c15:14 }",
+        "{ c30=r0 }\n{ c31=r1 }\n{ r7:6=c31:30 }",
+        "{ r8=c14 }\n{ r9=c15 }\n{ r10=c30 }\n{ r11=c31 }",
+        "{ r31:30=c15:14 }\n{ r29:28=c31:30 }",
+    ]
+    .map(str::to_owned);
+    let Some(encodings) = assemble_packets(&programs) else {
+        return oracle_wire::unavailable("Hexagon clock assembler unavailable");
+    };
+    let mut cases = Vec::new();
+    for words in &encodings {
+        for seed in 0..64u32 {
+            let mut input = HexState::zeroed();
+            for (i, value) in input.w[..NREG].iter_mut().enumerate() {
+                *value = (0x9e37_79b9u32.wrapping_mul(i as u32 + seed)).rotate_left(seed);
+            }
+            cases.push((words.clone(), input));
+        }
+    }
+    assert_eq!(cases.len(), 384);
+    let reference = run_oracle(&oracle, &cases);
+    assert_eq!(reference.len(), cases.len());
+    for (i, words) in encodings.iter().enumerate() {
+        let functions = [OptLevel::O0, OptLevel::O1, OptLevel::O2]
+            .map(|level| (level, fixture::function(words, level)));
+        for index in i * 64..(i + 1) * 64 {
+            let mut before = rax_regs_from_state(&cases[index].1);
+            before.c[14..16].copy_from_slice(&[0xffff_ffff, 7]);
+            before.c[30..32].copy_from_slice(&[0x7654_3210, 0xdead_beef]);
+            let (mut cpu, ram, _) = fixture::machine(words[0], 0, CODE_ADDR, Endianness::Little);
+            cpu.set_user_clock_access(Some(false), Some(false)).unwrap();
+            cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+            for (n, word) in words.iter().enumerate() {
+                ram.write_obj(
+                    word.to_le(),
+                    GuestAddress(u64::from(CODE_ADDR) + 4 * n as u64),
+                )
+                .unwrap();
+                assert!(cpu.step_insn().unwrap().is_none());
+            }
+            let expected = &reference[index].w[..NREG];
+            assert_eq!(fixture::regs(&cpu).r, expected, "direct {}", programs[i]);
+            for (level, f) in &functions {
+                let mut ctx = fixture::context(&before);
+                let ArchRegState::Hexagon(h) = &mut ctx.arch_regs else {
+                    unreachable!()
+                };
+                h.clocks.user_upcycle = Some(false);
+                h.clocks.user_utimer = Some(false);
+                let result = SmirInterpreter::new().execute_block(
+                    &mut ctx,
+                    &mut FlatMemory::new(0x100),
+                    f.entry_block().unwrap(),
+                );
+                assert!(
+                    matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                    "{result:?}"
+                );
+                let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
+                    unreachable!()
+                };
+                assert_eq!(h.r, expected, "{level:?} {}", programs[i]);
+                assert_eq!(ctx.insn_count, words.len() as u64);
+            }
+        }
+    }
+}

@@ -24,6 +24,12 @@ pub(super) fn check_operand(op: &DecodedOp, isa: HexagonIsa) -> Result<(), Opcod
         }
         _ => None,
     };
+    if matches!(control, Some(14 | 15)) && !isa_at_least(isa, HexagonIsa::V55) {
+        return Err(OpcodeRestriction::CycleCounter);
+    }
+    if matches!(control, Some(30 | 31)) && !isa_at_least(isa, HexagonIsa::V62) {
+        return Err(OpcodeRestriction::Qtimer);
+    }
     if matches!(control, Some(18 | 19)) && !crate::isa::hexagon::counters::supported(isa) {
         return Err(OpcodeRestriction::PacketCounter);
     }

@@ -206,10 +206,11 @@ impl SmirLifter for HexagonLifter {
                     },
                 ));
             }
-            let commit = if crate::isa::hexagon::counters::supported(self.isa) {
-                OpKind::HexagonPacketCommit
-            } else {
-                OpKind::HexagonLegacyPacketCommit
+            use crate::isa::hexagon::clocks::Profile;
+            let commit = match Profile::for_isa(self.isa) {
+                Profile::None => OpKind::HexagonLegacyPacketCommit,
+                Profile::Cycle => OpKind::HexagonCyclePacketCommit,
+                Profile::CycleAndTimer => OpKind::HexagonPacketCommit,
             };
             ops.push(SmirOp::new(OpId(0), addr, commit));
         }

@@ -345,8 +345,9 @@ wrap to the operand size, far jumps and calls have no static target, and
 For Hexagon, the analysis of a packet with PKTCOUNT support includes
 the USR read and conditional reads and writes of `RAX_HEX_C(18)` and
 `RAX_HEX_C(19)`. The enable bits, execution mode and exceptions determine
-whether the increment occurs. A register transfer also reports its explicit
-sources and destinations.
+whether the increment occurs. The analysis also reports clock progression
+through C15:14 (UPCYCLE) and C31:30 (UTIMER) on profiles that implement
+them. A register transfer reports its explicit sources and destinations.
 
 The effect list is caller-owned and uses normal two-call negotiation: pass a
 NULL array and zero capacity to obtain the required count, then pass that many
@@ -1054,10 +1055,10 @@ for the wire format and verification limits.
 
 
 Hexagon engines write context format 10 with producer kind 9
-(`RAXHX006` through `RAXHX009` for flat guests).
+(`RAXHX006` through `RAXHX010` for flat guests).
 The record includes packet-entry and working registers, forwarding state,
 pending input, deferred RAM writes, undelivered MMIO outputs, packet counts,
-the FP trap phase and the address and width of a live LL/SC reservation.
+clock grants, Qtimer phase, the FP trap phase and the address and width of a live LL/SC reservation.
 The runtime publishes that reservation with restored RAM. Overlapping CPU
 stores and `rax_mem_write` invalidate it even when the bytes are unchanged.
 A mapping change preserves the reservation only if every reserved byte

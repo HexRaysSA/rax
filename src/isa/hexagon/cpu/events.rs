@@ -115,9 +115,17 @@ impl HexagonVcpu {
         }
         // An MMIO continuation is part of the issuing packet. Never
         // dispatch an event between a device request and its retirement.
-        if self.effects.initial.is_none()
-            && let Some(action) = vm.poll_interrupt(self.regs.pc(), &mut self.regs.r)
-        {
+        let action = if self.effects.initial.is_none() {
+            let (action, idle) = vm.poll_timed_interrupt(self.regs.pc(), &mut self.regs.r);
+            if idle != 0 {
+                self.clocks
+                    .advance_registers(self._isa, &mut self.regs.c, idle);
+            }
+            action
+        } else {
+            None
+        };
+        if let Some(action) = action {
             match action {
                 Resume::Transfer(address) => {
                     self.set_pc(address);

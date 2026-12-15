@@ -13,7 +13,19 @@ pub(crate) struct Time {
 
 impl Hvm {
     pub(crate) fn retire(&mut self) {
-        self.advance(600 / 100);
+        self.advance(super::super::clocks::PACKET_CYCLES);
+    }
+
+    /// vmsettime can rebase the virtual timestamp. Only the interval
+    /// spent inside the interrupt poll belongs to the free-running clocks.
+    pub(crate) fn poll_timed_interrupt(
+        &mut self,
+        pc: u32,
+        r: &mut [u32; 32],
+    ) -> (Option<super::events::Resume>, u64) {
+        let start = self.time.timestamp;
+        let action = self.poll_interrupt(pc, r);
+        (action, self.time.timestamp.wrapping_sub(start))
     }
 
     fn advance(&mut self, cycles: u64) {

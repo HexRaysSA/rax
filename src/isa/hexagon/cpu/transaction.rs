@@ -60,7 +60,29 @@ impl HexagonVcpu {
         Ok(())
     }
 
+    /// Independently override the board defaults for reading UPCYCLE
+    /// and UTIMER from User mode. A grant never changes clock progress.
+    pub fn set_user_clock_access(
+        &mut self,
+        upcycle: Option<bool>,
+        utimer: Option<bool>,
+    ) -> Result<()> {
+        if self.effects.initial.is_some() {
+            return Err(Error::Emulator(
+                "cannot change clock access during a packet".into(),
+            ));
+        }
+        self.clocks.user_upcycle = upcycle;
+        self.clocks.user_utimer = utimer;
+        Ok(())
+    }
+
     pub(super) fn read_packet_control(&self, index: usize) -> u32 {
+        if matches!(index, 14 | 15 | 30 | 31)
+            && !self.clocks.accessible(self.hvm.as_ref(), index >= 30)
+        {
+            return 0;
+        }
         if matches!(index, 18 | 19)
             && !counters::accessible(self.hvm.as_ref(), self.user_packet_count_access)
         {
@@ -85,7 +107,9 @@ impl HexagonVcpu {
             }
         } else if matches!(index, 18 | 19) {
             self.effects.packet_count_write[index - 18] = Some(value);
-        } else if index != 9 {
+        } else if !matches!(index, 9 | 14 | 15 | 30 | 31) {
+            // UPCYCLE and UTIMER are hardware-maintained, including
+            // when a raw transfer names an entire pair.
             // V68 §2.2.1. A write to PC, including the high half of
             // C9:8, cannot redirect this packet or change its link.
             self.regs.set_control(index, value);
@@ -286,6 +310,11 @@ impl HexagonVcpu {
             vm.time.timer = timer;
             vm.retire();
         }
+        self.clocks.advance_registers(
+            self._isa,
+            &mut self.regs.c,
+            crate::isa::hexagon::clocks::PACKET_CYCLES,
+        );
         self.packets = self.packets.wrapping_add(1);
         self.fp_trap_enables = fp::retire_enables(
             self.fp_trap_enables,

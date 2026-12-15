@@ -35,6 +35,7 @@ impl OpKind {
             OpKind::HexagonCheckGprWrites { cond, .. } => result.extend(*cond),
             OpKind::HexagonPacketBegin
             | OpKind::HexagonPacketCommit
+            | OpKind::HexagonCyclePacketCommit
             | OpKind::HexagonLegacyPacketCommit => {
                 result.extend(super::hexagon_packets::boundary_sources());
             }

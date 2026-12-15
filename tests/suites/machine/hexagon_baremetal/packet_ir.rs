@@ -222,6 +222,7 @@ fn malformed_packet_boundaries_reject_before_any_operation() {
             src: VReg::imm(7),
         }],
         vec![OpKind::HexagonLegacyPacketCommit],
+        vec![OpKind::HexagonCyclePacketCommit],
         vec![
             OpKind::HexagonPacketBegin,
             OpKind::HexagonWritePacketCount {
@@ -314,14 +315,24 @@ fn packet_boundaries_are_observable_optimization_and_native_admission_barriers()
         OpKind::HexagonPacketBegin,
         OpKind::HexagonPacketCommit,
         OpKind::HexagonLegacyPacketCommit,
+        OpKind::HexagonCyclePacketCommit,
     ] {
         assert!(boundary.has_side_effects());
-        let count_registers = [HexagonReg::PktCountLo, HexagonReg::PktCountHi]
-            .map(|reg| VReg::Arch(ArchReg::Hexagon(reg)));
+        let count_registers = [
+            HexagonReg::PktCountLo,
+            HexagonReg::PktCountHi,
+            HexagonReg::UpCycleLo,
+            HexagonReg::UpCycleHi,
+            HexagonReg::UTimerLo,
+            HexagonReg::UTimerHi,
+        ]
+        .map(|reg| VReg::Arch(ArchReg::Hexagon(reg)));
         assert_eq!(
             boundary.dests(),
             if matches!(boundary, OpKind::HexagonPacketCommit) {
                 count_registers.to_vec()
+            } else if matches!(boundary, OpKind::HexagonCyclePacketCommit) {
+                count_registers[2..4].to_vec()
             } else {
                 vec![]
             }
@@ -330,7 +341,9 @@ fn packet_boundaries_are_observable_optimization_and_native_admission_barriers()
             boundary.writes_memory(),
             matches!(
                 boundary,
-                OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit
+                OpKind::HexagonPacketCommit
+                    | OpKind::HexagonCyclePacketCommit
+                    | OpKind::HexagonLegacyPacketCommit
             )
         );
         assert!(!boundary.is_jit_safe());
@@ -344,6 +357,10 @@ fn packet_boundaries_are_observable_optimization_and_native_admission_barriers()
             HexagonReg::C5,
             HexagonReg::PktCountLo,
             HexagonReg::PktCountHi,
+            HexagonReg::UpCycleLo,
+            HexagonReg::UpCycleHi,
+            HexagonReg::UTimerLo,
+            HexagonReg::UTimerHi,
             HexagonReg::V(31),
             HexagonReg::Q(3),
         ] {

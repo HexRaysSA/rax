@@ -100,12 +100,7 @@ impl PacketMemory<'_> {
     pub(super) fn check_fetch(&self, pc: GuestAddr, body: &[SmirOp]) -> Result<(), ExitReason> {
         let last = body
             .iter()
-            .find(|op| {
-                matches!(
-                    op.kind,
-                    OpKind::HexagonPacketCommit | OpKind::HexagonLegacyPacketCommit
-                )
-            })
+            .find(|op| op.kind.hexagon_clock_profile().is_some())
             .ok_or(ExitReason::Unsupported {
                 addr: pc,
                 operation: "incomplete Hexagon packet",
@@ -165,12 +160,21 @@ pub(super) fn state(context: &SmirContext) -> Option<HexagonHvm> {
 /// Poll an eligible virtual interrupt before checking fetch permission.
 /// The saved link points to the still unissued packet. A disabled-IE
 /// wake can change R0 without leaving this block.
-pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
+pub(super) fn interrupt(context: &mut SmirContext, ops: &[SmirOp]) -> Option<BlockResult> {
     let ArchRegState::Hexagon(regs) = &mut context.arch_regs else {
         return None;
     };
     let vm = regs.hvm.as_mut()?;
-    let action = vm.poll_interrupt(context.pc as u32, &mut regs.r)?;
+    let (action, idle) = vm.poll_timed_interrupt(context.pc as u32, &mut regs.r);
+    if idle != 0 {
+        let profile = ops
+            .iter()
+            .find_map(|op| op.kind.hexagon_clock_profile())
+            .expect("validated Hexagon packet");
+        regs.clocks
+            .advance(profile, &mut regs.upcycle, &mut regs.utimer, idle);
+    }
+    let action = action?;
     regs.sp = regs.r[29];
     Some(resume(context, action))
 }

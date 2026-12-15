@@ -30,6 +30,9 @@ const HVM_TRACE_TAG: &[u8; 8] = b"RAXHM007";
 // One flags byte, then the active FP mask and the RAXHX006/HM005 body.
 const COUNTER_TAG: &[u8; 8] = b"RAXHX009";
 const HVM_COUNTER_TAG: &[u8; 8] = b"RAXHM008";
+// Two additional bytes for clock grants and the Qtimer phase bias.
+const CLOCK_TAG: &[u8; 8] = b"RAXHX010";
+const HVM_CLOCK_TAG: &[u8; 8] = b"RAXHM009";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -399,6 +402,12 @@ impl Image {
             // instruction. Such a partial value cannot supply the write
             // mask or establish whether a carry was still outstanding.
             return Err(invalid("PKTCOUNT changed before retirement"));
+        }
+        if self.initial.as_ref().is_some_and(|entry| {
+            entry.c[14..16] != self.registers.c[14..16]
+                || entry.c[30..32] != self.registers.c[30..32]
+        }) {
+            return Err(invalid("clock changed before retirement"));
         }
         if self.packet.is_some() == self.finished.is_some()
             || (self.mmio.is_some() && self.packet.is_none())
@@ -788,16 +797,22 @@ impl HexagonVcpu {
             (TAG, crate::codec::serialize_limited(&current, MAX_PAYLOAD))
         };
         let payload = payload.map_err(invalid)?;
-        let mut data = if counting || self.user_packet_count_access.is_some() {
-            if payload.len() > MAX_PAYLOAD - 2 {
+        let clock_image = self.clocks != Default::default();
+        let mut data = if clock_image || counting || self.user_packet_count_access.is_some() {
+            let prefix = if clock_image { 4 } else { 2 };
+            if payload.len() > MAX_PAYLOAD - prefix {
                 return Err(invalid("record exceeds budget"));
             }
-            let mut data = if self.hvm.is_some() {
-                HVM_COUNTER_TAG
-            } else {
-                COUNTER_TAG
+            let mut data = match (self.hvm.is_some(), clock_image) {
+                (true, true) => HVM_CLOCK_TAG,
+                (false, true) => CLOCK_TAG,
+                (true, false) => HVM_COUNTER_TAG,
+                (false, false) => COUNTER_TAG,
             }
             .to_vec();
+            if clock_image {
+                data.extend_from_slice(&self.clocks.encode());
+            }
             let permission = match self.user_packet_count_access {
                 None => 0,
                 Some(false) => 1,
@@ -842,6 +857,7 @@ impl HexagonVcpu {
             || tag == HVM_FP_TAG
             || tag == HVM_TRACE_TAG
             || tag == HVM_COUNTER_TAG
+            || tag == HVM_CLOCK_TAG
             || tag == HVM_V4_TAG
             || tag == HVM_V1_TAG
             || tag == HVM_V2_TAG
@@ -857,6 +873,7 @@ impl HexagonVcpu {
             && tag != FP_TAG
             && tag != TRACE_TAG
             && tag != COUNTER_TAG
+            && tag != CLOCK_TAG
         {
             return Err(invalid("tag differs"));
         }
@@ -879,7 +896,18 @@ impl HexagonVcpu {
             return Err(invalid("legacy emulator projection differs"));
         }
         let (tag, payload) = raw.data.split_at(TAG.len());
-        let extended = tag == COUNTER_TAG || tag == HVM_COUNTER_TAG;
+        let clock_image = tag == CLOCK_TAG || tag == HVM_CLOCK_TAG;
+        let (payload, clocks) = if clock_image {
+            let (bytes, rest) = payload
+                .split_first_chunk::<2>()
+                .ok_or_else(|| invalid("missing clock state"))?;
+            let clocks = crate::isa::hexagon::HexagonClockControls::decode(*bytes, self._isa)
+                .ok_or_else(|| invalid("invalid clock grants or Qtimer phase"))?;
+            (rest, clocks)
+        } else {
+            (payload, Default::default())
+        };
+        let extended = clock_image || tag == COUNTER_TAG || tag == HVM_COUNTER_TAG;
         let (payload, tracing, counting, grant) = if extended {
             let (&flags, rest) = payload
                 .split_first()
@@ -892,7 +920,7 @@ impl HexagonVcpu {
             };
             let counting = flags & 2 != 0;
             let tracing = flags & 1 != 0;
-            if (counting && tracing) || (!counting && grant.is_none()) {
+            if (counting && tracing) || (!clock_image && !counting && grant.is_none()) {
                 return Err(invalid("inconsistent PKTCOUNT flags"));
             }
             (rest, tracing, counting, grant)
@@ -1113,6 +1141,7 @@ impl HexagonVcpu {
         candidate.effects.trace = trace;
         candidate.effects.packet_count_write = count_write;
         candidate.user_packet_count_access = grant;
+        candidate.clocks = clocks;
         // A suspended control transfer can have a different working USR.
         // The effective mask belongs to the last retired packet.
         if active == Some(fp::programmed_enables(candidate.old_regs().usr())) {

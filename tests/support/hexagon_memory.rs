@@ -118,6 +118,8 @@ pub(crate) fn context(registers: &HexagonRegisters) -> rax::smir::SmirContext {
     hexagon.c5 = registers.c[5];
     hexagon.frame_limit = registers.c[16];
     hexagon.frame_key = registers.c[17];
+    hexagon.upcycle = u64::from(registers.c[14]) | (u64::from(registers.c[15]) << 32);
+    hexagon.utimer = u64::from(registers.c[30]) | (u64::from(registers.c[31]) << 32);
     hexagon.packet_count = u64::from(registers.c[18]) | (u64::from(registers.c[19]) << 32);
     hexagon.ugp = registers.c[10];
     hexagon.gp = registers.c[11] & !0x3f;

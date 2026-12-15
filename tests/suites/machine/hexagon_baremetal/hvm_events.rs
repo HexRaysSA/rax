@@ -83,9 +83,17 @@ impl Guest {
     fn restore_cpu(&mut self) {
         let saved = self.cpu.capture_backend_context().unwrap().unwrap();
         let explicit = matches!(&self.ctx.arch_regs, ArchRegState::Hexagon(h) if h.user_packet_count_access.is_some());
+        let clocks =
+            matches!(&self.ctx.arch_regs, ArchRegState::Hexagon(h) if h.clocks!=Default::default());
         assert_eq!(
             &saved.data[..8],
-            if explicit { b"RAXHM008" } else { b"RAXHM005" }
+            if clocks {
+                b"RAXHM009"
+            } else if explicit {
+                b"RAXHM008"
+            } else {
+                b"RAXHM005"
+            }
         );
         let state = self.cpu.get_state().unwrap();
         let ram =
@@ -141,6 +149,16 @@ impl Guest {
         };
         assert_eq!(h.r, r.r, "{pc:#x} {words:x?}");
         assert_eq!(h.sp, r.r[29]);
+        assert_eq!(
+            h.upcycle,
+            u64::from(r.c[14]) | (u64::from(r.c[15]) << 32),
+            "UPCYCLE at {pc:x}"
+        );
+        assert_eq!(
+            h.utimer,
+            u64::from(r.c[30]) | (u64::from(r.c[31]) << 32),
+            "UTIMER at {pc:x}"
+        );
         assert_eq!(
             h.packet_count,
             u64::from(r.c[18]) | (u64::from(r.c[19]) << 32),

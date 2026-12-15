@@ -522,3 +522,30 @@ fn hexagon_packet_count_effects_use_existing_control_ids() {
         assert!(!effects.iter().any(|e| e.kind == RAX_EFFECT_MEMORY));
     }
 }
+
+#[test]
+fn hexagon_clock_transfers_and_implicit_ticks_use_control_register_ids() {
+    for (word, first) in [(0x680e_c008u32, 0x030e), (0x681e_c008, 0x031e)] {
+        let (summary, effects) = analyze(RaxArch::Hexagon, 0, &word.to_le_bytes());
+        assert_eq!(summary.flags & RAX_ANALYSIS_COMPLETE, RAX_ANALYSIS_COMPLETE);
+        for id in [0x030e, 0x030f, 0x031e, 0x031f] {
+            for access in [RAX_EFFECT_READ, RAX_EFFECT_WRITE] {
+                assert_eq!(
+                    effect(&effects, RAX_EFFECT_REGISTER, access, id).width_bits,
+                    32
+                );
+            }
+        }
+        for half in 0..2 {
+            let w = effect(
+                &effects,
+                RAX_EFFECT_REGISTER,
+                RAX_EFFECT_WRITE,
+                0x0108 + half,
+            );
+            assert_eq!(w.value_kind, RAX_VALUE_REGISTER);
+            assert_eq!(w.source_reg, first + half);
+        }
+        assert!(!effects.iter().any(|e| e.kind == RAX_EFFECT_MEMORY));
+    }
+}

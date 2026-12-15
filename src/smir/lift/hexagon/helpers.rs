@@ -162,6 +162,10 @@ impl HexagonLifter {
             17 => HexagonReg::FrameKey,
             18 => HexagonReg::PktCountLo,
             19 => HexagonReg::PktCountHi,
+            14 => HexagonReg::UpCycleLo,
+            15 => HexagonReg::UpCycleHi,
+            30 => HexagonReg::UTimerLo,
+            31 => HexagonReg::UTimerHi,
             _ => return None,
         };
         Some(VReg::Arch(ArchReg::Hexagon(reg)))

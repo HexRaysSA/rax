@@ -387,6 +387,12 @@ pub enum HexagonReg {
     /// User/Guest visible halves of PKTCOUNT (C19:18).
     PktCountLo,
     PktCountHi,
+    /// Processor cycle count (C15:14).
+    UpCycleLo,
+    UpCycleHi,
+    /// Qtimer global reference (C31:30).
+    UTimerLo,
+    UTimerHi,
     /// Global pointer
     Gp,
     /// Link register

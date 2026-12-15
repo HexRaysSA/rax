@@ -150,7 +150,12 @@ fn masked_irq_does_not_force_wake_and_settime_does_not_reset_phase() {
         g.sleep(true);
         // The source reaches tick 2 after 37500 cycles. vmsettime was
         // issued 18 cycles from reset. IE=0 wakes without claiming.
-        assert_eq!(&g.step(0x1018, true).r[..2], &[37_582, 1]);
+        let awake = g.step(0x1018, true);
+        assert_eq!(&awake.r[..2], &[37_582, 1]);
+        // Idle until 37,500 processor cycles, then retire GET in six.
+        // 37,506 × 4 / 125 = 1,200 + 24/125 Qtimer ticks.
+        assert_eq!(&awake.c[14..16], &[37_506, 0]);
+        assert_eq!(&awake.c[30..32], &[1_200, 0]);
         assert_eq!(g.timer_word(4, 0), 0);
         assert_eq!(g.intop(8, 3, 0), 7);
         assert_eq!(g.intop(7, 0, 0), 3);
@@ -270,4 +275,33 @@ fn checkpoint_during_mmio_keeps_timer_store_and_counts_only_one_retirement() {
     assert_eq!(regs(&g.cpu).r[3], 0x345);
     assert!(g.cpu.step_insn().unwrap().is_none());
     assert_eq!(&regs(&g.cpu).r[..2], &[12, 0]);
+}
+
+#[test]
+fn user_grants_survive_migration_and_guest_reads_remain_privileged() {
+    const CYCLE: u32 = 0x680e_c008;
+    const TIMER: u32 = 0x681e_c00a;
+    for level in LEVELS {
+        for cycle in [None, Some(false), Some(true)] {
+            for timer in [None, Some(false), Some(true)] {
+                let mut g =
+                    Guest::enter_user(level, &[CYCLE, TIMER, TRAP], &[GETREGS], &[CYCLE, TIMER]);
+                g.cpu.set_user_clock_access(cycle, timer).unwrap();
+                let ArchRegState::Hexagon(h) = &mut g.ctx.arch_regs else {
+                    unreachable!()
+                };
+                h.clocks.user_upcycle = cycle;
+                h.clocks.user_utimer = timer;
+                g.restore_cpu();
+                // Nine entry packets, one with an extender, precede User.
+                let a = g.step(0x1404, true);
+                assert_eq!(&a.r[8..10], &[if cycle == Some(true) { 54 } else { 0 }, 0]);
+                let b = g.step(0x1408, true);
+                assert_eq!(&b.r[10..12], &[u32::from(timer == Some(true)), 0]);
+                g.step(0x1814, true);
+                assert_eq!(&g.step(0x1818, true).r[8..10], &[72, 0]);
+                assert_eq!(&g.step(0x181c, true).r[10..12], &[2, 0]);
+            }
+        }
+    }
 }

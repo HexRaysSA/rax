@@ -97,6 +97,8 @@ pub(crate) enum OpcodeRestriction {
     ReservedTrace,
     FrameRegister,
     PacketCounter,
+    CycleCounter,
+    Qtimer,
     FramePair,
 }
 
@@ -106,7 +108,9 @@ impl OpcodeRestriction {
             Self::Revision { .. }
             | Self::RegisterTrap
             | Self::FrameRegister
-            | Self::PacketCounter => "unsupported_hexagon_revision",
+            | Self::PacketCounter
+            | Self::CycleCounter
+            | Self::Qtimer => "unsupported_hexagon_revision",
             Self::PairOrder => "unsupported_hvx_pair_order",
             Self::ReservedTrap => "reserved_trap_encoding",
             Self::ReservedGuest => "reserved_guest_register_encoding",
@@ -132,6 +136,8 @@ impl std::fmt::Display for OpcodeRestriction {
             Self::PacketCounter => {
                 f.write_str("PKTCOUNT requires V62 or later among public profiles")
             }
+            Self::CycleCounter => f.write_str("UPCYCLE requires V55 or later"),
+            Self::Qtimer => f.write_str("UTIMER requires V62 or later among public profiles"),
             Self::FramePair => f.write_str("odd Hexagon frame destination pair"),
             Self::PairOrder => f.write_str("invalid HVX pair order before V69"),
         }

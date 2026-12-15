@@ -223,13 +223,13 @@ See [Cortex-M checkpoints](cortex-m-checkpoints/README.md) for exact scope,
 controller side-effect tests, current-session debug ownership and qualification.
 
 
-Hexagon producer kind 9 (`RAXHX006` through `RAXHX009` for flat guests)
+Hexagon producer kind 9 (`RAXHX006` through `RAXHX010` for flat guests)
 retains represented packet/core and adapter
 phase, including working/packet-entry registers, input, undelivered output,
 deferred stores and scatter-adds, admitted words, forwarding, FP trap phase,
 any enable change awaiting `isync`, a pending DIAG transfer, User packet-count
-permission, staged PKTCOUNT half-writes and a physical
-reservation with its size. C engines emit format 10. Matching
+permission, staged PKTCOUNT half-writes, clock grants, Qtimer phase
+and a physical reservation with its size. C engines emit format 10. Matching
 RAM publication guards detached CPUs; legacy absent sections and formats 1/2
 remain projection-only. See [Hexagon checkpoints](hexagon-checkpoints/README.md)
 for admission, exact output-boundary semantics and qualification.

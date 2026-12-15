@@ -854,6 +854,9 @@ pub struct HexagonRegState {
     pub frame_key: u32,
     /// Hardware packet count, independent of the interpreter budget.
     pub packet_count: u64,
+    pub upcycle: u64,
+    pub utimer: u64,
+    pub clocks: crate::isa::hexagon::HexagonClockControls,
     /// None selects flat/Comet defaults for User accesses to C19:18.
     pub user_packet_count_access: Option<bool>,
     /// Global pointer
@@ -1203,6 +1206,22 @@ impl SmirContext {
                         hex.packet_count & 0xffff_ffff
                     }
                 }
+                HexagonReg::UpCycleLo
+                | HexagonReg::UpCycleHi
+                | HexagonReg::UTimerLo
+                | HexagonReg::UTimerHi => {
+                    let timer = matches!(r, HexagonReg::UTimerLo | HexagonReg::UTimerHi);
+                    if !hex.clocks.accessible(hex.hvm.as_ref(), timer) {
+                        0
+                    } else {
+                        let ticks = if timer { hex.utimer } else { hex.upcycle };
+                        if matches!(r, HexagonReg::UpCycleHi | HexagonReg::UTimerHi) {
+                            ticks >> 32
+                        } else {
+                            ticks & 0xffff_ffff
+                        }
+                    }
+                }
                 HexagonReg::Gp => hex.gp as u64,
                 HexagonReg::Lr => hex.lr as u64,
                 HexagonReg::Sp => hex.sp as u64,
@@ -1298,6 +1317,24 @@ impl SmirContext {
                 }
                 HexagonReg::PktCountHi => {
                     hex.packet_count = (hex.packet_count & 0xffff_ffff) | (value << 32)
+                }
+                // This is the host register interface. A guest control
+                // transfer to either clock lifts to a read-only no-op.
+                HexagonReg::UpCycleLo
+                | HexagonReg::UpCycleHi
+                | HexagonReg::UTimerLo
+                | HexagonReg::UTimerHi => {
+                    let target = if matches!(r, HexagonReg::UTimerLo | HexagonReg::UTimerHi) {
+                        &mut hex.utimer
+                    } else {
+                        hex.clocks.reseed();
+                        &mut hex.upcycle
+                    };
+                    *target = if matches!(r, HexagonReg::UpCycleHi | HexagonReg::UTimerHi) {
+                        (*target & 0xffff_ffff) | (value << 32)
+                    } else {
+                        (*target & 0xffff_ffff_0000_0000) | (value & 0xffff_ffff)
+                    };
                 }
                 HexagonReg::Gp => hex.gp = value as u32 & !0x3f,
                 HexagonReg::Lr => hex.set_r(31, value as u32),

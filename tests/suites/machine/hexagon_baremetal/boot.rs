@@ -23,6 +23,8 @@ mod frames;
 #[path = "fp_traps.rs"]
 mod fp_traps;
 
+#[path = "packet_clocks.rs"]
+mod packet_clocks;
 #[path = "packet_controls.rs"]
 mod packet_controls;
 #[path = "packet_count.rs"]

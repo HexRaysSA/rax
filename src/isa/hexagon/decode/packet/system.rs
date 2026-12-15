@@ -97,7 +97,7 @@ impl Violation {
             Self::Acquire => "illegal Hexagon load-acquire packet grouping",
             Self::UsrFp => "Hexagon USR write grouped with floating-point instruction",
             Self::Trace => "illegal Hexagon trace packet grouping",
-            Self::Counter => "PKTCOUNT transfer requires Hexagon slot 3",
+            Self::Counter => "UPCYCLE, UTIMER or PKTCOUNT transfer requires Hexagon slot 3",
         }
     }
 }
@@ -188,13 +188,22 @@ impl PacketRules {
         let upper_slot = self.slots < 2;
         let arithmetic = op.is_some() && (alu32 || (upper_slot && xtype && !fp));
         // All four control-register transfers use slot 3. No second
-        // control instruction can follow a PKTCOUNT access.
+        // control instruction can follow a counter access.
         if matches!(
             insn,
-            DecodedInsn::TfrCrR { src: 18 | 19, .. }
-                | DecodedInsn::TfrCrRPair { src: 18, .. }
-                | DecodedInsn::TfrRrCr { dst: 18 | 19, .. }
-                | DecodedInsn::TfrRrCrPair { dst: 18, .. }
+            DecodedInsn::TfrCrR {
+                src: 14 | 15 | 18 | 19 | 30 | 31,
+                ..
+            } | DecodedInsn::TfrCrRPair {
+                src: 14 | 18 | 30,
+                ..
+            } | DecodedInsn::TfrRrCr {
+                dst: 14 | 15 | 18 | 19 | 30 | 31,
+                ..
+            } | DecodedInsn::TfrRrCrPair {
+                dst: 14 | 18 | 30,
+                ..
+            }
         ) {
             if self.slots != 0 || extended {
                 return Err(Violation::Counter);

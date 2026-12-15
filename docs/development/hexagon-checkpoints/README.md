@@ -9,7 +9,7 @@ The intended writer was restored exactly before final validation. Raw evidence,
 source hashes and the reversal/restoration receipt are in
 [qualification.json](qualification.json).
 
-Producer kind 9 (`RAXHX006` through `RAXHX009` for flat guests) retains
+Producer kind 9 (`RAXHX006` through `RAXHX010` for flat guests) retains
 represented working and packet-entry
 registers, pending packet/input, deferred stores, undelivered outputs, finished
 state, GPR/predicate/HVX forwarding, temporary/gather state, profile, packet
@@ -49,7 +49,19 @@ from the saved packet-entry GPRs. The working counter must still equal
 the entry value. Older records default to the board permission and reject
 a counter already changed in the middle of a packet.
 
-With the default permission, a DIAG instruction sharing a suspended packet with a device transfer
+The integer processor cycle and Qtimer counts live in C15:14 and C31:30.
+A clock grant override or a nonzero phase correction selects `RAXHX010`
+(flat) or `RAXHM009` (HVM). Two bytes precede the PKTCOUNT and FP bytes
+described above. The first uses bits 1:0 for UPCYCLE permission and bits
+3:2 for UTIMER permission with the same encoding. Bits 7:4 must be zero.
+The second is a correction from 0 to 124 in units of 1/125 Qtimer tick.
+The fraction at replay is `(4 × UPCYCLE + correction) mod 125` in these
+units. A 64-bit cycle wrap adds 89 modulo 125 to the correction. Older
+images use the board grants and zero correction. Clock values cannot
+change between entry and completion of a suspended packet.
+
+With the default permissions and zero phase correction, a DIAG instruction
+sharing a suspended packet with a device transfer
 uses `RAXHX008` (flat) or `RAXHM007` (HVM). The byte after the tag holds
 the effective FP mask described below, or `0xff` when it agrees with USR.
 The remaining payload retains the complete admitted words even when

@@ -10,6 +10,18 @@ use crate::smir::ir::ops::{
 use crate::smir::ir::types::{ArchReg, HexagonReg, VReg, X86Reg};
 
 impl OpKind {
+    /// The commit also identifies the hardware clocks that progress at
+    /// retirement and while a Comet VP is asleep before this packet.
+    pub(crate) fn hexagon_clock_profile(&self) -> Option<crate::isa::hexagon::clocks::Profile> {
+        use crate::isa::hexagon::clocks::Profile;
+        match self {
+            Self::HexagonPacketCommit => Some(Profile::CycleAndTimer),
+            Self::HexagonCyclePacketCommit => Some(Profile::Cycle),
+            Self::HexagonLegacyPacketCommit => Some(Profile::None),
+            _ => None,
+        }
+    }
+
     /// These effects require the Hexagon packet interpreter. Standalone
     /// execution must reject them before any architectural side effect.
     pub(crate) fn requires_hexagon_packet(&self) -> bool {
@@ -17,6 +29,7 @@ impl OpKind {
             self,
             OpKind::HexagonPacketBegin
                 | OpKind::HexagonPacketCommit
+                | OpKind::HexagonCyclePacketCommit
                 | OpKind::HexagonLegacyPacketCommit
                 | OpKind::HexagonBreak
                 | OpKind::HexagonTrace(_)
@@ -154,6 +167,14 @@ impl OpKind {
             OpKind::HexagonPacketCommit => vec![
                 VReg::Arch(ArchReg::Hexagon(HexagonReg::PktCountLo)),
                 VReg::Arch(ArchReg::Hexagon(HexagonReg::PktCountHi)),
+                VReg::Arch(ArchReg::Hexagon(HexagonReg::UpCycleLo)),
+                VReg::Arch(ArchReg::Hexagon(HexagonReg::UpCycleHi)),
+                VReg::Arch(ArchReg::Hexagon(HexagonReg::UTimerLo)),
+                VReg::Arch(ArchReg::Hexagon(HexagonReg::UTimerHi)),
+            ],
+            OpKind::HexagonCyclePacketCommit => vec![
+                VReg::Arch(ArchReg::Hexagon(HexagonReg::UpCycleLo)),
+                VReg::Arch(ArchReg::Hexagon(HexagonReg::UpCycleHi)),
             ],
             OpKind::HvxIndexed(op) => op.dests(),
             OpKind::HvxMemory(op) => op.dests(),
@@ -1034,6 +1055,7 @@ impl OpKind {
         matches!(
             self,
             OpKind::HexagonPacketCommit
+                | OpKind::HexagonCyclePacketCommit
                 | OpKind::HexagonLegacyPacketCommit
                 | OpKind::Store { .. }
                 | OpKind::PredStore { .. }

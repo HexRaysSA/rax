@@ -1,3 +1,5 @@
+pub(crate) mod clocks;
+pub use clocks::ClockControls as HexagonClockControls;
 pub(crate) mod counters;
 mod cpu;
 pub mod decode;
