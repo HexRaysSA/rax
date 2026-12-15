@@ -138,29 +138,46 @@ pub(super) fn store_new_io(
     ))
 }
 
+/// V68 §10.9. Only an unextended u6 is scaled by the access width.
+/// An extender supplies bits 31:6 of a byte displacement, so even an
+/// unsigned offset field can encode an address below the base.
+fn pred_offset(
+    decoded: &DecodedOp,
+    width: MemWidth,
+    immext: Option<u32>,
+) -> Option<(AddrMode, bool)> {
+    let base = field_u8(decoded, b's')?;
+    let (imm, used) = decode_field_uimm(decoded, b'i', immext)?;
+    let offset = if used { imm } else { imm << width_shift(width) };
+    Some((
+        AddrMode::Offset {
+            base,
+            offset: offset as i32,
+        },
+        used,
+    ))
+}
+
 /// Predicated new-value store (`if ([!]Pv[.new]) memX(Rs+#u6:N)=Nt8.new`). The
 /// store data is the `Nt8` producer (field `t`), resolved against the packet's
 /// producers, not a direct register read — hence `StoreNew` with a predicate.
-/// `pred_new` selects whether the guarding predicate is `.new` (tnew/fnew).
 pub(super) fn pred_store_new_io(
     decoded: &DecodedOp,
     width: MemWidth,
-    sense: bool,
-    pred_new: bool,
+    immext: Option<u32>,
 ) -> Option<(DecodedInsn, bool)> {
-    let base = field_u8(decoded, b's')?;
+    let (sense, pred_new) = pstore_cond(decoded.opcode);
     let nt = field_u8(decoded, b't')?;
     let pred = field_u8(decoded, b'v')?;
-    let (imm, _) = decode_field_uimm(decoded, b'i', None)?;
-    let offset = (imm << width_shift(width)) as i32;
+    let (addr, used) = pred_offset(decoded, width, immext)?;
     Some((
         DecodedInsn::StoreNew {
             nt,
-            addr: AddrMode::Offset { base, offset },
+            addr,
             width,
             pred: Some(pred_cond(pred, sense, pred_new)),
         },
-        false,
+        used,
     ))
 }
 
@@ -1087,49 +1104,44 @@ pub(super) fn pred_load_io(
     decoded: &DecodedOp,
     width: MemWidth,
     sign: MemSign,
-    sense: bool,
-    pred_new: bool,
+    immext: Option<u32>,
 ) -> Option<(DecodedInsn, bool)> {
-    let base = field_u8(decoded, b's')?;
+    let (sense, pred_new) = pload_cond(decoded.opcode);
     let dst = field_u8(decoded, b'd')?;
     let pred = field_u8(decoded, b't')?;
-    let (imm, _) = decode_field_uimm(decoded, b'i', None)?;
-    let offset = (imm << width_shift(width)) as i32;
+    let (addr, used) = pred_offset(decoded, width, immext)?;
     Some((
         DecodedInsn::Load {
             dst,
-            addr: AddrMode::Offset { base, offset },
+            addr,
             width,
             sign,
             pred: Some(pred_cond(pred, sense, pred_new)),
         },
-        false,
+        used,
     ))
 }
 
 pub(super) fn pred_store_io(
     decoded: &DecodedOp,
     width: MemWidth,
-    sense: bool,
-    pred_new: bool,
-    src_new: bool,
     high_half: bool,
+    immext: Option<u32>,
 ) -> Option<(DecodedInsn, bool)> {
-    let base = field_u8(decoded, b's')?;
+    let (sense, pred_new) = pstore_cond(decoded.opcode);
     let src = field_u8(decoded, b't')?;
     let pred = field_u8(decoded, b'v')?;
-    let (imm, _) = decode_field_uimm(decoded, b'i', None)?;
-    let offset = (imm << width_shift(width)) as i32;
+    let (addr, used) = pred_offset(decoded, width, immext)?;
     Some((
         DecodedInsn::Store {
             src,
-            addr: AddrMode::Offset { base, offset },
+            addr,
             width,
             pred: Some(pred_cond(pred, sense, pred_new)),
-            src_new,
+            src_new: false,
             high_half,
         },
-        false,
+        used,
     ))
 }
 

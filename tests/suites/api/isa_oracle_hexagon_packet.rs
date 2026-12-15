@@ -848,3 +848,29 @@ fn store_immediate_reports_extension_on_the_value_and_keeps_the_byte_offset() {
         assert_eq!(value["smir"]["bytes_consumed"], 8);
     }
 }
+
+#[test]
+fn predicated_offsets_keep_the_extender_on_the_corresponding_memory_access() {
+    for endian in [
+        rax::config::Endianness::Little,
+        rax::config::Endianness::Big,
+    ] {
+        let value = packet_endian(
+            &[0x0fff_7fff, 0x458d_5e8f, 0x0fff_7fff, 0x458d_df1c],
+            endian,
+        );
+        for (index, offset) in [(1, -12), (3, -8)] {
+            let load = &value["decoded_ops"][index];
+            assert_eq!(load["used_ext"], true);
+            let op = load["op"].as_str().unwrap();
+            assert!(op.contains(&format!("base: 13, offset: {offset} ")), "{op}");
+        }
+        assert_eq!(value["smir"]["bytes_consumed"], 16);
+        let value = packet_endian(&[0xb005_4025, 0x0fff_7fff, 0x44a1_f2a0], endian);
+        let store = &value["decoded_ops"][2];
+        assert_eq!(store["used_ext"], true);
+        let op = store["op"].as_str().unwrap();
+        assert!(op.contains("base: 1, offset: -12 "), "{op}");
+        assert_eq!(value["smir"]["bytes_consumed"], 12);
+    }
+}

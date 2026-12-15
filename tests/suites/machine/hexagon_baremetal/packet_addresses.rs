@@ -268,3 +268,45 @@ fn store_immediate_routes_the_extender_to_data_and_preserves_the_scaled_offset()
         }
     }
 }
+
+#[test]
+fn predicated_loads_have_independent_unscaled_extenders() {
+    // Linux v6.12 __next_mem_range_rev. The two words of the previous
+    // region come from R13-12 and R13-8. Both predicates test old P3.
+    let words = [0x0fff_7fff, 0x458d_5e8f, 0x0fff_7fff, 0x458d_df1c];
+    for enabled in [true, false] {
+        let (mut cpu, ram, mut before) = machine(words[0], 0, 0x1000, Endianness::Little);
+        before.p[3] = if enabled { 0xfe } else { 1 };
+        before.r[13] = if enabled { 0x1c } else { 0xffff_fff0 };
+        before.r[15] = 0xaaaa_aaaa;
+        before.r[28] = 0xbbbb_bbbb;
+        cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        for (i, w) in words.iter().enumerate() {
+            ram.write_slice(&w.to_le_bytes(), GuestAddress(0x1000 + 4 * i as u64))
+                .unwrap();
+        }
+        let mut expected = before.r;
+        if enabled {
+            expected[15] = 0x98ba_dcfe;
+            expected[28] = 0x1032_5476;
+        }
+        assert!(cpu.step_insn().unwrap().is_none());
+        assert_eq!(regs(&cpu).r, expected);
+        assert_eq!(cpu.current_pc(), 0x1010);
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let (after, _, exit) = lifted(&words, &before, level);
+            assert!(
+                matches!(exit, BlockResult::Exit(ExitReason::Halt)),
+                "{exit:?}"
+            );
+            assert_eq!(after.insn_count, 1);
+            for (i, value) in expected.iter().enumerate() {
+                assert_eq!(
+                    after.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(i as u8))),
+                    u64::from(*value),
+                    "R{i} {level:?}"
+                );
+            }
+        }
+    }
+}

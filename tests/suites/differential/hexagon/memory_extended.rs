@@ -715,7 +715,7 @@ fn diff_store_gp() {
 #[path = "../../../support/hexagon_memory.rs"]
 mod locked_fixture;
 
-fn check_lifted_atomic(case: &Case, reference: &Out, base: u32, label: &str) {
+fn check_lifted_memory(case: &Case, reference: &Out, base: u32, label: &str) {
     use rax::smir::ir::context::ArchRegState;
     use rax::smir::ir::memory::SmirMemory;
     use rax::smir::optimize::OptLevel;
@@ -888,7 +888,7 @@ fn diff_store_cond() {
     assert_eq!(batch.len(), 14 * 16);
     assert_eq!(outs.len(), batch.len());
     for (index, case) in batch.iter().enumerate() {
-        check_lifted_atomic(case, &outs[index], arena_addr, labels[index]);
+        check_lifted_memory(case, &outs[index], arena_addr, labels[index]);
     }
     let mut mismatches = Vec::new();
     for (i, c) in batch.iter().enumerate() {
@@ -1004,4 +1004,87 @@ fn diff_store_immediate_signed_ranges_and_extended_data() {
     }
     let cases: Vec<_> = cases.iter().map(|s| (s.as_str(), s.as_str())).collect();
     run_family("store_immediate_data", &cases, 4, 8, 0x68_53_38);
+}
+
+#[test]
+fn diff_predicated_extended_offsets() {
+    let Some((bin, arena_addr)) = oracle_mem() else {
+        return oracle_wire::unavailable("[hexagon_mem_diff] extended offsets require QEMU");
+    };
+    // V68 §10.9. Explicit ## forces extension even for a displacement
+    // representable as a scaled u6. Both senses, old/new guards, all
+    // register and forwarded-data widths, including Rt.h.
+    let mut samples = Vec::new();
+    for (producer, guard) in [
+        ("", "p0"),
+        ("", "!p0"),
+        ("p0=cmp.eq(r6,#0);", "p0.new"),
+        ("p0=cmp.eq(r6,#0);", "!p0.new"),
+    ] {
+        for off in [-56, -16, 0, 40, 120] {
+            for (width, dest) in [
+                ("b", "r2"),
+                ("ub", "r2"),
+                ("h", "r2"),
+                ("uh", "r2"),
+                ("w", "r2"),
+                ("d", "r3:2"),
+            ] {
+                samples.push(format!(
+                    "{{ {producer} if({guard}) {dest}=mem{width}(r4+##{off}) }}"
+                ));
+            }
+            for (width, src) in [
+                ("b", "r2"),
+                ("h", "r2"),
+                ("h", "r2.h"),
+                ("w", "r2"),
+                ("d", "r3:2"),
+                ("b", "r5.new"),
+                ("h", "r5.new"),
+                ("w", "r5.new"),
+            ] {
+                let data = if src.ends_with(".new") {
+                    "r5=add(r5,#1);"
+                } else {
+                    ""
+                };
+                samples.push(format!(
+                    "{{ {producer} {data} if({guard}) mem{width}(r4+##{off})={src} }}"
+                ));
+            }
+        }
+    }
+    let encoded = assemble(&samples).expect("LLVM assembler rejected a predicated offset");
+    let mut batch = Vec::new();
+    for words in encoded {
+        for old in [false, true] {
+            for new in [false, true] {
+                let mut st = [0; ST_WORDS];
+                st[2..6].copy_from_slice(&[
+                    0x8172_63f4,
+                    0x55aa_cc33,
+                    arena_addr + BASE_OFF,
+                    0x1234_5677,
+                ]);
+                st[6] = u32::from(!new);
+                st[I_PRED] = if old { 0xff } else { 0 };
+                let arena = std::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(0x87));
+                batch.push(Case {
+                    words: words.clone(),
+                    st,
+                    arena,
+                });
+            }
+        }
+    }
+    assert_eq!(batch.len(), 1120);
+    for (i, (case, expected)) in batch.iter().zip(run_oracle(&bin, &batch)).enumerate() {
+        let label = &samples[i / 4];
+        let direct =
+            run_rax(&case.words, case, arena_addr).unwrap_or_else(|| panic!("rejected {label}"));
+        assert_eq!(&direct.st[..=I_USR], &expected.st[..=I_USR], "{label}");
+        assert_eq!(direct.arena, expected.arena, "{label}");
+        check_lifted_memory(case, &expected, arena_addr, label);
+    }
 }

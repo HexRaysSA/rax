@@ -1559,108 +1559,66 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
         | Opcode::L2_ploadrbf_io
         | Opcode::L2_ploadrbtnew_io
         | Opcode::L2_ploadrbfnew_io => {
-            let (sense, pred_new) = match decoded.opcode {
-                Opcode::L2_ploadrbt_io => (true, false),
-                Opcode::L2_ploadrbf_io => (false, false),
-                Opcode::L2_ploadrbtnew_io => (true, true),
-                _ => (false, true),
-            };
             req!(pred_load_io(
                 decoded,
                 MemWidth::Byte,
                 MemSign::Signed,
-                sense,
-                pred_new
+                immext
             ))
         }
         Opcode::L2_ploadrubt_io
         | Opcode::L2_ploadrubf_io
         | Opcode::L2_ploadrubtnew_io
         | Opcode::L2_ploadrubfnew_io => {
-            let (sense, pred_new) = match decoded.opcode {
-                Opcode::L2_ploadrubt_io => (true, false),
-                Opcode::L2_ploadrubf_io => (false, false),
-                Opcode::L2_ploadrubtnew_io => (true, true),
-                _ => (false, true),
-            };
             req!(pred_load_io(
                 decoded,
                 MemWidth::Byte,
                 MemSign::Unsigned,
-                sense,
-                pred_new
+                immext
             ))
         }
         Opcode::L2_ploadrht_io
         | Opcode::L2_ploadrhf_io
         | Opcode::L2_ploadrhtnew_io
         | Opcode::L2_ploadrhfnew_io => {
-            let (sense, pred_new) = match decoded.opcode {
-                Opcode::L2_ploadrht_io => (true, false),
-                Opcode::L2_ploadrhf_io => (false, false),
-                Opcode::L2_ploadrhtnew_io => (true, true),
-                _ => (false, true),
-            };
             req!(pred_load_io(
                 decoded,
                 MemWidth::Half,
                 MemSign::Signed,
-                sense,
-                pred_new
+                immext
             ))
         }
         Opcode::L2_ploadruht_io
         | Opcode::L2_ploadruhf_io
         | Opcode::L2_ploadruhtnew_io
         | Opcode::L2_ploadruhfnew_io => {
-            let (sense, pred_new) = match decoded.opcode {
-                Opcode::L2_ploadruht_io => (true, false),
-                Opcode::L2_ploadruhf_io => (false, false),
-                Opcode::L2_ploadruhtnew_io => (true, true),
-                _ => (false, true),
-            };
             req!(pred_load_io(
                 decoded,
                 MemWidth::Half,
                 MemSign::Unsigned,
-                sense,
-                pred_new
+                immext
             ))
         }
         Opcode::L2_ploadrit_io
         | Opcode::L2_ploadrif_io
         | Opcode::L2_ploadritnew_io
         | Opcode::L2_ploadrifnew_io => {
-            let (sense, pred_new) = match decoded.opcode {
-                Opcode::L2_ploadrit_io => (true, false),
-                Opcode::L2_ploadrif_io => (false, false),
-                Opcode::L2_ploadritnew_io => (true, true),
-                _ => (false, true),
-            };
             req!(pred_load_io(
                 decoded,
                 MemWidth::Word,
                 MemSign::Unsigned,
-                sense,
-                pred_new
+                immext
             ))
         }
         Opcode::L2_ploadrdt_io
         | Opcode::L2_ploadrdf_io
         | Opcode::L2_ploadrdtnew_io
         | Opcode::L2_ploadrdfnew_io => {
-            let (sense, pred_new) = match decoded.opcode {
-                Opcode::L2_ploadrdt_io => (true, false),
-                Opcode::L2_ploadrdf_io => (false, false),
-                Opcode::L2_ploadrdtnew_io => (true, true),
-                _ => (false, true),
-            };
             req!(pred_load_io(
                 decoded,
                 MemWidth::Double,
                 MemSign::Unsigned,
-                sense,
-                pred_new
+                immext
             ))
         }
         // ---- predicated post-increment loads (`L2_ploadr*_pi`) ----
@@ -2240,142 +2198,53 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
             let a = req!(addr_ur(decoded, immext));
             req!(loadunpack(decoded, a.0, 4, MemSign::Unsigned, a.1))
         }
-        Opcode::S2_pstorerbt_io | Opcode::S2_pstorerbf_io => {
-            let sense = matches!(decoded.opcode, Opcode::S2_pstorerbt_io);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Byte,
-                sense,
-                false,
-                false,
-                false
-            ))
+        Opcode::S2_pstorerbt_io
+        | Opcode::S2_pstorerbf_io
+        | Opcode::S4_pstorerbtnew_io
+        | Opcode::S4_pstorerbfnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Byte, false, immext))
         }
-        Opcode::S2_pstorerbnewt_io | Opcode::S2_pstorerbnewf_io => {
-            let sense = matches!(decoded.opcode, Opcode::S2_pstorerbnewt_io);
-            req!(pred_store_new_io(decoded, MemWidth::Byte, sense, false))
+        Opcode::S2_pstorerht_io
+        | Opcode::S2_pstorerhf_io
+        | Opcode::S4_pstorerhtnew_io
+        | Opcode::S4_pstorerhfnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Half, false, immext))
         }
-        Opcode::S2_pstorerht_io | Opcode::S2_pstorerhf_io => {
-            let sense = matches!(decoded.opcode, Opcode::S2_pstorerht_io);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Half,
-                sense,
-                false,
-                false,
-                false
-            ))
+        Opcode::S2_pstorerit_io
+        | Opcode::S2_pstorerif_io
+        | Opcode::S4_pstoreritnew_io
+        | Opcode::S4_pstorerifnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Word, false, immext))
         }
-        Opcode::S2_pstorerhnewt_io | Opcode::S2_pstorerhnewf_io => {
-            let sense = matches!(decoded.opcode, Opcode::S2_pstorerhnewt_io);
-            req!(pred_store_new_io(decoded, MemWidth::Half, sense, false))
+        Opcode::S2_pstorerft_io
+        | Opcode::S2_pstorerff_io
+        | Opcode::S4_pstorerftnew_io
+        | Opcode::S4_pstorerffnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Half, true, immext))
         }
-        Opcode::S2_pstorerit_io | Opcode::S2_pstorerif_io => {
-            let sense = matches!(decoded.opcode, Opcode::S2_pstorerit_io);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Word,
-                sense,
-                false,
-                false,
-                false
-            ))
+        Opcode::S2_pstorerdt_io
+        | Opcode::S2_pstorerdf_io
+        | Opcode::S4_pstorerdtnew_io
+        | Opcode::S4_pstorerdfnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Double, false, immext))
         }
-        Opcode::S2_pstorerinewt_io | Opcode::S2_pstorerinewf_io => {
-            let sense = matches!(decoded.opcode, Opcode::S2_pstorerinewt_io);
-            req!(pred_store_new_io(decoded, MemWidth::Word, sense, false))
+        Opcode::S2_pstorerbnewt_io
+        | Opcode::S2_pstorerbnewf_io
+        | Opcode::S4_pstorerbnewtnew_io
+        | Opcode::S4_pstorerbnewfnew_io => {
+            req!(pred_store_new_io(decoded, MemWidth::Byte, immext))
         }
-        Opcode::S2_pstorerdt_io | Opcode::S2_pstorerdf_io => {
-            let sense = matches!(decoded.opcode, Opcode::S2_pstorerdt_io);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Double,
-                sense,
-                false,
-                false,
-                false
-            ))
+        Opcode::S2_pstorerhnewt_io
+        | Opcode::S2_pstorerhnewf_io
+        | Opcode::S4_pstorerhnewtnew_io
+        | Opcode::S4_pstorerhnewfnew_io => {
+            req!(pred_store_new_io(decoded, MemWidth::Half, immext))
         }
-        // ---- storerf (high-half) predicated _io: stores Rt[31:16] as a half ----
-        Opcode::S2_pstorerft_io | Opcode::S2_pstorerff_io => {
-            let sense = matches!(decoded.opcode, Opcode::S2_pstorerft_io);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Half,
-                sense,
-                false,
-                false,
-                true
-            ))
-        }
-        // ---- S4 _io predicated stores with a .new predicate (tnew/fnew) ----
-        Opcode::S4_pstorerbtnew_io | Opcode::S4_pstorerbfnew_io => {
-            let (sense, pred_new) = pstore_cond(decoded.opcode);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Byte,
-                sense,
-                pred_new,
-                false,
-                false
-            ))
-        }
-        Opcode::S4_pstorerhtnew_io | Opcode::S4_pstorerhfnew_io => {
-            let (sense, pred_new) = pstore_cond(decoded.opcode);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Half,
-                sense,
-                pred_new,
-                false,
-                false
-            ))
-        }
-        Opcode::S4_pstoreritnew_io | Opcode::S4_pstorerifnew_io => {
-            let (sense, pred_new) = pstore_cond(decoded.opcode);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Word,
-                sense,
-                pred_new,
-                false,
-                false
-            ))
-        }
-        Opcode::S4_pstorerdtnew_io | Opcode::S4_pstorerdfnew_io => {
-            let (sense, pred_new) = pstore_cond(decoded.opcode);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Double,
-                sense,
-                pred_new,
-                false,
-                false
-            ))
-        }
-        Opcode::S4_pstorerftnew_io | Opcode::S4_pstorerffnew_io => {
-            let (sense, pred_new) = pstore_cond(decoded.opcode);
-            req!(pred_store_io(
-                decoded,
-                MemWidth::Half,
-                sense,
-                pred_new,
-                false,
-                true
-            ))
-        }
-        // S4 new-value _io stores with a .new predicate.
-        Opcode::S4_pstorerbnewtnew_io | Opcode::S4_pstorerbnewfnew_io => {
-            let (sense, pred_new) = pstore_cond(decoded.opcode);
-            req!(pred_store_new_io(decoded, MemWidth::Byte, sense, pred_new))
-        }
-        Opcode::S4_pstorerhnewtnew_io | Opcode::S4_pstorerhnewfnew_io => {
-            let (sense, pred_new) = pstore_cond(decoded.opcode);
-            req!(pred_store_new_io(decoded, MemWidth::Half, sense, pred_new))
-        }
-        Opcode::S4_pstorerinewtnew_io | Opcode::S4_pstorerinewfnew_io => {
-            let (sense, pred_new) = pstore_cond(decoded.opcode);
-            req!(pred_store_new_io(decoded, MemWidth::Word, sense, pred_new))
+        Opcode::S2_pstorerinewt_io
+        | Opcode::S2_pstorerinewf_io
+        | Opcode::S4_pstorerinewtnew_io
+        | Opcode::S4_pstorerinewfnew_io => {
+            req!(pred_store_new_io(decoded, MemWidth::Word, immext))
         }
         // ================================================================
         // Predicated post-increment stores (S2_pstorer*_pi / *new_pi)
