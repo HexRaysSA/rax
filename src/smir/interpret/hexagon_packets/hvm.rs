@@ -12,6 +12,19 @@ pub(super) enum WalkFailure {
 }
 
 impl PacketMemory<'_> {
+    fn descriptor(&self, logical: u32, bytes: &mut [u8], missing: &mut bool) -> bool {
+        if CometTimer::contains(logical) {
+            return false;
+        }
+        match self.inner.hexagon_descriptor(logical, bytes) {
+            Some(result) => result.is_ok(),
+            None => {
+                *missing = true;
+                false
+            }
+        }
+    }
+
     pub(super) fn translate(
         &self,
         addr: GuestAddr,
@@ -34,16 +47,7 @@ impl PacketMemory<'_> {
         let result = vm
             .map
             .translate(address, access, vm.user, vm.endian, |logical, bytes| {
-                if CometTimer::contains(logical) {
-                    return false;
-                }
-                match self.inner.hexagon_descriptor(logical, bytes) {
-                    Some(result) => result.is_ok(),
-                    None => {
-                        missing = true;
-                        false
-                    }
-                }
+                self.descriptor(logical, bytes, &mut missing)
             });
         let translated = result.map_err(|fault| {
             self.walk_failure.set(Some(if missing {
@@ -194,7 +198,11 @@ pub(super) fn event_record(context: &mut SmirContext) -> &mut [u32; 4] {
 
 /// Every successful HVM virtual instruction is a block boundary. The next fetch can
 /// use a different virtual map, privilege level, or event PC.
-pub(super) fn call(context: &mut SmirContext, word: u32) -> Result<Option<Resume>, ExitReason> {
+pub(super) fn call(
+    context: &mut SmirContext,
+    memory: &PacketMemory<'_>,
+    word: u32,
+) -> Result<Option<Resume>, ExitReason> {
     let ArchRegState::Hexagon(regs) = &mut context.arch_regs else {
         return Ok(None);
     };
@@ -202,7 +210,19 @@ pub(super) fn call(context: &mut SmirContext, word: u32) -> Result<Option<Resume
         return Ok(None);
     };
     let outcome = if let Some((reg, imm)) = crate::isa::hexagon::hvm::trap_operands(word) {
-        vm.service(reg, imm, &mut regs.r).map_err(|why| match why {
+        let mut missing = false;
+        vm.service(reg, imm, &mut regs.r, |at, bytes| {
+            memory.descriptor(at, bytes, &mut missing)
+        })
+        .map_err(|why| match why {
+            CallError::Translation(_) if missing => ExitReason::Unsupported {
+                addr: context.pc,
+                operation: "backend cannot read Hexagon HVM descriptors",
+            },
+            CallError::Translation(fault) => ExitReason::HexagonHvmFault {
+                pc: context.pc,
+                fault,
+            },
             CallError::Privilege => ExitReason::Interrupt { vector: 0x1b },
             CallError::Unsupported => ExitReason::Unsupported {
                 addr: context.pc,

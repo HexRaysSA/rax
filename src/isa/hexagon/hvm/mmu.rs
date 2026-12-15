@@ -238,6 +238,32 @@ impl AddressSpace {
         }
     }
 
+    /// A.2.1. VMCACHE does not access the target data or dirty a page.
+    /// A write-protection exception names the first inaccessible byte.
+    /// Walk each mapping once and stop before the 32-bit reserved window
+    /// can wrap around. An empty interval needs no translation at all.
+    pub(super) fn check_cache_range(
+        self,
+        mut address: u32,
+        mut length: u32,
+        endian: Endianness,
+        mut read: impl FnMut(u32, &mut [u8]) -> bool,
+    ) -> Result<(), Fault> {
+        while length != 0 {
+            let page =
+                self.translate(address, MemoryAccessKind::Write, false, endian, &mut read)?;
+            let mut chunk = length.min(page.remaining() as u32);
+            if matches!(self, Self::Table(_)) {
+                // A 16 MiB page occupies four independently read
+                // directory slots. Revalidate each replica (§9.4.2).
+                chunk = chunk.min((SEGMENT_MASK + 1) - (address & SEGMENT_MASK));
+            }
+            length -= chunk;
+            address = address.wrapping_add(chunk);
+        }
+        Ok(())
+    }
+
     pub(crate) fn translate(
         self,
         address: u32,

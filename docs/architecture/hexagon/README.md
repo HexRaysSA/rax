@@ -141,6 +141,27 @@ line wakes the processor. Both wake paths put its number in R0. With IE
 clear the interrupt remains pending. With IE set the processor enters
 vector 7 with the following PC in GELR. See [HVM sections 5 and 6](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=24).
 
+### Comet processor and cache services
+
+The UP processor reports HVM version `0x0000_0700` and VP identifier 0.
+The single processor has no scheduling peer, so `vmyield` returns with
+its input registers intact. `vmstart` reports unavailable resources
+with −1. `vmstop` terminates this VP. These choices follow
+[HVM sections 10.3 and 10.4](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=40).
+
+The direct CPU and SMIR interpreter have coherent data and instruction
+memory. A solo `vmcache` ends the current block. Operations 0 through 2
+cover the entire cache and ignore the range arguments. Operations 3
+through 5 walk the virtual byte range in R1 and R2, checking store
+permission on every translation without reading or writing target data.
+The first denied byte raises a precise store protection exception.
+The empty range touches no page. Reserved operations have no cache
+effect and return −1. See [HVM A.2.1](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=47)
+and [Qualcomm minivm cache status handling](https://github.com/qualcomm/hexagonMVM/blob/e48ac0505d2d6f086d58c7b2d2050198d003ba1a/src/cache.rs#L178).
+The latter targets version `0x800` and performs whole-cache operations
+even for address ranges. Its tests also expect a VM index in the VP ID.
+Those expectations differ from the Comet profile above.
+
 ### Comet time and timer interrupts
 
 The UP model uses the [Linux v6.12 Comet frequencies](https://github.com/torvalds/linux/blob/v6.12/arch/hexagon/kernel/setup.c#L47-L49).

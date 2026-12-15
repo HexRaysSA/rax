@@ -47,7 +47,9 @@ impl HexagonVcpu {
         outputs: &mut [Option<u32>; 32],
         branch: &mut Option<BranchTarget>,
     ) -> Result<Option<VcpuExit>> {
-        let Some(vm) = &mut self.hvm else {
+        // Stage service state beside the packet's GPR outputs. A failed
+        // cache-range walk leaves the original HVM context in place.
+        let Some(mut vm) = self.hvm.clone() else {
             return if service.is_none() {
                 Ok(Some(VcpuExit::Shutdown))
             } else {
@@ -58,7 +60,10 @@ impl HexagonVcpu {
         };
         let mut r = self.regs.r;
         let resume = if let Some(reg) = service {
-            match vm.service(reg, number, &mut r) {
+            match vm.service(reg, number, &mut r, |at, bytes| {
+                self.read_packet_ram(at, bytes).is_ok()
+            }) {
+                Err(CallError::Translation(fault)) => return Err(Self::hvm_fault(fault)),
                 Ok(resume) => resume,
                 Err(CallError::Privilege) => return Ok(Some(VcpuExit::Exception(0x1b))),
                 Err(CallError::Unsupported) => {
@@ -70,6 +75,7 @@ impl HexagonVcpu {
         } else {
             vm.dispatch(Event::Trap(number), packet_pc.wrapping_add(4), &mut r)
         };
+        self.hvm = Some(vm);
         for index in [0, 1, 2, 3, 29] {
             if r[index] != self.regs.r[index] {
                 outputs[index] = Some(r[index]);

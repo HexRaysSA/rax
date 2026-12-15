@@ -247,3 +247,72 @@ fn invalid_roots_malformed_lists_and_unmapped_ranges() {
         Err(Fault::InvalidMap { descriptor: 0x1000 })
     );
 }
+
+#[test]
+fn cache_permissions_visit_every_directory_replica_and_no_target_data() {
+    // §9.4.2 replicates a 16 MiB PTE in four 4 MiB directory slots.
+    // The second slot can independently deny a new walk. Do not grant
+    // permission for it by looking only at the first page shift.
+    for endian in [Little, Big] {
+        let map = AddressSpace::Table(0x1000);
+        let mut descriptors = Vec::new();
+        let result = map.check_cache_range(0x003f_ffff, 2, endian, |at, bytes| {
+            descriptors.push(at);
+            bytes.copy_from_slice(&word(if at == 0x1000 { 0xfc6 } else { 0xa06 }, endian));
+            true
+        });
+        assert_eq!(
+            result,
+            Err(Fault::Access {
+                address: 0x0040_0000,
+                cause: 0x23
+            })
+        );
+        assert_eq!(descriptors, [0x1000, 0x1004]);
+
+        let mut count = 0;
+        map.check_cache_range(0, 0x0100_0000, endian, |at, bytes| {
+            assert_eq!(at, 0x1000 + count * 4);
+            count += 1;
+            bytes.copy_from_slice(&word(0xfc6, endian));
+            true
+        })
+        .unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(
+            map.check_cache_range(0x0040_0000, 1, endian, |_, _| false),
+            Err(Fault::InvalidMap { descriptor: 0x1004 })
+        );
+    }
+}
+
+#[test]
+fn cache_walk_stops_at_reserved_window_and_checks_list_continuations() {
+    let map = AddressSpace::Bootstrap;
+    let no_read = |_: u32, _: &mut [u8]| panic!("identity walk read a descriptor");
+    map.check_cache_range(0xfeff_fffc, 4, Little, no_read)
+        .unwrap();
+    assert_eq!(
+        map.check_cache_range(0xfeff_fffc, u32::MAX, Little, no_read),
+        Err(Fault::Access {
+            address: 0xff00_0000,
+            cause: 0x23
+        })
+    );
+    for endian in [Little, Big] {
+        let entries = [0x0000_0000_4000_0000, 0x0000_0001_2000_0000];
+        let result =
+            AddressSpace::Linear(0x4000).check_cache_range(0xfff, 2, endian, |at, bytes| {
+                let index = ((at - 0x4000) / 8) as usize;
+                bytes.copy_from_slice(&double(entries[index], endian));
+                true
+            });
+        assert_eq!(
+            result,
+            Err(Fault::Access {
+                address: 0x1000,
+                cause: 0x23
+            })
+        );
+    }
+}

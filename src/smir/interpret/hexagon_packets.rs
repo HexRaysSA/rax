@@ -407,7 +407,7 @@ impl SmirInterpreter {
                 && memory.hvm.is_some()
                 && snapshot.is_some()
             {
-                match hvm::call(context, imm) {
+                match hvm::call(context, &memory, imm) {
                     Ok(None) => {}
                     Ok(Some(outcome)) => {
                         virtual_call = Some(outcome);

@@ -63,6 +63,7 @@ pub(crate) enum Resume {
 
 #[derive(Debug)]
 pub(crate) enum CallError {
+    Translation(super::mmu::Fault),
     Privilege,
     Unsupported,
 }
@@ -119,6 +120,7 @@ impl Hvm {
         reg: u8,
         number: u8,
         r: &mut [u32; 32],
+        descriptor: impl FnMut(u32, &mut [u8]) -> bool,
     ) -> Result<Resume, CallError> {
         if self.user {
             return Err(CallError::Privilege);
@@ -149,16 +151,35 @@ impl Hvm {
             3 => r[0] = u32::from(std::mem::replace(&mut state.ie, r[0] & 1 != 0)),
             4 => r[0] = u32::from(state.ie),
             5 => r[0] = self.interrupts.operation(r[0], r[1], r[2]),
+            13 => {
+                // A.2.1: whole-cache commands ignore R1 and R2. The
+                // uncached engines refetch after this solo packet.
+                r[0] = match r[0] {
+                    0..=2 => 0,
+                    3..=5 => {
+                        self.map
+                            .check_cache_range(r[1], r[2], self.endian, descriptor)
+                            .map_err(CallError::Translation)?;
+                        0
+                    }
+                    _ => u32::MAX,
+                };
+            }
             14 => {
                 r[0] = self.time.timestamp as u32;
                 r[1] = (self.time.timestamp >> 32) as u32;
             }
             15 => self.time.timestamp = u64::from(r[0]) | (u64::from(r[1]) << 32),
             16 => return Ok(self.interrupts.wait(&mut r[0])),
+            // The Comet UP profile has one processor, no scheduling
+            // peer and no resources for a second VP (§10.4).
+            17 => {}
+            18 => r[0] = u32::MAX,
             19 => {
                 state.stopped = true;
                 return Ok(Resume::Stop);
             }
+            20 => r[0] = 0,
             21 => state.record.copy_from_slice(&r[..4]),
             22 => r[..4].copy_from_slice(&state.record),
             _ => {

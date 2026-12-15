@@ -20,6 +20,19 @@ impl HexagonVcpu {
         cpu
     }
 
+    pub(super) fn hvm_fault(fault: Fault) -> Error {
+        match fault {
+            Fault::Access { address, cause } => Error::PageFault {
+                vaddr: u64::from(address),
+                error_code: u64::from(cause),
+            },
+            Fault::InvalidMap { descriptor } => Error::HexagonMachineCheck {
+                cause: 0x03,
+                address: descriptor,
+            },
+        }
+    }
+
     fn translated(
         &self,
         address: u32,
@@ -32,22 +45,9 @@ impl HexagonVcpu {
         let translation = vm
             .map
             .translate(address, access, vm.user, self.endian, |at, bytes| {
-                self.require_ram_span(at, bytes.len()).is_ok()
-                    && self
-                        .monitor
-                        .read_protected(&self.mem, u64::from(at), bytes)
-                        .is_ok()
+                self.read_packet_ram(at, bytes).is_ok()
             })
-            .map_err(|fault| match fault {
-                Fault::Access { address, cause } => Error::PageFault {
-                    vaddr: u64::from(address),
-                    error_code: u64::from(cause),
-                },
-                Fault::InvalidMap { descriptor } => Error::HexagonMachineCheck {
-                    cause: 0x03,
-                    address: descriptor,
-                },
-            })?;
+            .map_err(Self::hvm_fault)?;
         let logical = translation.logical;
         let assigned = if CometTimer::contains(logical) {
             scalar_word && CometTimer::word(logical)

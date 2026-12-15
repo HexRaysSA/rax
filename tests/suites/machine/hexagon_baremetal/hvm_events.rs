@@ -399,3 +399,6 @@ mod guest_registers;
 
 #[path = "hvm_time.rs"]
 mod time;
+
+#[path = "hvm_processor.rs"]
+mod processor;
