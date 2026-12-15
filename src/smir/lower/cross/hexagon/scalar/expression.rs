@@ -1,0 +1,171 @@
+//! Selection of straight-line, register-only 64-bit expressions for one
+//! scalar operation. Values are constants, SMIR inputs or earlier results.
+//! This is a compile-time builder. It never interprets a guest operand.
+use super::*;
+use std::cell::RefCell;
+
+#[derive(Clone, Copy)]
+pub(super) enum Value {
+    Constant(u64),
+    Register(VReg),
+    Result(usize),
+}
+
+impl From<u64> for Value {
+    fn from(value: u64) -> Self {
+        Self::Constant(value)
+    }
+}
+impl From<VReg> for Value {
+    fn from(reg: VReg) -> Self {
+        Self::Register(reg)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Binary(Binary),
+    Compare(Condition),
+    Select(Value),
+    LeadingZeros,
+}
+
+#[derive(Clone, Copy)]
+struct Node {
+    op: Operation,
+    left: Value,
+    right: Value,
+}
+
+#[derive(Default)]
+pub(super) struct Expr(RefCell<Vec<Node>>);
+
+impl Expr {
+    fn push(&self, op: Operation, left: Value, right: Value) -> Value {
+        let mut nodes = self.0.borrow_mut();
+        let index = nodes.len();
+        nodes.push(Node { op, left, right });
+        Value::Result(index)
+    }
+
+    /// Integer arithmetic wraps modulo 2^64. Variable shift counts use
+    /// the low six bits on both targets. Callers handle larger distances.
+    pub(super) fn bin(&self, op: Binary, a: impl Into<Value>, b: impl Into<Value>) -> Value {
+        self.push(Operation::Binary(op), a.into(), b.into())
+    }
+
+    pub(super) fn cmp(&self, cond: Condition, a: impl Into<Value>, b: impl Into<Value>) -> Value {
+        self.push(Operation::Compare(cond), a.into(), b.into())
+    }
+
+    pub(super) fn select(&self, cond: Value, yes: impl Into<Value>, no: impl Into<Value>) -> Value {
+        self.push(Operation::Select(cond), yes.into(), no.into())
+    }
+
+    pub(super) fn clz(&self, value: Value) -> Value {
+        self.push(Operation::LeadingZeros, value, 0.into())
+    }
+
+    pub(super) fn bit(&self, value: Value, index: u32) -> Value {
+        self.bin(And, self.bin(Shr, value, u64::from(index)), 1)
+    }
+
+    pub(super) fn negate(&self, value: Value) -> Value {
+        self.bin(Sub, 0, value)
+    }
+
+    pub(super) fn emit(
+        self,
+        c: &mut Compiler<'_, impl Host>,
+        outputs: &[(VReg, Value)],
+        flags: Value,
+    ) -> Option<()> {
+        if outputs.is_empty()
+            || outputs.len() > 2
+            || (outputs.len() == 2 && outputs[0].0 == outputs[1].0)
+        {
+            return None;
+        }
+        let nodes = self.0.into_inner();
+        // Allocate only reachable expressions, immediately above the
+        // highest live SMIR input. Future operations may reuse every cell.
+        let mut live = vec![false; nodes.len()];
+        fn mark(live: &mut [bool], value: Value) -> Option<()> {
+            if let Value::Result(i) = value {
+                *live.get_mut(i)? = true;
+            }
+            Some(())
+        }
+        for &(_, value) in outputs {
+            mark(&mut live, value)?;
+        }
+        mark(&mut live, flags)?;
+        for (i, node) in nodes.iter().enumerate().rev() {
+            if live[i] {
+                mark(&mut live[..i], node.left)?;
+                mark(&mut live[..i], node.right)?;
+                if let Operation::Select(test) = node.op {
+                    mark(&mut live[..i], test)?;
+                }
+            }
+        }
+
+        let mut cells = Vec::with_capacity(nodes.len());
+        let mut next = c.first_temp + c.defined.len();
+        for (node, used) in nodes.into_iter().zip(live) {
+            if !used {
+                cells.push(None);
+                continue;
+            }
+            if next >= MAX_CELLS {
+                return None;
+            }
+            c.expression_input(A, node.left, &cells)?;
+            if !matches!(node.op, Operation::LeadingZeros) {
+                c.expression_input(B, node.right, &cells)?;
+            }
+            match node.op {
+                Operation::LeadingZeros => c.host.count_zeros(true, W64),
+                Operation::Binary(op) => c.host.binary(op, W64),
+                Operation::Compare(cond) => c.host.compare(cond, W64)?,
+                Operation::Select(test) => {
+                    c.expression_input(C, test, &cells)?;
+                    c.host.select();
+                }
+            }
+            c.host.store(next, A);
+            cells.push(Some(next));
+            next += 1;
+        }
+        c.high_water = c.high_water.max(next);
+
+        // A destination can alias a source or occupy an expression cell.
+        // Capture every result before publishing either half of the operation.
+        for (i, &(_, value)) in outputs.iter().enumerate() {
+            c.expression_input(A, value, &cells)?;
+            c.host.store(SCRATCH + i, A);
+        }
+        if !matches!(flags, Value::Constant(0)) {
+            c.expression_input(A, flags, &cells)?;
+            c.host.load(B, STICKY);
+            c.host.binary(Or, W64);
+            c.host.store(STICKY, A);
+        }
+        for (i, &(dst, _)) in outputs.iter().enumerate() {
+            c.host.load(A, SCRATCH + i);
+            c.write(dst, W64)?;
+        }
+        Some(())
+    }
+}
+
+impl<H: Host> Compiler<'_, H> {
+    fn expression_input(&mut self, reg: Reg, value: Value, cells: &[Option<usize>]) -> Option<()> {
+        match value {
+            Value::Constant(bits) => self.host.immediate(reg, bits),
+            Value::Register(src) => self.read(reg, src)?,
+            Value::Result(index) => self.host.load(reg, (*cells.get(index)?)?),
+        }
+        Some(())
+    }
+}

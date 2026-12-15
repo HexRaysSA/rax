@@ -950,6 +950,7 @@ impl HexagonVcpu {
                         super::decode::MULTIPLE_GPR_WRITES,
                     )));
                 }
+                self.effects.floating_point = rules.has_fp_operation();
                 // Native admission excludes transfers and loop-end markers.
                 // All other retirement, including HVM time and debugger
                 // exits, still goes through the normal packet transaction.

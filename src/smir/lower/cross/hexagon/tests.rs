@@ -427,3 +427,70 @@ fn decline_malformed_integer_operations_before_native_entry() {
         );
     }
 }
+
+#[test]
+fn fp_expression_cells_are_bounded_and_reused_only_after_result_capture() {
+    use crate::smir::ir::ops::HexFpOp;
+    let operation = |src, dst| K::HexFp {
+        dst,
+        src1: src,
+        src2: src,
+        op: HexFpOp::ConvUd2Sf,
+    };
+    let size = lower_both(&packet([operation(r(0), r(1))]), Profile::CycleAndTimer).unwrap();
+    assert!(size > FIRST_TEMP && size < MAX_CELLS);
+    let last = (MAX_CELLS - size) as u32;
+    for count in [last, last + 1] {
+        let src = VReg::Virtual(VirtualId(count - 1));
+        let ops = packet([
+            K::Mov {
+                dst: src,
+                src: SrcOperand::Imm64(-1),
+                width: W64,
+            },
+            operation(src, src),
+        ]);
+        assert_eq!(
+            lower_both(&ops, Profile::CycleAndTimer),
+            (count == last).then_some(MAX_CELLS)
+        );
+    }
+    let missing = VReg::Virtual(VirtualId(0));
+    assert!(lower_both(&packet([operation(missing, r(0))]), Profile::CycleAndTimer).is_none());
+    let ops = packet([
+        operation(r(0), missing),
+        K::Mov {
+            dst: r(1),
+            src: SrcOperand::Reg(missing),
+            width: W32,
+        },
+        K::Mov {
+            dst: r(2),
+            src: SrcOperand::Reg(arch(HexagonReg::Usr)),
+            width: W32,
+        },
+        K::SatN {
+            dst: r(3),
+            src: SrcOperand::Reg(r(0)),
+            sat_bits: 8,
+            signed: false,
+            set_ovf: true,
+            width: W32,
+        },
+    ]);
+    let leaf = lower_leaf(&ops);
+    let mut frame = vec![u64::MAX; MAX_CELLS];
+    for (input, expected, flags) in [
+        (0xffff_ffff, 0x4f80_0000, 0x21),
+        (0, 0, 0),
+        (1, 0x3f80_0000, 0),
+    ] {
+        let mut regs = HexagonRegisters::default();
+        regs.r[0] = input;
+        regs.set_usr(4);
+        assert!(leaf.execute(&mut regs, &mut frame, 0));
+        assert_eq!(regs.r[1], expected);
+        assert_eq!(regs.r[2], 4);
+        assert_eq!(regs.usr(), 4 | flags);
+    }
+}

@@ -7,6 +7,8 @@ use OpWidth::{W8, W16, W32, W64};
 
 mod bits;
 mod decbin;
+mod expression;
+mod fp;
 mod products;
 mod saturation;
 pub(super) use decbin::CABAC_TABLE;
@@ -37,6 +39,7 @@ pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> O
     let mut compiler = Compiler {
         host,
         defined: Vec::new(),
+        high_water: 0,
         first_temp: FIRST_TEMP + if cabac { CABAC_ROWS } else { 0 },
         contested,
     };
@@ -76,7 +79,9 @@ pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> O
     }
     compiler.host.finish();
     Some(Layout {
-        cells: compiler.first_temp + compiler.defined.len(),
+        cells: compiler
+            .high_water
+            .max(compiler.first_temp + compiler.defined.len()),
         cabac,
     })
 }
@@ -85,6 +90,7 @@ struct Compiler<'a, H> {
     host: &'a mut H,
     defined: Vec<bool>,
     first_temp: usize,
+    high_water: usize,
     contested: u32,
 }
 
@@ -267,6 +273,12 @@ impl<H: Host> Compiler<'_, H> {
                 self.bit_operation(op, width)?;
                 self.write(dst, width)
             }
+            K::HexFp {
+                dst,
+                src1,
+                src2,
+                op,
+            } => self.floating(dst, src1, src2, op),
             K::HexTlbMatch { dst, src1, src2 } => self.tlb_match(dst, src1, src2),
             K::HexCabacDecBin {
                 dst,

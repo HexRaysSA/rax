@@ -119,6 +119,15 @@ pub(super) struct Grouping {
 }
 
 impl PacketRules {
+    /// A class test alone can trigger an enabled accrued exception.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn has_fp_operation(&self) -> bool {
+        self.system.saw_fp
+    }
+
     /// Called once per occupied slot, before advancing the slot count.
     /// Extenders count toward packet size but never consume a slot.
     pub(super) fn check_system(

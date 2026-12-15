@@ -1,5 +1,5 @@
 //! Independent V68 arithmetic, conversions, predicate results and status under
-//! every FPRND value. One QEMU batch supplies both direct and SMIR expectations.
+//! every FPRND value. One QEMU batch supplies direct, SMIR and native expectations.
 use super::*;
 use rax::smir::ir::context::ArchRegState;
 use rax::smir::optimize::OptLevel;
@@ -76,6 +76,18 @@ fn input(pair: bool, index: usize, mode: u32, values: &[u64]) -> HexState {
 }
 
 fn compare_modes(pair: bool, forms: &[&str]) {
+    let values = operands(pair);
+    let mut inputs = Vec::new();
+    for mode in 0..4 {
+        for i in 0..values.len() {
+            inputs.push(input(pair, i, mode, &values));
+        }
+    }
+    // Per width, 13 conversions, four comparisons, one classification and two extrema.
+    compare_inputs(forms, &inputs, 20);
+}
+
+fn compare_inputs(forms: &[&str], inputs: &[HexState], _native_forms: usize) {
     let Some(oracle) = oracle_path() else {
         return oracle_wire::unavailable("Hexagon FP oracle unavailable");
     };
@@ -84,25 +96,32 @@ fn compare_modes(pair: bool, forms: &[&str]) {
         return oracle_wire::unavailable("Hexagon assembler unavailable");
     };
     assert_eq!(encodings.len(), forms.len());
-    let values = operands(pair);
     let mut cases = Vec::new();
     for words in &encodings {
         assert_eq!(words.len(), 1);
-        for mode in 0..4 {
-            for i in 0..values.len() {
-                cases.push((words.clone(), input(pair, i, mode, &values)));
-            }
-        }
+        cases.extend(inputs.iter().map(|state| (words.clone(), state.clone())));
     }
-    let per_form = 4 * values.len();
+    let per_form = inputs.len();
     assert_eq!(cases.len(), forms.len() * per_form);
     let expected = run_oracle(&oracle, &cases);
     assert_eq!(expected.len(), cases.len());
     let mut memory = FlatMemory::new(0x100);
     let mut interpreter = SmirInterpreter::new();
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    let mut native_counts = [0u64; 3];
     for (index, (words, form)) in encodings.iter().zip(forms).enumerate() {
         let functions = [OptLevel::O0, OptLevel::O1, OptLevel::O2]
             .map(|level| (level, fixture::function(words, level)));
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let mut native = std::array::from_fn::<_, 3, _>(|_| {
+            fixture::machine(words[0], 0, CODE_ADDR, Endianness::Little).0
+        });
         let range = (index * per_form)..((index + 1) * per_form);
         for ((_, state), reference) in cases[range.clone()].iter().zip(&expected[range]) {
             let detail = || {
@@ -116,7 +135,32 @@ fn compare_modes(pair: bool, forms: &[&str]) {
             let cpu = run_rax(words, state).unwrap_or_else(|| panic!("CPU rejected {}", detail()));
             assert_eq!(cpu.w[..=I_USR], reference.w[..=I_USR], "CPU {}", detail());
             let before = rax_regs_from_state(state);
-            for (level, function) in &functions {
+            for (_position, (level, function)) in functions.iter().enumerate() {
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                {
+                    let jit = &mut native[_position];
+                    jit.set_state(&CpuState::hexagon(before.clone())).unwrap();
+                    let exit = jit.step_jit(*level).unwrap();
+                    assert!(exit.is_none(), "JIT {level:?} {exit:?} {}", detail());
+                    let result = fixture::regs(jit);
+                    assert_eq!(result.r, reference.w[..NREG], "JIT {level:?} {}", detail());
+                    assert_eq!(
+                        u32::from_le_bytes(result.p),
+                        reference.w[I_PRED],
+                        "JIT {level:?} {}",
+                        detail()
+                    );
+                    assert_eq!(
+                        result.usr(),
+                        reference.w[I_USR],
+                        "JIT {level:?} {}",
+                        detail()
+                    );
+                    assert_eq!(result.pc(), CODE_ADDR + 4);
+                }
                 let mut ctx = fixture::context(&before);
                 let result = interpreter.execute_block(
                     &mut ctx,
@@ -141,6 +185,33 @@ fn compare_modes(pair: bool, forms: &[&str]) {
                 );
                 assert_eq!(h.usr, reference.w[I_USR], "{level:?} {}", detail());
             }
+        }
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        for (total, cpu) in native_counts.iter_mut().zip(&native) {
+            *total += cpu.jit_stats().native_packets;
+        }
+    }
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        eprintln!(
+            "Hexagon native FP O0/O1/O2 {native_counts:?} of {}",
+            cases.len()
+        );
+        if std::env::var_os("RAX_NO_JIT").is_some() {
+            assert_eq!(native_counts, [0; 3]);
+        } else {
+            assert!(
+                native_counts
+                    .iter()
+                    .all(|&count| count >= (_native_forms * per_form) as u64),
+                "{native_counts:?}"
+            );
         }
     }
     eprintln!(
@@ -223,4 +294,42 @@ fn double_source_and_pair_conversions() {
             "r5:4 = convert_ud2df(r1:0)",
         ],
     );
+}
+
+#[test]
+fn classification_all_masks_signed_categories_and_signaling_nans() {
+    for pair in [false, true] {
+        let values: &[u64] = if pair {
+            &[
+                0,
+                1,
+                1 << 52,
+                0x7ff0_0000_0000_0000,
+                0x7ff0_0000_0000_0001,
+                0x7ff8_0000_0000_0001,
+            ]
+        } else {
+            &[0, 1, 1 << 23, 0x7f80_0000, 0x7f80_0001, 0x7fc0_0001]
+        };
+        let mut inputs = Vec::new();
+        for sign in [0, if pair { 1u64 << 63 } else { 1 << 31 }] {
+            for &value in values {
+                let bits = value | sign;
+                let mut state = HexState::zeroed();
+                state.w[usize::from(!pair)] = bits as u32;
+                if pair {
+                    state.w[1] = (bits >> 32) as u32;
+                }
+                state.w[I_USR] = 0x00c0_0021;
+                state.w[I_PRED] = 0x7f01_80fe;
+                inputs.push(state);
+            }
+        }
+        let source = if pair { "dfclass(r1:0" } else { "sfclass(r1" };
+        let forms: Vec<_> = (0..32)
+            .map(|mask| format!("p2 = {source},#{mask})"))
+            .collect();
+        let refs: Vec<_> = forms.iter().map(String::as_str).collect();
+        compare_inputs(&refs, &inputs, 32);
+    }
 }

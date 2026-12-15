@@ -39,9 +39,9 @@ impl<H: Host> Compiler<'_, H> {
             self.host.copy(C, A, W64);
             self.host.load(B, SOURCE);
             self.host.compare(Condition::Ne, W64)?;
-            self.host.load(B, OVERFLOW);
+            self.host.load(B, STICKY);
             self.host.binary(Or, W64);
-            self.host.store(OVERFLOW, A);
+            self.host.store(STICKY, A);
             self.host.copy(A, C, W64);
         }
         Some(())

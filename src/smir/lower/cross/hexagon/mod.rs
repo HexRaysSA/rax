@@ -28,7 +28,7 @@ const OLD_PRED: usize = 36;
 const CLAIMS: usize = 40;
 const CONFLICT: usize = 41;
 const OLD_USR: usize = 42;
-const OVERFLOW: usize = 43;
+const STICKY: usize = 43;
 // Scratch slots are private to a single operation. Every read follows
 // a write in that operation, even when reusing the vCPU's frame.
 const SCRATCH: usize = 44;
@@ -193,7 +193,7 @@ impl NativePacket {
         frame[CLAIMS] = 0;
         frame[CONFLICT] = 0;
         frame[OLD_USR] = u64::from(registers.usr());
-        frame[OVERFLOW] = 0;
+        frame[STICKY] = 0;
         if self.layout.cabac {
             frame[FIRST_TEMP..FIRST_TEMP + CABAC_ROWS].copy_from_slice(&scalar::CABAC_TABLE);
         }
@@ -206,10 +206,10 @@ impl NativePacket {
         if frame[CONFLICT] != 0 {
             return false;
         }
-        // All overflow results are sticky. Neither a canceled packet
-        // nor an ordinary USR read in this packet sees this update.
-        if frame[OVERFLOW] != 0 {
-            registers.set_usr(registers.usr() | 1);
+        // OVF and the five FP exception flags become visible together.
+        // Ordinary USR reads within the packet still use its entry value.
+        if frame[STICKY] != 0 {
+            registers.set_usr(registers.usr() | (frame[STICKY] as u32 & 0x3f));
         }
         for (slot, value) in registers.r.iter_mut().zip(&frame[..PRED]) {
             *slot = *value as u32;

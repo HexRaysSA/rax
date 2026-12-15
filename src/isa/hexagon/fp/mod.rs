@@ -8,14 +8,15 @@ mod convert;
 mod reciprocal;
 mod round;
 
-use round::{DOUBLE, Rounding, SINGLE};
+use round::Rounding;
+pub(crate) use round::{DOUBLE, Format, SINGLE};
 use std::cmp::Ordering;
 
-const USR_FPINVF: u32 = 1 << 1;
-const USR_FPDBZF: u32 = 1 << 2;
-const USR_FPOVFF: u32 = 1 << 3;
-const USR_FPUNFF: u32 = 1 << 4;
-const USR_FPINPF: u32 = 1 << 5;
+pub(crate) const USR_FPINVF: u32 = 1 << 1;
+pub(crate) const USR_FPDBZF: u32 = 1 << 2;
+pub(crate) const USR_FPOVFF: u32 = 1 << 3;
+pub(crate) const USR_FPUNFF: u32 = 1 << 4;
+pub(crate) const USR_FPINPF: u32 = 1 << 5;
 
 /// V68 PRM §4.3.4 and Table 8-15. An FP packet samples all five
 /// sticky flags at commit, including those set by earlier packets.

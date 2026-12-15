@@ -367,3 +367,92 @@ fn sticky_overflow_publishes_only_on_success_and_uses_packet_old_inputs() {
         native(&cpu, 2);
     }
 }
+
+#[test]
+fn native_fp_traps_only_after_committing_results_and_sticky_flags() {
+    // When the source is a signaling NaN, sfclass does not set FPINVF.
+    // It still samples all five accrued flags, including ones from an
+    // earlier packet. Integer conversion saturates before the trap.
+    for level in [O0, O1, O2] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            for (word, input, raised, expected) in [
+                (0x85e2_c500, 0x7f80_0001, 0, 0x1234),    // p0=sfclass(r2,#5)
+                (0xc7e2_c460, 0x7f80_0001, 0x02, 0x1234), // p0=sfcmp.eq(r2,r4)
+                (0x8b82_c004, 0x7f80_0000, 0x02, 0x7fff_ffff), // r4=convert_sf2w(r2)
+                (0x8b82_c004, 0x3fc0_0000, 0x20, 2),
+            ] {
+                let (mut cpu, _, mut initial) = machine(word, 0, 0x1000, endian);
+                initial.r[2] = input;
+                initial.r[4] = 0x1234;
+                initial.c[18] = 93;
+                for flags in [0, 2, 4, 8, 16, 32] {
+                    for enable in 0..32 {
+                        let usr = 1 | (1 << 10) | flags | (enable << 25);
+                        initial.set_usr(usr);
+                        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+                        let exit = cpu.step_jit(level).unwrap();
+                        let trap = (flags | raised) & (enable << 1) != 0;
+                        if trap {
+                            assert!(matches!(exit, Some(VcpuExit::Exception(0xbf))), "{exit:?}");
+                        } else {
+                            assert!(exit.is_none(), "{exit:?}");
+                        }
+                        let after = regs(&cpu);
+                        assert_eq!(after.pc(), 0x1004);
+                        assert_eq!(after.r[4], expected);
+                        assert_eq!(after.usr(), usr | raised);
+                        assert_eq!(after.c[18], if trap { 93 } else { 94 });
+                    }
+                }
+                native(&cpu, 6 * 32);
+            }
+        }
+    }
+}
+
+#[test]
+fn native_fp_reads_entry_operands_across_aliases() {
+    for level in [O0, O1, O2] {
+        for word in [
+            0xe8c2_c464, // r5:4=dfmin(r3:2,r5:4)
+            0x8822_c022, // r2=convert_ud2sf(r3:2)
+            0x8b82_c002, // r2=convert_sf2w(r2)
+        ] {
+            parity(&[word], level, true);
+        }
+    }
+}
+
+#[test]
+fn native_fp_collision_rolls_back_before_an_enabled_postcommit_trap() {
+    // r4=convert_sf2w(r2) / p0=cmp.eq(r1,r2) / if(p0.new) r4=#5.
+    for level in [O0, O1, O2] {
+        let (mut cpu, ram, mut initial) =
+            machine(0x8b82_4004, 0x7f80_0001, 0x1000, Endianness::Little);
+        ram.write_obj(0xf201_4200u32.to_le(), GuestAddress(0x1004))
+            .unwrap();
+        ram.write_obj(0x7e00_e0a4u32.to_le(), GuestAddress(0x1008))
+            .unwrap();
+        initial.r[2] = initial.r[1];
+        initial.r[4] = 0x1234;
+        initial.set_usr(1 << 25);
+        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+        assert!(matches!(
+            cpu.step_jit(level).unwrap(),
+            Some(VcpuExit::Exception(0x1d))
+        ));
+        same(&initial, &regs(&cpu));
+        native(&cpu, 1);
+        initial.r[1] = 0;
+        cpu.set_state(&CpuState::hexagon(initial)).unwrap();
+        assert!(matches!(
+            cpu.step_jit(level).unwrap(),
+            Some(VcpuExit::Exception(0xbf))
+        ));
+        let result = regs(&cpu);
+        assert_eq!(result.r[4], u32::MAX);
+        assert_eq!(result.usr(), (1 << 25) | 2);
+        assert_eq!(result.pc(), 0x100c);
+        native(&cpu, 2);
+    }
+}

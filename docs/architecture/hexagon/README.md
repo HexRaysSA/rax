@@ -775,8 +775,16 @@ state to six bits before loading the four ranges and two successor states
 packed in one cell. The `native_integer` tests cover every combination of
 state, range bucket, MPS bit and decoded symbol.
 
-Branches, loop ends, memory accesses, suspended MMIO, floating point,
-HVX and unrecognized operation shapes continue through direct execution
+Single- and double-precision classification, comparison, min/max and
+conversions use integer operations on raw bits. They handle NaNs,
+signed zeros, subnormals, integer limits, all four USR rounding modes
+and explicit chop. New flags accumulate privately alongside integer
+overflow. On success the packet retires before an enabled FP trap.
+Even a classification can trigger a trap for an earlier sticky flag.
+A conflicting write discards every result and pending flag.
+
+Branches, loop ends, memory accesses, suspended MMIO, remaining FP
+arithmetic and approximations, HVX and unrecognized shapes continue through direct execution
 at the original packet boundary. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in
 `hexagon_bare_metal` verify native invocation counts and exact fallback.

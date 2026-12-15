@@ -52,20 +52,20 @@ impl Rounding {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Format {
+pub(crate) struct Format {
     pub sign: u64,
     pub inf: u64,
     pub fraction: u32,
     pub bias: i32,
 }
 
-pub(super) const SINGLE: Format = Format {
+pub(crate) const SINGLE: Format = Format {
     sign: 0x8000_0000,
     inf: 0x7f80_0000,
     fraction: 23,
     bias: 127,
 };
-pub(super) const DOUBLE: Format = Format {
+pub(crate) const DOUBLE: Format = Format {
     sign: 0x8000_0000_0000_0000,
     inf: 0x7ff0_0000_0000_0000,
     fraction: 52,
@@ -93,7 +93,7 @@ impl Format {
     }
 
     /// Decode finite inputs after the caller has handled NaNs and infinities.
-    pub fn finite(self, raw: u64) -> Finite {
+    pub(super) fn finite(self, raw: u64) -> Finite {
         let exp = ((raw & self.inf) >> self.fraction) as i32;
         let hidden = 1u64 << self.fraction;
         let fraction = raw & (hidden - 1);
@@ -122,7 +122,7 @@ impl Format {
         })
     }
 
-    pub fn round(self, value: Finite, sticky: bool, status: &mut FpStatus) -> u64 {
+    pub(super) fn round(self, value: Finite, sticky: bool, status: &mut FpStatus) -> u64 {
         let Finite {
             negative,
             significand,
