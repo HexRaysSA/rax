@@ -911,3 +911,59 @@ fn duplex_compare_supplies_the_guard_and_conditional_return_in_one_packet() {
         "packed predicate control write is not a .new producer",
     );
 }
+
+#[test]
+fn guest_registers_preserve_operand_bits_and_slot_limits() {
+    for (word, opcode, operation, indices) in [
+        (0x6822_c01e, "G4_tfrgcpp", "hexagon_guest_read", &[2, 3][..]),
+        (0x6a21_c01f, "G4_tfrgcrr", "hexagon_guest_read", &[1]),
+        (0x631e_c000, "G4_tfrgpcp", "hexagon_guest_write", &[0, 1]),
+        (0x621f_c003, "G4_tfrgrcr", "hexagon_guest_write", &[3]),
+    ] {
+        for endian in [
+            rax::config::Endianness::Little,
+            rax::config::Endianness::Big,
+        ] {
+            let value = packet_endian(&[word], endian);
+            let decoded = &value["decoded_ops"][0];
+            assert_eq!(decoded["opcode"], opcode);
+            assert_eq!(decoded["fields"][0]["value"], (word >> 16) & 31);
+            assert_eq!(decoded["fields"][1]["value"], word & 31);
+            assert_eq!(value["control_flow"]["kind"], "fallthrough");
+            let ops = value["smir"]["ops"].as_array().unwrap();
+            let found = ops
+                .iter()
+                .filter(|op| op["opcode"] == operation)
+                .map(|op| {
+                    assert_eq!(op["side_effects"], true);
+                    op["kind"]["index"].as_u64().unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(found, indices);
+        }
+    }
+    let store = packet(&[0x6a23_4005, 0xa1a4_d200]);
+    assert_eq!(store["decoded_ops"][1]["scalar_new_source"]["register"], 5);
+    for words in [
+        [0x6a20_4000, 0x6a21_c001],
+        [0x6201_4001, 0x6822_c002],
+        [0x7f00_4000, 0x6822_c000],
+        [0x0000_4000, 0x6a20_c000],
+        [0x6a20_4000, 0x6220_c004],
+    ] {
+        let value = packet(&words);
+        assert_eq!(
+            value["packet_flags"]["warnings"][0], "invalid_guest_register_packet",
+            "{words:x?}"
+        );
+        assert_rejected(&value, "exclusive use of slot 3");
+    }
+    for word in [0x6821_c002, 0x6300_c003, 0x6202_c023, 0x6a20_e003] {
+        let value = packet(&[word]);
+        assert_eq!(
+            value["packet_flags"]["warnings"][0],
+            "reserved_guest_register_encoding"
+        );
+        assert_rejected(&value, "reserved G4 fields or odd register pair");
+    }
+}

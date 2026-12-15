@@ -68,6 +68,31 @@ impl Guest {
         }
     }
 
+    fn args(&mut self, values: &[u32]) {
+        let mut r = regs(&self.cpu);
+        r.r[..values.len()].copy_from_slice(values);
+        self.cpu.update_state(&CpuState::hexagon(r)).unwrap();
+        let ArchRegState::Hexagon(h) = &mut self.ctx.arch_regs else {
+            unreachable!()
+        };
+        for (index, value) in values.iter().copied().enumerate() {
+            h.set_r(index as u8, value);
+        }
+    }
+
+    fn restore_cpu(&mut self) {
+        let saved = self.cpu.capture_backend_context().unwrap().unwrap();
+        assert_eq!(&saved.data[..8], b"RAXHM004");
+        let state = self.cpu.get_state().unwrap();
+        let ram =
+            Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), self.image.len())]).unwrap());
+        ram.write_slice(&self.image, GuestAddress(0)).unwrap();
+        self.cpu = HexagonVcpu::new_hvm(0, ram, HexagonIsa::V68, Endianness::Little);
+        self.cpu
+            .restore_checkpoint_context(&state, &EmulatorState::default(), Some(&saved))
+            .unwrap();
+    }
+
     fn step(&mut self, to: u32, retire: bool) -> HexagonRegisters {
         let pc = self.cpu.current_pc();
         assert_eq!(self.ctx.pc, pc);
@@ -117,7 +142,17 @@ impl Guest {
     }
 
     fn enter_user(level: OptLevel, user: &[u32], general: &[u32], trap: &[u32]) -> Self {
-        // Set GEVB, install a 4 MiB U+X identity map, provide the initial
+        Self::enter_user_on_map(level, user, general, trap, 0x825)
+    }
+
+    fn enter_user_on_map(
+        level: OptLevel,
+        user: &[u32],
+        general: &[u32],
+        trap: &[u32],
+        pde: u32,
+    ) -> Self {
+        // Set GEVB, install a 4 MiB user-executable identity map, provide the initial
         // GELR/GSR/GOSP in R0..R2, and use vmrte to enter User mode.
         let mut guest = Self::new(
             level,
@@ -141,7 +176,7 @@ impl Guest {
                 (0x1808, general),
                 (0x1814, trap),
             ],
-            0x825,
+            pde,
         );
         for to in [
             0x1004, 0x1008, 0x100c, 0x1010, 0x1018, 0x101c, 0x1020, 0x1024,
@@ -358,3 +393,6 @@ fn registration_only_requires_instruction_alignment_and_version_matches_appendix
 
 #[path = "hvm_interrupts.rs"]
 mod interrupts;
+
+#[path = "hvm_guest_registers.rs"]
+mod guest_registers;

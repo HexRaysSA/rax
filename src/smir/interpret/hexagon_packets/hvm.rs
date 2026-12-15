@@ -155,7 +155,33 @@ pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
     Some(resume(context, action))
 }
 
-/// Every successful HVM operation is a block boundary. The next fetch can
+pub(super) fn check_guest_register(context: &SmirContext, index: u8) -> Result<(), ExitReason> {
+    let vm = match &context.arch_regs {
+        ArchRegState::Hexagon(regs) => regs.hvm.as_ref(),
+        _ => None,
+    }
+    .ok_or(ExitReason::Unsupported {
+        addr: context.pc,
+        operation: "Hexagon guest transfer requires HVM",
+    })?;
+    vm.check_guest_register(index)
+        .map_err(|vector| ExitReason::Interrupt { vector })
+}
+
+/// Called only after packet entry has checked every G4 operand.
+pub(super) fn event_record(context: &mut SmirContext) -> &mut [u32; 4] {
+    let ArchRegState::Hexagon(regs) = &mut context.arch_regs else {
+        unreachable!("validated Hexagon execution context")
+    };
+    &mut regs
+        .hvm
+        .as_mut()
+        .expect("checked guest execution profile")
+        .events
+        .record
+}
+
+/// Every successful HVM virtual instruction is a block boundary. The next fetch can
 /// use a different virtual map, privilege level, or event PC.
 pub(super) fn call(context: &mut SmirContext, word: u32) -> Result<Option<Resume>, ExitReason> {
     let ArchRegState::Hexagon(regs) = &mut context.arch_regs else {

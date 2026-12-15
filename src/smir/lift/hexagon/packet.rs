@@ -101,6 +101,8 @@ impl HexagonLifter {
                 addr,
                 mnemonic: if self.packet_flow.rules.invalid_solo_group {
                     "Hexagon system trap must be the only packet word"
+                } else if self.packet_flow.rules.invalid_guest_group {
+                    "Hexagon guest transfer requires exclusive use of slot 3"
                 } else if self.packet_flow.rules.invalid_locked_group {
                     "illegal Hexagon locked packet grouping"
                 } else if self.packet_flow.rules.invalid_temporary_group {

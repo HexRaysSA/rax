@@ -2,12 +2,14 @@ use crate::config::HexagonIsa;
 
 mod compound;
 mod duplex;
+mod guest;
 mod hvx;
 mod memory;
 mod packet;
 mod vector_new;
 pub use duplex::decode_duplex;
 pub(crate) use duplex::decode_duplex_extended;
+pub use guest::GuestTransfer;
 use memory::*;
 pub use packet::decode;
 pub(crate) use packet::{
@@ -451,6 +453,8 @@ pub enum DecodedInsn {
         amt: u8,
         kind: ShiftKind,
     },
+    /// G4 guest-register access in slot 3, sharing the HVM event record.
+    GuestTransfer(GuestTransfer),
     TfrCrR {
         dst: u8,
         src: u8,

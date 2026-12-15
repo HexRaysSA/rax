@@ -862,6 +862,17 @@ impl HexagonVcpu {
                     self.invalid_packet(self.regs.pc(), "invalid HVX histogram packet".into())
                 );
             }
+            if let Some(transfer) = rules.guest {
+                let Some(vm) = &self.hvm else {
+                    return Err(self.invalid_packet(
+                        state.packet_pc,
+                        "Hexagon guest transfer requires HVM".into(),
+                    ));
+                };
+                if let Err(cause) = vm.check_guest_register(transfer.guest) {
+                    return Ok(Some(VcpuExit::Exception(cause)));
+                }
+            }
             self.effects.admitted_words = admitted_words;
             if claims.conflict {
                 return Ok(Some(VcpuExit::Exception(

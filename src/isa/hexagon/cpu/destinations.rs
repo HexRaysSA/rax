@@ -32,6 +32,13 @@ fn update(addr: AddrMode) -> u32 {
 pub(super) fn destinations(insn: &DecodedInsn) -> u32 {
     use DecodedInsn::*;
     let result = match *insn {
+        GuestTransfer(access) if !access.to_guest => {
+            if access.pair {
+                pair(access.gpr)
+            } else {
+                single(access.gpr)
+            }
+        }
         Add { dst, .. }
         | Sub { dst, .. }
         | And { dst, .. }

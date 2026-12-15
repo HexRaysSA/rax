@@ -222,6 +222,8 @@ impl SmirInterpreter {
                     op.kind,
                     OpKind::HexagonPacketBegin
                         | OpKind::HexagonPacketCommit
+                        | OpKind::HexagonGuestRead { .. }
+                        | OpKind::HexagonGuestWrite { .. }
                         | OpKind::HexagonCheckGprWrites { .. }
                 )
             })

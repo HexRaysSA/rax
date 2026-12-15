@@ -1220,6 +1220,18 @@ pub enum OpKind {
     /// Publish the current Hexagon packet's validated memory/register effects.
     HexagonPacketCommit,
 
+    /// One 32-bit half of a G4 access to the HVM event record. Check
+    /// privilege even for dead reads. Both halves of a pair retire or
+    /// roll back with the packet. Neither operation admits native lowering.
+    HexagonGuestRead {
+        dst: VReg,
+        index: u8,
+    },
+    HexagonGuestWrite {
+        index: u8,
+        src: VReg,
+    },
+
     /// Claim general-register destinations for one Hexagon slot. Bit N of
     /// mask denotes RN. An absent condition always claims the mask. For
     /// an architectural register, bit 0 of its packet-entry value must

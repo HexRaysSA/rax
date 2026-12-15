@@ -108,6 +108,13 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 {"letter":"x", "bits":[20,19,18,17,16], "value":reg, "width":5},
                 {"letter":"i", "bits":[12,11,10,9,8,4,3,2], "value":imm, "width":8},
             ]),
+            HexInsn::GuestTransfer(transfer) => {
+                let (src, dst) = transfer.operands();
+                json!([
+                    {"letter":"s","bits":[20,19,18,17,16],"value":src,"width":5},
+                    {"letter":"d","bits":[4,3,2,1,0],"value":dst,"width":5},
+                ])
+            }
             _ => hex_fields(word),
         };
         valid_order &= transfers.accept(&decoded.insn);
@@ -152,6 +159,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             "parse_bits": parse,
             "opcode": match decoded.insn {
                 HexInsn::Trap1 { .. } => Some("J2_trap1"),
+                HexInsn::GuestTransfer(transfer) => Some(transfer.opcode()),
                 _ => decoded.opcode.map(hex_opcode::opcode_name),
             },
             "op": format!("{:?}", decoded.insn),
@@ -178,6 +186,8 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
 
     if transfers.invalid_solo_group {
         warnings.push("illegal_system_trap_packet");
+    } else if transfers.invalid_guest_group {
+        warnings.push("invalid_guest_register_packet");
     } else if transfers.invalid_locked_group {
         warnings.push("illegal_locked_packet");
     } else if transfers.invalid_temporary_group {

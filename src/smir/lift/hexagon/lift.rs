@@ -1406,7 +1406,9 @@ impl HexagonLifter {
                 ControlFlow::Syscall
             }
 
-            DecodedInsn::TfrCrR { .. } | DecodedInsn::TfrRrCr { .. } => {
+            DecodedInsn::GuestTransfer(_)
+            | DecodedInsn::TfrCrR { .. }
+            | DecodedInsn::TfrRrCr { .. } => {
                 return self.lift_control_transfer(insn, addr, ctx);
             }
 

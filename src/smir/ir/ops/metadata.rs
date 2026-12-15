@@ -331,6 +331,7 @@ impl OpKind {
             | OpKind::ReadFlags { dst, .. }
             | OpKind::TestCondition { dst, .. }
             | OpKind::SetCC { dst, .. }
+            | OpKind::HexagonGuestRead { dst, .. }
             | OpKind::ReadSysReg { dst, .. } => vec![*dst],
 
             OpKind::ArmDpRegShift { dst, .. } => dst.iter().copied().collect(),
@@ -732,6 +733,7 @@ impl OpKind {
             | OpKind::EbpfInstruction { .. }
             | OpKind::HexagonPacketBegin
             | OpKind::HexagonPacketCommit
+            | OpKind::HexagonGuestWrite { .. }
             | OpKind::HexagonCheckGprWrites { .. }
             | OpKind::Nop
             | OpKind::Undefined { .. }
@@ -757,6 +759,8 @@ impl OpKind {
                     | OpKind::EbpfInstruction { .. }
                     | OpKind::HexagonPacketBegin
                     | OpKind::HexagonPacketCommit
+                    | OpKind::HexagonGuestRead { .. }
+                    | OpKind::HexagonGuestWrite { .. }
                     | OpKind::HexagonCheckGprWrites { .. }
                     | OpKind::HvxIndexed(..)
                     | OpKind::HvxMemory(..)

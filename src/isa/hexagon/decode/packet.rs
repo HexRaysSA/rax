@@ -90,6 +90,7 @@ pub(crate) enum OpcodeRestriction {
     PairOrder,
     RegisterTrap,
     ReservedTrap,
+    ReservedGuest,
 }
 
 impl OpcodeRestriction {
@@ -98,6 +99,7 @@ impl OpcodeRestriction {
             Self::Revision { .. } | Self::RegisterTrap => "unsupported_hexagon_revision",
             Self::PairOrder => "unsupported_hvx_pair_order",
             Self::ReservedTrap => "reserved_trap_encoding",
+            Self::ReservedGuest => "reserved_guest_register_encoding",
         }
     }
 }
@@ -109,6 +111,7 @@ impl std::fmt::Display for OpcodeRestriction {
                 write!(f, "{} requires V{minimum}", opcode::opcode_name(*opcode))
             }
             Self::ReservedTrap => f.write_str("reserved bits in trap0"),
+            Self::ReservedGuest => f.write_str("reserved G4 fields or odd register pair"),
             Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
             Self::PairOrder => f.write_str("invalid HVX pair order before V69"),
         }
@@ -150,6 +153,9 @@ pub(crate) fn packet_word(
     immext: Option<u32>,
     isa: HexagonIsa,
 ) -> Result<(DecodedWord, Option<u8>), OpcodeRestriction> {
+    if let Some(access) = GuestTransfer::decode(word)? {
+        return Ok(access.decoded());
+    }
     // V68 p.389 and LLVM J2_trap1. The source opcode table comes
     // from a user-mode emulator and omits the supervisor trap entirely.
     // Keep the five reserved low bits and bit 13 out of the immediate.
@@ -239,6 +245,8 @@ pub(crate) struct PacketRules {
     incompatible_with_locked: bool,
     pub(crate) invalid_locked_group: bool,
     pub(crate) invalid_solo_group: bool,
+    pub(crate) guest: Option<GuestTransfer>,
+    pub(crate) invalid_guest_group: bool,
     vectors: vector_new::VectorHistory,
     pub(crate) invalid_vector_source: bool,
     pub(crate) invalid_indexed_group: bool,
@@ -295,6 +303,28 @@ impl PacketRules {
             return false;
         }
         let extended = std::mem::take(&mut self.extended);
+        // LLVM G4 TypeCR uses only slot 3, the first occupied slot.
+        // Neither the guest transfer nor its operands take an extender.
+        if let DecodedInsn::GuestTransfer(transfer) = insn {
+            if self.slots != 0 || extended {
+                self.invalid_guest_group = true;
+                return false;
+            }
+            self.guest = Some(*transfer);
+        } else if self.guest.is_some()
+            && matches!(
+                insn,
+                DecodedInsn::TfrCrR { .. }
+                    | DecodedInsn::TfrCrRPair { .. }
+                    | DecodedInsn::TfrRrCr { .. }
+                    | DecodedInsn::TfrRrCrPair { .. }
+                    | DecodedInsn::LoopStartImm { .. }
+                    | DecodedInsn::LoopStartReg { .. }
+            )
+        {
+            self.invalid_guest_group = true;
+            return false;
+        }
         if self.slots >= 4 {
             return false;
         }

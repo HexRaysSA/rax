@@ -104,6 +104,23 @@ An event before vector registration terminates this virtual processor.
 The initial fault remains visible to the monitor. Subsequent steps stop,
 as they do after `vmstop` (#19).
 
+### Guest event registers
+
+[HVM Table 5-1](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=21)
+names G0 through G3 as GELR, GSR, GOSP and GBADVA. The original interface
+uses virtual instructions. The V4+ path in
+[Linux v6.12 event entry](https://github.com/torvalds/linux/blob/v6.12/arch/hexagon/kernel/vm_entry.S#L225-L251)
+uses direct G4 transfers to read the same record. Its return sequence
+writes G1:0 and G3:2 before `vmrte`. RAX supports the four single and
+double register transfer forms in the HVM profile. Each occupies slot 3.
+Only a scalar G-to-R move supplies a new-value GPR. Packet faults cancel
+writes. Device suspension retains the packet-entry GPR values.
+
+User mode faults with cause `0x1b` on these accesses. The decoder retains
+all five register bits. The Comet profile assigns only G0 through G3 and
+reports cause `0x15` on other indices. This is a profile choice pending a
+hardware description for the remaining G registers.
+
 ### Comet interrupts
 
 The uniprocessor profile exposes 32 first-level lines. On reset each line
@@ -124,8 +141,10 @@ line wakes the processor. Both wake paths put its number in R0. With IE
 clear the interrupt remains pending. With IE set the processor enters
 vector 7 with the following PC in GELR. See [HVM sections 5 and 6](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=24).
 
-HVM checkpoints use `RAXHM003` to retain the mapping profile, event
-record, interrupt masks, pending lines, wait state and packet continuation.
+HVM checkpoints use `RAXHM004` to retain a pending guest-register write
+alongside the `RAXHM003` mapping profile, event record, interrupt masks,
+pending lines, wait state and packet continuation. Earlier images
+start with no pending G4 write.
 An older `RAXHM002` image retains its event state and takes the controller
 reset defaults. `RAXHM001` also starts with no vector table and IE clear.
 Flat snapshots keep `RAXHX006`.

@@ -1405,6 +1405,8 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         | OpKind::ArmInstructionCommit { .. } => arm_pauth::operation_json(kind),
         OpKind::HexagonPacketBegin => hexagon::packet_boundary_json(true),
         OpKind::HexagonPacketCommit => hexagon::packet_boundary_json(false),
+        OpKind::HexagonGuestRead { index, dst } => op_json!("hexagon_guest_read", index, dst),
+        OpKind::HexagonGuestWrite { index, src } => op_json!("hexagon_guest_write", index, src),
         OpKind::HexagonCheckGprWrites { mask, cond, sense } => {
             op_json!("hexagon_check_gpr_writes", mask, cond, sense)
         }

@@ -1,4 +1,4 @@
-//! Represented user control transfers; PC is packet-relative and read-only.
+//! Control and guest register transfers. PC is packet-relative and read-only.
 use super::*;
 
 impl HexagonLifter {
@@ -15,6 +15,17 @@ impl HexagonLifter {
             op_id += 1;
         };
         match *insn {
+            DecodedInsn::GuestTransfer(access) => {
+                for half in 0..=u8::from(access.pair) {
+                    let index = access.guest + half;
+                    let gpr = self.hex_reg(access.gpr + half);
+                    push(if access.to_guest {
+                        OpKind::HexagonGuestWrite { index, src: gpr }
+                    } else {
+                        OpKind::HexagonGuestRead { index, dst: gpr }
+                    });
+                }
+            }
             DecodedInsn::TfrCrR { dst, src: 9 } => push(OpKind::Mov {
                 dst: self.hex_reg(dst),
                 src: SrcOperand::Imm(self.packet_start_pc as u32 as i64),
@@ -114,7 +125,7 @@ impl HexagonLifter {
                     self.hex_reg(src),
                 );
             }
-            _ => unreachable!("only scalar user control transfers dispatch here"),
+            _ => unreachable!("only scalar control and G4 transfers dispatch here"),
         }
         Ok((ops, ControlFlow::Fallthrough))
     }

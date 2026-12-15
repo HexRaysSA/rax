@@ -21,6 +21,7 @@ struct FinishedPacket {
 pub(super) struct PacketEffects {
     /// Retained across MMIO exits until every packet effect is published.
     pub(super) floating_point: bool,
+    pub(super) guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
     pub(super) paired_gather: bool,
@@ -190,6 +191,13 @@ impl HexagonVcpu {
             if let Err(error) = result {
                 self.abort_packet();
                 return Err(error);
+            }
+        }
+        if let Some(write) = self.effects.guest_write {
+            let inputs = &self.effects.initial.as_ref().expect("packet entry").r;
+            let record = &mut self.hvm.as_mut().expect("admitted G4").events.record;
+            for half in 0..=u8::from(write.pair) {
+                record[(write.guest + half) as usize] = inputs[(write.gpr + half) as usize];
             }
         }
         self.packets = self.packets.wrapping_add(1);

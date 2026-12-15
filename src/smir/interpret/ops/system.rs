@@ -178,6 +178,8 @@ impl SmirInterpreter {
             // ==================================================================
             OpKind::HexagonPacketBegin
             | OpKind::HexagonPacketCommit
+            | OpKind::HexagonGuestRead { .. }
+            | OpKind::HexagonGuestWrite { .. }
             | OpKind::HexagonCheckGprWrites { .. } => {
                 ctx.request_exit(ExitReason::Unsupported {
                     addr: op.guest_pc,

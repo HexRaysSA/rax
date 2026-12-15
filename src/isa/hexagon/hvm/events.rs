@@ -14,7 +14,7 @@ const SP: usize = 29;
 pub(crate) struct EventState {
     base: Option<u32>,
     pub(super) ie: bool,
-    record: [u32; 4],
+    pub(crate) record: [u32; 4],
     pub(crate) stopped: bool,
 }
 
@@ -68,6 +68,18 @@ pub(crate) enum CallError {
 }
 
 impl Hvm {
+    /// Profile check shared by both execution engines before any slot
+    /// touches memory. The Comet ABI defines only G0..G3 (Table 5-1).
+    pub(crate) fn check_guest_register(&self, index: u8) -> Result<(), u8> {
+        if self.user {
+            Err(0x1b)
+        } else if index as usize >= self.events.record.len() {
+            Err(0x15)
+        } else {
+            Ok(())
+        }
+    }
+
     /// For precise faults 'link' is the packet-entry PC. For trap0 it
     /// is the next PC and for a post-commit trap it is the resolved PC.
     pub(crate) fn dispatch(&mut self, event: Event, link: u32, r: &mut [u32; 32]) -> Resume {

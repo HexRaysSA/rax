@@ -228,11 +228,15 @@ fn write_conflict() -> BlockResult {
 /// Table 8-15 orders a known multiple-write exception before data faults.
 /// Stop at this packet's commit, so a later collision cannot preempt a
 /// breakpoint, an instruction limit, or effects of an earlier packet.
-fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Option<u32> {
+fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResult> {
     let mut claimed = 0;
+    let mut conflict = false;
     for op in ops {
         match op.kind {
             OpKind::HexagonPacketCommit => break,
+            OpKind::HexagonGuestRead { index, .. } | OpKind::HexagonGuestWrite { index, .. } => {
+                hvm::check_guest_register(context, index).map_err(BlockResult::Exit)?;
+            }
             OpKind::HexagonCheckGprWrites { mask, cond, sense } => {
                 if let Some(source) = cond {
                     if matches!(source, VReg::Virtual(_))
@@ -241,15 +245,17 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Option<u32> {
                         continue;
                     }
                 }
-                if claimed & mask != 0 {
-                    return None;
-                }
+                conflict |= claimed & mask != 0;
                 claimed |= mask;
             }
             _ => {}
         }
     }
-    Some(claimed)
+    if conflict {
+        Err(write_conflict())
+    } else {
+        Ok(claimed)
+    }
 }
 
 impl SmirInterpreter {
@@ -280,6 +286,14 @@ impl SmirInterpreter {
         let mut active = None;
         for op in &block.ops {
             match op.kind {
+                OpKind::HexagonGuestRead { .. } | OpKind::HexagonGuestWrite { .. }
+                    if active.is_none() =>
+                {
+                    return BlockResult::Exit(ExitReason::Unsupported {
+                        addr: op.guest_pc,
+                        operation: "guest register outside Hexagon packet",
+                    });
+                }
                 OpKind::HexagonCheckGprWrites { mask, .. } if active.is_none() || mask == 0 => {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
@@ -340,13 +354,29 @@ impl SmirInterpreter {
                     return BlockResult::Exit(reason);
                 }
                 floating_point = false;
-                let Some(claims) = entry_claims(&block.ops[index + 1..], context) else {
-                    return write_conflict();
+                written_gprs = match entry_claims(&block.ops[index + 1..], context) {
+                    Ok(claims) => claims,
+                    Err(result) => return result,
                 };
-                written_gprs = claims;
                 snapshot = Some(PacketSnapshot::capture(context));
                 memory.active = true;
                 continue;
+            }
+            // The packet snapshot includes the live HVM record. The
+            // translation snapshot in PacketMemory can predate an earlier
+            // packet's G4 write and must not supply a later G4 read.
+            match op.kind {
+                OpKind::HexagonGuestRead { index, dst } => {
+                    let value = hvm::event_record(context)[index as usize];
+                    context.write_vreg(dst, u64::from(value));
+                    continue;
+                }
+                OpKind::HexagonGuestWrite { index, src } => {
+                    let value = context.read_vreg(src) as u32;
+                    hvm::event_record(context)[index as usize] = value;
+                    continue;
+                }
+                _ => {}
             }
             if let OpKind::Swi { imm } = op.kind
                 && memory.hvm.is_some()

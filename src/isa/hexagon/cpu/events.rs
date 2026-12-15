@@ -15,6 +15,30 @@ impl HexagonVcpu {
         }
     }
 
+    /// The G registers are a view of the same four words exposed by the
+    /// vmgetregs/vmsetregs services. A packet can contain only one G4.
+    pub(super) fn guest_transfer(
+        &mut self,
+        access: crate::isa::hexagon::decode::GuestTransfer,
+        outputs: &mut [Option<u32>; 32],
+    ) -> Result<()> {
+        let vm = self
+            .hvm
+            .as_ref()
+            .ok_or_else(|| Error::Emulator("missing HVM".into()))?;
+        if access.to_guest {
+            // Keep the entry GPR indices, even if a co-issued load writes one
+            // of them or a device request suspends the rest of the packet.
+            self.effects.guest_write = Some(access);
+        } else {
+            for half in 0..=u8::from(access.pair) {
+                outputs[(access.gpr + half) as usize] =
+                    Some(vm.events.record[(access.guest + half) as usize]);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn virtual_instruction(
         &mut self,
         service: Option<u8>,

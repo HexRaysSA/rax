@@ -9,16 +9,6 @@ const NOP: u32 = 0x7f00_c000;
 const FAIL: u32 = u32::MAX;
 
 impl Guest {
-    fn args(&mut self, values: &[u32]) {
-        let mut r = regs(&self.cpu);
-        r.r[..values.len()].copy_from_slice(values);
-        self.cpu.update_state(&CpuState::hexagon(r)).unwrap();
-        let ArchRegState::Hexagon(h) = &mut self.ctx.arch_regs else {
-            unreachable!()
-        };
-        h.r[..values.len()].copy_from_slice(values);
-    }
-
     fn intop(&mut self, op: u32, line: u32, target: u32) -> u32 {
         self.args(&[op, line, target]);
         self.step(self.ctx.pc as u32 + 4, true).r[0]
@@ -133,19 +123,6 @@ impl Guest {
         );
         assert_eq!(self.ctx.pc, next);
         assert_eq!(self.ctx.insn_count, count);
-    }
-
-    fn restore_cpu(&mut self) {
-        let saved = self.cpu.capture_backend_context().unwrap().unwrap();
-        assert_eq!(&saved.data[..8], b"RAXHM003");
-        let state = self.cpu.get_state().unwrap();
-        let ram =
-            Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), self.image.len())]).unwrap());
-        ram.write_slice(&self.image, GuestAddress(0)).unwrap();
-        self.cpu = HexagonVcpu::new_hvm(0, ram, HexagonIsa::V68, Endianness::Little);
-        self.cpu
-            .restore_checkpoint_context(&state, &EmulatorState::default(), Some(&saved))
-            .unwrap();
     }
 }
 

@@ -13,7 +13,8 @@ const V5_TAG: &[u8; 8] = b"RAXHX005";
 const TAG: &[u8; 8] = b"RAXHX006";
 const HVM_V1_TAG: &[u8; 8] = b"RAXHM001";
 const HVM_V2_TAG: &[u8; 8] = b"RAXHM002";
-const HVM_TAG: &[u8; 8] = b"RAXHM003";
+const HVM_V3_TAG: &[u8; 8] = b"RAXHM003";
+const HVM_TAG: &[u8; 8] = b"RAXHM004";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -108,6 +109,48 @@ struct CurrentImage {
 struct HvmImage {
     vm: crate::isa::hexagon::hvm::Hvm,
     cpu: CurrentImage,
+}
+
+// V4 also retains a staged G4 write when the final MMIO operation
+// has already issued. The retired GPRs are not necessarily its inputs.
+#[derive(Serialize, Deserialize)]
+struct HvmV4Image {
+    previous: HvmImage,
+    guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
+}
+
+impl HvmV4Image {
+    fn validate(&self) -> Result<()> {
+        let cpu = &self.previous.cpu;
+        let vm = &self.previous.vm;
+        if let Some(access) = self.guest_write {
+            if !access.to_guest
+                || access.gpr >= 32
+                || vm.check_guest_register(access.guest).is_err()
+                || (access.pair && (access.guest | access.gpr) & 1 != 0)
+                || cpu.core.initial.is_none()
+                || cpu.core.packet.as_ref().is_some_and(|p| p.inst_index < 2)
+            {
+                return Err(invalid("invalid pending guest-register transfer"));
+            }
+        }
+        if let Some(word) = cpu.admitted[0] {
+            let insn = crate::isa::hexagon::decode::decode(word, None, cpu.core.isa).insn;
+            let write = match insn {
+                DecodedInsn::GuestTransfer(access) => {
+                    if vm.check_guest_register(access.guest).is_err() {
+                        return Err(invalid("unavailable retained guest register"));
+                    }
+                    access.to_guest.then_some(access)
+                }
+                _ => None,
+            };
+            if write != self.guest_write {
+                return Err(invalid("retained guest-register write differs"));
+            }
+        }
+        Ok(())
+    }
 }
 
 // V2 predates the interrupt controller. Preserve the serialized field
@@ -472,6 +515,7 @@ impl Image {
         cpu.pending_mmio = self.mmio;
         cpu.pending_packet = self.packet;
         cpu.effects = PacketEffects {
+            guest_write: None,
             paired_gather,
             scatter_adds,
             admitted_words,
@@ -565,10 +609,14 @@ impl HexagonVcpu {
             if !vm.valid(self.endian) {
                 return Err(invalid("invalid HVM execution state"));
             }
-            let image = HvmImage {
-                vm: vm.clone(),
-                cpu: current,
+            let image = HvmV4Image {
+                previous: HvmImage {
+                    vm: vm.clone(),
+                    cpu: current,
+                },
+                guest_write: self.effects.guest_write,
             };
+            image.validate()?;
             (
                 HVM_TAG,
                 crate::codec::serialize_limited(&image, MAX_PAYLOAD),
@@ -602,7 +650,8 @@ impl HexagonVcpu {
             .data
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
-        let virtual_image = tag == HVM_TAG || tag == HVM_V1_TAG || tag == HVM_V2_TAG;
+        let virtual_image =
+            tag == HVM_TAG || tag == HVM_V1_TAG || tag == HVM_V2_TAG || tag == HVM_V3_TAG;
         if virtual_image != self.hvm.is_some() {
             return Err(invalid("HVM execution profile differs"));
         }
@@ -621,6 +670,7 @@ impl HexagonVcpu {
             return Err(invalid("record exceeds budget"));
         }
         let mut hvm = None;
+        let mut guest_write = None;
         let CurrentImage {
             scatter_adds,
             admitted,
@@ -628,7 +678,13 @@ impl HexagonVcpu {
             floating_point,
             reservation_size,
         } = if virtual_image {
-            let envelope: HvmImage = if tag == HVM_V1_TAG {
+            let envelope: HvmImage = if tag == HVM_TAG {
+                let v4: HvmV4Image = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                    .map_err(invalid)?;
+                v4.validate()?;
+                guest_write = v4.guest_write;
+                v4.previous
+            } else if tag == HVM_V1_TAG {
                 let v1: HvmV1Image = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
                     .map_err(invalid)?;
                 HvmImage {
@@ -780,6 +836,7 @@ impl HexagonVcpu {
             paired_gather,
             scatter_adds,
         );
+        candidate.effects.guest_write = guest_write;
         if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
         {
