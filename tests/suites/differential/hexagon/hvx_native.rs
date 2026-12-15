@@ -8,63 +8,6 @@ pub(super) struct Coverage {
     native: [u64; 3],
 }
 
-fn required(group: &str, label: &str) -> bool {
-    matches!(
-        group,
-        "hvx_addsub"
-            | "hvx_logical"
-            | "hvx_sat"
-            | "hvx_bitcount"
-            | "hvx_minmax"
-            | "hvx_lane_widths"
-            | "hvx_conditional"
-            | "hvx_cmp"
-            | "hvx_cmp_self"
-            | "hvx_pred_logic"
-            | "hvx_vand_bridge"
-            | "hvx_cmpacc"
-            | "hvx_predop"
-            | "hvx_carry"
-            | "hvx_mask_lengths"
-            | "hvx_perm_widen"
-            | "hvx_mpyv"
-            | "hvx_addsub_dv"
-            | "hvx_v69"
-            | "hvx_v69_narrow"
-            | "hvx_shift_scalar"
-            | "hvx_shift_vector"
-            | "hvx_shift_narrow"
-            | "hvx_perm_pack"
-            | "hvx_round"
-            | "hvx_mpyi"
-            | "hvx_mpys"
-            | "hvx_cmpy"
-            | "hvx_rmpy"
-            | "hvx_v6mpy"
-    ) || matches!(
-        label,
-        "vmpyih"
-            | "vmpyih_acc"
-            | "vaddclbh"
-            | "vaddclbw"
-            | "vsubuwsat"
-            | "vassign"
-            | "vcombine"
-            | "vnot"
-            | "vcmov"
-            | "vncmov"
-            | "vccombine"
-            | "vnccombine"
-            | "vprefixqb"
-            | "vprefixqh"
-            | "vprefixqw"
-            | "shuffeqh"
-            | "shuffeqw"
-            | "pred_scalar2"
-            | "vmux"
-    )
-}
-
 impl Coverage {
     pub(super) fn check(
         &mut self,
@@ -118,7 +61,7 @@ impl Coverage {
                 }
                 assert!(steps > 0);
                 let actual = cpu.jit_stats().native_packets;
-                if !enabled || required(group, label) {
+                if !enabled || group != "hvx_register_histogram" {
                     assert_eq!(actual, if enabled { steps } else { 0 }, "{}", detail());
                 }
                 self.native[i] += u64::from(actual == steps);

@@ -1039,3 +1039,65 @@ fn product_helpers_reject_invalid_widths_modes_and_unmodelled_side_effects() {
         assert!(!admit(op));
     }
 }
+
+#[test]
+fn vector_permutations_require_legal_shapes_selectors_and_distinct_outputs() {
+    use crate::smir::ir::types::{ShiftOp, VecElementType::*};
+    let v = |i| arch(HexagonReg::V(i));
+    let q = |i| arch(HexagonReg::Q(i));
+    let admit = |op| lower_both(&packet([op]), Profile::CycleAndTimer).is_some();
+    let transpose = |elem| K::VShuffle2 {
+        dst: v(1),
+        src: v(2),
+        elem,
+        deal: true,
+    };
+    assert!(admit(transpose(I16)));
+    assert!(!admit(transpose(I32)));
+    assert!(!admit(transpose(F32)));
+    let lut = |dst_hi, table, sel| K::VLut16 {
+        dst_lo: v(31),
+        dst_hi,
+        src_idx: v(30),
+        table,
+        sel,
+        nomatch: false,
+        oracc: true,
+    };
+    assert!(admit(lut(v(30), v(31), SrcOperand::Reg(r(31)))));
+    assert!(!admit(lut(v(31), v(31), SrcOperand::Imm(0))));
+    assert!(!admit(lut(v(30), q(0), SrcOperand::Imm(0))));
+    assert!(!admit(lut(
+        v(30),
+        v(31),
+        SrcOperand::Shifted {
+            reg: r(0),
+            shift: ShiftOp::Lsl,
+            amount: 1
+        }
+    )));
+    assert!(!admit(K::VShuffleDeal {
+        dst_y: v(1),
+        dst_x: v(1),
+        amount: SrcOperand::Reg(r(1)),
+        deal: false
+    }));
+    assert!(!admit(K::VDelta {
+        dst: v(0),
+        src: v(1),
+        control: v(32),
+        ascending: true
+    }));
+    assert!(!admit(K::VSwap {
+        dst_lo: v(1),
+        dst_hi: v(2),
+        mask_q: v(0),
+        src1: v(1),
+        src2: v(2)
+    }));
+    assert!(!admit(K::VExtractWord {
+        dst: v(0),
+        src: v(1),
+        sel: r(2)
+    }));
+}

@@ -884,9 +884,22 @@ coefficient from its low byte and the two corresponding bits in byte
 three. The SMIR interpreter shares the term lists with the compiler.
 The direct CPU uses a separate implementation.
 
+Alignment windows read two neighboring cells from the concatenated
+vectors, including the seam between Vv and Vu. The left-aligned
+zero offset selects Vu. The right-aligned zero offset selects Vv.
+For `vdelta` and `vrdelta`, each of the seven stages reads the
+complete result of the previous stage. Paired shuffles and deals
+exchange bytes between vectors in opposite stage orders. See
+[V69 HVX chapter 6](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=193).
+
+The lookup instructions select interleaved byte or halfword banks
+within one checked vector. Matching forms suppress entries whose
+high index bits disagree with the selector. The tests cover all 256
+indices, including OR accumulation when the destination overlaps the
+index or table.
+
 Memory accesses, suspended MMIO, traps and unrecognized operation
-shapes continue through direct execution
-at the original packet boundary. The generic SMIR hot-block gate remains
+shapes continue through direct execution at the original packet boundary. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in
 `hexagon_bare_metal` verify native invocation counts and exact fallback.
 The `predicated_alu` tests in `hexagon_diff` compare register results with

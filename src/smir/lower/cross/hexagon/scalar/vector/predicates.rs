@@ -4,7 +4,7 @@
 use super::*;
 use crate::smir::ir::types::VecCmpCond;
 
-fn blend(e: &Expr, mask: Value, yes: Value, no: Value) -> Value {
+pub(super) fn blend(e: &Expr, mask: Value, yes: Value, no: Value) -> Value {
     e.bin(Xor, no, e.bin(And, mask, e.bin(Xor, yes, no)))
 }
 

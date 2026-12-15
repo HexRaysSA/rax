@@ -9,8 +9,11 @@ use Value::Chunk;
 
 mod carry;
 mod lanes;
+mod lookup;
 mod matrix;
 mod narrow;
+mod network;
+mod permute;
 mod predicates;
 mod products;
 mod reduce;
@@ -273,6 +276,20 @@ impl<H: Host> Compiler<'_, H> {
             }
             K::VSlideReduceMul { .. } | K::VRotReduceMulPair { .. } => self.window_products(op),
             K::V6Mpy { .. } => self.matrix_product(op),
+            K::VLut4 { .. } | K::VLut { .. } | K::VLut16 { .. } => self.vector_lookup(op),
+            K::VDelta { .. }
+            | K::VShuffleDeal { .. }
+            | K::VShuffVdd { .. }
+            | K::VDealVdd { .. } => self.vector_network(op),
+            K::VExtractWord { .. }
+            | K::VInsertWordR { .. }
+            | K::VRotr { .. }
+            | K::VAlign { .. }
+            | K::VDealB4W { .. }
+            | K::VShuffle2 { .. }
+            | K::VShuffleEO { .. }
+            | K::VShuffleEOPair { .. }
+            | K::VSwap { .. } => self.vector_permutation(op),
             _ => self.predicate_operation(op),
         }
     }
