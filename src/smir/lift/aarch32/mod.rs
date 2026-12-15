@@ -32,9 +32,11 @@
 
 use std::collections::HashSet;
 
+use crate::config::Aarch32Isa;
+use crate::isa::arm::ExecutionState;
 use crate::isa::arm::decoder::{
-    Aarch32Decoder, AddressingMode, Condition as ArmCondition, DecodedInsn, MemOffset, MemOperand,
-    Mnemonic, Operand, ShiftType,
+    Aarch32Decoder, AddressingMode, Condition as ArmCondition, DecodedInsn, Decoder, MemOffset,
+    MemOperand, Mnemonic, Operand, ShiftType,
 };
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::memory::MemoryError;
@@ -51,15 +53,19 @@ use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
 };
 
+mod armv5;
+
 /// Fail-closed A32 scalar lifter.
 pub struct Aarch32Lifter {
     shared: Aarch64Lifter,
+    configured_isa: Option<Aarch32Isa>,
 }
 
 impl Aarch32Lifter {
     pub fn new() -> Self {
         Self {
             shared: Aarch64Lifter::strict(),
+            configured_isa: None,
         }
     }
 
@@ -809,6 +815,9 @@ impl Aarch32Lifter {
         pc: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
+        if let Some(isa) = self.configured_isa {
+            self.admit_isa_insn(insn, pc, isa)?;
+        }
         if let Some(literal) = Self::literal_load(insn, pc)? {
             let mut ops = Vec::new();
             Self::push(&mut ops, pc, literal);
@@ -1287,6 +1296,9 @@ impl Aarch32Lifter {
                     target: Self::reg(rm.num),
                 }
             }
+            Mnemonic::A32_HMUL if !insn.sets_flags => {
+                self.lift_armv5te_hmul(insn, pc, ctx, &mut ops)?
+            }
             _ => {
                 return Err(LiftError::Unsupported {
                     addr: pc,
@@ -1351,11 +1363,20 @@ impl SmirLifter for Aarch32Lifter {
                 need: 4,
             });
         }
-        let raw = u32::from_le_bytes(bytes[..4].try_into().unwrap());
-        let insn = Aarch32Decoder::decode(raw).map_err(|_| LiftError::InvalidEncoding {
-            addr,
-            bytes: bytes[..4].to_vec(),
-        })?;
+        let insn = if let Some(isa) = self.configured_isa.filter(|i| i.is_pre_v6()) {
+            Decoder::new(ExecutionState::Aarch32)
+                .decode_for_isa(&bytes[..4], isa)
+                .map_err(|_| LiftError::InvalidEncoding {
+                    addr,
+                    bytes: bytes[..4].to_vec(),
+                })?
+        } else {
+            let raw = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+            Aarch32Decoder::decode(raw).map_err(|_| LiftError::InvalidEncoding {
+                addr,
+                bytes: bytes[..4].to_vec(),
+            })?
+        };
         ctx.guest_pc = addr;
         let (ops, control) = self.lift_decoded(&insn, addr, ctx)?;
         Ok(Self::result(ops, 4, control))
@@ -1503,5 +1524,7 @@ impl SmirLifter for Aarch32Lifter {
     }
 }
 
+#[cfg(test)]
+mod armv5_tests;
 #[cfg(test)]
 mod tests;

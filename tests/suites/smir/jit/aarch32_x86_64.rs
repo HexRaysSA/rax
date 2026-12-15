@@ -925,3 +925,117 @@ fn aarch32_vcpu_hot_loop_jit_matches_interpreter_and_handles_smc_faults_and_cont
         "hot LDR must have executed on JIT before faulting"
     );
 }
+
+#[test]
+fn prev6_arm926ejs_vcpu_jit_preserves_unaligned_rotation_and_rejects_post_v5() {
+    use rax::config::Aarch32Isa;
+
+    let mem_jit =
+        Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap());
+    let mem_int =
+        Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap());
+
+    // Write sentinel word `0x1122_3344` at `0x2000`; unaligned `LDR` from `0x2001` on ARM926EJ-S
+    // (`SCTLR.A = 0`) MUST rotate right by 8 bits -> `0x4411_2233`!
+    // Hot loop (`120` iterations > `A32_JIT_HOT_THRESHOLD = 64`) mixes:
+    // - JIT-compiled ARMv5 `CLZ`, `ADD`, `EOR`, `SUBS`, `BNE`
+    // - Interpreter-routed pre-v6 unaligned `LDR r4, [r2]` (`0x2001` -> `0x4411_2233`)
+    // - `MRC p15, 0, r5, c0, c0, 0` (`MIDR = 0x4106_9265`)
+    // - `MCR p15, 0, r0, c7, c0, 4` (ARMv5 `WFI` -> `VcpuExit::Hlt`)
+    let prog: [u32; 8] = [
+        0xE16F_3F11, // 0x1000: clz  r3, r1
+        0xE081_1083, // 0x1004: add  r1, r1, r3, lsl #1
+        0xE592_4000, // 0x1008: ldr  r4, [r2]        (unaligned 0x2001 -> rotated 0x4411_2233!)
+        0xE021_1004, // 0x100C: eor  r1, r1, r4
+        0xE250_0001, // 0x1010: subs r0, r0, #1
+        0x1AFF_FFF9, // 0x1014: bne  0x1000
+        0xEE10_5F10, // 0x1018: mrc  p15, 0, r5, c0, c0, 0 (MIDR)
+        0xEE07_0F90, // 0x101C: mcr  p15, 0, r0, c7, c0, 4 (ARMv5 WFI)
+    ];
+    for m in [&mem_jit, &mem_int] {
+        m.write_slice(&0x1122_3344u32.to_le_bytes(), GuestAddress(0x2000))
+            .unwrap();
+        m.write_slice(&0x5566_7788u32.to_le_bytes(), GuestAddress(0x2004))
+            .unwrap();
+        for (idx, &w) in prog.iter().enumerate() {
+            m.write_slice(&w.to_le_bytes(), GuestAddress(0x1000 + (idx as u64) * 4))
+                .unwrap();
+        }
+    }
+
+    let mut vcpu_jit = Aarch32Vcpu::new(0, mem_jit);
+    vcpu_jit.configure_isa(Aarch32Isa::V5TEJ);
+    vcpu_jit.set_jit_enabled(true);
+
+    let mut vcpu_int = Aarch32Vcpu::new(0, mem_int);
+    vcpu_int.configure_isa(Aarch32Isa::V5TEJ);
+    vcpu_int.set_jit_enabled(false);
+
+    for v in [&mut vcpu_jit, &mut vcpu_int] {
+        let CpuState::Aarch32(mut st) = v.get_state().unwrap() else {
+            unreachable!()
+        };
+        st.regs.pc = 0x1000;
+        st.regs.r[0] = 120;
+        st.regs.r[1] = 0x00AB_CDEF;
+        st.regs.r[2] = 0x2001; // Unaligned (+1)!
+        v.set_state(&CpuState::Aarch32(st)).unwrap();
+    }
+
+    assert!(matches!(vcpu_jit.run().unwrap(), VcpuExit::Hlt));
+    assert!(matches!(vcpu_int.run().unwrap(), VcpuExit::Hlt));
+    assert!(
+        vcpu_jit.jit_hits() > 0,
+        "ARM926EJ-S hot CLZ/ALU/branch loop must execute natively on x86-64 JIT"
+    );
+
+    let (CpuState::Aarch32(sj), CpuState::Aarch32(si)) =
+        (vcpu_jit.get_state().unwrap(), vcpu_int.get_state().unwrap())
+    else {
+        unreachable!()
+    };
+    assert_eq!(sj.regs.r, si.regs.r);
+    assert_eq!(sj.regs.pc, si.regs.pc);
+    assert_eq!(sj.regs.cpsr, si.regs.cpsr);
+    assert_eq!(
+        sj.regs.r[4], 0x4411_2233,
+        "pre-v6 unaligned LDR rotation preserved"
+    );
+    assert_eq!(sj.regs.r[5], 0x4106_9265, "ARM926EJ-S MIDR preserved");
+
+    // Verify fail-closed post-v5 rejection even after warming past hot threshold:
+    // Place Undefined vector handler `MCR p15, 0, r0, c7, c0, 4` (`WFI`) at `0x0000_0004`,
+    // and execute `MOVW r0, #0x1234` (`0xE301_0234`, ARMv6T2+) 80 times on `V5TEJ`:
+    let mem_u = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap());
+    mem_u
+        .write_slice(&0xEE07_0F90u32.to_le_bytes(), GuestAddress(0x0004))
+        .unwrap(); // Undefined vector -> WFI!
+    mem_u
+        .write_slice(&0xE301_0234u32.to_le_bytes(), GuestAddress(0x1000))
+        .unwrap(); // movw r0, #0x1234 (UNDEFINED on ARM926EJ-S!)
+    let mut vcpu_u = Aarch32Vcpu::new(0, mem_u);
+    vcpu_u.configure_isa(Aarch32Isa::V5TEJ);
+    vcpu_u.set_jit_enabled(true);
+    for _ in 0..80 {
+        vcpu_u.wake();
+        let CpuState::Aarch32(mut st) = vcpu_u.get_state().unwrap() else {
+            unreachable!()
+        };
+        st.regs.pc = 0x1000;
+        st.regs.r[0] = 0xCAFE_BABE;
+        // Use set_current_pc rather than set_state so the JIT hotness table is NOT cleared!
+        let _ = st;
+        vcpu_u.set_current_pc(0x1000).unwrap();
+        assert!(matches!(vcpu_u.run().unwrap(), VcpuExit::Hlt));
+        assert_eq!(
+            vcpu_u.current_pc(),
+            0x0008,
+            "must vector to Undefined 0x04 -> WFI -> 0x08"
+        );
+    }
+    assert_eq!(
+        vcpu_u.jit_compiles(),
+        0,
+        "ARMv6T2 MOVW must never compile into native code on ARM926EJ-S"
+    );
+}

@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use crate::config::Aarch32Isa;
 use crate::error::{Error, Result};
 use crate::isa::arm::Psr;
 use crate::isa::arm::execution::ArmMemory;
@@ -37,6 +38,7 @@ const A32_JIT_CACHE_CAPACITY: usize = 4096;
 struct Aarch32JitKey {
     pc: u32,
     thumb: bool,
+    isa: Option<Aarch32Isa>,
 }
 
 enum CacheSlot {
@@ -156,7 +158,13 @@ extern "C" fn bridge_store(ctx: *mut u8, addr: u64, value: u64, size: u32) -> u6
     u64::from(res.is_ok())
 }
 
-fn compile_single_insn(pc: u32, thumb: bool, raw_bytes: [u8; 4], len: u8) -> Option<CompiledInsn> {
+fn compile_single_insn(
+    pc: u32,
+    thumb: bool,
+    isa: Option<Aarch32Isa>,
+    raw_bytes: [u8; 4],
+    len: u8,
+) -> Option<CompiledInsn> {
     let slice = &raw_bytes[..usize::from(len)];
     let arch = if thumb {
         SourceArch::Thumb
@@ -165,10 +173,16 @@ fn compile_single_insn(pc: u32, thumb: bool, raw_bytes: [u8; 4], len: u8) -> Opt
     };
     let mut ctx = LiftContext::new(arch);
     let lifted = if thumb {
-        let mut lifter = ThumbLifter::new();
+        let mut lifter = match isa {
+            Some(isa) => ThumbLifter::with_isa(isa),
+            None => ThumbLifter::new(),
+        };
         lifter.lift_insn(u64::from(pc), slice, &mut ctx).ok()?
     } else {
-        let mut lifter = Aarch32Lifter::new();
+        let mut lifter = match isa {
+            Some(isa) => Aarch32Lifter::with_isa(isa),
+            None => Aarch32Lifter::new(),
+        };
         lifter.lift_insn(u64::from(pc), slice, &mut ctx).ok()?
     };
 
@@ -191,7 +205,10 @@ fn compile_single_insn(pc: u32, thumb: bool, raw_bytes: [u8; 4], len: u8) -> Opt
         .count();
     // Multi-word transfers (`LDM`/`STM`/`PUSH`/`POP`) keep Executor's exact
     // upfront word-alignment check and partial-transfer fault semantics.
-    if mem_op_count > 1 {
+    // On pre-v6 system-mode profiles, single-word/sub-word memory accesses also
+    // stay on `Executor` so `PreV6RotateAndAlign` (`SCTLR.A = 0` rotation /
+    // `SCTLR.A = 1` VMSAv5 `DFSR = 0x1` fault) and DTCM routing remain exact.
+    if mem_op_count > 1 || (isa.is_some_and(|i| i.is_pre_v6()) && mem_op_count > 0) {
         return None;
     }
 
@@ -335,11 +352,12 @@ impl Aarch32Vcpu {
         raw_bytes: [u8; 4],
         len: u8,
     ) -> Result<bool> {
-        if !self.jit.enabled || self.cpu.cpsr.in_it_block() || self.cpu.cpsr.il {
+        if !self.jit.enabled || self.cpu.cpsr.in_it_block() || self.cpu.cpsr.il || self.cpu.cpsr.j {
             return Ok(false);
         }
 
-        let key = Aarch32JitKey { pc, thumb };
+        let isa = self.cpu.configured_profile.map(|p| p.isa);
+        let key = Aarch32JitKey { pc, thumb, isa };
 
         // Byte-verify any existing cache entry against freshly fetched RAM.
         let stale = match self.jit.cache.get(&key) {
@@ -364,7 +382,7 @@ impl Aarch32Vcpu {
             if self.jit.cache.len() >= A32_JIT_CACHE_CAPACITY {
                 self.jit.clear();
             }
-            let slot = match compile_single_insn(pc, thumb, raw_bytes, len) {
+            let slot = match compile_single_insn(pc, thumb, isa, raw_bytes, len) {
                 Some(compiled) => {
                     self.jit.compiles = self.jit.compiles.wrapping_add(1);
                     CacheSlot::Compiled(compiled)

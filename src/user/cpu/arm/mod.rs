@@ -295,8 +295,6 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         self.cpu.configure_isa(isa);
         self.cpu.cp15.sctlr.set_a(false);
         if isa.is_pre_v6() {
-            // Version-gated SMIR user-mode JIT admission for pre-v6 lands in CS7.
-            self.jit.set_enabled(false);
             if self.cpu.core_profile().has_xscale_acc0() {
                 self.cpu.xscale.cpar = crate::isa::arm::aarch32::xscale::CPAR_CP0
                     | crate::isa::arm::aarch32::xscale::CPAR_CP1;

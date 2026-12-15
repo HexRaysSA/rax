@@ -19,8 +19,12 @@ fn two_page_space(code: &[u8]) -> AddressSpace {
     .unwrap();
     let code_len = (code.len() as u64).max(4096);
     let code_aligned = (code_len + 4095) & !4095;
-    s.map(CODE, code_aligned, Mapping::anonymous(Perms::READ | Perms::EXEC))
-        .unwrap();
+    s.map(
+        CODE,
+        code_aligned,
+        Mapping::anonymous(Perms::READ | Perms::EXEC),
+    )
+    .unwrap();
     s.write_raw(CODE, code).unwrap();
     s.map(DATA, 0x2000, Mapping::anonymous(Perms::READ | Perms::WRITE))
         .unwrap();
@@ -59,7 +63,9 @@ fn a64_intra_slice_ldxr_str_stxr_invalidates_write_fast_tlb() {
     let mut interp = A64UserCpu::new(&two_page_space(&code));
 
     for cpu in [&mut jit, &mut interp] {
-        cpu.space().write(DATA, &0x1122_3344_5566_7788u64.to_le_bytes()).unwrap();
+        cpu.space()
+            .write(DATA, &0x1122_3344_5566_7788u64.to_le_bytes())
+            .unwrap();
         let c = cpu.core_mut();
         c.set_pc(CODE);
         c.set_x(0, 0xdead_beef);
@@ -79,9 +85,19 @@ fn a64_intra_slice_ldxr_str_stxr_invalidates_write_fast_tlb() {
     };
     let je = jit.run(5000);
     assert_eq!(je, ie);
-    assert_eq!(je, A64Exit::Svc { imm: 0, pc: CODE + 24 });
+    assert_eq!(
+        je,
+        A64Exit::Svc {
+            imm: 0,
+            pc: CODE + 24
+        }
+    );
     assert_eq!(jit.core().get_x(5), interp.core().get_x(5));
-    assert_eq!(jit.core().get_x(7), 1, "plain STR in same slice must revoke LDXR");
+    assert_eq!(
+        jit.core().get_x(7),
+        1,
+        "plain STR in same slice must revoke LDXR"
+    );
     assert_eq!(jit.core().get_x(7), interp.core().get_x(7));
 
     let mut j_mem = [0u8; 8];
@@ -111,7 +127,9 @@ fn rv64_intra_slice_lrd_sd_scd_invalidates_write_fast_tlb() {
     interp.set_jit(false);
 
     for cpu in [&mut jit, &mut interp] {
-        cpu.space().write(DATA, &0x1122_3344_5566_7788u64.to_le_bytes()).unwrap();
+        cpu.space()
+            .write(DATA, &0x1122_3344_5566_7788u64.to_le_bytes())
+            .unwrap();
         let c = cpu.core_mut();
         c.set_pc(CODE);
         c.set_x(10, 0xdead_beef);
@@ -127,7 +145,11 @@ fn rv64_intra_slice_lrd_sd_scd_invalidates_write_fast_tlb() {
     assert_eq!(je, ie);
     assert_eq!(je, RvExit::Ecall { pc: CODE + 24 });
     assert_eq!(jit.core().x(12), interp.core().x(12));
-    assert_eq!(jit.core().x(15), 1, "plain SD in same slice must revoke LR.D");
+    assert_eq!(
+        jit.core().x(15),
+        1,
+        "plain SD in same slice must revoke LR.D"
+    );
     assert_eq!(jit.core().x(15), interp.core().x(15));
 
     let mut j_mem = [0u8; 8];
@@ -281,7 +303,11 @@ fn cross_isa_prime_slice_budgets_match_interpreter_all_six_modes() {
             };
             assert_eq!(je, ie, "aarch64 budget={budget}");
             for reg in 0..31 {
-                assert_eq!(jit.core().get_x(reg), interp.core().get_x(reg), "x{reg} budget={budget}");
+                assert_eq!(
+                    jit.core().get_x(reg),
+                    interp.core().get_x(reg),
+                    "x{reg} budget={budget}"
+                );
             }
             assert_eq!(jit.core().nzcv_bits(), interp.core().nzcv_bits());
         }
@@ -324,7 +350,11 @@ fn cross_isa_prime_slice_budgets_match_interpreter_all_six_modes() {
             };
             assert_eq!(je, ie, "rv64 budget={budget}");
             for reg in 0..32 {
-                assert_eq!(jit.core().x(reg), interp.core().x(reg), "x{reg} budget={budget}");
+                assert_eq!(
+                    jit.core().x(reg),
+                    interp.core().x(reg),
+                    "x{reg} budget={budget}"
+                );
             }
         }
 
@@ -365,7 +395,11 @@ fn cross_isa_prime_slice_budgets_match_interpreter_all_six_modes() {
                 }
             };
             assert_eq!(je, ie, "a32 budget={budget}");
-            assert_eq!(jit.core().regs, interp.core().regs, "a32 regs budget={budget}");
+            assert_eq!(
+                jit.core().regs,
+                interp.core().regs,
+                "a32 regs budget={budget}"
+            );
             assert_eq!(jit.core().cpsr.to_u32(), interp.core().cpsr.to_u32());
         }
 
@@ -411,8 +445,116 @@ fn cross_isa_prime_slice_budgets_match_interpreter_all_six_modes() {
                 }
             };
             assert_eq!(je, ie, "thumb2 budget={budget}");
-            assert_eq!(jit.core().regs, interp.core().regs, "thumb2 regs budget={budget}");
+            assert_eq!(
+                jit.core().regs,
+                interp.core().regs,
+                "thumb2 regs budget={budget}"
+            );
             assert_eq!(jit.core().cpsr.to_u32(), interp.core().cpsr.to_u32());
         }
     }
+}
+
+#[test]
+fn prev6_a32_and_thumb1_user_jit_matches_interpreter_and_rejects_post_v5() {
+    use crate::config::Aarch32Isa;
+
+    // 1. ARM926EJ-S (`Aarch32Isa::V5TEJ`) multi-block loop combining native-compiled
+    //    `CLZ`, ALU, loads/stores, and `QADD` (`CPSR.Q` frontier exit) -> `SVC #0`:
+    let a32_code: Vec<u8> = [
+        0xE16F_2F13u32, // 0x00: clz  r2, r3
+        0xE083_3102,    // 0x04: add  r3, r3, r2, lsl #2
+        0xE581_3000,    // 0x08: str  r3, [r1]
+        0xE591_6000,    // 0x0C: ldr  r6, [r1]
+        0xE106_3052,    // 0x10: qadd r3, r2, r6 (sets CPSR.Q -> frontier fallback!)
+        0xE254_4001,    // 0x14: subs r4, r4, #1
+        0x1AFF_FFF8,    // 0x18: bne  0x00
+        0xEF00_0000,    // 0x1C: svc  #0
+    ]
+    .iter()
+    .flat_map(|w| w.to_le_bytes())
+    .collect();
+
+    let mut jit = A32UserCpu::with_isa(&two_page_space(&a32_code), Aarch32Isa::V5TEJ);
+    let mut interp = A32UserCpu::with_isa(&two_page_space(&a32_code), Aarch32Isa::V5TEJ);
+    interp.set_jit(false);
+    for cpu in [&mut jit, &mut interp] {
+        cpu.set_pc(CODE);
+        let c = cpu.core_mut();
+        c.regs[1] = DATA as u32;
+        c.regs[3] = 0x1357_9BDF;
+        c.regs[4] = 80;
+    }
+    let je = loop {
+        match jit.run(64) {
+            A32Exit::Yield => continue,
+            e => break e,
+        }
+    };
+    let ie = loop {
+        match interp.run(64) {
+            A32Exit::Yield => continue,
+            e => break e,
+        }
+    };
+    assert_eq!(je, ie);
+    assert_eq!(jit.core().regs, interp.core().regs);
+    assert_eq!(jit.core().cpsr.to_u32(), interp.core().cpsr.to_u32());
+
+    // 2. Thumb-1 (`Aarch32Isa::V4T`) loop with split 2-byte `BL` (`T16_BL_PREFIX` + `T16_BL_SUFFIX`):
+    //    0x00: bl +0x10 (prefix 0xF000, suffix 0xF806 -> PC+4=0x04, +0x0C = 0x10)
+    //    0x04: subs r4, #1 (0x3C01)
+    //    0x06: bne  0x00   (0xD1FB: PC+4=0x0A, -10 = 0x00 -> -5 = 0xFB)
+    //    0x08: svc  #0     (0xDF00)
+    //    0x0A: nop pad     (0x46C0 = mov r8, r8)
+    //    0x0C: nop pad     (0x46C0)
+    //    0x0E: nop pad     (0x46C0)
+    //    0x10: adds r3, #7 (0x3307)
+    //    0x12: bx   lr     (0x4770)
+    let t1_code = halves(&[
+        0xF000, 0xF806, 0x3C01, 0xD1FB, 0xDF00, 0x46C0, 0x46C0, 0x46C0, 0x3307, 0x4770,
+    ]);
+    let mut t_jit = A32UserCpu::with_isa(&two_page_space(&t1_code), Aarch32Isa::V4T);
+    let mut t_int = A32UserCpu::with_isa(&two_page_space(&t1_code), Aarch32Isa::V4T);
+    t_int.set_jit(false);
+    for cpu in [&mut t_jit, &mut t_int] {
+        cpu.core_mut().cpsr.t = true;
+        cpu.set_pc(CODE);
+        cpu.core_mut().regs[3] = 100;
+        cpu.core_mut().regs[4] = 50;
+    }
+    let tje = loop {
+        match t_jit.run(64) {
+            A32Exit::Yield => continue,
+            e => break e,
+        }
+    };
+    let tie = loop {
+        match t_int.run(64) {
+            A32Exit::Yield => continue,
+            e => break e,
+        }
+    };
+    assert_eq!(tje, tie);
+    assert_eq!(t_jit.core().regs, t_int.core().regs);
+    assert_eq!(t_jit.core().regs[3], 100 + 50 * 7);
+
+    // 3. Fail-closed rejection: ARMv6 `SXTH r0, r0` (`0xB200`) on `V4T` and Thumb state on `V4`
+    //    must never execute natively and must return `A32Exit::Undefined` at `CODE`!
+    let sxth_code = halves(&[0xB200, 0xDF00]);
+    let mut v4t_bad = A32UserCpu::with_isa(&two_page_space(&sxth_code), Aarch32Isa::V4T);
+    v4t_bad.core_mut().cpsr.t = true;
+    v4t_bad.set_pc(CODE);
+    assert!(matches!(
+        v4t_bad.run(64),
+        A32Exit::Undefined { pc, thumb: true, .. } if pc == CODE
+    ));
+
+    let mut v4_thumb = A32UserCpu::with_isa(&two_page_space(&t1_code), Aarch32Isa::V4);
+    v4_thumb.core_mut().cpsr.t = true;
+    v4_thumb.set_pc(CODE);
+    assert!(matches!(
+        v4_thumb.run(64),
+        A32Exit::Undefined { pc, thumb: true, .. } if pc == CODE
+    ));
 }

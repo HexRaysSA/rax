@@ -10,6 +10,7 @@ mod imp {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, OnceLock};
 
+    use crate::config::Aarch32Isa;
     use crate::error::GuestMemoryFault;
     use crate::isa::arm::decoder::ThumbDecoder;
     use crate::isa::arm::{Armv7Cpu, Decoder, ExecutionState, Mnemonic, Psr};
@@ -19,6 +20,7 @@ mod imp {
     use crate::smir::lift::aarch32::Aarch32Lifter;
     use crate::smir::lift::thumb::ThumbLifter;
     use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
+    use crate::smir::lower::SmirLowerer;
     #[cfg(target_arch = "aarch64")]
     use crate::smir::lower::aarch64::Aarch64Lowerer;
     #[cfg(target_arch = "x86_64")]
@@ -31,7 +33,6 @@ mod imp {
         A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry, A64LoadRet, Aarch64GuestRegs,
         ExecMem, is_aarch32_host_insn_admitted,
     };
-    use crate::smir::lower::SmirLowerer;
     use crate::smir::optimize::{OptLevel, optimize_function};
     use crate::user::cpu::AccessFault;
 
@@ -130,6 +131,7 @@ mod imp {
     struct A32JitKey {
         pc: u32,
         thumb: bool,
+        isa: Option<Aarch32Isa>,
     }
 
     struct A32MultiRegion {
@@ -653,18 +655,22 @@ mod imp {
             entry: u32,
             pc: u32,
             thumb: bool,
+            configured_isa: Option<Aarch32Isa>,
             decoder: &mut Decoder,
             a32_lifter: &mut Aarch32Lifter,
             thumb_lifter: &mut ThumbLifter,
             ctx: &mut LiftContext,
         ) -> Option<(u32, crate::smir::lift::LiftResult, bool)> {
             let off = (pc.checked_sub(entry)?) as usize;
+            let thumb1_only = configured_isa.is_some_and(|isa| {
+                isa.is_pre_v6() || matches!(isa, Aarch32Isa::V6 | Aarch32Isa::V6K)
+            });
             let (len, raw_insn): (u32, u32) = if thumb {
                 if (pc & 1) != 0 || off + 2 > window.len() {
                     return None;
                 }
                 let hw1 = u16::from_le_bytes([window[off], window[off + 1]]);
-                if ThumbDecoder::is_32bit_instruction(hw1) {
+                if !thumb1_only && ThumbDecoder::is_32bit_instruction(hw1) {
                     if off + 4 > window.len() {
                         return None;
                     }
@@ -687,7 +693,10 @@ mod imp {
             };
 
             let slice = &window[off..off + len as usize];
-            let decoded = decoder.decode(slice).ok()?;
+            let decoded = match configured_isa.filter(|i| i.is_pre_v6()) {
+                Some(isa) => decoder.decode_for_isa(slice, isa).ok()?,
+                None => decoder.decode(slice).ok()?,
+            };
             if decoded.mnemonic == Mnemonic::SWP
                 || decoded.mnemonic == Mnemonic::IT
                 || is_setend(raw_insn, thumb, len)
@@ -728,6 +737,10 @@ mod imp {
         fn compile_a32_region(&mut self, key: A32JitKey) -> Option<Arc<A32MultiRegion>> {
             let entry = key.pc;
             let thumb = key.thumb;
+            let configured_isa = key.isa;
+            if thumb && configured_isa == Some(Aarch32Isa::V4) {
+                return None;
+            }
             if (thumb && (entry & 1) != 0) || (!thumb && (entry & 3) != 0) {
                 return None;
             }
@@ -758,8 +771,14 @@ mod imp {
             } else {
                 ExecutionState::Arm
             });
-            let mut a32_lifter = Aarch32Lifter::new();
-            let mut thumb_lifter = ThumbLifter::new();
+            let mut a32_lifter = match configured_isa {
+                Some(isa) => Aarch32Lifter::with_isa(isa),
+                None => Aarch32Lifter::new(),
+            };
+            let mut thumb_lifter = match configured_isa {
+                Some(isa) => ThumbLifter::with_isa(isa),
+                None => ThumbLifter::new(),
+            };
 
             // Pass 1: Discover reachable basic-block heads inside `[entry, window_end)`.
             let mut heads: BTreeSet<u32> = BTreeSet::new();
@@ -780,6 +799,7 @@ mod imp {
                         entry,
                         pc,
                         thumb,
+                        configured_isa,
                         &mut decoder,
                         &mut a32_lifter,
                         &mut thumb_lifter,
@@ -891,6 +911,7 @@ mod imp {
                         entry,
                         pc,
                         thumb,
+                        configured_isa,
                         &mut decoder,
                         &mut a32_lifter,
                         &mut thumb_lifter,
@@ -1038,9 +1059,7 @@ mod imp {
             let mut blocks = real_blocks;
             blocks.extend(exit_blocks);
             blocks.sort_by_key(|b| b.id.0);
-            if blocks.first().map(|b| b.id) != Some(BlockId(0))
-                || exits.contains_key(&BlockId(0))
-            {
+            if blocks.first().map(|b| b.id) != Some(BlockId(0)) || exits.contains_key(&BlockId(0)) {
                 return None;
             }
 
@@ -1199,10 +1218,7 @@ mod imp {
             region.exec.run_aarch64_identity(region.entry_offset, state);
         }
 
-        fn run_region_verified(
-            &mut self,
-            region: &A32MultiRegion,
-        ) -> (u64, Option<A32Exit>, bool) {
+        fn run_region_verified(&mut self, region: &A32MultiRegion) -> (u64, Option<A32Exit>, bool) {
             let before = A32VerifySnapshot::capture(&self.cpu);
             let mut undo: Vec<(u32, u8, [u8; 4])> = Vec::new();
 
@@ -1374,6 +1390,7 @@ mod imp {
                 let next_key = A32JitKey {
                     pc: exit_pc,
                     thumb: cur_thumb,
+                    isa: self.configured_isa,
                 };
                 let Some(next) = self.jit.multi_cache.get(&next_key).cloned() else {
                     break;
@@ -1411,16 +1428,18 @@ mod imp {
                 self.drain_smc();
                 let pc = self.cpu.regs[15];
                 let thumb = self.cpu.cpsr.t;
+                let isa = self.configured_isa;
                 let can_enter_jit = !force_single_step
                     && remaining > 1
                     && !self.cpu.cpsr.in_it_block()
+                    && !self.cpu.cpsr.j
                     && ((thumb && (pc & 1) == 0) || (!thumb && (pc & 3) == 0));
                 force_single_step = false;
 
                 if can_enter_jit && (sampled_jump || remaining == budget) {
-                    let key = A32JitKey { pc, thumb };
-                    let cold_entry = self.jit.multi_cache.is_empty()
-                        && !self.jit.ineligible.contains_key(&key);
+                    let key = A32JitKey { pc, thumb, isa };
+                    let cold_entry =
+                        self.jit.multi_cache.is_empty() && !self.jit.ineligible.contains_key(&key);
                     let region = self.lookup_region(key).or_else(|| {
                         if cold_entry {
                             self.promote_head(key)
@@ -1435,8 +1454,7 @@ mod imp {
                     if let Some(region) = region
                         && remaining >= region.max_slice_insns
                     {
-                        let (consumed, exit, force_step) =
-                            self.run_fast_chain(region, remaining);
+                        let (consumed, exit, force_step) = self.run_fast_chain(region, remaining);
                         if let Some(exit) = exit {
                             return exit;
                         }
@@ -1445,8 +1463,9 @@ mod imp {
                             remaining = remaining.saturating_sub(consumed);
                             let after_pc = self.cpu.regs[15];
                             let after_t = self.cpu.cpsr.t;
-                            sampled_jump =
-                                after_t != thumb || after_pc <= pc || after_pc > pc.saturating_add(4);
+                            sampled_jump = after_t != thumb
+                                || after_pc <= pc
+                                || after_pc > pc.saturating_add(4);
                             continue;
                         }
                     }
@@ -1456,8 +1475,8 @@ mod imp {
                     return exit;
                 }
                 remaining -= 1;
-                if !self.cpu.cpsr.in_it_block() {
-                    self.sample_hot_head(A32JitKey { pc, thumb });
+                if !self.cpu.cpsr.in_it_block() && !self.cpu.cpsr.j {
+                    self.sample_hot_head(A32JitKey { pc, thumb, isa });
                 }
                 let after_pc = self.cpu.regs[15];
                 let after_t = self.cpu.cpsr.t;

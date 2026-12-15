@@ -28,6 +28,7 @@
 
 use std::collections::HashSet;
 
+use crate::config::Aarch32Isa;
 use crate::isa::arm::ExecutionState;
 use crate::isa::arm::decoder::{
     AddressingMode, Condition as ArmCondition, DecodedInsn, Decoder, MemOffset, MemOperand,
@@ -47,15 +48,19 @@ use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
 };
 
+mod armv5;
+
 /// Fail-closed T16/T32 scalar lifter.
 pub struct ThumbLifter {
     shared: Aarch64Lifter,
+    configured_isa: Option<Aarch32Isa>,
 }
 
 impl ThumbLifter {
     pub fn new() -> Self {
         Self {
             shared: Aarch64Lifter::strict(),
+            configured_isa: None,
         }
     }
 
@@ -814,6 +819,9 @@ impl ThumbLifter {
         pc: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
+        if let Some(isa) = self.configured_isa {
+            self.admit_isa_insn(insn, pc, isa)?;
+        }
         if let Some(literal) = Self::literal_load(insn, pc)? {
             let mut ops = Vec::new();
             Self::push(&mut ops, pc, literal);
@@ -849,6 +857,9 @@ impl ThumbLifter {
 
         let normalized = Self::normalize_regs(insn);
         let mut ops = Vec::new();
+        if let Some(cf) = self.lift_thumb1_split_bl(&normalized, pc, ctx, &mut ops)? {
+            return Ok((ops, cf));
+        }
         if Self::lift_register_shift(&normalized, pc, &mut ops) {
             return Ok((ops, ControlFlow::Fallthrough));
         }
@@ -1448,7 +1459,7 @@ impl SmirLifter for ThumbLifter {
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
         Self::pc32(addr)?;
-        let insn = Self::decode(bytes, addr)?;
+        let insn = self.decode_for_configured_isa(bytes, addr)?;
         ctx.guest_pc = addr;
         let bytes_consumed = insn.size as usize;
         let (ops, control) = self.lift_decoded(&insn, addr, ctx)?;
@@ -1464,13 +1475,14 @@ impl SmirLifter for ThumbLifter {
         let block_id = ctx.get_or_create_block(addr);
         let mut ops = Vec::new();
         let mut pc = addr;
+        let thumb1_only = self.configured_isa.is_some_and(Self::is_thumb1_only_isa);
 
         loop {
             let prefix = mem
                 .read(pc, 2)
                 .map_err(|error| LiftError::MemoryError { addr: pc, error })?;
             let hw1 = u16::from_le_bytes(prefix[..2].try_into().unwrap());
-            let bytes = if ThumbDecoder::is_32bit_instruction(hw1) {
+            let bytes = if !thumb1_only && ThumbDecoder::is_32bit_instruction(hw1) {
                 mem.read(pc, 4)
                     .map_err(|error| LiftError::MemoryError { addr: pc, error })?
             } else {
