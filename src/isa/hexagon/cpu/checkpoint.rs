@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const LEGACY_TAG: &[u8; 8] = b"RAXHX001";
 const V2_TAG: &[u8; 8] = b"RAXHX002";
 const V3_TAG: &[u8; 8] = b"RAXHX003";
-const TAG: &[u8; 8] = b"RAXHX004";
+const V4_TAG: &[u8; 8] = b"RAXHX004";
+const TAG: &[u8; 8] = b"RAXHX005";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -69,7 +70,17 @@ struct V3Image {
 /// V4 adds the size of the physical reservation. The earlier address
 /// alone cannot distinguish a word LL from a doubleword LL.
 #[derive(Serialize, Deserialize)]
+struct V4Image {
+    core: Image,
+    floating_point: bool,
+    reservation_size: Option<u8>,
+}
+
+/// V5 binds unfinished packets to their admitted words. When a store is
+/// still to issue, last_v identifies its selected producer, if any.
+#[derive(Serialize, Deserialize)]
 struct CurrentImage {
+    admitted: [Option<u32>; 4],
     core: Image,
     floating_point: bool,
     reservation_size: Option<u8>,
@@ -187,7 +198,7 @@ impl Image {
                     valid: mask,
                 }
             }),
-            last_v: cpu.last_v_produced,
+            last_v: cpu.vector_store_source,
             reservation: None,
             packets: cpu.packets,
         })
@@ -295,12 +306,104 @@ impl Image {
         }
         Ok(())
     }
-    fn install(self, cpu: &mut HexagonVcpu, floating_point: bool) {
+    /// Reconstruct packet structure from the retained image, never from
+    /// target RAM. A pre-V5 image cannot identify unissued normal words.
+    fn validate_words(&self, words: [Option<u32>; 4]) -> Result<()> {
+        use crate::isa::hexagon::decode::{
+            PacketRules, VectorSource, decode_duplex_extended, packet_word,
+        };
+        let Some(packet) = self.packet.as_ref().filter(|p| !p.pending_end) else {
+            return if words == [None; 4] {
+                Ok(())
+            } else {
+                Err(invalid("unexpected retained words"))
+            };
+        };
+        let mut rules = PacketRules::default();
+        let mut extension = None;
+        let mut forwarded = [false; 32];
+        let initial = self
+            .initial
+            .as_ref()
+            .ok_or_else(|| invalid("missing packet entry"))?;
+        for (index, word) in words.iter().enumerate() {
+            let w = word.ok_or_else(|| invalid("unfinished packet lacks admitted words"))?;
+            let parse = (w >> 14) & 3;
+            if !rules.word(w)
+                || (index == 0 && Some(parse) != packet.first_parse)
+                || (index == 1 && packet.inst_index > 1 && Some(parse) != packet.second_parse)
+            {
+                return Err(invalid("retained packet parse differs"));
+            }
+            if parse == 0 {
+                let (high, low) = decode_duplex_extended(w, self.isa, extension)
+                    .ok_or_else(|| invalid("invalid retained duplex"))?;
+                if !rules.accept(&high.insn) || !rules.accept(&low.insn) {
+                    return Err(invalid("invalid retained duplex group"));
+                }
+            } else {
+                let (op, _) = packet_word(w, extension.take(), self.isa).map_err(invalid)?;
+                if !rules.accept(&op.insn) {
+                    return Err(invalid("invalid retained packet"));
+                }
+                match op.insn {
+                    DecodedInsn::ImmExt { value } => extension = Some(value),
+                    DecodedInsn::VTemp { dst, high, .. } => {
+                        forwarded[dst as usize] = true;
+                        if high.is_some() {
+                            forwarded[(dst ^ 1) as usize] = true;
+                        }
+                    }
+                    DecodedInsn::VLoad {
+                        dst,
+                        pred,
+                        mode: VLoadMode::Temporary | VLoadMode::Current,
+                        ..
+                    } if pred.is_none_or(|p| (initial.p[p.pred as usize] & 1 != 0) == p.sense) => {
+                        forwarded[dst as usize] = true;
+                    }
+                    _ => {}
+                }
+            }
+            if index + 1 == packet.inst_index && extension != packet.immext {
+                return Err(invalid("retained immediate extension differs"));
+            }
+            if matches!(parse, 0 | 3) {
+                let selected = match rules.vector_source() {
+                    Some(VectorSource::Register(reg)) => Some(reg),
+                    _ => None,
+                };
+                if !rules.valid_histogram()
+                    || index < packet.inst_index
+                    || words[index + 1..].iter().any(Option::is_some)
+                    || self.last_v != selected
+                    || !self
+                        .new_v_tmp
+                        .iter()
+                        .zip(forwarded)
+                        .all(|(value, expected)| value.is_some() == expected)
+                {
+                    return Err(invalid(
+                        "retained packet cursor or vector forwarding differs",
+                    ));
+                }
+                return Ok(());
+            }
+        }
+        Err(invalid("unterminated retained packet"))
+    }
+    fn install(
+        self,
+        cpu: &mut HexagonVcpu,
+        floating_point: bool,
+        admitted_words: [Option<u32>; 4],
+    ) {
         cpu.regs = self.registers;
         cpu.halted = self.halted;
         cpu.pending_mmio = self.mmio;
         cpu.pending_packet = self.packet;
         cpu.effects = PacketEffects {
+            admitted_words,
             floating_point,
             initial: self.initial,
             writes: Mutex::new(
@@ -341,7 +444,7 @@ impl Image {
                 std::array::from_fn(|i| g.valid[i / 32] & (1 << (i % 32)) != 0),
             )
         });
-        cpu.last_v_produced = self.last_v;
+        cpu.vector_store_source = self.last_v;
         cpu.packets = self.packets;
     }
 }
@@ -373,7 +476,14 @@ impl HexagonVcpu {
         let mut image = Image::capture(self)?;
         image.reservation = right.map(|r| r.address as u32);
         image.validate(self)?;
+        let admitted = if image.packet.as_ref().is_some_and(|p| !p.pending_end) {
+            self.effects.admitted_words
+        } else {
+            [None; 4]
+        };
+        image.validate_words(admitted)?;
         let current = CurrentImage {
+            admitted,
             core: image,
             floating_point: self.effects.floating_point,
             reservation_size: right.map(|r| r.size),
@@ -405,24 +515,38 @@ impl HexagonVcpu {
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
         let legacy = tag == LEGACY_TAG;
-        if !legacy && tag != V2_TAG && tag != V3_TAG && tag != TAG {
+        if !legacy && tag != V2_TAG && tag != V3_TAG && tag != V4_TAG && tag != TAG {
             return Err(invalid("tag differs"));
         }
         if payload.len() > MAX_PAYLOAD {
             return Err(invalid("record exceeds budget"));
         }
         let CurrentImage {
+            admitted,
             core: image,
             floating_point,
             reservation_size,
         } = if tag == TAG {
             crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+        } else if tag == V4_TAG {
+            let V4Image {
+                core,
+                floating_point,
+                reservation_size,
+            } = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            CurrentImage {
+                core,
+                floating_point,
+                reservation_size,
+                admitted: [None; 4],
+            }
         } else if tag == V3_TAG {
             let V3Image {
                 core,
                 floating_point,
             } = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             CurrentImage {
+                admitted: [None; 4],
                 core,
                 floating_point,
                 reservation_size: None,
@@ -440,6 +564,7 @@ impl HexagonVcpu {
                 return Err(invalid("ambiguous legacy floating-point trap"));
             }
             CurrentImage {
+                admitted: [None; 4],
                 core,
                 floating_point: false,
                 reservation_size: None,
@@ -490,7 +615,8 @@ impl HexagonVcpu {
         }
         image.validate(self)?;
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
-        image.install(&mut candidate, floating_point);
+        image.validate_words(admitted)?;
+        image.install(&mut candidate, floating_point, admitted);
         if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
         {

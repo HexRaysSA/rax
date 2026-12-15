@@ -38,6 +38,7 @@ mod packet_predicates;
 mod packet_registers;
 mod packet_vectors;
 mod register_operands;
+mod vector_memory;
 pub use helpers::*;
 mod lift;
 pub use lift::*;
@@ -154,6 +155,12 @@ impl SmirLifter for HexagonLifter {
             )?
         };
 
+        if self.prev_word_ended_packet && !self.packet_flow.rules.valid_histogram() {
+            return Err(LiftError::Unsupported {
+                addr,
+                mnemonic: "invalid HVX histogram packet".into(),
+            });
+        }
         if starts_packet {
             ops.insert(0, SmirOp::new(OpId(0), addr, OpKind::HexagonPacketBegin));
         }
@@ -173,6 +180,18 @@ impl SmirLifter for HexagonLifter {
                             addr,
                             mnemonic: "Hexagon histogram without packet input".into(),
                         })?;
+                // A canceled temporary load cannot supply a histogram.
+                // Keep the predicate check in the one memory operation,
+                // before performing the read or updating any counters.
+                for op in &mut ops {
+                    if let OpKind::HvxMemory(mem) = &mut op.kind
+                        && let crate::smir::ir::ops::HvxAccess::Load { dst, histogram, .. } =
+                            &mut mem.access
+                        && *dst == input
+                    {
+                        *histogram = true;
+                    }
+                }
                 ops.push(SmirOp::new(
                     OpId(0),
                     addr,

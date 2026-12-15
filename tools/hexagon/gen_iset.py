@@ -198,6 +198,23 @@ def hvx_pair_fields(semantics_path: pathlib.Path) -> dict[str, str]:
     return pairs
 
 
+def hvx_result_fields(semantics_path: pathlib.Path) -> dict[str, str]:
+    """Decode single, paired and two independent HVX output registers."""
+    result = {}
+    lhs = re.compile(r"^(?:if \([^)]*\) )?V(dd|d|xx|x)32")
+    for statement in ast.parse(semantics_path.read_text()).body:
+        call = statement.value
+        if call.func.id != "SEMANTICS":
+            continue
+        tag, syntax = (ast.literal_eval(arg) for arg in call.args[:2])
+        if match := lhs.match(syntax):
+            result[tag] = match[1]
+        elif syntax.startswith(("vdeal(Vy32,Vx32,", "vshuff(Vy32,Vx32,")):
+            # Os bit zero selects Vx (0) or Vy (1).
+            result[tag] = "xy"
+    return result
+
+
 def scalar_alu_predicates(semantics_path: pathlib.Path) -> dict[str, tuple[bool, bool]]:
     """Extract Pu guards for ALU writes, including pairs and .new consumers.
 
@@ -344,7 +361,7 @@ def sanitize_tag(tag: str) -> str:
 
 
 def hvx_minimum_versions(
-    encs: list[EncodingDef], tablegen: pathlib.Path | None,
+    encs: list[EncodingDef], tablegen: pathlib.Path | None, results: dict[str, str],
 ) -> dict[str, int]:
     """The imported mmvec definitions omit their minimum HVX revisions."""
     expected = {enc.tag for enc in encs if enc.enc_class == "EXT_mmvec"}
@@ -362,6 +379,12 @@ def hvx_minimum_versions(
             versions[tag] = int(version)
     if versions.keys() != expected:
         raise SystemExit(f"HVX version inventory mismatch: {sorted(versions.keys() ^ expected)}")
+    for enc in encs:
+        if enc.tag in results:
+            if enc.tag not in expected or any(
+                len(enc.fields.get(letter, [])) != 5 for letter in results[enc.tag]
+            ):
+                raise SystemExit(f"{enc.tag}: invalid HVX output fields")
     if tablegen is not None:
         source = tablegen.read_bytes()
         digest = hashlib.sha256(source).hexdigest()
@@ -369,6 +392,13 @@ def hvx_minimum_versions(
             raise SystemExit(f"unexpected HexagonDepInstrInfo.td SHA-256: {digest}")
         definitions = dict(re.findall(r"(?ms)^def (V6_\w+) : HInst<(.*?)^\}", source.decode()))
         for tag, version in versions.items():
+            outputs = re.search(r"\(outs([^)]*)\)", definitions.get(tag, ""))
+            if not outputs:
+                raise SystemExit(f"{tag}: missing LLVM outputs")
+            registers = re.findall(r"Hvx[WV]R:\$V([a-z]+)32", outputs[1])
+            fields = "".join(reversed(registers))
+            if results.get(tag, "") != fields:
+                raise SystemExit(f"{tag}: HVX outputs {results.get(tag)} differ from LLVM {fields}")
             requirements = re.findall(r"Requires<\[UseHVXV(\d+)", definitions.get(tag, ""))
             if requirements != [str(version)]:
                 raise SystemExit(f"{tag}: expected V{version}, LLVM requires {requirements}")
@@ -383,6 +413,7 @@ def write_rust(
     pair_fields: dict[str, str],
     alu_predicates: dict[str, tuple[bool, bool]],
     vector_pairs: dict[str, str],
+    vector_results: dict[str, str],
     hvx_versions: dict[str, int],
 ) -> None:
     # Build opcode list
@@ -517,15 +548,19 @@ def write_rust(
             lines.append("    " + ", ".join(fields) + ",\n")
         lines.append("];\n\n")
 
-    lines.append("/// Raw field letters for all vector-pair operands of an opcode.\n")
-    lines.append("pub fn hvx_pair_fields(op: Opcode) -> &'static [u8] {\n")
-    lines.append("    match op {\n")
-    for fields in sorted(set(vector_pairs.values())):
-        cases = [variant_map[tag] for tag in tags if vector_pairs.get(tag) == fields]
-        if cases:
-            arms = "\n        | ".join(f"Opcode::{case}" for case in cases)
-            lines.append(f'        {arms} => b"{fields}",\n')
-    lines.append('        _ => b"",\n    }\n}\n\n')
+    for name, mapping, doc in [
+        ("hvx_pair_fields", vector_pairs, "Raw field letters for all vector-pair operands of an opcode."),
+        ("hvx_result_fields", vector_results, "Encoded vector result fields, ordered by new-value store selector."),
+    ]:
+        lines.append(f"/// {doc}\n")
+        lines.append(f"pub fn {name}(op: Opcode) -> &'static [u8] {{\n")
+        lines.append("    match op {\n")
+        for fields in sorted(set(mapping.values())):
+            cases = [variant_map[tag] for tag in tags if mapping.get(tag) == fields]
+            if cases:
+                arms = "\n        | ".join(f"Opcode::{case}" for case in cases)
+                lines.append(f'        {arms} => b"{fields}",\n')
+        lines.append('        _ => b"",\n    }\n}\n\n')
 
     lines.append("/// (sense, read_new) for predicated scalar ALU assignments.\n")
     lines.append("pub fn scalar_alu_predicate(op: Opcode) -> Option<(bool, bool)> {\n")
@@ -661,11 +696,12 @@ def main() -> None:
 
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    vector_results = hvx_result_fields(semantics_path)
     write_rust(
         out_path, encs, attrs, scalar_result_fields(semantics_path),
         scalar_result_fields(semantics_path, pair=True),
         scalar_alu_predicates(semantics_path), hvx_pair_fields(semantics_path),
-        hvx_minimum_versions(encs, args.verify_hvx_tablegen),
+        vector_results, hvx_minimum_versions(encs, args.verify_hvx_tablegen, vector_results),
     )
 
 

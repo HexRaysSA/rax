@@ -2120,44 +2120,8 @@ impl HexagonLifter {
                 });
                 ControlFlow::Fallthrough
             }
-            // A `.tmp` vmem load that feeds a same-packet histogram: this load is
-            // the input source for the deferred `VHist` op (recorded in
-            // `pending_hist`). Emit the VHist now, splicing in this load's
-            // effective address; the load itself is NOT committed (`.tmp`), so it
-            // produces no architectural register write.
-            DecodedInsn::VLoad {
-                base,
-                offset,
-                aligned,
-                commit: false,
-                post_inc: None,
-                post_inc_mod: None,
-                pred: None,
-                ..
-            } if self.pending_hist.is_some() => {
-                let ph = self.pending_hist.take().unwrap();
-                let input = Address::BaseOffset {
-                    base: self.hex_reg(*base),
-                    offset: *offset as i64,
-                    disp_size: DispSize::Auto,
-                };
-                push_op!(OpKind::VHist {
-                    input,
-                    aligned: *aligned,
-                    mask_q: ph.mask_q,
-                    use_q: ph.use_q,
-                    imm_match: ph.imm_match,
-                    sat: ph.sat,
-                    kind: ph.kind,
-                });
-                ControlFlow::Fallthrough
-            }
-            // HVX vector loads/stores are handled by the interpreter path.
             DecodedInsn::VLoad { .. } | DecodedInsn::VStore { .. } => {
-                return Err(LiftError::Unsupported {
-                    addr,
-                    mnemonic: "vmem".to_string(),
-                });
+                return self.lift_vector_memory(insn, addr, ctx);
             }
             // HVX V65 scatter/gather are handled by the interpreter path.
             DecodedInsn::VScatter { .. } | DecodedInsn::VGather { .. } => {

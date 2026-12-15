@@ -36,6 +36,8 @@ mod hvx_profiles;
 
 #[path = "packet_vector_pairs.rs"]
 mod packet_vector_pairs;
+#[path = "packet_vmem.rs"]
+mod packet_vmem;
 
 #[path = "packet_registers.rs"]
 mod packet_registers;

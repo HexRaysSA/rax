@@ -10,6 +10,7 @@ mod flags;
 mod fp;
 mod fp_compare;
 mod hvx_hist;
+mod hvx_memory;
 mod logic;
 mod memory;
 mod meta;

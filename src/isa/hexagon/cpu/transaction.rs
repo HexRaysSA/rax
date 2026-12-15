@@ -21,6 +21,8 @@ struct FinishedPacket {
 pub(super) struct PacketEffects {
     /// Retained across MMIO exits until every packet effect is published.
     pub(super) floating_point: bool,
+    /// A suspended packet must resume the same instructions that passed admission.
+    pub(super) admitted_words: [Option<u32>; 4],
     pub(super) initial: Option<Box<HexagonRegisters>>,
     writes: Mutex<Vec<MemoryWrite>>,
     pub(super) outputs: VecDeque<VcpuExit>,
@@ -129,7 +131,7 @@ impl HexagonVcpu {
         self.new_q = [None; 4];
         self.new_v_tmp = [None; 32];
         self.gather_tmp = None;
-        self.last_v_produced = None;
+        self.vector_store_source = None;
     }
 
     fn abort_packet(&mut self) {

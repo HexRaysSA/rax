@@ -10,7 +10,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::decode::{
     AddrMode, CmpKind, CombineOperand, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemSign,
-    MemWidth, PredCond, ShiftKind, SpliceAmount, decode_duplex, isa_supports_insn,
+    MemWidth, PredCond, ShiftKind, SpliceAmount, VLoadMode, decode_duplex, isa_supports_insn,
 };
 use super::opcode::Opcode;
 use crate::config::{Endianness, HexagonIsa};
@@ -236,11 +236,9 @@ pub struct HexagonVcpu {
     /// only in-range / predicate-on lanes are overwritten; the paired store thus
     /// writes only the `valid` bytes, leaving the rest of the destination intact.
     gather_tmp: Option<([u8; 128], [bool; 128])>,
-    /// The most recently produced architectural HVX vector register in the current
-    /// packet (in execution order). Resolves a new-value vector store
-    /// (`vmem(...) = V.new`) to its in-packet producer. `None` when no vector has
-    /// been produced yet (then a `vmem=vtmp.new` store falls back to `gather_tmp`).
-    last_v_produced: Option<u8>,
+    /// The one register selected by the packet's slot-0 vector .new store.
+    /// Preflight resolves it before scalar MMIO can suspend the packet.
+    vector_store_source: Option<u8>,
     /// Physical byte-range monitor. Every tracked writer to the same
     /// backing allocation can invalidate the LL, including aliased mappings.
     monitor: Monitor,
@@ -273,7 +271,7 @@ impl HexagonVcpu {
             new_q: [None; 4],
             new_v_tmp: [None; 32],
             gather_tmp: None,
-            last_v_produced: None,
+            vector_store_source: None,
             monitor: domain.register_exact(),
             domain,
             packets: 0,
@@ -357,16 +355,6 @@ impl HexagonVcpu {
             v[i] = u32::from_le_bytes([buf[i * 4], buf[i * 4 + 1], buf[i * 4 + 2], buf[i * 4 + 3]]);
         }
         Ok(v)
-    }
-
-    /// Write a 128-byte HVX vector to memory (32 little-endian words).
-    fn write_vec(&self, addr: u32, vec: &[u32; 32]) -> Result<()> {
-        let mut buf = [0u8; 128];
-        for i in 0..32 {
-            buf[i * 4..i * 4 + 4].copy_from_slice(&vec[i].to_le_bytes());
-        }
-        self.write_packet_memory(addr, &buf)?;
-        Ok(())
     }
 
     /// Read element `idx` (0-based) of an HVX vector register `vreg` as an
@@ -791,8 +779,6 @@ impl HexagonVcpu {
         }
         for (i, val) in v_writes {
             self.new_v[i as usize] = Some(val);
-            // Track the in-packet vector producer for new-value vector stores.
-            self.last_v_produced = Some(i);
         }
         for (i, val) in q_writes {
             self.new_q[i as usize] = Some(val);
@@ -888,7 +874,7 @@ impl HexagonVcpu {
             .unwrap_or_else(|| PacketState::new(self.regs.pc()));
         // Execute the exact word image whose order and resource constraints
         // were admitted. A second fetch could pick up a different operation.
-        let mut admitted_words = [None; 4];
+        let mut admitted_words = self.effects.admitted_words;
         // Fresh packet: clear the in-flight HVX vector write buffers (they
         // persist across an MMIO suspend/resume of the same packet).
         if !resuming {
@@ -897,11 +883,10 @@ impl HexagonVcpu {
             self.new_q = [None; 4];
             self.new_v_tmp = [None; 32];
             self.gather_tmp = None;
-            self.last_v_produced = None;
-            // Pre-execute vector `.tmp` loads so their data is visible to a
-            // same-packet consumer (e.g. vhist, which the assembler encodes
-            // BEFORE the producing `.tmp` load). Read-only here: the producing
-            // load still runs normally in the main loop (post-increment, etc.).
+            self.vector_store_source = None;
+            // Forwarded reads issue once, after admission. The value is
+            // also retained if an intervening scalar slot suspends on MMIO.
+            let mut vector_inputs = Vec::new();
             let mut scan_pc = state.pc;
             let mut rules = super::decode::PacketRules::default();
             let mut claims = destinations::PacketClaims::default();
@@ -962,26 +947,16 @@ impl HexagonVcpu {
                         base,
                         offset,
                         aligned,
-                        commit: false,
                         pred,
+                        mode: VLoadMode::Temporary | VLoadMode::Current,
                         ..
                     } => {
-                        // A scalar-predicated `.tmp` load that is cancelled
-                        // (predicate false) must NOT seed the scratch buffer: a
-                        // same-packet consumer would otherwise observe data from
-                        // a memory access that architecturally did not occur.
-                        let do_load = match pred {
-                            Some(cond) => self.eval_pred(cond, &[None; 4]),
-                            None => true,
-                        };
-                        if do_load {
+                        if pred.is_none_or(|p| self.eval_pred(p, &[None; 4])) {
                             let mut ea = self.regs.r[base as usize].wrapping_add(offset as u32);
                             if aligned {
                                 ea &= !127;
                             }
-                            if let Ok(vec) = self.read_vec(ea) {
-                                self.new_v_tmp[dst as usize] = Some(vec);
-                            }
+                            vector_inputs.push((dst, ea));
                         }
                     }
                     // Pre-run the gather: its result (`gather_tmp`) feeds the
@@ -1009,10 +984,27 @@ impl HexagonVcpu {
                     break;
                 }
             }
+            if !admitted_words
+                .iter()
+                .flatten()
+                .any(|w| matches!((w >> 14) & 3, 0 | 3))
+            {
+                return Err(Error::Emulator("Hexagon packet exceeds four words".into()));
+            }
+            if !rules.valid_histogram() {
+                return Err(Error::Emulator("invalid HVX histogram packet".into()));
+            }
+            self.effects.admitted_words = admitted_words;
             if claims.conflict {
                 return Ok(Some(VcpuExit::Exception(
                     super::decode::MULTIPLE_GPR_WRITES,
                 )));
+            }
+            if let Some(super::decode::VectorSource::Register(reg)) = rules.vector_source() {
+                self.vector_store_source = Some(reg);
+            }
+            for (dst, ea) in vector_inputs {
+                self.new_v_tmp[dst as usize] = Some(self.read_vec(ea)?);
             }
         }
 
@@ -1095,10 +1087,8 @@ impl HexagonVcpu {
             if inst_index >= 4 {
                 return Err(Error::Emulator("Hexagon packet exceeds four words".into()));
             }
-            let word = match admitted_words[inst_index] {
-                Some(word) => word,
-                None => self.fetch_word(pc)?,
-            };
+            let word = admitted_words[inst_index]
+                .ok_or_else(|| Error::Emulator("missing admitted Hexagon packet word".into()))?;
             let parse = (word >> 14) & 0x3;
 
             if inst_index == 0 {

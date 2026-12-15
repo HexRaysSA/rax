@@ -46,37 +46,26 @@ impl VAddr {
 
 /// Decode an HVX vector load `Vd = vmem(...)`. `am` selects the addressing mode.
 fn vmem_load(decoded: &DecodedOp, am: VAddr, aligned: bool) -> Option<(DecodedInsn, bool)> {
-    vmem_load_full(decoded, am, aligned, true, None)
+    vmem_load_full(decoded, am, aligned, VLoadMode::Normal, None)
 }
 
-fn vmem_load_c(
-    decoded: &DecodedOp,
-    am: VAddr,
-    aligned: bool,
-    commit: bool,
-) -> Option<(DecodedInsn, bool)> {
-    vmem_load_full(decoded, am, aligned, commit, None)
-}
-
-/// Scalar-predicated load `if (Pv[!]) Vd[.cur|.tmp] = vmem(...)`. Predicate field
-/// is `v`; `commit` distinguishes the committing forms (plain / `.cur`) from the
-/// non-committing `.tmp` form.
+/// Scalar-predicated VMEM loads use the packet-entry Pv bit zero.
 fn vmem_load_pred(
     decoded: &DecodedOp,
     am: VAddr,
     aligned: bool,
     sense: bool,
-    commit: bool,
+    mode: VLoadMode,
 ) -> Option<(DecodedInsn, bool)> {
     let pred = pred_cond(field_u8(decoded, b'v')?, sense, false);
-    vmem_load_full(decoded, am, aligned, commit, Some(pred))
+    vmem_load_full(decoded, am, aligned, mode, Some(pred))
 }
 
 fn vmem_load_full(
     decoded: &DecodedOp,
     am: VAddr,
     aligned: bool,
-    commit: bool,
+    mode: VLoadMode,
     pred: Option<PredCond>,
 ) -> Option<(DecodedInsn, bool)> {
     let dst = field_u8(decoded, b'd')?;
@@ -90,7 +79,7 @@ fn vmem_load_full(
             post_inc,
             post_inc_mod,
             aligned,
-            commit,
+            mode,
             pred,
         },
         false,
@@ -126,7 +115,7 @@ fn vmem_store_pred(
             aligned,
             pred,
             qmask: None,
-            from_gather: false,
+            new_value: false,
             srls: false,
         },
         false,
@@ -149,7 +138,7 @@ fn vmem_store_q(decoded: &DecodedOp, am: VAddr, sense: bool) -> Option<(DecodedI
             aligned: true,
             pred: None,
             qmask: Some((qv, sense)),
-            from_gather: false,
+            new_value: false,
             srls: false,
         },
         false,
@@ -174,7 +163,7 @@ fn vmem_store_new(
     };
     Some((
         DecodedInsn::VStore {
-            src: 0,
+            src: field_u8(decoded, b's')?,
             base,
             offset,
             post_inc,
@@ -182,7 +171,7 @@ fn vmem_store_new(
             aligned: true,
             pred,
             qmask: None,
-            from_gather: true,
+            new_value: true,
             srls: false,
         },
         false,
@@ -190,7 +179,7 @@ fn vmem_store_new(
 }
 
 /// Store-release barrier `vmem(...):scatter_release` (`vS32b_srls`). No vector
-/// source and no memory write; only the post-increment (if any) takes effect.
+/// source, memory write or base-register update.
 fn vmem_store_srls(decoded: &DecodedOp, am: VAddr) -> Option<(DecodedInsn, bool)> {
     let base = field_u8(decoded, am.base_letter())?;
     let (offset, post_inc, post_inc_mod) = am.addr_fields(decoded)?;
@@ -204,7 +193,7 @@ fn vmem_store_srls(decoded: &DecodedOp, am: VAddr) -> Option<(DecodedInsn, bool)
             aligned: true,
             pred: None,
             qmask: None,
-            from_gather: false,
+            new_value: false,
             srls: true,
         },
         false,
@@ -302,22 +291,22 @@ pub(super) fn decode_hvx(decoded: &DecodedOp) -> Option<(DecodedInsn, bool)> {
         // `tmp` loads do NOT commit (scratch, forward-only) — same loaded data.
         // `:nt` is just a hint, so the `nt_cur`/`nt_tmp` forms behave identically.
         Opcode::V6_vL32b_cur_ai | Opcode::V6_vL32b_nt_cur_ai => {
-            vmem_load_c(decoded, VAddr::Ai, true, true)
+            vmem_load_full(decoded, VAddr::Ai, true, VLoadMode::Current, None)
         }
         Opcode::V6_vL32b_cur_pi | Opcode::V6_vL32b_nt_cur_pi => {
-            vmem_load_c(decoded, VAddr::Pi, true, true)
+            vmem_load_full(decoded, VAddr::Pi, true, VLoadMode::Current, None)
         }
         Opcode::V6_vL32b_cur_ppu | Opcode::V6_vL32b_nt_cur_ppu => {
-            vmem_load_c(decoded, VAddr::Ppu, true, true)
+            vmem_load_full(decoded, VAddr::Ppu, true, VLoadMode::Current, None)
         }
         Opcode::V6_vL32b_tmp_ai | Opcode::V6_vL32b_nt_tmp_ai => {
-            vmem_load_c(decoded, VAddr::Ai, true, false)
+            vmem_load_full(decoded, VAddr::Ai, true, VLoadMode::Temporary, None)
         }
         Opcode::V6_vL32b_tmp_pi | Opcode::V6_vL32b_nt_tmp_pi => {
-            vmem_load_c(decoded, VAddr::Pi, true, false)
+            vmem_load_full(decoded, VAddr::Pi, true, VLoadMode::Temporary, None)
         }
         Opcode::V6_vL32b_tmp_ppu | Opcode::V6_vL32b_nt_tmp_ppu => {
-            vmem_load_c(decoded, VAddr::Ppu, true, false)
+            vmem_load_full(decoded, VAddr::Ppu, true, VLoadMode::Temporary, None)
         }
         // Scalar-predicated loads (`if (Pv[!]) Vd[.cur|.tmp] = vmem(...)`). The
         // predicate operand is field `v`; on a false predicate the load is
@@ -325,58 +314,58 @@ pub(super) fn decode_hvx(decoded: &DecodedOp) -> Option<(DecodedInsn, bool)> {
         // executor via the load's `pred` field. Plain (non-cur/tmp) predicated
         // loads commit; `.cur` commits; `.tmp` does not.
         Opcode::V6_vL32b_pred_ai | Opcode::V6_vL32b_nt_pred_ai => {
-            vmem_load_pred(decoded, VAddr::Ai, true, true, true)
+            vmem_load_pred(decoded, VAddr::Ai, true, true, VLoadMode::Normal)
         }
         Opcode::V6_vL32b_pred_pi | Opcode::V6_vL32b_nt_pred_pi => {
-            vmem_load_pred(decoded, VAddr::Pi, true, true, true)
+            vmem_load_pred(decoded, VAddr::Pi, true, true, VLoadMode::Normal)
         }
         Opcode::V6_vL32b_pred_ppu | Opcode::V6_vL32b_nt_pred_ppu => {
-            vmem_load_pred(decoded, VAddr::Ppu, true, true, true)
+            vmem_load_pred(decoded, VAddr::Ppu, true, true, VLoadMode::Normal)
         }
         Opcode::V6_vL32b_npred_ai | Opcode::V6_vL32b_nt_npred_ai => {
-            vmem_load_pred(decoded, VAddr::Ai, true, false, true)
+            vmem_load_pred(decoded, VAddr::Ai, true, false, VLoadMode::Normal)
         }
         Opcode::V6_vL32b_npred_pi | Opcode::V6_vL32b_nt_npred_pi => {
-            vmem_load_pred(decoded, VAddr::Pi, true, false, true)
+            vmem_load_pred(decoded, VAddr::Pi, true, false, VLoadMode::Normal)
         }
         Opcode::V6_vL32b_npred_ppu | Opcode::V6_vL32b_nt_npred_ppu => {
-            vmem_load_pred(decoded, VAddr::Ppu, true, false, true)
+            vmem_load_pred(decoded, VAddr::Ppu, true, false, VLoadMode::Normal)
         }
         Opcode::V6_vL32b_cur_pred_ai | Opcode::V6_vL32b_nt_cur_pred_ai => {
-            vmem_load_pred(decoded, VAddr::Ai, true, true, true)
+            vmem_load_pred(decoded, VAddr::Ai, true, true, VLoadMode::Current)
         }
         Opcode::V6_vL32b_cur_pred_pi | Opcode::V6_vL32b_nt_cur_pred_pi => {
-            vmem_load_pred(decoded, VAddr::Pi, true, true, true)
+            vmem_load_pred(decoded, VAddr::Pi, true, true, VLoadMode::Current)
         }
         Opcode::V6_vL32b_cur_pred_ppu | Opcode::V6_vL32b_nt_cur_pred_ppu => {
-            vmem_load_pred(decoded, VAddr::Ppu, true, true, true)
+            vmem_load_pred(decoded, VAddr::Ppu, true, true, VLoadMode::Current)
         }
         Opcode::V6_vL32b_cur_npred_ai | Opcode::V6_vL32b_nt_cur_npred_ai => {
-            vmem_load_pred(decoded, VAddr::Ai, true, false, true)
+            vmem_load_pred(decoded, VAddr::Ai, true, false, VLoadMode::Current)
         }
         Opcode::V6_vL32b_cur_npred_pi | Opcode::V6_vL32b_nt_cur_npred_pi => {
-            vmem_load_pred(decoded, VAddr::Pi, true, false, true)
+            vmem_load_pred(decoded, VAddr::Pi, true, false, VLoadMode::Current)
         }
         Opcode::V6_vL32b_cur_npred_ppu | Opcode::V6_vL32b_nt_cur_npred_ppu => {
-            vmem_load_pred(decoded, VAddr::Ppu, true, false, true)
+            vmem_load_pred(decoded, VAddr::Ppu, true, false, VLoadMode::Current)
         }
         Opcode::V6_vL32b_tmp_pred_ai | Opcode::V6_vL32b_nt_tmp_pred_ai => {
-            vmem_load_pred(decoded, VAddr::Ai, true, true, false)
+            vmem_load_pred(decoded, VAddr::Ai, true, true, VLoadMode::Temporary)
         }
         Opcode::V6_vL32b_tmp_pred_pi | Opcode::V6_vL32b_nt_tmp_pred_pi => {
-            vmem_load_pred(decoded, VAddr::Pi, true, true, false)
+            vmem_load_pred(decoded, VAddr::Pi, true, true, VLoadMode::Temporary)
         }
         Opcode::V6_vL32b_tmp_pred_ppu | Opcode::V6_vL32b_nt_tmp_pred_ppu => {
-            vmem_load_pred(decoded, VAddr::Ppu, true, true, false)
+            vmem_load_pred(decoded, VAddr::Ppu, true, true, VLoadMode::Temporary)
         }
         Opcode::V6_vL32b_tmp_npred_ai | Opcode::V6_vL32b_nt_tmp_npred_ai => {
-            vmem_load_pred(decoded, VAddr::Ai, true, false, false)
+            vmem_load_pred(decoded, VAddr::Ai, true, false, VLoadMode::Temporary)
         }
         Opcode::V6_vL32b_tmp_npred_pi | Opcode::V6_vL32b_nt_tmp_npred_pi => {
-            vmem_load_pred(decoded, VAddr::Pi, true, false, false)
+            vmem_load_pred(decoded, VAddr::Pi, true, false, VLoadMode::Temporary)
         }
         Opcode::V6_vL32b_tmp_npred_ppu | Opcode::V6_vL32b_nt_tmp_npred_ppu => {
-            vmem_load_pred(decoded, VAddr::Ppu, true, false, false)
+            vmem_load_pred(decoded, VAddr::Ppu, true, false, VLoadMode::Temporary)
         }
         // Unaligned post-inc-by-Mu store (`vS32Ub_ppu` + ai/pi already below).
         Opcode::V6_vS32Ub_ppu => vmem_store(decoded, VAddr::Ppu, false),

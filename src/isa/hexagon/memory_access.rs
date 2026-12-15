@@ -1,4 +1,4 @@
-//! Scalar memory operand contracts shared by the CPU and lifter.
+//! Memory operand contracts shared by the CPU and lifter.
 
 use super::decode::{AddrMode, DecodedInsn, MemWidth, PredCond};
 use crate::error::MemoryAccessKind;
@@ -119,5 +119,20 @@ pub(crate) fn scalar_memory_access(insn: &DecodedInsn) -> Option<ScalarMemoryAcc
         width,
         access,
         predicate,
+    })
+}
+
+/// After the full-line permission check, coalesce only enabled bytes.
+/// Disabled bytes cause no read, write or reservation invalidation.
+pub(crate) fn vector_store_runs(mask: u128) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let mut remaining = mask;
+    std::iter::from_fn(move || {
+        if remaining == 0 {
+            return None;
+        }
+        let start = remaining.trailing_zeros();
+        let end = start + (remaining >> start).trailing_ones();
+        remaining &= u128::MAX.checked_shl(end).unwrap_or(0);
+        Some(start as usize..end as usize)
     })
 }

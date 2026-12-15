@@ -131,6 +131,7 @@ impl OpKind {
     /// Get destination register(s) if any
     pub fn dests(&self) -> Vec<VReg> {
         match self {
+            OpKind::HvxMemory(op) => op.dests(),
             OpKind::ArmPauth(operation) => operation.destinations(),
             OpKind::ArmInstructionBegin { .. } | OpKind::ArmInstructionCommit { .. } => {
                 crate::smir::ir::ops::arm_boundary_state()
@@ -756,6 +757,7 @@ impl OpKind {
                     | OpKind::HexagonPacketBegin
                     | OpKind::HexagonPacketCommit
                     | OpKind::HexagonCheckGprWrites { .. }
+                    | OpKind::HvxMemory(..)
                     | OpKind::Store { .. }
                     | OpKind::PredStore { .. }
                     | OpKind::X86PackedFpConvertStore { .. }
@@ -869,6 +871,9 @@ impl OpKind {
 
     /// Check if this operation reads memory
     pub fn reads_memory(&self) -> bool {
+        if let OpKind::HvxMemory(op) = self {
+            return op.is_load();
+        }
         if let OpKind::ArmPauth(operation) = self {
             return matches!(
                 operation.instruction,
@@ -987,6 +992,9 @@ impl OpKind {
 
     /// Check if this operation writes memory
     pub fn writes_memory(&self) -> bool {
+        if let OpKind::HvxMemory(op) = self {
+            return !op.is_load();
+        }
         matches!(
             self,
             OpKind::HexagonPacketCommit

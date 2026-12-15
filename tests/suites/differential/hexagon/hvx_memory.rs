@@ -133,24 +133,7 @@ fn trap0_word() -> u32 {
     *W.get_or_init(|| assemble(&["{ trap0(#0) }".to_string()]).expect("trap0")[0][0])
 }
 
-fn run_rax(words: &[u32], c: &Case, varena: u32) -> Option<Out> {
-    run_rax_isa(words, c, varena, HexagonIsa::V68)
-}
-
-fn run_rax_isa(words: &[u32], c: &Case, varena: u32, isa: HexagonIsa) -> Option<Out> {
-    let regions = vec![(GuestAddress(0), 0x20_0000usize)];
-    let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&regions).ok()?);
-    let mut off = CODE_ADDR;
-    for &w in words {
-        mem.write_slice(&w.to_le_bytes(), GuestAddress(off as u64))
-            .ok()?;
-        off += 4;
-    }
-    mem.write_slice(&trap0_word().to_le_bytes(), GuestAddress(off as u64))
-        .ok()?;
-    mem.write_slice(&c.arena, GuestAddress(varena as u64))
-        .ok()?;
-
+fn initial(c: &Case) -> HexagonRegisters {
     let mut regs = HexagonRegisters::default();
     for i in 0..NREG {
         regs.r[i] = c.st[i];
@@ -176,6 +159,28 @@ fn run_rax_isa(words: &[u32], c: &Case, varena: u32, isa: HexagonIsa) -> Option<
     }
     regs.set_pc(CODE_ADDR);
 
+    regs
+}
+
+fn run_rax(words: &[u32], c: &Case, varena: u32) -> Option<Out> {
+    run_rax_isa(words, c, varena, HexagonIsa::V68)
+}
+
+fn run_rax_isa(words: &[u32], c: &Case, varena: u32, isa: HexagonIsa) -> Option<Out> {
+    let regions = vec![(GuestAddress(0), 0x20_0000usize)];
+    let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&regions).ok()?);
+    let mut off = CODE_ADDR;
+    for &w in words {
+        mem.write_slice(&w.to_le_bytes(), GuestAddress(off as u64))
+            .ok()?;
+        off += 4;
+    }
+    mem.write_slice(&trap0_word().to_le_bytes(), GuestAddress(off as u64))
+        .ok()?;
+    mem.write_slice(&c.arena, GuestAddress(varena as u64))
+        .ok()?;
+
+    let regs = initial(c);
     let mut vcpu = HexagonVcpu::new(0, mem.clone(), isa, Endianness::Little);
     vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
     let mut iters = 0;
@@ -227,6 +232,7 @@ fn run_family(name: &str, cases: &[(&str, &str)], n: usize, seed: u64) {
     run_family_q(name, cases, n, seed, false);
 }
 
+mod hvx_vmem;
 mod scatter_gather;
 
 /// As `run_family`, but when `qsrc_random` is set the OLD vector predicates
@@ -301,6 +307,7 @@ fn run_family_q(name: &str, cases: &[(&str, &str)], n: usize, seed: u64, qsrc_ra
                 continue;
             }
         };
+        hvx_vmem::check(c, &outs[i], varena, HexagonIsa::V68, labels[i]);
         let mut diffs = Vec::new();
         for vr in 0..VREGS {
             if rax.v[vr] != outs[i].v[vr] {
@@ -424,6 +431,7 @@ fn run_family_ext(name: &str, cases: &[(&str, &str)], n: usize, seed: u64, qsrc_
                 continue;
             }
         };
+        hvx_vmem::check(c, &outs[i], varena, HexagonIsa::V68, labels[i]);
         let mut diffs = Vec::new();
         for vr in 0..VREGS {
             if rax.v[vr] != outs[i].v[vr] {

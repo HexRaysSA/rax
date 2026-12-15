@@ -164,6 +164,8 @@ pub(crate) struct PacketRules {
     extended: bool,
     incompatible_with_locked: bool,
     pub(crate) invalid_locked_group: bool,
+    vectors: vector_new::VectorHistory,
+    pub(crate) invalid_vector_source: bool,
     temporary: bool,
     pub(crate) invalid_temporary_group: bool,
 }
@@ -195,6 +197,14 @@ impl PacketRules {
         (self.end_loops & 1 != 0, self.end_loops & 2 != 0)
     }
 
+    pub(crate) fn valid_histogram(&self) -> bool {
+        self.vectors.valid_histogram()
+    }
+
+    pub(crate) fn vector_source(&self) -> Option<VectorSource> {
+        self.vectors.resolved
+    }
+
     pub(crate) fn accept(&mut self, insn: &DecodedInsn) -> bool {
         if matches!(insn, DecodedInsn::ImmExt { .. }) {
             self.extended = true;
@@ -205,12 +215,19 @@ impl PacketRules {
             return false;
         }
         self.slots += 1;
+        if !self.vectors.observe(insn, self.final_word) {
+            self.invalid_vector_source = true;
+            return false;
+        }
         // A register rename, temporary load and gather all use the one
         // packet temporary. A paired assignment occupies it just once.
         if matches!(
             insn,
             DecodedInsn::VTemp { .. }
-                | DecodedInsn::VLoad { commit: false, .. }
+                | DecodedInsn::VLoad {
+                    mode: VLoadMode::Temporary,
+                    ..
+                }
                 | DecodedInsn::VGather { .. }
         ) {
             if self.temporary {

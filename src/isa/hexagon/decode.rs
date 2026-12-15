@@ -4,6 +4,7 @@ mod duplex;
 mod hvx;
 mod memory;
 mod packet;
+mod vector_new;
 pub use duplex::decode_duplex;
 pub(crate) use duplex::decode_duplex_extended;
 use memory::*;
@@ -12,6 +13,7 @@ pub(crate) use packet::{
     MULTIPLE_GPR_WRITES, PacketRules, check_opcode, loop_ends, packet_word, scalar_new_field,
     scalar_new_source, scalar_write_predicate,
 };
+pub(crate) use vector_new::VectorSource;
 
 use super::opcode::{self, DecodedOp, FieldVal, Opcode};
 
@@ -197,6 +199,14 @@ pub enum MemOpKind {
 pub enum MemOpSrc {
     Reg(u8),
     Imm(u32),
+}
+
+/// HVX §4.2, timing of the loaded vector relative to packet retirement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VLoadMode {
+    Normal,
+    Current,
+    Temporary,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -499,9 +509,9 @@ pub enum DecodedInsn {
         /// `pi` immediate form). The increment is the full Mu byte value.
         post_inc_mod: Option<u8>,
         aligned: bool,
-        /// `false` for a `.tmp` load: the value is only forwardable within the
-        /// packet and is NOT committed to the architectural vector register.
-        commit: bool,
+        /// Normal loads only commit, current loads also forward, and
+        /// temporary loads only forward to this packet.
+        mode: VLoadMode,
         /// Scalar predicate for the `if (Pv[!]) Vd = vmem(...)` forms. On a false
         /// predicate the load is cancelled: no register write, no post-increment.
         pred: Option<PredCond>,
@@ -520,14 +530,11 @@ pub enum DecodedInsn {
         /// Byte-mask store: `(Qv register, sense)`. When set, byte `i` is stored
         /// iff `Q.bit[i] == sense` (`qpred` => true, `nqpred` => false).
         qmask: Option<(u8, bool)>,
-        /// New-value vector store (`vmem(...) = V.new`). The store data is the
-        /// vector produced earlier in this packet. When a same-packet `vgather`
-        /// produced no architectural vector (the `vmem=vtmp.new` idiom), the data
-        /// is the per-packet gather scratch (`gather_tmp`) instead.
-        from_gather: bool,
+        /// When set, src is the raw Os field. Its upper bits count HVX
+        /// issue positions and bit zero selects the producer's result.
+        new_value: bool,
         /// `srls` (`vmem(...):scatter_release`): a scatter-release barrier with no
-        /// vector source. Architecturally a no-op apart from the post-increment;
-        /// no memory is written.
+        /// vector source. Neither memory nor the base register is written.
         srls: bool,
     },
     /// HVX V65 scatter: for each element, store (or accumulate) the data element

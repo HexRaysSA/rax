@@ -12,10 +12,12 @@ use rax::smir::{
 struct NoPacketMemory {
     memory: FlatMemory,
     writes: usize,
+    reads: Vec<(GuestAddr, usize)>,
 }
 
 impl SmirMemory for NoPacketMemory {
     fn read(&mut self, addr: GuestAddr, data: &mut [u8]) -> Result<(), MemoryError> {
+        self.reads.push((addr, data.len()));
         self.memory.read(addr, data)
     }
     fn write(&mut self, addr: GuestAddr, data: &[u8]) -> Result<(), MemoryError> {
@@ -93,6 +95,7 @@ fn a_backend_without_packet_publication_reports_unsupported_before_any_write() {
         let mut memory = NoPacketMemory {
             memory: FlatMemory::new(0x4000),
             writes: 0,
+            reads: Vec::new(),
         };
         memory.memory.write(0x2000, &[0xa5; 32]).unwrap();
         let result = SmirInterpreter::new().execute_block(
@@ -127,6 +130,7 @@ fn read_only_packets_do_not_require_a_batch_write_backend() {
     let mut memory = NoPacketMemory {
         memory: FlatMemory::new(0x4000),
         writes: 0,
+        reads: Vec::new(),
     };
     memory
         .memory
@@ -396,6 +400,7 @@ fn memory_without_shared_reservations_cannot_execute_an_isolated_ll() {
         let mut memory = NoPacketMemory {
             memory: FlatMemory::new(0x4000),
             writes: 0,
+            reads: Vec::new(),
         };
         let result = SmirInterpreter::new().execute_block(
             &mut state,
@@ -410,5 +415,129 @@ fn memory_without_shared_reservations_cannot_execute_an_isolated_ll() {
         assert!(state.exclusive_monitor.addr.is_none());
         assert_eq!(state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(24))), 0);
         assert_eq!(state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(4))), 123);
+    }
+}
+
+#[test]
+fn vector_packet_reads_a_forwarded_load_once_or_zero_times_on_cancellation() {
+    // { v2.w = vadd(v0.w,v1.w); if (p0) v0.cur = vmem(r1++#1) }.
+    for (load, enabled) in [
+        (0x2901_c140u32, true),
+        (0x2981_c180, true),
+        (0x2981_c180, false),
+    ] {
+        let words = [0x1c41_4002, load];
+        let (_, _, mut before) = machine(
+            words[0],
+            if enabled { 0x207f } else { 0x5000 },
+            0x1000,
+            Endianness::Little,
+        );
+        before.p[0] = if enabled { 1 } else { 0xfe };
+        before.v[0].fill(5);
+        before.v[1].fill(9);
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let f = function(&words, level);
+            let mut state = context(&before);
+            let mut memory = NoPacketMemory {
+                memory: FlatMemory::with_base(0x2000, 128),
+                reads: Vec::new(),
+                writes: 0,
+            };
+            memory.memory.load(0, &[0x33; 128]);
+            let result = SmirInterpreter::new().execute_block(
+                &mut state,
+                &mut memory,
+                f.entry_block().unwrap(),
+            );
+            assert!(
+                matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                "{result:?}"
+            );
+            assert_eq!(
+                memory.reads,
+                if enabled { vec![(0x2000, 128)] } else { vec![] }
+            );
+            assert_eq!(memory.writes, 0);
+            let r1 = state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(1)));
+            assert_eq!(r1, if enabled { 0x20ff } else { 0x5000 });
+            let v2 = state.read_arch_reg(ArchReg::Hexagon(HexagonReg::V(2)));
+            assert_eq!(
+                v2,
+                if enabled {
+                    0x3333_333c_3333_333c
+                } else {
+                    0x0000_000e_0000_000e
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn vector_memory_guards_and_faults_are_observable_to_optimization_and_jit() {
+    for (word, load) in [(0x2981_c180, true), (0x2981_c102, false)] {
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            let f = function(&[word], level);
+            let operations: Vec<_> = f
+                .entry_block()
+                .unwrap()
+                .ops
+                .iter()
+                .filter(|op| matches!(op.kind, OpKind::HvxMemory(..)))
+                .collect();
+            assert_eq!(operations.len(), 1);
+            let op = operations[0];
+            assert_eq!(op.kind.reads_memory(), load);
+            assert_eq!(op.kind.writes_memory(), !load);
+            assert!(op.kind.has_side_effects());
+            assert!(!op.is_jit_safe() && !op.kind.is_jit_safe());
+            let sources = op.kind.source_vregs();
+            for reg in [
+                HexagonReg::R(1),
+                if load {
+                    HexagonReg::P(0)
+                } else {
+                    HexagonReg::Q(0)
+                },
+                if load {
+                    HexagonReg::V(0)
+                } else {
+                    HexagonReg::V(2)
+                },
+            ] {
+                assert!(
+                    sources.contains(&VReg::Arch(ArchReg::Hexagon(reg))),
+                    "{sources:?}"
+                );
+            }
+            assert_eq!(op.kind.dests().len(), usize::from(load));
+        }
+    }
+}
+
+#[test]
+fn masked_off_vector_store_neither_reads_nor_publishes_any_byte() {
+    let (_, _, before) = machine(0x2981_c102, 0x2000, 0x1000, Endianness::Little);
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let f = function(&[0x2981_c102], level);
+        let mut state = context(&before);
+        let mut memory = NoPacketMemory {
+            memory: FlatMemory::with_base(0x2000, 128),
+            reads: Vec::new(),
+            writes: 0,
+        };
+        let result =
+            SmirInterpreter::new().execute_block(&mut state, &mut memory, f.entry_block().unwrap());
+        assert!(
+            matches!(result, BlockResult::Exit(ExitReason::Halt)),
+            "{result:?}"
+        );
+        assert!(memory.reads.is_empty());
+        assert_eq!(memory.writes, 0);
+        assert_eq!(
+            state.read_arch_reg(ArchReg::Hexagon(HexagonReg::R(1))),
+            0x2080
+        );
     }
 }

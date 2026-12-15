@@ -86,6 +86,7 @@ pub(super) fn destinations(insn: &DecodedInsn) -> u32 {
             ..
         }
         | VStore {
+            srls: false,
             base,
             post_inc,
             post_inc_mod,

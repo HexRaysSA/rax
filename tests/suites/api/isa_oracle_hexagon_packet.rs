@@ -631,3 +631,67 @@ fn temporary_assignments_report_the_packet_resource_and_no_standalone_write() {
     );
     assert_rejected(&conflict, "multiple HVX temporary destinations");
 }
+
+#[test]
+fn vector_new_reports_the_selected_producer_and_complete_memory_effects() {
+    for (field, reg) in [(2, 3), (4, 2)] {
+        let value = packet(&[0x1c41_4002, 0x1c25_44e3, 0x2824_c020 | field]);
+        assert_eq!(
+            value["decoded_ops"][2]["vector_new_source"],
+            serde_json::json!({"field":field,"register":reg,"gather":false})
+        );
+        let ops = value["smir"]["ops"].as_array().unwrap();
+        let store = ops.iter().find(|op| op["opcode"] == "hvx_store").unwrap();
+        assert_eq!(store["kind"]["width_bytes"], 128);
+        assert_eq!(store["kind"]["aligned"], true);
+        assert!(store["kind"]["pred"].is_null());
+        assert!(store["kind"]["mask"].is_null());
+        assert_eq!(
+            store["memory"],
+            serde_json::json!({"reads":false,"writes":true})
+        );
+        assert_eq!(store["side_effects"], true);
+    }
+    for (word, opcode, load) in [
+        (0x2981_c180, "hvx_load", true),
+        (0x2981_c102, "hvx_store", false),
+    ] {
+        let value = packet(&[word]);
+        let ops = value["smir"]["ops"].as_array().unwrap();
+        let access = ops.iter().find(|op| op["opcode"] == opcode).unwrap();
+        assert_eq!(access["kind"]["width_bytes"], 128);
+        assert_eq!(
+            access["kind"][if load { "pred" } else { "mask" }]["sense"],
+            true
+        );
+        assert_eq!(access["memory"]["reads"], load);
+        assert_eq!(access["memory"]["writes"], !load);
+        assert_eq!(access["side_effects"], true);
+    }
+}
+
+#[test]
+fn invalid_os_or_missing_vector_producer_has_no_partial_ir() {
+    const ADD: u32 = 0x1c41_4002;
+    for words in [
+        &[0x2824_c022u32][..],
+        &[ADD, 0x2824_c020],
+        &[ADD, 0x2824_c023],
+        &[ADD, 0x2824_c024],
+        &[0x7800_4038, 0x2824_c022],
+        &[0x2804_4040, 0x2824_c022],
+        // A canceled source must never reach an enabled .new store.
+        &[0x2885_4040, 0x2824_c022], // P0 load, unconditional store
+        &[0x2885_4080, 0x28a4_c06a], // P0.cur, !P0 store
+        &[0x1a00_4100, 0x28a4_c842], // P0 move, P1 store
+        &[0x1a63_4200, 0x28a4_c06a], // P0 combine, !P0 store
+        &[ADD, 0x2824_4022, 0x7800_c038],
+    ] {
+        let value = packet(words);
+        assert_eq!(
+            value["packet_flags"]["warnings"][0], "unresolved_vector_new_value",
+            "{words:x?}"
+        );
+        assert_rejected(&value, "invalid HVX new-value store source or slot");
+    }
+}

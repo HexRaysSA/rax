@@ -400,7 +400,7 @@ fn scalar_history_preserves_nonwriters_and_data_destinations_at_mmio() {
             source.complete_io_in(&input);
         }
         let raw = source.capture_private(false).unwrap();
-        assert_eq!(&raw.data[..8], b"RAXHX004");
+        assert_eq!(&raw.data[..8], b"RAXHX005");
         let current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
         assert_eq!(current.core.producers, [NO_SCALAR_RESULT, 4]);
         let mut target = m(&words);
@@ -628,4 +628,147 @@ fn interrupted_packet_cannot_resurrect_a_reservation_lost_during_mmio() {
         assert!(cpu.monitor.get().is_none());
         assert_eq!(cpu.instruction_count(), 1);
     }
+}
+
+#[test]
+fn suspended_vector_store_uses_admitted_words_and_selected_producer() {
+    // LLVM 22 V69 { v2.w=vadd(v0.w,v1.w); v3=vxor(v4,v5);
+    //               r0=memb(r2); vmem(r4)=v2.new }. Os=4 selects V2.
+    let words = [0x1c41_4002, 0x1c25_44e3, 0x9102_4000, 0x2824_c024];
+    let mut source = m(&words);
+    source.regs.r[2] = SERIAL_MMIO_BASE as u32;
+    source.regs.r[4] = 0x2000;
+    for (r, value) in [(0, 1), (1, 2), (4, 4), (5, 3)] {
+        source.regs.v[r].fill(value);
+    }
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioRead { size: 1, .. })
+    ));
+    let mut target = m(&words);
+    let public = source.get_state().unwrap();
+    let raw = source.capture_private(false).unwrap();
+    let before = target.capture_private(false).unwrap().data;
+    for corruption in 0..6 {
+        let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        let mut bad = raw.clone();
+        bad.data.truncate(8);
+        match corruption {
+            0 => current.core.last_v = Some(3),
+            1 => current.admitted[3] = Some(0x2824_c022),
+            2 => current.admitted[1] = None,
+            3 => current.admitted[3] = Some(0x2824_4024),
+            4 => current.admitted[2] = Some(0x9102_c000),
+            _ => {}
+        }
+        if corruption == 5 {
+            bad.data = V4_TAG.to_vec();
+            bad.data.extend(
+                crate::codec::serialize(&V4Image {
+                    core: current.core,
+                    floating_point: false,
+                    reservation_size: None,
+                })
+                .unwrap(),
+            );
+        } else {
+            bad.data.extend(crate::codec::serialize(&current).unwrap());
+        }
+        assert!(
+            target
+                .restore_private(&public, &EmulatorState::default(), &bad)
+                .is_err(),
+            "corruption {corruption}"
+        );
+        assert_eq!(target.capture_private(false).unwrap().data, before);
+    }
+    restore(&source, &mut target);
+    for c in [&mut source, &mut target] {
+        // Replacing Os with 2 in RAM would otherwise choose V3.
+        c.mem
+            .write_slice(&0x2824_c022u32.to_le_bytes(), GuestAddress(0x100c))
+            .unwrap();
+        c.complete_io_in(&[42]);
+        assert!(c.step_insn().unwrap().is_none());
+        assert_eq!(
+            (c.regs.r[0], c.regs.v[2][0], c.regs.v[3][0], c.packets),
+            (42, 3, 7, 1)
+        );
+        for lane in 0..32 {
+            assert_eq!(read(c, 0x2000 + 4 * lane), 3);
+        }
+    }
+}
+
+#[test]
+fn suspended_current_load_uses_the_single_forwarded_read_after_restore() {
+    let words = [0x9102_4000, 0x2804_c020];
+    let mut source = m(&words);
+    source.regs.r[2] = SERIAL_MMIO_BASE as u32;
+    source.regs.r[4] = 0x2000;
+    source
+        .mem
+        .write_slice(&[0x5a; 128], GuestAddress(0x2000))
+        .unwrap();
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioRead { size: 1, .. })
+    ));
+    let mut target = m(&words);
+    let mut raw = source.capture_private(false).unwrap();
+    let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    current.core.new_v_tmp[0] = None;
+    raw.data.truncate(8);
+    raw.data.extend(crate::codec::serialize(&current).unwrap());
+    assert!(
+        target
+            .restore_private(
+                &source.get_state().unwrap(),
+                &EmulatorState::default(),
+                &raw
+            )
+            .is_err()
+    );
+    restore(&source, &mut target);
+    for c in [&mut source, &mut target] {
+        c.mem
+            .write_slice(&[0x77; 128], GuestAddress(0x2000))
+            .unwrap();
+        c.complete_io_in(&[41]);
+        assert!(c.step_insn().unwrap().is_none());
+        assert_eq!(c.regs.v[0], [0x5a5a_5a5a; 32]);
+        assert_eq!((c.regs.r[0], c.packets), (41, 1));
+    }
+}
+
+#[test]
+fn previous_checkpoint_can_resume_a_final_mmio_word() {
+    let words = [0x9102_c000];
+    let mut source = m(&words);
+    let mut target = m(&words);
+    source.regs.r[2] = SERIAL_MMIO_BASE as u32;
+    assert!(matches!(
+        source.step_insn().unwrap(),
+        Some(VcpuExit::MmioRead { size: 1, .. })
+    ));
+    let mut raw = source.capture_private(false).unwrap();
+    raw.data = V4_TAG.to_vec();
+    raw.data.extend(
+        crate::codec::serialize(&V4Image {
+            core: Image::capture(&source).unwrap(),
+            floating_point: false,
+            reservation_size: None,
+        })
+        .unwrap(),
+    );
+    target
+        .restore_private(
+            &source.get_state().unwrap(),
+            &EmulatorState::default(),
+            &raw,
+        )
+        .unwrap();
+    target.complete_io_in(&[43]);
+    assert!(target.step_insn().unwrap().is_none());
+    assert_eq!((target.regs.r[0], target.packets), (43, 1));
 }

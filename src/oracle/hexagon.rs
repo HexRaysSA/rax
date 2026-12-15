@@ -105,6 +105,23 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         }
         let fields = hex_fields(word);
         valid_order &= transfers.accept(&decoded.insn);
+        let vector_new_source = match &decoded.insn {
+            HexInsn::VStore {
+                src,
+                new_value: true,
+                ..
+            } => {
+                let resolved = transfers.vector_source();
+                let reg = match resolved {
+                    Some(hex_decode::VectorSource::Register(reg)) => Some(reg),
+                    _ => None,
+                };
+                Some(
+                    json!({"field":src,"register":reg,"gather":resolved == Some(hex_decode::VectorSource::Gather)}),
+                )
+            }
+            _ => None,
+        };
         let cf = hex_control_flow(&decoded.insn, opts.pc, end_pc);
         if !is_fallthrough(&cf) {
             control_effects.push(cf.clone());
@@ -118,6 +135,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             "op": format!("{:?}", decoded.insn),
             "used_ext": decoded.used_ext,
             "scalar_new_source": source,
+            "vector_new_source": vector_new_source,
             "fields": fields,
             "control_flow": cf,
         }));
@@ -140,6 +158,11 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
         warnings.push("illegal_locked_packet");
     } else if transfers.invalid_temporary_group {
         warnings.push("multiple_hvx_temporaries");
+    } else if transfers.invalid_vector_source {
+        warnings.push("unresolved_vector_new_value");
+    } else if end_seen && !transfers.valid_histogram() {
+        valid_order = false;
+        warnings.push("invalid_hvx_histogram_packet");
     } else if !valid_order {
         warnings.push("illegal_packet_control_flow");
     }
@@ -373,4 +396,34 @@ fn packet_control_flow(effects: Vec<Value>, valid_order: bool) -> Value {
     } else {
         json!({"kind": "packet_multi", "effects": effects})
     }
+}
+
+pub(super) fn hvx_memory_json(op: &crate::smir::ir::ops::HvxMemoryOp) -> Value {
+    use crate::smir::ir::ops::HvxAccess;
+    let guard = |(reg, sense): (VReg, bool)| json!({"reg": reg.oracle_json(), "sense": sense});
+    let mut value = json!({
+        "base": op.base.oracle_json(),
+        "offset_bytes": op.offset,
+        "width_bytes": 128,
+        "aligned": op.aligned,
+        "pred": op.pred.map(guard),
+    });
+    match op.access {
+        HvxAccess::Load {
+            dst,
+            merge,
+            histogram,
+        } => {
+            value["opcode"] = json!("hvx_load");
+            value["dst"] = dst.oracle_json();
+            value["merge"] = op.pred.map(|_| merge).oracle_json();
+            value["histogram"] = json!(histogram);
+        }
+        HvxAccess::Store { src, mask } => {
+            value["opcode"] = json!("hvx_store");
+            value["src"] = src.oracle_json();
+            value["mask"] = json!(mask.map(guard));
+        }
+    }
+    value
 }

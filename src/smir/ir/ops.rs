@@ -11,12 +11,14 @@ pub(crate) use arm_pauth::architectural_state as arm_boundary_state;
 mod arm_simd_resize;
 mod arm_simd_saturating;
 mod fp_side_effects;
+mod hvx_memory;
 pub(crate) use arm_simd_resize::ARM_FPSR_QC;
 pub use arm_simd_resize::{
     ArmSimdLongKind, ArmSimdLongOp, ArmSimdNarrowKind, ArmSimdNarrowMode, ArmSimdNarrowOp,
     ArmSimdPart,
 };
 pub use arm_simd_saturating::{ArmSimdSaturatingForm, ArmSimdSaturatingKind, ArmSimdSaturatingOp};
+pub use hvx_memory::{HvxAccess, HvxMemoryOp};
 mod x86_sat_convert_types;
 pub use x86_sat_convert_types::X86SatFpFormat;
 pub(crate) use x86_sat_convert_types::{x86_sat_fp_to_int_controls, x86_sat_fp_to_int_widths};
@@ -3213,6 +3215,10 @@ pub enum OpKind {
         /// Signed saturation; valid for the I16 PHADDSW/PHSUBSW forms.
         saturating: bool,
     },
+
+    /// A 128-byte HVX transfer with optional predicate and per-byte mask.
+    /// The enclosing packet provides precise rollback and publication.
+    HvxMemory(HvxMemoryOp),
 
     /// Vector load
     VLoad {

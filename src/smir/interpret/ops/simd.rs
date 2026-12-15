@@ -3245,6 +3245,8 @@ impl SmirInterpreter {
                 }
             }
 
+            OpKind::HvxMemory(op) => Self::hvx_memory(ctx, memory, op)?,
+
             OpKind::VStore { src, addr, width } => {
                 let effective_addr = self.compute_address(ctx, addr);
                 let val = Self::read_vec(ctx, *src);

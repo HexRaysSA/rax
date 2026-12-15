@@ -768,7 +768,7 @@ impl HexagonVcpu {
                 post_inc,
                 post_inc_mod,
                 aligned,
-                commit,
+                mode,
                 pred,
             } => {
                 // Scalar-predicated load: CANCEL (no register write, no
@@ -782,17 +782,19 @@ impl HexagonVcpu {
                     if aligned {
                         ea &= !127;
                     }
-                    // Read always (a `.tmp` load still faults on a bad address). A
-                    // normal/`.cur` load buffers into `new_v` (committed at packet
-                    // end); a `.tmp` load forwards into the scratch buffer so a
-                    // same-packet consumer (e.g. vhist) sees it, but it is never
-                    // committed architecturally.
-                    let vec = self.read_vec(ea)?;
-                    if commit {
+                    // Current and temporary loads were read at admission.
+                    // A second read here could observe a concurrent writer.
+                    if mode != VLoadMode::Temporary {
+                        let vec = if mode == VLoadMode::Current {
+                            self.new_v_tmp[dst as usize].ok_or_else(|| {
+                                Error::Emulator(
+                                    "Hexagon current vector load lost its packet input".into(),
+                                )
+                            })?
+                        } else {
+                            self.read_vec(ea)?
+                        };
                         self.new_v[dst as usize] = Some(vec);
-                        self.last_v_produced = Some(dst);
-                    } else {
-                        self.new_v_tmp[dst as usize] = Some(vec);
                     }
                     // Post-increment: `pi` by the (vector-unit) immediate, `ppu` by
                     // the modifier register Mu (full byte value).
@@ -814,7 +816,7 @@ impl HexagonVcpu {
                 aligned,
                 pred,
                 qmask,
-                from_gather,
+                new_value,
                 srls,
             } => {
                 // Scalar-predicated store: CANCEL (no write, no post-increment)
@@ -829,32 +831,38 @@ impl HexagonVcpu {
                     if aligned {
                         ea &= !127;
                     }
-                    // `srls` (scatter_release) is a barrier with no vector source:
-                    // it performs no memory write (only the post-increment, below).
-                    let mut bytes = if srls {
+                    // V69 HVX §3.6. Q enables bytes, never permissions.
+                    // Even Q=0 requires write access to the full VMEM line.
+                    if qmask.is_some() {
+                        self.require_ram_span(ea, 128)?;
+                        reservations::preflight_write(&self.mem, u64::from(ea), 128)?;
+                    }
+                    // Scatter release is a barrier with no vector source.
+                    let bytes = if srls {
                         None
-                    } else if from_gather {
-                        // New-value vector store `vmem(...) = V.new`. Normally the
-                        // source is the vector produced earlier in this packet
-                        // (`new_v[last producer]`). For the gather idiom
-                        // (`vmem=vtmp.new`, no architectural vector producer), it
-                        // is the gather scratch: only the gathered (valid) bytes
-                        // are written, the rest of memory is preserved (the gather
-                        // temp is seeded from this memory on hardware).
-                        if let Some(p) = self.last_v_produced {
-                            let v = self.new_v[p as usize].unwrap_or(self.regs.v[p as usize]);
-                            Some(vec_to_bytes(&v))
+                    } else if new_value {
+                        if let Some(p) = self.vector_store_source {
+                            let value = self.new_v[p as usize].as_ref().ok_or_else(|| {
+                                Error::Emulator("missing selected HVX .new value".into())
+                            })?;
+                            Some(vec_to_bytes(value))
                         } else {
-                            let (data, valid) =
-                                self.gather_tmp.unwrap_or(([0u8; 128], [false; 128]));
-                            let cur = vec_to_bytes(&self.read_vec(ea)?);
-                            let mut b = cur;
-                            for i in 0..128 {
-                                if valid[i] {
-                                    b[i] = data[i];
-                                }
+                            let (data, valid) = self.gather_tmp.as_ref().ok_or_else(|| {
+                                Error::Emulator("missing selected HVX gather value".into())
+                            })?;
+                            let mut enable = 0u128;
+                            for (i, &valid) in valid.iter().enumerate() {
+                                enable |= u128::from(valid) << i;
                             }
-                            Some(b)
+                            for span in
+                                crate::isa::hexagon::memory_access::vector_store_runs(enable)
+                            {
+                                self.write_packet_memory(
+                                    ea.wrapping_add(span.start as u32),
+                                    &data[span],
+                                )?;
+                            }
+                            None
                         }
                     } else {
                         let i = src as usize;
@@ -862,21 +870,20 @@ impl HexagonVcpu {
                             self.new_v_tmp[i].as_ref().unwrap_or(&self.regs.v[i]),
                         ))
                     };
-                    if let (Some(bytes), Some((q, sense))) = (bytes.as_mut(), qmask) {
-                        // Read-modify-write: keep existing bytes where the Q mask
-                        // doesn't select. The Qv operand reads the OLD predicate
-                        // (it is not a `.new` operand).
-                        let qv = self.regs.q[q as usize];
-                        let cur = vec_to_bytes(&self.read_vec(ea)?);
-                        for i in 0..128 {
-                            let bit = (qv[i / 32] >> (i % 32)) & 1 != 0;
-                            if bit != sense {
-                                bytes[i] = cur[i];
-                            }
-                        }
-                    }
                     if let Some(bytes) = bytes {
-                        self.write_vec(ea, &bytes_to_vec(&bytes))?;
+                        let mask = qmask.map_or(u128::MAX, |(q, sense)| {
+                            let bits = self.regs.q[q as usize]
+                                .iter()
+                                .rev()
+                                .fold(0u128, |bits, &word| (bits << 32) | u128::from(word));
+                            if sense { bits } else { !bits }
+                        });
+                        for span in crate::isa::hexagon::memory_access::vector_store_runs(mask) {
+                            self.write_packet_memory(
+                                ea.wrapping_add(span.start as u32),
+                                &bytes[span],
+                            )?;
+                        }
                     }
                     // Post-increment: `pi` by the (vector-unit) immediate, `ppu` by
                     // the modifier register Mu. The `srls` scatter-release barrier

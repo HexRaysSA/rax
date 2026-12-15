@@ -2,6 +2,7 @@
 //! slot sees the original V and Q operands, even if a preceding instruction
 //! wrote the same architectural register. Explicit forwarding is separate.
 use super::*;
+use crate::isa::hexagon::decode::VLoadMode;
 
 /// A full HVX move is 32 words. The generic VMov width tops out at 512 bits.
 /// Repeating the input of a lane OR preserves all 1024 bits without changing
@@ -42,14 +43,34 @@ fn vector(reg: u8) -> VReg {
 #[derive(Default)]
 pub(super) struct PacketVectors {
     pending: Vec<(VReg, VReg)>,
-    // A rename can follow its consumers in the encoded packet. Delay the
-    // first V input and everything after it until the final slot is known.
+    // A later word may request a forwarded load using packet-entry
+    // GPRs and predicates. Emit its sole memory read before the body,
+    // preserving the relative order and PCs of all other packet effects.
+    inputs: Vec<SmirOp>,
     delayed: Vec<SmirOp>,
     renames: Vec<(VReg, VReg)>,
     pub(super) histogram_input: Option<VReg>,
 }
 
 impl PacketVectors {
+    pub(super) fn result(&self, reg: u8) -> Option<VReg> {
+        self.pending
+            .iter()
+            .rev()
+            .find(|(dst, _)| *dst == vector(reg))
+            .map(|&(_, result)| result)
+    }
+
+    pub(super) fn forward_load(&mut self, op: SmirOp, reg: VReg, result: VReg, mode: VLoadMode) {
+        self.inputs.push(op);
+        self.renames.push((reg, result));
+        if mode == VLoadMode::Current {
+            self.pending.push((reg, result));
+        } else {
+            self.histogram_input = Some(result);
+        }
+    }
+
     pub(super) fn rewrite(
         &mut self,
         insn: &DecodedInsn,
@@ -85,15 +106,6 @@ impl PacketVectors {
         if final_slot {
             return self.finish(ops, &writes, pc, ctx);
         }
-        let delay = !self.delayed.is_empty()
-            || !writes.is_empty()
-            || ops
-                .iter()
-                .flat_map(|op| op.kind.source_vregs())
-                .any(|reg| matches!(reg, VReg::Arch(ArchReg::Hexagon(HexagonReg::V(_)))));
-        if !delay {
-            return ops;
-        }
         let mut saved = Vec::with_capacity(writes.len());
         for reg in writes {
             let old = ctx.alloc_vreg();
@@ -118,7 +130,7 @@ impl PacketVectors {
         pc: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Vec<SmirOp> {
-        let mut result = Vec::new();
+        let mut result = std::mem::take(&mut self.inputs);
         if !self.renames.is_empty() && (!self.delayed.is_empty() || !ops.is_empty()) {
             // Capture both original destinations before changing either.
             // A source can name the other half of the same pair. In that

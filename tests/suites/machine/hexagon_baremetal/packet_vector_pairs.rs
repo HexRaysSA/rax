@@ -222,17 +222,14 @@ fn temporary_destination_resource_is_exclusive_before_issue() {
 
         let mut lifter = HexagonLifter::new(HexagonIsa::V69);
         let mut ctx = LiftContext::new(SourceArch::Hexagon);
-        let first = lifter.lift_insn(0x1000, &words[0].to_le_bytes(), &mut ctx);
-        if first.is_ok() {
-            assert!(
-                lifter
-                    .lift_insn(0x1004, &words[1].to_le_bytes(), &mut ctx)
-                    .is_err()
-            );
-        } else {
-            // Standalone vector loads may be rejected before the second word.
-            assert_eq!(words[0], 0x2801_4042);
-        }
+        lifter
+            .lift_insn(0x1000, &words[0].to_le_bytes(), &mut ctx)
+            .unwrap();
+        assert!(
+            lifter
+                .lift_insn(0x1004, &words[1].to_le_bytes(), &mut ctx)
+                .is_err()
+        );
     }
 }
 
@@ -312,7 +309,14 @@ fn temporary_histogram_is_register_only_and_requires_one_vector() {
     assert!(!op.kind.reads_memory() && !op.kind.writes_memory());
     assert!(!op.kind.is_jit_safe() && !op.is_jit_safe());
 
-    for words in [&[0x1e00_e080u32][..], &[0x1ea4_45e0, 0x1e00_e080]] {
+    for words in [
+        &[0x1e00_e080u32][..],
+        &[0x1ea4_45e0, 0x1e00_e080],
+        &[0x2804_4020, 0x1e00_e080], // .cur does not supply a histogram
+        &[0x1e00_6080, 0x2804_c020],
+        &[0x2804_4040, 0x1e00_6080, 0x1e00_e080], // second histogram
+        &[0x2804_4040, 0x1c41_4002, 0x1e00_e080], // no vector ALU resource
+    ] {
         let (_, mem, _) = machine(words[0], 0x2000, 0x1000, Endianness::Little);
         for (i, w) in words.iter().enumerate() {
             mem.write_slice(&w.to_le_bytes(), GuestAddress(0x1000 + 4 * i as u64))

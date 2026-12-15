@@ -9,12 +9,11 @@ The intended writer was restored exactly before final validation. Raw evidence,
 source hashes and the reversal/restoration receipt are in
 [qualification.json](qualification.json).
 
-Producer kind 9 (`RAXHX004`) retains represented working and packet-entry
+Producer kind 9 (`RAXHX005`) retains represented working and packet-entry
 registers, pending packet/input, deferred stores, undelivered outputs, finished
 state, GPR/predicate/HVX forwarding, temporary/gather state, profile, packet
-counter, FP trap phase and any live reservation. A pending duplex slot keeps its
-original word and decodes against the admitted ISA at resume, preserving it
-even if guest code changes after suspension. Target ISA and byte order must
+counter, FP trap phase and any live reservation. A pending duplex slot keeps
+its original word and decodes against the admitted ISA at resume. Target ISA and byte order must
 match; private/public registers and phase/cursor/index/range invariants are
 checked before publication. Retained duplex parse bits must classify a duplex
 word; all three normal-word parse values reject before target mutation. An
@@ -29,9 +28,17 @@ including canceled and predicate-only instructions. Constant extenders do not
 take an entry. Each byte identifies R0 through R31 or holds `0xff` for an
 instruction with no eligible scalar destination. The history excludes address
 writeback and pair destinations. The reader accepts `RAXHX001` records at
-packet boundaries and where no remaining word needs ambiguous forwarding
-state. It rejects a legacy suspended prefix with missing instruction positions
+packet boundaries and when no normal word remains to issue. It rejects a legacy suspended prefix with missing instruction positions
 or ambiguous multiple writes before publication.
+
+`RAXHX005` retains all admitted words when a normal word remains to issue.
+The reader checks the packet shape, cursor, forwarded vector inputs and
+selected new-value store source against those words before publication.
+Resuming uses this image even if guest code changes. A forwarded VMEM
+load is read once and its saved bytes survive changes to RAM. Older images
+lack the word image and fail admission when any normal word remains to
+issue. They can still represent pending final inputs, retained duplex
+slots and undelivered outputs subject to the other checks.
 
 `RAXHX003` introduced the pending floating-point instruction marker. Earlier
 suspended images are rejected if enabled sticky flags make that marker
