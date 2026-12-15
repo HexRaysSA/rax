@@ -70,6 +70,14 @@ impl Finite {
         mode: Value,
         scale: Value,
     ) -> Outcome {
+        let (mut value, sticky) = self.unrounded_sum(e, other, mode);
+        value.exponent = e.bin(Add, value.exponent, scale);
+        value.round(e, f, mode, sticky)
+    }
+
+    /// Align and add without applying the destination format. A caller
+    /// that combines another term must account for the sticky tail.
+    pub(super) fn unrounded_sum(self, e: &Expr, other: Self, mode: Value) -> (Self, Value) {
         let a = self.normalize(e);
         let b = other.normalize(e);
         let largest = e.select(e.cmp(Sgt, a.exponent, b.exponent), a.exponent, b.exponent);
@@ -95,12 +103,14 @@ impl Finite {
             a.negative,
             e.cmp(Eq, mode, 2),
         );
-        Self {
-            negative: e.select(zero, zero_sign, negative),
-            significand,
-            exponent: e.bin(Add, common, scale),
-        }
-        .round(e, f, mode, sticky)
+        (
+            Self {
+                negative: e.select(zero, zero_sign, negative),
+                significand,
+                exponent: common,
+            },
+            sticky,
+        )
     }
 }
 

@@ -205,7 +205,7 @@ def vector_dependencies(definitions: str) -> str:
                 groups["Dependency::Single"].append(tag)
             elif not tag.startswith("V6_vscatter"):
                 raise SystemExit(f"unknown accumulator in {tag}")
-    if sorted(map(len, groups.values())) != [2, 22, 34, 36, 42]:
+    if sorted(map(len, groups.values())) != [2, 22, 35, 36, 44]:
         raise SystemExit("unexpected HVX predicate or accumulator output counts")
     return arms(groups)
 

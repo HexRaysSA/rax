@@ -5,7 +5,9 @@
 mod arithmetic;
 mod compare;
 mod convert;
+mod hvx_arithmetic;
 mod hvx_convert;
+pub use hvx_arithmetic::{HvxArithmeticOp, HvxBinary};
 pub use hvx_convert::HvxConvertOp;
 mod reciprocal;
 pub(crate) use reciprocal::{INVSQRT_LOOKUP, RECIP_LOOKUP};

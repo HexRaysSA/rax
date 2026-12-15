@@ -783,6 +783,54 @@ fn conditional_vector_capture_rejects_invalid_banks_and_duplicate_destinations()
 }
 
 #[test]
+fn hvx_arithmetic_tracks_accumulator_pairs_and_rejects_bad_shapes() {
+    use crate::smir::ir::ops::{HvxArithmeticOp as Op, HvxBinary};
+    let v = |index| arch(HexagonReg::V(index));
+    let admit = |op| lower_both(&packet([op]), Profile::CycleAndTimer).is_some();
+    let mac = |hi, src| {
+        K::HvxArithmetic(Op::WidenAcc {
+            dst: [v(31), hi],
+            src: [v(2), src],
+        })
+    };
+    let dot = |accumulate| {
+        K::HvxArithmetic(Op::Dot {
+            dst: v(7),
+            src: [v(2), v(3)],
+            accumulate,
+        })
+    };
+    let widened = K::HvxArithmetic(Op::Widen {
+        dst: [v(31), v(30)],
+        src: [v(2), v(3)],
+        kind: HvxBinary::Multiply,
+    });
+    for (op, reads, writes) in [
+        (widened, vec![v(2), v(3)], vec![v(31), v(30)]),
+        (
+            mac(v(30), v(3)),
+            vec![v(2), v(3), v(31), v(30)],
+            vec![v(31), v(30)],
+        ),
+        (dot(false), vec![v(2), v(3)], vec![v(7)]),
+        (dot(true), vec![v(2), v(3), v(7)], vec![v(7)]),
+    ] {
+        assert_eq!(op.source_vregs(), reads);
+        assert_eq!(op.dests(), writes);
+        assert!(!op.has_side_effects() && !op.reads_memory() && !op.writes_memory());
+        assert!(!op.is_jit_safe());
+        assert!(!SmirOp::new(OpId(0), 0x1000, op.clone()).is_jit_safe());
+        assert!(admit(op));
+    }
+    assert!(admit(mac(v(30), v(31))));
+    assert!(!admit(mac(v(31), v(0))));
+    assert!(!admit(mac(v(32), v(0))));
+    assert!(!admit(mac(r(3), v(0))));
+    assert!(!admit(mac(v(30), arch(HexagonReg::Q(1)))));
+    assert!(!admit(mac(v(30), VReg::Virtual(VirtualId(0)))));
+}
+
+#[test]
 fn hvx_conversion_shape_effects_and_native_admission() {
     use crate::smir::ir::ops::HvxConvertOp;
     let v = |index| arch(HexagonReg::V(index));

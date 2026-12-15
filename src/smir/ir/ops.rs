@@ -2048,6 +2048,10 @@ pub enum OpKind {
         signed: bool,
     },
 
+    /// V68 HVX IEEE arithmetic. Fused operations consume old destinations,
+    /// round once to nearest-even and leave the scalar USR untouched.
+    HvxArithmetic(HvxArithmeticOp<VReg>),
+
     /// V68 HVX IEEE conversion. Read every source before publishing any
     /// part of a paired result. Fixed nearest-even, no scalar USR changes.
     HvxConvert(HvxConvertOp<VReg>),
@@ -4660,7 +4664,9 @@ pub enum OpKind {
     Breakpoint,
 }
 
-pub use crate::isa::hexagon::fp::{HexDfOp, HexFpOp, HexFpRecipKind, HvxConvertOp};
+pub use crate::isa::hexagon::fp::{
+    HexDfOp, HexFpOp, HexFpRecipKind, HvxArithmeticOp, HvxBinary, HvxConvertOp,
+};
 
 mod metadata;
 

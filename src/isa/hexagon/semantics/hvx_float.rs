@@ -1,8 +1,8 @@
-//! V68+ HVX binary16 and binary32 selection and ordered comparison.
+//! V68+ HVX binary16 and binary32 arithmetic, conversion and comparison.
 //! These instructions leave scalar USR flags and FP enables untouched.
 
 use super::{SemCtx, fld};
-use crate::isa::hexagon::fp::HvxConvertOp;
+use crate::isa::hexagon::fp::{HvxArithmeticOp, HvxConvertOp};
 use crate::isa::hexagon::opcode::hvx_float::{Action, Combine, FloatLane};
 use crate::isa::hexagon::opcode::{DecodedOp, Opcode};
 
@@ -38,6 +38,25 @@ fn lane_value(op: FloatLane, a: u32, b: u32) -> u32 {
 }
 
 pub(super) fn exec(opcode: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
+    if let Some(op) = HvxArithmeticOp::decode(d, |reg| reg) {
+        let [a, b] = op.inputs().map(|src| ctx.vread(src));
+        let (dst, partner) = op.outputs();
+        let (c, d) = if op.accumulates() {
+            (ctx.vread(dst), partner.map_or([0; 32], |p| ctx.vread(p)))
+        } else {
+            ([0; 32], [0; 32])
+        };
+        let (mut lo, mut hi) = ([0; 32], [0; 32]);
+        for i in 0..32 {
+            [lo[i], hi[i]] = op.word(a[i], b[i], [c[i], d[i]]);
+        }
+        if partner.is_some() {
+            ctx.set_v_pair(dst, lo, hi);
+        } else {
+            ctx.set_v(dst, lo);
+        }
+        return true;
+    }
     if let Some(convert) = HvxConvertOp::decode(d, |reg| reg) {
         let (src, second) = convert.inputs();
         let a = ctx.vread(src);

@@ -181,6 +181,10 @@ impl OpKind {
                 VReg::Arch(ArchReg::Hexagon(HexagonReg::UpCycleLo)),
                 VReg::Arch(ArchReg::Hexagon(HexagonReg::UpCycleHi)),
             ],
+            OpKind::HvxArithmetic(op) => {
+                let (dst, partner) = op.outputs();
+                std::iter::once(dst).chain(partner).collect()
+            }
             OpKind::HvxConvert(op) => {
                 let (dst, partner) = op.outputs();
                 std::iter::once(dst).chain(partner).collect()

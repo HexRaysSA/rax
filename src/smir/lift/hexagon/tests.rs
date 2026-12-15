@@ -796,6 +796,8 @@ fn hvx_all_vector_pair_fields_gate_the_same_32_registers() {
     // The original table has 120 pair opcodes with 194 pair fields.
     // The widening vcvt forms for signed bytes, unsigned bytes and
     // half-to-single conversion each add one Vdd result.
-    assert_eq!(opcodes.len(), 120 + 3);
-    assert_eq!(operands, 194 + 3);
+    // Widening add, subtract, multiply and multiply-accumulate add
+    // three Vdd and one Vxx field.
+    assert_eq!(opcodes.len(), 120 + 3 + 4);
+    assert_eq!(operands, 194 + 3 + 4);
 }

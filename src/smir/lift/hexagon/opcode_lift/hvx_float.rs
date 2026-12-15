@@ -3,13 +3,17 @@
 use super::super::packet_vectors::vector_copy;
 use super::OpcodeEmitter;
 use crate::isa::hexagon::opcode::hvx_float::{Action, Combine, FloatLane};
-use crate::smir::ir::ops::{HvxConvertOp, OpKind};
+use crate::smir::ir::ops::{HvxArithmeticOp, HvxConvertOp, OpKind};
 use crate::smir::ir::types::{
     OpWidth, ShiftOp, SrcOperand, VLaneOp, VReg, VecCmpCond, VecElementType,
 };
 
 impl OpcodeEmitter<'_> {
     pub(super) fn hvx_float(&mut self) -> bool {
+        if let Some(op) = HvxArithmeticOp::decode(self.dop, |reg| self.lifter.hex_v(reg)) {
+            self.emit(OpKind::HvxArithmetic(op));
+            return true;
+        }
         if let Some(op) = HvxConvertOp::decode(self.dop, |reg| self.lifter.hex_v(reg)) {
             self.emit(OpKind::HvxConvert(op));
             return true;

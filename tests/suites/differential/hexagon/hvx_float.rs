@@ -324,18 +324,38 @@ fn conversions_pack_expand_alias_and_round() {
 
 #[test]
 fn reversed_conversion_writes_the_xor_partner_including_source_aliases() {
-    // The pinned oracle assumes an even base for Vdd, including in V69
-    // mode. Obtain the two numerical answers in V1:0 and apply the V69
-    // §2.1.1 register permutation after the oracle has read its input.
+    reversed_pairs(
+        "hvx_convert",
+        &["sf = vcvt(v4.hf)", "hf = vcvt(v4.b)", "hf = vcvt(v4.ub)"],
+    );
+}
+
+#[test]
+fn ieee_reversed_pairs_read_both_old_accumulators() {
+    reversed_pairs(
+        "hvx_arithmetic",
+        &[
+            "sf = vadd(v4.hf,v6.hf)",
+            "sf = vsub(v4.hf,v6.hf)",
+            "sf = vmpy(v4.hf,v6.hf)",
+            "sf += vmpy(v4.hf,v6.hf)",
+        ],
+    );
+}
+
+fn reversed_pairs(family: &str, expressions: &[&str]) {
+    // The pinned oracle assumes an even base for Vdd/Vxx, including in V69
+    // mode. Copy both old accumulator values into a disjoint V1:0, obtain
+    // the two results, then apply the V69 §2.1.1 register permutation.
     let Some((emulator, bin)) = oracle() else {
         return;
     };
     let mut rng = Rng::new(0xc0de_69);
     let mut batch = Vec::new();
     let mut variants = Vec::new();
-    for (from, to) in [("hf", "sf"), ("b", "hf"), ("ub", "hf")] {
+    for expression in expressions {
         for low in [5, 31] {
-            let source = |d: usize| format!("{{ v{}:{d}.{to} = vcvt(v4.{from}) }}", d ^ 1);
+            let source = |d: usize| format!("{{ v{}:{d}.{expression} }}", d ^ 1);
             let assembled = hexagon_asm::assemble(
                 &[source(0), source(low)],
                 &["-mcpu=hexagonv69", "-mhvx", "-mattr=+hvx-ieee-fp"],
@@ -343,28 +363,30 @@ fn reversed_conversion_writes_the_xor_partner_including_source_aliases() {
             .unwrap();
             assert_eq!(assembled[1], [assembled[0][0] | low as u32]);
             for i in 0..12 {
-                batch.push(sample(&assembled[0], i, &mut rng));
-                variants.push((low, assembled[1].clone(), source(low)));
+                let input = sample(&assembled[1], i, &mut rng);
+                let mut reference = input.clone();
+                reference.words = assembled[0].clone();
+                reference.v[0] = input.v[low];
+                reference.v[1] = input.v[low ^ 1];
+                batch.push(reference);
+                variants.push((low, input, source(low)));
             }
         }
     }
     let expected = run_oracle_on(&emulator, &bin, "v69", &batch);
     assert_eq!(expected.len(), variants.len());
     let mut coverage = hvx_native::Coverage::default();
-    for ((mut input, mut answer), (lo, words, label)) in
-        batch.into_iter().zip(expected).zip(variants)
-    {
+    for (mut answer, (lo, input, label)) in expected.into_iter().zip(variants) {
         let pair = [answer.v[0], answer.v[1]];
         answer.v = input.v;
         [answer.v[lo], answer.v[lo ^ 1]] = pair;
-        input.words = words;
-        let direct = run_rax_isa(&input.words, &input, HexagonIsa::V69).expect("reversed vcvt");
+        let direct = run_rax_isa(&input.words, &input, HexagonIsa::V69).expect("reversed V pair");
         assert_eq!(direct.v, answer.v, "{label}");
         assert_eq!(&direct.st[..=I_USR], &answer.st[..=I_USR], "{label}");
         hvx_pairs::compare_smir(&input.words, &input, &answer, &label);
-        coverage.check("hvx_convert", &label, &input.words, &input, &answer);
+        coverage.check(family, &label, &input.words, &input, &answer);
     }
-    coverage.report("hvx_convert", true);
+    coverage.report(family, true);
 }
 
 #[test]
@@ -416,6 +438,98 @@ fn raw_conversions_preserve_ties_subnormals_and_pre_packet_sources() {
                 [0x3c02_3c00, 0x7bff_7c00, 0x0001_0000, 0x7fff_8000][i % 4]
             });
             fixed(isa, input, expected, 0);
+        }
+    }
+}
+
+fn seed_arithmetic(c: &mut Case, half: bool, index: usize) {
+    seed_pairs(c, half, index);
+    if index < 16 {
+        for word in 0..VWORDS {
+            let at = (index * VWORDS + word) % SINGLE.len();
+            c.v[30][word] = SINGLE[at];
+            c.v[31][word] = SINGLE[(at + 7) % SINGLE.len()];
+            c.v[29][word] = HALF[at] | (HALF[(at + 11) % HALF.len()] << 16);
+        }
+    }
+}
+
+#[test]
+fn ieee_arithmetic_rounds_once_with_old_accumulators() {
+    let mut programs = Vec::new();
+    for alias in [false, true] {
+        let single = if alias { "v4" } else { "v30" };
+        let pair = if alias { "v5:4" } else { "v31:30" };
+        for op in ["vadd", "vsub", "vmpy"] {
+            for (dst, out, ty) in [
+                (single, "hf", "hf"),
+                (single, "sf", "sf"),
+                (pair, "sf", "hf"),
+            ] {
+                programs.push((
+                    format!("{{ {dst}.{out} = {op}(v4.{ty},v6.{ty}) }}"),
+                    ty == "hf",
+                ));
+            }
+        }
+        let half = if alias { "v6" } else { "v29" };
+        for (dst, ty, assign, op) in [
+            (single, "sf", "=", "vdmpy"),
+            (single, "sf", "+=", "vdmpy"),
+            (half, "hf", "+=", "vmpy"),
+            (pair, "sf", "+=", "vmpy"),
+        ] {
+            programs.push((format!("{{ {dst}.{ty} {assign} {op}(v4.hf,v6.hf) }}"), true));
+        }
+    }
+    run("HVX IEEE arithmetic", &programs, 32, seed_arithmetic);
+}
+
+#[test]
+fn ieee_fused_cancellation_preserves_subnormals_and_midpoint_tails() {
+    // At 1.5 * (1 + 2^-10) the product lies exactly halfway between
+    // adjacent binary16 results. Perturbing it by ±2^-24 must affect
+    // the final bit even when the binary32 sum rounds to the midpoint.
+    let half = [
+        (0x3c01_3c01, 0x3e00_3e00, 0x0001_8001, 0x3e02_3e01),
+        (0x7bff_0001, 0x7bff_3800, 0xfbff_0001, 0x7c00_0002),
+        (0x3c00_7bff, 0x8000_3c00, 0x8000_fbff, 0x8000_0000),
+        (0x7c00_7c00, 0x0000_3c00, 0x3c00_fc00, 0x7fff_7fff),
+    ];
+    // Each product of two finite halves is exact in binary32. The two
+    // products and the accumulator must be summed before any rounding.
+    let dot = [
+        (0x3c00_0001, 0x3c00_0001, 0xbf80_0000, 0x2780_0000), // 1 + 2^-48 - 1
+        (0x3c00_0001, 0x3c00_0001, 0x3380_0000, 0x3f80_0001), // 1 + 2^-48 + 2^-24
+        (0x3c00_3c00, 0x3c00_bc00, 1, 1),
+        (0x3c00_3c00, 0x3c00_bc00, 0x8000_0001, 0x8000_0001),
+        (0x3c00_3c00, 0x3c00_0001, 1, 0x3f80_0001), // midpoint + 2^-149
+        (0x3c00_3c00, 0x3c00_0001, 0x8000_0001, 0x3f80_0000),
+        // At an exponent gap of 26, both negative terms can cross
+        // the lower midpoint. With a gap of 27, they cannot.
+        (0x3c00_0800, 0x3c00_8800, 0xb280_0000, 0x3f80_0000),
+        (0x3c00_0800, 0x3c00_8800, 0xb280_0001, 0x3f7f_ffff),
+        (0x3c00_0800, 0x3c00_8400, 0xb200_0001, 0x3f80_0000),
+        (0x8000_0000, 0x3c00_bc00, 0x8000_0000, 0x8000_0000),
+        (0x7c00_fc00, 0x3c00_3c00, 0, 0x7fff_ffff),
+    ];
+    for isa in [HexagonIsa::V68, HexagonIsa::V69] {
+        for mode in 0..4 {
+            for (word, table) in [(0x1c46_e440, &half[..]), (0x1c46_e460, &dot[..])] {
+                let mut input = sample(&[word], mode + 12, &mut Rng::new(0x6802));
+                for j in 0..VWORDS {
+                    let (x, y, acc, _) = table[j % table.len()];
+                    input.v[4][j] = x;
+                    input.v[6][j] = y;
+                    input.v[0][j] = acc;
+                }
+                let mut expected = Out {
+                    st: input.st,
+                    v: input.v,
+                };
+                expected.v[0] = std::array::from_fn(|j| table[j % table.len()].3);
+                fixed(isa, input, expected, 0);
+            }
         }
     }
 }

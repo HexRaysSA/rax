@@ -20,6 +20,14 @@ impl OpKind {
             | OpKind::ArmInstructionCommit { .. } => {
                 result.extend(crate::smir::ir::ops::arm_boundary_state());
             }
+            OpKind::HvxArithmetic(op) => {
+                result.extend(op.inputs());
+                if op.accumulates() {
+                    let (lo, hi) = op.outputs();
+                    result.push(lo);
+                    result.extend(hi);
+                }
+            }
             OpKind::HvxConvert(op) => {
                 let (first, second) = op.inputs();
                 result.push(first);

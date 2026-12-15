@@ -50,3 +50,16 @@ V6_vcvt_hf_uh 00011110--0-0100PP1uuuuu101ddddd d -
 V6_vcvt_sf_hf 00011110--0-0100PP1uuuuu100ddddd dd d
 V6_vcvt_ub_hf 00011111110vvvvvPP1uuuuu101ddddd d -
 V6_vcvt_uh_hf 00011110--0--101PP1uuuuu000ddddd d -
+V6_vadd_hf_hf 00011111101vvvvvPP1uuuuu111ddddd d -
+V6_vadd_sf_hf 00011111100vvvvvPP1uuuuu100ddddd dd d
+V6_vadd_sf_sf 00011111100vvvvvPP1uuuuu110ddddd d -
+V6_vdmpy_sf_hf 00011111101vvvvvPP1uuuuu110ddddd d -
+V6_vdmpy_sf_hf_acc 00011100010vvvvvPP1uuuuu011xxxxx x -
+V6_vmpy_hf_hf 00011111100vvvvvPP1uuuuu011ddddd d -
+V6_vmpy_hf_hf_acc 00011100010vvvvvPP1uuuuu010xxxxx x -
+V6_vmpy_sf_hf 00011111100vvvvvPP1uuuuu010ddddd dd d
+V6_vmpy_sf_hf_acc 00011100010vvvvvPP1uuuuu001xxxxx xx x
+V6_vmpy_sf_sf 00011111100vvvvvPP1uuuuu001ddddd d -
+V6_vsub_hf_hf 00011111011vvvvvPP1uuuuu000ddddd d -
+V6_vsub_sf_hf 00011111100vvvvvPP1uuuuu101ddddd dd d
+V6_vsub_sf_sf 00011111100vvvvvPP1uuuuu111ddddd d -

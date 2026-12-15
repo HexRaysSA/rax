@@ -232,13 +232,13 @@ fn admitted_vector_packets_preserve_all_v_and_q_values_at_all_levels() {
             }
         }
     }
-    assert_eq!(total, 561);
+    assert_eq!(total, 574);
     eprintln!(
         "[audit] V69 native canonical HVX packets O0/O1/O2 {admitted:?} from {total} encodings"
     );
     if std::env::var_os("RAX_NO_JIT").is_some() {
         assert_eq!(admitted, [0; 3]);
     } else {
-        assert_eq!(admitted, [429; 3]);
+        assert_eq!(admitted, [442; 3]);
     }
 }

@@ -3,6 +3,24 @@
 use super::{OracleIsa, OracleOptions, assert_rejected, decode_to_json};
 use rax::config::{Endianness, HexagonIsa};
 
+fn vector(isa: HexagonIsa, endian: Endianness, w: u32) -> serde_json::Value {
+    let bytes = match endian {
+        Endianness::Little => w.to_le_bytes(),
+        Endianness::Big => w.to_be_bytes(),
+    };
+    decode_to_json(
+        &bytes,
+        &OracleOptions {
+            isa: OracleIsa::Hexagon,
+            pc: 0x1000,
+            hexagon_isa: isa,
+            hexagon_endian: endian,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
 #[test]
 fn vector_conversion_metadata_identifies_the_exact_width_and_register_shape() {
     for (word, opcode, from, to, sources, destinations) in [
@@ -18,23 +36,7 @@ fn vector_conversion_metadata_identifies_the_exact_width_and_register_shape() {
         (0x1e05_e400, "V6_vcvt_uh_hf", "f16", "u16", 1, 1),
     ] {
         for endian in [Endianness::Little, Endianness::Big] {
-            let decode = |isa, w: u32| {
-                let bytes = match endian {
-                    Endianness::Little => w.to_le_bytes(),
-                    Endianness::Big => w.to_be_bytes(),
-                };
-                decode_to_json(
-                    &bytes,
-                    &OracleOptions {
-                        isa: OracleIsa::Hexagon,
-                        pc: 0x1000,
-                        hexagon_isa: isa,
-                        hexagon_endian: endian,
-                        ..Default::default()
-                    },
-                )
-                .unwrap()
-            };
+            let decode = |isa, w| vector(isa, endian, w);
             assert_rejected(
                 &decode(HexagonIsa::V67, word),
                 &format!("{opcode} requires V68"),
@@ -65,6 +67,167 @@ fn vector_conversion_metadata_identifies_the_exact_width_and_register_shape() {
                     assert!(kind["dst_hi"].is_null());
                 }
                 assert_eq!(op["side_effects"], false);
+                assert_eq!(op["memory"]["reads"], false);
+                assert_eq!(op["memory"]["writes"], false);
+            }
+        }
+    }
+}
+
+#[test]
+fn vector_arithmetic_metadata_includes_both_old_operands_and_paired_writes() {
+    for (word, opcode, operation, from, to, acc, pair) in [
+        (
+            0x1fa6_e4e0,
+            "V6_vadd_hf_hf",
+            "add",
+            "f16",
+            "f16",
+            false,
+            false,
+        ),
+        (
+            0x1f86_e480,
+            "V6_vadd_sf_hf",
+            "add",
+            "f16",
+            "f32",
+            false,
+            true,
+        ),
+        (
+            0x1f86_e4c0,
+            "V6_vadd_sf_sf",
+            "add",
+            "f32",
+            "f32",
+            false,
+            false,
+        ),
+        (
+            0x1fa6_e4c0,
+            "V6_vdmpy_sf_hf",
+            "dot",
+            "f16",
+            "f32",
+            false,
+            false,
+        ),
+        (
+            0x1c46_e460,
+            "V6_vdmpy_sf_hf_acc",
+            "dot",
+            "f16",
+            "f32",
+            true,
+            false,
+        ),
+        (
+            0x1f86_e460,
+            "V6_vmpy_hf_hf",
+            "multiply",
+            "f16",
+            "f16",
+            false,
+            false,
+        ),
+        (
+            0x1c46_e440,
+            "V6_vmpy_hf_hf_acc",
+            "multiply",
+            "f16",
+            "f16",
+            true,
+            false,
+        ),
+        (
+            0x1f86_e440,
+            "V6_vmpy_sf_hf",
+            "multiply",
+            "f16",
+            "f32",
+            false,
+            true,
+        ),
+        (
+            0x1c46_e420,
+            "V6_vmpy_sf_hf_acc",
+            "multiply",
+            "f16",
+            "f32",
+            true,
+            true,
+        ),
+        (
+            0x1f86_e420,
+            "V6_vmpy_sf_sf",
+            "multiply",
+            "f32",
+            "f32",
+            false,
+            false,
+        ),
+        (
+            0x1f66_e400,
+            "V6_vsub_hf_hf",
+            "subtract",
+            "f16",
+            "f16",
+            false,
+            false,
+        ),
+        (
+            0x1f86_e4a0,
+            "V6_vsub_sf_hf",
+            "subtract",
+            "f16",
+            "f32",
+            false,
+            true,
+        ),
+        (
+            0x1f86_e4e0,
+            "V6_vsub_sf_sf",
+            "subtract",
+            "f32",
+            "f32",
+            false,
+            false,
+        ),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            assert_rejected(
+                &vector(HexagonIsa::V67, endian, word),
+                &format!("{opcode} requires V68"),
+            );
+            for (isa, lo) in [(HexagonIsa::V68, 30), (HexagonIsa::V69, 31)] {
+                let value = vector(isa, endian, word | lo);
+                assert_eq!(value["decoded_ops"][0]["opcode"], opcode);
+                let ops = value["smir"]["ops"].as_array().unwrap();
+                let op = ops
+                    .iter()
+                    .find(|op| op["opcode"] == "hvx_arithmetic")
+                    .unwrap();
+                let kind = &op["kind"];
+                assert_eq!(kind["operation"], operation);
+                assert_eq!(kind["accumulate"], acc);
+                assert_eq!(kind["rounding"], "nearest_even");
+                assert_eq!(kind["from"], from);
+                assert_eq!(kind["to"], to);
+                assert_eq!(kind["src"]["name"], "v4");
+                assert_eq!(kind["src2"]["name"], "v6");
+                assert_eq!(kind["dst"]["name"], format!("v{lo}"));
+                assert_eq!(op["writes"][0], kind["dst"]);
+                assert_eq!(
+                    op["writes"].as_array().unwrap().len(),
+                    1 + usize::from(pair)
+                );
+                if pair {
+                    assert_eq!(kind["dst_hi"]["name"], format!("v{}", lo ^ 1));
+                    assert_eq!(op["writes"][1], kind["dst_hi"]);
+                } else {
+                    assert!(kind["dst_hi"].is_null());
+                }
                 assert_eq!(op["memory"]["reads"], false);
                 assert_eq!(op["memory"]["writes"], false);
             }

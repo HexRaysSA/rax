@@ -9,6 +9,7 @@ use Value::Chunk;
 
 mod carry;
 mod convert;
+mod float;
 mod histogram;
 mod indexed;
 mod lanes;
@@ -112,6 +113,7 @@ impl<H: Host> Compiler<'_, H> {
 
     pub(super) fn vector_operation(&mut self, op: &OpKind) -> Option<()> {
         match *op {
+            K::HvxArithmetic(op) => self.vector_arithmetic(op),
             K::HvxConvert(op) => self.vector_convert(op),
             K::HvxMemory(op) => self.vector_memory(op),
             K::HvxIndexed(op) => self.indexed_memory(op),

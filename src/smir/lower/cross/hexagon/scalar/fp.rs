@@ -13,6 +13,7 @@ use HexFpOp::*;
 mod arithmetic;
 mod compare;
 pub(super) mod convert;
+pub(super) mod hvx;
 mod product;
 mod reciprocal;
 mod round;
