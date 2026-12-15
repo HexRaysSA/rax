@@ -428,7 +428,7 @@ impl Vmm {
     }
 
     fn build_with_contexts(
-        config: VmConfig,
+        mut config: VmConfig,
         construction: ConstructionMode,
         contexts: Option<&crate::vm::snapshot::BackendContexts>,
         clock_mode: crate::vm::timing::ClockMode,
@@ -477,7 +477,13 @@ impl Vmm {
         }
 
         // Allocate guest memory
-        let guest_mem = if config.hexagon_board == Some(crate::config::HexagonBoardKind::Comet) {
+        let guest_mem = if config.arch == ArchKind::Armv5tej {
+            let memory = GuestMemoryWrapper::new_unpadded(config.memory.bytes())?;
+            // Boot parameters, stack and checkpoint metadata must describe
+            // the same page-rounded RAM extent as the physical bus.
+            config.memory = crate::config::MemorySize(memory.size());
+            memory
+        } else if config.hexagon_board == Some(crate::config::HexagonBoardKind::Comet) {
             GuestMemoryWrapper::new_unpadded(config.memory.bytes())?
         } else {
             GuestMemoryWrapper::new(config.memory.bytes())?

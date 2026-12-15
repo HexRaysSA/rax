@@ -586,12 +586,12 @@ flags and ARM/Thumb state but cannot select a privileged mode or big-endian data
 BKPT reports exception class `0x38` and its immediate as the syndrome, matching
 the AArch32 exception definition used by the Linux personality.
 
-ABI 1.7 writes context format 3 only for AArch32 user engines. It adds a
+Unconfigured AArch32 user engines write context format 3 (introduced in ABI 1.7). It adds a
 length-prefixed, 20-byte image of both TLS registers and the local exclusive
 monitor after the generic emulator image. Memory-map reconstruction and context
 restore preserve that state. Instruction-observation boundaries retain the
 monitor; a syscall or exception clears it. AArch64 engines now use format 8 as described below; legacy format 4 remains readable.
-System-mode AArch32 engines use format 5, retaining CP15/FP controls, all banked
+Unconfigured system-mode AArch32 engines use format 5, retaining CP15/FP controls, all banked
 registers, halt state, exclusive reservations, and backend instruction counts.
 Memory-map reconstruction retains this backend state as well. Format 5 adds a
 producer kind and length-prefixed backend record after the emulator image.
@@ -613,6 +613,17 @@ Private/public conflicts and malformed records reject before engine replacement.
 This does not add a Floating-point Extension or shared-writer monitor coherence.
 
 
+An explicit ARM32 profile selects **context format 11**. It records the
+profile ID, feature bits and board selector before the user or system payload.
+User engines include their implemented Jazelle or XScale/iwMMXt bank, TLS and
+exclusive monitor. System engines use the existing full backend record.
+Restore configures the replacement core before loading registers. Mapping
+changes preserve the same state. Reset retains the selection and initializes
+registers to their profile defaults. Restoring a legacy context without a
+profile clears any previously selected profile. Legacy saves with nonzero
+Jazelle controls or saved J bits require a fresh boot because the control bits
+changed meaning.
+
 ABI 1.19 adds 32-bit ARM pre-ARMv6 / ARM926EJ-S / Intel XScale / Wireless MMX
 profile configuration (`rax_arm32_configure`, `rax_arm32_get_config`, C++
 `configureArm32` / `arm32Config`), Jazelle DBX (`RAX_ARM_REG_JIDR`,
@@ -632,6 +643,12 @@ arm32.features = RAX_ARM32_FEATURE_VFP9_S;
 arm32.board = RAX_ARM32_BOARD_VERSATILEPB;
 rax_status status = rax_arm32_configure(engine, &arm32);
 ```
+
+Extension register reads and writes require a profile that implements the
+register. The host can set `JOSCR.CV` (bit 1) and `JMCR.JE` (bit 0)
+independently. `JOSCR.CD` (bit 0) controls guest User-mode configuration
+access. The board selector records the requested ARM926 profile and board
+identity. Device emulation belongs to the full-system machine.
 
 ABI 1.16 adds `rax_arm64_fp_configure` and `rax_arm64_fp_get_config` for the
 software AArch64 optional FP/Advanced SIMD profile. The C++ methods are
@@ -702,7 +719,7 @@ formats retain their original projection semantics. See
 Full VM checkpoints use format 8 and reject older checkpoint
 versions before decoding the changed CPU layout.
 
-A system-mode AArch32 format-5 context saved after WFI retains the halted
+A system-mode AArch32 format-5 or format-11 context saved after WFI retains the halted
 CPU and the following instruction address. The reader checks the halt flag
 against the private CPU record before replacing the target engine.
 
@@ -710,7 +727,7 @@ against the private CPU record before replacing the target engine.
 |---|---|---|---|---|
 | A32-1: C API and process execution use the same instruction semantics. | Both use `A32UserCpu`; only memory storage differs. | ARM/Thumb execution and traps. | C API interworking/IT, privilege, SVC/BKPT tests plus existing executor tests. | Tested in the native C API suite. |
 | A32-2: A host observation boundary is not a guest context switch. | Instruction stepping must permit LDREX followed by STREX. | Exclusive-monitor persistence. | LDREX, map an unrelated page, save/restore, then STREX must succeed; a trap must clear it. | Tested in the native C API suite. |
-| A32-3: Context versions identify the retained state. | AArch32 user mode emits format 3; system mode emits format 5; legacy 1/2 inputs retain projection-only semantics. | Context compatibility. | Legacy 1/2 tests, malformed/truncated format 5, and format-3 system-to-user restore tests. | New format-5 suite validation recorded in the audit ledger. |
+| A32-3: Context versions identify the retained state. | Explicit profiles use format 11. Defaults use 3 for user mode and 5 for system mode. Legacy 1/2 inputs retain projection-only semantics. | Context compatibility. | Legacy 1/2 tests, malformed/truncated format 5, and format-3 system-to-user restore tests. | New format-5 suite validation recorded in the audit ledger. |
 
 ### Native x86 instruction metadata (ABI 1.5)
 

@@ -34,10 +34,12 @@ pub(super) fn arm_control_flow(insn: &crate::isa::arm::DecodedInsn, pc: u64) -> 
             json!({"kind": "exception_return", "authenticated": true})
         }
         Mnemonic::BX | Mnemonic::BXJ | Mnemonic::BR => json!({"kind": "indirect_branch"}),
-        Mnemonic::BLX | Mnemonic::BLR => json!({"kind": "indirect_call"}),
+        Mnemonic::BLX | Mnemonic::BLR | Mnemonic::T16_BL_SUFFIX | Mnemonic::T16_BLX_SUFFIX => {
+            json!({"kind": "indirect_call"})
+        }
         Mnemonic::RET => json!({"kind": "return"}),
         Mnemonic::SVC => json!({"kind": "syscall"}),
-        Mnemonic::BRK => json!({"kind": "trap", "trap": "breakpoint"}),
+        Mnemonic::BRK | Mnemonic::BKPT => json!({"kind": "trap", "trap": "breakpoint"}),
         Mnemonic::HLT => json!({"kind": "trap", "trap": "halt"}),
         Mnemonic::UDF | Mnemonic::UNDEFINED => json!({"kind": "trap", "trap": "undefined"}),
         _ => fallthrough_json(pc + insn.size as u64),

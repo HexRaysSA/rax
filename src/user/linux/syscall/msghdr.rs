@@ -111,7 +111,12 @@ pub(super) fn read_msghdr(c: &Ctx<'_>, at: u64) -> Result<MsgHdr, Errno> {
 /// A send's `msg_name` (`move_addr_to_kernel`), if it has one.
 pub(super) fn msg_name(c: &Ctx<'_>, m: &MsgHdr) -> Result<Option<Vec<u8>>, Errno> {
     Ok(if m.namelen > 0 {
-        Some(c.read_mem(m.name, m.namelen as usize)?)
+        let len = if c.arm_oabi {
+            super::compat::arm::sockaddr_len(c, m.name, m.namelen as u64)
+        } else {
+            m.namelen as u64
+        };
+        Some(c.read_mem(m.name, len as usize)?)
     } else {
         None
     })

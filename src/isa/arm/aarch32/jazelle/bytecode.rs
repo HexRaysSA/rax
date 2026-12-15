@@ -78,6 +78,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         match jazelle_read_word(self.cpu, self.mem, vec_addr) {
             Ok(handler) => {
+                if neg_offset == VEC_CONFIG_INVALID {
+                    self.cpu.jazelle.joscr |= super::JOSCR_CV;
+                }
                 self.cpu.regs[14] = jpc;
                 self.cpu.cpsr.j = false;
                 self.cpu.cpsr.t = false;
@@ -93,12 +96,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     pub fn step_jazelle(&mut self) -> JazelleStepResult {
         let jpc = self.cpu.regs[15];
 
-        // If JMCR.JE or JMCR.CV was cleared or JOSCR.OS was set asynchronously, or R4[4:2] > 4,
+        // If JMCR.JE or JOSCR.CV was cleared asynchronously, or R4[4:2] > 4,
         // trap immediately to [R5 - 4] Configuration Invalid without corrupting R4/R6.
-        if !self.cpu.jazelle.enabled()
-            || !self.cpu.jazelle.config_valid()
-            || self.cpu.jazelle.os_trap()
-        {
+        if !self.cpu.jazelle.enabled() || !self.cpu.jazelle.config_valid() {
             return self.trap_jazelle_negative_vector(jpc, VEC_CONFIG_INVALID, false);
         }
         let Some(mut tx) = StackCacheTx::from_cpu(self.cpu) else {

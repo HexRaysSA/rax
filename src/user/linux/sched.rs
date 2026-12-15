@@ -361,12 +361,17 @@ impl LinuxProcess {
             );
             let irq = !matches!(
                 event,
-                CpuEvent::Syscall { .. } | CpuEvent::CompatSyscall { .. }
+                CpuEvent::Syscall { .. }
+                    | CpuEvent::ArmOabiSyscall { .. }
+                    | CpuEvent::CompatSyscall { .. }
             );
             super::rseq::left_user(&mut self.threads[idx], irq);
             match event {
                 CpuEvent::Syscall { nr, args } => {
                     self.scheduler.current = self.enter_syscall(idx, nr, args).from(idx);
+                }
+                CpuEvent::ArmOabiSyscall { nr, args } => {
+                    self.scheduler.current = self.enter_syscall_abi(idx, nr, args, true).from(idx);
                 }
                 CpuEvent::CompatSyscall { nr, args } => {
                     self.scheduler.current = self.enter_compat(idx, nr, args).from(idx);

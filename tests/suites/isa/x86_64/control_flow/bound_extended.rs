@@ -17,25 +17,13 @@ fn marker_handler(marker: u64) -> [u8; 11] {
     handler
 }
 
-fn idt_entry(handler_addr: u64) -> [u8; 16] {
-    let mut entry = [0u8; 16];
-    entry[0] = (handler_addr & 0xff) as u8;
-    entry[1] = ((handler_addr >> 8) & 0xff) as u8;
-    entry[2] = 0x08;
-    entry[5] = 0x8e;
-    entry[6] = ((handler_addr >> 16) & 0xff) as u8;
-    entry[7] = ((handler_addr >> 24) & 0xff) as u8;
-    entry[8] = ((handler_addr >> 32) & 0xff) as u8;
-    entry[9] = ((handler_addr >> 40) & 0xff) as u8;
-    entry[10] = ((handler_addr >> 48) & 0xff) as u8;
-    entry[11] = ((handler_addr >> 56) & 0xff) as u8;
-    entry
-}
-
 fn install_idt_handler(mem: &GuestMemoryMmap, vector: u8, handler_addr: u64) {
-    let entry = idt_entry(handler_addr);
-    let entry_addr = IDT_BASE + u64::from(vector) * 16;
-    mem.write_slice(&entry, GuestAddress(entry_addr)).unwrap();
+    // Change only the offset. The fixture owns the handler's 64-bit CS,
+    // gate attributes and stack selection.
+    let entry = IDT_BASE + u64::from(vector) * 16;
+    write_mem_at_u16(mem, entry, handler_addr as u16);
+    write_mem_at_u16(mem, entry + 6, (handler_addr >> 16) as u16);
+    write_mem_at_u32(mem, entry + 8, (handler_addr >> 32) as u32);
 }
 
 fn install_expected_exception_handler(

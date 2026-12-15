@@ -40,6 +40,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "../../../support/x86_64/common/mod.rs"]
 mod common;
+#[path = "kvm_avx512/xcr0.rs"]
+mod xcr0;
 
 use common::{
     Bytes, GuestAddress, GuestMemoryMmap, Registers, VCpu, run_until_hlt, setup_vm,
@@ -1186,14 +1188,6 @@ fn install_user_exception_trap_interp(mem: &GuestMemoryMmap, vector: usize) -> R
     Ok(())
 }
 
-fn enable_kvm_xcr0_avx512(vcpu: &kvm_ioctls::VcpuFd) -> Result<(), String> {
-    let mut xcrs = kvm_bindings::kvm_xcrs::default();
-    xcrs.nr_xcrs = 1;
-    xcrs.xcrs[0].xcr = 0;
-    xcrs.xcrs[0].value = XCR0_AVX512;
-    vcpu.set_xcrs(&xcrs).map_err(|e| format!("set_xcrs: {e:?}"))
-}
-
 impl KvmOracle {
     /// Build the shared oracle, or `None` if KVM / XSAVE / AVX-512 is unusable.
     fn try_new() -> Option<KvmOracle> {
@@ -1314,7 +1308,7 @@ impl KvmOracle {
         sregs.tr = tss;
         vcpu.set_sregs(&sregs)
             .map_err(|e| format!("set_sregs: {e:?}"))?;
-        enable_kvm_xcr0_avx512(&vcpu)?;
+        xcr0::set(&vcpu, XCR0_AVX512)?;
 
         let mut kregs = vcpu.get_regs().map_err(|e| format!("get_regs: {e:?}"))?;
         kregs.rip = CODE_ADDR;
@@ -1406,7 +1400,7 @@ impl KvmOracle {
         sregs.ss = flat_data;
         vcpu.set_sregs(&sregs)
             .map_err(|e| format!("set_sregs: {e:?}"))?;
-        enable_kvm_xcr0_avx512(&vcpu)?;
+        self.enable_compat_xcr0(&vcpu)?;
 
         let mut kregs = vcpu.get_regs().map_err(|e| format!("get_regs: {e:?}"))?;
         kregs.rip = COMPAT_CODE_ADDR;
@@ -1526,6 +1520,8 @@ impl KvmOracle {
         sregs.fs = flat_data;
         sregs.gs = flat_data;
         sregs.ss = flat_data;
+        // STR must observe the same initial task selector on both backends.
+        sregs.tr.selector = common::TSS_SELECTOR;
         if let Some(vector) = trap_vector {
             sregs.gdt.base = EXCEPTION_GDT_ADDR;
             sregs.gdt.limit = 0x0f;
@@ -1534,7 +1530,7 @@ impl KvmOracle {
         }
         vcpu.set_sregs(&sregs)
             .map_err(|e| format!("set_sregs: {e:?}"))?;
-        enable_kvm_xcr0_avx512(&vcpu)?;
+        self.enable_compat_xcr0(&vcpu)?;
 
         let mut kregs = vcpu.get_regs().map_err(|e| format!("get_regs: {e:?}"))?;
         kregs.rip = COMPAT_CODE_ADDR;
@@ -1678,12 +1674,7 @@ impl KvmOracle {
             .map_err(|e| format!("set_sregs: {e:?}"))?;
 
         // --- XCR0: enable the AVX-512 state components ---
-        let mut xcrs = kvm_bindings::kvm_xcrs::default();
-        xcrs.nr_xcrs = 1;
-        xcrs.xcrs[0].xcr = 0;
-        xcrs.xcrs[0].value = XCR0_AVX512;
-        vcpu.set_xcrs(&xcrs)
-            .map_err(|e| format!("set_xcrs: {e:?}"))?;
+        xcr0::set(&vcpu, XCR0_AVX512)?;
 
         // --- ZMM + opmask: inject via the XSAVE area ---
         // Start from a live, valid area (correct MXCSR, xcomp_bv, ...) and patch.
@@ -38959,6 +38950,10 @@ fn avx512_kvm_xmm_compat_corpus() {
 fn avx512_kvm_avx_compat_corpus() {
     let cases = compat_avx_cases();
     assert_eq!(cases.len(), 15, "unexpected compatibility AVX corpus size");
+    if !is_x86_feature_detected!("avx") {
+        eprintln!("[skip] host lacks AVX for compatibility comparison");
+        return;
+    }
     let _ = run_compat_state_cases("AVX", &cases);
 }
 
@@ -38970,6 +38965,10 @@ fn avx512_kvm_avx512_compat_corpus() {
         10,
         "unexpected compatibility AVX-512 corpus size"
     );
+    if !is_x86_feature_detected!("avx512f") {
+        eprintln!("[skip] host lacks AVX-512F for compatibility comparison");
+        return;
+    }
     let _ = run_compat_state_cases("AVX-512", &cases);
 }
 

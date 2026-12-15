@@ -31,7 +31,7 @@ impl ThumbLifter {
     /// (i.e. pre-Thumb-2: `V4T..=Iwmmxt2`, `V6`, `V6K`).
     #[inline]
     pub(super) fn is_thumb1_only_isa(isa: Aarch32Isa) -> bool {
-        isa.is_pre_v6() || matches!(isa, Aarch32Isa::V6 | Aarch32Isa::V6K)
+        !isa.has_thumb2()
     }
 
     /// Decode one Thumb instruction honoring `self.configured_isa`.

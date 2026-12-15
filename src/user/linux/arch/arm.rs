@@ -199,14 +199,20 @@ fn event<M: LinuxAddressSpace>(cpu: &A32UserCpu<M>, exit: A32Exit) -> CpuEvent {
             // state, `SWI 0x900000 + nr` (including `0x9f0000 + arm_nr` private
             // ARM syscalls such as `0x9f0005` `set_tls`) encodes the syscall
             // number in the 24-bit immediate; `SVC #0` and Thumb `SVC` read R7.
-            let nr = if !cpu.thumb() && (0x0090_0000..0x00a0_0000).contains(&imm) {
-                u64::from(imm - 0x0090_0000)
+            let args = [0, 1, 2, 3, 4, 5].map(|i| u64::from(r[i]));
+            if !cpu.thumb()
+                && cpu.configured_isa().is_some_and(|isa| isa.is_pre_v6())
+                && (0x0090_0000..0x00a0_0000).contains(&imm)
+            {
+                CpuEvent::ArmOabiSyscall {
+                    nr: u64::from(imm - 0x0090_0000),
+                    args,
+                }
             } else {
-                u64::from(r[7])
-            };
-            CpuEvent::Syscall {
-                nr,
-                args: [0, 1, 2, 3, 4, 5].map(|i| u64::from(r[i])),
+                CpuEvent::Syscall {
+                    nr: u64::from(r[7]),
+                    args,
+                }
             }
         }
         // try_handle_aarch32_break → send_user_sigtrap: the fault record is

@@ -537,6 +537,9 @@ pub struct Thread {
     pub saved_sigmask: Option<u64>,
     /// The system call being returned from, for restart processing.
     pub syscall: Option<SyscallEntry>,
+    /// Entry convention of the current call, retained over ptrace stops,
+    /// seccomp rechecks and blocking retries. Replaced on every syscall.
+    pub(super) arm_oabi: bool,
     /// Architectural fault record for signal frames.
     pub fault: FaultState,
     /// How `restart_syscall` continues an interrupted call
@@ -601,6 +604,7 @@ impl Thread {
             altstack: AltStack::DISABLED,
             saved_sigmask: None,
             syscall: None,
+            arm_oabi: false,
             fault: FaultState::default(),
             restart: None,
             sigpending: false,

@@ -60,7 +60,7 @@ pub fn ipc(c: &mut Ctx<'_>, a: [u64; 6]) -> SysResult {
     let ptr = u64::from(a[4] as u32);
     let fifth = a[5] as u32;
     match call {
-        // struct sembuf is the same for both.
+        // The common handler also accounts for ARM OABI array padding.
         op::SEMOP => native::semtimedop(c, first, ptr, second as u32, 0),
         op::SEMTIMEDOP => {
             c.time32 = true;

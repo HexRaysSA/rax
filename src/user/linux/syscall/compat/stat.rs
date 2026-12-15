@@ -72,7 +72,12 @@ pub fn stat(c: &mut Ctx<'_>, of: Of, buf: u64) -> SysResult {
 pub fn stat64(c: &mut Ctx<'_>, of: Of, buf: u64) -> SysResult {
     let st = of.stat(c)?;
     if c.p.abi == LinuxAbi::Arm {
-        c.write_mem(buf, &encode_stat64_eabi(&st))?;
+        let image = if c.arm_oabi {
+            encode_stat64(&st)
+        } else {
+            encode_stat64_eabi(&st)
+        };
+        c.write_mem(buf, &image)?;
         return Ok(0);
     }
     let mut image = encode_stat64(&st);

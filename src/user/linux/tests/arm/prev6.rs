@@ -305,6 +305,118 @@ fn oabi_elf_admission_and_swi_900000_syscalls_execute_on_prev6() {
     assert_eq!(drain_stdout(&console), b"OABI-OK\n");
 }
 
+#[test]
+fn arm_swi_selects_oabi_pairs_and_stat_layout_per_call() {
+    use super::super::harness::Harness;
+    use super::{arm, get, put};
+    let mut h = Harness::new(LinuxAbi::Arm);
+    let fd = h.file("oabi-pairs", 32, b'x', 2);
+    let buf = h.scratch + 0x400;
+    put(&h, buf, &[0xa5; 256]);
+    put(&h, buf, b"ABC");
+    let prog = words(&[
+        0xe1a0_0008, // mov r0,r8 (fd)
+        0xe1a0_1009, // mov r1,r9 (buf)
+        0xe3a0_2003, // mov r2,#3
+        0xe3a0_3004, // mov r3,#4 (offset lo)
+        0xe3a0_4000, // mov r4,#0 (offset hi)
+        0xe3a0_50ff, // mov r5,#255 (poison EABI high word)
+        0xef90_00b5, // OABI pwrite64
+        0xe1a0_0008,
+        0xe289_1008,
+        0xe3a0_2001,
+        0xe3a0_3005,
+        0xef90_00b4, // OABI pread64(buf+8, 1, 5) reads B
+        0xe1a0_0008,
+        0xe3a0_1009,
+        0xe3a0_2000,
+        0xe3a0_3000,
+        0xef90_00c2, // OABI ftruncate64(fd, 9)
+        0xe1a0_0008,
+        0xe289_1010,
+        0xef90_00c5, // OABI fstat64(buf+16)
+        0xe1a0_0008,
+        0xe289_1080,
+        0xe3a0_70c5,
+        0xef00_0000, // EABI fstat64(buf+128) in the same process
+        0xe3a0_0000,
+        0xef90_0001,
+    ]);
+    put(&h, CODE, &prog);
+    let cpu = arm(&mut h);
+    cpu.configure_isa(Aarch32Isa::V5TEJ);
+    cpu.core_mut().regs[8] = fd as u32;
+    cpu.core_mut().regs[9] = buf as u32;
+    cpu.set_pc(CODE);
+    assert_eq!(h.proc.run(), ExitStatus::Exited(0));
+    assert_eq!(get(&h, buf + 8, 1), b"B");
+    for (at, offset, size) in [(buf + 16, 44, 96), (buf + 128, 48, 104)] {
+        assert_eq!(read_u64(&h.proc, at + offset), 9);
+        assert_eq!(get(&h, at + size, 4), [0xa5; 4]);
+        assert_eq!(
+            read_u32(&h.proc, at + 12),
+            read_u64(&h.proc, at + size - 8) as u32
+        );
+    }
+}
+
+#[test]
+fn oabi_multiplexers_and_padded_sembuf_are_entry_specific() {
+    use super::super::harness::Harness;
+    use super::{put, raw, ret};
+    use crate::user::linux::abi::errno_table::{EINVAL, ENOSYS};
+    let mut h = Harness::new(LinuxAbi::Arm);
+    let at = h.scratch;
+    for nr in [102, 117] {
+        assert_eq!(ret(raw(&mut h, nr, &[0])), -i64::from(ENOSYS));
+    }
+    h.proc.threads[0].arm_oabi = true;
+    assert_eq!(ret(raw(&mut h, 102, &[0])), -i64::from(EINVAL));
+    // IPC_PRIVATE semaphore set, two semops with nonzero trailing padding.
+    let id = ret(raw(&mut h, 117, &[2, 0, 1, 0o600]));
+    assert!(id >= 0);
+    put(
+        &h,
+        at,
+        &words(&[0x0001_0000, 0xffff_0000, 0xffff_0000, 0xffff_0800]),
+    );
+    assert_eq!(ret(raw(&mut h, 117, &[1, id as u64, 2, 0, at])), 0);
+}
+
+#[test]
+fn oabi_packed_locks_and_epoll_events_do_not_touch_eabi_padding() {
+    use super::super::harness::Harness;
+    use super::{get, put, raw, ret};
+    use crate::user::linux::abi::Sysno;
+
+    let mut h = Harness::new(LinuxAbi::Arm);
+    let at = h.scratch + 0x400;
+    let fd = h.file("oabi-lock", 64, b'x', 2);
+    let ep = h.ok(Sysno::EpollCreate1, &[0]);
+    let event = h.ok(Sysno::Eventfd2, &[1, 0]);
+    h.proc.threads[0].arm_oabi = true;
+    // Indirect OABI syscall(0x900000 + fcntl64, fd, F_GETLK64, lock).
+    // APCS-32 puts l_start at byte 4 and l_len at byte 12.
+    let mut lock = words(&[0, 0, 1, 16, 0, 0, 0xaaaa_aaaa, 0xbbbb_bbbb]);
+    put(&h, at, &lock);
+    assert_eq!(ret(raw(&mut h, 113, &[0x90_00dd, fd, 12, at])), 0);
+    lock[0] = 2; // F_UNLCK
+    assert_eq!(get(&h, at, lock.len()), lock);
+
+    let packed = words(&[1, 0x5566_7788, 0x1122_3344, 0xdead_beef]);
+    put(&h, at, &packed);
+    assert_eq!(h.call(Sysno::EpollCtl, &[ep, 1, event, at]), 0);
+    put(&h, at, &[0xa5; 16]);
+    assert_eq!(h.call(Sysno::EpollWait, &[ep, at, 1, 0]), 1);
+    assert_eq!(get(&h, at, 12), packed[..12]);
+    assert_eq!(get(&h, at + 12, 4), [0xa5; 4]);
+
+    // The same epoll object returns an aligned data field for EABI.
+    h.proc.threads[0].arm_oabi = false;
+    assert_eq!(h.call(Sysno::EpollWait, &[ep, at, 1, 0]), 1);
+    assert_eq!(read_u64(&h.proc, at + 8), 0x1122_3344_5566_7788);
+}
+
 fn find_arm_cross_cc() -> Option<&'static str> {
     for cc in [
         "arm-linux-gnueabi-gcc",

@@ -254,7 +254,7 @@ fn arm32_profile_configures_arm926ejs_jazelle_xscale_and_iwmmxt2_registers() {
         assert_eq!(rd_u64(e, 0x1100), 0x4101_1010);
         assert_eq!(rax_reg_write_u64(e, 0x1100, 0), RaxStatus::Reg);
         assert_eq!(rax_reg_write_u64(e, 0x1102, 0x3), RaxStatus::Ok);
-        assert_eq!(rd_u64(e, 0x1102), 0x3);
+        assert_eq!(rd_u64(e, 0x1102), 0x1);
     }
 
     // ARMv7 MOVW (0xe301_0234) is rejected on ARM926EJ-S -> vectors to 0x4 Undefined!

@@ -164,6 +164,16 @@ impl Roots {
                 .any(|(mount, host)| group.contains(&mount.as_str()) && canonical.starts_with(host))
         } else if self.origin.confined_mounts.contains(&root) {
             canonical.starts_with(host)
+                // Ubuntu ships individual /usr/bin tools as links to matching
+                // executables in the installed Rust coreutils package. Only
+                // accept that exact leaf under an already selected library root.
+                || (self.origin.observe_symlinks
+                    && matches!(root, "/bin" | "/usr/bin")
+                    && !relative.contains('/')
+                    && self.roots.get("/usr/lib").is_some_and(|lib| {
+                        canonical == lib.join("cargo/bin/coreutils").join(relative)
+                            && canonical.is_file()
+                    }))
         } else {
             self.roots.iter().any(|(mount, host)| {
                 !group.contains(&mount.as_str()) && canonical.starts_with(host)

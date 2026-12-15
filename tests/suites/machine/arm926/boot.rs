@@ -542,6 +542,7 @@ fn arm926_boards_checkpoint_restore_tcm_jazelle_vfp9s_and_zimage_atags_fdt_boot(
         assert_eq!(init.regs.r[0], 0);
         assert_eq!(init.regs.r[1], exp_type);
         assert_eq!(init.regs.r[2], ATAGS_RAM_OFFSET as u32);
+        assert_eq!(init.regs.sp, (32 << 20) - 16);
 
         // Parse ATAGs back from guest RAM at 0x100:
         let mut off = ATAGS_RAM_OFFSET;
@@ -557,7 +558,11 @@ fn arm926_boards_checkpoint_restore_tcm_jazelle_vfp9s_and_zimage_atags_fdt_boot(
             }
             match tag {
                 ATAG_CORE => saw_core = true,
-                ATAG_MEM => saw_mem = true,
+                ATAG_MEM => {
+                    let bytes = u32::from_le_bytes(mem.read_obj(GuestAddress(off + 8)).unwrap());
+                    assert_eq!(bytes, 32 << 20);
+                    saw_mem = true;
+                }
                 ATAG_INITRD2 => saw_initrd = true,
                 ATAG_CMDLINE => saw_cmd = true,
                 _ => {}
@@ -606,8 +611,10 @@ fn arm926_boards_checkpoint_restore_tcm_jazelle_vfp9s_and_zimage_atags_fdt_boot(
                 "ftosizd s0, d0\n"
                 "fmrs r9, s0\n"          /* r9 = 42 */
 
-                /* 3. Enable Jazelle DBX (JMCR = 3) and execute JVM `bipush 58; bipush 42; iadd; ireturn`: */
-                "mov r0, #3\n"
+                /* 3. Enable Jazelle DBX (JOSCR.CV, JMCR.JE) and execute JVM `bipush 58; bipush 42; iadd; ireturn`: */
+                "mov r0, #2\n"
+                "mcr p14, 7, r0, c1, c0, 0\n"
+                "mov r0, #1\n"
                 "mcr p14, 7, r0, c2, c0, 0\n"
                 "mov r4, #0\n"
                 "mov r5, #0x00050000\n"  /* Handler table at 0x50000 */
@@ -680,17 +687,27 @@ fn arm926_boards_checkpoint_restore_tcm_jazelle_vfp9s_and_zimage_atags_fdt_boot(
         vcpu.set_state(&init).unwrap();
         vcpu.queue_uart0_input(b"RX!");
 
-        // Step 25 instructions (directly inside `CPSR.J = 1` Jazelle DBX with active DTCM & VFP9-S!),
+        // Step 27 instructions (directly inside `CPSR.J = 1` Jazelle DBX with active DTCM & VFP9-S!),
         // capture full board checkpoint, validate & restore into a fresh vCPU!
-        for _ in 0..25 {
+        for _ in 0..27 {
             assert!(vcpu.step_insn().unwrap().is_none());
         }
         let saved_pub = vcpu.get_state().unwrap();
+        assert!(matches!(&saved_pub, CpuState::Aarch32(state) if state.regs.cpsr & (1 << 24) != 0));
         let saved_emu = vcpu.get_emulator_state().unwrap_or_default();
         let saved_ctx = vcpu.capture_backend_context().unwrap().unwrap();
         assert_eq!(saved_ctx.kind, expected_kind);
 
         let mut target = Arm926BoardVcpu::new(0, board, mem.clone(), false);
+        let mut legacy_reset = target.save_board_context().unwrap();
+        assert_eq!(legacy_reset[7], b'2');
+        legacy_reset[7] = b'1';
+        target.restore_board_context(&legacy_reset).unwrap();
+        let before = target.save_board_context().unwrap();
+        let mut legacy_active = saved_ctx.data.clone();
+        legacy_active[7] = b'1';
+        assert!(target.restore_board_context(&legacy_active).is_err());
+        assert_eq!(target.save_board_context().unwrap(), before);
         assert!(
             target
                 .prepare_checkpoint_replacement(
@@ -716,5 +733,159 @@ fn arm926_boards_checkpoint_restore_tcm_jazelle_vfp9s_and_zimage_atags_fdt_boot(
             target.get_state().unwrap(),
         );
         assert_eq!(target.uart0_output(), b"K");
+    }
+}
+
+#[test]
+fn arm926_runtime_ram_matches_atags_stack_and_physical_bus() {
+    // At 128 MiB an access to the first byte past RAM must take Data Abort
+    // through the vector at 0x10. The old padded backing silently accepted it.
+    for (size, bytes) in [
+        (None, 0x0800_0000u32),
+        (Some("128M"), 0x0800_0000),
+        (Some("134217729"), 0x0800_1000),
+        (Some("256M"), 0x1000_0000),
+    ] {
+        let kernel = compile_arm926_elf(
+            "ram_size",
+            &format!(
+                r#"
+            __asm__(
+                ".section .text.entry, \"ax\"\n"
+                ".global _start\n"
+                "_start:\n"
+                "ldr r6, =0x101f1000\n"
+                "ldr r3, =275\n"
+                "cmp r1, r3\n"
+                "moveq r6, #0x16000000\n"
+                "ldr r4, [r2, #28]\n"         /* ATAG_MEM.size */
+                "ldr r7, ={bytes}\n"
+                "cmp r4, r7\n"
+                "bne fail\n"
+                "sub r3, r4, #16\n"
+                "cmp sp, r3\n"
+                "bne fail\n"
+                "str r4, [r4, #-4]\n"         /* final RAM word */
+                "cmp r6, #0x16000000\n"
+                "addeq r7, r7, #0x80000000\n" /* Integrator SDRAM alias */
+                "ldr r3, [r7, #-4]\n"
+                "cmp r3, r4\n"
+                "bne fail\n"
+                "cmp r4, #0x10000000\n"
+                "beq pass\n"                   /* MMIO starts here */
+                "mov r1, #0x10\n"
+                "ldr r0, =0xe51ff004\n"        /* ldr pc,[pc,#-4] */
+                "str r0, [r1]\n"
+                "ldr r0, =pass\n"
+                "str r0, [r1, #4]\n"
+                "str r0, [r7]\n"
+                "fail: mov r0, #70\n"
+                "b finish\n"
+                "pass: mov r0, #80\n"
+                "finish: str r0, [r6]\n"
+                "mov r0, #10\n"
+                "str r0, [r6]\n"
+                "ldr r1, =0x1000e000\n"
+                "ldr r0, =0xdead0ff0\n"
+                "str r0, [r1]\n"
+                "b .\n"
+            );
+        "#
+            ),
+        );
+        for board in ["versatile-pb", "integrator-cp"] {
+            let boot = |memory: Option<&str>| {
+                let mut cmd = Command::new("timeout");
+                cmd.args([
+                    "10s",
+                    env!("CARGO_BIN_EXE_rax"),
+                    "--arch",
+                    "armv5tej",
+                    "--backend",
+                    "emulator",
+                    "--arm-board",
+                    board,
+                    "--kernel",
+                ])
+                .arg(&kernel);
+                if let Some(size) = memory {
+                    cmd.args(["--memory", size]);
+                }
+                cmd.output().unwrap()
+            };
+            let output = boot(size);
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .any(|line| line == "P"),
+                "{board} {size:?}: {output:?}"
+            );
+            if size.is_none() {
+                let bad = boot(Some("257M"));
+                assert!(
+                    !bad.status.success()
+                        && String::from_utf8_lossy(&bad.stderr).contains("256 MiB"),
+                    "{bad:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(kernel);
+    }
+}
+
+#[test]
+fn arm926_loader_validates_layout_before_writing_and_patches_the_dtb() {
+    use rax::config::Address;
+    use rax::machine::arm926_boot::load_arm926_board_image;
+    let base = std::env::temp_dir().join(format!("rax_arm926_layout_{}", std::process::id()));
+    let (kernel, dtb, initrd) = (
+        base.with_extension("bin"),
+        base.with_extension("dtb"),
+        base.with_extension("initrd"),
+    );
+    std::fs::write(&kernel, [0; 32]).unwrap();
+    std::fs::write(&initrd, b"ARM926").unwrap();
+    let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 16 << 20)]).unwrap();
+    for (board, build) in [
+        (
+            Arm32BoardKind::VersatilePb,
+            build_versatilepb_dtb as fn(u64, Option<&str>, Option<(u32, u32)>) -> Vec<u8>,
+        ),
+        (Arm32BoardKind::IntegratorCp, build_integratorcp_dtb),
+    ] {
+        let mut cfg = make_board_config(board, kernel.clone(), None, None);
+        let load = |cfg: &VmConfig| load_arm926_board_image(board, &mem, cfg);
+        let sentinel = 0xdead_beefu32;
+        mem.write_obj(sentinel, GuestAddress(0x8000)).unwrap();
+        for start in [0x00ff_fff0, u64::MAX - 7] {
+            cfg.arm_load_addr = Some(Address(start));
+            assert!(load(&cfg).is_err());
+        }
+        cfg.arm_load_addr = None;
+        cfg.arm_entry = Some(Address(0x0100_0000));
+        cfg.arm_load_addr = Some(Address(0x8000));
+        assert!(load(&cfg).is_err());
+        cfg.arm_entry = None;
+        cfg.arm_dtb = Some(dtb.clone());
+        std::fs::write(&dtb, [0xd0, 0x0d, 0xfe, 0xed]).unwrap();
+        assert!(load(&cfg).is_err());
+        assert_eq!(mem.read_obj::<u32>(GuestAddress(0x8000)).unwrap(), sentinel);
+
+        std::fs::write(&dtb, build(256 << 20, None, None)).unwrap();
+        let info = load(&cfg).unwrap();
+        let expected = build(16 << 20, None, None);
+        let mut actual = vec![0; expected.len()];
+        mem.read_slice(&mut actual, GuestAddress(info.dtb_addr.unwrap()))
+            .unwrap();
+        assert_eq!(actual, expected);
+        cfg.initrd = Some(initrd.clone());
+        cfg.arm_load_addr = Some(Address(0x00fb_f000)); // page selected for the initrd
+        assert!(load(&cfg).is_err());
+        cfg.arm_load_addr = Some(Address(0x8000));
+        assert!(load(&cfg).is_ok());
+    }
+    for path in [kernel, dtb, initrd] {
+        let _ = std::fs::remove_file(path);
     }
 }

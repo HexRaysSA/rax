@@ -411,3 +411,42 @@ fn configured_v8_illegal_execution_preempts_an_unmapped_fetch() {
         assert_eq!(fault.regs.lr, MISSING as u32 + if thumb { 2 } else { 4 });
     }
 }
+
+#[test]
+fn jazelle_lstore_faults_before_publishing_either_word_and_can_retry() {
+    use crate::isa::arm::aarch32::profile::Aarch32CoreProfile;
+
+    let (mut vcpu, mem) = new_vcpu(&[0x3f]); // lstore_0
+    vcpu.configure_core_profile(Aarch32CoreProfile::arm926ejs(true));
+    let cpu = &mut vcpu.cpu;
+    cpu.jazelle.jmcr = 1;
+    cpu.jazelle.joscr = 2;
+    cpu.cpsr.j = true;
+    cpu.regs[0] = 0x0123_4567;
+    cpu.regs[1] = 0x89ab_cdef;
+    cpu.regs[4] = (2 << 2) | 2;
+    cpu.regs[7] = 0x3ffc;
+    cpu.regs[14] = CODE as u32;
+    let before = cpu.regs;
+    mem.write_slice(&[0xaa; 4], GuestAddress(0x3ffc)).unwrap();
+    let f = fault(vcpu.step_insn());
+    assert_eq!(
+        (f.kind, f.access, f.address),
+        (MemoryFaultKind::Unmapped, MemoryAccessKind::Write, 0x4000)
+    );
+    assert_eq!(vcpu.cpu.regs, before);
+    assert_eq!(vcpu.instruction_count(), 0);
+    assert_eq!(
+        mem.read_obj::<u32>(GuestAddress(0x3ffc)).unwrap(),
+        0xaaaa_aaaa
+    );
+
+    vcpu.cpu.regs[7] = 0x3ff8;
+    assert!(vcpu.step_insn().unwrap().is_none());
+    assert_eq!(vcpu.current_pc(), CODE + 1);
+    assert_eq!(vcpu.instruction_count(), 1);
+    assert_eq!(
+        u64::from_le(mem.read_obj(GuestAddress(0x3ff8)).unwrap()),
+        0x89ab_cdef_0123_4567
+    );
+}

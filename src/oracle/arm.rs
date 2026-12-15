@@ -24,9 +24,7 @@ pub(super) fn decode_arm(bytes: &[u8], opts: &OracleOptions) -> Result<Value, St
         (ArmState::Thumb, Some(isa)) if isa == Aarch32Isa::V4 => {
             return Err("Thumb execution is not supported on ARMv4".to_string());
         }
-        (ArmState::Thumb, Some(isa))
-            if isa.is_pre_v6() || matches!(isa, Aarch32Isa::V6 | Aarch32Isa::V6K) =>
-        {
+        (ArmState::Thumb, Some(isa)) if !isa.has_thumb2() => {
             if bytes.len() < 2 {
                 return Err("Thumb-1 decode requires at least 2 bytes".to_string());
             }
@@ -152,6 +150,7 @@ pub(super) fn admit_oracle_arm32_decode(
                 Mnemonic::UNKNOWN | Mnemonic::UNDEFINED | Mnemonic::UDF => {
                     return err("undefined Thumb-1 encoding");
                 }
+                Mnemonic::BKPT if !profile.has_bkpt() => return err("BKPT requires ARMv5T+"),
                 Mnemonic::BLX | Mnemonic::T16_BLX_SUFFIX if !profile.has_blx() => {
                     return err("Thumb BLX requires ARMv5T+");
                 }
@@ -273,6 +272,9 @@ pub(super) fn admit_oracle_arm32_decode(
             Mnemonic::BKPT if !profile.has_bkpt() => err("BKPT requires ARMv5T+"),
             Mnemonic::LDP | Mnemonic::STP if !profile.has_ldrd_strd() => {
                 err("LDRD/STRD requires ARMv5TE+")
+            }
+            Mnemonic::MCRR | Mnemonic::MRRC if ((raw >> 8) & 15) == 15 => {
+                err("pre-v6 cores have no CP15 pair registers")
             }
             Mnemonic::MCRR | Mnemonic::MRRC if !profile.has_mcrr_mrrc() => {
                 err("MCRR/MRRC requires ARMv5TE+")

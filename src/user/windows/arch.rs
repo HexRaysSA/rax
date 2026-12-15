@@ -918,6 +918,10 @@ mod tests {
         let sp_interp = space(&code);
         let mut jit = WinCpu::new(WinArch::Arm64, &sp_jit);
         let mut interp = WinCpu::new(WinArch::Arm64, &sp_interp);
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         if let WinCpu::Arm64(cpu) = &mut interp {
             cpu.core_mut().set_jit_enabled(false);
         }
@@ -932,7 +936,10 @@ mod tests {
         assert!(matches!(i_stop, CpuStop::Brk { imm: 0, pc } if pc == CODE + 16));
         assert_eq!(jit.gpr(0), 4500);
         assert_eq!(jit.gpr(3), interp.gpr(3));
-        #[cfg(all(feature = "smir-jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         if let WinCpu::Arm64(cpu) = &jit {
             assert!(cpu.core().bounded_native_runs() > 0);
         }

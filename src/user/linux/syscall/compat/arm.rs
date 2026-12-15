@@ -1,4 +1,4 @@
-//! The system calls of an ARM EABI compatibility task on arm64
+//! The system calls of an ARM OABI task and an ARM EABI compatibility task on arm64
 //! (`arch/arm64/tools/syscall_32.tbl`, `CONFIG_COMPAT`).
 //!
 //! arm64's compat table gives most calls the entry points i386's gives
@@ -49,12 +49,45 @@ pub fn compat32_syscalls() -> u64 {
     ARM_TABLE.last().map_or(0, |&(nr, _)| nr + 1)
 }
 
+/// The OABI-only entries of arch/arm/tools/syscall.tbl. The other numbers
+/// use the common ARM table, including private calls handled past its end.
+pub fn oabi_sysno(nr: u64) -> Option<S> {
+    Some(match nr {
+        13 => S::Time,
+        22 => S::Umount,
+        25 => S::Stime,
+        27 => S::Alarm,
+        30 => S::Utime,
+        76 => S::Getrlimit,
+        82 => S::Select,
+        89 => S::Readdir,
+        90 => S::Mmap,
+        102 => S::Socketcall,
+        117 => S::Ipc,
+        _ => return super::super::super::abi::LinuxAbi::Arm.sysno(nr),
+    })
+}
+
+/// ARM OABI rounds sockaddr_un up to a word. Read the family before
+/// accessing the body so trailing padding may lie outside the mapping.
+pub fn sockaddr_len(c: &Ctx<'_>, addr: u64, len: u64) -> u64 {
+    if len == 112 && c.read_mem(addr, 2).is_ok_and(|b| b == 1u16.to_le_bytes()) {
+        110
+    } else {
+        len
+    }
+}
+
 /// Runs call `s` where its ARM conversion differs from i386's; `None` for
 /// the others.
 pub(super) fn call(c: &mut Ctx<'_>, s: S, a: [u64; 6]) -> Option<Result<Outcome, Errno>> {
     let r = |v: SysResult| Some(v.map(Outcome::Return));
     let fd = |x: u64| x as i32;
     match s {
+        // The common 32-bit handlers already implement the unpadded OABI pairs.
+        S::Pread64 | S::Pwrite64 | S::Truncate64 | S::Ftruncate64 | S::Readahead if c.arm_oabi => {
+            None
+        }
         // compat_sys_aarch32_*: the pair after a pad.
         S::Pread64 => r(io::pread(c, fd(a[0]), a[1], a[2], dual(a[4], a[5]))),
         S::Pwrite64 => r(io::pwrite(c, fd(a[0]), a[1], a[2], dual(a[4], a[5]))),

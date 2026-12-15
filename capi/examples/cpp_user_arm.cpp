@@ -42,7 +42,17 @@ int main() {
             restored.lastExit().reason != RAX_STOP_EXCEPTION || trap.vector != 0x38 ||
             trap.pc != 0x10008 || trap.syndrome != 0x1234)
             return 2;
-        std::puts("AArch32 user TLS/syscall/checkpoint OK");
+        // An explicitly configured profile and its register bank travel together.
+        rax_arm32_config arm{};
+        arm.size = sizeof(arm);
+        arm.profile = RAX_ARM32_PROFILE_IWMMXT2;
+        engine.configureArm32(arm);
+        engine.setReg(RAX_ARM_WR(1), uint64_t(0x0123456789abcdef));
+        restored.contextRestore(engine.contextSave());
+        if (restored.arm32Config().profile != RAX_ARM32_PROFILE_IWMMXT2 ||
+            restored.regU64(RAX_ARM_WR(1)) != 0x0123456789abcdefULL)
+            return 4;
+        std::puts("AArch32 user TLS/syscall/profile/checkpoint OK");
         return 0;
     } catch (const rax::Error &error) {
         std::fprintf(stderr, "%s\n", error.what());

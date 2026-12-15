@@ -1113,3 +1113,93 @@ fn cmpxchg8b_preflight_admits_mmio_without_blocking_on_missing_ram_backing() {
     assert_ne!(h.vcpu.user_rflags() & 0x40, 0);
     assert_eq!(ioapic.lock().unwrap().apic_id(), 15);
 }
+
+#[test]
+fn masked_evex_integer_compares_only_read_selected_lanes() {
+    // Intel SDM Vol. 2, VPCMP[U]B/W/D/Q. k2 is both destination and
+    // writemask. Zero-filled sources compare equal, even in a sparse mask.
+    for ll in [0u8, 0x20, 0x40] {
+        for (opcode, w, bytes) in [(0x3e, 0, 1), (0x3e, 0x80, 2), (0x1e, 0, 4), (0x1e, 0x80, 8)] {
+            let code = [0x62, 0xf3, 0x75 | w, 0x0a | ll, opcode, 0x17, 0];
+            let mut h = harness(&code);
+            let lanes = (16u64 << (ll >> 5)) / bytes;
+            let active = if lanes > 3 { 5 } else { 1 };
+            h.vcpu.regs.rdi = DATA + 4096 - (lanes - 1) * bytes;
+            h.vcpu.regs.k[2] = active;
+            assert!(h.vcpu.step().unwrap().is_none());
+            assert_eq!(h.vcpu.regs.k[2], active);
+            h.vcpu.regs.rip = CODE;
+            let fault_mask = active | (1 << (lanes - 1));
+            h.vcpu.regs.k[2] = fault_mask;
+            assert!(
+                matches!(h.vcpu.step(), Err(Error::GuestAccess(f)) if f.address == DATA + 4096)
+            );
+            assert_eq!(h.vcpu.regs.k[2], fault_mask);
+            assert_eq!(h.vcpu.regs.rip, CODE);
+            if bytes >= 4 {
+                let mut broadcast = code;
+                broadcast[3] |= 0x10;
+                let mut h = harness(&broadcast);
+                h.vcpu.regs.rdi = DATA + 4096;
+                h.vcpu.regs.k[2] = 0;
+                assert!(h.vcpu.step().unwrap().is_none());
+                assert_eq!(h.vcpu.regs.k[2], 0);
+            }
+        }
+    }
+
+    // glibc __memcmp_evex_movbe: vpcmpnequb k1{k2},ymm18,[rdi]
+    let mut h = harness(&[0x62, 0xf3, 0x6d, 0x22, 0x3e, 0x0f, 4]);
+    h.vcpu.regs.rdi = DATA + 4095;
+    h.mem.write_slice(&[42], GuestAddress(0x1fff)).unwrap();
+    h.vcpu.regs.k[2] = 1;
+    assert!(h.vcpu.step().unwrap().is_none());
+    assert_eq!(h.vcpu.regs.k[1], 1);
+}
+
+#[test]
+fn masked_evex_moves_only_read_selected_lanes() {
+    // Intel SDM Vol. 2, VMOVDQU8/16/32/64 load form. The byte case at
+    // VL=256 with zeroing is glibc's vmovdqu8 ymm18{k2}{z},[rsi].
+    for ll in [0u8, 0x20, 0x40] {
+        let vl = 16usize << (ll >> 5);
+        for (prefix, bytes) in [(0x7f, 1usize), (0xff, 2), (0x7e, 4), (0xfe, 8)] {
+            for z in [0, 0x80] {
+                let mut h = harness(&[0x62, 0xe1, prefix, z | ll | 0x0a, 0x6f, 0x16]);
+                h.mem.write_slice(&[0x42; 8], GuestAddress(0x1ff8)).unwrap();
+                h.vcpu.regs.rsi = DATA + 4096 - bytes as u64;
+                h.vcpu.regs.k[2] = 1;
+                h.vcpu.regs.zmm_ext[2] = [u64::MAX; 8];
+                assert!(h.vcpu.step().unwrap().is_none());
+                let mut expected = [0u8; 64];
+                if z == 0 {
+                    expected[..vl].fill(0xff);
+                }
+                expected[..bytes].fill(0x42);
+                assert_eq!(
+                    h.vcpu.regs.zmm_ext[2].map(u64::to_le_bytes).as_flattened(),
+                    &expected
+                );
+
+                // The next element faults. No destination bits or RIP commit.
+                h.vcpu.regs.rip = CODE;
+                h.vcpu.regs.k[2] = 3;
+                h.vcpu.regs.zmm_ext[2] = [0x55; 8];
+                assert!(
+                    matches!(h.vcpu.step(), Err(Error::GuestAccess(f)) if f.address == DATA + 4096)
+                );
+                assert_eq!(h.vcpu.regs.zmm_ext[2], [0x55; 8]);
+                assert_eq!(h.vcpu.regs.rip, CODE);
+
+                h.vcpu.regs.rsi = DATA + 4096;
+                h.vcpu.regs.k[2] = 0;
+                assert!(h.vcpu.step().unwrap().is_none());
+                let mut masked = [0; 8];
+                if z == 0 {
+                    masked[..vl / 8].fill(0x55);
+                }
+                assert_eq!(h.vcpu.regs.zmm_ext[2], masked);
+            }
+        }
+    }
+}

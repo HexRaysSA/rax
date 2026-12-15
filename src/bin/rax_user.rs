@@ -46,16 +46,22 @@ mod cli {
         Builtin,
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum ArmCpu {
+        Auto,
+        Isa(rax::config::Aarch32Isa),
+    }
+
     /// Parses `--arm-cpu`: `"auto"` leaves core selection to `.ARM.attributes`
     /// auto-detection, while any core/ISA name (e.g. `arm926ej-s`, `armv5tej`,
     /// `armv4`, `armv4t`, `xscale`, `iwmmxt2`, `v7-a`) pins that profile.
-    fn parse_arm_cpu(s: &str) -> Result<Option<rax::config::Aarch32Isa>, String> {
+    fn parse_arm_cpu(s: &str) -> Result<ArmCpu, String> {
         let trimmed = s.trim();
         if trimmed.eq_ignore_ascii_case("auto") {
-            return Ok(None);
+            return Ok(ArmCpu::Auto);
         }
         rax::config::Aarch32Isa::parse_name(trimmed)
-            .map(Some)
+            .map(ArmCpu::Isa)
             .ok_or_else(|| {
                 format!(
                     "unknown 32-bit ARM CPU/ISA {s:?} (expected auto, v4/sa1100, v4t/arm7tdmi, v5t/arm922t, v5te/arm946e-s, v5tej/arm926ej-s, xscale, iwmmxt, iwmmxt2, v6, v6k, v6t2, v7-a, or v8-a32)"
@@ -198,7 +204,7 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         /// `v4`/`sa1100`, `v4t`/`arm7tdmi`, `v5t`, `v5te`/`arm946e-s`,
         /// `v5tej`/`arm926ej-s`, `xscale`, `iwmmxt`, `iwmmxt2`, `v6`, `v7-a`, `v8-a32`).
         #[arg(long, value_name = "CPU", value_parser = parse_arm_cpu)]
-        pub arm_cpu: Option<Option<rax::config::Aarch32Isa>>,
+        arm_cpu: Option<ArmCpu>,
         /// Kernel release reported by uname (default 6.19.0).
         #[arg(long, value_name = "RELEASE")]
         pub kernel_release: Option<String>,
@@ -484,7 +490,10 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
             config.cpu.riscv_jit = true;
         }
         if let Some(arm_isa) = cli.arm_cpu {
-            config.cpu.arm_isa = arm_isa;
+            config.cpu.arm_isa = match arm_isa {
+                ArmCpu::Auto => None,
+                ArmCpu::Isa(isa) => Some(isa),
+            };
         }
         if let Some(r) = &cli.kernel_release {
             config.kernel_release = r.clone();

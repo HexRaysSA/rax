@@ -190,6 +190,10 @@ impl TcmState {
         self.dtcm.try_read(mva, buf) || self.itcm.try_read(mva, buf)
     }
 
+    pub(crate) fn contains_data(&self, mva: u32, len: usize) -> bool {
+        self.dtcm.offset_of(mva, len).is_some() || self.itcm.offset_of(mva, len).is_some()
+    }
+
     /// Try to service a data write (DTCM has priority over ITCM when overlapping).
     #[inline]
     pub fn try_write_data(&mut self, mva: u32, data: &[u8]) -> bool {

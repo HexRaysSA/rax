@@ -280,6 +280,13 @@ impl Engine {
             Ok(v) => v,
             Err(e) => return self.fail_engine(&e),
         };
+        // Backend context validation binds ISA-dependent state to the target
+        // profile, so configure the replacement core before importing it.
+        if let Some(profile) = self.arm32_profile
+            && let Err(error) = v.set_aarch32_core_profile(profile)
+        {
+            return self.fail_engine(&error);
+        }
         if let Some(context) = &backend_context {
             if let Err(error) =
                 v.restore_backend_context(&st, &es.clone().unwrap_or_default(), context, &resources)
@@ -303,6 +310,11 @@ impl Engine {
         }
         if let Some(state) = arm_user {
             v.set_arm_user_state(state);
+            if let Some((jazelle, xscale)) = self.vcpu.aarch32_prev6_ext()
+                && let Err(error) = v.set_aarch32_prev6_ext(jazelle, xscale)
+            {
+                return self.fail_engine(&error);
+            }
         }
         if let Some(translation) = &self.translation {
             translation.set(

@@ -18,21 +18,15 @@ use crate::isa::arm::aarch32::cpu::MemoryError;
 /// Implementer `0x41` (ARM), Subarchitecture `0x1`, Architecture `0x1` (Jazelle DBX v1).
 pub const ARM926_JIDR: u32 = 0x4101_1010;
 
-/// `JOSCR` bit 0 (`CD`): Configuration Disable — when `1`, User-mode `MRC`/`MCR`
-/// accesses to `JMCR` raise `UndefinedInstruction`.
+/// JOSCR.CD disables User-mode JIDR reads and configuration writes.
 pub const JOSCR_CD: u32 = 1 << 0;
-/// `JOSCR` bit 1 (`OS`): OS Trap — when `1`, `BXJ` traps to `[R5 - 4]`
-/// Configuration-Invalid handler instead of entering `CPSR.J = 1`.
-pub const JOSCR_OS: u32 = 1 << 1;
-/// Implemented RW mask of `JOSCR`.
-pub const JOSCR_MASK: u32 = JOSCR_CD | JOSCR_OS;
+/// JOSCR.CV indicates that the hardware configuration is valid (DDI 0100I A2-64).
+pub const JOSCR_CV: u32 = 1 << 1;
+pub const JOSCR_MASK: u32 = JOSCR_CD | JOSCR_CV;
 
-/// `JMCR` bit 0 (`JE`): Jazelle Enable.
+/// JMCR.JE enables the Jazelle extension.
 pub const JMCR_JE: u32 = 1 << 0;
-/// `JMCR` bit 1 (`CV`): Configuration Valid.
-pub const JMCR_CV: u32 = 1 << 1;
-/// Implemented RW mask of `JMCR`.
-pub const JMCR_MASK: u32 = JMCR_JE | JMCR_CV;
+pub const JMCR_MASK: u32 = JMCR_JE;
 
 /// Negative byte offset from `R5` for the Configuration-Invalid ARM handler vector.
 pub const VEC_CONFIG_INVALID: i32 = -4;
@@ -48,7 +42,7 @@ pub struct JazelleState {
     pub jidr: u32,
     /// `JOSCR` (`c1, c0, 0`): Jazelle OS Control Register (privileged RW).
     pub joscr: u32,
-    /// `JMCR` (`c2, c0, 0`): Jazelle Main Configuration Register (User/Priv RW when `JOSCR.CD == 0`).
+    /// `JMCR` (`c2, c0, 0`): Jazelle Main Configuration Register (privileged RW, User write-only when `JOSCR.CD == 0`).
     pub jmcr: u32,
 }
 
@@ -81,10 +75,10 @@ impl JazelleState {
         (self.jmcr & JMCR_JE) != 0
     }
 
-    /// `JMCR.CV == 1` (Configuration Valid).
+    /// `JOSCR.CV == 1` (Configuration Valid).
     #[inline]
     pub const fn config_valid(&self) -> bool {
-        (self.jmcr & JMCR_CV) != 0
+        (self.joscr & JOSCR_CV) != 0
     }
 
     /// `JOSCR.CD == 1` (User-mode `JMCR` access disabled).
@@ -93,10 +87,16 @@ impl JazelleState {
         (self.joscr & JOSCR_CD) != 0
     }
 
-    /// `JOSCR.OS == 1` (OS forces `BXJ` trap to `[R5 - 4]`).
-    #[inline]
-    pub const fn os_trap(&self) -> bool {
-        (self.joscr & JOSCR_OS) != 0
+    /// Legacy snapshots used incompatible meanings for bit 1 in both
+    /// control registers. Only inactive, reset saves can be read unchanged.
+    pub fn validate_saved(self, j_bits: u8, legacy: bool) -> Result<(), &'static str> {
+        if legacy && (self.joscr != 0 || self.jmcr != 0 || j_bits != 0) {
+            return Err("legacy Jazelle state requires a fresh boot");
+        }
+        if self.joscr & !JOSCR_MASK != 0 || self.jmcr & !JMCR_MASK != 0 {
+            return Err("invalid Jazelle control register bits");
+        }
+        Ok(())
     }
 }
 

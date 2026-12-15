@@ -330,37 +330,38 @@ fn armv5te_hmul_and_thumb1_split_bl_match_direct_executor_across_o0_o1_o2() {
 
     // 2. Thumb-1 split `T16_BL_PREFIX` (`0x2002`, misaligned wrt 4!) + `T16_BL_SUFFIX` / `T16_BLX_SUFFIX`
     //    parity between Direct `Executor` and `SmirInterpreter` across O0, O1, O2:
-    for (suffix_hw, is_blx) in [(0xF822u16, false), (0xE822u16, true)] {
+    for (isa, suffix_hw, is_blx) in [Aarch32Isa::V5TEJ, Aarch32Isa::V6, Aarch32Isa::V6K]
+        .into_iter()
+        .flat_map(|isa| [(isa, 0xF822u16, false), (isa, 0xE822u16, true)])
+    {
         let prefix_hw: u16 = 0xF001; // +0x1000
         let pc_prefix: u32 = 0x2002;
         let pc_suffix: u32 = 0x2004;
 
         // Direct Executor:
         let mut cpu = Armv7Cpu::new();
-        cpu.configure_isa(Aarch32Isa::V5TEJ);
+        cpu.configure_isa(isa);
         cpu.cpsr.t = true;
         cpu.regs[15] = pc_prefix;
         let mut mem = ArmFlatMemory::new(0x8000, 0);
         let dec = Decoder::new(ExecutionState::Thumb);
         let target_direct = {
             let mut exec = Executor::new(&mut cpu, &mut mem);
-            let i1 = dec
-                .decode_for_isa(&prefix_hw.to_le_bytes(), Aarch32Isa::V5TEJ)
-                .unwrap();
+            let i1 = dec.decode_for_isa(&prefix_hw.to_le_bytes(), isa).unwrap();
             assert!(matches!(exec.execute(&i1), ExecResult::Continue));
             exec.cpu.regs[15] = pc_suffix;
-            let i2 = dec
-                .decode_for_isa(&suffix_hw.to_le_bytes(), Aarch32Isa::V5TEJ)
-                .unwrap();
+            let i2 = dec.decode_for_isa(&suffix_hw.to_le_bytes(), isa).unwrap();
             match exec.execute(&i2) {
                 ExecResult::Branch(t) => t,
                 other => panic!("expected Branch, got {other:?}"),
             }
         };
         assert_eq!(cpu.cpsr.t, !is_blx);
+        assert_eq!(target_direct, if is_blx { 0x3048 } else { 0x304a });
+        assert_eq!(cpu.regs[14], 0x2007);
 
         // Lift prefix + suffix into one SMIR block with TailCall and execute at O0, O1, O2:
-        let mut lifter = ThumbLifter::with_isa(Aarch32Isa::V5TEJ);
+        let mut lifter = ThumbLifter::with_isa(isa);
         let mut lctx = LiftContext::new(SourceArch::Thumb);
         let r1 = lifter
             .lift_insn(u64::from(pc_prefix), &prefix_hw.to_le_bytes(), &mut lctx)

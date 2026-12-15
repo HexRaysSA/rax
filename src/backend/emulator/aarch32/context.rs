@@ -13,6 +13,7 @@ use crate::vm::memory::reservations::Reservation;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
 
+const JAZELLE_TAG: &[u8; 8] = b"RAXA3208";
 const PREV6_TAG: &[u8; 8] = b"RAXA3207";
 const EVENT_TAG: &[u8; 8] = b"RAXA3206";
 const EXCLUSIVE_TAG: &[u8; 8] = b"RAXA3205";
@@ -82,6 +83,34 @@ pub(crate) fn validate_cpu(cpu: &Armv7Cpu) -> Result<()> {
     if cpu.cpsr.j && cpu.cpsr.t {
         return Err(invalid("reserved CPSR J=1, T=1 execution state"));
     }
+    if let Some(profile) = cpu.configured_profile.filter(|profile| profile.is_pre_v6()) {
+        // Both standalone and board images carry these model-owned fields.
+        if cpu.cp15.midr != profile.midr
+            || cpu.cp15.ctr != profile.ctr
+            || cpu.vfp.is_vfp9_s() != profile.has_vfp()
+            || (!profile.has_thumb1() && cpu.cpsr.t)
+        {
+            return Err(invalid(
+                "saved CPU identity differs from target ARM profile",
+            ));
+        }
+        if profile.has_xscale_acc0() {
+            cpu.xscale.validate_saved(profile.isa).map_err(invalid)?;
+        } else if !cpu.xscale.is_reset_default(profile.isa) {
+            return Err(invalid("unexpected XScale state for ARM profile"));
+        }
+        if profile.has_jazelle_dbx() {
+            if cpu.jazelle.jidr != JazelleState::new().jidr {
+                return Err(invalid("invalid Jazelle identity"));
+            }
+        } else if cpu.psr_j_bits() != 0
+            || cpu.jazelle.jidr != 0
+            || cpu.jazelle.jmcr != 0
+            || cpu.jazelle.joscr != 0
+        {
+            return Err(invalid("unexpected Jazelle state for ARM profile"));
+        }
+    }
     if !matches!(cpu.instruction_size, 2 | 4) {
         return Err(invalid("invalid instruction width"));
     }
@@ -103,7 +132,7 @@ pub(crate) fn validate_cpu(cpu: &Armv7Cpu) -> Result<()> {
 
 impl Context {
     fn decode(raw: &[u8]) -> Result<(Self, Option<Reservation>)> {
-        let budget = if raw.starts_with(PREV6_TAG) {
+        let budget = if raw.starts_with(PREV6_TAG) || raw.starts_with(JAZELLE_TAG) {
             PREV6_TAG.len() + MAX_PREV6_PAYLOAD
         } else {
             TAG.len() + MAX_PAYLOAD
@@ -111,7 +140,10 @@ impl Context {
         if raw.len() > budget {
             return Err(invalid("context exceeds budget"));
         }
-        let (mut context, hstr, physical) = if let Some(payload) = raw.strip_prefix(PREV6_TAG) {
+        let (mut context, hstr, physical) = if let Some(payload) = raw
+            .strip_prefix(PREV6_TAG)
+            .or_else(|| raw.strip_prefix(JAZELLE_TAG))
+        {
             let (mut context, hstr, physical, event, ext): (
                 Self,
                 u32,
@@ -121,6 +153,9 @@ impl Context {
             ) = crate::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
                 .map_err(invalid)?;
             context.cpu.decode_event_state(event);
+            ext.jazelle
+                .validate_saved(ext.psr_j_bits, raw.starts_with(PREV6_TAG))
+                .map_err(invalid)?;
             context.cpu.tcm = ext.tcm;
             context.cpu.jazelle = ext.jazelle;
             context.cpu.restore_psr_j_bits(ext.psr_j_bits);
@@ -205,6 +240,30 @@ pub(crate) fn validate_checkpoint_halt(
 impl Aarch32Vcpu {
     fn decode_context(&self, raw: &[u8]) -> Result<(Context, Option<Reservation>)> {
         let (mut context, physical) = Context::decode(raw)?;
+        let profile = self.cpu.core_profile();
+        let extended = raw.starts_with(PREV6_TAG) || raw.starts_with(JAZELLE_TAG);
+        if self.cpu.configured_profile.is_some()
+            && !profile.is_pre_v6()
+            && (extended
+                || context.cpu.cp15.midr != self.cpu.cp15.midr
+                || context.cpu.vfp.fpsid != self.cpu.vfp.fpsid)
+        {
+            // A valid but different profile ID must not re-label an older
+            // core's image, including a compact image with no live bank.
+            return Err(invalid(
+                "saved CPU identity differs from target ARM profile",
+            ));
+        }
+        if profile.is_pre_v6() && !extended {
+            // Compact contexts omit reset banks, including read-only wCID.
+            context.cpu.xscale = XscaleState::new_for_isa(profile.isa);
+            if !profile.has_jazelle_dbx() {
+                context.cpu.jazelle.jidr = 0;
+            }
+        }
+        if raw.starts_with(JAZELLE_TAG) && !profile.has_jazelle_dbx() {
+            return Err(invalid("Jazelle state requires a DBX profile"));
+        }
         self.cpu.rebind_checkpoint_fp_isa(&mut context.cpu)?;
         context.validate(self.id)?;
         Ok((context, physical))
@@ -220,9 +279,15 @@ impl Aarch32Vcpu {
         validate_checkpoint_halt(
             context.cpu.is_halted,
             emulator.halted,
-            [CHECKPOINT_TAG, EXCLUSIVE_TAG, EVENT_TAG, PREV6_TAG]
-                .into_iter()
-                .any(|tag| raw.starts_with(tag)),
+            [
+                CHECKPOINT_TAG,
+                EXCLUSIVE_TAG,
+                EVENT_TAG,
+                PREV6_TAG,
+                JAZELLE_TAG,
+            ]
+            .into_iter()
+            .any(|tag| raw.starts_with(tag)),
         )?;
         if crate::codec::serialize(&super::public_state(&context.cpu)).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
@@ -283,7 +348,11 @@ impl Aarch32Vcpu {
                 xscale: self.cpu.xscale,
             };
             (
-                PREV6_TAG,
+                if psr_j_bits != 0 || self.cpu.jazelle.joscr != 0 || self.cpu.jazelle.jmcr != 0 {
+                    JAZELLE_TAG
+                } else {
+                    PREV6_TAG
+                },
                 crate::codec::serialize_limited(
                     &(&context, hstr, physical, event, ext),
                     MAX_PREV6_PAYLOAD,

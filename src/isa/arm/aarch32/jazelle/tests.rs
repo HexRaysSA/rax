@@ -1,5 +1,5 @@
 //! Unit, differential (against independent pure-Rust JVMS §6.5 reference interpreter),
-//! interrupt/exception-return, TCM, and `RAXA3207` checkpoint tests for ARM926EJ-S
+//! interrupt/exception-return, TCM, and `RAXA3208` checkpoint tests for ARM926EJ-S
 //! Hardware Jazelle DBX (`CPSR.J = 1`).
 
 use std::sync::Arc;
@@ -565,6 +565,17 @@ const fn mrc_p14(opc1: u32, rt: u32, crn: u32, crm: u32, opc2: u32) -> u32 {
     0xEE10_0E10 | (opc1 << 21) | (crn << 16) | (rt << 12) | (opc2 << 5) | crm
 }
 
+fn jazelle_entry() -> [u32; 6] {
+    [
+        0xe3a0_0002,            // MOV r0, #2
+        mcr_p14(7, 0, 1, 0, 0), // JOSCR.CV
+        0xe3a0_0001,            // MOV r0, #1
+        mcr_p14(7, 0, 2, 0, 0), // JMCR.JE
+        0xe3a0_4000,
+        bxj(8),
+    ]
+}
+
 const fn bxj(rm: u32) -> u32 {
     0xE12F_FF20 | rm
 }
@@ -636,7 +647,7 @@ fn cp14_jazelle_registers_enforce_ro_privilege_joscr_cd_and_isa_gating() {
         ExecResult::Undefined
     ));
 
-    // User mode: JIDR readable, JMCR RW when JOSCR.CD == 0, JOSCR always Undefined.
+    // User mode: JIDR readable, JMCR writable when JOSCR.CD == 0, JOSCR always Undefined.
     cpu.change_mode(ProcessorMode::User);
     cpu.regs[2] = 0xDEAD_BEEF;
     assert!(matches!(
@@ -653,19 +664,19 @@ fn cp14_jazelle_registers_enforce_ro_privilege_joscr_cd_and_isa_gating() {
         ExecResult::Undefined
     ));
 
-    // User writes JMCR = JE | CV (0b11), reads it back.
+    // JMCR is write-only in User mode, and only JE is implemented.
     cpu.regs[3] = 0xFFFF_FFFF;
     assert!(matches!(
         exec_arm(&mut cpu, &mut mem, mcr_p14(7, 3, 2, 0, 0)),
         ExecResult::Continue
     ));
-    assert_eq!(cpu.jazelle.jmcr, JMCR_JE | JMCR_CV);
+    assert_eq!(cpu.jazelle.jmcr, JMCR_JE);
     cpu.regs[4] = 0;
     assert!(matches!(
         exec_arm(&mut cpu, &mut mem, mrc_p14(7, 4, 2, 0, 0)),
-        ExecResult::Continue
+        ExecResult::Undefined
     ));
-    assert_eq!(cpu.regs[4], JMCR_JE | JMCR_CV);
+    assert_eq!(cpu.regs[4], 0);
 
     // Supervisor sets JOSCR.CD = 1 -> User JMCR reads and writes now raise Undefined!
     cpu.change_mode(ProcessorMode::Supervisor);
@@ -675,6 +686,10 @@ fn cp14_jazelle_registers_enforce_ro_privilege_joscr_cd_and_isa_gating() {
         ExecResult::Continue
     ));
     cpu.change_mode(ProcessorMode::User);
+    assert!(matches!(
+        exec_arm(&mut cpu, &mut mem, mrc_p14(7, 4, 0, 0, 0)),
+        ExecResult::Undefined
+    ));
     assert!(matches!(
         exec_arm(&mut cpu, &mut mem, mrc_p14(7, 4, 2, 0, 0)),
         ExecResult::Undefined
@@ -695,14 +710,14 @@ fn bxj_three_way_dispatch_and_fault_atomicity() {
     let mut cpu = Armv7Cpu::new();
     cpu.configure_isa(Aarch32Isa::V5TEJ);
 
-    // Case 1: JMCR.JE = 0, JOSCR.OS = 0 -> BX fallback (ARM and Thumb targets).
+    // Case 1: JMCR.JE = 0 -> BX fallback (ARM and Thumb targets).
     cpu.regs[0] = 0x2001;
     let res = exec_arm(&mut cpu, &mut mem, bxj(0));
     assert!(matches!(res, ExecResult::Branch(0x2000)));
     assert!(cpu.cpsr.t && !cpu.cpsr.j);
     cpu.cpsr.t = false;
 
-    // Case 2a: JMCR.JE = 1, JMCR.CV = 0 -> traps to [R5 - 4], sets R14 = target, J=0, T=0.
+    // Case 2a: JMCR.JE = 1, JOSCR.CV = 0 -> traps to [R5 - 4], sets R14 = target, J=0, T=0.
     cpu.jazelle.jmcr = JMCR_JE;
     cpu.regs[5] = 0x4000;
     mem.write_word(0x3FFC, 0x5003).unwrap();
@@ -712,6 +727,8 @@ fn bxj_three_way_dispatch_and_fault_atomicity() {
     assert_eq!(cpu.regs[14], 0x1237);
     assert!(!cpu.cpsr.j && !cpu.cpsr.t);
 
+    assert_eq!(cpu.jazelle.joscr, 2);
+    cpu.jazelle.joscr = 0;
     // Case 2b: Faulting [R5 - 4] leaves R14 and CPSR untouched and latches DFSR/DFAR on alignment fault!
     cpu.cp15.sctlr.set_a(true);
     cpu.regs[5] = 0x4002; // [R5 - 4] = 0x3FFE -> unaligned word!
@@ -726,18 +743,24 @@ fn bxj_three_way_dispatch_and_fault_atomicity() {
     assert_eq!(cpu.cp15.dfar, 0x3FFE);
     cpu.cp15.sctlr.set_a(false);
 
-    // Case 2c: JOSCR.OS = 1 overrides JMCR = JE | CV and traps to [R5 - 4].
-    cpu.jazelle.jmcr = JMCR_JE | JMCR_CV;
-    cpu.jazelle.joscr = JOSCR_OS;
-    cpu.regs[5] = 0x4000;
-    cpu.regs[0] = 0x3335;
-    let res = exec_arm(&mut cpu, &mut mem, bxj(0));
-    assert!(matches!(res, ExecResult::Branch(0x5000)));
-    assert_eq!(cpu.regs[14], 0x3335);
-    assert!(!cpu.cpsr.j && !cpu.cpsr.t);
+    assert_eq!(cpu.jazelle.joscr, 0);
 
-    // Case 3: JOSCR.OS = 0, JMCR = JE | CV -> enters hardware Jazelle (CPSR.J = 1, byte PC!).
-    cpu.jazelle.joscr = 0;
+    // DDI 0100I A2-64: with JE clear, neither CD nor CV affects BXJ.
+    cpu.jazelle.jmcr = 0;
+    cpu.regs[5] = 0;
+    for joscr in 0..=3 {
+        cpu.jazelle.joscr = joscr;
+        cpu.regs[0] = 0x1234;
+        assert!(matches!(
+            exec_arm(&mut cpu, &mut mem, bxj(0)),
+            ExecResult::Branch(0x1234)
+        ));
+        assert_eq!(cpu.regs[14], 0xCAFE_BABE);
+    }
+
+    // Enabled with a valid configuration enters hardware Jazelle.
+    cpu.jazelle.jmcr = 1;
+    cpu.jazelle.joscr = 2;
     cpu.regs[0] = 0x3335; // odd / non-word-aligned byte address!
     let res = exec_arm(&mut cpu, &mut mem, bxj(0));
     assert!(matches!(res, ExecResult::Branch(0x3335)));
@@ -751,7 +774,7 @@ fn bxj_three_way_dispatch_and_fault_atomicity() {
 // =============================================================================
 
 /// Set up an `Aarch32Vcpu` configured as ARM926EJ-S with:
-/// - ARM entry stub at `0x0000_1000` enabling `JMCR = JE | CV` and executing `BXJ R8`
+/// - ARM entry stub at `0x0000_1000` setting `JOSCR.CV` and `JMCR.JE` and executing `BXJ R8`
 /// - 256-entry ARM software bytecode handler table at `R5 = 0x0000_4000`:
 ///   - `0x6C` (`idiv`): pops `v2` (`[R6 - 4]`) and `v1` (`[R6 - 8]`), computes signed `v1 / v2`
 ///     in ARM instructions, pushes result to `[R6 - 8]`, sets `R6 -= 4`, `R14 += 1`, `BXJ R14`!
@@ -883,12 +906,7 @@ fn run_jazelle_program_on_vcpu(
         .unwrap();
     }
 
-    // ARM entry trampoline at 0x1000:
-    //   MOV r0, #3               ; JMCR_JE | JMCR_CV
-    //   MCR p14, 7, r0, c2, c0, 0
-    //   MOV r4, #0
-    //   BXJ r8
-    let entry_arm: [u32; 4] = [0xE3A0_0003, mcr_p14(7, 0, 2, 0, 0), 0xE3A0_4000, bxj(8)];
+    let entry_arm = jazelle_entry();
     for (i, &w) in entry_arm.iter().enumerate() {
         mem.write_obj(w.to_le_bytes(), GuestAddress(0x1000 + (i as u64) * 4))
             .unwrap();
@@ -1203,7 +1221,7 @@ fn jazelle_dbx_tableswitch_and_lookupswitch_match_ref_jvm_across_alignments() {
 }
 
 // =============================================================================
-// 4. Mid-Bytecode IRQ + SUBS PC, LR, #4 Exception Return & RAXA3207 Snapshot
+// 4. Mid-Bytecode IRQ + SUBS PC, LR, #4 Exception Return & RAXA3208 Snapshot
 // =============================================================================
 
 #[test]
@@ -1243,8 +1261,7 @@ fn jazelle_irq_and_subs_pc_lr_4_preserves_unaligned_byte_jpc_and_stack_cache() {
     mem.write_obj(0xEE07_0F90u32.to_le_bytes(), GuestAddress(0x2104))
         .unwrap(); // WFI
 
-    // Entry at 0x1000: enable JMCR=3, BXJ r8 (0x3001)
-    let entry = [0xE3A0_0003u32, mcr_p14(7, 0, 2, 0, 0), 0xE3A0_4000, bxj(8)];
+    let entry = jazelle_entry();
     for (i, &w) in entry.iter().enumerate() {
         mem.write_obj(w.to_le_bytes(), GuestAddress(0x1000 + (i as u64) * 4))
             .unwrap();
@@ -1262,8 +1279,8 @@ fn jazelle_irq_and_subs_pc_lr_4_preserves_unaligned_byte_jpc_and_stack_cache() {
     vcpu.set_state(&crate::vm::vcpu::CpuState::Aarch32(st))
         .unwrap();
 
-    // Step 4 ARM instructions to enter Jazelle at 0x3001, then step 1 bytecode (iconst_5 -> JPC = 0x3002, depth = 1).
-    for _ in 0..5 {
+    // Step 6 ARM instructions to enter Jazelle at 0x3001, then step 1 bytecode (iconst_5 -> JPC = 0x3002, depth = 1).
+    for _ in 0..=entry.len() {
         assert!(vcpu.step_insn().unwrap().is_none());
     }
     let mid = match vcpu.get_state().unwrap() {
@@ -1275,11 +1292,14 @@ fn jazelle_irq_and_subs_pc_lr_4_preserves_unaligned_byte_jpc_and_stack_cache() {
     assert_ne!(mid.regs.cpsr & (1 << 24), 0); // CPSR.J == 1!
     assert_eq!(mid.regs.r[4], (1 << 2) | 1); // depth = 1, top = 1
 
-    // Test RAXA3207 context snapshot save & restore mid-Jazelle at JPC = 0x3002!
+    // Test RAXA3208 context snapshot save & restore mid-Jazelle at JPC = 0x3002!
     let snap = vcpu.save_context().unwrap();
-    assert!(snap.starts_with(b"RAXA3207"));
+    assert!(snap.starts_with(b"RAXA3208"));
     let mut restored_vcpu = Aarch32Vcpu::new(0, mem.clone());
     restored_vcpu.configure_fp_profile(Aarch32Isa::V5TEJ);
+    let mut legacy = snap.clone();
+    legacy[..8].copy_from_slice(b"RAXA3207");
+    assert!(restored_vcpu.restore_context(&legacy).is_err());
     restored_vcpu.restore_context(&snap).unwrap();
 
     // Step 1 more bytecode on restored_vcpu (`bipush 37` -> JPC = 0x3004, odd? wait: step `iadd` to 0x3005 odd!)
@@ -1296,7 +1316,8 @@ fn jazelle_irq_and_subs_pc_lr_4_preserves_unaligned_byte_jpc_and_stack_cache() {
     let mut cpu = Armv7Cpu::new();
     cpu.configure_isa(Aarch32Isa::V5TEJ);
     cpu.change_mode(ProcessorMode::User);
-    cpu.jazelle.jmcr = JMCR_JE | JMCR_CV;
+    cpu.jazelle.jmcr = JMCR_JE;
+    cpu.jazelle.joscr = JOSCR_CV;
     cpu.cpsr.j = true;
     cpu.cpsr.t = false;
     cpu.regs[14] = 0x3003;
@@ -1338,7 +1359,8 @@ fn jazelle_fault_atomicity_preserves_registers_on_spill_and_user_cpu_steps_clean
     flat.write_byte(0x0100, 0x08).unwrap(); // iconst_5 (will attempt to spill R0 to R6 = 0x9000!)
     let mut cpu = Armv7Cpu::new();
     cpu.configure_isa(Aarch32Isa::V5TEJ);
-    cpu.jazelle.jmcr = JMCR_JE | JMCR_CV;
+    cpu.jazelle.jmcr = JMCR_JE;
+    cpu.jazelle.joscr = JOSCR_CV;
     cpu.cpsr.j = true;
     cpu.regs[0..4].copy_from_slice(&[11, 22, 33, 44]);
     cpu.regs[4] = 4 << 2; // depth = 4, top = 0
@@ -1362,4 +1384,88 @@ fn jazelle_fault_atomicity_preserves_registers_on_spill_and_user_cpu_steps_clean
     assert_eq!(cpu.regs[14], 0x0100);
     assert_eq!(cpu.regs[15], 0x0100);
     assert!(cpu.cpsr.j);
+}
+
+#[test]
+fn jazelle_multiword_faults_leave_locals_and_spills_unchanged() {
+    let mut cpu = Armv7Cpu::new();
+    cpu.configure_isa(Aarch32Isa::V5TEJ);
+    cpu.jazelle.jmcr = 1;
+    cpu.jazelle.joscr = 2;
+    cpu.cpsr.j = true;
+    cpu.regs[0..4].copy_from_slice(&[0x1234_5678, 22, 33, 44]);
+    cpu.regs[5] = 0x200;
+    cpu.regs[6] = 0xffc;
+    cpu.regs[7] = 0xffc;
+    cpu.regs[14] = 0x100;
+    cpu.regs[15] = 0x100;
+    let mut flat = FlatMemory::new(0x1000, 0);
+    flat.write_word(0xffc, 0xabad_1dea).unwrap();
+    for (opcode, cache) in [(0x3f, 2 << 2 | 2), (0xac, 4 << 2)] {
+        flat.write_byte(0x100, opcode).unwrap();
+        cpu.regs[4] = cache;
+        let before = cpu.regs;
+        let res = Executor::new(&mut cpu, &mut flat).step_jazelle();
+        assert!(matches!(
+            res,
+            JazelleStepResult::DataFault {
+                addr: 0x1000,
+                write: true,
+                ..
+            }
+        ));
+        assert_eq!(flat.read_word(0xffc).unwrap(), 0xabad_1dea);
+        assert_eq!(cpu.regs, before);
+        assert!(cpu.cpsr.j);
+    }
+}
+
+#[test]
+fn jazelle_user_store_checks_the_second_page_before_commit() {
+    use crate::user::cpu::arm::UserA32Memory;
+    use crate::user::mm::{AddressSpace, Mapping, Perms, SpaceConfig};
+
+    let space = AddressSpace::new(SpaceConfig {
+        va_limit: 1 << 32,
+        arena_bytes: 0x10000,
+        reserved_phys: vec![],
+    })
+    .unwrap();
+    space
+        .map(0x1000, 4096, Mapping::anonymous(Perms::READ | Perms::WRITE))
+        .unwrap();
+    space
+        .map(0x2000, 4096, Mapping::anonymous(Perms::READ))
+        .unwrap();
+    let mut mem = UserA32Memory::new(space);
+    mem.write_word(0x1ffc, 7).unwrap();
+    let error = mem
+        .write_jazelle_words(&[(0x1ffc, 42), (0x2000, 99)])
+        .unwrap_err();
+    assert_eq!(error, (0x2000, MemoryError::PermissionDenied(0x2000)));
+    assert_eq!(mem.read_word(0x1ffc).unwrap(), 7);
+}
+
+#[test]
+fn cloned_arm926_user_thread_keeps_the_selected_vfp_and_jazelle_configuration() {
+    use crate::isa::arm::aarch32::profile::Aarch32CoreProfile;
+    use crate::user::cpu::arm::A32UserCpu;
+    use crate::user::mm::{AddressSpace, SpaceConfig};
+
+    let space = AddressSpace::new(SpaceConfig {
+        va_limit: 1 << 32,
+        arena_bytes: 0x10000,
+        reserved_phys: vec![],
+    })
+    .unwrap();
+    for has_vfp in [false, true] {
+        let mut parent = A32UserCpu::new(&space);
+        let profile = Aarch32CoreProfile::arm926ejs(has_vfp);
+        parent.configure_core_profile(profile);
+        parent.core_mut().jazelle.jmcr = JMCR_JE;
+        parent.core_mut().jazelle.joscr = JOSCR_CV;
+        let child = parent.clone_thread();
+        assert_eq!(child.core().core_profile(), profile);
+        assert_eq!(child.core().jazelle, parent.core().jazelle);
+    }
 }

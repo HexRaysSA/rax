@@ -44,21 +44,36 @@ fn system_batch_shutdown_publishes_all_completed_instructions() {
 #[test]
 fn system_batch_returns_at_its_attempt_limit_before_a_long_loop_frontier() {
     for micro in [false, true] {
-        let (mut cpu, _) = machine(&[0x9100_0400, 0xf100_0421, 0x54ff_ffc1, 0xd420_0000], micro);
-        cpu.cpu.set_x(1, 1_000_000);
-        let exit = cpu.run().expect("finite batch returns before BRK");
-        assert!(if micro {
-            matches!(exit, VcpuExit::Debug)
-        } else {
-            matches!(exit, VcpuExit::Hlt)
-        });
-        let attempts = u64::from(BATCH);
-        assert_eq!(cpu.instruction_count(), attempts);
-        assert_eq!(cpu.cpu.instruction_count(), attempts);
-        assert_eq!(cpu.cpu.get_gpr(0), (attempts + 2) / 3);
-        assert_eq!(cpu.cpu.get_gpr(1), 1_000_000 - (attempts + 1) / 3);
-        assert_eq!(cpu.current_pc(), ENTRY + [0, 4, 8][attempts as usize % 3]);
-        assert!(cpu.cpu.bounded_native_runs() > 1000);
+        // ADD; SUBS; B.NE; HLT. Three batches stop at all three loop PCs,
+        // leaving exactly one more iteration before the shutdown instruction.
+        let (mut cpu, _) = machine(&[0x9100_0400, 0xf100_0421, 0x54ff_ffc1, 0xd440_0000], micro);
+        let iterations = u64::from(BATCH) + 1;
+        cpu.cpu.set_x(1, iterations);
+        for batch in 1..=3 {
+            let before = cpu.cpu.bounded_native_runs();
+            let exit = cpu.run().expect("finite batch returns before HLT");
+            assert!(if micro {
+                matches!(exit, VcpuExit::Debug)
+            } else {
+                matches!(exit, VcpuExit::Hlt)
+            });
+            let attempts = batch * u64::from(BATCH);
+            assert_eq!(cpu.instruction_count(), attempts);
+            assert_eq!(cpu.cpu.instruction_count(), attempts);
+            assert_eq!(cpu.cpu.get_gpr(0), (attempts + 2) / 3);
+            assert_eq!(cpu.cpu.get_gpr(1), iterations - (attempts + 1) / 3);
+            assert_eq!(cpu.current_pc(), ENTRY + (attempts % 3) * 4);
+            // A whole chain can retire in a single native entry.
+            assert!(
+                cpu.cpu.bounded_native_runs() > before,
+                "micro={micro}, batch={batch}"
+            );
+        }
+        assert!(matches!(cpu.run().unwrap(), VcpuExit::Shutdown));
+        assert_eq!(cpu.cpu.get_gpr(0), iterations);
+        assert_eq!(cpu.cpu.get_gpr(1), 0);
+        assert_eq!(cpu.instruction_count(), 3 * iterations + 1);
+        assert_eq!(cpu.cpu.instruction_count(), cpu.instruction_count());
     }
 }
 

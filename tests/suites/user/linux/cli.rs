@@ -17,6 +17,28 @@ fn hello(arch: &str) -> String {
 const T: Duration = Duration::from_secs(60);
 
 #[test]
+fn arm_cpu_accepts_auto_and_explicit_profiles_without_panicking() {
+    // All choices must reach the loader, including a non-Thumb ARMv4 profile.
+    for cpu in ["auto", "v4", "arm926ej-s", "iwmmxt2"] {
+        let result = run(
+            &["--arm-cpu", cpu, "/nonexistent/arm-program"],
+            &[],
+            None,
+            T,
+        );
+        assert_eq!(result.status, Some(127), "{cpu}: {}", result.stderr);
+    }
+    let h = hello("arm");
+    for cpu in ["auto", "v7-a"] {
+        let result = run(&["--arm-cpu", cpu, &h], &[], None, T);
+        assert_eq!(result.status, Some(41), "{cpu}: {}", result.stderr);
+    }
+    let result = run(&["--arm-cpu", "invalid", &h], &[], None, T);
+    assert_eq!(result.status, Some(2));
+    assert!(result.stderr.contains("unknown 32-bit ARM CPU"));
+}
+
+#[test]
 fn missing_program_is_status_127() {
     let r = run(&["/nonexistent/rax-user-program"], &[], None, T);
     assert_eq!(r.status, Some(127));

@@ -145,12 +145,6 @@ impl GuestMemoryWrapper {
         // advertised through E820. Extra physical backing does not create a
         // guest virtual mapping: the software MMU always follows guest page
         // tables, including for Linux direct-map addresses.
-        info!(
-            reported_bytes = reported_size,
-            actual_bytes = actual_size,
-            padding_bytes = GUEST_MEMORY_PADDING,
-            "allocating guest memory with per-CPU padding"
-        );
         Self::allocate(reported_size, actual_size)
     }
 
@@ -162,6 +156,12 @@ impl GuestMemoryWrapper {
     }
 
     fn allocate(reported_size: u64, actual_size: u64) -> Result<Self> {
+        info!(
+            reported_bytes = reported_size,
+            actual_bytes = actual_size,
+            padding_bytes = actual_size - reported_size,
+            "allocating guest memory"
+        );
         #[cfg(not(windows))]
         let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), actual_size as usize)])?;
         #[cfg(windows)]

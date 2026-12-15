@@ -1,14 +1,14 @@
 //! Architecture layer: entry point, serial `putc`, power-off, heap window, and
 //! per-ISA instruction-coverage tests.
 //!
-//! Three bare-metal targets plus an x86_64 "usermode" build (for Intel SDE):
+//! Four bare-metal targets plus an x86_64 "usermode" build (for Intel SDE):
 //!
 //! | arch     | entry @        | serial            | power-off                       |
 //! |----------|----------------|-------------------|---------------------------------|
 //! | x86_64   | 0x100_0000     | `out 0xE9, al`    | `out 0x604, 0x2000` (ACPI S5)   |
 //! | aarch64  | 0x4000_0000    | MMIO 0x0900_0000  | PSCI `SYSTEM_OFF` via `hvc`      |
 //! | armv6    | 0x5000_8000    | MMIO 0x7F00_5020  | magic store to 0x7E00_E000      |
-//! | armv5tej | 0x0000_8000    | MMIO 0x101F_1000  | magic store to 0x1000_E000      |
+//! | armv5tej | 0x0000_8000    | 0x101F_1000 / 0x1600_0000 | magic store to 0x1000_E000      |
 
 use crate::harness::Harness;
 
@@ -168,12 +168,13 @@ mod imp {
 }
 
 // ===========================================================================
-// ARMv5TEJ / ARM926EJ-S (RealView Versatile/PB, bare metal, A32)
+// ARMv5TEJ / ARM926EJ-S (Versatile/PB and Integrator/CP, bare metal, A32)
 // ===========================================================================
 #[cfg(all(target_arch = "arm", not(target_feature = "v6")))]
 mod imp {
     pub const ARCH_NAME: &str = "armv5tej";
-    const UART_DR: *mut u32 = 0x101F_1000 as *mut u32;
+    static mut UART_DR: usize = 0x101F_1000;
+    const MACH_TYPE_INTEGRATOR_CP: u32 = 275;
     const POWEROFF: *mut u32 = 0x1000_E000 as *mut u32;
 
     #[unsafe(naked)]
@@ -182,14 +183,25 @@ mod imp {
     extern "C" fn _start() -> ! {
         core::arch::naked_asm!(
             "ldr sp, =__stack_top",
+            "mov r0, r1",
             "b {main}",
-            main = sym crate::kmain,
+            main = sym start_board,
         )
+    }
+
+    extern "C" fn start_board(machine_id: u32) -> ! {
+        // LLVM can represent this choice as a zero-initialized flag in BSS.
+        super::early_init();
+        // The boot CPU selects the UART once, before any serial output.
+        if machine_id == MACH_TYPE_INTEGRATOR_CP {
+            unsafe { UART_DR = 0x1600_0000 };
+        }
+        crate::run_suite()
     }
 
     #[inline]
     pub fn putc(b: u8) {
-        unsafe { core::ptr::write_volatile(UART_DR, b as u32) }
+        unsafe { core::ptr::write_volatile(UART_DR as *mut u32, b as u32) }
     }
 
     pub fn poweroff() -> ! {

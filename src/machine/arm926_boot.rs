@@ -199,32 +199,30 @@ pub fn load_arm926_board_image(
         ));
     }
 
-    let ram_bytes = mem.last_addr().raw_value().saturating_add(1);
-
-    // Optional initrd loaded in upper RAM (at min(ram_bytes / 2, 0x0200_0000) aligned to 4 KiB).
-    let initrd_info: Option<(u32, u32)> = if let Some(initrd_path) = &config.initrd {
-        let mut initrd = Vec::new();
-        File::open(initrd_path)?.read_to_end(&mut initrd)?;
-        if !initrd.is_empty() {
-            let max_top = ram_bytes.min(0x0800_0000);
-            let len = initrd.len() as u64;
-            if len + 0x10_0000 > max_top {
-                return Err(Error::KernelLoad(
-                    "initrd does not fit in configured ARM926 board RAM".into(),
-                ));
-            }
-            let addr = ((max_top - len - 0x4_0000) & !0xFFF) as u32;
-            mem.write_slice(&initrd, GuestAddress(u64::from(addr)))?;
-            Some((addr, initrd.len() as u32))
-        } else {
-            None
-        }
-    } else {
-        None
+    // Standalone embedders may supply a smaller, unpadded memory mapping.
+    let ram_bytes = config
+        .memory
+        .bytes()
+        .min(mem.last_addr().raw_value().saturating_add(1));
+    if !(0x1000..=0x1000_0000).contains(&ram_bytes)
+        || !mem.check_range(GuestAddress(0), ram_bytes as usize)
+    {
+        return Err(Error::KernelLoad("invalid ARM926 board RAM extent".into()));
+    }
+    let check = |start: u64, size: u64| -> Result<u64> {
+        start
+            .checked_add(size)
+            .filter(|&end| end <= ram_bytes)
+            .ok_or_else(|| {
+                Error::KernelLoad(format!(
+                    "ARM926 image range at {start:#x} ({size:#x} bytes) exceeds RAM"
+                ))
+            })
     };
 
-    // 1. 32-bit ARM ELF image (`\x7fELF`):
-    let (entry_point, load_addr, image_size, lowest_loaded) = if buf.starts_with(b"\x7fELF") {
+    // Validate the entire layout before exposing any of it to the guest.
+    let mut segments = Vec::new();
+    let entry = if buf.starts_with(b"\x7fELF") {
         let elf =
             Elf::parse(&buf).map_err(|e| Error::KernelLoad(format!("ELF parse error: {e}")))?;
         if elf.is_64 || elf.header.e_machine != EM_ARM {
@@ -232,101 +230,285 @@ pub fn load_arm926_board_image(
                 "ARM926 board requires a 32-bit EM_ARM ELF binary".into(),
             ));
         }
-        let mut min_addr = u64::MAX;
-        let mut max_addr = 0u64;
-        for ph in &elf.program_headers {
-            if ph.p_type != PT_LOAD || ph.p_memsz == 0 {
+        for ph in elf.program_headers.iter().filter(|ph| ph.p_type == PT_LOAD) {
+            if ph.p_filesz > ph.p_memsz {
+                return Err(Error::KernelLoad("ELF filesz exceeds memsz".into()));
+            }
+            if ph.p_memsz == 0 {
                 continue;
             }
-            let dest = if ph.p_paddr != 0 || ph.p_vaddr == 0 {
+            let dest = if ph.p_paddr != 0 {
                 ph.p_paddr
             } else {
                 ph.p_vaddr
             };
-            if ph.p_filesz > 0 {
+            let end = check(dest, ph.p_memsz)?;
+            let bytes = if ph.p_filesz == 0 {
+                &[][..]
+            } else {
                 let start = ph.p_offset as usize;
-                let end = start
+                start
                     .checked_add(ph.p_filesz as usize)
-                    .filter(|&e| e <= buf.len())
-                    .ok_or_else(|| Error::KernelLoad("ELF segment truncated".into()))?;
-                mem.write_slice(&buf[start..end], GuestAddress(dest))?;
-            }
-            if ph.p_memsz > ph.p_filesz {
-                let bss_len = (ph.p_memsz - ph.p_filesz) as usize;
-                let zeroes = vec![0u8; bss_len.min(4096)];
-                let mut cur = dest + ph.p_filesz;
-                let mut rem = bss_len;
-                while rem > 0 {
-                    let chunk = rem.min(zeroes.len());
-                    mem.write_slice(&zeroes[..chunk], GuestAddress(cur))?;
-                    cur += chunk as u64;
-                    rem -= chunk;
-                }
-            }
-            min_addr = min_addr.min(dest);
-            max_addr = max_addr.max(dest + ph.p_memsz);
+                    .and_then(|limit| buf.get(start..limit))
+                    .ok_or_else(|| Error::KernelLoad("ELF segment truncated".into()))?
+            };
+            segments.push((dest..end, bytes));
         }
-        if min_addr == u64::MAX {
-            return Err(Error::KernelLoad("ELF contains no PT_LOAD segments".into()));
-        }
-        let entry = config.arm_entry.map(|a| a.raw()).unwrap_or(elf.entry);
-        (entry, min_addr, max_addr.saturating_sub(min_addr), min_addr)
-    } else if is_arm_zimage(&buf) {
-        // 2. Linux ARM `zImage` (`0x016F2818`): load at `--arm-load-addr` or `0x0001_0000`.
-        let load = config.arm_load_addr.map(|a| a.raw()).unwrap_or(0x0001_0000);
-        mem.write_slice(&buf, GuestAddress(load))?;
-        let entry = config.arm_entry.map(|a| a.raw()).unwrap_or(load);
-        (entry, load, buf.len() as u64, load)
+        elf.entry
     } else {
-        // 3. Raw binary / uncompressed Linux `Image`: load at `--arm-load-addr`
-        //    (or `--arm-entry` when specified, defaulting to `0x0000_8000`).
-        let load = config
-            .arm_load_addr
-            .or(config.arm_entry)
-            .map(|a| a.raw())
-            .unwrap_or(0x0000_8000);
-        mem.write_slice(&buf, GuestAddress(load))?;
-        let entry = config.arm_entry.map(|a| a.raw()).unwrap_or(load);
-        (entry, load, buf.len() as u64, load)
+        let load = if is_arm_zimage(&buf) {
+            config.arm_load_addr.map(|a| a.raw()).unwrap_or(0x0001_0000)
+        } else {
+            config
+                .arm_load_addr
+                .or(config.arm_entry)
+                .map(|a| a.raw())
+                .unwrap_or(0x8000)
+        };
+        segments.push((load..check(load, buf.len() as u64)?, buf.as_slice()));
+        load
+    };
+    let entry_point = config.arm_entry.map(|a| a.raw()).unwrap_or(entry);
+    let entry_offset = if board == Arm32BoardKind::IntegratorCp && entry_point >= 0x8000_0000 {
+        entry_point - 0x8000_0000
+    } else {
+        entry_point
+    };
+    check(entry_offset, 4)?;
+    let load_addr = segments
+        .iter()
+        .map(|(range, _)| range.start)
+        .min()
+        .ok_or_else(|| Error::KernelLoad("ELF contains no PT_LOAD segments".into()))?;
+    let image_end = segments
+        .iter()
+        .map(|(range, _)| range.end)
+        .max()
+        .unwrap_or(load_addr);
+    let check_extra = |start: u64, size: usize| -> Result<()> {
+        let end = check(start, size as u64)?;
+        if segments
+            .iter()
+            .any(|(range, _)| start < range.end && end > range.start)
+        {
+            return Err(Error::KernelLoad(
+                "ARM926 boot data overlaps the kernel".into(),
+            ));
+        }
+        Ok(())
     };
 
-    // Boot parameters (`r2`):
-    // - If `--dtb <file>` is supplied, load that FDT high in RAM (below initrd or at top - 64 KiB).
-    // - Otherwise, if the loaded image leaves `0x0000_0100..0x0000_0800` free (`lowest_loaded >= 0x1000`),
-    //   install a canonical ATAG list at `0x0000_0100`! (When bare-metal firmware loads directly at
-    //   `0x0000_0000`, skip ATAG writes at `0x100` so its vector table/code is untouched.)
-    let boot_param_addr = if let Some(dtb_path) = &config.arm_dtb {
-        let mut dtb = Vec::new();
-        File::open(dtb_path)?.read_to_end(&mut dtb)?;
-        if let Some((start, size)) = initrd_info {
-            dtb = crate::machine::arm_virt::fdt_set_initrd(&dtb, start, start.saturating_add(size))
-                .unwrap_or(dtb);
-        }
-        let dtb_top = initrd_info
-            .map(|(start, _)| u64::from(start))
-            .unwrap_or_else(|| ram_bytes.min(0x0800_0000));
-        let dtb_addr = (dtb_top.saturating_sub(dtb.len() as u64 + 0x4000)) & !0xFFF;
-        mem.write_slice(&dtb, GuestAddress(dtb_addr))?;
-        Some(dtb_addr)
-    } else if lowest_loaded >= 0x1000 {
-        let atags = build_atags(
-            0,
-            ram_bytes.min(u64::from(u32::MAX)) as u32,
-            initrd_info,
-            Some(&config.cmdline),
-        );
-        mem.write_slice(&atags, GuestAddress(ATAGS_RAM_OFFSET))?;
-        Some(ATAGS_RAM_OFFSET)
+    let initrd = config
+        .initrd
+        .as_ref()
+        .map(std::fs::read)
+        .transpose()?
+        .unwrap_or_default();
+    let top = ram_bytes.min(0x0800_0000);
+    let initrd_info = if initrd.is_empty() {
+        None
     } else {
-        let _ = board;
+        let addr = top
+            .checked_sub(initrd.len() as u64)
+            .filter(|&free| free >= 0x10_0000)
+            .ok_or_else(|| Error::KernelLoad("initrd exceeds ARM926 board RAM".into()))?;
+        let addr = (addr - 0x4_0000) & !0xfff;
+        check_extra(addr, initrd.len())?;
+        Some((addr as u32, initrd.len() as u32))
+    };
+    let params = if let Some(path) = &config.arm_dtb {
+        let mut dtb = std::fs::read(path)?;
+        update_memory_node(&mut dtb, ram_bytes as u32)?;
+        if let Some((start, size)) = initrd_info {
+            dtb = crate::machine::arm_virt::fdt_set_initrd(&dtb, start, start + size)?;
+        }
+        let limit = initrd_info.map_or(top, |(addr, _)| u64::from(addr));
+        let addr = limit
+            .checked_sub(dtb.len() as u64)
+            .and_then(|n| n.checked_sub(0x4000))
+            .ok_or_else(|| Error::KernelLoad("DTB exceeds ARM926 board RAM".into()))?
+            & !0xfff;
+        Some((addr, dtb))
+    } else if load_addr >= 0x1000 {
+        Some((
+            ATAGS_RAM_OFFSET,
+            build_atags(0, ram_bytes as u32, initrd_info, Some(&config.cmdline)),
+        ))
+    } else {
         None
     };
+    if let Some((addr, bytes)) = &params {
+        check_extra(*addr, bytes.len())?;
+        if initrd_info.is_some_and(|(start, _)| *addr + bytes.len() as u64 > u64::from(start)) {
+            return Err(Error::KernelLoad(
+                "ARM926 boot parameters overlap initrd".into(),
+            ));
+        }
+    }
 
+    for (range, bytes) in segments {
+        if !bytes.is_empty() {
+            mem.write_slice(bytes, GuestAddress(range.start))?;
+        }
+        let mut cursor = range.start + bytes.len() as u64;
+        while cursor < range.end {
+            let count = (range.end - cursor).min(4096);
+            mem.write_slice(&[0; 4096][..count as usize], GuestAddress(cursor))?;
+            cursor += count;
+        }
+    }
+    if let Some((addr, _)) = initrd_info {
+        mem.write_slice(&initrd, GuestAddress(u64::from(addr)))?;
+    }
+    if let Some((addr, bytes)) = &params {
+        mem.write_slice(bytes, GuestAddress(*addr))?;
+    }
     Ok(ArmBootInfo {
         entry_point,
         load_addr,
-        image_size,
-        dtb_addr: boot_param_addr,
-        initial_sp: None,
+        image_size: image_end - load_addr,
+        dtb_addr: params.map(|(addr, _)| addr),
+        initial_sp: Some((ram_bytes - 16) & !7),
     })
+}
+
+/// ARM926 uses one RAM bank beginning at zero. Preserve the supplied tree's
+/// peripherals and reservations while updating the RAM size in big-endian cells.
+fn update_memory_node(dtb: &mut [u8], ram_size: u32) -> Result<()> {
+    let bad = || Error::KernelLoad("invalid ARM926 device tree".into());
+    let word = |data: &[u8], offset: usize| -> Result<u32> {
+        data.get(offset..)
+            .and_then(|s| s.get(..4))
+            .and_then(|s| s.try_into().ok())
+            .map(u32::from_be_bytes)
+            .ok_or_else(bad)
+    };
+    if word(dtb, 0)? != 0xd00d_feed {
+        return Err(bad());
+    }
+    let total = word(dtb, 4)? as usize;
+    let dtb = dtb.get_mut(..total).ok_or_else(bad)?;
+    let structure = word(dtb, 8)? as usize;
+    let strings = word(dtb, 12)? as usize;
+    let names_len = word(dtb, 32)? as usize;
+    let size = word(dtb, 36)? as usize;
+    if structure < 40 || structure > strings || size > strings - structure {
+        return Err(bad());
+    }
+    let (front, names) = dtb.split_at_mut_checked(strings).ok_or_else(bad)?;
+    let names = names.get(..names_len).ok_or_else(bad)?;
+    let data = &mut front[structure..structure + size];
+    let mut pos = 0;
+    let mut depth = 0usize;
+    // DTSpec §2.3.5 defaults when the root omits its cell counts.
+    let (mut address_cells, mut size_cells) = (2usize, 1usize);
+    let mut memory = false;
+    let mut updated = false;
+    loop {
+        let token = word(data, pos)?;
+        pos += 4;
+        match token {
+            1 => {
+                let len = data[pos..].iter().position(|&b| b == 0).ok_or_else(bad)?;
+                let name = &data[pos..pos + len];
+                if depth == 1 {
+                    memory = name == b"memory" || name.starts_with(b"memory@");
+                    if memory && updated {
+                        return Err(bad());
+                    }
+                }
+                depth += 1;
+                pos = (pos + len + 4) & !3;
+            }
+            2 => {
+                if depth == 2 && memory && !updated {
+                    return Err(bad());
+                }
+                depth = depth.checked_sub(1).ok_or_else(bad)?;
+            }
+            3 => {
+                let len = word(data, pos)? as usize;
+                let index = word(data, pos + 4)? as usize;
+                pos += 8;
+                let name = names.get(index..).ok_or_else(bad)?;
+                let value = data
+                    .get_mut(pos..)
+                    .and_then(|s| s.get_mut(..len))
+                    .ok_or_else(bad)?;
+                if depth == 1
+                    && (name.starts_with(b"#address-cells\0") || name.starts_with(b"#size-cells\0"))
+                {
+                    let cells = word(value, 0)? as usize;
+                    if len != 4 || !(1..=2).contains(&cells) {
+                        return Err(bad());
+                    }
+                    if name.starts_with(b"#address-cells\0") {
+                        address_cells = cells;
+                    } else {
+                        size_cells = cells;
+                    }
+                } else if memory && depth == 2 && name.starts_with(b"reg\0") {
+                    if updated
+                        || len != 4 * (address_cells + size_cells)
+                        || value[..4 * address_cells].iter().any(|&byte| byte != 0)
+                    {
+                        return Err(Error::KernelLoad(
+                            "expected one zero-based ARM926 memory bank".into(),
+                        ));
+                    }
+                    value[4 * address_cells..].fill(0);
+                    value[len - 4..].copy_from_slice(&ram_size.to_be_bytes());
+                    updated = true;
+                }
+                pos = (pos + len + 3) & !3;
+            }
+            4 => {}
+            9 if depth == 0 && updated => return Ok(()),
+            _ => return Err(bad()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arm926_rewrites_exactly_one_root_memory_bank_in_the_declared_cell_widths() {
+        fn tree(address: u32, size: u32, banks: &[&[u32]]) -> Vec<u8> {
+            let mut fdt = FdtBuilder::new();
+            fdt.begin_node("");
+            fdt.prop_u32("#address-cells", address);
+            fdt.prop_u32("#size-cells", size);
+            for &cells in banks {
+                fdt.begin_node("memory@0");
+                fdt.prop_str("device_type", "memory");
+                fdt.prop_cells("reg", cells);
+                fdt.end_node();
+            }
+            fdt.end_node();
+            fdt.finish()
+        }
+
+        for address in 1..=2 {
+            for size in 1..=2 {
+                let mut cells = vec![0; (address + size) as usize];
+                cells[address as usize..].fill(u32::MAX);
+                let mut dtb = tree(address, size, &[&cells]);
+                update_memory_node(&mut dtb, 128 << 20).unwrap();
+                cells[address as usize..].fill(0);
+                *cells.last_mut().unwrap() = 128 << 20;
+                assert_eq!(dtb, tree(address, size, &[&cells]));
+            }
+        }
+        for mut dtb in [
+            tree(1, 1, &[]),
+            tree(1, 1, &[&[1, 4096]]),
+            tree(1, 1, &[&[0, 4096], &[0, 8192]]),
+            tree(1, 1, &[&[0, 4096, 4096, 4096]]),
+            tree(2, 1, &[&[0, 4096]]),
+        ] {
+            assert!(update_memory_node(&mut dtb, 128 << 20).is_err());
+        }
+    }
 }

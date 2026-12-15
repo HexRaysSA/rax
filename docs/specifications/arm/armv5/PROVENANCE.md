@@ -7,7 +7,7 @@ This manifest records the authoritative architectural manuals and board specific
 | Domain | Canonical Title | Issuing Organization | Document ID / Revision | Key Architectural Scope |
 |---|---|---|---|---|
 | Base ISA & VMSAv4/v5 MMU | *ARM Architecture Reference Manual* (2nd Edition / ARMv5) | ARM Limited | ARM DDI 0100I (2005) | ARMv4, ARMv4T, ARMv5T, ARMv5TE, ARMv5TEJ A32 & Thumb-1 (T16) encodings; interworking rules (`BX` vs `BLX` vs `LDR pc`/`LDM {pc}`); pre-ARMv6 unaligned word rotation (`ROR (addr & 3) * 8`) and `SCTLR.A` alignment faults; VMSAv4/v5 MMU (FCSE, Coarse/Section/Fine L1 tables, Large/Small subpage `AP0..AP3`, 1 KiB Tiny pages, `SCTLR.S`/`R` protection); exception entry/return priorities. |
-| ARM926EJ-S Core, CP15, TCM, CP14 | *ARM926EJ-S Technical Reference Manual* | ARM Limited | ARM DDI 0198E (r0p5) | `MIDR = 0x4106_9265`, `CTR = 0x1D11_2152`, `TCMTR`; `CP15 c1` `SCTLR.L4` (bit 15 disables ARMv5 load-to-PC interworking for ARMv4T compatibility); `CP15 c7` test-and-clean (`MRC p15, 0, r15, c7, c10, 3`) and test-clean-invalidate (`c7, c14, 3`) setting `CPSR.Z = 1` when clean; `CP15 c9, c1, 0/1` DTCM & ITCM region registers; `STR pc` / `STM {pc}` and register-shifted `R15` storing/reading `PC + 12`; CP14 Jazelle registers (`JIDR`, `JOSCR`, `JMCR`). |
+| ARM926EJ-S Core, CP15, TCM, CP14 | *ARM926EJ-S Technical Reference Manual* | ARM Limited | ARM DDI 0198E (r0p5) | `MIDR = 0x4106_9265`, `CTR = 0x1D11_2152`, `TCMTR`; `CP15 c1` `SCTLR.L4` (bit 15 disables ARMv5 load-to-PC interworking for ARMv4T compatibility); `CP15 c7` test-and-clean (`MRC p15, 0, r15, c7, c10, 3`) and test-clean-invalidate (`c7, c14, 3`) setting `CPSR.Z = 1` when clean; `CP15 c9, c1, 0/1` DTCM & ITCM region registers; `STR pc` / `STM {pc}` and register-shifted `R15` storing/reading `PC + 12`; CP14 Jazelle registers (`JIDR`, `JOSCR`, `JMCR`). See ARM DDI 0100I A2-64 and A4-21 for `JOSCR.CD`, `JOSCR.CV`, `JMCR.JE` and `BXJ`. |
 | VFPv2 Coprocessor | *VFP9-S Vector Floating-Point Coprocessor Technical Reference Manual* | ARM Limited | ARM DDI 0274H (r1p2) | `FPSID = 0x4101_1090`, VFPv2 16x64-bit (`D0..D15`) / 32x32-bit (`S0..S31`) register bank, `FPEXC.EN` gating without ARMv6 `CPACR`, short-vector `LEN`/`STRIDE`, subnormal & bounce trap semantics. |
 | Vectored Interrupt Controller | *PrimeCell Vectored Interrupt Controller (PL190) Technical Reference Manual* | ARM Limited | ARM DDI 0181E | 32-line IRQ/FIQ routing, 16 priority vectored slots (`VECTCNTL0..15`, `VECTADDR0..15`), `VECTADDR` (`0x30`) hardware priority daisy-chain/acknowledge, PrimeCell ID `0x0004_1190` / `0xB105_F00D`. |
 | Dual Timer | *ARM Dual-Timer Module (SP804) Technical Reference Manual* | ARM Limited | ARM DDI 0271D | Dual 16/32-bit down-counters (`0x00`, `0x20`), free-running/periodic/one-shot modes, `/1`, `/16`, `/256` prescalers, PrimeCell ID `0x0014_1804`. |
@@ -46,3 +46,51 @@ Recorded on host workspace (`2026-12-14`):
 - **User-mode differential oracle**: `/usr/bin/qemu-arm` — `qemu-arm version 11.0.3 (Debian 1:11.0.3+ds-2ubuntu2)` (verified CPU targets: `sa1100`, `sa1110`, `ti925t`, `arm926`, `arm946`, `arm1026`, `arm1176`, `cortex-a15`).
 - **System-mode differential oracle**: `/usr/bin/qemu-system-arm` — `QEMU emulator version 11.0.3 (Debian 1:11.0.3+ds-2ubuntu2)` (verified machine targets: `-M versatilepb -cpu arm926`, `-M integratorcp -cpu arm926`).
 - **Assembler / compiler encoding oracle**: `/usr/bin/arm-none-eabi-gcc` / `/usr/bin/arm-none-eabi-as` — `arm-none-eabi-gcc (15:15.3.rel1-1) 15.3.1 20260627` (verified `-march=armv4`, `-march=armv4t`, `-march=armv5t`, `-march=armv5te`, `-march=armv5tej`, `-mcpu=arm926ej-s`, `-mcpu=xscale`, `-mcpu=iwmmxt`, `-mcpu=iwmmxt2`).
+
+### ARM926 board memory in RAX
+
+Versatile/PB and Integrator/CP each expose one RAM bank at physical address
+zero. The VM defaults to 128 MiB and accepts 128 through 256 MiB. The first
+device window starts at `0x1000_0000`, so 256 MiB ends at `0x0fff_ffff`.
+Integrator/CP also maps the same SDRAM at `0x8000_0000`.
+
+The VM rounds the requested byte count up to a 4 KiB page boundary. That
+extent determines the physical mapping, checkpoint size, `ATAG_MEM` and
+the initial stack pointer (16 bytes below the end of RAM). An external DTB
+must describe a single zero-based memory bank. The loader updates its
+`reg` property using the root node's [address and size cells](https://devicetree-specification.readthedocs.io/en/stable/devicetree-basics.html).
+It checks the kernel, boot parameters and initrd for range errors and
+overlaps with boot data before writing to guest memory.
+
+### ARM Linux entry and data layouts
+
+The pre-v6 Linux personality selects OABI for ARM-state SWIs in
+`0x900000..=0x9fffff`. An EABI `SVC #0` or a Thumb SVC reads R7 even in
+the same process. See Linux's [entry code](https://github.com/torvalds/linux/blob/master/arch/arm/kernel/entry-common.S),
+[ARM syscall table](https://github.com/torvalds/linux/blob/master/arch/arm/tools/syscall.tbl)
+and [OABI wrappers](https://github.com/torvalds/linux/blob/master/arch/arm/kernel/sys_oabi-compat.c).
+OABI passes unpadded 64-bit argument pairs. Its `stat64`, `epoll_event` and
+`sembuf` sizes are 96, 12 and 8 bytes respectively. The EABI sizes are
+104, 16 and 6 bytes. Syscall availability still depends on the Linux
+personality and its configured host services.
+
+### Reproducing the ARM32 comparisons
+
+Run `A32DIFF_REQUIRE=1 cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --test arm_diff32 -- --nocapture`
+with `A32DIFF_FILTER` unset. The pre-v6 oracle compares the guest signal
+number on faults and checks registers, masked CPSR, relative PC and scratch
+memory on retirement.
+
+| QEMU CPU | Cases in the 2026-12-15 run |
+|---|---:|
+| SA-1100 | 4,533 |
+| TI925T | 4,807 |
+| ARM946E-S | 4,809 |
+| ARM926EJ-S | 4,809 |
+| **Pre-v6 subtotal** | **18,958** |
+| Cortex-A15 integer, memory and VFP replay | 46,332 |
+| **All external ARM32 cases** | **65,290** |
+
+The separate `arm926_boards` target compares board programs with
+`qemu-system-arm`. The microkernel checks cross-machine determinism.
+Neither contributes to the instruction counts above.

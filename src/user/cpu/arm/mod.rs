@@ -65,6 +65,7 @@ pub trait A32AddressSpace: Clone + std::fmt::Debug {
         None
     }
     fn read(&self, addr: u64, bytes: &mut [u8]) -> Result<(), GuestMemoryFault>;
+    /// Validate the complete span before writing, including across page boundaries.
     fn write(&self, addr: u64, bytes: &[u8]) -> Result<(), GuestMemoryFault>;
     fn fetch(&self, addr: u64, bytes: &mut [u8]) -> Result<(), GuestMemoryFault>;
 
@@ -161,6 +162,27 @@ impl<M: A32AddressSpace> UserA32Memory<M> {
 }
 
 impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
+    fn write_jazelle_words(&mut self, words: &[(u32, u32)]) -> Result<(), (u32, MemoryError)> {
+        // Spill and local stores are consecutive. Use the existing checked
+        // span write so that COW, protection faults and code invalidation are
+        // handled exactly as for any other multi-byte user store.
+        let Some(&(base, _)) = words.first() else {
+            return Ok(());
+        };
+        let mut data = [0u8; 8 * 4];
+        for (index, &(addr, value)) in words.iter().enumerate() {
+            let offset = index * 4;
+            if offset >= data.len() || base.checked_add(offset as u32) != Some(addr) {
+                let fault = GuestMemoryFault::unmapped(u64::from(addr), 4, MemoryAccessKind::Write);
+                return Err((addr, self.failed(fault)));
+            }
+            data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        self.space
+            .write(u64::from(base), &data[..words.len() * 4])
+            .map_err(|f| (f.address as u32, self.failed(f)))
+    }
+
     fn read_word(&self, addr: u32) -> Result<u32, MemoryError> {
         self.load(addr).map(u32::from_le_bytes)
     }
@@ -336,10 +358,11 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
     /// Copy user state into a fresh CPU over the selected address space.
     /// The decoder, JIT cache, and local exclusive monitor start without cached state.
     pub(crate) fn clone_to_space<N: A32AddressSpace>(&self, space: &N) -> A32UserCpu<N> {
-        let mut child = match self.configured_isa {
-            Some(isa) => A32UserCpu::with_isa(space, isa),
-            None => A32UserCpu::new(space),
-        };
+        let mut child = A32UserCpu::new(space);
+        if self.configured_isa.is_some() {
+            // ISA alone loses optional coprocessors and model-specific choices.
+            child.configure_core_profile(self.cpu.core_profile());
+        }
         child.cpu.regs = self.cpu.regs;
         child.cpu.cpsr = self.cpu.cpsr.clone();
         child.cpu.jazelle = self.cpu.jazelle;
@@ -527,7 +550,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         {
             fetched += 1;
         }
-        if thumb && fetched == 2 && !self.cpu.core_profile().is_pre_v6() {
+        if thumb && fetched == 2 && self.cpu.core_profile().has_thumb2() {
             let half = u16::from_le_bytes([bytes[0], bytes[1]]);
             if half >> 11 >= 0b11101 {
                 while fetched < 4
@@ -649,7 +672,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                 return Some(e);
             }
             let hw1 = u16::from_le_bytes([bytes[0], bytes[1]]);
-            if !profile.is_pre_v6() && ThumbDecoder::is_32bit_instruction(hw1) {
+            if profile.has_thumb2() && ThumbDecoder::is_32bit_instruction(hw1) {
                 if let Err(e) = self.fetch(pc, pc.wrapping_add(2), &mut bytes[2..]) {
                     return Some(e);
                 }
@@ -669,12 +692,9 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         } else {
             ExecutionState::Arm
         });
-        let decode_res = if profile.is_pre_v6() {
-            self.decoder
-                .decode_for_isa(&bytes[..len as usize], profile.isa)
-        } else {
-            self.decoder.decode(&bytes[..len as usize])
-        };
+        let decode_res = self
+            .decoder
+            .decode_for_isa(&bytes[..len as usize], profile.isa);
         let decoded = match decode_res {
             Ok(d) => d,
             Err(e) => return Some(self.undefined(pc, insn, thumb, format!("decode: {e:?}"))),

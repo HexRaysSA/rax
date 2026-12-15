@@ -305,6 +305,36 @@ fn physical_fault(
 }
 
 impl ArmMemory for EmbedBridge {
+    fn write_jazelle_words(
+        &mut self,
+        words: &[(u32, u32)],
+    ) -> std::result::Result<(), (u32, MemoryError)> {
+        let access = MemoryAccessKind::Write;
+        let big_endian = self.state.borrow().big_endian_data;
+        let mut stores = Vec::with_capacity(words.len());
+        // Retain translations: an earlier store may itself alias a page table.
+        for &(va, value) in words {
+            let (mva, pa) = self.translate_mva_pa(va, access).map_err(|e| (va, e))?;
+            if !self.tcm.borrow().contains_data(mva, 4) {
+                reservations::preflight_write(&self.mem, u64::from(pa), 4)
+                    .map_err(|e| (va, self.fail(physical_fault(pa, 4, access, e))))?;
+            }
+            let bytes = if big_endian {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            };
+            stores.push((va, mva, pa, bytes));
+        }
+        for (va, mva, pa, bytes) in stores {
+            if !self.tcm.borrow_mut().try_write_data(mva, &bytes) {
+                reservations::write(&self.mem, u64::from(pa), &bytes)
+                    .map_err(|e| (va, self.fail(physical_fault(pa, 4, access, e))))?;
+            }
+        }
+        Ok(())
+    }
+
     fn load_exclusive(
         &mut self,
         addr: u32,
@@ -634,7 +664,7 @@ impl Aarch32Vcpu {
             match self.bridge.fetch_halfword(pc) {
                 Ok(hw1) => {
                     bytes[..2].copy_from_slice(&hw1.to_le_bytes());
-                    if !profile.is_pre_v6() && (hw1 >> 11) >= 0x1D {
+                    if profile.has_thumb2() && (hw1 >> 11) >= 0x1D {
                         match self.bridge.fetch_halfword(pc.wrapping_add(2)) {
                             Ok(hw2) => {
                                 bytes[2..].copy_from_slice(&hw2.to_le_bytes());
@@ -688,12 +718,9 @@ impl Aarch32Vcpu {
         } else {
             ExecutionState::Aarch32
         });
-        let decoded_res = if profile.is_pre_v6() {
-            self.decoder
-                .decode_for_isa(&bytes[..len as usize], profile.isa)
-        } else {
-            self.decoder.decode(&bytes[..len as usize])
-        };
+        let decoded_res = self
+            .decoder
+            .decode_for_isa(&bytes[..len as usize], profile.isa);
         let insn = match decoded_res {
             Ok(insn) => insn,
             Err(_) => {

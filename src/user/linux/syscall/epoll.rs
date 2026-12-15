@@ -2,7 +2,7 @@
 //! `epoll_create1`, `epoll_ctl`, `epoll_wait`, `epoll_pwait`, and
 //! `epoll_pwait2`. The instance is [`Epoll`].
 //!
-//! `struct epoll_event` is packed on x86-64 (12 bytes: `events` at 0,
+//! `struct epoll_event` is packed on x86-64 and ARM OABI (12 bytes: `events` at 0,
 //! `data` at 4) and naturally aligned elsewhere (16 bytes: `data` at 8).
 //! A wait is never restarted after a signal handler: it ends with `EINTR`
 //! (`ep_poll`).
@@ -10,7 +10,6 @@
 use crate::host::time::{Duration, Instant};
 use std::sync::Arc;
 
-use super::super::abi::LinuxAbi;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::{O_CLOEXEC, O_RDWR};
@@ -34,29 +33,29 @@ const EPOLLEXCLUSIVE_OK_BITS: u32 =
 
 /// Whether `struct epoll_event` is packed (`EPOLL_PACKED`: x86-64, so
 /// that it matches i386's, whose 64-bit field is 4-byte aligned).
-fn packed(abi: LinuxAbi) -> bool {
-    abi.isa() == crate::user::cpu::Isa::X86_64
+fn packed(c: &Ctx<'_>) -> bool {
+    c.arm_oabi || c.p.abi.isa() == crate::user::cpu::Isa::X86_64
 }
 
 /// `sizeof(struct epoll_event)`.
-fn event_size(abi: LinuxAbi) -> u64 {
-    if packed(abi) { 12 } else { 16 }
+fn event_size(c: &Ctx<'_>) -> u64 {
+    if packed(c) { 12 } else { 16 }
 }
 
 /// Reads a `struct epoll_event`.
 fn read_event(c: &Ctx<'_>, addr: u64) -> Result<(u32, u64), Errno> {
-    let b = c.read_mem(addr, event_size(c.p.abi) as usize)?;
+    let b = c.read_mem(addr, event_size(c) as usize)?;
     let events = u32::from_le_bytes(b[..4].try_into().unwrap());
-    let at = if packed(c.p.abi) { 4 } else { 8 };
+    let at = if packed(c) { 4 } else { 8 };
     let data = u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
     Ok((events, data))
 }
 
 /// Encodes a `struct epoll_event`.
-fn encode_event(abi: LinuxAbi, events: u32, data: u64) -> Vec<u8> {
-    let mut b = vec![0u8; event_size(abi) as usize];
+fn encode_event(c: &Ctx<'_>, events: u32, data: u64) -> Vec<u8> {
+    let mut b = vec![0u8; event_size(c) as usize];
     b[..4].copy_from_slice(&events.to_le_bytes());
-    let at = if packed(abi) { 4 } else { 8 };
+    let at = if packed(c) { 4 } else { 8 };
     b[at..at + 8].copy_from_slice(&data.to_le_bytes());
     b
 }
@@ -283,7 +282,7 @@ fn wait_events(
     deadline: Option<Instant>,
     zero: bool,
 ) -> Result<Outcome, Errno> {
-    let size = event_size(c.p.abi);
+    let size = event_size(c);
     if maxevents <= 0 || maxevents as u64 > i32::MAX as u64 / size {
         return Err(Errno(EINVAL));
     }
@@ -321,7 +320,7 @@ fn wait_events(
         if !got.is_empty() {
             let mut b = Vec::with_capacity(got.len() * size as usize);
             for &(e, d) in &got {
-                b.extend(encode_event(c.p.abi, e, d));
+                b.extend(encode_event(c, e, d));
             }
             c.write_mem(events, &b)?;
             return Ok(Outcome::Return(got.len() as u64));

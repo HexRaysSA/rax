@@ -135,7 +135,11 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 (rt & 1) == 0 && rt != 14
             }
             Mnemonic::MCRR | Mnemonic::MRRC => {
-                profile.has_mcrr_mrrc() && (raw >> 28) != 0xF && !insn.state.is_thumb()
+                // No pre-v6 profile implements the CP15 generic timer pair registers.
+                profile.has_mcrr_mrrc()
+                    && (raw >> 28) != 0xF
+                    && !insn.state.is_thumb()
+                    && ((raw >> 8) & 15) != 15
             }
             Mnemonic::A32_SAT_ADDSUB => {
                 if !profile.has_edsp() || insn.state.is_thumb() {

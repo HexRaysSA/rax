@@ -16,9 +16,13 @@ ARMv5TEJ (exemplified by the ARM926EJ-S) introduces the **Jazelle Direct Bytecod
 
 | Instruction | Tuple `(cp, opc1, CRn, CRm, opc2)` | Name | Privilege | Bit Fields & Reset |
 |---|---|---|---|---|
-| `MRC p14, 7, Rt, c0, c0, 0` | `(14, 7, 0, 0, 0)` | `JIDR` (Jazelle Identity Register) | User / Priv RO | Reset `0x4101_1010` on ARM926EJ-S (`Implementer = 0x41` ARM, `Subarch = 0x1`, `Arch = 0x1` DBX v1). Writes (`MCR`) raise `UndefinedInstruction`. |
-| `MRC/MCR p14, 7, Rt, c1, c0, 0` | `(14, 7, 1, 0, 0)` | `JOSCR` (Jazelle OS Control Register) | Privileged RW | Reset `0x0000_0000`. Bit 0 (`CD`): when `1`, User-mode accesses to `JMCR` raise `UndefinedInstruction`. Bit 1 (`OS`): when `1`, `BXJ` traps to the Jazelle Configuration-Invalid handler `[R5 - 4]`. |
-| `MRC/MCR p14, 7, Rt, c2, c0, 0` | `(14, 7, 2, 0, 0)` | `JMCR` (Jazelle Main Configuration Register) | User (if `JOSCR.CD == 0`) / Priv RW | Reset `0x0000_0000`. Bit 0 (`JE`): Jazelle Enable. Bit 1 (`CV`): Configuration Valid. |
+| `MRC p14, 7, Rt, c0, c0, 0` | `(14, 7, 0, 0, 0)` | `JIDR` | Privileged read, User read when `CD = 0` | RAX models identity `0x4101_1010`. Writes are undefined. |
+| `MRC/MCR p14, 7, Rt, c1, c0, 0` | `(14, 7, 1, 0, 0)` | `JOSCR` | Privileged read/write | Bit 0 (`CD`) disables User JIDR reads and JMCR writes. Bit 1 (`CV`) marks a valid configuration. Both reset to zero. |
+| `MRC/MCR p14, 7, Rt, c2, c0, 0` | `(14, 7, 2, 0, 0)` | `JMCR` | Privileged read/write, User write when `CD = 0` | Bit 0 (`JE`) enables Jazelle and resets to zero. Other bits read as zero and ignore writes. |
+
+The control bits and `BXJ` transition follow ARM DDI 0100I, A2-64 and A4-21.
+The register allocation, software vectors and accelerated bytecodes below
+describe the RAX implementation of the implementation-defined DBX interface.
 
 On cores without `Aarch32Extensions::JAZELLE` (`ARMv4`, `ARMv4T`, `ARMv5T`, `ARMv5TE`, `XScale`, `iwMMXt`), all CP14 `opc1 = 7` instructions and `BXJ` raise `UndefinedInstruction`, and `CPSR.J` (bit 24) is RAZ/WI.
 
@@ -26,21 +30,16 @@ On cores without `Aarch32Extensions::JAZELLE` (`ARMv4`, `ARMv4T`, `ARMv5T`, `ARM
 
 ## 3. `BXJ Rm` Transition Rules
 
-When `BXJ Rm` executes (`Rm != 15`):
+For `BXJ Rm` with `Rm != 15`, RAX applies these cases in order.
 
-1. **Jazelle Disabled (`JMCR.JE == 0` and `JOSCR.OS == 0`)**:
-   - Trivial fallback identical to `BX Rm`:
-     - `CPSR.J = 0`
-     - `CPSR.T = (Rm & 1) != 0`
-     - `PC = if CPSR.T { Rm & !1 } else { Rm & !3 }`
-2. **Jazelle Enabled, Configuration Invalid or OS Trap (`JOSCR.OS == 1` or `(JMCR.JE == 1 && JMCR.CV == 0)`)**:
-   - Saves bytecode target `R14 = Rm`, sets `CPSR.J = 0, CPSR.T = 0`, reads the 32-bit ARM handler address at `[R5 - 4]`, and branches to `handler & !3` (if the memory read at `R5 - 4` faults, raises a precise Data Abort).
-3. **Jazelle Enabled and Configured (`JOSCR.OS == 0 && JMCR.JE == 1 && JMCR.CV == 1`)**:
-   - Enters hardware Jazelle DBX state:
-     - `CPSR.J = 1`
-     - `CPSR.T = 0`
-     - `R14 = Rm` (`JPC`)
-     - `PC = Rm`
+1. With `JMCR.JE = 0`, execute `BX Rm` regardless of `JOSCR.CV`. Bit 0 of
+   the target selects Thumb or ARM state. No configuration vector is read.
+2. With `JE = 1` and `JOSCR.CV = 0`, read the ARM handler at `[R5 - 4]`.
+   A failed read leaves the configuration and branch state unchanged. On
+   success, set `CV`, copy the target to `R14`, clear `J` and `T`, and branch
+   to `handler & !3`.
+3. With `JE = 1` and `CV = 1`, set `J = 1`, clear `T`, and copy the full
+   byte address from `Rm` into `R14` and `PC`.
 
 ---
 
@@ -68,8 +67,20 @@ When `BXJ Rm` executes (`Rm != 15`):
   - Else: `top = (top + 3) & 3`, `depth -= 1`, return `R[top]`.
 - **Trap to `[R5 + opcode * 4]`**:
   - Before entering any ARM software bytecode handler, hardware flushes all `depth` cached words from oldest to newest into `[R6]` (`R6 += 4 * depth`, `R4 = 0`) so ARM software handlers always inspect a coherent, contiguous operand stack at `R6` and may re-enter Jazelle cleanly via `BXJ R14` with `R4 = 0`.
-- **Fault Atomicity**:
-  - All memory reads/spills/fills required by a bytecode are validated/staged so a Data Abort or Prefetch Abort leaves `R0..R7`, `R14`, and `PC` at the exact faulting bytecode boundary!
+- A failed bytecode preserves the faulting register state and leaves all
+  staged stores unwritten. System emulation translates and checks each RAM
+  or TCM destination before writing. A multiword store that would touch MMIO
+  fails before invoking a device. User mode validates the entire writable span.
+  This guarantee concerns faults within one instruction. It does not impose
+  simultaneous visibility to other CPUs.
+
+### Saved state
+
+Standalone contexts carrying Jazelle controls or saved J bits use `RAXA3208`.
+Board contexts use `RAXVPB02` and `RAXICP02`. Their predecessors
+(`RAXA3207`, `RAXVPB01`, `RAXICP01`) are readable when both control registers
+and every saved J bit are zero. RAX rejects active legacy Jazelle saves before
+replacing the running CPU because bit 1 previously had incompatible meanings.
 
 ---
 

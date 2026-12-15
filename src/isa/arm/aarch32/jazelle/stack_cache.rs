@@ -62,40 +62,6 @@ pub(crate) fn jazelle_read_word<M: ArmMemory>(
     })
 }
 
-/// Write a 32-bit data word following the active pre-v6 / ARM926EJ-S alignment model.
-pub(crate) fn jazelle_write_word<M: ArmMemory>(
-    cpu: &Armv7Cpu,
-    mem: &mut M,
-    addr: u32,
-    value: u32,
-) -> Result<(), JazelleAccessError> {
-    let target_addr = if (addr & 3) != 0 {
-        let profile = cpu.core_profile();
-        if cpu.cp15.sctlr.a() {
-            return Err(JazelleAccessError::Data {
-                addr,
-                write: true,
-                err: MemoryError::Unaligned(addr),
-            });
-        }
-        if profile.unaligned == UnalignedModel::PreV6RotateAndAlign
-            && !mem.linux_user_unaligned_fixup()
-        {
-            addr & !3
-        } else {
-            addr
-        }
-    } else {
-        addr
-    };
-    mem.write_word(target_addr, value)
-        .map_err(|err| JazelleAccessError::Data {
-            addr,
-            write: true,
-            err,
-        })
-}
-
 /// Staged transaction over the 4-slot circular operand-stack cache (`R0..R3`, `R4`, `R6`)
 /// and up to 8 deferred 32-bit memory writes (stack spills + local variable stores).
 ///
@@ -280,24 +246,32 @@ impl StackCacheTx {
         cpu: &Armv7Cpu,
         mem: &mut M,
     ) -> Result<(), JazelleAccessError> {
-        if self.pending_len > 1 {
-            // Pre-check alignment on all pending stores before mutating memory so an
-            // unaligned JSP/JVars store under SCTLR.A=1 faults with zero partial writes.
-            if cpu.cp15.sctlr.a() {
-                for &(addr, _) in &self.pending_writes[..self.pending_len] {
-                    if (addr & 3) != 0 {
-                        return Err(JazelleAccessError::Data {
-                            addr,
-                            write: true,
-                            err: MemoryError::Unaligned(addr),
-                        });
-                    }
+        let mut writes = self.pending_writes;
+        let writes = &mut writes[..self.pending_len];
+        for (addr, _) in writes.iter_mut() {
+            if *addr & 3 != 0 {
+                if cpu.cp15.sctlr.a() {
+                    return Err(JazelleAccessError::Data {
+                        addr: *addr,
+                        write: true,
+                        err: MemoryError::Unaligned(*addr),
+                    });
+                }
+                if cpu.core_profile().unaligned == UnalignedModel::PreV6RotateAndAlign
+                    && !mem.linux_user_unaligned_fixup()
+                {
+                    *addr &= !3;
                 }
             }
         }
-        for &(addr, val) in &self.pending_writes[..self.pending_len] {
-            jazelle_write_word(cpu, mem, addr, val)?;
+        if writes.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        mem.write_jazelle_words(writes)
+            .map_err(|(addr, err)| JazelleAccessError::Data {
+                addr,
+                write: true,
+                err,
+            })
     }
 }

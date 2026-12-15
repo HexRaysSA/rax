@@ -3,9 +3,10 @@
 use crate::error::{Error, Result};
 use crate::vm::vcpu::VcpuExit;
 
-use super::call::validate_far_selector;
+use super::call::{deliver_return_fault, validate_far_selector};
 use crate::isa::x86_64::cpu::{InsnContext, X86_64Vcpu};
 use crate::isa::x86_64::flags;
+use crate::smir::ir::types::OpWidth;
 
 fn pop_by_size(vcpu: &mut X86_64Vcpu, size: u8) -> Result<u64> {
     match size {
@@ -19,23 +20,32 @@ fn pop_by_size(vcpu: &mut X86_64Vcpu, size: u8) -> Result<u64> {
     }
 }
 
-fn apply_iret_flags(vcpu: &mut X86_64Vcpu, size: u8, value: u64) -> Result<()> {
-    match size {
-        2 => {
-            let mask = 0xFFFFu64;
-            vcpu.regs.rflags = (vcpu.regs.rflags & !mask) | (value & mask) | 0x2;
+fn apply_iret_flags(vcpu: &mut X86_64Vcpu, size: u8, value: u64, old_cpl: u16) {
+    use flags::bits::{AC, AF, CF, DF, ID, IF, IOPL_MASK, NT, OF, PF, RF, SF, TF, VIF, VIP, ZF};
+
+    let current = vcpu.regs.rflags;
+    vcpu.regs.rflags = if vcpu.sregs.efer & (1 << 10) != 0 {
+        // Intel SDM Vol. 2A, IRET. Check permissions using the handler's
+        // CPL and IOPL, before the saved CS and flags take effect.
+        let mut writable = CF | PF | AF | ZF | SF | TF | DF | OF | NT;
+        if size != 2 {
+            writable |= RF | AC | ID;
         }
-        4 | 8 => {
-            let mask = 0x00000000_00257FD5u64;
-            vcpu.regs.rflags = (value & mask) | 0x2;
+        if u64::from(old_cpl) <= (current & IOPL_MASK) >> 12 {
+            writable |= IF;
         }
-        _ => {
-            return Err(Error::Emulator(format!(
-                "invalid IRET flags size: {}",
-                size
-            )));
+        if old_cpl == 0 {
+            writable |= IOPL_MASK;
+            if size != 2 {
+                writable |= VIF | VIP;
+            }
         }
-    }
+        (current & !writable) | (value & writable) | 2
+    } else if size == 2 {
+        (current & !0xFFFF) | (value & 0xFFFF) | 2
+    } else {
+        (value & 0x0025_7FD5) | 2
+    };
     // IRET restores RFLAGS wholesale into `regs.rflags`. Any pending lazy-flag op
     // left by the returning handler is now stale and MUST be invalidated, or the
     // resumed code would evaluate conditions from the HANDLER's CF/ZF/... instead
@@ -44,7 +54,6 @@ fn apply_iret_flags(vcpu: &mut X86_64Vcpu, size: u8, value: u64) -> Result<()> {
     // digit `dec;jnz`), producing wrong copy lengths / digit counts and, over a
     // boot's worth of timer interrupts, scattered guest-memory corruption.
     vcpu.clear_lazy_flags();
-    Ok(())
 }
 
 /// INT3 (0xCC) - Debug breakpoint interrupt
@@ -135,54 +144,57 @@ pub fn iret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
     // Intel SDM 086 Vol. 3A, 7.7.1. IRET unmasks NMI even when the return faults.
     vcpu.nmi_blocked = false;
     let op_size = ctx.op_size;
-    let old_cpl = vcpu.sregs.cs.selector & 0x3;
-
-    // Check if we're in 64-bit mode
-    let in_long_mode = (vcpu.sregs.efer & 0x400) != 0; // EFER.LMA = bit 10
-    let in_64bit_mode = in_long_mode && vcpu.sregs.cs.l;
-
-    let ret_ip = pop_by_size(vcpu, op_size)?;
-    let cs = pop_by_size(vcpu, op_size)? as u16;
-    validate_far_selector(vcpu, cs)?;
-    let flags = pop_by_size(vcpu, op_size)?;
-
-    let new_cpl = cs & 0x3;
-    if new_cpl < old_cpl {
-        return Err(Error::Emulator(
-            "IRET privilege increase not supported".to_string(),
-        ));
+    let old_cpl = vcpu.sregs.cs.selector & 3;
+    let ia32e = vcpu.sregs.efer & (1 << 10) != 0;
+    // Intel SDM 086 Vol. 2A, IRET, IA-32e mode. Task returns fault before
+    // any stack access, including when executing in compatibility mode.
+    if ia32e && vcpu.regs.rflags & flags::bits::NT != 0 {
+        vcpu.inject_exception(13, Some(0))?;
+        return Ok(None);
     }
 
-    // In 64-bit mode, IRETQ ALWAYS pops RSP and SS, regardless of privilege level change.
-    // In 32-bit mode, RSP/SS are only popped on privilege level change.
-    let (_new_rsp, _new_ss) = if in_64bit_mode || new_cpl > old_cpl {
-        let new_rsp = pop_by_size(vcpu, op_size)?;
-        let new_ss = pop_by_size(vcpu, op_size)? as u16;
-
-        vcpu.set_sreg(2, new_ss); // SS is segment register 2
-        vcpu.regs.rsp = new_rsp;
-        (new_rsp, new_ss)
+    // A 64-bit handler may be returning to either compatibility mode or
+    // 64-bit code. Reload CS and SS from the frame before resuming decode.
+    let flags = if ia32e && vcpu.sregs.cs.l {
+        let width = match op_size {
+            2 => OpWidth::W16,
+            4 => OpWidth::W32,
+            8 => OpWidth::W64,
+            _ => {
+                return Err(Error::Emulator(format!(
+                    "invalid IRET operand size: {op_size}"
+                )));
+            }
+        };
+        match vcpu.return_interrupt_long_mode(width) {
+            Ok(flags) => flags,
+            Err(fault) => return deliver_return_fault(vcpu, fault),
+        }
     } else {
-        (vcpu.regs.rsp, vcpu.sregs.ss.selector)
+        let ret_ip = pop_by_size(vcpu, op_size)?;
+        let cs = pop_by_size(vcpu, op_size)? as u16;
+        validate_far_selector(vcpu, cs)?;
+        let flags = pop_by_size(vcpu, op_size)?;
+        let new_cpl = cs & 3;
+        if new_cpl < old_cpl {
+            return Err(Error::Emulator(
+                "IRET privilege increase not supported".into(),
+            ));
+        }
+        if new_cpl > old_cpl {
+            let new_rsp = pop_by_size(vcpu, op_size)?;
+            let new_ss = pop_by_size(vcpu, op_size)? as u16;
+            vcpu.set_sreg(2, new_ss);
+            vcpu.regs.rsp = new_rsp;
+        }
+        vcpu.regs.rip = ret_ip;
+        vcpu.set_sreg(1, cs);
+        flags
     };
 
-    let if_before = (vcpu.regs.rflags & 0x200) != 0;
-    apply_iret_flags(vcpu, op_size, flags)?;
-    let if_after = (vcpu.regs.rflags & 0x200) != 0;
-
-    // Log when IRET should restore IF but doesn't
-    let saved_if = (flags & 0x200) != 0;
-    if saved_if && !if_after {
-        eprintln!(
-            "[IRET BUG] saved_IF=1 but IF not restored! rflags_before={:#x} flags_popped={:#x} rflags_after={:#x}",
-            if if_before { 0x200u64 } else { 0u64 },
-            flags,
-            vcpu.regs.rflags
-        );
-    }
-
-    log_if_transition(ret_ip, if_before, if_after, "IRET");
-    vcpu.regs.rip = ret_ip;
-    vcpu.set_sreg(1, cs); // CS is segment register 1
+    let if_before = vcpu.regs.rflags & flags::bits::IF != 0;
+    apply_iret_flags(vcpu, op_size, flags, old_cpl);
+    let if_after = vcpu.regs.rflags & flags::bits::IF != 0;
+    log_if_transition(vcpu.regs.rip, if_before, if_after, "IRET");
     Ok(None)
 }

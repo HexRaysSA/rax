@@ -1,4 +1,4 @@
-//! Fault-precise IA-32e execution for far RET (`CA`/`CB`).
+//! Fault-precise IA-32e execution for far RET (`CA`/`CB`) and IRET (`CF`).
 
 use crate::error::Error;
 use crate::isa::x86_64::cpu::X86_64Vcpu;
@@ -10,6 +10,9 @@ use super::{
     X86FarJumpTarget, X86FarReturnStack, decode_x86_far_return_code, decode_x86_far_return_stack,
     validate_x86_far_call_target_offset,
 };
+
+// A null SS has no backing descriptor to mark accessed.
+type ReturnStack = (Option<(u64, u64)>, X86FarReturnStack);
 
 /// Failure before the architectural CS:RIP:RSP[:SS] and data-segment commit.
 /// Native-only preflight failures return to direct replay without exposing a
@@ -111,6 +114,34 @@ impl X86_64Vcpu {
         Ok((raw, address))
     }
 
+    fn load_return_stack(
+        &mut self,
+        return_ss: u16,
+        target_cpl: u8,
+        target_cs_l: bool,
+        native_preflight: bool,
+    ) -> Result<ReturnStack, X86FarReturnLoadFault> {
+        let descriptor = if return_ss & 0xFFFC == 0 {
+            None
+        } else {
+            let (raw, address) = self.read_far_return_descriptor(return_ss, native_preflight)?;
+            Some((address, raw))
+        };
+        let stack = decode_x86_far_return_stack(
+            return_ss,
+            descriptor.map(|(_, raw)| raw),
+            target_cpl,
+            target_cs_l,
+        )
+        .map_err(|fault| match fault {
+            X86SystemDescriptorFault::SegmentNotPresent { error_code } => {
+                X86FarReturnLoadFault::StackSegment { error_code }
+            }
+            other => X86FarReturnLoadFault::Architectural(other),
+        })?;
+        Ok((descriptor, stack))
+    }
+
     fn preflight_far_return_descriptor_write(
         &mut self,
         address: u64,
@@ -139,7 +170,7 @@ impl X86_64Vcpu {
         code_address: u64,
         code_raw: u64,
         target: X86FarJumpTarget,
-        new_stack: Option<(Option<(u64, u64)>, X86FarReturnStack)>,
+        new_stack: Option<ReturnStack>,
         final_rsp: u64,
         native_preflight: bool,
     ) -> Result<(), X86FarReturnLoadFault> {
@@ -204,6 +235,43 @@ impl X86_64Vcpu {
             invalidate_outer_data_segment(&mut self.sregs.gs, new_cpl);
         }
         Ok(())
+    }
+
+    /// An IA-32e handler always has five return slots, even at the same
+    /// privilege level. Read them without advancing RSP. In particular, the
+    /// saved CS descriptor selects the caller's L/D bits after IRETQ.
+    pub(super) fn return_interrupt_long_mode(
+        &mut self,
+        offset_width: OpWidth,
+    ) -> Result<u64, X86FarReturnLoadFault> {
+        let width = width_bytes(offset_width).ok_or(X86FarReturnLoadFault::NativeDeopt)?;
+        let base = self.regs.rsp;
+        if !stack_range_is_canonical(base, 5 * u64::from(width)) {
+            return Err(X86FarReturnLoadFault::StackSegment { error_code: 0 });
+        }
+        let mut slot =
+            |i: u64| self.read_far_return_stack_slot(base + i * u64::from(width), width, false);
+        let ip = slot(0)?;
+        let cs = slot(1)? as u16;
+        let flags = slot(2)?;
+        let rsp = slot(3)?;
+        let ss = slot(4)? as u16;
+
+        let (raw, address) = self.read_far_return_descriptor(cs, false)?;
+        let target = decode_x86_far_return_code(
+            cs,
+            raw,
+            ip,
+            offset_width,
+            (self.sregs.cs.selector & 3) as u8,
+            false,
+        )
+        .map_err(X86FarReturnLoadFault::Architectural)?;
+        let stack = self.load_return_stack(ss, (cs & 3) as u8, target.segment.l, false)?;
+        validate_x86_far_call_target_offset(&target)
+            .map_err(X86FarReturnLoadFault::Architectural)?;
+        self.commit_far_return(address, raw, target, Some(stack), rsp, false)?;
+        Ok(flags)
     }
 
     /// Execute one protected IA-32e far RET issued from a 64-bit code segment.
@@ -273,34 +341,16 @@ impl X86_64Vcpu {
         let return_ss =
             self.read_far_return_stack_slot(outer_ss_address, width, native_preflight)? as u16;
 
-        let (stack_raw, stack_address) = if return_ss & 0xFFFC == 0 {
-            (None, None)
-        } else {
-            let (raw, address) = self.read_far_return_descriptor(return_ss, native_preflight)?;
-            (Some(raw), Some(address))
-        };
-        let stack =
-            match decode_x86_far_return_stack(return_ss, stack_raw, target_cpl, target.segment.l) {
-                Ok(stack) => stack,
-                Err(X86SystemDescriptorFault::SegmentNotPresent { error_code }) => {
-                    return Err(X86FarReturnLoadFault::StackSegment { error_code });
-                }
-                Err(fault) => return Err(X86FarReturnLoadFault::Architectural(fault)),
-            };
-
+        let new_stack =
+            self.load_return_stack(return_ss, target_cpl, target.segment.l, native_preflight)?;
         validate_x86_far_call_target_offset(&target)
             .map_err(X86FarReturnLoadFault::Architectural)?;
-        let final_rsp = outer_stack_pointer(loaded_rsp, &target, &stack, pop_bytes);
-        let new_stack = Some((
-            stack_address
-                .map(|address| (address, stack_raw.expect("nonnull SS descriptor was read"))),
-            stack,
-        ));
+        let final_rsp = outer_stack_pointer(loaded_rsp, &target, &new_stack.1, pop_bytes);
         self.commit_far_return(
             code_address,
             code_raw,
             target,
-            new_stack,
+            Some(new_stack),
             final_rsp,
             native_preflight,
         )

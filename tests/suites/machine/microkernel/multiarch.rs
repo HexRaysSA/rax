@@ -1,7 +1,7 @@
 //! End-to-end multi-architecture microkernel test.
 //!
 //! Boots the bare-metal microkernel (`microkernel/microkernel-<arch>.bin`) under
-//! the rax emulator for x86_64, AArch64 and ARMv6, and asserts that each one:
+//! the rax emulator for x86_64, AArch64, ARMv6 and both ARM926 boards, and asserts that each one:
 //!   * prints the `RAX-MK: RESULT PASS` sentinel (every in-guest check passed),
 //!   * does not print `RAX-MK: RESULT FAIL`, and
 //!   * reports the same `NBODY_CKSUM` as the others (cross-arch determinism).
@@ -54,15 +54,21 @@ fn cases() -> Vec<Case> {
             extra: vec!["--dtb".into(), dtb.to_string_lossy().into_owned()],
         },
         Case {
-            label: "armv5tej",
+            label: "armv5tej/versatile-pb",
             arch: "armv5tej",
             extra: vec!["--arm-board".into(), "versatile-pb".into()],
+        },
+        Case {
+            label: "armv5tej/integrator-cp",
+            arch: "armv5tej",
+            extra: vec!["--arm-board".into(), "integrator-cp".into()],
         },
     ]
 }
 
 fn kernel_path(label: &str) -> PathBuf {
-    manifest_dir().join(format!("microkernel/microkernel-{label}.bin"))
+    let image = label.split('/').next().unwrap();
+    manifest_dir().join(format!("microkernel/microkernel-{image}.bin"))
 }
 
 /// Run one kernel under rax. Returns the combined stdout+stderr and exit status.
@@ -178,7 +184,7 @@ fn microkernel_passes_on_all_architectures() {
     }
 
     // Cross-architecture determinism: the pure-integer n-body checksum must be
-    // bit-identical on x86_64, AArch64 and ARMv6.
+    // bit-identical on x86_64, AArch64, ARMv6 and both ARM926 boards.
     let first = &checksums[0].1;
     for (label, c) in &checksums[1..] {
         assert_eq!(

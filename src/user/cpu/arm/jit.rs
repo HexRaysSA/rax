@@ -662,9 +662,7 @@ mod imp {
             ctx: &mut LiftContext,
         ) -> Option<(u32, crate::smir::lift::LiftResult, bool)> {
             let off = (pc.checked_sub(entry)?) as usize;
-            let thumb1_only = configured_isa.is_some_and(|isa| {
-                isa.is_pre_v6() || matches!(isa, Aarch32Isa::V6 | Aarch32Isa::V6K)
-            });
+            let thumb1_only = configured_isa.is_some_and(|isa| !isa.has_thumb2());
             let (len, raw_insn): (u32, u32) = if thumb {
                 if (pc & 1) != 0 || off + 2 > window.len() {
                     return None;
@@ -693,7 +691,7 @@ mod imp {
             };
 
             let slice = &window[off..off + len as usize];
-            let decoded = match configured_isa.filter(|i| i.is_pre_v6()) {
+            let decoded = match configured_isa {
                 Some(isa) => decoder.decode_for_isa(slice, isa).ok()?,
                 None => decoder.decode(slice).ok()?,
             };

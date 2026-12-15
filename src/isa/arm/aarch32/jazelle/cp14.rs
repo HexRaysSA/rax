@@ -24,7 +24,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let privileged = self.cpu.is_privileged();
         let value = match crn {
             // JIDR (c0, c0, 0): User / Privileged Read-Only
-            0 => self.cpu.jazelle.jidr,
+            0 if privileged || !self.cpu.jazelle.user_config_disabled() => self.cpu.jazelle.jidr,
             // JOSCR (c1, c0, 0): Privileged Read/Write only
             1 => {
                 if !privileged {
@@ -32,9 +32,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 }
                 self.cpu.jazelle.joscr
             }
-            // JMCR (c2, c0, 0): Privileged RW; User RW iff JOSCR.CD == 0
+            // JMCR (c2, c0, 0): Privileged RW; User write-only iff JOSCR.CD == 0
             2 => {
-                if !privileged && self.cpu.jazelle.user_config_disabled() {
+                if !privileged {
                     return ExecResult::Undefined;
                 }
                 self.cpu.jazelle.jmcr
@@ -81,7 +81,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 self.cpu.jazelle.joscr = value & JOSCR_MASK;
                 ExecResult::Continue
             }
-            // JMCR: Privileged RW; User RW iff JOSCR.CD == 0.
+            // JMCR: Privileged RW; User write-only iff JOSCR.CD == 0.
             2 => {
                 if !privileged && self.cpu.jazelle.user_config_disabled() {
                     return ExecResult::Undefined;

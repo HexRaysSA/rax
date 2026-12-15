@@ -25,7 +25,12 @@ The Makefile builds bare-metal images for:
 - x86-64;
 - AArch64;
 - ARMv6 (`smdk6410`);
-- ARMv5TEJ (`ARM926EJ-S` on `versatilepb`).
+- ARMv5TEJ (ARM926EJ-S on Versatile/PB and Integrator/CP).
+
+Both ARM926 boots use `microkernel-armv5tej.bin`. The startup code reads the
+machine ID from R1 and selects UART0 at `0x101f_1000` for Versatile/PB or
+`0x1600_0000` for Integrator/CP. Both the Cargo test and `make run` require
+all five boots to exit successfully and report the same checksum.
 
 It also builds a hosted x86-64 Linux form for optional Intel SDE comparison.
 
@@ -73,7 +78,7 @@ This executes the hosted x86-64 workload under Intel SDE when `SDE_PATH` is conf
 |---|---|
 | `RAX_BIN` | Path to the `rax` executable used by run targets |
 | `FORCE_BUILD` | Force rebuilding `rax` or workload artifacts according to the Makefile path |
-| `MEM` | Guest memory passed to relevant launches |
+| `MEM` | Guest RAM for each launch. The default is 128 MiB. ARM926 supports 128 through 256 MiB. |
 | `OBJCOPY` | Override the object-copy tool |
 | `SDE_PATH` | Path to Intel SDE for the optional hosted comparison |
 

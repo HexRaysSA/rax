@@ -604,7 +604,7 @@ fn packed_string_memory_source_accepts_unaligned_m128_without_general_protection
 }
 
 #[test]
-fn packed_string_copy_propagation_o2_and_native_gate_remain_exact() {
+fn packed_string_scalar_copies_preserve_vector_slots_and_propagate_virtual_lengths() {
     let mut copies = SmirBlock::new(BlockId(0), 0x1000);
     for (dst, src) in [
         (VReg::virt(4), VReg::virt(0)),
@@ -626,7 +626,7 @@ fn packed_string_copy_propagation_o2_and_native_gate_remain_exact() {
         OpId(4),
         0x1000,
         OpKind::X86PackedStringCompare {
-            dst: VReg::virt(8),
+            dst: x86_gpr(1),
             src1: VReg::virt(4),
             src2: VReg::virt(5),
             len1: Some(VReg::virt(6)),
@@ -637,18 +637,56 @@ fn packed_string_copy_propagation_o2_and_native_gate_remain_exact() {
             zero_upper: false,
         },
     ));
-    assert_eq!(crate::smir::optimize::copy_propagation(&mut copies), 4);
+    copies.set_terminator(Terminator::Trap {
+        kind: TrapKind::Halt,
+    });
+    let original_copies = copies.clone();
+    // MOV W64 copies scalar lengths. The vector slots with the same IDs
+    // remain independent, including the high 64 bits of each string.
+    assert_eq!(crate::smir::optimize::copy_propagation(&mut copies), 2);
     assert!(matches!(
         copies.ops[4].kind,
         OpKind::X86PackedStringCompare {
-            src1: VReg::Virtual(VirtualId(0)),
-            src2: VReg::Virtual(VirtualId(1)),
+            src1: VReg::Virtual(VirtualId(4)),
+            src2: VReg::Virtual(VirtualId(5)),
             len1: Some(VReg::Virtual(VirtualId(2))),
             len2: Some(VReg::Virtual(VirtualId(3))),
             ..
         }
     ));
 
+    use crate::smir::optimize::{OptLevel, optimize_function};
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let mut function = SmirFunction::new(FunctionId(0), original_copies.id, 0x1000);
+        function.add_block(original_copies.clone());
+        optimize_function(&mut function, level);
+        let mut context = SmirContext::new_x86_64();
+        context.vregs.set_vec(VirtualId(4), xmm_bytes(b"abc"));
+        context
+            .vregs
+            .set_vec(VirtualId(5), xmm_bytes(b"xxxxxxxxxb"));
+        context.write_vreg(VReg::virt(2), (-3i64) as u64);
+        context.write_vreg(VReg::virt(3), 10);
+        assert!(matches!(
+            SmirInterpreter::new().execute_block(
+                &mut context,
+                &mut FlatMemory::new(1),
+                function.entry_block().unwrap(),
+            ),
+            BlockResult::Exit(ExitReason::Halt)
+        ));
+        // Equal-any, least significant index. Only byte 9 matches.
+        assert_eq!(context.read_vreg(x86_gpr(1)), 9, "{level:?}");
+        let flags = &context.flags.materialized;
+        assert!(
+            flags.cf && flags.zf && flags.sf && !flags.of && !flags.af && !flags.pf,
+            "{level:?}"
+        );
+    }
+}
+
+#[test]
+fn packed_string_copy_propagation_o2_and_native_gate_remain_exact() {
     let original = block_for(&[0x66, 0x0F, 0x3A, 0x61, 0xD1, 0x00]);
     let mut function = SmirFunction::new(FunctionId(0), original.id, 0x1000);
     function.add_block(original.clone());

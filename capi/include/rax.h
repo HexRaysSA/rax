@@ -576,8 +576,11 @@ RAX_API rax_status rax_context_save(const rax_engine *engine, void *buf, size_t 
  * writes context format 2 (exact 80-bit x87 registers) and still restores
  * format 1 from API 1.4 and earlier; older libraries cannot read format 2.
  * API 1.7 writes format 3 only for AArch32 user-mode contexts, adding TLS
- * and the local exclusive monitor. Current producers write format 5 for system
- * AArch32, 6 for RISC-V, 7 for x86, 8 for AArch64, 9 for Cortex-M, and
+ * and the local exclusive monitor. Unconfigured system AArch32 uses format 5.
+ * Configured ARM32 engines use format 11 to retain the profile, features,
+ * board and implemented coprocessor banks across restore. Legacy records
+ * with active Jazelle state are incompatible. Other current formats include
+ * 6 for RISC-V, 7 for x86, 8 for AArch64, 9 for Cortex-M, and
  * 10 for Hexagon. Format 10 retains represented packet/core state, pending
  * input, deferred RAM/output, forwarding values, counters and local rights.
  * Legacy Hexagon formats 1/2 retain public-register projection semantics.
@@ -899,9 +902,10 @@ RAX_API rax_status rax_context_restore(rax_engine *engine, const void *data, siz
 /* Since ABI 1.19: Jazelle DBX CP14, Intel XScale CP15 CPAR & 40-bit acc0, and
  * Wireless MMX (iwMMXt / iwMMXt2) 64-bit wR0..wR15 & 32-bit control registers.
  * JIDR and WCID are read-only architectural ID registers. */
+/* ARM32 extension register access requires the corresponding core profile. */
 #define RAX_ARM_REG_JIDR           0x1100 /* CP14 JIDR (4 bytes, read-only) */
-#define RAX_ARM_REG_JOSCR          0x1101 /* CP14 JOSCR (4 bytes) */
-#define RAX_ARM_REG_JMCR           0x1102 /* CP14 JMCR (4 bytes) */
+#define RAX_ARM_REG_JOSCR          0x1101 /* CP14 JOSCR (4 bytes), CD bit 0, CV bit 1 */
+#define RAX_ARM_REG_JMCR           0x1102 /* CP14 JMCR (4 bytes), JE bit 0 */
 #define RAX_ARM_REG_XSCALE_CPAR    0x1200 /* CP15 c15,c1,0 CPAR (4 bytes) */
 #define RAX_ARM_REG_XSCALE_ACC0_LO 0x1201 /* CP0 acc0[31:0] (4 bytes) */
 #define RAX_ARM_REG_XSCALE_ACC0_HI 0x1202 /* CP0 sign-extended acc0[39:32] (4 bytes) */

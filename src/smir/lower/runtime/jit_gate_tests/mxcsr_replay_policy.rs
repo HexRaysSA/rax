@@ -867,21 +867,51 @@ fn mxcsr_replay_policy_does_not_confuse_bit_operations_with_fp_arithmetic() {
 }
 
 fn classifier_calls(source: &str) -> BTreeSet<&str> {
+    // Both audited sections name the X86InstructionBytes receiver
+    // `instruction`. Count its methods even across rustfmt line breaks,
+    // excluding the prefix prefilter. Collection and Option helpers have
+    // other receivers and say nothing about replay eligibility.
     source
-        .split('.')
-        .skip(1)
-        .filter_map(|suffix| {
+        .match_indices("instruction")
+        .filter_map(|(start, receiver)| {
+            let before = &source[..start];
+            if before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                || before.rsplit('\n').next()?.contains("//")
+            {
+                return None;
+            }
+            let suffix = source[start + receiver.len()..]
+                .trim_start()
+                .strip_prefix('.')?
+                .trim_start();
             let length = suffix
                 .bytes()
                 .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
                 .count();
             let name = &suffix[..length];
             (length != 0
-                && suffix[length..].trim_start().starts_with('(')
-                && !matches!(name, "is_some" | "map" | "or_else" | "then_some"))
+                && name != "prefix_class"
+                && suffix[length..].trim_start().starts_with('('))
             .then_some(name)
         })
         .collect()
+}
+
+#[test]
+fn classifier_inventory_distinguishes_new_families_from_helper_calls() {
+    let source = "
+        // instruction.removed_family()
+        if block.ops.is_empty() || instruction_bytes.is_empty() { return None; }
+        let _ = instruction.prefix_class();
+        let _ = other_instruction.unrelated();
+        instruction.is_new_family() || instruction
+            .new_fields()
+            .is_some()
+    ";
+    assert_eq!(
+        classifier_calls(source),
+        BTreeSet::from(["is_new_family", "new_fields"])
+    );
 }
 
 #[test]

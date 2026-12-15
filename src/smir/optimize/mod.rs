@@ -1213,11 +1213,15 @@ fn rewrite_pure_src_vregs(op: &mut SmirOp, f: &dyn Fn(VReg) -> VReg) -> usize {
                 do_v(wk, &mut n);
             }
         }
-        // Explicit `PCMPESTRM`/`PCMPESTRI` forms require `len1 == RAX` and
-        // `len2 == RDX`; only rewrite the vector sources.
-        OpKind::X86PackedStringCompare { src1, src2, .. } => {
-            do_v(src1, &mut n);
-            do_v(src2, &mut n);
+        // A W64 MOV establishes scalar equality only. The string sources
+        // live in separate vector storage. Keep architectural RAX/RDX
+        // lengths pinned for native PCMPESTRM/I and exact source replay.
+        OpKind::X86PackedStringCompare { len1, len2, .. } => {
+            for length in [len1, len2].into_iter().flatten() {
+                if matches!(length, VReg::Virtual(_)) {
+                    do_v(length, &mut n);
+                }
+            }
         }
         // XGETBV, XSETBV, and CPUID expose their implicit architectural
         // operands in `source_vregs()` for liveness, but native helper ABIs

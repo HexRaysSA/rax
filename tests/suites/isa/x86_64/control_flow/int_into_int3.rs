@@ -949,10 +949,62 @@ fn test_int_stack_alignment() {
 // INTO - Interrupt on Overflow
 // ============================================================================
 
+// Each program sets up EAX, computes OF, executes INTO, and writes a marker.
+// Give vector 4 a distinct target so a different interrupt cannot pass.
+fn run_compat_into(code: &[u8], overflow: bool) -> Registers {
+    const OF: u64 = 1 << 11;
+    const IF: u64 = 1 << 9;
+    const VIRTUAL_FLAGS: u64 = (1 << 19) | (1 << 20); // VIF and VIP
+    let (mut vcpu, mem) = setup_vm_compat(
+        code,
+        Some(Registers {
+            rflags: IF | VIRTUAL_FLAGS | if overflow { 0 } else { OF },
+            ..Registers::default()
+        }),
+    );
+    let caller = vcpu.get_sregs().unwrap();
+    let handler = INT_HANDLER_ADDR + 0x40;
+    mem.write_obj((handler as u16).to_le(), GuestAddress(IDT_BASE + 4 * 16))
+        .unwrap();
+    mem.write_slice(&[0x48, 0xCF], GuestAddress(handler))
+        .unwrap(); // IRETQ
+
+    let next = CODE_ADDR + code.iter().position(|&b| b == 0xCE).unwrap() as u64 + 1;
+    // Leave the arithmetic flags lazy until INTO consumes them.
+    for _ in 0..3 {
+        assert!(vcpu.step().unwrap().is_none());
+    }
+    if overflow {
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!((regs.rip, regs.rsp), (handler, STACK_ADDR - 5 * 8));
+        assert!(vcpu.get_sregs().unwrap().cs.l);
+        assert_eq!(regs.rflags & IF, 0);
+        let slot =
+            |i: u64| u64::from_le(mem.read_obj::<u64>(GuestAddress(regs.rsp + i * 8)).unwrap());
+        assert_eq!(slot(0), next);
+        assert_eq!(slot(1), u64::from(caller.cs.selector));
+        assert_eq!(slot(2) & (OF | IF | VIRTUAL_FLAGS), OF | IF | VIRTUAL_FLAGS);
+        assert_eq!(slot(3), STACK_ADDR);
+        assert_eq!(slot(4), u64::from(caller.ss.selector));
+        assert!(vcpu.step().unwrap().is_none()); // IRETQ
+    }
+    let regs = vcpu.get_regs().unwrap();
+    let resumed = vcpu.get_sregs().unwrap();
+    assert_eq!((regs.rip, regs.rsp), (next, STACK_ADDR));
+    assert_eq!(regs.rflags & OF != 0, overflow);
+    assert_ne!(regs.rflags & IF, 0);
+    assert_eq!(regs.rflags & VIRTUAL_FLAGS, VIRTUAL_FLAGS);
+    assert_eq!(resumed.cs.selector, caller.cs.selector);
+    assert_eq!((resumed.cs.l, resumed.cs.db), (false, false));
+    assert_eq!(resumed.ss.selector, caller.ss.selector);
+    let regs = run_until_hlt(&mut vcpu).unwrap();
+    assert_eq!(regs.rip, CODE_ADDR + code.len() as u64);
+    regs
+}
+
 #[test]
 fn test_into_overflow_flag_clear() {
     // INTO when OF=0 should not interrupt
-    // INTO is only valid in 32-bit/compatibility mode
     let code = [
         0x66, 0xb8, 0x01, 0x00, 0x00, 0x00, // MOV EAX, 1
         0x66, 0x83, 0xc0, 0x01, // ADD EAX, 1 (no overflow, OF=0)
@@ -960,9 +1012,7 @@ fn test_into_overflow_flag_clear() {
         0x66, 0xbb, 0x42, 0x00, 0x00, 0x00, // MOV EBX, 0x42
         0xf4,
     ];
-    let (mut vcpu, _) = setup_vm_compat(&code, None);
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
+    let regs = run_compat_into(&code, false);
     assert_eq!(regs.rax & 0xFFFFFFFF, 2);
     assert_eq!(regs.rbx & 0xFFFFFFFF, 0x42); // Execution continued
 }
@@ -970,7 +1020,6 @@ fn test_into_overflow_flag_clear() {
 #[test]
 fn test_into_overflow_flag_set() {
     // INTO when OF=1 should trigger interrupt 4
-    // INTO is only valid in 32-bit/compatibility mode
     let code = [
         0x66, 0xb8, 0xff, 0xff, 0xff, 0x7f, // MOV EAX, 0x7FFFFFFF (max positive 32-bit)
         0x66, 0x83, 0xc0, 0x01, // ADD EAX, 1 (overflow, OF=1)
@@ -978,9 +1027,7 @@ fn test_into_overflow_flag_set() {
         0x66, 0xbb, 0x99, 0x00, 0x00, 0x00, // MOV EBX, 0x99
         0xf4,
     ];
-    let (mut vcpu, _) = setup_vm_compat(&code, None);
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
+    let regs = run_compat_into(&code, true);
     // INTO with OF=1 traps to vector 4; the IDT stub IRETQs back to the
     // instruction after INTO, so EBX=0x99 is reached and EAX wrapped to 0x80000000.
     assert_eq!(
@@ -996,8 +1043,42 @@ fn test_into_overflow_flag_set() {
 }
 
 #[test]
+fn test_into_iretq_restores_32_bit_default_operands() {
+    let code = [
+        0xB8, 0xFF, 0xFF, 0xFF, 0x7F, // MOV EAX,0x7fffffff
+        0x83, 0xC0, 0x01, // ADD EAX,1
+        0xCE, // INTO
+        0xBB, 0x78, 0x56, 0x34, 0x12, // MOV EBX,0x12345678
+        0xF4,
+    ];
+    let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    let mut sregs = vcpu.get_sregs().unwrap();
+    sregs.cs.db = true;
+    let descriptor = GDT_BASE + u64::from(sregs.cs.selector);
+    mem.write_slice(
+        &0x0040_9A00_0000_FFFF_u64.to_le_bytes(),
+        GuestAddress(descriptor),
+    )
+    .unwrap();
+    vcpu.set_sregs(&sregs).unwrap();
+    for _ in 0..3 {
+        assert!(vcpu.step().unwrap().is_none());
+    }
+    assert_eq!(vcpu.get_regs().unwrap().rip, INT_HANDLER_ADDR);
+    assert!(vcpu.step().unwrap().is_none());
+    let cs = vcpu.get_sregs().unwrap().cs;
+    assert!(!cs.l && cs.db);
+    assert_eq!(cs.type_, 0xB);
+    assert_eq!(
+        mem.read_obj::<u8>(GuestAddress(descriptor + 5)).unwrap(),
+        0x9B
+    );
+    let regs = run_until_hlt(&mut vcpu).unwrap();
+    assert_eq!((regs.rax, regs.rbx), (0x8000_0000, 0x1234_5678));
+}
+
+#[test]
 fn test_into_after_addition_no_overflow() {
-    // INTO is only valid in 32-bit/compatibility mode
     let code = [
         0x66, 0xb8, 0x10, 0x00, 0x00, 0x00, // MOV EAX, 16
         0x66, 0x83, 0xc0, 0x10, // ADD EAX, 16 (no overflow)
@@ -1005,16 +1086,13 @@ fn test_into_after_addition_no_overflow() {
         0x66, 0xb9, 0xaa, 0x00, 0x00, 0x00, // MOV ECX, 0xAA
         0xf4,
     ];
-    let (mut vcpu, _) = setup_vm_compat(&code, None);
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
+    let regs = run_compat_into(&code, false);
     assert_eq!(regs.rax & 0xFFFFFFFF, 32);
     assert_eq!(regs.rcx & 0xFFFFFFFF, 0xaa);
 }
 
 #[test]
 fn test_into_after_subtraction_no_overflow() {
-    // INTO is only valid in 32-bit/compatibility mode
     let code = [
         0x66, 0xb8, 0x20, 0x00, 0x00, 0x00, // MOV EAX, 32
         0x66, 0x83, 0xe8, 0x10, // SUB EAX, 16 (no overflow)
@@ -1022,9 +1100,7 @@ fn test_into_after_subtraction_no_overflow() {
         0x66, 0xba, 0xbb, 0x00, 0x00, 0x00, // MOV EDX, 0xBB
         0xf4,
     ];
-    let (mut vcpu, _) = setup_vm_compat(&code, None);
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
+    let regs = run_compat_into(&code, false);
     assert_eq!(regs.rax & 0xFFFFFFFF, 16);
     assert_eq!(regs.rdx & 0xFFFFFFFF, 0xbb);
 }
@@ -1032,7 +1108,6 @@ fn test_into_after_subtraction_no_overflow() {
 #[test]
 fn test_into_after_signed_overflow() {
     // Signed overflow: adding two large positive numbers
-    // INTO is only valid in 32-bit/compatibility mode
     let code = [
         0x66, 0xb8, 0x00, 0x00, 0x00, 0x40, // MOV EAX, 0x40000000
         0x66, 0x05, 0x00, 0x00, 0x00, 0x40, // ADD EAX, 0x40000000 (overflow in signed)
@@ -1040,27 +1115,24 @@ fn test_into_after_signed_overflow() {
         0x66, 0xbb, 0xcc, 0x00, 0x00, 0x00, // MOV EBX, 0xCC
         0xf4,
     ];
-    let (mut vcpu, _) = setup_vm_compat(&code, None);
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
-    // May trigger interrupt 4 if OF set
+    let regs = run_compat_into(&code, true);
+    assert_eq!(regs.rax, 0x8000_0000);
+    assert_eq!(regs.rbx, 0xCC);
 }
 
 #[test]
 fn test_into_after_multiplication_overflow() {
     // Multiplication that causes overflow
-    // INTO is only valid in 32-bit/compatibility mode
     let code = [
         0x66, 0xb8, 0x00, 0x00, 0x00, 0x80, // MOV EAX, 0x80000000
-        0x66, 0xf7, 0xe8, // IMUL EAX (EAX * EAX, likely overflow)
+        0x66, 0xf7, 0xe8, // IMUL EAX (-2^31 squared overflows i32)
         0xce, // INTO
         0x66, 0xbb, 0xdd, 0x00, 0x00, 0x00, // MOV EBX, 0xDD
         0xf4,
     ];
-    let (mut vcpu, _) = setup_vm_compat(&code, None);
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
-    // Behavior depends on OF flag state
+    let regs = run_compat_into(&code, true);
+    assert_eq!((regs.rdx, regs.rax), (0x4000_0000, 0));
+    assert_eq!(regs.rbx, 0xDD);
 }
 
 // ============================================================================
@@ -1311,26 +1383,26 @@ fn test_int_same_vector_repeated() {
 
 #[test]
 fn test_into_invalid_in_64bit_mode() {
-    // INTO (0xCE) is INVALID in 64-bit mode and must raise #UD (vector 6).
-    // It must NOT abort the emulator. We detect the injected fault using the
-    // no-IDT harness (mirroring tests/suites/isa/x86_64/miscellaneous/ud.rs):
-    // with no IDT entries
-    // populated, exception delivery fails fast instead of reaching HLT.
-    let code = [
-        0xce, // INTO (invalid in 64-bit)
-        0x48, 0xc7, 0xc0, 0xff, 0x00, 0x00, 0x00, // MOV RAX, 0xFF (must not be reached)
-        0xf4, // HLT (must not be reached)
-    ];
-    let (mut vcpu, _) = setup_vm_no_idt(&code, None);
-
-    // The guest must not be able to kill the emulator: stepping the INTO must
-    // not panic. It should inject #UD rather than reaching HLT.
-    let result = vcpu.run();
-    match result {
-        Ok(VcpuExit::Hlt) => panic!("INTO in 64-bit mode must raise #UD, not reach HLT"),
-        Ok(VcpuExit::Shutdown) => {} // #UD injected (no handler) -> shutdown
-        Err(_) => {}                 // #UD injected, IDT entry not present -> Err (no abort)
-        _ => {}                      // other non-HLT exit is acceptable
+    // #UD is a fault, independent of OF. Give vector 6 a unique address.
+    for rflags in [2, 2 | (1 << 11)] {
+        let (mut vcpu, mem) = setup_vm(
+            &[0xCE, 0xF4],
+            Some(Registers {
+                rflags,
+                ..Registers::default()
+            }),
+        );
+        let handler = INT_HANDLER_ADDR + 0x60;
+        mem.write_obj((handler as u16).to_le(), GuestAddress(IDT_BASE + 6 * 16))
+            .unwrap();
+        assert!(vcpu.step().unwrap().is_none());
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!(regs.rip, handler);
+        assert_eq!(regs.rsp, STACK_ADDR - 5 * 8);
+        assert_eq!(
+            u64::from_le(mem.read_obj::<u64>(GuestAddress(regs.rsp)).unwrap()),
+            CODE_ADDR
+        );
     }
 }
 

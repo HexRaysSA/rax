@@ -67,12 +67,12 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     /// `BXJ Rm`: Branch and Exchange Jazelle (`ARMv5TEJ+`).
     ///
     /// - Without hardware Jazelle DBX (`ARMv7`/`ARMv8`) or when disabled
-    ///   (`JMCR.JE == 0 && JOSCR.OS == 0`), falls back to `BX Rm` (`CPSR.J = 0`).
-    /// - When `JOSCR.OS == 1` or `(JMCR.JE == 1 && JMCR.CV == 0)`, saves `R14 = Rm`,
+    ///   (`JMCR.JE == 0`), falls back to `BX Rm` (`CPSR.J = 0`).
+    /// - When `JMCR.JE == 1 && JOSCR.CV == 0`, saves `R14 = Rm`,
     ///   sets `CPSR.J = 0, CPSR.T = 0`, and branches to `Mem32[R5 - 4] & !3`
     ///   (faulting cleanly with a precise Data Abort before mutating `R14`/`CPSR`
     ///   if `[R5 - 4]` faults).
-    /// - When `JOSCR.OS == 0 && JMCR.JE == 1 && JMCR.CV == 1`, enters hardware
+    /// - When `JMCR.JE == 1 && JOSCR.CV == 1`, enters hardware
     ///   Jazelle DBX state (`CPSR.J = 1, CPSR.T = 0, R14 = Rm, PC = Rm`).
     pub(crate) fn exec_bxj(&mut self, insn: &DecodedInsn) -> ExecResult {
         let Some(m) = self.decode_reg_operand(insn, 0) else {
@@ -89,19 +89,19 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
         let je = self.cpu.jazelle.enabled();
         let cv = self.cpu.jazelle.config_valid();
-        let os = self.cpu.jazelle.os_trap();
 
-        if !je && !os {
+        if !je {
             self.cpu.cpsr.j = false;
             return self.bx_write_pc(target);
         }
 
-        if os || (je && !cv) {
+        if !cv {
             let vec_addr = self.cpu.regs[5].wrapping_sub(4);
             return match crate::isa::arm::aarch32::jazelle::stack_cache::jazelle_read_word(
                 self.cpu, self.mem, vec_addr,
             ) {
                 Ok(handler) => {
+                    self.cpu.jazelle.joscr |= crate::isa::arm::aarch32::jazelle::JOSCR_CV;
                     self.cpu.regs[14] = target;
                     self.cpu.cpsr.j = false;
                     self.cpu.cpsr.t = false;

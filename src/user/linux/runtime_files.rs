@@ -356,7 +356,7 @@ fn accept_installed_file(path: &str, host: &Path, _file: &std::fs::File) -> io::
         return openssl::accept_certificate(_file);
     }
     #[cfg(target_os = "linux")]
-    if under_root(path, &PROGRAM_ROOTS) {
+    if under_root(path, &PROGRAM_ROOTS) || under_root(path, &["/usr/lib/cargo/bin/coreutils"]) {
         return accept_installed_program(_file);
     }
     for &root in TERMINFO_ROOTS {
@@ -881,12 +881,21 @@ mod tests {
         fs::write(bin.join("invalid-script"), b"#! \n").unwrap();
         fs::set_permissions(bin.join("invalid-script"), Permissions::from_mode(0o755)).unwrap();
 
+        let package = lib.join("cargo/bin/coreutils");
+        fs::create_dir_all(&package).unwrap();
+        fs::copy(bin.join("program"), package.join("cat")).unwrap();
+        symlink("../lib/cargo/bin/coreutils/cat", bin.join("cat")).unwrap();
+        symlink("../lib/cargo/bin/coreutils/cat", bin.join("different")).unwrap();
+        fs::copy(bin.join("non-executable"), package.join("head")).unwrap();
+        symlink("../lib/cargo/bin/coreutils/head", bin.join("head")).unwrap();
         symlink("../lib/external", usr_sbin.join("escape")).unwrap();
         let selected = select_installed(&Files::default(), root).unwrap();
         for path in [
             "/bin/program",
             "/usr/bin/program",
             "/bin/alias",
+            "/bin/cat",
+            "/usr/bin/cat",
             "/sbin/legacy-tool",
             "/usr/sbin/system-tool",
         ] {
@@ -897,6 +906,8 @@ mod tests {
             "/bin/non-executable",
             "/bin/text",
             "/bin/invalid-script",
+            "/bin/different",
+            "/bin/head",
             "/bin/external",
             "/usr/local/bin/unselected",
             "/usr/sbin/escape",
@@ -1536,10 +1547,13 @@ mod tests {
                 "preloaded-libm\n",
             ),
         ] {
-            let mut argv = vec![b"/program".to_vec()];
+            // Multicall coreutils can select its applet from the executable
+            // path. Preserve the basename outside the installed bin directories.
+            let guest_path = format!("/{}", path.rsplit('/').next().unwrap());
+            let mut argv = vec![guest_path.as_bytes().to_vec()];
             argv.extend(arguments);
             let mut config =
-                LinuxConfig::embedded("/program", argv, environment, vec![], 65536).unwrap();
+                LinuxConfig::embedded(&guest_path, argv, environment, vec![], 65536).unwrap();
             config.supplied_files = Some(files.clone());
             config.arena_bytes = 256 << 20;
             let crate::user::console::Console::Captured(console) = &config.console else {
@@ -1548,7 +1562,7 @@ mod tests {
             let console = console.clone();
             let mut process = LinuxProcess::spawn(
                 config,
-                ImageFile::new(std::fs::read(path).unwrap(), "/program"),
+                ImageFile::new(std::fs::read(path).unwrap(), guest_path),
             )
             .unwrap();
             assert!(!process.state.config.host_services);

@@ -313,7 +313,9 @@ pub fn semtimedop(c: &mut Ctx<'_>, id: i32, sops: u64, nsops: u32, timeout: u64)
     if nsops < 1 {
         return Err(Errno(EINVAL));
     }
-    let raw = c.read_mem(sops, nsops as usize * 6)?;
+    // OABI rounds the three 16-bit fields up to a multiple of four bytes.
+    let stride = if c.arm_oabi { 8 } else { 6 };
+    let raw = c.read_mem(sops, nsops as usize * stride)?;
     if id < 0 {
         return Err(Errno(EINVAL));
     }
@@ -329,7 +331,7 @@ pub fn semtimedop(c: &mut Ctx<'_>, id: i32, sops: u64, nsops: u32, timeout: u64)
         },
     };
     let ops: Vec<SemBuf> = raw
-        .chunks_exact(6)
+        .chunks_exact(stride)
         .map(|b| SemBuf {
             num: u16::from_le_bytes([b[0], b[1]]),
             op: i16::from_le_bytes([b[2], b[3]]),

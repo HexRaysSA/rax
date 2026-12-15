@@ -1,7 +1,7 @@
 //! RAX multi-architecture bare-metal microkernel test suite.
 //!
-//! One `no_std`/`no_main` kernel that builds for three bare-metal targets —
-//! x86_64, AArch64 and ARMv6 (ARM1176/S3C64xx) — plus an x86_64 "usermode"
+//! One `no_std`/`no_main` kernel that builds for four bare-metal targets —
+//! x86_64, AArch64, ARMv6 (ARM1176/S3C64xx) and ARMv5TEJ (ARM926EJ-S) — plus an x86_64 "usermode"
 //! build for Intel SDE. It boots under the rax emulator, runs a large
 //! self-checking test surface (architecture-neutral integer/fixed-point work
 //! plus per-ISA instruction coverage), prints a machine-readable result
@@ -34,6 +34,11 @@ use harness::Harness;
 /// off — exit status is conveyed to the host via the printed result sentinel.
 pub fn kmain() -> ! {
     arch::early_init();
+    run_suite()
+}
+
+/// Shared entry after BSS initialization and board-specific setup.
+fn run_suite() -> ! {
     unsafe {
         mem::allocator().init();
     }

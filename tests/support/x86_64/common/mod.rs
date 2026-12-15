@@ -38,7 +38,7 @@ pub const TSS_BASE: u64 = 0x15000;
 /// Ring-0 stack selected by the shared TSS for CPL3-to-CPL0 delivery.
 pub const TSS_RSP0: u64 = 0x9000;
 
-const TSS_SELECTOR: u16 = 0x18;
+pub const TSS_SELECTOR: u16 = 0x18;
 
 fn install_test_tss(mem: &GuestMemoryMmap) {
     // A 64-bit TSS descriptor occupies two adjacent GDT slots. The low qword
@@ -232,10 +232,8 @@ pub fn setup_apx_vm(
     (vcpu, mem)
 }
 
-/// Create a test VM in compatibility mode (32-bit code within long mode).
-/// Use this for instructions that are only valid in 32-bit mode (BOUND, PUSHA, POPA, etc.)
-/// In compatibility mode: CS.L=0, CS.D determines operand size (D=1 means 32-bit default)
-/// Memory addressing uses absolute [disp32] instead of RIP-relative.
+/// Create a compatibility-mode VM with 16-bit defaults. Use 0x66 for 32-bit
+/// operands and 0x67 for 32-bit addresses. Interrupt gates enter 64-bit code.
 pub fn setup_vm_compat(
     code: &[u8],
     initial_regs: Option<Registers>,
@@ -254,26 +252,27 @@ pub fn setup_vm_compat(
     mem.write_slice(&int_handler, GuestAddress(INT_HANDLER_ADDR))
         .unwrap();
 
-    // Set up GDT with null descriptor (entry 0) and 64-bit code segment (entry 1, selector 0x08)
-    // The interrupt handler needs to run in 64-bit mode so REX.W prefix is recognized
-    let null_descriptor = [0u8; 8];
-    let code64_descriptor: [u8; 8] = [
-        0x00, 0x00, // Limit 0-15
-        0x00, 0x00, // Base 0-15
-        0x00, // Base 16-23
-        0x9A, // Access: P=1, DPL=0, S=1, Type=0xA (code, readable)
-        0x20, // Flags: L=1, D=0, G=0 + Limit 16-19 = 0
-        0x00, // Base 24-31
-    ];
-    mem.write_slice(&null_descriptor, GuestAddress(GDT_BASE))
+    // IRETQ reloads CS from the saved selector. The compatibility caller
+    // and the 64-bit handler must have distinct code descriptors.
+    const CALLER_CS: u16 = 0x08;
+    const CALLER_SS: u16 = 0x10;
+    const HANDLER_CS: u16 = 0x28; // after the 16-byte TSS
+    for (selector, descriptor) in [
+        (CALLER_CS, 0x0000_9B00_0000_FFFF_u64), // L=0, D=0
+        (HANDLER_CS, 0x0020_9B00_0000_0000),    // L=1, D=0
+        (CALLER_SS, 0x0000_9300_0000_FFFF),     // writable, B=0
+    ] {
+        mem.write_slice(
+            &descriptor.to_le_bytes(),
+            GuestAddress(GDT_BASE + u64::from(selector)),
+        )
         .unwrap();
-    mem.write_slice(&code64_descriptor, GuestAddress(GDT_BASE + 8))
-        .unwrap();
+    }
     install_test_tss(&mem);
 
     // Set up IDT entries for all 256 interrupt vectors (64-bit format)
     let handler_addr = INT_HANDLER_ADDR;
-    let selector: u16 = 0x08; // Code segment selector
+    let selector = HANDLER_CS;
     let type_attr: u8 = 0x8E; // Present, DPL=0, 64-bit interrupt gate
 
     for vector in 0u16..256 {
@@ -320,13 +319,23 @@ pub fn setup_vm_compat(
     sregs.lstar = SYSCALL_HANDLER_ADDR;
     sregs.cstar = 0;
     sregs.fmask = 0;
-    // CS.L=0 for compatibility mode (32-bit code within long mode)
     sregs.cs.l = false;
-    sregs.cs.db = false; // D=0 means 16-bit default operand size (use 0x66 for 32-bit)
-    sregs.cs.selector = 0x8;
+    sregs.cs.db = false;
+    sregs.cs.selector = CALLER_CS;
+    sregs.cs.limit = 0xFFFF;
+    sregs.cs.type_ = 0xB;
+    sregs.cs.present = true;
+    sregs.cs.s = true;
+    sregs.ss.selector = CALLER_SS;
+    sregs.ss.limit = 0xFFFF;
+    sregs.ss.type_ = 3;
+    sregs.ss.present = true;
+    sregs.ss.s = true;
+    sregs.ss.db = false;
     // Initialize GDT and IDT
     sregs.gdt.base = GDT_BASE;
     configure_test_tss(&mut sregs);
+    sregs.gdt.limit = HANDLER_CS + 7;
     sregs.idt.base = IDT_BASE;
     sregs.idt.limit = 0xFFF; // 256 entries * 16 bytes = 4096 bytes - 1
     vcpu.set_sregs(&sregs).unwrap();

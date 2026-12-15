@@ -91,8 +91,8 @@ pub fn fcntl(c: &mut Ctx<'_>, fd: i32, command: u32, arg: u64, is64: bool) -> Sy
     use cmd::*;
     use locks::{getlk, setlk};
     let (process, ofd) = (Owner::Process, Owner::Description);
-    // struct compat_flock64: packed on x86 only.
-    let long = if c.p.abi == super::super::super::abi::LinuxAbi::Arm {
+    // ARM OABI and i386 align 64-bit members on four-byte boundaries.
+    let long = if c.p.abi == super::super::super::abi::LinuxAbi::Arm && !c.arm_oabi {
         FlockLayout::Compat64Aligned
     } else {
         FlockLayout::Compat64

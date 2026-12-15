@@ -1,10 +1,11 @@
 # Multi-architecture bare-metal microkernel.
 #
-#   make            build all three bare-metal kernels (x86_64, aarch64, armv6)
+#   make            build all four bare-metal kernels (x86_64, aarch64, armv6, armv5tej)
 #   make x86_64     build just the x86_64 kernel  -> microkernel-x86_64.bin
 #   make aarch64    build just the aarch64 kernel -> microkernel-aarch64.bin
 #   make armv6      build just the armv6 kernel   -> microkernel-armv6.bin
-#   make run        build + boot all three under rax and assert RESULT PASS
+#   make armv5tej   build the ARM926EJ-S kernel  -> microkernel-armv5tej.bin
+#   make run        build + boot all five machine configurations under rax and assert RESULT PASS
 #   make usermode   build the x86_64 usermode binary (for Intel SDE)
 #   make test-sde   run the usermode binary under Intel SDE
 #   make clean      remove build artifacts
@@ -26,7 +27,7 @@ armv6:
 armv5tej:
 	./build.sh armv5tej
 
-# Boot all three under rax and check the result sentinels + cross-arch checksum.
+# Boot all five machine configurations under rax and check the result sentinels + cross-arch checksum.
 run:
 	./run-all.sh
 

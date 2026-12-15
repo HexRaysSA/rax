@@ -246,4 +246,17 @@ fn prev6_arm_isa_oracle_decodes_lifts_executes_side_effects_and_rejects_post_ver
     assert_eq!(pfx["decoded_ops"][0]["size"], 2);
     assert_eq!(pfx["smir"]["bytes_consumed"], 2);
     assert_eq!(pfx["side_effects"]["final_regs"]["lr"], "0x3004");
+    for suffix in [0xf800u16, 0xe800] {
+        let out =
+            decode_to_json_with_seed(&suffix.to_le_bytes(), &opts_t1, Some(&t1_seed)).unwrap();
+        assert_eq!(out["control_flow"]["kind"], "indirect_call");
+        assert_eq!(out["smir"]["control_flow"]["kind"], "call");
+        assert_eq!(out["smir"]["ends_block"], true);
+    }
+    let opts_v4t_thumb = OracleOptions {
+        arm_isa: Some(Aarch32Isa::V4T),
+        ..opts_t1
+    };
+    assert!(decode_to_json_with_seed(&[0x00, 0xbe], &opts_v4t_thumb, None).is_err());
+    assert!(decode_to_json_with_seed(&0xec51_0f0eu32.to_le_bytes(), &opts_arm926, None).is_err());
 }

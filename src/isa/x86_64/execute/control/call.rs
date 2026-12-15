@@ -154,27 +154,29 @@ fn retf_long_mode(vcpu: &mut X86_64Vcpu, op_size: u8, pop_bytes: u16) -> Result<
     };
     match vcpu.return_far_long_mode(width, pop_bytes, false) {
         Ok(()) => Ok(None),
-        Err(X86FarReturnLoadFault::Architectural(
-            X86SystemDescriptorFault::GeneralProtection { error_code },
-        )) => {
-            vcpu.inject_exception(13, Some(u64::from(error_code)))?;
-            Ok(None)
-        }
-        Err(X86FarReturnLoadFault::Architectural(
-            X86SystemDescriptorFault::SegmentNotPresent { error_code },
-        )) => {
-            vcpu.inject_exception(11, Some(u64::from(error_code)))?;
-            Ok(None)
-        }
-        Err(X86FarReturnLoadFault::StackSegment { error_code }) => {
-            vcpu.inject_exception(12, Some(u64::from(error_code)))?;
-            Ok(None)
-        }
-        Err(X86FarReturnLoadFault::Memory(error)) => Err(error),
-        Err(X86FarReturnLoadFault::NativeDeopt) => {
-            unreachable!("direct long-mode far RET does not request native preflight")
-        }
+        Err(fault) => deliver_return_fault(vcpu, fault),
     }
+}
+
+pub(super) fn deliver_return_fault(
+    vcpu: &mut X86_64Vcpu,
+    fault: X86FarReturnLoadFault,
+) -> Result<Option<VcpuExit>> {
+    let (vector, code) = match fault {
+        X86FarReturnLoadFault::Architectural(X86SystemDescriptorFault::GeneralProtection {
+            error_code,
+        }) => (13, error_code),
+        X86FarReturnLoadFault::Architectural(X86SystemDescriptorFault::SegmentNotPresent {
+            error_code,
+        }) => (11, error_code),
+        X86FarReturnLoadFault::StackSegment { error_code } => (12, error_code),
+        X86FarReturnLoadFault::Memory(error) => return Err(error),
+        X86FarReturnLoadFault::NativeDeopt => {
+            return Err(Error::Emulator("invalid direct IA-32e return frame".into()));
+        }
+    };
+    vcpu.inject_exception(vector, Some(u64::from(code)))?;
+    Ok(None)
 }
 
 /// RETF - far return (0xCB)

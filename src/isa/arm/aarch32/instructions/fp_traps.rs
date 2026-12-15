@@ -32,8 +32,11 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         self.cpu.instruction_size = insn.size;
         let pre_v6_profile = self.cpu.configured_profile.filter(|p| p.is_pre_v6());
-        if let Some(profile) = pre_v6_profile
-            && !self.admit_pre_v6_unconditional(insn, profile)
+        let unsupported_thumb2 = insn.state.is_thumb()
+            && insn.size == 4
+            && self.cpu.configured_profile.is_some_and(|p| !p.has_thumb2());
+        if unsupported_thumb2
+            || pre_v6_profile.is_some_and(|profile| !self.admit_pre_v6_unconditional(insn, profile))
         {
             return if deliver_undefined {
                 ExecResult::Exception(ExceptionType::UndefinedInstruction)

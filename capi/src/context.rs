@@ -10,8 +10,9 @@
 //!   flags   u32  (bit0: extended emulator state present)
 //!   cpu_len u64; cpu_bytes[cpu_len]      (legacy fixed-width codec of CpuState)
 //!   emu_len u64; emu_bytes[emu_len]      (legacy fixed-width codec of EmulatorState; if flag)
-//!   [format 3 only: arm_len u64 = 20; TLS + exclusive-monitor bytes[20]]
-//!   [formats 5/6/7/8/9/10: producer u32; backend_len u64; backend[backend_len]]
+//!   [format 11: profile, features, board (u32 each), optional user coprocessors]
+//!   [formats 3/11 user: arm_len u64 = 20; TLS + exclusive-monitor bytes[20]]
+//!   [formats 5/6/7/8/9/10 and 11 system: producer u32; backend_len u64; backend[backend_len]]
 //!   [format 7: resources_len u64; resources[resources_len]]
 //!   nregion u64
 //!   per region: base u64, size u64, perms u32, _pad u32, bytes[size]
@@ -45,6 +46,9 @@
 //! and local reservation state; legacy formats 1/2 remain projection-only.
 //! Format 10 carries Hexagon represented packet/core state, pending input,
 //! deferred RAM/output, forwarding values, counters and local reservation state.
+//! Format 11 retains the explicitly configured ARM32 profile. User engines
+//! carry the profile's Jazelle or XScale registers ahead of the format 3
+//! block. System engines retain them in the format 5 backend block.
 
 use std::sync::Arc;
 
@@ -73,10 +77,12 @@ const CTX_VERSION_X86: u32 = 7;
 const CTX_VERSION_AARCH64_PRIVATE: u32 = 8;
 const CTX_VERSION_CORTEX_M: u32 = 9;
 const CTX_VERSION_HEXAGON: u32 = 10;
+const CTX_VERSION_ARM_PROFILE: u32 = 11;
 const MAX_BACKEND_CONTEXT: usize = 16 * 1024 * 1024;
 
 #[path = "context/aarch64.rs"]
 mod aarch64;
+mod arm32;
 /// ABI 1.4 and earlier: binary64 x87 registers in the extended state.
 const CTX_VERSION_V1: u32 = 1;
 const FLAG_HAS_EMU: u32 = 1 << 0;
@@ -273,6 +279,8 @@ impl Engine {
             CTX_VERSION_CORTEX_M
         } else if self.arch == RaxArch::Hexagon {
             CTX_VERSION_HEXAGON
+        } else if self.arch == RaxArch::Arm && self.arm32_profile.is_some() {
+            CTX_VERSION_ARM_PROFILE
         } else if backend_context.is_some() {
             CTX_VERSION_AARCH32
         } else if arm_user.is_some() {
@@ -309,6 +317,17 @@ impl Engine {
             w.u64(0);
         }
 
+        if self.arch == RaxArch::Arm
+            && let Some(profile) = self.arm32_profile
+        {
+            arm32::write(
+                &mut w,
+                profile,
+                self.arm32_board,
+                &self.vcpu,
+                arm_user.is_some(),
+            )?;
+        }
         if let Some(state) = arm_user {
             let bytes = state.encode();
             w.u64(bytes.len() as u64);
@@ -400,6 +419,7 @@ impl Engine {
                 | CTX_VERSION_AARCH64_PRIVATE
                 | CTX_VERSION_CORTEX_M
                 | CTX_VERSION_HEXAGON
+                | CTX_VERSION_ARM_PROFILE
         ) {
             return self.fail(RaxStatus::Format, "unsupported context version");
         }
@@ -437,9 +457,17 @@ impl Engine {
             );
         }
         let is_arm_user = self.arch == RaxArch::Arm && arch::is_user(mode);
-        if (version == CTX_VERSION_ARM_USER) != is_arm_user {
-            return self.fail(RaxStatus::Format, "AArch32 user contexts require format 3");
+        let profiled = version == CTX_VERSION_ARM_PROFILE;
+        if profiled && self.arch != RaxArch::Arm {
+            return self.fail(RaxStatus::Format, "format 11 requires AArch32");
         }
+        if !profiled && (version == CTX_VERSION_ARM_USER) != is_arm_user {
+            return self.fail(
+                RaxStatus::Format,
+                "AArch32 user contexts require format 3 or 11",
+            );
+        }
+        let has_backend = has_backend || (profiled && !is_arm_user);
         if version == CTX_VERSION_AARCH64 && self.arch != RaxArch::Arm64 {
             return self.fail(RaxStatus::Format, "format 4 requires AArch64");
         }
@@ -470,7 +498,7 @@ impl Engine {
         }
         let valid_backend_flags = match version {
             CTX_VERSION_X86 => flags == FLAG_HAS_EMU,
-            CTX_VERSION_AARCH32 => flags & !FLAG_HAS_EMU == 0,
+            CTX_VERSION_AARCH32 | CTX_VERSION_ARM_PROFILE => flags & !FLAG_HAS_EMU == 0,
             _ => flags == 0,
         };
         if has_backend && !valid_backend_flags {
@@ -489,7 +517,7 @@ impl Engine {
         };
         let decoded = if self.arch == RaxArch::Arm64 {
             aarch64::decode_state(cpu_bytes, version)
-        } else if has_backend {
+        } else if has_backend || profiled {
             rax_engine::codec::deserialize_strict(cpu_bytes).ok()
         } else if version == CTX_VERSION_V1 && self.arch == RaxArch::Riscv64 {
             decode_v1_riscv_state(cpu_bytes)
@@ -506,7 +534,7 @@ impl Engine {
         };
         let has_emulator = flags & FLAG_HAS_EMU != 0;
         let unexpected_emulator_section = match version {
-            CTX_VERSION_AARCH32 => has_emulator != (emu_len != 0),
+            CTX_VERSION_AARCH32 | CTX_VERSION_ARM_PROFILE => has_emulator != (emu_len != 0),
             CTX_VERSION_X86 => false,
             _ => (is_arm_user || has_backend) && emu_len != 0,
         };
@@ -525,7 +553,7 @@ impl Engine {
                 decode_v1_emulator_state(eb)
             } else if version == CTX_VERSION_X86 {
                 rax_engine::codec::deserialize_strict(eb).ok()
-            } else if version == CTX_VERSION_AARCH32 {
+            } else if version == CTX_VERSION_AARCH32 || profiled {
                 // System AArch32 uses this projection only for WFI. Every
                 // other field belongs to the generic x86 emulator payload.
                 let waiting = EmulatorState {
@@ -546,6 +574,25 @@ impl Engine {
             None
         };
 
+        let arm_config = if profiled {
+            let Some(saved) = arm32::read(&mut r, is_arm_user, mode, &cpu) else {
+                return self.fail(
+                    RaxStatus::Format,
+                    "invalid AArch32 profile or coprocessor state",
+                );
+            };
+            Some(saved)
+        } else {
+            if let CpuState::Aarch32(state) = &cpu
+                && state.regs.cpsr & (1 << 24) != 0
+            {
+                return self.fail(
+                    RaxStatus::Format,
+                    "legacy Jazelle state requires a fresh boot",
+                );
+            }
+            None
+        };
         let arm_user = if is_arm_user {
             let len = match r.u64() {
                 Some(20) => 20,
@@ -713,6 +760,14 @@ impl Engine {
             Ok(v) => v,
             Err(err) => return self.fail_engine(&err),
         };
+        if let Some(saved) = &arm_config
+            && let Err(error) = vcpu.set_aarch32_core_profile(saved.profile)
+        {
+            return self.fail(
+                RaxStatus::Format,
+                &format!("invalid ARM32 profile: {error}"),
+            );
+        }
         if let Some(context) = &backend_context {
             let legacy = emu.clone().unwrap_or_default();
             if let Err(err) = vcpu.validate_checkpoint_context(&cpu, &legacy, Some(context)) {
@@ -739,6 +794,14 @@ impl Engine {
         }
         if let Some(state) = arm_user {
             vcpu.set_arm_user_state(state);
+            if let Some((jazelle, xscale)) = arm_config.as_ref().and_then(|saved| saved.ext)
+                && let Err(error) = vcpu.set_aarch32_prev6_ext(jazelle, xscale)
+            {
+                return self.fail(
+                    RaxStatus::Format,
+                    &format!("invalid ARM32 registers: {error}"),
+                );
+            }
         }
 
         if version == CTX_VERSION_RISCV {
@@ -752,6 +815,13 @@ impl Engine {
                 );
             }
             self.riscv_config = configuration;
+        }
+        if self.arch == RaxArch::Arm {
+            self.arm32_profile = arm_config.as_ref().map(|saved| saved.profile);
+            self.arm32_board = arm_config
+                .map_or(crate::arm32_profile::RAX_ARM32_BOARD_NONE, |saved| {
+                    saved.board
+                });
         }
         self.mode = mode;
         self.vcpu = vcpu;

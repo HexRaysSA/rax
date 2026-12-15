@@ -1,5 +1,23 @@
 use crate::common::*;
+use rax::isa::x86_64::X86_64Vcpu;
 use rax::vm::vcpu::{Registers, VCpu};
+use std::sync::Arc;
+
+// The shared GDT reserves 0x18 and 0x20 for the TSS. Place user segments
+// after it so an outer return loads genuine CPL3 descriptors.
+const USER_CS: u16 = 0x2B;
+const USER_SS: u16 = 0x33;
+
+fn setup_iret_vm(code: &[u8]) -> (X86_64Vcpu, Arc<GuestMemoryMmap>) {
+    let (mut vcpu, mem) = setup_vm(code, None);
+    write_mem_at_u64(&mem, GDT_BASE + 0x10, 0x00CF_9200_0000_FFFF); // kernel data
+    write_mem_at_u64(&mem, GDT_BASE + 0x28, 0x0020_FA00_0000_0000); // user code
+    write_mem_at_u64(&mem, GDT_BASE + 0x30, 0x00CF_F200_0000_FFFF); // user data
+    let mut sregs = vcpu.get_sregs().unwrap();
+    sregs.gdt.limit = 0x37;
+    vcpu.set_sregs(&sregs).unwrap();
+    (vcpu, mem)
+}
 
 fn write_stack_value(mem: &GuestMemoryMmap, addr: u64, size: u8, value: u64) {
     match size {
@@ -38,7 +56,7 @@ fn run_iret_encoding(instruction: &[u8], op_size: u8, apx_enabled: bool) -> Regi
     code.extend_from_slice(instruction);
     code.push(0xF4);
 
-    let (mut vcpu, mem) = setup_vm(&code, None);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
     vcpu.set_apx_enabled(apx_enabled);
     write_iret_outer_frame(&mem, 0x8000, op_size, 0x3000, 0x08, 0x2, 0x7000, 0x10);
     mem.write_slice(
@@ -89,7 +107,7 @@ fn test_iret_pops_ip_cs_flags() {
         0x66, 0xcf, // IRET (16-bit)
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
     // In 64-bit mode, even 16-bit IRET pops RSP and SS
     write_iret_outer_frame(&mem, 0x8000, 2, 0x3000, 0x08, 0x0202, 0x7000, 0x10);
 
@@ -137,7 +155,7 @@ fn test_iretd_restores_eflags() {
         0xcf, // IRETD
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
     // Provide RSP=0x7000, SS=0x10 so PUSHFQ has a valid stack
     write_iret_outer_frame(&mem, 0x8000, 4, 0x3000, 0x08, 0x0000_0402, 0x7000, 0x10);
 
@@ -186,7 +204,7 @@ fn test_iretq_restores_rflags() {
         0x48, 0xcf, // IRETQ
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
     // Provide RSP=0x7000, SS=0x10 so PUSHFQ has a valid stack
     write_iret_outer_frame(&mem, 0x8000, 8, 0x4000, 0x08, 0x0000_0246, 0x7000, 0x10);
 
@@ -306,8 +324,8 @@ fn test_iret_to_outer_privilege_level() {
         0x48, 0xcf, // IRETQ
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
-    write_iret_outer_frame(&mem, 0x8000, 8, 0x2000, 0x1b, 0x2, 0xa000, 0x23);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
+    write_iret_outer_frame(&mem, 0x8000, 8, 0x2000, USER_CS, 0x2, 0xa000, USER_SS);
 
     let target_code = [
         0x48, 0xc7, 0xc1, 0xbb, 0x00, 0x00, 0x00, // MOV RCX, 0xBB
@@ -316,7 +334,14 @@ fn test_iret_to_outer_privilege_level() {
     mem.write_slice(&target_code, vm_memory::GuestAddress(0x2000))
         .unwrap();
 
-    let regs = run_until_hlt(&mut vcpu).unwrap();
+    // Step through MOV RSP, IRETQ and the unprivileged user instruction.
+    for _ in 0..3 {
+        assert!(vcpu.step().unwrap().is_none());
+    }
+    let sregs = vcpu.get_sregs().unwrap();
+    assert_eq!((sregs.cs.selector, sregs.ss.selector), (USER_CS, USER_SS));
+    assert_eq!((sregs.cs.dpl, sregs.ss.dpl), (3, 3));
+    let regs = vcpu.get_regs().unwrap();
     assert_eq!(regs.rcx, 0xbb);
 }
 
@@ -328,8 +353,8 @@ fn test_iret_restores_outer_stack() {
         0x48, 0xcf, // IRETQ
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
-    write_iret_outer_frame(&mem, 0x8000, 8, 0x3000, 0x1b, 0x2, 0xb000, 0x23);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
+    write_iret_outer_frame(&mem, 0x8000, 8, 0x3000, USER_CS, 0x2, 0xb000, USER_SS);
 
     let target_code = [
         0x48, 0x89, 0xe2, // MOV RDX, RSP (check restored stack)
@@ -338,7 +363,14 @@ fn test_iret_restores_outer_stack() {
     mem.write_slice(&target_code, vm_memory::GuestAddress(0x3000))
         .unwrap();
 
-    let regs = run_until_hlt(&mut vcpu).unwrap();
+    // Step through MOV RSP, IRETQ and the unprivileged user instruction.
+    for _ in 0..3 {
+        assert!(vcpu.step().unwrap().is_none());
+    }
+    let sregs = vcpu.get_sregs().unwrap();
+    assert_eq!((sregs.cs.selector, sregs.ss.selector), (USER_CS, USER_SS));
+    assert_eq!((sregs.cs.dpl, sregs.ss.dpl), (3, 3));
+    let regs = vcpu.get_regs().unwrap();
     assert_eq!(regs.rdx, 0xb000);
 }
 
@@ -444,7 +476,7 @@ fn test_iret_restores_direction_flag() {
         0xcf, // IRET
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
     // Provide RSP=0x7000, SS=0x10 so PUSHFQ has a valid stack
     // 0x402 = DF (bit 10) + reserved bit 1
     write_iret_outer_frame(&mem, 0x8000, 4, 0x2000, 0x08, 0x0000_0402, 0x7000, 0x10);
@@ -470,7 +502,7 @@ fn test_iret_restores_interrupt_flag() {
         0xcf, // IRET
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
     // Provide RSP=0x7000, SS=0x10 so PUSHFQ has a valid stack
     // 0x202 = IF (bit 9) + reserved bit 1
     write_iret_outer_frame(&mem, 0x8000, 4, 0x2000, 0x08, 0x0000_0202, 0x7000, 0x10);
@@ -492,72 +524,88 @@ fn test_iret_restores_interrupt_flag() {
 // IRET - Validation and Error Cases
 // ============================================================================
 
+fn assert_iret_fault(cs: u16, ss: u16, descriptor: u64, vector: u64, error_code: u64) {
+    let (mut vcpu, mem) = setup_vm(&[0x48, 0xCF], None);
+    write_mem_at_u64(&mem, GDT_BASE + 0x10, descriptor);
+    write_iret_outer_frame(&mem, STACK_ADDR, 8, 0x2000, cs, 0x246, 0x7000, ss);
+    let handler = INT_HANDLER_ADDR + vector * 16;
+    write_mem_at_u16(&mem, IDT_BASE + vector * 16, handler as u16);
+
+    assert!(vcpu.step().unwrap().is_none());
+    let regs = vcpu.get_regs().unwrap();
+    assert_eq!(regs.rip, handler);
+    // The new fault frame must describe the uncommitted IRETQ instruction.
+    assert_eq!(regs.rsp, STACK_ADDR - 6 * 8);
+    assert_eq!(read_mem_at_u64(&mem, regs.rsp), error_code);
+    assert_eq!(read_mem_at_u64(&mem, regs.rsp + 8), CODE_ADDR);
+    assert_eq!(read_mem_at_u64(&mem, regs.rsp + 16), 8);
+    assert_eq!(read_mem_at_u64(&mem, regs.rsp + 24) & 0x246, 2);
+    assert_eq!(read_mem_at_u64(&mem, regs.rsp + 32), STACK_ADDR);
+    assert_eq!(read_mem_at_u64(&mem, GDT_BASE + 0x10), descriptor);
+}
+
 #[test]
 fn test_iret_null_cs_selector() {
-    // IRET with null CS selector should fault
-    let code = [
-        0x48, 0xc7, 0xc4, 0x00, 0x80, 0x00, 0x00, // MOV RSP, 0x8000
-        0xcf, // IRET
-        0x48, 0xc7, 0xc0, 0x01, 0x00, 0x00, 0x00, // MOV RAX, 1
-        0xf4,
-    ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
-    write_iret_frame(&mem, 0x8000, 4, 0x2000, 0x00, 0x2);
-
-    assert!(run_until_hlt(&mut vcpu).is_err());
+    assert_iret_fault(0, 0, 0, 13, 0);
 }
 
 #[test]
 fn test_iret_invalid_cs_selector() {
-    // IRET with invalid CS selector
-    let code = [
-        0x48, 0xc7, 0xc4, 0x00, 0x80, 0x00, 0x00, // MOV RSP, 0x8000
-        0xcf, // IRET
-        0x48, 0xc7, 0xc0, 0x02, 0x00, 0x00, 0x00, // MOV RAX, 2
-        0xf4,
-    ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
-    write_iret_frame(&mem, 0x8000, 4, 0x2000, 0xffff, 0x2);
-
-    assert!(run_until_hlt(&mut vcpu).is_err());
+    assert_iret_fault(0xFFFF, 0, 0, 13, 0xFFFC);
+    assert_iret_fault(0x10, 0, 0x0060_9A00_0000_0000, 13, 0x10); // L=D=1
 }
 
 #[test]
 fn test_iret_non_present_segment() {
-    // IRET to non-present segment
-    let code = [
-        0x48, 0xc7, 0xc4, 0x00, 0x80, 0x00, 0x00, // MOV RSP, 0x8000
-        0xcf, // IRET
-        0x48, 0xc7, 0xc0, 0x03, 0x00, 0x00, 0x00, // MOV RAX, 3
-        0xf4,
-    ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
-    write_iret_frame(&mem, 0x8000, 4, 0x2000, 0x20, 0x2);
-
-    assert!(run_until_hlt(&mut vcpu).is_err());
+    assert_iret_fault(0x10, 0, 0x0020_1A00_0000_0000, 11, 0x10);
 }
 
 #[test]
 fn test_iret_to_data_segment() {
-    // IRET to data segment (should fault)
-    let code = [
-        0x48, 0xc7, 0xc4, 0x00, 0x80, 0x00, 0x00, // MOV RSP, 0x8000
-        0xcf, // IRET
-        0x48, 0xc7, 0xc0, 0x04, 0x00, 0x00, 0x00, // MOV RAX, 4
-        0xf4,
-    ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
-    write_iret_frame(&mem, 0x8000, 4, 0x2000, 0x10, 0x2);
+    assert_iret_fault(0x10, 0, 0x00CF_9200_0000_FFFF, 13, 0x10);
+}
 
-    let target_code = [
-        0x48, 0xc7, 0xc0, 0x04, 0x00, 0x00, 0x00, // MOV RAX, 4
-        0xf4,
-    ];
-    mem.write_slice(&target_code, vm_memory::GuestAddress(0x2000))
-        .unwrap();
+#[test]
+fn test_iret_validates_stack_before_committing_cs() {
+    // A compatibility segment cannot use the null SS allowed in 64-bit CPL0.
+    assert_iret_fault(0x10, 0, 0x0040_9A00_0000_FFFF, 13, 0);
+    // A non-present writable stack reports #SS with its selector.
+    assert_iret_fault(8, 0x10, 0x00CF_1200_0000_FFFF, 12, 0x10);
+    // A code segment cannot serve as SS either.
+    assert_iret_fault(0x10, 8, 0x0040_9A00_0000_FFFF, 13, 8);
+}
 
-    let regs = run_until_hlt(&mut vcpu).unwrap();
-    assert_eq!(regs.rax, 4);
+#[test]
+fn test_iret_fault_reading_last_slot_leaves_frame_intact() {
+    let (mut vcpu, mem) = setup_vm(&[0x48, 0xCF], None);
+    let mut regs = vcpu.get_regs().unwrap();
+    regs.rsp = 0x100_0000 - 4 * 8; // SS would start just outside guest memory.
+    vcpu.set_regs(&regs).unwrap();
+    write_iret_frame(&mem, regs.rsp, 8, 0x2000, 8, 0x246);
+    write_mem_at_u64(&mem, regs.rsp + 24, 0x7000);
+    assert!(vcpu.step().is_err());
+    let after = vcpu.get_regs().unwrap();
+    assert_eq!(
+        (after.rip, after.rsp, after.rflags),
+        (regs.rip, regs.rsp, regs.rflags)
+    );
+}
+
+#[test]
+fn test_iret_ia32e_nested_task_fault_precedes_frame_reads() {
+    let (mut vcpu, mem) = setup_vm(&[0x48, 0xCF], None);
+    let mut regs = vcpu.get_regs().unwrap();
+    regs.rflags |= 1 << 14; // NT
+    // Nothing to pop, but there is space below RSP for the #GP frame.
+    regs.rsp = 0x100_0000;
+    vcpu.set_regs(&regs).unwrap();
+    let handler = INT_HANDLER_ADDR + 0xD0;
+    write_mem_at_u16(&mem, IDT_BASE + 13 * 16, handler as u16);
+    assert!(vcpu.step().unwrap().is_none());
+    let after = vcpu.get_regs().unwrap();
+    assert_eq!((after.rip, after.rsp), (handler, regs.rsp - 6 * 8));
+    assert_eq!(read_mem_at_u64(&mem, after.rsp), 0);
+    assert_eq!(read_mem_at_u64(&mem, after.rsp + 8), CODE_ADDR);
 }
 
 #[test]
@@ -587,7 +635,7 @@ fn test_iret_nested_interrupts() {
         0xcf, // IRET to level 1
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
     // First IRET: jump to 0x2000, set RSP to 0x7000 (where second frame is)
     write_iret_outer_frame(&mem, 0x8000, 4, 0x2000, 0x08, 0x2, 0x7000, 0x10);
     // Second IRET: at RSP=0x7000, jump to 0x3000, set RSP to 0x6000
@@ -664,6 +712,55 @@ fn test_iret_modifies_cs_rip_rflags() {
 // ============================================================================
 
 #[test]
+fn test_iret_ia32e_flags_use_privilege_before_the_return() {
+    // The first IRETQ returns to CPL3. The second executes there, so it
+    // cannot change IOPL, VIF or VIP. IF is writable only when IOPL is 3.
+    for (kernel_frame, user_frame, expected) in [
+        (0x08_0002, 0x10_3203, 0x08_0003),
+        (0x10_0202, 0x08_0003, 0x10_0203),
+        (0x08_3002, 0x10_0203, 0x08_3203),
+    ] {
+        let (mut vcpu, mem) = setup_iret_vm(&[0x48, 0xCF]);
+        write_iret_outer_frame(
+            &mem,
+            STACK_ADDR,
+            8,
+            0x2000,
+            USER_CS,
+            kernel_frame,
+            0xA000,
+            USER_SS,
+        );
+        mem.write_slice(&[0x48, 0xCF], GuestAddress(0x2000))
+            .unwrap();
+        write_iret_outer_frame(
+            &mem, 0xA000, 8, 0x3000, USER_CS, user_frame, 0x7000, USER_SS,
+        );
+        assert!(vcpu.step().unwrap().is_none());
+        let kernel_return = vcpu.get_regs().unwrap();
+        assert_eq!(
+            (kernel_return.rip, kernel_return.rflags),
+            (0x2000, kernel_frame)
+        );
+        assert!(vcpu.step().unwrap().is_none());
+        let user_return = vcpu.get_regs().unwrap();
+        assert_eq!((user_return.rip, user_return.rflags), (0x3000, expected));
+    }
+}
+
+#[test]
+fn test_iret_ia32e_short_frame_preserves_high_flags() {
+    let (mut vcpu, mem) = setup_iret_vm(&[0x66, 0xCF]);
+    let mut regs = vcpu.get_regs().unwrap();
+    regs.rflags = 0x38_0002; // ID, VIP, VIF
+    vcpu.set_regs(&regs).unwrap();
+    write_iret_outer_frame(&mem, STACK_ADDR, 2, 0x2000, 8, 0x822B, 0x7000, 0x10);
+    assert!(vcpu.step().unwrap().is_none());
+    // Reserved bits 15, 5 and 3 cannot be set by the saved FLAGS word.
+    assert_eq!(vcpu.get_regs().unwrap().rflags, 0x38_0203);
+}
+
+#[test]
 fn test_iret_vm_flag() {
     // IRET with VM flag (virtual 8086 mode)
     let code = [
@@ -679,7 +776,7 @@ fn test_iret_vm_flag() {
         .unwrap();
 
     let regs = run_until_hlt(&mut vcpu).unwrap();
-    // VM flag handling
+    assert_eq!(regs.rflags & (1 << 17), 0);
 }
 
 #[test]
@@ -698,7 +795,7 @@ fn test_iret_iopl_levels() {
         .unwrap();
 
     let regs = run_until_hlt(&mut vcpu).unwrap();
-    // IOPL should be restored
+    assert_eq!(regs.rflags & 0x3000, 0x3000);
 }
 
 // ============================================================================
@@ -790,7 +887,7 @@ fn test_iret_interrupt_handler_pattern() {
         0xcf, // IRET (return from handler)
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm(&code, None);
+    let (mut vcpu, mem) = setup_iret_vm(&code);
     // Provide RSP=0x7000 so PUSH RAX has a valid stack
     write_iret_outer_frame(&mem, 0x8000, 4, 0x2000, 0x08, 0x2, 0x7000, 0x10);
 

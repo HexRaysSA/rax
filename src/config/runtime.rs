@@ -211,7 +211,7 @@ impl VmConfig {
             .or(file.backend)
             .unwrap_or_else(|| default_backend_for(arch));
         let memory = cli.memory.or(file.memory).unwrap_or_else(|| {
-            if comet {
+            if comet || arch == ArchKind::Armv5tej {
                 MemorySize(128 << 20)
             } else {
                 MemorySize::default()
@@ -531,6 +531,11 @@ impl VmConfig {
             return Err(Error::InvalidConfig(format!(
                 "memory must be at least {MIN_MEM_MIB} MiB"
             )));
+        }
+        if self.arch == ArchKind::Armv5tej && self.memory.bytes() > 0x1000_0000 {
+            return Err(Error::InvalidConfig(
+                "ARM926 board RAM overlaps MMIO above 256 MiB".into(),
+            ));
         }
         validate_guest_memory_size(self.memory.bytes())?;
         if check_files && !self.kernel.exists() {

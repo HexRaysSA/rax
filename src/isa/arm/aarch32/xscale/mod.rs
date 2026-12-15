@@ -86,6 +86,29 @@ impl XscaleState {
         }
     }
 
+    /// Validate read-only identity, control widths and the plain XScale
+    /// accumulator representation before publishing a saved register bank.
+    pub fn validate_saved(&self, isa: Aarch32Isa) -> Result<(), &'static str> {
+        let mut allowed = Self::new_for_isa(isa);
+        if self.wcid != allowed.wcid
+            || self.cpar & !CPAR_MASK != 0
+            || self.aux_cr & !3 != 0
+            || self.wcon & !3 != 0
+            || self.wcssf & !0xff != 0
+        {
+            return Err("invalid XScale register identity or control bits");
+        }
+        if isa == Aarch32Isa::Xscale {
+            allowed.cpar = self.cpar;
+            allowed.aux_cr = self.aux_cr;
+            allowed.wr[0] = sign_extend_40(self.wr[0]);
+            if *self != allowed {
+                return Err("invalid XScale accumulator or unavailable iwMMXt state");
+            }
+        }
+        Ok(())
+    }
+
     /// Returns `true` when all XScale/`iwMMXt` registers match their reset defaults for `isa`.
     #[inline]
     pub fn is_reset_default(&self, isa: Aarch32Isa) -> bool {

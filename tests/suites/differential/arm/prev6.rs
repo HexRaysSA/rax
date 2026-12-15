@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use rax::config::Aarch32Isa;
+use rax::user::cpu::AccessFaultKind;
 use rax::user::cpu::arm::{A32Exit, A32UserCpu};
 use rax::user::mm::{AddressSpace, Mapping, Perms, SpaceConfig};
 
@@ -115,7 +116,24 @@ fn run_prev6_oracle(
         .collect()
 }
 
-fn run_rax_prev6(isa: Aarch32Isa, insn: u32, mode: u32, input: &ArmState32) -> Option<ArmState32> {
+/// Linux ARM signal numbers written by oracle-prev6.c. Host libc signal
+/// numbers may differ from the guest's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+enum GuestSignal {
+    Ill = 4,
+    Trap = 5,
+    Bus = 7,
+    Fpe = 8,
+    Segv = 11,
+}
+
+fn run_rax_prev6(
+    isa: Aarch32Isa,
+    insn: u32,
+    mode: u32,
+    input: &ArmState32,
+) -> Result<ArmState32, GuestSignal> {
     const PAGE_SIZE: u64 = 4096;
     let space = AddressSpace::new(SpaceConfig {
         va_limit: 1 << 32,
@@ -176,12 +194,22 @@ fn run_rax_prev6(isa: Aarch32Isa, insn: u32, mode: u32, input: &ArmState32) -> O
         match cpu.step_instruction() {
             None => (),
             Some(A32Exit::Internal(reason)) => panic!("pre-v6 test CPU failed: {reason}"),
-            Some(_) => return None,
+            Some(A32Exit::Undefined { .. }) => return Err(GuestSignal::Ill),
+            Some(A32Exit::Bkpt { .. }) => return Err(GuestSignal::Trap),
+            Some(A32Exit::FloatingPoint { .. }) => return Err(GuestSignal::Fpe),
+            Some(A32Exit::Fault(fault)) => {
+                return Err(if fault.kind == AccessFaultKind::Alignment {
+                    GuestSignal::Bus
+                } else {
+                    GuestSignal::Segv
+                });
+            }
+            Some(exit) => panic!("unexpected pre-v6 test exit for {insn:#010x}: {exit:?}"),
         }
     }
     if !cpu.thumb() && (cpu.pc() & 3) != 0 {
         // Next fetch at an unaligned A32 target raises a PC alignment fault (SIGBUS in QEMU).
-        return None;
+        return Err(GuestSignal::Bus);
     }
 
     let core = cpu.core();
@@ -196,7 +224,7 @@ fn run_rax_prev6(isa: Aarch32Isa, insn: u32, mode: u32, input: &ArmState32) -> O
     for (word, bytes) in out.scratch.iter_mut().zip(scratch.chunks_exact(4)) {
         *word = u32::from_le_bytes(bytes.try_into().unwrap());
     }
-    Some(out)
+    Ok(out)
 }
 
 fn cpsr_mask_for(isa: Aarch32Isa) -> u32 {
@@ -224,27 +252,19 @@ fn run_prev6_batch(
 
     for ((label, insn, mode, input), oracle_out) in batch.iter().zip(&outs) {
         let rax = run_rax_prev6(isa, *insn, *mode, input);
-        if oracle_out.trapped != 0 {
-            if rax.is_some() {
-                mismatches.push(Mismatch {
-                    label: label.clone(),
-                    insn: *insn,
-                    detail: format!(
-                        "QEMU ({qemu_cpu}) faulted (sig {}) but RAX ({isa:?}) executed",
-                        oracle_out.trapped
-                    ),
-                });
-            }
-            continue;
-        }
-        let Some(rax) = rax else {
+        let signal = rax.as_ref().err().map_or(0, |sig| *sig as u32);
+        if signal != oracle_out.trapped {
             mismatches.push(Mismatch {
                 label: label.clone(),
                 insn: *insn,
-                detail: format!("QEMU ({qemu_cpu}) executed but RAX ({isa:?}) rejected encoding"),
+                detail: format!(
+                    "signal (0 = retired): RAX ({isa:?}) {signal}, QEMU ({qemu_cpu}) {}",
+                    oracle_out.trapped
+                ),
             });
             continue;
-        };
+        }
+        let Ok(rax) = rax else { continue };
 
         let mut diffs = Vec::new();
         for i in 0..15 {

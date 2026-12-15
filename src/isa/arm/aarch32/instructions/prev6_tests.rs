@@ -497,3 +497,34 @@ fn ldst_rrx_offset_and_pipeline_pc_offset_12_work_exactly() {
         assert_eq!(cpu.regs[0], 0x1010);
     }
 }
+
+#[test]
+fn reconfiguring_profiles_rebinds_id_and_coprocessor_state() {
+    let mut cpu = make_cpu_for(Aarch32Isa::V5TEJ, 0x1000);
+    cpu.regs[0] = 42;
+    cpu.jazelle.jmcr = 1;
+    assert!(matches!(
+        step_a32(&mut cpu, &mut make_mem(), 0xec51_0f0e),
+        ExecResult::Undefined
+    ));
+    for isa in [
+        Aarch32Isa::V7A,
+        Aarch32Isa::Iwmmxt2,
+        Aarch32Isa::V6K,
+        Aarch32Isa::V8A32,
+    ] {
+        cpu.configure_isa(isa);
+        let fresh = make_cpu_for(isa, 0x1000);
+        assert_eq!(cpu.regs[0], 42);
+        assert_eq!(cpu.cp15.midr, fresh.cp15.midr);
+        assert_eq!(cpu.cp15.ctr, fresh.cp15.ctr);
+        assert_eq!(cpu.cp15.sctlr.bits(), fresh.cp15.sctlr.bits());
+        assert_eq!(cpu.cp15.id_pfr0, fresh.cp15.id_pfr0);
+        assert_eq!(cpu.cp15.id_pfr1, fresh.cp15.id_pfr1);
+        assert_eq!(cpu.vfp.fpsid, fresh.vfp.fpsid);
+        assert_eq!(cpu.vfp.mvfr1, fresh.vfp.mvfr1);
+        assert_eq!(cpu.jazelle, fresh.jazelle);
+        assert_eq!(cpu.xscale, fresh.xscale);
+        assert_eq!(cpu.tcm, fresh.tcm);
+    }
+}

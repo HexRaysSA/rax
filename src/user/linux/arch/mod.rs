@@ -39,6 +39,14 @@ pub enum CpuEvent {
         /// The six argument registers.
         args: [u64; 6],
     },
+    /// An ARM-state pre-v6 OABI SWI. The entry convention also selects
+    /// register-pair alignment and guest structure layouts.
+    ArmOabiSyscall {
+        /// Number from the SWI immediate.
+        nr: u64,
+        /// R0 through R5, before any compatibility conversion.
+        args: [u64; 6],
+    },
     /// An x86-64 `INT 0x80`: a system call in the 32-bit (i386) convention.
     /// The PC is past the instruction.
     CompatSyscall {

@@ -212,8 +212,12 @@ fn native_scalar_io_all_opcodes_widths_and_prefix_orders_match_direct() {
 
         if !output {
             let input = [0x5A, 0xA5, 0xC3, 0x3C];
-            native.complete_io_in(&input);
-            direct.complete_io_in(&input);
+            let reply = &input[..usize::from(expected_size)];
+            for cpu in [&mut native, &mut direct] {
+                cpu.complete_io_in(reply);
+                cpu.io_completion_result().unwrap();
+                assert!(cpu.pending_software_port_io().unwrap().is_none(), "{name}");
+            }
             assert_eq!(
                 scalar_state(&mut native),
                 scalar_state(&mut direct),
@@ -227,6 +231,52 @@ fn native_scalar_io_all_opcodes_widths_and_prefix_orders_match_direct() {
             };
             assert_eq!(native.regs.rax, expected_rax, "{name}: completed input");
         }
+        for cpu in [&mut native, &mut direct] {
+            assert!(cpu.step().unwrap().is_none(), "{name}: resume at INC");
+            assert_eq!(cpu.regs.rcx, 0x3333_4445, "{name}: INC ECX");
+            assert_eq!(cpu.regs.rip, code.len() as u64 - 1, "{name}: at HLT");
+        }
+        assert_eq!(
+            scalar_state(&mut native),
+            scalar_state(&mut direct),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn scalar_input_rejects_wrong_reply_width_without_losing_the_request() {
+    for native in [false, true] {
+        let mut cpu = test_vcpu(&[0x66, 0xED, 0xF4]); // IN AX,DX; HLT
+        let request = if native {
+            let region = cpu.jit_compile_region().unwrap().unwrap();
+            assert!(region.uses_io);
+            cpu.jit_run_region_native(&region);
+            cpu.jit_callout_exit.take().unwrap()
+        } else {
+            cpu.step().unwrap().unwrap()
+        };
+        assert!(matches!(
+            request,
+            VcpuExit::IoIn {
+                port: 0x3F8,
+                size: 2
+            }
+        ));
+        let before = scalar_state(&mut cpu);
+        for reply in [&[][..], &[0x5A], &[0x5A, 0xA5, 0xC3, 0x3C]] {
+            cpu.complete_io_in(reply);
+            assert!(
+                matches!(cpu.io_completion_result(), Err(Error::Emulator(message)) if message.contains("size"))
+            );
+            let pending = cpu.pending_software_port_io().unwrap().unwrap();
+            assert_same_io_exit("retry", &pending, &request);
+            assert_eq!(scalar_state(&mut cpu), before);
+        }
+        cpu.complete_io_in(&[0x5A, 0xA5]);
+        cpu.io_completion_result().unwrap();
+        assert_eq!(cpu.regs.rax, 0x0123_4567_89AB_A55A);
+        assert!(matches!(cpu.step().unwrap(), Some(VcpuExit::Hlt)));
     }
 }
 

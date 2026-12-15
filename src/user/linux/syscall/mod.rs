@@ -217,6 +217,8 @@ pub struct Ctx<'a> {
     /// A 32-bit call (`in_compat_syscall`): its structures have the
     /// compatibility layouts.
     pub compat: bool,
+    /// ARM OABI layouts apply to this SWI only, independently of ELF flags.
+    pub arm_oabi: bool,
     /// A compatibility task's `*_time32` call: its `timespec` is `struct
     /// old_timespec32` and its `time_t` an `old_time32_t` ([`timeabi`]).
     pub time32: bool,
@@ -248,6 +250,7 @@ impl<'a> Ctx<'a> {
             sigpipe_decided: false,
             nosignal: false,
             compat: false,
+            arm_oabi: false,
             time32: false,
             nowait: false,
             names: Vec::new(),
@@ -440,6 +443,14 @@ fn call_handler(c: &mut Ctx<'_>, s: Sysno, a: [u64; 6]) -> Result<Outcome, Errno
     use Sysno as S;
     let r = |v: SysResult| v.map(Outcome::Return);
     let fd = |x: u64| x as i32;
+    let mut a = a;
+    if c.arm_oabi {
+        match s {
+            S::Bind | S::Connect => a[2] = compat::arm::sockaddr_len(c, a[1], a[2]),
+            S::Sendto => a[5] = compat::arm::sockaddr_len(c, a[4], a[5]),
+            _ => {}
+        }
+    }
     if !c.p.config.host_services
         && let Some(result) = local_socket::call(c, s, a)
     {
@@ -1204,11 +1215,28 @@ pub fn dispatch(
     let resumed = call.resume.is_some();
     let abi = p.abi;
     let strace = p.config.strace;
-    let sysno = abi.sysno(nr);
+    let oabi = abi == super::abi::LinuxAbi::Arm && t.arm_oabi;
+    let (dispatch_nr, dispatch_args) = if oabi && nr == 113 {
+        // ARM sys_syscall shuffles r1..r6 behind the outer entry checks.
+        let mut shifted = args;
+        shifted.rotate_left(1);
+        if let super::arch::GuestCpu::Arm(cpu) = &t.cpu {
+            shifted[5] = u64::from(cpu.core().regs[6]);
+        }
+        (args[0] & !0x90_0000, shifted)
+    } else {
+        (nr, args)
+    };
+    let sysno = if oabi {
+        compat::arm::oabi_sysno(dispatch_nr)
+    } else {
+        abi.sysno(nr)
+    };
     let tid = t.tid;
     let mut c = Ctx::new(p, t, peers, spawned);
     // A compatibility task's calls are all 32-bit ones.
     c.compat = abi.is_compat();
+    c.arm_oabi = oabi;
     // __secure_computing: once, as the call enters.
     let entry = seccomp::Entry::Native;
     if !resumed && let Some(outcome) = seccomp::entry(&mut c, nr, args, entry, call.recheck) {
@@ -1239,7 +1267,7 @@ pub fn dispatch(
         {
             Err(Errno(EPERM))
         }
-        Some(s) if c.compat => compat::call(&mut c, s, args),
+        Some(s) if c.compat => compat::call(&mut c, s, dispatch_args),
         Some(s) => call_handler(&mut c, s, args),
         // do_ni_syscall: an ARM task's number past the table.
         None if abi == super::abi::LinuxAbi::Arm && nr >= compat::arm::compat32_syscalls() => {
@@ -1269,7 +1297,7 @@ pub fn dispatch(
     // mappings publish them (a compatibility task's include `mmap2` and
     // the ipc multiplexer's SHMAT and SHMDT).
     if let Some(s) = sysno {
-        let op = (s == Sysno::Ipc).then_some(args[0] as u32 & 0xFFFF);
+        let op = (s == Sysno::Ipc).then_some(dispatch_args[0] as u32 & 0xFFFF);
         let attach = s == Sysno::Shmat || op == Some(compat::ipc::SHMAT);
         let maps = attach
             || op == Some(compat::ipc::SHMDT)

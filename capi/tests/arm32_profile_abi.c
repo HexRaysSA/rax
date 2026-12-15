@@ -14,7 +14,7 @@ _Static_assert(RAX_ARM32_PROFILE_DEFAULT == 0u && RAX_ARM32_PROFILE_V5TEJ == 5u,
 _Static_assert(RAX_ARM32_PROFILE_XSCALE == 6u && RAX_ARM32_PROFILE_IWMMXT2 == 8u, "XScale/iwMMXt2 profile ids");
 _Static_assert(RAX_ARM32_FEATURE_VFP9_S == 1u && RAX_ARM32_FEATURES_SUPPORTED == 1u, "VFP9-S feature flag");
 _Static_assert(RAX_ARM32_BOARD_VERSATILEPB == 1u && RAX_ARM32_BOARD_INTEGRATORCP == 2u, "board selectors");
-_Static_assert(RAX_ARM_REG_JIDR == 0x1100 && RAX_ARM_REG_JMCR == 0x1102, "Jazelle CP14 ids");
+_Static_assert(RAX_ARM_REG_JIDR == 0x1100 && RAX_ARM_REG_JOSCR == 0x1101 && RAX_ARM_REG_JMCR == 0x1102, "Jazelle CP14 ids");
 _Static_assert(RAX_ARM_REG_XSCALE_CPAR == 0x1200 && RAX_ARM_REG_XSCALE_ACC0_HI == 0x1202, "XScale ids");
 _Static_assert(RAX_ARM_WR(0) == 0x1300 && RAX_ARM_WR(15) == 0x130F, "iwMMXt wR0..wR15 ids");
 _Static_assert(RAX_ARM_REG_WCID == 0x1400 && RAX_ARM_WCGR(3) == 0x1407, "iwMMXt control ids");

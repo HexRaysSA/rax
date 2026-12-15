@@ -40,7 +40,7 @@ pub struct RaxArm32Config {
     pub reserved: [u32; 4],
 }
 
-fn decode(config: RaxArm32Config) -> Option<(Option<Aarch32CoreProfile>, u32)> {
+pub(crate) fn decode(config: RaxArm32Config) -> Option<(Option<Aarch32CoreProfile>, u32)> {
     if config.features & !RAX_ARM32_FEATURES_SUPPORTED != 0 || config.reserved != [0; 4] {
         return None;
     }
@@ -78,7 +78,7 @@ fn decode(config: RaxArm32Config) -> Option<(Option<Aarch32CoreProfile>, u32)> {
     Some((profile, config.board))
 }
 
-fn encode_profile(profile: Option<Aarch32CoreProfile>) -> (u32, u32) {
+pub(crate) fn encode_profile(profile: Option<Aarch32CoreProfile>) -> (u32, u32) {
     let Some(p) = profile else {
         return (RAX_ARM32_PROFILE_DEFAULT, 0);
     };

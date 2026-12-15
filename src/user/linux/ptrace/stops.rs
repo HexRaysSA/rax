@@ -64,7 +64,18 @@ impl LinuxProcess {
     /// A system call thread `idx` made: its tracer's entry stop when the
     /// tracer asks for one, else the call.
     pub fn enter_syscall(&mut self, idx: usize, nr: u64, args: [u64; 6]) -> After {
+        self.enter_syscall_abi(idx, nr, args, false)
+    }
+
+    pub(in crate::user::linux) fn enter_syscall_abi(
+        &mut self,
+        idx: usize,
+        nr: u64,
+        args: [u64; 6],
+        arm_oabi: bool,
+    ) -> After {
         let t = &mut self.threads[idx];
+        t.arm_oabi = arm_oabi;
         t.syscall = Some(SyscallEntry { nr, arg0: args[0] });
         if let Some(tr) = t.ptrace.as_mut() {
             tr.compat = false;

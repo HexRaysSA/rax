@@ -1,6 +1,7 @@
 //! System AArch32 contexts retain backend state through the exported C ABI.
 use super::*;
-use crate::arch::RAX_MODE_ARM;
+use crate::arch::{RAX_MODE_ARM, RAX_MODE_THUMB, RAX_MODE_USER};
+use crate::arm32_profile::*;
 use crate::context::{rax_context_restore, rax_context_save};
 
 const PC: i32 = 0x0011;
@@ -9,10 +10,14 @@ const S0: i32 = 0x0200;
 const CODE: u64 = 0x100;
 
 fn open() -> *mut Engine {
+    open_mode(RAX_MODE_ARM)
+}
+
+fn open_mode(mode: u32) -> *mut Engine {
     let config = RaxEngineConfig {
         size: std::mem::size_of::<RaxEngineConfig>() as u32,
         arch: RaxArch::Arm as i32,
-        mode: RAX_MODE_ARM,
+        mode,
         backend: crate::arch::RAX_BACKEND_DEFAULT,
         mem_base: 0,
         mem_size: 0x1000,
@@ -374,4 +379,184 @@ fn actual_legacy_a32_private_fixture_remains_readable() {
         assert_eq!((*engine).vcpu.instruction_count(), 2);
     }
     rax_engine_close(engine);
+}
+
+fn profile_config(profile: u32) -> RaxArm32Config {
+    RaxArm32Config {
+        size: std::mem::size_of::<RaxArm32Config>() as u32,
+        profile,
+        features: 0,
+        board: 0,
+        reserved: [0; 4],
+    }
+}
+
+fn assert_profile(engine: *mut Engine, wanted: &RaxArm32Config) {
+    let mut cfg = profile_config(u32::MAX);
+    assert_eq!(rax_arm32_get_config(engine, &mut cfg), RaxStatus::Ok);
+    assert_eq!(
+        (cfg.profile, cfg.features, cfg.board),
+        (wanted.profile, wanted.features, wanted.board)
+    );
+}
+
+#[test]
+fn arm32_profile_and_register_banks_survive_mapping_restore_and_reset() {
+    for mode in [RAX_MODE_ARM, RAX_MODE_ARM | RAX_MODE_USER] {
+        for profile in [
+            RAX_ARM32_PROFILE_V5TEJ,
+            RAX_ARM32_PROFILE_XSCALE,
+            RAX_ARM32_PROFILE_IWMMXT2,
+        ] {
+            let source = open_mode(mode);
+            let fresh = open_mode(mode);
+            let mut cfg = profile_config(profile);
+            let bank: &[(i32, u64)] = match profile {
+                RAX_ARM32_PROFILE_V5TEJ => {
+                    cfg.features = RAX_ARM32_FEATURE_VFP9_S;
+                    cfg.board = RAX_ARM32_BOARD_INTEGRATORCP;
+                    &[(0x1101, 2), (0x1102, 1), (S0, 0x3f80_0000)]
+                }
+                RAX_ARM32_PROFILE_XSCALE => {
+                    &[(0x1200, 1), (0x1201, 0x9876_5432), (0x1202, 0xffff_ff80)]
+                }
+                _ => &[
+                    (0x1200, 3),
+                    (0x1301, 0xdef0_1234_5678_9abc),
+                    (0x1403, 0x1234),
+                    (0x1407, 77),
+                ],
+            };
+            let default = save(fresh);
+            assert_eq!(rax_arm32_configure(source, &cfg), RaxStatus::Ok);
+            for &(id, value) in bank {
+                assert_eq!(rax_reg_write_u64(source, id, value), RaxStatus::Ok);
+            }
+            if mode & RAX_MODE_USER != 0 {
+                assert_eq!(rax_reg_write_u64(source, 0x1001, 0x1234), RaxStatus::Ok);
+            }
+            let check = |e| {
+                assert_profile(e, &cfg);
+                for &(id, value) in bank {
+                    assert_eq!(
+                        unsafe { rd_u64(e, id) },
+                        value,
+                        "profile {profile}, reg {id:#x}"
+                    );
+                }
+                if mode & RAX_MODE_USER != 0 {
+                    assert_eq!(unsafe { rd_u64(e, 0x1001) }, 0x1234);
+                }
+            };
+            assert_eq!(
+                rax_mem_map(source, 0x8000, 0x1000, RAX_PROT_ALL),
+                RaxStatus::Ok
+            );
+            check(source);
+            assert_eq!(rax_mem_unmap(source, 0x8000, 0x1000), RaxStatus::Ok);
+            check(source);
+            let bytes = save(source);
+            assert_eq!(&bytes[4..8], &11u32.to_le_bytes());
+            assert_eq!(
+                rax_arm32_configure(source, &profile_config(RAX_ARM32_PROFILE_V7A)),
+                RaxStatus::Ok
+            );
+            for e in [source, fresh] {
+                assert_eq!(
+                    rax_context_restore(e, bytes.as_ptr(), bytes.len()),
+                    RaxStatus::Ok
+                );
+                check(e);
+                assert_eq!(rax_engine_reset(e), RaxStatus::Ok);
+                assert_profile(e, &cfg);
+                if profile == RAX_ARM32_PROFILE_IWMMXT2 {
+                    assert_eq!(unsafe { rd_u64(e, 0x1400) }, 0x5605_2010);
+                    assert_eq!(unsafe { rd_u64(e, 0x1301) }, 0);
+                }
+                // Restoring an unconfigured format 3 or 5 also clears cached selectors.
+                assert_eq!(
+                    rax_context_restore(e, default.as_ptr(), default.len()),
+                    RaxStatus::Ok
+                );
+                assert_profile(e, &profile_config(0));
+            }
+            let start = backend_offset(&bytes);
+            let before = save(fresh);
+            for wrong in [u32::MAX, RAX_ARM32_PROFILE_V7A] {
+                let mut bad = bytes.clone();
+                bad[start..start + 4].copy_from_slice(&wrong.to_le_bytes());
+                // Supply valid V7A metadata with an incompatible private image.
+                bad[start + 4..start + 12].fill(0);
+                assert_eq!(
+                    rax_context_restore(fresh, bad.as_ptr(), bad.len()),
+                    RaxStatus::Format
+                );
+                assert_eq!(save(fresh), before);
+            }
+            if profile == RAX_ARM32_PROFILE_V5TEJ {
+                let mut bad = bytes.clone();
+                if mode & RAX_MODE_USER != 0 {
+                    // Profile header, bank length, JIDR, JOSCR, then JMCR.
+                    bad[start + 24] |= 2;
+                } else {
+                    let tag = start + 12 + 12;
+                    assert_eq!(&bad[tag..tag + 8], b"RAXA3208");
+                    bad[tag..tag + 8].copy_from_slice(b"RAXA3207");
+                }
+                assert_eq!(
+                    rax_context_restore(fresh, bad.as_ptr(), bad.len()),
+                    RaxStatus::Format
+                );
+                assert_eq!(save(fresh), before);
+            }
+            rax_engine_close(fresh);
+            rax_engine_close(source);
+        }
+    }
+}
+
+#[test]
+fn arm32_thumb_fetch_width_follows_the_profile_across_remaps() {
+    const LR: i32 = 0x13;
+    for mode in [RAX_MODE_THUMB, RAX_MODE_THUMB | RAX_MODE_USER] {
+        for (profile, thumb2) in [
+            (RAX_ARM32_PROFILE_V5TEJ, false),
+            (RAX_ARM32_PROFILE_V6, false),
+            (RAX_ARM32_PROFILE_V6K, false),
+            (RAX_ARM32_PROFILE_V6T2, true),
+            (RAX_ARM32_PROFILE_V7A, true),
+        ] {
+            let e = open_mode(mode);
+            assert_eq!(
+                rax_arm32_configure(e, &profile_config(profile)),
+                RaxStatus::Ok
+            );
+            assert_eq!(rax_mem_map(e, 0x8000, 0x1000, RAX_PROT_ALL), RaxStatus::Ok);
+            unsafe {
+                write(e, CODE, &[0x00, 0xf0, 0x00, 0xf8]); // BL with zero displacement.
+                assert_eq!(rax_reg_write_u64(e, PC, CODE), RaxStatus::Ok);
+                let mut count = 0;
+                assert_eq!(rax_emu_step(e, 1, &mut count), RaxStatus::Ok);
+                assert_eq!(count, 1);
+                let expected = if thumb2 {
+                    (CODE + 4, CODE + 5)
+                } else {
+                    (CODE + 2, CODE + 4)
+                };
+                assert_eq!(
+                    (rd_u64(e, PC), rd_u64(e, LR)),
+                    expected,
+                    "profile {profile}"
+                );
+                if !thumb2 {
+                    // Ending the mapped page with a prefix must not fetch the next halfword.
+                    write(e, 0xffe, &0xf000u16.to_le_bytes());
+                    assert_eq!(rax_reg_write_u64(e, PC, 0xffe), RaxStatus::Ok);
+                    assert_eq!(rax_emu_step(e, 1, &mut count), RaxStatus::Ok);
+                    assert_eq!((rd_u64(e, PC), rd_u64(e, LR)), (0x1000, 0x1002));
+                }
+            }
+            rax_engine_close(e);
+        }
+    }
 }

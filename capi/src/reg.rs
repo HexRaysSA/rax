@@ -664,6 +664,17 @@ fn arm32_prev6_ext_size(id: i32) -> Option<usize> {
     })
 }
 
+fn arm32_ext_available(engine: &Engine, id: i32) -> bool {
+    let Some(profile) = engine.vcpu.aarch32_core_profile() else {
+        return false;
+    };
+    match id {
+        ARM_JIDR | ARM_JOSCR | ARM_JMCR => profile.has_jazelle_dbx(),
+        ARM_XSCALE_CPAR | ARM_XSCALE_ACC0_LO | ARM_XSCALE_ACC0_HI => profile.has_xscale_acc0(),
+        _ => profile.has_iwmmxt(),
+    }
+}
+
 fn arm32_prev6_ext_read(
     jazelle: &rax_engine::isa::arm::aarch32::jazelle::JazelleState,
     xscale: &rax_engine::isa::arm::aarch32::xscale::XscaleState,
@@ -1185,6 +1196,12 @@ pub extern "C" fn rax_reg_read(
             return RaxStatus::Ok;
         }
         if e.arch == RaxArch::Arm && arm32_prev6_ext_size(regid).is_some() {
+            if !arm32_ext_available(e, regid) {
+                return e.fail(
+                    RaxStatus::Reg,
+                    "register is unavailable on this ARM32 profile",
+                );
+            }
             let Some((jazelle, xscale)) = e.vcpu.aarch32_prev6_ext() else {
                 return e.fail(
                     RaxStatus::Reg,
@@ -1274,6 +1291,12 @@ pub extern "C" fn rax_reg_write(engine: *mut Engine, regid: c_int, value: *const
             return RaxStatus::Ok;
         }
         if e.arch == RaxArch::Arm && arm32_prev6_ext_size(regid).is_some() {
+            if !arm32_ext_available(e, regid) {
+                return e.fail(
+                    RaxStatus::Reg,
+                    "register is unavailable on this ARM32 profile",
+                );
+            }
             let Some((mut jazelle, mut xscale)) = e.vcpu.aarch32_prev6_ext() else {
                 return e.fail(
                     RaxStatus::Reg,

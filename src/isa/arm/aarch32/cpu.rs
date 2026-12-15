@@ -800,10 +800,50 @@ impl Armv7Cpu {
     /// (for example `Aarch32CoreProfile::arm926ejs(true)` with `VFP9-S` or
     /// `.with_pc_offset_12()`).
     pub fn configure_core_profile(&mut self, profile: super::profile::Aarch32CoreProfile) {
-        self.configure_fp_profile(profile.isa);
+        let isa = profile.isa;
+        let old = self.core_profile();
+        if self.configured_profile == Some(profile) {
+            return;
+        }
+        let dregs = self.vfp.dregs;
+        let fpscr = self.vfp.fpscr;
+        if self.configured_profile.is_some() {
+            // Profile-owned identities and controls must not depend on the
+            // previous CPU. Preserve the integer, banked and TLS registers.
+            let reset = Self::new();
+            self.cp15.midr = reset.cp15.midr;
+            self.cp15.ctr = reset.cp15.ctr;
+            self.cp15.tcmtr = reset.cp15.tcmtr;
+            self.cp15.id_pfr0 = reset.cp15.id_pfr0;
+            self.cp15.id_pfr1 = reset.cp15.id_pfr1;
+            self.cp15.id_isar6 = reset.cp15.id_isar6;
+            self.cp15.sctlr = reset.cp15.sctlr;
+            self.cp15.cpacr = reset.cp15.cpacr;
+            self.vfp = reset.vfp;
+            self.tcm = reset.tcm;
+            self.jazelle = reset.jazelle;
+            self.xscale = reset.xscale;
+            if !profile.has_jazelle_dbx() {
+                self.restore_psr_j_bits(0);
+            }
+        }
+        self.configured_fp_isa = Some(isa);
         self.configured_profile = Some(profile);
+        self.standalone_hstr = Some(0);
         if profile.is_pre_v6() {
             self.apply_pre_v6_profile_registers(profile);
+        } else {
+            self.apply_modern_profile_registers(isa);
+        }
+        if old.has_vfp() && profile.has_vfp() {
+            let d32 = super::profile::Aarch32Extensions::VFP_D32;
+            let count = if old.extensions.contains(d32) && profile.extensions.contains(d32) {
+                32
+            } else {
+                16
+            };
+            self.vfp.dregs[..count].copy_from_slice(&dregs[..count]);
+            self.vfp.fpscr = fpscr;
         }
     }
 
@@ -855,14 +895,10 @@ impl Armv7Cpu {
     }
 
     pub(crate) fn configure_fp_profile(&mut self, isa: Aarch32Isa) {
-        let profile = super::profile::Aarch32CoreProfile::for_isa(isa);
-        self.configured_fp_isa = Some(isa);
-        self.configured_profile = Some(profile);
-        self.standalone_hstr = Some(0);
-        if profile.is_pre_v6() {
-            self.apply_pre_v6_profile_registers(profile);
-            return;
-        }
+        self.configure_core_profile(super::profile::Aarch32CoreProfile::for_isa(isa));
+    }
+
+    fn apply_modern_profile_registers(&mut self, isa: Aarch32Isa) {
         if matches!(isa, Aarch32Isa::V6 | Aarch32Isa::V6K | Aarch32Isa::V6T2) {
             self.configure_arm11_vfp();
         }
@@ -1204,7 +1240,7 @@ impl Armv7Cpu {
     }
 
     /// Pack `Psr.j` across `[cpsr, spsr_fiq, spsr_irq, spsr_svc, spsr_mon, spsr_abt, spsr_und, spsr_hyp]`
-    /// for versioned pre-v6 checkpoint serialization (`RAXA3207`).
+    /// for versioned pre-v6 checkpoint serialization (`RAXA3208` with live J bits).
     pub(crate) fn psr_j_bits(&self) -> u8 {
         u8::from(self.cpsr.j)
             | (u8::from(self.spsr_fiq.j) << 1)
@@ -1216,7 +1252,7 @@ impl Armv7Cpu {
             | (u8::from(self.spsr_hyp.j) << 7)
     }
 
-    /// Unpack `Psr.j` across `CPSR` and all banked `SPSR`s from a `RAXA3207` snapshot.
+    /// Unpack `Psr.j` across `CPSR` and all banked `SPSR`s from a versioned pre-v6 snapshot.
     pub(crate) fn restore_psr_j_bits(&mut self, bits: u8) {
         self.cpsr.j = (bits & (1 << 0)) != 0;
         self.spsr_fiq.j = (bits & (1 << 1)) != 0;
@@ -1243,6 +1279,17 @@ pub trait ArmMemory {
 
     /// Write a 32-bit word to address (must be word-aligned).
     fn write_word(&mut self, addr: u32, value: u32) -> Result<(), MemoryError>;
+
+    /// Commit the stores of a single Jazelle bytecode. An error carries the
+    /// failing virtual address and must leave every destination unchanged.
+    /// Custom buses must opt in to transactions spanning multiple words.
+    fn write_jazelle_words(&mut self, words: &[(u32, u32)]) -> Result<(), (u32, MemoryError)> {
+        match words {
+            [] => Ok(()),
+            &[(addr, value)] => self.write_word(addr, value).map_err(|e| (addr, e)),
+            _ => Err((words[0].0, MemoryError::BusError(words[0].0))),
+        }
+    }
 
     /// Read a 16-bit halfword from address (must be halfword-aligned).
     fn read_halfword(&self, addr: u32) -> Result<u16, MemoryError>;
@@ -1342,15 +1389,27 @@ impl FlatMemory {
     }
 
     fn translate(&self, addr: u32) -> Option<usize> {
-        if addr >= self.base && addr < self.base + self.data.len() as u32 {
-            Some((addr - self.base) as usize)
-        } else {
-            None
-        }
+        let offset = addr.checked_sub(self.base)? as usize;
+        (offset < self.data.len()).then_some(offset)
     }
 }
 
 impl ArmMemory for FlatMemory {
+    fn write_jazelle_words(&mut self, words: &[(u32, u32)]) -> Result<(), (u32, MemoryError)> {
+        for &(addr, _) in words {
+            if self
+                .translate(addr)
+                .is_none_or(|off| self.data.len() - off < 4)
+            {
+                return Err((addr, MemoryError::OutOfBounds(addr)));
+            }
+        }
+        for &(addr, value) in words {
+            self.write_word(addr, value).map_err(|e| (addr, e))?;
+        }
+        Ok(())
+    }
+
     fn read_word(&self, addr: u32) -> Result<u32, MemoryError> {
         let offset = self.translate(addr).ok_or(MemoryError::OutOfBounds(addr))?;
         if offset + 4 > self.data.len() {

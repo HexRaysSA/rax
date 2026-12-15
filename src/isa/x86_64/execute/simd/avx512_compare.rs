@@ -5,9 +5,9 @@ use crate::isa::x86_64::cpu::{InsnContext, X86_64Vcpu};
 use crate::vm::vcpu::VcpuExit;
 
 use super::avx512::{
-    elem_signed, elem_unsigned, evex_mask, evex_scaled_disp8_addr, load_mem_bytes, read_reg_bytes,
-    vl_bytes_of,
+    elem_signed, elem_unsigned, evex_mask, evex_scaled_disp8_addr, read_reg_bytes, vl_bytes_of,
 };
+use super::avx512_masked_mov::load_masked_mem_bytes;
 
 /// Integer compare predicate (for the EQ/GT fixed forms and the imm8 VPCMP form).
 #[derive(Clone, Copy, PartialEq)]
@@ -129,24 +129,6 @@ pub fn evex_int_cmp(
         addr
     };
 
-    let src1_bytes = read_reg_bytes(vcpu, src1, vl_bytes);
-    let src2_bytes = if is_memory {
-        if evex.broadcast && broadcast_ok {
-            let elem = vcpu.read_mem(addr, elem_size as u8)?;
-            let elem_le = elem.to_le_bytes();
-            let mut data = [0u8; 64];
-            for i in 0..num_elems {
-                let base = i * elem_size;
-                data[base..base + elem_size].copy_from_slice(&elem_le[..elem_size]);
-            }
-            data
-        } else {
-            load_mem_bytes(vcpu, addr, elem_size, num_elems)?
-        }
-    } else {
-        read_reg_bytes(vcpu, src2_reg, vl_bytes)
-    };
-
     let pred = if has_imm {
         let imm = ctx.consume_u8()?;
         CmpPred::from_imm(imm)
@@ -154,6 +136,23 @@ pub fn evex_int_cmp(
         fixed_pred
     };
     let writemask = evex_mask(vcpu, evex.aaa, num_elems);
+
+    let src1_bytes = read_reg_bytes(vcpu, src1, vl_bytes);
+    let src2_bytes = if !is_memory {
+        read_reg_bytes(vcpu, src2_reg, vl_bytes)
+    } else if evex.broadcast {
+        // A broadcast reads its single source at most once.
+        let mut data = [0u8; 64];
+        if writemask != 0 {
+            let value = vcpu.read_mem(addr, elem_size as u8)?.to_le_bytes();
+            for lane in data[..vl_bytes].chunks_exact_mut(elem_size) {
+                lane.copy_from_slice(&value[..elem_size]);
+            }
+        }
+        data
+    } else {
+        load_masked_mem_bytes(vcpu, addr, vl_bytes, elem_size, writemask)?
+    };
 
     let mut result = 0u64;
     for i in 0..num_elems {

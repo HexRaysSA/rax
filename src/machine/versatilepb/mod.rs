@@ -57,8 +57,8 @@ pub const ARM926_POWEROFF_MAGIC: u32 = 0xDEAD_0FF0;
 
 const BOOT_ROM_SIZE: usize = 256 * 1024;
 const BATCH_STEPS: u32 = 32_768;
-const VPB_TAG: &[u8; 8] = b"RAXVPB01";
-const ICP_TAG: &[u8; 8] = b"RAXICP01";
+const VPB_TAG: &[u8; 8] = b"RAXVPB02";
+const ICP_TAG: &[u8; 8] = b"RAXICP02";
 const MAX_BOARD_CONTEXT: usize = 8 * 1024 * 1024;
 
 // =============================================================================
@@ -135,7 +135,7 @@ pub(crate) fn arm926_initial_cpu_state(
         .raw_value()
         .saturating_add(1)
         .min(0x1000_0000);
-    regs.sp = ((mem_end.saturating_sub(16)) & !0x7) as u32;
+    regs.sp = info.initial_sp.unwrap_or(mem_end.saturating_sub(16) & !7) as u32;
     regs.r[0] = 0;
     regs.r[1] = mach_type;
     regs.r[2] = info.dtb_addr.unwrap_or(0) as u32;
@@ -518,6 +518,32 @@ struct Arm926BoardBridge {
 }
 
 impl Arm926BoardBridge {
+    fn ram_address(&self, pa: u32) -> u64 {
+        if matches!(
+            self.inner.borrow().devices,
+            BoardPeripherals::IntegratorCp(_)
+        ) {
+            if let Some(alias) = pa.checked_sub(0x8000_0000)
+                && u64::from(alias) <= self.mem.last_addr().raw_value()
+            {
+                return u64::from(alias);
+            }
+        }
+        u64::from(pa)
+    }
+
+    fn external_abort(&self, va: u32, mva: u32, access: V5Access) -> MemoryError {
+        self.inner.borrow_mut().last_v5_fault = Some((
+            V5Fault {
+                fsr: 0x08,
+                domain: 0,
+                mva,
+            },
+            access,
+        ));
+        MemoryError::OutOfBounds(va)
+    }
+
     fn translate(&self, va: u32, access: V5Access) -> std::result::Result<(u32, u32), MemoryError> {
         let (use_v5, mmu_cfg, privileged) = {
             let st = self.inner.borrow();
@@ -526,13 +552,8 @@ impl Arm926BoardBridge {
         if !use_v5 {
             return Ok((va, va));
         }
-        let ram_limit = self.mem.last_addr().raw_value().saturating_add(1);
         let walk = |pa: u32| -> Option<u32> {
-            let gpa = if u64::from(pa) >= 0x8000_0000 && u64::from(pa) - 0x8000_0000 < ram_limit {
-                u64::from(pa) - 0x8000_0000
-            } else {
-                u64::from(pa)
-            };
+            let gpa = self.ram_address(pa);
             let mut b = [0u8; 4];
             self.mem.read_slice(&mut b, GuestAddress(gpa)).ok()?;
             Some(u32::from_le_bytes(b))
@@ -598,30 +619,9 @@ impl Arm926BoardBridge {
             }
         }
 
-        let ram_limit = self.mem.last_addr().raw_value().saturating_add(1);
-        let gpa = if matches!(
-            self.inner.borrow().devices,
-            BoardPeripherals::IntegratorCp(_)
-        ) && u64::from(pa) >= 0x8000_0000
-            && u64::from(pa) - 0x8000_0000 < ram_limit
-        {
-            u64::from(pa) - 0x8000_0000
-        } else {
-            u64::from(pa)
-        };
-
-        self.mem.read_slice(buf, GuestAddress(gpa)).map_err(|_| {
-            // Record VMSAv5 external abort FSR (0x8 section / 0xA page) on unmapped physical bus access!
-            self.inner.borrow_mut().last_v5_fault = Some((
-                V5Fault {
-                    fsr: 0x08,
-                    domain: 0,
-                    mva,
-                },
-                access,
-            ));
-            MemoryError::OutOfBounds(va)
-        })
+        self.mem
+            .read_slice(buf, GuestAddress(self.ram_address(pa)))
+            .map_err(|_| self.external_abort(va, mva, access))
     }
 
     fn write_bytes(&self, va: u32, data: &[u8]) -> std::result::Result<(), MemoryError> {
@@ -661,33 +661,49 @@ impl Arm926BoardBridge {
             }
         }
 
-        let ram_limit = self.mem.last_addr().raw_value().saturating_add(1);
-        let gpa = if matches!(
-            self.inner.borrow().devices,
-            BoardPeripherals::IntegratorCp(_)
-        ) && u64::from(pa) >= 0x8000_0000
-            && u64::from(pa) - 0x8000_0000 < ram_limit
-        {
-            u64::from(pa) - 0x8000_0000
-        } else {
-            u64::from(pa)
-        };
-
-        crate::vm::memory::reservations::write(&self.mem, gpa, data).map_err(|_| {
-            self.inner.borrow_mut().last_v5_fault = Some((
-                V5Fault {
-                    fsr: 0x08,
-                    domain: 0,
-                    mva,
-                },
-                V5Access::Write,
-            ));
-            MemoryError::OutOfBounds(va)
-        })
+        crate::vm::memory::reservations::write(&self.mem, self.ram_address(pa), data)
+            .map_err(|_| self.external_abort(va, mva, V5Access::Write))
     }
 }
 
 impl ArmMemory for Arm926BoardBridge {
+    fn write_jazelle_words(
+        &mut self,
+        words: &[(u32, u32)],
+    ) -> std::result::Result<(), (u32, MemoryError)> {
+        use crate::vm::memory::reservations;
+        if let &[(addr, value)] = words {
+            return self.write_word(addr, value).map_err(|e| (addr, e));
+        }
+        // Never invoke a device callback during preflight. Only RAM and TCM
+        // can participate in a fault-atomic multiword store.
+        let access = V5Access::Write;
+        let big_endian = self.inner.borrow().big_endian_data;
+        let mut stores = Vec::with_capacity(words.len());
+        for &(va, value) in words {
+            let (mva, pa) = self.translate(va, access).map_err(|e| (va, e))?;
+            let gpa = self.ram_address(pa);
+            if !self.inner.borrow().tcm.contains_data(mva, 4) {
+                if gpa >= 0x1000_0000 || reservations::preflight_write(&self.mem, gpa, 4).is_err() {
+                    return Err((va, self.external_abort(va, mva, access)));
+                }
+            }
+            let bytes = if big_endian {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            };
+            stores.push((va, mva, gpa, bytes));
+        }
+        for (va, mva, gpa, bytes) in stores {
+            if !self.inner.borrow_mut().tcm.try_write_data(mva, &bytes) {
+                reservations::write(&self.mem, gpa, &bytes)
+                    .map_err(|_| (va, self.external_abort(va, mva, access)))?;
+            }
+        }
+        Ok(())
+    }
+
     fn read_word(&self, addr: u32) -> std::result::Result<u32, MemoryError> {
         let mut b = [0u8; 4];
         self.read_bytes(addr, &mut b, V5Access::Read)?;
@@ -1155,7 +1171,11 @@ impl Arm926BoardVcpu {
 
     fn decode_board_payload(&self, raw: &[u8]) -> Result<BoardCheckpointPayload> {
         let tag = self.context_tag();
-        let Some(body) = raw.strip_prefix(tag) else {
+        let old_tag = match self.board {
+            Arm32BoardKind::IntegratorCp => b"RAXICP01",
+            _ => b"RAXVPB01",
+        };
+        let Some(body) = raw.strip_prefix(tag).or_else(|| raw.strip_prefix(old_tag)) else {
             return Err(Error::InvalidConfig(
                 "ARM926 board checkpoint tag does not match target board".into(),
             ));
@@ -1168,6 +1188,10 @@ impl Arm926BoardVcpu {
         let mut payload: BoardCheckpointPayload =
             crate::codec::deserialize_limited::<_, MAX_BOARD_CONTEXT>(body)
                 .map_err(|e| Error::Emulator(format!("ARM926 board checkpoint decode: {e}")))?;
+        payload
+            .jazelle
+            .validate_saved(payload.psr_j_bits, raw.starts_with(old_tag))
+            .map_err(|message| Error::InvalidConfig(message.into()))?;
         if payload.id != self.id {
             return Err(Error::InvalidConfig(
                 "ARM926 board checkpoint vCPU ID mismatch".into(),
@@ -1362,5 +1386,56 @@ impl VCpu for Arm926BoardVcpu {
 
     fn instruction_count(&self) -> u64 {
         self.insn_count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jazelle_lstore_aborts_on_the_second_word_without_touching_ram_or_mmio() {
+        for (board, base, uart) in [
+            (
+                Arm32BoardKind::VersatilePb,
+                0,
+                VERSATILEPB_UART0_BASE as u32,
+            ),
+            (Arm32BoardKind::IntegratorCp, 0x8000_0000, 0x1600_0000),
+        ] {
+            let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap());
+            mem.write_slice(&[0x3f], GuestAddress(0x1000)).unwrap(); // lstore_0
+            mem.write_slice(&[0xaa; 4], GuestAddress(0x3ffc)).unwrap();
+            let mut vcpu = Arm926BoardVcpu::new(0, board, mem.clone(), false);
+            let cpu = &mut vcpu.cpu;
+            cpu.jazelle.jmcr = 1;
+            cpu.jazelle.joscr = 2;
+            cpu.cpsr.j = true;
+            cpu.regs[0] = 0x0123_4567;
+            cpu.regs[1] = 0x89ab_cdef;
+            cpu.regs[4] = (2 << 2) | 2;
+            cpu.regs[7] = base + 0x3ffc;
+            cpu.regs[14] = base + 0x1000;
+            cpu.regs[15] = cpu.regs[14];
+
+            assert!(vcpu.step_one().unwrap().is_none());
+            assert_eq!(vcpu.cpu.cp15.dfar, base + 0x4000);
+            assert_eq!(vcpu.cpu.regs[15], vcpu.cpu.cp15.sctlr.vector_base() + 0x10);
+            assert_eq!(vcpu.cpu.regs[4], (2 << 2) | 2);
+            assert_eq!(vcpu.insn_count, 0);
+            assert_eq!(
+                mem.read_obj::<u32>(GuestAddress(0x3ffc)).unwrap(),
+                0xaaaa_aaaa
+            );
+
+            let err = vcpu
+                .bridge
+                .write_jazelle_words(&[(uart, 65), (uart + 4, 66)])
+                .unwrap_err();
+            assert_eq!(err.0, uart);
+            assert!(vcpu.uart0_output().is_empty());
+            vcpu.bridge.write_jazelle_words(&[(uart, 67)]).unwrap();
+            assert_eq!(vcpu.uart0_output(), b"C");
+        }
     }
 }
