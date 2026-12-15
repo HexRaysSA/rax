@@ -749,7 +749,7 @@ level. A mismatch replaces that entry, including cached rejections. Adding
 a new PC to a full 2,048-entry cache evicts all entries. Neither executable
 mappings nor counters appear in checkpoints.
 
-The Hexagon lowerer accepts a complete fallthrough packet with a matching
+The Hexagon lowerer accepts a complete packet with a matching
 begin and commit. It emits integer arithmetic, bit operations, shifts,
 rotates, comparisons, selects, widening products, predicate forwarding
 and conditional GPR write checks from supported SMIR forms. An extender
@@ -791,8 +791,20 @@ sum before rounding. Seed lookup uses packed constants and integer
 selection. The `float_modes` differential tests require a native
 invocation for every case when the JIT is enabled on a supported host.
 
-Branches, loop ends, memory accesses, suspended MMIO, HVX and
-unrecognized operation shapes continue through direct execution
+Branches and calls keep the selected next PC live through optimization.
+Indirect targets use packet-entry values. Ordered jumps, link writes and
+nested hardware loops share the SMIR packet-end logic. The control-flow
+suite checks each intermediate PC and register bank against direct
+execution at all three optimization levels, then compares each complete
+fragment with QEMU.
+
+Each native invocation reads the current counter permissions. Explicit
+PKTCOUNT writes reach retirement after the conditional increment.
+An ISYNC packet makes pending floating-point trap enables effective
+through the same retirement path as direct execution.
+
+Memory accesses, suspended MMIO, HVX, traps and unrecognized operation
+shapes continue through direct execution
 at the original packet boundary. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in
 `hexagon_bare_metal` verify native invocation counts and exact fallback.

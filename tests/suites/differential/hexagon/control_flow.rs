@@ -28,6 +28,13 @@
 
 mod oracle_wire;
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "control_flow_native.rs"]
+mod native;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -496,6 +503,11 @@ fn run_family(
         batch.iter().map(|(_, _, w, s)| (w.clone(), *s)).collect();
     let outs = run_oracle(&oracle, &ocases);
     assert_eq!(outs.len(), batch.len());
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    native::check(name, &blobs, &batch, n_inputs);
 
     let mut mismatches: Vec<Mismatch> = Vec::new();
     for ((label, src, words, st), hw) in batch.iter().zip(outs.iter()) {

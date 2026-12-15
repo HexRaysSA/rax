@@ -9,6 +9,9 @@ use rax::smir::optimize::OptLevel::{self, *};
 use rax::vm::vcpu::{CpuState, HexagonRegisters, VCpu, VcpuExit};
 use vm_memory::{Bytes, GuestAddress};
 
+#[path = "jit_flow.rs"]
+mod flow;
+
 fn native(cpu: &HexagonVcpu, expected: u64) {
     let count = if std::env::var_os("RAX_NO_JIT").is_some() {
         0
@@ -209,12 +212,17 @@ fn run_promotes_hot_register_packets_and_retires_each_packet_once() {
     assert!(matches!(cpu.run().unwrap(), VcpuExit::Shutdown));
     assert_eq!(regs(&cpu).r[0], 14);
     assert_eq!(cpu.instruction_count(), 29);
-    native(&cpu, 7); // iterations 8 through 14
+    native(&cpu, 14); // Both packets run natively on iterations 8 through 14.
+    if std::env::var_os("RAX_NO_JIT").is_none() {
+        assert_eq!(cpu.jit_stats().compilations, 2);
+        assert_eq!(cpu.jit_stats().cache_hits, 12);
+        assert_eq!(cpu.jit_stats().fallbacks, 0);
+    }
 }
 
 #[test]
-fn unsupported_vector_and_control_return_to_the_same_frontier() {
-    for words in [&[0x1c42_c100][..], &[0x59ff_fffe]] {
+fn unsupported_vector_and_trap_return_to_the_same_frontier() {
+    for words in [&[0x1c42_c100][..], &[0x5400_c000]] {
         for level in [O0, O1, O2] {
             parity(words, level, false);
         }
@@ -474,18 +482,18 @@ fn native_fp_rounding_and_enables_cross_packet_boundaries_independently() {
         for isa in [V5, V55, V60, V62, V65, V66, V67, V68, V69] {
             let mut cpu = HexagonVcpu::new(0, ram.clone(), isa, Endianness::Little);
             cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
-            assert!(cpu.step_insn().unwrap().is_none());
+            assert!(cpu.step_jit(level).unwrap().is_none());
             assert!(cpu.step_jit(level).unwrap().is_none());
             assert_eq!(regs(&cpu).r[0], 0x3f80_0001);
             assert_eq!(regs(&cpu).usr(), before.r[4] | 0x20);
-            native(&cpu, 1);
-            assert!(cpu.step_insn().unwrap().is_none());
+            native(&cpu, 2);
+            assert!(cpu.step_jit(level).unwrap().is_none());
             assert!(matches!(
                 cpu.step_jit(level).unwrap(),
                 Some(VcpuExit::Exception(0xbf))
             ));
             assert_eq!(regs(&cpu).pc(), 0x1010);
-            native(&cpu, 2);
+            native(&cpu, 4);
         }
         let mut v4 = HexagonVcpu::new(0, ram, V4, Endianness::Little);
         before.set_pc(0x1004);

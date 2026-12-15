@@ -1,7 +1,7 @@
 //! Packet-local JIT. The cache has no guest memory pointers. Lookup follows
 //! checked fetch and admission, so permissions and every word are current.
 use super::*;
-use crate::smir::lower::cross::hexagon::NativePacket;
+use crate::smir::lower::cross::hexagon::{NativePacket, PacketState};
 use crate::smir::optimize::OptLevel;
 use std::collections::HashMap;
 
@@ -61,7 +61,7 @@ impl Cache {
         isa: HexagonIsa,
         pc: u32,
         words: &[Option<u32>; 4],
-        predicate_writes: u8,
+        state: &mut PacketState,
         registers: &mut HexagonRegisters,
     ) -> Option<bool> {
         let (level, threshold) = self.request?;
@@ -99,7 +99,7 @@ impl Cache {
         }
         if let State::Native(packet) = &entry.state {
             self.stats.native_packets = self.stats.native_packets.wrapping_add(1);
-            Some(packet.execute(registers, &mut self.frame, predicate_writes))
+            Some(packet.execute(registers, &mut self.frame, state))
         } else {
             self.stats.fallbacks = self.stats.fallbacks.wrapping_add(1);
             None
@@ -108,6 +108,36 @@ impl Cache {
 }
 
 impl HexagonVcpu {
+    pub(super) fn try_native(
+        &mut self,
+        pc: u32,
+        words: &[Option<u32>; 4],
+        rules: &crate::isa::hexagon::decode::PacketRules,
+    ) -> Option<bool> {
+        self.jit.request?;
+        // These are dynamic per-thread grants. A cache entry contains
+        // neither their values nor state from a previous packet.
+        let mut state = PacketState {
+            predicates: rules.predicate_writes(),
+            inner_end: rules.loop_ends().0,
+            upcycle: self.clocks.accessible(self.hvm.as_ref(), false),
+            utimer: self.clocks.accessible(self.hvm.as_ref(), true),
+            packet_count: crate::isa::hexagon::counters::accessible(
+                self.hvm.as_ref(),
+                self.user_packet_count_access,
+            ),
+            ..Default::default()
+        };
+        let success = self
+            .jit
+            .execute(self._isa, pc, words, &mut state, &mut self.regs)?;
+        if success {
+            self.effects.packet_count_write = state.count_write;
+            self.effects.isync = state.isync;
+        }
+        Some(success)
+    }
+
     /// Request native execution immediately for this one packet. If the
     /// host, packet or current continuation is ineligible, the direct CPU
     /// completes the same packet. The ordinary step_insn remains direct.

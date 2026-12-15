@@ -13,7 +13,12 @@ mod products;
 mod saturation;
 pub(super) use decbin::CABAC_TABLE;
 
-pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> Option<Layout> {
+pub(super) fn lower(
+    host: &mut impl Host,
+    ops: &[SmirOp],
+    profile: Profile,
+    target: VReg,
+) -> Option<Layout> {
     let [first, body @ .., last] = ops else {
         return None;
     };
@@ -40,6 +45,7 @@ pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> O
         host,
         defined: Vec::new(),
         high_water: 0,
+        controls: controls::Controls::default(),
         first_temp: FIRST_TEMP + if cabac { CABAC_ROWS } else { 0 },
         contested,
     };
@@ -77,12 +83,21 @@ pub(super) fn lower(host: &mut impl Host, ops: &[SmirOp], profile: Profile) -> O
             compiler.operation(&op.kind)?;
         }
     }
+    let constant_pc = if let VReg::Imm(pc) = target {
+        Some(u32::try_from(pc).ok()?)
+    } else {
+        compiler.read(A, target)?;
+        compiler.host.store(NEXT_PC, A);
+        None
+    };
     compiler.host.finish();
     Some(Layout {
         cells: compiler
             .high_water
             .max(compiler.first_temp + compiler.defined.len()),
         cabac,
+        controls: compiler.controls,
+        constant_pc,
     })
 }
 
@@ -91,6 +106,7 @@ struct Compiler<'a, H> {
     defined: Vec<bool>,
     first_temp: usize,
     high_water: usize,
+    controls: controls::Controls,
     contested: u32,
 }
 
@@ -106,8 +122,9 @@ impl<H: Host> Compiler<'_, H> {
     fn read(&mut self, reg: Reg, src: VReg) -> Option<()> {
         match src {
             VReg::Imm(value) => self.host.immediate(reg, value as u64),
-            VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr)) => self.host.load(reg, OLD_USR),
-            VReg::Arch(arch) => self.host.load(reg, arch_cell(arch)?),
+            VReg::Arch(arch) => self
+                .host
+                .load(reg, arch_cell(arch).or_else(|| self.controls.read(arch))?),
             VReg::Virtual(id) => {
                 let index = id.0 as usize;
                 if !*self.defined.get(index)? {
@@ -153,7 +170,7 @@ impl<H: Host> Compiler<'_, H> {
                 self.defined[index] = true;
                 self.first_temp + index
             }
-            VReg::Arch(arch) => arch_cell(arch)?,
+            VReg::Arch(arch) => arch_cell(arch).or_else(|| self.controls.write(arch))?,
             VReg::Imm(_) => return None,
         };
         if width == OpWidth::W128 {
@@ -262,6 +279,17 @@ impl<H: Host> Compiler<'_, H> {
         use OpKind as K;
         match *op {
             K::HexagonCheckGprWrites { mask, cond, sense } => self.claim(mask, cond, sense),
+            K::HexagonWritePacketCount { high, src } => {
+                self.read(A, src)?;
+                self.host.store(self.controls.write_count(high), A);
+                Some(())
+            }
+            K::Fence {
+                kind: crate::smir::ir::types::FenceKind::ISync,
+            } => {
+                self.controls.isync = true;
+                Some(())
+            }
             K::Bswap { dst, src, width }
             | K::Rbit { dst, src, width }
             | K::Clz { dst, src, width }
@@ -514,6 +542,11 @@ impl<H: Host> Compiler<'_, H> {
                 width,
             } => {
                 self.read(C, cond)?;
+                if dst == VReg::Arch(ArchReg::Hexagon(HexagonReg::P(3))) && src_false == dst {
+                    // The loop0 drain is the last guarded P3 assignment.
+                    // Preserve its write enable even when P3 was already 0xff.
+                    self.host.store(P3_SELECTED, C);
+                }
                 self.read(A, src_true)?;
                 self.read(B, src_false)?;
                 self.host.select();

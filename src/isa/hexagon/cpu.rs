@@ -938,23 +938,16 @@ impl HexagonVcpu {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            if let Some(success) = self.jit.execute(
-                self._isa,
-                state.packet_pc,
-                &admitted_words,
-                rules.predicate_writes(),
-                &mut self.regs,
-            ) {
+            if let Some(success) = self.try_native(state.packet_pc, &admitted_words, &rules) {
                 if !success {
                     return Ok(Some(VcpuExit::Exception(
                         super::decode::MULTIPLE_GPR_WRITES,
                     )));
                 }
                 self.effects.floating_point = rules.has_fp_operation();
-                // Native admission excludes transfers and loop-end markers.
-                // All other retirement, including HVM time and debugger
-                // exits, still goes through the normal packet transaction.
-                self.set_pc(scan_pc);
+                // The native leaf has selected the next packet PC and link.
+                // HVM time, counters, FP traps and debugger exits still
+                // retire exactly once in the normal packet transaction.
                 return Ok(None);
             }
             forwarded.resolve(self, &mut state)?;

@@ -8,8 +8,9 @@ use crate::config::HexagonIsa;
 use crate::isa::hexagon::clocks::Profile;
 use crate::smir::HexagonLifter;
 use crate::smir::ir::ops::{OpKind, SmirOp};
+use crate::smir::ir::types::VReg;
 use crate::smir::ir::types::{Condition, FunctionId, OpWidth, SourceArch};
-use crate::smir::ir::{FunctionBuilder, SmirFunction, Terminator, TrapKind};
+use crate::smir::ir::{FunctionBuilder, SmirFunction, Terminator};
 use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
 use crate::smir::lower::{CodeBuffer, runtime::ExecMem};
 use crate::smir::optimize::{OptLevel, optimize_function};
@@ -17,7 +18,10 @@ use crate::vm::vcpu::HexagonRegisters;
 
 #[cfg(any(test, target_arch = "aarch64"))]
 mod aarch64;
+mod controls;
+mod flow;
 mod scalar;
+pub(crate) use controls::PacketState;
 #[cfg(test)]
 mod tests;
 #[cfg(any(test, target_arch = "x86_64"))]
@@ -27,11 +31,13 @@ const PRED: usize = 32;
 const OLD_PRED: usize = 36;
 const CLAIMS: usize = 40;
 const CONFLICT: usize = 41;
-const OLD_USR: usize = 42;
+const NEXT_PC: usize = 42;
 const STICKY: usize = 43;
 // Scratch slots are private to a single operation. Every read follows
 // a write in that operation, even when reusing the vCPU's frame.
-const SCRATCH: usize = 44;
+const CONTROL: usize = 44;
+const P3_SELECTED: usize = CONTROL + 32;
+const SCRATCH: usize = P3_SELECTED + 1;
 const FIRST_TEMP: usize = SCRATCH + 12;
 // DECbin reserves a bounded lookup table before its virtual registers.
 const CABAC_ROWS: usize = 64;
@@ -87,6 +93,8 @@ trait Host {
 struct Layout {
     cells: usize,
     cabac: bool,
+    controls: controls::Controls,
+    constant_pc: Option<u32>,
 }
 
 fn lift(
@@ -99,6 +107,7 @@ fn lift(
     let mut context = LiftContext::new(SourceArch::Hexagon);
     let mut builder = FunctionBuilder::new(FunctionId(0), u64::from(pc));
     let mut ended = false;
+    let mut destination = None;
     for (i, word) in words.iter().enumerate() {
         let Some(word) = word else {
             if !ended {
@@ -106,18 +115,26 @@ fn lift(
             }
             continue;
         };
-        // Loops have their own PC, counter and P3 rules. No partial region
-        // or differently terminated word image can enter this leaf.
         let parse = (word >> 14) & 3;
-        if ended || parse == 2 {
+        if ended {
             return None;
         }
         ended = matches!(parse, 0 | 3);
         let addr = pc.wrapping_add(i as u32 * 4);
-        let result = lifter
+        let mut result = lifter
             .lift_insn(u64::from(addr), &word.to_le_bytes(), &mut context)
             .ok()?;
-        if !matches!(result.control_flow, ControlFlow::Fallthrough) || result.bytes_consumed != 4 {
+        if result.bytes_consumed != 4 {
+            return None;
+        }
+        if ended {
+            destination = Some(flow::destination(
+                result.control_flow,
+                addr.wrapping_add(4),
+                &mut context,
+                &mut result.ops,
+            )?);
+        } else if !matches!(result.control_flow, ControlFlow::Fallthrough) {
             return None;
         }
         for op in result.ops {
@@ -130,10 +147,11 @@ fn lift(
     if !ended {
         return None;
     }
-    // The sentinel keeps all live-out architectural effects at the boundary.
-    // The native code returns to direct retirement instead of executing it.
-    builder.set_terminator(Terminator::Trap {
-        kind: TrapKind::Halt,
+    // A real exit operand prevents DCE from deleting the last use of a
+    // computed target (especially the pre-link value in callr r31).
+    builder.set_terminator(Terminator::IndirectBranch {
+        target: destination?,
+        possible_targets: Vec::new(),
     });
     let mut fun = builder.finish();
     optimize_function(&mut fun, level);
@@ -154,14 +172,14 @@ impl NativePacket {
     ) -> Option<Self> {
         let function = lift(isa, pc, words, level)?;
         let block = function.entry_block()?;
-        if function.blocks.len() != 1
-            || !matches!(
-                block.terminator,
-                Terminator::Trap {
-                    kind: TrapKind::Halt
-                }
-            )
-        {
+        let Terminator::IndirectBranch {
+            target,
+            ref possible_targets,
+        } = block.terminator
+        else {
+            return None;
+        };
+        if function.blocks.len() != 1 || !possible_targets.is_empty() {
             return None;
         }
         let mut code = CodeBuffer::new();
@@ -169,7 +187,7 @@ impl NativePacket {
         let mut emitter = x86_64::Emitter::new(&mut code);
         #[cfg(target_arch = "aarch64")]
         let mut emitter = aarch64::Emitter(&mut code);
-        let layout = scalar::lower(&mut emitter, &block.ops, Profile::for_isa(isa))?;
+        let layout = scalar::lower(&mut emitter, &block.ops, Profile::for_isa(isa), target)?;
         let mapping = ExecMem::new(code.as_slice()).ok()?;
         Some(Self { mapping, layout })
     }
@@ -180,7 +198,7 @@ impl NativePacket {
         &self,
         registers: &mut HexagonRegisters,
         frame: &mut Vec<u64>,
-        predicate_writes: u8,
+        state: &mut PacketState,
     ) -> bool {
         frame.resize(self.layout.cells, 0);
         for (slot, value) in frame[..PRED].iter_mut().zip(registers.r) {
@@ -192,7 +210,8 @@ impl NativePacket {
         }
         frame[CLAIMS] = 0;
         frame[CONFLICT] = 0;
-        frame[OLD_USR] = u64::from(registers.usr());
+        frame[P3_SELECTED] = 0;
+        self.layout.controls.load(registers, state, frame);
         frame[STICKY] = 0;
         if self.layout.cabac {
             frame[FIRST_TEMP..FIRST_TEMP + CABAC_ROWS].copy_from_slice(&scalar::CABAC_TABLE);
@@ -206,6 +225,12 @@ impl NativePacket {
         if frame[CONFLICT] != 0 {
             return false;
         }
+        self.layout.controls.publish(registers, state, frame);
+        registers.set_pc(
+            self.layout
+                .constant_pc
+                .unwrap_or_else(|| frame[NEXT_PC] as u32),
+        );
         // OVF and the five FP exception flags become visible together.
         // Ordinary USR reads within the packet still use its entry value.
         if frame[STICKY] != 0 {
@@ -217,7 +242,10 @@ impl NativePacket {
         // A read-only predicate may have temporary old/new SMIR writes.
         // Only actual packet writes may update the packed C4 backing word.
         for i in 0..4 {
-            if predicate_writes & (1 << i) != 0 {
+            let pipeline = i == 3
+                && state.inner_end
+                && (frame[P3_SELECTED] != 0 || registers.p[3] != frame[PRED + 3] as u8);
+            if pipeline || state.predicates & (1 << i) != 0 {
                 registers.set_predicate(i, frame[PRED + i] as u8);
             }
         }

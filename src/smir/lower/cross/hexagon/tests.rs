@@ -33,8 +33,18 @@ fn add() -> OpKind {
 fn lower_both(ops: &[SmirOp], profile: Profile) -> Option<usize> {
     let mut x = CodeBuffer::new();
     let mut a = CodeBuffer::new();
-    let x = scalar::lower(&mut x86_64::Emitter::new(&mut x), ops, profile);
-    let a = scalar::lower(&mut aarch64::Emitter(&mut a), ops, profile);
+    let x = scalar::lower(
+        &mut x86_64::Emitter::new(&mut x),
+        ops,
+        profile,
+        VReg::imm(0x1004),
+    );
+    let a = scalar::lower(
+        &mut aarch64::Emitter(&mut a),
+        ops,
+        profile,
+        VReg::imm(0x1004),
+    );
     let result = x.map(|layout| layout.cells);
     assert_eq!(result, a.map(|layout| layout.cells));
     result
@@ -51,9 +61,16 @@ fn explicit_host_leaf_bytes_match_llvm_mc() {
         &mut x86_64::Emitter::new(&mut x),
         &ops,
         Profile::CycleAndTimer,
+        VReg::imm(0x1004),
     )
     .unwrap();
-    scalar::lower(&mut aarch64::Emitter(&mut a), &ops, Profile::CycleAndTimer).unwrap();
+    scalar::lower(
+        &mut aarch64::Emitter(&mut a),
+        &ops,
+        Profile::CycleAndTimer,
+        VReg::imm(0x1004),
+    )
+    .unwrap();
     assert_eq!(
         x.as_slice(),
         &[
@@ -104,8 +121,18 @@ fn admission_rejects_bad_boundaries_and_unsupported_registers() {
             width: W32,
         },
         K::Mov {
-            dst: arch(HexagonReg::Usr),
+            dst: arch(HexagonReg::PktCountLo),
             src: SrcOperand::Imm(0),
+            width: W32,
+        },
+        K::Mov {
+            dst: arch(HexagonReg::UpCycleHi),
+            src: SrcOperand::Imm(0),
+            width: W32,
+        },
+        K::Mov {
+            dst: arch(HexagonReg::UTimerLo),
+            src: SrcOperand::Imm(1),
             width: W32,
         },
         K::SatN {
@@ -199,6 +226,38 @@ fn admission_rejects_bad_boundaries_and_unsupported_registers() {
 }
 
 #[test]
+fn exit_targets_must_be_available_and_in_the_guest_address_space() {
+    let ops = packet([add()]);
+    for target in [
+        VReg::Virtual(VirtualId(0)),
+        VReg::imm(-1),
+        VReg::imm(0x1_0000_0000),
+        r(32),
+    ] {
+        let mut code = CodeBuffer::new();
+        assert!(
+            scalar::lower(
+                &mut x86_64::Emitter::new(&mut code),
+                &ops,
+                Profile::CycleAndTimer,
+                target
+            )
+            .is_none()
+        );
+        let mut code = CodeBuffer::new();
+        assert!(
+            scalar::lower(
+                &mut aarch64::Emitter(&mut code),
+                &ops,
+                Profile::CycleAndTimer,
+                target
+            )
+            .is_none()
+        );
+    }
+}
+
+#[test]
 fn last_encodable_cell_and_sparse_temporaries() {
     let limit = (MAX_CELLS - FIRST_TEMP) as u32;
     for id in [limit - 1, limit, u32::MAX] {
@@ -236,15 +295,26 @@ fn last_encodable_cell_and_sparse_temporaries() {
 }
 
 #[test]
-fn raw_images_must_have_one_unbroken_fallthrough_packet() {
+fn raw_images_must_have_one_unbroken_packet_with_a_supported_exit() {
+    for words in [
+        [Some(0xf301_8200), Some(0xf301_c201), None, None], // endloop0
+        [Some(0x59ff_fffe), None, None, None],              // direct jump
+        [Some(0x50bf_c000), None, None, None],              // callr r31
+    ] {
+        for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+            assert!(
+                NativePacket::compile(HexagonIsa::V69, 0x1000, &words, level).is_some(),
+                "{words:x?}"
+            );
+        }
+    }
     for words in [
         [None; 4],
         [Some(0xf301_4200), None, None, None],
         [Some(0xf301_4200), None, Some(0xf301_c201), None],
         [Some(0xf301_c200), Some(0xf301_c201), None, None],
-        [Some(0xf301_8200), Some(0xf301_c201), None, None],
         [Some(0x0000_c000), None, None, None],
-        [Some(0x59ff_fffe), None, None, None],
+        [Some(0x5400_c000), None, None, None],
     ] {
         for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
             assert!(
@@ -261,7 +331,8 @@ fn lower_leaf(ops: &[SmirOp]) -> NativePacket {
     let mut emitter = x86_64::Emitter::new(&mut code);
     #[cfg(target_arch = "aarch64")]
     let mut emitter = aarch64::Emitter(&mut code);
-    let layout = scalar::lower(&mut emitter, ops, Profile::CycleAndTimer).unwrap();
+    let layout =
+        scalar::lower(&mut emitter, ops, Profile::CycleAndTimer, VReg::imm(0x1004)).unwrap();
     NativePacket {
         mapping: ExecMem::new(code.as_slice()).unwrap(),
         layout,
@@ -293,7 +364,7 @@ fn signed_input_clamps_can_suppress_overflow_and_read_the_old_status() {
                 let mut regs = HexagonRegisters::default();
                 regs.set_usr(old);
                 regs.r[0] = value as u32;
-                assert!(leaf.execute(&mut regs, &mut frame, 0));
+                assert!(leaf.execute(&mut regs, &mut frame, &mut PacketState::default()));
                 assert_eq!(regs.r[0], value.clamp(0, 255) as u32);
                 assert_eq!(regs.r[1], old);
                 assert_eq!(
@@ -338,7 +409,7 @@ fn word_shift_counts_are_six_bits_in_the_native_leaf() {
             let mut regs = HexagonRegisters::default();
             regs.r[0] = value;
             regs.r[1] = count;
-            assert!(leaf.execute(&mut regs, &mut frame, 0));
+            assert!(leaf.execute(&mut regs, &mut frame, &mut PacketState::default()));
             let amount = count & 63;
             assert_eq!(regs.r[3], (u64::from(value) << amount) as u32);
             assert_eq!(regs.r[4], (u64::from(value) >> amount) as u32);
@@ -488,7 +559,7 @@ fn fp_expression_cells_are_bounded_and_reused_only_after_result_capture() {
         let mut regs = HexagonRegisters::default();
         regs.r[0] = input;
         regs.set_usr(4);
-        assert!(leaf.execute(&mut regs, &mut frame, 0));
+        assert!(leaf.execute(&mut regs, &mut frame, &mut PacketState::default()));
         assert_eq!(regs.r[1], expected);
         assert_eq!(regs.r[2], 4);
         assert_eq!(regs.usr(), 4 | flags);
