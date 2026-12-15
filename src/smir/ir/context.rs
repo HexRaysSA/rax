@@ -832,6 +832,8 @@ impl Aarch64RegState {
 /// Hexagon register state
 #[derive(Clone, Debug, Default)]
 pub struct HexagonRegState {
+    /// Host-controlled ISDB enable. A guest BRKPT is inert by default.
+    pub isdb_enabled: bool,
     /// Guest mode is opt-in. The ordinary Hexagon interpreter uses flat memory.
     pub hvm: Option<crate::isa::hexagon::HexagonHvm>,
     /// General purpose registers R0-R31

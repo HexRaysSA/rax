@@ -214,6 +214,19 @@ fn malformed_packet_boundaries_reject_before_any_operation() {
     for operations in [
         vec![OpKind::HexagonPacketBegin],
         vec![OpKind::HexagonPacketCommit],
+        vec![OpKind::HexagonBreak],
+        vec![
+            OpKind::HexagonPacketBegin,
+            OpKind::Nop,
+            OpKind::HexagonBreak,
+            OpKind::HexagonPacketCommit,
+        ],
+        vec![
+            OpKind::HexagonPacketBegin,
+            OpKind::HexagonBreak,
+            OpKind::Nop,
+            OpKind::HexagonPacketCommit,
+        ],
         vec![OpKind::HexagonCheckGprWrites {
             mask: 1,
             cond: None,

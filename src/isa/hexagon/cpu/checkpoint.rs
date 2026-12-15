@@ -550,6 +550,7 @@ impl Image {
         cpu.pending_packet = self.packet;
         cpu.effects = PacketEffects {
             isync: false,
+            breakpoint: false,
             guest_write: None,
             paired_gather,
             scatter_adds,
@@ -925,6 +926,8 @@ impl HexagonVcpu {
         image.validate(self)?;
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
         candidate.hvm = hvm;
+        // Debugger attachment belongs to the receiving host session.
+        candidate.debugger = self.debugger.clone();
         let paired_gather = image.validate_words(admitted)?;
         image.validate_increments(self, scatter_adds)?;
         image.install(

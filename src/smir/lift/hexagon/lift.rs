@@ -1391,22 +1391,10 @@ impl HexagonLifter {
                 return self.lift_deallocation(insn, addr, ctx);
             }
 
-            DecodedInsn::Trap1 { reg, imm } => {
-                // Keep the complete solo encoding at the supervisor exit.
-                // This distinguishes all register-mapped variants from trap0.
-                let word = crate::isa::hexagon::hvm::trap_word(*reg, *imm);
-                push_op!(OpKind::Swi { imm: word });
-                ControlFlow::Syscall
-            }
-
-            DecodedInsn::Trap0 { imm } => {
-                push_op!(OpKind::Swi {
-                    imm: u32::from(*imm)
-                });
-                ControlFlow::Syscall
-            }
-
-            DecodedInsn::GuestTransfer(_)
+            DecodedInsn::Breakpoint
+            | DecodedInsn::Trap0 { .. }
+            | DecodedInsn::Trap1 { .. }
+            | DecodedInsn::GuestTransfer(_)
             | DecodedInsn::TfrCrR { .. }
             | DecodedInsn::TfrRrCr { .. } => {
                 return self.lift_control_transfer(insn, addr, ctx);

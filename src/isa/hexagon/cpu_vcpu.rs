@@ -19,15 +19,70 @@ impl HexagonVcpu {
     /// Executes (or resumes) one packet, counting it once it commits. A packet
     /// suspended at an MMIO exit commits when it is resumed and completes.
     fn step_counted(&mut self) -> Result<Option<VcpuExit>> {
-        if self.hvm.is_some() {
+        #[cfg(feature = "debug")]
+        if self.effects.initial.is_none() && self.debugger.breakpoints.contains(&self.regs.pc()) {
+            return Ok(Some(VcpuExit::GdbBreakpoint {
+                addr: u64::from(self.regs.pc()),
+            }));
+        }
+        #[cfg(feature = "debug")]
+        let previous = self.packets;
+        let exit = if self.hvm.is_some() {
             self.step_hvm()
         } else {
             self.step_packet_atomic()
+        }?;
+        #[cfg(feature = "debug")]
+        if exit.is_none() && self.debugger.stepping && previous != self.packets {
+            return Ok(Some(VcpuExit::GdbStep));
         }
+        Ok(exit)
     }
 }
 
 impl VCpu for HexagonVcpu {
+    #[cfg(feature = "debug")]
+    fn set_single_step(&mut self, enabled: bool) {
+        self.debugger.stepping = enabled;
+    }
+    #[cfg(feature = "debug")]
+    fn is_single_step(&self) -> bool {
+        self.debugger.stepping
+    }
+    #[cfg(feature = "debug")]
+    fn set_debugger_active(&mut self, active: bool) {
+        self.debugger.attached = active;
+    }
+    #[cfg(feature = "debug")]
+    fn debugger_controls(&self) -> Option<crate::vm::vcpu::DebuggerControls> {
+        Some(self.debugger.controls())
+    }
+    #[cfg(feature = "debug")]
+    fn bind_debugger_controls(
+        &mut self,
+        controls: &crate::vm::vcpu::DebuggerControls,
+    ) -> Result<()> {
+        self.debugger.bind(controls)
+    }
+    #[cfg(feature = "debug")]
+    fn supports_debug_breakpoints(&self) -> bool {
+        true
+    }
+    #[cfg(feature = "debug")]
+    fn set_debug_breakpoint(&mut self, addr: u64) -> Result<()> {
+        self.debugger
+            .breakpoints
+            .insert(debugger::DebugState::address(addr)?);
+        Ok(())
+    }
+    #[cfg(feature = "debug")]
+    fn clear_debug_breakpoint(&mut self, addr: u64) -> Result<()> {
+        self.debugger
+            .breakpoints
+            .remove(&debugger::DebugState::address(addr)?);
+        Ok(())
+    }
+
     fn can_inject_interrupt(&self) -> bool {
         self.hvm_interrupt_window() != 0
     }

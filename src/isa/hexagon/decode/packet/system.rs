@@ -2,6 +2,37 @@
 //! V69 §§2.2.3 and 3.3.4, Table 10-6, and the instruction-specific notes.
 use super::*;
 
+/// Debug and supervisor exits omitted by the user-mode opcode table.
+pub(super) fn decode_exit(
+    word: u32,
+    isa: HexagonIsa,
+) -> Result<Option<DecodedInsn>, OpcodeRestriction> {
+    // V69 p.353. Bits 7:5 distinguish BRKPT from TLB and K0 locks.
+    // Dash fields are not operands.
+    if word & 0xffe0_00e0 == 0x6c20_0000 {
+        return Ok(Some(DecodedInsn::Breakpoint));
+    }
+    // V68 p.389. Keep the five reserved low bits and bit 13 out of
+    // the supervisor call's service number.
+    if let Some((reg, imm)) = crate::isa::hexagon::hvm::trap_operands(word) {
+        if reg != 0 && !isa_at_least(isa, HexagonIsa::V65) {
+            return Err(OpcodeRestriction::RegisterTrap);
+        }
+        return Ok(Some(DecodedInsn::Trap1 { reg, imm }));
+    }
+    Ok(None)
+}
+
+pub(super) fn trap0(word: u32, op: &DecodedOp) -> Result<DecodedInsn, OpcodeRestriction> {
+    // LLVM J2_trap0 fixes all non-immediate bits except the parse field.
+    // The generated user-mode table matches only the major opcode.
+    if word & 0x003f_20e3 != 0 {
+        return Err(OpcodeRestriction::ReservedTrap);
+    }
+    let imm = field_u8(op, b'i').ok_or(OpcodeRestriction::ReservedTrap)?;
+    Ok(DecodedInsn::Trap0 { imm })
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Violation {
     Trap,
@@ -78,6 +109,7 @@ impl PacketRules {
         let slot_zero = self.final_word && !extended;
         let ax = slot_zero && !state.non_ax;
         match op {
+            _ if matches!(insn, DecodedInsn::Breakpoint) && !solo => return Err(Violation::Solo),
             _ if matches!(insn, DecodedInsn::Trap0 { .. } | DecodedInsn::Trap1 { .. }) && !solo => {
                 return Err(Violation::Trap);
             }

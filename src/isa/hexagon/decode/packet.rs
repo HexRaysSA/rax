@@ -155,36 +155,29 @@ pub(crate) fn packet_word(
     immext: Option<u32>,
     isa: HexagonIsa,
 ) -> Result<(DecodedWord, Option<u8>), OpcodeRestriction> {
-    if let Some(access) = GuestTransfer::decode(word)? {
-        return Ok(access.decoded());
-    }
-    // V68 p.389 and LLVM J2_trap1. The source opcode table comes
-    // from a user-mode emulator and omits the supervisor trap entirely.
-    // Keep the five reserved low bits and bit 13 out of the immediate.
-    if let Some((reg, imm)) = crate::isa::hexagon::hvm::trap_operands(word) {
-        if reg != 0 && !isa_at_least(isa, HexagonIsa::V65) {
-            return Err(OpcodeRestriction::RegisterTrap);
-        }
+    if let Some(insn) = system::decode_exit(word, isa)? {
         return Ok((
             DecodedWord {
-                insn: DecodedInsn::Trap1 { reg, imm },
+                insn,
                 used_ext: false,
                 opcode: None,
             },
             None,
         ));
     }
+    if let Some(access) = GuestTransfer::decode(word)? {
+        return Ok(access.decoded());
+    }
     let Some(mut op) = opcode::decode_word(word) else {
         return Ok((DecodedWord::unknown(word), None));
     };
     op.opcode = branches::for_revision(op.opcode, isa);
-    // LLVM J2_trap0 fixes all non-immediate bits except the parse field.
-    // The generated user-mode table matches only the major opcode.
-    if op.opcode == Opcode::J2_trap0 && word & 0x003f_20e3 != 0 {
-        return Err(OpcodeRestriction::ReservedTrap);
-    }
     check_opcode(&op, isa)?;
-    let (insn, used_ext) = decode_main(&op, word, immext);
+    let (insn, used_ext) = if op.opcode == Opcode::J2_trap0 {
+        (system::trap0(word, &op)?, false)
+    } else {
+        decode_main(&op, word, immext)
+    };
     let dst = match insn {
         DecodedInsn::JumpSet { dst, .. } => Some(dst),
         _ => match opcode::SCALAR_RESULT_FIELD[op.opcode as usize] {

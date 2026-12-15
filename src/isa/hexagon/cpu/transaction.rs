@@ -24,6 +24,8 @@ pub(super) struct PacketEffects {
     pub(super) floating_point: bool,
     /// Solo instruction. No MMIO or other slot can suspend this packet.
     pub(super) isync: bool,
+    /// ISDB stops are solo and cannot straddle a device request.
+    pub(super) breakpoint: bool,
     pub(super) guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
@@ -266,7 +268,14 @@ impl HexagonVcpu {
         );
         let fp_trap =
             self.effects.floating_point && fp::trap_pending(self.regs.usr(), self.fp_trap_enables);
+        let debug_exit = self
+            .effects
+            .breakpoint
+            .then(|| self.debugger.stop(self.old_regs().pc()));
         self.discard_packet();
+        if let Some(exit) = debug_exit {
+            return Ok(Some(exit));
+        }
         if fp_trap {
             return Ok(Some(VcpuExit::Exception(fp::FP_TRAP)));
         }

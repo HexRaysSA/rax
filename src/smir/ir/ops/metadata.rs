@@ -10,6 +10,20 @@ use crate::smir::ir::ops::{
 use crate::smir::ir::types::{ArchReg, HexagonReg, VReg, X86Reg};
 
 impl OpKind {
+    /// These effects require the Hexagon packet interpreter. Standalone
+    /// execution must reject them before any architectural side effect.
+    pub(crate) fn requires_hexagon_packet(&self) -> bool {
+        matches!(
+            self,
+            OpKind::HexagonPacketBegin
+                | OpKind::HexagonPacketCommit
+                | OpKind::HexagonBreak
+                | OpKind::HexagonGuestRead { .. }
+                | OpKind::HexagonGuestWrite { .. }
+                | OpKind::HexagonCheckGprWrites { .. }
+        )
+    }
+
     /// Fail-safe whitelist for the SMIR native hot-block JIT: returns true ONLY
     /// for register/immediate-only integer ops, explicitly state-backed control
     /// reads, and narrowly modeled system operations with exact helper-backed
@@ -734,6 +748,7 @@ impl OpKind {
             | OpKind::HexagonPacketBegin
             | OpKind::HexagonPacketCommit
             | OpKind::HexagonGuestWrite { .. }
+            | OpKind::HexagonBreak
             | OpKind::HexagonCheckGprWrites { .. }
             | OpKind::Nop
             | OpKind::Undefined { .. }
@@ -749,6 +764,7 @@ impl OpKind {
         // architecture context, so a dead division still has a fault effect.
         self.reads_memory()
             || matches!(self, OpKind::DivU { .. } | OpKind::DivS { .. })
+            || self.requires_hexagon_packet()
             || self.has_fp_status_side_effects()
             || matches!(self, OpKind::X86Opmask(op) if op.writes_memory())
             || matches!(
@@ -757,11 +773,6 @@ impl OpKind {
                     | OpKind::ArmInstructionCommit { .. }
                     | OpKind::ArmPauth(..)
                     | OpKind::EbpfInstruction { .. }
-                    | OpKind::HexagonPacketBegin
-                    | OpKind::HexagonPacketCommit
-                    | OpKind::HexagonGuestRead { .. }
-                    | OpKind::HexagonGuestWrite { .. }
-                    | OpKind::HexagonCheckGprWrites { .. }
                     | OpKind::HvxIndexed(..)
                     | OpKind::HvxMemory(..)
                     | OpKind::Store { .. }

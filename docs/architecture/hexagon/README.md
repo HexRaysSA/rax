@@ -348,6 +348,22 @@ tests all five sticky flags against that effective mask after commit
 The SMIR interpreter publishes the instruction fence through the memory
 backend and carries the effective mask across blocks.
 
+## Debugger handoff
+
+The solo `brkpt` instruction (`0x6c20c000`) retires as a no-op with the
+in-system debugger (ISDB) disabled. Enable the handoff with
+`HexagonVcpu::set_isdb_enabled(true)` or set the SMIR Hexagon register
+state's `isdb_enabled` field. The CPU returns `VcpuExit::Debug`. SMIR
+returns `ExitReason::Breakpoint` with the instruction address. Both leave
+the PC at the following packet. See the [V69 instruction description](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=353).
+
+With the `debug` feature, attaching a debugger also enables the handoff
+and routes it to `GdbBreakpoint`. Host execute breakpoints stop before
+the selected packet without patching guest code. A single step covers
+the whole packet, including any device completions. A restored CPU keeps
+the target session's debugger settings. The guest checkpoint never
+contains the source debugger's attachment or breakpoints.
+
 ## Atomic memory
 
 The direct CPU reserves exactly the addressed word (4 bytes) or doubleword

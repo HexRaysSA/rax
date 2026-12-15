@@ -217,16 +217,7 @@ impl SmirInterpreter {
             return self.execute_aarch64_boundaries(ctx, memory, block, limit);
         }
         if ctx.source_arch == SourceArch::Hexagon
-            && block.ops.iter().any(|op| {
-                matches!(
-                    op.kind,
-                    OpKind::HexagonPacketBegin
-                        | OpKind::HexagonPacketCommit
-                        | OpKind::HexagonGuestRead { .. }
-                        | OpKind::HexagonGuestWrite { .. }
-                        | OpKind::HexagonCheckGprWrites { .. }
-                )
-            })
+            && block.ops.iter().any(|op| op.kind.requires_hexagon_packet())
         {
             return self.execute_hexagon_packets(ctx, memory, block, limit);
         }

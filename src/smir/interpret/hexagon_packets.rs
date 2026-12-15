@@ -303,8 +303,24 @@ impl SmirInterpreter {
         // Reject incomplete, nested or unmatched packets before executing any
         // operation. Unmarked instrumentation may surround complete packets.
         let mut active = None;
-        for op in &block.ops {
+        for (index, op) in block.ops.iter().enumerate() {
             match op.kind {
+                OpKind::HexagonBreak => {
+                    let solo = active == Some(op.guest_pc)
+                        && block.ops[..index]
+                            .last()
+                            .is_some_and(|begin| matches!(begin.kind, OpKind::HexagonPacketBegin))
+                        && block.ops.get(index + 1).is_some_and(|end| {
+                            matches!(end.kind, OpKind::HexagonPacketCommit)
+                                && end.guest_pc == op.guest_pc
+                        });
+                    if !solo {
+                        return BlockResult::Exit(ExitReason::Unsupported {
+                            addr: op.guest_pc,
+                            operation: "non-solo Hexagon BRKPT",
+                        });
+                    }
+                }
                 OpKind::HexagonGuestRead { .. } | OpKind::HexagonGuestWrite { .. }
                     if active.is_none() =>
                 {
@@ -349,6 +365,7 @@ impl SmirInterpreter {
         let mut retired = 0;
         let mut virtual_call = None;
         let mut floating_point = false;
+        let mut isdb_stop = None;
         let mut written_gprs = 0u32;
         for (index, op) in block.ops.iter().enumerate() {
             if let OpKind::HexagonPacketBegin = op.kind {
@@ -391,6 +408,12 @@ impl SmirInterpreter {
             // translation snapshot in PacketMemory can predate an earlier
             // packet's G4 write and must not supply a later G4 read.
             match op.kind {
+                OpKind::HexagonBreak => {
+                    if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.isdb_enabled) {
+                        isdb_stop = Some(op.guest_pc);
+                    }
+                    continue;
+                }
                 OpKind::HexagonGuestRead { index, dst } => {
                     let value = hvm::event_record(context)[index as usize];
                     context.write_vreg(dst, u64::from(value));
@@ -479,6 +502,9 @@ impl SmirInterpreter {
                 context.arch_regs.set_pc(context.pc);
                 context.insn_count = context.insn_count.saturating_add(1);
                 retired += 1;
+                if let Some(addr) = isdb_stop.take() {
+                    return BlockResult::Exit(ExitReason::Breakpoint { addr });
+                }
                 if let Some(outcome) = virtual_call.take() {
                     return hvm::resume(context, outcome);
                 }

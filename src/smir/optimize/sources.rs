@@ -22,7 +22,7 @@ impl OpKind {
             }
             OpKind::HvxIndexed(op) => result.extend(op.sources()),
             OpKind::HvxMemory(op) => result.extend(op.sources()),
-            OpKind::HexagonGuestRead { .. } => {}
+            OpKind::HexagonGuestRead { .. } | OpKind::HexagonBreak => {}
             OpKind::HexagonGuestWrite { src, .. } => result.push(*src),
             OpKind::HexagonCheckGprWrites { cond, .. } => result.extend(*cond),
             OpKind::HexagonPacketBegin | OpKind::HexagonPacketCommit => {

@@ -518,6 +518,7 @@ impl HexagonVcpu {
                 self.set_branch(branch, target, false);
             }
             DecodedInsn::Nop | DecodedInsn::HintJumpReg { .. } => {}
+            DecodedInsn::Breakpoint => self.effects.breakpoint = self.isdb_enabled(),
             DecodedInsn::CompoundCmpJump {
                 kind,
                 src1,

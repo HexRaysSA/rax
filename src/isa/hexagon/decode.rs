@@ -459,6 +459,8 @@ pub enum DecodedInsn {
     },
     /// G4 guest-register access in slot 3, sharing the HVM event record.
     GuestTransfer(GuestTransfer),
+    /// Solo ISDB handoff, or a no-op when the debugger is disabled.
+    Breakpoint,
     TfrCrR {
         dst: u8,
         src: u8,
@@ -1316,12 +1318,6 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
                 used,
             )
         }
-        Opcode::J2_trap0 => (
-            DecodedInsn::Trap0 {
-                imm: req!(field_u8(decoded, b'i')),
-            },
-            false,
-        ),
         Opcode::S2_allocframe => {
             let base = req!(field_u8(decoded, b'x'));
             let imm = req!(decode_field_uimm(decoded, b'i', None)).0;

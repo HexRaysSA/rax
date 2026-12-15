@@ -1,3 +1,5 @@
+#[path = "breakpoint.rs"]
+mod breakpoint;
 #[path = "packet_loops.rs"]
 mod packet_loops;
 

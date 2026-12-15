@@ -108,6 +108,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 {"letter":"x", "bits":[20,19,18,17,16], "value":reg, "width":5},
                 {"letter":"i", "bits":[12,11,10,9,8,4,3,2], "value":imm, "width":8},
             ]),
+            HexInsn::Breakpoint => json!([]),
             HexInsn::GuestTransfer(transfer) => {
                 let (src, dst) = transfer.operands();
                 json!([
@@ -158,6 +159,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             "word": hex_u32(word),
             "parse_bits": parse,
             "opcode": match decoded.insn {
+                HexInsn::Breakpoint => Some("Y2_break"),
                 HexInsn::Trap1 { .. } => Some("J2_trap1"),
                 HexInsn::GuestTransfer(transfer) => Some(transfer.opcode()),
                 _ => decoded.opcode.map(hex_opcode::opcode_name),

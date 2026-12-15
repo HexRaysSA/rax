@@ -68,6 +68,20 @@ impl HexagonLifter {
             op_id += 1;
         };
         match *insn {
+            DecodedInsn::Breakpoint => push(OpKind::HexagonBreak),
+            DecodedInsn::Trap1 { reg, imm } => {
+                // Preserve both register-mapped variants and the distinction from trap0.
+                push(OpKind::Swi {
+                    imm: crate::isa::hexagon::hvm::trap_word(reg, imm),
+                });
+                return Ok((ops, ControlFlow::Syscall));
+            }
+            DecodedInsn::Trap0 { imm } => {
+                push(OpKind::Swi {
+                    imm: u32::from(imm),
+                });
+                return Ok((ops, ControlFlow::Syscall));
+            }
             DecodedInsn::GuestTransfer(access) => {
                 for half in 0..=u8::from(access.pair) {
                     let index = access.guest + half;
@@ -178,7 +192,7 @@ impl HexagonLifter {
                     self.hex_reg(src),
                 );
             }
-            _ => unreachable!("only scalar control and G4 transfers dispatch here"),
+            _ => unreachable!("only system exits and control transfers dispatch here"),
         }
         Ok((ops, ControlFlow::Fallthrough))
     }

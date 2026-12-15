@@ -1219,6 +1219,9 @@ pub enum OpKind {
 
     /// Publish the current Hexagon packet's validated memory/register effects.
     HexagonPacketCommit,
+    /// Solo BRKPT. If ISDB is enabled, report the packet address after
+    /// retirement. The debugger owns the enable, not the guest register file.
+    HexagonBreak,
 
     /// One 32-bit half of a G4 access to the HVM event record. Check
     /// privilege even for dead reads. Both halves of a pair retire or

@@ -1177,3 +1177,21 @@ fn isync_publishes_a_single_instruction_fence_at_the_packet_boundary() {
         assert_eq!(ops.last().unwrap()["opcode"], "hexagon_packet_commit");
     }
 }
+
+#[test]
+fn brkpt_is_a_conditional_debug_effect_with_fallthrough() {
+    for word in [0x6c20_c000, 0x6c3f_ff1f] {
+        let value = packet(&[word]);
+        assert_eq!(value["decoded_ops"][0]["opcode"], "Y2_break");
+        assert_eq!(value["control_flow"]["kind"], "fallthrough");
+        assert_eq!(value["decoded_ops"][0]["control_flow"]["next_pc"], "0x1004");
+        let operations = value["smir"]["ops"].as_array().unwrap();
+        assert_eq!(operations.len(), 3);
+        assert_eq!(operations[1]["opcode"], "hexagon_break");
+        assert_eq!(operations[1]["side_effects"], true);
+        assert_eq!(operations[1]["writes"], serde_json::json!([]));
+    }
+    for packet_words in [[0x6c20_4000, 0xb000_c020], [0x9181_4006, 0x6c20_c000]] {
+        assert_rejected(&packet(&packet_words), "must execute alone");
+    }
+}

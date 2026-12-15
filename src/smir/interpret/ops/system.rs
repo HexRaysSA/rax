@@ -176,11 +176,7 @@ impl SmirInterpreter {
             // ==================================================================
             // SYSTEM / PRIVILEGED
             // ==================================================================
-            OpKind::HexagonPacketBegin
-            | OpKind::HexagonPacketCommit
-            | OpKind::HexagonGuestRead { .. }
-            | OpKind::HexagonGuestWrite { .. }
-            | OpKind::HexagonCheckGprWrites { .. } => {
+            kind if kind.requires_hexagon_packet() => {
                 ctx.request_exit(ExitReason::Unsupported {
                     addr: op.guest_pc,
                     operation: "Hexagon packet operation outside a Hexagon execution context",
