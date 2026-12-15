@@ -502,6 +502,9 @@ pub trait VCpu: Send {
     ) {
     }
 
+    /// Attach a shared console RX queue for ARM926EJ-S Versatile/PB and Integrator/CP boards.
+    fn attach_arm926_console_rx(&mut self, _rx: std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {}
+
     /// Attach the PCI host bridge so the emulator MMU can divert a physical
     /// MMIO aperture from RAM to PCI device BAR handlers. `ap_base..ap_end`
     /// bounds that aperture. Default no-op — only the x86_64 emulator backend

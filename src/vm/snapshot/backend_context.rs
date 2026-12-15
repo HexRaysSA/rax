@@ -31,6 +31,10 @@ pub const GSC_CONTEXT: u32 = 10;
 pub const S5L8900_CONTEXT: u32 = 11;
 /// Managed Linux KVM CPU and shared VM records.
 pub const KVM_X86_64_CONTEXT: u32 = 12;
+/// ARM926EJ-S RealView Versatile/PB (`versatilepb`) core and complete board peripherals.
+pub const VERSATILEPB_CONTEXT: u32 = 13;
+/// ARM926EJ-S Integrator/CP (`integratorcp`) core and complete board peripherals.
+pub const INTEGRATORCP_CONTEXT: u32 = 14;
 
 pub(crate) const KVM_CPU_TAG: &[u8; 8] = b"RAXKCPU1";
 pub(crate) const KVM_VM_TAG: &[u8; 8] = b"RAXKVM01";

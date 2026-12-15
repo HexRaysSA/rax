@@ -87,6 +87,12 @@ impl Vmm {
                     u.queue_input(guest_bytes);
                 }
             }
+        } else if let Some(ref rx) = self.arm926_rx {
+            if !guest_bytes.is_empty()
+                && let Ok(mut buf) = rx.lock()
+            {
+                buf.extend_from_slice(guest_bytes);
+            }
         } else if let Some(ref pl011) = self.pl011 {
             // AArch64: feed the PL011 and drive its SPI line through
             // the VM's interrupt controller (in-kernel GIC on HVF).

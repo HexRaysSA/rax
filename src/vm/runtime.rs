@@ -287,6 +287,8 @@ pub struct Vmm {
     pl011: Option<Arc<std::sync::Mutex<Pl011>>>,
     /// Samsung S3C UART console device (ARMv6 machines only).
     s3c_uart: Option<Arc<std::sync::Mutex<S3cUart>>>,
+    /// Shared host-to-guest console RX queue for ARM926EJ-S (`versatilepb` / `integratorcp`) boards.
+    arm926_rx: Option<Arc<std::sync::Mutex<Vec<u8>>>>,
     pit: Arc<std::sync::Mutex<Pit>>,
     pic: Arc<std::sync::Mutex<DualPic>>,
     lapic: Arc<std::sync::Mutex<LocalApic>>,
@@ -488,7 +490,7 @@ impl Vmm {
         // Emulator accesses memory directly, no registration needed
 
         // Select the guest machine.
-        let machine = machine::from_arch_kind(config.arch);
+        let machine = machine::from_config(&config);
         vm.configure_cpu_topology(
             config.vcpus,
             machine
@@ -588,6 +590,11 @@ impl Vmm {
         } else {
             None
         };
+        let arm926_rx = if config.arch == ArchKind::Armv5tej {
+            Some(Arc::new(std::sync::Mutex::new(Vec::new())))
+        } else {
+            None
+        };
 
         let serial = Arc::new(std::sync::Mutex::new(Serial16550::new(SERIAL_BASE)));
         if let Ok(mut serial_guard) = serial.lock() {
@@ -602,7 +609,7 @@ impl Vmm {
         {
             platform.bind_serial(serial.clone())?;
         }
-        if pl011.is_none() && s3c_uart.is_none() {
+        if pl011.is_none() && s3c_uart.is_none() && arm926_rx.is_none() {
             if let Some(base) = serial_mmio_base {
                 mmio_bus.register(
                     MmioRange { base, len: 8 },
@@ -770,6 +777,9 @@ impl Vmm {
             if let Some(uart) = &s3c_uart {
                 vcpu.attach_s3c_uart(uart.clone());
             }
+            if let Some(rx) = &arm926_rx {
+                vcpu.attach_arm926_console_rx(rx.clone());
+            }
 
             let local_apic = if cpu_id == 0 {
                 lapic.clone()
@@ -857,6 +867,7 @@ impl Vmm {
             serial,
             pl011,
             s3c_uart,
+            arm926_rx,
             pit,
             pic,
             lapic,

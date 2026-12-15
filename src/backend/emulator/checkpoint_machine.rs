@@ -1,7 +1,8 @@
 //! A saved private producer selects a machine family before CPU construction.
 use super::*;
 use crate::vm::snapshot::{
-    BackendContexts, GSC_CONTEXT, RISCV_CONTEXT, S3C64XX_CONTEXT, S5L8900_CONTEXT,
+    BackendContexts, GSC_CONTEXT, INTEGRATORCP_CONTEXT, RISCV_CONTEXT, S3C64XX_CONTEXT,
+    S5L8900_CONTEXT, VERSATILEPB_CONTEXT,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +72,34 @@ fn classify(
             ));
         }
         return Ok(Some(MachineFamily::Generic));
+    }
+    if arch == ArchKind::Armv5tej {
+        if entries
+            .iter()
+            .flatten()
+            .any(|c| c.kind == INTEGRATORCP_CONTEXT)
+        {
+            if entries
+                .iter()
+                .any(|c| c.as_ref().is_none_or(|c| c.kind != INTEGRATORCP_CONTEXT))
+            {
+                return Err(Error::InvalidConfig(
+                    "checkpoint Integrator/CP machine has missing or conflicting CPU producers"
+                        .into(),
+                ));
+            }
+            return Ok(Some(MachineFamily::IntegratorCp));
+        }
+        if entries
+            .iter()
+            .flatten()
+            .any(|c| c.kind != VERSATILEPB_CONTEXT)
+        {
+            return Err(Error::InvalidConfig(
+                "checkpoint ARMv5TEJ machine has a foreign CPU producer".into(),
+            ));
+        }
+        return Ok(Some(MachineFamily::VersatilePb));
     }
     let gsc = entries.iter().flatten().any(|c| c.kind == GSC_CONTEXT);
     if gsc {

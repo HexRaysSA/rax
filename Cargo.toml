@@ -72,6 +72,10 @@ name = "arm_vfp_a32"
 path = "tests/suites/isa/arm/aarch32/vfp.rs"
 
 [[test]]
+name = "arm926_boards"
+path = "tests/suites/machine/arm926/boot.rs"
+
+[[test]]
 name = "aarch64_mmu"
 path = "tests/suites/isa/arm/mmu_contract.rs"
 

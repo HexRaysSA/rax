@@ -4,14 +4,18 @@
 //! set semantics live under [`crate::isa`], while execution mechanisms live
 //! under [`crate::backend`].
 
+pub mod arm926_boot;
 pub mod arm_virt;
+pub mod atags;
 pub mod fdt;
 pub mod gsc;
 pub mod hexagon_baremetal;
+pub mod integratorcp;
 pub mod pc;
 pub mod riscv_virt;
 pub mod s3c64xx;
 pub mod s5l8900;
+pub mod versatilepb;
 
 // Compatibility aliases for the previous architecture-named machine modules.
 pub use arm_virt as arm;
@@ -174,13 +178,33 @@ pub trait Machine: Send + Sync {
 /// `machine` terminology.
 pub use Machine as Arch;
 
+/// Create a machine implementation honoring board-level selection in [`VmConfig`].
+pub fn from_config(config: &VmConfig) -> Box<dyn Machine> {
+    if config.arch == ArchKind::Armv5tej
+        && let Some(board) = config.arm_board
+    {
+        return match board {
+            crate::config::Arm32BoardKind::IntegratorCp => {
+                Box::new(integratorcp::IntegratorCpMachine::new())
+            }
+            _ => Box::new(versatilepb::VersatilePbMachine::new()),
+        };
+    }
+    from_arch_kind(config.arch)
+}
+
 /// Create a machine implementation from the legacy architecture selector.
 pub fn from_arch_kind(kind: ArchKind) -> Box<dyn Machine> {
     match kind {
         ArchKind::X86_64 => Box::new(pc::PcMachine::new()),
         ArchKind::Hexagon => Box::new(hexagon_baremetal::HexagonBaremetalMachine::new()),
         ArchKind::Aarch64 => Box::new(arm_virt::Aarch64VirtMachine::new()),
-        ArchKind::Armv5tej => Box::new(arm_virt::Armv7aVirtMachine::new()),
+        ArchKind::Armv5tej => match std::env::var("RAX_MACHINE").as_deref() {
+            Ok("integratorcp" | "integrator_cp") => {
+                Box::new(integratorcp::IntegratorCpMachine::new())
+            }
+            _ => Box::new(versatilepb::VersatilePbMachine::new()),
+        },
         ArchKind::Armv7a => Box::new(arm_virt::Armv7aVirtMachine::new()),
         ArchKind::Armv8a32 => Box::new(arm_virt::Armv8a32VirtMachine::new()),
         ArchKind::CortexM => Box::new(arm_virt::CortexMMachine::new()),

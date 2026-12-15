@@ -352,8 +352,13 @@ impl Vm for EmulatorVm {
             },
             ArchKind::CortexM => Ok(Box::new(cortex_m::CortexMVcpu::new(id, mem))),
             ArchKind::Armv5tej => {
-                let mut cpu = aarch32::Aarch32Vcpu::new(id, mem);
-                cpu.configure_fp_profile(self.aarch32_isa);
+                let board = match self.machine {
+                    MachineFamily::IntegratorCp => Arm32BoardKind::IntegratorCp,
+                    _ => Arm32BoardKind::VersatilePb,
+                };
+                let mut cpu =
+                    crate::machine::versatilepb::Arm926BoardVcpu::new(id, board, mem, true);
+                cpu.configure_isa(self.aarch32_isa);
                 Ok(Box::new(cpu))
             }
             ArchKind::Armv7a => {

@@ -509,7 +509,7 @@ pub const ARMV7A_INITRD_ADDR: u64 = 0x5400_0000;
 
 /// Insert `linux,initrd-start`/`linux,initrd-end` into a flattened device
 /// tree's `/chosen` node (creating the node if absent), rebuilding the blob.
-fn fdt_set_initrd(dtb: &[u8], start: u32, end: u32) -> Result<Vec<u8>> {
+pub(crate) fn fdt_set_initrd(dtb: &[u8], start: u32, end: u32) -> Result<Vec<u8>> {
     let be32 = |off: usize| -> u32 { u32::from_be_bytes(dtb[off..off + 4].try_into().unwrap()) };
     if dtb.len() < 40 || be32(0) != 0xD00D_FEED {
         return Err(Error::KernelLoad("invalid device tree blob".to_string()));
