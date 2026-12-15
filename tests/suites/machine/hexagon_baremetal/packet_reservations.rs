@@ -350,3 +350,10 @@ fn lifted_reservations_do_not_transfer_between_backends_or_survive_aba() {
         }
     }
 }
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "jit_reservations.rs"]
+mod native;

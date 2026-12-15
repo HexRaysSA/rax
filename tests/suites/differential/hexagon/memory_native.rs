@@ -19,12 +19,11 @@ fn required(words: &[u32], isa: HexagonIsa) -> bool {
             | Store { .. }
             | StoreNew { .. }
             | StoreImm { .. }
-            | StoreCond {
-                success_pred: None, ..
-            }
+            | LoadLocked { .. }
+            | StoreCond { .. }
             | DeallocFrame { .. }
             | DeallocReturn { .. } => count += 1,
-            LoadLocked { .. } | StoreCond { .. } | AllocFrame { .. } => {
+            AllocFrame { .. } => {
                 return false;
             }
             _ => {}

@@ -13,6 +13,18 @@ impl HexagonVcpu {
         dst: u8,
         results: &mut [Option<u32>; 32],
     ) -> Result<()> {
+        let value = self.load_locked_value(addr, width)?;
+        if width == MemWidth::Double {
+            let pair = usize::from(dst & !1);
+            results[pair] = Some(value as u32);
+            results[pair + 1] = Some((value >> 32) as u32);
+        } else {
+            results[usize::from(dst)] = Some(value as u32);
+        }
+        Ok(())
+    }
+
+    pub(super) fn load_locked_value(&self, addr: u32, width: MemWidth) -> Result<u64> {
         let addr = self.logical_address(addr, crate::error::MemoryAccessKind::Read)?;
         let size = width_bytes(width) as usize;
         self.require_ram_span(addr, size)?;
@@ -22,24 +34,37 @@ impl HexagonVcpu {
         let bytes = self
             .monitor
             .read_exclusive(&self.mem, u64::from(addr), size)?;
-        if width == MemWidth::Double {
-            let pair = usize::from(dst & !1);
-            let value = match self.endian {
-                Endianness::Little => u64::from_le_bytes(bytes.try_into().expect("doubleword LL")),
-                Endianness::Big => u64::from_be_bytes(bytes.try_into().expect("doubleword LL")),
-            };
-            results[pair] = Some(value as u32);
-            results[pair + 1] = Some((value >> 32) as u32);
+        Ok(if width == MemWidth::Double {
+            let pair = bytes.try_into().expect("doubleword LL");
+            match self.endian {
+                Endianness::Little => u64::from_le_bytes(pair),
+                Endianness::Big => u64::from_be_bytes(pair),
+            }
         } else {
-            results[usize::from(dst)] = Some(match self.endian {
-                Endianness::Little => u32::from_le_bytes(bytes.try_into().expect("word LL")),
-                Endianness::Big => u32::from_be_bytes(bytes.try_into().expect("word LL")),
-            });
-        }
-        Ok(())
+            let word = bytes.try_into().expect("word LL");
+            u64::from(match self.endian {
+                Endianness::Little => u32::from_le_bytes(word),
+                Endianness::Big => u32::from_be_bytes(word),
+            })
+        })
     }
 
     pub(super) fn store_conditional(&self, addr: u32, width: MemWidth, src: u8) -> Result<bool> {
+        let value = if width == MemWidth::Double {
+            let pair = usize::from(src & !1);
+            u64::from(self.regs.r[pair]) | (u64::from(self.regs.r[pair + 1]) << 32)
+        } else {
+            u64::from(self.regs.r[usize::from(src)])
+        };
+        self.store_conditional_value(addr, width, value)
+    }
+
+    pub(super) fn store_conditional_value(
+        &self,
+        addr: u32,
+        width: MemWidth,
+        value: u64,
+    ) -> Result<bool> {
         let size = width_bytes(width) as u8;
         // The low 12 bits are identical in every HVM page size. Without
         // a possible match there is no memory or page-table access.
@@ -64,15 +89,13 @@ impl HexagonVcpu {
         // same allocation locks as invalidation and publication. Comparing
         // loaded bytes would miss identical writes and ABA sequences.
         let result = if width == MemWidth::Double {
-            let pair = usize::from(src & !1);
-            let value = u64::from(self.regs.r[pair]) | (u64::from(self.regs.r[pair + 1]) << 32);
             let bytes = match self.endian {
                 Endianness::Little => value.to_le_bytes(),
                 Endianness::Big => value.to_be_bytes(),
             };
             self.monitor.write_exclusive(&self.mem, address, &bytes)?
         } else {
-            let value = self.regs.r[usize::from(src)];
+            let value = value as u32;
             let bytes = match self.endian {
                 Endianness::Little => value.to_le_bytes(),
                 Endianness::Big => value.to_be_bytes(),

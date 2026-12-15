@@ -13,6 +13,13 @@ pub(super) struct Transfers {
 }
 
 impl Transfers {
+    pub(super) fn locked(&self) -> bool {
+        matches!(
+            self.boundary.as_ref().map(|b| b.kind),
+            Some(TransferKind::LoadLocked(_) | TransferKind::StoreConditional(_))
+        )
+    }
+
     pub(super) fn finish(self) -> Option<Option<memory::Boundary>> {
         (self.guard.is_none() && self.modify_write.is_none()).then_some(self.boundary)
     }
@@ -184,6 +191,46 @@ impl<H: Host> Compiler<'_, H> {
                     self.host.select();
                 }
                 self.write(dst, W64)
+            }
+            K::LoadExclusive {
+                dst,
+                ref addr,
+                width: width @ (MemWidth::B4 | MemWidth::B8),
+            } if matches!(dst, VReg::Virtual(_))
+                || (width == MemWidth::B4
+                    && matches!(dst, VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31))))) =>
+            {
+                self.checked_transfer(
+                    addr,
+                    None,
+                    width,
+                    Read,
+                    TransferKind::LoadLocked(memory::width(width)?),
+                )?;
+                self.host.load(A, memory::VALUE);
+                self.write(dst, W64)
+            }
+            K::StoreExclusive {
+                status: status @ VReg::Virtual(_),
+                src,
+                ref addr,
+                width: width @ (MemWidth::B4 | MemWidth::B8),
+            } => {
+                // A failed SC is a predicate result, even if the address
+                // would fault on a normal store. The reservation service
+                // determines whether there is an access to check at all.
+                if self.transfers.guard.is_some() || self.transfers.boundary.is_some() {
+                    return None;
+                }
+                self.read(A, src)?;
+                self.host.store(memory::VALUE, A);
+                self.request(addr, None, memory::ADDRESS, memory::ENABLED)?;
+                self.transfers.boundary = Some(memory::Boundary {
+                    resume: self.host.finish(),
+                    kind: TransferKind::StoreConditional(memory::width(width)?),
+                });
+                self.host.load(A, memory::VALUE);
+                self.write(status, W32)
             }
             K::HexagonZeroLine { ref addr } => {
                 self.checked_transfer(addr, None, MemWidth::B32, Write, TransferKind::ZeroLine)

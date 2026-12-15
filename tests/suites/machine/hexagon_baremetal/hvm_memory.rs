@@ -115,6 +115,28 @@ fn same_packet_forwarding_and_locked_pairs_follow_physical_aliases() {
             VALUE.to_le_bytes()
         );
         for level in LEVELS {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            if words == [LL, SC] {
+                let (mut native, ram) = direct(&image, &before);
+                for _ in 0..packets {
+                    assert!(native.step_jit(level).unwrap().is_none());
+                }
+                let actual = regs(&native);
+                assert_eq!((actual.r[3], actual.p[0]), (DATA, 0xff));
+                assert_eq!(
+                    ram.read_obj::<[u8; 4]>(GuestAddress(0x6000)).unwrap(),
+                    VALUE.to_le_bytes()
+                );
+                let expected_native = if std::env::var_os("RAX_NO_JIT").is_none() {
+                    2
+                } else {
+                    0
+                };
+                assert_eq!(native.jit_stats().native_packets, expected_native);
+            }
             let (mut ctx, mut mem) = lifted(&image, &before, level);
             step(&mut ctx, &mut mem, &words, level);
             assert_eq!(ctx.insn_count, 1 + packets);

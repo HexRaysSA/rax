@@ -266,6 +266,11 @@ impl<H: Host> Compiler<'_, H> {
         if mask == 0 {
             return Some(());
         }
+        // LL replaces a reservation and a successful SC publishes its
+        // bytes immediately. No potential conflict may follow either.
+        if self.transfers.locked() {
+            return None;
+        }
         if let Some(cell) = source {
             self.host.load(A, cell);
             self.constant(And, 1);
@@ -305,6 +310,8 @@ impl<H: Host> Compiler<'_, H> {
             | K::PredLoad { .. }
             | K::Store { .. }
             | K::PredStore { .. }
+            | K::LoadExclusive { .. }
+            | K::StoreExclusive { .. }
             | K::AtomicStore { .. } => self.transfer(op),
             K::HexagonCheckGprWrites { mask, cond, sense } => {
                 self.claim(u64::from(mask), cond, sense)

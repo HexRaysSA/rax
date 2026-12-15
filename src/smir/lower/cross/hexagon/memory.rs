@@ -48,6 +48,8 @@ impl Action {
 #[derive(Clone, Copy)]
 pub(crate) enum TransferKind {
     Scalar(Action, MemWidth),
+    LoadLocked(MemWidth),
+    StoreConditional(MemWidth),
     ZeroLine,
 }
 
@@ -70,25 +72,34 @@ impl Boundary {
         frame: &mut [u64],
         issue: impl FnOnce(Transfer) -> crate::error::Result<Option<u64>>,
     ) -> crate::error::Result<bool> {
-        if frame[GUARD_ENABLED] != frame[ENABLED] {
-            return Ok(false);
-        }
-        if frame[ENABLED] == 0 {
-            frame[VALUE] = 0;
-            return Ok(true);
+        if matches!(self.kind, TransferKind::StoreConditional(_)) {
+            // SC has no separate alignment probe. It is unconditional
+            // and cannot consume the guard cells from a prior packet.
+            if frame[ENABLED] != 1 {
+                return Ok(false);
+            }
+        } else {
+            if frame[GUARD_ENABLED] != frame[ENABLED] {
+                return Ok(false);
+            }
+            if frame[ENABLED] == 0 {
+                frame[VALUE] = 0;
+                return Ok(true);
+            }
+            if frame[ADDRESS] != frame[GUARD_ADDRESS] {
+                return Ok(false);
+            }
         }
         let Ok(address) = u32::try_from(frame[ADDRESS]) else {
             return Ok(false);
         };
-        if frame[ADDRESS] != frame[GUARD_ADDRESS] {
-            return Ok(false);
-        }
         let request = Transfer {
             address,
             kind: self.kind,
             value: if matches!(
                 self.kind,
                 TransferKind::Scalar(Action::Store | Action::Release, _)
+                    | TransferKind::StoreConditional(_)
             ) {
                 frame[VALUE]
             } else {

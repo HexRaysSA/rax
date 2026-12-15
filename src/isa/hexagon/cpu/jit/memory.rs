@@ -12,6 +12,24 @@ pub(super) struct Update {
     logical: u32,
 }
 
+fn check_alignment(
+    pc: u32,
+    address: u32,
+    width: MemWidth,
+    access: crate::error::MemoryAccessKind,
+) -> Result<u32> {
+    let alignment = width_bytes(width);
+    if address % alignment != 0 {
+        return Err(Error::AlignmentFault {
+            pc: u64::from(pc),
+            address: u64::from(address),
+            alignment,
+            access,
+        });
+    }
+    Ok(alignment)
+}
+
 impl HexagonVcpu {
     pub(super) fn native_transfer(
         &self,
@@ -24,20 +42,25 @@ impl HexagonVcpu {
             kind,
             value,
         } = request;
-        let TransferKind::Scalar(action, width) = kind else {
-            self.zero_cache_line(pc, address)?;
-            return Ok(Some(0));
+        let (action, width) = match kind {
+            TransferKind::ZeroLine => {
+                self.zero_cache_line(pc, address)?;
+                return Ok(Some(0));
+            }
+            TransferKind::LoadLocked(width) => {
+                check_alignment(pc, address, width, crate::error::MemoryAccessKind::Read)?;
+                return self.load_locked_value(address, width).map(Some);
+            }
+            TransferKind::StoreConditional(width) => {
+                // SMIR exclusive status is zero on success. The second
+                // leaf turns it into a full Hexagon predicate byte.
+                let success = self.store_conditional_value(address, width, value)?;
+                return Ok(Some(u64::from(!success)));
+            }
+            TransferKind::Scalar(action, width) => (action, width),
         };
         let access = action.access();
-        let alignment = width_bytes(width);
-        if address % alignment != 0 {
-            return Err(Error::AlignmentFault {
-                pc: u64::from(pc),
-                address: u64::from(address),
-                alignment,
-                access,
-            });
-        }
+        let alignment = check_alignment(pc, address, width, access)?;
         let logical = match action {
             Action::ModifyRead => {
                 let logical = self.memop_address(address, width)?;

@@ -274,3 +274,55 @@ fn memop_writeback_cannot_redirect_or_retry_the_original_read() {
         }
     }
 }
+
+#[test]
+fn locked_access_requires_a_final_conflict_free_boundary() {
+    use crate::error::MemoryAccessKind::{Read, Write};
+    use crate::smir::ir::types::{Address, MemWidth::*};
+    let address = Address::Direct(r(1));
+    let tmp = VReg::Virtual(VirtualId(0));
+    let guard = |width, access| K::CheckMemoryAlignment {
+        addr: address.clone(),
+        width,
+        access,
+        cond: None,
+    };
+    let ll = |width, dst| K::LoadExclusive {
+        dst,
+        addr: address.clone(),
+        width,
+    };
+    let sc = |width, status| K::StoreExclusive {
+        status,
+        src: r(2),
+        addr: address.clone(),
+        width,
+    };
+    let admit = |body| lower_both(&packet(body), Profile::CycleAndTimer).is_some();
+    for width in [B1, B2, B4, B8, B16, B32, B64] {
+        let valid = matches!(width, B4 | B8);
+        assert_eq!(admit(vec![guard(width, Read), ll(width, tmp)]), valid);
+        assert_eq!(admit(vec![sc(width, tmp)]), valid);
+        assert!(!admit(vec![ll(width, tmp)]));
+        assert!(!admit(vec![guard(width, Write), sc(width, tmp)]));
+    }
+    let claim = K::HexagonCheckGprWrites {
+        mask: 4,
+        cond: None,
+        sense: true,
+    };
+    for body in [
+        vec![guard(B4, Read), ll(B8, tmp)],
+        vec![guard(B4, Write), ll(B4, tmp)],
+        vec![guard(B8, Read), ll(B8, r(2))],
+        vec![sc(B4, r(2))],
+        vec![guard(B4, Read), ll(B4, tmp), sc(B4, tmp)],
+        vec![sc(B4, tmp), sc(B4, tmp)],
+        vec![claim.clone(), guard(B4, Read), ll(B4, r(2)), claim.clone()],
+        vec![claim.clone(), sc(B8, tmp), claim.clone()],
+    ] {
+        assert!(!admit(body));
+    }
+    // A real duplicate detected before the reservation service is safe.
+    assert!(admit(vec![claim.clone(), claim, sc(B4, tmp)]));
+}

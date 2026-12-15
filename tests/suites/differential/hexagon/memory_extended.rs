@@ -1219,3 +1219,79 @@ fn diff_unpack_extended_displacements_and_index_wrap() {
         }
     }
 }
+
+#[test]
+fn diff_locked_packet_inputs_and_store_status() {
+    // V69 PRM §5.12 and pp.349-350. LL and SC are separate packets,
+    // each with packet-old inputs. The SC can write a predicate that a
+    // companion reads. A mismatched address does not store any data.
+    let Some((bin, base)) = oracle_mem() else {
+        return oracle_wire::unavailable("[hexagon_mem_diff] locked packet inputs require QEMU");
+    };
+    let mut samples = Vec::new();
+    let mut loads = Vec::new();
+    let mut stores = Vec::new();
+    for (width, dst, src) in [("w", "r4", "r2"), ("d", "r5:4", "r3:2")] {
+        for alu in ["", "r2=#7;", "r1=#0;", "r0=p0;"] {
+            for register in ["r1", "r6"] {
+                loads.push(format!("{{ {dst}=mem{width}_locked(r1) }}"));
+                stores.push(format!(
+                    "{{ {alu} mem{width}_locked({register},p0)={src} }}"
+                ));
+                samples.push((width, register));
+            }
+        }
+    }
+    let encoded = assemble(&loads).expect("assemble load locked");
+    let conditional = assemble(&stores).expect("assemble store conditional");
+    let mut batch = Vec::new();
+    for (i, (load, store)) in encoded.iter().zip(&conditional).enumerate() {
+        for reserve in [false, true] {
+            let mut st = [0; ST_WORDS];
+            st[1] = base;
+            st[2] = 0x4433_2211;
+            st[3] = 0x8877_6655;
+            st[6] = base + 16;
+            st[I_PRED] = 0x5aa5_ff80;
+            st[I_USR] = 0x21;
+            let mut words = if reserve { load.clone() } else { Vec::new() };
+            words.extend(store);
+            assert!(words.len() <= 3, "{}", stores[i]);
+            batch.push(Case {
+                words,
+                st,
+                arena: [0xa5; ARENA],
+            });
+        }
+    }
+    assert_eq!(batch.len(), 32);
+    for (cpu, revisions) in common_memory_profiles() {
+        let replies = run_oracle_cpu(&bin, &batch, cpu);
+        for (i, (case, expected)) in batch.iter().zip(&replies).enumerate() {
+            let (width, register) = samples[i / 2];
+            let success = i % 2 == 1 && register == "r1";
+            let mut bytes = case.arena;
+            if success {
+                let n = if width == "w" { 4 } else { 8 };
+                bytes[..n].copy_from_slice(&0x8877_6655_4433_2211u64.to_le_bytes()[..n]);
+            }
+            assert_eq!(
+                expected.st[I_PRED],
+                0x5aa5_ff00 | if success { 0xff } else { 0 }
+            );
+            assert_eq!(expected.arena, bytes);
+            for &isa in revisions {
+                let label = format!(
+                    "{isa:?} vs {cpu}: {} reserved={}",
+                    stores[i / 2],
+                    i % 2 == 1
+                );
+                let direct = run_rax_isa(&case.words, case, base, isa)
+                    .unwrap_or_else(|| panic!("rejected {label}"));
+                assert_eq!(direct.st[..=I_USR], expected.st[..=I_USR], "{label}");
+                assert_eq!(direct.arena, expected.arena, "{label}");
+                check_lifted_isa(case, expected, base, &label, isa);
+            }
+        }
+    }
+}

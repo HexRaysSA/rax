@@ -958,11 +958,22 @@ SMIR reports one `hexagon_zero_line` write. The differential test uses
 aligned addresses because QEMU 11.0.3 rounds misaligned inputs down.
 Separate packet and HVM tests check the fault and original address.
 
-The native audit checks 466 scalar transfer encodings using independent
+The native path uses the same physical reservation monitor as direct
+execution for word and doubleword locked accesses
+([V69 PRM, §5.12 and pp. 349–350](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=349)).
+A load checks alignment and mapping before replacing a live reservation.
+A store with a mismatched width or page offset consumes the reservation
+and returns a false predicate without an address probe. A possible
+physical match goes through translation and an atomic reservation check.
+The second native leaf converts the returned store status into a predicate
+byte. The compiler rejects any potentially conflicting register claim
+after the locked access.
+
+The native audit checks 470 scalar transfer encodings using independent
 RAM images for both guest byte orders. The `hexagon_mem_diff` tests
 compare the register file and 256-byte arena with QEMU and assert actual
 native entry on the covered packets. Packets with two memory instructions,
-locked operations, frame-limit checks and unsupported operation shapes
+frame-limit checks and unsupported operation shapes
 continue through direct execution. The generic SMIR hot-block gate remains
 closed to Hexagon packet operations. The `jit` tests in
 `hexagon_bare_metal` verify native invocation counts and exact fallback.
