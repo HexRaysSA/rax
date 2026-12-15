@@ -1412,8 +1412,10 @@ impl HexagonLifter {
                 ControlFlow::Syscall
             }
 
-            DecodedInsn::Trap0 => {
-                push_op!(OpKind::Swi { imm: 0 });
+            DecodedInsn::Trap0 { imm } => {
+                push_op!(OpKind::Swi {
+                    imm: u32::from(*imm)
+                });
                 ControlFlow::Syscall
             }
 

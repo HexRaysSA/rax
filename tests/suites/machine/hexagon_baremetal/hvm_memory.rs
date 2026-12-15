@@ -404,7 +404,7 @@ fn mapped_mmio_and_checkpoints_keep_logical_targets_and_guest_addresses() {
         })
     ));
     let raw = source.capture_backend_context().unwrap().unwrap();
-    assert_eq!(&raw.data[..8], b"RAXHM001");
+    assert_eq!(&raw.data[..8], b"RAXHM002");
     let state = source.get_state().unwrap();
     let mut target = HexagonVcpu::new_hvm(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
     let mut flat = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
@@ -515,11 +515,14 @@ fn malformed_trap_group_never_installs_a_map_or_writes_a_register() {
         mem.write_slice(&image, GuestAddress(0)).unwrap();
         let mut cpu = HexagonVcpu::new_hvm(0, mem, HexagonIsa::V68, Endianness::Little);
         cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
-        let initial = cpu.capture_backend_context().unwrap().unwrap().data;
-        assert!(cpu.step_insn().is_err());
-        assert_eq!(
-            cpu.capture_backend_context().unwrap().unwrap().data,
-            initial
-        );
+        assert!(matches!(
+            cpu.step_insn(),
+            Err(Error::InvalidInstruction { pc: 0x1000, .. })
+        ));
+        assert_eq!(regs(&cpu).r, before.r);
+        assert_eq!(cpu.current_pc(), 0x1000);
+        assert_eq!(cpu.instruction_count(), 0);
+        // HVM §5.2 terminates execution before a vector has been registered.
+        assert!(matches!(cpu.step_insn(), Ok(Some(VcpuExit::Shutdown))));
     }
 }

@@ -1,6 +1,7 @@
 mod alignment;
 mod atomic;
 mod destinations;
+mod events;
 mod execute;
 mod indexed;
 mod mapping;
@@ -751,10 +752,10 @@ impl HexagonVcpu {
                 *entry = Some(w);
                 let pb = (w >> 14) & 0x3;
                 let illegal = || {
-                    Error::Emulator(format!(
-                        "invalid Hexagon packet at {:#010x}",
-                        state.packet_pc
-                    ))
+                    self.invalid_packet(
+                        state.packet_pc,
+                        format!("invalid Hexagon packet at {:#010x}", state.packet_pc),
+                    )
                 };
                 if !rules.word(w) {
                     return Err(illegal());
@@ -764,7 +765,10 @@ impl HexagonVcpu {
                         w, self._isa, extension,
                     )
                     .ok_or_else(|| {
-                        Error::Emulator(format!("invalid Hexagon duplex at {scan_pc:#010x}"))
+                        self.invalid_packet(
+                            state.packet_pc,
+                            format!("invalid Hexagon duplex at {scan_pc:#010x}"),
+                        )
                     })?;
                     if !rules.accept(&high.insn) || !rules.accept(&low.insn) {
                         return Err(illegal());
@@ -775,12 +779,18 @@ impl HexagonVcpu {
                 }
                 let (decoded, _) = super::decode::packet_word(w, extension.take(), self._isa)
                     .map_err(|why| {
-                        Error::Emulator(format!(
-                            "Hexagon {why} on {:?} at {scan_pc:#010x}",
-                            self._isa
-                        ))
+                        self.invalid_packet(
+                            state.packet_pc,
+                            format!("Hexagon {why} on {:?} at {scan_pc:#010x}", self._isa),
+                        )
                     })?;
                 let insn = decoded.insn;
+                if self.hvm.is_some()
+                    && decoded.opcode.is_none()
+                    && matches!(insn, DecodedInsn::Unknown(_))
+                {
+                    return Err(illegal());
+                }
                 if !rules.accept(&insn) {
                     return Err(illegal());
                 }
@@ -826,10 +836,14 @@ impl HexagonVcpu {
                 .flatten()
                 .any(|w| matches!((w >> 14) & 3, 0 | 3))
             {
-                return Err(Error::Emulator("Hexagon packet exceeds four words".into()));
+                return Err(
+                    self.invalid_packet(self.regs.pc(), "Hexagon packet exceeds four words".into())
+                );
             }
             if !rules.valid_histogram() {
-                return Err(Error::Emulator("invalid HVX histogram packet".into()));
+                return Err(
+                    self.invalid_packet(self.regs.pc(), "invalid HVX histogram packet".into())
+                );
             }
             self.effects.admitted_words = admitted_words;
             if claims.conflict {
@@ -924,7 +938,9 @@ impl HexagonVcpu {
                 break;
             }
             if inst_index >= 4 {
-                return Err(Error::Emulator("Hexagon packet exceeds four words".into()));
+                return Err(
+                    self.invalid_packet(self.regs.pc(), "Hexagon packet exceeds four words".into())
+                );
             }
             let word = admitted_words[inst_index]
                 .ok_or_else(|| Error::Emulator("missing admitted Hexagon packet word".into()))?;

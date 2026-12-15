@@ -726,10 +726,10 @@ impl HexagonVcpu {
                 }
             }
             DecodedInsn::Trap1 { reg, imm } => {
-                return self.virtual_instruction(reg, imm, new_r);
+                return self.virtual_instruction(Some(reg), imm, packet_pc, new_r, branch);
             }
-            DecodedInsn::Trap0 => {
-                return Ok(Some(VcpuExit::Shutdown));
+            DecodedInsn::Trap0 { imm } => {
+                return self.virtual_instruction(None, imm, packet_pc, new_r, branch);
             }
             // Read-modify-write memory op: mem[Rs+#off] OP= (Rt | #imm | bit).
             DecodedInsn::MemOp {

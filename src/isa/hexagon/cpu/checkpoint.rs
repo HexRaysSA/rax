@@ -11,7 +11,8 @@ const V3_TAG: &[u8; 8] = b"RAXHX003";
 const V4_TAG: &[u8; 8] = b"RAXHX004";
 const V5_TAG: &[u8; 8] = b"RAXHX005";
 const TAG: &[u8; 8] = b"RAXHX006";
-const HVM_TAG: &[u8; 8] = b"RAXHM001";
+const HVM_V1_TAG: &[u8; 8] = b"RAXHM001";
+const HVM_TAG: &[u8; 8] = b"RAXHM002";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -105,6 +106,15 @@ struct CurrentImage {
 #[derive(Serialize, Deserialize)]
 struct HvmImage {
     vm: crate::isa::hexagon::hvm::Hvm,
+    cpu: CurrentImage,
+}
+
+// V1 had no event table, G registers or interrupt state.
+#[derive(Serialize, Deserialize)]
+struct HvmV1Image {
+    endian: Endianness,
+    map: crate::isa::hexagon::hvm::mmu::AddressSpace,
+    user: bool,
     cpu: CurrentImage,
 }
 
@@ -541,7 +551,7 @@ impl HexagonVcpu {
         };
         let (tag, payload) = if let Some(vm) = &self.hvm {
             if !vm.valid(self.endian) {
-                return Err(invalid("invalid HVM page-table root"));
+                return Err(invalid("invalid HVM execution state"));
             }
             let image = HvmImage {
                 vm: vm.clone(),
@@ -580,11 +590,12 @@ impl HexagonVcpu {
             .data
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
-        if (tag == HVM_TAG) != self.hvm.is_some() {
+        let virtual_image = tag == HVM_TAG || tag == HVM_V1_TAG;
+        if virtual_image != self.hvm.is_some() {
             return Err(invalid("HVM execution profile differs"));
         }
         let legacy = tag == LEGACY_TAG;
-        if tag != HVM_TAG
+        if !virtual_image
             && !legacy
             && tag != V2_TAG
             && tag != V3_TAG
@@ -604,11 +615,26 @@ impl HexagonVcpu {
             core: image,
             floating_point,
             reservation_size,
-        } = if tag == HVM_TAG {
-            let envelope: HvmImage =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
-            if !envelope.vm.valid(self.endian) {
-                return Err(invalid("invalid HVM page-table root"));
+        } = if virtual_image {
+            let envelope: HvmImage = if tag == HVM_V1_TAG {
+                let v1: HvmV1Image = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                    .map_err(invalid)?;
+                HvmImage {
+                    vm: crate::isa::hexagon::hvm::Hvm {
+                        endian: v1.endian,
+                        map: v1.map,
+                        user: v1.user,
+                        ..Default::default()
+                    },
+                    cpu: v1.cpu,
+                }
+            } else {
+                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+            };
+            if !envelope.vm.valid(self.endian)
+                || (envelope.vm.events.stopped && envelope.cpu.core.initial.is_some())
+            {
+                return Err(invalid("invalid HVM execution state"));
             }
             hvm = Some(envelope.vm);
             envelope.cpu

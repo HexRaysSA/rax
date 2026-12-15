@@ -34,6 +34,8 @@ mod packet_atomic;
 #[path = "packet_commit.rs"]
 mod packet_commit;
 
+#[path = "hvm_events.rs"]
+mod hvm_events;
 #[path = "hvm_memory.rs"]
 mod hvm_memory;
 

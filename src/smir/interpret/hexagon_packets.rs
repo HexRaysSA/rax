@@ -260,6 +260,21 @@ impl SmirInterpreter {
         block: &SmirBlock,
         limit: u64,
     ) -> BlockResult {
+        if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.hvm.as_ref().is_some_and(|vm|vm.events.stopped))
+        {
+            return BlockResult::Exit(ExitReason::Halt);
+        }
+        let result = self.execute_packets_inner(context, memory, block, limit);
+        hvm::deliver(context, result)
+    }
+
+    fn execute_packets_inner(
+        &self,
+        context: &mut SmirContext,
+        memory: &mut dyn SmirMemory,
+        block: &SmirBlock,
+        limit: u64,
+    ) -> BlockResult {
         // Reject incomplete, nested or unmatched packets before executing any
         // operation. Unmarked instrumentation may surround complete packets.
         let mut active = None;
@@ -298,7 +313,7 @@ impl SmirInterpreter {
         };
         let mut snapshot: Option<PacketSnapshot> = None;
         let mut retired = 0;
-        let mut virtual_call = false;
+        let mut virtual_call = None;
         let mut floating_point = false;
         let mut written_gprs = 0u32;
         for (index, op) in block.ops.iter().enumerate() {
@@ -333,9 +348,9 @@ impl SmirInterpreter {
                 && snapshot.is_some()
             {
                 match hvm::call(context, imm) {
-                    Ok(false) => {}
-                    Ok(true) => {
-                        virtual_call = true;
+                    Ok(None) => {}
+                    Ok(Some(outcome)) => {
+                        virtual_call = Some(outcome);
                         continue;
                     }
                     Err(reason) => {
@@ -383,10 +398,8 @@ impl SmirInterpreter {
                 context.arch_regs.set_pc(context.pc);
                 context.insn_count = context.insn_count.saturating_add(1);
                 retired += 1;
-                if virtual_call {
-                    // The syscall terminator denotes the unhandled supervisor
-                    // exit. An HVM service instead resumes after the solo word.
-                    return BlockResult::Continue(context.pc);
+                if let Some(outcome) = virtual_call.take() {
+                    return hvm::resume(context, outcome);
                 }
                 if floating_point
                     && matches!(&context.arch_regs,

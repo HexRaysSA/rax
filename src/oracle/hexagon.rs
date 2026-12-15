@@ -365,7 +365,7 @@ fn hex_control_flow(insn: &HexInsn, packet_pc: u64, end_pc: u64) -> Value {
         HexInsn::Trap1 { reg, imm } => json!({
             "kind": "syscall", "trap": "trap1", "register": reg, "immediate": imm
         }),
-        HexInsn::Trap0 => json!({"kind": "syscall", "trap": "trap0"}),
+        HexInsn::Trap0 { imm } => json!({"kind": "syscall", "trap": "trap0", "immediate": imm}),
         HexInsn::LoopStartReg {
             loop_id,
             start_offset,

@@ -41,6 +41,7 @@ pub(crate) enum OpcodeRestriction {
     Revision { opcode: Opcode, minimum: u16 },
     PairOrder,
     RegisterTrap,
+    ReservedTrap,
 }
 
 impl OpcodeRestriction {
@@ -48,6 +49,7 @@ impl OpcodeRestriction {
         match self {
             Self::Revision { .. } | Self::RegisterTrap => "unsupported_hexagon_revision",
             Self::PairOrder => "unsupported_hvx_pair_order",
+            Self::ReservedTrap => "reserved_trap_encoding",
         }
     }
 }
@@ -58,6 +60,7 @@ impl std::fmt::Display for OpcodeRestriction {
             Self::Revision { opcode, minimum } => {
                 write!(f, "{} requires V{minimum}", opcode::opcode_name(*opcode))
             }
+            Self::ReservedTrap => f.write_str("reserved bits in trap0"),
             Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
             Self::PairOrder => f.write_str("invalid HVX pair order before V69"),
         }
@@ -118,6 +121,11 @@ pub(crate) fn packet_word(
     let Some(op) = opcode::decode_word(word) else {
         return Ok((DecodedWord::unknown(word), None));
     };
+    // LLVM J2_trap0 fixes all non-immediate bits except the parse field.
+    // The generated user-mode table matches only the major opcode.
+    if op.opcode == Opcode::J2_trap0 && word & 0x003f_20e3 != 0 {
+        return Err(OpcodeRestriction::ReservedTrap);
+    }
     check_opcode(&op, isa)?;
     let (insn, used_ext) = decode_main(&op, word, immext);
     let dst = match insn {
@@ -232,7 +240,7 @@ impl PacketRules {
         }
         // V68 p.389 and HVM Appendix A: system traps are solo. Checking
         // the word count also disallows an otherwise unconsumed extender.
-        if matches!(insn, DecodedInsn::Trap0 | DecodedInsn::Trap1 { .. })
+        if matches!(insn, DecodedInsn::Trap0 { .. } | DecodedInsn::Trap1 { .. })
             && (self.words != 1 || !self.final_word)
         {
             self.invalid_solo_group = true;
@@ -323,7 +331,7 @@ impl PacketRules {
             | DecodedInsn::JumpSet { .. }
             | DecodedInsn::JumpRegZero { .. }
             | DecodedInsn::Trap1 { .. }
-            | DecodedInsn::Trap0 => (false, false),
+            | DecodedInsn::Trap0 { .. } => (false, false),
             _ => return true,
         };
         let valid = self.end_loops == 0 && (!self.seen || self.permits_second && second);

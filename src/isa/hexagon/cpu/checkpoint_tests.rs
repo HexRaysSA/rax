@@ -928,6 +928,62 @@ fn hvm_user_mode_cannot_install_or_invalidate_address_maps() {
             user.step_insn().unwrap(),
             Some(VcpuExit::Exception(0x1b))
         ));
+        assert!(matches!(user.step_insn(), Ok(Some(VcpuExit::Shutdown))));
+        // The only change is the unhandled-event stop. Neither the active
+        // map nor any packet output may have changed.
+        user.hvm.as_mut().unwrap().events.stopped = false;
         assert_eq!(user.capture_private(false).unwrap().data, before);
     }
+}
+
+#[test]
+fn hvm_v1_map_migrates_with_disabled_interrupts_and_no_vector() {
+    use crate::isa::hexagon::hvm::{Hvm, mmu::AddressSpace};
+    let mut source = m(&[0x5480_c010, 0x5400_c004]); // vmgetie, trap0(#1)
+    source.hvm = Some(Hvm::default());
+    source.regs.r[0] = 23;
+    let mut raw = source.capture_private(false).unwrap();
+    let image: HvmImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    let legacy = HvmV1Image {
+        endian: Endianness::Little,
+        map: AddressSpace::Bootstrap,
+        user: false,
+        cpu: image.cpu,
+    };
+    raw.data = HVM_V1_TAG.to_vec();
+    raw.data.extend(crate::codec::serialize(&legacy).unwrap());
+    let mut target = m(&[0x5480_c010, 0x5400_c004]);
+    target.hvm = Some(Hvm::default());
+    target
+        .restore_private(
+            &source.get_state().unwrap(),
+            &EmulatorState::default(),
+            &raw,
+        )
+        .unwrap();
+    assert!(matches!(target.step_insn(), Ok(None)));
+    assert_eq!(target.regs.r[0], 0);
+    assert!(matches!(target.step_insn(), Ok(Some(VcpuExit::Shutdown))));
+    assert!(target.hvm.unwrap().events.stopped);
+}
+
+#[test]
+fn hvm_pre_vector_packet_error_changes_only_the_stop_state() {
+    use crate::isa::hexagon::hvm::Hvm;
+    let mut source = m(&[0x7800_46e8, 0x5480_c10c]);
+    source.hvm = Some(Hvm::default());
+    source.regs.r[0] = 0x2000;
+    source.regs.r[1] = 1;
+    let before = source.capture_private(false).unwrap().data;
+    assert!(matches!(
+        source.step_insn(),
+        Err(Error::InvalidInstruction { .. })
+    ));
+    assert!(source.hvm.as_ref().unwrap().events.stopped);
+    let mut target = m(&[0x7800_46e8, 0x5480_c10c]);
+    target.hvm = Some(Hvm::default());
+    restore(&source, &mut target);
+    assert!(matches!(target.step_insn(), Ok(Some(VcpuExit::Shutdown))));
+    target.hvm.as_mut().unwrap().events.stopped = false;
+    assert_eq!(target.capture_private(false).unwrap().data, before);
 }

@@ -784,3 +784,24 @@ fn trap1_reports_service_register_and_solo_packet_constraints() {
         }
     }
 }
+
+#[test]
+fn trap0_preserves_the_split_cause_and_rejects_reserved_fields() {
+    // LLVM 22 TableGen J2_trap0. All bits other than Ii and parse are fixed.
+    for cause in 0..=255u32 {
+        let word = 0x5400_c000 | ((cause & 0xf8) << 5) | ((cause & 7) << 2);
+        let value = packet(&[word]);
+        assert_eq!(value["control_flow"]["trap"], "trap0", "{word:08x}");
+        assert_eq!(value["control_flow"]["immediate"], cause, "{word:08x}");
+        assert_eq!(value["decoded_ops"][0]["fields"][0]["value"], cause);
+        assert_eq!(value["smir"]["bytes_consumed"], 4);
+    }
+    for bit in [0, 1, 5, 6, 7, 13, 16, 17, 18, 19, 20, 21] {
+        let value = packet(&[0x5400_d414 | (1 << bit)]);
+        assert_eq!(
+            value["packet_flags"]["warnings"][0], "reserved_trap_encoding",
+            "bit {bit}"
+        );
+        assert_ne!(value["control_flow"]["trap"], "trap0");
+    }
+}

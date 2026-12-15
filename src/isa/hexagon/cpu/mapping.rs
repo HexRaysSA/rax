@@ -116,31 +116,4 @@ impl HexagonVcpu {
             Ok(())
         })
     }
-
-    pub(super) fn virtual_instruction(
-        &mut self,
-        reg: u8,
-        number: u8,
-        results: &mut [Option<u32>; 32],
-    ) -> Result<Option<VcpuExit>> {
-        let Some(vm) = &mut self.hvm else {
-            return Err(Error::Emulator(
-                "Hexagon trap1 requires a supervisor or HVM".into(),
-            ));
-        };
-        if vm.user {
-            return Ok(Some(VcpuExit::Exception(0x1b)));
-        }
-        // HVM Table A-1 fixes the arguments of the two MMU operations
-        // in R0 and R1. The register form is for register-mapped services.
-        if reg == 0
-            && let Some(status) = vm.memory_call(number, self.regs.r[0], self.regs.r[1])
-        {
-            results[0] = Some(status);
-            return Ok(None);
-        }
-        Err(Error::Emulator(format!(
-            "unsupported HVM trap1(r{reg},#{number})"
-        )))
-    }
 }

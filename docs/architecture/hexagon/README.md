@@ -81,10 +81,34 @@ so aliases refer to the same storage. A failed walk retains the packet PC.
 Table 7-1 gives the access causes. An unusable descriptor raises machine
 check `0x03` on use. A backend without descriptor reads exits as unsupported.
 
-HVM checkpoints use `RAXHM001` to retain the mapping profile and the
-packet continuation. Flat snapshots keep `RAXHX006`. Restoring a different
-profile or omitting the HVM envelope fails before any state is published.
-The memory services alone do not provide a complete guest operating system.
+## HVM events
+
+The direct CPU and SMIR share the event state and virtual instruction
+semantics. A guest registers its word-aligned vector base with
+`trap1(#2)` (`vmsetvec`). An unaligned request returns −1 and keeps the
+previous base. Each vector is an instruction at the base plus four bytes
+per index. Machine checks use index 1, general exceptions use 2, and
+`trap0(#imm)` uses 5. These are the indices in HVM Table 5-3 and Linux
+v6.12's linked `arch/hexagon/kernel/vm_vectors.S` table. Linux's
+`hexagon_vm.h` also contains older vector numbers.
+
+A precise exception rolls back the packet and saves its PC in GELR.
+A software trap saves the following PC and the eight-bit immediate.
+Event entry records the previous privilege and interrupt enable in GSR,
+disables interrupts and switches to Guest mode. A transition from User
+mode exchanges R29 and GOSP. The guest saves the single four-register
+record with `vmgetregs` (#22) and reinstalls it with `vmsetregs` (#21)
+before `vmrte` (#1). A nested event overwrites this record. The guest can
+change or inspect interrupt enable with `vmsetie` (#3) and `vmgetie` (#4).
+An event before vector registration terminates this virtual processor.
+The initial fault remains visible to the monitor. Subsequent steps stop,
+as they do after `vmstop` (#19).
+
+HVM checkpoints use `RAXHM002` to retain the mapping profile, event
+state and packet continuation. An older `RAXHM001` image starts with no
+vector table and interrupts disabled. Flat snapshots keep `RAXHX006`.
+Restoring a different profile or omitting the HVM envelope fails before any
+state is published.
 
 ## Packet semantics
 

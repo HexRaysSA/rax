@@ -2,6 +2,7 @@
 //! witnesses. The logical backing alone receives the committed write list.
 use super::*;
 use crate::error::MemoryAccessKind::{self, Fetch, Read, Write};
+use crate::isa::hexagon::hvm::events::{CallError, Event, Resume};
 use crate::isa::hexagon::{HexagonHvm, HexagonHvmFault};
 
 #[derive(Clone, Copy)]
@@ -90,7 +91,15 @@ impl PacketMemory<'_> {
                 operation: "incomplete Hexagon packet",
             })?;
         let bytes = (last.guest_pc as u32).wrapping_sub(pc as u32);
-        if bytes > 12 || bytes & 3 != 0 || pc & 3 != 0 {
+        if pc & 3 != 0 {
+            return Err(ExitReason::AlignmentFault {
+                pc,
+                address: pc,
+                alignment: 4,
+                access: Fetch,
+            });
+        }
+        if bytes > 12 || bytes & 3 != 0 {
             return Err(ExitReason::Unsupported {
                 addr: pc,
                 operation: "invalid HVM packet span",
@@ -133,29 +142,79 @@ pub(super) fn state(context: &SmirContext) -> Option<HexagonHvm> {
     regs.hvm.clone()
 }
 
-/// Successful virtual calls retire the solo packet, then continue with the
-/// next fetch under the new mapping. Flat contexts retain the supervisor exit.
-pub(super) fn call(context: &mut SmirContext, word: u32) -> Result<bool, ExitReason> {
+/// Every successful HVM operation is a block boundary. The next fetch can
+/// use a different virtual map, privilege level, or event PC.
+pub(super) fn call(context: &mut SmirContext, word: u32) -> Result<Option<Resume>, ExitReason> {
     let ArchRegState::Hexagon(regs) = &mut context.arch_regs else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(vm) = &mut regs.hvm else {
-        return Ok(false);
+        return Ok(None);
     };
-    let Some((reg, imm)) = crate::isa::hexagon::hvm::trap_operands(word) else {
-        return Ok(false);
+    let outcome = if let Some((reg, imm)) = crate::isa::hexagon::hvm::trap_operands(word) {
+        vm.service(reg, imm, &mut regs.r).map_err(|why| match why {
+            CallError::Privilege => ExitReason::Interrupt { vector: 0x1b },
+            CallError::Unsupported => ExitReason::Unsupported {
+                addr: context.pc,
+                operation: "unsupported HVM trap1 service",
+            },
+        })?
+    } else if let Ok(imm) = u8::try_from(word) {
+        vm.dispatch(
+            Event::Trap(imm),
+            (context.pc as u32).wrapping_add(4),
+            &mut regs.r,
+        )
+    } else {
+        return Ok(None);
     };
-    if vm.user {
-        return Err(ExitReason::Interrupt { vector: 0x1b });
+    regs.sp = regs.r[29];
+    Ok(Some(outcome))
+}
+
+pub(super) fn resume(context: &mut SmirContext, outcome: Resume) -> BlockResult {
+    match outcome {
+        Resume::Next => {}
+        Resume::Transfer(target) => {
+            context.pc = u64::from(target);
+            context.arch_regs.set_pc(context.pc);
+        }
+        Resume::Stop => return BlockResult::Exit(ExitReason::Halt),
     }
-    if reg == 0
-        && let Some(status) = vm.memory_call(imm, regs.r[0], regs.r[1])
-    {
-        regs.set_r(0, status);
-        return Ok(true);
+    BlockResult::Continue(context.pc)
+}
+
+/// Called only after the packet snapshot has been restored or completely
+/// committed. Keep typed diagnostics for unhandled, pre-vector exits.
+pub(super) fn deliver(context: &mut SmirContext, result: BlockResult) -> BlockResult {
+    let ArchRegState::Hexagon(regs) = &mut context.arch_regs else {
+        return result;
+    };
+    let Some(vm) = &mut regs.hvm else {
+        return result;
+    };
+    let BlockResult::Exit(reason) = &result else {
+        return result;
+    };
+    let event = match reason {
+        ExitReason::HexagonHvmFault { fault, .. } => match *fault {
+            HexagonHvmFault::Access { cause, address } => Event::Exception {
+                cause: u16::from(cause),
+                address: Some(address),
+            },
+            HexagonHvmFault::InvalidMap { .. } => Event::MachineCheck(3),
+        },
+        ExitReason::AlignmentFault {
+            access, address, ..
+        } => Event::alignment(*access, *address as u32),
+        ExitReason::Interrupt { vector } => Event::exception(u16::from(*vector)),
+        _ => return result,
+    };
+    let action = vm.dispatch(event, context.pc as u32, &mut regs.r);
+    regs.sp = regs.r[29];
+    if action == Resume::Stop {
+        result
+    } else {
+        resume(context, action)
     }
-    Err(ExitReason::Unsupported {
-        addr: context.pc,
-        operation: "unsupported HVM trap1 service",
-    })
 }

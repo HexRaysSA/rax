@@ -488,7 +488,9 @@ pub enum DecodedInsn {
         /// See `LoopStartReg::lpcfg`.
         lpcfg: Option<u8>,
     },
-    Trap0,
+    Trap0 {
+        imm: u8,
+    },
     /// Solo system instruction. R0 is implicit in the historical form.
     Trap1 {
         reg: u8,
@@ -1434,7 +1436,12 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
                 used,
             )
         }
-        Opcode::J2_trap0 => (DecodedInsn::Trap0, false),
+        Opcode::J2_trap0 => (
+            DecodedInsn::Trap0 {
+                imm: req!(field_u8(decoded, b'i')),
+            },
+            false,
+        ),
         Opcode::S2_allocframe => {
             let base = req!(field_u8(decoded, b'x'));
             let imm = req!(decode_field_uimm(decoded, b'i', None)).0;
