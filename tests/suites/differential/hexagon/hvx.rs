@@ -1411,3 +1411,40 @@ fn diff_hvx_v6mpy() {
         0x6909,
     );
 }
+
+#[test]
+fn diff_hvx_temporary_assignments() {
+    // All single-vector operands are disjoint from explicitly named pairs
+    // so the register-permutation oracle can reverse either pair as well.
+    run_family(
+        "hvx_temporary",
+        &[
+            ("assign_dead", "{ v1.tmp = v5 }"),
+            ("combine_dead", "{ v1:0.tmp = vcombine(v5,v4) }"),
+            ("assign", "{ v1.tmp = v5; v2.w = vadd(v0.w,v1.w) }"),
+            ("alias", "{ v1.tmp = v5; v1.w = vadd(v0.w,v1.w) }"),
+            (
+                "twice",
+                "{ v1.tmp = v5; v2 = vor(v0,v1); v3 = vxor(v1,v7) }",
+            ),
+            (
+                "source_write",
+                "{ v1.tmp = v5; v5 = vxor(v2,v6); v7 = vor(v1,v2) }",
+            ),
+            (
+                "other_write",
+                "{ v1.tmp = v5; v6 = vxor(v3,v4); v2 = vxor(v1,v7) }",
+            ),
+            (
+                "combined",
+                "{ v1:0.tmp = vcombine(v5,v4); v3:2.h = vadd(v1:0.h,v7:6.h) }",
+            ),
+            (
+                "combined_top",
+                "{ v31:30.tmp = vcombine(v5,v4); v3:2.h = vadd(v31:30.h,v7:6.h) }",
+            ),
+        ],
+        16,
+        0x69_0069,
+    );
+}

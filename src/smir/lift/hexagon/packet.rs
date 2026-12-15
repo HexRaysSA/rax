@@ -101,6 +101,8 @@ impl HexagonLifter {
                 addr,
                 mnemonic: if self.packet_flow.rules.invalid_locked_group {
                     "illegal Hexagon locked packet grouping"
+                } else if self.packet_flow.rules.invalid_temporary_group {
+                    "multiple HVX temporary destinations"
                 } else {
                     "multiple Hexagon packet control-flow instructions in illegal order"
                 }
@@ -193,7 +195,9 @@ impl HexagonLifter {
         let ops = self
             .packet_registers
             .rewrite(ops, addr, ctx, final_slot, enable)?;
-        let ops = self.packet_vectors.rewrite(ops, addr, ctx, final_slot);
+        let ops = self
+            .packet_vectors
+            .rewrite(&insn, ops, addr, ctx, final_slot);
 
         Ok((ops, control_flow))
     }

@@ -12,7 +12,6 @@
 //!  - `vdelta`/`vrdelta` — log-stage byte permute networks controlled by Vv.
 //!  - `vswap` — Q-selected byte swap into a pair (v[0]=Q?Vu:Vv, v[1]=Q?Vv:Vu).
 //!  - `vrotr` — per-word bit rotate-right of Vu.uw by Vv.uw (mod 32).
-//!  - `vassign_tmp`/`vcombine_tmp` — `.tmp` register moves (see note below).
 //!
 //! Lane conventions match semantics/hvx.rs: a vector is 128 bytes, little-endian within
 //! each u32 word. `fVELEM(8)=128`, the full-vector byte count (VWIDTH).
@@ -256,27 +255,6 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 set_w(&mut out, i, get_w(&vu, i).rotate_right(amt));
             }
             ctx.set_v(fld(d, b'd'), from_bytes(&out));
-        }
-
-        // ---- vassign_tmp: Vd.tmp = Vu ----------------------------------------
-        // Temporary assignment: the value is forwarded within the packet but the
-        // PRM specifies it is NOT committed to the register file. The current sem
-        // layer cannot express "forward-without-commit" (set_v both forwards via
-        // .new and commits), and llvm-mc v68 has no assembly syntax for this
-        // register-move .tmp form, so it is unverifiable. We compute the correct
-        // value (Vd = Vu) so any in-packet .new consumer observes the right data.
-        Opcode::V6_vassign_tmp => {
-            let vu = ctx.vread(fld(d, b'u'));
-            ctx.set_v(fld(d, b'd'), vu);
-        }
-
-        // ---- vcombine_tmp: Vdd.tmp = vcombine(Vu, Vv) ------------------------
-        // Same .tmp caveat as vassign_tmp. v[0]=Vv, v[1]=Vu.
-        Opcode::V6_vcombine_tmp => {
-            let vu = ctx.vread(fld(d, b'u'));
-            let vv = ctx.vread(fld(d, b'v'));
-            let rd = fld(d, b'd');
-            ctx.set_v_pair(rd, vv, vu);
         }
 
         _ => return false,

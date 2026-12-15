@@ -43,7 +43,8 @@ type File = [[u8; 128]; 32];
 fn load_file(ctx: &SemCtx) -> File {
     let mut f = [[0u8; 128]; 32];
     for r in 0..32 {
-        let v = ctx.vread(r as u8);
+        // The temporary supplies histogram input, never the existing bins.
+        let v = &ctx.regs.v[r];
         for w in 0..32 {
             f[r][w * 4..w * 4 + 4].copy_from_slice(&v[w].to_le_bytes());
         }

@@ -2388,7 +2388,7 @@ impl HexagonLifter {
             // architectural state). The PC advance is the block fall-through, so
             // lift to an EMPTY op list with `Fallthrough` — no registers, memory,
             // or predicates are touched.
-            DecodedInsn::Nop => ControlFlow::Fallthrough,
+            DecodedInsn::Nop | DecodedInsn::VTemp { .. } => ControlFlow::Fallthrough,
 
             // ================================================================
             // Unknown to the DecodedInsn path — re-decode at the opcode level

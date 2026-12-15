@@ -138,6 +138,8 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
 
     if transfers.invalid_locked_group {
         warnings.push("illegal_locked_packet");
+    } else if transfers.invalid_temporary_group {
+        warnings.push("multiple_hvx_temporaries");
     } else if !valid_order {
         warnings.push("illegal_packet_control_flow");
     }

@@ -588,3 +588,46 @@ fn unavailable_vector_word_rejects_the_entire_packet_in_both_byte_orders() {
         assert_eq!(supported["packet_flags"]["warnings"], serde_json::json!([]));
     }
 }
+
+#[test]
+fn temporary_assignments_report_the_packet_resource_and_no_standalone_write() {
+    let v69 = |words: &[u32]| {
+        let bytes = words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<_>>();
+        decode_to_json(
+            &bytes,
+            &OracleOptions {
+                isa: OracleIsa::Hexagon,
+                hexagon_isa: rax::config::HexagonIsa::V69,
+                pc: 0x1000,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    for (word, opcode) in [
+        (0x1e01_c5c1, "V6_vassign_tmp"),
+        (0x1ea4_c5e0, "V6_vcombine_tmp"),
+    ] {
+        let result = v69(&[word]);
+        assert_eq!(result["decoded_ops"][0]["opcode"], opcode);
+        assert!(
+            result["decoded_ops"][0]["op"]
+                .as_str()
+                .unwrap()
+                .starts_with("VTemp")
+        );
+        assert_eq!(result["packet_flags"]["warnings"], serde_json::json!([]));
+        assert_eq!(result["smir"]["bytes_consumed"], 4);
+        // Only a begin and a commit remain if there are no consumers.
+        assert_eq!(result["smir"]["ops"].as_array().unwrap().len(), 2);
+    }
+    let conflict = v69(&[0x1ea4_45e0, 0x1e01_c7c3]);
+    assert_eq!(
+        conflict["packet_flags"]["warnings"][0],
+        "multiple_hvx_temporaries"
+    );
+    assert_rejected(&conflict, "multiple HVX temporary destinations");
+}

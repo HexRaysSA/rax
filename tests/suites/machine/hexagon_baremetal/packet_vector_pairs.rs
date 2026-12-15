@@ -161,3 +161,77 @@ fn reversed_source_destination_and_offset_pairs_require_v69() {
         }
     }
 }
+
+#[test]
+fn temporary_assignments_feed_all_consumers_and_expire_at_packet_end() {
+    // V69 HVX p. 69. V1.tmp = V5 alone, and V1:0.tmp = vcombine(V5,V4)
+    // alone. Neither operation has any architectural register destination.
+    let old = initial().v;
+    check(&[0x1e01_c5c1], 1, old);
+    check(&[0x1ea4_c5e0], 1, old);
+    // V2.w = vadd(V0.w,V1.w) in the same packet in both encoded orders.
+    let mut expected = old;
+    expected[2] = std::array::from_fn(|i| old[0][i].wrapping_add(old[5][i]));
+    check(&[0x1e01_45c1, 0x1c41_c002], 1, expected);
+    check(&[0x1c41_4002, 0x1e01_c5c1], 1, expected);
+    // A real write to the temporary's register still commits.
+    let mut alias = old;
+    alias[1] = expected[2];
+    check(&[0x1e01_45c1, 0x1c41_c001], 1, alias);
+    check(&[0x1c41_4001, 0x1e01_c5c1], 1, alias);
+    expected[3] = std::array::from_fn(|i| old[0][i].wrapping_add(old[1][i]));
+    check(&[0x1e01_45c1, 0x1c41_c002, 0x1c41_c003], 2, expected);
+    // Two consumers, V2 = vor(V0,V1) and V3 = vxor(V1,V7).
+    expected[2] = std::array::from_fn(|i| old[0][i] | old[5][i]);
+    expected[3] = std::array::from_fn(|i| old[5][i] ^ old[7][i]);
+    check(&[0x1e01_45c1, 0x1c21_40c2, 0x1c27_c1e3], 1, expected);
+}
+
+#[test]
+fn temporary_pairs_capture_both_sources_before_renaming_either() {
+    let old = initial().v;
+    let mut expected = old;
+    expected[2] = std::array::from_fn(|i| old[4][i].wrapping_add(old[5][i]));
+    check(&[0x1ea4_45e0, 0x1c41_c002], 1, expected);
+    check(&[0x1c41_4002, 0x1ea4_c5e0], 1, expected);
+    // V1:0.tmp = vcombine(V0,V1), V2.w = vsub(V0.w,V1.w)
+    expected[2] = std::array::from_fn(|i| old[1][i].wrapping_sub(old[0][i]));
+    check(&[0x1ea1_40e0, 0x1c41_c0e2], 1, expected);
+    // V30:31.tmp = vcombine(V31,V30), V2.w = vsub(V30.w,V31.w)
+    expected[2] = std::array::from_fn(|i| old[31][i].wrapping_sub(old[30][i]));
+    check(&[0x1ebe_5fff, 0x1c5f_dee2], 1, expected);
+}
+
+#[test]
+fn temporary_destination_resource_is_exclusive_before_issue() {
+    for words in [
+        [0x1e01_45c1u32, 0x1e01_c7c3],
+        [0x1ea4_45e0, 0x1e01_c7c3],
+        [0x1e01_45c1, 0x2801_c042],
+        [0x2801_4042, 0x1e01_c5c1],
+    ] {
+        let (_, mem, _) = machine(words[0], 0x2000, 0x1000, Endianness::Little);
+        mem.write_slice(&words[1].to_le_bytes(), GuestAddress(0x1004))
+            .unwrap();
+        let mut cpu = HexagonVcpu::new(0, mem, HexagonIsa::V69, Endianness::Little);
+        let before = initial();
+        cpu.set_state(&CpuState::hexagon(before.clone())).unwrap();
+        assert!(cpu.step_insn().is_err(), "{words:x?}");
+        assert_eq!(regs(&cpu).v, before.v);
+        assert_eq!(regs(&cpu).pc(), before.pc());
+
+        let mut lifter = HexagonLifter::new(HexagonIsa::V69);
+        let mut ctx = LiftContext::new(SourceArch::Hexagon);
+        let first = lifter.lift_insn(0x1000, &words[0].to_le_bytes(), &mut ctx);
+        if first.is_ok() {
+            assert!(
+                lifter
+                    .lift_insn(0x1004, &words[1].to_le_bytes(), &mut ctx)
+                    .is_err()
+            );
+        } else {
+            // Standalone vector loads may be rejected before the second word.
+            assert_eq!(words[0], 0x2801_4042);
+        }
+    }
+}

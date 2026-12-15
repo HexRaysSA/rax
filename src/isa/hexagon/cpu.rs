@@ -224,9 +224,8 @@ pub struct HexagonVcpu {
     /// end so vector reads observe old values, matching VLIW semantics).
     new_v: [Option<[u32; 32]>; 32],
     new_q: [Option<[u32; 4]>; 4],
-    /// `.tmp` HVX vector loads: forwarded to same-packet consumers (read via
-    /// `vread_new`) but NEVER committed to the architectural register file —
-    /// `.tmp` is scratch. Cleared each packet alongside `new_v`.
+    /// Forwarded inputs from a temporary assignment or vector load. Ordinary
+    /// V operands use these for this packet only. No implicit writeback.
     new_v_tmp: [Option<[u32; 32]>; 32],
     /// Per-packet HVX gather scratch (`vtmp`, qemu `tmp_VRegs[0]`): the result of
     /// the packet's `vgather`, consumed by the paired `vmem(Rs+#k)=vtmp.new`
@@ -949,6 +948,14 @@ impl HexagonVcpu {
                 }
                 match insn {
                     DecodedInsn::ImmExt { value } => extension = Some(value),
+                    DecodedInsn::VTemp { dst, low, high } => {
+                        // Read both sources from the entry file, even for
+                        // crossed pairs and consumers earlier in memory.
+                        self.new_v_tmp[dst as usize] = Some(self.regs.v[low as usize]);
+                        if let Some(high) = high {
+                            self.new_v_tmp[(dst ^ 1) as usize] = Some(self.regs.v[high as usize]);
+                        }
+                    }
                     DecodedInsn::VLoad {
                         dst,
                         base,

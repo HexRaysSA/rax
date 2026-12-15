@@ -1055,14 +1055,6 @@ impl OpcodeEmitter<'_> {
                 });
             }
 
-            // .tmp register moves: for a single-instruction lift these behave
-            // exactly like vassign / vcombine (no in-packet .tmp consumer here).
-            Opcode::V6_vassign_tmp => self.emit(super::super::packet_vectors::vector_copy(
-                self.lifter.hex_v(self.field(b'd')),
-                self.lifter.hex_v(self.field(b'u')),
-            )),
-            Opcode::V6_vcombine_tmp => self.combine(),
-
             // vlut32 byte lookup-table: vlutvvb(i)/_nm/_oracc(i).
             Opcode::V6_vlutvvb
             | Opcode::V6_vlutvvb_nm

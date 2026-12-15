@@ -164,6 +164,8 @@ pub(crate) struct PacketRules {
     extended: bool,
     incompatible_with_locked: bool,
     pub(crate) invalid_locked_group: bool,
+    temporary: bool,
+    pub(crate) invalid_temporary_group: bool,
 }
 
 impl PacketRules {
@@ -203,6 +205,20 @@ impl PacketRules {
             return false;
         }
         self.slots += 1;
+        // A register rename, temporary load and gather all use the one
+        // packet temporary. A paired assignment occupies it just once.
+        if matches!(
+            insn,
+            DecodedInsn::VTemp { .. }
+                | DecodedInsn::VLoad { commit: false, .. }
+                | DecodedInsn::VGather { .. }
+        ) {
+            if self.temporary {
+                self.invalid_temporary_group = true;
+                return false;
+            }
+            self.temporary = true;
+        }
         // V68 §3.3.4. Locked operations execute in slot 0 (last word).
         // No other memory access, jump or FP instruction may co-issue.
         if matches!(

@@ -82,8 +82,8 @@ pub struct SemCtx<'a> {
     /// In-flight HVX vector writes from earlier in this packet (for `.new`
     /// vector reads). Read-only; the driver owns the buffer.
     pub vnew: &'a [Option<[u32; 32]>; 32],
-    /// `.tmp` HVX vector loads from earlier in this packet (scratch, never
-    /// committed). Consulted by `vread_new` after `vnew`. Read-only.
+    /// Temporary register assignments and loads, visible to V inputs in
+    /// every slot of this packet without an implicit architectural write.
     pub vtmp: &'a [Option<[u32; 32]>; 32],
     /// In-flight HVX vector-predicate writes.
     pub qnew: &'a [Option<[u32; 4]>; 4],
@@ -168,12 +168,12 @@ impl SemCtx<'_> {
         self.usr_or |= USR_OVF;
     }
 
-    /// Read an HVX vector register V0..V31 (old architectural value), as 32 LE
-    /// u32 words (128 bytes).
+    /// Read an HVX source. A forwarded temporary overrides the packet-entry
+    /// register, while ordinary results stay invisible until retirement.
     #[inline]
     pub fn vread(&self, reg: u8) -> [u32; 32] {
         match self.regs.v.get(reg as usize) {
-            Some(v) => *v,
+            Some(v) => self.vtmp[reg as usize].unwrap_or(*v),
             None => {
                 self.mark_invalid_hvx_access();
                 [0u32; 32]

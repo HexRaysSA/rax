@@ -2772,7 +2772,7 @@ fn lift_hvx_vasr_into() {
     );
 }
 
-// vassign_tmp / vcombine_tmp: .tmp register moves (VMov / pair copy).
+// A standalone temporary assignment has no architectural writeback.
 #[test]
 fn lift_hvx_tmp_moves() {
     lift_family(

@@ -35,20 +35,39 @@ fn copy(ops: &mut Vec<SmirOp>, pc: GuestAddr, dst: VReg, src: VReg) {
     ops.push(SmirOp::new(OpId(ops.len() as u16), pc, kind));
 }
 
+fn vector(reg: u8) -> VReg {
+    VReg::Arch(ArchReg::Hexagon(HexagonReg::V(reg)))
+}
+
 #[derive(Default)]
 pub(super) struct PacketVectors {
     pending: Vec<(VReg, VReg)>,
+    // A rename can follow its consumers in the encoded packet. Delay the
+    // first V input and everything after it until the final slot is known.
+    delayed: Vec<SmirOp>,
+    renames: Vec<(VReg, VReg)>,
 }
 
 impl PacketVectors {
     pub(super) fn rewrite(
         &mut self,
+        insn: &DecodedInsn,
         ops: Vec<SmirOp>,
         pc: GuestAddr,
         ctx: &mut LiftContext,
         final_slot: bool,
     ) -> Vec<SmirOp> {
-        if final_slot && self.pending.is_empty() {
+        if let DecodedInsn::VTemp { dst, low, high } = *insn {
+            self.renames.push((vector(dst), vector(low)));
+            if let Some(high) = high {
+                self.renames.push((vector(dst ^ 1), vector(high)));
+            }
+        }
+        if final_slot
+            && self.pending.is_empty()
+            && self.delayed.is_empty()
+            && self.renames.is_empty()
+        {
             return ops;
         }
         let mut writes = Vec::new();
@@ -62,31 +81,73 @@ impl PacketVectors {
             }
         }
         if final_slot {
-            let mut result = ops;
-            for (reg, new) in self.pending.drain(..) {
-                if !writes.contains(&reg) {
-                    copy(&mut result, pc, reg, new);
-                }
-            }
-            return result;
+            return self.finish(ops, &writes, pc, ctx);
         }
-        if writes.is_empty() {
+        let delay = !self.delayed.is_empty()
+            || !writes.is_empty()
+            || ops
+                .iter()
+                .flat_map(|op| op.kind.source_vregs())
+                .any(|reg| matches!(reg, VReg::Arch(ArchReg::Hexagon(HexagonReg::V(_)))));
+        if !delay {
             return ops;
         }
-        let mut result = Vec::with_capacity(ops.len() + 3 * writes.len());
         let mut saved = Vec::with_capacity(writes.len());
         for reg in writes {
             let old = ctx.alloc_vreg();
-            copy(&mut result, pc, old, reg);
+            copy(&mut self.delayed, pc, old, reg);
             saved.push((reg, old));
         }
-        result.extend(ops);
+        self.delayed.extend(ops);
         for (reg, old) in saved {
             let computed = ctx.alloc_vreg();
-            copy(&mut result, pc, computed, reg);
-            copy(&mut result, pc, reg, old);
+            copy(&mut self.delayed, pc, computed, reg);
+            copy(&mut self.delayed, pc, reg, old);
             self.pending.retain(|(previous, _)| *previous != reg);
             self.pending.push((reg, computed));
+        }
+        Vec::new()
+    }
+
+    fn finish(
+        &mut self,
+        ops: Vec<SmirOp>,
+        writes: &[VReg],
+        pc: GuestAddr,
+        ctx: &mut LiftContext,
+    ) -> Vec<SmirOp> {
+        let mut result = Vec::new();
+        if !self.renames.is_empty() && (!self.delayed.is_empty() || !ops.is_empty()) {
+            // Capture both original destinations before changing either.
+            // A source can name the other half of the same pair. In that
+            // case it reads this snapshot even for V30:31.
+            let mut saved = Vec::new();
+            for &(dst, _) in &self.renames {
+                let old = ctx.alloc_vreg();
+                copy(&mut result, pc, old, dst);
+                saved.push((dst, old));
+            }
+            for (dst, src) in self.renames.drain(..) {
+                let input = saved
+                    .iter()
+                    .find(|(reg, _)| *reg == src)
+                    .map_or(src, |&(_, old)| old);
+                copy(&mut result, pc, dst, input);
+            }
+            // An ordinary result for a renamed register wins at retirement,
+            // regardless of the relative order of the two encoded slots.
+            for (reg, old) in saved {
+                if !self.pending.iter().any(|&(dst, _)| dst == reg) {
+                    self.pending.push((reg, old));
+                }
+            }
+        }
+        result.append(&mut self.delayed);
+        result.extend(ops);
+        for (reg, new) in self.pending.drain(..) {
+            if !writes.contains(&reg) {
+                copy(&mut result, pc, reg, new);
+            }
         }
         result
     }

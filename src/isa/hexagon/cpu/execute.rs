@@ -758,6 +758,8 @@ impl HexagonVcpu {
                 };
                 self.store_mem(ea, width, result)?;
             }
+            // Packet preflight already installed the temporary inputs.
+            DecodedInsn::VTemp { .. } => {}
             // HVX vector load: Vd = vmem(base + offset) (buffered to new_v).
             DecodedInsn::VLoad {
                 dst,
@@ -855,7 +857,10 @@ impl HexagonVcpu {
                             Some(b)
                         }
                     } else {
-                        Some(vec_to_bytes(&self.regs.v[src as usize]))
+                        let i = src as usize;
+                        Some(vec_to_bytes(
+                            self.new_v_tmp[i].as_ref().unwrap_or(&self.regs.v[i]),
+                        ))
                     };
                     if let (Some(bytes), Some((q, sense))) = (bytes.as_mut(), qmask) {
                         // Read-modify-write: keep existing bytes where the Q mask
