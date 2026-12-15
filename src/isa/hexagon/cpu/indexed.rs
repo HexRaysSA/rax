@@ -53,6 +53,7 @@ impl HexagonVcpu {
         ) else {
             return Ok(Some(VcpuExit::Exception(VMEM_ADDRESS_ERROR)));
         };
+        self.check_indexed_region(region.base, region.limit, store.is_some())?;
         let mask = pred.map_or(u128::MAX, |q| {
             old.q[usize::from(q)]
                 .iter()

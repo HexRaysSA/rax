@@ -131,6 +131,23 @@ impl HexagonVcpu {
         Ok(logical)
     }
 
+    /// V69 HVX §§3.3, 4.3. The entire inclusive region must fit in
+    /// the first translation, even when no enabled lane reaches its end.
+    /// The flat profile has no guest page table.
+    pub(super) fn check_indexed_region(&self, base: u32, limit: u32, write: bool) -> Result<()> {
+        if self.hvm.is_some() {
+            let access = if write { Write } else { Read };
+            let (_, remaining) = self.translated(base, access, Target::Vector)?;
+            if limit as usize >= remaining {
+                return Err(Self::hvm_fault(Fault::Access {
+                    address: base,
+                    cause: VMEM_ADDRESS_ERROR,
+                }));
+            }
+        }
+        Ok(())
+    }
+
     fn mapped_spans(
         &self,
         mut address: u32,

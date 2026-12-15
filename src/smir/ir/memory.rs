@@ -95,6 +95,17 @@ pub trait SmirMemory: Send {
         None
     }
 
+    /// Available bytes including the addressed byte in one Hexagon
+    /// scatter/gather translation. This is a page check, independent of
+    /// the enabled lanes. Flat memory imposes no translation boundary.
+    fn hexagon_indexed_extent(
+        &self,
+        _address: GuestAddr,
+        _write: bool,
+    ) -> Result<usize, MemoryError> {
+        Ok(usize::MAX)
+    }
+
     /// LL/SC witnesses identify the storage selected by the issued access.
     /// On a flat backend the effective address already names that storage.
     fn hexagon_reservation_address(

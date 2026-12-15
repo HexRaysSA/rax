@@ -170,6 +170,19 @@ impl SmirMemory for PacketMemory<'_> {
         self.probe_spans(addr, size, true, |at, n| self.inner.probe_write(at, n))
     }
 
+    fn hexagon_indexed_extent(
+        &self,
+        address: GuestAddr,
+        write: bool,
+    ) -> Result<usize, MemoryError> {
+        if self.hvm.is_some() {
+            self.translate(address, write)
+                .map(|(_, remaining)| remaining)
+        } else {
+            self.inner.hexagon_indexed_extent(address, write)
+        }
+    }
+
     fn hexagon_reservation_address(
         &self,
         addr: GuestAddr,

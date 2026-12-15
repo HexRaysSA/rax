@@ -34,6 +34,14 @@ impl SmirInterpreter {
             });
             return Ok(());
         };
+        let write = matches!(op.access, HvxIndexedAccess::Scatter { .. });
+        let remaining = memory.hexagon_indexed_extent(u64::from(region.base), write)?;
+        if region.limit as usize >= remaining {
+            ctx.exit_reason = Some(ExitReason::Interrupt {
+                vector: VMEM_ADDRESS_ERROR,
+            });
+            return Ok(());
+        }
         let indexed = Indexed {
             region,
             first: line(ctx, first),

@@ -17,8 +17,8 @@ pub(crate) struct Indexed {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Region {
-    base: u32,
-    limit: u32,
+    pub(crate) base: u32,
+    pub(crate) limit: u32,
     width: u32,
 }
 

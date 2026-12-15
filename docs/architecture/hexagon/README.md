@@ -981,9 +981,14 @@ A gather supplies its data and byte enables to the paired `.new` store.
 A scalar predicate on the store can suppress its write and post-increment.
 A lone gather is dropped before region validation
 ([V69 HVX, p. 94](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=94)).
-The native tests use the flat RAM model. They exercise all 15 indexed
-encodings in 66 packet arrangements. They do not establish hardware
-VTCM placement, page containment or power-state behavior.
+The native flat RAM tests exercise all 15 indexed encodings in 66 packet
+arrangements. HVM additionally checks the full region against the actual
+guest translation size before visiting any lane. A word region beginning
+at `0x4ffc` with M = 3 ends at `0x4fff`. With M = 4 it ends at `0x5003`,
+crossing a 4 KiB page boundary. That raises precise exception `0x26` even
+if the two pages alias or every Q bit is zero. The same region fits in a
+16 KiB translation starting at `0x4000`. These checks do not establish
+physical VTCM placement or power-state behavior.
 
 ### Scalar memory
 

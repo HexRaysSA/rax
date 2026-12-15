@@ -31,6 +31,10 @@ pub(crate) struct Lanes<'a> {
 }
 
 pub(crate) struct IndexedIo<'a> {
+    // The aligned base and inclusive last-byte offset are independent
+    // of which addresses survived the per-lane mask.
+    pub(crate) base: u32,
+    pub(crate) limit: u32,
     pub(crate) lanes: Lanes<'a>,
     pub(crate) operation: Operation<'a>,
 }
@@ -45,6 +49,8 @@ impl Indexed {
     }
 
     pub(super) fn payload(self, frame: &mut [u64]) -> Option<IndexedIo<'_>> {
+        let base = u32::try_from(*frame.get(super::ADDRESS)?).ok()?;
+        let limit = u32::try_from(*frame.get(super::VALUE)?).ok()?;
         let (inputs, operation): (&[u64], _) = match self.direction {
             Direction::Gather(result) => {
                 // Allocation grows downward. Reserve the load result before
@@ -72,7 +78,12 @@ impl Indexed {
             },
             enabled: enables(self.mask, inputs)?,
         };
-        Some(IndexedIo { lanes, operation })
+        Some(IndexedIo {
+            base,
+            limit,
+            lanes,
+            operation,
+        })
     }
 }
 

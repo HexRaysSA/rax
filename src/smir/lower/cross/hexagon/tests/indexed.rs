@@ -143,6 +143,7 @@ fn gather_carries_valid_bytes_to_the_actual_store_and_never_issues_invalid_regio
                     VectorIo::Indexed(io) => {
                         assert_eq!(calls, 1);
                         assert_eq!(request.following.unwrap().address, 0x3000);
+                        assert_eq!((io.base, io.limit), (base & !3, modifier | 3));
                         let mut spans = Vec::new();
                         io.lanes
                             .visit(|address, range| {

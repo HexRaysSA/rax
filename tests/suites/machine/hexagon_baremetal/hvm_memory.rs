@@ -4,6 +4,8 @@
 //! involved in constructing the page tables or forming the expected bytes.
 #[path = "hvx_devices.rs"]
 mod hvx_devices;
+#[path = "hvx_regions.rs"]
+mod hvx_regions;
 
 use super::packet_memory::{context, function_at, regs};
 use rax::config::{Endianness, HexagonIsa};

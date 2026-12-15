@@ -13,7 +13,7 @@ const ACCESS: &[&[u32]] = &[
     GATHER,
 ];
 
-fn check_cpu(
+pub(super) fn check_cpu(
     make: impl Fn() -> (HexagonVcpu, Arc<GuestMemoryMmap>),
     base: u64,
     image: &[u8],
@@ -73,7 +73,7 @@ fn check_cpu(
     }
 }
 
-fn check_smir(
+pub(super) fn check_smir(
     make: impl Fn(OptLevel) -> (SmirContext, FlatMemory),
     base: u64,
     image: &[u8],

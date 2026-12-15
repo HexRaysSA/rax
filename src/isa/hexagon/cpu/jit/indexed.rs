@@ -6,6 +6,11 @@ use crate::smir::lower::cross::hexagon::{IndexOp, IndexedIo};
 
 impl HexagonVcpu {
     pub(super) fn transfer_indexed(&self, io: IndexedIo<'_>, increments: &mut u8) -> Result<()> {
+        self.check_indexed_region(
+            io.base,
+            io.limit,
+            matches!(io.operation, IndexOp::Scatter { .. }),
+        )?;
         let mut bytes = [0; 128];
         match io.operation {
             IndexOp::Gather(reply) => {
