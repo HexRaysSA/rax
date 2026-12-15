@@ -243,11 +243,17 @@ const PER_LINUX32: u32 = 0x0008;
 /// (`arch/arm64/include/asm/compat.h`). RISC-V has none.
 fn utsname(c: &Ctx<'_>) -> [String; 6] {
     use crate::user::cpu::Isa;
-    let machine = match c.p.abi.isa() {
-        _ if c.p.persona & 0xff != PER_LINUX32 => c.p.abi.machine(),
-        Isa::X86_64 => "i686",
-        Isa::Aarch64 | Isa::Arm => "armv8l",
-        Isa::Riscv64 => c.p.abi.machine(),
+    let machine = if let Some(isa) = c.t.cpu.configured_arm_isa()
+        && isa != crate::config::Aarch32Isa::V8A32
+    {
+        crate::user::linux::arch::arm_prev6::uts_machine_for_isa(isa)
+    } else {
+        match c.p.abi.isa() {
+            _ if c.p.persona & 0xff != PER_LINUX32 => c.p.abi.machine(),
+            Isa::X86_64 => "i686",
+            Isa::Aarch64 | Isa::Arm => "armv8l",
+            Isa::Riscv64 => c.p.abi.machine(),
+        }
     };
     let nodename = "rax-embedded".to_owned();
     #[cfg(unix)]

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
-use rax::config::{Endianness, HexagonIsa};
+use rax::config::{Aarch32Isa, Endianness, HexagonIsa};
 use rax::isa::ebpf::decode::{EbpfDialect, SbpfVersion};
 use rax::isa::riscv::Xlen;
 use rax::oracle::{
@@ -31,6 +31,11 @@ struct Cli {
     /// ARM decoder state.
     #[arg(long, value_enum, default_value = "aarch64")]
     arm_state: CliArmState,
+
+    /// Optional 32-bit ARM ISA revision or core profile (`v4`, `v4t`, `v5t`, `v5te`,
+    /// `v5tej`, `arm926ej-s`, `xscale`, `iwmmxt`, `iwmmxt2`, `v6`, `v6k`, `v6t2`, `v7-a`, `v8-a32`).
+    #[arg(long, value_parser = parse_arm_isa)]
+    arm_isa: Option<Aarch32Isa>,
 
     /// Hexagon ISA version.
     #[arg(long, value_enum, default_value = "v68")]
@@ -163,6 +168,9 @@ enum CliSmirSource {
     #[value(name = "x86-64", alias = "x86_64", alias = "x86")]
     X86_64,
     Aarch64,
+    #[value(alias = "arm32", alias = "a32")]
+    Aarch32,
+    Thumb,
     Hexagon,
     Riscv64,
     Riscv32,
@@ -213,6 +221,7 @@ fn run() -> Result<(), String> {
             CliArmState::Aarch32 => ArmState::Aarch32,
             CliArmState::Thumb => ArmState::Thumb,
         },
+        arm_isa: cli.arm_isa,
         hexagon_isa: match cli.hexagon_isa {
             CliHexagonIsa::V4 => HexagonIsa::V4,
             CliHexagonIsa::V5 => HexagonIsa::V5,
@@ -246,6 +255,8 @@ fn run() -> Result<(), String> {
         smir_source: match cli.smir_source {
             CliSmirSource::X86_64 => SourceArch::X86_64,
             CliSmirSource::Aarch64 => SourceArch::Aarch64,
+            CliSmirSource::Aarch32 => SourceArch::Aarch32,
+            CliSmirSource::Thumb => SourceArch::Thumb,
             CliSmirSource::Hexagon => SourceArch::Hexagon,
             CliSmirSource::Riscv64 => SourceArch::RiscV64,
             CliSmirSource::Riscv32 => SourceArch::RiscV32,
@@ -286,6 +297,14 @@ fn run() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+fn parse_arm_isa(raw: &str) -> Result<Aarch32Isa, String> {
+    Aarch32Isa::parse_name(raw).ok_or_else(|| {
+        format!(
+            "unknown --arm-isa {raw:?} (expected v4, v4t, v5t, v5te, v5tej, arm926ej-s, xscale, iwmmxt, iwmmxt2, v6, v6k, v6t2, v7-a, or v8-a32)"
+        )
+    })
 }
 
 fn parse_u64(raw: &str) -> Result<u64, String> {

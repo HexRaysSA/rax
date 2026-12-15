@@ -1,12 +1,12 @@
 //! JSON oracle harness for ISA-specific decoders and SMIR lifters.
 
 mod address;
+mod arm;
 mod arm_control_flow;
 mod arm_pauth;
 mod arm_registers;
 use arm_registers::arm_reg_name;
 mod hexagon;
-use arm_control_flow::arm_control_flow;
 
 use hexagon::decode_hexagon_packet;
 mod arm_simd_resize;
@@ -25,9 +25,8 @@ use call_target::call_target_json;
 
 use serde_json::{Map, Value, json};
 
-use crate::config::{Endianness, HexagonIsa};
+use crate::config::{Aarch32Isa, Endianness, HexagonIsa};
 use crate::isa::arm::ExecutionState;
-use crate::isa::arm::decoder::{Decoder as ArmDecoder, Mnemonic, Operand};
 use crate::isa::ebpf::decode::{EbpfDialect, SbpfVersion};
 use crate::isa::hexagon::decode::{self as hex_decode, DecodedInsn as HexInsn};
 use crate::isa::hexagon::opcode as hex_opcode;
@@ -160,6 +159,9 @@ pub struct OracleOptions {
     pub isa: OracleIsa,
     pub pc: u64,
     pub arm_state: ArmState,
+    /// Optional explicit 32-bit ARM ISA revision (`v4`, `v4t`, `v5te`, `v5tej`, `xscale`,
+    /// `iwmmxt2`, `v6`, `v6t2`, `v7-a`, `v8-a32`) for version-gated A32/Thumb decode and SMIR lift.
+    pub arm_isa: Option<Aarch32Isa>,
     pub hexagon_isa: HexagonIsa,
     pub hexagon_endian: Endianness,
     pub riscv_xlen: Xlen,
@@ -180,6 +182,7 @@ impl Default for OracleOptions {
             isa: OracleIsa::Hexagon,
             pc: 0x1000,
             arm_state: ArmState::Aarch64,
+            arm_isa: None,
             hexagon_isa: HexagonIsa::V68,
             hexagon_endian: Endianness::Little,
             riscv_xlen: Xlen::Rv64,
@@ -296,7 +299,7 @@ pub fn decode_to_json_with_seed(
 fn decode_to_json_no_seed(bytes: &[u8], opts: &OracleOptions) -> Result<Value, String> {
     match opts.isa {
         OracleIsa::X86_64 => decode_x86(bytes, opts),
-        OracleIsa::Arm => decode_arm(bytes, opts),
+        OracleIsa::Arm => arm::decode_arm(bytes, opts),
         OracleIsa::Hexagon => decode_hexagon_packet(bytes, opts),
         OracleIsa::RiscV => decode_riscv(bytes, opts),
         OracleIsa::Ebpf => decode_ebpf(bytes, opts),
@@ -401,42 +404,6 @@ fn decode_x86_64(bytes: &[u8], opts: &OracleOptions) -> Value {
         "smir": smir,
         "side_effects": side_effects_not_run(),
     })
-}
-
-fn decode_arm(bytes: &[u8], opts: &OracleOptions) -> Result<Value, String> {
-    let state = opts.arm_state.execution_state();
-    let decoder = ArmDecoder::new(state);
-    let insn = decoder.decode(bytes).map_err(|e| e.to_string())?;
-    let control_flow = arm_control_flow(&insn, opts.pc);
-    let smir = if opts.include_smir && opts.arm_state == ArmState::Aarch64 {
-        lift_smir(SourceArch::Aarch64, bytes, opts)
-    } else {
-        json!({
-            "available": false,
-            "reason": if opts.arm_state == ArmState::Aarch64 { "disabled" } else { "no_smir_lifter_for_arm_state" },
-        })
-    };
-
-    Ok(json!({
-        "isa": "arm",
-        "arm_state": format!("{:?}", opts.arm_state).to_lowercase(),
-        "pc": hex_u64(opts.pc),
-        "input": input_json(bytes),
-        "decoded_ops": [{
-            "offset": 0,
-            "size": insn.size,
-            "raw": hex_u32(insn.raw),
-            "mnemonic": insn.mnemonic.to_string(),
-            "condition": insn.cond.map(|cond| format!("{:?}", cond)),
-            "sets_flags": insn.sets_flags,
-            "operands": insn.operands.iter().map(|op| format!("{op:?}")).collect::<Vec<_>>(),
-            "debug": format!("{insn:?}"),
-        }],
-        "packet_flags": null,
-        "control_flow": control_flow,
-        "smir": smir,
-        "side_effects": side_effects_not_run(),
-    }))
 }
 
 fn decode_riscv(bytes: &[u8], opts: &OracleOptions) -> Result<Value, String> {
@@ -661,8 +628,11 @@ fn side_effect_source(opts: &OracleOptions) -> Option<SourceArch> {
     match opts.isa {
         OracleIsa::X86_64 if opts.x86_code_size == X86CodeSize::Bits64 => Some(SourceArch::X86_64),
         OracleIsa::X86_64 => None,
-        OracleIsa::Arm if opts.arm_state == ArmState::Aarch64 => Some(SourceArch::Aarch64),
-        OracleIsa::Arm => None,
+        OracleIsa::Arm => Some(match opts.arm_state {
+            ArmState::Aarch64 => SourceArch::Aarch64,
+            ArmState::Aarch32 => SourceArch::Aarch32,
+            ArmState::Thumb => SourceArch::Thumb,
+        }),
         OracleIsa::Hexagon => Some(SourceArch::Hexagon),
         OracleIsa::RiscV => Some(match opts.riscv_xlen {
             Xlen::Rv32 => SourceArch::RiscV32,
@@ -694,6 +664,12 @@ fn lift_side_effect_ops(
             let result = Aarch64Lifter::new()
                 .lift_insn(opts.pc, bytes, &mut ctx)
                 .map_err(|e| e.to_string())?;
+            consumed = result.bytes_consumed;
+            ops = result.ops;
+        }
+        SourceArch::Aarch32 | SourceArch::Thumb => {
+            let result =
+                arm::lift_arm32(source, bytes, opts, &mut ctx).map_err(|e| e.to_string())?;
             consumed = result.bytes_consumed;
             ops = result.ops;
         }
@@ -737,7 +713,11 @@ fn lift_side_effect_ops(
 fn smir_context(source: SourceArch) -> SmirContext {
     match source {
         SourceArch::X86_64 => SmirContext::new_x86_64(),
-        SourceArch::Aarch64 => SmirContext::new_aarch64(),
+        SourceArch::Aarch64 | SourceArch::Aarch32 | SourceArch::Thumb => {
+            let mut ctx = SmirContext::new_aarch64();
+            ctx.source_arch = source;
+            ctx
+        }
         SourceArch::Hexagon => SmirContext::new_hexagon(),
         SourceArch::RiscV64 => SmirContext::new_riscv(),
         SourceArch::RiscV32 => {
@@ -805,7 +785,9 @@ fn parse_arch_reg(source: SourceArch, name: &str) -> Option<ArchReg> {
     let lower = name.trim().to_ascii_lowercase();
     match source {
         SourceArch::X86_64 => parse_x86_reg(&lower).map(ArchReg::X86),
-        SourceArch::Aarch64 => parse_arm_reg(&lower).map(ArchReg::Arm),
+        SourceArch::Aarch64 | SourceArch::Aarch32 | SourceArch::Thumb => {
+            parse_arm_reg(&lower, source != SourceArch::Aarch64).map(ArchReg::Arm)
+        }
         SourceArch::Hexagon => parse_hexagon_reg(&lower).map(ArchReg::Hexagon),
         SourceArch::RiscV64 | SourceArch::RiscV32 => parse_riscv_reg(&lower).map(ArchReg::RiscV),
         SourceArch::Ebpf => parse_ebpf_reg(&lower).map(ArchReg::Ebpf),
@@ -855,18 +837,23 @@ fn parse_x86_reg(name: &str) -> Option<X86Reg> {
     }
 }
 
-fn parse_arm_reg(name: &str) -> Option<ArmReg> {
+fn parse_arm_reg(name: &str, aarch32: bool) -> Option<ArmReg> {
     match name {
+        "sp" if aarch32 => Some(ArmReg::X(13)),
+        "lr" if aarch32 => Some(ArmReg::X(14)),
+        "pc" if aarch32 => Some(ArmReg::X(15)),
         "sp" => Some(ArmReg::Sp),
         "pc" => Some(ArmReg::Pc),
         "nzcv" | "flags" => Some(ArmReg::Nzcv),
         _ => {
             let idx = name
                 .strip_prefix('x')
-                .or_else(|| name.strip_prefix('w'))?
+                .or_else(|| name.strip_prefix('w'))
+                .or_else(|| name.strip_prefix('r'))?
                 .parse::<u8>()
                 .ok()?;
-            (idx <= 30).then_some(ArmReg::X(idx))
+            let limit = if aarch32 { 15 } else { 30 };
+            (idx <= limit).then_some(ArmReg::X(idx))
         }
     }
 }
@@ -949,6 +936,7 @@ fn lift_smir(source: SourceArch, bytes: &[u8], opts: &OracleOptions) -> Value {
     let result = match source {
         SourceArch::X86_64 => X86_64Lifter::new().lift_insn(opts.pc, bytes, &mut ctx),
         SourceArch::Aarch64 => Aarch64Lifter::new().lift_insn(opts.pc, bytes, &mut ctx),
+        SourceArch::Aarch32 | SourceArch::Thumb => arm::lift_arm32(source, bytes, opts, &mut ctx),
         SourceArch::Hexagon => hexagon::lift_packet(bytes, opts, &mut ctx),
         SourceArch::RiscV64 => RiscVLifter::new_rv64(riscv_extensions(opts.riscv_isa))
             .lift_insn(opts.pc, bytes, &mut ctx),
@@ -4813,9 +4801,9 @@ fn direct_label_cf(kind: &str, insn: &crate::isa::arm::DecodedInsn, pc: u64, siz
     })
 }
 
-fn label_operand(op: &Operand) -> Option<i64> {
+fn label_operand(op: &crate::isa::arm::decoder::Operand) -> Option<i64> {
     match op {
-        Operand::Label(offset) => Some(*offset),
+        crate::isa::arm::decoder::Operand::Label(offset) => Some(*offset),
         _ => None,
     }
 }

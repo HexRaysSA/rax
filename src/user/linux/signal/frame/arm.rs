@@ -176,11 +176,27 @@ pub const SIGPAGE_POISON: u32 = 0xe7fd_def1;
 /// `VM_MAYWRITE` so a debugger may write it), and returns the
 /// `[sigpage]`'s address.
 pub fn map_pages(space: &AddressSpace, mmap_base: u64) -> Result<u64, MmError> {
+    map_pages_for_isa(space, mmap_base, None)
+}
+
+/// Like [`map_pages`], installing the pre-ARMv6 `[vectors]` kuser helpers
+/// (`0xffff_0f60..0xffff_1000` with software TLS at `0xffff_0ff0`) when
+/// `arm_isa` selects a pre-v6 core (`ARMv4`..=`Iwmmxt2`).
+pub fn map_pages_for_isa(
+    space: &AddressSpace,
+    mmap_base: u64,
+    arm_isa: Option<crate::config::Aarch32Isa>,
+) -> Result<u64, MmError> {
     let words = |ws: &[u32]| -> Vec<u8> { ws.iter().flat_map(|w| w.to_le_bytes()).collect() };
     let mut vectors = Mapping::anonymous(Perms::READ | Perms::EXEC).named("[vectors]");
     vectors.flags = vma_flags::SPECIAL | vma_flags::DENY_WRITE;
     space.map(AARCH32_VECTORS_BASE, PAGE_SIZE, vectors)?;
-    let helpers = words(&KUSER_HELPERS);
+    let helpers = match arm_isa {
+        Some(isa) if isa.is_pre_v6() => words(
+            &crate::user::linux::arch::arm_prev6::prev6_kuser_helpers(isa),
+        ),
+        _ => words(&KUSER_HELPERS),
+    };
     space
         .write_raw(
             AARCH32_VECTORS_BASE + PAGE_SIZE - helpers.len() as u64,
@@ -281,7 +297,11 @@ pub fn setup_frame(
     setup_sigframe(cpu, fault, space, ucp, d.saved_mask)?;
 
     let handler = d.action.handler as u32;
-    let thumb = handler & 1;
+    let thumb = if cpu.configured_isa().is_some_and(|isa| !isa.has_thumb1()) {
+        0
+    } else {
+        handler & 1
+    };
     let mut spsr = cpu.core().cpsr.to_u32() & !(psr::F | psr::E);
     if thumb != 0 {
         spsr |= psr::T;

@@ -179,3 +179,71 @@ fn pauth_decoding_reports_exact_frontiers_and_transfers() {
         }
     }
 }
+
+#[test]
+fn prev6_arm_isa_oracle_decodes_lifts_executes_side_effects_and_rejects_post_version() {
+    use rax::config::Aarch32Isa;
+    use rax::oracle::{OracleSeed, decode_to_json_with_seed};
+    use serde_json::json;
+
+    // 1. ARMv4 (`v4`): rejects BX (`0xE12FFF13`) and Thumb; ARMv4T (`v4t`) admits BX, rejects CLZ (`0xE16F0F11`);
+    //    ARMv5TEJ (`v5tej` / ARM926EJ-S) admits BX, CLZ, BXJ (`0xE12FFF23`), SMULBB (`0xE1600281`), rejects MOVW (`0xE3010234`).
+    let opts_v4 = OracleOptions {
+        isa: OracleIsa::Arm,
+        arm_state: ArmState::Aarch32,
+        arm_isa: Some(Aarch32Isa::V4),
+        ..OracleOptions::default()
+    };
+    assert!(decode_to_json(&0xE12F_FF13u32.to_le_bytes(), &opts_v4).is_err());
+
+    let opts_v4_thumb = OracleOptions {
+        arm_state: ArmState::Thumb,
+        ..opts_v4.clone()
+    };
+    assert!(decode_to_json(&0x3001u16.to_le_bytes(), &opts_v4_thumb).is_err());
+
+    let opts_v4t = OracleOptions {
+        arm_isa: Some(Aarch32Isa::V4T),
+        ..opts_v4.clone()
+    };
+    assert!(decode_to_json(&0xE12F_FF13u32.to_le_bytes(), &opts_v4t).is_ok());
+    assert!(decode_to_json(&0xE16F_0F11u32.to_le_bytes(), &opts_v4t).is_err());
+
+    let opts_arm926 = OracleOptions {
+        arm_isa: Some(Aarch32Isa::V5TEJ),
+        ..opts_v4.clone()
+    };
+    let bxj = decode_to_json(&0xE12F_FF23u32.to_le_bytes(), &opts_arm926).unwrap();
+    assert_eq!(bxj["arm_isa"], "v5tej");
+    assert_eq!(bxj["decoded_ops"][0]["mnemonic"], "bxj");
+    assert!(decode_to_json(&0xE301_0234u32.to_le_bytes(), &opts_arm926).is_err());
+
+    // 2. Seeded SMIR side-effect execution on ARM926EJ-S `smulbb r0, r1, r2` (`(-3) * 7 = -21 = 0xFFFF_FFEB`):
+    let seed = OracleSeed::from_json(&json!({
+        "regs": { "r0": "0x0", "r1": "0x1234FFFD", "r2": "0x56780007" }
+    }))
+    .unwrap();
+    let smul =
+        decode_to_json_with_seed(&0xE160_0281u32.to_le_bytes(), &opts_arm926, Some(&seed)).unwrap();
+    assert_eq!(smul["smir"]["available"], true);
+    assert_eq!(smul["smir"]["source_arch"], "Aarch32");
+    assert_eq!(smul["side_effects"]["available"], true);
+    assert_eq!(smul["side_effects"]["final_regs"]["r0"], "0xffffffeb");
+
+    // 3. Thumb-1 2-byte split `T16_BL_PREFIX` (`0xF001`) at a 2-byte slice boundary on ARM926EJ-S:
+    let opts_t1 = OracleOptions {
+        isa: OracleIsa::Arm,
+        arm_state: ArmState::Thumb,
+        arm_isa: Some(Aarch32Isa::V5TEJ),
+        pc: 0x2000,
+        ..OracleOptions::default()
+    };
+    let t1_seed = OracleSeed::from_json(&json!({
+        "regs": { "lr": "0x0" }
+    }))
+    .unwrap();
+    let pfx = decode_to_json_with_seed(&0xF001u16.to_le_bytes(), &opts_t1, Some(&t1_seed)).unwrap();
+    assert_eq!(pfx["decoded_ops"][0]["size"], 2);
+    assert_eq!(pfx["smir"]["bytes_consumed"], 2);
+    assert_eq!(pfx["side_effects"]["final_regs"]["lr"], "0x3004");
+}

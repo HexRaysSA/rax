@@ -90,21 +90,39 @@ pub fn caps() -> ArchCaps {
     }
 }
 
+/// Capabilities for an `A32UserCpu`, honoring an explicitly configured pre-v8
+/// 32-bit ARM core profile (`ARMv4`..=`ARMv7-A`) while defaulting to the
+/// `arm64` `CONFIG_COMPAT` (`"v8l"`) capabilities when unconfigured.
+pub fn caps_for<M: LinuxAddressSpace>(cpu: &A32UserCpu<M>) -> ArchCaps {
+    match cpu.configured_isa() {
+        Some(isa) if isa != crate::config::Aarch32Isa::V8A32 => {
+            super::arm_prev6::caps_for_profile(cpu.core().core_profile())
+        }
+        _ => caps(),
+    }
+}
+
 /// `compat_start_thread`: PC = entry with bit 0 selecting Thumb, SP = sp,
 /// User mode with every other register, the flags, the FP/SIMD registers,
 /// FPSCR, and both thread ID registers zero (`start_thread_common`,
 /// `fpsimd_flush_thread`, `tls_thread_flush`).
 pub fn start<M: LinuxAddressSpace>(cpu: &mut A32UserCpu<M>, entry: u64, sp: u64) {
+    let thumb_allowed = cpu.configured_isa().is_none_or(|isa| isa.has_thumb1());
+    let is_pre_v6 = cpu.configured_isa().is_some_and(|isa| isa.is_pre_v6());
     let core = cpu.core_mut();
     core.regs = [0; 16];
     core.cpsr = crate::isa::arm::Psr::from_u32(crate::isa::arm::ProcessorMode::User as u32);
-    core.cpsr.t = entry & 1 != 0;
+    core.cpsr.t = thumb_allowed && (entry & 1 != 0);
     core.vfp.dregs = [0; 32];
     core.vfp.fpscr = crate::isa::arm::vfp::Fpscr::from_bits(0);
     core.cp15.tpidrurw = 0;
     core.cp15.tpidruro = 0;
     cpu.set_pc(entry);
     cpu.set_sp(sp);
+    if is_pre_v6 {
+        cpu.space()
+            .write_kuser_word(super::arm_prev6::KUSER_TLS_WORD_ADDR, 0);
+    }
 }
 
 /// `AARCH32_BREAK_ARM` (any condition), `AARCH32_BREAK_THUMB`, and
@@ -131,6 +149,11 @@ fn is_cp15_barrier(insn: u32, thumb: bool) -> bool {
 
 /// Runs up to `budget` instructions.
 pub fn run<M: LinuxAddressSpace>(cpu: &mut A32UserCpu<M>, budget: u64) -> CpuEvent {
+    if cpu.configured_isa().is_some_and(|isa| isa.is_pre_v6()) {
+        let tp = cpu.core().cp15.tpidruro;
+        cpu.space()
+            .write_kuser_word(super::arm_prev6::KUSER_TLS_WORD_ADDR, tp);
+    }
     let mut left = budget;
     loop {
         match cpu.run(left) {
@@ -145,6 +168,21 @@ pub fn run<M: LinuxAddressSpace>(cpu: &mut A32UserCpu<M>, budget: u64) -> CpuEve
                     return CpuEvent::Yield;
                 }
             }
+            A32Exit::Svc { imm, pc } => {
+                if let Some(res) = super::arm_prev6::try_handle_kuser_svc(cpu, imm, pc) {
+                    match res {
+                        Ok(()) => {
+                            left = left.saturating_sub(1);
+                            if left == 0 {
+                                return CpuEvent::Yield;
+                            }
+                            continue;
+                        }
+                        Err(ev) => return ev,
+                    }
+                }
+                return event(cpu, A32Exit::Svc { imm, pc });
+            }
             exit => return event(cpu, exit),
         }
     }
@@ -155,10 +193,19 @@ fn event<M: LinuxAddressSpace>(cpu: &A32UserCpu<M>, exit: A32Exit) -> CpuEvent {
         A32Exit::FloatingPoint { pc, exceptions } => {
             super::fp_exceptions::event(pc, (1 << 23) | u32::from(exceptions))
         }
-        A32Exit::Svc { .. } => {
+        A32Exit::Svc { imm, .. } => {
             let r = &cpu.core().regs;
+            // CONFIG_OABI_COMPAT (`arch/arm/kernel/entry-common.S`): in ARM
+            // state, `SWI 0x900000 + nr` (including `0x9f0000 + arm_nr` private
+            // ARM syscalls such as `0x9f0005` `set_tls`) encodes the syscall
+            // number in the 24-bit immediate; `SVC #0` and Thumb `SVC` read R7.
+            let nr = if !cpu.thumb() && (0x0090_0000..0x00a0_0000).contains(&imm) {
+                u64::from(imm - 0x0090_0000)
+            } else {
+                u64::from(r[7])
+            };
             CpuEvent::Syscall {
-                nr: u64::from(r[7]),
+                nr,
                 args: [0, 1, 2, 3, 4, 5].map(|i| u64::from(r[i])),
             }
         }

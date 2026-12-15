@@ -21,9 +21,9 @@ use std::sync::Arc;
 use super::abi::LinuxAbi;
 use super::abi::errno::Errno;
 use super::abi::errno_table::ETXTBSY;
-use super::arch::{CpuOptions, GuestCpu};
+use super::arch::{CpuOptions, GuestCpu, arm_prev6};
 use super::fs::Vfs;
-use super::loader::{ImageFile, LoadError, load_program};
+use super::loader::{ImageFile, LoadError, load_program_with_arm_isa};
 use super::process::{Entropy, LinuxProcess, MmState, SigAction, SpawnError};
 use super::signal::{AltStack, SIG_IGN};
 use super::stack::{AuxInfo, map_stack, write_initial_stack};
@@ -126,13 +126,22 @@ pub fn load_image(
 ) -> Result<ProgramImage, SpawnError> {
     let ident = identify(&req.bytes)
         .map_err(|e| SpawnError::Unsupported(format!("{}: {e}", req.exe_path)))?;
-    let abi =
-        LinuxAbi::from_elf(ident.e_machine, ident.elf_class(), ident.e_flags).ok_or_else(|| {
-            SpawnError::Unsupported(format!(
-                "{}: ELF machine {} (class {}) is not a supported Linux ABI",
-                req.exe_path, ident.e_machine, ident.class
-            ))
-        })?;
+    let effective_arm_isa = req
+        .cpu
+        .arm_isa
+        .or_else(|| arm_prev6::detect_elf_arm_isa(&req.bytes));
+    let abi = LinuxAbi::from_elf_with_arm_isa(
+        ident.e_machine,
+        ident.elf_class(),
+        ident.e_flags,
+        effective_arm_isa,
+    )
+    .ok_or_else(|| {
+        SpawnError::Unsupported(format!(
+            "{}: ELF machine {} (class {}) is not a supported Linux ABI",
+            req.exe_path, ident.e_machine, ident.class
+        ))
+    })?;
     let reserved = if abi.isa() == crate::user::cpu::Isa::X86_64 {
         RESERVED_PHYS.to_vec()
     } else {
@@ -144,7 +153,11 @@ pub fn load_image(
         reserved_phys: reserved,
     })
     .map_err(SpawnError::Memory)?;
-    let mut cpu = GuestCpu::new(abi, &space, req.cpu);
+    let cpu_opts = CpuOptions {
+        arm_isa: effective_arm_isa,
+        ..*req.cpu
+    };
+    let mut cpu = GuestCpu::new(abi, &space, &cpu_opts);
     let image = ImageFile::new(req.bytes.clone(), req.exe_path.clone());
 
     // The personality comes first (SET_PERSONALITY and
@@ -179,19 +192,25 @@ pub fn load_image(
         };
         Ok(ImageFile::new(bytes, guest))
     };
-    let program = load_program(
+    let program = load_program_with_arm_isa(
         abi,
         &space,
         &image,
         &mut resolver,
         req.stack_limit,
         read_implies_exec,
+        effective_arm_isa,
     )
     .map_err(SpawnError::Load)?;
     drop(interpreter_access);
     // ARCH_SETUP_ADDITIONAL_PAGES follows the image and interpreter.
-    let sigtramp = super::signal::frame::map_sigtramp(abi, &space, abi.mmap_base(req.stack_limit))
-        .map_err(SpawnError::Memory)?;
+    let sigtramp = super::signal::frame::map_sigtramp_with_arm_isa(
+        abi,
+        &space,
+        abi.mmap_base(req.stack_limit),
+        effective_arm_isa,
+    )
+    .map_err(SpawnError::Memory)?;
 
     let caps = cpu.caps();
     let mut random = [0u8; 16];

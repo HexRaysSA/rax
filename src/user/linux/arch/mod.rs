@@ -8,6 +8,7 @@
 
 pub mod aarch64;
 pub mod arm;
+pub mod arm_prev6;
 mod fp_exceptions;
 mod memory;
 
@@ -64,6 +65,10 @@ pub struct CpuOptions {
     pub riscv_jit: bool,
     /// RISC-V ISA configuration.
     pub riscv_config: RiscVConfig,
+    /// Optional 32-bit ARM core / ISA profile override (`ARMv4`..=`V8A32`).
+    /// When `None`, `execve` auto-detects pre-v6 cores from `.ARM.attributes`
+    /// and otherwise uses the `arm64` `CONFIG_COMPAT` (`V8A32`) model.
+    pub arm_isa: Option<crate::config::Aarch32Isa>,
 }
 
 impl Default for CpuOptions {
@@ -71,6 +76,7 @@ impl Default for CpuOptions {
         CpuOptions {
             riscv_jit: true,
             riscv_config: RiscVConfig::rv64gc(),
+            arm_isa: None,
         }
     }
 }
@@ -151,7 +157,13 @@ impl<M: LinuxAddressSpace> CpuWithSpace<M> {
                 CpuWithSpace::X86_64(cpu)
             }
             LinuxAbi::Aarch64 => CpuWithSpace::Aarch64(A64UserCpu::with_space(space)),
-            LinuxAbi::Arm => CpuWithSpace::Arm(A32UserCpu::new(space)),
+            LinuxAbi::Arm => {
+                let cpu = match options.arm_isa {
+                    Some(isa) => A32UserCpu::with_isa(space, isa),
+                    None => A32UserCpu::new(space),
+                };
+                CpuWithSpace::Arm(cpu)
+            }
             LinuxAbi::Riscv64 => {
                 let mut cpu = RvUserCpu::with_space(space, options.riscv_config);
                 cpu.set_jit(options.riscv_jit);
@@ -177,7 +189,15 @@ impl<M: LinuxAddressSpace> CpuWithSpace<M> {
             CpuWithSpace::X86_64(cpu) => x86_64::caps(cpu),
             CpuWithSpace::Aarch64(_) => aarch64::caps(),
             CpuWithSpace::Riscv64(cpu) => riscv64::caps(cpu),
-            CpuWithSpace::Arm(_) => arm::caps(),
+            CpuWithSpace::Arm(cpu) => arm::caps_for(cpu),
+        }
+    }
+
+    /// Explicitly configured 32-bit ARM core profile, if any.
+    pub fn configured_arm_isa(&self) -> Option<crate::config::Aarch32Isa> {
+        match self {
+            CpuWithSpace::Arm(cpu) => cpu.configured_isa(),
+            _ => None,
         }
     }
 
@@ -355,7 +375,14 @@ impl<M: LinuxAddressSpace> CpuWithSpace<M> {
             CpuWithSpace::X86_64(cpu) => cpu.vcpu_mut().set_fs_base(tp),
             CpuWithSpace::Aarch64(cpu) => cpu.core_mut().set_tpidr_el0(tp),
             CpuWithSpace::Riscv64(cpu) => cpu.core_mut().set_x(4, tp),
-            CpuWithSpace::Arm(cpu) => cpu.core_mut().cp15.tpidruro = tp as u32,
+            CpuWithSpace::Arm(cpu) => {
+                let tp32 = tp as u32;
+                cpu.core_mut().cp15.tpidruro = tp32;
+                if cpu.configured_isa().is_some_and(|isa| isa.is_pre_v6()) {
+                    cpu.space()
+                        .write_kuser_word(arm_prev6::KUSER_TLS_WORD_ADDR, tp32);
+                }
+            }
         }
     }
 

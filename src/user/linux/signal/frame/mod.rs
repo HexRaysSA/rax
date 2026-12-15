@@ -220,13 +220,25 @@ pub fn map_sigtramp(
     space: &AddressSpace,
     mmap_base: u64,
 ) -> Result<u64, crate::user::mm::MmError> {
+    map_sigtramp_with_arm_isa(abi, space, mmap_base, None)
+}
+
+/// Like [`map_sigtramp`], installing the pre-ARMv6 `[vectors]` kuser helpers
+/// (`0xffff_0f60..0xffff_1000` with software TLS at `0xffff_0ff0`) when a
+/// pre-v6 32-bit ARM core profile is active.
+pub fn map_sigtramp_with_arm_isa(
+    abi: crate::user::linux::abi::LinuxAbi,
+    space: &AddressSpace,
+    mmap_base: u64,
+    arm_isa: Option<crate::config::Aarch32Isa>,
+) -> Result<u64, crate::user::mm::MmError> {
     use crate::user::linux::abi::{LinuxAbi, MMAP_MIN_ADDR, PAGE_SIZE};
     use crate::user::mm::{Mapping, MmError, Perms};
     let words = |code: &[u32]| -> Vec<u8> { code.iter().flat_map(|w| w.to_le_bytes()).collect() };
     let (bytes, entry): (Vec<u8>, u64) = match abi {
         LinuxAbi::X86_64 => return Ok(0),
         // The [vectors] page and the [sigpage].
-        LinuxAbi::Arm => return arm::map_pages(space, mmap_base),
+        LinuxAbi::Arm => return arm::map_pages_for_isa(space, mmap_base, arm_isa),
         LinuxAbi::I386 => (ia32::vdso_code().to_vec(), 0),
         LinuxAbi::Aarch64 => (words(&[0xd503_201f, 0xd280_1168, 0xd400_0001]), 4),
         LinuxAbi::Riscv64 => (words(&[0x08b0_0893, 0x0000_0073]), 0),

@@ -109,12 +109,35 @@ impl LinuxAbi {
 
     /// The ABI for an ELF machine, class, and `e_flags`, if supported.
     pub fn from_elf(machine: u16, class: Option<ElfClass>, flags: u32) -> Option<LinuxAbi> {
+        Self::from_elf_with_arm_isa(machine, class, flags, None)
+    }
+
+    /// Resolves the Linux user ABI for an ELF image, admitting 32-bit OABI
+    /// `EM_ARM` images (`(flags & EF_ARM_EABI_MASK) == 0`, rejecting 26-bit
+    /// `EF_ARM_APCS_26` and `EF_ARM_BE8`) when a pre-ARMv6 32-bit core profile
+    /// (`ARMv4`..=`Iwmmxt2`) is active (`CONFIG_OABI_COMPAT`).
+    pub fn from_elf_with_arm_isa(
+        machine: u16,
+        class: Option<ElfClass>,
+        flags: u32,
+        arm_isa: Option<crate::config::Aarch32Isa>,
+    ) -> Option<LinuxAbi> {
         match (machine, class) {
             // compat_binfmt_elf: an ELFCLASS32 image for elf_check_arch_ia32.
             (EM_386 | EM_486, Some(ElfClass::Elf32)) => Some(LinuxAbi::I386),
             // compat_elf_check_arch: an EABI image (any EABI version in
             // EF_ARM_EABI_MASK; arm64 runs no OABI program).
-            (EM_ARM, Some(ElfClass::Elf32)) if flags & EF_ARM_EABI_MASK != 0 => Some(LinuxAbi::Arm),
+            (EM_ARM, Some(ElfClass::Elf32)) if flags & EF_ARM_EABI_MASK != 0 => {
+                (flags & EF_ARM_BE8 == 0).then_some(LinuxAbi::Arm)
+            }
+            // arch/arm/kernel/elf.c (`CONFIG_OABI_COMPAT`): pre-v6 32-bit ARM
+            // kernels run OABI 32-bit little-endian ELF images too.
+            (EM_ARM, Some(ElfClass::Elf32))
+                if arm_isa.is_some_and(|isa| isa.is_pre_v6())
+                    && flags & (EF_ARM_BE8 | EF_ARM_APCS_26) == 0 =>
+            {
+                Some(LinuxAbi::Arm)
+            }
             (EM_X86_64, _) => Some(LinuxAbi::X86_64),
             (EM_AARCH64, _) => Some(LinuxAbi::Aarch64),
             // arch/riscv elf_check_arch() also requires ELFCLASS64 for RV64.
@@ -360,6 +383,10 @@ impl LinuxAbi {
 /// `EF_ARM_EABI_MASK` (`arch/arm64/include/asm/elf.h`): the EABI version
 /// of an ARM image, zero for the old ABI.
 pub const EF_ARM_EABI_MASK: u32 = 0xff00_0000;
+/// `EF_ARM_BE8`: BE-8 code for ARMv6+.
+pub const EF_ARM_BE8: u32 = 0x0080_0000;
+/// `EF_ARM_APCS_26`: legacy 26-bit ARMv2/ARMv3 APCS flag.
+pub const EF_ARM_APCS_26: u32 = 0x0000_0008;
 
 /// `AARCH32_VECTORS_BASE` (`arch/arm64/include/asm/processor.h`): the
 /// `[vectors]` page of the kuser helpers, and a compatibility task's

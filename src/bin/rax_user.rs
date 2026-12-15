@@ -46,6 +46,23 @@ mod cli {
         Builtin,
     }
 
+    /// Parses `--arm-cpu`: `"auto"` leaves core selection to `.ARM.attributes`
+    /// auto-detection, while any core/ISA name (e.g. `arm926ej-s`, `armv5tej`,
+    /// `armv4`, `armv4t`, `xscale`, `iwmmxt2`, `v7-a`) pins that profile.
+    fn parse_arm_cpu(s: &str) -> Result<Option<rax::config::Aarch32Isa>, String> {
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("auto") {
+            return Ok(None);
+        }
+        rax::config::Aarch32Isa::parse_name(trimmed)
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "unknown 32-bit ARM CPU/ISA {s:?} (expected auto, v4/sa1100, v4t/arm7tdmi, v5t/arm922t, v5te/arm946e-s, v5tej/arm926ej-s, xscale, iwmmxt, iwmmxt2, v6, v6k, v6t2, v7-a, or v8-a32)"
+                )
+            })
+    }
+
     /// Parses a byte size with an optional `K`, `M`, `G`, or `T` suffix
     /// (binary multiples).
     fn parse_size(s: &str) -> Result<u64, String> {
@@ -177,6 +194,11 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         /// Execute RISC-V guests through the SMIR JIT where available.
         #[arg(long)]
         pub riscv_jit: bool,
+        /// 32-bit ARM CPU/ISA profile for Linux ELF32 `EM_ARM` guests (`auto`,
+        /// `v4`/`sa1100`, `v4t`/`arm7tdmi`, `v5t`, `v5te`/`arm946e-s`,
+        /// `v5tej`/`arm926ej-s`, `xscale`, `iwmmxt`, `iwmmxt2`, `v6`, `v7-a`, `v8-a32`).
+        #[arg(long, value_name = "CPU", value_parser = parse_arm_cpu)]
+        pub arm_cpu: Option<Option<rax::config::Aarch32Isa>>,
         /// Kernel release reported by uname (default 6.19.0).
         #[arg(long, value_name = "RELEASE")]
         pub kernel_release: Option<String>,
@@ -460,6 +482,9 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         }
         if cli.riscv_jit {
             config.cpu.riscv_jit = true;
+        }
+        if let Some(arm_isa) = cli.arm_cpu {
+            config.cpu.arm_isa = arm_isa;
         }
         if let Some(r) = &cli.kernel_release {
             config.kernel_release = r.clone();

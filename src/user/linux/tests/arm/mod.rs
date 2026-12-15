@@ -18,6 +18,7 @@
 //! | [`ptrace`] | the AArch32 register views a 32-bit and a 64-bit tracer get |
 
 mod calls;
+mod prev6;
 mod ptrace;
 mod signals;
 

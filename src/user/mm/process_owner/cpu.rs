@@ -98,6 +98,12 @@ impl OwnerMemory {
         &self.0
     }
 
+    pub(crate) fn write_raw(&self, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryFault> {
+        self.callback(address, bytes.len(), MemoryAccessKind::Write, || {
+            self.0.view.write(address, bytes, true)
+        })
+    }
+
     /// Final metadata belongs to this worker's last acknowledged execution
     /// window. Preserve it before releasing the lease so CPU Drop can record
     /// it without accessing a later worker's MM or sending an inactive RPC.

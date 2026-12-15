@@ -349,6 +349,53 @@ impl Aarch32Isa {
         !matches!(self, Aarch32Isa::V4 | Aarch32Isa::V4T)
     }
 
+    /// Canonical lowercase identifier used in JSON oracle records and CLI output.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Aarch32Isa::V4 => "v4",
+            Aarch32Isa::V4T => "v4t",
+            Aarch32Isa::V5T => "v5t",
+            Aarch32Isa::V5TE => "v5te",
+            Aarch32Isa::V5TEJ => "v5tej",
+            Aarch32Isa::Xscale => "xscale",
+            Aarch32Isa::Iwmmxt => "iwmmxt",
+            Aarch32Isa::Iwmmxt2 => "iwmmxt2",
+            Aarch32Isa::V6 => "v6",
+            Aarch32Isa::V6K => "v6k",
+            Aarch32Isa::V6T2 => "v6t2",
+            Aarch32Isa::V7A => "v7-a",
+            Aarch32Isa::V7AVirt => "v7-a-virt",
+            Aarch32Isa::V7ALpae => "v7-a-lpae",
+            Aarch32Isa::V8A32 => "v8-a32",
+        }
+    }
+
+    /// Parse an ISA or CPU core alias (`v4`, `sa1100`, `v4t`, `arm7tdmi`, `ti925t`,
+    /// `v5t`, `v5te`, `arm946e-s`, `v5tej`, `arm926ej-s`, `xscale`, `iwmmxt`, `iwmmxt2`,
+    /// `v6`, `v6k`, `v6t2`, `v7-a`, `v8-a32`).
+    pub fn parse_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "v4" | "armv4" | "sa1100" | "sa-1100" | "strongarm" => Some(Aarch32Isa::V4),
+            "v4t" | "armv4t" | "arm7tdmi" | "arm920t" | "ti925t" => Some(Aarch32Isa::V4T),
+            "v5t" | "armv5t" | "arm922t" | "arm1020t" => Some(Aarch32Isa::V5T),
+            "v5te" | "armv5te" | "arm946" | "arm946e-s" | "arm946es" => Some(Aarch32Isa::V5TE),
+            "v5tej" | "armv5tej" | "arm926" | "arm926ej-s" | "arm926ejs" => Some(Aarch32Isa::V5TEJ),
+            "xscale" | "pxa255" | "ixp4xx" => Some(Aarch32Isa::Xscale),
+            "iwmmxt" | "wmmx" | "pxa270" => Some(Aarch32Isa::Iwmmxt),
+            "iwmmxt2" | "wmmx2" | "pxa3xx" => Some(Aarch32Isa::Iwmmxt2),
+            "v6" | "armv6" | "arm1136" => Some(Aarch32Isa::V6),
+            "v6k" | "armv6k" | "armv6kz" | "arm1176" => Some(Aarch32Isa::V6K),
+            "v6t2" | "armv6t2" | "arm1156" => Some(Aarch32Isa::V6T2),
+            "v7" | "v7a" | "v7-a" | "armv7" | "armv7a" | "armv7-a" => Some(Aarch32Isa::V7A),
+            "v7a-virt" | "v7-a-virt" => Some(Aarch32Isa::V7AVirt),
+            "v7a-lpae" | "v7-a-lpae" => Some(Aarch32Isa::V7ALpae),
+            "v8" | "v8a32" | "v8-a32" | "armv8" | "armv8-a32" | "armv8-compat" => {
+                Some(Aarch32Isa::V8A32)
+            }
+            _ => None,
+        }
+    }
+
     /// Returns true if ARMv5TE Enhanced DSP instructions & `CPSR.Q` are supported.
     pub const fn has_edsp(&self) -> bool {
         !matches!(self, Aarch32Isa::V4 | Aarch32Isa::V4T | Aarch32Isa::V5T)

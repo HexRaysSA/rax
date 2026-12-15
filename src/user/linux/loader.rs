@@ -212,6 +212,7 @@ pub fn prot_to_perms(abi: LinuxAbi, read: bool, write: bool, exec: bool) -> Perm
 /// Loader state for one `execve`.
 struct Loader<'a> {
     abi: LinuxAbi,
+    arm_isa: Option<crate::config::Aarch32Isa>,
     space: &'a AddressSpace,
     task_size: u64,
     mmap_base: u64,
@@ -228,7 +229,8 @@ impl Loader<'_> {
     fn check_arch(&self, image: &ElfImage<'_>) -> bool {
         let class = identify(image.bytes()).ok().and_then(|i| i.elf_class());
         let flags = image.header().e_flags;
-        LinuxAbi::from_elf(image.header().e_machine, class, flags) == Some(self.abi)
+        LinuxAbi::from_elf_with_arm_isa(image.header().e_machine, class, flags, self.arm_isa)
+            == Some(self.abi)
     }
 
     /// The per-segment checks of `load_elf_binary`/`load_elf_interp`:
@@ -413,10 +415,34 @@ pub fn load_program(
     stack_limit: u64,
     read_implies_exec: bool,
 ) -> Result<LoadedProgram, LoadError> {
+    load_program_with_arm_isa(
+        abi,
+        space,
+        file,
+        resolver,
+        stack_limit,
+        read_implies_exec,
+        None,
+    )
+}
+
+/// Like [`load_program`], honoring an optional 32-bit ARM core profile when
+/// validating `EM_ARM` main/interpreter ELF flags (e.g. `CONFIG_OABI_COMPAT` on
+/// pre-ARMv6 cores).
+pub fn load_program_with_arm_isa(
+    abi: LinuxAbi,
+    space: &AddressSpace,
+    file: &ImageFile,
+    resolver: &mut dyn InterpreterResolver,
+    stack_limit: u64,
+    read_implies_exec: bool,
+    arm_isa: Option<crate::config::Aarch32Isa>,
+) -> Result<LoadedProgram, LoadError> {
     let (class, data) = abi.elf_encoding();
     let image = ElfImage::parse(&file.bytes, class, data)?;
     let loader = Loader {
         abi,
+        arm_isa,
         space,
         task_size: abi.task_size(),
         mmap_base: abi.mmap_base(stack_limit),
