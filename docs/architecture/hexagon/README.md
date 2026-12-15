@@ -2,7 +2,7 @@
 
 # Qualcomm Hexagon architecture
 
-The Hexagon path is a software CPU and bare-metal machine target. It models scalar instructions, packet execution, control flow, memory, floating point, and HVX vector state, with several differential suites using `qemu-hexagon` as the external reference.
+The Hexagon software CPU runs bare-metal programs and HVM guests on the Comet board. It models scalar instructions, packet execution, control flow, memory, floating point, and HVX vector state, with several differential suites using `qemu-hexagon` as the external reference.
 
 ## Public ISA selector
 
@@ -53,6 +53,45 @@ The Hexagon state represented by the implementation and tests includes:
 - memory and selected architectural helper state.
 
 A differential harness can compare only what its serialization format exports. “Zero divergence” means no difference in that projection for the executed corpus, not proof over hidden state or every input.
+
+## Booting Comet Linux
+
+Select `--hexagon-board comet` or set `hexagon_board = "comet"` in TOML.
+The selector implies a Hexagon guest. Defaults are the emulator backend,
+V68, little-endian data, one processor and 128 MiB of RAM starting at zero.
+Use a raw Comet boot image with a built-in initramfs. For example, with
+a V68 Linux v6.12 build configured for this board, run
+
+```sh
+llvm-objcopy -O binary vmlinux boot-68.bin
+cargo run --release --no-default-features --bin rax -- \
+    --hexagon-board comet --hexagon-isa v68 --kernel boot-68.bin
+```
+
+The board uses the Linux Comet timer and a polling 16550A at
+`0xf000_0000` with byte-spaced registers and a 1.8432 MHz input clock.
+Register this UART as `ttyS0` in the board setup and use
+`mem=128M console=ttyS0,115200n8 rdinit=/init` with a shell in the initramfs.
+Press Ctrl-A then `x` to leave the console. Ctrl-A then `s` writes a
+full checkpoint to the path selected by `--snapshot-out`.
+
+Linux v6.12's [Hexagon timer](https://github.com/torvalds/linux/blob/v6.12/arch/hexagon/kernel/time.c#L171)
+supplies `cpu_all_mask`. The [clockevent core](https://github.com/torvalds/linux/blob/v6.12/kernel/time/clockevents.c#L456-L460)
+warns and substitutes `cpu_possible_mask`. The single-processor guest
+continues to boot with the corrected mask.
+
+An empty command line preserves the guest's compiled default. For the
+Linux v6.12 4 KiB page layout, `--cmdline` replaces that default with up to
+511 bytes followed by a NUL in the blank buffer at image offset `0x1000`.
+The loader checks the entire buffer, image extent and entry word before
+copying bytes to RAM. See the [startup assembly](https://github.com/torvalds/linux/blob/v6.12/arch/hexagon/kernel/head.S#L216-L218)
+and [command line selection](https://github.com/torvalds/linux/blob/v6.12/arch/hexagon/kernel/setup.c#L68-L73).
+Use `CONFIG_INITRAMFS_SOURCE` for the root filesystem. Comet rejects a
+separate `--initrd`.
+
+Full checkpoints restore the board from the private CPU record before
+creating the VM. An explicit conflicting board is rejected. Legacy
+register-only files select the bare-metal board.
 
 ## HVM virtual memory
 
@@ -366,7 +405,7 @@ It does not automatically establish a live native-JIT machine path for arbitrary
 
 ## Known limitations and non-claims
 
-- Hexagon is a bare-metal target; no general-purpose OS machine is documented.
+- Comet models a single HVM virtual processor. Linux requires board glue for the UART and the contiguous memory map.
 - The public ISA selector stops at `v69`; later-revision prose must be reconciled before it becomes a public claim.
 - QEMU is an implementation reference, not a formal specification.
 - The harness compares an explicit projection of state, not every microarchitectural or unexported detail.

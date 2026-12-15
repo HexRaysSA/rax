@@ -268,3 +268,225 @@ fn absent_hexagon_private_section_retains_legacy_projection_semantics() {
         }
     }
 }
+
+#[test]
+fn comet_cold_boot_and_file_restore_keep_the_board_and_clock() {
+    use crate::config::{HexagonBoardKind, HexagonIsa};
+    let f = Fixture::new();
+    let mut image = vec![0u8; 0x2000];
+    // Two vmgettime calls followed by vmstop, encoded per HVM Table A-1.
+    for (out, insn) in image
+        .chunks_exact_mut(4)
+        .zip([0x5480_c118u32, 0x5480_c118, 0x5480_c20c])
+    {
+        out.copy_from_slice(&insn.to_le_bytes());
+    }
+    image[0xfff] = 0x45;
+    image[0x1200] = 0x67;
+    std::fs::write(&f.kernel, &image).unwrap();
+    let command = "x".repeat(511);
+    let config = VmConfig::from_sources(
+        CliConfig {
+            kernel: Some(f.kernel.clone()),
+            hexagon_board: Some(HexagonBoardKind::Comet),
+            cmdline: Some(command.clone()),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(config.arch, ArchKind::Hexagon);
+    assert_eq!(config.backend, BackendKind::Emulator);
+    assert_eq!(config.hexagon_isa, HexagonIsa::V68);
+    assert_eq!(config.memory.bytes(), 128 << 20);
+    assert_eq!(machine::from_config(&config).name(), "hexagon-comet");
+    let mut source = Vmm::new(config).unwrap();
+    assert_eq!(source.guest_mem.actual_size(), 128 << 20);
+    assert_eq!(regs(&*source.vcpus[0]).r[29..], [(128 << 20) - 16, 0, 0]);
+    assert!(
+        source
+            .guest_mem
+            .memory()
+            .read_obj::<u8>(GuestAddress(128 << 20))
+            .is_err()
+    );
+    let mut loaded_image = vec![0; image.len()];
+    source
+        .guest_mem
+        .memory()
+        .read_slice(&mut loaded_image, GuestAddress(0))
+        .unwrap();
+    image[0x1000..0x11ff].copy_from_slice(command.as_bytes());
+    assert_eq!(loaded_image, image);
+    let cpu = &mut source.vcpus[0];
+    assert_eq!(cpu.current_pc(), 0);
+    assert!(cpu.step_insn().unwrap().is_none());
+    assert_eq!(regs(&**cpu).r[..2], [0, 0]);
+    source
+        .take_snapshot_bundle(1)
+        .unwrap()
+        .save(&f.checkpoint)
+        .unwrap();
+    let loaded = SnapshotBundle::load(&f.checkpoint).unwrap();
+    let unspecified = f.config(1);
+    let mut wrong = unspecified.clone();
+    wrong.hexagon_board = Some(HexagonBoardKind::Baremetal);
+    assert!(wrong.validate_resume_bundle(&loaded).is_err());
+    assert!(Vmm::new_resume_bundle(wrong, &loaded).is_err());
+    assert!(
+        VmConfig::from_checkpoint_bundle(
+            &loaded,
+            CliConfig {
+                hexagon_board: Some(HexagonBoardKind::Baremetal),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+
+    // Restore must neither open nor re-load the original kernel.
+    std::fs::remove_file(&f.kernel).unwrap();
+    let inferred = VmConfig::from_checkpoint_bundle(&loaded, CliConfig::default()).unwrap();
+    assert_eq!(inferred.hexagon_board, Some(HexagonBoardKind::Comet));
+    assert!(unspecified.hexagon_board.is_none());
+    for config in [inferred, unspecified] {
+        let mut target = Vmm::new_resume_bundle(config, &loaded).unwrap();
+        assert_eq!(target.machine().name(), "hexagon-comet");
+        let cpu = &mut target.vcpus[0];
+        assert_eq!(cpu.current_pc(), 4);
+        assert!(cpu.step_insn().unwrap().is_none());
+        assert_eq!(regs(&**cpu).r[..2], [6, 0]);
+        assert!(matches!(cpu.step_insn().unwrap(), Some(VcpuExit::Shutdown)));
+        assert_eq!(cpu.instruction_count(), 3);
+    }
+}
+
+#[test]
+fn comet_board_rejects_flat_missing_or_mixed_cpu_records() {
+    use crate::config::HexagonBoardKind;
+    let f = Fixture::new();
+    let mut config = f.config(1);
+    config.hexagon_board = Some(HexagonBoardKind::Comet);
+    let target = Vmm::new_resume(config.clone()).unwrap();
+    let record = target.vcpus[0].capture_backend_context().unwrap();
+    for count in [1, 2] {
+        let flat = f.source(count, &[0x7800_c540]);
+        let mut bundle = flat.take_snapshot_bundle(0).unwrap();
+        assert!(config.validate_resume_bundle(&bundle).is_err());
+        let mut entries = bundle.take_backend_contexts().unwrap().entries().to_vec();
+        assert!(
+            VmConfig::from_checkpoint_bundle(
+                &bundle,
+                CliConfig {
+                    hexagon_board: Some(HexagonBoardKind::Comet),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        if count == 2 {
+            entries[0] = record.clone();
+            for second in [entries[1].clone(), None] {
+                entries[1] = second;
+                bundle = bundle.with_backend_contexts(entries.clone()).unwrap();
+                assert!(VmConfig::from_checkpoint_bundle(&bundle, CliConfig::default()).is_err());
+                bundle.take_backend_contexts();
+            }
+        }
+    }
+}
+
+#[test]
+fn comet_config_and_standalone_backend_enforce_the_up_address_map() {
+    use crate::config::{Address, FileConfig, HexagonBoardKind};
+    let f = Fixture::new();
+    let file: FileConfig = toml::from_str("hexagon_board = \"comet\"").unwrap();
+    let cli = CliConfig {
+        kernel: Some(f.kernel.clone()),
+        ..Default::default()
+    };
+    let config = VmConfig::from_sources(cli.clone(), Some(file.clone())).unwrap();
+    assert_eq!(config.hexagon_board, Some(HexagonBoardKind::Comet));
+    assert!(config.cmdline.is_empty());
+    let mut override_cli = cli.clone();
+    override_cli.hexagon_board = Some(HexagonBoardKind::Baremetal);
+    let bare = VmConfig::from_sources(override_cli, Some(file.clone())).unwrap();
+    assert_eq!(machine::from_config(&bare).name(), "hexagon");
+    assert_eq!(bare.memory, MemorySize::default());
+    for bad in [
+        CliConfig {
+            arch: Some(ArchKind::Riscv64),
+            ..cli.clone()
+        },
+        CliConfig {
+            vcpus: Some(2),
+            ..cli.clone()
+        },
+        CliConfig {
+            memory: Some(MemorySize(0xab00_0001)),
+            ..cli.clone()
+        },
+        CliConfig {
+            initrd: Some(f.kernel.clone()),
+            ..cli.clone()
+        },
+        CliConfig {
+            hexagon_entry: Some(Address(2)),
+            ..cli.clone()
+        },
+        CliConfig {
+            hexagon_load_addr: Some(Address(1)),
+            ..cli.clone()
+        },
+    ] {
+        assert!(VmConfig::from_sources(bad, Some(file.clone())).is_err());
+    }
+    let backend = crate::backend::create(&config).unwrap();
+    let vm = backend.create_vm().unwrap();
+    assert!(vm.configure_cpu_topology(2, 128 << 20).is_err());
+    assert!(vm.configure_cpu_topology(1, 0xab00_0001).is_err());
+    vm.configure_cpu_topology(1, 0xab00_0000).unwrap();
+    let ram =
+        Arc::new(vm_memory::GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x2000)]).unwrap());
+    assert!(vm.create_vcpu(1, ram.clone()).is_err());
+    let _cpu = vm.create_vcpu(0, ram.clone()).unwrap();
+    assert!(vm.create_vcpu(0, ram).is_err());
+}
+
+#[test]
+fn comet_loader_checks_the_whole_image_before_publication() {
+    use crate::config::{Address, HexagonBoardKind};
+    let f = Fixture::new();
+    let mut config = f.config(1);
+    config.hexagon_board = Some(HexagonBoardKind::Comet);
+    config.cmdline.clear();
+    let m = machine::from_config(&config);
+    let ram = vm_memory::GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x2000)]).unwrap();
+    let empty = vec![0x5a; 0x2000];
+    ram.write_slice(&empty, GuestAddress(0)).unwrap();
+    for (image, load, entry) in [
+        (vec![0; 3], 0, 0),
+        (vec![0; 8], 0x1ffc, 0x1ffc),
+        (vec![0; 8], 4, 0),
+        (vec![0; 7], 4, 8),
+        (vec![0; 8], 4, 6),
+        (b"\x7fELF".to_vec(), 0, 0),
+    ] {
+        std::fs::write(&f.kernel, image).unwrap();
+        config.hexagon_load_addr = Some(Address(load));
+        config.hexagon_entry = Some(Address(entry));
+        assert!(m.load_kernel(&ram, &config).is_err());
+        let mut contents = vec![0; 0x2000];
+        ram.read_slice(&mut contents, GuestAddress(0)).unwrap();
+        assert_eq!(contents, empty);
+    }
+    config.hexagon_load_addr = Some(Address(0x1ff8));
+    config.hexagon_entry = Some(Address(0x1ffc));
+    std::fs::write(&f.kernel, [0x81; 8]).unwrap();
+    let boot = m.load_kernel(&ram, &config).unwrap();
+    let CpuState::Hexagon(state) = m.initial_cpu_state(&ram, &boot).unwrap() else {
+        panic!()
+    };
+    assert_eq!(state.regs.pc(), 0x1ffc);
+    assert_eq!(ram.read_obj::<u8>(GuestAddress(0x1fff)).unwrap(), 0x81);
+}

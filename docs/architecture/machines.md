@@ -89,9 +89,9 @@ symbol.
 The machine supports bare-metal firmware within its implemented privileged
 and device profiles. [Platform and checkpoint details](../development/riscv-clint/README.md#synchronous-traps-in-the-virt-firmware-profile)
 
-## Hexagon bare-metal machine
+## Hexagon machines
 
-The Hexagon machine loads a Hexagon ELF and initializes the scalar/packet/HVX state needed by the program. Entry and load-address overrides exist for intentionally relocated/raw cases. It provides a UART/halt-oriented bare-metal environment, not a general-purpose Qualcomm SoC.
+The default Hexagon machine loads a bare-metal ELF or raw program with flat memory and UART/halt integration. Use `--hexagon-board comet` to select the [single-processor HVM board](hexagon/README.md#booting-comet-linux). Its raw boot image starts at logical address zero by default. RAM ends before the timer at `0xab00_0000`. The 16550A UART starts at `0xf000_0000`. A full checkpoint identifies the board by its private Hexagon CPU record.
 
 ## Image detection
 

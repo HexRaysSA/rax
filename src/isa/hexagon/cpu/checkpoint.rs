@@ -663,19 +663,11 @@ impl HexagonVcpu {
             data,
         })
     }
-    pub(crate) fn prepare_private(
-        &self,
-        state: &CpuState,
-        emulator: &EmulatorState,
-        raw: &BackendContext,
-    ) -> Result<Self> {
+    /// Identify the saved execution profile before constructing the machine.
+    /// Full payload validation still precedes publication of CPU or RAM state.
+    pub(crate) fn checkpoint_is_hvm(raw: &BackendContext) -> Result<bool> {
         if raw.kind != HEXAGON_CONTEXT {
             return Err(invalid("producer differs"));
-        }
-        if crate::codec::serialize(emulator).map_err(invalid)?
-            != crate::codec::serialize(&EmulatorState::default()).map_err(invalid)?
-        {
-            return Err(invalid("legacy emulator projection differs"));
         }
         let (tag, payload) = raw
             .data
@@ -686,9 +678,6 @@ impl HexagonVcpu {
             || tag == HVM_V1_TAG
             || tag == HVM_V2_TAG
             || tag == HVM_V3_TAG;
-        if virtual_image != self.hvm.is_some() {
-            return Err(invalid("HVM execution profile differs"));
-        }
         let legacy = tag == LEGACY_TAG;
         if !virtual_image
             && !legacy
@@ -703,6 +692,26 @@ impl HexagonVcpu {
         if payload.len() > MAX_PAYLOAD {
             return Err(invalid("record exceeds budget"));
         }
+        Ok(virtual_image)
+    }
+
+    pub(crate) fn prepare_private(
+        &self,
+        state: &CpuState,
+        emulator: &EmulatorState,
+        raw: &BackendContext,
+    ) -> Result<Self> {
+        let virtual_image = Self::checkpoint_is_hvm(raw)?;
+        if crate::codec::serialize(emulator).map_err(invalid)?
+            != crate::codec::serialize(&EmulatorState::default()).map_err(invalid)?
+        {
+            return Err(invalid("legacy emulator projection differs"));
+        }
+        let (tag, payload) = raw.data.split_at(TAG.len());
+        if virtual_image != self.hvm.is_some() {
+            return Err(invalid("HVM execution profile differs"));
+        }
+        let legacy = tag == LEGACY_TAG;
         let mut hvm = None;
         let mut guest_write = None;
         let CurrentImage {

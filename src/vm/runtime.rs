@@ -384,9 +384,10 @@ impl Vmm {
     /// initrd or configured image sources. Additional CPU/platform/scheduler
     /// capture and full quiescence remain separate contracts.
     pub fn new_resume_bundle(
-        config: VmConfig,
+        mut config: VmConfig,
         bundle: &crate::vm::snapshot::SnapshotBundle,
     ) -> Result<Self> {
+        config.hexagon_board = config.resume_hexagon_board(bundle)?;
         config.validate_resume_bundle(bundle)?;
         if config.arch == ArchKind::X86_64
             && bundle.execution().is_some_and(|state| state.pc.is_none())
@@ -476,7 +477,11 @@ impl Vmm {
         }
 
         // Allocate guest memory
-        let guest_mem = GuestMemoryWrapper::new(config.memory.bytes())?;
+        let guest_mem = if config.hexagon_board == Some(crate::config::HexagonBoardKind::Comet) {
+            GuestMemoryWrapper::new_unpadded(config.memory.bytes())?
+        } else {
+            GuestMemoryWrapper::new(config.memory.bytes())?
+        };
 
         // Register memory with VM (backend-specific)
         #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]

@@ -2,7 +2,7 @@
 
 use super::kinds::{
     Aarch32Isa, Aarch64Isa, ArchKind, Arm32BoardKind, BackendKind, CortexMIsa, CortexRIsa,
-    Endianness, HexagonIsa,
+    Endianness, HexagonBoardKind, HexagonIsa,
 };
 use super::values::{Address, MemorySize};
 use crate::error::{Error, Result};
@@ -20,6 +20,7 @@ pub struct FileConfig {
     pub initrd: Option<PathBuf>,
     pub cmdline: Option<String>,
     // Hexagon options
+    pub hexagon_board: Option<HexagonBoardKind>,
     pub hexagon_isa: Option<HexagonIsa>,
     pub hexagon_endian: Option<Endianness>,
     pub hexagon_entry: Option<Address>,

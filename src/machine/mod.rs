@@ -10,6 +10,7 @@ pub mod atags;
 pub mod fdt;
 pub mod gsc;
 pub mod hexagon_baremetal;
+pub mod hexagon_comet;
 pub mod integratorcp;
 pub mod pc;
 pub mod riscv_virt;
@@ -180,6 +181,11 @@ pub use Machine as Arch;
 
 /// Create a machine implementation honoring board-level selection in [`VmConfig`].
 pub fn from_config(config: &VmConfig) -> Box<dyn Machine> {
+    if config.arch == ArchKind::Hexagon
+        && config.hexagon_board == Some(crate::config::HexagonBoardKind::Comet)
+    {
+        return Box::new(hexagon_comet::CometMachine);
+    }
     if config.arch == ArchKind::Armv5tej
         && let Some(board) = config.arm_board
     {

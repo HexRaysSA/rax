@@ -1,6 +1,7 @@
 //! VM configuration types, input sources, and resolution.
 
 pub mod file;
+mod hexagon;
 pub mod kinds;
 pub mod runtime;
 pub mod storage;
@@ -9,7 +10,7 @@ pub mod values;
 pub use file::FileConfig;
 pub use kinds::{
     Aarch32Isa, Aarch64Isa, ArchKind, Arm32BoardKind, ArmFeatures, BackendKind, CortexMIsa,
-    CortexRIsa, Endianness, HexagonIsa,
+    CortexRIsa, Endianness, HexagonBoardKind, HexagonIsa,
 };
 pub use runtime::{CheckpointConfig, CliConfig, VmConfig};
 pub use storage::{ImageAccess, ImageAttachment, ImageIdentity, StorageConfig};

@@ -78,6 +78,13 @@ impl Default for Endianness {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum HexagonBoardKind {
+    Baremetal,
+    Comet,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum HexagonIsa {
     V4,
     V5,

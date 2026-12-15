@@ -14,7 +14,7 @@ use clap::Parser;
 use rax::Result;
 use rax::config::{
     Aarch32Isa, Address, ArchKind, Arm32BoardKind, BackendKind, CliConfig, Endianness, FileConfig,
-    HexagonIsa, MemorySize, VmConfig,
+    HexagonBoardKind, HexagonIsa, MemorySize, VmConfig,
 };
 use rax::vm::runtime::Vmm;
 use rax::vm::snapshot::SnapshotBundle;
@@ -56,6 +56,9 @@ struct Cli {
     dtb: Option<PathBuf>,
     #[arg(long)]
     cmdline: Option<String>,
+    /// Hexagon board (flat bare metal by default, Comet for HVM guests)
+    #[arg(long, value_enum)]
+    hexagon_board: Option<HexagonBoardKind>,
     #[arg(long, value_enum)]
     hexagon_isa: Option<HexagonIsa>,
     #[arg(long, value_enum)]
@@ -166,6 +169,7 @@ pub fn run() -> Result<()> {
         kernel: cli.kernel,
         initrd: cli.initrd,
         cmdline: cli.cmdline,
+        hexagon_board: cli.hexagon_board,
         hexagon_isa: cli.hexagon_isa,
         hexagon_endian: cli.hexagon_endian,
         hexagon_entry: cli.hexagon_entry,

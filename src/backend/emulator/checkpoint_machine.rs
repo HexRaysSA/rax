@@ -8,6 +8,7 @@ use crate::vm::snapshot::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MachineFamily {
     Generic,
+    Comet,
     Gsc,
     S5l8900,
     VersatilePb,

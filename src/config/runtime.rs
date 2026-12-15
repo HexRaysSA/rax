@@ -3,7 +3,7 @@
 use super::file::FileConfig;
 use super::kinds::{
     Aarch32Isa, Aarch64Isa, ArchKind, Arm32BoardKind, BackendKind, CortexMIsa, CortexRIsa,
-    Endianness, HexagonIsa,
+    Endianness, HexagonBoardKind, HexagonIsa,
 };
 use super::values::{Address, MemorySize};
 use super::{ImageAccess, StorageConfig};
@@ -39,6 +39,7 @@ pub struct CliConfig {
     pub initrd: Option<PathBuf>,
     pub cmdline: Option<String>,
     // Hexagon options
+    pub hexagon_board: Option<HexagonBoardKind>,
     pub hexagon_isa: Option<HexagonIsa>,
     pub hexagon_endian: Option<Endianness>,
     pub hexagon_entry: Option<Address>,
@@ -99,6 +100,8 @@ pub struct VmConfig {
     pub initrd: Option<PathBuf>,
     pub cmdline: String,
     // Hexagon options
+    /// None selects flat memory for a cold boot and the stored profile on resume.
+    pub hexagon_board: Option<HexagonBoardKind>,
     pub hexagon_isa: HexagonIsa,
     pub hexagon_endian: Endianness,
     pub hexagon_entry: Option<Address>,
@@ -189,9 +192,12 @@ impl VmConfig {
             .kernel
             .or(file.kernel)
             .ok_or_else(|| Error::InvalidConfig("kernel path is required".to_string()))?;
+        let hexagon_board = cli.hexagon_board.or(file.hexagon_board);
+        let comet = hexagon_board == Some(HexagonBoardKind::Comet);
         let arch = cli
             .arch
             .or(file.arch)
+            .or(hexagon_board.map(|_| ArchKind::Hexagon))
             .or_else(|| {
                 let detected = detect_arch_from_kernel(&kernel);
                 if let Some(a) = detected {
@@ -204,11 +210,18 @@ impl VmConfig {
             .backend
             .or(file.backend)
             .unwrap_or_else(|| default_backend_for(arch));
-        let memory = cli.memory.or(file.memory).unwrap_or_default();
+        let memory = cli.memory.or(file.memory).unwrap_or_else(|| {
+            if comet {
+                MemorySize(128 << 20)
+            } else {
+                MemorySize::default()
+            }
+        });
         let vcpus = cli.vcpus.or(file.vcpus).unwrap_or(DEFAULT_VCPUS);
         let initrd = cli.initrd.or(file.initrd);
         let cmdline = cli.cmdline.or(file.cmdline).unwrap_or_else(|| {
             match arch {
+                ArchKind::Hexagon if comet => "",
                 ArchKind::Aarch64 => DEFAULT_CMDLINE_AARCH64,
                 ArchKind::Armv5tej => DEFAULT_CMDLINE_ARMV5TEJ,
                 _ => DEFAULT_CMDLINE,
@@ -248,6 +261,7 @@ impl VmConfig {
             kernel,
             initrd,
             cmdline,
+            hexagon_board,
             hexagon_isa,
             hexagon_endian,
             hexagon_entry,
@@ -304,6 +318,12 @@ impl VmConfig {
     ) -> Result<Self> {
         let base = bundle.base();
         bundle.validate_complete()?;
+        let mut cli = cli;
+        cli.hexagon_board = HexagonBoardKind::for_resume(
+            base.config.arch,
+            cli.hexagon_board,
+            bundle.backend_contexts(),
+        )?;
         Self::from_checkpoint_inner(
             base.config.clone(),
             cli,
@@ -334,6 +354,7 @@ impl VmConfig {
             kernel: cli.kernel.unwrap_or(cp.kernel),
             initrd: cli.initrd.or(cp.initrd),
             cmdline: cli.cmdline.unwrap_or(cp.cmdline),
+            hexagon_board: cli.hexagon_board,
             hexagon_isa: cli.hexagon_isa.unwrap_or(cp.hexagon_isa),
             hexagon_endian: cli.hexagon_endian.unwrap_or(cp.hexagon_endian),
             hexagon_entry: cli.hexagon_entry.or(cp.hexagon_entry.map(Address)),
@@ -428,6 +449,7 @@ impl VmConfig {
             ));
         }
         base.config.validate_aarch32_isa(self.aarch32_isa)?;
+        self.resume_hexagon_board(bundle)?;
         // validate_inner already checked overflow and the supported byte limit.
         let allocated =
             crate::vm::memory::align_up(self.memory.bytes(), crate::vm::memory::PAGE_SIZE);
@@ -590,6 +612,7 @@ impl VmConfig {
                 ));
             }
         }
+        self.validate_hexagon_board(self.hexagon_board)?;
         if self.arch == ArchKind::Hexagon {
             let mem_bytes = self.memory.bytes();
             if mem_bytes > (u32::MAX as u64 + 1) {

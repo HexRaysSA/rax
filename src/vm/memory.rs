@@ -151,6 +151,17 @@ impl GuestMemoryWrapper {
             padding_bytes = GUEST_MEMORY_PADDING,
             "allocating guest memory with per-CPU padding"
         );
+        Self::allocate(reported_size, actual_size)
+    }
+
+    /// Use the configured RAM extent as the physical decode window. Extra
+    /// PC backing would make holes and device addresses appear to be RAM.
+    pub(crate) fn new_unpadded(size_bytes: u64) -> Result<Self> {
+        let (size, _) = checked_guest_memory_sizes(size_bytes)?;
+        Self::allocate(size, size)
+    }
+
+    fn allocate(reported_size: u64, actual_size: u64) -> Result<Self> {
         #[cfg(not(windows))]
         let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), actual_size as usize)])?;
         #[cfg(windows)]
@@ -220,7 +231,7 @@ impl GuestMemoryWrapper {
     }
 
     /// Returns the size reported to the guest via e820.
-    /// This is less than the actual allocated size (which includes padding).
+    /// This excludes any extra backing padding.
     pub fn size(&self) -> u64 {
         self.reported_size
     }

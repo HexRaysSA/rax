@@ -19,9 +19,11 @@ use checkpoint_machine::MachineFamily;
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
-use vm_memory::GuestMemoryMmap;
+use vm_memory::{Address, GuestMemory, GuestMemoryMmap};
 
-use crate::config::{Aarch32Isa, ArchKind, Arm32BoardKind, Endianness, HexagonIsa};
+use crate::config::{
+    Aarch32Isa, ArchKind, Arm32BoardKind, Endianness, HexagonBoardKind, HexagonIsa,
+};
 use crate::error::{Error, Result};
 use crate::isa::arm::aarch32::events::EventGroup;
 use crate::isa::hexagon::HexagonVcpu;
@@ -39,6 +41,7 @@ pub struct EmulatorBackend {
     arch: ArchKind,
     aarch32_isa: Aarch32Isa,
     arm_board: Option<Arm32BoardKind>,
+    hexagon_board: Option<HexagonBoardKind>,
     hexagon_isa: HexagonIsa,
     hexagon_endian: Endianness,
     riscv_config: Option<RiscVConfig>,
@@ -51,6 +54,7 @@ impl EmulatorBackend {
             arch,
             aarch32_isa: Aarch32Isa::default_for_arch(arch),
             arm_board: None,
+            hexagon_board: None,
             hexagon_isa,
             hexagon_endian,
             riscv_config: None,
@@ -68,6 +72,7 @@ impl EmulatorBackend {
             arch,
             aarch32_isa: Aarch32Isa::default_for_arch(arch),
             arm_board: None,
+            hexagon_board: None,
             hexagon_isa,
             hexagon_endian,
             riscv_config: Some(riscv_config),
@@ -85,10 +90,19 @@ impl EmulatorBackend {
         self
     }
 
+    pub fn with_hexagon_board(mut self, board: Option<HexagonBoardKind>) -> Self {
+        self.hexagon_board = board;
+        self
+    }
+
     pub(crate) fn for_checkpoint(
         mut self,
         contexts: Option<&crate::vm::snapshot::BackendContexts>,
     ) -> Result<Self> {
+        if contexts.is_some() && self.arch == ArchKind::Hexagon {
+            self.hexagon_board =
+                HexagonBoardKind::for_resume(self.arch, self.hexagon_board, contexts)?;
+        }
         self.checkpoint_machine = checkpoint_machine::family(self.arch, contexts)?;
         Ok(self)
     }
@@ -109,6 +123,16 @@ impl Backend for EmulatorBackend {
         vm.aarch32_isa = self.aarch32_isa;
         if let Some(board) = self.arm_board {
             vm.machine = MachineFamily::from_arm_board(self.arch, board);
+        }
+        if let Some(board) = self.hexagon_board {
+            if self.arch != ArchKind::Hexagon {
+                return Err(Error::InvalidConfig(
+                    "Hexagon board requires a Hexagon CPU".into(),
+                ));
+            }
+            if board == HexagonBoardKind::Comet {
+                vm.machine = MachineFamily::Comet;
+            }
         }
         if let Some(machine) = self.checkpoint_machine {
             vm.machine = machine;
@@ -218,6 +242,9 @@ impl Vm for EmulatorVm {
     }
 
     fn configure_cpu_topology(&self, count: u8, ram_end: u64) -> Result<()> {
+        if self.machine == MachineFamily::Comet {
+            return HexagonBoardKind::validate_comet_topology(count, ram_end);
+        }
         if self.arch != ArchKind::Aarch64 && !self.boots_all_riscv_harts() {
             return Ok(());
         }
@@ -305,6 +332,21 @@ impl Vm for EmulatorVm {
         }
         let cpu: Result<Box<dyn VCpu>> = match self.arch {
             ArchKind::X86_64 => Ok(Box::new(X86_64Vcpu::new(id, mem))),
+            ArchKind::Hexagon if self.machine == MachineFamily::Comet => {
+                if id != 0 || !created.is_empty() {
+                    return Err(Error::InvalidConfig("Comet has only vCPU 0".into()));
+                }
+                HexagonBoardKind::validate_comet_topology(
+                    1,
+                    mem.last_addr().raw_value().saturating_add(1),
+                )?;
+                Ok(Box::new(HexagonVcpu::new_hvm(
+                    id,
+                    mem,
+                    self.hexagon_isa,
+                    self.hexagon_endian,
+                )))
+            }
             ArchKind::Hexagon => Ok(Box::new(HexagonVcpu::new(
                 id,
                 mem,
