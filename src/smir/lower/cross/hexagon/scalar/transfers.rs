@@ -1,4 +1,4 @@
-//! Checked scalar transfers. The leaf before the access materializes
+//! Checked packet transfers. The leaf before the access materializes
 //! the alignment guard and request. The next leaf consumes the reply.
 //! No host pointer or continuation address is present in guest state.
 use super::*;
@@ -23,18 +23,38 @@ impl Transfers {
 
     fn accepts(&self, next: TransferKind) -> bool {
         use Action::*;
-        use TransferKind::Scalar;
+        use TransferKind::{Scalar, Vector};
         match self.boundaries.as_slice() {
             [] => true,
             [first] => match first.kind {
                 Scalar(Load | LoadBytes, _) => {
                     matches!(next, Scalar(Load | LoadBytes | Store | ModifyRead, _))
+                        || matches!(next, Vector(line) if line.aligned())
                 }
-                Scalar(Store, _) => matches!(next, Scalar(Load | LoadBytes | Store, _)),
+                Scalar(Store, _) => {
+                    matches!(next, Scalar(Load | LoadBytes | Store, _))
+                        || matches!(next, Vector(line) if line.aligned() && !line.is_load())
+                }
+                // The decoder checks revision and issue slot. VMEMU occupies
+                // both memory ports, regardless of scalar predication.
+                Vector(line) if line.aligned() && line.is_load() => {
+                    matches!(next, Scalar(Load | LoadBytes | Store | ModifyRead, _))
+                        || matches!(next, Vector(store) if store.aligned() && !store.is_load())
+                }
                 _ => false,
             },
             _ => false,
         }
+    }
+
+    pub(super) fn vector(&mut self, line: memory::Line, resume: usize) -> Option<()> {
+        let kind = TransferKind::Vector(line);
+        if self.guard.is_some() || self.modify_write.is_some() || !self.accepts(kind) {
+            return None;
+        }
+        self.frame_store = false;
+        self.boundaries.push(memory::Boundary { kind, resume });
+        Some(())
     }
 
     pub(super) fn finish(self, body: &[SmirOp]) -> Option<Vec<memory::Boundary>> {
@@ -60,6 +80,13 @@ fn independent_request(body: &[SmirOp]) -> bool {
         if !reading {
             match op.kind {
                 K::Store { .. } | K::PredStore { .. } => return true,
+                K::HvxMemory(op) => {
+                    if !op.is_load() {
+                        return true;
+                    }
+                    dependent.extend(op.dests());
+                    reading = true;
+                }
                 K::Load { dst, .. } | K::PredLoad { dst, .. } | K::HexagonLoadBytes { dst, .. } => {
                     dependent.insert(dst);
                     reading = true;
@@ -70,6 +97,9 @@ fn independent_request(body: &[SmirOp]) -> bool {
         }
         let uses_reply = |reg: &VReg| dependent.contains(reg);
         match &op.kind {
+            K::HvxMemory(op) => {
+                return !uses_reply(&op.base) && !op.pred.is_some_and(|(p, _)| uses_reply(&p));
+            }
             K::Store { addr, .. } => return !addr.regs().iter().any(uses_reply),
             K::PredStore { addr, cond, .. } => {
                 return !uses_reply(cond) && !addr.regs().iter().any(uses_reply);

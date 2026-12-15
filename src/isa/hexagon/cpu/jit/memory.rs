@@ -1,8 +1,8 @@
-//! Reuse normal scalar translation and the packet's buffered store log.
+//! Reuse normal translation and the packet's buffered store log.
 //! Resolve both active slots before either can require external MMIO.
 use super::*;
 use crate::isa::hexagon::memory_access::width_bytes;
-use crate::smir::lower::cross::hexagon::{Access, Action, Transfer, TransferKind};
+use crate::smir::lower::cross::hexagon::{Access, Action, LineIo, Transfer, TransferKind};
 
 /// A checked MEMOP mapping lives for this one call to NativePacket::compute.
 /// It never enters the executable cache or the guest register image.
@@ -53,10 +53,51 @@ impl HexagonVcpu {
         }
     }
 
+    // A map walk reads ordinary page-table RAM, never the target. An
+    // external scalar device needs direct execution before either data
+    // access. Save a later error for its own slot (V69 §8.10). Vector
+    // lines use the checked multi-span path and never request an MMIO exit.
+    fn prepare_following(&self, pc: u32, next: Option<Access>, service: &mut Service) -> bool {
+        if let Some(
+            key @ Access {
+                kind: TransferKind::Scalar(..),
+                ..
+            },
+        ) = next
+        {
+            let mapped = self.map_transfer(pc, key);
+            if mapped.as_ref().is_ok_and(|&logical| Self::is_mmio(logical)) {
+                return false;
+            }
+            service.following = Some((key, mapped));
+        }
+        true
+    }
+
+    fn transfer_line(&self, address: u32, line: LineIo<'_>) -> Result<()> {
+        // HVX byte lanes are independent of scalar byte order.
+        let mut bytes = [0; 128];
+        match line {
+            LineIo::Load(cells) => {
+                self.read_virtual(address, &mut bytes, true)?;
+                for (cell, chunk) in cells.iter_mut().zip(bytes.chunks_exact(8)) {
+                    *cell = u64::from_le_bytes(chunk.try_into().unwrap());
+                }
+                Ok(())
+            }
+            LineIo::Store(cells, mask) => {
+                for (chunk, cell) in bytes.chunks_exact_mut(8).zip(cells) {
+                    chunk.copy_from_slice(&cell.to_le_bytes());
+                }
+                self.write_vector(address, &bytes, mask)
+            }
+        }
+    }
+
     pub(super) fn native_transfer(
         &self,
         pc: u32,
-        request: Transfer,
+        request: Transfer<'_>,
         service: &mut Service,
     ) -> Result<Option<u64>> {
         let Transfer {
@@ -64,8 +105,19 @@ impl HexagonVcpu {
             kind,
             value,
             following,
+            line,
         } = request;
         let (action, width) = match kind {
+            TransferKind::Vector(_) => {
+                if !self.prepare_following(pc, following, service) {
+                    return Ok(None);
+                }
+                self.transfer_line(
+                    address,
+                    line.ok_or_else(|| Error::Emulator("missing native Hexagon line".into()))?,
+                )?;
+                return Ok(Some(0));
+            }
             TransferKind::ZeroLine => {
                 self.zero_cache_line(pc, address)?;
                 return Ok(Some(0));
@@ -104,18 +156,8 @@ impl HexagonVcpu {
         } else {
             self.map_transfer(pc, key)?
         };
-        if Self::is_mmio(logical) {
+        if Self::is_mmio(logical) || !self.prepare_following(pc, following, service) {
             return Ok(None);
-        }
-        if let Some(next) = following {
-            // A map walk reads ordinary page-table RAM, never the target.
-            // Device handoff is possible only before the first data access.
-            // Defer a slot 0 error until slot 1 has finished (V69 §8.10).
-            let mapped = self.map_transfer(pc, next);
-            if mapped.as_ref().is_ok_and(|&logical| Self::is_mmio(logical)) {
-                return Ok(None);
-            }
-            service.following = Some((next, mapped));
         }
         if matches!(action, Action::ModifyRead) {
             service.update = Some(Update {

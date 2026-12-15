@@ -19,6 +19,7 @@ mod predicates;
 mod products;
 mod reduce;
 mod shifts;
+mod vmem;
 mod widen;
 mod windows;
 
@@ -109,6 +110,7 @@ impl<H: Host> Compiler<'_, H> {
 
     pub(super) fn vector_operation(&mut self, op: &OpKind) -> Option<()> {
         match *op {
+            K::HvxMemory(op) => self.vector_memory(op),
             K::VCondMove {
                 dst_lo,
                 dst_hi,

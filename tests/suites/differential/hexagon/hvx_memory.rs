@@ -7,6 +7,11 @@
 
 #![cfg(target_os = "linux")]
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod memory_native;
 mod oracle_wire;
 
 use std::path::PathBuf;
@@ -180,9 +185,9 @@ fn run_rax_isa(words: &[u32], c: &Case, varena: u32, isa: HexagonIsa) -> Option<
     mem.write_slice(&c.arena, GuestAddress(varena as u64))
         .ok()?;
 
-    let regs = initial(c);
+    let entry = CpuState::hexagon(initial(c));
     let mut vcpu = HexagonVcpu::new(0, mem.clone(), isa, Endianness::Little);
-    vcpu.set_state(&CpuState::hexagon(regs)).ok()?;
+    vcpu.set_state(&entry).ok()?;
     let mut iters = 0;
     loop {
         iters += 1;
@@ -206,6 +211,19 @@ fn run_rax_isa(words: &[u32], c: &Case, varena: u32, isa: HexagonIsa) -> Option<
     let mut arena = [0u8; ARENA];
     mem.read_slice(&mut arena, GuestAddress(varena as u64))
         .ok()?;
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if !words.iter().any(|&word| {
+        use rax::isa::hexagon::decode::{DecodedInsn, decode};
+        matches!(
+            decode(word, None, isa).insn,
+            DecodedInsn::VGather { .. } | DecodedInsn::VScatter { .. }
+        )
+    }) {
+        memory_native::check(isa, words, &entry, &c.arena, varena, &regs, &arena);
+    }
     Some(Out {
         st,
         v: regs.v,

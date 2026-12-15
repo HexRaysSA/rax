@@ -122,6 +122,25 @@ fn two_scalar_slots_preserve_all_registers_and_ram_at_every_level() {
 }
 
 fn sweep(expected: u64, samples: fn(&opcode::Encoding, Vec<u32>) -> Vec<Vec<u32>>) {
+    let cases = encodings().flat_map(|enc| {
+        let mut words = packet(enc, V69).unwrap();
+        let name = opcode::opcode_name(enc.opcode);
+        let packets = if single_access(enc, &words) {
+            operands(&mut words);
+            samples(enc, words)
+        } else {
+            Vec::new()
+        };
+        packets.into_iter().map(move |words| (name, words))
+    });
+    compare_memory(expected, cases, input);
+}
+
+pub(super) fn compare_memory(
+    expected: u64,
+    cases: impl IntoIterator<Item = (&'static str, Vec<u32>)>,
+    input: fn(u32, &str) -> CpuState,
+) {
     const SIZE: usize = 0x20000;
     let ram = || Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), SIZE)]).unwrap());
     let left = ram();
@@ -134,17 +153,6 @@ fn sweep(expected: u64, samples: fn(&opcode::Encoding, Vec<u32>) -> Vec<Vec<u32>
     let mut total = 0;
     let mut native = [0; 3];
     let enabled = std::env::var_os("RAX_NO_JIT").is_none();
-    let cases = encodings().flat_map(|enc| {
-        let mut words = packet(enc, V69).unwrap();
-        let name = opcode::opcode_name(enc.opcode);
-        let packets = if single_access(enc, &words) {
-            operands(&mut words);
-            samples(enc, words)
-        } else {
-            Vec::new()
-        };
-        packets.into_iter().map(move |words| (name, words))
-    });
     for (name, words) in cases {
         total += 1;
         for endian in [Endianness::Little, Endianness::Big] {
@@ -209,9 +217,7 @@ fn sweep(expected: u64, samples: fn(&opcode::Encoding, Vec<u32>) -> Vec<Vec<u32>
             }
         }
     }
-    eprintln!(
-        "[audit] V69 {total} scalar transfer packets, native invocations O0/O1/O2 {native:?}"
-    );
+    eprintln!("[audit] V69 {total} transfer packets, native invocations O0/O1/O2 {native:?}");
     assert_eq!(total, expected);
     assert_eq!(
         native,

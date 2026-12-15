@@ -21,7 +21,7 @@ mod aarch64;
 mod controls;
 mod flow;
 mod memory;
-pub(crate) use memory::{Access, Action, Transfer, TransferKind};
+pub(crate) use memory::{Access, Action, LineIo, Transfer, TransferKind};
 mod scalar;
 mod vectors;
 pub(crate) use controls::PacketState;
@@ -251,7 +251,7 @@ impl NativePacket {
         registers: &HexagonRegisters,
         frame: &mut Vec<u64>,
         state: &PacketState,
-        issue: impl FnMut(Transfer) -> crate::error::Result<Option<u64>>,
+        issue: impl FnMut(Transfer<'_>) -> crate::error::Result<Option<u64>>,
     ) -> crate::error::Result<Option<Outcome>> {
         // A two-access packet needs a temporary copy for a side-effect-free
         // preview. Reuse it with the vCPU frame, bounded by 2 * MAX_CELLS.

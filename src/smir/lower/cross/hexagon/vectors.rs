@@ -81,7 +81,7 @@ fn unpack_mask(byte: u8) -> u64 {
     u64::from_le_bytes(std::array::from_fn(|i| 0u8.wrapping_sub((byte >> i) & 1)))
 }
 
-fn pack_mask(value: u64) -> u8 {
+pub(super) fn pack_mask(value: u64) -> u8 {
     // Fold one bit from each byte into the high byte of the product.
     let low = value & 0x0101_0101_0101_0101;
     (low.wrapping_mul(0x0102_0408_1020_4080) >> 56) as u8

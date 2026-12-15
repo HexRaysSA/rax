@@ -922,6 +922,28 @@ updates leave scalar USR unchanged. The native audit exercises all 398
 register-only HVX encodings at O0, O1 and O2, supplying a consumer for
 temporary assignments and a temporary source for each histogram.
 
+### Vector memory
+
+The native VMEM and VMEMU paths compute the 32-bit effective address,
+scalar predicate and store mask in generated code. VMEM clears the low
+seven address bits after adding the displacement. VMEMU preserves them
+and may span two independently translated pages. Each transfer exposes
+one 128-byte value to the vCPU in increasing address order for either
+scalar byte order. A false scalar predicate suppresses translation and
+base writeback. A Q mask controls the bytes written after the vCPU
+checks write access to the whole line, even for an empty mask
+([V69 HVX, §3.6](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf#page=23)).
+
+A forwarded line and the value committed to the vector file have
+separate bindings. This lets a `.tmp` load supply a histogram or another
+store without changing the source register. A `.cur` load also retires
+the loaded value. The packet can combine a line access with a second
+memory operation under the slot rules in Table 4-5. The native audit
+checks all 114 VMEM and VMEMU transfer encodings and the three
+scatter-release forms at all three optimization levels. The latter
+perform no data access or post-increment. Another 369 packets exercise
+paired transfers, including overlapping source and destination lines.
+
 ### Scalar memory
 
 A packet with a single ordinary scalar transfer can run as two compiled

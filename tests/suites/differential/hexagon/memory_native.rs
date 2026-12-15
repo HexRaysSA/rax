@@ -51,6 +51,8 @@ pub(super) fn check(
         assert_eq!(after.regs.r, expected.r, "{}", label());
         assert_eq!(after.regs.p, expected.p, "{}", label());
         assert_eq!(after.regs.usr(), expected.usr(), "{}", label());
+        assert_eq!(after.regs.v, expected.v, "{}", label());
+        assert_eq!(after.regs.q, expected.q, "{}", label());
         let mut bytes = [0; ARENA];
         memory
             .read_slice(&mut bytes, GuestAddress(base.into()))

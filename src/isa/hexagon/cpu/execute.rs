@@ -874,11 +874,6 @@ impl HexagonVcpu {
                     if aligned {
                         ea &= !127;
                     }
-                    // V69 HVX §3.6. Q enables bytes, never permissions.
-                    // Even Q=0 requires write access to the full VMEM line.
-                    if qmask.is_some() || (new_value && self.effects.paired_gather) {
-                        self.probe_virtual_write(ea, 128)?;
-                    }
                     // Scatter release is a barrier with no vector source.
                     let bytes = if srls {
                         None
@@ -896,14 +891,7 @@ impl HexagonVcpu {
                             for (i, &valid) in valid.iter().enumerate() {
                                 enable |= u128::from(valid) << i;
                             }
-                            for span in
-                                crate::isa::hexagon::memory_access::vector_store_runs(enable)
-                            {
-                                self.write_virtual(
-                                    ea.wrapping_add(span.start as u32),
-                                    &data[span],
-                                )?;
-                            }
+                            self.write_vector(ea, data, Some(enable))?;
                             None
                         }
                     } else {
@@ -913,16 +901,14 @@ impl HexagonVcpu {
                         ))
                     };
                     if let Some(bytes) = bytes {
-                        let mask = qmask.map_or(u128::MAX, |(q, sense)| {
+                        let mask = qmask.map(|(q, sense)| {
                             let bits = self.regs.q[q as usize]
                                 .iter()
                                 .rev()
                                 .fold(0u128, |bits, &word| (bits << 32) | u128::from(word));
                             if sense { bits } else { !bits }
                         });
-                        for span in crate::isa::hexagon::memory_access::vector_store_runs(mask) {
-                            self.write_virtual(ea.wrapping_add(span.start as u32), &bytes[span])?;
-                        }
+                        self.write_vector(ea, &bytes, mask)?;
                     }
                     // Post-increment: `pi` by the (vector-unit) immediate, `ppu` by
                     // the modifier register Mu. The `srls` scatter-release barrier

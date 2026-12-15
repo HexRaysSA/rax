@@ -1,11 +1,14 @@
-//! Scalar guest accesses are serviced between native leaves. Only
+//! Guest accesses are serviced between native leaves. Only
 //! the compiler knows the entry offsets and the private frame layout.
 //! The CPU receives a guest address and a typed request. A line zero
 //! carries no data and has no scalar width.
 use super::*;
+mod lines;
 use crate::error::MemoryAccessKind;
 use crate::isa::hexagon::decode::MemWidth;
 use crate::smir::ir::types::MemWidth as Width;
+pub(super) use lines::Line;
+pub(crate) use lines::LineIo;
 
 pub(super) const GUARD_ADDRESS: usize = SCRATCH + 12;
 pub(super) const GUARD_ENABLED: usize = GUARD_ADDRESS + 1;
@@ -51,6 +54,7 @@ pub(crate) enum TransferKind {
     LoadLocked(MemWidth),
     StoreConditional(MemWidth),
     ZeroLine,
+    Vector(Line),
 }
 
 pub(super) struct Boundary {
@@ -58,7 +62,8 @@ pub(super) struct Boundary {
     pub(super) kind: TransferKind,
 }
 
-pub(crate) struct Transfer {
+pub(crate) struct Transfer<'a> {
+    pub(crate) line: Option<LineIo<'a>>,
     pub(crate) address: u32,
     pub(crate) kind: TransferKind,
     pub(crate) value: u64,
@@ -81,7 +86,15 @@ impl Boundary {
     /// A disagreement between the alignment guard and the actual operation
     /// rules out native execution. A cancelled operation has no address.
     fn select(&self, frame: &[u64]) -> Option<Selection> {
-        if matches!(self.kind, TransferKind::StoreConditional(_)) {
+        if let TransferKind::Vector(line) = self.kind {
+            // VMEM aligns down, VMEMU preserves the low address bits.
+            // Neither instruction consumes a scalar alignment guard.
+            match frame[ENABLED] {
+                0 if line.may_cancel() => return Some(Selection::Cancelled),
+                1 => {}
+                _ => return None,
+            }
+        } else if matches!(self.kind, TransferKind::StoreConditional(_)) {
             // SC has no separate alignment probe. It cannot consume the
             // guard cells from a prior packet.
             if frame[ENABLED] != 1 {
@@ -109,7 +122,7 @@ impl Boundary {
     pub(super) fn write_back(
         &self,
         frame: &[u64],
-        issue: impl FnOnce(Transfer) -> crate::error::Result<Option<u64>>,
+        issue: impl FnOnce(Transfer<'_>) -> crate::error::Result<Option<u64>>,
     ) -> crate::error::Result<()> {
         let TransferKind::Scalar(Action::ModifyRead, width) = self.kind else {
             return Ok(());
@@ -120,6 +133,7 @@ impl Boundary {
             ));
         }
         let request = Transfer {
+            line: None,
             address: frame[ADDRESS] as u32,
             kind: TransferKind::Scalar(Action::ModifyWrite, width),
             value: frame[VALUE],
@@ -150,7 +164,7 @@ impl NativePacket {
         &self,
         frame: &mut [u64],
         scratch: &mut [u64],
-        mut issue: impl FnMut(Transfer) -> crate::error::Result<Option<u64>>,
+        mut issue: impl FnMut(Transfer<'_>) -> crate::error::Result<Option<u64>>,
     ) -> crate::error::Result<Option<Outcome>> {
         use crate::error::Error;
         let mut anticipated = None;
@@ -178,6 +192,14 @@ impl NativePacket {
                         let copy = &mut scratch[..frame.len()];
                         copy.copy_from_slice(frame);
                         copy[VALUE] = 0;
+                        if let TransferKind::Vector(line) = access.kind
+                            && line.is_load()
+                        {
+                            let Some(LineIo::Load(reply)) = line.payload(copy) else {
+                                return Ok(None);
+                            };
+                            reply.fill(0);
+                        }
                         // SAFETY: the middle leaf only touches the same checked
                         // private layout as the entry. No guest access is issued.
                         unsafe { tail.run_hexagon(copy) };
@@ -199,6 +221,14 @@ impl NativePacket {
                         kind: access.kind,
                         value: if data { frame[VALUE] } else { 0 },
                         following,
+                        line: match access.kind {
+                            TransferKind::Vector(line) => {
+                                Some(line.payload(frame).ok_or_else(|| {
+                                    Error::Emulator("invalid native Hexagon line layout".into())
+                                })?)
+                            }
+                            _ => None,
+                        },
                     };
                     let Some(reply) = issue(transfer)? else {
                         if index != 0 && anticipated.is_some() {

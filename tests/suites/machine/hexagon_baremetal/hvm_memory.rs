@@ -240,6 +240,39 @@ fn split_vector_access_uses_both_pages_and_rolls_back_the_whole_packet() {
         mem.read_slice(&mut bytes, GuestAddress(0)).unwrap();
         assert!(bytes == expected, "direct split vector store");
         for level in LEVELS {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            {
+                let (mut native, ram) = direct(&image, &before);
+                let result = native.step_jit(level);
+                if writable {
+                    assert!(result.unwrap().is_none());
+                } else {
+                    assert!(
+                        matches!(
+                            result,
+                            Err(Error::PageFault {
+                                vaddr: 0x6000,
+                                error_code: 0x23
+                            })
+                        ),
+                        "{level:?} {result:?}"
+                    );
+                }
+                let stats = native.jit_stats();
+                if std::env::var_os("RAX_NO_JIT").is_none() {
+                    assert_eq!(
+                        (stats.compilations, stats.fallbacks, stats.native_packets),
+                        (1, 0, u64::from(writable))
+                    );
+                }
+                assert_eq!(native.instruction_count(), cpu.instruction_count());
+                assert_eq!(regs(&native).r, regs(&cpu).r);
+                ram.read_slice(&mut bytes, GuestAddress(0)).unwrap();
+                assert!(bytes == expected, "{level:?} native split vector store");
+            }
             let (mut ctx, mut mem) = lifted(&image, &before, level);
             let result = run(&mut ctx, &mut mem, &words, level);
             let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
@@ -291,6 +324,19 @@ fn load_reads_a_discontiguous_line_in_virtual_byte_order() {
     };
     for level in LEVELS {
         let (mut ctx, mut mem) = lifted(&image, &before, level);
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            let (mut native, _) = direct(&image, &before);
+            assert!(native.step_jit(level).unwrap().is_none());
+            assert_eq!(regs(&native).v, expected.v);
+            assert_eq!(
+                native.jit_stats().native_packets,
+                u64::from(std::env::var_os("RAX_NO_JIT").is_none())
+            );
+        }
         step(&mut ctx, &mut mem, &[0x2804_c0e0], level);
         let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
             unreachable!()
@@ -333,6 +379,31 @@ fn forbidden_scalar_access_and_masked_store_are_precise() {
             DATA.to_le_bytes()
         );
         for level in LEVELS {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            {
+                let (mut native, ram) = direct(&image, &before);
+                let result = native.step_jit(level);
+                assert!(
+                    matches!(result, Err(Error::PageFault { vaddr, error_code })
+                        if vaddr == u64::from(address) && error_code == u64::from(cause)),
+                    "{level:?} {result:?}"
+                );
+                if std::env::var_os("RAX_NO_JIT").is_none() {
+                    let stats = native.jit_stats();
+                    assert_eq!(
+                        (stats.compilations, stats.fallbacks, stats.native_packets),
+                        (1, 0, 0)
+                    );
+                }
+                assert_eq!(native.instruction_count(), 1);
+                assert_eq!(regs(&native).r, entry.r);
+                let mut bytes = vec![0; RAM];
+                ram.read_slice(&mut bytes, GuestAddress(0)).unwrap();
+                assert!(bytes == image, "{level:?} store leaked on access fault");
+            }
             let (mut ctx, mut mem) = lifted(&image, &before, level);
             let result = run(&mut ctx, &mut mem, words, level);
             assert!(

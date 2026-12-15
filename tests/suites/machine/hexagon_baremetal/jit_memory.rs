@@ -5,6 +5,8 @@ use rax::error::{Error, MemoryAccessKind};
 
 #[path = "jit_pairs.rs"]
 mod pairs;
+#[path = "jit_vmem.rs"]
+mod vmem;
 
 fn put(ram: &vm_memory::GuestMemoryMmap, pc: u64, word: u32, endian: Endianness) {
     let bytes = match endian {

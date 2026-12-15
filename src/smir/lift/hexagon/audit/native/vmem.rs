@@ -1,0 +1,93 @@
+//! Cover every VMEM addressing and predicate form. Keep the code,
+//! operand lines and writeback targets disjoint across the four visits.
+use super::*;
+
+fn input(seed: u32, _: &str) -> CpuState {
+    let CpuState::Hexagon(mut state) = initial(seed, true) else {
+        unreachable!()
+    };
+    let regs = &mut state.regs;
+    regs.r[4] = 0x6000 + seed * 31;
+    regs.r[15] = if seed == 0 { 0x6000 } else { 0x7000 };
+    regs.r[18] = 0x6000 + seed * 64;
+    regs.c[6] = 0x1ff;
+    regs.c[7] = 0x101;
+    regs.p = [if seed & 1 == 0 { 0xfe } else { 1 }; 4];
+    if seed < 2 {
+        regs.q = [[0u32.wrapping_sub(seed); 4]; 4];
+    }
+    CpuState::Hexagon(state)
+}
+
+fn line_packet(enc: &opcode::Encoding, name: &str) -> Vec<u32> {
+    let mut word = enc.value | 0xc000;
+    for field in opcode::decode_word(word).unwrap().fields {
+        let value = match field.letter {
+            b'd' => 6u32,
+            b't' | b'x' => 4,
+            b's' if name.contains("_new") => 2,
+            b's' => 5,
+            b'v' => 3,
+            b'i' | b'u' => 1,
+            _ => continue,
+        };
+        for (n, bit) in field.bits.iter().rev().enumerate() {
+            word = (word & !(1 << bit)) | (((value >> n) & 1) << bit);
+        }
+    }
+    if name.contains("_new") {
+        // V4.w = vadd(V1.w,V2.w), then store the result at distance 1.
+        vec![0x1c42_4104, word]
+    } else if name.contains("_tmp") || name.contains("_cur") {
+        // V24.w = vadd(V6.w,V1.w) consumes the forwarded line.
+        vec![0x1c41_4618, word]
+    } else {
+        vec![word]
+    }
+}
+
+fn lines() -> impl Iterator<Item = (&'static str, Vec<u32>)> {
+    use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC};
+    ENCODINGS_BY_ICLASS
+        .into_iter()
+        .flatten()
+        .chain(ENCODINGS_MISC)
+        .filter_map(|enc| {
+            let name = opcode::opcode_name(enc.opcode);
+            (name.starts_with("V6_vL32") || name.starts_with("V6_vS32"))
+                .then(|| (name, line_packet(enc, name)))
+        })
+}
+
+#[test]
+fn vector_lines_preserve_registers_and_ram_at_every_level() {
+    // 114 data transfers and three scatter-release ordering instructions.
+    memory::compare_memory(117, lines(), input);
+}
+
+#[test]
+fn paired_vector_transfers_preserve_registers_and_ram_at_every_level() {
+    // V69 HVX Table 4-5. Replace the otherwise empty memory slot in
+    // both allowed orders, keeping any non-memory producer in place.
+    const LOAD: u32 = 0x9192_4018; // R24=memw(R18)
+    const STORE: u32 = 0xa192_5400; // memw(R18)=R20
+    const VLOAD: u32 = 0x280f_400e; // V14=vmem(R15)
+    const VSTORE: u32 = 0x282f_c006; // vmem(R15)=V6
+    let cases = lines().flat_map(|(name, mut words)| {
+        let line = words.pop().unwrap();
+        let pairs = if name.starts_with("V6_vL32b") {
+            vec![(LOAD, line), (line, LOAD), (line, STORE), (line, VSTORE)]
+        } else if name.starts_with("V6_vS32b") {
+            vec![(LOAD, line), (STORE, line), (VLOAD, line)]
+        } else {
+            // VMEMU uses both ports.
+            Vec::new()
+        };
+        pairs.into_iter().map(move |(first, last)| {
+            let mut packet = words.clone();
+            packet.extend([first & !0x8000, last | 0x8000]);
+            (name, packet)
+        })
+    });
+    memory::compare_memory(369, cases, input);
+}

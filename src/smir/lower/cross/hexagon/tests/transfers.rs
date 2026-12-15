@@ -253,21 +253,22 @@ fn memop_writeback_cannot_redirect_or_retry_the_original_read() {
         let mut requests = Vec::new();
         let result = leaf.compute(&regs, &mut frame, &PacketState::default(), |request| {
             assert_eq!(request.address, 0x2000);
-            requests.push(request);
+            assert!(request.line.is_none());
+            requests.push((request.kind, request.value));
             Ok(Some(0xffff_fffd))
         });
         assert!(matches!(
-            requests[0].kind,
+            requests[0].0,
             TransferKind::Scalar(Action::ModifyRead, _)
         ));
         if target == 0x2000 {
             assert_eq!(result.unwrap(), Some(Outcome::Ready));
             assert_eq!(requests.len(), 2);
             assert!(matches!(
-                requests[1].kind,
+                requests[1].0,
                 TransferKind::Scalar(Action::ModifyWrite, _)
             ));
-            assert_eq!(requests[1].value, 4);
+            assert_eq!(requests[1].1, 4);
         } else {
             assert!(result.is_err());
             assert_eq!(requests.len(), 1);
@@ -403,3 +404,5 @@ fn frame_check_requires_an_unconditional_saved_pair_and_a_modern_profile() {
 
 #[path = "pairs.rs"]
 mod pairs;
+#[path = "vmem.rs"]
+mod vmem;

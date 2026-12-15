@@ -156,6 +156,24 @@ impl HexagonVcpu {
         })
     }
 
+    /// V69 HVX §3.6. A byte mask never relaxes the permission check,
+    /// even if all bytes are disabled. Do not read the unselected bytes.
+    pub(super) fn write_vector(
+        &self,
+        address: u32,
+        bytes: &[u8; 128],
+        mask: Option<u128>,
+    ) -> Result<()> {
+        let Some(mask) = mask else {
+            return self.write_virtual(address, bytes);
+        };
+        self.probe_virtual_write(address, bytes.len())?;
+        for span in crate::isa::hexagon::memory_access::vector_store_runs(mask) {
+            self.write_virtual(address.wrapping_add(span.start as u32), &bytes[span])?;
+        }
+        Ok(())
+    }
+
     pub(super) fn probe_virtual_write(&self, address: u32, size: usize) -> Result<()> {
         self.mapped_spans(address, size, Write, |logical, span| {
             self.require_ram_span(logical, span.len())?;

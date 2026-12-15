@@ -3,6 +3,7 @@
 //! native-only discrepancies and accidental loss of native admission.
 mod memory;
 mod profiles;
+mod vmem;
 
 use super::{encodings, opcode, packet};
 use crate::config::{Endianness, HexagonIsa::V69};
