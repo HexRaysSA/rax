@@ -1,8 +1,99 @@
-//! Deallocation reads one old effective address and always updates SP.
+//! V68 pp.270,272,329. Save one LR:FP doubleword and check the new
+//! stack address. Raw allocation writes Rx. Deallocation always writes SP.
 
 use super::*;
+use crate::isa::hexagon::decode::frames::has_frame_registers;
 
 impl HexagonLifter {
+    /// Allocation and deallocation use the same XOR. The low FP word
+    /// stays intact, including on a big-endian memory backend.
+    fn frame_xor(
+        &self,
+        value: VReg,
+        ops: &mut Vec<SmirOp>,
+        id: &mut u16,
+        pc: GuestAddr,
+        ctx: &mut LiftContext,
+    ) -> VReg {
+        if !has_frame_registers(self.isa) {
+            return value;
+        }
+        let key = ctx.alloc_vreg();
+        let result = ctx.alloc_vreg();
+        for kind in [
+            OpKind::Shl {
+                dst: key,
+                src: VReg::Arch(ArchReg::Hexagon(HexagonReg::FrameKey)),
+                amount: SrcOperand::Imm(32),
+                width: OpWidth::W64,
+                flags: FlagUpdate::None,
+            },
+            OpKind::Xor {
+                dst: result,
+                src1: value,
+                src2: SrcOperand::Reg(key),
+                width: OpWidth::W64,
+                flags: FlagUpdate::None,
+            },
+        ] {
+            ops.push(SmirOp::new(OpId(*id), pc, kind));
+            *id += 1;
+        }
+        result
+    }
+
+    pub(super) fn lift_allocation(
+        &self,
+        base: u8,
+        size: u32,
+        pc: GuestAddr,
+        ctx: &mut LiftContext,
+    ) -> (Vec<SmirOp>, ControlFlow) {
+        let mut ops = Vec::new();
+        let mut id = 0;
+        let pair = self.emit_combine_pair(&mut ops, &mut id, pc, ctx, 30);
+        let saved = self.frame_xor(pair, &mut ops, &mut id, pc, ctx);
+        let effective = ctx.alloc_vreg();
+        let sp = ctx.alloc_vreg();
+        let mut emit = |kind| {
+            ops.push(SmirOp::new(OpId(id), pc, kind));
+            id += 1;
+        };
+        emit(OpKind::Sub {
+            dst: effective,
+            src1: self.hex_reg(base),
+            src2: SrcOperand::Imm(8),
+            width: OpWidth::W32,
+            flags: FlagUpdate::None,
+        });
+        emit(OpKind::Store {
+            src: saved,
+            addr: Address::Direct(effective),
+            width: MemWidth::B8,
+        });
+        emit(OpKind::Sub {
+            dst: sp,
+            src1: effective,
+            src2: SrcOperand::Imm(i64::from(size)),
+            width: OpWidth::W32,
+            flags: FlagUpdate::None,
+        });
+        if has_frame_registers(self.isa) {
+            emit(OpKind::HexagonCheckFrame {
+                sp,
+                limit: VReg::Arch(ArchReg::Hexagon(HexagonReg::FrameLimit)),
+            });
+        }
+        for (reg, value) in [(30, effective), (base, sp)] {
+            emit(OpKind::Mov {
+                dst: self.hex_reg(reg),
+                src: SrcOperand::Reg(value),
+                width: OpWidth::W32,
+            });
+        }
+        (ops, ControlFlow::Fallthrough)
+    }
+
     pub(super) fn lift_deallocation(
         &mut self,
         instruction: &DecodedInsn,
@@ -61,6 +152,7 @@ impl HexagonLifter {
         };
         operations.push(SmirOp::new(OpId(id), pc, load));
         id += 1;
+        let value = self.frame_xor(value, &mut operations, &mut id, pc, context);
         let high = context.alloc_vreg();
         operations.push(SmirOp::new(
             OpId(id),

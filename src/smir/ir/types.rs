@@ -380,6 +380,10 @@ pub enum HexagonReg {
     Ugp,
     /// Opaque reserved high word of C5:4 pair transfers.
     C5,
+    /// Lower bound of the stack, C16.
+    FrameLimit,
+    /// Saved link register XOR key, C17.
+    FrameKey,
     /// Global pointer
     Gp,
     /// Link register

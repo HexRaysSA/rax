@@ -13,7 +13,7 @@ impl HexagonLifter {
         addr: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
-        if (control | gpr) & 1 != 0 || gpr >= 32 || control >= 14 {
+        if (control | gpr) & 1 != 0 || gpr >= 32 || (control >= 14 && control != 16) {
             return Err(LiftError::Unsupported {
                 addr,
                 mnemonic: if read { "tfrcpp" } else { "tfrpcp" }.into(),

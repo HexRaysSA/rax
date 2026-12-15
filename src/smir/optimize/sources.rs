@@ -22,6 +22,7 @@ impl OpKind {
             }
             OpKind::HvxIndexed(op) => result.extend(op.sources()),
             OpKind::HvxMemory(op) => result.extend(op.sources()),
+            OpKind::HexagonCheckFrame { sp, limit } => result.extend([*sp, *limit]),
             OpKind::HexagonTrace(trace) => result.extend(
                 trace
                     .registers()

@@ -16,6 +16,10 @@ mod packet_float;
 
 #[path = "fp_sync.rs"]
 mod fp_sync;
+
+#[path = "frames.rs"]
+mod frames;
+
 #[path = "fp_traps.rs"]
 mod fp_traps;
 

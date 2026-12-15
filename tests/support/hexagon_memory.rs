@@ -116,6 +116,8 @@ pub(crate) fn context(registers: &HexagonRegisters) -> rax::smir::SmirContext {
         unreachable!();
     };
     hexagon.c5 = registers.c[5];
+    hexagon.frame_limit = registers.c[16];
+    hexagon.frame_key = registers.c[17];
     hexagon.ugp = registers.c[10];
     hexagon.gp = registers.c[11] & !0x3f;
     hexagon.usr = registers.c[8];

@@ -13,6 +13,7 @@ pub(crate) use duplex::decode_duplex_extended;
 pub use guest::GuestTransfer;
 use memory::*;
 pub use packet::decode;
+pub(crate) use packet::frames;
 pub(crate) use packet::{
     MULTIPLE_GPR_WRITES, PacketRules, check_opcode, loop_ends, new_predicate_source, packet_word,
     predicate_producer, scalar_new_field, scalar_new_source, scalar_write_predicate,

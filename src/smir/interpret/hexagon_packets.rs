@@ -306,6 +306,12 @@ impl SmirInterpreter {
         let mut saw_trace = false;
         for (index, op) in block.ops.iter().enumerate() {
             match op.kind {
+                OpKind::HexagonCheckFrame { .. } if active.is_none() => {
+                    return BlockResult::Exit(ExitReason::Unsupported {
+                        addr: op.guest_pc,
+                        operation: "frame check outside Hexagon packet",
+                    });
+                }
                 OpKind::HexagonTrace(trace) => {
                     if active != Some(op.guest_pc) || saw_trace || !trace.valid() {
                         return BlockResult::Exit(ExitReason::Unsupported {
@@ -422,6 +428,18 @@ impl SmirInterpreter {
             // translation snapshot in PacketMemory can predate an earlier
             // packet's G4 write and must not supply a later G4 read.
             match op.kind {
+                OpKind::HexagonCheckFrame { sp, limit } => {
+                    if (context.read_vreg(sp) as u32) < context.read_vreg(limit) as u32 {
+                        snapshot
+                            .take()
+                            .expect("validated frame check")
+                            .restore(context);
+                        return BlockResult::Exit(ExitReason::Interrupt {
+                            vector: crate::isa::hexagon::decode::frames::FRAME_OVERFLOW,
+                        });
+                    }
+                    continue;
+                }
                 OpKind::HexagonTrace(trace) => {
                     pending_trace = Some((trace, op.guest_pc as u32));
                     continue;

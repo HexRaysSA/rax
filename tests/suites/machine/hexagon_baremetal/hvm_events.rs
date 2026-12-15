@@ -402,3 +402,38 @@ mod time;
 
 #[path = "hvm_processor.rs"]
 mod processor;
+
+#[test]
+fn frame_overflow_delivers_the_faulting_packet_in_guest_and_user_modes() {
+    // FRAMELIMIT = R3, then allocframe(#16). Each new SP is one
+    // byte below the limit. The exception must observe the old stack.
+    let program = [0x6223_c010u32, 0xa09d_c002];
+    for level in LEVELS {
+        let mut g = Guest::new(
+            level,
+            &[
+                (0x1000, &[SETVEC, program[0], program[1]]),
+                (0x1808, &[GETREGS]),
+            ],
+            0,
+        );
+        g.step(0x1004, true);
+        g.args(&[0, 0, 0, 0x3fe9]);
+        g.step(0x1008, true);
+        g.restore_cpu();
+        assert_eq!(g.step(0x1808, false).r[29], 0x4000);
+        assert_eq!(&g.step(0x180c, true).r[..2], &[0x1008, 0x27]);
+        // A missing user write permission takes priority over overflow.
+        for (page, cause) in [(0xe25, 0x27), (0x825, 0x23)] {
+            let mut u = Guest::enter_user_on_map(level, &program, &[GETREGS], &[], page);
+            u.args(&[0, 0, 0, 0x4fe9]);
+            u.step(0x1404, true);
+            assert_eq!(u.step(0x1808, false).r[29], 0x4000);
+            let record = u.step(0x180c, true);
+            assert_eq!(&record.r[..3], &[0x1404, ENABLED_USER | cause, 0x5000]);
+            if cause == 0x23 {
+                assert_eq!(record.r[3], 0x4ff8);
+            }
+        }
+    }
+}

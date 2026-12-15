@@ -1225,6 +1225,13 @@ pub enum OpKind {
     /// Send packet-entry GPR values to the connected trace port once at
     /// retirement. A precise fault cancels the observation.
     HexagonTrace(crate::isa::hexagon::HexagonTraceInstruction),
+    /// Compare the new 32-bit stack address with packet-entry C16 after
+    /// validating the frame store. Unsigned sp < limit cancels the packet
+    /// with precise exception 0x27. No register or flag writes.
+    HexagonCheckFrame {
+        sp: VReg,
+        limit: VReg,
+    },
 
     /// One 32-bit half of a G4 access to the HVM event record. Check
     /// privilege even for dead reads. Both halves of a pair retire or

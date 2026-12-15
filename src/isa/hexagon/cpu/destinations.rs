@@ -139,7 +139,8 @@ impl PacketClaims {
             return;
         }
         let mask = destinations(insn);
-        self.conflict |= self.mask & mask != 0;
+        self.conflict |= self.mask & mask != 0
+            || super::super::decode::frames::duplicate_frame_write(insn).is_some();
         self.mask |= mask;
     }
 }

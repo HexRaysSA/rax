@@ -1345,48 +1345,8 @@ impl HexagonLifter {
             // Stack Frame
             // ================================================================
             DecodedInsn::AllocFrame { base, size } => {
-                // allocframe(Rs):
-                // SP = SP - framesize - 8
-                // mem[SP+framesize] = LR:FP
-                // FP = SP + framesize
-                let sp = self.hex_reg(29);
-                let fp = self.hex_reg(30);
-                let saved = self.emit_combine_pair(&mut ops, &mut op_id, addr, ctx, 30);
-
-                let total_size = *size + 8;
-
-                // SP = SP - total_size
-                push_op!(OpKind::Sub {
-                    dst: sp,
-                    src1: self.hex_reg(*base),
-                    src2: SrcOperand::Imm(total_size as i64),
-                    width: OpWidth::W32,
-                    flags: FlagUpdate::None,
-                });
-
-                // LR:FP is one doubleword in guest data byte order.
-                push_op!(OpKind::Store {
-                    src: saved,
-                    addr: Address::BaseOffset {
-                        base: sp,
-                        offset: *size as i64,
-                        disp_size: DispSize::Auto,
-                    },
-                    width: MemWidth::B8,
-                });
-
-                // FP = SP + size
-                push_op!(OpKind::Add {
-                    dst: fp,
-                    src1: sp,
-                    src2: SrcOperand::Imm(*size as i64),
-                    width: OpWidth::W32,
-                    flags: FlagUpdate::None,
-                });
-
-                ControlFlow::Fallthrough
+                return Ok(self.lift_allocation(*base, *size, addr, ctx));
             }
-
             DecodedInsn::DeallocFrame { .. } | DecodedInsn::DeallocReturn { .. } => {
                 return self.lift_deallocation(insn, addr, ctx);
             }

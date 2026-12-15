@@ -213,6 +213,10 @@ fn block(operations: Vec<OpKind>) -> SmirBlock {
 fn malformed_packet_boundaries_reject_before_any_operation() {
     use rax::isa::hexagon::HexagonTraceInstruction as Trace;
     for operations in [
+        vec![OpKind::HexagonCheckFrame {
+            sp: VReg::imm(0),
+            limit: VReg::imm(1),
+        }],
         vec![OpKind::HexagonTrace(Trace::Etm(2))],
         vec![
             OpKind::HexagonPacketBegin,

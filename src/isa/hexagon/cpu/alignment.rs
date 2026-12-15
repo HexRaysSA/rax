@@ -47,6 +47,9 @@ impl HexagonVcpu {
                 // V68 Table 8-15 gives a duplicate GPR (0x1d) priority
                 // over alignment faults (0x20/0x21). Check load destinations
                 // before issuing an MMIO read, including the deferred result.
+                if super::super::decode::frames::duplicate_frame_write(&insn).is_some() {
+                    return Ok(Some(VcpuExit::Exception(MULTIPLE_GPR_WRITES)));
+                }
                 let (address, _) = self.resolve_addr(operand.address);
                 let mut mask = destinations::destinations(&insn);
                 while mask != 0 {

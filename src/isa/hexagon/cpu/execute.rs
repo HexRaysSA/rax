@@ -2,9 +2,20 @@
 
 use super::*;
 use crate::error::MemoryAccessKind::{Read, Write};
+use crate::isa::hexagon::decode::frames::{FRAME_OVERFLOW, has_frame_registers};
 use crate::isa::hexagon::semantics::merge_predicate;
 
 impl HexagonVcpu {
+    /// V69 §7.3.2. Allocation and deallocation use the same XOR on
+    /// the saved link only. Control-register writes in this packet retire later.
+    fn frame_link(&self, link: u32) -> u32 {
+        if has_frame_registers(self._isa) {
+            link ^ self.old_regs().c[17]
+        } else {
+            link
+        }
+    }
+
     pub(super) fn execute_insn(
         &mut self,
         insn: DecodedInsn,
@@ -390,10 +401,15 @@ impl HexagonVcpu {
                 let sp = self.regs.r[base as usize];
                 let ea = sp.wrapping_sub(8);
                 let fp = self.regs.r[30];
-                let lr = self.regs.r[31];
+                let lr = self.frame_link(self.regs.r[31]);
                 let value = ((lr as u64) << 32) | fp as u64;
                 self.write_u64(self.logical_address(ea, Write)?, value)?;
                 let new_sp = ea.wrapping_sub(size);
+                // V68 p.329 checks after the doubleword access. An
+                // overflow cancels that staged write and the entire packet.
+                if has_frame_registers(self._isa) && new_sp < self.old_regs().c[16] {
+                    return Ok(Some(VcpuExit::Exception(FRAME_OVERFLOW)));
+                }
                 new_r[base as usize] = Some(new_sp);
                 new_r[30] = Some(ea);
             }
@@ -405,7 +421,7 @@ impl HexagonVcpu {
                 let addr = self.regs.r[base as usize];
                 let value = self.read_u64(self.logical_address(addr, Read)?)?;
                 let fp = (value & 0xffff_ffff) as u32;
-                let lr = (value >> 32) as u32;
+                let lr = self.frame_link((value >> 32) as u32);
                 if let Some(dst) = dst {
                     let idx = dst as usize;
                     if idx < 32 {
@@ -435,7 +451,7 @@ impl HexagonVcpu {
                 let addr = self.regs.r[base as usize];
                 let value = self.read_u64(self.logical_address(addr, Read)?)?;
                 let fp = (value & 0xffff_ffff) as u32;
-                let lr = (value >> 32) as u32;
+                let lr = self.frame_link((value >> 32) as u32);
                 if let Some(dst) = dst {
                     let idx = dst as usize;
                     if idx < 32 {

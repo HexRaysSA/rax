@@ -2,6 +2,7 @@
 
 use super::*;
 
+pub(crate) mod frames;
 mod system;
 
 /// V68 Table 8-15, precise multiple writes to a general register.
@@ -94,16 +95,21 @@ pub(crate) enum OpcodeRestriction {
     ReservedTrap,
     ReservedGuest,
     ReservedTrace,
+    FrameRegister,
+    FramePair,
 }
 
 impl OpcodeRestriction {
     pub(crate) fn warning(self) -> &'static str {
         match self {
-            Self::Revision { .. } | Self::RegisterTrap => "unsupported_hexagon_revision",
+            Self::Revision { .. } | Self::RegisterTrap | Self::FrameRegister => {
+                "unsupported_hexagon_revision"
+            }
             Self::PairOrder => "unsupported_hvx_pair_order",
             Self::ReservedTrap => "reserved_trap_encoding",
             Self::ReservedGuest => "reserved_guest_register_encoding",
             Self::ReservedTrace => "reserved_trace_encoding",
+            Self::FramePair => "reserved_frame_pair",
         }
     }
 }
@@ -118,6 +124,10 @@ impl std::fmt::Display for OpcodeRestriction {
             Self::ReservedGuest => f.write_str("reserved G4 fields or odd register pair"),
             Self::ReservedTrace => f.write_str("reserved trace subfunction or odd register pair"),
             Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
+            Self::FrameRegister => {
+                f.write_str("FRAMELIMIT and FRAMEKEY require V62 or later among public profiles")
+            }
+            Self::FramePair => f.write_str("odd Hexagon frame destination pair"),
             Self::PairOrder => f.write_str("invalid HVX pair order before V69"),
         }
     }
@@ -131,6 +141,7 @@ pub(crate) fn check_opcode(op: &DecodedOp, isa: HexagonIsa) -> Result<(), Opcode
             minimum,
         });
     }
+    frames::check_operand(op, isa)?;
     if !op.supports_hvx_pairs(isa) {
         return Err(OpcodeRestriction::PairOrder);
     }

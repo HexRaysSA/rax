@@ -850,6 +850,8 @@ pub struct HexagonRegState {
     pub ugp: u32,
     /// Opaque C5:4 high word preserved across pair transfers.
     pub c5: u32,
+    pub frame_limit: u32,
+    pub frame_key: u32,
     /// Global pointer
     pub gp: u32,
     /// Link register (R31)
@@ -1183,6 +1185,8 @@ impl SmirContext {
                 HexagonReg::Pc => hex.pc as u64,
                 HexagonReg::Ugp => hex.ugp as u64,
                 HexagonReg::C5 => hex.c5 as u64,
+                HexagonReg::FrameLimit => hex.frame_limit as u64,
+                HexagonReg::FrameKey => hex.frame_key as u64,
                 HexagonReg::Gp => hex.gp as u64,
                 HexagonReg::Lr => hex.lr as u64,
                 HexagonReg::Sp => hex.sp as u64,
@@ -1270,6 +1274,8 @@ impl SmirContext {
                 HexagonReg::Pc => hex.pc = value as u32,
                 HexagonReg::Ugp => hex.ugp = value as u32,
                 HexagonReg::C5 => hex.c5 = value as u32,
+                HexagonReg::FrameLimit => hex.frame_limit = value as u32,
+                HexagonReg::FrameKey => hex.frame_key = value as u32,
                 HexagonReg::Gp => hex.gp = value as u32 & !0x3f,
                 HexagonReg::Lr => hex.set_r(31, value as u32),
                 HexagonReg::Sp => hex.set_r(29, value as u32),

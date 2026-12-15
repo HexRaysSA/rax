@@ -136,7 +136,12 @@ impl HexagonLifter {
         // Generate the condition from the decoded predicate, independently
         // of any selects or intermediate writes within the lowering.
         let mut enable = None;
-        if !final_slot || addr != self.packet_start_pc || self.packet_registers.wrote_gpr() {
+        let duplicate = crate::isa::hexagon::decode::frames::duplicate_frame_write(&insn);
+        if duplicate.is_some()
+            || !final_slot
+            || addr != self.packet_start_pc
+            || self.packet_registers.wrote_gpr()
+        {
             let mask = ops
                 .iter()
                 .flat_map(|op| op.kind.dests())
@@ -170,6 +175,19 @@ impl HexagonLifter {
                     addr,
                     OpKind::HexagonCheckGprWrites { mask, cond, sense },
                 ));
+                if let Some(register) = duplicate {
+                    // A destination bitset folds two writes to the same GPR.
+                    // Preserve the implicit frame write as a separate claim.
+                    prefix.push(SmirOp::new(
+                        OpId(0),
+                        addr,
+                        OpKind::HexagonCheckGprWrites {
+                            mask: 1 << register,
+                            cond,
+                            sense,
+                        },
+                    ));
+                }
                 prefix.append(&mut alignment_prefix);
                 alignment_prefix = prefix;
             }

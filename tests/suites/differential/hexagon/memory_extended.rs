@@ -715,7 +715,7 @@ fn diff_store_gp() {
 #[path = "../../../support/hexagon_memory.rs"]
 mod locked_fixture;
 
-fn check_lifted_memory(case: &Case, reference: &Out, base: u32, label: &str) {
+pub(super) fn check_lifted_memory(case: &Case, reference: &Out, base: u32, label: &str) {
     use rax::smir::ir::context::ArchRegState;
     use rax::smir::ir::memory::SmirMemory;
     use rax::smir::optimize::OptLevel;

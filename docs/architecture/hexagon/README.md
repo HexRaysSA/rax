@@ -349,6 +349,33 @@ tests all five sticky flags against that effective mask after commit
 The SMIR interpreter publishes the instruction fence through the memory
 backend and carries the effective mask across blocks.
 
+### Software stack
+
+RAX exposes `framelimit` (C16) and `framekey` (C17) individually and as
+C17:16 on V62 and later selectors. The
+[V60/V61 manual](https://docs.qualcomm.com/doc/80-N2040-33/80-N2040-33_REV_E_Qualcomm_Hexagon_V60_V61_ProgrammerS_Reference_Manual.pdf#page=136)
+dates the bound check to V61. V62 is the first public RAX selector with
+both controls. Earlier profiles ignore host-seeded C16/C17 when executing
+frame instructions.
+
+`allocframe(Rx,#size):raw` stages an 8-byte store at `Rx - 8`, with
+FP in bits 31:0 and `LR ^ FRAMEKEY` in bits 63:32. The guest byte order
+applies to the complete doubleword. FP takes the store address. Rx takes
+the store address minus the unsigned size in bytes. Both subtractions
+wrap at 32 bits. The ordinary form selects R29. If the unsigned result
+is below the packet-entry limit, precise exception `0x27` cancels the
+packet including the store. A misaligned or denied store faults first.
+The deallocation instructions reverse the XOR before register writeback
+and return-target selection. See [V69 §7.3](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=108)
+and the [allocation operation](https://docs.qualcomm.com/doc/80-N2040-46/80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.pdf#page=329).
+
+QEMU 11.0.3's [generated path](https://github.com/qemu/qemu/blob/v11.0.3/target/hexagon/idef-parser/parser-helpers.c#L1975-L1986)
+repeats the key in both halves. Its [handwritten path](https://github.com/qemu/qemu/blob/v11.0.3/target/hexagon/genptr.c#L714-L732)
+matches the manual. The memory differential test uses a zero-key
+reference frame and an explicit XOR on the link so either build can
+check every saved byte. Linux-user QEMU omits the limit check. Direct
+and lifted fault tests use the manual's exception order.
+
 ## Debugger handoff
 
 The solo `brkpt` instruction (`0x6c20c000`) retires as a no-op with the

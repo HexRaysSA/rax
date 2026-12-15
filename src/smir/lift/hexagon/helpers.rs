@@ -158,6 +158,8 @@ impl HexagonLifter {
             11 => HexagonReg::Gp,
             12 => HexagonReg::Cs(0),
             13 => HexagonReg::Cs(1),
+            16 => HexagonReg::FrameLimit,
+            17 => HexagonReg::FrameKey,
             _ => return None,
         };
         Some(VReg::Arch(ArchReg::Hexagon(reg)))

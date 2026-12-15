@@ -1050,11 +1050,26 @@ fn guest_registers_preserve_operand_bits_and_slot_limits() {
 }
 
 #[test]
-fn control_pairs_seed_and_publish_ugp_without_gp_alignment() {
+fn control_pairs_seed_and_publish_pointer_and_frame_registers() {
     use rax::oracle::{OracleSeed, decode_to_json_with_seed};
     for (word, regs, expected) in [
         (
-            0x6320_c00au32,
+            0x6322_c010u32,
+            [
+                ("r2", 0x201b),
+                ("r3", 0xfedc_ba98),
+                ("framelimit", 0),
+                ("framekey", 0),
+            ],
+            [("framelimit", "0x201b"), ("framekey", "0xfedcba98")],
+        ),
+        (
+            0x6810_c008,
+            [("r8", 0), ("r9", 0), ("c16", 0x201b), ("c17", 0xfedc_ba98)],
+            [("r8", "0x201b"), ("r9", "0xfedcba98")],
+        ),
+        (
+            0x6320_c00a,
             [
                 ("r0", 0x1234_567f),
                 ("r1", 0xffff_ffff),
@@ -1237,5 +1252,39 @@ fn trace_reports_the_register_sources_and_rejects_reserved_combinations() {
             assert_rejected(&value, "trace packet grouping");
             assert_eq!(value["packet_flags"]["warnings"][0], "illegal_trace_packet");
         }
+    }
+}
+
+#[test]
+fn frame_guard_is_observable_and_profile_and_pair_errors_reject_the_whole_packet() {
+    let value = packet(&[0xa09d_c002]);
+    let ops = value["smir"]["ops"].as_array().unwrap();
+    let store = ops.iter().position(|op| op["opcode"] == "store").unwrap();
+    let check = ops
+        .iter()
+        .position(|op| op["opcode"] == "hexagon_check_frame")
+        .unwrap();
+    assert!(check > store);
+    assert_eq!(ops[check]["side_effects"], true);
+    assert_eq!(ops[check]["writes"], serde_json::json!([]));
+    let value = decode_to_json(
+        &0x6810_c008u32.to_le_bytes(),
+        &OracleOptions {
+            isa: OracleIsa::Hexagon,
+            pc: 0x1000,
+            hexagon_isa: rax::config::HexagonIsa::V60,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_rejected(&value, "FRAMELIMIT and FRAMEKEY");
+    assert_eq!(
+        value["packet_flags"]["warnings"][0],
+        "unsupported_hexagon_revision"
+    );
+    for word in [0x901e_c01f, 0x9601_c003, 0x9601_d009, 0x9601_d809] {
+        let v = packet(&[0xb006_4026, word]);
+        assert_rejected(&v, "odd Hexagon frame destination pair");
+        assert_eq!(v["packet_flags"]["warnings"][0], "reserved_frame_pair");
     }
 }

@@ -268,7 +268,7 @@ fn scalar_pc_write_has_no_effect() {
 }
 
 #[test]
-fn unrepresented_control_registers_reject_instead_of_using_system_stubs() {
+fn frame_controls_lift_and_unrepresented_control_registers_still_reject() {
     use rax::smir::ir::types::SourceArch;
     use rax::smir::lift::LiftError;
     use rax::smir::{HexagonLifter, LiftContext, SmirLifter};
@@ -278,13 +278,22 @@ fn unrepresented_control_registers_reject_instead_of_using_system_stubs() {
         for word in [0x6a00c001 | (index << 16), 0x6220c000 | index] {
             let mut lifter = HexagonLifter::default_isa();
             let mut context = LiftContext::new(SourceArch::Hexagon);
-            assert!(
-                matches!(
-                    lifter.lift_insn(0x1000, &word.to_le_bytes(), &mut context),
-                    Err(LiftError::Unsupported { addr: 0x1000, .. })
-                ),
-                "C{index}, word={word:x}"
-            );
+            let result = lifter.lift_insn(0x1000, &word.to_le_bytes(), &mut context);
+            if matches!(index, 16 | 17) {
+                let transfer = result.unwrap();
+                assert!(
+                    transfer
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op.kind, rax::smir::OpKind::Mov { .. })),
+                    "C{index}, word={word:x}"
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(LiftError::Unsupported { addr: 0x1000, .. })),
+                    "C{index}, word={word:x}"
+                );
+            }
         }
     }
 }
