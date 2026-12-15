@@ -1,15 +1,21 @@
 //! Reuse normal scalar translation and the packet's buffered store log.
-//! The single transfer can decline before issuing any external MMIO.
+//! Resolve both active slots before either can require external MMIO.
 use super::*;
 use crate::isa::hexagon::memory_access::width_bytes;
-use crate::smir::lower::cross::hexagon::{Action, Transfer, TransferKind};
+use crate::smir::lower::cross::hexagon::{Access, Action, Transfer, TransferKind};
 
 /// A checked MEMOP mapping lives for this one call to NativePacket::compute.
 /// It never enters the executable cache or the guest register image.
-pub(super) struct Update {
+struct Update {
     address: u32,
     width: MemWidth,
     logical: u32,
+}
+
+#[derive(Default)]
+pub(super) struct Service {
+    update: Option<Update>,
+    following: Option<(Access, Result<u32>)>,
 }
 
 fn check_alignment(
@@ -31,16 +37,33 @@ fn check_alignment(
 }
 
 impl HexagonVcpu {
+    fn map_transfer(&self, pc: u32, key: Access) -> Result<u32> {
+        let TransferKind::Scalar(action, width) = key.kind else {
+            return Err(Error::Emulator("unexpected paired Hexagon transfer".into()));
+        };
+        let access = action.access();
+        check_alignment(pc, key.address, width, access)?;
+        match action {
+            Action::ModifyRead => self.memop_address(key.address, width),
+            Action::ModifyWrite => Err(Error::Emulator(
+                "unexpected native Hexagon writeback".into(),
+            )),
+            Action::Release | Action::LoadBytes => self.logical_address(key.address, access),
+            Action::Store | Action::Load => self.scalar_address(key.address, access, width),
+        }
+    }
+
     pub(super) fn native_transfer(
         &self,
         pc: u32,
         request: Transfer,
-        update: &mut Option<Update>,
+        service: &mut Service,
     ) -> Result<Option<u64>> {
         let Transfer {
             address,
             kind,
             value,
+            following,
         } = request;
         let (action, width) = match kind {
             TransferKind::ZeroLine => {
@@ -59,39 +82,50 @@ impl HexagonVcpu {
             }
             TransferKind::Scalar(action, width) => (action, width),
         };
-        let access = action.access();
-        let alignment = check_alignment(pc, address, width, access)?;
-        let logical = match action {
-            Action::ModifyRead => {
-                let logical = self.memop_address(address, width)?;
-                *update = Some(Update {
-                    address,
-                    width,
-                    logical,
-                });
-                logical
+        let key = Access { address, kind };
+        let logical = if matches!(action, Action::ModifyWrite) {
+            let Some(target) = service
+                .update
+                .take()
+                .filter(|u| u.address == address && u.width == width)
+            else {
+                return Err(Error::Emulator(
+                    "unmatched native Hexagon MEMOP write".into(),
+                ));
+            };
+            target.logical
+        } else if let Some((expected, mapped)) = service.following.take() {
+            if key != expected {
+                return Err(Error::Emulator(
+                    "native Hexagon transfer differs from mapping".into(),
+                ));
             }
-            Action::ModifyWrite => {
-                let Some(target) = update
-                    .take()
-                    .filter(|u| u.address == address && u.width == width)
-                else {
-                    return Err(Error::Emulator(
-                        "unmatched native Hexagon MEMOP write".into(),
-                    ));
-                };
-                target.logical
-            }
-            Action::Release | Action::LoadBytes => self.logical_address(address, access)?,
-            Action::Store | Action::Load => self.scalar_address(address, access, width)?,
+            mapped?
+        } else {
+            self.map_transfer(pc, key)?
         };
         if Self::is_mmio(logical) {
-            // The direct engine owns the resumable cursor. No input has
-            // been requested and no output is queued at this point.
             return Ok(None);
         }
+        if let Some(next) = following {
+            // A map walk reads ordinary page-table RAM, never the target.
+            // Device handoff is possible only before the first data access.
+            // Defer a slot 0 error until slot 1 has finished (V69 §8.10).
+            let mapped = self.map_transfer(pc, next);
+            if mapped.as_ref().is_ok_and(|&logical| Self::is_mmio(logical)) {
+                return Ok(None);
+            }
+            service.following = Some((next, mapped));
+        }
+        if matches!(action, Action::ModifyRead) {
+            service.update = Some(Update {
+                address,
+                width,
+                logical,
+            });
+        }
         let reply = match action {
-            Action::LoadBytes => u64::from(self.read_unpack_bytes(logical, alignment)?),
+            Action::LoadBytes => u64::from(self.read_unpack_bytes(logical, width_bytes(width))?),
             Action::Load if width == MemWidth::Double => self.read_u64(logical)?,
             Action::Load | Action::ModifyRead => {
                 u64::from(self.load_mem(logical, width, MemSign::Unsigned)?)

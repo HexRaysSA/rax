@@ -21,7 +21,7 @@ mod aarch64;
 mod controls;
 mod flow;
 mod memory;
-pub(crate) use memory::{Action, Transfer, TransferKind};
+pub(crate) use memory::{Access, Action, Transfer, TransferKind};
 mod scalar;
 mod vectors;
 pub(crate) use controls::PacketState;
@@ -123,7 +123,7 @@ struct Layout {
     cabac: bool,
     controls: controls::Controls,
     vectors: vectors::Plan,
-    transfer: Option<memory::Boundary>,
+    transfers: Vec<memory::Boundary>,
     constant_pc: Option<u32>,
 }
 
@@ -190,7 +190,7 @@ fn lift(
 
 pub(crate) struct NativePacket {
     mapping: ExecMem,
-    continuation: Option<(memory::Boundary, ExecMem)>,
+    continuations: Vec<(memory::Boundary, ExecMem)>,
     layout: Layout,
 }
 
@@ -225,16 +225,21 @@ impl NativePacket {
     fn map(code: &[u8], mut layout: Layout) -> Option<Self> {
         // Map complete leaves separately. Each starts at offset zero
         // and returns before another leaf or any runtime code can run.
-        let (entry, continuation) = if let Some(step) = layout.transfer.take() {
-            let (entry, tail) = code.split_at_checked(step.resume)?;
-            (entry, Some((step, ExecMem::new(tail).ok()?)))
-        } else {
-            (code, None)
-        };
-        let mapping = ExecMem::new(entry).ok()?;
+        let mut steps = std::mem::take(&mut layout.transfers).into_iter().peekable();
+        let entry_end = steps.peek().map_or(code.len(), |step| step.resume);
+        let mapping = ExecMem::new(code.get(..entry_end)?).ok()?;
+        let mut continuations = Vec::with_capacity(steps.len());
+        while let Some(step) = steps.next() {
+            let end = steps.peek().map_or(code.len(), |next| next.resume);
+            let tail = code.get(step.resume..end)?;
+            if tail.is_empty() {
+                return None;
+            }
+            continuations.push((step, ExecMem::new(tail).ok()?));
+        }
         Some(Self {
             mapping,
-            continuation,
+            continuations,
             layout,
         })
     }
@@ -246,12 +251,20 @@ impl NativePacket {
         registers: &HexagonRegisters,
         frame: &mut Vec<u64>,
         state: &PacketState,
-        mut issue: impl FnMut(Transfer) -> crate::error::Result<Option<u64>>,
+        issue: impl FnMut(Transfer) -> crate::error::Result<Option<u64>>,
     ) -> crate::error::Result<Option<Outcome>> {
-        use crate::isa::hexagon::decode::{MULTIPLE_REGISTER_WRITES, frames::FRAME_OVERFLOW};
-        if frame.len() < self.layout.cells {
-            frame.resize(self.layout.cells, 0);
+        // A two-access packet needs a temporary copy for a side-effect-free
+        // preview. Reuse it with the vCPU frame, bounded by 2 * MAX_CELLS.
+        let cells = self.layout.cells;
+        let required = if self.continuations.len() == 2 {
+            2 * cells
+        } else {
+            cells
+        };
+        if frame.len() < required {
+            frame.resize(required, 0);
         }
+        let (frame, scratch) = frame.split_at_mut(cells);
         self.layout.vectors.load(registers, frame);
         for (slot, value) in frame[..PRED].iter_mut().zip(registers.r) {
             *slot = u64::from(value);
@@ -279,28 +292,7 @@ impl NativePacket {
         // allocated 512-cell copy, initialized before the update loop.
         // The executable mapping is live and frame exclusively borrowed.
         unsafe { self.mapping.run_hexagon(frame) };
-        if let Some((boundary, tail)) = &self.continuation {
-            if frame[CONFLICT] != 0 {
-                return Ok(Some(Outcome::Exception(MULTIPLE_REGISTER_WRITES)));
-            }
-            if !boundary.service(frame, &mut issue)? {
-                return Ok(None);
-            }
-            // SAFETY: the same compiler checks both leaves against one
-            // layout. All live values reside in the unchanged frame. The
-            // checked service initialized the reply cell even on cancellation.
-            unsafe { tail.run_hexagon(frame) };
-            if frame[CONFLICT] == 0 {
-                boundary.write_back(frame, issue)?;
-            }
-        }
-        Ok(Some(if frame[CONFLICT] != 0 {
-            Outcome::Exception(MULTIPLE_REGISTER_WRITES)
-        } else if frame[FRAME_FAULT] != 0 {
-            Outcome::Exception(FRAME_OVERFLOW)
-        } else {
-            Outcome::Ready
-        }))
+        self.complete_transfers(frame, scratch, issue)
     }
 
     pub(crate) fn publish(

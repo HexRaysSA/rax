@@ -24,6 +24,7 @@ fn check(packets: &[(&str, u32, u32)], ordered: bool) {
                 st[..NREG].fill_with(|| rng.next() as u32);
                 st[1] = base + BASE_OFF + left;
                 st[4] = base + BASE_OFF + right + separation;
+                st[24] = st[1]; // old destination also serves as a valid address
                 st[7] = st[6] ^ (predicates >> 1);
                 st[I_PRED] = (predicates & 1) * 0xff | (predicates >> 1) * 0xff00;
                 cases.push(Case {
@@ -82,7 +83,14 @@ fn diff_scalar_dual_load_dual_store_and_load_then_store() {
     check(
         &[
             ("r24=memw(r4); memw(r1)=r2", 0, 0),
+            ("r24=memw(r4); memw(r1)+=#1", 0, 0),
+            ("r24=memb(r4); memh(r1)|=r2", 0, 1),
+            ("r25:24=memd(r4); memb(r1)=setbit(#5)", 5, 0),
+            ("memw(r1)=r2; memw(r4)=r3", 0, 0),
             ("r24=memw(r4); memw(r1)=r24.new", 0, 0),
+            ("r24=memw(r4); memw(r24)=r24.new", 0, 0),
+            ("r24=memw(r4); r25=memw(r24)", 0, 0),
+            ("r24=memw(r4++#4); memw(r4)=r24.new", 0, 0),
             ("r24=memw(r4++#4); memw(r1++#4)=r24.new", 0, 0),
             ("r24=memb(r4); memh(r1)=r24.new", 0, 1),
             ("memw(r1)=r2; memh(r4)=r3.h", 0, 2),

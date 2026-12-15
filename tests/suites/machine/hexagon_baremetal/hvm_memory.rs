@@ -119,19 +119,22 @@ fn same_packet_forwarding_and_locked_pairs_follow_physical_aliases() {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            if words == [LL, SC] {
+            {
                 let (mut native, ram) = direct(&image, &before);
                 for _ in 0..packets {
                     assert!(native.step_jit(level).unwrap().is_none());
                 }
                 let actual = regs(&native);
-                assert_eq!((actual.r[3], actual.p[0]), (DATA, 0xff));
+                assert_eq!(
+                    (actual.r[3], actual.p[0]),
+                    (expected, if packets == 1 { 0 } else { 0xff })
+                );
                 assert_eq!(
                     ram.read_obj::<[u8; 4]>(GuestAddress(0x6000)).unwrap(),
                     VALUE.to_le_bytes()
                 );
                 let expected_native = if std::env::var_os("RAX_NO_JIT").is_none() {
-                    2
+                    packets
                 } else {
                     0
                 };
@@ -673,6 +676,74 @@ fn cached_memory_update_rechecks_both_permissions_before_reusing_a_translation()
                 ),
                 (1, 3, 1, 0)
             );
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn paired_native_transfers_recheck_aliases_and_prioritize_the_slot_one_fault() {
+    // All iterations hit the same packet. The two virtual pages can share
+    // normal RAM, the Comet timer, or refer to different physical pages.
+    let packet = [STORE & !0x8000, LOAD];
+    for level in LEVELS {
+        for first_denied in [false, true] {
+            let (image, before) = fixture(&packet);
+            let (mut cpu, ram) = direct(&image, &before);
+            let mut input = regs(&cpu);
+            for (load, store, expected) in [
+                (0x6600u32, 0x6600u32, VALUE),
+                (0xab00_0701, 0xab00_0701, VALUE),
+                (0x8600, 0x6600, DATA),
+            ] {
+                ram.write_obj(load.to_le(), GuestAddress(0x3010)).unwrap();
+                ram.write_obj(store.to_le(), GuestAddress(0x3014)).unwrap();
+                ram.write_obj(DATA.to_le(), GuestAddress(0x8000)).unwrap();
+                cpu.update_state(&CpuState::hexagon(input.clone())).unwrap();
+                assert!(cpu.step_jit(level).unwrap().is_none());
+                assert_eq!(regs(&cpu).r[3], expected);
+            }
+            // If slot 1 is denied, its translation failure has priority
+            // over the later load's alignment failure (V69 §8.10).
+            // If it is allowed, a slot 0 permission fault rolls back RAM.
+            ram.write_obj(DATA.to_le(), GuestAddress(0x6000)).unwrap();
+            ram.write_obj(0x6400u32.to_le(), GuestAddress(0x3010))
+                .unwrap();
+            let (vaddr, code) = if first_denied {
+                ram.write_obj(0x6200u32.to_le(), GuestAddress(0x3014))
+                    .unwrap();
+                input.r[4] += 1;
+                (0x5000, 0x23)
+            } else {
+                (0x4000, 0x22)
+            };
+            cpu.update_state(&CpuState::hexagon(input.clone())).unwrap();
+            let fault = cpu.step_jit(level);
+            assert!(
+                matches!(fault, Err(Error::PageFault{vaddr:va,error_code:c}) if va==vaddr && c==code),
+                "{fault:?}"
+            );
+            assert_eq!(regs(&cpu).r, input.r);
+            assert_eq!(cpu.current_pc(), 0x1004);
+            assert_eq!(
+                u32::from_le(ram.read_obj(GuestAddress(0x6000)).unwrap()),
+                DATA
+            );
+            if std::env::var_os("RAX_NO_JIT").is_none() {
+                let stats = cpu.jit_stats();
+                assert_eq!(
+                    (
+                        stats.compilations,
+                        stats.cache_hits,
+                        stats.native_packets,
+                        stats.fallbacks
+                    ),
+                    (1, 3, 3, 0)
+                );
+            }
         }
     }
 }

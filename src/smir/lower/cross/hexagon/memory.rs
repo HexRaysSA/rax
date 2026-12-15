@@ -1,4 +1,4 @@
-//! A scalar guest access is serviced between two native leaves. Only
+//! Scalar guest accesses are serviced between native leaves. Only
 //! the compiler knows the entry offsets and the private frame layout.
 //! The CPU receives a guest address and a typed request. A line zero
 //! carries no data and has no scalar width.
@@ -23,7 +23,7 @@ pub(super) fn width(width: Width) -> Option<MemWidth> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Load,
     LoadBytes,
@@ -45,7 +45,7 @@ impl Action {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TransferKind {
     Scalar(Action, MemWidth),
     LoadLocked(MemWidth),
@@ -62,58 +62,49 @@ pub(crate) struct Transfer {
     pub(crate) address: u32,
     pub(crate) kind: TransferKind,
     pub(crate) value: u64,
+    pub(crate) following: Option<Access>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Access {
+    pub(crate) address: u32,
+    pub(crate) kind: TransferKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Cancelled,
+    Enabled(Access),
 }
 
 impl Boundary {
-    /// Check the independently computed SMIR guard and operation agree
-    /// before touching any guest state. A cancelled slot never translates.
-    pub(super) fn service(
-        &self,
-        frame: &mut [u64],
-        issue: impl FnOnce(Transfer) -> crate::error::Result<Option<u64>>,
-    ) -> crate::error::Result<bool> {
+    /// A disagreement between the alignment guard and the actual operation
+    /// rules out native execution. A cancelled operation has no address.
+    fn select(&self, frame: &[u64]) -> Option<Selection> {
         if matches!(self.kind, TransferKind::StoreConditional(_)) {
-            // SC has no separate alignment probe. It is unconditional
-            // and cannot consume the guard cells from a prior packet.
+            // SC has no separate alignment probe. It cannot consume the
+            // guard cells from a prior packet.
             if frame[ENABLED] != 1 {
-                return Ok(false);
+                return None;
             }
         } else {
             if frame[GUARD_ENABLED] != frame[ENABLED] {
-                return Ok(false);
+                return None;
             }
             if frame[ENABLED] == 0 {
-                frame[VALUE] = 0;
-                return Ok(true);
+                return Some(Selection::Cancelled);
             }
             if frame[ADDRESS] != frame[GUARD_ADDRESS] {
-                return Ok(false);
+                return None;
             }
         }
-        let Ok(address) = u32::try_from(frame[ADDRESS]) else {
-            return Ok(false);
-        };
-        let request = Transfer {
-            address,
+        Some(Selection::Enabled(Access {
+            address: u32::try_from(frame[ADDRESS]).ok()?,
             kind: self.kind,
-            value: if matches!(
-                self.kind,
-                TransferKind::Scalar(Action::Store | Action::Release, _)
-                    | TransferKind::StoreConditional(_)
-            ) {
-                frame[VALUE]
-            } else {
-                0
-            },
-        };
-        let Some(reply) = issue(request)? else {
-            return Ok(false);
-        };
-        frame[VALUE] = reply;
-        Ok(true)
+        }))
     }
 
-    /// The second leaf has finished the arithmetic. A malformed write
+    /// The last leaf has finished the arithmetic. A malformed write
     /// address must never redirect the checked access or retry the read.
     pub(super) fn write_back(
         &self,
@@ -132,6 +123,7 @@ impl Boundary {
             address: frame[ADDRESS] as u32,
             kind: TransferKind::Scalar(Action::ModifyWrite, width),
             value: frame[VALUE],
+            following: None,
         };
         if issue(request)?.is_none() {
             return Err(crate::error::Error::Emulator(
@@ -139,5 +131,93 @@ impl Boundary {
             ));
         }
         Ok(())
+    }
+}
+
+fn exception(frame: &[u64]) -> Option<Outcome> {
+    use crate::isa::hexagon::decode::{MULTIPLE_REGISTER_WRITES, frames::FRAME_OVERFLOW};
+    if frame[CONFLICT] != 0 {
+        Some(Outcome::Exception(MULTIPLE_REGISTER_WRITES))
+    } else if frame[FRAME_FAULT] != 0 {
+        Some(Outcome::Exception(FRAME_OVERFLOW))
+    } else {
+        None
+    }
+}
+
+impl NativePacket {
+    pub(super) fn complete_transfers(
+        &self,
+        frame: &mut [u64],
+        scratch: &mut [u64],
+        mut issue: impl FnMut(Transfer) -> crate::error::Result<Option<u64>>,
+    ) -> crate::error::Result<Option<Outcome>> {
+        use crate::error::Error;
+        let mut anticipated = None;
+        for (index, (step, tail)) in self.continuations.iter().enumerate() {
+            if let Some(fault) = exception(frame) {
+                return Ok(Some(fault));
+            }
+            let selected = step.select(frame);
+            if anticipated.is_some() && selected != anticipated {
+                return Err(Error::Emulator(
+                    "native Hexagon second memory request changed".into(),
+                ));
+            }
+            let Some(selected) = selected else {
+                return Ok(None);
+            };
+            frame[VALUE] = match selected {
+                Selection::Cancelled => 0,
+                Selection::Enabled(access) => {
+                    let mut following = None;
+                    if index == 0 && self.continuations.len() == 2 {
+                        // The second address and enable were proved independent
+                        // of the reply. Its store data may depend on the reply,
+                        // so only use the address and enable from this copy.
+                        let copy = &mut scratch[..frame.len()];
+                        copy.copy_from_slice(frame);
+                        copy[VALUE] = 0;
+                        // SAFETY: the middle leaf only touches the same checked
+                        // private layout as the entry. No guest access is issued.
+                        unsafe { tail.run_hexagon(copy) };
+                        let Some(next) = self.continuations[1].0.select(copy) else {
+                            return Ok(None);
+                        };
+                        anticipated = Some(next);
+                        if let Selection::Enabled(key) = next {
+                            following = Some(key);
+                        }
+                    }
+                    let data = matches!(
+                        access.kind,
+                        TransferKind::Scalar(Action::Store | Action::Release, _)
+                            | TransferKind::StoreConditional(_)
+                    );
+                    let transfer = Transfer {
+                        address: access.address,
+                        kind: access.kind,
+                        value: if data { frame[VALUE] } else { 0 },
+                        following,
+                    };
+                    let Some(reply) = issue(transfer)? else {
+                        if index != 0 && anticipated.is_some() {
+                            return Err(Error::Emulator(
+                                "native Hexagon second transfer declined after issue".into(),
+                            ));
+                        }
+                        return Ok(None);
+                    };
+                    reply
+                }
+            };
+            // SAFETY: all leaves use the compiler-checked layout of the
+            // entry mapping. Each consumes a reply defined on both paths.
+            unsafe { tail.run_hexagon(frame) };
+            if exception(frame).is_none() {
+                step.write_back(frame, &mut issue)?;
+            }
+        }
+        Ok(Some(exception(frame).unwrap_or(Outcome::Ready)))
     }
 }

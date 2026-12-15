@@ -933,6 +933,15 @@ translation and writeback. The second leaf consumes the reply, performs
 sign extension and computes the remaining results. The two leaves share
 a private frame. Neither receives a pointer into guest memory.
 
+With two scalar accesses the compiler emits three leaves. The middle
+one computes the second request. Before issuing slot 1, the vCPU runs
+this leaf on a private copy to identify active device addresses. The
+compiler checks that slot 0's address and predicate are independent
+of the load reply. The actual reply can supply a `.new` store's data.
+The vCPU retains both translations for this packet only and delivers
+faults in [slot order](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=128).
+If slot 1 is cancelled, the vCPU can process slot 0 directly.
+
 A fault discards private results and the buffered store log. An external
 MMIO address hands the packet back to direct execution before requesting
 input or queuing output. The existing MMIO cursor then handles suspension
@@ -954,7 +963,7 @@ supplies halfword lane zero in either guest byte order. The native code
 extracts each byte and sign-extends or zero-extends it into its lane.
 The four-byte form cannot access the Comet timer.
 
-All 24 scalar MEMOPs perform the ALU or bit operation in the second
+All 24 scalar MEMOPs perform the ALU or bit operation in the final
 native leaf. Before the read, the vCPU checks both permissions and retains
 the translation for that packet. The store must use the same address
 and width as the read. The packet log receives the truncated result after
@@ -989,12 +998,12 @@ pointer against the packet-entry frame limit. A limit exception discards
 the pending store and register results. V4 through V60 omit both the key
 and the limit.
 
-The native audit checks 471 scalar transfer encodings using independent
-RAM images for both guest byte orders. The `hexagon_mem_diff` tests
-compare the register file and 256-byte arena with QEMU and assert actual
-native entry on the covered packets. Packets with two memory instructions
-and unsupported operation shapes continue through direct execution. The generic SMIR hot-block gate remains
-closed to Hexagon packet operations. The `jit` tests in
+The native audit checks 471 scalar transfer encodings and 1,522 paired
+packets using independent RAM images for both guest byte orders. The
+`hexagon_mem_diff` tests compare registers and a 256-byte arena with
+QEMU and assert native entry on every packet in the suite when enabled.
+Unsupported operation shapes continue through direct execution. The
+generic SMIR hot-block gate remains closed to Hexagon packet operations. The `jit` tests in
 `hexagon_bare_metal` verify native invocation counts and exact fallback.
 The `predicated_alu` tests in `hexagon_diff` compare register results with
 QEMU and report native invocations separately at O0, O1 and O2.

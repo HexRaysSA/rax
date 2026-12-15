@@ -3,6 +3,9 @@
 use super::*;
 use rax::error::{Error, MemoryAccessKind};
 
+#[path = "jit_pairs.rs"]
+mod pairs;
+
 fn put(ram: &vm_memory::GuestMemoryMmap, pc: u64, word: u32, endian: Endianness) {
     let bytes = match endian {
         Endianness::Little => word.to_le_bytes(),

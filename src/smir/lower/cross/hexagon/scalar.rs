@@ -118,7 +118,7 @@ pub(super) fn lower(
         vectors,
         cabac,
         controls: compiler.controls,
-        transfer: compiler.transfers.finish()?,
+        transfers: compiler.transfers.finish(body)?,
         constant_pc,
     })
 }

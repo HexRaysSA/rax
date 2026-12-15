@@ -72,8 +72,56 @@ pub(super) fn input(seed: u32, name: &str) -> CpuState {
     CpuState::hexagon(regs)
 }
 
+fn pairs(enc: &opcode::Encoding, mut words: Vec<u32>) -> Vec<Vec<u32>> {
+    use DecodedInsn::*;
+    use opcode::Opcode::{L2_loadw_aq, L4_loadd_aq};
+    // LLVM 22 for V69: R24=memw(R18) and memw(R18)=R20 in slot 1.
+    const LOAD: u32 = 0x9192_4018;
+    const STORE: u32 = 0xa192_5400;
+    let prefix = opcode::extension_field(enc.opcode).is_some_and(|(_, required)| required);
+    let op = decode(*words.last().unwrap(), prefix.then_some(0), V69).insn;
+    let (can_follow_store, can_start) = match op {
+        LoadLocked { .. } | StoreCond { .. } | DcZero { .. } => return Vec::new(),
+        // Keep the new-value distance at one while replacing the ALU
+        // producer with the load. An intervening extender is not a slot.
+        StoreNew { .. } => {
+            let producer = words.iter_mut().find(|word| **word == 0x7800_407c).unwrap();
+            *producer = LOAD;
+            return vec![words];
+        }
+        // MEMOP needs slot 0 and cannot follow a store (§§5.4 and 5.7).
+        MemOp { .. } => (false, false),
+        AllocFrame { .. } | DeallocReturn { .. } => (true, false),
+        _ => (true, !matches!(enc.opcode, L2_loadw_aq | L4_loadd_aq)),
+    };
+    let mut samples = Vec::new();
+    for companion in [LOAD, STORE] {
+        if companion == LOAD || can_follow_store {
+            let mut last = words.clone();
+            last.insert(last.len() - 1 - usize::from(prefix), companion);
+            samples.push(last);
+        }
+        if can_start {
+            let mut first = words.clone();
+            *first.last_mut().unwrap() &= !0x8000;
+            first.push(companion | 0x8000);
+            samples.push(first);
+        }
+    }
+    samples
+}
+
 #[test]
 fn scalar_transfers_preserve_all_registers_and_ram_at_every_level() {
+    sweep(471, |_, words| vec![words]);
+}
+
+#[test]
+fn two_scalar_slots_preserve_all_registers_and_ram_at_every_level() {
+    sweep(1522, pairs);
+}
+
+fn sweep(expected: u64, samples: fn(&opcode::Encoding, Vec<u32>) -> Vec<Vec<u32>>) {
     const SIZE: usize = 0x20000;
     let ram = || Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), SIZE)]).unwrap());
     let left = ram();
@@ -86,14 +134,19 @@ fn scalar_transfers_preserve_all_registers_and_ram_at_every_level() {
     let mut total = 0;
     let mut native = [0; 3];
     let enabled = std::env::var_os("RAX_NO_JIT").is_none();
-    for enc in encodings() {
+    let cases = encodings().flat_map(|enc| {
         let mut words = packet(enc, V69).unwrap();
-        if !single_access(enc, &words) {
-            continue;
-        }
-        total += 1;
         let name = opcode::opcode_name(enc.opcode);
-        operands(&mut words);
+        let packets = if single_access(enc, &words) {
+            operands(&mut words);
+            samples(enc, words)
+        } else {
+            Vec::new()
+        };
+        packets.into_iter().map(move |words| (name, words))
+    });
+    for (name, words) in cases {
+        total += 1;
         for endian in [Endianness::Little, Endianness::Big] {
             for (i, word) in words.iter().enumerate() {
                 let offset = 0x1000 + 4 * i;
@@ -157,8 +210,15 @@ fn scalar_transfers_preserve_all_registers_and_ram_at_every_level() {
         }
     }
     eprintln!(
-        "[audit] V69 {total} scalar transfer encodings, native invocations O0/O1/O2 {native:?}"
+        "[audit] V69 {total} scalar transfer packets, native invocations O0/O1/O2 {native:?}"
     );
-    assert_eq!(total, 471);
-    assert_eq!(native, if enabled { [471 * 2 * 4; 3] } else { [0; 3] });
+    assert_eq!(total, expected);
+    assert_eq!(
+        native,
+        if enabled {
+            [expected * 2 * 4; 3]
+        } else {
+            [0; 3]
+        }
+    );
 }

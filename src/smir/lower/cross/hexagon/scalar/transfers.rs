@@ -8,7 +8,7 @@ use crate::smir::ir::types::{Address, MemWidth, SignExtend};
 #[derive(Default)]
 pub(super) struct Transfers {
     guard: Option<(MemWidth, MemoryAccessKind, bool)>,
-    boundary: Option<memory::Boundary>,
+    boundaries: Vec<memory::Boundary>,
     modify_write: Option<MemWidth>,
     frame_store: bool,
 }
@@ -16,14 +16,91 @@ pub(super) struct Transfers {
 impl Transfers {
     pub(super) fn locked(&self) -> bool {
         matches!(
-            self.boundary.as_ref().map(|b| b.kind),
+            self.boundaries.last().map(|b| b.kind),
             Some(TransferKind::LoadLocked(_) | TransferKind::StoreConditional(_))
         )
     }
 
-    pub(super) fn finish(self) -> Option<Option<memory::Boundary>> {
-        (self.guard.is_none() && self.modify_write.is_none()).then_some(self.boundary)
+    fn accepts(&self, next: TransferKind) -> bool {
+        use Action::*;
+        use TransferKind::Scalar;
+        match self.boundaries.as_slice() {
+            [] => true,
+            [first] => match first.kind {
+                Scalar(Load | LoadBytes, _) => {
+                    matches!(next, Scalar(Load | LoadBytes | Store | ModifyRead, _))
+                }
+                Scalar(Store, _) => matches!(next, Scalar(Load | LoadBytes | Store, _)),
+                _ => false,
+            },
+            _ => false,
+        }
     }
+
+    pub(super) fn finish(self, body: &[SmirOp]) -> Option<Vec<memory::Boundary>> {
+        if self.guard.is_some()
+            || self.modify_write.is_some()
+            || (self.boundaries.len() == 2 && !independent_request(body))
+        {
+            return None;
+        }
+        Some(self.boundaries)
+    }
+}
+
+/// Only store *data* can be forwarded from an earlier load (V69 §5.6).
+/// Prove that the later guard, address and predicate are independent of
+/// the first reply. Track redefinitions as packet-entry views are restored.
+fn independent_request(body: &[SmirOp]) -> bool {
+    use OpKind as K;
+    let mut dependent = std::collections::HashSet::new();
+    let mut reading = false;
+    let mut flags = false;
+    for op in body {
+        if !reading {
+            match op.kind {
+                K::Store { .. } | K::PredStore { .. } => return true,
+                K::Load { dst, .. } | K::PredLoad { dst, .. } | K::HexagonLoadBytes { dst, .. } => {
+                    dependent.insert(dst);
+                    reading = true;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let uses_reply = |reg: &VReg| dependent.contains(reg);
+        match &op.kind {
+            K::Store { addr, .. } => return !addr.regs().iter().any(uses_reply),
+            K::PredStore { addr, cond, .. } => {
+                return !uses_reply(cond) && !addr.regs().iter().any(uses_reply);
+            }
+            K::Load { .. } | K::PredLoad { .. } | K::HexagonLoadBytes { .. } => {
+                return !op.kind.source_vregs().iter().any(uses_reply);
+            }
+            _ => {}
+        }
+        let from_load = op.kind.source_vregs().iter().any(uses_reply)
+            || (matches!(op.kind, K::SetCC { .. }) && flags);
+        if matches!(op.kind, K::Cmp { .. }) {
+            flags = from_load;
+        }
+        if from_load
+            && matches!(
+                op.kind,
+                K::CheckMemoryAlignment { .. } | K::HexagonCheckGprWrites { .. }
+            )
+        {
+            return false;
+        }
+        for dst in op.kind.dests() {
+            if from_load {
+                dependent.insert(dst);
+            } else {
+                dependent.remove(&dst);
+            }
+        }
+    }
+    false
 }
 
 impl<H: Host> Compiler<'_, H> {
@@ -100,11 +177,12 @@ impl<H: Host> Compiler<'_, H> {
         kind: TransferKind,
     ) -> Option<()> {
         let guard = self.transfers.guard.take()?;
-        if guard != (width, access, cond.is_some()) || self.transfers.boundary.is_some() {
+        if guard != (width, access, cond.is_some()) || !self.transfers.accepts(kind) {
             return None;
         }
+        self.transfers.frame_store = false;
         self.request(addr, cond, memory::ADDRESS, memory::ENABLED)?;
-        self.transfers.boundary = Some(memory::Boundary {
+        self.transfers.boundaries.push(memory::Boundary {
             resume: self.host.finish(),
             kind,
         });
@@ -124,7 +202,10 @@ impl<H: Host> Compiler<'_, H> {
                 access: access @ (Read | Write),
                 cond,
             } => {
-                if self.transfers.guard.is_some() || self.transfers.boundary.is_some() {
+                if self.transfers.guard.is_some()
+                    || self.transfers.boundaries.len() >= 2
+                    || self.transfers.modify_write.is_some()
+                {
                     return None;
                 }
                 if (width, access, cond) != (MemWidth::B32, Write, None) {
@@ -220,13 +301,13 @@ impl<H: Host> Compiler<'_, H> {
                 // A failed SC is a predicate result, even if the address
                 // would fault on a normal store. The reservation service
                 // determines whether there is an access to check at all.
-                if self.transfers.guard.is_some() || self.transfers.boundary.is_some() {
+                if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
                     return None;
                 }
                 self.read(A, src)?;
                 self.host.store(memory::VALUE, A);
                 self.request(addr, None, memory::ADDRESS, memory::ENABLED)?;
-                self.transfers.boundary = Some(memory::Boundary {
+                self.transfers.boundaries.push(memory::Boundary {
                     resume: self.host.finish(),
                     kind: TransferKind::StoreConditional(memory::width(width)?),
                 });

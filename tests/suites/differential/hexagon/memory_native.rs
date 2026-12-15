@@ -2,46 +2,7 @@
 //! comparison. Check actual native entry for every eligible packet,
 //! including the non-memory producers used by multi-packet fixtures.
 use super::*;
-use rax::isa::hexagon::decode::{DecodedInsn, decode, decode_duplex};
 use rax::smir::optimize::OptLevel;
-
-fn required(words: &[u32], isa: HexagonIsa) -> bool {
-    use DecodedInsn::*;
-    let mut prefix = None;
-    let mut count = 0;
-    let mut observe = |instruction: DecodedInsn| {
-        match instruction {
-            Load { .. }
-            | LoadAlign { .. }
-            | LoadUnpack { .. }
-            | MemOp { .. }
-            | DcZero { .. }
-            | Store { .. }
-            | StoreNew { .. }
-            | StoreImm { .. }
-            | LoadLocked { .. }
-            | StoreCond { .. }
-            | AllocFrame { .. }
-            | DeallocFrame { .. }
-            | DeallocReturn { .. } => count += 1,
-            _ => {}
-        }
-        count <= 1
-    };
-    for &word in words {
-        if (word >> 14) & 3 == 0 {
-            let (high, low) = decode_duplex(word, isa).unwrap();
-            return observe(high.insn) && observe(low.insn);
-        }
-        let decoded = decode(word, prefix.take(), isa);
-        if let ImmExt { value } = decoded.insn {
-            prefix = Some(value);
-        } else if !observe(decoded.insn) {
-            return false;
-        }
-    }
-    true
-}
 
 pub(super) fn check(
     isa: HexagonIsa,
@@ -77,14 +38,12 @@ pub(super) fn check(
             assert!(matches!(exit, Ok(None)), "{} {exit:?}", label());
             pc += 4 * packet.len() as u64;
             assert_eq!(cpu.current_pc(), pc, "{}", label());
-            if !enabled || required(packet, isa) {
-                assert_eq!(
-                    cpu.jit_stats().native_packets - before,
-                    u64::from(enabled),
-                    "{} packet={packet:08x?}",
-                    label()
-                );
-            }
+            assert_eq!(
+                cpu.jit_stats().native_packets - before,
+                u64::from(enabled),
+                "{} packet={packet:08x?}",
+                label()
+            );
         }
         let CpuState::Hexagon(after) = cpu.get_state().unwrap() else {
             unreachable!()

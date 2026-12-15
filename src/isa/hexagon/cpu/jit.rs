@@ -132,9 +132,9 @@ impl HexagonVcpu {
         // Keep the frame private across checked accesses. The memory
         // service only sees a typed request and the packet's entry state.
         let mut frame = std::mem::take(&mut self.jit.frame);
-        let mut update = None;
+        let mut service = memory::Service::default();
         let result = packet.compute(&self.regs, &mut frame, &state, |request| {
-            self.native_transfer(pc, request, &mut update)
+            self.native_transfer(pc, request, &mut service)
         });
         self.jit.frame = frame;
         let Some(outcome) = result? else {

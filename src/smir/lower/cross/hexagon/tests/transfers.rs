@@ -400,3 +400,6 @@ fn frame_check_requires_an_unconditional_saved_pair_and_a_modern_profile() {
         assert!(!accept(body));
     }
 }
+
+#[path = "pairs.rs"]
+mod pairs;
