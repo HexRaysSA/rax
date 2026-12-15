@@ -87,8 +87,8 @@ The direct CPU and SMIR share the event state and virtual instruction
 semantics. A guest registers its word-aligned vector base with
 `trap1(#2)` (`vmsetvec`). An unaligned request returns −1 and keeps the
 previous base. Each vector is an instruction at the base plus four bytes
-per index. Machine checks use index 1, general exceptions use 2, and
-`trap0(#imm)` uses 5. These are the indices in HVM Table 5-3 and Linux
+per index. Machine checks use index 1, general exceptions use 2,
+`trap0(#imm)` uses 5, and interrupts use 7. These are the indices in HVM Table 5-3 and Linux
 v6.12's linked `arch/hexagon/kernel/vm_vectors.S` table. Linux's
 `hexagon_vm.h` also contains older vector numbers.
 
@@ -104,9 +104,31 @@ An event before vector registration terminates this virtual processor.
 The initial fault remains visible to the monitor. Subsequent steps stop,
 as they do after `vmstop` (#19).
 
-HVM checkpoints use `RAXHM002` to retain the mapping profile, event
-state and packet continuation. An older `RAXHM001` image starts with no
-vector table and interrupts disabled. Flat snapshots keep `RAXHX006`.
+### Comet interrupts
+
+The uniprocessor profile exposes 32 first-level lines. On reset each line
+is globally enabled and locally masked, matching the first unmask and
+end-of-interrupt operations in Linux v6.12 `arch/hexagon/kernel/irq_cpu.c`.
+The virtual processor starts with IE clear. `vmintop` (#5) controls masks,
+affinity to processor zero, posting, clearing, status, peek and claim.
+The lowest numbered unmasked pending line wins. Claiming a line clears
+pending and disables that line globally until the guest re-enables it.
+
+Use `HexagonVcpu::post_hvm_interrupt` or `HexagonHvm::post_interrupt` to
+latch an edge independently of the delivery masks. Delivery waits for a
+packet boundary, including the completion of outstanding device accesses.
+The generic `VCpu::inject_interrupt` path accepts only eligible requests.
+
+`vmwait` (#16) retires once and idles at the following PC until an eligible
+line wakes the processor. Both wake paths put its number in R0. With IE
+clear the interrupt remains pending. With IE set the processor enters
+vector 7 with the following PC in GELR. See [HVM sections 5 and 6](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=24).
+
+HVM checkpoints use `RAXHM003` to retain the mapping profile, event
+record, interrupt masks, pending lines, wait state and packet continuation.
+An older `RAXHM002` image retains its event state and takes the controller
+reset defaults. `RAXHM001` also starts with no vector table and IE clear.
+Flat snapshots keep `RAXHX006`.
 Restoring a different profile or omitting the HVM envelope fails before any
 state is published.
 

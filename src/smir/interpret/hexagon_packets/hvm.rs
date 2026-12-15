@@ -142,6 +142,19 @@ pub(super) fn state(context: &SmirContext) -> Option<HexagonHvm> {
     regs.hvm.clone()
 }
 
+/// Poll an eligible virtual interrupt before checking fetch permission.
+/// The saved link points to the still unissued packet. A disabled-IE
+/// wake can change R0 without leaving this block.
+pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
+    let ArchRegState::Hexagon(regs) = &mut context.arch_regs else {
+        return None;
+    };
+    let vm = regs.hvm.as_mut()?;
+    let action = vm.poll_interrupt(context.pc as u32, &mut regs.r)?;
+    regs.sp = regs.r[29];
+    Some(resume(context, action))
+}
+
 /// Every successful HVM operation is a block boundary. The next fetch can
 /// use a different virtual map, privilege level, or event PC.
 pub(super) fn call(context: &mut SmirContext, word: u32) -> Result<Option<Resume>, ExitReason> {
@@ -179,7 +192,7 @@ pub(super) fn resume(context: &mut SmirContext, outcome: Resume) -> BlockResult 
             context.pc = u64::from(target);
             context.arch_regs.set_pc(context.pc);
         }
-        Resume::Stop => return BlockResult::Exit(ExitReason::Halt),
+        Resume::Stop | Resume::Wait => return BlockResult::Exit(ExitReason::Halt),
     }
     BlockResult::Continue(context.pc)
 }

@@ -52,7 +52,7 @@ impl HexagonVcpu {
             }
         }
         match resume {
-            Resume::Next => {}
+            Resume::Next | Resume::Wait => {}
             Resume::Transfer(target) => {
                 *branch = Some(BranchTarget {
                     target,
@@ -64,12 +64,46 @@ impl HexagonVcpu {
         Ok(None)
     }
 
+    /// Latch an edge independently of the virtual processor's IE bit.
+    /// Delivery is deferred until the interrupted packet has fully committed.
+    pub fn post_hvm_interrupt(&mut self, line: u8) -> bool {
+        self.hvm.as_mut().is_some_and(|vm| vm.post_interrupt(line))
+    }
+
+    pub(super) fn hvm_interrupt_window(&self) -> u32 {
+        if self.halted || self.effects.initial.is_some() {
+            return 0;
+        }
+        self.hvm.as_ref().map_or(0, |vm| vm.interrupt_window())
+    }
+
     pub(super) fn step_hvm(&mut self) -> Result<Option<VcpuExit>> {
-        if self.hvm.as_ref().is_some_and(|vm| vm.events.stopped) {
+        let vm = self.hvm.as_mut().expect("HVM execution profile");
+        if vm.events.stopped {
             return Ok(Some(VcpuExit::Shutdown));
+        }
+        // An MMIO continuation is part of the issuing packet. Never
+        // dispatch an event between a device request and its retirement.
+        if self.effects.initial.is_none()
+            && let Some(action) = vm.poll_interrupt(self.regs.pc(), &mut self.regs.r)
+        {
+            match action {
+                Resume::Transfer(address) => {
+                    self.set_pc(address);
+                    return Ok(None);
+                }
+                Resume::Wait => return Ok(Some(VcpuExit::Hlt)),
+                Resume::Stop => return Ok(Some(VcpuExit::Shutdown)),
+                Resume::Next => {}
+            }
         }
         let result = self.step_packet_atomic();
         let event = match &result {
+            // vmwait retires before yielding. The saved return address
+            // and the resumable idle PC both name the following packet.
+            Ok(None) if self.hvm.as_ref().is_some_and(|vm| vm.interrupts.waiting) => {
+                return Ok(Some(VcpuExit::Hlt));
+            }
             Ok(Some(VcpuExit::Exception(cause))) => Event::exception(u16::from(*cause)),
             Err(Error::InvalidInstruction { .. }) => Event::exception(0x15),
             Err(Error::AlignmentFault {

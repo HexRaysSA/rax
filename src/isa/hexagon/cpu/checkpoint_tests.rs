@@ -987,3 +987,68 @@ fn hvm_pre_vector_packet_error_changes_only_the_stop_state() {
     target.hvm.as_mut().unwrap().events.stopped = false;
     assert_eq!(target.capture_private(false).unwrap().data, before);
 }
+
+#[test]
+fn hvm_v2_retains_the_vector_and_ie_but_starts_with_an_empty_controller() {
+    use crate::isa::hexagon::hvm::Hvm;
+    let words = [0x5480_c008, 0x5480_c00c, 0x5480_c010, 0x5400_c004];
+    let mut source = m(&words);
+    source.hvm = Some(Hvm::default());
+    source.regs.r[0] = 0x1800;
+    source.step_insn().unwrap();
+    source.regs.r[0] = 1;
+    source.step_insn().unwrap();
+    let mut raw = source.capture_private(false).unwrap();
+    let image: HvmImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    // V2 serialized the HVM fields as a nested record in this exact order.
+    let old = (
+        (
+            image.vm.endian,
+            image.vm.map,
+            image.vm.user,
+            image.vm.events,
+        ),
+        image.cpu,
+    );
+    raw.data = HVM_V2_TAG.to_vec();
+    raw.data.extend(crate::codec::serialize(&old).unwrap());
+    let mut target = m(&words);
+    target.hvm = Some(Hvm::default());
+    assert!(target.post_hvm_interrupt(31));
+    target
+        .restore_private(
+            &source.get_state().unwrap(),
+            &EmulatorState::default(),
+            &raw,
+        )
+        .unwrap();
+    assert_eq!(target.hvm, source.hvm);
+    assert!(target.step_insn().unwrap().is_none());
+    assert_eq!(target.regs.r[0], 1);
+    assert!(target.step_insn().unwrap().is_none());
+    assert_eq!(target.current_pc(), 0x1814);
+}
+
+#[test]
+fn interrupt_wait_cannot_coexist_with_a_user_or_stopped_cpu() {
+    use crate::isa::hexagon::hvm::Hvm;
+    let mut target = m(&[0x5480_c200]);
+    target.hvm = Some(Hvm::default());
+    let raw = target.capture_private(false).unwrap();
+    let state = target.get_state().unwrap();
+    for user in [false, true] {
+        let mut bad = raw.clone();
+        let mut image: HvmImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        image.vm.interrupts.waiting = true;
+        image.vm.events.stopped = !user;
+        image.vm.user = user;
+        bad.data = HVM_TAG.to_vec();
+        bad.data.extend(crate::codec::serialize(&image).unwrap());
+        assert!(
+            target
+                .restore_private(&state, &EmulatorState::default(), &bad)
+                .is_err()
+        );
+        assert_eq!(target.capture_private(false).unwrap().data, raw.data);
+    }
+}

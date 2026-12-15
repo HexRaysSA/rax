@@ -1,5 +1,6 @@
 //! Guest-mode services of the Hexagon Virtual Machine (80-NB419-3).
 pub(crate) mod events;
+mod interrupts;
 pub(crate) mod mmu;
 #[cfg(test)]
 mod mmu_tests;
@@ -13,6 +14,7 @@ pub struct Hvm {
     pub(crate) map: AddressSpace,
     pub(crate) user: bool,
     pub(crate) events: events::EventState,
+    pub(crate) interrupts: interrupts::Interrupts,
 }
 
 impl Hvm {
@@ -25,7 +27,10 @@ impl Hvm {
     }
 
     pub(crate) fn valid(&self, endian: crate::config::Endianness) -> bool {
-        self.endian == endian && self.map.valid() && self.events.valid()
+        self.endian == endian
+            && self.map.valid()
+            && self.events.valid()
+            && !(self.interrupts.waiting && (self.user || self.events.stopped))
     }
 
     /// A.2.2 and A.2.6. A walk is made on every access. There are no

@@ -27,6 +27,15 @@ impl HexagonVcpu {
 }
 
 impl VCpu for HexagonVcpu {
+    fn can_inject_interrupt(&self) -> bool {
+        self.hvm_interrupt_window() != 0
+    }
+
+    fn inject_interrupt(&mut self, vector: u8) -> Result<bool> {
+        let mask = 1u32.checked_shl(u32::from(vector)).unwrap_or(0);
+        Ok(self.hvm_interrupt_window() & mask != 0 && self.post_hvm_interrupt(vector))
+    }
+
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
         Some(crate::vm::snapshot::HEXAGON_CONTEXT)
     }
@@ -169,6 +178,10 @@ impl VCpu for HexagonVcpu {
 
     fn wake(&mut self) {
         self.halted = false;
+        if let Some(vm) = &mut self.hvm {
+            // An explicit monitor restart does not claim an interrupt.
+            vm.interrupts.waiting = false;
+        }
     }
 
     /// Packets committed.

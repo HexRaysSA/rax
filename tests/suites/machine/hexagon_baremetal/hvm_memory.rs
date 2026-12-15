@@ -404,7 +404,7 @@ fn mapped_mmio_and_checkpoints_keep_logical_targets_and_guest_addresses() {
         })
     ));
     let raw = source.capture_backend_context().unwrap().unwrap();
-    assert_eq!(&raw.data[..8], b"RAXHM002");
+    assert_eq!(&raw.data[..8], b"RAXHM003");
     let state = source.get_state().unwrap();
     let mut target = HexagonVcpu::new_hvm(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
     let mut flat = HexagonVcpu::new(0, mem.clone(), HexagonIsa::V68, Endianness::Little);

@@ -330,6 +330,11 @@ impl SmirInterpreter {
                     return BlockResult::Exit(ExitReason::SingleStep);
                 }
                 if memory.hvm.is_some()
+                    && let Some(result) = hvm::interrupt(context)
+                {
+                    return result;
+                }
+                if memory.hvm.is_some()
                     && let Err(reason) = memory.check_fetch(op.guest_pc, &block.ops[index + 1..])
                 {
                     return BlockResult::Exit(reason);

@@ -355,3 +355,6 @@ fn registration_only_requires_instruction_alignment_and_version_matches_appendix
         assert_eq!(&g.step(0x181c, true).r[..2], &[0x1010, 0]);
     }
 }
+
+#[path = "hvm_interrupts.rs"]
+mod interrupts;

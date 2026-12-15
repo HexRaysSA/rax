@@ -12,7 +12,8 @@ const V4_TAG: &[u8; 8] = b"RAXHX004";
 const V5_TAG: &[u8; 8] = b"RAXHX005";
 const TAG: &[u8; 8] = b"RAXHX006";
 const HVM_V1_TAG: &[u8; 8] = b"RAXHM001";
-const HVM_TAG: &[u8; 8] = b"RAXHM002";
+const HVM_V2_TAG: &[u8; 8] = b"RAXHM002";
+const HVM_TAG: &[u8; 8] = b"RAXHM003";
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
 const MAX_WRITES: usize = 4096;
@@ -106,6 +107,17 @@ struct CurrentImage {
 #[derive(Serialize, Deserialize)]
 struct HvmImage {
     vm: crate::isa::hexagon::hvm::Hvm,
+    cpu: CurrentImage,
+}
+
+// V2 predates the interrupt controller. Preserve the serialized field
+// order of its Hvm followed by the V6 packet envelope.
+#[derive(Serialize, Deserialize)]
+struct HvmV2Image {
+    endian: Endianness,
+    map: crate::isa::hexagon::hvm::mmu::AddressSpace,
+    user: bool,
+    events: crate::isa::hexagon::hvm::events::EventState,
     cpu: CurrentImage,
 }
 
@@ -590,7 +602,7 @@ impl HexagonVcpu {
             .data
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
-        let virtual_image = tag == HVM_TAG || tag == HVM_V1_TAG;
+        let virtual_image = tag == HVM_TAG || tag == HVM_V1_TAG || tag == HVM_V2_TAG;
         if virtual_image != self.hvm.is_some() {
             return Err(invalid("HVM execution profile differs"));
         }
@@ -628,11 +640,25 @@ impl HexagonVcpu {
                     },
                     cpu: v1.cpu,
                 }
+            } else if tag == HVM_V2_TAG {
+                let v2: HvmV2Image = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                    .map_err(invalid)?;
+                HvmImage {
+                    vm: crate::isa::hexagon::hvm::Hvm {
+                        endian: v2.endian,
+                        map: v2.map,
+                        user: v2.user,
+                        events: v2.events,
+                        ..Default::default()
+                    },
+                    cpu: v2.cpu,
+                }
             } else {
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
             };
             if !envelope.vm.valid(self.endian)
-                || (envelope.vm.events.stopped && envelope.cpu.core.initial.is_some())
+                || ((envelope.vm.events.stopped || envelope.vm.interrupts.waiting)
+                    && envelope.cpu.core.initial.is_some())
             {
                 return Err(invalid("invalid HVM execution state"));
             }

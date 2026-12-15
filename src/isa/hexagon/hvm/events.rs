@@ -13,7 +13,7 @@ const SP: usize = 29;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct EventState {
     base: Option<u32>,
-    ie: bool,
+    pub(super) ie: bool,
     record: [u32; 4],
     pub(crate) stopped: bool,
 }
@@ -57,6 +57,7 @@ impl Event {
 pub(crate) enum Resume {
     Next,
     Transfer(u32),
+    Wait,
     Stop,
 }
 
@@ -135,6 +136,8 @@ impl Hvm {
             }
             3 => r[0] = u32::from(std::mem::replace(&mut state.ie, r[0] & 1 != 0)),
             4 => r[0] = u32::from(state.ie),
+            5 => r[0] = self.interrupts.operation(r[0], r[1], r[2]),
+            16 => return Ok(self.interrupts.wait(&mut r[0])),
             19 => {
                 state.stopped = true;
                 return Ok(Resume::Stop);
