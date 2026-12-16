@@ -252,6 +252,28 @@ The HVX fuse is enabled and all VTCM banks stay powered. The public HVX
 manual lists the invalid requests but does not specify those scalar
 syndromes or model a board's power controller.
 
+### Memory copy
+
+`memcpy(Rs,Rt,Mu)` is a solo packet on V66–V69 cores with VTCM. It
+copies `Mu + 1` bytes from Rt to Rs. Both addresses and the byte count
+must be multiples of the 128-byte L2 line. Each buffer must fit in one
+translation. Normal read and write permissions apply. RAX snapshots
+the entire source in RAM before committing the destination, without
+allocating cache lines or changing the byte order.
+
+The [V67 manual, p. 256](https://docs.qualcomm.com/bundle/publicresource/80-N2040-45_REV_B_Qualcomm_Hexagon_V67_Programmers_Reference_Manual_.pdf#page=256)
+requires both buffers in VTCM. The [V69 manual, p. 236](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=236)
+requires an AXI source and a VTCM destination. The V66G profile uses
+the V67 rule for V66 and V67. The V68N profile uses the V69 rule for
+V68 and V69. The V66 and V68 source rules remain assumptions.
+
+The board permits the instruction at every privilege level with the
+MMU enabled. It checks the source first and uses cause `0x26` for
+invalid buffer kinds, page crossings and misalignment. The manuals
+leave misalignment undefined. A core without VTCM reports `0x15`.
+LLVM provides independent encoding and packet checks. Neither pinned
+QEMU system emulator implements this transfer.
+
 ## HVX contexts
 
 The Monitor uses four 128-byte vector contexts on V60 through V69.

@@ -134,6 +134,17 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             HexInsn::System(hex_decode::SystemOperation::Thread { .. }) => json!([
                 {"letter":"s","bits":[20,19,18,17,16],"value":(word>>16)&31,"width":5},
             ]),
+            HexInsn::System(hex_decode::SystemOperation::MemoryCopy {
+                destination,
+                source,
+                modifier,
+            }) => {
+                json!([
+                    {"letter":"s","bits":[20,19,18,17,16],"value":destination,"width":5},
+                    {"letter":"t","bits":[12,11,10,9,8],"value":source,"width":5},
+                    {"letter":"u","bits":[13],"value":modifier,"width":1},
+                ])
+            }
             HexInsn::System(hex_decode::SystemOperation::PhysicalLoad { dst, low, high }) => {
                 json!([
                     {"letter":"s","bits":[20,19,18,17,16],"value":low,"width":5},
@@ -427,6 +438,15 @@ pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
         hex_decode::SystemOperation::Thread { command, mask } => json!({
             "opcode":"hexagon_thread", "command":command.opcode(),
             "thread_mask":mask.map(|reg|reg.oracle_json()),
+        }),
+        hex_decode::SystemOperation::MemoryCopy {
+            destination,
+            source,
+            modifier,
+        } => json!({
+            "opcode":"hexagon_memory_copy","command":op.opcode(),
+            "destination":destination.oracle_json(),"source":source.oracle_json(),
+            "length_minus_one":modifier.oracle_json(),"alignment_bytes":128,
         }),
         hex_decode::SystemOperation::Dma(dma) => json!({
             "opcode":"hexagon_dma","command":dma.command.opcode(),"monitor_only":dma.command.monitor_only(),

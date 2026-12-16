@@ -180,3 +180,97 @@ fn l2vic_edge_enable_priority_groups_and_fast_port() {
     cases.push(("fast enable".into(), write(FAST, 16) + &read(VIC + 0x380)));
     verify(cases);
 }
+
+// Neither system emulator implements L6_memcpy. LLVM supplies the words,
+// including the modifier bit and the packet terminator, independently.
+#[test]
+fn llvm_memory_copy_registers_revision_floor_and_solo_constraint() {
+    use HexagonIsa::*;
+    use rax::isa::hexagon::decode::{DecodedInsn, SystemOperation, decode};
+    use std::fmt::Write as _;
+    for tool in ["llvm-mc", "llvm-objcopy"] {
+        if oracle_wire::which(tool).is_none() {
+            oracle_wire::unavailable(&format!("memory copy encodings require {tool}"));
+            return;
+        }
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "rax-monitor-copy-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let files = Files(dir);
+    let assemble = |revision, text: &str| {
+        std::fs::write(files.0.join("probe.s"), text).unwrap();
+        Command::new("llvm-mc")
+            .current_dir(&files.0)
+            .args([
+                "-triple=hexagon",
+                &format!("-mcpu=hexagonv{revision}"),
+                "-filetype=obj",
+                "probe.s",
+                "-o",
+                "probe.o",
+            ])
+            .output()
+            .unwrap()
+    };
+    let mut source_text = String::new();
+    let mut expected = Vec::new();
+    for destination in 0..32 {
+        for source in 0..32 {
+            for modifier in 0..2 {
+                writeln!(source_text, "memcpy(r{destination},r{source},m{modifier})").unwrap();
+                expected.push(SystemOperation::MemoryCopy {
+                    destination,
+                    source,
+                    modifier,
+                });
+            }
+        }
+    }
+    // LLVM 22 has no V4 assembler. The in-tree version tests cover V4.
+    for revision in [5, 55, 60, 62, 65] {
+        let o = assemble(revision, "memcpy(r3,r4,m1)\n");
+        let reason = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            !o.status.success() && reason.contains("invalid instruction"),
+            "V{revision} {reason}"
+        );
+    }
+    for (revision, isa) in [(66, V66), (67, V67), (68, V68), (69, V69)] {
+        let o = assemble(revision, &source_text);
+        assert!(
+            o.status.success(),
+            "V{revision} {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let o = Command::new("llvm-objcopy")
+            .current_dir(&files.0)
+            .args(["-O", "binary", "-j", ".text", "probe.o", "probe.bin"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let bytes = std::fs::read(files.0.join("probe.bin")).unwrap();
+        assert_eq!(bytes.len(), expected.len() * 4);
+        for (encoded, &operation) in bytes.chunks_exact(4).zip(&expected) {
+            let word = u32::from_le_bytes(encoded.try_into().unwrap());
+            assert_eq!(word >> 14 & 3, 3);
+            assert!(
+                matches!(decode(word, None, isa).insn,
+                DecodedInsn::System(actual) if actual == operation),
+                "V{revision} {word:#010x} {operation:?}"
+            );
+        }
+        for peer in ["r5=add(r5,#1)", "r6=memw(r7)", "memw(r9)=r1"] {
+            let o = assemble(revision, &format!("{{\nmemcpy(r3,r4,m1)\n{peer}\n}}\n"));
+            let reason = String::from_utf8_lossy(&o.stderr);
+            assert!(
+                !o.status.success() && reason.to_ascii_lowercase().contains("solo"),
+                "V{revision} {peer} {reason}"
+            );
+        }
+    }
+    eprintln!("Hexagon LLVM: 8192 memcpy words and 17 negative assembly checks");
+}

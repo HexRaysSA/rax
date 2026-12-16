@@ -5,6 +5,7 @@
 use crate::config::HexagonIsa;
 use serde::{Deserialize, Serialize};
 mod cluster;
+mod copy;
 pub use cluster::HexagonCore;
 pub(crate) use cluster::{MAX_THREADS, ThreadFile};
 mod events;

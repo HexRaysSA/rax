@@ -69,6 +69,13 @@ impl L2GlobalCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemOperation<R> {
     Dma(super::DmaOperation<R>),
+    /// L6_memcpy. Both addresses and the length-minus-one modifier are
+    /// read at packet entry. The destination is memory, never a GPR.
+    MemoryCopy {
+        destination: R,
+        source: R,
+        modifier: R,
+    },
     /// L2LOCKA has a late predicate result. L2UNLOCKA has no result.
     L2Address {
         base: R,
@@ -130,6 +137,12 @@ impl SystemOperation<u8> {
                 base: ((word >> 16) & 31) as u8,
                 predicate: None,
             },
+            // LLVM 22 HexagonDepInstrInfo.td L6_memcpy, TypeLD solo.
+            _ if word & 0xffe0_00ff == 0x9200_0040 => Self::MemoryCopy {
+                destination: ((word >> 16) & 31) as u8,
+                source: ((word >> 8) & 31) as u8,
+                modifier: ((word >> 13) & 1) as u8,
+            },
             _ if word & 0xffe0_2060 == 0x9200_2000 => Self::PhysicalLoad {
                 dst: (word & 31) as u8,
                 low: ((word >> 16) & 31) as u8,
@@ -162,6 +175,7 @@ impl SystemOperation<u8> {
         self,
         mut reg: impl FnMut(u8) -> T,
         pred: impl FnOnce(u8) -> T,
+        modreg: impl FnOnce(u8) -> T,
     ) -> SystemOperation<T> {
         match self {
             Self::L2Address { base, predicate } => SystemOperation::L2Address {
@@ -175,6 +189,15 @@ impl SystemOperation<u8> {
             Self::L2Global { command, pages } => SystemOperation::L2Global {
                 command,
                 pages: pages.map(|regs| regs.map(reg)),
+            },
+            Self::MemoryCopy {
+                destination,
+                source,
+                modifier,
+            } => SystemOperation::MemoryCopy {
+                destination: reg(destination),
+                source: reg(source),
+                modifier: modreg(modifier),
             },
             Self::Dma(op) => SystemOperation::Dma(op.map(reg)),
             Self::Tlb(op) => SystemOperation::Tlb(op.map(reg)),
@@ -211,6 +234,7 @@ impl<R: Copy> SystemOperation<R> {
             } => "Y5_l2unlocka",
             Self::Thread { command, .. } => command.opcode(),
             Self::L2Global { command, pages } => command.opcode(pages.is_some()),
+            Self::MemoryCopy { .. } => "L6_memcpy",
             Self::Dma(op) => op.command.opcode(),
             Self::Tlb(op) => op.command.opcode(),
             Self::InstructionCache(op) => op.command.opcode(),
@@ -225,6 +249,11 @@ impl<R: Copy> SystemOperation<R> {
 
     pub(crate) fn sources(self) -> impl Iterator<Item = R> {
         match self {
+            Self::MemoryCopy {
+                destination,
+                source,
+                modifier,
+            } => [Some(destination), Some(source), Some(modifier)],
             Self::Dma(op) => [op.first, op.second, None],
             Self::Thread { mask, .. } => [mask, None, None],
             Self::L2Global { pages, .. } => [pages.map(|p| p[0]), pages.map(|p| p[1]), None],
@@ -251,7 +280,7 @@ impl<R: Copy> SystemOperation<R> {
 
     pub(crate) fn gpr_destinations(self) -> impl Iterator<Item = R> {
         let (low, high) = match self {
-            Self::L2Address { .. } => (None, None),
+            Self::MemoryCopy { .. } | Self::L2Address { .. } => (None, None),
             Self::L2Global { .. }
             | Self::Thread { .. }
             | Self::Invalidate(_)

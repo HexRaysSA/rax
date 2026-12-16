@@ -178,6 +178,42 @@ pub(super) fn deliver(context: &mut SmirContext, event: MonitorEvent) -> BlockRe
 }
 
 impl PacketMemory<'_> {
+    /// A solo transfer snapshots the complete source before staging the
+    /// translated destination. A fault cannot publish a partial buffer.
+    pub(super) fn memory_copy(
+        &mut self,
+        destination: u32,
+        source: u32,
+        modifier: u32,
+    ) -> Result<(), MonitorEvent> {
+        let hw = self
+            .hardware
+            .registers
+            .as_deref()
+            .ok_or_else(|| MonitorEvent::fault(0x15))?;
+        let request = hw
+            .memory_copy_plan(self.hardware.pc, destination, source, modifier)
+            .map_err(|(cause, address)| MonitorEvent::address(cause, address))?;
+        self.inner
+            .probe(request.source, request.bytes, false)
+            .map_err(|_| MonitorEvent::address(0x26, source))?;
+        self.inner
+            .probe_write(request.destination, request.bytes)
+            .map_err(|_| MonitorEvent::address(0x26, destination))?;
+        let mut data = vec![0; request.bytes];
+        self.inner
+            .read(request.source, &mut data)
+            .map_err(|_| MonitorEvent::address(0x26, source))?;
+        self.writes.push(PacketWrite {
+            addr: request.destination,
+            data,
+        });
+        if request.multiple {
+            self.hardware.multiple.set(true);
+        }
+        Ok(())
+    }
+
     pub(super) fn translate_span(
         &self,
         at: GuestAddr,

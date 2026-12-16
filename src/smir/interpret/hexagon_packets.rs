@@ -370,6 +370,14 @@ fn entry_claims(ops: &[SmirOp], context: &mut SmirContext) -> Result<u32, BlockR
             }
             OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Dma(op))
                 if !op.command.monitor_only() => {}
+            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::MemoryCopy {
+                ..
+            }) => {
+                if !matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| hw.vtcm_range().is_some()))
+                {
+                    return Err(BlockResult::Exit(ExitReason::Interrupt { vector: 0x15 }));
+                }
+            }
             // ICINVA is available to all privilege levels.
             OpKind::HexagonSystem(
                 crate::isa::hexagon::decode::SystemOperation::InvalidateAddress { .. },
@@ -766,6 +774,23 @@ impl SmirInterpreter {
                     use crate::isa::hexagon::decode::{SystemOperation, physical_word_address};
                     use crate::isa::hexagon::hardware::icache::Change;
                     match operation {
+                        SystemOperation::MemoryCopy {
+                            destination,
+                            source,
+                            modifier,
+                        } => {
+                            if let Err(event) = memory.memory_copy(
+                                context.read_vreg(destination) as u32,
+                                context.read_vreg(source) as u32,
+                                context.read_vreg(modifier) as u32,
+                            ) {
+                                snapshot
+                                    .take()
+                                    .expect("validated copy packet")
+                                    .restore(context);
+                                return hardware::deliver(context, event);
+                            }
+                        }
                         SystemOperation::Dma(op) => {
                             let input = |r| context.read_vreg(r) as u32;
                             let first = op.first.map_or(0, input);

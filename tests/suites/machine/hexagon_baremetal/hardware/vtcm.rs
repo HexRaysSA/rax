@@ -199,3 +199,4 @@ fn the_core_shares_one_sparse_bank_across_threads_without_replacing_low_ram() {
 }
 
 mod access;
+mod copy;

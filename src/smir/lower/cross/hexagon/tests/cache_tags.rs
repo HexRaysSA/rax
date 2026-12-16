@@ -165,3 +165,33 @@ fn dma_configuration_boundaries_fail_closed_on_invalid_shapes() {
         }
     }
 }
+
+#[test]
+fn memory_copy_requires_two_gprs_one_modifier_and_an_exclusive_packet() {
+    let m0 = arch(HexagonReg::M(0));
+    let m1 = arch(HexagonReg::M(1));
+    for destination in [r(31), r(32), VReg::imm(0)] {
+        for source in [r(0), r(31), r(32), VReg::imm(31)] {
+            for modifier in [m0, m1, arch(HexagonReg::M(2)), r(0), VReg::imm(1)] {
+                let op = K::HexagonSystem(SystemOperation::MemoryCopy {
+                    destination,
+                    source,
+                    modifier,
+                });
+                let ok = destination == r(31)
+                    && [r(0), r(31)].contains(&source)
+                    && [m0, m1].contains(&modifier);
+                assert!(op.has_side_effects() && op.reads_memory() && op.writes_memory());
+                assert!(!op.is_jit_safe());
+                assert_eq!(
+                    lower_both(&packet([op.clone()]), Profile::CycleAndTimer).is_some(),
+                    ok,
+                    "{op:?}"
+                );
+                for peers in [[add(), op.clone()], [op, add()]] {
+                    assert!(lower_both(&packet(peers), Profile::CycleAndTimer).is_none());
+                }
+            }
+        }
+    }
+}

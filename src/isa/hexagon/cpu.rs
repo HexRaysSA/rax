@@ -1,6 +1,7 @@
 mod alignment;
 mod atomic;
 mod cluster;
+mod copy;
 mod debugger;
 mod destinations;
 mod dma;
@@ -940,6 +941,13 @@ impl HexagonVcpu {
                 return Err(
                     self.invalid_packet(self.regs.pc(), "invalid HVX histogram packet".into())
                 );
+            }
+            if matches!(
+                rules.machine,
+                Some(super::decode::SystemOperation::MemoryCopy { .. })
+            ) && !self.hardware().is_some_and(|hw| hw.vtcm_range().is_some())
+            {
+                return Ok(Some(VcpuExit::Exception(0x15)));
             }
             // V69 PRM Table 8-15. Check XE after structural validation,
             // before privilege, multiple writes and speculative VMEM reads.

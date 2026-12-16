@@ -89,6 +89,17 @@ impl crate::isa::hexagon::decode::SystemOperation<VReg> {
     pub(crate) fn valid(self) -> bool {
         use crate::isa::hexagon::decode::{SystemOperation, TlbCommand};
         use crate::smir::ir::types::{ArchReg, HexagonReg};
+        if let SystemOperation::MemoryCopy {
+            destination,
+            source,
+            modifier,
+        } = self
+        {
+            let gpr = |r| matches!(r, VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31))));
+            return gpr(destination)
+                && gpr(source)
+                && matches!(modifier, VReg::Arch(ArchReg::Hexagon(HexagonReg::M(0..=1))));
+        }
         if let SystemOperation::L2Address { base, predicate } = self {
             return matches!(base, VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31))))
                 && matches!(
@@ -220,6 +231,7 @@ impl crate::isa::hexagon::decode::SystemOperation<VReg> {
                 command.map(
                     |r| VReg::Arch(ArchReg::Hexagon(HexagonReg::R(r))),
                     |p| VReg::Arch(ArchReg::Hexagon(HexagonReg::P(p))),
+                    |m| VReg::Arch(ArchReg::Hexagon(HexagonReg::M(m))),
                 ) == self
             })
     }

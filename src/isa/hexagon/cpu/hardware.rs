@@ -193,7 +193,9 @@ impl HexagonVcpu {
     }
 
     pub(super) fn admit_system(&mut self, op: SystemOperation<u8>) -> bool {
-        if matches!(op, SystemOperation::Dma(operation) if !operation.command.monitor_only()) {
+        if matches!(op, SystemOperation::MemoryCopy { .. })
+            || matches!(op, SystemOperation::Dma(operation) if !operation.command.monitor_only())
+        {
             return true;
         }
         if !self.hardware().is_some_and(Hardware::monitor) {
@@ -290,6 +292,20 @@ impl HexagonVcpu {
         {
             let pages = regs.map(|r| self.old_regs().r[usize::from(r)]);
             self.effects.cache = Some(CacheAction::global(command, pages));
+        }
+        if let SystemOperation::MemoryCopy {
+            destination,
+            source,
+            modifier,
+        } = op
+        {
+            let r = self.old_regs();
+            self.memory_copy(
+                r.r[destination as usize],
+                r.r[source as usize],
+                r.c[6 + modifier as usize],
+            )?;
+            return Ok(());
         }
         if let SystemOperation::Dma(operation) = op {
             let input = |r: u8| self.old_regs().r[usize::from(r)];

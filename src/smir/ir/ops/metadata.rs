@@ -975,6 +975,7 @@ impl OpKind {
             OpKind::Load { .. }
                 | OpKind::HexagonSystem(
                     crate::isa::hexagon::decode::SystemOperation::PhysicalLoad { .. }
+                        | crate::isa::hexagon::decode::SystemOperation::MemoryCopy { .. }
                 )
                 | OpKind::HexagonLoadBytes { .. }
                 | OpKind::PredLoad { .. }
@@ -1106,6 +1107,9 @@ impl OpKind {
                 | OpKind::HexagonCyclePacketCommit
                 | OpKind::HexagonLegacyPacketCommit
                 | OpKind::HexagonZeroLine { .. }
+                | OpKind::HexagonSystem(
+                    crate::isa::hexagon::decode::SystemOperation::MemoryCopy { .. }
+                )
                 | OpKind::Store { .. }
                 | OpKind::PredStore { .. }
                 | OpKind::X86PackedFpConvertStore { .. }

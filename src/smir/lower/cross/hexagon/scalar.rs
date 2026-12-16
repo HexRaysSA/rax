@@ -323,6 +323,11 @@ impl<H: Host> Compiler<'_, H> {
                         command,
                         pages: Some(pair),
                     } => self.global_range(command, pair),
+                    SystemOperation::MemoryCopy {
+                        destination,
+                        source,
+                        modifier,
+                    } => self.copy_request(destination, source, modifier),
                     SystemOperation::Dma(op) => self.register_request(
                         op.first.unwrap_or(VReg::imm(0)),
                         op.second,

@@ -59,6 +59,7 @@ impl Action {
 pub(crate) enum TransferKind {
     Scalar(Action, MemWidth),
     Physical,
+    MemoryCopy,
     InstructionInvalidate,
     Dma(crate::isa::hexagon::decode::DmaCommand),
     InstructionIndex(crate::isa::hexagon::decode::IcacheCommand),
@@ -107,6 +108,7 @@ impl Boundary {
             self.kind,
             TransferKind::Tlb(_)
                 | TransferKind::InstructionInvalidate
+                | TransferKind::MemoryCopy
                 | TransferKind::InstructionIndex(_)
                 | TransferKind::Dma(_)
                 | TransferKind::CacheTag(_)
@@ -279,6 +281,7 @@ impl NativePacket {
                         TransferKind::Scalar(Action::Store | Action::Release, _)
                             | TransferKind::StoreConditional(_)
                             | TransferKind::Physical
+                            | TransferKind::MemoryCopy
                             | TransferKind::Tlb(_)
                             | TransferKind::GlobalRange(_)
                     ) || matches!(access.kind, TransferKind::Dma(command) if command.registers().1)

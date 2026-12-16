@@ -137,6 +137,13 @@ impl HexagonVcpu {
                 )?;
                 return Ok(Some(0));
             }
+            TransferKind::MemoryCopy => {
+                if following.is_some() {
+                    return Ok(None);
+                }
+                self.memory_copy(address, value as u32, (value >> 32) as u32)?;
+                return Ok(Some(0));
+            }
             TransferKind::Dma(command) => {
                 if following.is_some()
                     || (command.monitor_only() && !self.hardware().is_some_and(|hw| hw.monitor()))

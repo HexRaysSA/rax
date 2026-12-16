@@ -302,6 +302,31 @@ impl<H: Host> Compiler<'_, H> {
         Some(())
     }
 
+    pub(super) fn copy_request(
+        &mut self,
+        destination: VReg,
+        source: VReg,
+        modifier: VReg,
+    ) -> Option<()> {
+        if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
+            return None;
+        }
+        // Marshal three 32-bit operands at the sole memory boundary.
+        // VM translation and the packet store log are owned by the CPU.
+        self.read(A, destination)?;
+        self.host.store(memory::ADDRESS, A);
+        self.read(A, modifier)?;
+        self.constant(Shl, 32);
+        self.read(B, source)?;
+        self.host.binary(Or, W64);
+        self.host.store(memory::VALUE, A);
+        self.transfers.boundaries.push(memory::Boundary {
+            resume: self.host.finish(),
+            kind: TransferKind::MemoryCopy,
+        });
+        Some(())
+    }
+
     pub(super) fn tlb_request(
         &mut self,
         op: crate::isa::hexagon::decode::TlbOperation<VReg>,
