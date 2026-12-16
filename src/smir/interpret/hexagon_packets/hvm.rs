@@ -55,7 +55,7 @@ impl PacketMemory<'_> {
         } else {
             self.target
         };
-        if self.hardware.enabled() {
+        if self.hardware.enabled() || (target.vector() && self.hardware.registers.is_some()) {
             return self.hardware.walk(addr, access, target, force_user);
         }
         let device = || {

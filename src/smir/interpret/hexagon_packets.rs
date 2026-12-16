@@ -13,6 +13,7 @@ use crate::smir::ir::flags::FlagState;
 use crate::smir::ir::memory::{
     ExclusiveMonitor, PacketCommitError, PacketReservations, PacketWrite,
 };
+use crate::smir::ir::ops::{HvxAccess, HvxIndexedAccess};
 
 struct PacketSnapshot {
     registers: ArchRegState,
@@ -69,10 +70,10 @@ impl PacketMemory<'_> {
         probe: impl Fn(GuestAddr, usize) -> Result<(), MemoryError>,
     ) -> Result<(), MemoryError> {
         let mut offset = 0;
+        let mut first_bank = None;
         while offset < size {
             let at = addr.wrapping_add(offset as u64);
-            let (logical, remaining) = self.translate(at, write)?;
-            let n = remaining.min(size - offset);
+            let (logical, n) = self.translate_span(at, write, size - offset, &mut first_bank)?;
             if self
                 .hardware
                 .registers
@@ -118,10 +119,11 @@ impl SmirMemory for PacketMemory<'_> {
 
     fn read(&mut self, addr: GuestAddr, data: &mut [u8]) -> Result<(), MemoryError> {
         let mut offset = 0;
+        let mut first_bank = None;
         while offset < data.len() {
             let at = addr.wrapping_add(offset as u64);
-            let (logical, remaining) = self.translate(at, false)?;
-            let n = remaining.min(data.len() - offset);
+            let (logical, n) =
+                self.translate_span(at, false, data.len() - offset, &mut first_bank)?;
             let chunk = &mut data[offset..offset + n];
             if let Some(vm) = &self.hvm
                 && CometTimer::word(logical as u32)
@@ -166,10 +168,11 @@ impl SmirMemory for PacketMemory<'_> {
             return self.inner.write(addr, data);
         }
         let mut offset = 0;
+        let mut first_bank = None;
         while offset < data.len() {
             let at = addr.wrapping_add(offset as u64);
-            let (logical, remaining) = self.translate(at, true)?;
-            let n = remaining.min(data.len() - offset);
+            let (logical, n) =
+                self.translate_span(at, true, data.len() - offset, &mut first_bank)?;
             if let Some(vm) = &mut self.hvm
                 && CometTimer::word(logical as u32)
             {
@@ -220,7 +223,7 @@ impl SmirMemory for PacketMemory<'_> {
         address: GuestAddr,
         write: bool,
     ) -> Result<usize, MemoryError> {
-        if self.hvm.is_some() || self.hardware.enabled() {
+        if self.hvm.is_some() || self.hardware.registers.is_some() {
             self.translate(address, write)
                 .map(|(_, remaining)| remaining)
         } else {
@@ -642,6 +645,7 @@ impl SmirInterpreter {
         let mut launch_global = false;
         let mut rte = false;
         let mut floating_point = false;
+        let mut gather = None;
         let mut isdb_stop = None;
         let mut pending_trace = None;
         let mut pending_count = [None; 2];
@@ -714,6 +718,7 @@ impl SmirInterpreter {
                     return memory.hardware.failure(context, reason);
                 }
                 floating_point = false;
+                gather = None;
                 pending_count = [None; 2];
                 software_trap = false;
                 written_gprs = match entry_claims(&block.ops[index + 1..], context) {
@@ -932,6 +937,19 @@ impl SmirInterpreter {
                                     operation: "missing Hexagon hardware",
                                 });
                             };
+                            if h.hardware
+                                .as_deref()
+                                .is_some_and(|hw| hw.physical_read_blocked(address))
+                            {
+                                snapshot
+                                    .take()
+                                    .expect("validated physical load")
+                                    .restore(context);
+                                return hardware::deliver(
+                                    context,
+                                    MonitorEvent::address(0x01, address as u32),
+                                );
+                            }
                             // Bypass the virtual packet walker, retaining the full PA.
                             let value = if let Some(word) =
                                 h.hardware.as_deref().and_then(|hw| hw.config_word(address))
@@ -1339,9 +1357,17 @@ impl SmirInterpreter {
                     width: MemWidth::B4,
                     ..
                 } => Target::ScalarWord,
-                OpKind::HvxMemory(_) | OpKind::HvxIndexed(_) | OpKind::VHist { .. } => {
-                    Target::Vector
+                OpKind::LoadExclusive { .. } | OpKind::StoreExclusive { .. } => Target::Exclusive,
+                OpKind::HvxIndexed(indexed) => {
+                    if let HvxIndexedAccess::Gather { dst, .. } = indexed.access {
+                        gather = Some(dst);
+                    }
+                    Target::Indexed
                 }
+                OpKind::HvxMemory(line) if matches!(line.access, HvxAccess::Store { src, .. } if Some(src) == gather) => {
+                    Target::Indexed
+                }
+                OpKind::HvxMemory(_) | OpKind::VHist { .. } => Target::Vector,
                 _ => Target::Ordinary,
             };
             let result = if let OpKind::HexagonLoadBytes {

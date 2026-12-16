@@ -178,6 +178,29 @@ pub(super) fn deliver(context: &mut SmirContext, event: MonitorEvent) -> BlockRe
 }
 
 impl PacketMemory<'_> {
+    pub(super) fn translate_span(
+        &self,
+        at: GuestAddr,
+        write: bool,
+        size: usize,
+        first_bank: &mut Option<bool>,
+    ) -> Result<(GuestAddr, usize), MemoryError> {
+        let (physical, remaining) = self.translate(at, write)?;
+        if self.target.vector()
+            && (size > remaining || first_bank.is_some())
+            && let Some(hw) = self.hardware.registers.as_deref()
+            && let Err(cause) = hw.check_vector_fragment(first_bank, physical)
+        {
+            self.hardware.fault.set(Some((cause, at as u32)));
+            return Err(MemoryError::PageFault {
+                addr: at,
+                write,
+                user: hw.privilege() == crate::isa::hexagon::HexagonPrivilege::User,
+            });
+        }
+        Ok((physical, remaining.min(size)))
+    }
+
     /// An encoded block is a candidate for execution, not an instruction
     /// source. Check each word against the same fetch path as the CPU,
     /// before taking the snapshot for data and register rollback.

@@ -221,6 +221,37 @@ mapping to inspect or snapshot it from outside the core. A custom SMIR
 memory backend supplies the interval from `HexagonHardware::vtcm_range()`
 alongside its other guest RAM.
 
+### Access checks
+
+The direct CPU, native memory callbacks and SMIR interpreter classify
+the full physical address after translation and permission checks.
+An aligned VMEM transfer can use ordinary RAM or VTCM. VMEMU may cross a
+page boundary within either kind of memory. A transfer spanning both kinds
+faults on the first byte in the second page and discards the packet's
+earlier effects. A page mapping VTCM must fit within the bank size.
+
+[HVX §§3.2–3.4](hexagon_v69_hvx.txt) also require an active MMU for HVX
+memory instructions. Scatter and gather regions, including the destination
+of the paired gather store, must be in VTCM. The region check precedes
+the per-lane mask. A false scalar predicate suppresses the transfer.
+Standalone Monitor hardware has no local bank. The flat and Comet
+execution modes retain their existing logical memory models.
+
+The boards deliver a precise VMEM address error (`0x26`) for invalid
+vector accesses. They reject instruction fetches and locked transactions
+to VTCM and reject `memw_phys` reads when more than one thread is active.
+A store-conditional whose reservation check rules out a memory access
+still fails without translating its address. Cache address probes do
+not fetch instructions.
+
+The following choices are board assumptions. Invalid physical scalar
+and instruction accesses raise a bus error (`0x01`). The saved address is
+the virtual byte that failed, or the physical byte for a bypass read.
+Started threads count as active until stopped, including while waiting.
+The HVX fuse is enabled and all VTCM banks stay powered. The public HVX
+manual lists the invalid requests but does not specify those scalar
+syndromes or model a board's power controller.
+
 ## HVX contexts
 
 The Monitor uses four 128-byte vector contexts on V60 through V69.

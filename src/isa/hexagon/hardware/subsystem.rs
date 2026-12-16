@@ -31,6 +31,7 @@ impl Hardware {
         if target == Target::InstructionProbe {
             return Ok(len);
         }
+        self.check_vtcm_access(physical, target, access)?;
         let Some(devices) = self.devices.as_deref() else {
             return Ok(len);
         };
@@ -38,7 +39,7 @@ impl Hardware {
         if available != 0 {
             return Ok(available);
         }
-        if target == Target::Vector {
+        if target.vector() {
             return Err(0x26);
         }
         if target != Target::ScalarWord

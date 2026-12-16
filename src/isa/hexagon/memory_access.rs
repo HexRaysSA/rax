@@ -37,14 +37,22 @@ pub(crate) enum Target {
     InstructionProbe,
     Ordinary,
     ScalarWord,
+    /// Reservation-bearing LL or SC, after the reservation precheck.
+    Exclusive,
     Vector,
+    /// Scatter/gather region or the paired gather destination.
+    Indexed,
 }
 
 impl Target {
+    pub(crate) fn vector(self) -> bool {
+        matches!(self, Self::Vector | Self::Indexed)
+    }
+
     /// Hardware has a 36-bit bus. Its device aliases are independent
     /// of the virtual Comet timer aperture.
     pub(crate) fn hardware_extent(self, physical: u64, length: usize, cache: u8) -> Option<usize> {
-        if self != Self::Vector {
+        if !self.vector() {
             return Some(length);
         }
         if cache == 4 {
@@ -63,7 +71,7 @@ impl Target {
         } else {
             length
         };
-        if self != Self::Vector {
+        if !self.vector() {
             return Some(length);
         }
         if cache == Some(4) || (cache.is_some() && CometTimer::contains(logical)) {

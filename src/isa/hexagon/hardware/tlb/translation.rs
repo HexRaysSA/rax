@@ -68,6 +68,7 @@ impl Hardware {
             .hardware_extent(physical, length, cache)
             .ok_or(0x26u8)?;
         let remaining = self.device_extent(physical, remaining, target, access)?;
+        self.check_vtcm_page(physical, mask + 1, target)?;
         Ok(Mapping {
             physical,
             remaining,

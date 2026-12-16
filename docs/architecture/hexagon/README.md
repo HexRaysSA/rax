@@ -1414,8 +1414,10 @@ guest translation size before visiting any lane. A word region beginning
 at `0x4ffc` with M = 3 ends at `0x4fff`. With M = 4 it ends at `0x5003`,
 crossing a 4 KiB page boundary. That raises precise exception `0x26` even
 if the two pages alias or every Q bit is zero. The same region fits in a
-16 KiB translation starting at `0x4000`. These checks do not establish
-physical VTCM placement or power-state behavior.
+16 KiB translation starting at `0x4000`. On Monitor boards, the
+[physical VTCM checks](monitor.md#vector-tightly-coupled-memory) also
+apply to the indexed region and the paired gather destination. The
+model keeps all banks powered.
 
 ### Scalar memory
 

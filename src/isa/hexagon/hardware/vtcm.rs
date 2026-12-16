@@ -2,9 +2,10 @@
 //! Keep it in the guest RAM map so packet logs, DMA, peer threads and
 //! snapshots use the same backing. See HVX V69 §3.2 and the V66G_1024
 //! and V68N_1024 configuration tables in QEMU hw/hexagon.
-use super::Hardware;
+use super::{Hardware, MODECTL};
 use crate::config::Endianness;
-use crate::error::{Error, Result};
+use crate::error::{Error, MemoryAccessKind};
+use crate::isa::hexagon::memory_access::Target;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap, GuestRegionMmap};
@@ -43,6 +44,70 @@ impl Hardware {
     }
 }
 
+impl Hardware {
+    pub(crate) fn in_vtcm(&self, physical: u64) -> bool {
+        self.vtcm_range()
+            .is_some_and(|range| range.contains(&physical))
+    }
+
+    /// The page containing the accessed byte determines the memory kind.
+    /// Permissions and lookup failures are resolved before this check.
+    pub(super) fn check_vtcm_access(
+        &self,
+        physical: u64,
+        target: Target,
+        access: MemoryAccessKind,
+    ) -> Result<(), u8> {
+        if target.vector() && !self.mmu_enabled() {
+            return Err(0x26);
+        }
+        if self.in_vtcm(physical) {
+            if access == MemoryAccessKind::Fetch || target == Target::Exclusive {
+                return Err(0x01);
+            }
+        } else if target == Target::Indexed {
+            return Err(0x26);
+        }
+        Ok(())
+    }
+
+    /// Compare the full page size, even on an access to its last byte.
+    pub(super) fn check_vtcm_page(
+        &self,
+        physical: u64,
+        bytes: u64,
+        target: Target,
+    ) -> Result<(), u8> {
+        if target != Target::InstructionProbe
+            && let Some(range) = self.vtcm_range()
+            && range.contains(&physical)
+            && bytes > range.end - range.start
+        {
+            return Err(if target.vector() { 0x26 } else { 0x01 });
+        }
+        Ok(())
+    }
+
+    /// One unaligned vector transfer can span two physical mappings.
+    /// The two pages may be discontiguous but must have the same kind.
+    pub(crate) fn check_vector_fragment(
+        &self,
+        first: &mut Option<bool>,
+        physical: u64,
+    ) -> Result<(), u8> {
+        let local = self.in_vtcm(physical);
+        if *first.get_or_insert(local) == local {
+            Ok(())
+        } else {
+            Err(0x26)
+        }
+    }
+
+    pub(crate) fn physical_read_blocked(&self, physical: u64) -> bool {
+        self.in_vtcm(physical) && (self.get(MODECTL) & self.thread_mask()).count_ones() > 1
+    }
+}
+
 /// Keep the caller's identity separate from the potentially wider bus map.
 /// Only the first successful binding may allocate a bank.
 #[derive(Debug)]
@@ -57,7 +122,7 @@ impl Binding {
         hw: &Hardware,
         source: &Arc<GuestMemoryMmap>,
         endian: Endianness,
-    ) -> Result<Self> {
+    ) -> crate::error::Result<Self> {
         let mut bus = source.clone();
         if let Some(geometry) = hw.vtcm() {
             let at = GuestAddress(geometry.base.into());

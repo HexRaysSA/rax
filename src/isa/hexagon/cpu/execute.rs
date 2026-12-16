@@ -890,7 +890,7 @@ impl HexagonVcpu {
                             for (i, &valid) in valid.iter().enumerate() {
                                 enable |= u128::from(valid) << i;
                             }
-                            self.write_vector(ea, data, Some(enable))?;
+                            self.write_vector(ea, data, Some(enable), true)?;
                             None
                         }
                     } else {
@@ -907,7 +907,7 @@ impl HexagonVcpu {
                                 .fold(0u128, |bits, &word| (bits << 32) | u128::from(word));
                             if sense { bits } else { !bits }
                         });
-                        self.write_vector(ea, &bytes, mask)?;
+                        self.write_vector(ea, &bytes, mask, false)?;
                     }
                     // Post-increment: `pi` by the (vector-unit) immediate, `ppu` by
                     // the modifier register Mu. The `srls` scatter-release barrier

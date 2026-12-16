@@ -15,6 +15,9 @@ struct Update {
 #[derive(Default)]
 pub(super) struct Service {
     update: Option<Update>,
+    // A gather consumes both vector memory slots. Its only possible
+    // following store is the Vtmp.new destination in the same packet.
+    gather: bool,
     pub(super) scatter_adds: u8,
     pub(super) dma: Option<crate::isa::hexagon::HexagonDma>,
     pub(super) cache: Option<hardware::CacheAction>,
@@ -87,7 +90,11 @@ impl HexagonVcpu {
         // HVX byte lanes are independent of scalar byte order.
         let mut bytes = [0; 128];
         match vector {
-            VectorIo::Indexed(io) => self.transfer_indexed(io, &mut service.scatter_adds),
+            VectorIo::Indexed(io) => {
+                use crate::smir::lower::cross::hexagon::IndexOp;
+                service.gather = matches!(io.operation, IndexOp::Gather(_));
+                self.transfer_indexed(io, &mut service.scatter_adds)
+            }
             VectorIo::Load(cells) => {
                 self.read_virtual(address, &mut bytes, true)?;
                 for (cell, chunk) in cells.iter_mut().zip(bytes.chunks_exact(8)) {
@@ -99,7 +106,7 @@ impl HexagonVcpu {
                 for (chunk, cell) in bytes.chunks_exact_mut(8).zip(cells) {
                     chunk.copy_from_slice(&cell.to_le_bytes());
                 }
-                self.write_vector(address, &bytes, mask)
+                self.write_vector(address, &bytes, mask, service.gather)
             }
         }
     }

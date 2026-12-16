@@ -138,6 +138,11 @@ impl HexagonVcpu {
             .map(|(logical, _)| logical)
     }
 
+    pub(super) fn exclusive_address(&self, address: u32, access: MemoryAccessKind) -> Result<u64> {
+        self.translated(address, access, Target::Exclusive)
+            .map(|(physical, _)| physical)
+    }
+
     /// ICINVA is a translation probe. It does not access the target PA,
     /// demand alignment, or consume an outstanding device response.
     pub(super) fn instruction_invalidation(
@@ -204,13 +209,9 @@ impl HexagonVcpu {
     /// the first translation, even when no enabled lane reaches its end.
     /// The flat profile has no guest page table.
     pub(super) fn check_indexed_region(&self, base: u32, limit: u32, write: bool) -> Result<()> {
-        if self.hvm.is_some()
-            || self
-                .issued_hardware()
-                .is_some_and(|hw| hw.mmu_enabled() || hw.devices.is_some())
-        {
+        if self.hvm.is_some() || self.issued_hardware().is_some() {
             let access = if write { Write } else { Read };
-            let (_, remaining) = self.translated(base, access, Target::Vector)?;
+            let (_, remaining) = self.translated(base, access, Target::Indexed)?;
             if limit as usize >= remaining {
                 return Err(Self::hvm_fault(Fault::Access {
                     address: base,
@@ -226,12 +227,25 @@ impl HexagonVcpu {
         mut address: u32,
         size: usize,
         access: MemoryAccessKind,
+        target: Target,
         mut apply: impl FnMut(u64, Range<usize>) -> Result<()>,
     ) -> Result<()> {
         let mut offset = 0;
+        let mut first_bank = None;
         while offset < size {
-            let (logical, remaining) = self.translated(address, access, Target::Vector)?;
+            let (logical, remaining) = self.translated(address, access, target)?;
             let chunk = remaining.min(size - offset);
+            // VMEMU can cross a page but cannot mix VTCM and ordinary
+            // memory. Compare the physical mappings, not the VA bits.
+            if (offset != 0 || chunk < size)
+                && let Some(hw) = self.issued_hardware()
+            {
+                hw.check_vector_fragment(&mut first_bank, logical)
+                    .map_err(|cause| Error::PageFault {
+                        vaddr: address.into(),
+                        error_code: cause.into(),
+                    })?;
+            }
             apply(logical, offset..offset + chunk)?;
             offset += chunk;
             address = address.wrapping_add(chunk as u32);
@@ -240,13 +254,19 @@ impl HexagonVcpu {
     }
 
     pub(super) fn read_virtual(&self, address: u32, bytes: &mut [u8], forward: bool) -> Result<()> {
-        self.mapped_spans(address, bytes.len(), Read, |logical, span| {
-            if forward {
-                self.read_packet_data(logical, &mut bytes[span])
-            } else {
-                self.read_packet_ram(logical, &mut bytes[span])
-            }
-        })
+        self.mapped_spans(
+            address,
+            bytes.len(),
+            Read,
+            Target::Vector,
+            |logical, span| {
+                if forward {
+                    self.read_packet_data(logical, &mut bytes[span])
+                } else {
+                    self.read_packet_ram(logical, &mut bytes[span])
+                }
+            },
+        )
     }
 
     /// V69 §5.10.5. Check the original virtual address before translation.
@@ -265,9 +285,13 @@ impl HexagonVcpu {
     }
 
     pub(super) fn write_virtual(&self, address: u32, bytes: &[u8]) -> Result<()> {
-        self.mapped_spans(address, bytes.len(), Write, |logical, span| {
-            self.write_packet_memory(logical, &bytes[span])
-        })
+        self.mapped_spans(
+            address,
+            bytes.len(),
+            Write,
+            Target::Vector,
+            |logical, span| self.write_packet_memory(logical, &bytes[span]),
+        )
     }
 
     /// V69 HVX §3.6. A byte mask never relaxes the permission check,
@@ -277,19 +301,26 @@ impl HexagonVcpu {
         address: u32,
         bytes: &[u8; 128],
         mask: Option<u128>,
+        gather: bool,
     ) -> Result<()> {
-        let Some(mask) = mask else {
+        if mask.is_none() && !gather {
             return self.write_virtual(address, bytes);
+        }
+        let target = if gather {
+            Target::Indexed
+        } else {
+            Target::Vector
         };
-        self.probe_virtual_write(address, bytes.len())?;
+        self.probe_virtual_write(address, bytes.len(), target)?;
+        let mask = mask.unwrap_or(u128::MAX);
         for span in crate::isa::hexagon::memory_access::vector_store_runs(mask) {
             self.write_virtual(address.wrapping_add(span.start as u32), &bytes[span])?;
         }
         Ok(())
     }
 
-    pub(super) fn probe_virtual_write(&self, address: u32, size: usize) -> Result<()> {
-        self.mapped_spans(address, size, Write, |logical, span| {
+    fn probe_virtual_write(&self, address: u32, size: usize, target: Target) -> Result<()> {
+        self.mapped_spans(address, size, Write, target, |logical, span| {
             self.require_ram_span(logical, span.len())?;
             reservations::preflight_write(&self.mem, logical, span.len())?;
             Ok(())

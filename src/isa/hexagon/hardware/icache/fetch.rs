@@ -173,9 +173,7 @@ impl Hardware {
                 matches!(hit.cache, 0 | 1 | 5 | 7),
             )
         } else {
-            if self.device_word(u64::from(address)) {
-                return Err(0x01);
-            }
+            self.device_extent(address.into(), 4, Target::Ordinary, MemoryAccessKind::Fetch)?;
             (u64::from(address), false, true, true)
         };
         let mut fetch = Fetch {

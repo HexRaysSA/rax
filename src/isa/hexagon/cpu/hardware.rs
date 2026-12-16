@@ -215,6 +215,12 @@ impl HexagonVcpu {
         let hw = self.hardware().filter(|hw| hw.monitor()).ok_or_else(|| {
             Error::Emulator("Hexagon physical load without monitor privilege".into())
         })?;
+        if hw.physical_read_blocked(address) {
+            return Err(Error::PageFault {
+                vaddr: address,
+                error_code: 0x01,
+            });
+        }
         if let Some(value) = hw.config_word(address) {
             return Ok(value);
         }
