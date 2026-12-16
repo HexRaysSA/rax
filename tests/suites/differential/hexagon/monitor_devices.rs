@@ -28,6 +28,21 @@ fn verify(cases: Cases) {
 }
 
 #[test]
+fn vtcm_configuration_reports_the_physical_window() {
+    verify(
+        [0x38, 0x3c, 0xb0]
+            .into_iter()
+            .map(|offset| {
+                (
+                    format!("VTCM config {offset:#x}"),
+                    format!("r0=#{offset}\n r1=cfgbase\n r1=asl(r1,#5)\n r2=memw_phys(r0,r1)"),
+                )
+            })
+            .collect(),
+    );
+}
+
+#[test]
 fn timer_control_and_compare_fields_on_all_three_frames() {
     let mut cases = vec![];
     for offset in [0x08, 0x28] {

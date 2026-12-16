@@ -196,6 +196,31 @@ QEMU and RAX. The supervisor reads MODECTL while the worker waits,
 resumes the worker and reads its RAM result after STOP. Both engines
 must produce `0x00020003`, `0x00000003` and `0x00000001` in order.
 
+## Vector tightly coupled memory
+
+The attached Monitor boards use the following physical byte ranges.
+Configuration offsets are relative to `CFGBASE << 16`. Offset `0x38`
+gives the base in 64 KiB units, `0x3c` the size in KiB and `0xb0` the
+board's bank width field.
+
+| Selectors | Board profile | Physical bytes, inclusive | Size | Bank width field |
+|---|---|---|---:|---|
+| V66, V67 | [V66G_1024](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/hexagon/machine_cfg_v66g_1024.h.inc) | `0xd8200000..0xd823ffff` | 256 KiB | `0` |
+| V68, V69 | [V68N_1024](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/hexagon/machine_cfg_v68n_1024.h.inc) | `0xd8400000..0xd87fffff` | 4 MiB | `0x1f1f1f1f` |
+
+VTCM size is implementation-defined ([V69 HVX §3.2](hexagon_v69_hvx.txt)).
+V67 and V69 reuse the preceding board profile. Earlier selectors and
+standalone hardware report zero for these fields.
+
+The VM uses its physical RAM backing for this bank. A complete snapshot
+bundle preserves it beyond the reported low RAM prefix. For embedded
+cores, `HexagonCore::vcpu` allocates a missing bank once and shares it
+among all threads. A complete mapping in the caller's RAM is reused.
+Partial overlap fails before the thread ID is taken. Provide the full
+mapping to inspect or snapshot it from outside the core. A custom SMIR
+memory backend supplies the interval from `HexagonHardware::vtcm_range()`
+alongside its other guest RAM.
+
 ## HVX contexts
 
 The Monitor uses four 128-byte vector contexts on V60 through V69.

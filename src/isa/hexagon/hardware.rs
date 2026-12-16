@@ -18,6 +18,7 @@ mod subsystem;
 pub(crate) use locks::LockPoll;
 mod tags;
 mod threads;
+mod vtcm;
 pub use threads::ThreadState;
 pub(crate) mod tlb;
 
@@ -113,6 +114,9 @@ impl Hardware {
             0x2c => tlb::COUNT,          // JTLB entries
             0x30 if self.has_hvx() => 1, // coprocessor present
             0x34 if self.has_hvx() => hvx::CONTEXTS as u32,
+            0x38 => self.vtcm().map_or(0, |v| v.base >> 16),
+            0x3c => self.vtcm().map_or(0, |v| v.size >> 10),
+            0xb0 => self.vtcm().map_or(0, |v| v.bank_width),
             0x40 | 0x44 => 0x400,
             0x48 => self.thread_mask(),
             0x50 => 128,                              // L2 line size in bytes

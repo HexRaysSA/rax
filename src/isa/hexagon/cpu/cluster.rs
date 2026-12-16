@@ -7,15 +7,19 @@ use crate::isa::hexagon::HexagonCore;
 impl HexagonCore {
     /// Create a Monitor thread. The caller supplies one shared RAM map,
     /// and one distinct identifier in 0..thread_count() per context.
+    /// A missing board VTCM bank is allocated once for the core. Map the
+    /// entire bank in the supplied RAM to inspect it or snapshot it externally.
+    /// A partial mapping is rejected.
     pub fn vcpu(
         &self,
         id: u32,
         mem: Arc<GuestMemoryMmap>,
         endian: Endianness,
     ) -> Result<HexagonVcpu> {
-        let mut cpu = HexagonVcpu::new(id, mem, self.isa, endian);
-        cpu.hardware = Some(self.hardware(id)?);
-        self.bind_vcpu(id, &cpu.mem, endian)?;
+        let hardware = self.hardware(id)?;
+        let bus = self.bind_vcpu(id, &mem, endian)?;
+        let mut cpu = HexagonVcpu::new(id, bus, self.isa, endian);
+        cpu.hardware = Some(hardware);
         if self.thread_count() > 1 {
             cpu.core = Some(self.clone());
         }

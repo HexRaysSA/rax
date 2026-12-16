@@ -6,7 +6,7 @@ use crate::config::Endianness;
 use crate::error::{Error, Result};
 use crate::isa::hexagon::decode::ThreadCommand;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use vm_memory::GuestMemoryMmap;
 
 pub(crate) const MAX_THREADS: usize = 6;
@@ -52,7 +52,7 @@ pub(crate) struct Shared {
     hardware: Box<Hardware>,
     smir_active: bool,
     created: u32,
-    memory: Option<(Weak<GuestMemoryMmap>, Endianness)>,
+    memory: Option<super::vtcm::Binding>,
 }
 
 impl std::ops::Deref for Shared {
@@ -183,24 +183,28 @@ impl HexagonCore {
         id: u32,
         mem: &Arc<GuestMemoryMmap>,
         endian: Endianness,
-    ) -> Result<()> {
+    ) -> Result<Arc<GuestMemoryMmap>> {
         let mut shared = self.lock()?;
         if id >= u32::from(self.count) || shared.created & (1 << id) != 0 {
             return Err(Error::InvalidConfig(
                 "duplicate or unimplemented Hexagon thread id".into(),
             ));
         }
-        if let Some((ram, byte_order)) = &shared.memory {
-            if !ram.ptr_eq(&Arc::downgrade(mem)) || *byte_order != endian {
+        let bus = if let Some(binding) = &shared.memory {
+            if !binding.matches(mem, endian) {
                 return Err(Error::InvalidConfig(
                     "Hexagon hardware threads require the same memory and byte order".into(),
                 ));
             }
+            binding.bus.clone()
         } else {
-            shared.memory = Some((Arc::downgrade(mem), endian));
-        }
+            let binding = super::vtcm::Binding::new(&shared, mem, endian)?;
+            let bus = binding.bus.clone();
+            shared.memory = Some(binding);
+            bus
+        };
         shared.created |= 1 << id;
-        Ok(())
+        Ok(bus)
     }
 
     /// Build the system register projection for a SMIR thread.

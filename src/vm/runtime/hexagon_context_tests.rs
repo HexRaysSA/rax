@@ -495,7 +495,15 @@ fn comet_loader_checks_the_whole_image_before_publication() {
 fn monitor_board_round_trips_the_system_file_without_changing_flat_boot() {
     use crate::config::HexagonBoardKind::{Baremetal, Comet, Monitor};
     let f = Fixture::new();
-    let words = [0x7800_c6e2u32, 0x6702_c000, 0x6e80_c003]; // R2=55, SGP0=R2, R3=SGP0
+    // Persist both the private register file and the last V68N VTCM word,
+    // which lies outside the 128 MiB legacy snapshot prefix.
+    let words = [
+        0x7800_c6e2u32, // R2=55
+        0x6702_c000,    // SGP0=R2
+        0xa188_c700,    // memw(R8)=R7
+        0x6e80_c003,    // R3=SGP0
+        0x9188_c002,    // R2=memw(R8)
+    ];
     std::fs::write(
         &f.kernel,
         words
@@ -508,6 +516,7 @@ fn monitor_board_round_trips_the_system_file_without_changing_flat_boot() {
         VmConfig::from_sources(
             CliConfig {
                 hexagon_board: Some(Monitor),
+                hexagon_isa: Some(crate::config::HexagonIsa::V68),
                 kernel: Some(f.kernel.clone()),
                 memory: Some(MemorySize(128 << 20)),
                 vcpus: Some(count),
@@ -524,10 +533,21 @@ fn monitor_board_round_trips_the_system_file_without_changing_flat_boot() {
     let mut vm = Vmm::new(config).unwrap();
     let cpu = &mut vm.vcpus[0];
     assert_eq!(cpu.current_pc(), 0);
-    for _ in 0..2 {
+    configure(&mut **cpu, |r| {
+        r.r[8] = 0xd87f_fffc;
+        r.r[7] = 0x1234_abcd;
+    });
+    for _ in 0..3 {
         assert!(cpu.step_insn().unwrap().is_none());
     }
     assert_eq!(regs(&**cpu).r[2], 55);
+    assert_eq!(
+        vm.guest_mem
+            .memory()
+            .read_obj::<[u8; 4]>(GuestAddress(0xd87f_fffc))
+            .unwrap(),
+        0x1234_abcdu32.to_le_bytes()
+    );
     vm.take_snapshot_bundle(1)
         .unwrap()
         .save(&f.checkpoint)
@@ -549,10 +569,12 @@ fn monitor_board_round_trips_the_system_file_without_changing_flat_boot() {
     assert_eq!(inferred.hexagon_board, Some(Monitor));
     let mut resumed = Vmm::new_resume_bundle(inferred, &saved).unwrap();
     let cpu = &mut resumed.vcpus[0];
-    assert_eq!(cpu.current_pc(), 8);
+    assert_eq!(cpu.current_pc(), 12);
     assert!(cpu.step_insn().unwrap().is_none());
     assert_eq!(regs(&**cpu).r[3], 55);
-    assert_eq!(cpu.instruction_count(), 3);
+    assert!(cpu.step_insn().unwrap().is_none());
+    assert_eq!(regs(&**cpu).r[2], 0x1234_abcd);
+    assert_eq!(cpu.instruction_count(), 5);
 }
 
 #[test]
