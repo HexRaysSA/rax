@@ -849,21 +849,27 @@ count. The oracle accepts `pktcountlo` and `pktcounthi` as aliases for C18
 and C19. A transfer uses slot 3. Reads see the packet-entry value.
 RAX samples USR at entry and adds one modulo 2⁶⁴ before applying
 explicit half-writes. A write of `0xffffffff` to C18 when the low word
-already holds that value still allows a carry into C19. Faults, software
-traps and post-commit FP exceptions suppress the increment. A suspended
-device access defers retirement until the packet completes.
+already holds that value still allows a carry into C19. Packets raising
+exceptions, including FP and single-step exceptions, suppress the
+increment. An accelerated hardware service counts when it completes
+without entering a handler. Device suspension defers retirement.
 
-Flat and Comet User execution use PCUME (USR bit 10). Comet Guest uses
-PCGME (bit 11). The hardware profile still needs separate selection of
-PCMME (bit 12) and PCGME on mode changes. The default User grant permits flat access and denies Comet
-User access. Use `HexagonVcpu::set_user_packet_count_access` or the
+The mode at packet entry selects PCUME (USR bit 10) for User, PCGME
+(bit 11) for Guest or PCMME (bit 12) for Monitor. SSR.EX overrides the
+saved mode. Thus RTE counts in Monitor mode and VMRTE counts in Guest
+mode. The following packet uses the restored mode. Monitor and Guest
+access does not depend on the User grant.
+
+User access defaults to granted on the flat CPU and denied on Comet
+and Monitor boards. Use `HexagonVcpu::set_user_packet_count_access` or the
 `HexagonRegState::user_packet_count_access` field to override the grant.
-Guest mode retains access. Denied reads return zero. RAX treats denied
+Denied reads return zero. RAX treats denied
 writes as ineffective and continues counting independently of visibility.
 
 See [V69 §2.2.12](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=44).
 QEMU 11.0.3 user mode retains the halves without incrementing them even
-with PCUME set. The differential suite therefore checks transfers with
+with PCUME set. Pinned upstream V68 system emulation also retains C18
+across enabled Monitor packets. The differential suite checks transfers with
 counting disabled. The enabled cases use manual-derived expectations in
 the direct and lifted packet tests.
 

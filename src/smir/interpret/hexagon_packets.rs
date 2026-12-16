@@ -868,12 +868,22 @@ impl SmirInterpreter {
                     }
                     if matches!(op.kind, OpKind::HexagonPacketCommit) {
                         let fp_trap = floating_point && fp::trap_pending(h.usr, h.fp_trap_enables);
-                        h.packet_count = counters::retire(
+                        let hw = entry.hardware.as_deref();
+                        let counter = counters::Policy::new(
+                            entry.hvm.as_ref(),
+                            hw,
+                            entry.user_packet_count_access,
+                        );
+                        let exception = counters::exception(
+                            hw,
+                            software_trap,
+                            hardware_trap.map(|(event, _)| event),
+                            memory.hardware.multiple.get(),
+                        );
+                        h.packet_count = counter.retire(
                             entry.packet_count,
                             entry.usr,
-                            entry.hvm.as_ref(),
-                            entry.user_packet_count_access,
-                            software_trap || fp_trap,
+                            exception || fp_trap,
                             pending_count,
                         );
                     }

@@ -1197,10 +1197,13 @@ impl SmirContext {
                 HexagonReg::FrameLimit => hex.frame_limit as u64,
                 HexagonReg::FrameKey => hex.frame_key as u64,
                 HexagonReg::PktCountLo | HexagonReg::PktCountHi => {
-                    if !crate::isa::hexagon::counters::accessible(
+                    if !crate::isa::hexagon::counters::Policy::new(
                         hex.hvm.as_ref(),
+                        hex.hardware.as_deref(),
                         hex.user_packet_count_access,
-                    ) {
+                    )
+                    .accessible
+                    {
                         0
                     } else if matches!(r, HexagonReg::PktCountHi) {
                         hex.packet_count >> 32

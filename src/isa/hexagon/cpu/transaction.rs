@@ -56,7 +56,7 @@ impl HexagonVcpu {
     }
 
     /// Set the User-mode PKTCOUNT grant between packets. None selects
-    /// the board default (granted on flat CPUs, denied to Comet User).
+    /// the board default (granted on flat CPUs, denied to hosted User code).
     pub fn set_user_packet_count_access(&mut self, allow: Option<bool>) -> Result<()> {
         if self.effects.initial.is_some() {
             return Err(Error::Emulator(
@@ -84,6 +84,14 @@ impl HexagonVcpu {
         Ok(())
     }
 
+    pub(super) fn packet_counter(&self) -> counters::Policy {
+        counters::Policy::new(
+            self.hvm.as_ref(),
+            self.hardware(),
+            self.user_packet_count_access,
+        )
+    }
+
     pub(super) fn read_packet_control(&self, index: usize) -> u32 {
         if index == 8 {
             return self.old_regs().usr() & status::readable(self._isa);
@@ -96,9 +104,7 @@ impl HexagonVcpu {
         {
             return 0;
         }
-        if matches!(index, 18 | 19)
-            && !counters::accessible(self.hvm.as_ref(), self.user_packet_count_access)
-        {
+        if matches!(index, 18 | 19) && !self.packet_counter().accessible {
             return 0;
         }
         self.old_regs().control(index)
@@ -333,6 +339,14 @@ impl HexagonVcpu {
         // traps and virtual services resolve their own event at retirement.
         let step =
             !self.effects.software_trap && self.hardware().is_some_and(|hw| hw.single_step());
+        let multiple = *self.effects.multiple.get_mut();
+        let counter = self.packet_counter();
+        let exception = counters::exception(
+            self.hardware(),
+            self.effects.software_trap,
+            self.effects.hardware_trap,
+            multiple,
+        );
         if self.hardware.is_some() {
             self.retire_hardware();
         } else {
@@ -354,12 +368,10 @@ impl HexagonVcpu {
         if counters::supported(self._isa) {
             let old = self.old_regs();
             let entry = u64::from(old.c[18]) | (u64::from(old.c[19]) << 32);
-            let count = counters::retire(
+            let count = counter.retire(
                 entry,
                 old.usr(),
-                self.hvm.as_ref(),
-                self.user_packet_count_access,
-                fp_trap || self.effects.software_trap,
+                fp_trap || exception,
                 self.effects.packet_count_write,
             );
             self.regs.c[18] = count as u32;
@@ -373,7 +385,6 @@ impl HexagonVcpu {
             .effects
             .breakpoint
             .then(|| self.debugger.stop(self.old_regs().pc()));
-        let multiple = *self.effects.multiple.get_mut();
         if fp_trap && self.hardware.is_some() && debug_exit.is_none() {
             // Hardware records the address of the last word even for a
             // taken branch. Count encoded words, including extenders, once

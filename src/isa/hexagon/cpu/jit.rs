@@ -132,10 +132,7 @@ impl HexagonVcpu {
             upcycle: self.clocks.accessible(self.hvm.as_ref(), false)
                 && self.hardware().is_none_or(|hw| hw.cycle_access()),
             utimer: self.clocks.accessible(self.hvm.as_ref(), true),
-            packet_count: crate::isa::hexagon::counters::accessible(
-                self.hvm.as_ref(),
-                self.user_packet_count_access,
-            ),
+            packet_count: self.packet_counter().accessible,
             ..Default::default()
         };
         // Keep the frame private across checked accesses. The memory

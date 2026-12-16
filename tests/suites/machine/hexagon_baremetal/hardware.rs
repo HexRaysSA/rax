@@ -674,4 +674,5 @@ mod events;
 mod guest;
 mod interrupts;
 mod mmu;
+mod packet_count;
 mod single_step;

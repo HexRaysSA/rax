@@ -56,6 +56,20 @@ impl Hardware {
         self.get(SSR) & SINGLE_STEP != 0 && !self.monitor()
     }
 
+    pub(crate) fn virtual_service_enabled(&self, event: Event) -> bool {
+        // Before V65 even the R0 encoding is an unconditional trap.
+        // S29 is read-only and carries the selected revision in its low byte.
+        matches!(
+            event,
+            Event::Trap {
+                register: Some(_),
+                number: 1 | 3 | 4 | 6
+            }
+        ) && self.get(29) & 0xff >= 0x65
+            && self.privilege() == Privilege::Guest
+            && self.get(CCR) & GRE != 0
+    }
+
     /// V69 PRM p.366. Only these four solo TRAP1 services bypass the
     /// Monitor. The register is both input and output for SETIE and SPSWAP.
     pub(super) fn virtual_instruction(
@@ -72,9 +86,7 @@ impl Hardware {
             return None;
         };
         let ccr = self.get(CCR);
-        // Before V65 even the R0 encoding is an unconditional trap.
-        // S29 is read-only and carries the selected revision in its low byte.
-        if self.get(29) & 0xff < 0x65 || self.privilege() != Privilege::Guest || ccr & GRE == 0 {
+        if !self.virtual_service_enabled(event) {
             return None;
         }
         let rx = r.get_mut(usize::from(index))?;
