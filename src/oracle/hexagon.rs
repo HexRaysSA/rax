@@ -171,6 +171,10 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             HexInsn::SupervisorTransfer(transfer) => {
                 use hex_decode::SupervisorOperation::*;
                 match transfer.operation {
+                    SetPriority { predicate } => json!([
+                        {"letter":"s","bits":[20,19,18,17,16],"value":transfer.gpr,"width":5},
+                        {"letter":"t","bits":[9,8],"value":predicate,"width":2},
+                    ]),
                     Interrupt(op) => {
                         use hex_decode::InterruptOperation::*;
                         let src = match op {

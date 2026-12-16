@@ -676,7 +676,7 @@ impl Image {
                 let supervisor = rules
                     .supervisor
                     .zip(hardware)
-                    .map(|(access, hw)| Transfer::new(access, hw, &initial.r));
+                    .map(|(access, hw)| Transfer::new(access, hw, initial));
                 return Ok(Retained {
                     rte: rules.rte,
                     guest: rules.guest,

@@ -684,4 +684,5 @@ mod ifetch;
 mod interrupts;
 mod mmu;
 mod packet_count;
+mod priority;
 mod single_step;

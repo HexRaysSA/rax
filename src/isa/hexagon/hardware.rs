@@ -253,7 +253,11 @@ pub(crate) struct Transfer {
 }
 
 impl Transfer {
-    pub(crate) fn new(access: SupervisorTransfer, hardware: &Hardware, r: &[u32; 32]) -> Self {
+    pub(crate) fn new(
+        access: SupervisorTransfer,
+        hardware: &Hardware,
+        regs: &crate::vm::vcpu::HexagonRegisters,
+    ) -> Self {
         let mut transfer = Self {
             access,
             system: [0; 2],
@@ -261,7 +265,18 @@ impl Transfer {
         };
         for half in 0..=u8::from(access.pair) {
             transfer.system[half as usize] = hardware.read(access.system + half);
-            transfer.gpr[half as usize] = r[(access.gpr + half) as usize];
+            transfer.gpr[half as usize] = regs.r[(access.gpr + half) as usize];
+        }
+        // V66–V69 SETPRIO may issue with a load or store. Prepare the
+        // merged word from entry values both here and on MMIO restore.
+        // Selectors outside this board's sole thread are undefined.
+        if let SupervisorOperation::SetPriority { predicate } = access.operation {
+            let old = transfer.system[0];
+            transfer.gpr[0] = if regs.p[predicate as usize] == 0 {
+                (old & !0x00ff_0000) | ((transfer.gpr[0] & 0xff) << 16)
+            } else {
+                old
+            };
         }
         transfer
     }

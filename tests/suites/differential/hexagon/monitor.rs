@@ -151,8 +151,9 @@ fn firmware(cases: &[(String, String)]) -> String {
     for (_, code) in cases {
         writeln!(source, "{code}\n memw(r12++#4)=r2").unwrap();
     }
-    // A real EVB entry at 8*4 returns from each character call.
-    writeln!(source," r1=##{DATA}\n r6=##{}\nloop:\n r0=#3\n trap0(#0)\n r1=add(r1,#1)\n r6=add(r6,#-1)\n {{p0=cmp.gt(r6,#0)\n if(p0.new) jump:t loop}}\n r0=#24\n r1=#0\n trap0(#0)\n jump .",cases.len()*4).unwrap();
+    // A real EVB entry at 8*4 returns from each character call. Clear
+    // R2 after emitting the data. Upstream returns it as the process status.
+    writeln!(source," r1=##{DATA}\n r6=##{}\nloop:\n r0=#3\n trap0(#0)\n r1=add(r1,#1)\n r6=add(r6,#-1)\n {{p0=cmp.gt(r6,#0)\n if(p0.new) jump:t loop}}\n r0=#24\n r1=#0\n r2=#0\n trap0(#0)\n jump .",cases.len()*4).unwrap();
     source
 }
 
@@ -619,4 +620,26 @@ fn instruction_cache_reset_selectors_and_nonclobbering_writes() {
         return;
     };
     check(&cases, &image, &expected);
+}
+
+#[test]
+fn thread_priority_and_software_id() {
+    // All four Pt encodings name thread zero. Out-of-range selectors
+    // are undefined and must not reach either system simulator.
+    let mut cases = Vec::new();
+    for p in 0..4 {
+        for value in [0u32, 1, 0x7f, 0x80, 0xff, 0xdead_beef, 0xffff_ff00] {
+            cases.push((
+                format!("P{p} STID.PRIO={value:#x}"),
+                format!("r5=##0x230012\n stid=r5\n r5=#0\n p{p}=r5\n r4=##{value:#x}\n setprio(p{p},r4)\n r2=stid"),
+            ));
+        }
+    }
+    let source = firmware(&cases);
+    for system in [System::Qualcomm, System::Upstream] {
+        let Some((image, expected)) = system_oracle(&source, cases.len(), system) else {
+            return;
+        };
+        check(&cases, &image, &expected);
+    }
 }

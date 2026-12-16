@@ -58,6 +58,21 @@ enter the Monitor before the first Guest handler packet executes.
 These tests exercise software requests and register-supplied IDs.
 External interrupt sources still need a device controller.
 
+## Thread priority
+
+On V66 through V69, `setprio(Pt,Rs)` uses the selector and value from
+packet entry. For thread zero, bits 7–0 of Rs replace bits 23–16 of STID.
+The software thread ID in bits 7–0 is unchanged. Results for selectors
+outside the implemented thread set are undefined in the architecture.
+The one-thread Monitor board leaves STID unchanged in that case.
+
+The V66 through V69 manuals permit memory companions for this slot 3
+operation. The update remains private while the packet is waiting for
+device I/O. Restoring a suspended packet recomputes the same priority
+from its entry registers even when the load overwrites Rs. The
+`monitor::thread_priority_and_software_id` differential test compares 28
+defined cases against each pinned system simulator.
+
 ## Virtual services
 
 [The V69 instruction description](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=366)

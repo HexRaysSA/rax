@@ -102,6 +102,7 @@ pub(crate) enum OpcodeRestriction {
     ReservedGuest,
     ReservedSupervisor,
     InstructionCacheData,
+    ThreadPriority,
     ReservedControl { index: u8, read: bool },
     ControlEncoding,
     ReservedTrace,
@@ -117,6 +118,7 @@ impl OpcodeRestriction {
         match self {
             Self::Revision { .. }
             | Self::InstructionCacheData
+            | Self::ThreadPriority
             | Self::RegisterTrap
             | Self::FrameRegister
             | Self::PacketCounter
@@ -153,6 +155,7 @@ impl std::fmt::Display for OpcodeRestriction {
                 f.write_str("reserved control-transfer bits or odd register pair")
             }
             Self::ReservedTrace => f.write_str("reserved trace subfunction or odd register pair"),
+            Self::ThreadPriority => f.write_str("SETPRIO requires V66 or later"),
             Self::InstructionCacheData => f.write_str("ICDATAW requires V66 or later with ECC"),
             Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
             Self::FrameRegister => {
@@ -225,6 +228,11 @@ pub(crate) fn packet_word(
         ));
     }
     if let Some(access) = SupervisorTransfer::decode(word)? {
+        if matches!(access.operation, SupervisorOperation::SetPriority { .. })
+            && isa_version(isa) < 66
+        {
+            return Err(OpcodeRestriction::ThreadPriority);
+        }
         return Ok(access.decoded());
     }
     if let Some(access) = GuestTransfer::decode(word)? {

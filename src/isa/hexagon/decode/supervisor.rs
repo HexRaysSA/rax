@@ -9,6 +9,7 @@ pub enum SupervisorOperation {
     Write,
     Swap,
     Interrupt(InterruptOperation),
+    SetPriority { predicate: u8 },
 }
 
 /// For reads, the transfer's GPR is the destination. The source selector
@@ -58,6 +59,7 @@ impl SupervisorTransfer {
         use SupervisorOperation::*;
         match (self.operation, self.pair) {
             (Interrupt(op), _) => op.opcode(),
+            (SetPriority { .. }, _) => "Y2_setprio",
             (Read, false) => "Y2_tfrscrr",
             (Read, true) => "Y4_tfrscpp",
             (Write, false) => "Y2_tfrsrcr",
@@ -70,7 +72,7 @@ impl SupervisorTransfer {
 
     pub(crate) fn writes_gpr(self) -> bool {
         match self.operation {
-            SupervisorOperation::Write => false,
+            SupervisorOperation::Write | SupervisorOperation::SetPriority { .. } => false,
             SupervisorOperation::Interrupt(op) => op.returns_gpr(),
             _ => true,
         }
@@ -93,6 +95,14 @@ impl SupervisorTransfer {
             _ if word & 0xffe0_00e0 == 0x6400_0040 => (Interrupt(Assign), 10, rx, false),
             _ if word & 0xffe0_00e0 == 0x6400_0060 => (Interrupt(Enable), 102, rx, false),
             _ if word & 0xffe0_00e0 == 0x6480_0060 => (Interrupt(Disable), 102, rx, false),
+            _ if word & 0xffe0_00e0 == 0x6480_0020 => (
+                SetPriority {
+                    predicate: ((word >> 8) & 3) as u8,
+                },
+                2,
+                rx,
+                false,
+            ),
             _ if word & 0xffe0_00e0 == 0x6480_0000 => (
                 Interrupt(WriteMask {
                     predicate: ((word >> 8) & 3) as u8,

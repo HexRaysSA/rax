@@ -147,7 +147,7 @@ impl HexagonVcpu {
         let Some(hw) = self.hardware().filter(|hw| hw.monitor()) else {
             return false;
         };
-        self.effects.supervisor = Some(Transfer::new(access, hw, &self.old_regs().r));
+        self.effects.supervisor = Some(Transfer::new(access, hw, self.old_regs()));
         true
     }
 

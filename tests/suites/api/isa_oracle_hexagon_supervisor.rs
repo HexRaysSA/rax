@@ -295,3 +295,23 @@ fn instruction_array_fields_preserve_ignored_bits_and_do_not_access_ram() {
         );
     }
 }
+
+#[test]
+fn setprio_names_the_predicate_and_changes_only_the_thread_id_register() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        for pt in 0..4 {
+            let value = packet_endian(&[0x649f_fc3f | pt << 8], endian);
+            let d = &value["decoded_ops"][0];
+            assert_eq!(d["opcode"], "Y2_setprio");
+            assert_eq!(d["fields"][0]["value"], 31);
+            assert_eq!(d["fields"][1]["value"], pt);
+            assert_eq!(d["fields"][1]["bits"], serde_json::json!([9, 8]));
+            let ops = value["smir"]["ops"].as_array().unwrap();
+            for name in ["hexagon_supervisor_read", "hexagon_supervisor_write"] {
+                let mut selected = ops.iter().filter(|o| o["opcode"] == name);
+                assert_eq!(selected.next().unwrap()["kind"]["index"], 2);
+                assert!(selected.next().is_none());
+            }
+        }
+    }
+}
