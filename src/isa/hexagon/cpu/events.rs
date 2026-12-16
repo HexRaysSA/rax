@@ -62,7 +62,7 @@ impl HexagonVcpu {
         let mut r = self.regs.r;
         let resume = if let Some(reg) = service {
             match vm.service(reg, number, &mut r, |at, bytes| {
-                self.read_packet_ram(at, bytes).is_ok()
+                self.read_packet_ram(at.into(), bytes).is_ok()
             }) {
                 Err(CallError::Translation(fault)) => return Err(Self::hvm_fault(fault)),
                 Ok(resume) => resume,

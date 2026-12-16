@@ -9,7 +9,7 @@ use crate::smir::lower::cross::hexagon::{Access, Action, Transfer, TransferKind,
 struct Update {
     address: u32,
     width: MemWidth,
-    logical: u32,
+    logical: u64,
 }
 
 #[derive(Default)]
@@ -17,7 +17,7 @@ pub(super) struct Service {
     update: Option<Update>,
     pub(super) scatter_adds: u8,
     pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
-    following: Option<(Access, Result<u32>)>,
+    following: Option<(Access, Result<u64>)>,
 }
 
 fn check_alignment(
@@ -39,7 +39,7 @@ fn check_alignment(
 }
 
 impl HexagonVcpu {
-    fn map_transfer(&self, pc: u32, key: Access) -> Result<u32> {
+    fn map_transfer(&self, pc: u32, key: Access) -> Result<u64> {
         let TransferKind::Scalar(action, width) = key.kind else {
             return Err(Error::Emulator("unexpected paired Hexagon transfer".into()));
         };

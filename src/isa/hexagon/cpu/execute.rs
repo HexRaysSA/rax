@@ -8,7 +8,7 @@ use crate::isa::hexagon::semantics::merge_predicate;
 impl HexagonVcpu {
     /// V69 p.254 uses one read for the complete byte sequence. The first
     /// addressed byte occupies lane zero even in the compatibility BE mode.
-    pub(super) fn read_unpack_bytes(&self, logical: u32, count: u32) -> Result<u32> {
+    pub(super) fn read_unpack_bytes(&self, logical: u64, count: u32) -> Result<u32> {
         let mut bytes = [0; 4];
         match count {
             2 => self.read_packet_data(logical, &mut bytes[..2])?,
@@ -31,7 +31,7 @@ impl HexagonVcpu {
     /// Probe both permissions before the read and retain the resolved
     /// address through writeback. The serial/debug apertures cannot serve
     /// an indivisible packet's read and write as separate device exits.
-    pub(super) fn memop_address(&self, address: u32, width: MemWidth) -> Result<u32> {
+    pub(super) fn memop_address(&self, address: u32, width: MemWidth) -> Result<u64> {
         let ea = self.modify_address(address, Some(width))?;
         if Self::is_mmio(ea) {
             return Err(Error::Emulator(
@@ -159,15 +159,12 @@ impl HexagonVcpu {
                     };
                     let signed = matches!(sign, MemSign::Signed) && size < 4;
                     self.pending_mmio = Some(MmioPending {
-                        addr,
+                        addr: addr as u32,
                         dst,
                         size,
                         signed,
                     });
-                    return Ok(Some(VcpuExit::MmioRead {
-                        addr: addr as u64,
-                        size,
-                    }));
+                    return Ok(Some(VcpuExit::MmioRead { addr, size }));
                 }
 
                 if width == MemWidth::Double {
@@ -351,10 +348,7 @@ impl HexagonVcpu {
                                 ));
                             }
                         };
-                        return Ok(Some(VcpuExit::MmioWrite {
-                            addr: addr as u64,
-                            data,
-                        }));
+                        return Ok(Some(VcpuExit::MmioWrite { addr, data }));
                     }
                     self.store_mem(addr, width, val)?;
                 }
@@ -416,10 +410,7 @@ impl HexagonVcpu {
                             ));
                         }
                     };
-                    return Ok(Some(VcpuExit::MmioWrite {
-                        addr: addr as u64,
-                        data,
-                    }));
+                    return Ok(Some(VcpuExit::MmioWrite { addr, data }));
                 }
                 self.store_mem(addr, width, value)?;
             }

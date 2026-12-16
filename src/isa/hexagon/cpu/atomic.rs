@@ -30,10 +30,8 @@ impl HexagonVcpu {
         self.require_ram_span(addr, size)?;
         // A failed access must preserve the preceding LL. Validate the
         // complete immutable mapping before installing a new reservation.
-        reservations::preflight_read(&self.mem, u64::from(addr), size)?;
-        let bytes = self
-            .monitor
-            .read_exclusive(&self.mem, u64::from(addr), size)?;
+        reservations::preflight_read(&self.mem, addr, size)?;
+        let bytes = self.monitor.read_exclusive(&self.mem, addr, size)?;
         Ok(if width == MemWidth::Double {
             let pair = bytes.try_into().expect("doubleword LL");
             match self.endian {
@@ -76,14 +74,13 @@ impl HexagonVcpu {
             self.monitor.clear();
             return Ok(false);
         };
-        let addr = self.logical_address(addr, crate::error::MemoryAccessKind::Write)?;
-        let address = u64::from(addr);
+        let address = self.logical_address(addr, crate::error::MemoryAccessKind::Write)?;
         if right.address != address {
             // A mismatched SC consumes the right without probing the address.
             self.monitor.clear();
             return Ok(false);
         }
-        self.require_ram_span(addr, usize::from(size))?;
+        self.require_ram_span(address, usize::from(size))?;
         reservations::preflight_write(&self.mem, address, usize::from(size))?;
         // write_exclusive rechecks and consumes the reservation under the
         // same allocation locks as invalidation and publication. Comparing

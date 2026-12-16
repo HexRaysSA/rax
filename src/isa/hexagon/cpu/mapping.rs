@@ -1,5 +1,5 @@
-//! HVM addresses are virtual until issue. Pending writes, MMIO exits and
-//! reservations are bound to their issued logical addresses until retirement.
+//! Effective addresses are virtual until issue. Pending writes, MMIO exits
+//! and reservations are bound to their translated addresses until retirement.
 use super::*;
 use crate::error::MemoryAccessKind::{self, Fetch, Read, Write};
 use crate::isa::hexagon::hvm::{Hvm, mmu::Fault};
@@ -40,23 +40,37 @@ impl HexagonVcpu {
         address: u32,
         access: MemoryAccessKind,
         target: Target,
-    ) -> Result<(u32, usize)> {
+    ) -> Result<(u64, usize)> {
         let device = || {
             Self::hvm_fault(Fault::Access {
                 address,
                 cause: VMEM_ADDRESS_ERROR,
             })
         };
+        if let Some(hw) = self.hardware().filter(|hw| hw.mmu_enabled()) {
+            let hit = hw
+                .translate(address, access, self.old_regs().pc(), target)
+                .map_err(|cause| Error::PageFault {
+                    vaddr: address.into(),
+                    error_code: cause.into(),
+                })?;
+            if hit.multiple {
+                self.effects
+                    .multiple
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            return Ok((hit.physical, hit.remaining));
+        }
         let Some(vm) = &self.hvm else {
             let remaining = target
                 .extent(address, usize::MAX, None)
                 .ok_or_else(device)?;
-            return Ok((address, remaining));
+            return Ok((address.into(), remaining));
         };
         let translation = vm
             .map
             .translate(address, access, vm.user, self.endian, |at, bytes| {
-                self.read_packet_ram(at, bytes).is_ok()
+                self.read_packet_ram(at.into(), bytes).is_ok()
             })
             .map_err(Self::hvm_fault)?;
         let logical = translation.logical;
@@ -66,7 +80,8 @@ impl HexagonVcpu {
         let assigned = if CometTimer::contains(logical) {
             target == Target::ScalarWord && CometTimer::word(logical)
         } else {
-            self.mem.address_in_range(GuestAddress(u64::from(logical))) || Self::is_mmio(logical)
+            self.mem.address_in_range(GuestAddress(u64::from(logical)))
+                || Self::is_mmio(logical.into())
         };
         if !assigned {
             // HVM §9.2: an otherwise valid page can refer to logical
@@ -80,12 +95,12 @@ impl HexagonVcpu {
                 },
             });
         }
-        Ok((logical, remaining))
+        Ok((logical.into(), remaining))
     }
 
     // Only naturally aligned scalars reach these paths. Every supported
     // scalar width divides the smallest (4096-byte) translation granule.
-    pub(super) fn logical_address(&self, address: u32, access: MemoryAccessKind) -> Result<u32> {
+    pub(super) fn logical_address(&self, address: u32, access: MemoryAccessKind) -> Result<u64> {
         self.translated(address, access, Target::Ordinary)
             .map(|(logical, _)| logical)
     }
@@ -95,7 +110,7 @@ impl HexagonVcpu {
         address: u32,
         access: MemoryAccessKind,
         width: MemWidth,
-    ) -> Result<u32> {
+    ) -> Result<u64> {
         let target = if width == MemWidth::Word {
             Target::ScalarWord
         } else {
@@ -105,11 +120,11 @@ impl HexagonVcpu {
             .map(|(logical, _)| logical)
     }
 
-    pub(super) fn rmw_address(&self, address: u32) -> Result<u32> {
+    pub(super) fn rmw_address(&self, address: u32) -> Result<u64> {
         self.modify_address(address, None)
     }
 
-    pub(super) fn modify_address(&self, address: u32, width: Option<MemWidth>) -> Result<u32> {
+    pub(super) fn modify_address(&self, address: u32, width: Option<MemWidth>) -> Result<u64> {
         // A scalar MEMOP reads then writes. A scatter increment probes
         // write permission first and cannot address a device.
         let target = match width {
@@ -135,7 +150,7 @@ impl HexagonVcpu {
     /// the first translation, even when no enabled lane reaches its end.
     /// The flat profile has no guest page table.
     pub(super) fn check_indexed_region(&self, base: u32, limit: u32, write: bool) -> Result<()> {
-        if self.hvm.is_some() {
+        if self.hvm.is_some() || self.hardware().is_some_and(|hw| hw.mmu_enabled()) {
             let access = if write { Write } else { Read };
             let (_, remaining) = self.translated(base, access, Target::Vector)?;
             if limit as usize >= remaining {
@@ -153,7 +168,7 @@ impl HexagonVcpu {
         mut address: u32,
         size: usize,
         access: MemoryAccessKind,
-        mut apply: impl FnMut(u32, Range<usize>) -> Result<()>,
+        mut apply: impl FnMut(u64, Range<usize>) -> Result<()>,
     ) -> Result<()> {
         let mut offset = 0;
         while offset < size {
@@ -218,7 +233,7 @@ impl HexagonVcpu {
     pub(super) fn probe_virtual_write(&self, address: u32, size: usize) -> Result<()> {
         self.mapped_spans(address, size, Write, |logical, span| {
             self.require_ram_span(logical, span.len())?;
-            reservations::preflight_write(&self.mem, u64::from(logical), span.len())?;
+            reservations::preflight_write(&self.mem, logical, span.len())?;
             Ok(())
         })
     }

@@ -32,12 +32,9 @@ impl HexagonVcpu {
         }
         #[cfg(feature = "debug")]
         let previous = self.packets;
-        if self.hardware().is_some_and(|hw| hw.mmu_enabled()) {
-            return Err(Error::Emulator(
-                "Hexagon hardware MMU translation unavailable".into(),
-            ));
-        }
-        let exit = if self.hvm.is_some() {
+        let exit = if self.hardware.is_some() {
+            self.step_hardware()
+        } else if self.hvm.is_some() {
             self.step_hvm()
         } else {
             self.step_packet_atomic()

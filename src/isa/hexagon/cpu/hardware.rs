@@ -22,6 +22,22 @@ impl HexagonVcpu {
         self.hardware.as_deref()
     }
 
+    pub(super) fn step_hardware(&mut self) -> Result<Option<VcpuExit>> {
+        let (cause, address) = match self.step_packet_atomic() {
+            Err(Error::PageFault { vaddr, error_code }) => (error_code as u8, vaddr as u32),
+            Ok(Some(VcpuExit::Exception(0x44))) => (0x44, self.regs.pc()),
+            result => return result,
+        };
+        let pc = self.regs.pc();
+        let vector = self
+            .hardware
+            .as_deref_mut()
+            .and_then(|hw| hw.enter_memory_event(cause, address, pc))
+            .ok_or(Error::HexagonMachineCheck { cause: 3, address })?;
+        self.set_pc(vector);
+        Ok(None)
+    }
+
     pub(super) fn admit_system(&mut self, op: SystemOperation<u8>) -> bool {
         if !self.hardware().is_some_and(Hardware::monitor) {
             return false;

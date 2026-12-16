@@ -121,6 +121,33 @@ impl Hardware {
             && self.get(57) == c[31]
     }
 
+    /// Vector numbers count four-byte entries relative to EVB. A second
+    /// precise fault in exception mode cannot overwrite the first frame.
+    pub(crate) fn enter_memory_event(&mut self, cause: u8, address: u32, pc: u32) -> Option<u32> {
+        let ssr = self.get(SSR);
+        if ssr & EX != 0 {
+            return None;
+        }
+        let vector = match cause {
+            0x44 => 1,
+            0x60 | 0x61 => 4,
+            0x70 | 0x71 => 6,
+            _ => 2,
+        };
+        if matches!(vector, 4 | 6) {
+            self.set(SYSCFG, self.get(SYSCFG) | tlb::TLB_LOCK);
+        }
+        let mut next = (ssr & !0x0070_00ff) | EX | u32::from(cause);
+        if cause != 0x44 {
+            next |= 1 << 20;
+            self.set(BADVA0, address);
+            self.set(BADVA0 + 1, 0xbada_bada);
+        }
+        self.set(SSR, next);
+        self.set(3, pc);
+        Some(self.get(16) + vector * 4)
+    }
+
     pub(crate) fn mmu_enabled(&self) -> bool {
         self.get(SYSCFG) & 1 != 0
     }

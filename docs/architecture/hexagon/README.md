@@ -194,10 +194,10 @@ V68 system emulator. Its [pair exchange translator](https://github.com/qualcomm/
 aborts before executing `crswap(Rxx,sgp1:0)`. The suite checks two
 single exchanges on both engines, then substitutes a pair exchange and
 a NOP on RAX and requires the same result. Separate packet tests check
-both halves and rollback. This verifies register transfers. Hardware
-MMU translation, event delivery, cache contents, performance monitoring
-and thread scheduling require additional processor behavior. A set
-SYSCFG.MMUEN currently stops execution before the next fetch.
+both halves and rollback. The hardware profile also translates memory
+and handles JTLB events as described below. Further processor work
+includes other event classes, cache contents, performance monitoring
+and thread scheduling.
 
 ### Monitor cache reset and physical reads
 
@@ -248,6 +248,41 @@ repeated acquisition waits at the same PC and returns a halt exit with
 no retirement. `tlbunlock` and `k0unlock` clear the corresponding bits.
 Writing SYSCFG directly preserves both bits. This board models one
 thread. Cross-thread arbitration requires a multi-thread machine.
+
+### Hardware address translation and faults
+
+When SYSCFG.MMUEN is set, the Monitor board translates every instruction
+word and each ordinary data access with the packet-entry JTLB. SSR bits
+14 through 8 select the ASID. The lowest matching index supplies the
+mapping. Monitor bypasses permission checks. Guest requires X, R or W for
+the requested access. User also requires U. The 36-bit physical address
+uses PTE bit 61 for PA bit 35, PTE bits 23 through 0 shifted left 11 for
+the rest of the page base, and the original virtual page offset. Masking
+the base to the page size removes the descriptor's size bit. Physical
+loads still bypass the JTLB.
+
+A precise translation fault cancels the packet and saves its PC in ELR.
+EVB entries 2, 4 and 6 handle permission faults, fetch misses and data
+misses respectively. TLB misses acquire SYSCFG.TLBLOCK. A duplicate
+match retires the packet first, then enters EVB entry 1 with cause
+`0x44` and the resolved next PC. Data forwarding and LL/SC use complete
+physical addresses, including when two virtual addresses alias. An
+outstanding high-address reservation, buffered high-address write or
+pending multiple-match event uses `RAXHS003`. Its prefix after the clock
+and access fields holds the reservation's high nibble, a pending event
+bit, the 16-bit little-endian write count and an upper nibble in one byte
+per buffered write. Ordinary records retain their existing formats.
+
+The system differential runs four alias and physical-bypass checks and
+compares 91 values read by 13 V68 handlers, including the vector, SSR,
+ELR, BADVA registers and destination. Three cases require separate
+[PRM Table 8-15](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=128)
+and [TLBLOCK](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=318)
+tests. The pinned simulator checks U first when both U and the
+operation-specific permission are clear, treats a page-aligned first
+word as a second-page miss, and leaves the lock clear on a miss. RAX
+uses the specified X/R/W priority, compares the faulting word's page
+with the packet PC page and acquires the lock on a miss.
 
 ### Guest event registers
 
@@ -714,8 +749,8 @@ traps and post-commit FP exceptions suppress the increment. A suspended
 device access defers retirement until the packet completes.
 
 Flat and Comet User execution use PCUME (USR bit 10). Comet Guest uses
-PCGME (bit 11). The model has no physical Monitor mode to select PCMME
-(bit 12). The default User grant permits flat access and denies Comet
+PCGME (bit 11). The hardware profile still needs separate selection of
+PCMME (bit 12) and PCGME on mode changes. The default User grant permits flat access and denies Comet
 User access. Use `HexagonVcpu::set_user_packet_count_access` or the
 `HexagonRegState::user_packet_count_access` field to override the grant.
 Guest mode retains access. Denied reads return zero. RAX treats denied

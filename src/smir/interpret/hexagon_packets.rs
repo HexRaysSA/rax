@@ -1,5 +1,6 @@
 //! Explicit Hexagon packet boundaries, rollback and backend write publication.
 
+mod hardware;
 mod hvm;
 
 use super::*;
@@ -49,6 +50,7 @@ impl PacketSnapshot {
 struct PacketMemory<'a> {
     inner: &'a mut dyn SmirMemory,
     hvm: Option<crate::isa::hexagon::HexagonHvm>,
+    hardware: hardware::Translation,
     walk_failure: std::cell::Cell<Option<hvm::WalkFailure>>,
     active: bool,
     target: Target,
@@ -94,6 +96,8 @@ impl SmirMemory for PacketMemory<'_> {
             .is_some_and(|vm| vm.endian == crate::config::Endianness::Big)
         {
             Endian::Big
+        } else if self.hardware.registers.is_some() {
+            self.inner.scalar_endian()
         } else {
             Endian::Little
         }
@@ -175,7 +179,7 @@ impl SmirMemory for PacketMemory<'_> {
         address: GuestAddr,
         write: bool,
     ) -> Result<usize, MemoryError> {
-        if self.hvm.is_some() {
+        if self.hvm.is_some() || self.hardware.enabled() {
             self.translate(address, write)
                 .map(|(_, remaining)| remaining)
         } else {
@@ -496,6 +500,7 @@ impl SmirInterpreter {
         let mut memory = PacketMemory {
             inner: memory,
             hvm: hvm::state(context),
+            hardware: Default::default(),
             walk_failure: Default::default(),
             active: false,
             target: Target::Ordinary,
@@ -518,12 +523,17 @@ impl SmirInterpreter {
                 if let ArchRegState::Hexagon(h) = &context.arch_regs
                     && let Some(hw) = h.hardware.as_deref()
                 {
-                    if h.hvm.is_some() || hw.mmu_enabled() {
+                    if h.hvm.is_some() {
                         return BlockResult::Exit(ExitReason::Unsupported {
                             addr: op.guest_pc,
-                            operation: "invalid or untranslated Hexagon hardware context",
+                            operation: "conflicting Hexagon hardware and HVM state",
                         });
                     }
+                    memory.hardware = hardware::Translation {
+                        registers: Some(Box::new(hw.clone())),
+                        pc: op.guest_pc as u32,
+                        ..Default::default()
+                    };
                 }
                 if context.debug.has_breakpoint(op.guest_pc) {
                     return BlockResult::Exit(ExitReason::Breakpoint { addr: op.guest_pc });
@@ -544,10 +554,10 @@ impl SmirInterpreter {
                     // device shadow only after that boundary, on every packet.
                     memory.hvm = hvm::state(context);
                 }
-                if memory.hvm.is_some()
+                if (memory.hvm.is_some() || memory.hardware.enabled())
                     && let Err(reason) = memory.check_fetch(op.guest_pc, &block.ops[index + 1..])
                 {
-                    return BlockResult::Exit(reason);
+                    return memory.hardware.failure(context, reason);
                 }
                 floating_point = false;
                 pending_count = [None; 2];
@@ -811,10 +821,10 @@ impl SmirInterpreter {
                 if let Some(outcome) = virtual_call.take() {
                     return hvm::resume(context, outcome);
                 }
-                if floating_point
+                let fp_trap = floating_point
                     && matches!(&context.arch_regs,
-                    ArchRegState::Hexagon(h) if fp::trap_pending(h.usr, h.fp_trap_enables))
-                {
+                    ArchRegState::Hexagon(h) if fp::trap_pending(h.usr, h.fp_trap_enables));
+                if fp_trap || memory.hardware.multiple.get() {
                     // A terminator belongs only to the last packet. Resolve
                     // this packet's taken branch or call before trapping, but
                     // never run the next packet or a synthetic halt.
@@ -843,6 +853,9 @@ impl SmirInterpreter {
                             };
                         context.pc = u64::from(next as u32);
                         context.arch_regs.set_pc(context.pc);
+                    }
+                    if !fp_trap {
+                        return hardware::deliver(context, 0x44, context.pc as u32);
                     }
                     return BlockResult::Exit(ExitReason::Interrupt {
                         vector: fp::FP_TRAP,
@@ -941,7 +954,8 @@ impl SmirInterpreter {
                 } else {
                     op.guest_pc
                 };
-                return BlockResult::Exit(memory.walk_exit(pc, error, op.kind.writes_memory()));
+                let reason = memory.walk_exit(pc, error, op.kind.writes_memory());
+                return memory.hardware.failure(context, reason);
             }
             if let Some(mut reason) = context.exit_reason.take() {
                 if let Some(initial) = snapshot.take() {
@@ -950,7 +964,7 @@ impl SmirInterpreter {
                     }
                     initial.restore(context);
                 }
-                return BlockResult::Exit(reason);
+                return memory.hardware.failure(context, reason);
             }
         }
         let result = self.execute_terminator(context, memory.inner, &block.terminator);

@@ -46,6 +46,9 @@ impl PacketMemory<'_> {
         } else {
             self.target
         };
+        if self.hardware.enabled() {
+            return self.hardware.walk(addr, access, target);
+        }
         let device = || {
             self.walk_failure.set(Some(WalkFailure::VectorDevice));
             MemoryError::PageFault {
@@ -118,7 +121,7 @@ impl PacketMemory<'_> {
 
     /// Lifting a supplied byte slice does not grant permission to execute
     /// it. Each word, including an extender across a page boundary, must
-    /// pass the current HVM execute check before any packet effect.
+    /// pass the current execute check before any packet effect.
     pub(super) fn check_fetch(&self, pc: GuestAddr, body: &[SmirOp]) -> Result<(), ExitReason> {
         let last = body
             .iter()
@@ -147,7 +150,10 @@ impl PacketMemory<'_> {
             let (logical, _) = self
                 .walk(u64::from(at), Fetch)
                 .map_err(|error| self.walk_exit(pc, error, false))?;
-            if self.inner.probe(logical, 4, false).is_err() {
+            if let Err(error) = self.inner.probe(logical, 4, false) {
+                if self.hardware.enabled() {
+                    return Err(memory_exit(error, false, pc));
+                }
                 return Err(ExitReason::HexagonHvmFault {
                     pc,
                     fault: HexagonHvmFault::Access {

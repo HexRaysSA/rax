@@ -1,6 +1,7 @@
 //! Single-thread software-managed JTLB. V69 PRM pp.318–319,344–345.
 //! The sim configuration has 128 entries. Its index wrap and physical
 //! page descriptor follow Qualcomm hex_mmu.c and hexagon_tlb.c.
+mod translation;
 use super::{Hardware, SYSCFG};
 use crate::isa::hexagon::decode::TlbCommand;
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ const GLOBAL: u64 = 1 << 62;
 const MISS: u32 = 0x8000_0000;
 const MULTIPLE: u32 = u32::MAX;
 const VPN: u32 = 0x000f_ffff;
-const TLB_LOCK: u32 = 1 << 11;
+pub(super) const TLB_LOCK: u32 = 1 << 11;
 const K0_LOCK: u32 = 1 << 12;
 pub(super) const LOCK_MASK: u32 = TLB_LOCK | K0_LOCK;
 pub(super) const COUNT: u32 = 128;

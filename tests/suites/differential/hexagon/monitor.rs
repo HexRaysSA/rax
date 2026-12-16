@@ -7,6 +7,8 @@ use rax::smir::ir::{context::ArchRegState, memory::SmirMemory};
 use rax::smir::optimize::OptLevel;
 use rax::smir::{BlockResult, ExitReason, FlatMemory, SmirInterpreter};
 
+#[path = "monitor_events.rs"]
+mod events;
 #[path = "../../../support/hexagon_memory.rs"]
 mod packet;
 
@@ -424,6 +426,37 @@ fn tlb_management_and_hardware_locks() {
     ] {
         cases.push((name.into(), code.into()));
     }
+    let Some((image, expected)) = oracle(&firmware(&cases), cases.len()) else {
+        return;
+    };
+    check(&cases, &image, &expected);
+}
+
+#[test]
+fn jtlb_virtual_and_physical_aliases() {
+    // Code, the 0x7000 scratch page and the result area are in an
+    // identity-mapped 1 MiB page. A private 4 KiB page aliases scratch.
+    let setup = "r4=##0xf7000010\n r5=##0xc0000000\n r6=#0\n tlbw(r5:4,r6)
+        r4=##0xf700000f\n r5=##0x81240000\n r6=#31\n tlbw(r5:4,r6)
+        r7=##0x7000\n r8=##0x40000000\n r9=##0x1234fedc\n memw(r7)=r9
+        r9=##0x1200\n ssr=r9\n r9=#1\n syscfg=r9\n isync";
+    let cases: Vec<_> = [
+        ("read alias", "r2=memw(r8)"),
+        ("write alias", "r2=##0xdeadbeef\n memw(r8)=r2\n r2=memw(r7)"),
+        ("physical bypass", "r9=#0\n r11=#14\n r2=memw_phys(r9,r11)"),
+        (
+            "last byte",
+            "r9=#-1\n r11=add(r7,#4095)\n memb(r11)=r9\n r2=memub(r8+##4095)",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, body)| {
+        (
+            name.to_owned(),
+            format!("{setup}\n {body}\n r9=#0\n syscfg=r9\n isync"),
+        )
+    })
+    .collect();
     let Some((image, expected)) = oracle(&firmware(&cases), cases.len()) else {
         return;
     };

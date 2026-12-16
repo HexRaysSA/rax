@@ -282,6 +282,7 @@ fn oversized_packet_collection_counts_reject_before_reading_elements() {
             0 => {
                 image.writes = (0..=MAX_WRITES)
                     .map(|_| WriteImage {
+                        upper: 0,
                         address: 0,
                         data: vec![],
                     })

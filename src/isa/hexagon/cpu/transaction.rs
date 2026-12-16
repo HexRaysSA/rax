@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use vm_memory::GuestMemory;
 
 struct MemoryWrite {
-    address: u32,
+    address: u64,
     data: Vec<u8>,
 }
 
@@ -20,6 +20,8 @@ struct FinishedPacket {
 
 #[derive(Default)]
 pub(super) struct PacketEffects {
+    /// An overlapping JTLB hit becomes visible only after a successful packet.
+    pub(super) multiple: std::sync::atomic::AtomicBool,
     /// Retained across MMIO exits until every packet effect is published.
     pub(super) floating_point: bool,
     pub(super) packet_count_write: [Option<u32>; 2],
@@ -128,8 +130,8 @@ impl HexagonVcpu {
         }
     }
 
-    pub(super) fn require_ram_span(&self, address: u32, size: usize) -> Result<()> {
-        let start = u64::from(address);
+    pub(super) fn require_ram_span(&self, address: u64, size: usize) -> Result<()> {
+        let start = address;
         let end = start + size as u64;
         if self.hvm.is_some() {
             let base = u64::from(crate::devices::comet_timer::BASE);
@@ -145,17 +147,17 @@ impl HexagonVcpu {
         Ok(())
     }
 
-    pub(super) fn read_packet_ram(&self, address: u32, data: &mut [u8]) -> Result<()> {
+    pub(super) fn read_packet_ram(&self, address: u64, data: &mut [u8]) -> Result<()> {
         self.require_ram_span(address, data.len())?;
         self.monitor
-            .read_protected(&self.mem, u64::from(address), data)
+            .read_protected(&self.mem, address, data)
             .map_err(Error::from)
     }
 
     /// V68 section 5.5: a slot-0 load after a slot-1 store receives its
     /// overlapping bytes (:mem_noshuf). Scatter-add also sees prior increments.
     /// Ordinary load-before-store packets have no preceding writes to forward.
-    pub(super) fn read_packet_data(&self, address: u32, data: &mut [u8]) -> Result<()> {
+    pub(super) fn read_packet_data(&self, address: u64, data: &mut [u8]) -> Result<()> {
         self.read_packet_ram(address, data)?;
         for write in self
             .effects
@@ -165,8 +167,8 @@ impl HexagonVcpu {
             .iter()
         {
             for (index, byte) in data.iter_mut().enumerate() {
-                let location = u64::from(address) + index as u64;
-                if let Some(offset) = location.checked_sub(u64::from(write.address))
+                let location = address + index as u64;
+                if let Some(offset) = location.checked_sub(write.address)
                     && let Some(value) = write.data.get(offset as usize)
                 {
                     *byte = *value;
@@ -183,7 +185,7 @@ impl HexagonVcpu {
             .lock()
             .expect("Hexagon store log")
             .push(MemoryWrite {
-                address,
+                address: address.into(),
                 data: data.to_vec(),
             });
     }
@@ -198,9 +200,9 @@ impl HexagonVcpu {
             .expect("Hexagon store log")
             .iter()
         {
-            if CometTimer::word(write.address) {
+            if CometTimer::word(write.address as u32) {
                 timer.write(
-                    write.address,
+                    write.address as u32,
                     write.data.as_slice().try_into().expect("timer word"),
                 );
             }
@@ -208,10 +210,10 @@ impl HexagonVcpu {
         timer
     }
 
-    pub(super) fn write_packet_memory(&self, address: u32, data: &[u8]) -> Result<()> {
+    pub(super) fn write_packet_memory(&self, address: u64, data: &[u8]) -> Result<()> {
         self.require_ram_span(address, data.len())?;
         // A fault after an MMIO output would be too late to cancel it.
-        reservations::preflight_write(&self.mem, u64::from(address), data.len())?;
+        reservations::preflight_write(&self.mem, address, data.len())?;
         if self.effects.initial.is_some() {
             self.effects
                 .writes
@@ -223,23 +225,23 @@ impl HexagonVcpu {
                 });
         } else {
             self.domain
-                .write(&self.mem, u64::from(address), data)
+                .write(&self.mem, address, data)
                 .map_err(Error::from)?;
         }
         Ok(())
     }
 
-    pub(super) fn stage_scatter_add(&mut self, address: u32, addend: &[u8]) -> Result<()> {
+    pub(super) fn stage_scatter_add(&mut self, address: u64, addend: &[u8]) -> Result<()> {
         self.buffer_increment(address, addend)?;
         self.effects.scatter_adds += 1;
         Ok(())
     }
 
-    pub(super) fn buffer_increment(&self, address: u32, addend: &[u8]) -> Result<()> {
+    pub(super) fn buffer_increment(&self, address: u64, addend: &[u8]) -> Result<()> {
         // Scatter is terminal. Its contributions form a suffix of the
         // write log and are applied to live RAM only at packet publication.
         self.require_ram_span(address, addend.len())?;
-        reservations::preflight_read(&self.mem, u64::from(address), addend.len())?;
+        reservations::preflight_read(&self.mem, address, addend.len())?;
         self.write_packet_memory(address, addend)
     }
 
@@ -248,7 +250,7 @@ impl HexagonVcpu {
         bytes[..write.data.len()].copy_from_slice(&write.data);
         self.domain.read_modify_write(
             &self.mem,
-            u64::from(write.address),
+            write.address,
             write.data.len() as u8,
             crate::devices::bus::MmioRmwOp::Add {
                 value: u64::from_le_bytes(bytes),
@@ -290,17 +292,17 @@ impl HexagonVcpu {
         let mut timer = self.hvm.as_ref().map(|vm| vm.time.timer);
         for (index, write) in writes.iter().enumerate() {
             if let Some(timer) = timer.as_mut()
-                && CometTimer::word(write.address)
+                && CometTimer::word(write.address as u32)
             {
                 timer.write(
-                    write.address,
+                    write.address as u32,
                     write.data.as_slice().try_into().expect("timer word"),
                 );
                 continue;
             }
             let result = if index < split {
                 self.domain
-                    .write(&self.mem, u64::from(write.address), &write.data)
+                    .write(&self.mem, write.address, &write.data)
                     .map_err(Error::from)
             } else {
                 self.publish_increment(write)
@@ -361,12 +363,16 @@ impl HexagonVcpu {
             .effects
             .breakpoint
             .then(|| self.debugger.stop(self.old_regs().pc()));
+        let multiple = *self.effects.multiple.get_mut();
         self.discard_packet();
         if let Some(exit) = debug_exit {
             return Ok(Some(exit));
         }
         if fp_trap {
             return Ok(Some(VcpuExit::Exception(fp::FP_TRAP)));
+        }
+        if multiple {
+            return Ok(Some(VcpuExit::Exception(0x44)));
         }
         Ok(finished.exit)
     }
@@ -389,7 +395,7 @@ impl HexagonVcpu {
         let exit = match self.step_packet() {
             Ok(exit) => exit,
             Err(Error::PageFault { error_code, .. })
-                if error_code == u64::from(VMEM_ADDRESS_ERROR) =>
+                if self.hardware.is_none() && error_code == u64::from(VMEM_ADDRESS_ERROR) =>
             {
                 // VMEM reports a precise packet exception, like a bad
                 // indexed region. Cancel all earlier writes below.

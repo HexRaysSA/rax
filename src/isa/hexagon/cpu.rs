@@ -319,13 +319,13 @@ impl HexagonVcpu {
 
     // Scalar helpers take issued logical addresses. Effective-address
     // calculation, writeback and alignment checking use virtual addresses.
-    fn read_u8(&self, addr: u32) -> Result<u8> {
+    fn read_u8(&self, addr: u64) -> Result<u8> {
         let mut buf = [0u8; 1];
         self.read_packet_data(addr, &mut buf)?;
         Ok(buf[0])
     }
 
-    fn read_u16(&self, addr: u32) -> Result<u16> {
+    fn read_u16(&self, addr: u64) -> Result<u16> {
         let mut buf = [0u8; 2];
         self.read_packet_data(addr, &mut buf)?;
         Ok(match self.endian {
@@ -334,12 +334,12 @@ impl HexagonVcpu {
         })
     }
 
-    fn read_u32(&self, addr: u32) -> Result<u32> {
+    fn read_u32(&self, addr: u64) -> Result<u32> {
         let mut buf = [0u8; 4];
         if let Some(vm) = &self.hvm
-            && CometTimer::word(addr)
+            && CometTimer::word(addr as u32)
         {
-            buf = self.packet_timer(vm.time.timer).read(addr);
+            buf = self.packet_timer(vm.time.timer).read(addr as u32);
         } else {
             self.read_packet_data(addr, &mut buf)?;
         }
@@ -349,7 +349,7 @@ impl HexagonVcpu {
         })
     }
 
-    fn read_u64(&self, addr: u32) -> Result<u64> {
+    fn read_u64(&self, addr: u64) -> Result<u64> {
         let mut buf = [0u8; 8];
         self.read_packet_data(addr, &mut buf)?;
         Ok(match self.endian {
@@ -358,12 +358,12 @@ impl HexagonVcpu {
         })
     }
 
-    fn write_u8(&self, addr: u32, value: u8) -> Result<()> {
+    fn write_u8(&self, addr: u64, value: u8) -> Result<()> {
         self.write_packet_memory(addr, &[value])?;
         Ok(())
     }
 
-    fn write_u16(&self, addr: u32, value: u16) -> Result<()> {
+    fn write_u16(&self, addr: u64, value: u16) -> Result<()> {
         let bytes = match self.endian {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
@@ -372,20 +372,20 @@ impl HexagonVcpu {
         Ok(())
     }
 
-    fn write_u32(&self, addr: u32, value: u32) -> Result<()> {
+    fn write_u32(&self, addr: u64, value: u32) -> Result<()> {
         let bytes = match self.endian {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        if self.hvm.is_some() && CometTimer::word(addr) {
-            self.stage_timer(addr, bytes);
+        if self.hvm.is_some() && CometTimer::word(addr as u32) {
+            self.stage_timer(addr as u32, bytes);
         } else {
             self.write_packet_memory(addr, &bytes)?;
         }
         Ok(())
     }
 
-    fn write_u64(&self, addr: u32, value: u64) -> Result<()> {
+    fn write_u64(&self, addr: u64, value: u64) -> Result<()> {
         let bytes = match self.endian {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
@@ -442,7 +442,7 @@ impl HexagonVcpu {
         )))
     }
 
-    fn is_mmio(addr: u32) -> bool {
+    fn is_mmio(addr: u64) -> bool {
         external_limit(addr).is_none()
     }
 
@@ -460,7 +460,7 @@ impl HexagonVcpu {
         self.regs.c[8] = (self.regs.c[8] & !(0x3 << 8)) | ((value & 0x3) << 8);
     }
 
-    fn load_mem(&self, addr: u32, width: MemWidth, sign: MemSign) -> Result<u32> {
+    fn load_mem(&self, addr: u64, width: MemWidth, sign: MemSign) -> Result<u32> {
         match width {
             MemWidth::Byte => {
                 let val = self.read_u8(addr)?;
@@ -483,7 +483,7 @@ impl HexagonVcpu {
         }
     }
 
-    fn store_mem(&self, addr: u32, width: MemWidth, value: u32) -> Result<()> {
+    fn store_mem(&self, addr: u64, width: MemWidth, value: u32) -> Result<()> {
         match width {
             MemWidth::Byte => self.write_u8(addr, value as u8),
             MemWidth::Half => self.write_u16(addr, value as u16),

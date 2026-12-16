@@ -38,6 +38,9 @@ const HVM_CLOCK_TAG: &[u8; 8] = b"RAXHM009";
 // transfer is re-derived from the admitted words and register snapshot.
 const HARDWARE_V1_TAG: &[u8; 8] = b"RAXHS001";
 const HARDWARE_TAG: &[u8; 8] = b"RAXHS002";
+const BUS_TAG: &[u8; 8] = b"RAXHS003";
+#[path = "checkpoint_bus.rs"]
+mod bus;
 
 #[derive(Default)]
 struct Retained {
@@ -76,6 +79,8 @@ fn producers<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<
 #[derive(Serialize, Deserialize)]
 struct WriteImage {
     address: u32,
+    #[serde(skip)]
+    upper: u8,
     #[serde(deserialize_with = "bytes")]
     data: Vec<u8>,
 }
@@ -316,7 +321,8 @@ impl Image {
             writes: writes
                 .iter()
                 .map(|w| WriteImage {
-                    address: w.address,
+                    address: w.address as u32,
+                    upper: (w.address >> 32) as u8,
                     data: w.data.clone(),
                 })
                 .collect(),
@@ -377,18 +383,18 @@ impl Image {
                 continue;
             }
             target
-                .require_ram_span(write.address, write.data.len())
+                .require_ram_span(write.physical(), write.data.len())
                 .map_err(invalid)?;
             if !target
                 .mem
-                .check_range(GuestAddress(u64::from(write.address)), write.data.len())
+                .check_range(GuestAddress(write.physical()), write.data.len())
             {
                 return Err(invalid("deferred store range differs"));
             }
         }
         for output in &self.outputs {
             if !matches!(output.data.len(), 1 | 2 | 4)
-                || !HexagonVcpu::is_mmio(output.address)
+                || !HexagonVcpu::is_mmio(output.address.into())
                 || output.address as usize % output.data.len() != 0
             {
                 return Err(invalid("queued MMIO output differs"));
@@ -461,7 +467,7 @@ impl Image {
             if mmio.dst >= 32
                 || !matches!(mmio.size, 1 | 2 | 4)
                 || (mmio.signed && mmio.size == 4)
-                || !HexagonVcpu::is_mmio(mmio.addr)
+                || !HexagonVcpu::is_mmio(mmio.addr.into())
                 || mmio.addr % u32::from(mmio.size) != 0
             {
                 return Err(invalid("pending input descriptor differs"));
@@ -690,12 +696,11 @@ impl Image {
             return Err(invalid("invalid scatter accumulation width"));
         }
         for increment in increments {
-            let addr = u64::from(increment.address);
+            let addr = increment.physical();
             if increment.data.len() != size || addr % (size as u64) != 0 {
                 return Err(invalid("inconsistent scatter accumulation alignment"));
             }
-            cpu.require_ram_span(increment.address, size)
-                .map_err(invalid)?;
+            cpu.require_ram_span(addr, size).map_err(invalid)?;
             reservations::preflight_read(&cpu.mem, addr, size).map_err(invalid)?;
         }
         Ok(())
@@ -714,6 +719,7 @@ impl Image {
         cpu.pending_mmio = self.mmio;
         cpu.pending_packet = self.packet;
         cpu.effects = PacketEffects {
+            multiple: AtomicBool::new(false),
             isync: false,
             breakpoint: false,
             trace: None,
@@ -732,7 +738,7 @@ impl Image {
                 self.writes
                     .into_iter()
                     .map(|w| MemoryWrite {
-                        address: w.address,
+                        address: w.physical(),
                         data: w.data,
                     })
                     .collect(),
@@ -797,6 +803,7 @@ impl HexagonVcpu {
         self.check_publication()?;
         let mut image = Image::capture(self)?;
         image.reservation = right.map(|r| r.address as u32);
+        let bus = bus::capture(self, &image, right)?;
         image.validate(self)?;
         let tracing = self.effects.trace.is_some();
         let counting = self.effects.packet_count_write != [None; 2];
@@ -912,6 +919,13 @@ impl HexagonVcpu {
         } else {
             tag.to_vec()
         };
+        if !bus.is_empty() {
+            if data.len() + bus.len() + payload.len() > MAX_PAYLOAD + 8 {
+                return Err(invalid("record exceeds budget"));
+            }
+            data[..8].copy_from_slice(BUS_TAG);
+            data.extend_from_slice(&bus);
+        }
         data.extend_from_slice(&payload);
         Ok(BackendContext {
             kind: HEXAGON_CONTEXT,
@@ -922,7 +936,9 @@ impl HexagonVcpu {
     /// Full payload validation still precedes publication of CPU or RAM state.
     pub(crate) fn checkpoint_is_hardware(raw: &BackendContext) -> bool {
         raw.kind == HEXAGON_CONTEXT
-            && (raw.data.starts_with(HARDWARE_TAG) || raw.data.starts_with(HARDWARE_V1_TAG))
+            && (raw.data.starts_with(HARDWARE_TAG)
+                || raw.data.starts_with(HARDWARE_V1_TAG)
+                || raw.data.starts_with(BUS_TAG))
     }
 
     pub(crate) fn checkpoint_is_hvm(raw: &BackendContext) -> Result<bool> {
@@ -953,6 +969,7 @@ impl HexagonVcpu {
             && tag != FP_TAG
             && tag != TRACE_TAG
             && tag != COUNTER_TAG
+            && tag != BUS_TAG
             && tag != HARDWARE_TAG
             && tag != HARDWARE_V1_TAG
             && tag != CLOCK_TAG
@@ -981,7 +998,8 @@ impl HexagonVcpu {
         // Keep the original hardware version across the generic clock,
         // counter and FP envelope removal below.
         let legacy_hardware = tag == HARDWARE_V1_TAG;
-        let hardware_image = tag == HARDWARE_TAG || legacy_hardware;
+        let bus_image = tag == BUS_TAG;
+        let hardware_image = tag == HARDWARE_TAG || legacy_hardware || bus_image;
         if hardware_image != self.hardware.is_some() {
             return Err(invalid("hardware execution profile differs"));
         }
@@ -1042,6 +1060,7 @@ impl HexagonVcpu {
         if virtual_image != self.hvm.is_some() {
             return Err(invalid("HVM execution profile differs"));
         }
+        let (bus, payload) = bus::split(bus_image, payload)?;
         let legacy = tag == LEGACY_TAG;
         let mut hvm = None;
         let mut hardware = None;
@@ -1049,7 +1068,7 @@ impl HexagonVcpu {
         let CurrentImage {
             scatter_adds,
             admitted,
-            core: image,
+            core: mut image,
             floating_point,
             reservation_size,
         } = if hardware_image {
@@ -1190,15 +1209,16 @@ impl HexagonVcpu {
                 reservation_size: None,
             }
         };
+        let (upper, multiple) = bus::apply(bus, &mut image, hardware.as_deref())?;
         let physical = match (image.reservation, reservation_size) {
             (None, None) => None,
             (Some(addr), Some(size @ (4 | 8))) => {
-                let address = u64::from(addr);
+                let address = upper | u64::from(addr);
                 let right = Reservation { address, size };
                 if !right.valid() {
                     return Err(invalid("unaligned reservation"));
                 }
-                self.require_ram_span(addr, usize::from(size))
+                self.require_ram_span(address, usize::from(size))
                     .map_err(invalid)?;
                 reservations::preflight_read(&self.mem, address, usize::from(size))
                     .map_err(invalid)?;
@@ -1253,6 +1273,7 @@ impl HexagonVcpu {
             paired_gather,
             scatter_adds,
         );
+        *candidate.effects.multiple.get_mut() = multiple;
         candidate.effects.guest_write = guest_write;
         candidate.effects.supervisor = supervisor;
         candidate.effects.trace = trace;

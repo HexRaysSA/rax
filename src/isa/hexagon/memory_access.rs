@@ -9,8 +9,7 @@ pub(super) const DEBUG_MMIO_BASE: u64 = crate::devices::map::HEXAGON_DEBUG_MMIO_
 
 /// Both external ports reserve eight bytes in the CPU address map.
 /// Limit a RAM operation starting just below a port to its leading bytes.
-pub(super) fn external_limit(address: u32) -> Option<usize> {
-    let at = u64::from(address);
+pub(super) fn external_limit(at: u64) -> Option<usize> {
     for base in [SERIAL_MMIO_BASE, DEBUG_MMIO_BASE] {
         if at < base {
             return Some((base - at) as usize);
@@ -30,6 +29,18 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    /// Hardware has a 36-bit bus. Its device aliases are independent
+    /// of the virtual Comet timer aperture.
+    pub(crate) fn hardware_extent(self, physical: u64, length: usize, cache: u8) -> Option<usize> {
+        if self != Self::Vector {
+            return Some(length);
+        }
+        if cache == 4 {
+            return None;
+        }
+        Some(length.min(external_limit(physical)?))
+    }
+
     /// Apply V69 HVX §3.4 after checking the translation's permissions.
     /// HVM Table 9-5 assigns Device Access to C=4 and uncached RAM to
     /// C=6. Physical ports remain devices through any virtual alias.
@@ -46,7 +57,7 @@ impl Target {
         if cache == Some(4) || (cache.is_some() && CometTimer::contains(logical)) {
             return None;
         }
-        Some(length.min(external_limit(logical)?))
+        Some(length.min(external_limit(logical.into())?))
     }
 }
 
