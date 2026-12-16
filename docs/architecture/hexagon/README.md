@@ -408,7 +408,8 @@ guest words follow the S banks and JTLB. The saved packet-entry GPRs
 supply any pending write. HS001–HS003 restore G0–G3 as zero.
 
 `RAXHS005` preserves the [instruction cache array](monitor.md#indexed-instruction-cache-operations)
-after the G file. An empty array keeps the previous checkpoint version.
+after the G file. `RAXHS006` also stores [demand-fill origins](monitor.md#instruction-fetch).
+An empty array keeps the previous checkpoint version.
 
 ### Comet interrupts
 

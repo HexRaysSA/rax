@@ -43,8 +43,11 @@ const BUS_TAG: &[u8; 8] = b"RAXHS003";
 // Keep the original format when G0..3 are zero and no G4 is in flight.
 const GUEST_TAG: &[u8; 8] = b"RAXHS004";
 const ICACHE_TAG: &[u8; 8] = b"RAXHS005";
+const FETCH_TAG: &[u8; 8] = b"RAXHS006";
 #[path = "checkpoint_bus.rs"]
 mod bus;
+#[path = "checkpoint_hardware.rs"]
+mod monitor;
 
 #[derive(Default)]
 struct Retained {
@@ -896,10 +899,18 @@ impl HexagonVcpu {
             {
                 return Err(invalid("invalid hardware register file"));
             }
-            if hw.icache.present() {
+            if hw.icache.has_demand(hw.read(29) as u8) {
+                (
+                    FETCH_TAG,
+                    crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
+                )
+            } else if hw.icache.present() {
                 (
                     ICACHE_TAG,
-                    crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
+                    crate::codec::serialize_limited(
+                        &(&hw.system, &hw.guest, &hw.icache.lines, current),
+                        MAX_PAYLOAD,
+                    ),
                 )
             } else if hw.guest != [0; 4] || guest.is_some() {
                 (
@@ -977,7 +988,8 @@ impl HexagonVcpu {
         } else {
             tag.to_vec()
         };
-        if tag == GUEST_TAG || tag == ICACHE_TAG {
+        let carries_bus_flag = tag == GUEST_TAG || tag == ICACHE_TAG || tag == FETCH_TAG;
+        if carries_bus_flag {
             data[..8].copy_from_slice(tag);
             data.push(u8::from(!bus.is_empty()));
         }
@@ -985,7 +997,7 @@ impl HexagonVcpu {
             return Err(invalid("record exceeds budget"));
         }
         if !bus.is_empty() {
-            if tag != GUEST_TAG && tag != ICACHE_TAG {
+            if !carries_bus_flag {
                 data[..8].copy_from_slice(BUS_TAG);
             }
             data.extend_from_slice(&bus);
@@ -1004,6 +1016,7 @@ impl HexagonVcpu {
                 || raw.data.starts_with(HARDWARE_V1_TAG)
                 || raw.data.starts_with(GUEST_TAG)
                 || raw.data.starts_with(ICACHE_TAG)
+                || raw.data.starts_with(FETCH_TAG)
                 || raw.data.starts_with(BUS_TAG))
     }
 
@@ -1037,6 +1050,7 @@ impl HexagonVcpu {
             && tag != COUNTER_TAG
             && tag != GUEST_TAG
             && tag != ICACHE_TAG
+            && tag != FETCH_TAG
             && tag != BUS_TAG
             && tag != HARDWARE_TAG
             && tag != HARDWARE_V1_TAG
@@ -1065,9 +1079,10 @@ impl HexagonVcpu {
         let (tag, payload) = raw.data.split_at(TAG.len());
         // Keep the original hardware version across the generic clock,
         // counter and FP envelope removal below.
+        let hardware_tag = tag;
         let legacy_hardware = tag == HARDWARE_V1_TAG;
         let bus_image = tag == BUS_TAG;
-        let icache_image = tag == ICACHE_TAG;
+        let icache_image = tag == ICACHE_TAG || tag == FETCH_TAG;
         let guest_image = tag == GUEST_TAG || icache_image;
         let hardware_image = tag == HARDWARE_TAG || legacy_hardware || bus_image || guest_image;
         if hardware_image != self.hardware.is_some() {
@@ -1150,47 +1165,7 @@ impl HexagonVcpu {
             floating_point,
             reservation_size,
         } = if hardware_image {
-            let (hw, cpu): (Box<Hardware>, CurrentImage) = if legacy_hardware {
-                let (banks, cpu) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
-                    .map_err(invalid)?;
-                let hw = Hardware::from_registers(banks)
-                    .ok_or_else(|| invalid("locked legacy hardware image"))?;
-                (Box::new(hw), cpu)
-            } else if !guest_image {
-                let (system, cpu): (Box<crate::isa::hexagon::hardware::SystemFile>, CurrentImage) =
-                    crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
-                (
-                    Box::new(Hardware {
-                        system: *system,
-                        guest: [0; 4],
-                        icache: Default::default(),
-                    }),
-                    cpu,
-                )
-            } else if !icache_image {
-                let (system, guest, cpu): (
-                    Box<crate::isa::hexagon::hardware::SystemFile>,
-                    [u32; 4],
-                    CurrentImage,
-                ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
-                    .map_err(invalid)?;
-                (
-                    Box::new(Hardware {
-                        system: *system,
-                        guest,
-                        icache: Default::default(),
-                    }),
-                    cpu,
-                )
-            } else {
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
-            };
-            if icache_image != hw.icache.present() {
-                return Err(invalid("instruction cache version differs"));
-            }
-            if !hw.valid(self._isa) || !hw.matches_clocks(&cpu.core.registers.c) {
-                return Err(invalid("invalid hardware register file"));
-            }
+            let (hw, cpu) = monitor::restore(hardware_tag, payload, self._isa)?;
             hardware = Some(hw);
             cpu
         } else if virtual_image {

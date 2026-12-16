@@ -130,15 +130,48 @@ has an empty `fICINVA` body. The `hardware::mmu::icinva` and
 `hvm_memory::icinva` tests therefore use explicit fault frames and cache
 hit counts as their checks.
 
+## Instruction fetch
+
+On the Monitor board, [SYSCFG.ICEN](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/reg_fields_def.h.inc)
+enables 32-byte instruction fills. Fetch checks alignment and JTLB
+permissions before looking up a word, including on hits. An untranslated
+address uses the board's global cacheable mapping. With MMUEN set,
+the board caches policies 0, 1, 5 and 7 and bypasses the array for
+devices, uncached pages and reserved policies. These choices follow
+[V69 §5.10](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=89) and the attribute
+numbers in [HVM Table 9-5](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=37).
+A short backing region that contains the demanded word can still
+serve it without a fill. A completed fetch survives a later packet
+exception.
+
+The V62 and V69 tag formats use the virtual page and either a global
+match or the current ASID. The V65–V68 manuals describe narrower tag
+ports. On this board those ports expose physical bits above the set.
+The CPU retains each filled line's complete 36-bit physical origin so
+a truncated tag cannot produce a false hit. The first unreserved
+invalid way is preferred, followed by the first unreserved way. A set
+with all ways reserved bypasses on a miss. These are board choices.
+The pinned system emulators do not supply nonzero tag readback.
+
+Changing RAM does not overwrite a resident instruction. Invalidate
+the line to expose the new bytes. A native packet is selected using
+the fetched words. The lifter stores the packet image and revision in
+`OpKind::HexagonEncodedCommit`. The interpreter checks all words before
+issuing the packet when ICEN is set. A stale block exits as unsupported
+at the packet PC, before any register, store or counter update. A caller
+can use `HexagonHardware::cached_instruction_word` to obtain the visible
+word on a hit. It returns `None` on a miss or denied access. A memory
+backend supplies a side-effect-free `SmirMemory::hexagon_instruction_bytes`
+for fills. The older hand-built commit variants remain usable with
+ICEN clear.
+
 ## Indexed instruction cache operations
 
 The Monitor board selects 32 KiB of instruction storage with 32-byte
 lines. Each line contains eight words. `ictagr`, `ictagw`, `icdatar`,
 `icdataw` and `icinvidx` take a register selector in slot 2 and issue
 alone. They require Monitor privilege and never translate the selector.
-The board implements the ECC data-write port starting at V66. This
-models explicit array maintenance. Ordinary demand fetches still read
-coherent memory.
+The board implements the ECC data-write port starting at V66.
 
 The table lists the inclusive Rs bit ranges used by the board. The
 lowest one or two Rs bits select a way, and Rs[4:2] selects a data word.
@@ -171,12 +204,19 @@ Invalidation clears valid across the selected ways and preserves
 the remaining tag fields and data. A tag or data write also evicts
 matching native code.
 
-A nonempty array uses `RAXHS005`. The HS004 prefix and G file are
+An array containing only maintenance data uses `RAXHS005`. The HS004 prefix and G file are
 followed by a little-endian 64-bit count and up to 1,024 ordered
 38-byte rows before the CPU payload. Each row holds a 16-bit set/way
 selector, a 32-bit read-format tag and eight 32-bit data words. Zero
 rows, duplicates, reserved bits and impossible selectors are rejected.
 An empty array uses the previous wire formats.
+
+`RAXHS006` extends the array with a 64-bit count and sorted pairs of
+16-bit selectors and 64-bit physical line addresses. It is used while
+origins are live or the array contains data outside the explicit write
+port's reach. A selector must name a valid filled way. The origin must
+be 32-byte aligned, fit in 36 bits and agree with the set and visible
+tag. Invalidation removes its origin. Prior images load without origins.
 
 Both pinned QEMU system builds return zero after nonzero writes to
 these arrays. The differential program checks reset and register

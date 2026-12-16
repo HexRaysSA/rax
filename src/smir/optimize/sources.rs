@@ -51,6 +51,7 @@ impl OpKind {
             OpKind::HexagonCheckVectorWrites(claim) => result.extend(claim.condition()),
             OpKind::HexagonPacketBegin
             | OpKind::HexagonPacketCommit
+            | OpKind::HexagonEncodedCommit { .. }
             | OpKind::HexagonCyclePacketCommit
             | OpKind::HexagonLegacyPacketCommit => {
                 result.extend(super::hexagon_packets::boundary_sources());

@@ -95,6 +95,17 @@ pub trait SmirMemory: Send {
         None
     }
 
+    /// Side-effect-free instruction backing read for the Hexagon Monitor.
+    /// The physical address can include PA[35:32]. A cache miss must
+    /// never read through a device callback.
+    fn hexagon_instruction_bytes(
+        &self,
+        _address: u64,
+        _bytes: &mut [u8],
+    ) -> Option<Result<(), MemoryError>> {
+        None
+    }
+
     /// Available bytes including the addressed byte in one Hexagon
     /// scatter/gather translation. This is a page check, independent of
     /// the enabled lanes. Flat memory imposes no translation boundary.
@@ -458,7 +469,14 @@ impl SmirMemory for FlatMemory {
         address: u32,
         bytes: &mut [u8],
     ) -> Option<Result<(), MemoryError>> {
-        let addr = u64::from(address);
+        self.hexagon_instruction_bytes(address.into(), bytes)
+    }
+
+    fn hexagon_instruction_bytes(
+        &self,
+        addr: u64,
+        bytes: &mut [u8],
+    ) -> Option<Result<(), MemoryError>> {
         Some(self.offset(addr).and_then(|start| {
             let end = self.end(start, addr, bytes.len())?;
             bytes.copy_from_slice(&self.data[start..end]);

@@ -680,6 +680,7 @@ mod direct_guest;
 mod events;
 mod guest;
 mod icache;
+mod ifetch;
 mod interrupts;
 mod mmu;
 mod packet_count;

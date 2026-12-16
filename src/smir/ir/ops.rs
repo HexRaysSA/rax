@@ -1242,6 +1242,13 @@ pub enum OpKind {
 
     /// Publish the current Hexagon packet's validated memory/register effects.
     HexagonPacketCommit,
+    /// Lifted packets retain the complete word image. The closing PC
+    /// defines its length. The remaining elements are zero. Handwritten
+    /// commits above and below cannot prove cached instruction identity.
+    HexagonEncodedCommit {
+        isa: crate::config::HexagonIsa,
+        words: [u32; 4],
+    },
     /// V55 and V60 advance UPCYCLE but lack PKTCOUNT and UTIMER.
     HexagonCyclePacketCommit,
     /// V4 and V5 retire without these counters, even when reserved

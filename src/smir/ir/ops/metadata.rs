@@ -15,6 +15,7 @@ impl OpKind {
     pub(crate) fn hexagon_clock_profile(&self) -> Option<crate::isa::hexagon::clocks::Profile> {
         use crate::isa::hexagon::clocks::Profile;
         match self {
+            Self::HexagonEncodedCommit { isa, .. } => Some(Profile::for_isa(*isa)),
             Self::HexagonPacketCommit => Some(Profile::CycleAndTimer),
             Self::HexagonCyclePacketCommit => Some(Profile::Cycle),
             Self::HexagonLegacyPacketCommit => Some(Profile::None),
@@ -30,6 +31,7 @@ impl OpKind {
             self,
             OpKind::HexagonPacketBegin
                 | OpKind::HexagonPacketCommit
+                | OpKind::HexagonEncodedCommit { .. }
                 | OpKind::HexagonCyclePacketCommit
                 | OpKind::HexagonLegacyPacketCommit
                 | OpKind::HexagonBreak
@@ -170,6 +172,14 @@ impl OpKind {
         match self {
             // Even packets without an explicit C19:18 transfer can
             // increment PKTCOUNT. The staged half-writes publish here too.
+            OpKind::HexagonEncodedCommit { isa, .. } => {
+                use crate::isa::hexagon::clocks::Profile;
+                match Profile::for_isa(*isa) {
+                    Profile::None => Vec::new(),
+                    Profile::Cycle => OpKind::HexagonCyclePacketCommit.dests(),
+                    Profile::CycleAndTimer => OpKind::HexagonPacketCommit.dests(),
+                }
+            }
             OpKind::HexagonPacketCommit => vec![
                 VReg::Arch(ArchReg::Hexagon(HexagonReg::PktCountLo)),
                 VReg::Arch(ArchReg::Hexagon(HexagonReg::PktCountHi)),
@@ -1077,7 +1087,8 @@ impl OpKind {
         }
         matches!(
             self,
-            OpKind::HexagonPacketCommit
+            OpKind::HexagonEncodedCommit { .. }
+                | OpKind::HexagonPacketCommit
                 | OpKind::HexagonCyclePacketCommit
                 | OpKind::HexagonLegacyPacketCommit
                 | OpKind::HexagonZeroLine { .. }

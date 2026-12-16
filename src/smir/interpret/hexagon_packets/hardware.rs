@@ -105,3 +105,78 @@ pub(super) fn deliver(context: &mut SmirContext, event: MonitorEvent) -> BlockRe
     context.arch_regs.set_pc(context.pc);
     BlockResult::Continue(context.pc)
 }
+
+impl PacketMemory<'_> {
+    /// An encoded block is a candidate for execution, not an instruction
+    /// source. Check each word against the same fetch path as the CPU,
+    /// before taking the snapshot for data and register rollback.
+    pub(super) fn cached_fetch(
+        &mut self,
+        context: &mut SmirContext,
+        pc: GuestAddr,
+        body: &[SmirOp],
+    ) -> Option<BlockResult> {
+        let reject = |operation| {
+            Some(BlockResult::Exit(ExitReason::Unsupported {
+                addr: pc,
+                operation,
+            }))
+        };
+        let Some(end) = body
+            .iter()
+            .find(|op| op.kind.hexagon_clock_profile().is_some())
+        else {
+            return reject("missing Hexagon packet boundary");
+        };
+        let OpKind::HexagonEncodedCommit { isa, words } = end.kind else {
+            return reject("missing Hexagon instruction image");
+        };
+        let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
+            return reject("missing Hexagon hardware");
+        };
+        let hw = h.hardware.as_deref_mut().expect("active instruction cache");
+        let delta = (end.guest_pc as u32).wrapping_sub(pc as u32);
+        if hw.read(29) as u8 != HexagonHardware::revision(isa) || delta > 12 || delta & 3 != 0 {
+            return reject("invalid Hexagon instruction image");
+        }
+        let count = (delta / 4 + 1) as usize;
+        if words[count..].iter().any(|&w| w != 0)
+            || words[..count]
+                .iter()
+                .enumerate()
+                .any(|(i, w)| matches!((w >> 14) & 3, 0 | 3) != (i + 1 == count))
+        {
+            return reject("invalid Hexagon packet parse");
+        }
+        for (i, &word) in words[..count].iter().enumerate() {
+            let at = (pc as u32).wrapping_add(4 * i as u32);
+            let request = match hw.instruction_fetch(at, pc as u32) {
+                Ok(request) => request,
+                Err(cause) => return Some(deliver(context, MonitorEvent::address(cause, at))),
+            };
+            if request.multiple {
+                self.hardware.multiple.set(true);
+            }
+            let result = request.read(self.inner.scalar_endian() == Endian::Big, |pa, bytes| {
+                self.inner
+                    .hexagon_instruction_bytes(pa, bytes)
+                    .ok_or(ExitReason::Unsupported {
+                        addr: pc,
+                        operation: "missing Hexagon instruction backing",
+                    })?
+                    .map_err(|error| memory_exit(error, false, pc))
+            });
+            let (fetched, fill) = match result {
+                Ok(result) => result,
+                Err(reason) => return Some(BlockResult::Exit(reason)),
+            };
+            if let Some(fill) = fill {
+                hw.publish_fill(fill);
+            }
+            if word != fetched {
+                return reject("stale Hexagon packet image");
+            }
+        }
+        None
+    }
+}

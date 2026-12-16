@@ -7,6 +7,8 @@ pub(crate) struct Mapping {
     pub physical: u64,
     pub remaining: usize,
     pub multiple: bool,
+    pub cache: u8,
+    pub global: bool,
 }
 
 impl Hardware {
@@ -59,6 +61,8 @@ impl Hardware {
             physical,
             remaining,
             multiple: hits.next().is_some(),
+            cache,
+            global: entry.global(),
         })
     }
 }

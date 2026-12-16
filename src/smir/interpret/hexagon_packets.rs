@@ -401,8 +401,10 @@ impl SmirInterpreter {
                     }
                     *written = true;
                 }
-                OpKind::HexagonLegacyPacketCommit | OpKind::HexagonCyclePacketCommit
-                    if count_writes != [false; 2] =>
+                _ if count_writes != [false; 2]
+                    && op.kind.hexagon_clock_profile().is_some_and(|profile| {
+                        profile != crate::isa::hexagon::clocks::Profile::CycleAndTimer
+                    }) =>
                 {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
@@ -513,6 +515,7 @@ impl SmirInterpreter {
                 _ if active.is_some() && op.kind.hexagon_clock_profile().is_some() => active = None,
                 OpKind::HexagonPacketBegin
                 | OpKind::HexagonPacketCommit
+                | OpKind::HexagonEncodedCommit { .. }
                 | OpKind::HexagonCyclePacketCommit
                 | OpKind::HexagonLegacyPacketCommit => {
                     return BlockResult::Exit(ExitReason::Unsupported {
@@ -600,8 +603,18 @@ impl SmirInterpreter {
                         ),
                     );
                 }
-                if (memory.hvm.is_some() || memory.hardware.enabled())
-                    && let Err(reason) = memory.check_fetch(op.guest_pc, &block.ops[index + 1..])
+                let body = &block.ops[index + 1..];
+                if memory
+                    .hardware
+                    .registers
+                    .as_deref()
+                    .is_some_and(|hw| hw.instruction_cache_enabled())
+                {
+                    if let Some(result) = memory.cached_fetch(context, op.guest_pc, body) {
+                        return result;
+                    }
+                } else if (memory.hvm.is_some() || memory.hardware.enabled())
+                    && let Err(reason) = memory.check_fetch(op.guest_pc, body)
                 {
                     return memory.hardware.failure(context, reason);
                 }
@@ -923,7 +936,7 @@ impl SmirInterpreter {
                             crate::isa::hexagon::clocks::PACKET_CYCLES,
                         );
                     }
-                    if matches!(op.kind, OpKind::HexagonPacketCommit) {
+                    if profile == crate::isa::hexagon::clocks::Profile::CycleAndTimer {
                         let fp_trap = floating_point && fp::trap_pending(h.usr, h.fp_trap_enables);
                         let hw = entry.hardware.as_deref();
                         let counter = counters::Policy::new(

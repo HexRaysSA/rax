@@ -144,6 +144,15 @@ impl HexagonLifter {
                 mnemonic: "invalid Hexagon packet parse or hardware-loop combination".into(),
             });
         }
+        // prefix_at checked the contiguous PC and word() bounded the packet.
+        let offset = (addr as u32).wrapping_sub(self.packet_start_pc as u32);
+        let Some(slot) = self.packet_flow.words.get_mut((offset / 4) as usize) else {
+            return Err(LiftError::Unsupported {
+                addr,
+                mnemonic: "Hexagon packet exceeds four words".into(),
+            });
+        };
+        *slot = word;
         // `0b00` is the duplex (two 16-bit sub-insns) end-of-packet marker;
         // `0b11` is a single-word end-of-packet (or a lone instruction).
         self.prev_word_ended_packet = parse == 0b11 || parse == 0b00;
@@ -216,11 +225,9 @@ impl HexagonLifter {
                     },
                 ));
             }
-            use crate::isa::hexagon::clocks::Profile;
-            let commit = match Profile::for_isa(self.isa) {
-                Profile::None => OpKind::HexagonLegacyPacketCommit,
-                Profile::Cycle => OpKind::HexagonCyclePacketCommit,
-                Profile::CycleAndTimer => OpKind::HexagonPacketCommit,
+            let commit = OpKind::HexagonEncodedCommit {
+                isa: self.isa,
+                words: self.packet_flow.words,
             };
             ops.push(SmirOp::new(OpId(0), addr, commit));
         }

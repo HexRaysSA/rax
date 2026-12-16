@@ -407,7 +407,7 @@ impl HexagonVcpu {
         Ok(v)
     }
 
-    fn fetch_word(&self, pc: u32) -> Result<u32> {
+    fn fetch_word(&mut self, pc: u32) -> Result<u32> {
         if pc & 3 != 0 {
             return Err(Error::AlignmentFault {
                 pc: pc as u64,
@@ -415,6 +415,9 @@ impl HexagonVcpu {
                 alignment: 4,
                 access: crate::error::MemoryAccessKind::Fetch,
             });
+        }
+        if self.hardware.is_some() {
+            return self.fetch_hardware_word(pc);
         }
         // Instruction words belong to the packet-entry image even when a
         // pending store overlaps a later word of this same packet.

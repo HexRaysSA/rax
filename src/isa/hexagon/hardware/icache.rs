@@ -4,10 +4,12 @@ use super::Hardware;
 use crate::isa::hexagon::decode::{Cache, IcacheCommand};
 use serde::{Deserialize, Serialize};
 
+mod fetch;
+
 const VALID: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Line {
+pub(crate) struct Line {
     // Set in bits 13:5 and way in 1:0. A tag is stored in ICTAGR format.
     key: u16,
     tag: u32,
@@ -22,7 +24,9 @@ impl Line {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Array {
-    lines: Vec<Line>,
+    pub(crate) lines: Vec<Line>,
+    /// Full physical line origins for demand-filled ways, sorted by key.
+    origins: Vec<(u16, u64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -104,6 +108,13 @@ impl Layout {
 }
 
 impl Array {
+    pub(crate) fn maintained(lines: Vec<Line>) -> Self {
+        Self {
+            lines,
+            origins: Vec::new(),
+        }
+    }
+
     pub(crate) fn present(&self) -> bool {
         !self.lines.is_empty()
     }
@@ -146,10 +157,8 @@ impl Array {
                 l.occupied()
                     && l.key == layout.key(IcacheCommand::WriteTag, l.key.into())
                     && l.tag & !tag_mask == 0
-                    && (l.data == [0; 8]
-                        || (revision >= 0x66
-                            && l.key == layout.key(IcacheCommand::WriteData, l.key.into())))
             })
+            && self.valid_origins(&layout)
     }
 }
 
@@ -190,12 +199,18 @@ impl Hardware {
 
     pub(crate) fn publish_cache(&mut self, change: Change) {
         match change {
-            Change::WriteTag { key, tag } => self.icache.update(key, |l| l.tag = tag),
+            Change::WriteTag { key, tag } => {
+                self.icache.remove_origin(key);
+                self.icache.update(key, |l| l.tag = tag);
+            }
             Change::WriteData { key, word, value } => self
                 .icache
                 .update(key, |l| l.data[usize::from(word)] = value),
             _ => {
                 if let Some(set) = change.selection() {
+                    self.icache
+                        .origins
+                        .retain(|(key, _)| !set.matches((*key).into()));
                     self.icache.lines.retain_mut(|line| {
                         if set.matches(line.key.into()) {
                             line.tag &= !VALID;

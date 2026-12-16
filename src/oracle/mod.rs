@@ -1377,7 +1377,8 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         OpKind::HexagonTrace(trace) => hexagon::trace_json(*trace),
         OpKind::HexagonCheckFrame { sp, limit } => op_json!("hexagon_check_frame", sp, limit),
         OpKind::HexagonPacketBegin => hexagon::packet_boundary_json(true),
-        OpKind::HexagonPacketCommit
+        OpKind::HexagonEncodedCommit { .. }
+        | OpKind::HexagonPacketCommit
         | OpKind::HexagonCyclePacketCommit
         | OpKind::HexagonLegacyPacketCommit => hexagon::packet_boundary_json(false),
         OpKind::HexagonWritePacketCount { high, src } => {

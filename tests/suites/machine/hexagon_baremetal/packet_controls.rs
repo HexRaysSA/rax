@@ -286,7 +286,7 @@ fn frame_and_count_controls_lift_and_unrepresented_control_registers_still_rejec
                         ops.iter().all(|op| matches!(
                             op.kind,
                             rax::smir::OpKind::HexagonPacketBegin
-                                | rax::smir::OpKind::HexagonPacketCommit
+                                | rax::smir::OpKind::HexagonEncodedCommit { .. }
                         )),
                         "C{index}, {ops:?}"
                     );

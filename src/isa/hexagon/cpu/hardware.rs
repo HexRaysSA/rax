@@ -22,6 +22,30 @@ impl HexagonVcpu {
         self.hardware.as_deref()
     }
 
+    pub(super) fn fetch_hardware_word(&mut self, pc: u32) -> Result<u32> {
+        let request = self
+            .hardware()
+            .expect("hardware fetch")
+            .instruction_fetch(pc, self.old_regs().pc())
+            .map_err(|cause| Error::PageFault {
+                vaddr: pc.into(),
+                error_code: cause.into(),
+            })?;
+        if request.multiple {
+            *self.effects.multiple.get_mut() = true;
+        }
+        let (word, fill) = request.read(self.endian == Endianness::Big, |pa, bytes| {
+            self.read_packet_ram(pa, bytes)
+        })?;
+        if let Some(fill) = fill {
+            self.hardware
+                .as_deref_mut()
+                .expect("hardware fetch")
+                .publish_fill(fill);
+        }
+        Ok(word)
+    }
+
     pub(super) fn step_hardware(&mut self) -> Result<Option<VcpuExit>> {
         // Never interrupt a suspended packet while a device request is live.
         if self.effects.initial.is_none()

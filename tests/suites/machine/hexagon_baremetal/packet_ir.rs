@@ -364,7 +364,15 @@ fn packet_boundaries_are_observable_optimization_and_native_admission_barriers()
     assert_eq!(write.source_vregs(), vec![src]);
     assert!(!write.is_jit_safe());
     assert!(!SmirOp::new(OpId(0), 0x1000, write).is_jit_safe());
+    use rax::config::HexagonIsa;
+    let encoded = |isa| OpKind::HexagonEncodedCommit {
+        isa,
+        words: [0x7f00_c000, 0, 0, 0],
+    };
     for boundary in [
+        encoded(HexagonIsa::V4),
+        encoded(HexagonIsa::V55),
+        encoded(HexagonIsa::V69),
         OpKind::HexagonPacketBegin,
         OpKind::HexagonPacketCommit,
         OpKind::HexagonLegacyPacketCommit,
@@ -382,9 +390,23 @@ fn packet_boundaries_are_observable_optimization_and_native_admission_barriers()
         .map(|reg| VReg::Arch(ArchReg::Hexagon(reg)));
         assert_eq!(
             boundary.dests(),
-            if matches!(boundary, OpKind::HexagonPacketCommit) {
+            if matches!(
+                boundary,
+                OpKind::HexagonPacketCommit
+                    | OpKind::HexagonEncodedCommit {
+                        isa: HexagonIsa::V69,
+                        ..
+                    }
+            ) {
                 count_registers.to_vec()
-            } else if matches!(boundary, OpKind::HexagonCyclePacketCommit) {
+            } else if matches!(
+                boundary,
+                OpKind::HexagonCyclePacketCommit
+                    | OpKind::HexagonEncodedCommit {
+                        isa: HexagonIsa::V55,
+                        ..
+                    }
+            ) {
                 count_registers[2..4].to_vec()
             } else {
                 vec![]
@@ -394,7 +416,8 @@ fn packet_boundaries_are_observable_optimization_and_native_admission_barriers()
             boundary.writes_memory(),
             matches!(
                 boundary,
-                OpKind::HexagonPacketCommit
+                OpKind::HexagonEncodedCommit { .. }
+                    | OpKind::HexagonPacketCommit
                     | OpKind::HexagonCyclePacketCommit
                     | OpKind::HexagonLegacyPacketCommit
             )
@@ -474,12 +497,10 @@ fn hardware_loop_transfers_only_after_the_packet_body() {
         .lift_insn(0x1000, &0x7f008000_u32.to_le_bytes(), &mut lift)
         .unwrap();
     assert!(!head.control_flow.ends_block());
-    assert!(
-        !head
-            .ops
-            .iter()
-            .any(|op| matches!(op.kind, OpKind::HexagonPacketCommit))
-    );
+    assert!(!head.ops.iter().any(|op| matches!(
+        op.kind,
+        OpKind::HexagonPacketCommit | OpKind::HexagonEncodedCommit { .. }
+    )));
     let tail = lifter
         .lift_insn(0x1004, &0x7f00c000_u32.to_le_bytes(), &mut lift)
         .unwrap();
@@ -490,12 +511,22 @@ fn hardware_loop_transfers_only_after_the_packet_body() {
     assert_eq!(tail.branch_targets, [0x1008]);
     assert!(matches!(
         tail.ops.last().unwrap().kind,
-        OpKind::HexagonPacketCommit
+        OpKind::HexagonEncodedCommit {
+            words: [0x7f00_8000, 0x7f00_c000, 0, 0],
+            ..
+        }
     ));
     let next = lifter
         .lift_insn(0x1008, &0x7f00c000_u32.to_le_bytes(), &mut lift)
         .unwrap();
     assert!(!next.control_flow.ends_block());
+    assert!(matches!(
+        next.ops.last().unwrap().kind,
+        OpKind::HexagonEncodedCommit {
+            words: [0x7f00_c000, 0, 0, 0],
+            ..
+        }
+    ));
 }
 
 #[test]

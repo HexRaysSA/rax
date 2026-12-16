@@ -10,6 +10,7 @@ use crate::isa::hexagon::decode::PacketRules;
 #[derive(Default)]
 pub(super) struct PacketFlow {
     pub(super) rules: PacketRules,
+    pub(super) words: [u32; 4],
     transfers: Vec<Transfer>,
     // Calls and predicated indirect jumps have no conditional variant in
     // ControlFlow. Their guard is a computed scalar, never an ambient flag.

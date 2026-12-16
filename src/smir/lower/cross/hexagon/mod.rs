@@ -206,6 +206,18 @@ impl NativePacket {
     ) -> Option<Self> {
         let function = lift(isa, pc, words, level)?;
         let block = function.entry_block()?;
+        // Never associate a cached leaf with a different fetch image,
+        // even if an optimizer altered a boundary in a valid packet.
+        let crate::smir::ir::ops::OpKind::HexagonEncodedCommit {
+            isa: lifted,
+            words: image,
+        } = block.ops.last()?.kind
+        else {
+            return None;
+        };
+        if lifted != isa || image != words.map(|w| w.unwrap_or_default()) {
+            return None;
+        }
         let Terminator::IndirectBranch {
             target,
             ref possible_targets,

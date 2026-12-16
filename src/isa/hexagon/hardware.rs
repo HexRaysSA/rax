@@ -47,9 +47,9 @@ pub(crate) struct SystemFile {
 }
 
 impl Hardware {
-    pub fn new(isa: HexagonIsa) -> Self {
+    pub(crate) fn revision(isa: HexagonIsa) -> u8 {
         use HexagonIsa::*;
-        let revision = match isa {
+        match isa {
             V4 => 0x04,
             V5 => 0x05,
             V55 => 0x55,
@@ -60,7 +60,11 @@ impl Hardware {
             V67 => 0x67,
             V68 => 0x68,
             V69 => 0x69,
-        };
+        }
+    }
+
+    pub fn new(isa: HexagonIsa) -> Self {
+        let revision = u32::from(Self::revision(isa));
         let mut hw = Self {
             system: SystemFile::default(),
             guest: [0; 4],
