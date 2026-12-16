@@ -85,6 +85,15 @@ impl HexagonVcpu {
             let remaining = target
                 .extent(address, usize::MAX, None)
                 .ok_or_else(device)?;
+            let remaining = if let Some(hw) = self.issued_hardware() {
+                hw.device_extent(address.into(), remaining, target, access)
+                    .map_err(|cause| Error::PageFault {
+                        vaddr: address.into(),
+                        error_code: cause.into(),
+                    })?
+            } else {
+                remaining
+            };
             return Ok((address.into(), remaining));
         };
         let translation = vm
@@ -135,7 +144,7 @@ impl HexagonVcpu {
         &self,
         address: u32,
     ) -> Result<Option<hardware::CacheAction>> {
-        match self.logical_address(address, Fetch) {
+        match self.translated(address, Fetch, Target::InstructionProbe) {
             Ok(_) => Ok(Some(hardware::CacheAction::InstructionSet(address))),
             Err(Error::PageFault { vaddr, error_code }) => {
                 match crate::isa::hexagon::memory_access::icinva_fault(error_code as u8) {
@@ -195,7 +204,11 @@ impl HexagonVcpu {
     /// the first translation, even when no enabled lane reaches its end.
     /// The flat profile has no guest page table.
     pub(super) fn check_indexed_region(&self, base: u32, limit: u32, write: bool) -> Result<()> {
-        if self.hvm.is_some() || self.issued_hardware().is_some_and(|hw| hw.mmu_enabled()) {
+        if self.hvm.is_some()
+            || self
+                .issued_hardware()
+                .is_some_and(|hw| hw.mmu_enabled() || hw.devices.is_some())
+        {
             let access = if write { Write } else { Read };
             let (_, remaining) = self.translated(base, access, Target::Vector)?;
             if limit as usize >= remaining {

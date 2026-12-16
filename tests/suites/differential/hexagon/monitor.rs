@@ -7,6 +7,8 @@ use rax::smir::ir::{context::ArchRegState, memory::SmirMemory};
 use rax::smir::optimize::OptLevel;
 use rax::smir::{BlockResult, ExitReason, FlatMemory, SmirInterpreter};
 
+#[path = "monitor_devices.rs"]
+mod devices;
 #[path = "monitor_events.rs"]
 mod events;
 #[path = "monitor_hvx.rs"]
@@ -185,11 +187,23 @@ fn compare(cases: &[(String, String)], path: &str, expected: &[u8], actual: &[u8
 }
 
 fn check(cases: &[(String, String)], image: &[u8], expected: &[u8]) {
+    check_board(cases, image, expected, false)
+}
+
+fn check_board(cases: &[(String, String)], image: &[u8], expected: &[u8], attached: bool) {
+    use rax::isa::hexagon::HexagonCore;
     let size = DATA + expected.len() + 4096;
     let host = |level: Option<OptLevel>| {
         let ram = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), size)]).unwrap());
         ram.write_slice(&image, GuestAddress(0)).unwrap();
-        let mut cpu = HexagonVcpu::new_hardware(0, ram.clone(), ISA, Endianness::Little);
+        let mut cpu = if attached {
+            HexagonCore::new(ISA, 1)
+                .unwrap()
+                .vcpu(0, ram.clone(), Endianness::Little)
+                .unwrap()
+        } else {
+            HexagonVcpu::new_hardware(0, ram.clone(), ISA, Endianness::Little)
+        };
         let mut initial = HexagonRegisters::default();
         initial.set_pc(START as u32);
         let mut ctx = packet::context(&initial);
@@ -197,7 +211,11 @@ fn check(cases: &[(String, String)], image: &[u8], expected: &[u8]) {
         let ArchRegState::Hexagon(h) = &mut ctx.arch_regs else {
             unreachable!()
         };
-        h.hardware = Some(Box::new(HexagonHardware::new(ISA)));
+        h.hardware = if attached {
+            Some(HexagonCore::new(ISA, 1).unwrap().hardware(0).unwrap())
+        } else {
+            Some(Box::new(HexagonHardware::new(ISA)))
+        };
         let mut mem = FlatMemory::new(size);
         mem.load(0, &image);
         let mut start = START;

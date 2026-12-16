@@ -67,6 +67,7 @@ impl Hardware {
         let remaining = target
             .hardware_extent(physical, length, cache)
             .ok_or(0x26u8)?;
+        let remaining = self.device_extent(physical, remaining, target, access)?;
         Ok(Mapping {
             physical,
             remaining,

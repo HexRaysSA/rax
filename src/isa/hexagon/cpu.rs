@@ -346,6 +346,8 @@ impl HexagonVcpu {
             && CometTimer::word(addr as u32)
         {
             buf = self.packet_timer(vm.time.timer).read(addr as u32);
+        } else if let Some(hw) = self.issued_hardware().filter(|hw| hw.device_word(addr)) {
+            buf = self.packet_device_read(hw, addr).to_le_bytes();
         } else {
             self.read_packet_data(addr, &mut buf)?;
         }
@@ -383,8 +385,12 @@ impl HexagonVcpu {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
-        if self.hvm.is_some() && CometTimer::word(addr as u32) {
-            self.stage_timer(addr as u32, bytes);
+        if (self.hvm.is_some() && CometTimer::word(addr as u32))
+            || self
+                .issued_hardware()
+                .is_some_and(|hw| hw.device_word(addr))
+        {
+            self.stage_device(addr as u32, bytes);
         } else {
             self.write_packet_memory(addr, &bytes)?;
         }

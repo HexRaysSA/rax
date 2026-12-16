@@ -33,6 +33,8 @@ pub(super) fn external_limit(at: u64) -> Option<usize> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
+    /// ICINVA translates the operand without a bus transaction.
+    InstructionProbe,
     Ordinary,
     ScalarWord,
     Vector,

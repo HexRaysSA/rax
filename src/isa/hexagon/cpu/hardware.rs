@@ -153,10 +153,11 @@ impl HexagonVcpu {
         }
         // Never interrupt a suspended packet while a device request is live.
         if self.effects.initial.is_none()
-            && let Some(target) = self
-                .hardware
-                .as_deref_mut()
-                .and_then(|hw| hw.take_interrupt(self.regs.pc()))
+            && let Some(target) = self.hardware.as_deref_mut().and_then(|hw| {
+                let target = hw.take_interrupt(self.regs.pc());
+                hw.project_clocks(&mut self.regs.c);
+                target
+            })
         {
             self.monitor.clear();
             self.set_pc(target);
@@ -216,6 +217,24 @@ impl HexagonVcpu {
         })?;
         if let Some(value) = hw.config_word(address) {
             return Ok(value);
+        }
+        if hw.device_word(address) {
+            hw.device_extent(
+                address,
+                4,
+                crate::isa::hexagon::memory_access::Target::ScalarWord,
+                crate::error::MemoryAccessKind::Read,
+            )
+            .map_err(|cause| Error::PageFault {
+                vaddr: address,
+                error_code: cause.into(),
+            })?;
+            let value = hw.read_device(address).expect("Monitor address");
+            return Ok(if self.endian == Endianness::Big {
+                value.swap_bytes()
+            } else {
+                value
+            });
         }
         let mut bytes = [0; 4];
         self.monitor

@@ -188,7 +188,7 @@ fn suspended_packet_publishes_only_its_actual_destinations_including_same_value_
                 if restore {
                     let entry = a.get_state().unwrap();
                     let raw = a.capture_backend_context().unwrap().unwrap();
-                    assert_eq!(&raw.data[..8], b"RAXHS011");
+                    assert_eq!(&raw.data[..8], b"RAXHS012");
                     a.restore_checkpoint_context(&entry, &EmulatorState::default(), Some(&raw))
                         .unwrap();
                 }

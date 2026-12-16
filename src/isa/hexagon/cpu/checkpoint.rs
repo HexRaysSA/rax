@@ -49,6 +49,7 @@ const CACHE_TAG: &[u8; 8] = b"RAXHS008";
 const GLOBAL_TAG: &[u8; 8] = b"RAXHS009";
 const CORE_TAG: &[u8; 8] = b"RAXHS010";
 const VECTOR_TAG: &[u8; 8] = b"RAXHS011";
+const BOARD_TAG: &[u8; 8] = b"RAXHS012";
 #[path = "checkpoint_bus.rs"]
 mod bus;
 #[path = "checkpoint_dma.rs"]
@@ -369,7 +370,7 @@ impl Image {
             packets: cpu.packets,
         })
     }
-    fn validate(&self, target: &HexagonVcpu) -> Result<()> {
+    fn validate(&self, target: &HexagonVcpu, entry: Option<&Hardware>) -> Result<()> {
         if self.id != target.id || self.isa != target._isa || self.endian != target.endian {
             return Err(invalid("CPU identity or ISA/endian profile differs"));
         }
@@ -394,6 +395,23 @@ impl Image {
                 .ok_or_else(|| invalid("store log length overflow"))?;
             if write.data.len() > MAX_WRITE_BYTES || total > MAX_PAYLOAD {
                 return Err(invalid("store log exceeds budget"));
+            }
+            if let Some(hw) = entry.filter(|hw| hw.device_word(write.physical())) {
+                // Check the issued access mask, even if a peer changed
+                // the live register while the packet awaited the UART.
+                if write.data.len() != 4
+                    || hw
+                        .device_extent(
+                            write.physical(),
+                            4,
+                            crate::isa::hexagon::memory_access::Target::ScalarWord,
+                            crate::error::MemoryAccessKind::Write,
+                        )
+                        .is_err()
+                {
+                    return Err(invalid("invalid suspended Monitor device access"));
+                }
+                continue;
             }
             if target.hvm.is_some() && CometTimer::word(write.address) && write.data.len() == 4 {
                 continue;
@@ -868,7 +886,7 @@ impl HexagonVcpu {
         }
         image.reservation = right.map(|r| r.address as u32);
         let bus = bus::capture(self, &image, right)?;
-        image.validate(self)?;
+        image.validate(self, entry)?;
         let tracing = self.effects.trace.is_some();
         let counting = self.effects.packet_count_write != [None; 2];
         let admitted = if tracing
@@ -1175,15 +1193,26 @@ impl HexagonVcpu {
             floating_point,
             reservation_size,
         } = if hardware_image {
-            let (hw, entry, cpu) = monitor::restore(hardware_tag, payload, self._isa)?;
+            let (mut hw, mut entry, cpu) = monitor::restore(hardware_tag, payload, self._isa)?;
+            let target = self.hardware().expect("checked hardware profile");
+            if hw.devices.is_some() && target.devices.is_none() {
+                return Err(invalid("Monitor peripherals absent on target"));
+            }
+            if hw.devices.is_none() && target.devices.is_some() {
+                // Older images stored the integer counter in S56:S57
+                // but carried no comparator, phase or interrupt router.
+                if cpu.core.writes.iter().any(|w| {
+                    crate::devices::hexagon::extent(w.physical(), w.data.len()) < w.data.len()
+                }) {
+                    return Err(invalid("legacy RAM write overlaps Monitor peripheral"));
+                }
+                hw.devices = Some(Box::default());
+                if let Some(old) = &mut entry {
+                    old.devices = Some(Box::default());
+                }
+            }
             issued = entry;
-            if hw.thread_mask()
-                != self
-                    .hardware()
-                    .expect("checked hardware profile")
-                    .thread_mask()
-                || hw.read(8) != self.hardware().expect("checked hardware profile").read(8)
-            {
+            if hw.thread_mask() != target.thread_mask() || hw.read(8) != target.read(8) {
                 return Err(invalid("Monitor thread identity or topology differs"));
             }
             hardware = Some(hw);
@@ -1356,7 +1385,7 @@ impl HexagonVcpu {
                 }
             }
         }
-        image.validate(self)?;
+        image.validate(self, issued.as_deref().or(hardware.as_deref()))?;
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
         candidate.hvm = hvm;
         candidate.hardware = hardware;

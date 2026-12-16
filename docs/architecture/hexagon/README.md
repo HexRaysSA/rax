@@ -225,8 +225,10 @@ the board geometry. Offsets `0x2c`, `0x40`, `0x44`, and `0x50` report
 lines. Offset `0x48` reports `(1 << N) - 1` for the configured thread count.
 On V68 and V69, `0x68` reports DMA version 1. On V60 and later, `0x30`
 reports coprocessor presence, `0x34` reports four [HVX contexts](monitor.md#hvx-contexts)
-and `0x6c` reports log2 of the 128-byte vector length. The remaining words in that
-window read as zero. These are configuration reads for firmware startup.
+and `0x6c` reports log2 of the 128-byte vector length. The V66–V69 Monitor
+board also returns `0xfc90` at `0x08` and `0xd81e` at `0x28`. Shift
+each value left 16 bits for the [subsystem and fast interrupt ports](monitor.md#timer-and-interrupt-controller).
+The remaining words in that window read as zero. These are configuration reads for firmware startup.
 See [indexed instruction cache operations](monitor.md#indexed-instruction-cache-operations)
 for the Monitor array geometry. Configuration reads do not model timing.
 
@@ -381,7 +383,8 @@ the older Qualcomm simulator. Selectors outside the implemented thread set
 read as zero and ignore writes. See [thread priority](monitor.md#thread-priority)
 for the cross-thread and scheduling tests.
 [Direct interrupt delivery](monitor.md#interrupt-delivery) also accepts
-software requests on lines 3–5. External device routing is separate.
+software requests on lines 3–5. The [Monitor L2VIC](monitor.md#timer-and-interrupt-controller)
+also supplies lines 2–5 on V66–V69.
 
 ### Guest event registers
 
@@ -440,8 +443,11 @@ array is empty. Nonempty data or unified tags select
 `RAXHS009` retains a pending global cache operation. Multiple Monitor
 threads use [`RAXHS010`](monitor.md#thread-control), including for a
 stopped worker or suspended packet. `RAXHS011` adds the shared V and Q
-files when the core has live vector state. Older formats seed the selected
+files when the core has live vector state. Pre-HS011 formats seed the selected
 context from the saved CPU registers and leave the other files zero.
+`RAXHS012` adds [Monitor peripherals](monitor.md#timer-and-interrupt-controller)
+on V66–V69, even for one thread. It preserves live and packet-entry
+device state during a suspended write.
 
 ### Comet interrupts
 
@@ -858,8 +864,12 @@ write them. The host can seed the halves through the register interface.
 The Monitor core follows the simulator's
 [three cycles per enabled packet](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/translate.c#L1234).
 SYSCFG.PCYCLEEN is sampled at packet entry. SSR.CE controls reads of
-UPCYCLE, an alias of PCYCLE. The sim configuration has no ticking
-external Qtimer, so TIMER and UTIMER retain the initial host value.
+UPCYCLE, an alias of PCYCLE. Standalone `HexagonVcpu::new_hardware`
+has no ticking external Qtimer, so TIMER and UTIMER retain the initial host
+value. In `HexagonCore` and on the V66–V69 Monitor board, both counters
+read the [shared 56-bit Qtimer](monitor.md#timer-and-interrupt-controller).
+It runs independently of PCYCLEEN. At 600 MHz, 125 packets take 375 cycles
+and advance that timer by 12 ticks.
 
 Flat execution and Comet use six processor cycles per retired packet.
 A Comet processor sleeping until a timer deadline also advances through

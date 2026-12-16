@@ -601,7 +601,7 @@ fn monitor_threads_restore_pending_start_shared_state_and_vm_turns() {
         .unwrap();
     let mut saved = SnapshotBundle::load(&f.checkpoint).unwrap();
     for record in saved.backend_contexts().unwrap().entries() {
-        assert_eq!(&record.as_ref().unwrap().data[..8], b"RAXHS010");
+        assert_eq!(&record.as_ref().unwrap().data[..8], b"RAXHS012");
     }
     let inferred = VmConfig::from_checkpoint_bundle(&saved, CliConfig::default()).unwrap();
     assert_eq!(inferred.hexagon_board, Some(HexagonBoardKind::Monitor));

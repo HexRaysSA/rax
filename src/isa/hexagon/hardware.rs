@@ -14,6 +14,7 @@ pub(crate) mod icache;
 pub(crate) use events::Event;
 mod interrupts;
 mod locks;
+mod subsystem;
 pub(crate) use locks::LockPoll;
 mod tags;
 mod threads;
@@ -49,6 +50,8 @@ pub struct Hardware {
     /// Immutable snapshots shared across Monitor issue and checkpoint views.
     #[serde(skip)]
     pub(crate) hvx: hvx::Bank,
+    #[serde(skip)]
+    pub(crate) devices: Option<Box<crate::devices::hexagon::Subsystem>>,
     pub(crate) system: SystemFile,
     pub(crate) guest: [u32; 4],
     pub(crate) icache: icache::Array,
@@ -85,6 +88,7 @@ impl Hardware {
         let mut hw = Self {
             threads: None,
             hvx: Default::default(),
+            devices: None,
             system: SystemFile::default(),
             guest: [0; 4],
             icache: Default::default(),
@@ -104,6 +108,8 @@ impl Hardware {
     pub(crate) fn config_word(&self, address: u64) -> Option<u32> {
         let offset = address.checked_sub(u64::from(self.get(27)) << 16)?;
         Some(match offset {
+            0x08 if self.devices.is_some() => (crate::devices::hexagon::BASE >> 16) as u32,
+            0x28 if self.devices.is_some() => (crate::devices::hexagon::FAST >> 16) as u32,
             0x2c => tlb::COUNT,          // JTLB entries
             0x30 if self.has_hvx() => 1, // coprocessor present
             0x34 if self.has_hvx() => hvx::CONTEXTS as u32,
@@ -153,6 +159,11 @@ impl Hardware {
     }
 
     pub(crate) fn seed_clocks(&mut self, c: &[u32; 32]) {
+        if (self.get(56) != c[30] || self.get(57) != c[31])
+            && let Some(devices) = self.devices.as_deref_mut()
+        {
+            devices.reseed();
+        }
         for (reg, control) in [(PCYCLE, 14), (56, 30)] {
             self.set(reg, c[control]);
             self.set(reg + 1, c[control + 1]);
@@ -235,9 +246,10 @@ impl Hardware {
             let config = self.get(SYSCFG) & !L2GCA;
             self.set(SYSCFG, config | if launch_global { L2GCA } else { 0 });
         }
+        self.advance_timer(1);
         if entry_config & (1 << 6) != 0 {
             // Qualcomm sim translate.c PCYCLES_PER_PACKET. PCYCLE is
-            // advanced after a write. TIMER has no source on this board.
+            // advanced after a write, independently of the QTimer.
             let time = self.pcycle().wrapping_add(3);
             self.set(PCYCLE, time as u32);
             self.set(PCYCLE + 1, (time >> 32) as u32);
@@ -249,6 +261,7 @@ impl Hardware {
         let hw = Self {
             threads: None,
             hvx: Default::default(),
+            devices: None,
             system: SystemFile {
                 banks,
                 ..Default::default()
@@ -266,6 +279,10 @@ impl Hardware {
             && self.threads.as_deref().is_none_or(|t| t.supported_by(isa))
             && self.icache.valid(reset.get(29) as u8)
             && self.tags.valid(reset.get(29) as u8)
+            && self
+                .devices
+                .as_deref()
+                .is_none_or(|d| Self::revision(isa) >= 0x66 && d.valid())
             && (0..128).all(|index| {
                 let hardware_bits = if index == SYSCFG {
                     tlb::LOCK_MASK | L2GCA
@@ -337,7 +354,7 @@ impl Transfer {
             }
         } else if matches!(self.access.operation, SupervisorOperation::Interrupt(_)) {
             if self.access.writes_system() {
-                hardware.set(self.access.system, self.gpr[0]);
+                hardware.update_interrupt(self.access.system == IAD, self.gpr[0]);
             }
         } else if self.access.operation != SupervisorOperation::Read {
             for half in 0..=u8::from(self.access.pair) {

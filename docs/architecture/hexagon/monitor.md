@@ -55,8 +55,56 @@ SSR.UM. Consequently firmware that enables the vector in Monitor mode
 reaches GEVB with Monitor privilege. A second eligible interrupt can
 enter the Monitor before the first Guest handler packet executes.
 
-These tests exercise software requests and register-supplied IDs.
-External interrupt sources still need a device controller.
+## Timer and interrupt controller
+
+The Monitor board and `HexagonCore` use the V66G device map for V66
+and V67, and the V68N map for V68 and V69. Standalone
+`HexagonHardware::new` and `HexagonVcpu::new_hardware` retain the
+simulator profile without these peripherals. The device map comes from
+[QEMU's Hexagon subsystem](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/hexagon/hex-subsys.c)
+and its [V68N configuration](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/hexagon/machine_cfg_v68n_1024.h.inc).
+
+| Physical byte address | Size | Function |
+| --- | ---: | --- |
+| `0xfc90_0000` | 4 KiB | Timer frequency, frame discovery and access masks |
+| `0xfc91_0000` | 4 KiB | L2VIC, 1024 interrupt sources |
+| `0xfc92_1000` | 12 KiB | Three 4 KiB timer frames |
+| `0xd81e_0000` | 64 KiB | Fast enable, disable and software post at offset zero |
+
+The [timer](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/timer/qct-qtimer.c)
+starts at 19.2 MHz. Each retired packet accounts for 3 cycles of a
+600 MHz processor, or 19,200,000 × 3 / 600,000,000 = 12/125 of a timer tick.
+RAX accumulates the remainder, including across frequency changes, and
+wraps the counter modulo 2⁵⁶. This is a deterministic board timing model.
+QEMU uses virtual nanoseconds. S57:56, C31:30 and the three physical
+counter views share the same count. TVAL adds a signed 32-bit delta.
+The comparator uses a signed 56-bit difference. EN and IMASK gate each
+output. If every running thread enters WAIT, a poll can advance time to
+an eligible deadline without retiring another packet.
+
+Frames 0, 1 and 2 drive [L2VIC](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/intc/hex-l2vic.c)
+sources 2, 3 and 4. The lowest enabled pending source wins. One active
+source blocks further delivery until a matching clear or acknowledgement.
+Edge-triggered sources automatically disable on delivery. A software post
+only sets edge-triggered pending bits. Each source selects a VID group
+from 0 through 3, which updates the corresponding ten-bit field in S21
+or S22 and asserts processor input 2 through 5. CIAD acknowledges a group
+only when it clears that input's previously set IAD bit.
+
+Port selection uses the full translated 36-bit physical address. Registers
+use little-endian 32-bit words. The board reports cause `0x01` for a
+disallowed bus access and `0x26` for vector access. This choice of bus
+cause is a RAX model decision. An ICINVA operand checks translation
+without accessing the device. Port writes retire with the packet.
+A later fault cancels them, and a `:mem_noshuf` load observes the
+register's masked result.
+
+Checkpoint `RAXHS012` retains timer phase, compare and access registers,
+interrupt masks, routes, pending and active state. A suspended shared
+packet also saves its issue-time view. Earlier formats restore the
+integral count with reset peripherals and zero phase. Restore rejects a
+legacy RAM store that would become a device write or a peripheral image
+on a destination without those devices.
 
 ## Thread control
 
@@ -129,7 +177,7 @@ change it.
 These host requests return false during suspended device I/O.
 Complete that packet before retrying.
 
-A single waiting or stopped CPU uses checkpoint version `RAXHS007`. It carries
+Without attached peripherals or live vector files, a single waiting or stopped CPU uses checkpoint version `RAXHS007`. It carries
 the complete HS006 register and cache image, including empty arrays.
 Restore requires Monitor privilege, a valid MODECTL, a supported Wait
 revision and no suspended I/O. Running threads retain their previous

@@ -106,6 +106,9 @@ impl HexagonCore {
             )));
         }
         let mut hw = Box::new(Hardware::new(isa));
+        if Hardware::revision(isa) >= 0x66 {
+            hw.devices = Some(Box::default());
+        }
         if count > 1 {
             hw.threads = Some(Box::new(ThreadFile {
                 count,
@@ -231,6 +234,7 @@ impl Hardware {
         self.tags.clone_from(&source.tags);
         self.threads.clone_from(&source.threads);
         self.hvx.clone_from(&source.hvx);
+        self.devices.clone_from(&source.devices);
         if self.threads.is_some() {
             let id = self.get(HTID) as u8;
             self.set(10, self.read_thread(10, id));

@@ -73,7 +73,18 @@ impl PacketMemory<'_> {
             let at = addr.wrapping_add(offset as u64);
             let (logical, remaining) = self.translate(at, write)?;
             let n = remaining.min(size - offset);
-            probe(logical, n)?;
+            if self
+                .hardware
+                .registers
+                .as_deref()
+                .is_some_and(|hw| hw.device_word(logical))
+            {
+                if n != 4 {
+                    return Err(MemoryError::OutOfBounds { addr: at });
+                }
+            } else {
+                probe(logical, n)?;
+            }
             offset += n;
         }
         Ok(())
@@ -119,6 +130,19 @@ impl SmirMemory for PacketMemory<'_> {
                 offset += n;
                 continue;
             }
+            if let Some(value) = self
+                .hardware
+                .registers
+                .as_deref()
+                .and_then(|hw| hw.read_device(logical))
+            {
+                let word: &mut [u8; 4] = chunk
+                    .try_into()
+                    .map_err(|_| MemoryError::OutOfBounds { addr: at })?;
+                *word = value.to_le_bytes();
+                offset += n;
+                continue;
+            }
             self.inner.read(logical, chunk)?;
             // A prior slot can store through a different virtual alias.
             for write in &self.writes {
@@ -153,6 +177,21 @@ impl SmirMemory for PacketMemory<'_> {
                     logical as u32,
                     data[offset..offset + n].try_into().expect("timer word"),
                 );
+                offset += n;
+                continue;
+            }
+            if let Some(hw) = self
+                .hardware
+                .registers
+                .as_deref_mut()
+                .filter(|hw| hw.device_word(logical))
+            {
+                let bytes = data[offset..offset + n]
+                    .try_into()
+                    .map_err(|_| MemoryError::OutOfBounds { addr: at })?;
+                let value = u32::from_le_bytes(bytes);
+                hw.write_device(logical, value);
+                self.hardware.devices.push((logical, value));
                 offset += n;
                 continue;
             }
@@ -755,6 +794,9 @@ impl SmirInterpreter {
                         }
                         SystemOperation::L2Address { base, predicate } => {
                             let address = context.read_vreg(base) as u32;
+                            // A preceding operation may have admitted word accesses.
+                            // The allocating port cannot target a peripheral.
+                            memory.target = Target::Ordinary;
                             let physical = match memory.translate(u64::from(address), false) {
                                 Ok((physical, _)) => physical,
                                 Err(error) => {
@@ -895,6 +937,29 @@ impl SmirInterpreter {
                                 h.hardware.as_deref().and_then(|hw| hw.config_word(address))
                             {
                                 word
+                            } else if let Some(hw) =
+                                h.hardware.as_deref().filter(|hw| hw.device_word(address))
+                            {
+                                if let Err(cause) = hw.device_extent(
+                                    address,
+                                    4,
+                                    Target::ScalarWord,
+                                    crate::error::MemoryAccessKind::Read,
+                                ) {
+                                    snapshot
+                                        .take()
+                                        .expect("validated physical load")
+                                        .restore(context);
+                                    return hardware::deliver(
+                                        context,
+                                        MonitorEvent::address(cause, address as u32),
+                                    );
+                                }
+                                let word = hw.read_device(address).expect("Monitor address");
+                                match memory.inner.scalar_endian() {
+                                    Endian::Little => word,
+                                    Endian::Big => word.swap_bytes(),
+                                }
                             } else {
                                 let mut bytes = [0; 4];
                                 if let Err(fault) = memory.inner.read(address, &mut bytes) {
@@ -1077,6 +1142,9 @@ impl SmirInterpreter {
                     if let (Some(hw), Some(old)) =
                         (h.hardware.as_deref_mut(), entry.hardware.as_deref())
                     {
+                        for (at, value) in memory.hardware.devices.drain(..) {
+                            hw.write_device(at, value);
+                        }
                         if rte {
                             hw.return_from_exception(old.read(6));
                             rte = false;
@@ -1084,6 +1152,7 @@ impl SmirInterpreter {
                         hvx::retire(hw, entry, &mut h.v, &mut h.q);
                         hw.retire(old.read(18), std::mem::take(&mut launch_global));
                         h.upcycle = hw.pcycle();
+                        h.utimer = hw.timer();
                     }
                     if let Some((trace, pc)) = pending_trace.take() {
                         h.trace_ports.publish(trace, pc, &entry.r);

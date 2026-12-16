@@ -133,7 +133,13 @@ impl PacketMemory<'_> {
     pub(super) fn check_icinva(&self, pc: GuestAddr, address: u32) -> Result<bool, ExitReason> {
         use crate::isa::hexagon::memory_access::icinva_fault;
         // Walk descriptors, without fetching a byte or probing the target device.
-        let Err(error) = self.walk(address.into(), Fetch) else {
+        let hit = if self.hardware.enabled() {
+            self.hardware
+                .walk(address.into(), Fetch, Target::InstructionProbe, false)
+        } else {
+            self.walk(address.into(), Fetch)
+        };
+        let Err(error) = hit else {
             return Ok(true);
         };
         if let Some((cause, at)) = self.hardware.fault.take() {
@@ -183,6 +189,16 @@ impl PacketMemory<'_> {
             let (logical, _) = self
                 .walk(u64::from(at), Fetch)
                 .map_err(|error| self.walk_exit(pc, error, false))?;
+            // The flat Monitor accepts supplied code like the standalone
+            // profile. The walk still rejects a fetch through a device port.
+            if self
+                .hardware
+                .registers
+                .as_deref()
+                .is_some_and(|hw| !hw.mmu_enabled())
+            {
+                continue;
+            }
             if let Err(error) = self.inner.probe(logical, 4, false) {
                 if self.hardware.enabled() {
                     return Err(memory_exit(error, false, pc));

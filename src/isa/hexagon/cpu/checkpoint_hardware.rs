@@ -5,6 +5,7 @@
 //! HS009 uses the full HS008 shape during a global operation's drain.
 //! HS010 additionally records core topology and pending peer requests.
 //! HS011 carries the four live HVX files and optional HS010 thread state.
+//! HS012 adds the attached Monitor peripherals, including the issued image.
 use super::*;
 use crate::isa::hexagon::hardware::{
     SystemFile, ThreadFile, hvx,
@@ -27,6 +28,7 @@ pub(super) fn array_image(tag: &[u8]) -> bool {
         || tag == GLOBAL_TAG
         || tag == CORE_TAG
         || tag == VECTOR_TAG
+        || tag == BOARD_TAG
 }
 
 pub(super) fn encode(
@@ -41,7 +43,17 @@ pub(super) fn encode(
     // A peer can clear the last live register while a device request
     // holds a nonzero entry file. Retain the distinction from old HS010.
     let entry = issued.map(|old| (&old.system, old.threads.as_deref().expect("shared issue")));
-    if hw.hvx.iter().any(Option::is_some)
+    if let Some(board) = hw.devices.as_deref() {
+        let files = hw.hvx.each_ref().map(Option::as_deref);
+        let old = issued.and_then(|v| v.devices.as_deref());
+        (
+            BOARD_TAG,
+            crate::codec::serialize_limited(
+                &(hw, hw.threads.as_deref(), entry, files, board, old, current),
+                MAX_PAYLOAD,
+            ),
+        )
+    } else if hw.hvx.iter().any(Option::is_some)
         || issued.is_some_and(|old| old.hvx.iter().any(Option::is_some))
     {
         let files = hw.hvx.each_ref().map(Option::as_deref);
@@ -109,9 +121,34 @@ pub(super) fn restore(
         let hw = Hardware::from_registers(banks)
             .ok_or_else(|| invalid("locked legacy hardware image"))?;
         (Box::new(hw), cpu)
-    } else if tag == CORE_TAG || tag == VECTOR_TAG {
+    } else if tag == CORE_TAG || tag == VECTOR_TAG || tag == BOARD_TAG {
         type Entry = Option<(Box<SystemFile>, Box<ThreadFile>)>;
-        let (mut hw, entry, cpu) = if tag == VECTOR_TAG {
+        let mut issued_board = None;
+        let (mut hw, entry, cpu) = if tag == BOARD_TAG {
+            type Board = Box<crate::devices::hexagon::Subsystem>;
+            let (mut hw, threads, entry, files, board, old, cpu): (
+                Box<Hardware>,
+                Option<Box<ThreadFile>>,
+                Entry,
+                [Option<Box<hvx::Registers>>; hvx::CONTEXTS],
+                Board,
+                Option<Board>,
+                CurrentImage,
+            ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            if entry.is_some() != old.is_some()
+                || files
+                    .iter()
+                    .flatten()
+                    .any(|file| **file == hvx::Registers::ZERO)
+            {
+                return Err(invalid("invalid Monitor device or vector state"));
+            }
+            hw.threads = threads;
+            hw.hvx = files.map(|file| file.map(std::sync::Arc::from));
+            hw.devices = Some(board);
+            issued_board = old;
+            (hw, entry, cpu)
+        } else if tag == VECTOR_TAG {
             let (mut hw, threads, entry, files, cpu): (
                 Box<Hardware>,
                 Option<Box<ThreadFile>>,
@@ -146,6 +183,7 @@ pub(super) fn restore(
         }
         if let Some((system, threads)) = entry {
             let mut old = hw.clone();
+            old.devices = issued_board;
             old.system = *system;
             old.threads = Some(threads);
             if !hw.valid(isa)
@@ -174,6 +212,7 @@ pub(super) fn restore(
             Box::new(Hardware {
                 threads: None,
                 hvx: Default::default(),
+                devices: None,
                 system: *system,
                 guest,
                 icache,
@@ -199,6 +238,7 @@ pub(super) fn restore(
             Box::new(Hardware {
                 threads: None,
                 hvx: Default::default(),
+                devices: None,
                 system: *system,
                 guest,
                 icache: Array::maintained(lines),
@@ -207,7 +247,7 @@ pub(super) fn restore(
             cpu,
         )
     };
-    let shared_format = tag == CORE_TAG || tag == VECTOR_TAG;
+    let shared_format = tag == CORE_TAG || tag == VECTOR_TAG || tag == BOARD_TAG;
     if !shared_format
         && ((tag == GLOBAL_TAG) != hw.global_active() || hw.global_active() && hw.idle())
     {
@@ -245,7 +285,7 @@ pub(super) fn restore(
     // retires. Uncommitted vector results belong exclusively to that packet.
     let regs = cpu.core.initial.as_deref().unwrap_or(&cpu.core.registers);
     let index = hw.vector_index();
-    if tag != VECTOR_TAG {
+    if tag != VECTOR_TAG && tag != BOARD_TAG {
         // Older versions only carried the selected file.
         hw.seed_vectors(index, regs);
     } else if issued.is_none() && !hw.vectors(index).matches(regs) {

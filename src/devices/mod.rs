@@ -8,6 +8,7 @@ pub mod dma;
 pub mod e1000;
 pub mod fdc;
 pub mod fw_cfg;
+pub(crate) mod hexagon;
 pub mod hpet;
 pub mod i8042;
 pub mod ide;

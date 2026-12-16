@@ -361,12 +361,8 @@ impl Vm for EmulatorVm {
                 if let Some(core) = self.hexagon_core.get() {
                     Ok(Box::new(core.vcpu(id, mem, self.hexagon_endian)?))
                 } else if id == 0 {
-                    Ok(Box::new(HexagonVcpu::new_hardware(
-                        id,
-                        mem,
-                        self.hexagon_isa,
-                        self.hexagon_endian,
-                    )))
+                    let core = HexagonCore::new(self.hexagon_isa, 1)?;
+                    Ok(Box::new(core.vcpu(id, mem, self.hexagon_endian)?))
                 } else {
                     Err(Error::InvalidConfig(
                         "configure Hexagon threads before creating a secondary".into(),

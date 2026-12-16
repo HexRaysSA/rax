@@ -152,6 +152,13 @@ impl HexagonVcpu {
                 return Err(Error::Emulator("Comet timer is not RAM".into()));
             }
         }
+        if self
+            .issued_hardware()
+            .is_some_and(|hw| hw.devices.is_some())
+            && crate::devices::hexagon::extent(address, size) < size
+        {
+            return Err(Error::Emulator("Monitor peripheral is not RAM".into()));
+        }
         if external_limit(address).is_none_or(|length| length < size) {
             return Err(Error::Emulator(
                 "Hexagon bulk/implicit MMIO access is not supported".into(),
@@ -191,7 +198,7 @@ impl HexagonVcpu {
         Ok(())
     }
 
-    pub(super) fn stage_timer(&self, address: u32, data: [u8; 4]) {
+    pub(super) fn stage_device(&self, address: u32, data: [u8; 4]) {
         debug_assert!(self.effects.initial.is_some());
         self.effects
             .writes
@@ -205,6 +212,27 @@ impl HexagonVcpu {
 
     // A later slot sees the device's masked value and CLEAR side effects,
     // never a byte overlay of the raw store. Reads have no side effects.
+    pub(super) fn packet_device_read(
+        &self,
+        hw: &crate::isa::hexagon::HexagonHardware,
+        at: u64,
+    ) -> u32 {
+        let writes = self.effects.writes.lock().expect("Hexagon store log");
+        let mut shadow = None;
+        for w in writes.iter().filter(|w| hw.device_word(w.address)) {
+            let state = shadow.get_or_insert_with(|| hw.clone());
+            state.write_device(
+                w.address,
+                u32::from_le_bytes(w.data.as_slice().try_into().expect("device word")),
+            );
+        }
+        shadow
+            .as_ref()
+            .unwrap_or(hw)
+            .read_device(at)
+            .expect("mapped Monitor port")
+    }
+
     pub(super) fn packet_timer(&self, mut timer: CometTimer) -> CometTimer {
         for write in self
             .effects
@@ -304,6 +332,16 @@ impl HexagonVcpu {
         let split = writes.len() - usize::from(self.effects.scatter_adds);
         let mut timer = self.hvm.as_ref().map(|vm| vm.time.timer);
         for (index, write) in writes.iter().enumerate() {
+            if let Some(hw) = self
+                .hardware
+                .as_deref_mut()
+                .filter(|hw| hw.device_word(write.address))
+            {
+                let value =
+                    u32::from_le_bytes(write.data.as_slice().try_into().expect("device word"));
+                hw.write_device(write.address, value);
+                continue;
+            }
             if let Some(timer) = timer.as_mut()
                 && CometTimer::word(write.address as u32)
             {

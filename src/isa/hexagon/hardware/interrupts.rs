@@ -56,9 +56,17 @@ impl Transfer {
 }
 
 impl Hardware {
-    /// Only SWI/CSWI and SIAD/CIAD update these read-only S registers.
+    /// A CIAD acknowledges only a line whose auto-disable bit was set.
     pub(crate) fn update_interrupt(&mut self, auto_disable: bool, value: u32) {
-        self.set(if auto_disable { IAD } else { IPEND }, value);
+        if auto_disable {
+            let cleared = self.get(IAD) & !value;
+            self.set(IAD, value);
+            if cleared != 0 {
+                self.acknowledge(cleared);
+            }
+        } else {
+            self.set(IPEND, value);
+        }
     }
 
     /// Latch an external edge even while masked. Only a reset can
@@ -98,8 +106,12 @@ impl Hardware {
     /// auto-disable bit. Other requests stay latched across exception entry.
     pub(crate) fn take_interrupt(&mut self, pc: u32) -> Option<u32> {
         let ssr = self.get(SSR);
+        let window = self.interrupt_window();
+        if self.get(IPEND) & window == 0 {
+            self.poll_wait_timer(window);
+        }
         let pending = self.get(IPEND);
-        let ready = pending & self.interrupt_window();
+        let ready = pending & window;
         if ready == 0 {
             return None;
         }

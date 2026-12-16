@@ -8,6 +8,9 @@ use std::cell::Cell;
 #[derive(Default)]
 pub(super) struct Translation {
     pub(super) registers: Option<Box<HexagonHardware>>,
+    // Replay the shadow's port writes against live hardware only after
+    // all fallible packet effects have succeeded.
+    pub(super) devices: Vec<(u64, u32)>,
     pub(super) multiple: Cell<bool>,
     pub(super) fault: Cell<Option<(u8, u32)>>,
     pub(super) pc: u32,
@@ -17,7 +20,7 @@ impl Translation {
     pub(super) fn enabled(&self) -> bool {
         self.registers
             .as_deref()
-            .is_some_and(HexagonHardware::mmu_enabled)
+            .is_some_and(|hw| hw.mmu_enabled() || hw.devices.is_some())
     }
 
     pub(super) fn walk(
@@ -32,6 +35,23 @@ impl Translation {
             .registers
             .as_deref()
             .expect("active hardware translation");
+        let fault = |cause| {
+            self.fault.set(Some((cause, address)));
+            MemoryError::PageFault {
+                addr,
+                write: access == MemoryAccessKind::Write,
+                user: force_user || hw.privilege() == crate::isa::hexagon::HexagonPrivilege::User,
+            }
+        };
+        if !hw.mmu_enabled() {
+            let len = target
+                .hardware_extent(addr, usize::MAX, 0)
+                .ok_or_else(|| fault(0x26))?;
+            return hw
+                .device_extent(addr, len, target, access)
+                .map(|n| (addr, n))
+                .map_err(fault);
+        }
         let hit = hw
             .translate_as(
                 address,
@@ -44,15 +64,7 @@ impl Translation {
                     hw.privilege()
                 },
             )
-            .map_err(|cause| {
-                self.fault.set(Some((cause, address)));
-                MemoryError::PageFault {
-                    addr,
-                    write: access == MemoryAccessKind::Write,
-                    user: force_user
-                        || hw.privilege() == crate::isa::hexagon::HexagonPrivilege::User,
-                }
-            })?;
+            .map_err(fault)?;
         if hit.multiple {
             self.multiple.set(true);
         }
@@ -83,7 +95,11 @@ pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
         }
         LockPoll::Ready => {}
     }
-    let Some(pc) = hw.take_interrupt(context.pc as u32) else {
+    let next = hw.take_interrupt(context.pc as u32);
+    if hw.devices.is_some() {
+        h.utimer = hw.timer();
+    }
+    let Some(pc) = next else {
         return hw.idle().then_some(BlockResult::Exit(ExitReason::Halt));
     };
     context.exclusive_monitor.clear();
