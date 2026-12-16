@@ -64,6 +64,9 @@ impl Hardware {
         let mask = 1 << line;
         self.set(IPEND, pending & !mask);
         self.set(IAD, self.get(IAD) | mask);
+        if let Some(target) = self.redirect_interrupt(line, pc) {
+            return Some(target);
+        }
         self.set(3, pc);
         self.set(SSR, (ssr & !0xff) | EX | 0xc0 | line);
         Some(self.get(16) + (16 + line) * 4)

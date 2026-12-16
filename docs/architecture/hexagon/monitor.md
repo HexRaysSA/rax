@@ -7,8 +7,8 @@ aligned to 256 bytes. Each vector occupies one 4-byte instruction.
 
 ## Selecting a handler
 
-Only User and Guest execution can enter a Guest handler directly.
-The exception class selects the enable bit. A trap immediate that
+For synchronous events only User and Guest execution can enter a
+Guest handler directly. The exception class selects the enable bit. A trap immediate that
 happens to equal a fault code retains the trap's routing.
 
 | Event | Enable | Guest PC | Saved GELR |
@@ -30,6 +30,33 @@ records the cause in bits 15–0 and the previous User, interrupt-enable
 and single-step state in bits 31, 30 and 29. A data fault also saves
 the selected bad address in GBADVA. The Monitor ELR and GOSP survive
 the transition. The pending load-linked reservation ends on event entry.
+
+## Interrupt delivery
+
+Interrupts use the same arbitration for both destinations. With
+SYSCFG.GIE and SSR.IE set and SSR.EX clear, the lowest pending line
+outside IMASK and IAD wins. Delivery clears its pending bit and sets
+its IAD bit before selecting a vector. It does not retire an instruction.
+
+With CCR.GIE (bit 24) and the matching vector bit set, three lines
+use the shared entry at GEVB + 0x40. Otherwise the CPU enters EVB at
+index `16 + line`. Firmware can raise these lines with `swi`.
+
+| Line | Vector bit | GSR.CAUSE | SSR.CAUSE |
+| ---: | --- | --- | --- |
+| 3 | CCR.VV1, bit 29 | S21 bits 25–16 | 0xc3 |
+| 4 | CCR.VV2, bit 30 | S22 bits 9–0 | 0xc4 |
+| 5 | CCR.VV3, bit 31 | S22 bits 25–16 | 0xc5 |
+
+The [V68N interrupt path](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/hex_interrupts.c#L283-L388)
+saves the interrupted PC in GELR and preserves ELR and GBADVA. CCR.GIE
+and SSR.SS move to GSR and clear. The CPU sets SSR.GM while preserving
+SSR.UM. Consequently firmware that enables the vector in Monitor mode
+reaches GEVB with Monitor privilege. A second eligible interrupt can
+enter the Monitor before the first Guest handler packet executes.
+
+These tests exercise software requests and register-supplied IDs.
+External interrupt sources still need a device controller.
 
 ## Virtual services
 
@@ -88,7 +115,7 @@ routes User traps differently. Guest tests therefore use the corrected
 on a one-thread V68N_1024 machine.
 
 Each of the 48 Guest vector instructions encodes a distinct `trap1`
-marker. The Monitor handler reads S and G state and emits 13 words.
+marker. The Monitor handler reads S and G state and emits 16 words, including IPENDAD and both VID registers.
 The saved ELR and marker identify the Guest entry independently. The
 test checks every packet on the way to the Monitor, including the
 boundary at which native execution hands a VM operation to the CPU.

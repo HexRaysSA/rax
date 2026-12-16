@@ -216,3 +216,110 @@ fn software_controls_require_monitor_privilege_across_profiles() {
         }
     }
 }
+
+// V68N firmware profile. The VID halves have distinct values and
+// nonzero reserved bits to distinguish wrong selection from masking.
+const GUEST_SETUP: [u32; 9] = [
+    0x6701_c00b, // GEVB
+    0x6702_c010, // EVB
+    0x6703_c012, // SYSCFG
+    0x6705_c015, // VID
+    0x6706_c016, // VID1
+    0x6707_c007, // CCR
+    0x6708_c003, // ELR
+    SWI,
+    0x6700_c006, // SSR
+];
+const INTERRUPTED: u32 = GUEST_SETUP.len() as u32 * 4;
+
+fn pending_guest(ssr: u32, ccr: u32, pending: u32) -> (Arc<GuestMemoryMmap>, HexagonVcpu) {
+    let code: Vec<_> = GUEST_SETUP.into_iter().chain([0x7800_c02a]).collect();
+    let mem = image(&code, Endianness::Little);
+    let mut cpu = HexagonVcpu::new_hardware(0, mem.clone(), HexagonIsa::V68, Endianness::Little);
+    let mut r = HexagonRegisters::default();
+    r.r[..9].copy_from_slice(&[
+        ssr,
+        0x1000,
+        0x800,
+        16,
+        pending,
+        0xfe13_fe12,
+        0xfe15_fe14,
+        ccr,
+        0x4454,
+    ]);
+    cpu.set_state(&CpuState::hexagon(r)).unwrap();
+    for _ in GUEST_SETUP {
+        assert!(cpu.step_insn().unwrap().is_none());
+    }
+    assert_eq!(cpu.current_pc(), u64::from(INTERRUPTED));
+    (mem, cpu)
+}
+
+#[test]
+fn vv_selects_only_lines_three_through_five_and_preserves_the_hardware_cause() {
+    for line in 0u32..32 {
+        for vectors in 0u32..8 {
+            for gie in [0, 1 << 24] {
+                let ccr = (vectors << 29) | gie;
+                let (_, mut cpu) = pending_guest(0x4005_12ab, ccr, 1 << line);
+                assert!(cpu.step_insn().unwrap().is_none());
+                let hw = cpu.hardware().unwrap();
+                assert_eq!(cpu.instruction_count(), GUEST_SETUP.len() as u64);
+                assert_eq!(regs(&cpu).r[10], 0);
+                assert_eq!(hw.read(IPEND as u8), 0);
+                assert_eq!(hw.read(IAD as u8), 1 << line);
+                let vid = match line {
+                    3 if vectors & 1 != 0 => Some(0x213),
+                    4 if vectors & 2 != 0 => Some(0x214),
+                    5 if vectors & 4 != 0 => Some(0x215),
+                    _ => None,
+                };
+                if let Some(vid) = vid.filter(|_| gie != 0) {
+                    assert_eq!(cpu.current_pc(), 0x1040);
+                    assert_eq!(hw.privilege(), HexagonPrivilege::Guest);
+                    assert_eq!(hw.read(3), 0x4454);
+                    assert_eq!(hw.read(6), 0x000d_12c0 | line);
+                    assert_eq!(hw.read(7), vectors << 29);
+                    assert_eq!(hw.read_guest(0), INTERRUPTED);
+                    assert_eq!(hw.read_guest(1), 0xe000_0000 | vid);
+                } else {
+                    assert_eq!(cpu.current_pc(), u64::from(0x840 + 4 * line));
+                    assert_eq!(hw.privilege(), HexagonPrivilege::Monitor);
+                    assert_eq!(hw.read(3), INTERRUPTED);
+                    assert_eq!(hw.read(6), 0x4007_12c0 | line);
+                    assert_eq!(hw.read(7), ccr);
+                    assert_eq!(hw.read_guest(0), 0);
+                    assert_eq!(hw.read_guest(1), 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pending_vectors_survive_restore_and_rearbitrate_before_the_first_guest_instruction() {
+    let (mem, cpu) = pending_guest(0xd_1200, 0x6100_0000, 0x18);
+    let state = cpu.get_state().unwrap();
+    let saved = cpu.capture_backend_context().unwrap().unwrap();
+    let mut cpu = HexagonVcpu::new_hardware(0, mem, HexagonIsa::V68, Endianness::Little);
+    cpu.restore_checkpoint_context(&state, &EmulatorState::default(), Some(&saved))
+        .unwrap();
+    assert!(cpu.step_insn().unwrap().is_none());
+    assert_eq!(cpu.current_pc(), 0x1040);
+    let hw = cpu.hardware().unwrap();
+    assert_eq!(hw.read(20), 0x0008_0010);
+    assert_eq!(hw.read(7), 0x6000_0000);
+    assert_eq!(hw.read_guest(1), 0x4000_0213);
+    // IPEND[4] is still deliverable with CCR.GIE now clear. This one
+    // enters the Monitor without retiring the first Guest handler word.
+    assert!(cpu.step_insn().unwrap().is_none());
+    let hw = cpu.hardware().unwrap();
+    assert_eq!(cpu.current_pc(), 0x850);
+    assert_eq!(hw.read(3), 0x1040);
+    assert_eq!(hw.read(6), 0xf_12c4);
+    assert_eq!(hw.read(20), 0x0018_0000);
+    assert_eq!(hw.read_guest(0), INTERRUPTED);
+    assert_eq!(hw.read_guest(1), 0x4000_0213);
+    assert_eq!(cpu.instruction_count(), GUEST_SETUP.len() as u64);
+}

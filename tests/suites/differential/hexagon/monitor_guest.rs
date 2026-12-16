@@ -4,7 +4,7 @@
 use super::*;
 
 const GEVB: u32 = 0x1200;
-const FIELDS_GUEST: usize = 13;
+const FIELDS_GUEST: usize = 16;
 
 fn frame(cpu: &HexagonVcpu, pc: u32) -> Option<[u32; FIELDS_GUEST]> {
     let code = pc.checked_sub(EVB).filter(|offset| *offset < 192)? / 4;
@@ -23,6 +23,9 @@ fn frame(cpu: &HexagonVcpu, pc: u32) -> Option<[u32; FIELDS_GUEST]> {
         hw.read(4),
         hw.read(5),
         hw.read(10),
+        hw.read(20),
+        hw.read(21),
+        hw.read(22),
     ])
 }
 
@@ -59,9 +62,10 @@ fn program(setup: &str, ins: &str, ccr: u32, gsr: u32, ssr: u32, value: u32) -> 
     code.push_str(
         "capture:\n r4=ssr\n r5=elr\n r6=ccr
         r8=gelr\n r9=gsr\n r11=gosp\n r13=gbadva\n r14=badva\n r16=badva0\n r17=badva1\n r18=imask
+        .word 0x6e94c013\n .word 0x6e95c014\n .word 0x6e96c015
         r0=#0\n ccr=r0\n evb=r0\n ssr=r0\n isync\n",
     );
-    for r in [3, 4, 5, 6, 7, 8, 9, 11, 13, 14, 16, 17, 18] {
+    for r in [3, 4, 5, 6, 7, 8, 9, 11, 13, 14, 16, 17, 18, 19, 20, 21] {
         writeln!(code, " r1=##{DATA}\n memw(r1)=r{r}").unwrap();
         for _ in 0..4 {
             code.push_str(" r0=#3\n trap0(#0)\n r1=add(r1,#1)\n");
@@ -203,4 +207,41 @@ fn single_step_uses_the_retired_packet_pc_and_the_entry_mode() {
         "Hexagon V68 monitor: {} single-step fields checked",
         (probes.len() + fp_packets.len()) * 2 * FIELDS_GUEST
     );
+}
+
+// The Monitor lowers its exception bit only after VID, CCR and the SWI
+// request are installed. Delivery must precede the R7 write, even if SS
+// is active. The Guest marker re-enters the Monitor to read IPENDAD.
+#[test]
+fn direct_interrupt_uses_the_selected_vid_half_and_the_common_guest_vector() {
+    let mut replies = 0;
+    for line in 2u32..=6 {
+        let cases = [
+            (0xe100_0000, 0x000d_1200, 0x0213_0212, 0x0215_0214),
+            (0xe100_0000, 0x0005_1200, 0xffff_ffffu32, 0xffff_ffffu32),
+            (0xe100_0000, 0x0004_1200, 0x0213_0212, 0x0215_0214),
+            (0xe100_0000, 0x4005_1200, 0x0213_0212, 0x0215_0214),
+            (0xe000_0000, 0x000d_1200, 0x0213_0212, 0x0215_0214),
+            (0x0100_0000, 0x000d_1200, 0x0213_0212, 0x0215_0214),
+            (0x2100_0000, 0x000d_1200, 0x0213_0212, 0x0215_0214),
+            (0x4100_0000, 0x000d_1200, 0x0213_0212, 0x0215_0214),
+            (0x8100_0000, 0x000d_1200, 0x0213_0212, 0x0215_0214),
+            (0xe100_0000, 0x000d_1200, 0, 0),
+        ];
+        for (ccr, ssr, vid0, vid1) in cases {
+            let setup = format!(
+                "r0=##{vid0:#x}\n .word 0x6700c015\n r0=##{vid1:#x}\n .word 0x6700c016
+                 r0=#16\n syscfg=r0\n isync\n r0=##{}\n swi(r0)",
+                1u32 << line
+            );
+            let name =
+                format!("software IRQ{line} CCR={ccr:#x} SSR={ssr:#x} VID={vid1:#x}:{vid0:#x}");
+            let source = program(&setup, "r7=#12", ccr, 0xc000_1234, ssr, 0x1234_5679);
+            if !verify_guest(&name, &source) {
+                return;
+            }
+            replies += FIELDS_GUEST;
+        }
+    }
+    eprintln!("Hexagon V68 monitor: {replies} direct interrupt fields checked");
 }

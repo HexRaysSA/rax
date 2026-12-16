@@ -129,7 +129,38 @@ impl Hardware {
         if self.monitor() || ccr & enable == 0 {
             return None;
         }
-        let mut gsr = u32::from(cause);
+        if vector == 2 && cause >= 0x20 {
+            self.guest[3] = self.get(super::BADVA0 + u8::from(ssr & super::BVS != 0));
+        }
+        Some(self.enter_guest(ssr, return_pc, cause, u16::from(cause), vector))
+    }
+
+    /// The three virtual interrupt groups use different VID halves
+    /// but share Guest vector 16. The Monitor still sees the line number.
+    pub(super) fn redirect_interrupt(&mut self, line: u32, pc: u32) -> Option<u32> {
+        if !(3..=5).contains(&line) {
+            return None;
+        }
+        let group = line - 2;
+        let enable = GIE | (1 << (28 + group));
+        if self.get(CCR) & enable != enable {
+            return None;
+        }
+        let packed = self.get(21 + (group / 2) as u8);
+        let vid = (packed >> (16 * (group & 1))) as u16;
+        Some(self.enter_guest(self.get(SSR), pc, 0xc0 | line as u8, vid, 16))
+    }
+
+    fn enter_guest(
+        &mut self,
+        ssr: u32,
+        return_pc: u32,
+        monitor_cause: u8,
+        guest_cause: u16,
+        vector: u32,
+    ) -> u32 {
+        let ccr = self.get(CCR);
+        let mut gsr = u32::from(guest_cause);
         if ssr & GM == 0 {
             gsr |= GSR_USER;
         }
@@ -141,11 +172,11 @@ impl Hardware {
         }
         self.guest[0] = return_pc;
         self.guest[1] = gsr;
-        if vector == 2 && cause >= 0x20 {
-            self.guest[3] = self.get(super::BADVA0 + u8::from(ssr & super::BVS != 0));
-        }
-        self.set(SSR, (ssr & !SINGLE_STEP) | GM | u32::from(cause));
+        self.set(
+            SSR,
+            (ssr & !(SINGLE_STEP | 0xff)) | GM | u32::from(monitor_cause),
+        );
         self.set(CCR, ccr & !GIE);
-        Some(self.get(GEVB) + 4 * vector)
+        self.get(GEVB) + 4 * vector
     }
 }

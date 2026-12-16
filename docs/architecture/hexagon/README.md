@@ -340,7 +340,7 @@ Ordinary S-register writes cannot change IPEND or IAD.
 At a packet boundary, SYSCFG.GIE and SSR.IE must both be set and SSR.EX
 clear. Among pending lines with both masks clear, the lowest line number
 wins. Acceptance clears its pending bit and sets the corresponding IAD
-bit. ELR receives the interrupted PC, SSR.EX is set, SSR.CAUSE receives
+bit. For Monitor delivery ELR receives the interrupted PC, SSR.EX is set, SSR.CAUSE receives
 `0xc0 + line`, and execution transfers to EVB entry `16 + line`. A
 suspended MMIO request must finish before the next interrupt. Checkpoints
 retain pending and disabled lines, including a request whose mask is
@@ -355,7 +355,8 @@ RAX follows [V69 pp. 317, 320–322 and 338](https://docs.qualcomm.com/doc/80-N2
 for all 32 lines. A nonzero thread selector is undefined on this board.
 RAX follows the simulator for these inputs by returning zero on reads and
 ignoring writes. These checks cover software requests to the Monitor.
-External device routing and direct-to-Guest interrupts are separate.
+[Direct interrupt delivery](monitor.md#interrupt-delivery) also accepts
+software requests on lines 3–5. External device routing is separate.
 
 ### Guest event registers
 
