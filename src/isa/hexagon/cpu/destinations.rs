@@ -98,10 +98,7 @@ pub(super) fn destinations(insn: &DecodedInsn) -> u32 {
             ..
         } if post_inc.is_some() || post_inc_mod.is_some() => single(base),
         Call { .. } | CallReg { .. } => single(31),
-        Unknown(word) => {
-            let Some(op) = opcode::decode_word(word) else {
-                return 0;
-            };
+        Generated(op) => {
             let field = |table: &[u8]| op.field(table[op.opcode as usize]).map(|v| v.value as u8);
             field(&opcode::SCALAR_RESULT_FIELD).map_or(0, single)
                 | field(&opcode::SCALAR_PAIR_RESULT_FIELD).map_or(0, pair)

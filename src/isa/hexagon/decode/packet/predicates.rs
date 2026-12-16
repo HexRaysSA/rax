@@ -59,17 +59,10 @@ impl Dependencies {
 
     pub(super) fn observe(&mut self, insn: &DecodedInsn, op: Option<Opcode>) {
         use Opcode::*;
-        // Ordinary fallback arithmetic has no predicate operands. Avoid
-        // decoding the same opaque word again for unrelated instructions.
-        let opaque = matches!(insn, DecodedInsn::Unknown(_));
-        if (!opaque || op.is_some_and(|code| opcode::scalar_alu_predicate(code).is_some()))
-            && let Some(index) = new_predicate_source(insn)
-        {
+        if let Some(index) = new_predicate_source(insn) {
             self.reads |= 1 << index;
         }
-        if (!opaque || op.is_some_and(|code| !opcode::scalar_predicate_result(code).is_empty()))
-            && let Some(index) = predicate_producer(insn)
-        {
+        if let Some(index) = predicate_producer(insn) {
             let exclusive = matches!(
                 op,
                 Some(
@@ -103,7 +96,7 @@ impl Dependencies {
                 success_pred: Some(p),
                 ..
             } => 1 << p,
-            DecodedInsn::Unknown(word) => {
+            DecodedInsn::Generated(decoded) => {
                 let field = match op {
                     Some(S2_cabacdecbin) => return self.record(1, false, false),
                     Some(A4_addp_c | A4_subp_c) => b'x',
@@ -111,7 +104,7 @@ impl Dependencies {
                     Some(A4_tlbmatch) => b'd',
                     _ => return,
                 };
-                let Some(p) = opcode::decode_word(word).and_then(|op| field_u8(&op, field)) else {
+                let Some(p) = field_u8(&decoded, field) else {
                     return;
                 };
                 1 << p

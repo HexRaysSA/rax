@@ -34,7 +34,8 @@ pub(crate) use packet::{
 };
 pub(crate) use vector_new::VectorSource;
 
-use super::opcode::{self, DecodedOp, FieldVal, Opcode};
+use super::opcode;
+pub use super::opcode::{DecodedOp, EncClass, FieldDesc, FieldVal, Opcode};
 
 #[derive(Clone, Copy, Debug)]
 pub struct PredCond {
@@ -681,6 +682,10 @@ pub enum DecodedInsn {
         new_value: bool,
         offset: i32,
     },
+    /// A recognized scalar or HVX instruction dispatched by opcode.
+    /// The word and field descriptors belong to this exact encoding.
+    Generated(DecodedOp),
+    /// Unallocated, unavailable or rejected by operand validation.
     Unknown(u32),
     /// TypeCR supervisor-register move or SGP exchange in slot 3.
     SupervisorTransfer(SupervisorTransfer),
@@ -2557,7 +2562,7 @@ fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedI
         _ => memop(decoded, immext)
             .or_else(|| hvx::decode_hvx(decoded))
             .or_else(|| compound::compare(decoded, opcode::opcode_name(decoded.opcode), immext))
-            .unwrap_or((DecodedInsn::Unknown(word), false)),
+            .unwrap_or((DecodedInsn::Generated(*decoded), false)),
     }
 }
 

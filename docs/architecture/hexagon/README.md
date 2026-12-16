@@ -597,6 +597,24 @@ The scalar implementation spans ordinary integer arithmetic, logic, compare/pred
 
 Specialized operations documented by the former README include CABAC bin decode and reciprocal/square-root seed behavior. Such operations require table and corner-case validation; a mnemonic being decoded is not enough.
 
+### Decoding generated operations
+
+The public Rust decoder uses `DecodedInsn::Generated(DecodedOp)` for scalar
+and HVX instructions handled directly by opcode. The descriptor retains
+the original word, encoding class, opcode and operand bit positions.
+`DecodedOp::field` reads the encoded value and its bit width. Packet
+dependencies, the CPU and the SMIR lifter use the same admitted descriptor.
+Consumers matching every `DecodedInsn` variant must account for
+`Generated`. `Unknown` covers unrecognized or rejected words.
+
+In the static oracle, `decoded_ops[].op` for a generated operation uses its
+opcode name. The `fields` array describes the operands. These operations
+fall through to the end of the packet, including when SMIR is disabled.
+An arithmetic companion therefore adds no control edge to a jump or
+hardware loop. Rejected words have no opcode and retain unknown flow.
+The `complete` flag describes packet framing. Check the warnings and
+lift result separately for legality.
+
 ### Constant extenders
 
 The generated operand table identifies 419 ordinary and two duplex

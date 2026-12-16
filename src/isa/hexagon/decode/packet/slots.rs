@@ -71,12 +71,11 @@ impl VectorDependencies {
             DecodedInsn::VTemp { dst, high, .. } => {
                 self.assignment |= if high.is_some() { pair(dst) } else { 1 << dst };
             }
-            DecodedInsn::Unknown(word) => {
+            DecodedInsn::Generated(op) => {
                 let dependency = vector_dependency(opcode);
                 if matches!(dependency, Dependency::None) {
                     return Ok(());
                 }
-                let op = opcode::decode_word(word).ok_or(Violation::Slots)?;
                 let field = |letter| field_u8(&op, letter).ok_or(Violation::Slots);
                 match dependency {
                     Dependency::Predicate(letter) => {

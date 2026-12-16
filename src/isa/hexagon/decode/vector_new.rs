@@ -120,10 +120,7 @@ impl VectorHistory {
                 [register(dst), None]
             }
             DecodedInsn::VGather { .. } => [Some(VectorSource::Gather), None],
-            DecodedInsn::Unknown(word) => {
-                let Some(op) = opcode::decode_word(word) else {
-                    return true;
-                };
+            DecodedInsn::Generated(op) => {
                 if op.class != opcode::EncClass::ExtMmvec {
                     return true;
                 }

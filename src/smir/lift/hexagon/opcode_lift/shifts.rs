@@ -22,12 +22,9 @@ impl OpcodeEmitter<'_> {
             // S2 register-amount BIDIRECTIONAL shifts (single-word & pair)
             // count = sxtn7(Rt) in [-64,63]; negative reverses the direction.
             // kind: 0=asl(arith-left) 1=asr(arith-right) 2=lsl(log-left)
-            //       3=lsr(log-right). S2_asl_r_r/asr_r_r/lsr_r_r take the
-            // DecodedInsn path; only S2_lsl_r_r (-> Unknown) and the pair/acc
-            // forms reach here.
-            //
-            // Single-word logical-left (the one base reg shift that decodes to
-            // Unknown). Width W32, kind 2.
+            //       3=lsr(log-right). Dedicated variants handle S2_asl_r_r,
+            // S2_asr_r_r and S2_lsr_r_r. Generated dispatch covers S2_lsl_r_r
+            // and the pair and accumulator forms.
             Opcode::S2_lsl_r_r => {
                 self.emit(OpKind::BidirShift {
                     dst: rd,

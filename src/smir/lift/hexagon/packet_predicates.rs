@@ -82,11 +82,11 @@ impl PacketPredicates {
         if !(0..4).any(|index| reads[index] || writes[index]) {
             return Ok(operations);
         }
-        // Fallback opcodes may consume P bytes as ordinary data (mux,
+        // Generated opcodes may consume P bytes as ordinary data (mux,
         // predicate logic, scaled FP, etc.). Only admit a dependency the
         // generated operand description or a typed guard accounts for.
         // scalar_write_predicate already selects old/.new for ALU guards.
-        if let DecodedInsn::Unknown(word) = insn
+        if let DecodedInsn::Generated(decoded) = insn
             && scalar_write_predicate(insn).is_none()
             && (0..4).any(|i| reads[i] && self.new[i].is_some())
         {
@@ -100,15 +100,12 @@ impl PacketPredicates {
                     ordinary[index] = true;
                 }
             }
-            if let Some(decoded) = decode_word(*word) {
-                for &field in
-                    crate::isa::hexagon::opcode::scalar_predicate_data_fields(decoded.opcode)
+            for &field in crate::isa::hexagon::opcode::scalar_predicate_data_fields(decoded.opcode)
+            {
+                if let Some(input) = decoded.field(field)
+                    && let Some(slot) = ordinary.get_mut(input.value as usize)
                 {
-                    if let Some(input) = decoded.field(field)
-                        && let Some(slot) = ordinary.get_mut(input.value as usize)
-                    {
-                        *slot = true;
-                    }
+                    *slot = true;
                 }
             }
             if (0..4).any(|i| reads[i] && self.new[i].is_some() && !ordinary[i]) {

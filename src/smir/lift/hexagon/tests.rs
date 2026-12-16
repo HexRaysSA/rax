@@ -204,6 +204,20 @@ fn assert_vaddb_lane(kind: &OpKind, reg: u8) {
 }
 
 #[test]
+fn rejected_word_cannot_be_readmitted_by_the_generated_lifter() {
+    // This encoding has a real V69 handler. A prior packet-level rejection
+    // must survive even if the opcode table itself would recognize the bits.
+    let word = 0x1d01_c200;
+    assert_eq!(decode_word(word).unwrap().opcode, Opcode::V6_vasrvwuhsat);
+    let mut lifter = HexagonLifter::new(crate::config::HexagonIsa::V69);
+    let mut ctx = LiftContext::new(SourceArch::Hexagon);
+    assert_unsupported(
+        lifter.lift_insn_inner(&DecodedInsn::Unknown(word), 0x1000, &mut ctx),
+        "unknown: 0x1d01c200",
+    );
+}
+
+#[test]
 fn hvx_vlane_dv_preserves_v69_reversed_pair_fields() {
     let mut word = 0x1c60_0080u32;
     let base = decode_word(word).expect("V6_vaddb_dv base word decodes");
@@ -223,13 +237,13 @@ fn hvx_vlane_dv_preserves_v69_reversed_pair_fields() {
     let mut ctx = LiftContext::new(SourceArch::Hexagon);
     assert!(
         lifter
-            .lift_insn_inner(&DecodedInsn::Unknown(word), 0x1000, &mut ctx)
+            .lift_insn_inner(&DecodedInsn::Generated(dop), 0x1000, &mut ctx)
             .is_err()
     );
     let mut lifter = HexagonLifter::new(crate::config::HexagonIsa::V69);
     let mut ctx = LiftContext::new(SourceArch::Hexagon);
     let (ops, flow) = lifter
-        .lift_insn_inner(&DecodedInsn::Unknown(word), 0x1000, &mut ctx)
+        .lift_insn_inner(&DecodedInsn::Generated(dop), 0x1000, &mut ctx)
         .unwrap();
 
     assert!(matches!(flow, ControlFlow::Fallthrough));

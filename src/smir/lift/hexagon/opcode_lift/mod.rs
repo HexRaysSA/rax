@@ -54,7 +54,7 @@ struct OpcodeEmitter<'a> {
 }
 
 impl HexagonLifter {
-    pub(crate) fn lift_unknown_op(
+    pub(crate) fn lift_generated_op(
         &mut self,
         dop: &DecodedOp,
         addr: GuestAddr,

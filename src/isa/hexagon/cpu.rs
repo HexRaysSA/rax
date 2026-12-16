@@ -663,25 +663,22 @@ impl HexagonVcpu {
         }
     }
 
-    /// Attempt to execute `word` via the direct opcode-dispatch semantic layer.
+    /// Execute an admitted generated opcode with its original operand fields.
     /// Returns `Ok(true)` if a handler ran, `Ok(false)` if the opcode is not yet
     /// modelled there (caller treats it as a genuine decode failure).
     fn try_sem(
         &mut self,
-        word: u32,
+        dop: &super::opcode::DecodedOp,
         immext: Option<u32>,
         new_r: &mut [Option<u32>; 32],
         new_p: &mut [Option<u8>; 4],
     ) -> Result<bool> {
-        let Some(dop) = super::opcode::decode_word(word) else {
-            return Ok(false);
-        };
-        super::decode::check_opcode(&dop, self._isa)
+        super::decode::check_opcode(dop, self._isa)
             .map_err(|why| Error::Emulator(format!("Hexagon {why} on {:?}", self._isa)))?;
         let mut floating_point = false;
         let (usr_or, v_writes, q_writes) = {
             let mut ctx = self.semantic_inputs(immext, new_r, new_p);
-            if !super::semantics::dispatch(&dop, &mut ctx, &mut floating_point) {
+            if !super::semantics::dispatch(dop, &mut ctx, &mut floating_point) {
                 if ctx.invalid_hvx_access() {
                     return Err(Error::Emulator(format!(
                         "invalid HVX register operand for {:?}",
@@ -876,10 +873,7 @@ impl HexagonVcpu {
                         )
                     })?;
                 let insn = decoded.insn;
-                if self.hvm.is_some()
-                    && decoded.opcode.is_none()
-                    && matches!(insn, DecodedInsn::Unknown(_))
-                {
+                if self.hvm.is_some() && matches!(insn, DecodedInsn::Unknown(_)) {
                     return Err(illegal());
                 }
                 if !rules.accept(&insn, decoded.opcode, self._isa) {

@@ -1,18 +1,16 @@
 //! Direct opcode-dispatch semantic execution layer.
 //!
-//! This complements the legacy `DecodedInsn` interpreter in `cpu.rs`: when that
-//! path yields `Unknown`, the packet driver calls [`dispatch`], which routes the
-//! decoded opcode to a per-class handler that reads operand fields straight from
-//! the [`DecodedOp`] and records its effects into the in-flight packet state.
+//! For `DecodedInsn::Generated`, the packet driver calls [`dispatch`]
+//! with the admitted [`DecodedOp`]. Each handler reads its operand fields
+//! from that same descriptor. Unrecognized or rejected words never enter
+//! these handlers.
 //!
-//! Every handler is verified against the `qemu-hexagon` reference oracle
-//! (`tests/suites/differential/hexagon/scalar.rs`); semantics are taken
-//! verbatim from the Hexagon
-//! V68 spec (`tools/hexagon/qemu/imported/*.idef`, expanded via gen_semantics.c).
+//! The opcode tables come from the imported definitions and supplementary
+//! HVX inventory. See `tests/suites/differential/hexagon/` for the
+//! independently checked operand sets.
 //!
-//! Register reads observe the *old* architectural state (Hexagon reads
-//! previous-packet values); writes are buffered in `new_r`/`new_p` and committed
-//! when the packet completes, matching VLIW semantics.
+//! Register reads use packet-entry values unless a defined forwarding
+//! path supplies a newer value. Writes remain buffered until commitment.
 
 use std::cell::Cell;
 

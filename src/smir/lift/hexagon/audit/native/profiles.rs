@@ -303,3 +303,81 @@ fn monitor_hvx_admission_checks_revision_before_xe_for_every_encoding() {
     );
     eprintln!("[audit] disabled Monitor HVX encodings by revision [invalid, XE fault] {counts:?}");
 }
+
+/// The public decoder must recognize the same packets without asking
+/// SMIR to infer an opcode or repair a missing control-flow classification.
+#[test]
+fn decode_only_oracle_names_the_admitted_operation_in_every_profile() {
+    use crate::oracle::{OracleOptions, decode_to_json};
+    use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass};
+    let mut minimum = versions(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tools/hexagon/scalar_versions.txt"
+    )));
+    minimum.extend(versions(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tools/hexagon/hvx_versions.txt"
+    ))));
+    let vectors = ENCODINGS_BY_ICLASS
+        .into_iter()
+        .flatten()
+        .chain(ENCODINGS_MISC)
+        .filter(|enc| enc.class == EncClass::ExtMmvec)
+        .map(|enc| (enc.opcode, vmem::profile_packet(enc)));
+    let mut admitted = [0usize; 10];
+    let mut rejected = [0usize; 10];
+    for (code, words) in samples().into_iter().chain(vectors) {
+        let name = opcode::opcode_name(code);
+        let since = minimum.remove(name).unwrap();
+        let bytes: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        for (i, (isa, version, _)) in PROFILES.into_iter().enumerate() {
+            let opts = OracleOptions {
+                hexagon_isa: isa,
+                include_smir: false,
+                ..Default::default()
+            };
+            let result = decode_to_json(&bytes, &opts).unwrap();
+            let ops = result["decoded_ops"].as_array().unwrap();
+            let label = || format!("{isa:?} {name} {words:08x?} {ops:?}");
+            // Old-predicate branch bit 12 is ignored on V4/5/55.
+            let expected = match (code, version) {
+                (Opcode::J2_jumptpt, 4 | 5 | 55) => "J2_jumpt",
+                (Opcode::J2_jumpfpt, 4 | 5 | 55) => "J2_jumpf",
+                (Opcode::J2_jumprtpt, 4 | 5 | 55) => "J2_jumprt",
+                (Opcode::J2_jumprfpt, 4 | 5 | 55) => "J2_jumprf",
+                _ => name,
+            };
+            let known = ops.iter().any(|op| op["opcode"] == expected);
+            if version < since && expected == name {
+                assert!(!known, "{}", label());
+                assert!(
+                    result["packet_flags"]["warnings"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|w| w == "unsupported_hexagon_revision"),
+                    "{}",
+                    label()
+                );
+                rejected[i] += 1;
+                continue;
+            }
+            assert!(known, "{}", label());
+            for op in ops {
+                assert!(
+                    !op["op"].as_str().unwrap().starts_with("Unknown("),
+                    "{}",
+                    label()
+                );
+                assert_ne!(op["control_flow"]["kind"], "unknown", "{}", label());
+            }
+            admitted[i] += 1;
+        }
+    }
+    assert!(minimum.is_empty());
+    assert_eq!(
+        std::array::from_fn::<_, 10, _>(|i| admitted[i] + rejected[i]),
+        [2245; 10]
+    );
+    eprintln!("[audit] decode-only profile names {admitted:?}, revision rejections {rejected:?}");
+}

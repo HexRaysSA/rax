@@ -86,7 +86,8 @@ fn arithmetic_operands_and_old_or_forwarded_guards() {
         let op = decode(*encoding.last().unwrap(), Some(value >> 6), HexagonIsa::V68);
         assert!(op.used_ext, "{}", packets[index]);
         assert!(
-            matches!(op.insn, DecodedInsn::Unknown(_)),
+            matches!(op.insn, DecodedInsn::Generated(decoded)
+                if Some(decoded.opcode) == op.opcode && decoded.word == *encoding.last().unwrap()),
             "{}",
             packets[index]
         );

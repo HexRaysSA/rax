@@ -58,13 +58,10 @@ impl Forwarding {
                         continue;
                     }
                 }
-                DecodedInsn::Unknown(word) => {
-                    if let Some(op) = crate::isa::hexagon::opcode::decode_word(word) {
-                        let mut inputs =
-                            cpu.semantic_inputs(prefix, &mut discard, &mut state.new_p);
-                        if crate::isa::hexagon::semantics::dispatch(&op, &mut inputs, &mut false) {
-                            continue;
-                        }
+                DecodedInsn::Generated(op) => {
+                    let mut inputs = cpu.semantic_inputs(prefix, &mut discard, &mut state.new_p);
+                    if crate::isa::hexagon::semantics::dispatch(&op, &mut inputs, &mut false) {
+                        continue;
                     }
                 }
                 _ => {}

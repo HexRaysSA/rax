@@ -4,7 +4,6 @@ use super::HexagonLifter;
 use crate::isa::hexagon::decode::{
     AddrMode, CmpKind, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemWidth as HexMemWidth,
 };
-use crate::isa::hexagon::opcode::decode_word;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
@@ -424,7 +423,7 @@ impl HexagonLifter {
             //   Lsl -> S2_asl_r_r (arithmetic-left, kind 0)
             //   Asr -> S2_asr_r_r (arithmetic-right, kind 1)
             //   Lsr -> S2_lsr_r_r (logical-right,   kind 3)
-            // (S2_lsl_r_r decodes to Unknown and is lifted in lift_unknown_op.)
+            // S2_lsl_r_r uses the generated opcode handler.
             DecodedInsn::ShiftReg {
                 dst,
                 src,
@@ -1784,18 +1783,15 @@ impl HexagonLifter {
                 ControlFlow::Fallthrough
             }
 
-            // ================================================================
-            // Unknown to the DecodedInsn path — re-decode at the opcode level
-            // and dispatch the scalar or HVX instruction by its generated opcode.
-            // ================================================================
-            DecodedInsn::Unknown(word) => {
-                let dop = decode_word(*word).ok_or_else(|| LiftError::Unsupported {
-                    addr,
-                    mnemonic: format!("unknown: {:#010x}", word),
-                })?;
-                let extra = self.lift_unknown_op(&dop, addr, ctx, &mut op_id)?;
-                ops.extend(extra);
+            DecodedInsn::Generated(op) => {
+                ops.extend(self.lift_generated_op(op, addr, ctx, &mut op_id)?);
                 ControlFlow::Fallthrough
+            }
+            DecodedInsn::Unknown(word) => {
+                return Err(LiftError::Unsupported {
+                    addr,
+                    mnemonic: format!("unknown: {word:#010x}"),
+                });
             }
         };
 

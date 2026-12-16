@@ -1051,15 +1051,19 @@ impl HexagonVcpu {
                 new_r[even as usize] = Some(result as u32);
                 new_r[odd as usize] = Some((result >> 32) as u32);
             }
-            DecodedInsn::Unknown(word) => {
-                // Fall through to the direct opcode-dispatch semantic layer,
-                // which handles instructions not modelled by the DecodedInsn IR.
-                if !self.try_sem(word, immext, new_r, new_p)? {
+            DecodedInsn::Generated(op) => {
+                if !self.try_sem(&op, immext, new_r, new_p)? {
                     return Err(self.invalid_packet(
                         packet_pc,
-                        format!("unknown hexagon instruction 0x{word:08x}"),
+                        format!("unsupported Hexagon opcode {:?}", op.opcode),
                     ));
                 }
+            }
+            DecodedInsn::Unknown(word) => {
+                return Err(self.invalid_packet(
+                    packet_pc,
+                    format!("unknown hexagon instruction 0x{word:08x}"),
+                ));
             }
         }
 

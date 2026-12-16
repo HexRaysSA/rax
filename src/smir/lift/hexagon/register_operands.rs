@@ -129,23 +129,17 @@ impl HexagonLifter {
                 high: CombineOperand::Reg(high),
                 ..
             } => Some((*dst, *high)),
-            DecodedInsn::Unknown(word) => decode_word(*word).and_then(|decoded| {
-                if decoded.opcode == Opcode::A2_combinew {
-                    Some((
-                        (decoded.field(b'd')?.value as u8) & !1,
-                        decoded.field(b's')?.value as u8,
-                    ))
-                } else {
-                    None
-                }
-            }),
+            DecodedInsn::Generated(decoded) if decoded.opcode == Opcode::A2_combinew => decoded
+                .field(b'd')
+                .zip(decoded.field(b's'))
+                .map(|(d, s)| ((d.value as u8) & !1, s.value as u8)),
             _ => None,
         };
         if let Some((destination, high)) = combine
             && destination == high
         {
             // Both inputs are packet-old even when the high source aliases the
-            // low destination, including the opaque A2_combinew opcode path.
+            // low destination, including the generated A2_combinew path.
             let saved = context.alloc_vreg();
             copy(&mut prefix, pc, saved, self.hex_reg(high));
             for operation in operations.iter_mut() {

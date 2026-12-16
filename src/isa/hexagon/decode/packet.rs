@@ -28,11 +28,10 @@ pub(crate) fn scalar_write_predicate(insn: &DecodedInsn) -> Option<PredCond> {
         | DecodedInsn::VLoad { pred, .. }
         | DecodedInsn::VStore { pred, .. } => *pred,
         DecodedInsn::ClearCond { pred, .. } => Some(*pred),
-        DecodedInsn::Unknown(word) => {
-            let decoded = opcode::decode_word(*word)?;
+        DecodedInsn::Generated(decoded) => {
             let (sense, pred_new) = opcode::scalar_alu_predicate(decoded.opcode)?;
             Some(PredCond {
-                pred: field_u8(&decoded, b'u')?,
+                pred: field_u8(decoded, b'u')?,
                 sense,
                 pred_new,
             })
@@ -77,8 +76,7 @@ pub(crate) fn predicate_producer(insn: &DecodedInsn) -> Option<usize> {
             new_value: false,
             ..
         } => pred,
-        DecodedInsn::Unknown(word) => {
-            let op = opcode::decode_word(word)?;
+        DecodedInsn::Generated(op) => {
             let &[field] = opcode::scalar_predicate_result(op.opcode) else {
                 return None;
             };
@@ -89,9 +87,8 @@ pub(crate) fn predicate_producer(insn: &DecodedInsn) -> Option<usize> {
     (pred < 4).then_some(pred as usize)
 }
 
-/// Keep raw opcode identification separate from profile admission. In
-/// particular, the fallback semantics for Unknown(word) must never be able
-/// to execute a known but unavailable opcode.
+/// Raw opcode identification precedes profile admission. Only a word
+/// that passes these checks can reach the generated semantic handlers.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum OpcodeRestriction {
     Extension(extenders::Violation),
@@ -268,6 +265,10 @@ pub(crate) fn packet_word(
     } else {
         decode_main(&op, word, immext.filter(|_| used_ext)).0
     };
+    if matches!(insn, DecodedInsn::Unknown(_)) {
+        // A missing required operand must not select a generic handler.
+        return Ok((DecodedWord::unknown(word), None));
+    }
     let dst = match insn {
         DecodedInsn::JumpSet { dst, .. } => Some(dst),
         _ => match opcode::SCALAR_RESULT_FIELD[op.opcode as usize] {
@@ -278,7 +279,7 @@ pub(crate) fn packet_word(
     Ok((
         DecodedWord {
             insn,
-            // Fallback opcodes consume the field in their semantic
+            // Generated opcodes consume the field in their semantic
             // handlers. Their public decode still records the prefix.
             used_ext,
             opcode: Some(op.opcode),

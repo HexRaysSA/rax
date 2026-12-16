@@ -18,11 +18,6 @@ use crate::isa::hexagon::decode::{
     AddrMode, CmpKind, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemSign,
     MemWidth as HexMemWidth, ShiftKind,
 };
-// Direct opcode-level decoding for the ~900 scalar ops that decode to
-// `DecodedInsn::Unknown` (handled only by the sem layer in cpu.rs). The lifter
-// re-decodes such words via `decode_word` and emits SMIR for the regular
-// scalar register ops; see `lift_unknown_op`.
-use crate::isa::hexagon::opcode::{DecodedOp, Opcode, decode_word};
 
 impl HexagonLifter {
     pub(crate) fn emit_creg_value_write(

@@ -263,20 +263,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             }
             _ => None,
         };
-        // A generated scalar ALU or comparison can use the semantic
-        // fallback even when it has a known opcode. Its predicate access
-        // adds no branch to a packet containing a real control transfer.
-        // Leave unrecognized or profile-rejected words unknown.
-        let cf = match (&decoded.insn, decoded.opcode) {
-            (HexInsn::Unknown(_), Some(op))
-                if hex_opcode::scalar_alu_predicate(op).is_some()
-                    || !hex_opcode::scalar_predicate_result(op).is_empty()
-                    || !hex_opcode::scalar_predicate_data_fields(op).is_empty() =>
-            {
-                fallthrough_json(end_pc)
-            }
-            _ => hex_control_flow(&decoded.insn, opts.pc, end_pc),
-        };
+        let cf = hex_control_flow(&decoded.insn, opts.pc, end_pc);
         if !is_fallthrough(&cf) {
             control_effects.push(cf.clone());
         }
@@ -295,7 +282,10 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 HexInsn::GuestTransfer(transfer) => Some(transfer.opcode()),
                 _ => decoded.opcode.map(hex_opcode::opcode_name),
             },
-            "op": format!("{:?}", decoded.insn),
+            "op": match &decoded.insn {
+                HexInsn::Generated(op) => hex_opcode::opcode_name(op.opcode).to_owned(),
+                insn => format!("{insn:?}"),
+            },
             "used_ext": decoded.used_ext,
             "scalar_new_source": source,
             "vector_new_source": vector_new_source,
