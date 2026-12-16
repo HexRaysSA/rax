@@ -544,6 +544,9 @@ impl SmirInterpreter {
                 if context.debug.single_step && retired != 0 {
                     return BlockResult::Exit(ExitReason::SingleStep);
                 }
+                if let Some(result) = hardware::interrupt(context) {
+                    return result;
+                }
                 if memory.hvm.is_some()
                     && let Some(result) = hvm::interrupt(context, &block.ops[index + 1..])
                 {
@@ -662,7 +665,7 @@ impl SmirInterpreter {
                     continue;
                 }
                 OpKind::HexagonSupervisor(access) => {
-                    use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write};
+                    use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write, WriteInterrupt};
                     // The snapshot keeps the pre-packet S file across a pair
                     // exchange and rolls back a write if a peer access fails.
                     match access {
@@ -681,6 +684,15 @@ impl SmirInterpreter {
                                 .expect("admitted supervisor transfer")
                                 .read(index);
                             context.write_vreg(dst, u64::from(value));
+                        }
+                        WriteInterrupt { auto_disable, src } => {
+                            let value = context.read_vreg(src) as u32;
+                            if let ArchRegState::Hexagon(h) = &mut context.arch_regs {
+                                h.hardware
+                                    .as_deref_mut()
+                                    .expect("admitted interrupt control")
+                                    .update_interrupt(auto_disable, value);
+                            }
                         }
                         Write { index, src } => {
                             let value = context.read_vreg(src) as u32;

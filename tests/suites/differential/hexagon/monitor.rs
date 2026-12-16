@@ -462,3 +462,52 @@ fn jtlb_virtual_and_physical_aliases() {
     };
     check(&cases, &image, &expected);
 }
+
+#[test]
+fn software_interrupt_bitmaps() {
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for (op, mask) in [
+        ("swi", 0x81ff_5cacu32),
+        ("siad", 0xff15_402a),
+        ("cswi", 0x8010_0804),
+        ("ciad", 0x8005_002a),
+        ("cswi", u32::MAX),
+        ("ciad", u32::MAX),
+    ] {
+        cases.push((
+            format!("{op} IPEND"),
+            format!("r4=##{mask:#x}\n {op}(r4)\n .word 0x6ee5c002"),
+        ));
+        cases.push((format!("{op} IAD"), ".word 0x6ee6c002".to_owned()));
+        cases.push((format!("{op} IPENDAD"), ".word 0x6e94c002".to_owned()));
+    }
+    // The pinned simulator truncates GET/SETIMASK to 16 bits and the
+    // IASSIGNW index to four bits. Check the upper half against the PRM
+    // in the machine tests, and exercise every IASSIGNR index here.
+    cases.push((
+        "setimask".into(),
+        "r5=#0\n p2=cmp.gt(r5,#0)\n r4=##0xa7fa\n setimask(p2,r4)\n r2=getimask(r5)".into(),
+    ));
+    for line in 0..32 {
+        if line < 16 {
+            cases.push((
+                format!("assign {line}"),
+                format!(
+                    "r4=##{:#x}\n iassignw(r4)\n r2=imask",
+                    (line << 16) | (line & 1)
+                ),
+            ));
+        }
+        cases.push((
+            format!("read assignment {line}"),
+            format!(
+                "r4=##0x825a4b83\n imask=r4\n r4=##{:#x}\n r2=iassignr(r4)",
+                line << 16
+            ),
+        ));
+    }
+    let Some((image, expected)) = oracle(&firmware(&cases), cases.len()) else {
+        return;
+    };
+    check(&cases, &image, &expected);
+}

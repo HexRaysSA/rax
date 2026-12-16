@@ -152,11 +152,7 @@ impl Controls {
         } else {
             mask
         };
-        let writes = if access.operation == SupervisorOperation::Read {
-            0
-        } else {
-            mask
-        };
+        let writes = if access.writes_system() { mask } else { 0 };
         if reads != self.supervisor_reads || writes != self.supervisor_writes {
             return false;
         }

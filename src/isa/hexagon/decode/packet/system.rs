@@ -69,6 +69,7 @@ pub(crate) enum Violation {
     UsrField,
     Trace,
     Counter,
+    Interrupt,
 }
 
 impl Violation {
@@ -85,6 +86,7 @@ impl Violation {
             Self::UsrField => "illegal_usr_field_packet",
             Self::Trace => "illegal_trace_packet",
             Self::Counter => "illegal_packet_counter_group",
+            Self::Interrupt => "illegal_interrupt_packet_group",
         }
     }
 
@@ -100,6 +102,9 @@ impl Violation {
             Self::UsrFp => "Hexagon USR write grouped with floating-point instruction",
             Self::UsrField => "Hexagon USR write grouped with a USR field writer",
             Self::Trace => "illegal Hexagon trace packet grouping",
+            Self::Interrupt => {
+                "Hexagon interrupt operation requires slot 3 and ALU32 or non-FP XTYPE companions"
+            }
             Self::Counter => "UPCYCLE, UTIMER or PKTCOUNT transfer requires Hexagon slot 3",
         }
     }
@@ -109,6 +114,7 @@ impl Violation {
 pub(super) struct Grouping {
     trace: Option<Trace>,
     counter: bool,
+    interrupt: bool,
     saw_usr_write: bool,
     saw_usr_field: bool,
     saw_fp: bool,
@@ -224,6 +230,18 @@ impl PacketRules {
         let xtype = matches!(self.iclass, 8 | 0xc..=0xe);
         let upper_slot = self.slots < 2;
         let arithmetic = op.is_some() && (alu32 || (upper_slot && xtype && !fp));
+        // V69 pp.317,320–322,338,340 and 343. No memory, branch,
+        // floating-point, duplex or second control operation may follow.
+        if matches!(insn, DecodedInsn::SupervisorTransfer(access)
+            if matches!(access.operation, SupervisorOperation::Interrupt(_)))
+        {
+            if self.slots != 0 || extended {
+                return Err(Violation::Interrupt);
+            }
+            state.interrupt = true;
+        } else if state.interrupt && !arithmetic {
+            return Err(Violation::Interrupt);
+        }
         // All four control-register transfers use slot 3. A predicate
         // logical instruction in the CR class can still use slot 2.
         if matches!(

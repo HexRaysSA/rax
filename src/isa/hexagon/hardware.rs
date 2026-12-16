@@ -4,6 +4,7 @@
 //! (hexagon-sysemu-28-sept-2026, hex_regs.h, genptr.c, hexagon_globalreg.c).
 use crate::config::HexagonIsa;
 use serde::{Deserialize, Serialize};
+mod interrupts;
 pub(crate) mod tlb;
 
 const BADVA0: u8 = 4;
@@ -229,7 +230,7 @@ impl Hardware {
         let reset = Self::new(isa);
         (0..128).all(|index| {
             let locks = if index == SYSCFG { tlb::LOCK_MASK } else { 0 };
-            matches!(index, 56 | 57)
+            matches!(index, 56 | 57 | IPEND | IAD)
                 || (self.get(index) ^ reset.get(index)) & !(Self::writable(index) | locks) == 0
         })
     }
@@ -261,7 +262,11 @@ impl Transfer {
     }
 
     pub(crate) fn publish(self, hardware: &mut Hardware) {
-        if self.access.operation != SupervisorOperation::Read {
+        if matches!(self.access.operation, SupervisorOperation::Interrupt(_)) {
+            if self.access.writes_system() {
+                hardware.set(self.access.system, self.gpr[0]);
+            }
+        } else if self.access.operation != SupervisorOperation::Read {
             for half in 0..=u8::from(self.access.pair) {
                 hardware.write(self.access.system + half, self.gpr[half as usize]);
             }

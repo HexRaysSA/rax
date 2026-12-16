@@ -4,7 +4,7 @@ use super::*;
 use std::fmt::Write as _;
 
 const EVB: u32 = 0x1000;
-const FIELDS: usize = 7;
+const FIELDS: usize = 11;
 
 fn firmware_for(instruction: &str, ssr: u32, pte: Option<u32>, duplicate: bool) -> String {
     let mut source = format!(
@@ -32,18 +32,19 @@ fn firmware_for(instruction: &str, ssr: u32, pte: Option<u32>, duplicate: bool) 
         jump missing\n .org {EVB}"
     )
     .unwrap();
-    for i in 0..16 {
+    for i in 0..48 {
         writeln!(source, " jump entry{i}").unwrap();
     }
-    for i in 0..16 {
+    for i in 0..48 {
         writeln!(source, "entry{i}:\n r3=#{i}\n jump capture").unwrap();
     }
     source.push_str(
         "missing:\n r3=#-1\ncapture:\n r4=ssr\n r5=elr\n r6=badva0\n r10=badva1\n r11=badva
+        .word 0x6ee5c00e\n .word 0x6ee6c00f\n r16=imask\n .word 0x6e94c011
         r13=#0\n syscfg=r13\n evb=r13\n ssr=r13\n isync\n",
     );
-    // Write the seven raw values in little-endian order via SYS_WRITEC.
-    for register in [3, 4, 5, 6, 10, 11, 7] {
+    // Write the raw values in little-endian order via SYS_WRITEC.
+    for register in [3, 4, 5, 6, 10, 11, 7, 14, 15, 16, 17] {
         writeln!(source, " r1=##{DATA}\n memw(r1)=r{register}").unwrap();
         for _ in 0..4 {
             source.push_str(" r0=#3\n trap0(#0)\n r1=add(r1,#1)\n");
@@ -107,7 +108,7 @@ fn check_entry(name: &str, image: &[u8], expected: &[u32], level: Option<OptLeve
     mem.load(0, image);
     for _ in 0..64 {
         let pc = cpu.current_pc() as u32;
-        if let Some(offset @ 0..64) = pc.checked_sub(EVB) {
+        if let Some(offset @ 0..192) = pc.checked_sub(EVB) {
             let hw = cpu.hardware().unwrap();
             let fields = [
                 offset / 4,
@@ -117,6 +118,10 @@ fn check_entry(name: &str, image: &[u8], expected: &[u32], level: Option<OptLeve
                 hw.read(5),
                 hw.read(9),
                 packet::regs(&cpu).r[7],
+                hw.read(101),
+                hw.read(102),
+                hw.read(10),
+                hw.read(20),
             ];
             assert_eq!(fields, expected, "{name} {level:?}");
             return;
@@ -185,7 +190,7 @@ fn verify(name: &str, source: &str) -> bool {
         .chunks_exact(4)
         .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
         .collect();
-    assert!(expected[0] < 16, "{name} oracle missed event");
+    assert!(expected[0] < 48, "{name} oracle missed event");
     for level in [
         None,
         Some(OptLevel::O0),
@@ -227,6 +232,33 @@ fn jtlb_event_frames() {
     }
     eprintln!(
         "Hexagon V68 monitor: {} event frame fields checked",
+        cases.len() * FIELDS
+    );
+}
+
+#[test]
+fn software_interrupt_entry_frames() {
+    // Includes priority arbitration, each mask independently blocking
+    // a lower-numbered line, high bits, and preservation of old SSR fields.
+    let cases = [
+        (1u32, 0, 0, 0x4_0000),
+        (0x8000_0000, 0, 0, 0x4_0000),
+        (0x8000_0088, 0, 0, 0x4_0000),
+        (0x8000_0088, 8, 0, 0x4_0000),
+        (0x8000_0088, 8, 128, 0x4_0000),
+        (0x8000_0088, 0, 8, 0xf4_0055),
+    ];
+    for (pending, mask, disabled, ssr) in cases {
+        let op = format!(
+            "r0=##{mask:#x}\n imask=r0\n r0=##{disabled:#x}\n siad(r0)
+            r0=#17\n syscfg=r0\n isync\n r0=##{pending:#x}\n swi(r0)\n r7=#12"
+        );
+        if !verify("software interrupt", &firmware_for(&op, ssr, None, false)) {
+            return;
+        }
+    }
+    eprintln!(
+        "Hexagon V68 monitor: {} interrupt frame fields checked",
         cases.len() * FIELDS
     );
 }

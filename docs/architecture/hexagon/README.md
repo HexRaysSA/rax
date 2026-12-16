@@ -274,7 +274,7 @@ bit, the 16-bit little-endian write count and an upper nibble in one byte
 per buffered write. Ordinary records retain their existing formats.
 
 The system differential runs four alias and physical-bypass checks and
-compares 91 values read by 13 V68 handlers, including the vector, SSR,
+compares 143 values read by 13 V68 handlers, including the vector, SSR,
 ELR, BADVA registers and destination. Three cases require separate
 [PRM Table 8-15](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=128)
 and [TLBLOCK](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=318)
@@ -283,6 +283,36 @@ operation-specific permission are clear, treats a page-aligned first
 word as a second-page miss, and leaves the lock clear on a miss. RAX
 uses the specified X/R/W priority, compares the faulting word's page
 with the packet PC page and acquires the lock on a miss.
+
+### Monitor software interrupts
+
+The single-thread Monitor implements `swi`, `cswi`, `siad`, `ciad`,
+`iassignr`, `iassignw`, `getimask` and `setimask`. They occupy slot 3
+and accept only ALU32 and non-floating-point XTYPE companions. Each
+uses the packet-entry register values. IPEND holds pending lines, IAD
+holds automatic disables and IMASK holds this thread's mask. The S20
+alias presents the low 16 pending bits below the low 16 IAD bits.
+Ordinary S-register writes cannot change IPEND or IAD.
+
+At a packet boundary, SYSCFG.GIE and SSR.IE must both be set and SSR.EX
+clear. Among pending lines with both masks clear, the lowest line number
+wins. Acceptance clears its pending bit and sets the corresponding IAD
+bit. ELR receives the interrupted PC, SSR.EX is set, SSR.CAUSE receives
+`0xc0 + line`, and execution transfers to EVB entry `16 + line`. A
+suspended MMIO request must finish before the next interrupt. Checkpoints
+retain pending and disabled lines, including a request whose mask is
+being changed in the suspended packet.
+
+The system differential compares 67 register values and 66 fields
+from six interrupt entries, including line 31. The
+[Qualcomm simulator](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/op_helper.c#L1707-L1748)
+selects four interrupt-number bits for `iassignw` and exposes only the
+low half through its [thread mask helpers](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/op_helper.c#L1828-L1867).
+RAX follows [V69 pp. 317, 320–322 and 338](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=317)
+for all 32 lines. A nonzero thread selector is undefined on this board.
+RAX follows the simulator for these inputs by returning zero on reads and
+ignoring writes. These checks cover software requests to the Monitor.
+External device routing and direct-to-Guest interrupts are separate.
 
 ### Guest event registers
 

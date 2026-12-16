@@ -70,6 +70,10 @@ impl HexagonLifter {
             DecodedInsn::SupervisorTransfer(access) => {
                 use crate::isa::hexagon::decode::SupervisorOperation;
                 use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write};
+                if let SupervisorOperation::Interrupt(command) = access.operation {
+                    self.lift_interrupt(access, command, ctx, push);
+                    return Ok((ops, ControlFlow::Fallthrough));
+                }
                 for half in 0..=u8::from(access.pair) {
                     let index = access.system + half;
                     let gpr = self.hex_reg(access.gpr + half);

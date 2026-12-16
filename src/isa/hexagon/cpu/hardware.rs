@@ -23,6 +23,16 @@ impl HexagonVcpu {
     }
 
     pub(super) fn step_hardware(&mut self) -> Result<Option<VcpuExit>> {
+        // Never interrupt a suspended packet while a device request is live.
+        if self.effects.initial.is_none()
+            && let Some(target) = self
+                .hardware
+                .as_deref_mut()
+                .and_then(|hw| hw.take_interrupt(self.regs.pc()))
+        {
+            self.set_pc(target);
+            return Ok(None);
+        }
         let (cause, address) = match self.step_packet_atomic() {
             Err(Error::PageFault { vaddr, error_code }) => (error_code as u8, vaddr as u32),
             Ok(Some(VcpuExit::Exception(0x44))) => (0x44, self.regs.pc()),
@@ -96,16 +106,21 @@ impl HexagonVcpu {
     }
 
     pub(super) fn supervisor_result(
-        &self,
+        &mut self,
         access: SupervisorTransfer,
         new_r: &mut [Option<u32>; 32],
     ) -> Result<()> {
-        let transfer = self
+        let mut transfer = self
             .effects
             .supervisor
             .filter(|s| s.access == access)
             .ok_or_else(|| Error::Emulator("Hexagon supervisor packet was not admitted".into()))?;
-        if access.writes_gpr() {
+        if let crate::isa::hexagon::decode::SupervisorOperation::Interrupt(op) = access.operation {
+            if let Some(value) = transfer.interrupt(op, self.old_regs()) {
+                new_r[access.gpr as usize] = Some(value);
+            }
+            self.effects.supervisor = Some(transfer);
+        } else if access.writes_gpr() {
             for half in 0..=u8::from(access.pair) {
                 new_r[(access.gpr + half) as usize] = Some(transfer.system[half as usize]);
             }

@@ -16,7 +16,7 @@ mod vector_new;
 pub use duplex::decode_duplex;
 pub(crate) use duplex::decode_duplex_extended;
 pub use guest::GuestTransfer;
-pub use supervisor::{SupervisorOperation, SupervisorTransfer};
+pub use supervisor::{InterruptOperation, SupervisorOperation, SupervisorTransfer};
 pub use tlb::{TlbCommand, TlbOperation};
 pub(crate) const SUPERVISOR_PRIVILEGE: u8 = 0x1b;
 use memory::*;

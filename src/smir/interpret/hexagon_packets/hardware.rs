@@ -55,6 +55,19 @@ impl Translation {
     }
 }
 
+pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
+    let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
+        return None;
+    };
+    let pc = h
+        .hardware
+        .as_deref_mut()?
+        .take_interrupt(context.pc as u32)?;
+    context.pc = pc.into();
+    context.arch_regs.set_pc(context.pc);
+    Some(BlockResult::Continue(context.pc))
+}
+
 pub(super) fn deliver(context: &mut SmirContext, cause: u8, address: u32) -> BlockResult {
     let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
         return BlockResult::Exit(ExitReason::Interrupt { vector: cause });

@@ -160,6 +160,26 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             HexInsn::SupervisorTransfer(transfer) => {
                 use hex_decode::SupervisorOperation::*;
                 match transfer.operation {
+                    Interrupt(op) => {
+                        use hex_decode::InterruptOperation::*;
+                        let src = match op {
+                            ReadAssignment { src } => src,
+                            ReadMask { thread } => thread,
+                            _ => transfer.gpr,
+                        };
+                        let mut fields = vec![
+                            json!({"letter":"s","bits":[20,19,18,17,16],"value":src,"width":5}),
+                        ];
+                        if let WriteMask { predicate } = op {
+                            fields.push(
+                                json!({"letter":"t","bits":[9,8],"value":predicate,"width":2}),
+                            );
+                        }
+                        if transfer.writes_gpr() {
+                            fields.push(json!({"letter":"d","bits":[4,3,2,1,0],"value":transfer.gpr,"width":5}));
+                        }
+                        Value::Array(fields)
+                    }
                     Read => json!([
                         {"letter":"s","bits":[22,21,20,19,18,17,16],"value":transfer.system,"width":7},
                         {"letter":"d","bits":[4,3,2,1,0],"value":transfer.gpr,"width":5},
@@ -392,6 +412,9 @@ pub(super) fn supervisor_json(op: crate::smir::ir::ops::HexagonSupervisorOp) -> 
     match op {
         Read { index, dst } => {
             json!({"opcode":"hexagon_supervisor_read","index":index,"dst":dst.oracle_json()})
+        }
+        WriteInterrupt { auto_disable, src } => {
+            json!({"opcode":"hexagon_interrupt_write","index":if auto_disable {102} else {101},"src":src.oracle_json()})
         }
         Write { index, src } => {
             json!({"opcode":"hexagon_supervisor_write","index":index,"src":src.oracle_json()})

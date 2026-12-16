@@ -35,6 +35,7 @@ mod unpack;
 pub use emit::*;
 mod control_transfers;
 mod helpers;
+mod interrupts;
 mod opcode_lift;
 mod packet;
 mod packet_flow;

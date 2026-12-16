@@ -8,6 +8,41 @@ pub enum SupervisorOperation {
     Read,
     Write,
     Swap,
+    Interrupt(InterruptOperation),
+}
+
+/// For reads, the transfer's GPR is the destination. The source selector
+/// is carried here. For writes the transfer's GPR supplies the mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterruptOperation {
+    Raise,
+    Cancel,
+    Disable,
+    Enable,
+    Assign,
+    ReadAssignment { src: u8 },
+    ReadMask { thread: u8 },
+    WriteMask { predicate: u8 },
+}
+
+impl InterruptOperation {
+    fn opcode(self) -> &'static str {
+        use InterruptOperation::*;
+        match self {
+            Raise => "Y2_swi",
+            Cancel => "Y2_cswi",
+            Disable => "Y4_siad",
+            Enable => "Y2_ciad",
+            Assign => "Y2_iassignw",
+            ReadAssignment { .. } => "Y2_iassignr",
+            ReadMask { .. } => "Y2_getimask",
+            WriteMask { .. } => "Y2_setimask",
+        }
+    }
+
+    pub(crate) fn returns_gpr(self) -> bool {
+        matches!(self, Self::ReadAssignment { .. } | Self::ReadMask { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +57,7 @@ impl SupervisorTransfer {
     pub(crate) fn opcode(self) -> &'static str {
         use SupervisorOperation::*;
         match (self.operation, self.pair) {
+            (Interrupt(op), _) => op.opcode(),
             (Read, false) => "Y2_tfrscrr",
             (Read, true) => "Y4_tfrscpp",
             (Write, false) => "Y2_tfrsrcr",
@@ -33,7 +69,15 @@ impl SupervisorTransfer {
     }
 
     pub(crate) fn writes_gpr(self) -> bool {
-        self.operation != SupervisorOperation::Write
+        match self.operation {
+            SupervisorOperation::Write => false,
+            SupervisorOperation::Interrupt(op) => op.returns_gpr(),
+            _ => true,
+        }
+    }
+
+    pub(crate) fn writes_system(self) -> bool {
+        self.operation == SupervisorOperation::Swap || !self.writes_gpr()
     }
 
     pub(super) fn decode(word: u32) -> Result<Option<Self>, OpcodeRestriction> {
@@ -41,7 +85,28 @@ impl SupervisorTransfer {
         // Dash fields in the encoding diagrams are unused. In particular
         // bit 21 belongs to neither the source R index nor the S destination.
         let rx = ((word >> 16) & 31) as u8;
+        use InterruptOperation::*;
+        let rd = (word & 31) as u8;
         let (operation, system, gpr, pair) = match word {
+            _ if word & 0xffe0_00e0 == 0x6400_0000 => (Interrupt(Raise), 101, rx, false),
+            _ if word & 0xffe0_00e0 == 0x6400_0020 => (Interrupt(Cancel), 101, rx, false),
+            _ if word & 0xffe0_00e0 == 0x6400_0040 => (Interrupt(Assign), 10, rx, false),
+            _ if word & 0xffe0_00e0 == 0x6400_0060 => (Interrupt(Enable), 102, rx, false),
+            _ if word & 0xffe0_00e0 == 0x6480_0060 => (Interrupt(Disable), 102, rx, false),
+            _ if word & 0xffe0_00e0 == 0x6480_0000 => (
+                Interrupt(WriteMask {
+                    predicate: ((word >> 8) & 3) as u8,
+                }),
+                10,
+                rx,
+                false,
+            ),
+            _ if word & 0xffe0_0000 == 0x6660_0000 => {
+                (Interrupt(ReadAssignment { src: rx }), 10, rd, false)
+            }
+            _ if word & 0xffe0_0000 == 0x6600_0000 => {
+                (Interrupt(ReadMask { thread: rx }), 10, rd, false)
+            }
             _ if word & 0xff80_0000 == 0x6e80_0000 => {
                 (Read, ((word >> 16) & 127) as u8, (word & 31) as u8, false)
             }
@@ -83,6 +148,38 @@ impl SupervisorTransfer {
 mod tests {
     use super::super::{HexagonIsa::*, packet_word};
     use super::*;
+
+    #[test]
+    fn interrupt_fields_ignore_only_the_documented_dash_bits() {
+        for isa in [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69] {
+            for (base, ignored, name, returns) in [
+                (0x6400_c000, 0x3f1f, "Y2_swi", false),
+                (0x6400_c020, 0x3f1f, "Y2_cswi", false),
+                (0x6400_c060, 0x3f1f, "Y2_ciad", false),
+                (0x6480_c060, 0x3f1f, "Y4_siad", false),
+                (0x6400_c040, 0x3f1f, "Y2_iassignw", false),
+                (0x6660_c01e, 0x3fe0, "Y2_iassignr", true),
+                (0x6600_c01e, 0x3fe0, "Y2_getimask", true),
+                (0x6480_c300, 0x3c1f, "Y2_setimask", false),
+            ] {
+                for src in 0..32 {
+                    let word = base | (src << 16);
+                    let (plain, forward) = packet_word(word, None, isa).unwrap();
+                    let DecodedInsn::SupervisorTransfer(op) = plain.insn else {
+                        panic!("{word:x}");
+                    };
+                    assert_eq!(op.opcode(), name);
+                    assert_eq!(forward, returns.then_some(30));
+                    assert_eq!(op.gpr, if returns { 30 } else { src as u8 });
+                    assert_eq!(
+                        SupervisorTransfer::decode(word | ignored).unwrap(),
+                        Some(op)
+                    );
+                    assert!(!plain.used_ext);
+                }
+            }
+        }
+    }
 
     #[test]
     fn transfer_fields_pair_alignment_unused_bits_and_new_value_source() {

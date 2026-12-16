@@ -145,3 +145,61 @@ fn tlb_commands_validate_pairs_and_report_all_gpr_dependencies() {
         assert_rejected(&packet(&[word]), "odd supervisor register pair");
     }
 }
+
+#[test]
+fn interrupt_sources_effects_and_legal_companions_are_explicit() {
+    for (word, opcode, index, dst, predicate, write) in [
+        (0x641f_c000, "Y2_swi", 101, None, None, true),
+        (0x641f_c020, "Y2_cswi", 101, None, None, true),
+        (0x641f_c060, "Y2_ciad", 102, None, None, true),
+        (0x649f_c060, "Y4_siad", 102, None, None, true),
+        (0x641f_c040, "Y2_iassignw", 10, None, None, true),
+        (0x667f_c01d, "Y2_iassignr", 10, Some(29), None, false),
+        (0x661f_c01d, "Y2_getimask", 10, Some(29), None, false),
+        (0x649f_c300, "Y2_setimask", 10, None, Some(3), true),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let v = packet_endian(&[word], endian);
+            let d = &v["decoded_ops"][0];
+            assert_eq!(d["opcode"], opcode);
+            let fields = d["fields"].as_array().unwrap();
+            assert_eq!(fields[0]["value"], 31);
+            assert_eq!(
+                fields.len(),
+                1 + usize::from(dst.is_some() || predicate.is_some())
+            );
+            if let Some(value) = dst.or(predicate) {
+                assert_eq!(fields[1]["value"], value);
+                assert_eq!(fields[1]["width"], if dst.is_some() { 5 } else { 2 });
+            }
+            let ops = v["smir"]["ops"].as_array().unwrap();
+            let accesses: Vec<_> = ops
+                .iter()
+                .filter(|o| {
+                    matches!(
+                        o["opcode"].as_str(),
+                        Some(
+                            "hexagon_supervisor_read"
+                                | "hexagon_supervisor_write"
+                                | "hexagon_interrupt_write"
+                        )
+                    )
+                })
+                .collect();
+            assert_eq!(accesses.len(), 1 + usize::from(write), "{opcode}");
+            for access in accesses {
+                assert_eq!(access["kind"]["index"], index);
+                assert_eq!(access["side_effects"], true);
+            }
+        }
+        let v = packet(&[word & !0x8000, 0x9181_c006]);
+        assert!(
+            v["packet_flags"]["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w == "illegal_interrupt_packet_group"),
+            "{opcode}"
+        );
+    }
+}

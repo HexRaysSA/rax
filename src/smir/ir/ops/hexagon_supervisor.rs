@@ -5,28 +5,46 @@ use crate::smir::ir::types::VReg;
 
 #[derive(Clone, Copy, Debug)]
 pub enum HexagonSupervisorOp {
-    Read { index: u8, dst: VReg },
-    Write { index: u8, src: VReg },
+    Read {
+        index: u8,
+        dst: VReg,
+    },
+    Write {
+        index: u8,
+        src: VReg,
+    },
+    /// SWI/CSWI target IPEND. SIAD/CIAD target IAD. Ordinary S writes cannot alter either.
+    WriteInterrupt {
+        auto_disable: bool,
+        src: VReg,
+    },
 }
 
 impl HexagonSupervisorOp {
     pub(crate) fn index(self) -> u8 {
         match self {
             Self::Read { index, .. } | Self::Write { index, .. } => index,
+            Self::WriteInterrupt { auto_disable, .. } => {
+                if auto_disable {
+                    102
+                } else {
+                    101
+                }
+            }
         }
     }
 
     pub(crate) fn source(self) -> Option<VReg> {
         match self {
             Self::Read { .. } => None,
-            Self::Write { src, .. } => Some(src),
+            Self::Write { src, .. } | Self::WriteInterrupt { src, .. } => Some(src),
         }
     }
 
     pub(crate) fn destination(self) -> Option<VReg> {
         match self {
             Self::Read { dst, .. } => Some(dst),
-            Self::Write { .. } => None,
+            Self::Write { .. } | Self::WriteInterrupt { .. } => None,
         }
     }
 }
