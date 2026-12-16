@@ -81,6 +81,11 @@ fn event_packet(words: &[u32], level: OptLevel, pc: u64) -> rax::smir::ir::SmirF
                     possible_targets: vec![],
                 }
             }
+            ControlFlow::Syscall => {
+                end = Terminator::Trap {
+                    kind: TrapKind::SystemCall,
+                }
+            }
             ControlFlow::Fallthrough | ControlFlow::NextInsn => {}
             other => panic!("unexpected event probe transfer {other:?}"),
         }
@@ -149,7 +154,9 @@ fn check_entry(name: &str, image: &[u8], expected: &[u32], level: Option<OptLeve
                 let fallback = cpu.jit_stats().fallbacks;
                 let step = cpu.step_jit(level);
                 if std::env::var_os("RAX_NO_JIT").is_none() {
-                    assert_eq!(cpu.jit_stats().fallbacks, fallback, "{name} {pc:x}");
+                    // TRAP0/1 end native execution at the exact VM exit.
+                    let exits = u64::from(words[0] >> 24 == 0x54);
+                    assert_eq!(cpu.jit_stats().fallbacks, fallback + exits, "{name} {pc:x}");
                 }
                 step
             }
@@ -167,6 +174,7 @@ fn check_entry(name: &str, image: &[u8], expected: &[u32], level: Option<OptLeve
                 ),
                 "{name} {pc:x} {result:?}"
             );
+            assert_eq!(ctx.insn_count, cpu.instruction_count(), "{name} {pc:x}");
             assert_eq!(ctx.pc, cpu.current_pc(), "{name} {pc:x} {level:?}");
             let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
                 unreachable!()
@@ -259,6 +267,54 @@ fn software_interrupt_entry_frames() {
     }
     eprintln!(
         "Hexagon V68 monitor: {} interrupt frame fields checked",
+        cases.len() * FIELDS
+    );
+}
+
+#[test]
+fn software_traps_and_precise_exception_frames() {
+    let cases = [
+        ("trap0 user", "trap0(#123)", 0x1_1200),
+        ("trap1 guest", "trap1(r7,#255)", 0x9_1200),
+        ("trap0 with FP number", "trap0(#191)", 0x1200),
+        ("nested trap", "trap1(r7,#99)", 0x2_12ef),
+        ("unaligned read", "r8=add(r8,#1)\n r7=memw(r8)", 0),
+        ("unaligned write", "r8=add(r8,#2)\n memw(r8)=r7", 0),
+    ];
+    for (name, op, ssr) in cases {
+        if !verify(name, &firmware_for(op, ssr, Some(0xf700_000f), false)) {
+            return;
+        }
+    }
+    eprintln!(
+        "Hexagon V68 monitor: {} trap and fault fields checked",
+        cases.len() * FIELDS
+    );
+}
+
+#[test]
+fn return_reads_entry_state_and_commits_peer_effects() {
+    // Capture the return privilege and target with a second trap. The
+    // unexpected paths use a distinct trap number and return address.
+    let cases = [
+        "rte",
+        "{ r7=ssr\n rte }",
+        "{ elr=r4\n rte }",
+        "{ ssr=r4\n rte }",
+        "{ r7=memw(r5)\n rte }",
+        "{ r7=#42\n rte }",
+    ];
+    for op in cases {
+        let code = format!(
+            "r4=##wrong\n r5=##0x7000\n r6=##0xdeadbeef\n memw(r5)=r6
+            r6=##resume\n elr=r6\n {op}\n wrong:\n trap0(#11)\n resume:\n trap0(#98)"
+        );
+        if !verify(op, &firmware_for(&code, 0x3_1200, None, false)) {
+            return;
+        }
+    }
+    eprintln!(
+        "Hexagon V68 monitor: {} RTE frame fields checked",
         cases.len() * FIELDS
     );
 }

@@ -120,6 +120,9 @@ impl HexagonVcpu {
         // These are dynamic per-thread grants. A cache entry contains
         // neither their values nor state from a previous packet.
         let mut state = PacketState {
+            return_pc: rules
+                .rte
+                .then(|| self.hardware().expect("admitted RTE").read(3)),
             supervisor: self.effects.supervisor,
             predicates: rules.predicate_writes(),
             inner_end: rules.loop_ends().0,

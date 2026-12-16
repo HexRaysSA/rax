@@ -69,8 +69,10 @@ fn reset_and_privilege_are_derived_from_the_saved_ssr() {
                 if mode == HexagonPrivilege::Monitor {
                     assert!(result.is_none());
                 } else {
-                    assert!(matches!(result, Some(VcpuExit::Exception(0x1b))));
-                    assert_eq!(cpu.current_pc(), 20);
+                    assert!(result.is_none());
+                    assert_eq!(cpu.hardware().unwrap().read(6), flags | 0x2_001b);
+                    assert_eq!(cpu.hardware().unwrap().read(3), 20);
+                    assert_eq!(cpu.current_pc(), 8);
                     assert_eq!(cpu.instruction_count(), 5);
                 }
             }
@@ -247,15 +249,15 @@ fn companion_fault_discards_system_write() {
     );
     for level in LEVELS {
         cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
-        assert!(matches!(
-            cpu.step_insn(),
-            Err(rax::error::Error::AlignmentFault {
-                address: 0x1001,
-                ..
-            })
-        ));
-        assert_eq!(cpu.hardware().unwrap().read(0), 0);
-        assert_eq!(cpu.current_pc(), 0);
+        // Reset has EX set. The misaligned load therefore enters the
+        // double-exception vector with the precise load cause in DIAG.
+        assert!(cpu.step_insn().unwrap().is_none());
+        let hw = cpu.hardware().unwrap();
+        assert_eq!(hw.read(0), 0);
+        assert_eq!(hw.read(6), 0x2_0003);
+        assert_eq!(hw.read(28), 0x20);
+        assert_eq!(hw.read(3), 0);
+        assert_eq!(cpu.current_pc(), 8);
         assert_eq!(cpu.instruction_count(), 0);
         let mut ctx = context(&initial);
         let ArchRegState::Hexagon(h) = &mut ctx.arch_regs else {
@@ -268,10 +270,7 @@ fn companion_fault_discards_system_write() {
             &mut FlatMemory::new(0x4000),
             f.entry_block().unwrap(),
         );
-        assert!(
-            matches!(result, BlockResult::Exit(ExitReason::AlignmentFault { .. })),
-            "{result:?}"
-        );
+        assert!(matches!(result, BlockResult::Continue(8)), "{result:?}");
         let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
             unreachable!()
         };
@@ -391,14 +390,10 @@ fn monitor_forwarding_and_privilege_checks_precede_peer_memory() {
                 )))]
                 let step = cpu.step_insn().unwrap();
                 if mode != 0 && pc == 8 {
-                    assert!(matches!(step, Some(VcpuExit::Exception(0x1b))));
-                    assert!(
-                        matches!(
-                            result,
-                            BlockResult::Exit(ExitReason::Interrupt { vector: 0x1b })
-                        ),
-                        "{result:?}"
-                    );
+                    assert!(step.is_none());
+                    assert_eq!(cpu.hardware().unwrap().read(6), mode | 0x2_001b);
+                    assert_eq!(cpu.hardware().unwrap().read(3), 8);
+                    assert!(matches!(result, BlockResult::Continue(8)), "{result:?}");
                 } else {
                     assert!(step.is_none());
                     assert!(
@@ -674,5 +669,6 @@ fn instruction_invalidation_evicts_the_native_packet_at_retirement() {
 
 mod tlb;
 
+mod events;
 mod interrupts;
 mod mmu;

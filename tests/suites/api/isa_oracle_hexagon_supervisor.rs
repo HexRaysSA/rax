@@ -203,3 +203,24 @@ fn interrupt_sources_effects_and_legal_companions_are_explicit() {
         );
     }
 }
+
+#[test]
+fn rte_uses_elr_and_occupies_the_exclusive_control_slot() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        let v = packet_endian(&[0x6e86_4007, 0x57e0_c000], endian);
+        let d = &v["decoded_ops"][1];
+        assert_eq!(d["opcode"], "J2_rte");
+        assert_eq!(d["control_flow"]["kind"], "return");
+        assert_eq!(d["control_flow"]["reg"], "elr");
+        let ops = v["smir"]["ops"].as_array().unwrap();
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op["opcode"] == "hexagon_rte" && op["kind"]["index"] == 3)
+                .count(),
+            1,
+            "{ops:?}"
+        );
+    }
+    assert_rejected(&packet(&[0x57e0_4000, 0x57e0_c000]), "control-flow");
+    assert_rejected(&packet(&[0x57e0_4000, 0x5800_c000]), "control-flow");
+}

@@ -74,13 +74,16 @@ fn interrupt_operations_use_entry_sources_and_only_arithmetic_companions() {
         for peer in [0x9181_c006, 0xa181_c600, 0x6e80_c006] {
             let mut cpu = HexagonVcpu::new_hardware(
                 0,
-                image(&[op & !0x8000, peer], Endianness::Little),
+                image(&[0x6700_c006, op & !0x8000, peer], Endianness::Little),
                 HexagonIsa::V68,
                 Endianness::Little,
             );
-            assert!(cpu.step_insn().is_err(), "{op:x} {peer:x}");
-            assert_eq!(cpu.current_pc(), 0);
-            assert_eq!(cpu.instruction_count(), 0);
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert!(cpu.step_insn().unwrap().is_none(), "{op:x} {peer:x}");
+            assert_eq!(cpu.hardware().unwrap().read(6), 0x2_0015);
+            assert_eq!(cpu.hardware().unwrap().read(3), 4);
+            assert_eq!(cpu.current_pc(), 8);
+            assert_eq!(cpu.instruction_count(), 1);
         }
     }
 }

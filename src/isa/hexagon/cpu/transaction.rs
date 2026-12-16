@@ -32,6 +32,8 @@ pub(super) struct PacketEffects {
     pub(super) breakpoint: bool,
     /// The trace instruction reads the saved packet-entry image at commit.
     pub(super) trace: Option<crate::isa::hexagon::HexagonTraceInstruction>,
+    pub(super) rte: bool,
+    pub(super) hardware_trap: Option<crate::isa::hexagon::hardware::Event>,
     pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(super) cache: Option<crate::isa::hexagon::decode::Cache>,
     pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,

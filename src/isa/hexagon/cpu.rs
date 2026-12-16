@@ -919,7 +919,8 @@ impl HexagonVcpu {
             // Table 8-15. An invalid packet takes priority. A valid
             // supervisor access faults before write conflicts, speculative
             // vector inputs or any memory operation in another slot.
-            if rules.machine.is_some_and(|op| !self.admit_system(op))
+            if (rules.rte && !self.hardware().is_some_and(|hw| hw.monitor()))
+                || rules.machine.is_some_and(|op| !self.admit_system(op))
                 || rules
                     .supervisor
                     .is_some_and(|access| !self.admit_supervisor(access))
@@ -928,6 +929,7 @@ impl HexagonVcpu {
                     super::decode::SUPERVISOR_PRIVILEGE,
                 )));
             }
+            self.effects.rte = rules.rte;
             if let Some(super::decode::SystemOperation::Tlb(op)) = rules.machine
                 && self.hardware().is_some_and(|hw| hw.lock_busy(op.command))
             {

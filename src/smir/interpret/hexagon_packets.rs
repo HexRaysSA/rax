@@ -5,7 +5,7 @@ mod hvm;
 
 use super::*;
 use crate::devices::comet_timer::CometTimer;
-use crate::isa::hexagon::{counters, fp, memory_access::Target};
+use crate::isa::hexagon::{counters, fp, hardware::Event as MonitorEvent, memory_access::Target};
 use crate::smir::ir::context::VRegFile;
 use crate::smir::ir::flags::FlagState;
 use crate::smir::ir::memory::{
@@ -359,6 +359,9 @@ impl SmirInterpreter {
             return BlockResult::Exit(ExitReason::Halt);
         }
         let result = self.execute_packets_inner(context, memory, block, limit);
+        if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.hardware.is_some()) {
+            return hardware::handle_exit(context, result);
+        }
         hvm::deliver(context, result)
     }
 
@@ -373,6 +376,7 @@ impl SmirInterpreter {
         // operation. Unmarked instrumentation may surround complete packets.
         let mut active = None;
         let mut saw_trace = false;
+        let mut saw_rte = false;
         let mut count_writes = [false; 2];
         for (index, op) in block.ops.iter().enumerate() {
             match op.kind {
@@ -445,6 +449,22 @@ impl SmirInterpreter {
                         });
                     }
                 }
+                OpKind::HexagonSupervisor(crate::smir::ir::ops::HexagonSupervisorOp::Return {
+                    ..
+                }) => {
+                    // Slot 2 can follow a slot 3 operation.
+                    if saw_rte
+                        || !active.is_some_and(|pc| {
+                            op.guest_pc == pc || op.guest_pc == (pc as u32).wrapping_add(4) as u64
+                        })
+                    {
+                        return BlockResult::Exit(ExitReason::Unsupported {
+                            addr: op.guest_pc,
+                            operation: "invalid Hexagon RTE",
+                        });
+                    }
+                    saw_rte = true;
+                }
                 OpKind::HexagonSupervisor(access)
                     if active != Some(op.guest_pc) || access.index() >= 128 =>
                 {
@@ -476,6 +496,7 @@ impl SmirInterpreter {
                 OpKind::HexagonPacketBegin if active.is_none() => {
                     active = Some(op.guest_pc);
                     saw_trace = false;
+                    saw_rte = false;
                     count_writes = [false; 2];
                 }
                 _ if active.is_some() && op.kind.hexagon_clock_profile().is_some() => active = None,
@@ -510,6 +531,8 @@ impl SmirInterpreter {
         let mut snapshot: Option<PacketSnapshot> = None;
         let mut retired = 0;
         let mut virtual_call = None;
+        let mut hardware_trap = None;
+        let mut rte = false;
         let mut floating_point = false;
         let mut isdb_stop = None;
         let mut pending_trace = None;
@@ -556,6 +579,15 @@ impl SmirInterpreter {
                     // Interrupt polling can advance an idle timer. Take the
                     // device shadow only after that boundary, on every packet.
                     memory.hvm = hvm::state(context);
+                }
+                if memory.hardware.registers.is_some() && op.guest_pc & 3 != 0 {
+                    return hardware::deliver(
+                        context,
+                        MonitorEvent::alignment(
+                            crate::error::MemoryAccessKind::Fetch,
+                            op.guest_pc as u32,
+                        ),
+                    );
                 }
                 if (memory.hvm.is_some() || memory.hardware.enabled())
                     && let Err(reason) = memory.check_fetch(op.guest_pc, &block.ops[index + 1..])
@@ -665,11 +697,15 @@ impl SmirInterpreter {
                     continue;
                 }
                 OpKind::HexagonSupervisor(access) => {
-                    use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write, WriteInterrupt};
+                    use crate::smir::ir::ops::HexagonSupervisorOp::{
+                        Read, Return, Write, WriteInterrupt,
+                    };
                     // The snapshot keeps the pre-packet S file across a pair
                     // exchange and rolls back a write if a peer access fails.
                     match access {
-                        Read { index, dst } => {
+                        Read { dst, .. } | Return { dst } => {
+                            let index = access.index();
+                            rte |= matches!(access, Return { .. });
                             let Some(ArchRegState::Hexagon(entry)) =
                                 snapshot.as_ref().map(|s| &s.registers)
                             else {
@@ -719,6 +755,24 @@ impl SmirInterpreter {
                 _ => {}
             }
             software_trap |= matches!(op.kind, OpKind::Swi { .. });
+            if let OpKind::Swi { imm } = op.kind
+                && let Some(hw) = memory.hardware.registers.as_deref()
+                && snapshot.is_some()
+            {
+                let Some(event) = MonitorEvent::trap(imm) else {
+                    snapshot.take().expect("monitor packet").restore(context);
+                    return BlockResult::Exit(ExitReason::Unsupported {
+                        addr: op.guest_pc,
+                        operation: "invalid Hexagon trap",
+                    });
+                };
+                if hw.exception_active() {
+                    snapshot.take().expect("monitor packet").restore(context);
+                    return hardware::deliver(context, event);
+                }
+                hardware_trap = Some((event, op.guest_pc));
+                continue;
+            }
             if let OpKind::Swi { imm } = op.kind
                 && memory.hvm.is_some()
                 && snapshot.is_some()
@@ -782,6 +836,10 @@ impl SmirInterpreter {
                     if let (Some(hw), Some(old)) =
                         (h.hardware.as_deref_mut(), entry.hardware.as_deref())
                     {
+                        if rte {
+                            hw.return_from_exception(old.read(6));
+                            rte = false;
+                        }
                         hw.retire(old.read(18));
                         h.upcycle = hw.pcycle();
                     }
@@ -830,6 +888,10 @@ impl SmirInterpreter {
                 if let Some(addr) = isdb_stop.take() {
                     return BlockResult::Exit(ExitReason::Breakpoint { addr });
                 }
+                if let Some((event, pc)) = hardware_trap.take() {
+                    context.pc = pc;
+                    return hardware::deliver(context, event);
+                }
                 if let Some(outcome) = virtual_call.take() {
                     return hvm::resume(context, outcome);
                 }
@@ -867,7 +929,7 @@ impl SmirInterpreter {
                         context.arch_regs.set_pc(context.pc);
                     }
                     if !fp_trap {
-                        return hardware::deliver(context, 0x44, context.pc as u32);
+                        return hardware::deliver(context, MonitorEvent::fault(0x44));
                     }
                     return BlockResult::Exit(ExitReason::Interrupt {
                         vector: fp::FP_TRAP,

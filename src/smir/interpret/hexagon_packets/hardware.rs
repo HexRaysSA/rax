@@ -49,7 +49,7 @@ impl Translation {
 
     pub(super) fn failure(&self, context: &mut SmirContext, reason: ExitReason) -> BlockResult {
         match self.fault.take() {
-            Some((cause, address)) => deliver(context, cause, address),
+            Some((cause, address)) => deliver(context, MonitorEvent::address(cause, address)),
             None => BlockResult::Exit(reason),
         }
     }
@@ -63,23 +63,38 @@ pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
         .hardware
         .as_deref_mut()?
         .take_interrupt(context.pc as u32)?;
+    context.exclusive_monitor.clear();
     context.pc = pc.into();
     context.arch_regs.set_pc(context.pc);
     Some(BlockResult::Continue(context.pc))
 }
 
-pub(super) fn deliver(context: &mut SmirContext, cause: u8, address: u32) -> BlockResult {
+pub(super) fn handle_exit(context: &mut SmirContext, result: BlockResult) -> BlockResult {
+    let event = match result {
+        BlockResult::Exit(ExitReason::Interrupt { vector }) => MonitorEvent::fault(vector),
+        BlockResult::Exit(ExitReason::AlignmentFault {
+            access, address, ..
+        }) => MonitorEvent::alignment(access, address as u32),
+        other => return other,
+    };
+    deliver(context, event)
+}
+
+pub(super) fn deliver(context: &mut SmirContext, event: MonitorEvent) -> BlockResult {
     let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
-        return BlockResult::Exit(ExitReason::Interrupt { vector: cause });
+        return BlockResult::Exit(ExitReason::Unsupported {
+            addr: context.pc,
+            operation: "missing Hexagon hardware state",
+        });
     };
-    let Some(vector) = h
-        .hardware
-        .as_deref_mut()
-        .and_then(|hw| hw.enter_memory_event(cause, address, context.pc as u32))
-    else {
-        return BlockResult::Exit(ExitReason::Interrupt { vector: 3 });
+    let Some(hw) = h.hardware.as_deref_mut() else {
+        return BlockResult::Exit(ExitReason::Unsupported {
+            addr: context.pc,
+            operation: "missing Monitor",
+        });
     };
-    context.pc = vector.into();
+    context.exclusive_monitor.clear();
+    context.pc = hw.enter_event(event, context.pc as u32).into();
     context.arch_regs.set_pc(context.pc);
     BlockResult::Continue(context.pc)
 }

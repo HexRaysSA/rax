@@ -44,7 +44,8 @@ const SCRATCH: usize = P3_SELECTED + 1;
 const FRAME_FAULT: usize = memory::VALUE + 1;
 const SYSTEM_IN: usize = FRAME_FAULT + 1;
 const SYSTEM_OUT: usize = SYSTEM_IN + 2;
-const FIRST_TEMP: usize = SYSTEM_OUT + 2;
+const RETURN_PC: usize = SYSTEM_OUT + 2;
+const FIRST_TEMP: usize = RETURN_PC + 1;
 
 /// A checked store can precede a precise frame exception. A rejected
 /// packet has no outcome and must use the direct engine instead.

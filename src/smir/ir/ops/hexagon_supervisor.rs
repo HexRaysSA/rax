@@ -5,6 +5,10 @@ use crate::smir::ir::types::VReg;
 
 #[derive(Clone, Copy, Debug)]
 pub enum HexagonSupervisorOp {
+    /// RTE reads the packet-entry ELR and releases exception state at commit.
+    Return {
+        dst: VReg,
+    },
     Read {
         index: u8,
         dst: VReg,
@@ -23,6 +27,7 @@ pub enum HexagonSupervisorOp {
 impl HexagonSupervisorOp {
     pub(crate) fn index(self) -> u8 {
         match self {
+            Self::Return { .. } => 3,
             Self::Read { index, .. } | Self::Write { index, .. } => index,
             Self::WriteInterrupt { auto_disable, .. } => {
                 if auto_disable {
@@ -36,14 +41,14 @@ impl HexagonSupervisorOp {
 
     pub(crate) fn source(self) -> Option<VReg> {
         match self {
-            Self::Read { .. } => None,
+            Self::Read { .. } | Self::Return { .. } => None,
             Self::Write { src, .. } | Self::WriteInterrupt { src, .. } => Some(src),
         }
     }
 
     pub(crate) fn destination(self) -> Option<VReg> {
         match self {
-            Self::Read { dst, .. } => Some(dst),
+            Self::Read { dst, .. } | Self::Return { dst } => Some(dst),
             Self::Write { .. } | Self::WriteInterrupt { .. } => None,
         }
     }

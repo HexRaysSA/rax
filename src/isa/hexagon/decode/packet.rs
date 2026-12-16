@@ -327,6 +327,7 @@ pub(crate) struct PacketRules {
     pub(crate) extension_error: Option<extenders::Violation>,
     system: system::Grouping,
     pub(crate) system_error: Option<system::Violation>,
+    pub(crate) rte: bool,
     pub(crate) supervisor: Option<SupervisorTransfer>,
     pub(crate) machine: Option<SystemOperation<u8>>,
     pub(crate) guest: Option<GuestTransfer>,
@@ -419,6 +420,7 @@ impl PacketRules {
     }
 
     fn accept_group(&mut self, insn: &DecodedInsn, op: Option<Opcode>, isa: HexagonIsa) -> bool {
+        self.rte |= matches!(insn, DecodedInsn::Rte);
         let extended = self.extended.take().is_some();
         if let Err(error) = self.check_system(insn, op, isa, extended) {
             self.system_error.get_or_insert(error);
@@ -528,6 +530,7 @@ impl PacketRules {
             | DecodedInsn::JumpSet { .. }
             | DecodedInsn::JumpRegZero { .. }
             | DecodedInsn::Trap1 { .. }
+            | DecodedInsn::Rte
             | DecodedInsn::Trap0 { .. } => FlowWord::Exclusive,
             _ => return true,
         };

@@ -51,6 +51,13 @@ impl HexagonLifter {
             op_id += 1;
         };
         match *insn {
+            DecodedInsn::Rte => {
+                let target = ctx.alloc_vreg();
+                push(OpKind::HexagonSupervisor(
+                    crate::smir::ir::ops::HexagonSupervisorOp::Return { dst: target },
+                ));
+                return Ok((ops, ControlFlow::IndirectBranch { target }));
+            }
             DecodedInsn::Breakpoint => push(OpKind::HexagonBreak),
             DecodedInsn::Trace(trace) => push(OpKind::HexagonTrace(trace)),
             DecodedInsn::Trap1 { reg, imm } => {

@@ -551,6 +551,12 @@ impl HexagonVcpu {
                 self.set_branch(branch, target, false);
             }
             DecodedInsn::Nop | DecodedInsn::HintJumpReg { .. } => {}
+            DecodedInsn::Rte => {
+                *branch = Some(BranchTarget {
+                    target: self.hardware().expect("admitted RTE").read(3),
+                    is_call: false,
+                })
+            }
             DecodedInsn::Breakpoint => self.effects.breakpoint = self.isdb_enabled(),
             DecodedInsn::Trace(trace) => self.effects.trace = Some(trace),
             DecodedInsn::CompoundCmpJump {
@@ -1049,9 +1055,10 @@ impl HexagonVcpu {
                 // Fall through to the direct opcode-dispatch semantic layer,
                 // which handles instructions not modelled by the DecodedInsn IR.
                 if !self.try_sem(word, immext, new_r, new_p)? {
-                    return Err(Error::Emulator(format!(
-                        "unknown hexagon instruction 0x{word:08x}"
-                    )));
+                    return Err(self.invalid_packet(
+                        packet_pc,
+                        format!("unknown hexagon instruction 0x{word:08x}"),
+                    ));
                 }
             }
         }

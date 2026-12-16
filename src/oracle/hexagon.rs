@@ -121,7 +121,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 {"letter":"x", "bits":[20,19,18,17,16], "value":reg, "width":5},
                 {"letter":"i", "bits":[12,11,10,9,8,4,3,2], "value":imm, "width":8},
             ]),
-            HexInsn::Breakpoint => json!([]),
+            HexInsn::Rte | HexInsn::Breakpoint => json!([]),
             HexInsn::Trace(trace) => {
                 let (s, t) = trace.operands();
                 let mut fields =
@@ -243,6 +243,7 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
             "word": hex_u32(word),
             "parse_bits": parse,
             "opcode": match decoded.insn {
+                HexInsn::Rte => Some("J2_rte"),
                 HexInsn::Breakpoint => Some("Y2_break"),
                 HexInsn::Trace(trace)=>Some(trace.opcode()),
                 HexInsn::Trap1 { .. } => Some("J2_trap1"),
@@ -410,6 +411,7 @@ pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
 pub(super) fn supervisor_json(op: crate::smir::ir::ops::HexagonSupervisorOp) -> Value {
     use crate::smir::ir::ops::HexagonSupervisorOp::*;
     match op {
+        Return { dst } => json!({"opcode":"hexagon_rte","dst":dst.oracle_json(),"index":3}),
         Read { index, dst } => {
             json!({"opcode":"hexagon_supervisor_read","index":index,"dst":dst.oracle_json()})
         }
@@ -523,6 +525,7 @@ fn hex_control_flow(insn: &HexInsn, packet_pc: u64, end_pc: u64) -> Value {
         HexInsn::Trap1 { reg, imm } => json!({
             "kind": "syscall", "trap": "trap1", "register": reg, "immediate": imm
         }),
+        HexInsn::Rte => json!({"kind":"return","reg":"elr"}),
         HexInsn::Trap0 { imm } => json!({"kind": "syscall", "trap": "trap0", "immediate": imm}),
         HexInsn::LoopStartReg {
             loop_id,

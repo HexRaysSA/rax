@@ -1,0 +1,113 @@
+//! V69 Tables 8-15, RTE (p.337) and TRAP (p.366). Trap immediates
+//! have their own namespace and can coincide with any exception code.
+use super::{BADVA0, EX, Hardware, SSR, SYSCFG, tlb};
+use crate::error::MemoryAccessKind;
+use crate::isa::hexagon::fp::FP_TRAP;
+
+const ELR: u8 = 3;
+const EVB: u8 = 16;
+const DIAG: u8 = 28;
+const VALID_ADDRESS: u32 = 1 << 20;
+const ADDRESS_STATUS: u32 = 7 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Event {
+    Trap { supervisor: bool, number: u8 },
+    Exception { cause: u8, address: Option<u32> },
+}
+
+impl Event {
+    pub(crate) fn fault(cause: u8) -> Self {
+        Self::Exception {
+            cause,
+            address: None,
+        }
+    }
+
+    pub(crate) fn address(cause: u8, address: u32) -> Self {
+        Self::Exception {
+            cause,
+            address: Some(address),
+        }
+    }
+
+    pub(crate) fn alignment(access: MemoryAccessKind, address: u32) -> Self {
+        let cause = match access {
+            MemoryAccessKind::Fetch => 0x1e,
+            MemoryAccessKind::Read => 0x20,
+            MemoryAccessKind::Write => 0x21,
+        };
+        Self::address(cause, address)
+    }
+
+    pub(crate) fn trap(imm: u32) -> Option<Self> {
+        if let Ok(number) = u8::try_from(imm) {
+            Some(Self::Trap {
+                supervisor: false,
+                number,
+            })
+        } else {
+            crate::isa::hexagon::hvm::trap_operands(imm).map(|(_, number)| Self::Trap {
+                supervisor: true,
+                number,
+            })
+        }
+    }
+
+    fn fields(self) -> (u32, u8, Option<u32>) {
+        match self {
+            Self::Trap { supervisor, number } => (8 + u32::from(supervisor), number, None),
+            Self::Exception { cause, address } => {
+                let vector = match cause {
+                    0x44 => 1,
+                    0x60..=0x62 => 4,
+                    0x70 | 0x71 => 6,
+                    FP_TRAP => 11,
+                    _ => 2,
+                };
+                (vector, cause, address)
+            }
+        }
+    }
+}
+
+impl Hardware {
+    /// PC names the faulting packet for precise events and the already
+    /// resolved next packet for imprecise and floating-point exceptions.
+    pub(crate) fn enter_event(&mut self, event: Event, pc: u32) -> u32 {
+        let ssr = self.get(SSR);
+        let (vector, cause, address) = event.fields();
+        let mut next = (ssr & !0xff) | EX;
+        let (vector, cause, elr) = if ssr & EX != 0 {
+            // The simulator retains the original fault in DIAG. A second
+            // trap has no valid return address beyond its own packet.
+            self.set(DIAG, u32::from(cause));
+            (2, 3, pc)
+        } else {
+            if matches!(vector, 4 | 6) {
+                self.set(SYSCFG, self.get(SYSCFG) | tlb::TLB_LOCK);
+            }
+            if let Some(address) = address {
+                next = (next & !ADDRESS_STATUS) | VALID_ADDRESS;
+                self.set(BADVA0, address);
+                self.set(BADVA0 + 1, 0xbada_bada);
+            }
+            let elr = if matches!(event, Event::Trap { .. }) {
+                pc.wrapping_add(4)
+            } else {
+                pc
+            };
+            (vector, cause, elr)
+        };
+        self.set(SSR, next | u32::from(cause));
+        self.set(ELR, elr);
+        self.get(EVB) + vector * 4
+    }
+
+    /// RTE reads both SSR and ELR at packet entry. A co-issued S write
+    /// can change the stored ELR, but cannot redirect this return.
+    pub(crate) fn return_from_exception(&mut self, entry_ssr: u32) {
+        self.set(SSR, entry_ssr & !EX);
+        self.set(SYSCFG, self.get(SYSCFG) & !tlb::TLB_LOCK);
+    }
+}

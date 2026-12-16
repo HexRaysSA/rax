@@ -48,6 +48,7 @@ struct Retained {
     trace: Option<Trace>,
     count_write: [Option<u32>; 2],
     supervisor: Option<Transfer>,
+    rte: bool,
 }
 const NO_SCALAR_RESULT: u8 = 0xff;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
@@ -557,10 +558,28 @@ impl Image {
                     DecodedInsn::System(_) => {
                         return Err(invalid("retained solo monitor instruction"));
                     }
-                    DecodedInsn::SupervisorTransfer(_)
+                    DecodedInsn::Rte | DecodedInsn::SupervisorTransfer(_)
                         if !hardware.is_some_and(Hardware::monitor) =>
                     {
                         return Err(invalid("retained supervisor transfer"));
+                    }
+                    DecodedInsn::Rte => {
+                        let elr = hardware
+                            .ok_or_else(|| invalid("missing Monitor ELR"))?
+                            .read(3);
+                        let valid = match packet {
+                            // A suspended input retains the branch only
+                            // if the return has already issued.
+                            Some(p) if index < p.inst_index => p
+                                .branch
+                                .as_ref()
+                                .is_some_and(|b| !b.is_call && b.target == elr),
+                            Some(p) => p.branch.is_none(),
+                            None => self.registers.pc() == elr,
+                        };
+                        if !valid {
+                            return Err(invalid("retained RTE target differs from entry ELR"));
+                        }
                     }
                     DecodedInsn::Trace(instruction) => trace = Some(instruction),
                     DecodedInsn::TfrRrCr {
@@ -645,6 +664,7 @@ impl Image {
                     .zip(hardware)
                     .map(|(access, hw)| Transfer::new(access, hw, &initial.r));
                 return Ok(Retained {
+                    rte: rules.rte,
                     paired_gather: rules.vector_source() == Some(VectorSource::Gather),
                     trace,
                     count_write,
@@ -727,6 +747,8 @@ impl Image {
             packet_count_write: [None; 2],
             guest_write: None,
             supervisor: None,
+            rte: false,
+            hardware_trap: None,
             cache: None,
             tlb: None,
             paired_gather,
@@ -819,10 +841,11 @@ impl HexagonVcpu {
         let Retained {
             trace,
             count_write,
+            rte,
             supervisor,
             ..
         } = image.validate_words(admitted, tracing, counting, self.hardware())?;
-        if supervisor != self.effects.supervisor {
+        if rte != self.effects.rte || supervisor != self.effects.supervisor {
             return Err(invalid(
                 "pending S transfer differs from admitted instruction",
             ));
@@ -1263,6 +1286,7 @@ impl HexagonVcpu {
             paired_gather,
             trace,
             count_write,
+            rte,
             supervisor,
         } = image.validate_words(admitted, tracing, counting, candidate.hardware())?;
         image.validate_increments(self, scatter_adds)?;
@@ -1276,6 +1300,7 @@ impl HexagonVcpu {
         *candidate.effects.multiple.get_mut() = multiple;
         candidate.effects.guest_write = guest_write;
         candidate.effects.supervisor = supervisor;
+        candidate.effects.rte = rte;
         candidate.effects.trace = trace;
         candidate.effects.packet_count_write = count_write;
         candidate.user_packet_count_access = grant;

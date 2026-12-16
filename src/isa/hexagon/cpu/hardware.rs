@@ -3,7 +3,7 @@ use super::*;
 use crate::isa::hexagon::decode::{
     Cache, SupervisorTransfer, SystemOperation, physical_word_address,
 };
-use crate::isa::hexagon::hardware::{Hardware, Transfer};
+use crate::isa::hexagon::hardware::{Event, Hardware, Transfer};
 
 impl HexagonVcpu {
     /// Start a single hardware thread in Monitor mode at the reset vector.
@@ -30,20 +30,27 @@ impl HexagonVcpu {
                 .as_deref_mut()
                 .and_then(|hw| hw.take_interrupt(self.regs.pc()))
         {
+            self.monitor.clear();
             self.set_pc(target);
             return Ok(None);
         }
-        let (cause, address) = match self.step_packet_atomic() {
-            Err(Error::PageFault { vaddr, error_code }) => (error_code as u8, vaddr as u32),
-            Ok(Some(VcpuExit::Exception(0x44))) => (0x44, self.regs.pc()),
+        let event = match self.step_packet_atomic() {
+            Err(Error::PageFault { vaddr, error_code }) => {
+                Event::address(error_code as u8, vaddr as u32)
+            }
+            Err(Error::AlignmentFault {
+                access, address, ..
+            }) => Event::alignment(access, address as u32),
+            Err(Error::InvalidInstruction { .. }) => Event::fault(0x15),
+            Ok(Some(VcpuExit::Exception(cause))) => Event::fault(cause),
             result => return result,
         };
-        let pc = self.regs.pc();
+        self.monitor.clear();
         let vector = self
             .hardware
             .as_deref_mut()
-            .and_then(|hw| hw.enter_memory_event(cause, address, pc))
-            .ok_or(Error::HexagonMachineCheck { cause: 3, address })?;
+            .expect("hardware mode")
+            .enter_event(event, self.regs.pc());
         self.set_pc(vector);
         Ok(None)
     }
@@ -142,13 +149,22 @@ impl HexagonVcpu {
                 self.clear_jit_cache();
             }
         }
+        let pc = self.old_regs().pc();
         if let Some(hw) = self.hardware.as_deref_mut() {
+            let entry_ssr = hw.read(6);
             let config = hw.read(18);
             if let Some(transfer) = self.effects.supervisor {
                 transfer.publish(hw);
             }
             if let Some(change) = self.effects.tlb {
                 hw.publish_tlb(change);
+            }
+            if self.effects.rte {
+                hw.return_from_exception(entry_ssr);
+            }
+            if let Some(event) = self.effects.hardware_trap {
+                self.monitor.clear();
+                self.regs.set_pc(hw.enter_event(event, pc));
             }
             hw.retire(config);
             self.regs.c[14] = hw.read(30);

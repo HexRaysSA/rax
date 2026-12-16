@@ -1144,7 +1144,8 @@ impl HexagonLifter {
                 return self.lift_deallocation(insn, addr, ctx);
             }
 
-            DecodedInsn::Breakpoint
+            DecodedInsn::Rte
+            | DecodedInsn::Breakpoint
             | DecodedInsn::Trace(_)
             | DecodedInsn::Trap0 { .. }
             | DecodedInsn::Trap1 { .. }

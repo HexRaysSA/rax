@@ -6,6 +6,7 @@ use crate::smir::ir::types::{ArchReg, HexagonReg};
 
 #[derive(Default)]
 pub(crate) struct PacketState {
+    pub(crate) return_pc: Option<u32>,
     pub(crate) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(crate) predicates: u8,
     pub(crate) inner_end: bool,
@@ -18,6 +19,7 @@ pub(crate) struct PacketState {
 
 #[derive(Default)]
 pub(super) struct Controls {
+    pub(super) rte: bool,
     supervisor_reads: u128,
     supervisor_writes: u128,
     reads: u32,
@@ -142,6 +144,12 @@ impl Controls {
 
     pub(super) fn load_supervisor(&self, state: &PacketState, frame: &mut [u64]) -> bool {
         use crate::isa::hexagon::decode::SupervisorOperation;
+        if self.rte != state.return_pc.is_some() {
+            return false;
+        }
+        if let Some(pc) = state.return_pc {
+            frame[RETURN_PC] = u64::from(pc);
+        }
         let Some(transfer) = state.supervisor else {
             return self.supervisor_reads == 0 && self.supervisor_writes == 0;
         };

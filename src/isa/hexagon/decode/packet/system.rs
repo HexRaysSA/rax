@@ -9,6 +9,9 @@ pub(super) fn decode_exit(
     isa: HexagonIsa,
 ) -> Result<Option<DecodedInsn>, OpcodeRestriction> {
     // V69 p.353. Bits 7:5 distinguish BRKPT from TLB and K0 locks.
+    if word & 0xffe0_30e0 == 0x57e0_0000 {
+        return Ok(Some(DecodedInsn::Rte));
+    }
     // Dash fields are not operands.
     if word & 0xffe0_00e0 == 0x6c20_0000 {
         return Ok(Some(DecodedInsn::Breakpoint));

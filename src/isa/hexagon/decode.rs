@@ -509,6 +509,7 @@ pub enum DecodedInsn {
         /// See `LoopStartReg::lpcfg`.
         lpcfg: Option<u8>,
     },
+    Rte,
     Trap0 {
         imm: u8,
     },

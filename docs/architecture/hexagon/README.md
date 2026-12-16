@@ -284,6 +284,47 @@ word as a second-page miss, and leaves the lock clear on a miss. RAX
 uses the specified X/R/W priority, compares the faulting word's page
 with the packet PC page and acquires the lock on a miss.
 
+### Monitor exception entry and return
+
+Monitor mode has a separate event table from the HVM profile. Each
+entry is a 4-byte instruction at `EVB + 4 × index`. On entry the CPU
+sets SSR.EX, writes SSR.CAUSE, saves ELR and clears any LL/SC reservation.
+The previous UM and GM settings remain in SSR. The handler executes with
+Monitor privilege.
+
+| Event | Index | ELR |
+| --- | ---: | --- |
+| Multiple TLB matches | 1 | Next packet after commit |
+| Precise exception | 2 | Faulting packet |
+| Instruction or data TLB miss | 4 or 6 | Faulting packet |
+| `trap0` or `trap1` | 8 or 9 | Following packet |
+| Enabled floating-point exception | 11 | Next packet after commit |
+
+The software trap immediate occupies all eight cause bits. For example,
+`trap0(#191)` enters vector 8 even though an FP exception also uses cause
+`0xbf`. The Monitor profile leaves semihosting to firmware. The flat
+profile retains its shutdown exit. A second exception with EX already
+set enters vector 2 with cause 3. DIAG holds the second cause, following
+[Qualcomm's event logic](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/hexswi.c).
+A precise second fault cancels the packet. Misaligned fetches retain
+the exact faulting PC in ELR. Software writes clear ELR bits 1–0.
+
+[Return from exception](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=337)
+uses slot 2 and the ELR and SSR values at packet entry. It clears EX and
+TLBLOCK at retirement. K0LOCK is unchanged. Co-issued stores and loads
+must finish before the return becomes visible. A checkpoint validates
+the saved target against the original ELR, including pending device I/O.
+The PRM leaves an exception in a companion slot undefined. RAX applies
+normal packet rollback in that case.
+
+The V68 simulator agrees on 66 trap and fault observations and 66
+observations after six different return packets. Two differences affect
+firmware. Its [RTE translation](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/gen_tcg_sys.h#L109-L123)
+also returns in User and Guest mode. RAX raises the specified `0x1b`.
+The [Qualcomm test startup code](https://github.com/qualcomm/qemu-hexagon-testing/blob/498c1e855439fcee8474f52cc4526e0fa2af48d9/hexagon-arch-tests/asm/crt0.S#L723)
+executes another `tlblock` inside the TLB miss handler. Since the miss
+already acquired it, this waits for a release on the single-thread board.
+
 ### Monitor software interrupts
 
 The single-thread Monitor implements `swi`, `cswi`, `siad`, `ciad`,

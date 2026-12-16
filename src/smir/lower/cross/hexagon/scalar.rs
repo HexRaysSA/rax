@@ -324,8 +324,18 @@ impl<H: Host> Compiler<'_, H> {
                 }
             }
             K::HexagonSupervisor(access) => {
-                use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write, WriteInterrupt};
+                use crate::smir::ir::ops::HexagonSupervisorOp::{
+                    Read, Return, Write, WriteInterrupt,
+                };
                 match access {
+                    Return { dst } => {
+                        if self.controls.rte {
+                            return None;
+                        }
+                        self.controls.rte = true;
+                        self.host.load(A, RETURN_PC);
+                        self.write(dst, W32)
+                    }
                     Read { index, dst } => {
                         self.host.load(A, self.controls.system_cell(index, false)?);
                         self.write(dst, W32)

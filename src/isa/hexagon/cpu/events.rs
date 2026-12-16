@@ -5,7 +5,7 @@ use crate::isa::hexagon::hvm::events::{CallError, Event, Resume};
 
 impl HexagonVcpu {
     pub(super) fn invalid_packet(&self, pc: u32, diagnosis: String) -> Error {
-        if self.hvm.is_some() {
+        if self.hvm.is_some() || self.hardware.is_some() {
             Error::InvalidInstruction {
                 pc: u64::from(pc),
                 diagnosis,
@@ -48,6 +48,18 @@ impl HexagonVcpu {
         branch: &mut Option<BranchTarget>,
     ) -> Result<Option<VcpuExit>> {
         self.effects.software_trap = true;
+        if let Some(hw) = self.hardware() {
+            if hw.exception_active() {
+                // A nested trap aborts before commit. The entry path saves
+                // the immediate as the original cause in DIAG.
+                return Ok(Some(VcpuExit::Exception(number)));
+            }
+            self.effects.hardware_trap = Some(crate::isa::hexagon::hardware::Event::Trap {
+                supervisor: service.is_some(),
+                number,
+            });
+            return Ok(None);
+        }
         // Stage service state beside the packet's GPR outputs. A failed
         // cache-range walk leaves the original HVM context in place.
         let Some(mut vm) = self.hvm.clone() else {

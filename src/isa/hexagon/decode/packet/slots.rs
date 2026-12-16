@@ -12,7 +12,7 @@ pub(super) fn allowed(insn: &DecodedInsn, op: Option<Opcode>, isa: HexagonIsa) -
         DecodedInsn::SupervisorTransfer(_)
         | DecodedInsn::GuestTransfer(_)
         | DecodedInsn::Trace(_) => 0b1000,
-        DecodedInsn::Breakpoint | DecodedInsn::Trap1 { .. } => 0b0100,
+        DecodedInsn::Rte | DecodedInsn::Breakpoint | DecodedInsn::Trap1 { .. } => 0b0100,
         // A missing opcode has a separate unsupported-instruction path.
         _ => op.map_or(0b1111, |code| core_slots(code, isa_version(isa))),
     }
