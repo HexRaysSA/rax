@@ -384,6 +384,9 @@ fn scheduled_differential_separates_oracles_diagnostics_and_assembler_capabiliti
     for required in [
         "tools/hexagon-diff/build_qcom.sh \"$RUNNER_TEMP/hexagon-qcom\"",
         "RAX_HEXAGON_QCOM_QEMU=$RUNNER_TEMP/hexagon-qcom/build/qemu-hexagon",
+        "RAX_HEXAGON_QCOM_SYSTEM=$RUNNER_TEMP/hexagon-qcom/build/qemu-system-hexagon",
+        "tools/hexagon-diff/build_qcom.sh \"$RUNNER_TEMP/hexagon-upstream\" upstream",
+        "RAX_HEXAGON_UPSTREAM_SYSTEM=$RUNNER_TEMP/hexagon-upstream/build/qemu-system-hexagon",
         "--include-ignored",
         "--skip report_evex_spec_forms_rejected_by_smir_lifter",
         "--skip qemu_evex_unimplemented_avx512_corpus_matches_rax_when_enabled",

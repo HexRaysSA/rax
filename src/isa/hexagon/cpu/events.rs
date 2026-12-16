@@ -66,7 +66,7 @@ impl HexagonVcpu {
                 return Ok(Some(VcpuExit::Exception(number)));
             }
             self.effects.hardware_trap = Some(crate::isa::hexagon::hardware::Event::Trap {
-                supervisor: service.is_some(),
+                register: service,
                 number,
             });
             return Ok(None);

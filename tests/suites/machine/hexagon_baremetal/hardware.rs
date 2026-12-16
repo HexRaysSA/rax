@@ -669,6 +669,7 @@ fn instruction_invalidation_evicts_the_native_packet_at_retirement() {
 
 mod tlb;
 
+mod direct_guest;
 mod events;
 mod guest;
 mod interrupts;

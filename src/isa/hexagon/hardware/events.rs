@@ -12,7 +12,7 @@ const ADDRESS_STATUS: u32 = 7 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
-    Trap { supervisor: bool, number: u8 },
+    Trap { register: Option<u8>, number: u8 },
     Exception { cause: u8, address: Option<u32> },
 }
 
@@ -43,12 +43,12 @@ impl Event {
     pub(crate) fn trap(imm: u32) -> Option<Self> {
         if let Ok(number) = u8::try_from(imm) {
             Some(Self::Trap {
-                supervisor: false,
+                register: None,
                 number,
             })
         } else {
-            crate::isa::hexagon::hvm::trap_operands(imm).map(|(_, number)| Self::Trap {
-                supervisor: true,
+            crate::isa::hexagon::hvm::trap_operands(imm).map(|(reg, number)| Self::Trap {
+                register: Some(reg),
                 number,
             })
         }
@@ -56,7 +56,7 @@ impl Event {
 
     fn fields(self) -> (u32, u8, Option<u32>) {
         match self {
-            Self::Trap { supervisor, number } => (8 + u32::from(supervisor), number, None),
+            Self::Trap { register, number } => (8 + u32::from(register.is_some()), number, None),
             Self::Exception { cause, address } => {
                 let vector = match cause {
                     0x44 => 1,
@@ -97,6 +97,9 @@ impl Hardware {
             } else {
                 pc
             };
+            if let Some(target) = self.redirect_guest(vector, cause, elr, next & !EX) {
+                return target;
+            }
             (vector, cause, elr)
         };
         self.set(SSR, next | u32::from(cause));

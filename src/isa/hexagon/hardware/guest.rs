@@ -1,6 +1,19 @@
 //! Guest register projection. V69 PRM pp.128,309 and Qualcomm sim
 //! cpu.c (hexagon_greg_read). The PRM assigns G16/17 to ISDB mailboxes.
-use super::{Hardware, PCYCLE, Privilege, SSR};
+use super::{Event, GM, Hardware, PCYCLE, Privilege, SSR};
+
+const CCR: u8 = 7;
+const GEVB: u8 = 11;
+const GIE: u32 = 1 << 24;
+const GTE: u32 = 1 << 25;
+const GEE: u32 = 1 << 26;
+const GRE: u32 = 1 << 27;
+const SINGLE_STEP: u32 = 1 << 30;
+
+const GSR_USER: u32 = 1 << 31;
+const GSR_IE: u32 = 1 << 30;
+const GSR_SS: u32 = 1 << 29;
+const GSR_CFI: u32 = 1 << 28;
 
 const PE: u32 = 1 << 24;
 
@@ -33,5 +46,100 @@ impl Hardware {
             17 => self.write(41, value),
             _ => {}
         }
+    }
+}
+
+impl Hardware {
+    /// V69 PRM p.366. Only these four solo TRAP1 services bypass the
+    /// Monitor. The register is both input and output for SETIE and SPSWAP.
+    pub(crate) fn virtual_instruction(
+        &mut self,
+        event: Event,
+        pc: u32,
+        r: &mut [u32; 32],
+    ) -> Option<u32> {
+        let Event::Trap {
+            register: Some(index),
+            number,
+        } = event
+        else {
+            return None;
+        };
+        let ccr = self.get(CCR);
+        // Before V65 even the R0 encoding is an unconditional trap.
+        // S29 is read-only and carries the selected revision in its low byte.
+        if self.get(29) & 0xff < 0x65 || self.privilege() != Privilege::Guest || ccr & GRE == 0 {
+            return None;
+        }
+        let rx = r.get_mut(usize::from(index))?;
+        let gsr = self.guest[1];
+        match number {
+            1 => {
+                let mut ssr = self.get(SSR) & !(GM | SINGLE_STEP);
+                if gsr & GSR_USER == 0 {
+                    ssr |= GM;
+                }
+                if gsr & GSR_SS != 0 {
+                    ssr |= SINGLE_STEP;
+                }
+                self.set(SSR, ssr);
+                self.set(CCR, (ccr & !GIE) | if gsr & GSR_IE != 0 { GIE } else { 0 });
+                // No active CFI state on V4–V69. The return consumes the
+                // saved bit even when firmware supplied an arbitrary GSR.
+                self.guest[1] &= !GSR_CFI;
+                return Some(self.guest[0] & !3);
+            }
+            3 => {
+                self.set(CCR, (ccr & !GIE) | ((*rx & 1) << 24));
+                *rx = u32::from(ccr & GIE != 0);
+            }
+            4 => *rx = u32::from(ccr & GIE != 0),
+            6 => {
+                if gsr & GSR_USER != 0 {
+                    std::mem::swap(rx, &mut self.guest[2]);
+                }
+            }
+            _ => return None,
+        }
+        Some(pc.wrapping_add(4))
+    }
+
+    /// The saved SSR includes any updated BADVA status, without EX or
+    /// CAUSE. Direct delivery leaves the Monitor's ELR untouched.
+    pub(super) fn redirect_guest(
+        &mut self,
+        vector: u32,
+        cause: u8,
+        return_pc: u32,
+        ssr: u32,
+    ) -> Option<u32> {
+        let enable = match vector {
+            8 => GTE,
+            2 if matches!(cause, 0x10..=0x2f | 0x72..=0x75 | 0x79) => GEE,
+            11 => GEE,
+            _ => return None,
+        };
+        let ccr = self.get(CCR);
+        if self.monitor() || ccr & enable == 0 {
+            return None;
+        }
+        let mut gsr = u32::from(cause);
+        if ssr & GM == 0 {
+            gsr |= GSR_USER;
+        }
+        if ssr & SINGLE_STEP != 0 {
+            gsr |= GSR_SS;
+        }
+        if ccr & GIE != 0 {
+            gsr |= GSR_IE;
+        }
+        self.guest[0] = return_pc;
+        self.guest[1] = gsr;
+        if vector == 2 && cause >= 0x20 {
+            self.guest[3] = self.get(super::BADVA0 + u8::from(ssr & super::BVS != 0));
+        }
+        self.set(SSR, (ssr & !SINGLE_STEP) | GM | u32::from(cause));
+        self.set(CCR, ccr & !GIE);
+        Some(self.get(GEVB) + 4 * vector)
     }
 }

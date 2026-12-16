@@ -3,6 +3,9 @@
 use super::*;
 use std::fmt::Write as _;
 
+#[path = "monitor_guest.rs"]
+mod guest;
+
 const EVB: u32 = 0x1000;
 const FIELDS: usize = 11;
 
@@ -96,7 +99,13 @@ fn event_packet(words: &[u32], level: OptLevel, pc: u64) -> rax::smir::ir::SmirF
     function
 }
 
-fn check_entry(name: &str, image: &[u8], expected: &[u32], level: Option<OptLevel>) {
+fn check_frame<const N: usize>(
+    name: &str,
+    image: &[u8],
+    expected: &[u32],
+    level: Option<OptLevel>,
+    observe: fn(&HexagonVcpu, u32) -> Option<[u32; N]>,
+) {
     let size = DATA + 4096;
     let ram = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), size)]).unwrap());
     ram.write_slice(image, GuestAddress(0)).unwrap();
@@ -113,21 +122,7 @@ fn check_entry(name: &str, image: &[u8], expected: &[u32], level: Option<OptLeve
     mem.load(0, image);
     for _ in 0..64 {
         let pc = cpu.current_pc() as u32;
-        if let Some(offset @ 0..192) = pc.checked_sub(EVB) {
-            let hw = cpu.hardware().unwrap();
-            let fields = [
-                offset / 4,
-                hw.read(6),
-                hw.read(3),
-                hw.read(4),
-                hw.read(5),
-                hw.read(9),
-                packet::regs(&cpu).r[7],
-                hw.read(101),
-                hw.read(102),
-                hw.read(10),
-                hw.read(20),
-            ];
+        if let Some(fields) = observe(&cpu, pc) {
             assert_eq!(fields, expected, "{name} {level:?}");
             return;
         }
@@ -205,7 +200,23 @@ fn verify(name: &str, source: &str) -> bool {
         Some(OptLevel::O1),
         Some(OptLevel::O2),
     ] {
-        check_entry(name, &image, &expected, level);
+        check_frame(name, &image, &expected, level, |cpu, pc| {
+            let offset = pc.checked_sub(EVB).filter(|offset| *offset < 192)?;
+            let hw = cpu.hardware().unwrap();
+            Some([
+                offset / 4,
+                hw.read(6),
+                hw.read(3),
+                hw.read(4),
+                hw.read(5),
+                hw.read(9),
+                packet::regs(cpu).r[7],
+                hw.read(101),
+                hw.read(102),
+                hw.read(10),
+                hw.read(20),
+            ])
+        });
     }
     true
 }

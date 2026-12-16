@@ -27,8 +27,24 @@ impl Drop for Files {
 }
 
 fn oracle(source: &str, count: usize) -> Option<(Vec<u8>, Vec<u8>)> {
-    let Some(qemu) = std::env::var_os("RAX_HEXAGON_QCOM_SYSTEM") else {
-        oracle_wire::unavailable("set RAX_HEXAGON_QCOM_SYSTEM to the pinned qemu-system-hexagon");
+    system_oracle(source, count, System::Qualcomm)
+}
+
+enum System {
+    Qualcomm,
+    Upstream,
+}
+
+fn system_oracle(source: &str, count: usize, system: System) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (variable, machine) = match system {
+        System::Qualcomm => ("RAX_HEXAGON_QCOM_SYSTEM", &["-M", "sim"][..]),
+        System::Upstream => (
+            "RAX_HEXAGON_UPSTREAM_SYSTEM",
+            &["-M", "V68N_1024", "-smp", "1"][..],
+        ),
+    };
+    let Some(qemu) = std::env::var_os(variable) else {
+        oracle_wire::unavailable(&format!("set {variable} to the pinned qemu-system-hexagon"));
         return None;
     };
     for tool in ["llvm-mc", "ld.lld", "llvm-objcopy", "timeout"] {
@@ -89,9 +105,8 @@ fn oracle(source: &str, count: usize) -> Option<(Vec<u8>, Vec<u8>)> {
     let response = Command::new("timeout")
         .arg("15")
         .arg(qemu)
+        .args(machine)
         .args([
-            "-M",
-            "sim",
             "-cpu",
             "v68",
             "-nographic",

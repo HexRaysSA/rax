@@ -286,8 +286,9 @@ with the packet PC page and acquires the lock on a miss.
 
 ### Monitor exception entry and return
 
-Monitor mode has a separate event table from the HVM profile. Each
-entry is a 4-byte instruction at `EVB + 4 × index`. On entry the CPU
+The Monitor and HVM profiles have separate event tables. Hardware
+[direct Guest delivery](monitor.md) can route selected events to GEVB.
+For Monitor delivery each entry is a 4-byte instruction at `EVB + 4 × index`. On entry the CPU
 sets SSR.EX, writes SSR.CAUSE, saves ELR and clears any LL/SC reservation.
 The previous UM and GM settings remain in SSR. The handler executes with
 Monitor privilege.
@@ -1096,6 +1097,8 @@ and run these commands from the repository root with LLVM 22 on PATH.
 
 ```sh
 tools/hexagon-diff/build_qcom.sh target/hexagon-qcom
+tools/hexagon-diff/build_qcom.sh target/hexagon-upstream upstream
+export RAX_HEXAGON_UPSTREAM_SYSTEM="$PWD/target/hexagon-upstream/build/qemu-system-hexagon"
 export RAX_HEXAGON_QCOM_QEMU="$PWD/target/hexagon-qcom/build/qemu-hexagon"
 export RAX_HEXAGON_QCOM_SYSTEM="$PWD/target/hexagon-qcom/build/qemu-system-hexagon"
 RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \

@@ -1,0 +1,67 @@
+# Hardware Guest delivery
+
+The `monitor` board starts in Monitor mode. Firmware sets CCR, GEVB and
+SSR before transferring control to Guest or User code. This path is
+independent of the [Comet HVM services](README.md). GEVB and EVB are
+aligned to 256 bytes. Each vector occupies one 4-byte instruction.
+
+## Selecting a handler
+
+Only User and Guest execution can enter a Guest handler directly.
+The exception class selects the enable bit. A trap immediate that
+happens to equal a fault code retains the trap's routing.
+
+| Event | Enable | Guest PC | Saved GELR |
+| --- | --- | --- | --- |
+| `trap0` | CCR.GTE, bit 25 | GEVB + 0x20 | Following packet |
+| Precise fault with cause 0x10–0x2f, 0x72–0x75 or 0x79 | CCR.GEE, bit 26 | GEVB + 0x08 | Faulting packet |
+| Enabled FP exception | CCR.GEE | GEVB + 0x2c | Resolved next PC after retirement |
+
+Instruction and data TLB misses with causes 0x60–0x62, 0x70 and 0x71
+use the Monitor handler. Monitor entry also handles double exceptions
+and imprecise multiple TLB matches. An actual `trap1` exception always
+uses EVB. Firmware can enable four virtual services that complete before
+exception entry.
+
+On direct delivery the CPU preserves SSR.UM, sets SSR.GM, writes
+SSR.CAUSE, clears SSR.SS and CCR.GIE and leaves SSR.EX clear. GSR
+records the cause in bits 15–0 and the previous User, interrupt-enable
+and single-step state in bits 31, 30 and 29. A data fault also saves
+the selected bad address in GBADVA. The Monitor ELR and GOSP survive
+the transition. The pending load-linked reservation ends on event entry.
+
+## Virtual services
+
+[The V69 instruction description](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=366)
+defines the four virtual forms of `trap1(Rx,#n)`. The
+[system execution rules](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/sys_macros.h#L82-L110)
+enable them in Guest mode with CCR.GRE (bit 27) set from V65 onward.
+Through V62 the immediate-only form always enters the Monitor.
+
+| n | Service | Effect |
+| ---: | --- | --- |
+| 1 | VMRTE | Restore mode, single-step and CCR.GIE from GSR. Resume at GELR with bits 1–0 clear. |
+| 3 | VMSETIE | Exchange Rx bit 0 with CCR.GIE. Rx receives the prior enable as 0 or 1. |
+| 4 | VMGETIE | Copy CCR.GIE to Rx as 0 or 1. |
+| 6 | VMSPSWAP | Exchange Rx with GOSP if GSR.UM is set. |
+
+VMRTE consumes GSR bit 28. The public targets end at V69. Upstream
+[checks control-flow integrity starting at V83](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/translate.c#L535-L555).
+It can still copy a firmware-supplied bit 28 into SSR bit 15 on the
+next exception at V68. RAX keeps that reserved SSR bit clear.
+
+## Independent checks
+
+The [reproduction commands](README.md) build both system emulators.
+The September Qualcomm version clears SSR.UM on direct delivery and
+routes User traps differently. Guest tests therefore use the corrected
+[upstream event handler](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/hexswi.c#L764-L848)
+on a one-thread V68N_1024 machine.
+
+Each of the 48 Guest vector instructions encodes a distinct `trap1`
+marker. The Monitor handler reads S and G state and emits 13 words.
+The saved ELR and marker identify the Guest entry independently. The
+test checks every packet on the way to the Monitor, including the
+boundary at which native execution hands a VM operation to the CPU.
+Separate fixed-word cases inspect state at GEVB before the marker runs.
+They cover all 256 service numbers and exercise all 32 register selectors.

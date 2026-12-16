@@ -93,8 +93,16 @@ pub(super) fn deliver(context: &mut SmirContext, event: MonitorEvent) -> BlockRe
             operation: "missing Monitor",
         });
     };
-    context.exclusive_monitor.clear();
-    context.pc = hw.enter_event(event, context.pc as u32).into();
+    let pc = context.pc as u32;
+    context.pc = if let Some(target) = hw.virtual_instruction(event, pc, &mut h.r) {
+        h.sp = h.r[29];
+        h.fp = h.r[30];
+        h.lr = h.r[31];
+        u64::from(target)
+    } else {
+        context.exclusive_monitor.clear();
+        u64::from(hw.enter_event(event, pc))
+    };
     context.arch_regs.set_pc(context.pc);
     BlockResult::Continue(context.pc)
 }
