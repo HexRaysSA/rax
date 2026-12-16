@@ -1,15 +1,9 @@
 //! Opt-in hardware reset, distinct from flat User or virtualized Guest.
 use super::*;
-use crate::isa::hexagon::decode::{
-    Cache, SupervisorTransfer, SystemOperation, physical_word_address,
-};
+use crate::isa::hexagon::decode::{SupervisorTransfer, SystemOperation, physical_word_address};
 use crate::isa::hexagon::hardware::{Event, Hardware, Transfer};
 
-#[derive(Clone, Copy)]
-pub(super) enum CacheAction {
-    All(Cache),
-    InstructionSet(u32),
-}
+pub(super) use crate::isa::hexagon::hardware::icache::Change as CacheAction;
 
 impl HexagonVcpu {
     /// Start a single hardware thread in Monitor mode at the reset vector.
@@ -93,6 +87,21 @@ impl HexagonVcpu {
         op: SystemOperation<u8>,
         new_r: &mut [Option<u32>; 32],
     ) -> Result<()> {
+        if let SystemOperation::InstructionCache(operation) = op {
+            let r = &self.old_regs().r;
+            let (result, change) = self
+                .hardware()
+                .ok_or_else(|| Error::Emulator("missing Hexagon instruction array".into()))?
+                .request_icache(
+                    operation.command,
+                    r[usize::from(operation.index)],
+                    operation.value.map_or(0, |reg| r[usize::from(reg)]),
+                );
+            if let Some(dst) = operation.dst {
+                new_r[usize::from(dst)] = Some(result);
+            }
+            self.effects.cache = change;
+        }
         if let SystemOperation::Tlb(operation) = op {
             let (arg, entry) = operation.inputs(|r| self.old_regs().r[usize::from(r)]);
             let reply = self
@@ -145,15 +154,16 @@ impl HexagonVcpu {
         // Data stores are coherent at retirement. There are no dirty
         // simulated lines to discard. Drop translated code after the
         // invalidating packet has returned from its native leaf.
+        if let Some(hw) = self.hardware.as_deref_mut() {
+            hw.publish_cache(action);
+        }
         std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        match action {
-            CacheAction::All(Cache::Instruction) => self.clear_jit_cache(),
-            CacheAction::InstructionSet(address) => self.invalidate_instruction_set(address),
-            CacheAction::All(Cache::Data | Cache::Unified) => {}
+        if let Some(selection) = action.selection() {
+            self.invalidate_instruction_set(selection);
         }
     }
 

@@ -1,4 +1,4 @@
-# Hardware Guest delivery
+# Hardware Guest delivery and cache maintenance
 
 The `monitor` board starts in Monitor mode. Firmware sets CCR, GEVB and
 SSR before transferring control to Guest or User code. This path is
@@ -129,6 +129,59 @@ The [pinned system emulator](https://github.com/qemu/qemu/blob/20c0565dea3cafee2
 has an empty `fICINVA` body. The `hardware::mmu::icinva` and
 `hvm_memory::icinva` tests therefore use explicit fault frames and cache
 hit counts as their checks.
+
+## Indexed instruction cache operations
+
+The Monitor board selects 32 KiB of instruction storage with 32-byte
+lines. Each line contains eight words. `ictagr`, `ictagw`, `icdatar`,
+`icdataw` and `icinvidx` take a register selector in slot 2 and issue
+alone. They require Monitor privilege and never translate the selector.
+The board implements the ECC data-write port starting at V66. This
+models explicit array maintenance. Ordinary demand fetches still read
+coherent memory.
+
+The table lists the inclusive Rs bit ranges used by the board. The
+lowest one or two Rs bits select a way, and Rs[4:2] selects a data word.
+The read and write ports have different widths on some revisions.
+
+| Revision | Ways | Tag read / write set | Data set | Invalidate index |
+|---|---:|---|---|---|
+| V4, V5, V55, V60, V62 | 2 | 13:5 / 13:5 | 13:5 | 13:5 |
+| V65 | 4 | 12:5 / 12:5 | 11:5 | 12:5 |
+| V66 | 4 | 12:5 / 12:5 | 9:5 | 13:6 |
+| V67, V68 | 2 | 12:5 / 13:5 | 13:5 | 13:6 |
+| V69 | 4 | 12:5 / 12:5 | 12:5 | 12:5 |
+
+These choices use the supervisor and single-thread maintenance tables
+in the V62 (80-N2040-36 C), V65 (80-N2040-39 A), V66 (80-N2040-42 A),
+[V67](https://docs.qualcomm.com/doc/80-N2040-45/80-N2040-45.pdf), [V68](80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.txt)
+and [V69](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=325)
+programmer's reference manuals. V69 pp. 325–326 describe the four-way
+geometry explicitly. Its p. 324 summary uses a different way count.
+V4 through V60 provisionally use the V62 layout. The board treats the
+V66 invalidation selector as an eight-bit set number. V67 and V68
+invalidate both 32-byte lines selected by the same upper eight bits.
+
+A tag write puts Rt[30] and Rt[31] into the valid and reserved bits,
+read back as Rd[1] and Rd[0]. The V62 and V69 formats preserve G, ASID
+and VA[31:12] in Rd[31:4]. V65 exposes 23 tag bits in Rd[31:9] even
+though the write description gives 24 bits. V66 through V68 expose
+the 21 supplied bits starting at Rd[10]. Unassigned bits read as zero.
+Invalidation clears valid across the selected ways and preserves
+the remaining tag fields and data. A tag or data write also evicts
+matching native code.
+
+A nonempty array uses `RAXHS005`. The HS004 prefix and G file are
+followed by a little-endian 64-bit count and up to 1,024 ordered
+38-byte rows before the CPU payload. Each row holds a 16-bit set/way
+selector, a 32-bit read-format tag and eight 32-bit data words. Zero
+rows, duplicates, reserved bits and impossible selectors are rejected.
+An empty array uses the previous wire formats.
+
+Both pinned QEMU system builds return zero after nonzero writes to
+these arrays. The differential program checks reset and register
+preservation. The `hardware::icache` tests check nonzero readback,
+invalidation, privilege, revision selection and checkpoint validation.
 
 ## Independent checks
 

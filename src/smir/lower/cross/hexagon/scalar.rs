@@ -320,6 +320,7 @@ impl<H: Host> Compiler<'_, H> {
                     SystemOperation::InvalidateAddress { base } => {
                         self.instruction_invalidate(base)
                     }
+                    SystemOperation::InstructionCache(op) => self.instruction_index(op),
                     SystemOperation::Tlb(op) => self.tlb_request(op),
                     SystemOperation::PhysicalLoad { dst, low, high } => {
                         self.physical_load(dst, low, high)

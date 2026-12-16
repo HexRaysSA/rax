@@ -101,6 +101,7 @@ pub(crate) enum OpcodeRestriction {
     ReservedTrap,
     ReservedGuest,
     ReservedSupervisor,
+    InstructionCacheData,
     ReservedControl { index: u8, read: bool },
     ControlEncoding,
     ReservedTrace,
@@ -115,6 +116,7 @@ impl OpcodeRestriction {
     pub(crate) fn warning(self) -> &'static str {
         match self {
             Self::Revision { .. }
+            | Self::InstructionCacheData
             | Self::RegisterTrap
             | Self::FrameRegister
             | Self::PacketCounter
@@ -151,6 +153,7 @@ impl std::fmt::Display for OpcodeRestriction {
                 f.write_str("reserved control-transfer bits or odd register pair")
             }
             Self::ReservedTrace => f.write_str("reserved trace subfunction or odd register pair"),
+            Self::InstructionCacheData => f.write_str("ICDATAW requires V66 or later with ECC"),
             Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
             Self::FrameRegister => {
                 f.write_str("FRAMELIMIT and FRAMEKEY require V62 or later among public profiles")
@@ -207,6 +210,7 @@ pub(crate) fn packet_word(
     isa: HexagonIsa,
 ) -> Result<(DecodedWord, Option<u8>), OpcodeRestriction> {
     if let Some(insn) = SystemOperation::decode(word)
+        .or(IcacheOperation::decode(word, isa)?.map(SystemOperation::InstructionCache))
         .or(TlbOperation::decode(word)?.map(SystemOperation::Tlb))
         .map(DecodedInsn::System)
         .or(system::decode_exit(word, isa)?)

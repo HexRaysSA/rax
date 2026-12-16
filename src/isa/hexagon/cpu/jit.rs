@@ -184,13 +184,18 @@ impl HexagonVcpu {
         self.jit.stats
     }
 
-    /// ICINVA selects all ways by VA[11:5]. Include packets whose first
-    /// word is in the preceding line, even across a wrapping page boundary.
-    pub(super) fn invalidate_instruction_set(&mut self, address: u32) {
+    /// Include packets that begin in the preceding line, even across a
+    /// wrapping page boundary.
+    pub(super) fn invalidate_instruction_set(
+        &mut self,
+        selection: crate::isa::hexagon::hardware::icache::Selection,
+    ) {
         self.jit.entries.retain(|pc, entry| {
-            !entry.words.iter().enumerate().any(|(i, word)| {
-                word.is_some() && (pc.wrapping_add(4 * i as u32) ^ address) & 0xfe0 == 0
-            })
+            !entry
+                .words
+                .iter()
+                .enumerate()
+                .any(|(i, word)| word.is_some() && selection.matches(pc.wrapping_add(4 * i as u32)))
         });
     }
 

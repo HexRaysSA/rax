@@ -253,6 +253,30 @@ impl<H: Host> Compiler<'_, H> {
         Some(())
     }
 
+    pub(super) fn instruction_index(
+        &mut self,
+        op: crate::isa::hexagon::decode::IcacheOperation<VReg>,
+    ) -> Option<()> {
+        if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
+            return None;
+        }
+        self.read(A, op.index)?;
+        self.host.store(memory::ADDRESS, A);
+        if let Some(value) = op.value {
+            self.read(A, value)?;
+            self.host.store(memory::VALUE, A);
+        }
+        self.transfers.boundaries.push(memory::Boundary {
+            resume: self.host.finish(),
+            kind: TransferKind::InstructionIndex(op.command),
+        });
+        if let Some(dst) = op.dst {
+            self.host.load(A, memory::VALUE);
+            self.write(dst, W32)?;
+        }
+        Some(())
+    }
+
     pub(super) fn tlb_request(
         &mut self,
         op: crate::isa::hexagon::decode::TlbOperation<VReg>,

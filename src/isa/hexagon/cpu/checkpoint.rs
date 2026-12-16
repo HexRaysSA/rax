@@ -42,6 +42,7 @@ const BUS_TAG: &[u8; 8] = b"RAXHS003";
 // HS004 adds a bus-presence byte and four full-width guest registers.
 // Keep the original format when G0..3 are zero and no G4 is in flight.
 const GUEST_TAG: &[u8; 8] = b"RAXHS004";
+const ICACHE_TAG: &[u8; 8] = b"RAXHS005";
 #[path = "checkpoint_bus.rs"]
 mod bus;
 
@@ -895,10 +896,15 @@ impl HexagonVcpu {
             {
                 return Err(invalid("invalid hardware register file"));
             }
-            if hw.guest != [0; 4] || guest.is_some() {
+            if hw.icache.present() {
+                (
+                    ICACHE_TAG,
+                    crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
+                )
+            } else if hw.guest != [0; 4] || guest.is_some() {
                 (
                     GUEST_TAG,
-                    crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
+                    crate::codec::serialize_limited(&(&hw.system, &hw.guest, current), MAX_PAYLOAD),
                 )
             } else {
                 (
@@ -971,15 +977,15 @@ impl HexagonVcpu {
         } else {
             tag.to_vec()
         };
-        if tag == GUEST_TAG {
-            data[..8].copy_from_slice(GUEST_TAG);
+        if tag == GUEST_TAG || tag == ICACHE_TAG {
+            data[..8].copy_from_slice(tag);
             data.push(u8::from(!bus.is_empty()));
         }
         if data.len() + bus.len() + payload.len() > MAX_PAYLOAD + 8 {
             return Err(invalid("record exceeds budget"));
         }
         if !bus.is_empty() {
-            if tag != GUEST_TAG {
+            if tag != GUEST_TAG && tag != ICACHE_TAG {
                 data[..8].copy_from_slice(BUS_TAG);
             }
             data.extend_from_slice(&bus);
@@ -997,6 +1003,7 @@ impl HexagonVcpu {
             && (raw.data.starts_with(HARDWARE_TAG)
                 || raw.data.starts_with(HARDWARE_V1_TAG)
                 || raw.data.starts_with(GUEST_TAG)
+                || raw.data.starts_with(ICACHE_TAG)
                 || raw.data.starts_with(BUS_TAG))
     }
 
@@ -1029,6 +1036,7 @@ impl HexagonVcpu {
             && tag != TRACE_TAG
             && tag != COUNTER_TAG
             && tag != GUEST_TAG
+            && tag != ICACHE_TAG
             && tag != BUS_TAG
             && tag != HARDWARE_TAG
             && tag != HARDWARE_V1_TAG
@@ -1059,7 +1067,8 @@ impl HexagonVcpu {
         // counter and FP envelope removal below.
         let legacy_hardware = tag == HARDWARE_V1_TAG;
         let bus_image = tag == BUS_TAG;
-        let guest_image = tag == GUEST_TAG;
+        let icache_image = tag == ICACHE_TAG;
+        let guest_image = tag == GUEST_TAG || icache_image;
         let hardware_image = tag == HARDWARE_TAG || legacy_hardware || bus_image || guest_image;
         if hardware_image != self.hardware.is_some() {
             return Err(invalid("hardware execution profile differs"));
@@ -1154,12 +1163,31 @@ impl HexagonVcpu {
                     Box::new(Hardware {
                         system: *system,
                         guest: [0; 4],
+                        icache: Default::default(),
+                    }),
+                    cpu,
+                )
+            } else if !icache_image {
+                let (system, guest, cpu): (
+                    Box<crate::isa::hexagon::hardware::SystemFile>,
+                    [u32; 4],
+                    CurrentImage,
+                ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                    .map_err(invalid)?;
+                (
+                    Box::new(Hardware {
+                        system: *system,
+                        guest,
+                        icache: Default::default(),
                     }),
                     cpu,
                 )
             } else {
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
             };
+            if icache_image != hw.icache.present() {
+                return Err(invalid("instruction cache version differs"));
+            }
             if !hw.valid(self._isa) || !hw.matches_clocks(&cpu.core.registers.c) {
                 return Err(invalid("invalid hardware register file"));
             }
@@ -1347,7 +1375,7 @@ impl HexagonVcpu {
             supervisor,
         } = image.validate_words(admitted, tracing, counting, candidate.hardware())?;
         if let Some(hw) = candidate.hardware() {
-            if guest_image != (guest.is_some() || hw.guest != [0; 4]) {
+            if !icache_image && guest_image != (guest.is_some() || hw.guest != [0; 4]) {
                 return Err(invalid("guest register version differs"));
             }
             guest_write = guest.filter(|g| g.to_guest);

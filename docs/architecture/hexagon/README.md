@@ -222,7 +222,8 @@ the board geometry. Offsets `0x2c`, `0x40`, `0x44`, and `0x50` report
 lines. Offset `0x48` reports thread mask 1. On V60 and later `0x6c`
 reports log2 of the 128-byte vector length. The remaining words in that
 window read as zero. These are configuration reads for firmware startup.
-They do not model physical cache tags or cache timing.
+See [indexed instruction cache operations](monitor.md#indexed-instruction-cache-operations)
+for the Monitor array geometry. Configuration reads do not model timing.
 
 ### Monitor translation table and locks
 
@@ -405,6 +406,9 @@ packet. The byte after the clock and access fields is 1 if an HS003
 physical extension follows, otherwise 0. Four little-endian 32-bit
 guest words follow the S banks and JTLB. The saved packet-entry GPRs
 supply any pending write. HS001–HS003 restore G0–G3 as zero.
+
+`RAXHS005` preserves the [instruction cache array](monitor.md#indexed-instruction-cache-operations)
+after the G file. An empty array keeps the previous checkpoint version.
 
 ### Comet interrupts
 

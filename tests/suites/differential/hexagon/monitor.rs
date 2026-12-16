@@ -594,3 +594,29 @@ fn guest_register_file_and_cycle_permissions() {
     };
     check(&cases, &image, &data);
 }
+
+/// Both system emulators return zero even after nonzero array writes.
+/// Compare only their independently observable reset and register
+/// behavior here. The PRM tests cover written contents and invalidation.
+#[test]
+fn instruction_cache_reset_selectors_and_nonclobbering_writes() {
+    let mut cases = Vec::new();
+    for index in [0u32, 1, 2, 3, 0x1ffc, 0x3fff, u32::MAX] {
+        for insn in [
+            "r2=ictagr(r4)",
+            "r2=icdatar(r4)",
+            "ictagw(r4,r6)",
+            "icdataw(r4,r6)",
+            "icinvidx(r4)",
+        ] {
+            cases.push((
+                format!("{insn} {index:#x}"),
+                format!("r2=##0x12456789\n r4=##{index}\n r6=#0\n {insn}"),
+            ));
+        }
+    }
+    let Some((image, expected)) = oracle(&firmware(&cases), cases.len()) else {
+        return;
+    };
+    check(&cases, &image, &expected);
+}

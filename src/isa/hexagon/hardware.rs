@@ -6,6 +6,7 @@ use crate::config::HexagonIsa;
 use serde::{Deserialize, Serialize};
 mod events;
 mod guest;
+pub(crate) mod icache;
 pub(crate) use events::Event;
 mod interrupts;
 pub(crate) mod tlb;
@@ -34,6 +35,7 @@ pub enum Privilege {
 pub struct Hardware {
     pub(crate) system: SystemFile,
     pub(crate) guest: [u32; 4],
+    pub(crate) icache: icache::Array,
 }
 
 // Preserve the exact register and TLB projection used by HS002/3.
@@ -62,6 +64,7 @@ impl Hardware {
         let mut hw = Self {
             system: SystemFile::default(),
             guest: [0; 4],
+            icache: Default::default(),
         };
         hw.set(SSR, EX);
         hw.set(12, 0x8fff_0000); // VWCTRL
@@ -217,18 +220,20 @@ impl Hardware {
                 ..Default::default()
             },
             guest: [0; 4],
+            icache: Default::default(),
         };
         (hw.get(SYSCFG) & tlb::LOCK_MASK == 0 && hw.get(3) & 3 == 0).then_some(hw)
     }
 
     pub(crate) fn valid(&self, isa: HexagonIsa) -> bool {
         let reset = Self::new(isa);
-        (0..128).all(|index| {
-            let locks = if index == SYSCFG { tlb::LOCK_MASK } else { 0 };
-            // The hardware exception path records the complete PC in ELR.
-            matches!(index, 3 | 56 | 57 | IPEND | IAD)
-                || (self.get(index) ^ reset.get(index)) & !(Self::writable(index) | locks) == 0
-        })
+        self.icache.valid(reset.get(29) as u8)
+            && (0..128).all(|index| {
+                let locks = if index == SYSCFG { tlb::LOCK_MASK } else { 0 };
+                // The hardware exception path records the complete PC in ELR.
+                matches!(index, 3 | 56 | 57 | IPEND | IAD)
+                    || (self.get(index) ^ reset.get(index)) & !(Self::writable(index) | locks) == 0
+            })
     }
 }
 

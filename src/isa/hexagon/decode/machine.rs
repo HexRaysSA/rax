@@ -12,6 +12,7 @@ pub enum Cache {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemOperation<R> {
     Invalidate(Cache),
+    InstructionCache(super::IcacheOperation<R>),
     InvalidateAddress { base: R },
     Tlb(super::TlbOperation<R>),
     PhysicalLoad { dst: R, low: R, high: R },
@@ -35,7 +36,9 @@ impl SystemOperation<u8> {
     pub(crate) fn slots(self) -> u8 {
         match self {
             Self::Tlb(_) => 0b1000,
-            Self::Invalidate(Cache::Instruction) | Self::InvalidateAddress { .. } => 0b0100,
+            Self::InstructionCache(_)
+            | Self::Invalidate(Cache::Instruction)
+            | Self::InvalidateAddress { .. } => 0b0100,
             _ => 0b0001,
         }
     }
@@ -43,6 +46,7 @@ impl SystemOperation<u8> {
     pub(crate) fn map<T>(self, mut reg: impl FnMut(u8) -> T) -> SystemOperation<T> {
         match self {
             Self::Tlb(op) => SystemOperation::Tlb(op.map(reg)),
+            Self::InstructionCache(op) => SystemOperation::InstructionCache(op.map(reg)),
             Self::Invalidate(cache) => SystemOperation::Invalidate(cache),
             Self::InvalidateAddress { base } => {
                 SystemOperation::InvalidateAddress { base: reg(base) }
@@ -60,6 +64,7 @@ impl<R: Copy> SystemOperation<R> {
     pub(crate) fn opcode(self) -> &'static str {
         match self {
             Self::Tlb(op) => op.command.opcode(),
+            Self::InstructionCache(op) => op.command.opcode(),
             Self::InvalidateAddress { .. } => "Y2_icinva",
             Self::Invalidate(Cache::Instruction) => "Y2_ickill",
             Self::Invalidate(Cache::Data) => "Y2_dckill",
@@ -69,18 +74,21 @@ impl<R: Copy> SystemOperation<R> {
     }
 
     pub(crate) fn sources(self) -> impl Iterator<Item = R> {
-        let (pair, argument) = match self {
-            Self::InvalidateAddress { base } => (None, Some(base)),
-            Self::Invalidate(_) => (None, None),
-            Self::PhysicalLoad { low, high, .. } => (Some([low, high]), None),
-            Self::Tlb(op) => (op.entry, op.argument),
-        };
-        pair.into_iter().flatten().chain(argument)
+        match self {
+            Self::Invalidate(_) => [None; 3],
+            Self::InvalidateAddress { base } => [Some(base), None, None],
+            Self::InstructionCache(op) => [Some(op.index), op.value, None],
+            Self::PhysicalLoad { low, high, .. } => [Some(low), Some(high), None],
+            Self::Tlb(op) => [op.entry.map(|v| v[0]), op.entry.map(|v| v[1]), op.argument],
+        }
+        .into_iter()
+        .flatten()
     }
 
     pub(crate) fn destinations(self) -> impl Iterator<Item = R> {
         let (low, high) = match self {
             Self::Invalidate(_) | Self::InvalidateAddress { .. } => (None, None),
+            Self::InstructionCache(op) => (op.dst, None),
             Self::PhysicalLoad { dst, .. } => (Some(dst), None),
             Self::Tlb(op) => (op.result, op.upper),
         };

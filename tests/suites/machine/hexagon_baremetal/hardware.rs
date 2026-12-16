@@ -81,7 +81,14 @@ fn reset_and_privilege_are_derived_from_the_saved_ssr() {
 }
 
 fn traced(words: &[u32], initial: HexagonRegisters) -> (HexagonRegisters, Box<HexagonHardware>) {
-    let isa = HexagonIsa::V68;
+    traced_revision(words, initial, HexagonIsa::V68)
+}
+
+fn traced_revision(
+    words: &[u32],
+    initial: HexagonRegisters,
+    isa: HexagonIsa,
+) -> (HexagonRegisters, Box<HexagonHardware>) {
     let mut last = None;
     for level in LEVELS {
         let mut cpu =
@@ -672,6 +679,7 @@ mod tlb;
 mod direct_guest;
 mod events;
 mod guest;
+mod icache;
 mod interrupts;
 mod mmu;
 mod packet_count;

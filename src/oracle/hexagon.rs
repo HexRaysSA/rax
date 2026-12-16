@@ -138,6 +138,17 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                     {"letter":"d","bits":[4,3,2,1,0],"value":dst,"width":5},
                 ])
             }
+            HexInsn::System(hex_decode::SystemOperation::InstructionCache(op)) => {
+                let mut fields =
+                    vec![json!({"letter":"s","bits":[20,19,18,17,16],"value":op.index,"width":5})];
+                if let Some(t) = op.value {
+                    fields.push(json!({"letter":"t","bits":[12,11,10,9,8],"value":t,"width":5}));
+                }
+                if let Some(d) = op.dst {
+                    fields.push(json!({"letter":"d","bits":[4,3,2,1,0],"value":d,"width":5}));
+                }
+                Value::Array(fields)
+            }
             HexInsn::System(hex_decode::SystemOperation::Tlb(op)) => {
                 let mut fields = Vec::new();
                 if let Some([low, _]) = op.entry {
@@ -391,6 +402,11 @@ pub(super) fn lift_packet(
 
 pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
     match op {
+        hex_decode::SystemOperation::InstructionCache(op) => json!({
+            "opcode":"hexagon_icache_index", "command":op.command.opcode(),
+            "index":op.index.oracle_json(), "value":op.value.map(|v|v.oracle_json()),
+            "dst":op.dst.map(|v|v.oracle_json()),
+        }),
         hex_decode::SystemOperation::Tlb(tlb) => json!({
             "opcode":"hexagon_tlb",
             "command":tlb.command.opcode(),

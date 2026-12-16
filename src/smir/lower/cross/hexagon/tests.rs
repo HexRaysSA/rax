@@ -1420,3 +1420,35 @@ fn tlb_admission_validates_pairs_and_rejects_malformed_commands() {
         assert!(!lower(operation));
     }
 }
+
+#[test]
+fn instruction_cache_commands_require_exact_inputs_and_outputs() {
+    use crate::isa::hexagon::decode::{IcacheCommand::*, IcacheOperation, SystemOperation};
+    for command in [ReadTag, ReadData, WriteTag, WriteData, InvalidateIndex] {
+        for index in [r(31), r(32), VReg::imm(0)] {
+            for dst in [None, Some(r(31)), Some(r(32))] {
+                for value in [None, Some(r(31)), Some(arch(HexagonReg::P(0)))] {
+                    let op = K::HexagonSystem(SystemOperation::InstructionCache(IcacheOperation {
+                        command,
+                        index,
+                        dst,
+                        value,
+                    }));
+                    let ok = index == r(31)
+                        && dst == matches!(command, ReadTag | ReadData).then_some(r(31))
+                        && value == matches!(command, WriteTag | WriteData).then_some(r(31));
+                    assert!(!op.is_jit_safe());
+                    assert!(op.has_side_effects());
+                    let ops = packet([op.clone()]);
+                    assert!(!ops[1].is_jit_safe());
+                    assert_eq!(
+                        lower_both(&ops, Profile::CycleAndTimer).is_some(),
+                        ok,
+                        "{op:?}"
+                    );
+                    assert!(lower_both(&packet([op, add()]), Profile::CycleAndTimer).is_none());
+                }
+            }
+        }
+    }
+}

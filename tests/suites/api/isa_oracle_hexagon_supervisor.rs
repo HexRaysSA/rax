@@ -253,3 +253,45 @@ fn icinva_uses_a_gpr_and_has_no_data_access_or_result() {
         assert_rejected(&packet(&[0x7f00_4000, word]), "must execute alone");
     }
 }
+
+#[test]
+fn instruction_array_fields_preserve_ignored_bits_and_do_not_access_ram() {
+    for (word, tag, output, input) in [
+        (0x55ff_fffe, "Y2_ictagr", true, false),
+        (0x55bf_fffe, "Y2_icdatar", true, false),
+        (0x55df_deff, "Y2_ictagw", false, true),
+        (0x55df_feff, "Y2_icdataw", false, true),
+        (0x56df_cfff, "Y2_icinvidx", false, false),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let value = packet_endian(&[word], endian);
+            let d = &value["decoded_ops"][0];
+            assert_eq!(d["opcode"], tag, "{word:08x}");
+            let fields = d["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), 1 + usize::from(output || input));
+            assert_eq!(fields[0]["value"], 31);
+            if input || output {
+                assert_eq!(fields[1]["value"], 30);
+                assert_eq!(fields[1]["letter"], if output { "d" } else { "t" });
+            }
+            let op = value["smir"]["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["opcode"] == "hexagon_icache_index")
+                .unwrap();
+            assert_eq!(op["kind"]["command"], tag);
+            assert_eq!(op["kind"]["index"]["name"], "r31");
+            assert_eq!(op["writes"].as_array().unwrap().len(), usize::from(output));
+            assert_eq!(op["kind"]["value"].is_object(), input);
+            assert_eq!(op["kind"]["dst"].is_object(), output);
+            assert_eq!(op["memory"]["reads"], false);
+            assert_eq!(op["memory"]["writes"], false);
+            assert_eq!(op["side_effects"], true);
+        }
+        assert_rejected(
+            &packet(&[word & !0x8000, 0x7f00_c000]),
+            "must execute alone",
+        );
+    }
+}

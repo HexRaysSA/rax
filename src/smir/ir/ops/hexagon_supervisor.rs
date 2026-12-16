@@ -60,6 +60,12 @@ impl crate::isa::hexagon::decode::SystemOperation<VReg> {
     pub(crate) fn valid(self) -> bool {
         use crate::isa::hexagon::decode::{SystemOperation, TlbCommand};
         use crate::smir::ir::types::{ArchReg, HexagonReg};
+        if let SystemOperation::InstructionCache(op) = self
+            && (op.command.has_input() != op.value.is_some()
+                || op.command.reads_array() != op.dst.is_some())
+        {
+            return false;
+        }
         if let SystemOperation::Tlb(op) = self {
             fn pair([lo, hi]: [VReg; 2]) -> bool {
                 matches!((lo,hi),

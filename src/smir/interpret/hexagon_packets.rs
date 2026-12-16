@@ -301,6 +301,13 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
     for op in ops {
         match op.kind {
             _ if op.kind.hexagon_clock_profile().is_some() => break,
+            // A supplied block may have been lifted for a different revision.
+            OpKind::HexagonSystem(
+                crate::isa::hexagon::decode::SystemOperation::InstructionCache(action),
+            ) if matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| !hw.supports_icache(action.command))) =>
+            {
+                return Err(BlockResult::Exit(ExitReason::Interrupt { vector: 0x15 }));
+            }
             // ICINVA is available to all privilege levels.
             OpKind::HexagonSystem(
                 crate::isa::hexagon::decode::SystemOperation::InvalidateAddress { .. },
@@ -448,7 +455,7 @@ impl SmirInterpreter {
                             addr: op.guest_pc,
                             operation: match op.kind {
                                 OpKind::HexagonBreak => "non-solo Hexagon BRKPT",
-                                _ => "invalid solo Hexagon monitor operation",
+                                _ => "invalid solo Hexagon system operation",
                             },
                         });
                     }
@@ -641,12 +648,47 @@ impl SmirInterpreter {
                 }
                 OpKind::HexagonSystem(operation) => {
                     use crate::isa::hexagon::decode::{SystemOperation, physical_word_address};
+                    use crate::isa::hexagon::hardware::icache::Change;
                     match operation {
-                        SystemOperation::Invalidate(_) => memory.fence(FenceKind::Full),
+                        SystemOperation::Invalidate(cache) => {
+                            if let ArchRegState::Hexagon(h) = &mut context.arch_regs {
+                                h.hardware
+                                    .as_deref_mut()
+                                    .expect("admitted cache operation")
+                                    .publish_cache(Change::All(cache));
+                            }
+                            memory.fence(FenceKind::Full);
+                        }
+                        SystemOperation::InstructionCache(action) => {
+                            let index = context.read_vreg(action.index) as u32;
+                            let value = action.value.map_or(0, |reg| context.read_vreg(reg) as u32);
+                            let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
+                                return BlockResult::Exit(ExitReason::Unsupported {
+                                    addr: op.guest_pc,
+                                    operation: "missing Hexagon hardware",
+                                });
+                            };
+                            let hw = h.hardware.as_deref_mut().expect("admitted cache operation");
+                            let (result, change) = hw.request_icache(action.command, index, value);
+                            if let Some(change) = change {
+                                hw.publish_cache(change);
+                                memory.fence(FenceKind::Full);
+                            }
+                            if let Some(dst) = action.dst {
+                                context.write_vreg(dst, u64::from(result));
+                            }
+                        }
                         SystemOperation::InvalidateAddress { base } => {
                             let address = context.read_vreg(base) as u32;
                             match memory.check_icinva(op.guest_pc, address) {
-                                Ok(true) => memory.fence(FenceKind::Full),
+                                Ok(true) => {
+                                    if let ArchRegState::Hexagon(h) = &mut context.arch_regs
+                                        && let Some(hw) = h.hardware.as_deref_mut()
+                                    {
+                                        hw.publish_cache(Change::InstructionSet(address));
+                                    }
+                                    memory.fence(FenceKind::Full);
+                                }
                                 Ok(false) => {}
                                 Err(reason) => {
                                     snapshot.take().expect("validated ICINVA").restore(context);
