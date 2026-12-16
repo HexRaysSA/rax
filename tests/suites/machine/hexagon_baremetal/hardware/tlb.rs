@@ -256,3 +256,43 @@ fn lock_wait_does_not_consume_a_native_or_smir_packet() {
         }
     }
 }
+
+#[test]
+fn jtlb_zero_size_markers_do_not_inherit_the_physical_page_number() {
+    // At PPD[10], treating physical address bits as page-size markers
+    // would select 2^(12 + 2*10) bytes, covering the entire VA space.
+    for low in [
+        0x0100_0000,
+        0x0100_0400,
+        0x0100_0800,
+        0x0180_0000,
+        0xf7ff_fc00,
+    ] {
+        let mut initial = registers();
+        initial.r[4] = low;
+        initial.r[5] = 0xc001_a001;
+        initial.r[6] = 60;
+        initial.r[7] = 0x1_a001;
+        initial.r[12] = initial.r[7] - 1;
+        initial.r[13] = initial.r[7] + 1;
+        initial.r[16] = 1;
+        initial.r[17] = initial.r[13];
+        initial.r[18] = 61;
+        let (r, _) = traced(
+            &[
+                WRITE_ENTRY,
+                READ_ENTRY,
+                0x6c87_c00a, // R10=TLBP(R7)
+                0x6c8c_c00b, // R11=TLBP(R12)
+                0x6c8d_c00e, // R14=TLBP(R13)
+                0x6cf0_c00f, // R15=TLBOC(R17:16)
+                0x6cd0_d213, // R19=CTLBW(R17:16,R18)
+                0x6c52_c014, // R21:20=TLBR(R18)
+            ],
+            initial,
+        );
+        assert_eq!(&r.r[8..12], &[low, 0xc001_a001, 60, MISS], "{low:#x}");
+        assert_eq!(&r.r[14..16], &[MISS, MISS]);
+        assert_eq!(&r.r[19..22], &[MISS, 1, 0x1_a002]);
+    }
+}

@@ -60,17 +60,15 @@ impl Entry {
         asid(self.key())
     }
 
-    // One PPD marker bit per factor of four, starting at 4 KiB.
-    // The overlap instructions leave PPD[5:0]==0 undefined. Follow
-    // the simulator for those inputs, including a zero PPD (4 KiB).
+    // PPD[9:0] contains one marker bit per factor of four, starting
+    // at 4 KiB. Higher bits still contribute to the physical address.
+    // Follow the reference simulator for the empty size field.
     fn page_shift(self) -> u32 {
-        let ppd = self.0 & 0x00ff_ffff;
-        let ordinal = if ppd == 0 {
-            0
-        } else {
-            ppd.trailing_zeros().min(12)
-        };
-        12 + ordinal * 2
+        let markers = self.0 & 0x3ff;
+        if markers == 0 {
+            return 12;
+        }
+        12 + 2 * markers.trailing_zeros()
     }
 
     fn accepts(self, key: u32) -> bool {

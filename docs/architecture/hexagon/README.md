@@ -243,10 +243,19 @@ and each valid entry. Only the resident global bit bypasses the ASID
 comparison. One overlap returns its index, multiple overlaps return
 `0xffffffff`, and no overlap returns `0x80000000`. Only the last result
 allows `ctlbw` to install the original entry, including its original
-valid and global bits. The PRM leaves these checks undefined for zero
-in the low six physical page descriptor bits. RAX follows the
-[simulator's page size decoding](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/hw/hexagon/hexagon_tlb.c#L110-L145)
-in that case. No portable guest behavior relies on this choice.
+valid and global bits. The PRM leaves the overlap checks undefined
+when the low six physical page descriptor bits are zero.
+
+RAX uses [upstream page sizing](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/hexagon/hexagon_tlb.c#L74-L96)
+for probes, overlap checks and translation. The lowest set bit n in
+PPD[9:0] selects a page of 2^(12 + 2n) bytes, from 4 KiB to 1 GiB.
+An empty size field selects 4 KiB, as in the
+[Qualcomm architecture test](https://github.com/qualcomm/qemu-hexagon-testing/blob/498c1e855439fcee8474f52cc4526e0fa2af48d9/hexagon-arch-tests/src/bin/test_tlb_mmu.rs#L884-L941).
+PPD bit 10 contributes to physical address bit 21. The
+[older simulator](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/hw/hexagon/hexagon_tlb.c#L110-L145)
+can instead take that bit as a size marker and match every 32-bit
+virtual address. The differential checks 15 descriptors on both models,
+including both adjacent pages and the four divergent cases.
 
 `tlblock` and `k0lock` set SYSCFG bits 11 and 12 respectively. A
 repeated acquisition waits at the same PC and returns a halt exit with

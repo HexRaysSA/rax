@@ -1204,3 +1204,65 @@ fn scheduled_interrupt_steering_uses_priority_enable_and_per_line_mask() {
     }
     eprintln!("Hexagon upstream: 12 cross-thread interrupt steering observations checked");
 }
+
+/// PPD[9:0] encodes page size. Preserve the entire entry, and probe
+/// the first, last and both neighboring pages for each size. A zero
+/// size field must not borrow a set bit from the physical page number.
+#[test]
+fn jtlb_size_field_ends_before_physical_bit_ten() {
+    let mut cases = Vec::new();
+    let mut expected = Vec::new();
+    let key = 0x07f8_0000u32;
+    let markers = (0..10).map(|n| (0x0180_0000 | (1u32 << n), 1u32 << (2 * n)));
+    let zero = [
+        0x0100_0000,
+        0x0100_0400,
+        0x0100_0800,
+        0x0180_0000,
+        0xf7ff_fc00,
+    ]
+    .map(|lo| (lo, 1));
+    for (lo, pages) in markers.chain(zero) {
+        cases.push((
+            format!("PPD readback {lo:#x}"),
+            format!(
+                "r4=##{lo:#x}\n r5=##{:#x}\n r6=#60\n tlbw(r5:4,r6)\n isync\n r3:2=tlbr(r6)",
+                0x8000_0000 | key
+            ),
+        ));
+        expected.push(lo);
+        for (page, result) in [
+            (key - 1, 0x8000_0000),
+            (key, 60),
+            (key + pages - 1, 60),
+            (key + pages, 0x8000_0000),
+        ] {
+            cases.push((
+                format!("PPD {lo:#x} page {page:#x}"),
+                format!("r7=##{page:#x}\n r2=tlbp(r7)"),
+            ));
+            expected.push(result);
+        }
+    }
+    let source = firmware(&cases);
+    let Some((image, data)) = system_oracle(&source, cases.len(), System::Upstream) else {
+        return;
+    };
+    let bytes: Vec<_> = expected.iter().flat_map(|x| x.to_le_bytes()).collect();
+    compare(&cases, "upstream PPD field", &bytes, &data);
+    let Some((_, legacy)) = oracle(&source, cases.len()) else {
+        return;
+    };
+    // The older model scans the entire PPD and admits the adjacent
+    // addresses too. Pin both differences for each of the last four rows.
+    for row in expected
+        .chunks_exact_mut(5)
+        .filter(|r| r[0] & 0x3ff == 0 && r[0] & 0xff_fc00 != 0)
+    {
+        row[1] = 60;
+        row[4] = 60;
+    }
+    let bytes: Vec<_> = expected.iter().flat_map(|x| x.to_le_bytes()).collect();
+    compare(&cases, "legacy simulator PPD field", &bytes, &legacy);
+    check(&cases, &image, &data);
+}

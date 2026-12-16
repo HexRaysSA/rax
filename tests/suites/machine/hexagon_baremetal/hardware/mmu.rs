@@ -721,3 +721,74 @@ fn l2_address_operations_translate_the_line_and_cancel_faulting_peers() {
         assert_eq!(cpu.current_pc(), u64::from(EVB + 4));
     });
 }
+
+#[test]
+fn jtlb_physical_bit_ten_cannot_turn_an_unrelated_entry_into_a_multiple_hit() {
+    // The test_tlb_mmu firmware writes 0xc001a001_01000400 while
+    // executing from a low identity page. Neither fetch nor the mapped
+    // data at BASE may also match this unrelated global entry.
+    for ppd in [0x400, 0x800, 0x80_0000, 0xff_fc00] {
+        let mut initial = mapped(0x1_1200, 0xf700_0005);
+        initial.r[10] = 0x0100_0000 | ppd;
+        initial.r[11] = 0xc001_a001;
+        run(&initial, &[LOAD], |cpu, _| {
+            assert_eq!(cpu.current_pc(), u64::from(START + 4), "PPD {ppd:#x}");
+            assert_eq!(cpu.hardware().unwrap().read(6), 0x1_1200);
+            assert_eq!(regs(cpu).r[2], 0xdead_beef);
+            assert_eq!(cpu.instruction_count(), 7);
+        });
+    }
+}
+
+#[test]
+fn jtlb_empty_size_field_preserves_physical_bit_twenty_one() {
+    // PPD[10] maps to PA[21]. Exercise the last full word of that
+    // 4 KiB page through the CPU and the independent SMIR memory path.
+    let physical = 1u64 << 21;
+    let mut initial = mapped(0x1_1200, 0xf700_0400);
+    initial.r[3] = BASE + 0xffc;
+    for level in std::iter::once(None).chain(LEVELS.map(Some)) {
+        let ram = Arc::new(
+            GuestMemoryMmap::from_ranges(&[
+                (GuestAddress(0), 0x1000),
+                (GuestAddress(physical), 0x1000),
+            ])
+            .unwrap(),
+        );
+        for (i, word) in PREFIX.into_iter().chain([LOAD]).enumerate() {
+            ram.write_slice(&word.to_le_bytes(), GuestAddress(4 * i as u64))
+                .unwrap();
+        }
+        let bytes = 0xffac_3189u32.to_le_bytes();
+        ram.write_slice(&bytes, GuestAddress(physical + 0xffc))
+            .unwrap();
+        let mut cpu = HexagonVcpu::new_hardware(0, ram, ISA, Endianness::Little);
+        cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+        for _ in PREFIX {
+            assert!(step(&mut cpu, level).is_none());
+        }
+        if let Some(level) = level {
+            let mut ctx = context(&regs(&cpu));
+            let ArchRegState::Hexagon(h) = &mut ctx.arch_regs else {
+                unreachable!()
+            };
+            h.hardware = cpu.hardware().cloned().map(Box::new);
+            let mut mem = FlatMemory::new(physical as usize + 0x1000);
+            mem.load(physical as usize + 0xffc, &bytes);
+            let f = function_at(&[LOAD], level, ISA, cpu.current_pc());
+            let result =
+                SmirInterpreter::new().execute_block(&mut ctx, &mut mem, f.entry_block().unwrap());
+            assert!(
+                matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                "{result:?}"
+            );
+            let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
+                unreachable!()
+            };
+            assert_eq!(h.r[2], 0xffac_3189);
+        }
+        assert!(step(&mut cpu, level).is_none());
+        assert_eq!(regs(&cpu).r[2], 0xffac_3189);
+        assert_eq!(cpu.current_pc(), u64::from(START + 4));
+    }
+}
