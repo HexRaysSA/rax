@@ -59,6 +59,7 @@ impl Action {
 pub(crate) enum TransferKind {
     Scalar(Action, MemWidth),
     Physical,
+    InstructionInvalidate,
     Tlb(crate::isa::hexagon::decode::TlbCommand),
     LoadLocked(MemWidth),
     StoreConditional(MemWidth),
@@ -97,8 +98,11 @@ impl Boundary {
     /// A disagreement between the alignment guard and the actual operation
     /// rules out native execution. A cancelled operation has no address.
     fn select(&self, frame: &[u64]) -> Option<Selection> {
-        if matches!(self.kind, TransferKind::Tlb(_)) {
-            // ADDRESS carries the 32-bit index or packed ASID/VPN, never a pointer.
+        if matches!(
+            self.kind,
+            TransferKind::Tlb(_) | TransferKind::InstructionInvalidate
+        ) {
+            // The full 32-bit address or TLB key is a register input. No alignment guard.
             return Some(Selection::Enabled(Access {
                 address: u32::try_from(frame[ADDRESS]).ok()?,
                 kind: self.kind,

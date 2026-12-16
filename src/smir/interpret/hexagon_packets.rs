@@ -301,6 +301,10 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
     for op in ops {
         match op.kind {
             _ if op.kind.hexagon_clock_profile().is_some() => break,
+            // ICINVA is available to all privilege levels.
+            OpKind::HexagonSystem(
+                crate::isa::hexagon::decode::SystemOperation::InvalidateAddress { .. },
+            ) => {}
             // Check the whole packet before issuing any operation. Both
             // flat User and Comet Guest lack monitor privilege.
             OpKind::HexagonSystem(_) | OpKind::HexagonSupervisor(_) if !matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| hw.monitor())) =>
@@ -639,6 +643,17 @@ impl SmirInterpreter {
                     use crate::isa::hexagon::decode::{SystemOperation, physical_word_address};
                     match operation {
                         SystemOperation::Invalidate(_) => memory.fence(FenceKind::Full),
+                        SystemOperation::InvalidateAddress { base } => {
+                            let address = context.read_vreg(base) as u32;
+                            match memory.check_icinva(op.guest_pc, address) {
+                                Ok(true) => memory.fence(FenceKind::Full),
+                                Ok(false) => {}
+                                Err(reason) => {
+                                    snapshot.take().expect("validated ICINVA").restore(context);
+                                    return memory.hardware.failure(context, reason);
+                                }
+                            }
+                        }
                         SystemOperation::Tlb(tlb) => {
                             let (argument, entry) = tlb.inputs(|reg| context.read_vreg(reg) as u32);
                             let ArchRegState::Hexagon(h) = &mut context.arch_regs else {

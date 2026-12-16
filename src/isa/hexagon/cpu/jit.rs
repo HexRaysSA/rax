@@ -155,6 +155,9 @@ impl HexagonVcpu {
             self.effects.packet_count_write = state.count_write;
             self.effects.isync = state.isync;
             self.effects.scatter_adds = service.scatter_adds;
+            if let Some(action) = service.cache {
+                self.effects.cache = Some(action);
+            }
             self.effects.tlb = service.tlb;
         }
         Ok(Some(outcome))
@@ -179,6 +182,16 @@ impl HexagonVcpu {
 
     pub fn jit_stats(&self) -> HexagonJitStats {
         self.jit.stats
+    }
+
+    /// ICINVA selects all ways by VA[11:5]. Include packets whose first
+    /// word is in the preceding line, even across a wrapping page boundary.
+    pub(super) fn invalidate_instruction_set(&mut self, address: u32) {
+        self.jit.entries.retain(|pc, entry| {
+            !entry.words.iter().enumerate().any(|(i, word)| {
+                word.is_some() && (pc.wrapping_add(4 * i as u32) ^ address) & 0xfe0 == 0
+            })
+        });
     }
 
     /// Evict native code and cached rejections without resetting counters.

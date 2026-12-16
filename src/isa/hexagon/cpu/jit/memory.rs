@@ -16,6 +16,7 @@ struct Update {
 pub(super) struct Service {
     update: Option<Update>,
     pub(super) scatter_adds: u8,
+    pub(super) cache: Option<hardware::CacheAction>,
     pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
     following: Option<(Access, Result<u64>)>,
 }
@@ -126,6 +127,13 @@ impl HexagonVcpu {
                         .ok_or_else(|| Error::Emulator("missing native Hexagon vector".into()))?,
                     service,
                 )?;
+                return Ok(Some(0));
+            }
+            TransferKind::InstructionInvalidate => {
+                if following.is_some() {
+                    return Ok(None);
+                }
+                service.cache = self.instruction_invalidation(address)?;
                 return Ok(Some(0));
             }
             TransferKind::Tlb(command) => {

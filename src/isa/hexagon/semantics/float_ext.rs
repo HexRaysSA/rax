@@ -60,8 +60,8 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         | Opcode::Y2_syncht
         | Opcode::R6_release_at_vi
         | Opcode::R6_release_st_vi => {
-            // No register results. The packet commit path handles isync
-            // separately so that it cannot change the active mask early.
+            // No register results. The CPU checks ICINVA translation and
+            // retires invalidation and ISYNC at the packet boundary.
         }
 
         _ => return false,

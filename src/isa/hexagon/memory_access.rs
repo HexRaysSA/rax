@@ -7,6 +7,16 @@ use crate::error::MemoryAccessKind;
 pub(super) const SERIAL_MMIO_BASE: u64 = 0xf000_0000;
 pub(super) const DEBUG_MMIO_BASE: u64 = crate::devices::map::HEXAGON_DEBUG_MMIO_BASE;
 
+/// ICINVA checks execute permission without loading the target bytes.
+/// V69 PRM pp.129,326,358. HVM calls the user access denial 0x14.
+pub(crate) fn icinva_fault(cause: u8) -> Option<u8> {
+    match cause {
+        0x60 | 0x61 => Some(0x62),
+        0x11 | 0x12 | 0x14 => None,
+        _ => Some(cause),
+    }
+}
+
 /// Both external ports reserve eight bytes in the CPU address map.
 /// Limit a RAM operation starting just below a port to its leading bytes.
 pub(super) fn external_limit(at: u64) -> Option<usize> {

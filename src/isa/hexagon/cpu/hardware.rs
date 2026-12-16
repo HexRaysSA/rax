@@ -5,6 +5,12 @@ use crate::isa::hexagon::decode::{
 };
 use crate::isa::hexagon::hardware::{Event, Hardware, Transfer};
 
+#[derive(Clone, Copy)]
+pub(super) enum CacheAction {
+    All(Cache),
+    InstructionSet(u32),
+}
+
 impl HexagonVcpu {
     /// Start a single hardware thread in Monitor mode at the reset vector.
     pub fn new_hardware(
@@ -60,7 +66,7 @@ impl HexagonVcpu {
             return false;
         }
         if let SystemOperation::Invalidate(cache) = op {
-            self.effects.cache = Some(cache);
+            self.effects.cache = Some(CacheAction::All(cache));
         }
         true
     }
@@ -135,20 +141,23 @@ impl HexagonVcpu {
         Ok(())
     }
 
-    pub(super) fn retire_hardware(&mut self) {
+    pub(super) fn retire_cache(&mut self, action: CacheAction) {
         // Data stores are coherent at retirement. There are no dirty
         // simulated lines to discard. Drop translated code after the
         // invalidating packet has returned from its native leaf.
-        if self.effects.cache.is_some() {
-            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
-            if self.effects.cache == Some(Cache::Instruction) {
-                self.clear_jit_cache();
-            }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        match action {
+            CacheAction::All(Cache::Instruction) => self.clear_jit_cache(),
+            CacheAction::InstructionSet(address) => self.invalidate_instruction_set(address),
+            CacheAction::All(Cache::Data | Cache::Unified) => {}
         }
+    }
+
+    pub(super) fn retire_hardware(&mut self) {
         let pc = self.old_regs().pc();
         if let Some(hw) = self.hardware.as_deref_mut() {
             let entry_ssr = hw.read(6);

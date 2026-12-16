@@ -1328,6 +1328,7 @@ fn monitor_native_admission_requires_solo_and_real_physical_load_gprs() {
     let read = |dst, low, high| K::HexagonSystem(PhysicalLoad { dst, low, high });
     for op in [
         read(r(0), r(31), r(0)),
+        K::HexagonSystem(InvalidateAddress { base: r(31) }),
         K::HexagonSystem(Invalidate(Cache::Instruction)),
         K::HexagonSystem(Invalidate(Cache::Data)),
         K::HexagonSystem(Invalidate(Cache::Unified)),
@@ -1342,6 +1343,7 @@ fn monitor_native_admission_requires_solo_and_real_physical_load_gprs() {
     }
     for bad in [r(32), VReg::imm(0), arch(HexagonReg::P(0))] {
         for op in [
+            K::HexagonSystem(InvalidateAddress { base: bad }),
             read(bad, r(1), r(2)),
             read(r(0), bad, r(2)),
             read(r(0), r(1), bad),

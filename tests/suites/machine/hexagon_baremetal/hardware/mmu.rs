@@ -572,3 +572,97 @@ fn guest_file_and_high_physical_reservation_share_a_checkpoint() {
         );
     }
 }
+
+// LLVM 22 for V68, ICINVA(R3). PRM pp.129,326,358. A fetch
+// permission failure cancels invalidation, a miss is a precise event.
+const ICINVA: u32 = 0x56c3_c000;
+
+#[test]
+fn icinva_reports_the_operand_on_a_miss_and_never_reads_the_target_data() {
+    for mode in [0, 0x1_0000, 0x9_0000] {
+        let mut initial = mapped(mode | 0x1300, 0x9700_0005);
+        initial.r[3] = BASE + 0xfff;
+        run(&initial, &[ICINVA], |cpu, _| {
+            assert_fault(cpu, 0x62, 4, BASE + 0xfff);
+            assert_eq!(regs(cpu).r, initial.r);
+        });
+        // The target PA is outside the RAM image, including PA[35].
+        // A permitted operation uses the VA index without reading the PA.
+        for permissions in [0, 0x1000_0000, 0x8000_0000, 0x9000_0000] {
+            let mut initial = mapped(mode | 0x1200, permissions | 0x07ff_fffd);
+            initial.r[7] |= 1 << 29;
+            initial.r[3] |= 0xfff;
+            run(&initial, &[ICINVA], |cpu, _| {
+                assert_eq!(cpu.current_pc(), u64::from(START + 4));
+                assert_eq!(regs(cpu).r, initial.r);
+                assert_eq!(cpu.instruction_count(), 7);
+            });
+        }
+    }
+}
+
+#[test]
+fn icinva_duplicate_match_is_imprecise() {
+    let mut initial = mapped(0x1_1200, 0x9700_0005);
+    initial.r[10] = 0x9700_0007;
+    initial.r[11] = 0xc004_0000;
+    run(&initial, &[ICINVA], |cpu, _| {
+        let hw = cpu.hardware().unwrap();
+        assert_eq!(hw.read(3), START + 4);
+        assert_eq!(hw.read(6) & 0xff, 0x44);
+        assert_eq!(cpu.current_pc(), u64::from(EVB + 4));
+        assert_eq!(cpu.instruction_count(), 7);
+    });
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn icinva_evicts_every_matching_word_only_when_permitted() {
+    const NOP: u32 = 0x7f00_c000;
+    // The packet at 28 spans two lines. PC 36 shares only the second
+    // line, and PC 64 shares neither. The target is on a different page.
+    let mut body = [NOP; 11];
+    body[..3].copy_from_slice(&[ICINVA, 0x7f00_4000, 0x7800_c085]);
+    for (mode, permission, enabled) in [
+        (0, 0, true),
+        (0x1_0000, 0x9000_0000, true),
+        (0x1_0000, 0x8000_0000, false),
+        (0x1_0000, 0x1000_0000, false),
+        (0x9_0000, 0x8000_0000, true),
+        (0x9_0000, 0, false),
+    ] {
+        for level in LEVELS {
+            for action in [None, Some(level)] {
+                let mut initial = mapped(mode | 0x1200, permission | 0x0700_0005);
+                initial.r[3] = BASE + 0x3f;
+                let (_, mut cpu) = after_prefix(initial.clone(), &body, None);
+                let mut execute = |pc, level| {
+                    initial.set_pc(pc);
+                    cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
+                    let before = cpu.jit_stats().cache_hits;
+                    assert!(step(&mut cpu, level).is_none());
+                    assert_eq!(
+                        cpu.current_pc(),
+                        u64::from(pc) + if pc == 28 { 8 } else { 4 }
+                    );
+                    cpu.jit_stats().cache_hits - before
+                };
+                for pc in [28, 36, 64] {
+                    assert_eq!(execute(pc, Some(level)), 0);
+                }
+                execute(START, action);
+                for pc in [28, 36, 64] {
+                    let hit = (!enabled || pc == 64) && std::env::var_os("RAX_NO_JIT").is_none();
+                    assert_eq!(
+                        execute(pc, Some(level)),
+                        u64::from(hit),
+                        "{mode:x} {permission:x} {pc}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -240,6 +240,19 @@ impl<H: Host> Compiler<'_, H> {
         Some(())
     }
 
+    pub(super) fn instruction_invalidate(&mut self, base: VReg) -> Option<()> {
+        if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
+            return None;
+        }
+        self.read(A, base)?;
+        self.host.store(memory::ADDRESS, A);
+        self.transfers.boundaries.push(memory::Boundary {
+            resume: self.host.finish(),
+            kind: TransferKind::InstructionInvalidate,
+        });
+        Some(())
+    }
+
     pub(super) fn tlb_request(
         &mut self,
         op: crate::isa::hexagon::decode::TlbOperation<VReg>,

@@ -119,6 +119,28 @@ impl PacketMemory<'_> {
         Ok((logical, remaining))
     }
 
+    pub(super) fn check_icinva(&self, pc: GuestAddr, address: u32) -> Result<bool, ExitReason> {
+        use crate::isa::hexagon::memory_access::icinva_fault;
+        // Walk descriptors, without fetching a byte or probing the target device.
+        let Err(error) = self.walk(address.into(), Fetch) else {
+            return Ok(true);
+        };
+        if let Some((cause, at)) = self.hardware.fault.take() {
+            let Some(cause) = icinva_fault(cause) else {
+                return Ok(false);
+            };
+            self.hardware.fault.set(Some((cause, at)));
+        }
+        let reason = self.walk_exit(pc, error, false);
+        if matches!(reason, ExitReason::HexagonHvmFault {
+            fault: HexagonHvmFault::Access { cause, .. }, ..
+        } if icinva_fault(cause).is_none())
+        {
+            return Ok(false);
+        }
+        Err(reason)
+    }
+
     /// Lifting a supplied byte slice does not grant permission to execute
     /// it. Each word, including an extender across a page boundary, must
     /// pass the current execute check before any packet effect.

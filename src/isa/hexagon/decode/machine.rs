@@ -1,4 +1,5 @@
-//! Solo Monitor operations outside the imported User instruction table.
+//! Solo system operations. ICINVA uses the generated User decoder and
+//! shares the checked system operand representation after lifting.
 //! V69 PRM pp.314,326,329,334. Ignore dash bits, keep parse bits for
 //! the packet decoder and do not inherit an immediate extender.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +12,7 @@ pub enum Cache {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemOperation<R> {
     Invalidate(Cache),
+    InvalidateAddress { base: R },
     Tlb(super::TlbOperation<R>),
     PhysicalLoad { dst: R, low: R, high: R },
 }
@@ -33,7 +35,7 @@ impl SystemOperation<u8> {
     pub(crate) fn slots(self) -> u8 {
         match self {
             Self::Tlb(_) => 0b1000,
-            Self::Invalidate(Cache::Instruction) => 0b0100,
+            Self::Invalidate(Cache::Instruction) | Self::InvalidateAddress { .. } => 0b0100,
             _ => 0b0001,
         }
     }
@@ -42,6 +44,9 @@ impl SystemOperation<u8> {
         match self {
             Self::Tlb(op) => SystemOperation::Tlb(op.map(reg)),
             Self::Invalidate(cache) => SystemOperation::Invalidate(cache),
+            Self::InvalidateAddress { base } => {
+                SystemOperation::InvalidateAddress { base: reg(base) }
+            }
             Self::PhysicalLoad { dst, low, high } => SystemOperation::PhysicalLoad {
                 dst: reg(dst),
                 low: reg(low),
@@ -55,6 +60,7 @@ impl<R: Copy> SystemOperation<R> {
     pub(crate) fn opcode(self) -> &'static str {
         match self {
             Self::Tlb(op) => op.command.opcode(),
+            Self::InvalidateAddress { .. } => "Y2_icinva",
             Self::Invalidate(Cache::Instruction) => "Y2_ickill",
             Self::Invalidate(Cache::Data) => "Y2_dckill",
             Self::Invalidate(Cache::Unified) => "Y2_l2kill",
@@ -64,6 +70,7 @@ impl<R: Copy> SystemOperation<R> {
 
     pub(crate) fn sources(self) -> impl Iterator<Item = R> {
         let (pair, argument) = match self {
+            Self::InvalidateAddress { base } => (None, Some(base)),
             Self::Invalidate(_) => (None, None),
             Self::PhysicalLoad { low, high, .. } => (Some([low, high]), None),
             Self::Tlb(op) => (op.entry, op.argument),
@@ -73,7 +80,7 @@ impl<R: Copy> SystemOperation<R> {
 
     pub(crate) fn destinations(self) -> impl Iterator<Item = R> {
         let (low, high) = match self {
-            Self::Invalidate(_) => (None, None),
+            Self::Invalidate(_) | Self::InvalidateAddress { .. } => (None, None),
             Self::PhysicalLoad { dst, .. } => (Some(dst), None),
             Self::Tlb(op) => (op.result, op.upper),
         };

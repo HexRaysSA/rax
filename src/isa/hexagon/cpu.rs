@@ -668,6 +668,13 @@ impl HexagonVcpu {
             }
             (ctx.usr_or, ctx.v_writes, ctx.q_writes)
         };
+        if dop.opcode == Opcode::Y2_icinva {
+            let Some(rs) = dop.field(b's') else {
+                return Ok(false);
+            };
+            let address = self.old_regs().r[rs.value as usize];
+            self.effects.cache = self.instruction_invalidation(address)?;
+        }
         self.effects.floating_point |= floating_point;
         self.effects.isync |= dop.opcode == Opcode::Y2_isync;
         if let Some((i, _)) = v_writes

@@ -317,6 +317,9 @@ impl<H: Host> Compiler<'_, H> {
                 match operation {
                     // CPU admission stages an invalidate for successful retirement.
                     SystemOperation::Invalidate(_) => Some(()),
+                    SystemOperation::InvalidateAddress { base } => {
+                        self.instruction_invalidate(base)
+                    }
                     SystemOperation::Tlb(op) => self.tlb_request(op),
                     SystemOperation::PhysicalLoad { dst, low, high } => {
                         self.physical_load(dst, low, high)

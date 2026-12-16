@@ -1096,12 +1096,18 @@ impl OpcodeEmitter<'_> {
                 });
             }
 
+            Opcode::Y2_icinva => {
+                use crate::isa::hexagon::decode::SystemOperation;
+                self.emit(OpKind::HexagonSystem(SystemOperation::InvalidateAddress {
+                    base: rs,
+                }));
+            }
+
             // Other cache and synchronization operations emit no ordering effects.
             // The decoder handles DCZEROA separately as a memory write.
             Opcode::Y2_dccleana
             | Opcode::Y2_dccleaninva
             | Opcode::Y2_dcinva
-            | Opcode::Y2_icinva
             | Opcode::Y2_syncht
             | Opcode::Y2_barrier
             | Opcode::Y2_dcfetchbo

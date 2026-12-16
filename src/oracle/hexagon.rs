@@ -398,6 +398,10 @@ pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
             "entry":tlb.entry.map(|regs|regs.map(|reg|reg.oracle_json())),
             "outputs": op.destinations().map(|reg|reg.oracle_json()).collect::<Vec<_>>(),
         }),
+        hex_decode::SystemOperation::InvalidateAddress { base } => json!({
+            "opcode":"hexagon_icinva", "base":base.oracle_json(),
+            "set_mask":0xfe0, "miss_cause":0x62
+        }),
         hex_decode::SystemOperation::Invalidate(cache) => {
             json!({"opcode":"hexagon_invalidate","cache":format!("{cache:?}")})
         }

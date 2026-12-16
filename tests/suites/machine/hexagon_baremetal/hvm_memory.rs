@@ -830,3 +830,92 @@ fn paired_native_transfers_recheck_aliases_and_prioritize_the_slot_one_fault() {
         }
     }
 }
+
+#[test]
+fn icinva_hvm_execute_denial_is_silent_but_a_broken_directory_is_not() {
+    const IC: u32 = 0x56c4_c000; // ICINVA(R4)
+    for (address, page, invalid) in [
+        (0x4001, 0x6600, false),
+        (0x4fff, 0x6800, false),
+        (0x400000, 0, true),
+    ] {
+        let (mut bytes, mut initial) = fixture(&[IC]);
+        initial.r[4] = address;
+        put(&mut bytes, 0x3010, page);
+        // Keep the code mapping valid. Only an attempted translation of
+        // the ICINVA operand can observe this malformed directory entry.
+        put(&mut bytes, 0x2004, 0x10000);
+        for level in LEVELS {
+            let (mut ctx, mut mem) = lifted(&bytes, &initial, level);
+            let result = run(&mut ctx, &mut mem, &[IC], level);
+            if invalid {
+                assert!(
+                    matches!(
+                        result,
+                        BlockResult::Exit(ExitReason::HexagonHvmFault {
+                            pc: 0x1004,
+                            fault: HexagonHvmFault::InvalidMap {
+                                descriptor: 0x10000
+                            }
+                        })
+                    ),
+                    "{result:?}"
+                );
+            } else {
+                assert!(
+                    matches!(result, BlockResult::Exit(ExitReason::Halt)),
+                    "{result:?}"
+                );
+            }
+            for native in [
+                false,
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                true,
+            ] {
+                let (mut cpu, _) = direct(&bytes, &initial);
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                let result = if native {
+                    let before = cpu.jit_stats().fallbacks;
+                    let result = cpu.step_jit(level);
+                    if std::env::var_os("RAX_NO_JIT").is_none() {
+                        assert_eq!(cpu.jit_stats().fallbacks, before);
+                    }
+                    result
+                } else {
+                    cpu.step_insn()
+                };
+                #[cfg(not(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )))]
+                let result = cpu.step_insn();
+                if invalid {
+                    assert!(
+                        matches!(
+                            result,
+                            Err(Error::HexagonMachineCheck {
+                                cause: 3,
+                                address: 0x10000
+                            })
+                        ),
+                        "{result:?}"
+                    );
+                } else {
+                    assert!(result.unwrap().is_none());
+                }
+                assert_eq!(cpu.current_pc(), if invalid { 0x1004 } else { 0x1008 });
+                assert_eq!(
+                    (ctx.pc, ctx.insn_count),
+                    (cpu.current_pc(), cpu.instruction_count())
+                );
+                assert_eq!(regs(&cpu).r[4], address);
+            }
+        }
+    }
+}

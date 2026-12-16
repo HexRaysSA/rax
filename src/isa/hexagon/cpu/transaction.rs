@@ -35,7 +35,7 @@ pub(super) struct PacketEffects {
     pub(super) rte: bool,
     pub(super) hardware_trap: Option<crate::isa::hexagon::hardware::Event>,
     pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
-    pub(super) cache: Option<crate::isa::hexagon::decode::Cache>,
+    pub(super) cache: Option<hardware::CacheAction>,
     pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
     pub(super) guest_write: Option<(crate::isa::hexagon::decode::GuestTransfer, [u32; 2])>,
     /// A suspended packet must resume the same instructions that passed admission.
@@ -347,6 +347,9 @@ impl HexagonVcpu {
             self.effects.hardware_trap,
             multiple,
         );
+        if let Some(action) = self.effects.cache {
+            self.retire_cache(action);
+        }
         if self.hardware.is_some() {
             self.retire_hardware();
         } else {

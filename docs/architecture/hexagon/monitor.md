@@ -106,6 +106,30 @@ before [issuing the debug event](https://github.com/qemu/qemu/blob/20c0565dea3ca
 VMSETIE, VMGETIE and VMSPSWAP complete as ordinary stepped packets.
 The host debugger retains its own independent stepping control.
 
+## Instruction cache address maintenance
+
+`icinva(Rs)` is a solo instruction available in all modes.
+[V69 PRM pp. 129, 326 and 358](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf)
+defines the translation check. A hardware JTLB miss enters vector 4 with
+cause `0x62`, the packet PC in ELR and the complete unaligned operand in
+BADVA. Execute or user permission denial silently cancels invalidation.
+An allowed translation can refer to a physical address outside RAM.
+No data is loaded from that address. An overlapping translation raises
+the ordinary imprecise multiple-match event after retirement.
+
+The CPU serializes successful invalidation and evicts every translated
+packet containing a word with the same VA bits 11 through 5. This covers
+a packet crossing a 32-byte line and aliases on other pages. It leaves
+unrelated translations and the active floating-point enable mask intact.
+Comet clients use the HVM execute check. A denied access cancels the
+operation, while an unreadable page-table descriptor still causes a
+machine check. The flat CPU has no translation permissions to check.
+
+The [pinned system emulator](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/imported/macros.def#L1971-L1974)
+has an empty `fICINVA` body. The `hardware::mmu::icinva` and
+`hvm_memory::icinva` tests therefore use explicit fault frames and cache
+hit counts as their checks.
+
 ## Independent checks
 
 The [reproduction commands](README.md) build both system emulators.

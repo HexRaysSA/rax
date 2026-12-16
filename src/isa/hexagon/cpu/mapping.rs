@@ -105,6 +105,27 @@ impl HexagonVcpu {
             .map(|(logical, _)| logical)
     }
 
+    /// ICINVA is a translation probe. It does not access the target PA,
+    /// demand alignment, or consume an outstanding device response.
+    pub(super) fn instruction_invalidation(
+        &self,
+        address: u32,
+    ) -> Result<Option<hardware::CacheAction>> {
+        match self.logical_address(address, Fetch) {
+            Ok(_) => Ok(Some(hardware::CacheAction::InstructionSet(address))),
+            Err(Error::PageFault { vaddr, error_code }) => {
+                match crate::isa::hexagon::memory_access::icinva_fault(error_code as u8) {
+                    None => Ok(None),
+                    Some(cause) => Err(Error::PageFault {
+                        vaddr,
+                        error_code: cause.into(),
+                    }),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) fn scalar_address(
         &self,
         address: u32,

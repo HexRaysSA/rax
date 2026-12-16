@@ -1271,7 +1271,8 @@ pub enum OpKind {
     /// GPR or memory operation and retain even dead reads.
     HexagonSupervisor(HexagonSupervisorOp),
 
-    /// One solo Monitor operation. Physical loads bypass translation,
+    /// One solo system operation. ICINVA is unprivileged and checks
+    /// translation without a data read. Physical loads bypass translation,
     /// have a 36-bit address and always clear the two low address bits.
     HexagonSystem(crate::isa::hexagon::decode::SystemOperation<VReg>),
 

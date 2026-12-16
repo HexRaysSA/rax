@@ -224,3 +224,32 @@ fn rte_uses_elr_and_occupies_the_exclusive_control_slot() {
     assert_rejected(&packet(&[0x57e0_4000, 0x57e0_c000]), "control-flow");
     assert_rejected(&packet(&[0x57e0_4000, 0x5800_c000]), "control-flow");
 }
+
+#[test]
+fn icinva_uses_a_gpr_and_has_no_data_access_or_result() {
+    for word in [0x56c0_c000, 0x56df_c7ff] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let value = packet_endian(&[word], endian);
+            let decoded = &value["decoded_ops"][0];
+            assert_eq!(decoded["opcode"], "Y2_icinva");
+            assert_eq!(decoded["fields"][0]["value"], (word >> 16) & 31);
+            let op = value["smir"]["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| op["opcode"] == "hexagon_icinva")
+                .unwrap();
+            assert_eq!(op["kind"]["set_mask"], 0xfe0);
+            assert_eq!(op["kind"]["miss_cause"], 0x62);
+            assert_eq!(
+                op["kind"]["base"]["name"],
+                format!("r{}", (word >> 16) & 31)
+            );
+            assert_eq!(op["writes"].as_array().unwrap().len(), 0);
+            assert_eq!(op["memory"]["reads"], false);
+            assert_eq!(op["memory"]["writes"], false);
+            assert_eq!(op["side_effects"], true);
+        }
+        assert_rejected(&packet(&[0x7f00_4000, word]), "must execute alone");
+    }
+}
