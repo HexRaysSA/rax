@@ -253,7 +253,7 @@ impl<H: Host> Compiler<'_, H> {
         Some(())
     }
 
-    pub(super) fn cache_request(
+    pub(super) fn register_request(
         &mut self,
         index: VReg,
         value: Option<VReg>,

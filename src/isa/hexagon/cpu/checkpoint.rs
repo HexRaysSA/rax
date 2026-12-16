@@ -49,6 +49,8 @@ const CACHE_TAG: &[u8; 8] = b"RAXHS008";
 const GLOBAL_TAG: &[u8; 8] = b"RAXHS009";
 #[path = "checkpoint_bus.rs"]
 mod bus;
+#[path = "checkpoint_dma.rs"]
+mod dma_envelope;
 #[path = "checkpoint_hardware.rs"]
 mod monitor;
 
@@ -768,6 +770,7 @@ impl Image {
             rte: false,
             hardware_trap: None,
             thread: None,
+            dma: None,
             cache: None,
             tlb: None,
             paired_gather,
@@ -991,26 +994,22 @@ impl HexagonVcpu {
         data.extend_from_slice(&payload);
         Ok(BackendContext {
             kind: HEXAGON_CONTEXT,
-            data,
+            data: dma_envelope::encode(self, data)?,
         })
     }
     /// Identify the saved execution profile before constructing the machine.
     /// Full payload validation still precedes publication of CPU or RAM state.
     pub(crate) fn checkpoint_is_hardware(raw: &BackendContext) -> bool {
         raw.kind == HEXAGON_CONTEXT
-            && (raw.data.starts_with(HARDWARE_TAG)
-                || raw.data.starts_with(HARDWARE_V1_TAG)
-                || raw.data.starts_with(GUEST_TAG)
-                || raw.data.get(..8).is_some_and(monitor::array_image)
-                || raw.data.starts_with(BUS_TAG))
+            && dma_envelope::decode(&raw.data).is_ok_and(|(_, data)| monitor::image(data))
     }
 
     pub(crate) fn checkpoint_is_hvm(raw: &BackendContext) -> Result<bool> {
         if raw.kind != HEXAGON_CONTEXT {
             return Err(invalid("producer differs"));
         }
-        let (tag, payload) = raw
-            .data
+        let (_, data) = dma_envelope::decode(&raw.data)?;
+        let (tag, payload) = data
             .split_at_checked(TAG.len())
             .ok_or_else(|| invalid("short tag"))?;
         let virtual_image = tag == HVM_TAG
@@ -1060,7 +1059,8 @@ impl HexagonVcpu {
         {
             return Err(invalid("legacy emulator projection differs"));
         }
-        let (tag, payload) = raw.data.split_at(TAG.len());
+        let (dma, data) = dma_envelope::restore(self, &raw.data)?;
+        let (tag, payload) = data.split_at(TAG.len());
         // Keep the original hardware version across the generic clock,
         // counter and FP envelope removal below.
         let hardware_tag = tag;
@@ -1326,6 +1326,7 @@ impl HexagonVcpu {
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
         candidate.hvm = hvm;
         candidate.hardware = hardware;
+        candidate.dma = dma;
         // Debugger attachment belongs to the receiving host session.
         candidate.debugger = self.debugger.clone();
         let Retained {

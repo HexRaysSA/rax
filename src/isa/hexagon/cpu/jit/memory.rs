@@ -16,6 +16,7 @@ struct Update {
 pub(super) struct Service {
     update: Option<Update>,
     pub(super) scatter_adds: u8,
+    pub(super) dma: Option<crate::isa::hexagon::HexagonDma>,
     pub(super) cache: Option<hardware::CacheAction>,
     pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
     following: Option<(Access, Result<u64>)>,
@@ -128,6 +129,21 @@ impl HexagonVcpu {
                     service,
                 )?;
                 return Ok(Some(0));
+            }
+            TransferKind::Dma(command) => {
+                if following.is_some()
+                    || !self
+                        .hardware()
+                        .is_some_and(|hw| hw.monitor() && hw.read(29) & 255 >= 0x68)
+                {
+                    return Ok(None);
+                }
+                let (result, change) = self.dma.command(command, address, value as u32);
+                if command.synchronizes() {
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                }
+                service.dma = change;
+                return Ok(Some(u64::from(result)));
             }
             TransferKind::L2Address { lock } => {
                 if following.is_some() || !self.hardware().is_some_and(|hw| hw.monitor()) {

@@ -67,6 +67,11 @@ impl crate::isa::hexagon::decode::SystemOperation<VReg> {
                     None | Some(VReg::Arch(ArchReg::Hexagon(HexagonReg::P(0..=3))))
                 );
         }
+        if let SystemOperation::Dma(op) = self
+            && op.command.registers() != (op.first.is_some(), op.second.is_some(), op.dst.is_some())
+        {
+            return false;
+        }
         if let SystemOperation::Thread { command, mask } = self
             && command.uses_mask() != mask.is_some()
         {

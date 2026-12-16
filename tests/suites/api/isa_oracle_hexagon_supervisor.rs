@@ -485,3 +485,40 @@ fn l2_address_names_the_late_predicate_and_rejects_illegal_dependencies() {
         "Y5_l2locka"
     );
 }
+
+#[test]
+fn dma_configuration_has_exact_operands_and_sync_side_effects() {
+    for (word, opcode, s, t, d) in [
+        (0xa81f_ffa4, "Y6_dmcfgrd", true, false, true),
+        (0xa81f_e4df, "Y6_dmcfgwr", true, true, false),
+        (0xa81f_fee4, "Y6_dmsyncht", false, false, true),
+        (0xa81f_ffe4, "Y6_dmtlbsynch", false, false, true),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let value = packet_endian(&[word], endian);
+            let decoded = &value["decoded_ops"][0];
+            assert_eq!(decoded["opcode"], opcode, "{word:x}");
+            let fields = decoded["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), if s { 2 } else { 1 });
+            if s {
+                assert_eq!(fields[0]["value"], 31);
+            }
+            assert_eq!(fields.last().unwrap()["value"], 4);
+            let op = value["smir"]["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["opcode"] == "hexagon_dma")
+                .unwrap();
+            let kind = &op["kind"];
+            assert_eq!(kind["command"], opcode);
+            assert_eq!(kind["synchronizes"], !s);
+            assert_eq!(op["side_effects"], true);
+            assert_eq!(op["writes"].as_array().unwrap().len(), usize::from(d));
+            assert_eq!(!kind["first"].is_null(), s);
+            assert_eq!(!kind["second"].is_null(), t);
+            assert_eq!(!kind["dst"].is_null(), d);
+        }
+        assert_rejected(&packet(&[0x7800_4021, word]), "must execute alone");
+    }
+}

@@ -251,6 +251,7 @@ fn check(cases: &[(String, String)], image: &[u8], expected: &[u8]) {
                     unreachable!()
                 };
                 assert_eq!(h.hardware.as_deref(), cpu.hardware(), "{pc:x} {level:?}");
+                assert_eq!(&h.dma, cpu.dma(), "{pc:x} {level:?}");
                 assert_eq!(h.r, packet::regs(&cpu).r, "{pc:x} {level:?}");
             }
             start = end;
@@ -883,6 +884,31 @@ fn l2_address_lock_predicates_and_old_arithmetic_peers() {
                 format!("r4=##{address:#x}\n {{r4=add(r4,#1)\n l2unlocka(r4)}}\n r2=r4"),
             ));
         }
+    }
+    for system in [System::Qualcomm, System::Upstream] {
+        let Some((image, expected)) = system_oracle(&firmware(&cases), cases.len(), system) else {
+            return;
+        };
+        check(&cases, &image, &expected);
+    }
+}
+
+#[test]
+fn dma_idle_sync_and_defined_zero_config_ports() {
+    // The pinned translators implement no data engine. Compare only
+    // values independently known to be zero in the idle state.
+    let mut cases = Vec::new();
+    for index in [0u32, 1, 4] {
+        for write in [false, true] {
+            let action = if write { ".word 0xa801c2c0" } else { "" };
+            cases.push((
+                format!("idle DM{index} write={write}"),
+                format!("r1=#{index}\n r2=#0\n {action}\n r2=#-1\n .word 0xa801c0a2"),
+            ));
+        }
+    }
+    for (name, word) in [("dmsyncht", 0xa800_c0e2u32), ("dmtlbsynch", 0xa800_c1e2)] {
+        cases.push((name.into(), format!("r2=#-1\n .word {word:#x}")));
     }
     for system in [System::Qualcomm, System::Upstream] {
         let Some((image, expected)) = system_oracle(&firmware(&cases), cases.len(), system) else {

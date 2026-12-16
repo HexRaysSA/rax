@@ -4,6 +4,8 @@ mod branches;
 mod cache_index;
 pub use cache_index::{CacheIndex, TagAction, TagArray, TagCommand, TagOperation};
 mod compound;
+mod dma;
+pub use dma::{DmaCommand, DmaOperation};
 mod duplex;
 mod guest;
 mod hvx;

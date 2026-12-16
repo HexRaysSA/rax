@@ -133,3 +133,35 @@ fn l2_address_requires_a_gpr_and_optional_late_predicate() {
         }
     }
 }
+
+#[test]
+fn dma_configuration_boundaries_fail_closed_on_invalid_shapes() {
+    use crate::isa::hexagon::decode::{DmaCommand::*, DmaOperation};
+    for (command, expected) in [
+        (ReadConfig, (Some(r(5)), None, Some(r(7)))),
+        (WriteConfig, (Some(r(5)), Some(r(6)), None)),
+        (Sync, (None, None, Some(r(7)))),
+        (TlbSync, (None, None, Some(r(7)))),
+    ] {
+        for first in [None, Some(r(5)), Some(r(32))] {
+            for second in [None, Some(r(6)), Some(VReg::imm(0))] {
+                for dst in [None, Some(r(7)), Some(arch(HexagonReg::P(0)))] {
+                    let op = K::HexagonSystem(SystemOperation::Dma(DmaOperation {
+                        command,
+                        first,
+                        second,
+                        dst,
+                    }));
+                    assert!(!op.is_jit_safe());
+                    assert!(op.has_side_effects());
+                    assert_eq!(
+                        lower_both(&packet([op.clone()]), Profile::CycleAndTimer).is_some(),
+                        (first, second, dst) == expected,
+                        "{op:?}"
+                    );
+                    assert!(lower_both(&packet([add(), op]), Profile::CycleAndTimer).is_none());
+                }
+            }
+        }
+    }
+}

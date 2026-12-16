@@ -104,6 +104,7 @@ pub(crate) enum OpcodeRestriction {
     InstructionCacheData,
     ThreadPriority,
     ThreadWait,
+    Dma,
     ReservedControl { index: u8, read: bool },
     ControlEncoding,
     ReservedTrace,
@@ -120,6 +121,7 @@ impl OpcodeRestriction {
             Self::Revision { .. }
             | Self::InstructionCacheData
             | Self::ThreadPriority
+            | Self::Dma
             | Self::ThreadWait
             | Self::RegisterTrap
             | Self::FrameRegister
@@ -157,6 +159,7 @@ impl std::fmt::Display for OpcodeRestriction {
                 f.write_str("reserved control-transfer bits or odd register pair")
             }
             Self::ReservedTrace => f.write_str("reserved trace subfunction or odd register pair"),
+            Self::Dma => f.write_str("DMA requires V68 or later"),
             Self::ThreadWait => f.write_str("WAIT requires V62 or later"),
             Self::ThreadPriority => f.write_str("SETPRIO requires V66 or later"),
             Self::InstructionCacheData => f.write_str("ICDATAW requires V66 or later with ECC"),
@@ -217,6 +220,7 @@ pub(crate) fn packet_word(
 ) -> Result<(DecodedWord, Option<u8>), OpcodeRestriction> {
     if let Some(insn) = SystemOperation::decode(word)
         .or(SystemOperation::decode_global(word)?)
+        .or(DmaOperation::decode(word, isa)?.map(SystemOperation::Dma))
         .or(IcacheOperation::decode(word, isa)?.map(SystemOperation::InstructionCache))
         .or(TagOperation::decode(word).map(SystemOperation::CacheTag))
         .or(TlbOperation::decode(word)?.map(SystemOperation::Tlb))

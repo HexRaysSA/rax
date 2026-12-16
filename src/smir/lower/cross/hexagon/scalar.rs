@@ -323,6 +323,12 @@ impl<H: Host> Compiler<'_, H> {
                         command,
                         pages: Some(pair),
                     } => self.global_range(command, pair),
+                    SystemOperation::Dma(op) => self.register_request(
+                        op.first.unwrap_or(VReg::imm(0)),
+                        op.second,
+                        op.dst,
+                        TransferKind::Dma(op.command),
+                    ),
                     SystemOperation::Thread { command, mask } => {
                         let source = if let Some(reg) = mask {
                             let VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n @ 0..=31))) = reg
@@ -343,7 +349,7 @@ impl<H: Host> Compiler<'_, H> {
                     SystemOperation::InvalidateAddress { base } => {
                         self.instruction_invalidate(base)
                     }
-                    SystemOperation::L2Address { base, predicate } => self.cache_request(
+                    SystemOperation::L2Address { base, predicate } => self.register_request(
                         base,
                         None,
                         predicate,
@@ -351,13 +357,13 @@ impl<H: Host> Compiler<'_, H> {
                             lock: predicate.is_some(),
                         },
                     ),
-                    SystemOperation::InstructionCache(op) => self.cache_request(
+                    SystemOperation::InstructionCache(op) => self.register_request(
                         op.index,
                         op.value,
                         op.dst,
                         TransferKind::InstructionIndex(op.command),
                     ),
-                    SystemOperation::CacheTag(op) => self.cache_request(
+                    SystemOperation::CacheTag(op) => self.register_request(
                         op.index,
                         op.value,
                         op.dst,

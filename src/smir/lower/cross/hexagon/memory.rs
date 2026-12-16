@@ -60,6 +60,7 @@ pub(crate) enum TransferKind {
     Scalar(Action, MemWidth),
     Physical,
     InstructionInvalidate,
+    Dma(crate::isa::hexagon::decode::DmaCommand),
     InstructionIndex(crate::isa::hexagon::decode::IcacheCommand),
     CacheTag(crate::isa::hexagon::decode::TagCommand),
     GlobalRange(crate::isa::hexagon::decode::L2GlobalCommand),
@@ -107,6 +108,7 @@ impl Boundary {
             TransferKind::Tlb(_)
                 | TransferKind::InstructionInvalidate
                 | TransferKind::InstructionIndex(_)
+                | TransferKind::Dma(_)
                 | TransferKind::CacheTag(_)
                 | TransferKind::L2Address { .. }
                 | TransferKind::GlobalRange(_)
@@ -279,7 +281,8 @@ impl NativePacket {
                             | TransferKind::Physical
                             | TransferKind::Tlb(_)
                             | TransferKind::GlobalRange(_)
-                    ) || matches!(access.kind, TransferKind::InstructionIndex(command) if command.has_input())
+                    ) || matches!(access.kind, TransferKind::Dma(command) if command.registers().1)
+                        || matches!(access.kind, TransferKind::InstructionIndex(command) if command.has_input())
                         || matches!(access.kind, TransferKind::CacheTag(command) if command.has_input());
                     let transfer = Transfer {
                         address: access.address,

@@ -165,6 +165,7 @@ impl HexagonVcpu {
             if let Some(action) = service.cache {
                 self.effects.cache = Some(action);
             }
+            self.effects.dma = service.dma;
             self.effects.tlb = service.tlb;
         }
         Ok(Some(outcome))

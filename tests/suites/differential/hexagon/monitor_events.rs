@@ -380,3 +380,19 @@ fn l2_address_privilege_precedes_any_translation() {
         }
     }
 }
+
+#[test]
+fn dma_configuration_requires_monitor_privilege() {
+    // The LLVM assembler does not provide spellings for these ports.
+    for command in [0xa801_c0a0u32, 0xa801_c2c0, 0xa800_c0e0, 0xa800_c1e0] {
+        for mode in [0x10000, 0x90000] {
+            if !verify_system(
+                &format!("DMA configuration {command:x} {mode:x}"),
+                &firmware_for(&format!(".word {command:#x}"), mode, None, false),
+                System::Upstream,
+            ) {
+                return;
+            }
+        }
+    }
+}

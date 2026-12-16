@@ -36,6 +36,7 @@ pub(super) struct PacketEffects {
     pub(super) hardware_trap: Option<crate::isa::hexagon::hardware::Event>,
     pub(super) thread: Option<crate::isa::hexagon::decode::ThreadCommand>,
     pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
+    pub(super) dma: Option<crate::isa::hexagon::HexagonDma>,
     pub(super) cache: Option<hardware::CacheAction>,
     pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
     pub(super) guest_write: Option<(crate::isa::hexagon::decode::GuestTransfer, [u32; 2])>,
@@ -348,6 +349,9 @@ impl HexagonVcpu {
             self.effects.hardware_trap,
             multiple,
         );
+        if let Some(next) = self.effects.dma {
+            self.dma = next;
+        }
         if let Some(action) = self.effects.cache {
             self.retire_cache(action);
         }

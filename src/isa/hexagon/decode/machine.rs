@@ -68,6 +68,7 @@ impl L2GlobalCommand {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemOperation<R> {
+    Dma(super::DmaOperation<R>),
     /// L2LOCKA has a late predicate result. L2UNLOCKA has no result.
     L2Address {
         base: R,
@@ -175,6 +176,7 @@ impl SystemOperation<u8> {
                 command,
                 pages: pages.map(|regs| regs.map(reg)),
             },
+            Self::Dma(op) => SystemOperation::Dma(op.map(reg)),
             Self::Tlb(op) => SystemOperation::Tlb(op.map(reg)),
             Self::InstructionCache(op) => SystemOperation::InstructionCache(op.map(reg)),
             Self::CacheTag(op) => SystemOperation::CacheTag(op.map(reg)),
@@ -209,6 +211,7 @@ impl<R: Copy> SystemOperation<R> {
             } => "Y5_l2unlocka",
             Self::Thread { command, .. } => command.opcode(),
             Self::L2Global { command, pages } => command.opcode(pages.is_some()),
+            Self::Dma(op) => op.command.opcode(),
             Self::Tlb(op) => op.command.opcode(),
             Self::InstructionCache(op) => op.command.opcode(),
             Self::CacheTag(op) => op.command.opcode(),
@@ -222,6 +225,7 @@ impl<R: Copy> SystemOperation<R> {
 
     pub(crate) fn sources(self) -> impl Iterator<Item = R> {
         match self {
+            Self::Dma(op) => [op.first, op.second, None],
             Self::Thread { mask, .. } => [mask, None, None],
             Self::L2Global { pages, .. } => [pages.map(|p| p[0]), pages.map(|p| p[1]), None],
             Self::Invalidate(_) => [None; 3],
@@ -255,6 +259,7 @@ impl<R: Copy> SystemOperation<R> {
             Self::InstructionCache(op) => (op.dst, None),
             Self::CacheTag(op) => (op.dst, None),
             Self::PhysicalLoad { dst, .. } => (Some(dst), None),
+            Self::Dma(op) => (op.dst, None),
             Self::Tlb(op) => (op.result, op.upper),
         };
         low.into_iter().chain(high)

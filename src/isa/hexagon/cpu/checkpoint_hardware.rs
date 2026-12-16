@@ -9,6 +9,14 @@ use crate::isa::hexagon::hardware::{
     icache::{Array, Line},
 };
 
+pub(super) fn image(data: &[u8]) -> bool {
+    data.starts_with(HARDWARE_TAG)
+        || data.starts_with(HARDWARE_V1_TAG)
+        || data.starts_with(GUEST_TAG)
+        || data.get(..8).is_some_and(array_image)
+        || data.starts_with(BUS_TAG)
+}
+
 pub(super) fn array_image(tag: &[u8]) -> bool {
     tag == ICACHE_TAG
         || tag == FETCH_TAG

@@ -141,6 +141,19 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                     {"letter":"d","bits":[4,3,2,1,0],"value":dst,"width":5},
                 ])
             }
+            HexInsn::System(hex_decode::SystemOperation::Dma(op)) => {
+                let mut fields = Vec::new();
+                if let Some(r) = op.first {
+                    fields.push(json!({"letter":"s","bits":[20,19,18,17,16],"value":r,"width":5}));
+                }
+                if let Some(r) = op.second {
+                    fields.push(json!({"letter":"t","bits":[12,11,10,9,8],"value":r,"width":5}));
+                }
+                if let Some(r) = op.dst {
+                    fields.push(json!({"letter":"d","bits":[4,3,2,1,0],"value":r,"width":5}));
+                }
+                Value::Array(fields)
+            }
             HexInsn::System(hex_decode::SystemOperation::L2Address { base, predicate }) => {
                 let mut fields =
                     vec![json!({"letter":"s","bits":[20,19,18,17,16],"value":base,"width":5})];
@@ -424,6 +437,11 @@ pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
         hex_decode::SystemOperation::Thread { command, mask } => json!({
             "opcode":"hexagon_thread", "command":command.opcode(),
             "thread_mask":mask.map(|reg|reg.oracle_json()),
+        }),
+        hex_decode::SystemOperation::Dma(dma) => json!({
+            "opcode":"hexagon_dma","command":dma.command.opcode(),
+            "first":dma.first.map(|r|r.oracle_json()),"second":dma.second.map(|r|r.oracle_json()),
+            "dst":dma.dst.map(|r|r.oracle_json()),"synchronizes":dma.command.synchronizes(),
         }),
         hex_decode::SystemOperation::L2Address { base, predicate } => json!({
             "opcode":"hexagon_l2_address", "command":op.opcode(),

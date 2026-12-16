@@ -302,6 +302,10 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
         match op.kind {
             _ if op.kind.hexagon_clock_profile().is_some() => break,
             // A supplied block may have been lifted for a different revision.
+            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Dma(_)) if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw|hw.read(29) & 255 < 0x68)) =>
+            {
+                return Err(BlockResult::Exit(ExitReason::Interrupt { vector: 0x15 }));
+            }
             OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Thread {
                 command: crate::isa::hexagon::decode::ThreadCommand::Wait,
                 ..
@@ -685,6 +689,23 @@ impl SmirInterpreter {
                     use crate::isa::hexagon::decode::{SystemOperation, physical_word_address};
                     use crate::isa::hexagon::hardware::icache::Change;
                     match operation {
+                        SystemOperation::Dma(op) => {
+                            let input = |r| context.read_vreg(r) as u32;
+                            let first = op.first.map_or(0, input);
+                            let second = op.second.map_or(0, input);
+                            if let ArchRegState::Hexagon(h) = &mut context.arch_regs {
+                                let (result, update) = h.dma.command(op.command, first, second);
+                                if let Some(next) = update {
+                                    h.dma = next;
+                                }
+                                if op.command.synchronizes() {
+                                    memory.fence(FenceKind::Full);
+                                }
+                                if let Some(dst) = op.dst {
+                                    context.write_vreg(dst, u64::from(result));
+                                }
+                            }
+                        }
                         SystemOperation::Thread { command, mask } => {
                             if mask.is_none_or(|reg| context.read_vreg(reg) & 1 != 0) {
                                 thread_command = Some(command);

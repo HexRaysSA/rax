@@ -138,6 +138,7 @@ fn traced_revision(
             };
             assert_eq!(h.r, after.r, "{level:?} {pc:x} {packet:x?}");
             assert_eq!(h.p, after.p, "{level:?} {pc:x} {packet:x?}");
+            assert_eq!(&h.dma, cpu.dma(), "{level:?} {pc:x} {packet:x?}");
             assert_eq!(ctx.pc, cpu.current_pc());
             assert_eq!(
                 h.hardware.as_deref(),
@@ -167,6 +168,11 @@ fn traced_revision(
                     regs(&native).p,
                     after.p,
                     "{level:?} native predicate {pc:x} {packet:x?}"
+                );
+                assert_eq!(
+                    native.dma(),
+                    cpu.dma(),
+                    "{level:?} native DMA {pc:x} {packet:x?}"
                 );
                 assert_eq!(
                     native.hardware(),
@@ -684,6 +690,7 @@ mod tlb;
 
 mod cache_tags;
 mod direct_guest;
+mod dma;
 mod events;
 mod guest;
 mod icache;

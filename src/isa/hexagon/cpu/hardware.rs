@@ -137,6 +137,11 @@ impl HexagonVcpu {
         Ok(None)
     }
 
+    /// Per-thread DMA state, including the Monitor configuration ports.
+    pub fn dma(&self) -> &crate::isa::hexagon::HexagonDma {
+        &self.dma
+    }
+
     pub(super) fn admit_system(&mut self, op: SystemOperation<u8>) -> bool {
         if !self.hardware().is_some_and(Hardware::monitor) {
             return false;
@@ -210,6 +215,21 @@ impl HexagonVcpu {
         {
             let pages = regs.map(|r| self.old_regs().r[usize::from(r)]);
             self.effects.cache = Some(CacheAction::global(command, pages));
+        }
+        if let SystemOperation::Dma(operation) = op {
+            let input = |r: u8| self.old_regs().r[usize::from(r)];
+            let (result, update) = self.dma.command(
+                operation.command,
+                operation.first.map_or(0, input),
+                operation.second.map_or(0, input),
+            );
+            self.effects.dma = update;
+            if let Some(dst) = operation.dst {
+                new_r[usize::from(dst)] = Some(result);
+            }
+            if operation.command.synchronizes() {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            }
         }
         if let SystemOperation::CacheTag(operation) = op {
             let r = &self.old_regs().r;

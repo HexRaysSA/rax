@@ -3,6 +3,8 @@ pub use clocks::ClockControls as HexagonClockControls;
 pub(crate) mod counters;
 mod cpu;
 pub mod decode;
+pub(crate) mod dma;
+pub use dma::Engine as HexagonDma;
 pub(crate) mod fp;
 pub(crate) mod hardware;
 pub use hardware::{

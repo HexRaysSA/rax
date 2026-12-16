@@ -172,6 +172,42 @@ before [issuing the debug event](https://github.com/qemu/qemu/blob/20c0565dea3ca
 VMSETIE, VMGETIE and VMSPSWAP complete as ordinary stepped packets.
 The host debugger retains its own independent stepping control.
 
+## DMA configuration
+
+The four Monitor instructions `dmcfgrd`, `dmcfgwr`, `dmsyncht` and
+`dmtlbsynch` issue alone in slot 0 from V68. The instruction table in
+[upstream QEMU](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/tag_rev_info.c.inc#L579-L588)
+provides the revision boundary. The [V68 synchronization entry](80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.txt#L86209)
+specifies DM0 as the result. The control file is private to the executing
+thread. A software write publishes at retirement, so a failed packet
+cannot alter the engine.
+
+| Selector | Read | Write |
+| --- | --- | --- |
+| DM0 | Current engine state, initially zero | Ignored |
+| DM1 | Zero | Ignored |
+| DM2 | Control and outstanding transfer limits | Board mask `0xffff_037b` |
+| DM4 | Captured error syndrome, initially zero | Zero clears the capture |
+| Other | Zero | Ignored |
+
+The [Qualcomm firmware checks](https://github.com/qualcomm/qemu-hexagon-testing/blob/498c1e855439fcee8474f52cc4526e0fa2af48d9/hexagon-arch-tests/src/bin/test_dma.rs#L695-L735)
+specify a nonzero DM2 readback pattern and idle register values. Their
+reset assertion applies to a later DMA version. RAX uses a reset value
+of `0x40` for priority inheritance and implements the transaction
+controls exercised by those tests. The reset value and exact reserved
+bit mask for V68 and V69 still require independent confirmation. Both
+[pinned translators](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/gen_tcg.h#L1459-L1486)
+return zero for the DMA read operations. The differential tests use
+idle values and privilege exceptions. They cannot validate the writable
+fields.
+
+`HexagonVcpu::dma()` and `HexagonRegState::dma` expose the same
+per-context register model. A nondefault DM2 value selects the
+`RAXHD001` envelope, followed by the 32-bit little-endian DM2 and
+one ordinary Monitor record. Nested envelopes, redundant reset state,
+reserved bits, a wrong profile and a pre-V68 destination are rejected
+before restoring any state. A legacy record starts with reset controls.
+
 ## Instruction cache address maintenance
 
 `icinva(Rs)` is a solo instruction available in all modes.
