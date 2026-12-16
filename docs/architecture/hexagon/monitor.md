@@ -15,7 +15,8 @@ happens to equal a fault code retains the trap's routing.
 | --- | --- | --- | --- |
 | `trap0` | CCR.GTE, bit 25 | GEVB + 0x20 | Following packet |
 | Precise fault with cause 0x10–0x2f, 0x72–0x75 or 0x79 | CCR.GEE, bit 26 | GEVB + 0x08 | Faulting packet |
-| Enabled FP exception | CCR.GEE | GEVB + 0x2c | Resolved next PC after retirement |
+| Enabled FP exception | CCR.GEE | GEVB + 0x2c | Final encoded word of the retired packet |
+| Single-step debug | CCR.GEE | GEVB + 0x30 | Resolved next PC after retirement |
 
 Instruction and data TLB misses with causes 0x60–0x62, 0x70 and 0x71
 use the Monitor handler. Monitor entry also handles double exceptions
@@ -49,6 +50,34 @@ VMRTE consumes GSR bit 28. The public targets end at V69. Upstream
 [checks control-flow integrity starting at V83](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/translate.c#L535-L555).
 It can still copy a firmware-supplied bit 28 into SSR bit 15 on the
 next exception at V68. RAX keeps that reserved SSR bit clear.
+
+## Floating-point event PC
+
+The packet commits its results before raising cause `0xbf`. The
+[hardware event frame](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/translate.c#L1358-L1373)
+saves the address of the last encoded word, including for a taken branch.
+For a packet of *n* words, that address is the packet PC plus
+`4 × (n − 1)` bytes modulo 2³². A duplex counts as one word and an
+extender adds one word. Advancing ELR or GELR by 4 bytes resumes at the
+sequential successor. The flat exit and built-in HVM keep their own
+successor-PC contracts.
+
+## Hardware single-step
+
+SSR.SS (bit 30) selects a debug exception after a User or Guest packet
+retires. Cause `0x80` uses vector 12. The saved return address follows
+the actual branch, including a taken predicate computed in that packet.
+An outstanding device request delays the event until the same packet
+finishes. A Monitor handler retains the interrupted SS bit. A Guest
+handler saves it in GSR.SS (bit 29) and runs with SSR.SS clear. Both
+RTE and VMRTE resume stepping with the next packet.
+
+A precise fault cancels the packet. A trap that enters a handler and
+an already pending floating-point trap also take precedence over the
+post-retirement step. The [system emulator checks pending exceptions](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/translate.c#L1493)
+before [issuing the debug event](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/translate.c#L187-L222).
+VMSETIE, VMGETIE and VMSPSWAP complete as ordinary stepped packets.
+The host debugger retains its own independent stepping control.
 
 ## Independent checks
 

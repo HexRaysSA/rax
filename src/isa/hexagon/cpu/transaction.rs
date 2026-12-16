@@ -329,6 +329,10 @@ impl HexagonVcpu {
             vm.time.timer = timer;
             vm.retire();
         }
+        // Sample before an SSR write or RTE can change privilege. Real
+        // traps and virtual services resolve their own event at retirement.
+        let step =
+            !self.effects.software_trap && self.hardware().is_some_and(|hw| hw.single_step());
         if self.hardware.is_some() {
             self.retire_hardware();
         } else {
@@ -370,6 +374,19 @@ impl HexagonVcpu {
             .breakpoint
             .then(|| self.debugger.stop(self.old_regs().pc()));
         let multiple = *self.effects.multiple.get_mut();
+        if fp_trap && self.hardware.is_some() && debug_exit.is_none() {
+            // Hardware records the address of the last word even for a
+            // taken branch. Count encoded words, including extenders, once
+            // per duplex. The admission record survives MMIO suspension.
+            let last = self
+                .effects
+                .admitted_words
+                .iter()
+                .rposition(Option::is_some)
+                .expect("hardware FP packet passed admission");
+            let pc = self.old_regs().pc().wrapping_add(last as u32 * 4);
+            self.regs.set_pc(pc);
+        }
         self.discard_packet();
         if let Some(exit) = debug_exit {
             return Ok(Some(exit));
@@ -379,6 +396,11 @@ impl HexagonVcpu {
         }
         if multiple {
             return Ok(Some(VcpuExit::Exception(0x44)));
+        }
+        if step {
+            return Ok(Some(VcpuExit::Exception(
+                crate::isa::hexagon::hardware::Event::SINGLE_STEP,
+            )));
         }
         Ok(finished.exit)
     }

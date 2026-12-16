@@ -94,15 +94,14 @@ pub(super) fn deliver(context: &mut SmirContext, event: MonitorEvent) -> BlockRe
         });
     };
     let pc = context.pc as u32;
-    context.pc = if let Some(target) = hw.virtual_instruction(event, pc, &mut h.r) {
-        h.sp = h.r[29];
-        h.fp = h.r[30];
-        h.lr = h.r[31];
-        u64::from(target)
-    } else {
+    let delivery = hw.deliver(event, pc, &mut h.r);
+    h.sp = h.r[29];
+    h.fp = h.r[30];
+    h.lr = h.r[31];
+    if delivery.entered_handler {
         context.exclusive_monitor.clear();
-        u64::from(hw.enter_event(event, pc))
-    };
+    }
+    context.pc = delivery.target.into();
     context.arch_regs.set_pc(context.pc);
     BlockResult::Continue(context.pc)
 }

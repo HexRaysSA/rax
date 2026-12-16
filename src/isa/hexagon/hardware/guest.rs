@@ -50,9 +50,15 @@ impl Hardware {
 }
 
 impl Hardware {
+    /// Hardware stepping is latched at packet entry. Monitor handlers
+    /// keep the interrupted SS bit without stepping their own packets.
+    pub(crate) fn single_step(&self) -> bool {
+        self.get(SSR) & SINGLE_STEP != 0 && !self.monitor()
+    }
+
     /// V69 PRM p.366. Only these four solo TRAP1 services bypass the
     /// Monitor. The register is both input and output for SETIE and SPSWAP.
-    pub(crate) fn virtual_instruction(
+    pub(super) fn virtual_instruction(
         &mut self,
         event: Event,
         pc: u32,
@@ -116,7 +122,7 @@ impl Hardware {
         let enable = match vector {
             8 => GTE,
             2 if matches!(cause, 0x10..=0x2f | 0x72..=0x75 | 0x79) => GEE,
-            11 => GEE,
+            11 | 12 => GEE,
             _ => return None,
         };
         let ccr = self.get(CCR);

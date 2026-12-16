@@ -16,7 +16,14 @@ pub(crate) enum Event {
     Exception { cause: u8, address: Option<u32> },
 }
 
+pub(crate) struct Delivery {
+    pub(crate) target: u32,
+    pub(crate) entered_handler: bool,
+}
+
 impl Event {
+    pub(crate) const SINGLE_STEP: u8 = 0x80;
+
     pub(crate) fn fault(cause: u8) -> Self {
         Self::Exception {
             cause,
@@ -63,6 +70,7 @@ impl Event {
                     0x60..=0x62 => 4,
                     0x70 | 0x71 => 6,
                     FP_TRAP => 11,
+                    Self::SINGLE_STEP => 12,
                     _ => 2,
                 };
                 (vector, cause, address)
@@ -72,8 +80,28 @@ impl Event {
 }
 
 impl Hardware {
-    /// PC names the faulting packet for precise events and the already
-    /// resolved next packet for imprecise and floating-point exceptions.
+    /// A virtual service retires at the software trap boundary. VMRTE
+    /// resumes the restored context without stepping the return itself.
+    pub(crate) fn deliver(&mut self, event: Event, pc: u32, r: &mut [u32; 32]) -> Delivery {
+        let target = if let Some(next) = self.virtual_instruction(event, pc, r) {
+            if matches!(event, Event::Trap { number: 1, .. }) || !self.single_step() {
+                return Delivery {
+                    target: next,
+                    entered_handler: false,
+                };
+            }
+            self.enter_event(Event::fault(Event::SINGLE_STEP), next)
+        } else {
+            self.enter_event(event, pc)
+        };
+        Delivery {
+            target,
+            entered_handler: true,
+        }
+    }
+
+    /// Precise events name the faulting packet. FP traps name the last
+    /// encoded word. Debug and multiple matches name the next packet.
     pub(crate) fn enter_event(&mut self, event: Event, pc: u32) -> u32 {
         let ssr = self.get(SSR);
         let (vector, cause, address) = event.fields();

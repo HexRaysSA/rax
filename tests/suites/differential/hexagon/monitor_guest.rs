@@ -26,7 +26,7 @@ fn frame(cpu: &HexagonVcpu, pc: u32) -> Option<[u32; FIELDS_GUEST]> {
     ])
 }
 
-fn program(ins: &str, ccr: u32, gsr: u32, ssr: u32, value: u32) -> String {
+fn program(setup: &str, ins: &str, ccr: u32, gsr: u32, ssr: u32, value: u32) -> String {
     let mut code = format!(
         ".text\n.global _start\n_start:\n jump body\n .org 0x20\n rte\n .org {START}\nbody:
         r0=#0\n ssr=r0\n isync
@@ -38,7 +38,8 @@ fn program(ins: &str, ccr: u32, gsr: u32, ssr: u32, value: u32) -> String {
         r0=##0x89abcdef\n gosp=r0
         r0=##0xaabbccdd\n gbadva=r0
         r0=##{ccr:#x}\n ccr=r0
-        r7=##{value:#x}\n r0=##{ssr:#x}\n ssr=r0\n isync
+        {setup}
+        r7=##{value:#x}\n r0=##{ssr:#x}\n ssr=r0
         {ins}\n trap1(r7,#232)\n where:\n trap1(r7,#175)\n"
     );
     writeln!(code, " .org {EVB}").unwrap();
@@ -114,25 +115,92 @@ fn direct_guest_vectors_and_trap1_virtual_instructions() {
     ];
     for (ins, flags, gsr, ssr, r7) in cases {
         let name = format!("{ins} ccr={flags:x} gsr={gsr:x} ssr={ssr:x}");
-        let source = program(ins, flags << 24, gsr, ssr, r7);
-        let Some((image, data)) = system_oracle(&source, FIELDS_GUEST, System::Upstream) else {
+        let source = program("", &format!("isync\n {ins}"), flags << 24, gsr, ssr, r7);
+        if !verify_guest(&name, &source) {
             return;
-        };
-        let expected: Vec<_> = data
-            .chunks_exact(4)
-            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
-            .collect();
-        for level in [
-            None,
-            Some(OptLevel::O0),
-            Some(OptLevel::O1),
-            Some(OptLevel::O2),
-        ] {
-            check_frame(&name, &image, &expected, level, frame);
         }
     }
     eprintln!(
         "Hexagon V68 monitor: {} Guest frame fields checked",
         cases.len() * FIELDS_GUEST
+    );
+}
+
+fn verify_guest(name: &str, source: &str) -> bool {
+    let Some((image, data)) = system_oracle(source, FIELDS_GUEST, System::Upstream) else {
+        return false;
+    };
+    let expected: Vec<_> = data
+        .chunks_exact(4)
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .collect();
+    for level in [
+        None,
+        Some(OptLevel::O0),
+        Some(OptLevel::O1),
+        Some(OptLevel::O2),
+    ] {
+        check_frame(name, &image, &expected, level, frame);
+    }
+    true
+}
+
+// The first packet after changing SSR must be the one under test. An
+// intervening ISYNC would itself be stepped.
+#[test]
+fn single_step_uses_the_retired_packet_pc_and_the_entry_mode() {
+    const SS: u32 = 1 << 30;
+    const G: u32 = SS | 0x9_1200;
+    const U: u32 = SS | 0x1_1200;
+    let probes = [
+        ("nop", G),
+        ("r7=add(r7,#1)", G),
+        ("jump where", G),
+        ("if (p0) jump:nt where", G),
+        ("{p0=cmp.eq(r7,r7)\n if(p0.new) jump:t where}", G),
+        ("r7=gosp", G),
+        ("r7=modectl", G),
+        ("r7=memw(r7)", G),
+        ("trap0(#123)", G),
+        ("trap1(r7,#63)", G),
+        ("trap1(r7,#4)", G),
+        ("trap1(r7,#1)", G),
+        ("r7=add(r7,#1)", U),
+        ("r7=add(r7,#1)", SS | 0x1200),
+    ];
+    for (ins, ssr) in probes {
+        for flags in [8, 15] {
+            let name = format!("single-step {ins} ccr={flags:x} ssr={ssr:x}");
+            let source = program("", ins, flags << 24, 0x80000000, ssr, 0x1234_5679);
+            if !verify_guest(&name, &source) {
+                return;
+            }
+        }
+    }
+    // The enabled FP trap is already pending when the operation
+    // completes. The debug step would fire after that exception check.
+    let setup = "r1=##0x20c00000\n usr=r1\n isync\n r1=##0x3f800000\n r2=##0x33800000";
+    let fp_packets = [
+        "r0=sfadd(r1,r2)",
+        "{r0=sfadd(r1,r2); r7=add(r7,#1)}",
+        "{r0=sfadd(r1,r2); jump where}",
+        "{r0=sfadd(r1,r2); r7=add(r7,#1); jump where}",
+        "{r0=sfadd(r1,r2); r7=##0x11112222; r6=add(r6,#5)}",
+        "{r0=sfadd(r1,r2); r7=add(r7,#1); r6=add(r6,#5)}",
+    ];
+    for ins in fp_packets {
+        for flags in [8, 15] {
+            let source = program(setup, ins, flags << 24, 0, U, 0x1234_5679);
+            if !verify_guest(
+                &format!("single-step and enabled inexact FP trap {ins}"),
+                &source,
+            ) {
+                return;
+            }
+        }
+    }
+    eprintln!(
+        "Hexagon V68 monitor: {} single-step fields checked",
+        (probes.len() + fp_packets.len()) * 2 * FIELDS_GUEST
     );
 }

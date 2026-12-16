@@ -60,7 +60,7 @@ fn firmware_for(instruction: &str, ssr: u32, pte: Option<u32>, duplicate: bool) 
 // Preserve the real indirect terminator for an execute-fault probe.
 // Straight-line fixtures terminate the block with a synthetic halt.
 fn event_packet(words: &[u32], level: OptLevel, pc: u64) -> rax::smir::ir::SmirFunction {
-    use rax::smir::ir::types::{FunctionId, SourceArch};
+    use rax::smir::ir::types::{BlockId, FunctionId, SourceArch};
     use rax::smir::ir::{FunctionBuilder, Terminator, TrapKind};
     use rax::smir::lift::ControlFlow;
     use rax::smir::{HexagonLifter, LiftContext, SmirLifter};
@@ -78,6 +78,23 @@ fn event_packet(words: &[u32], level: OptLevel, pc: u64) -> rax::smir::ir::SmirF
             builder.push_op(op.guest_pc, op.kind);
         }
         match lifted.control_flow {
+            // Standalone block execution uses guest addresses as block IDs.
+            ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
+                end = Terminator::Branch {
+                    target: BlockId(target as u32),
+                };
+            }
+            ControlFlow::CondBranchReg {
+                cond,
+                taken,
+                not_taken,
+            } => {
+                end = Terminator::CondBranch {
+                    cond,
+                    true_target: BlockId(taken as u32),
+                    false_target: BlockId(not_taken as u32),
+                };
+            }
             ControlFlow::IndirectBranch { target } => {
                 end = Terminator::IndirectBranch {
                     target,

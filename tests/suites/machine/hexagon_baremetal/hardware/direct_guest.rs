@@ -197,7 +197,7 @@ fn enabled_fp_exception_saves_post_commit_state_in_the_guest_frame() {
     assert!(cpu.step_insn().unwrap().is_none());
     let hw = cpu.hardware().unwrap();
     assert_eq!(hw.privilege(), HexagonPrivilege::Guest);
-    assert_eq!(hw.read_guest(0), HERE + 4);
+    assert_eq!(hw.read_guest(0), HERE);
     assert_eq!(hw.read_guest(1), 0x8000_00bf);
     assert_eq!(hw.read_guest(3), 0xaa55_cc33);
     assert_eq!(regs(&cpu).r[0], 0x3f80_0001);

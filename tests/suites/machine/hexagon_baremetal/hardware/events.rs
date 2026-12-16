@@ -273,7 +273,7 @@ fn trap_clears_the_reservation_before_the_first_handler_packet() {
 }
 
 #[test]
-fn floating_event_preserves_retired_result_and_reports_the_following_packet() {
+fn floating_event_preserves_retired_result_and_reports_the_final_word() {
     for level in LEVELS {
         let (_, mut cpu) = boot(0x1_1200, &[0xeb01_c200]);
         let mut input = regs(&cpu);
@@ -307,7 +307,7 @@ fn floating_event_preserves_retired_result_and_reports_the_following_packet() {
         let step = cpu.step_insn();
         assert!(matches!(step, Ok(None)), "{step:?}");
         let hw = cpu.hardware().unwrap();
-        assert_eq!(hw.read(3), 12);
+        assert_eq!(hw.read(3), 8);
         assert_eq!(hw.read(6), 0x3_12bf);
         assert_eq!(cpu.current_pc(), u64::from(EVB + 44));
         assert_eq!(cpu.instruction_count(), 3);

@@ -163,13 +163,11 @@ impl HexagonVcpu {
                 hw.return_from_exception(entry_ssr);
             }
             if let Some(event) = self.effects.hardware_trap {
-                let target = hw
-                    .virtual_instruction(event, pc, &mut self.regs.r)
-                    .unwrap_or_else(|| {
-                        self.monitor.clear();
-                        hw.enter_event(event, pc)
-                    });
-                self.regs.set_pc(target);
+                let delivery = hw.deliver(event, pc, &mut self.regs.r);
+                if delivery.entered_handler {
+                    self.monitor.clear();
+                }
+                self.regs.set_pc(delivery.target);
             }
             hw.retire(config);
             self.regs.c[14] = hw.read(30);

@@ -299,7 +299,8 @@ Monitor privilege.
 | Precise exception | 2 | Faulting packet |
 | Instruction or data TLB miss | 4 or 6 | Faulting packet |
 | `trap0` or `trap1` | 8 or 9 | Following packet |
-| Enabled floating-point exception | 11 | Next packet after commit |
+| Enabled floating-point exception | 11 | Last encoded word of the retired packet |
+| Single-step debug | 12 | Resolved successor after commit |
 
 The software trap immediate occupies all eight cause bits. For example,
 `trap0(#191)` enters vector 8 even though an FP exception also uses cause

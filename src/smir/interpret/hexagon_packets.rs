@@ -908,7 +908,13 @@ impl SmirInterpreter {
                 let fp_trap = floating_point
                     && matches!(&context.arch_regs,
                     ArchRegState::Hexagon(h) if fp::trap_pending(h.usr, h.fp_trap_enables));
-                if fp_trap || memory.hardware.multiple.get() {
+                let multiple = memory.hardware.multiple.get();
+                let step = memory
+                    .hardware
+                    .registers
+                    .as_deref()
+                    .is_some_and(|hw| hw.single_step());
+                if fp_trap || multiple || step {
                     // A terminator belongs only to the last packet. Resolve
                     // this packet's taken branch or call before trapping, but
                     // never run the next packet or a synthetic halt.
@@ -939,7 +945,18 @@ impl SmirInterpreter {
                         context.arch_regs.set_pc(context.pc);
                     }
                     if !fp_trap {
-                        return hardware::deliver(context, MonitorEvent::fault(0x44));
+                        let cause = if multiple {
+                            0x44
+                        } else {
+                            MonitorEvent::SINGLE_STEP
+                        };
+                        return hardware::deliver(context, MonitorEvent::fault(cause));
+                    }
+                    if memory.hardware.registers.is_some() {
+                        // The commit op carries the PC of the last word.
+                        // Preserve the resolved successor for flat/HVM only.
+                        context.pc = op.guest_pc;
+                        context.arch_regs.set_pc(context.pc);
                     }
                     return BlockResult::Exit(ExitReason::Interrupt {
                         vector: fp::FP_TRAP,
