@@ -37,7 +37,7 @@ pub(super) struct PacketEffects {
     pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(super) cache: Option<crate::isa::hexagon::decode::Cache>,
     pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
-    pub(super) guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
+    pub(super) guest_write: Option<(crate::isa::hexagon::decode::GuestTransfer, [u32; 2])>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
     pub(super) paired_gather: bool,
@@ -314,11 +314,15 @@ impl HexagonVcpu {
                 return Err(error);
             }
         }
-        if let Some(write) = self.effects.guest_write {
-            let inputs = &self.effects.initial.as_ref().expect("packet entry").r;
-            let record = &mut self.hvm.as_mut().expect("admitted G4").events.record;
+        if let Some((write, values)) = self.effects.guest_write {
             for half in 0..=u8::from(write.pair) {
-                record[(write.guest + half) as usize] = inputs[(write.gpr + half) as usize];
+                let index = write.guest + half;
+                let value = values[half as usize];
+                if let Some(hw) = self.hardware.as_deref_mut() {
+                    hw.write_guest(index, value);
+                } else {
+                    self.hvm.as_mut().expect("admitted G4").events.record[index as usize] = value;
+                }
             }
         }
         if let (Some(vm), Some(timer)) = (&mut self.hvm, timer) {

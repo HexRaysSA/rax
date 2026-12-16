@@ -367,10 +367,41 @@ double register transfer forms in the HVM profile. Each occupies slot 3.
 Only a scalar G-to-R move supplies a new-value GPR. Packet faults cancel
 writes. Device suspension retains the packet-entry GPR values.
 
-User mode faults with cause `0x1b` on these accesses. The decoder retains
-all five register bits. The Comet profile assigns only G0 through G3 and
-reports cause `0x15` on other indices. This is a profile choice pending a
-hardware description for the remaining G registers.
+The Comet ABI reports `0x1b` for User access to G registers, following
+its virtual privilege exception table. It assigns only G0 through G3
+and reports `0x15` on other indices. The flat User CPU and the hardware
+User mode follow [PRM Table 8-15](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=128)
+and raise `0x1a` before issuing any companion slot.
+
+Monitor and hardware Guest modes share the [G register file](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=309).
+The four event words G0–G3 preserve all 32 bits. G16 and G17 expose the
+input and output ISDB mailboxes S40 and S41. A guest can write the
+output mailbox. G24–G25 read PCYCLE when SSR.CE is set. G26–G29 read
+PMUCNT0–3 when SSR.PE is set. The counter aliases ignore writes and
+return zero when disabled. Reserved registers read as zero and ignore
+writes. The mailbox assignments are documented for V62 through V69.
+Earlier selectors use the same board mapping.
+
+The V68 system differential compares 91 observations. The vendor
+[register map](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/hex_regs.h#L91-L116)
+maps G16–G19 to additional performance counters. The differential uses
+the reset values of G16 and G17. A separate PRM test checks the mailbox
+aliases. The simulator also [combines the old PCYCLE high word with a
+write to the low word](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/cpu_helper.c#L363-L369).
+The differential seeds PCYCLE once. A register test then verifies that
+subsequent low writes preserve the entire high word on RAX.
+
+The packet lowerer admits the G4 moves on both hosts after the vCPU
+has checked the execution profile. It loads the current G values at
+issue and stores staged outputs in the slot 3 frame cells. Their
+indices and direction must match the admitted instruction. The generic
+JIT gate continues to exclude individual G4 operations.
+
+`RAXHS004` records a nonzero hardware G file or an outstanding G4
+packet. The byte after the clock and access fields is 1 if an HS003
+physical extension follows, otherwise 0. Four little-endian 32-bit
+guest words follow the S banks and JTLB. The saved packet-entry GPRs
+supply any pending write. HS001–HS003 restore G0–G3 as zero.
 
 ### Comet interrupts
 

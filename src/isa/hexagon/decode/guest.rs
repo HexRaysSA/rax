@@ -13,6 +13,13 @@ pub struct GuestTransfer {
 }
 
 impl GuestTransfer {
+    /// Packet-entry values for a GPR-to-guest transfer. Pair alignment
+    /// and the five-bit register indices were checked by decode.
+    pub(crate) fn source(self, r: &[u32; 32]) -> [u32; 2] {
+        let first = usize::from(self.gpr);
+        [r[first], if self.pair { r[first + 1] } else { 0 }]
+    }
+
     pub(crate) fn opcode(self) -> &'static str {
         match (self.to_guest, self.pair) {
             (false, false) => "G4_tfrgcrr",

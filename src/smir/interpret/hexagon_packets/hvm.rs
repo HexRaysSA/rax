@@ -211,16 +211,20 @@ pub(super) fn interrupt(context: &mut SmirContext, ops: &[SmirOp]) -> Option<Blo
 }
 
 pub(super) fn check_guest_register(context: &SmirContext, index: u8) -> Result<(), ExitReason> {
-    let vm = match &context.arch_regs {
-        ArchRegState::Hexagon(regs) => regs.hvm.as_ref(),
-        _ => None,
-    }
-    .ok_or(ExitReason::Unsupported {
-        addr: context.pc,
-        operation: "Hexagon guest transfer requires HVM",
-    })?;
-    vm.check_guest_register(index)
-        .map_err(|vector| ExitReason::Interrupt { vector })
+    let result = match &context.arch_regs {
+        ArchRegState::Hexagon(regs) => match (regs.hardware.as_deref(), regs.hvm.as_ref()) {
+            (Some(hw), None) => hw.check_guest_register(index),
+            (None, Some(vm)) => vm.check_guest_register(index),
+            _ => Err(crate::isa::hexagon::hardware::GUEST_PRIVILEGE),
+        },
+        _ => {
+            return Err(ExitReason::Unsupported {
+                addr: context.pc,
+                operation: "missing Hexagon G4 state",
+            });
+        }
+    };
+    result.map_err(|vector| ExitReason::Interrupt { vector })
 }
 
 /// Called only after packet entry has checked every G4 operand.

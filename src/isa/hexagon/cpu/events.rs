@@ -15,28 +15,39 @@ impl HexagonVcpu {
         }
     }
 
-    /// The G registers are a view of the same four words exposed by the
-    /// vmgetregs/vmsetregs services. A packet can contain only one G4.
+    /// Called only after packet admission has checked the profile and G
+    /// index. HVM virtual services and G4 share the same four-word record.
+    pub(super) fn guest_inputs(
+        &self,
+        access: crate::isa::hexagon::decode::GuestTransfer,
+    ) -> [u32; 2] {
+        let mut words = [0; 2];
+        if !access.to_guest {
+            for half in 0..=u8::from(access.pair) {
+                let index = access.guest + half;
+                words[half as usize] = if let Some(hw) = self.hardware() {
+                    hw.read_guest(index)
+                } else {
+                    self.hvm.as_ref().expect("admitted G4").events.record[index as usize]
+                };
+            }
+        }
+        words
+    }
+
     pub(super) fn guest_transfer(
         &mut self,
         access: crate::isa::hexagon::decode::GuestTransfer,
         outputs: &mut [Option<u32>; 32],
-    ) -> Result<()> {
-        let vm = self
-            .hvm
-            .as_ref()
-            .ok_or_else(|| Error::Emulator("missing HVM".into()))?;
+    ) {
         if access.to_guest {
-            // Keep the entry GPR indices, even if a co-issued load writes one
-            // of them or a device request suspends the rest of the packet.
-            self.effects.guest_write = Some(access);
+            self.effects.guest_write = Some((access, access.source(&self.old_regs().r)));
         } else {
+            let inputs = self.guest_inputs(access);
             for half in 0..=u8::from(access.pair) {
-                outputs[(access.gpr + half) as usize] =
-                    Some(vm.events.record[(access.guest + half) as usize]);
+                outputs[(access.gpr + half) as usize] = Some(inputs[half as usize]);
             }
         }
-        Ok(())
     }
 
     pub(super) fn virtual_instruction(

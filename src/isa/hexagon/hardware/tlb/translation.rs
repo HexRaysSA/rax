@@ -21,7 +21,7 @@ impl Hardware {
     ) -> Result<Mapping, u8> {
         let asid = (self.get(SSR) >> 8) & 0x7f;
         let key = (asid << 20) | (address >> 12);
-        let mut hits = self.tlb.entries().filter(|entry| entry.matches(key));
+        let mut hits = self.system.tlb.entries().filter(|entry| entry.matches(key));
         let Some(entry) = hits.next() else {
             return Err(match access {
                 Fetch => 0x60 + u8::from((packet_pc ^ address) >> 12 != 0),

@@ -123,6 +123,9 @@ impl HexagonVcpu {
             return_pc: rules
                 .rte
                 .then(|| self.hardware().expect("admitted RTE").read(3)),
+            guest: rules
+                .guest
+                .map(|access| (access, self.guest_inputs(access))),
             supervisor: self.effects.supervisor,
             predicates: rules.predicate_writes(),
             inner_end: rules.loop_ends().0,
@@ -150,6 +153,7 @@ impl HexagonVcpu {
         self.jit.stats.native_packets = self.jit.stats.native_packets.wrapping_add(1);
         if outcome == Outcome::Ready {
             packet.publish(&mut self.regs, &self.jit.frame, &mut state);
+            self.effects.guest_write = state.guest.filter(|(access, _)| access.to_guest);
             self.effects.supervisor = state.supervisor;
             self.effects.packet_count_write = state.count_write;
             self.effects.isync = state.isync;

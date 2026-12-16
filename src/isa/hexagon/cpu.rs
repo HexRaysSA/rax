@@ -936,13 +936,14 @@ impl HexagonVcpu {
                 return Ok(Some(VcpuExit::Hlt));
             }
             if let Some(transfer) = rules.guest {
-                let Some(vm) = &self.hvm else {
-                    return Err(self.invalid_packet(
-                        state.packet_pc,
-                        "Hexagon guest transfer requires HVM".into(),
-                    ));
+                let permission = if let Some(hw) = self.hardware() {
+                    hw.check_guest_register(transfer.guest)
+                } else if let Some(vm) = &self.hvm {
+                    vm.check_guest_register(transfer.guest)
+                } else {
+                    Err(super::hardware::GUEST_PRIVILEGE)
                 };
-                if let Err(cause) = vm.check_guest_register(transfer.guest) {
+                if let Err(cause) = permission {
                     return Ok(Some(VcpuExit::Exception(cause)));
                 }
             }

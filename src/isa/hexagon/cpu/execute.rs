@@ -702,7 +702,7 @@ impl HexagonVcpu {
             DecodedInsn::System(op) => self.system_result(op, new_r)?,
             DecodedInsn::SupervisorTransfer(access) => self.supervisor_result(access, new_r)?,
             DecodedInsn::GuestTransfer(access) => {
-                self.guest_transfer(access, new_r)?;
+                self.guest_transfer(access, new_r);
             }
             DecodedInsn::TfrCrR { dst, src } => {
                 new_r[dst as usize] = Some(self.read_packet_control(src as usize));

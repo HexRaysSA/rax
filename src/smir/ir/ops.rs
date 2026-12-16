@@ -1275,9 +1275,9 @@ pub enum OpKind {
     /// have a 36-bit address and always clear the two low address bits.
     HexagonSystem(crate::isa::hexagon::decode::SystemOperation<VReg>),
 
-    /// One 32-bit half of a G4 access to the HVM event record. Check
-    /// privilege even for dead reads. Both halves of a pair retire or
-    /// roll back with the packet. Neither operation admits native lowering.
+    /// One 32-bit half of a hardware or HVM G4 access. Privilege checks
+    /// apply even to dead reads. Both halves retire with the packet. Only
+    /// the Hexagon packet lowerer can admit these operations natively.
     HexagonGuestRead {
         dst: VReg,
         index: u8,

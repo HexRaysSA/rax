@@ -516,3 +516,59 @@ fn suspended_dual_store_publishes_the_high_physical_address_once() {
     assert_eq!(next.instruction_count(), 7);
     assert_eq!(next.current_pc(), u64::from(START + 8));
 }
+
+#[test]
+fn guest_file_and_high_physical_reservation_share_a_checkpoint() {
+    // Reuse the hardware page geometry with Guest privilege, then
+    // checkpoint after LL. The upper PA nibble must survive beside G2.
+    for endian in [Endianness::Little, Endianness::Big] {
+        let (ram, _) = high_case(endian, None);
+        for (i, w) in [0x6202_c002u32, LL, INC, SC, 0x6a22_c012]
+            .into_iter()
+            .enumerate()
+        {
+            let bytes = match endian {
+                Endianness::Little => w.to_le_bytes(),
+                Endianness::Big => w.to_be_bytes(),
+            };
+            ram.write_slice(&bytes, GuestAddress(u64::from(START) + 4 * i as u64))
+                .unwrap();
+        }
+        let mut initial = mapped(0x9_1200, 0xf700_0001 | ((HIGH >> 11) as u32 & 0x00ff_fffe));
+        initial.r[7] |= 1 << 29;
+        let make = || HexagonVcpu::new_hardware(0, ram.clone(), ISA, endian);
+        let mut cpu = make();
+        cpu.set_state(&CpuState::hexagon(initial)).unwrap();
+        for _ in 0..PREFIX.len() + 2 {
+            assert!(cpu.step_insn().unwrap().is_none());
+        }
+        let state = cpu.get_state().unwrap();
+        let saved = cpu.capture_backend_context().unwrap().unwrap();
+        assert_eq!(&saved.data[..8], b"RAXHS004");
+        assert_eq!(&saved.data[12..16], &[1, 15, 0, 0]);
+        let mut next = make();
+        let mut bad = saved.clone();
+        bad.data[12] = 0;
+        assert!(
+            next.restore_checkpoint_context(&state, &EmulatorState::default(), Some(&bad))
+                .is_err()
+        );
+        assert_eq!(next.current_pc(), 0);
+        next.restore_checkpoint_context(&state, &EmulatorState::default(), Some(&saved))
+            .unwrap();
+        for _ in 0..3 {
+            assert!(next.step_insn().unwrap().is_none());
+        }
+        assert_eq!(regs(&next).p[0], 0xff);
+        assert_eq!(regs(&next).r[18], 0x1234_5678);
+        let mut bytes = [0; 4];
+        ram.read_slice(&mut bytes, GuestAddress(HIGH)).unwrap();
+        assert_eq!(
+            bytes,
+            match endian {
+                Endianness::Little => 0x7654_3300u32.to_le_bytes(),
+                Endianness::Big => 0x7654_3300u32.to_be_bytes(),
+            }
+        );
+    }
+}

@@ -5,10 +5,12 @@
 use crate::config::HexagonIsa;
 use serde::{Deserialize, Serialize};
 mod events;
+mod guest;
 pub(crate) use events::Event;
 mod interrupts;
 pub(crate) mod tlb;
 
+pub(crate) const GUEST_PRIVILEGE: u8 = 0x1a;
 const BADVA0: u8 = 4;
 const SSR: u8 = 6;
 const MODECTL: u8 = 17;
@@ -30,6 +32,13 @@ pub enum Privilege {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hardware {
+    pub(crate) system: SystemFile,
+    pub(crate) guest: [u32; 4],
+}
+
+// Preserve the exact register and TLB projection used by HS002/3.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SystemFile {
     // Split into banks to keep the checkpoint fixed size.
     banks: [[u32; 32]; 4],
     tlb: tlb::Tlb,
@@ -51,8 +60,8 @@ impl Hardware {
             V69 => 0x69,
         };
         let mut hw = Self {
-            banks: [[0; 32]; 4],
-            tlb: tlb::Tlb::default(),
+            system: SystemFile::default(),
+            guest: [0; 4],
         };
         hw.set(SSR, EX);
         hw.set(12, 0x8fff_0000); // VWCTRL
@@ -79,11 +88,11 @@ impl Hardware {
     }
 
     fn get(&self, index: u8) -> u32 {
-        self.banks[usize::from(index >> 5)][usize::from(index & 31)]
+        self.system.banks[usize::from(index >> 5)][usize::from(index & 31)]
     }
 
     fn set(&mut self, index: u8, value: u32) {
-        self.banks[usize::from(index >> 5)][usize::from(index & 31)] = value;
+        self.system.banks[usize::from(index >> 5)][usize::from(index & 31)] = value;
     }
 
     /// The EX bit overrides the saved UM and GM during exception entry.
@@ -203,8 +212,11 @@ impl Hardware {
     pub(crate) fn from_registers(banks: [[u32; 32]; 4]) -> Option<Self> {
         // HS001 could not acquire a lock and contained no TLB file.
         let hw = Self {
-            banks,
-            tlb: tlb::Tlb::default(),
+            system: SystemFile {
+                banks,
+                ..Default::default()
+            },
+            guest: [0; 4],
         };
         (hw.get(SYSCFG) & tlb::LOCK_MASK == 0 && hw.get(3) & 3 == 0).then_some(hw)
     }

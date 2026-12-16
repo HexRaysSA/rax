@@ -39,6 +39,9 @@ const HVM_CLOCK_TAG: &[u8; 8] = b"RAXHM009";
 const HARDWARE_V1_TAG: &[u8; 8] = b"RAXHS001";
 const HARDWARE_TAG: &[u8; 8] = b"RAXHS002";
 const BUS_TAG: &[u8; 8] = b"RAXHS003";
+// HS004 adds a bus-presence byte and four full-width guest registers.
+// Keep the original format when G0..3 are zero and no G4 is in flight.
+const GUEST_TAG: &[u8; 8] = b"RAXHS004";
 #[path = "checkpoint_bus.rs"]
 mod bus;
 
@@ -48,6 +51,7 @@ struct Retained {
     trace: Option<Trace>,
     count_write: [Option<u32>; 2],
     supervisor: Option<Transfer>,
+    guest: Option<crate::isa::hexagon::decode::GuestTransfer>,
     rte: bool,
 }
 const NO_SCALAR_RESULT: u8 = 0xff;
@@ -558,6 +562,12 @@ impl Image {
                     DecodedInsn::System(_) => {
                         return Err(invalid("retained solo monitor instruction"));
                     }
+                    DecodedInsn::GuestTransfer(access)
+                        if hardware
+                            .is_some_and(|hw| hw.check_guest_register(access.guest).is_err()) =>
+                    {
+                        return Err(invalid("retained privileged G4"));
+                    }
                     DecodedInsn::Rte | DecodedInsn::SupervisorTransfer(_)
                         if !hardware.is_some_and(Hardware::monitor) =>
                     {
@@ -665,6 +675,7 @@ impl Image {
                     .map(|(access, hw)| Transfer::new(access, hw, &initial.r));
                 return Ok(Retained {
                     rte: rules.rte,
+                    guest: rules.guest,
                     paired_gather: rules.vector_source() == Some(VectorSource::Gather),
                     trace,
                     count_write,
@@ -842,9 +853,20 @@ impl HexagonVcpu {
             trace,
             count_write,
             rte,
+            guest,
             supervisor,
             ..
         } = image.validate_words(admitted, tracing, counting, self.hardware())?;
+        if self.hardware.is_some()
+            && guest
+                .filter(|g| g.to_guest)
+                .map(|g| (g, g.source(&self.old_regs().r)))
+                != self.effects.guest_write
+        {
+            return Err(invalid(
+                "pending G transfer differs from admitted instruction",
+            ));
+        }
         if rte != self.effects.rte || supervisor != self.effects.supervisor {
             return Err(invalid(
                 "pending S transfer differs from admitted instruction",
@@ -873,10 +895,17 @@ impl HexagonVcpu {
             {
                 return Err(invalid("invalid hardware register file"));
             }
-            (
-                HARDWARE_TAG,
-                crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
-            )
+            if hw.guest != [0; 4] || guest.is_some() {
+                (
+                    GUEST_TAG,
+                    crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
+                )
+            } else {
+                (
+                    HARDWARE_TAG,
+                    crate::codec::serialize_limited(&(&hw.system, current), MAX_PAYLOAD),
+                )
+            }
         } else if let Some(vm) = &self.hvm {
             if !vm.valid(self.endian) {
                 return Err(invalid("invalid HVM execution state"));
@@ -886,7 +915,7 @@ impl HexagonVcpu {
                     vm: vm.clone(),
                     cpu: current,
                 },
-                guest_write: self.effects.guest_write,
+                guest_write: self.effects.guest_write.map(|(access, _)| access),
             };
             image.validate()?;
             let image = HvmV5Image {
@@ -942,11 +971,17 @@ impl HexagonVcpu {
         } else {
             tag.to_vec()
         };
+        if tag == GUEST_TAG {
+            data[..8].copy_from_slice(GUEST_TAG);
+            data.push(u8::from(!bus.is_empty()));
+        }
+        if data.len() + bus.len() + payload.len() > MAX_PAYLOAD + 8 {
+            return Err(invalid("record exceeds budget"));
+        }
         if !bus.is_empty() {
-            if data.len() + bus.len() + payload.len() > MAX_PAYLOAD + 8 {
-                return Err(invalid("record exceeds budget"));
+            if tag != GUEST_TAG {
+                data[..8].copy_from_slice(BUS_TAG);
             }
-            data[..8].copy_from_slice(BUS_TAG);
             data.extend_from_slice(&bus);
         }
         data.extend_from_slice(&payload);
@@ -961,6 +996,7 @@ impl HexagonVcpu {
         raw.kind == HEXAGON_CONTEXT
             && (raw.data.starts_with(HARDWARE_TAG)
                 || raw.data.starts_with(HARDWARE_V1_TAG)
+                || raw.data.starts_with(GUEST_TAG)
                 || raw.data.starts_with(BUS_TAG))
     }
 
@@ -992,6 +1028,7 @@ impl HexagonVcpu {
             && tag != FP_TAG
             && tag != TRACE_TAG
             && tag != COUNTER_TAG
+            && tag != GUEST_TAG
             && tag != BUS_TAG
             && tag != HARDWARE_TAG
             && tag != HARDWARE_V1_TAG
@@ -1022,7 +1059,8 @@ impl HexagonVcpu {
         // counter and FP envelope removal below.
         let legacy_hardware = tag == HARDWARE_V1_TAG;
         let bus_image = tag == BUS_TAG;
-        let hardware_image = tag == HARDWARE_TAG || legacy_hardware || bus_image;
+        let guest_image = tag == GUEST_TAG;
+        let hardware_image = tag == HARDWARE_TAG || legacy_hardware || bus_image || guest_image;
         if hardware_image != self.hardware.is_some() {
             return Err(invalid("hardware execution profile differs"));
         }
@@ -1083,6 +1121,14 @@ impl HexagonVcpu {
         if virtual_image != self.hvm.is_some() {
             return Err(invalid("HVM execution profile differs"));
         }
+        let (bus_image, payload) = if guest_image {
+            match payload.split_first() {
+                Some((&flag @ 0..=1, rest)) => (flag != 0, rest),
+                _ => return Err(invalid("invalid guest hardware flags")),
+            }
+        } else {
+            (bus_image, payload)
+        };
         let (bus, payload) = bus::split(bus_image, payload)?;
         let legacy = tag == LEGACY_TAG;
         let mut hvm = None;
@@ -1101,6 +1147,16 @@ impl HexagonVcpu {
                 let hw = Hardware::from_registers(banks)
                     .ok_or_else(|| invalid("locked legacy hardware image"))?;
                 (Box::new(hw), cpu)
+            } else if !guest_image {
+                let (system, cpu): (Box<crate::isa::hexagon::hardware::SystemFile>, CurrentImage) =
+                    crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+                (
+                    Box::new(Hardware {
+                        system: *system,
+                        guest: [0; 4],
+                    }),
+                    cpu,
+                )
             } else {
                 crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
             };
@@ -1287,8 +1343,15 @@ impl HexagonVcpu {
             trace,
             count_write,
             rte,
+            guest,
             supervisor,
         } = image.validate_words(admitted, tracing, counting, candidate.hardware())?;
+        if let Some(hw) = candidate.hardware() {
+            if guest_image != (guest.is_some() || hw.guest != [0; 4]) {
+                return Err(invalid("guest register version differs"));
+            }
+            guest_write = guest.filter(|g| g.to_guest);
+        }
         image.validate_increments(self, scatter_adds)?;
         image.install(
             &mut candidate,
@@ -1298,7 +1361,8 @@ impl HexagonVcpu {
             scatter_adds,
         );
         *candidate.effects.multiple.get_mut() = multiple;
-        candidate.effects.guest_write = guest_write;
+        candidate.effects.guest_write =
+            guest_write.map(|access| (access, access.source(&candidate.old_regs().r)));
         candidate.effects.supervisor = supervisor;
         candidate.effects.rte = rte;
         candidate.effects.trace = trace;

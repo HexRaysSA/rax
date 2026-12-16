@@ -6,6 +6,7 @@ use crate::smir::ir::types::{ArchReg, HexagonReg};
 
 #[derive(Default)]
 pub(crate) struct PacketState {
+    pub(crate) guest: Option<(crate::isa::hexagon::decode::GuestTransfer, [u32; 2])>,
     pub(crate) return_pc: Option<u32>,
     pub(crate) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(crate) predicates: u8,
@@ -20,6 +21,7 @@ pub(crate) struct PacketState {
 #[derive(Default)]
 pub(super) struct Controls {
     pub(super) rte: bool,
+    guest: bool,
     supervisor_reads: u128,
     supervisor_writes: u128,
     reads: u32,
@@ -121,6 +123,14 @@ impl Controls {
                     frame[SYSTEM_OUT + usize::from((transfer.access.system + half) & 1)] as u32;
             }
         }
+        if let Some((access, values)) = &mut state.guest
+            && access.to_guest
+        {
+            for half in 0..=u8::from(access.pair) {
+                values[half as usize] =
+                    frame[SYSTEM_OUT + usize::from((access.guest + half) & 1)] as u32;
+            }
+        }
         state.isync = self.isync;
     }
 }
@@ -128,7 +138,22 @@ impl Controls {
 impl Controls {
     // At most one slot-3 instruction owns the two halves. Separate input
     // and output cells keep a swap independent of emission order.
+    pub(super) fn guest_cell(&mut self, index: u8, write: bool) -> Option<usize> {
+        if index >= 32 || (!self.guest && (self.supervisor_reads | self.supervisor_writes) != 0) {
+            return None;
+        }
+        self.guest = true;
+        self.slot_cell(index, write)
+    }
+
     pub(super) fn system_cell(&mut self, index: u8, write: bool) -> Option<usize> {
+        if self.guest {
+            return None;
+        }
+        self.slot_cell(index, write)
+    }
+
+    fn slot_cell(&mut self, index: u8, write: bool) -> Option<usize> {
         let bit = 1u128.checked_shl(u32::from(index))?;
         let (seen, cell) = if write {
             (&mut self.supervisor_writes, SYSTEM_OUT)
@@ -149,6 +174,30 @@ impl Controls {
         }
         if let Some(pc) = state.return_pc {
             frame[RETURN_PC] = u64::from(pc);
+        }
+        // G4 and supervisor transfers both occupy slot 3. They may
+        // share cells, but never a packet or an admission mask.
+        if self.guest != state.guest.is_some() {
+            return false;
+        }
+        if let Some((access, values)) = state.guest {
+            let mask = (if access.pair { 3u128 } else { 1u128 }) << access.guest;
+            let (reads, writes) = if access.to_guest {
+                (0, mask)
+            } else {
+                (mask, 0)
+            };
+            if state.supervisor.is_some()
+                || self.supervisor_reads != reads
+                || self.supervisor_writes != writes
+            {
+                return false;
+            }
+            for half in 0..=u8::from(access.pair) {
+                frame[SYSTEM_IN + usize::from((access.guest + half) & 1)] =
+                    u64::from(values[half as usize]);
+            }
+            return true;
         }
         let Some(transfer) = state.supervisor else {
             return self.supervisor_reads == 0 && self.supervisor_writes == 0;

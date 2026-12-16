@@ -234,7 +234,7 @@ fn unimplemented_g_numbers_fault_without_aliasing_the_event_record() {
 }
 
 #[test]
-fn smir_reads_the_live_record_across_multiple_packets_and_declines_flat_mode() {
+fn smir_reads_the_live_record_across_packets_and_faults_on_flat_user_access() {
     use rax::smir::ir::ops::OpKind;
     for level in LEVELS {
         let words = [0x6302_c002, 0x6822_c006];
@@ -264,7 +264,7 @@ fn smir_reads_the_live_record_across_multiple_packets_and_declines_flat_mode() {
         let mut flat = context(&regs(&g.cpu));
         assert!(matches!(
             SmirInterpreter::new().execute_block(&mut flat, &mut g.mem, b),
-            BlockResult::Exit(ExitReason::Unsupported { addr: 0x1000, .. })
+            BlockResult::Exit(ExitReason::Interrupt { vector: 0x1a })
         ));
         assert_eq!((flat.pc, flat.insn_count), (0x1000, 0));
     }
@@ -289,7 +289,10 @@ fn paired_guest_words_preserve_half_order_in_both_endian_profiles() {
         initial.r[..4].copy_from_slice(&FRAME);
         let mut flat = HexagonVcpu::new(0, ram.clone(), HexagonIsa::V68, order);
         flat.set_state(&CpuState::hexagon(initial.clone())).unwrap();
-        assert!(flat.step_insn().is_err());
+        assert!(matches!(
+            flat.step_insn(),
+            Ok(Some(VcpuExit::Exception(0x1a)))
+        ));
         assert_eq!((flat.current_pc(), flat.instruction_count()), (0x1000, 0));
         let mut cpu = HexagonVcpu::new_hvm(0, ram, HexagonIsa::V68, order);
         cpu.set_state(&CpuState::hexagon(initial.clone())).unwrap();
@@ -314,6 +317,59 @@ fn paired_guest_words_preserve_half_order_in_both_endian_profiles() {
             };
             assert_eq!(&h.r[28..], &FRAME);
             assert_eq!((h.sp, h.fp, h.lr), (FRAME[1], FRAME[2], FRAME[3]));
+        }
+    }
+}
+
+#[test]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn packet_lowerer_uses_the_current_guest_record_across_every_profile() {
+    use HexagonIsa::*;
+    let words = [
+        0x6300_c000u32,
+        0x6302_c002,
+        0x6820_c01c,
+        0x6822_c01e,
+        0x6201_c003,
+        0x6a23_c00b,
+    ];
+    for isa in [V4, V5, V55, V60, V62, V65, V66, V67, V68, V69] {
+        for order in [Endianness::Little, Endianness::Big] {
+            let code: Vec<_> = words
+                .into_iter()
+                .flat_map(|w| match order {
+                    Endianness::Little => w.to_le_bytes(),
+                    Endianness::Big => w.to_be_bytes(),
+                })
+                .collect();
+            let ram = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x2000)]).unwrap());
+            ram.write_slice(&code, GuestAddress(0x1000)).unwrap();
+            for level in LEVELS {
+                let mut cpu = HexagonVcpu::new_hvm(0, ram.clone(), isa, order);
+                for k in [0, 0x5aa5_1234] {
+                    let mut r = HexagonRegisters::default();
+                    let expected = FRAME.map(|w| w ^ k);
+                    r.r[..4].copy_from_slice(&expected);
+                    r.set_pc(0x1000);
+                    cpu.set_state(&CpuState::hexagon(r)).unwrap();
+                    for word in words {
+                        let count = cpu.jit_stats().native_packets;
+                        assert!(cpu.step_jit(level).unwrap().is_none());
+                        if std::env::var_os("RAX_NO_JIT").is_none() {
+                            assert_eq!(
+                                cpu.jit_stats().native_packets,
+                                count + 1,
+                                "{word:x} {isa:?} {level:?}"
+                            );
+                        }
+                    }
+                    assert_eq!(&regs(&cpu).r[28..32], &expected);
+                    assert_eq!(regs(&cpu).r[11], expected[1]);
+                }
+            }
         }
     }
 }

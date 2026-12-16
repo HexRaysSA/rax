@@ -137,7 +137,7 @@ impl Tlb {
 impl Hardware {
     /// Read back an entry using the same wrap as TLBR.
     pub fn tlb_entry(&self, index: u32) -> u64 {
-        self.tlb.read(index)
+        self.system.tlb.read(index)
     }
 
     pub(crate) fn lock_busy(&self, command: TlbCommand) -> bool {
@@ -154,11 +154,11 @@ impl Hardware {
         let mut value = 0;
         let change = match command {
             Read => {
-                value = self.tlb.read(arg);
+                value = self.system.tlb.read(arg);
                 None
             }
             Probe => {
-                value = u64::from(self.tlb.probe(arg));
+                value = u64::from(self.system.tlb.probe(arg));
                 None
             }
             Write => Some(Change::Write {
@@ -167,7 +167,7 @@ impl Hardware {
             }),
             InvalidateAsid => Some(Change::Invalidate { asid: asid(arg) }),
             ConditionalWrite | Overlap => {
-                let found = self.tlb.overlap(entry);
+                let found = self.system.tlb.overlap(entry);
                 value = u64::from(found);
                 (command == ConditionalWrite && found == MISS).then_some(Change::Write {
                     slot: slot(arg),
@@ -188,9 +188,9 @@ impl Hardware {
 
     pub(crate) fn publish_tlb(&mut self, change: Change) {
         match change {
-            Change::Write { slot, value } => *self.tlb.cell(slot) = value,
+            Change::Write { slot, value } => *self.system.tlb.cell(slot) = value,
             Change::Invalidate { asid } => {
-                for raw in self.tlb.banks.iter_mut().flatten() {
+                for raw in self.system.tlb.banks.iter_mut().flatten() {
                     let entry = Entry(*raw);
                     if !entry.global() && entry.asid() == asid {
                         *raw &= !VALID;

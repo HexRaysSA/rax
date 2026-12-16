@@ -323,6 +323,15 @@ impl<H: Host> Compiler<'_, H> {
                     }
                 }
             }
+            K::HexagonGuestRead { dst, index } => {
+                self.host.load(A, self.controls.guest_cell(index, false)?);
+                self.write(dst, W32)
+            }
+            K::HexagonGuestWrite { src, index } => {
+                self.read(A, src)?;
+                self.host.store(self.controls.guest_cell(index, true)?, A);
+                Some(())
+            }
             K::HexagonSupervisor(access) => {
                 use crate::smir::ir::ops::HexagonSupervisorOp::{
                     Read, Return, Write, WriteInterrupt,

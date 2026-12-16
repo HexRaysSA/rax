@@ -511,3 +511,71 @@ fn software_interrupt_bitmaps() {
     };
     check(&cases, &image, &expected);
 }
+
+#[test]
+fn guest_register_file_and_cycle_permissions() {
+    // All single indices and both halves of all aligned pairs. Raw
+    // encodings let LLVM assemble the unassigned register numbers.
+    let mut cases = Vec::new();
+    for index in 0..32u32 {
+        let w = 0x6202_c000 | index;
+        let r = 0x6a20_c002 | (index << 16);
+        // G17 is the output mailbox on V68, but the vendor simulator
+        // maps it to a newer read-only PMU extension. Compare reset
+        // reads here. hardware::guest checks both mailbox write paths.
+        if index == 17 {
+            cases.push(("G17 reset".into(), format!(".word {r:#x}")));
+            continue;
+        }
+        cases.push((
+            format!("G{index}"),
+            format!("r2=##0xaabbddef\n.word {w:#x}\n.word {r:#x}"),
+        ));
+    }
+    for index in (0..32u32).step_by(2) {
+        let w = 0x6302_c000 | index;
+        let r = 0x6820_c004 | (index << 16);
+        for half in 0..2 {
+            if index == 16 {
+                cases.push((
+                    format!("G17:16 reset +{half}"),
+                    format!(".word {r:#x}\n r2=r{}", 4 + half),
+                ));
+                continue;
+            }
+            cases.push((
+                format!("pair G{index}+{half}"),
+                format!(
+                    "r2=##0x9abcdef7\n r3=##0x1234abcd\n.word {w:#x}\n.word {r:#x}\n r2=r{}",
+                    4 + half
+                ),
+            ));
+        }
+    }
+    // Seed once. The simulator's hexagon_set_sys_pcycle_count_low
+    // ORs the old high half into a subsequent low write.
+    cases.push((
+        "PCYCLE seed".into(),
+        "r4=##0xa5a51002\n r5=##0x11223344\n .word 0x6d04c01e\n .word 0x6d04c030
+         r4=##0x3456789a\n r5=##0x01234567\n .word 0x6d04c032\n .word 0x6e9ec002"
+            .into(),
+    ));
+    for grants in [0u32, 1 << 23, 1 << 24, 3 << 23] {
+        let init = format!("r8=##{grants:#x}\n ssr=r8\n isync");
+        for index in 24..=29u32 {
+            let r = 0x6a20_c002 | (index << 16);
+            cases.push((
+                format!("flags {grants:x} G{index}"),
+                format!("{init}\n.word {r:#x}"),
+            ));
+        }
+    }
+    // Return to an unprivileged saved Guest context. No S accesses
+    // follow. The final trap transfers to the default Monitor vector.
+    cases.push(("Guest pair".into(),"r8=##0x90000\n ssr=r8\n isync\n r4=##0xcc775533\n r5=##0x5a5a55aa\n.word 0x6304c002\n.word 0x6822c002".into()));
+    cases.push(("Guest high half".into(), "r2=r3".into()));
+    let Some((image, data)) = oracle(&firmware(&cases), cases.len()) else {
+        return;
+    };
+    check(&cases, &image, &data);
+}

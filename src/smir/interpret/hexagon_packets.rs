@@ -743,13 +743,23 @@ impl SmirInterpreter {
                     continue;
                 }
                 OpKind::HexagonGuestRead { index, dst } => {
-                    let value = hvm::event_record(context)[index as usize];
+                    let value = if let Some(hw) = memory.hardware.registers.as_deref() {
+                        hw.read_guest(index)
+                    } else {
+                        hvm::event_record(context)[index as usize]
+                    };
                     context.write_vreg(dst, u64::from(value));
                     continue;
                 }
                 OpKind::HexagonGuestWrite { index, src } => {
                     let value = context.read_vreg(src) as u32;
-                    hvm::event_record(context)[index as usize] = value;
+                    if let ArchRegState::Hexagon(h) = &mut context.arch_regs
+                        && let Some(hw) = h.hardware.as_deref_mut()
+                    {
+                        hw.write_guest(index, value);
+                    } else {
+                        hvm::event_record(context)[index as usize] = value;
+                    }
                     continue;
                 }
                 _ => {}
