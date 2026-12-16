@@ -196,8 +196,9 @@ single exchanges on both engines, then substitutes a pair exchange and
 a NOP on RAX and requires the same result. Separate packet tests check
 both halves and rollback. The hardware profile also translates memory
 and handles JTLB events as described below. The [thread controls](monitor.md#thread-control)
-operate on one hardware thread. Other event classes, data cache contents,
-performance monitoring and scheduling multiple threads remain separate.
+operate on one hardware thread. The [data and L2 tag ports](monitor.md#indexed-data-and-l2-cache-operations)
+support explicit maintenance. Automatic data fills, performance monitoring
+and scheduling multiple threads remain separate.
 
 ### Monitor cache reset and physical reads
 
@@ -411,7 +412,8 @@ supply any pending write. HS001–HS003 restore G0–G3 as zero.
 after the G file. `RAXHS006` also stores [demand-fill origins](monitor.md#instruction-fetch).
 An empty array normally keeps the previous version. A waiting or stopped
 thread uses [`RAXHS007`](monitor.md#thread-control), including when its
-array is empty.
+array is empty. Nonempty data or unified tags select
+[`RAXHS008`](monitor.md#indexed-data-and-l2-cache-operations).
 
 ### Comet interrupts
 

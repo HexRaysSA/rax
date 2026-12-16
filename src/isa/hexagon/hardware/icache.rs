@@ -44,6 +44,7 @@ impl Selection {
 #[derive(Clone, Copy)]
 pub(crate) enum Change {
     All(Cache),
+    Tag(super::tags::TagWrite),
     InstructionSet(u32),
     Invalidate(Selection),
     WriteTag { key: u16, tag: u32 },
@@ -56,7 +57,7 @@ impl Change {
     pub(crate) fn selection(self) -> Option<Selection> {
         Some(match self {
             Self::All(Cache::Instruction) => Selection { index: 0, mask: 0 },
-            Self::All(_) => return None,
+            Self::Tag(_) | Self::All(_) => return None,
             Self::InstructionSet(index) => Selection { index, mask: 0xfe0 },
             Self::Invalidate(selection) => selection,
             Self::WriteTag { key, .. } | Self::WriteData { key, .. } => Selection {
@@ -198,7 +199,11 @@ impl Hardware {
     }
 
     pub(crate) fn publish_cache(&mut self, change: Change) {
+        use crate::isa::hexagon::decode::TagArray;
         match change {
+            Change::Tag(write) => self.tags.publish(write),
+            Change::All(Cache::Data) => self.tags.kill(TagArray::Data),
+            Change::All(Cache::Unified) => self.tags.kill(TagArray::L2),
             Change::WriteTag { key, tag } => {
                 self.icache.remove_origin(key);
                 self.icache.update(key, |l| l.tag = tag);

@@ -33,9 +33,10 @@ pub(super) fn lower(
     let mut seen = 0;
     let mut contested = 0;
     let mut cabac = false;
-    for op in body {
+    for (index, op) in body.iter().enumerate() {
         if let OpKind::HexagonSystem(operation) = op.kind
-            && (body.len() != 1 || !operation.valid())
+            && (!operation.valid()
+                || (body.len() != 1 && !operation.valid_alu_group(ops, index + 1)))
         {
             return None;
         }
@@ -337,7 +338,12 @@ impl<H: Host> Compiler<'_, H> {
                     SystemOperation::InvalidateAddress { base } => {
                         self.instruction_invalidate(base)
                     }
-                    SystemOperation::InstructionCache(op) => self.instruction_index(op),
+                    SystemOperation::InstructionCache(op) => {
+                        self.cache_index(op, TransferKind::InstructionIndex(op.command))
+                    }
+                    SystemOperation::CacheTag(op) => {
+                        self.cache_index(op, TransferKind::CacheTag(op.command))
+                    }
                     SystemOperation::Tlb(op) => self.tlb_request(op),
                     SystemOperation::PhysicalLoad { dst, low, high } => {
                         self.physical_load(dst, low, high)

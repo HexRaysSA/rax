@@ -1,6 +1,7 @@
 //! Decode the exact version selected before removing clock envelopes.
 //! HS005 stores array rows, HS006 additionally stores physical origins.
 //! HS007 stores a full hardware image when a thread is waiting or off.
+//! HS008 additionally carries nonempty L1 data or unified tag arrays.
 use super::*;
 use crate::isa::hexagon::hardware::{
     SystemFile,
@@ -18,8 +19,20 @@ pub(super) fn restore(
         let hw = Hardware::from_registers(banks)
             .ok_or_else(|| invalid("locked legacy hardware image"))?;
         (Box::new(hw), cpu)
-    } else if tag == FETCH_TAG || tag == IDLE_TAG {
+    } else if tag == CACHE_TAG {
         crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+    } else if tag == FETCH_TAG || tag == IDLE_TAG {
+        let (system, guest, icache, cpu): (Box<SystemFile>, [u32; 4], Array, CurrentImage) =
+            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+        (
+            Box::new(Hardware {
+                system: *system,
+                guest,
+                icache,
+                tags: Default::default(),
+            }),
+            cpu,
+        )
     } else {
         let (system, guest, lines, cpu): (Box<SystemFile>, [u32; 4], Vec<Line>, CurrentImage) =
             if tag == ICACHE_TAG {
@@ -39,11 +52,15 @@ pub(super) fn restore(
                 system: *system,
                 guest,
                 icache: Array::maintained(lines),
+                tags: Default::default(),
             }),
             cpu,
         )
     };
-    if (tag == IDLE_TAG) != hw.idle()
+    if (tag == CACHE_TAG) != hw.tags.present() {
+        return Err(invalid("cache tag version differs"));
+    }
+    if (tag != CACHE_TAG && (tag == IDLE_TAG) != hw.idle())
         || hw.idle() && (cpu.core.initial.is_some() || cpu.core.halted)
     {
         return Err(invalid(
@@ -51,6 +68,7 @@ pub(super) fn restore(
         ));
     }
     if tag != IDLE_TAG
+        && tag != CACHE_TAG
         && ((tag == ICACHE_TAG || tag == FETCH_TAG) != hw.icache.present()
             || (tag == FETCH_TAG) != hw.icache.has_demand(hw.read(29) as u8))
     {

@@ -1320,6 +1320,7 @@ fn histogram_load_and_store_confine_the_index_to_the_allocated_bank() {
     );
 }
 
+mod cache_tags;
 mod threads;
 mod transfers;
 

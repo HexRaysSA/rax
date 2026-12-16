@@ -55,13 +55,19 @@ impl HexagonSupervisorOp {
 }
 
 impl crate::isa::hexagon::decode::SystemOperation<VReg> {
-    /// Solo SYSTEM operands are encoded GPRs. Reject synthetic operands
+    /// SYSTEM operands are encoded GPRs. Reject synthetic operands
     /// before entering a packet or touching the physical address space.
     pub(crate) fn valid(self) -> bool {
         use crate::isa::hexagon::decode::{SystemOperation, TlbCommand};
         use crate::smir::ir::types::{ArchReg, HexagonReg};
         if let SystemOperation::Thread { command, mask } = self
             && command.uses_mask() != mask.is_some()
+        {
+            return false;
+        }
+        if let SystemOperation::CacheTag(op) = self
+            && (op.command.has_input() != op.value.is_some()
+                || op.command.reads_array() != op.dst.is_some())
         {
             return false;
         }
@@ -93,5 +99,75 @@ impl crate::isa::hexagon::decode::SystemOperation<VReg> {
         self.sources()
             .chain(self.destinations())
             .all(|reg| matches!(reg, VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31)))))
+    }
+}
+
+impl crate::isa::hexagon::decode::SystemOperation<VReg> {
+    /// A handwritten solo boundary does not authorize an arbitrary
+    /// companion. Check the original packet with the ISA issue rules
+    /// and require its final operation to match the supplied operands.
+    pub(crate) fn valid_alu_group(self, ops: &[super::SmirOp], index: usize) -> bool {
+        use super::OpKind as K;
+        use crate::isa::hexagon::decode::{DecodedInsn, PacketRules, packet_word};
+        use crate::smir::ir::types::{ArchReg, HexagonReg};
+        if !self.permits_alu() || !self.valid() {
+            return false;
+        }
+        let Some(start) = ops[..index]
+            .iter()
+            .rposition(|op| matches!(op.kind, K::HexagonPacketBegin))
+        else {
+            return false;
+        };
+        let Some(end) = ops[index + 1..]
+            .iter()
+            .find(|op| op.kind.hexagon_clock_profile().is_some())
+        else {
+            return false;
+        };
+        let K::HexagonEncodedCommit { isa, words } = end.kind else {
+            return false;
+        };
+        let span = (end.guest_pc as u32).wrapping_sub(ops[start].guest_pc as u32);
+        if !matches!(span, 4 | 8 | 12) || ops[index].guest_pc != end.guest_pc {
+            return false;
+        }
+        let last = span as usize / 4;
+        if words[last + 1..].iter().any(|&w| w != 0) {
+            return false;
+        }
+        // No other packet service, memory effect or trap can be smuggled
+        // into a lifted ALU group. Register claims are bookkeeping.
+        for (i, peer) in ops.iter().enumerate().skip(start + 1) {
+            if peer.kind.hexagon_clock_profile().is_some() {
+                break;
+            }
+            if i != index
+                && peer.kind.has_side_effects()
+                && !matches!(peer.kind, K::HexagonCheckGprWrites { .. })
+            {
+                return false;
+            }
+        }
+        let mut rules = PacketRules::default();
+        let mut extension = None;
+        for (i, &word) in words[..=last].iter().enumerate() {
+            let parse = word >> 14 & 3;
+            if parse == 0 || (parse == 3) != (i == last) || !rules.word(word) {
+                return false;
+            }
+            let Ok((decoded, _)) = packet_word(word, extension.take(), isa) else {
+                return false;
+            };
+            if !rules.accept(&decoded.insn, decoded.opcode, isa) {
+                return false;
+            }
+            if let DecodedInsn::ImmExt { value } = decoded.insn {
+                extension = Some(value);
+            }
+        }
+        rules.machine.is_some_and(|command| {
+            command.map(|r| VReg::Arch(ArchReg::Hexagon(HexagonReg::R(r)))) == self
+        })
     }
 }

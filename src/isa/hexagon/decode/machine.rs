@@ -1,4 +1,4 @@
-//! Solo system operations. ICINVA uses the generated User decoder and
+//! System operations. ICINVA uses the generated User decoder and
 //! shares the checked system operand representation after lifting.
 //! V69 PRM pp.314,326,329,334. Ignore dash bits, keep parse bits for
 //! the packet decoder and do not inherit an immediate extender.
@@ -55,6 +55,7 @@ pub enum SystemOperation<R> {
     },
     Invalidate(Cache),
     InstructionCache(super::IcacheOperation<R>),
+    CacheTag(super::TagOperation<R>),
     InvalidateAddress {
         base: R,
     },
@@ -105,6 +106,7 @@ impl SystemOperation<u8> {
             },
             Self::Tlb(op) => SystemOperation::Tlb(op.map(reg)),
             Self::InstructionCache(op) => SystemOperation::InstructionCache(op.map(reg)),
+            Self::CacheTag(op) => SystemOperation::CacheTag(op.map(reg)),
             Self::Invalidate(cache) => SystemOperation::Invalidate(cache),
             Self::InvalidateAddress { base } => {
                 SystemOperation::InvalidateAddress { base: reg(base) }
@@ -119,11 +121,18 @@ impl SystemOperation<u8> {
 }
 
 impl<R: Copy> SystemOperation<R> {
+    /// Tag writes are solo. Reads and indexed maintenance can follow
+    /// ALU32 and non-FP XTYPE operations.
+    pub(crate) fn permits_alu(self) -> bool {
+        matches!(self, Self::CacheTag(op) if !op.command.has_input())
+    }
+
     pub(crate) fn opcode(self) -> &'static str {
         match self {
             Self::Thread { command, .. } => command.opcode(),
             Self::Tlb(op) => op.command.opcode(),
             Self::InstructionCache(op) => op.command.opcode(),
+            Self::CacheTag(op) => op.command.opcode(),
             Self::InvalidateAddress { .. } => "Y2_icinva",
             Self::Invalidate(Cache::Instruction) => "Y2_ickill",
             Self::Invalidate(Cache::Data) => "Y2_dckill",
@@ -138,6 +147,7 @@ impl<R: Copy> SystemOperation<R> {
             Self::Invalidate(_) => [None; 3],
             Self::InvalidateAddress { base } => [Some(base), None, None],
             Self::InstructionCache(op) => [Some(op.index), op.value, None],
+            Self::CacheTag(op) => [Some(op.index), op.value, None],
             Self::PhysicalLoad { low, high, .. } => [Some(low), Some(high), None],
             Self::Tlb(op) => [op.entry.map(|v| v[0]), op.entry.map(|v| v[1]), op.argument],
         }
@@ -151,6 +161,7 @@ impl<R: Copy> SystemOperation<R> {
                 (None, None)
             }
             Self::InstructionCache(op) => (op.dst, None),
+            Self::CacheTag(op) => (op.dst, None),
             Self::PhysicalLoad { dst, .. } => (Some(dst), None),
             Self::Tlb(op) => (op.result, op.upper),
         };

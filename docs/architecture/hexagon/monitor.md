@@ -231,6 +231,49 @@ backend supplies a side-effect-free `SmirMemory::hexagon_instruction_bytes`
 for fills. The older hand-built commit variants remain usable with
 ICEN clear.
 
+## Indexed data and L2 cache operations
+
+The Monitor ports `dctagr`, `dctagw`, `dccleanidx`, `dcinvidx` and
+`dccleaninvidx` select L1 data tags. Their L2 counterparts operate on a
+separate array. These slot 0 operations consume old register values and
+never translate the selector. Writes require a solo packet. Reads and
+maintenance allow ALU and non-floating-point XTYPE companions. A packet
+fault cancels the update.
+
+The [L1 selector](80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.txt#L77975)
+uses Rs[11:5] and way Rs[2:0] on V62 and V65. The board assumes this
+layout for V4 through V60 as well. V66 and later use Rs[10:5] and
+way Rs[1:0]. The diagnostic port carries the tag in bits 23:0 and state
+in bits 30:29. V62 and V65 distinguish the two clean encodings on read.
+The newer write-through profile maps 0b11 to 0b01 as specified for V68
+and V69. The same mapping for V66 and V67 is a board choice.
+
+The unsegmented L2 has 1,048,576 bytes / (8 ways × 128 bytes) = 1,024
+sets. [Tag reads and writes](80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.txt#L80986)
+use Rs[31:8] and Rs[7:0]. The manuals leave nonexistent entries undefined.
+RAX reads zero and discards writes to those entries. [Maintenance by
+index](80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.txt#L79920)
+uses Rs[17:8] and Rs[2:0]. Tag bits 31:30 carry attributes, 28:8 hold
+PA[35:15], 4 and 3 hold lock and reserve, and 2:0 hold state. Cleaning
+changes dirty state 6 to clean state 4. Invalidation clears the state
+field while retaining the other visible bits. This applies to global
+kills as well.
+
+Ordinary loads and stores still use coherent RAM without allocating data
+tags. These ports model explicit tag state. Both pinned system simulators
+return zero even after nonzero writes. The differential tests check reset
+and zero-valued maintenance on both. Nonzero tests use the bit fields in
+the [V69 PRM, pp. 315, 328 and 332](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf)
+and the revision-specific layouts above.
+
+When either array contains nonzero entries, `RAXHS008` stores the
+full hardware state, including idle mode and instruction fetch origins.
+Two row counts of 64 bits each precede their respective arrays, L1 then
+L2. Each row has a 16-bit set × ways + way key and a 32-bit port value.
+Restore requires strictly increasing keys within the array, in-range
+selectors and canonical nonzero values. Earlier versions supply empty
+arrays.
+
 ## Indexed instruction cache operations
 
 The Monitor board selects 32 KiB of instruction storage with 32-byte

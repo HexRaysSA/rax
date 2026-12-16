@@ -253,9 +253,10 @@ impl<H: Host> Compiler<'_, H> {
         Some(())
     }
 
-    pub(super) fn instruction_index(
+    pub(super) fn cache_index<C>(
         &mut self,
-        op: crate::isa::hexagon::decode::IcacheOperation<VReg>,
+        op: crate::isa::hexagon::decode::CacheIndex<VReg, C>,
+        kind: TransferKind,
     ) -> Option<()> {
         if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
             return None;
@@ -268,7 +269,7 @@ impl<H: Host> Compiler<'_, H> {
         }
         self.transfers.boundaries.push(memory::Boundary {
             resume: self.host.finish(),
-            kind: TransferKind::InstructionIndex(op.command),
+            kind,
         });
         if let Some(dst) = op.dst {
             self.host.load(A, memory::VALUE);

@@ -141,16 +141,11 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                     {"letter":"d","bits":[4,3,2,1,0],"value":dst,"width":5},
                 ])
             }
+            HexInsn::System(hex_decode::SystemOperation::CacheTag(op)) => {
+                cache_index_fields(op.index, op.value, op.dst)
+            }
             HexInsn::System(hex_decode::SystemOperation::InstructionCache(op)) => {
-                let mut fields =
-                    vec![json!({"letter":"s","bits":[20,19,18,17,16],"value":op.index,"width":5})];
-                if let Some(t) = op.value {
-                    fields.push(json!({"letter":"t","bits":[12,11,10,9,8],"value":t,"width":5}));
-                }
-                if let Some(d) = op.dst {
-                    fields.push(json!({"letter":"d","bits":[4,3,2,1,0],"value":d,"width":5}));
-                }
-                Value::Array(fields)
+                cache_index_fields(op.index, op.value, op.dst)
             }
             HexInsn::System(hex_decode::SystemOperation::Tlb(op)) => {
                 let mut fields = Vec::new();
@@ -412,6 +407,11 @@ pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
         hex_decode::SystemOperation::Thread { command, mask } => json!({
             "opcode":"hexagon_thread", "command":command.opcode(),
             "thread_mask":mask.map(|reg|reg.oracle_json()),
+        }),
+        hex_decode::SystemOperation::CacheTag(op) => json!({
+            "opcode":"hexagon_cache_tag", "command":op.command.opcode(),
+            "index":op.index.oracle_json(), "value":op.value.map(|v|v.oracle_json()),
+            "dst":op.dst.map(|v|v.oracle_json()),
         }),
         hex_decode::SystemOperation::InstructionCache(op) => json!({
             "opcode":"hexagon_icache_index", "command":op.command.opcode(),
@@ -823,4 +823,15 @@ pub(super) fn hexagon_reg_name(reg: &HexagonReg) -> String {
         HexagonReg::M(n) => format!("m{n}"),
         HexagonReg::Cs(n) => format!("cs{n}"),
     }
+}
+
+fn cache_index_fields(index: u8, value: Option<u8>, dst: Option<u8>) -> Value {
+    let mut fields = vec![json!({"letter":"s","bits":[20,19,18,17,16],"value":index,"width":5})];
+    if let Some(t) = value {
+        fields.push(json!({"letter":"t","bits":[12,11,10,9,8],"value":t,"width":5}));
+    }
+    if let Some(d) = dst {
+        fields.push(json!({"letter":"d","bits":[4,3,2,1,0],"value":d,"width":5}));
+    }
+    Value::Array(fields)
 }

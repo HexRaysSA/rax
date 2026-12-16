@@ -1,6 +1,8 @@
 use crate::config::HexagonIsa;
 
 mod branches;
+mod cache_index;
+pub use cache_index::{CacheIndex, TagAction, TagArray, TagCommand, TagOperation};
 mod compound;
 mod duplex;
 mod guest;

@@ -174,6 +174,21 @@ impl HexagonVcpu {
         {
             self.effects.thread = Some(command);
         }
+        if let SystemOperation::CacheTag(operation) = op {
+            let r = &self.old_regs().r;
+            let (result, change) = self
+                .hardware()
+                .expect("admitted tag operation")
+                .request_tag(
+                    operation.command,
+                    r[usize::from(operation.index)],
+                    operation.value.map_or(0, |reg| r[usize::from(reg)]),
+                );
+            if let Some(dst) = operation.dst {
+                new_r[usize::from(dst)] = Some(result);
+            }
+            self.effects.cache = change;
+        }
         if let SystemOperation::InstructionCache(operation) = op {
             let r = &self.old_regs().r;
             let (result, change) = self

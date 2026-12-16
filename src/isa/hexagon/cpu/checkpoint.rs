@@ -45,6 +45,7 @@ const GUEST_TAG: &[u8; 8] = b"RAXHS004";
 const ICACHE_TAG: &[u8; 8] = b"RAXHS005";
 const FETCH_TAG: &[u8; 8] = b"RAXHS006";
 const IDLE_TAG: &[u8; 8] = b"RAXHS007";
+const CACHE_TAG: &[u8; 8] = b"RAXHS008";
 #[path = "checkpoint_bus.rs"]
 mod bus;
 #[path = "checkpoint_hardware.rs"]
@@ -901,15 +902,23 @@ impl HexagonVcpu {
             {
                 return Err(invalid("invalid hardware register file"));
             }
-            if hw.idle() || hw.icache.has_demand(hw.read(29) as u8) {
-                if hw.idle()
-                    && (current.core.initial.is_some() || current.core.halted || !bus.is_empty())
-                {
-                    return Err(invalid("suspended or halted idle thread"));
-                }
+            if hw.idle()
+                && (current.core.initial.is_some() || current.core.halted || !bus.is_empty())
+            {
+                return Err(invalid("suspended or halted idle thread"));
+            }
+            if hw.tags.present() {
+                (
+                    CACHE_TAG,
+                    crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
+                )
+            } else if hw.idle() || hw.icache.has_demand(hw.read(29) as u8) {
                 (
                     if hw.idle() { IDLE_TAG } else { FETCH_TAG },
-                    crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
+                    crate::codec::serialize_limited(
+                        &(&hw.system, &hw.guest, &hw.icache, current),
+                        MAX_PAYLOAD,
+                    ),
                 )
             } else if hw.icache.present() {
                 (
@@ -995,8 +1004,11 @@ impl HexagonVcpu {
         } else {
             tag.to_vec()
         };
-        let carries_bus_flag =
-            tag == GUEST_TAG || tag == ICACHE_TAG || tag == FETCH_TAG || tag == IDLE_TAG;
+        let carries_bus_flag = tag == GUEST_TAG
+            || tag == ICACHE_TAG
+            || tag == FETCH_TAG
+            || tag == IDLE_TAG
+            || tag == CACHE_TAG;
         if carries_bus_flag {
             data[..8].copy_from_slice(tag);
             data.push(u8::from(!bus.is_empty()));
@@ -1026,6 +1038,7 @@ impl HexagonVcpu {
                 || raw.data.starts_with(ICACHE_TAG)
                 || raw.data.starts_with(FETCH_TAG)
                 || raw.data.starts_with(IDLE_TAG)
+                || raw.data.starts_with(CACHE_TAG)
                 || raw.data.starts_with(BUS_TAG))
     }
 
@@ -1061,6 +1074,7 @@ impl HexagonVcpu {
             && tag != ICACHE_TAG
             && tag != FETCH_TAG
             && tag != IDLE_TAG
+            && tag != CACHE_TAG
             && tag != BUS_TAG
             && tag != HARDWARE_TAG
             && tag != HARDWARE_V1_TAG
@@ -1092,7 +1106,8 @@ impl HexagonVcpu {
         let hardware_tag = tag;
         let legacy_hardware = tag == HARDWARE_V1_TAG;
         let bus_image = tag == BUS_TAG;
-        let icache_image = tag == ICACHE_TAG || tag == FETCH_TAG || tag == IDLE_TAG;
+        let icache_image =
+            tag == ICACHE_TAG || tag == FETCH_TAG || tag == IDLE_TAG || tag == CACHE_TAG;
         let guest_image = tag == GUEST_TAG || icache_image;
         let hardware_image = tag == HARDWARE_TAG || legacy_hardware || bus_image || guest_image;
         if hardware_image != self.hardware.is_some() {
@@ -1363,6 +1378,9 @@ impl HexagonVcpu {
             supervisor,
         } = image.validate_words(admitted, tracing, counting, candidate.hardware())?;
         if let Some(hw) = candidate.hardware() {
+            if hw.idle() && bus_image {
+                return Err(invalid("device prefix on an idle thread"));
+            }
             if !icache_image && guest_image != (guest.is_some() || hw.guest != [0; 4]) {
                 return Err(invalid("guest register version differs"));
             }

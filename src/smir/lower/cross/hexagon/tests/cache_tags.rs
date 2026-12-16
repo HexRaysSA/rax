@@ -1,0 +1,82 @@
+use super::*;
+use crate::isa::hexagon::decode::{
+    SystemOperation, TagAction::*, TagArray::*, TagCommand, TagOperation,
+};
+
+#[test]
+fn indexed_data_and_l2_ports_reject_malformed_or_unproven_peers() {
+    for array in [Data, L2] {
+        for action in [Read, Write, Clean, Invalidate, CleanInvalidate] {
+            for index in [r(31), r(32), VReg::imm(0)] {
+                for dst in [None, Some(r(5)), Some(r(32))] {
+                    for value in [None, Some(r(7)), Some(arch(HexagonReg::P(0)))] {
+                        let op = K::HexagonSystem(SystemOperation::CacheTag(TagOperation {
+                            command: TagCommand { array, action },
+                            index,
+                            value,
+                            dst,
+                        }));
+                        let ok = index == r(31)
+                            && dst == (action == Read).then_some(r(5))
+                            && value == (action == Write).then_some(r(7));
+                        let ops = packet([op.clone()]);
+                        assert!(!op.is_jit_safe());
+                        assert!(!ops[1].is_jit_safe());
+                        assert!(op.has_side_effects());
+                        assert_eq!(
+                            lower_both(&ops, Profile::CycleAndTimer).is_some(),
+                            ok,
+                            "{op:?}"
+                        );
+                        assert!(lower_both(&packet([add(), op]), Profile::CycleAndTimer).is_none());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cache_group_admission_checks_the_encoded_packet_and_exact_operands() {
+    let op = K::HexagonSystem(SystemOperation::CacheTag(TagOperation {
+        command: TagCommand {
+            array: Data,
+            action: Read,
+        },
+        index: r(4),
+        value: None,
+        dst: Some(r(2)),
+    }));
+    for (first, last, tail, ok) in [
+        (0x7800_4024, 0xa424_c002, 0, true),
+        (0x7800_4024, 0xa424_c003, 0, false), // Different result
+        (0x7800_4024, 0xa425_c002, 0, false), // Different selector
+        (0x7800_4024, 0xa464_c002, 0, false), // Other cache
+        (0x7800_4024, 0xa424_c002, 1, false),
+        (0x7800_c024, 0xa424_c002, 0, false), // Two packets
+        (0x9181_4001, 0xa424_c002, 0, false), // Memory peer
+        (0x6e80_4001, 0xa424_c002, 0, false), // S transfer peer
+    ] {
+        let mut ops = packet([
+            K::Mov {
+                dst: r(4),
+                src: SrcOperand::Imm(1),
+                width: W32,
+            },
+            op.clone(),
+        ]);
+        ops[2].guest_pc = 0x1004;
+        ops[3].guest_pc = 0x1004;
+        ops[3].kind = K::HexagonEncodedCommit {
+            isa: HexagonIsa::V68,
+            words: [first, last, tail, 0],
+        };
+        assert_eq!(
+            lower_both(&ops, Profile::CycleAndTimer).is_some(),
+            ok,
+            "{first:x} {last:x}"
+        );
+        ops[1].kind = K::HexagonBreak;
+        assert!(lower_both(&ops, Profile::CycleAndTimer).is_none());
+    }
+}

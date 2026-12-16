@@ -9,6 +9,7 @@ mod guest;
 pub(crate) mod icache;
 pub(crate) use events::Event;
 mod interrupts;
+mod tags;
 mod threads;
 pub use threads::ThreadState;
 pub(crate) mod tlb;
@@ -38,6 +39,7 @@ pub struct Hardware {
     pub(crate) system: SystemFile,
     pub(crate) guest: [u32; 4],
     pub(crate) icache: icache::Array,
+    pub(crate) tags: tags::Tags,
 }
 
 // Preserve the exact register and TLB projection used by HS002/3.
@@ -71,6 +73,7 @@ impl Hardware {
             system: SystemFile::default(),
             guest: [0; 4],
             icache: Default::default(),
+            tags: Default::default(),
         };
         hw.set(SSR, EX);
         hw.set(12, 0x8fff_0000); // VWCTRL
@@ -227,6 +230,7 @@ impl Hardware {
             },
             guest: [0; 4],
             icache: Default::default(),
+            tags: Default::default(),
         };
         (hw.get(SYSCFG) & tlb::LOCK_MASK == 0 && hw.get(3) & 3 == 0).then_some(hw)
     }
@@ -235,6 +239,7 @@ impl Hardware {
         let reset = Self::new(isa);
         self.valid_mode()
             && self.icache.valid(reset.get(29) as u8)
+            && self.tags.valid(reset.get(29) as u8)
             && (0..128).all(|index| {
                 let locks = if index == SYSCFG { tlb::LOCK_MASK } else { 0 };
                 // The hardware exception path records the complete PC in ELR.

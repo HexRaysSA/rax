@@ -342,3 +342,57 @@ fn thread_system_operations_keep_encoded_rs_separate_from_live_sources() {
         }
     }
 }
+
+#[test]
+fn data_and_unified_tag_ports_report_operands_and_issue_groups() {
+    for (word, opcode, read, write) in [
+        (0xa41f_c400, "Y2_dctagw", false, true),
+        (0xa43f_c004, "Y2_dctagr", true, false),
+        (0xa23f_c000, "Y2_dccleanidx", false, false),
+        (0xa25f_c000, "Y2_dcinvidx", false, false),
+        (0xa27f_c000, "Y2_dccleaninvidx", false, false),
+        (0xa45f_c400, "Y4_l2tagw", false, true),
+        (0xa47f_c004, "Y4_l2tagr", true, false),
+        (0xa63f_c000, "Y5_l2cleanidx", false, false),
+        (0xa65f_c000, "Y5_l2invidx", false, false),
+        (0xa87f_c000, "Y2_l2cleaninvidx", false, false),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let value = packet_endian(&[word], endian);
+            let d = &value["decoded_ops"][0];
+            assert_eq!(d["opcode"], opcode);
+            let fields = d["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), 1 + usize::from(read || write));
+            assert_eq!(fields[0]["value"], 31);
+            if read || write {
+                assert_eq!(fields[1]["value"], 4);
+            }
+            let op = value["smir"]["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| op["opcode"] == "hexagon_cache_tag")
+                .unwrap();
+            assert_eq!(op["kind"]["command"], opcode);
+            assert_eq!(op["side_effects"], true);
+            assert_eq!(op["writes"].as_array().unwrap().len(), usize::from(read));
+            assert_eq!(!op["kind"]["value"].is_null(), write);
+            assert_eq!(op["memory"]["reads"], false);
+            assert_eq!(op["memory"]["writes"], false);
+        }
+        let alu = packet(&[0x7800_4024, word]);
+        if write {
+            assert_rejected(&alu, "must execute alone");
+        } else {
+            assert_eq!(alu["decoded_ops"][1]["opcode"], opcode);
+        }
+        assert_rejected(
+            &packet(&[0x9181_4001, word]),
+            if write {
+                "must execute alone"
+            } else {
+                "data cache packet grouping"
+            },
+        );
+    }
+}

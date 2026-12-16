@@ -129,6 +129,17 @@ impl HexagonVcpu {
                 )?;
                 return Ok(Some(0));
             }
+            TransferKind::CacheTag(command) => {
+                let Some(hw) = self.hardware().filter(|hw| hw.monitor()) else {
+                    return Ok(None);
+                };
+                if following.is_some() {
+                    return Ok(None);
+                }
+                let (result, change) = hw.request_tag(command, address, value as u32);
+                service.cache = change;
+                return Ok(Some(u64::from(result)));
+            }
             TransferKind::InstructionIndex(command) => {
                 let Some(hw) = self
                     .hardware()

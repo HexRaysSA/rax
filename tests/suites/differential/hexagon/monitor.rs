@@ -801,3 +801,43 @@ fn wait_resume_and_stop_observed_by_an_independent_thread() {
     }
     eprintln!("Hexagon upstream: 6 cross-thread MODECTL observations checked");
 }
+
+#[test]
+fn data_and_unified_tag_reset_and_maintenance() {
+    // Both simulators stub explicit writes. Compare zero reset and
+    // preservation through each maintenance operation and through a
+    // zero-valued write. Nonzero tags have separate PRM expectations.
+    let mut cases = Vec::new();
+    for (level, selectors) in [
+        ("dc", [0u32, 1, 0x20, 0x7e3]),
+        ("l2", [0, 1, 0x100, 0x3ff07]),
+    ] {
+        for index in selectors {
+            for op in ["read", "zero", "cleanidx", "invidx", "cleaninvidx", "kill"] {
+                let action = match op {
+                    "read" => String::new(),
+                    "zero" => format!("{level}tagw(r4,r6)"),
+                    "kill" => format!("{level}kill"),
+                    _ => format!("{level}{op}(r4)"),
+                };
+                cases.push((
+                    format!("{level} {op} index={index:#x}"),
+                    format!(
+                        "r2=##0x51ec7777\n r4=##{index:#x}\n r6=#0\n {action}\n r2={level}tagr(r4)"
+                    ),
+                ));
+            }
+        }
+        // Slot 0 uses the old selector even when its peer writes Rs.
+        cases.push((
+            format!("{level} ALU companion"),
+            format!("r4=#1\n {{ r4=#2\n r2={level}tagr(r4) }}\n r2=add(r4,r2)"),
+        ));
+    }
+    for system in [System::Qualcomm, System::Upstream] {
+        let Some((image, expected)) = system_oracle(&firmware(&cases), cases.len(), system) else {
+            return;
+        };
+        check(&cases, &image, &expected);
+    }
+}

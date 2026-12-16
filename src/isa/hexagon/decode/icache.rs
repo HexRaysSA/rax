@@ -31,13 +31,7 @@ impl IcacheCommand {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IcacheOperation<R> {
-    pub command: IcacheCommand,
-    pub index: R,
-    pub value: Option<R>,
-    pub dst: Option<R>,
-}
+pub type IcacheOperation<R> = super::CacheIndex<R, IcacheCommand>;
 
 impl IcacheOperation<u8> {
     pub(super) fn decode(word: u32, isa: HexagonIsa) -> Result<Option<Self>, OpcodeRestriction> {
@@ -57,14 +51,5 @@ impl IcacheOperation<u8> {
             value: command.has_input().then_some(((word >> 8) & 31) as u8),
             dst: command.reads_array().then_some((word & 31) as u8),
         }))
-    }
-
-    pub(crate) fn map<T>(self, mut reg: impl FnMut(u8) -> T) -> IcacheOperation<T> {
-        IcacheOperation {
-            command: self.command,
-            index: reg(self.index),
-            value: self.value.map(&mut reg),
-            dst: self.dst.map(reg),
-        }
     }
 }

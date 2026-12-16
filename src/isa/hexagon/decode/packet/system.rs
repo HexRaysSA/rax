@@ -184,6 +184,11 @@ impl PacketRules {
         let slot_zero = self.final_word && !extended;
         let ax = slot_zero && !state.non_ax;
         match op {
+            _ if matches!(insn, DecodedInsn::System(cmd) if cmd.permits_alu()) => {
+                if !ax {
+                    return Err(Violation::Cache);
+                }
+            }
             _ if matches!(insn, DecodedInsn::Breakpoint | DecodedInsn::System(_)) && !solo => {
                 return Err(Violation::Solo);
             }
