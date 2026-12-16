@@ -4,30 +4,58 @@ use super::*;
 use crate::isa::hexagon::HexagonDma;
 
 const DMA_TAG: &[u8; 8] = b"RAXHD001";
+const ACTIVE_TAG: &[u8; 8] = b"RAXHD002";
 
-fn permitted(cpu: &HexagonVcpu) -> bool {
-    cpu.hardware.is_some() && Hardware::revision(cpu._isa) >= 0x68
+fn permitted(cpu: &HexagonVcpu, engine: HexagonDma) -> bool {
+    Hardware::revision(cpu._isa) >= 0x68
+        && (cpu.hardware.is_some() || engine.configuration(2) == 0x40)
 }
 
 pub(super) fn encode(cpu: &HexagonVcpu, mut data: Vec<u8>) -> Result<Vec<u8>> {
     if cpu.dma == HexagonDma::default() {
         return Ok(data);
     }
-    let control = cpu.dma.configuration(2);
-    if !permitted(cpu) || HexagonDma::with_control(control) != Some(cpu.dma) {
+    let fields = cpu.dma.snapshot();
+    if !permitted(cpu, cpu.dma) || HexagonDma::restore(fields) != Some(cpu.dma) {
         return Err(invalid("unrepresentable DMA state"));
     }
-    if data.len() + 12 > MAX_PAYLOAD + 8 {
+    let (tag, words) = if HexagonDma::with_control(fields[0]) == Some(cpu.dma) {
+        (DMA_TAG, &fields[..1])
+    } else {
+        (ACTIVE_TAG, &fields[..])
+    };
+    let total = data.len() + tag.len() + words.len() * 4;
+    if total > MAX_PAYLOAD + 8 {
         return Err(invalid("DMA record exceeds budget"));
     }
-    let mut record = Vec::with_capacity(data.len() + 12);
-    record.extend_from_slice(DMA_TAG);
-    record.extend_from_slice(&control.to_le_bytes());
+    let mut record = Vec::with_capacity(total);
+    record.extend_from_slice(tag);
+    for word in words {
+        record.extend_from_slice(&word.to_le_bytes());
+    }
     record.append(&mut data);
     Ok(record)
 }
 
 pub(super) fn decode(data: &[u8]) -> Result<(HexagonDma, &[u8])> {
+    if let Some(rest) = data.strip_prefix(ACTIVE_TAG) {
+        let (bytes, inner) = rest
+            .split_first_chunk::<20>()
+            .ok_or_else(|| invalid("missing DMA state"))?;
+        let fields = std::array::from_fn(|i| {
+            u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+        });
+        let engine = HexagonDma::restore(fields).ok_or_else(|| invalid("invalid DMA progress"))?;
+        if data.len() > MAX_PAYLOAD + 8
+            || HexagonDma::with_control(fields[0]) == Some(engine)
+            || (fields[0] != 0x40 && !monitor::image(inner))
+            || inner.starts_with(DMA_TAG)
+            || inner.starts_with(ACTIVE_TAG)
+        {
+            return Err(invalid("invalid DMA envelope"));
+        }
+        return Ok((engine, inner));
+    }
     let Some(rest) = data.strip_prefix(DMA_TAG) else {
         return Ok((HexagonDma::default(), data));
     };
@@ -45,7 +73,7 @@ pub(super) fn decode(data: &[u8]) -> Result<(HexagonDma, &[u8])> {
 
 pub(super) fn restore<'a>(cpu: &HexagonVcpu, data: &'a [u8]) -> Result<(HexagonDma, &'a [u8])> {
     let (engine, inner) = decode(data)?;
-    if engine != HexagonDma::default() && !permitted(cpu) {
+    if engine != HexagonDma::default() && !permitted(cpu, engine) {
         return Err(invalid("DMA unavailable in this execution profile"));
     }
     Ok((engine, inner))

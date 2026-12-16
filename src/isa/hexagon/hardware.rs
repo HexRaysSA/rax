@@ -92,8 +92,9 @@ impl Hardware {
         Some(match offset {
             0x2c => tlb::COUNT, // JTLB entries
             0x40 | 0x44 => 0x400,
-            0x48 => 1,   // implemented thread mask
-            0x50 => 128, // L2 line size in bytes
+            0x48 => 1,                                // implemented thread mask
+            0x50 => 128,                              // L2 line size in bytes
+            0x68 if self.get(29) & 0xff >= 0x68 => 1, // User DMA
             0x6c if self.get(29) & 0xff >= 0x60 => 7,
             0x00..=0xff => 0,
             _ => return None,

@@ -771,6 +771,7 @@ impl Image {
             hardware_trap: None,
             thread: None,
             dma: None,
+            dma_retry: false,
             cache: None,
             tlb: None,
             paired_gather,

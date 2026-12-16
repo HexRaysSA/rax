@@ -202,11 +202,63 @@ idle values and privilege exceptions. They cannot validate the writable
 fields.
 
 `HexagonVcpu::dma()` and `HexagonRegState::dma` expose the same
-per-context register model. A nondefault DM2 value selects the
+per-context register model. A nondefault DM2 value by itself selects the
 `RAXHD001` envelope, followed by the 32-bit little-endian DM2 and
 one ordinary Monitor record. Nested envelopes, redundant reset state,
 reserved bits, a wrong profile and a pre-V68 destination are rejected
 before restoring any state. A legacy record starts with reset controls.
+
+### User DMA
+
+`dmstart`, `dmlink`, `dmresume`, `dmpause`, `dmpoll` and `dmwait` issue
+alone in slot 0 on V68 and V69. Configuration word `0x68` reports
+version 1. [Qualcomm's firmware](https://github.com/qualcomm/qemu-hexagon-testing/blob/498c1e855439fcee8474f52cc4526e0fa2af48d9/hexagon-arch-tests/src/bin/test_dma.rs#L1629-L1655)
+identifies version 1 on V68. The [V68N board definition](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/hexagon/machine_cfg_v68n_1024.h.inc#L37)
+and a differential physical read agree. V69 uses the same profile
+pending an independent version readback.
+
+Each descriptor starts with a 32-bit next pointer, flags, source and
+destination, in the guest byte order. Payload bytes retain their order.
+
+| Record | Layout | Copy |
+| --- | --- | --- |
+| 16 bytes, aligned to 16 bytes | Size bits 25–24 are zero | Flags bits 23–0 give the byte count |
+| 32 bytes, aligned to 32 bytes | Size bits 25–24 are one, Type 0 with zero attributes and offsets | Word 5 gives height and width, word 6 gives destination and source strides, high half first |
+
+The engine processes descriptors in list order, including ordered
+dependencies. Bypass flags share the backing RAM view. The link store
+participates in the CPU packet transaction. The engine samples the
+next pointer as it finishes the current record and writes DONE (bit 31)
+only after every payload store completes. A completed tail can also
+be extended after the engine goes idle. Invalid sizes, alignment,
+unsupported layouts and rectangles wider than either stride stop the
+engine. DM0 retains the descriptor address and error state 2. DM4 bit 0
+stays set until cleared separately. DM2 bit 9 enables a single exception
+with cause `0x28` on a reporting command. Pausing an error returns its
+saved DM0, which can later be restored with `dmresume`.
+
+All accesses use User permissions, even from Monitor code. Descriptors
+need read and write, sources need read and destinations need write.
+The engine retries blocked translations, preserving completed bytes.
+`dmwait` and `dmpoll` report the failing virtual address and access.
+Each successful physical write invalidates overlapping reservations.
+Device transfers and later DMA versions are outside this RAM model.
+
+Progress is deterministic. At a new packet the engine may copy a row
+fragment of up to 256 bytes without crossing a 4 KiB page on either
+side. Poll can advance another fragment. A wait drains up to 1,024
+fragments per interpreter call and retries at the same PC if still busy.
+Pause finishes a partially copied descriptor before returning the next
+pointer. These scheduling choices, zero-length behavior, rejection of
+already completed descriptors and the treatment of nonzero reserved
+fields are model assumptions. The two QEMU oracles stub data transfers.
+
+A busy engine, error or captured syndrome uses `RAXHD002`, followed by
+five little-endian 32-bit values and one ordinary CPU record. The values
+are DM2, DM0, DM4, bytes already copied within the descriptor (excluding
+stride padding) and a pending exception bit. Only a Monitor image can
+carry a nondefault DM2. The ordinary image retains its own HVM, hardware
+or flat profile and still undergoes all existing restore checks.
 
 ## Instruction cache address maintenance
 

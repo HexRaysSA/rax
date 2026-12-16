@@ -522,3 +522,44 @@ fn dma_configuration_has_exact_operands_and_sync_side_effects() {
         assert_rejected(&packet(&[0x7800_4021, word]), "must execute alone");
     }
 }
+
+#[test]
+fn dma_user_opcodes_report_operand_shapes_and_memory_effects() {
+    for (word, opcode, s, t, d) in [
+        (0xa61f_ff3f, "Y6_dmstart", true, false, false),
+        (0xa61f_e45f, "Y6_dmlink", true, true, false),
+        (0xa61f_ff9f, "Y6_dmresume", true, false, false),
+        (0xa81f_ff24, "Y6_dmwait", false, false, true),
+        (0xa81f_ff44, "Y6_dmpoll", false, false, true),
+        (0xa81f_ff64, "Y6_dmpause", false, false, true),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let value = packet_endian(&[word], endian);
+            let decoded = &value["decoded_ops"][0];
+            assert_eq!(decoded["opcode"], opcode, "{word:x}");
+            let fields = decoded["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), 1 + usize::from(t));
+            assert_eq!(fields[0]["value"], if s { 31 } else { 4 });
+            if t {
+                assert_eq!(fields[1]["value"], 4);
+            }
+            let op = value["smir"]["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["opcode"] == "hexagon_dma")
+                .unwrap();
+            let kind = &op["kind"];
+            assert_eq!(kind["command"], opcode);
+            assert_eq!(kind["synchronizes"], opcode == "Y6_dmwait");
+            assert_eq!(kind["monitor_only"], false);
+            assert_eq!(op["side_effects"], true);
+            assert_eq!(op["memory"]["reads"], true);
+            assert_eq!(op["memory"]["writes"], true);
+            assert_eq!(!kind["first"].is_null(), s);
+            assert_eq!(!kind["second"].is_null(), t);
+            assert_eq!(!kind["dst"].is_null(), d);
+        }
+        assert_rejected(&packet(&[0x7800_4021, word]), "must execute alone");
+    }
+}

@@ -1,5 +1,6 @@
 //! Explicit Hexagon packet boundaries, rollback and backend write publication.
 
+mod dma;
 mod hardware;
 mod hvm;
 
@@ -319,6 +320,8 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
             {
                 return Err(BlockResult::Exit(ExitReason::Interrupt { vector: 0x15 }));
             }
+            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Dma(op))
+                if !op.command.monitor_only() => {}
             // ICINVA is available to all privilege levels.
             OpKind::HexagonSystem(
                 crate::isa::hexagon::decode::SystemOperation::InvalidateAddress { .. },
@@ -620,6 +623,7 @@ impl SmirInterpreter {
                     // device shadow only after that boundary, on every packet.
                     memory.hvm = hvm::state(context);
                 }
+                memory.dma_tick(context);
                 if memory.hardware.registers.is_some() && op.guest_pc & 3 != 0 {
                     return hardware::deliver(
                         context,
@@ -651,6 +655,9 @@ impl SmirInterpreter {
                     Ok(claims) => claims,
                     Err(result) => return result,
                 };
+                if let Some(result) = memory.prepare_dma(context, body) {
+                    return result;
+                }
                 snapshot = Some(PacketSnapshot::capture(context));
                 memory.active = true;
                 continue;
@@ -694,6 +701,16 @@ impl SmirInterpreter {
                             let first = op.first.map_or(0, input);
                             let second = op.second.map_or(0, input);
                             if let ArchRegState::Hexagon(h) = &mut context.arch_regs {
+                                if h.dma.link(op.command, first)
+                                    && let Err(error) = memory.dma_link(first, second)
+                                {
+                                    let reason = memory.walk_exit(context.pc, error, true);
+                                    snapshot
+                                        .take()
+                                        .expect("validated DMA packet")
+                                        .restore(context);
+                                    return memory.hardware.failure(context, reason);
+                                }
                                 let (result, update) = h.dma.command(op.command, first, second);
                                 if let Some(next) = update {
                                     h.dma = next;

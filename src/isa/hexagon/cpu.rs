@@ -2,6 +2,7 @@ mod alignment;
 mod atomic;
 mod debugger;
 mod destinations;
+mod dma;
 mod events;
 mod execute;
 mod hardware;
@@ -940,6 +941,14 @@ impl HexagonVcpu {
                 return Ok(Some(VcpuExit::Exception(
                     super::decode::SUPERVISOR_PRIVILEGE,
                 )));
+            }
+            if let Some(super::decode::SystemOperation::Dma(op)) = rules.machine {
+                if let Some(exit) = self.prepare_dma(op.command)? {
+                    return Ok(Some(exit));
+                }
+                if self.effects.dma_retry {
+                    return Ok(None);
+                }
             }
             self.effects.rte = rules.rte;
             if let Some(super::decode::SystemOperation::Tlb(op)) = rules.machine

@@ -907,6 +907,14 @@ fn dma_idle_sync_and_defined_zero_config_ports() {
             ));
         }
     }
+    for (name, action) in [
+        ("start null and poll", "r1=#0\n dmstart(r1)\n r2=dmpoll"),
+        ("wait idle", "r2=dmwait"),
+        ("pause idle", "r2=dmpause"),
+        ("resume idle and wait", "r1=#0\n dmresume(r1)\n r2=dmwait"),
+    ] {
+        cases.push((name.into(), format!("r2=#-1\n {action}")));
+    }
     for (name, word) in [("dmsyncht", 0xa800_c0e2u32), ("dmtlbsynch", 0xa800_c1e2)] {
         cases.push((name.into(), format!("r2=#-1\n .word {word:#x}")));
     }
@@ -916,4 +924,20 @@ fn dma_idle_sync_and_defined_zero_config_ports() {
         };
         check(&cases, &image, &expected);
     }
+}
+
+#[test]
+fn discovered_dma_version_matches_v68n_configuration_table() {
+    // The older "sim" board lacks this field. The pinned V68N_1024
+    // profile advertises version 1 even though its commands are stubs.
+    let cases = [(
+        "DMA version".into(),
+        "r0=#104\n r1=cfgbase\n r1=asl(r1,#5)\n r2=memw_phys(r0,r1)".into(),
+    )];
+    let Some((image, expected)) = system_oracle(&firmware(&cases), cases.len(), System::Upstream)
+    else {
+        return;
+    };
+    assert_eq!(&expected[..], &1u32.to_le_bytes());
+    check(&cases, &image, &expected);
 }

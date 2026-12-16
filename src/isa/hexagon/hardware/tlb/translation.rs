@@ -21,6 +21,17 @@ impl Hardware {
         packet_pc: u32,
         target: Target,
     ) -> Result<Mapping, u8> {
+        self.translate_as(address, access, packet_pc, target, self.privilege())
+    }
+
+    pub(crate) fn translate_as(
+        &self,
+        address: u32,
+        access: MemoryAccessKind,
+        packet_pc: u32,
+        target: Target,
+        mode: Privilege,
+    ) -> Result<Mapping, u8> {
         let asid = (self.get(SSR) >> 8) & 0x7f;
         let key = (asid << 20) | (address >> 12);
         let mut hits = self.system.tlb.entries().filter(|entry| entry.matches(key));
@@ -32,7 +43,6 @@ impl Hardware {
             });
         };
         let pte = entry.0;
-        let mode = self.privilege();
         if mode != Privilege::Monitor {
             let (bit, denied, supervisor) = match access {
                 Fetch => (31, 0x11, 0x12),

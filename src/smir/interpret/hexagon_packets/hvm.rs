@@ -39,15 +39,24 @@ impl PacketMemory<'_> {
         addr: GuestAddr,
         access: MemoryAccessKind,
     ) -> Result<(GuestAddr, usize), MemoryError> {
+        self.walk_as(addr, access, false)
+    }
+
+    pub(super) fn walk_as(
+        &self,
+        addr: GuestAddr,
+        access: MemoryAccessKind,
+        force_user: bool,
+    ) -> Result<(GuestAddr, usize), MemoryError> {
         let write = access == Write;
         // A fetch can follow a vector operation in the preceding packet.
-        let target = if access == Fetch {
+        let target = if force_user || access == Fetch {
             Target::Ordinary
         } else {
             self.target
         };
         if self.hardware.enabled() {
-            return self.hardware.walk(addr, access, target);
+            return self.hardware.walk(addr, access, target, force_user);
         }
         let device = || {
             self.walk_failure.set(Some(WalkFailure::VectorDevice));
@@ -65,11 +74,13 @@ impl PacketMemory<'_> {
         };
         let address = u32::try_from(addr).map_err(|_| MemoryError::OutOfBounds { addr })?;
         let mut missing = false;
-        let result = vm
-            .map
-            .translate(address, access, vm.user, vm.endian, |logical, bytes| {
-                self.descriptor(logical, bytes, &mut missing)
-            });
+        let result = vm.map.translate(
+            address,
+            access,
+            force_user || vm.user,
+            vm.endian,
+            |logical, bytes| self.descriptor(logical, bytes, &mut missing),
+        );
         let translated = result.map_err(|fault| {
             self.walk_failure.set(Some(if missing {
                 WalkFailure::NoDescriptorAccess
@@ -79,7 +90,7 @@ impl PacketMemory<'_> {
             MemoryError::PageFault {
                 addr,
                 write,
-                user: vm.user,
+                user: force_user || vm.user,
             }
         })?;
         let logical = u64::from(translated.logical);
@@ -113,7 +124,7 @@ impl PacketMemory<'_> {
             return Err(MemoryError::PageFault {
                 addr,
                 write,
-                user: vm.user,
+                user: force_user || vm.user,
             });
         }
         Ok((logical, remaining))

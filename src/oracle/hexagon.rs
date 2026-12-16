@@ -439,7 +439,7 @@ pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
             "thread_mask":mask.map(|reg|reg.oracle_json()),
         }),
         hex_decode::SystemOperation::Dma(dma) => json!({
-            "opcode":"hexagon_dma","command":dma.command.opcode(),
+            "opcode":"hexagon_dma","command":dma.command.opcode(),"monitor_only":dma.command.monitor_only(),
             "first":dma.first.map(|r|r.oracle_json()),"second":dma.second.map(|r|r.oracle_json()),
             "dst":dma.dst.map(|r|r.oracle_json()),"synchronizes":dma.command.synchronizes(),
         }),

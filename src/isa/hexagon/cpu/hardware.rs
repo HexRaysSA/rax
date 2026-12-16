@@ -143,6 +143,9 @@ impl HexagonVcpu {
     }
 
     pub(super) fn admit_system(&mut self, op: SystemOperation<u8>) -> bool {
+        if matches!(op, SystemOperation::Dma(operation) if !operation.command.monitor_only()) {
+            return true;
+        }
         if !self.hardware().is_some_and(Hardware::monitor) {
             return false;
         }
@@ -218,11 +221,11 @@ impl HexagonVcpu {
         }
         if let SystemOperation::Dma(operation) = op {
             let input = |r: u8| self.old_regs().r[usize::from(r)];
-            let (result, update) = self.dma.command(
+            let (result, update) = self.issue_dma(
                 operation.command,
                 operation.first.map_or(0, input),
                 operation.second.map_or(0, input),
-            );
+            )?;
             self.effects.dma = update;
             if let Some(dst) = operation.dst {
                 new_r[usize::from(dst)] = Some(result);

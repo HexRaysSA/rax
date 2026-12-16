@@ -203,3 +203,5 @@ fn lifted_dma_controls_cannot_enable_older_hardware() {
         assert_eq!(h.hardware.as_ref().unwrap().read(28) & 255, 0x15);
     }
 }
+
+mod transfers;

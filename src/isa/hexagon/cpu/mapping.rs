@@ -41,6 +41,16 @@ impl HexagonVcpu {
         access: MemoryAccessKind,
         target: Target,
     ) -> Result<(u64, usize)> {
+        self.translated_as(address, access, target, false)
+    }
+
+    pub(super) fn translated_as(
+        &self,
+        address: u32,
+        access: MemoryAccessKind,
+        target: Target,
+        force_user: bool,
+    ) -> Result<(u64, usize)> {
         let device = || {
             Self::hvm_fault(Fault::Access {
                 address,
@@ -49,7 +59,17 @@ impl HexagonVcpu {
         };
         if let Some(hw) = self.hardware().filter(|hw| hw.mmu_enabled()) {
             let hit = hw
-                .translate(address, access, self.old_regs().pc(), target)
+                .translate_as(
+                    address,
+                    access,
+                    self.old_regs().pc(),
+                    target,
+                    if force_user {
+                        crate::isa::hexagon::HexagonPrivilege::User
+                    } else {
+                        hw.privilege()
+                    },
+                )
                 .map_err(|cause| Error::PageFault {
                     vaddr: address.into(),
                     error_code: cause.into(),
@@ -69,9 +89,13 @@ impl HexagonVcpu {
         };
         let translation = vm
             .map
-            .translate(address, access, vm.user, self.endian, |at, bytes| {
-                self.read_packet_ram(at.into(), bytes).is_ok()
-            })
+            .translate(
+                address,
+                access,
+                force_user || vm.user,
+                self.endian,
+                |at, bytes| self.read_packet_ram(at.into(), bytes).is_ok(),
+            )
             .map_err(Self::hvm_fault)?;
         let logical = translation.logical;
         let remaining = target

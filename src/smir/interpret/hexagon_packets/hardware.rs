@@ -25,6 +25,7 @@ impl Translation {
         addr: GuestAddr,
         access: MemoryAccessKind,
         target: Target,
+        force_user: bool,
     ) -> Result<(GuestAddr, usize), MemoryError> {
         let address = u32::try_from(addr).map_err(|_| MemoryError::OutOfBounds { addr })?;
         let hw = self
@@ -32,13 +33,24 @@ impl Translation {
             .as_deref()
             .expect("active hardware translation");
         let hit = hw
-            .translate(address, access, self.pc, target)
+            .translate_as(
+                address,
+                access,
+                self.pc,
+                target,
+                if force_user {
+                    crate::isa::hexagon::HexagonPrivilege::User
+                } else {
+                    hw.privilege()
+                },
+            )
             .map_err(|cause| {
                 self.fault.set(Some((cause, address)));
                 MemoryError::PageFault {
                     addr,
                     write: access == MemoryAccessKind::Write,
-                    user: hw.privilege() == crate::isa::hexagon::HexagonPrivilege::User,
+                    user: force_user
+                        || hw.privilege() == crate::isa::hexagon::HexagonPrivilege::User,
                 }
             })?;
         if hit.multiple {

@@ -132,13 +132,12 @@ impl HexagonVcpu {
             }
             TransferKind::Dma(command) => {
                 if following.is_some()
-                    || !self
-                        .hardware()
-                        .is_some_and(|hw| hw.monitor() && hw.read(29) & 255 >= 0x68)
+                    || (command.monitor_only() && !self.hardware().is_some_and(|hw| hw.monitor()))
+                    || self.hardware().is_some_and(|hw| hw.read(29) & 255 < 0x68)
                 {
                     return Ok(None);
                 }
-                let (result, change) = self.dma.command(command, address, value as u32);
+                let (result, change) = self.issue_dma(command, address, value as u32)?;
                 if command.synchronizes() {
                     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                 }

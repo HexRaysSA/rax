@@ -951,6 +951,13 @@ impl OpKind {
 
     /// Check if this operation reads memory
     pub fn reads_memory(&self) -> bool {
+        if let OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Dma(op)) = self {
+            use crate::isa::hexagon::decode::DmaCommand::*;
+            return matches!(
+                op.command,
+                Start | Link | Resume | Wait | Poll | Pause | Sync
+            );
+        }
         if let OpKind::HvxIndexed(op) = self {
             return op.reads_memory();
         }
@@ -1079,6 +1086,13 @@ impl OpKind {
 
     /// Check if this operation writes memory
     pub fn writes_memory(&self) -> bool {
+        if let OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Dma(op)) = self {
+            use crate::isa::hexagon::decode::DmaCommand::*;
+            return matches!(
+                op.command,
+                Start | Link | Resume | Wait | Poll | Pause | Sync
+            );
+        }
         if let OpKind::HvxIndexed(op) = self {
             return op.writes_memory();
         }

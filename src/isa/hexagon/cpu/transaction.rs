@@ -36,6 +36,7 @@ pub(super) struct PacketEffects {
     pub(super) hardware_trap: Option<crate::isa::hexagon::hardware::Event>,
     pub(super) thread: Option<crate::isa::hexagon::decode::ThreadCommand>,
     pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
+    pub(super) dma_retry: bool,
     pub(super) dma: Option<crate::isa::hexagon::HexagonDma>,
     pub(super) cache: Option<hardware::CacheAction>,
     pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
@@ -453,6 +454,7 @@ impl HexagonVcpu {
             }));
         }
         if self.effects.initial.is_none() {
+            self.dma_tick();
             self.effects.initial = Some(Box::new(self.regs.clone()));
         }
         let exit = match self.step_packet() {
@@ -473,7 +475,8 @@ impl HexagonVcpu {
         // buffered stores, MMIO requests and any earlier status changes.
         // A hardware lock wait has not acquired ownership. Leave the
         // PC, packet count and old state intact for a retry.
-        if matches!(exit, Some(VcpuExit::Exception(_)))
+        if self.effects.dma_retry
+            || matches!(exit, Some(VcpuExit::Exception(_)))
             || (self.hardware.is_some() && matches!(exit, Some(VcpuExit::Hlt)))
         {
             self.abort_packet();
