@@ -34,6 +34,7 @@ pub(super) struct PacketEffects {
     pub(super) trace: Option<crate::isa::hexagon::HexagonTraceInstruction>,
     pub(super) rte: bool,
     pub(super) hardware_trap: Option<crate::isa::hexagon::hardware::Event>,
+    pub(super) thread: Option<crate::isa::hexagon::decode::ThreadCommand>,
     pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(super) cache: Option<hardware::CacheAction>,
     pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
@@ -401,7 +402,23 @@ impl HexagonVcpu {
             let pc = self.old_regs().pc().wrapping_add(last as u32 * 4);
             self.regs.set_pc(pc);
         }
+        let thread = self.effects.thread;
         self.discard_packet();
+        if let Some(command) = thread {
+            use crate::isa::hexagon::decode::ThreadCommand;
+            // Software reset and NMI take precedence over a duplicate
+            // translation. An exception prevents entering an idle state.
+            let redirect = matches!(command, ThreadCommand::Start | ThreadCommand::Nmi);
+            if redirect || !multiple {
+                self.retire_thread(command);
+                if self.hardware().is_some_and(|hw| hw.idle()) {
+                    return Ok(Some(VcpuExit::Hlt));
+                }
+                if redirect {
+                    return Ok(None);
+                }
+            }
+        }
         if let Some(exit) = debug_exit {
             return Ok(Some(exit));
         }

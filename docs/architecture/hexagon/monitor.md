@@ -58,6 +58,57 @@ enter the Monitor before the first Guest handler packet executes.
 These tests exercise software requests and register-supplied IDs.
 External interrupt sources still need a device controller.
 
+## Thread control
+
+See [V68 PRM, System instructions](80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.txt#L81394-L83790)
+and V69 PRM pp. 335–336, 339, 341–342 and 348.
+
+The Monitor board has one hardware thread. MODECTL bit 0 enables it
+and bit 16 indicates Wait mode. `stop(Rs)` and `wait(Rs)` are solo
+slot 3 Monitor operations. Their encoded Rs fields are unused. Both
+retire once. Subsequent steps return `Hlt` without fetching, advancing
+the PC or charging packets. The architectural state is available through
+`HexagonHardware::thread_state()`. An ordinary VM batch yield does not
+change it.
+
+* WAIT saves the following PC. `VCpu::wake` resumes a waiting thread.
+  A deliverable interrupt clears Wait before entering the handler.
+  RTE therefore resumes ordinary execution. The V62 manual explicitly
+  specifies WAIT. LLVM 22 requires V65 to assemble the mnemonic.
+  RAX accepts the documented form from V62. Earlier public manuals
+  mention Wait cycles without establishing this encoding.
+* STOP powers off the thread. Ordinary wakeups and interrupts have no
+  effect. RAX retains registers until reset, although the architecture
+  permits the contents to be lost. `start_hardware_thread()` clears
+  SSR, enables the thread and transfers control to EVB.
+* `start`, `resume` and `nmi` select thread zero with Rs bit 0.
+  Higher bits have no recipients. START applies the software reset
+  even when selected by the issuing thread, following the [V69 START
+  description](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=341).
+  The [upstream simulator](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/cpu_helper.c#L402-L420)
+  excludes the issuing thread. Self-reset still needs a hardware comparison.
+* NMI enters EVB + 4 with cause 0x43, irrespective of interrupt masks.
+  For an executing thread, the [upstream imprecise event handler](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/hexswi.c#L1067-L1094)
+  saves the PC at delivery plus four bytes. A waiting thread retains
+  its resume PC. EX set at entry produces a double exception at EVB + 8.
+  The September simulator ignores self-NMI. These PC rules are checked
+  on the upstream V68 model and remain unverified on silicon.
+
+`post_hardware_interrupt` latches even a masked request.
+`VCpu::inject_interrupt` accepts a line only when delivery is enabled.
+`post_hardware_nmi` and reset act immediately at a packet boundary.
+These host requests return false during suspended device I/O.
+Complete that packet before retrying.
+
+A waiting or stopped CPU uses checkpoint version `RAXHS007`. It carries
+the complete HS006 register and cache image, including empty arrays.
+Restore requires Monitor privilege, a valid MODECTL, a supported Wait
+revision and no suspended I/O. Running threads retain their previous
+wire versions. The differential test uses a second upstream QEMU
+thread to observe a worker through WAIT, RESUME and STOP. It compares
+the worker's enabled and waiting bits with RAX thread zero. It does
+not test scheduling more than one RAX hardware thread.
+
 ## Thread priority
 
 On V66 through V69, `setprio(Pt,Rs)` uses the selector and value from

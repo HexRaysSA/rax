@@ -9,6 +9,8 @@ mod guest;
 pub(crate) mod icache;
 pub(crate) use events::Event;
 mod interrupts;
+mod threads;
+pub use threads::ThreadState;
 pub(crate) mod tlb;
 
 pub(crate) const GUEST_PRIVILEGE: u8 = 0x1a;
@@ -231,11 +233,12 @@ impl Hardware {
 
     pub(crate) fn valid(&self, isa: HexagonIsa) -> bool {
         let reset = Self::new(isa);
-        self.icache.valid(reset.get(29) as u8)
+        self.valid_mode()
+            && self.icache.valid(reset.get(29) as u8)
             && (0..128).all(|index| {
                 let locks = if index == SYSCFG { tlb::LOCK_MASK } else { 0 };
                 // The hardware exception path records the complete PC in ELR.
-                matches!(index, 3 | 56 | 57 | IPEND | IAD)
+                matches!(index, 3 | 56 | 57 | IPEND | IAD | MODECTL)
                     || (self.get(index) ^ reset.get(index)) & !(Self::writable(index) | locks) == 0
             })
     }

@@ -315,3 +315,30 @@ fn setprio_names_the_predicate_and_changes_only_the_thread_id_register() {
         }
     }
 }
+
+#[test]
+fn thread_system_operations_keep_encoded_rs_separate_from_live_sources() {
+    for (word, command, masked) in [
+        (0x647f_c000, "Y2_stop", false),
+        (0x647f_c020, "Y2_start", true),
+        (0x647f_c040, "Y4_nmi", true),
+        (0x645f_c000, "Y2_wait", false),
+        (0x645f_c020, "Y2_resume", true),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let value = packet_endian(&[word | 0x3f1f], endian);
+            let d = &value["decoded_ops"][0];
+            assert_eq!(d["opcode"], command);
+            assert_eq!(d["fields"][0]["value"], 31);
+            let op = value["smir"]["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["opcode"] == "hexagon_thread")
+                .unwrap();
+            assert_eq!(op["kind"]["command"], command);
+            assert_eq!(!op["kind"]["thread_mask"].is_null(), masked);
+            assert_eq!(op["side_effects"], true);
+        }
+    }
+}

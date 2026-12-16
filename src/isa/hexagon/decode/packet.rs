@@ -103,6 +103,7 @@ pub(crate) enum OpcodeRestriction {
     ReservedSupervisor,
     InstructionCacheData,
     ThreadPriority,
+    ThreadWait,
     ReservedControl { index: u8, read: bool },
     ControlEncoding,
     ReservedTrace,
@@ -119,6 +120,7 @@ impl OpcodeRestriction {
             Self::Revision { .. }
             | Self::InstructionCacheData
             | Self::ThreadPriority
+            | Self::ThreadWait
             | Self::RegisterTrap
             | Self::FrameRegister
             | Self::PacketCounter
@@ -155,6 +157,7 @@ impl std::fmt::Display for OpcodeRestriction {
                 f.write_str("reserved control-transfer bits or odd register pair")
             }
             Self::ReservedTrace => f.write_str("reserved trace subfunction or odd register pair"),
+            Self::ThreadWait => f.write_str("WAIT requires V62 or later"),
             Self::ThreadPriority => f.write_str("SETPRIO requires V66 or later"),
             Self::InstructionCacheData => f.write_str("ICDATAW requires V66 or later with ECC"),
             Self::RegisterTrap => f.write_str("register-mapped trap1 requires V65"),
@@ -218,6 +221,16 @@ pub(crate) fn packet_word(
         .map(DecodedInsn::System)
         .or(system::decode_exit(word, isa)?)
     {
+        if matches!(
+            insn,
+            DecodedInsn::System(SystemOperation::Thread {
+                command: ThreadCommand::Wait,
+                ..
+            })
+        ) && isa_version(isa) < 62
+        {
+            return Err(OpcodeRestriction::ThreadWait);
+        }
         return Ok((
             DecodedWord {
                 insn,

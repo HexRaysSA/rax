@@ -9,7 +9,7 @@ mod icache;
 mod machine;
 mod memory;
 pub(crate) use machine::physical_word_address;
-pub use machine::{Cache, SystemOperation};
+pub use machine::{Cache, SystemOperation, ThreadCommand};
 mod packet;
 mod supervisor;
 mod tlb;

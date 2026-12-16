@@ -317,6 +317,23 @@ impl<H: Host> Compiler<'_, H> {
                 match operation {
                     // CPU admission stages an invalidate for successful retirement.
                     SystemOperation::Invalidate(_) => Some(()),
+                    SystemOperation::Thread { command, mask } => {
+                        let source = if let Some(reg) = mask {
+                            let VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n @ 0..=31))) = reg
+                            else {
+                                return None;
+                            };
+                            self.read(A, reg)?;
+                            self.constant(And, 1);
+                            Some(n)
+                        } else {
+                            self.host.immediate(A, 1);
+                            None
+                        };
+                        self.controls.thread = Some((command, source));
+                        self.host.store(SYSTEM_OUT, A);
+                        Some(())
+                    }
                     SystemOperation::InvalidateAddress { base } => {
                         self.instruction_invalidate(base)
                     }

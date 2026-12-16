@@ -1,5 +1,6 @@
 //! Decode the exact version selected before removing clock envelopes.
 //! HS005 stores array rows, HS006 additionally stores physical origins.
+//! HS007 stores a full hardware image when a thread is waiting or off.
 use super::*;
 use crate::isa::hexagon::hardware::{
     SystemFile,
@@ -17,7 +18,7 @@ pub(super) fn restore(
         let hw = Hardware::from_registers(banks)
             .ok_or_else(|| invalid("locked legacy hardware image"))?;
         (Box::new(hw), cpu)
-    } else if tag == FETCH_TAG {
+    } else if tag == FETCH_TAG || tag == IDLE_TAG {
         crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
     } else {
         let (system, guest, lines, cpu): (Box<SystemFile>, [u32; 4], Vec<Line>, CurrentImage) =
@@ -42,8 +43,16 @@ pub(super) fn restore(
             cpu,
         )
     };
-    if (tag == ICACHE_TAG || tag == FETCH_TAG) != hw.icache.present()
-        || (tag == FETCH_TAG) != hw.icache.has_demand(hw.read(29) as u8)
+    if (tag == IDLE_TAG) != hw.idle()
+        || hw.idle() && (cpu.core.initial.is_some() || cpu.core.halted)
+    {
+        return Err(invalid(
+            "hardware run state differs from checkpoint version",
+        ));
+    }
+    if tag != IDLE_TAG
+        && ((tag == ICACHE_TAG || tag == FETCH_TAG) != hw.icache.present()
+            || (tag == FETCH_TAG) != hw.icache.has_demand(hw.read(29) as u8))
     {
         return Err(invalid("instruction cache version differs"));
     }

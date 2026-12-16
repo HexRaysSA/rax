@@ -1,7 +1,8 @@
 //! Opt-in hardware reset, distinct from flat User or virtualized Guest.
 use super::*;
+use crate::isa::hexagon::decode::ThreadCommand;
 use crate::isa::hexagon::decode::{SupervisorTransfer, SystemOperation, physical_word_address};
-use crate::isa::hexagon::hardware::{Event, Hardware, Transfer};
+use crate::isa::hexagon::hardware::{Event, Hardware, ThreadState, Transfer};
 
 pub(super) use crate::isa::hexagon::hardware::icache::Change as CacheAction;
 
@@ -46,6 +47,60 @@ impl HexagonVcpu {
         Ok(word)
     }
 
+    /// Latch an edge independently of IE and the interrupt masks. Retry
+    /// after a suspended packet so its saved S-register inputs stay stable.
+    pub fn post_hardware_interrupt(&mut self, line: u8) -> bool {
+        self.effects.initial.is_none()
+            && self
+                .hardware
+                .as_deref_mut()
+                .is_some_and(|hw| hw.post_interrupt(line))
+    }
+
+    pub(super) fn hardware_interrupt_window(&self) -> u32 {
+        if self.halted || self.effects.initial.is_some() {
+            return 0;
+        }
+        self.hardware().map_or(0, Hardware::interrupt_window)
+    }
+
+    /// Apply a software reset at a packet boundary, including from STOP.
+    pub fn start_hardware_thread(&mut self) -> bool {
+        if self.hardware.is_none() || self.effects.initial.is_some() {
+            return false;
+        }
+        self.halted = false;
+        self.retire_thread(ThreadCommand::Start);
+        true
+    }
+
+    /// Deliver an NMI immediately at a packet boundary. A stopped
+    /// processor responds only to reset.
+    pub fn post_hardware_nmi(&mut self) -> bool {
+        if self.effects.initial.is_some()
+            || self
+                .hardware()
+                .is_none_or(|hw| hw.thread_state() == ThreadState::Stopped)
+        {
+            return false;
+        }
+        self.retire_thread(ThreadCommand::Nmi);
+        true
+    }
+
+    pub(super) fn retire_thread(&mut self, command: ThreadCommand) {
+        let hw = self
+            .hardware
+            .as_deref_mut()
+            .expect("admitted thread command");
+        if let Some(target) = hw.thread_command(command, self.regs.pc()) {
+            self.monitor.clear();
+            self.set_pc(target);
+        } else if command == ThreadCommand::Stop {
+            self.monitor.clear();
+        }
+    }
+
     pub(super) fn step_hardware(&mut self) -> Result<Option<VcpuExit>> {
         // Never interrupt a suspended packet while a device request is live.
         if self.effects.initial.is_none()
@@ -57,6 +112,9 @@ impl HexagonVcpu {
             self.monitor.clear();
             self.set_pc(target);
             return Ok(None);
+        }
+        if self.hardware().is_some_and(Hardware::idle) {
+            return Ok(Some(VcpuExit::Hlt));
         }
         let event = match self.step_packet_atomic() {
             Err(Error::PageFault { vaddr, error_code }) => {
@@ -111,6 +169,11 @@ impl HexagonVcpu {
         op: SystemOperation<u8>,
         new_r: &mut [Option<u32>; 32],
     ) -> Result<()> {
+        if let SystemOperation::Thread { command, mask } = op
+            && mask.is_none_or(|r| self.old_regs().r[usize::from(r)] & 1 != 0)
+        {
+            self.effects.thread = Some(command);
+        }
         if let SystemOperation::InstructionCache(operation) = op {
             let r = &self.old_regs().r;
             let (result, change) = self

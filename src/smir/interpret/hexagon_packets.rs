@@ -302,6 +302,13 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
         match op.kind {
             _ if op.kind.hexagon_clock_profile().is_some() => break,
             // A supplied block may have been lifted for a different revision.
+            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Thread {
+                command: crate::isa::hexagon::decode::ThreadCommand::Wait,
+                ..
+            }) if matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| !hw.supports_wait())) =>
+            {
+                return Err(BlockResult::Exit(ExitReason::Interrupt { vector: 0x15 }));
+            }
             OpKind::HexagonSystem(
                 crate::isa::hexagon::decode::SystemOperation::InstructionCache(action),
             ) if matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| !hw.supports_icache(action.command))) =>
@@ -368,6 +375,15 @@ impl SmirInterpreter {
         if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.hvm.as_ref().is_some_and(|vm|vm.events.stopped))
         {
             return BlockResult::Exit(ExitReason::Halt);
+        }
+        // A waiting thread has no instruction fetch. A caller may still
+        // supply a stale block. Poll before adopting its start address,
+        // checking its breakpoints or touching any instruction bytes.
+        if matches!(&context.arch_regs, ArchRegState::Hexagon(h)
+            if h.hvm.is_none() && h.hardware.as_deref().is_some_and(|hw| hw.idle()))
+            && let Some(result) = hardware::interrupt(context)
+        {
+            return result;
         }
         let result = self.execute_packets_inner(context, memory, block, limit);
         if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.hardware.is_some()) {
@@ -546,6 +562,7 @@ impl SmirInterpreter {
         let mut retired = 0;
         let mut virtual_call = None;
         let mut hardware_trap = None;
+        let mut thread_command = None;
         let mut rte = false;
         let mut floating_point = false;
         let mut isdb_stop = None;
@@ -663,6 +680,11 @@ impl SmirInterpreter {
                     use crate::isa::hexagon::decode::{SystemOperation, physical_word_address};
                     use crate::isa::hexagon::hardware::icache::Change;
                     match operation {
+                        SystemOperation::Thread { command, mask } => {
+                            if mask.is_none_or(|reg| context.read_vreg(reg) & 1 != 0) {
+                                thread_command = Some(command);
+                            }
+                        }
                         SystemOperation::Invalidate(cache) => {
                             if let ArchRegState::Hexagon(h) = &mut context.arch_regs {
                                 h.hardware
@@ -977,6 +999,12 @@ impl SmirInterpreter {
                 retired += 1;
                 if let Some(addr) = isdb_stop.take() {
                     return BlockResult::Exit(ExitReason::Breakpoint { addr });
+                }
+                if let Some(command) = thread_command.take()
+                    && let Some(result) =
+                        hardware::thread(context, command, memory.hardware.multiple.get())
+                {
+                    return result;
                 }
                 if let Some((event, pc)) = hardware_trap.take() {
                     context.pc = pc;

@@ -131,6 +131,9 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                 }
                 Value::Array(fields)
             }
+            HexInsn::System(hex_decode::SystemOperation::Thread { .. }) => json!([
+                {"letter":"s","bits":[20,19,18,17,16],"value":(word>>16)&31,"width":5},
+            ]),
             HexInsn::System(hex_decode::SystemOperation::PhysicalLoad { dst, low, high }) => {
                 json!([
                     {"letter":"s","bits":[20,19,18,17,16],"value":low,"width":5},
@@ -406,6 +409,10 @@ pub(super) fn lift_packet(
 
 pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
     match op {
+        hex_decode::SystemOperation::Thread { command, mask } => json!({
+            "opcode":"hexagon_thread", "command":command.opcode(),
+            "thread_mask":mask.map(|reg|reg.oracle_json()),
+        }),
         hex_decode::SystemOperation::InstructionCache(op) => json!({
             "opcode":"hexagon_icache_index", "command":op.command.opcode(),
             "index":op.index.oracle_json(), "value":op.value.map(|v|v.oracle_json()),

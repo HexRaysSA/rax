@@ -66,7 +66,7 @@ impl Event {
             Self::Trap { register, number } => (8 + u32::from(register.is_some()), number, None),
             Self::Exception { cause, address } => {
                 let vector = match cause {
-                    0x44 => 1,
+                    0x43 | 0x44 => 1,
                     0x60..=0x62 => 4,
                     0x70 | 0x71 => 6,
                     FP_TRAP => 11,
@@ -112,6 +112,11 @@ impl Hardware {
             self.set(DIAG, u32::from(cause));
             (2, 3, pc)
         } else {
+            if vector == 1 {
+                // Global DIAG[7:4] identifies the imprecise event and
+                // [3:0] the initiating thread (zero on this board).
+                self.set(DIAG, u32::from(cause & 0xf) << 4);
+            }
             if matches!(vector, 4 | 6) {
                 self.set(SYSCFG, self.get(SYSCFG) | tlb::TLB_LOCK);
             }

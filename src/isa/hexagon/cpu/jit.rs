@@ -126,6 +126,12 @@ impl HexagonVcpu {
             guest: rules
                 .guest
                 .map(|access| (access, self.guest_inputs(access))),
+            thread: match rules.machine {
+                Some(crate::isa::hexagon::decode::SystemOperation::Thread { command, mask }) => {
+                    Some((command, mask))
+                }
+                _ => None,
+            },
             supervisor: self.effects.supervisor,
             predicates: rules.predicate_writes(),
             inner_end: rules.loop_ends().0,
@@ -152,6 +158,7 @@ impl HexagonVcpu {
             packet.publish(&mut self.regs, &self.jit.frame, &mut state);
             self.effects.guest_write = state.guest.filter(|(access, _)| access.to_guest);
             self.effects.supervisor = state.supervisor;
+            self.effects.thread = state.selected_thread;
             self.effects.packet_count_write = state.count_write;
             self.effects.isync = state.isync;
             self.effects.scatter_adds = service.scatter_adds;

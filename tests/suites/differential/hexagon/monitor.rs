@@ -33,14 +33,24 @@ fn oracle(source: &str, count: usize) -> Option<(Vec<u8>, Vec<u8>)> {
 enum System {
     Qualcomm,
     Upstream,
+    UpstreamCoordinator,
 }
 
 fn system_oracle(source: &str, count: usize, system: System) -> Option<(Vec<u8>, Vec<u8>)> {
     let (variable, machine) = match system {
         System::Qualcomm => ("RAX_HEXAGON_QCOM_SYSTEM", &["-M", "sim"][..]),
-        System::Upstream => (
+        System::Upstream | System::UpstreamCoordinator => (
             "RAX_HEXAGON_UPSTREAM_SYSTEM",
-            &["-M", "V68N_1024", "-smp", "1"][..],
+            &[
+                "-M",
+                "V68N_1024",
+                "-smp",
+                if matches!(system, System::UpstreamCoordinator) {
+                    "2"
+                } else {
+                    "1"
+                },
+            ][..],
         ),
     };
     let Some(qemu) = std::env::var_os(variable) else {
@@ -642,4 +652,152 @@ fn thread_priority_and_software_id() {
         };
         check(&cases, &image, &expected);
     }
+}
+
+#[test]
+fn thread_masks_and_resume_of_running_thread() {
+    let cases: Vec<_> = [
+        ("start", 0u32),
+        ("nmi", 0),
+        ("resume", 0),
+        ("resume", 1),
+        ("resume", u32::MAX),
+    ]
+    .into_iter()
+    .map(|(op, mask)| {
+        (
+            format!("{op} thread mask {mask:#x}"),
+            format!("r4=##{mask:#x}\n {op}(r4)\n r2=modectl"),
+        )
+    })
+    .collect();
+    let source = firmware(&cases);
+    for system in [System::Qualcomm, System::Upstream] {
+        let Some((image, expected)) = system_oracle(&source, cases.len(), system) else {
+            return;
+        };
+        check(&cases, &image, &expected);
+    }
+}
+
+/// A second simulator thread can observe a worker while the worker has
+/// no instruction stream. Normalize its MODECTL bits for RAX thread 0.
+#[test]
+fn wait_resume_and_stop_observed_by_an_independent_thread() {
+    use rax::vm::vcpu::VcpuExit;
+    const WORKER: usize = 0x300;
+    for ignored in [0i32, -1] {
+        let mut source = format!(
+            ".text\n.global _start\n_start:\n jump body
+         .org 0x20\n rte\n .org {START}\nbody:
+         r0=#0\n ssr=r0\n isync
+         r8=##{DATA}\n r4=#{ignored}\n r10=htid\n r10=and(r10,#15)
+         p0=cmp.eq(r10,#0)\n if (!p0) jump worker
+         r4=#2\n start(r4)
+        watch:\n r6=modectl\n p0=tstbit(r6,#17)\n if (!p0) jump watch
+         resume(r4)
+        finish:\n r7=modectl\n p0=tstbit(r7,#1)\n if (p0) jump finish
+         r5=memw(r8)\n"
+        );
+        for reg in [6, 5, 7] {
+            source.push_str(&format!(" r1=##{DATA}\n memw(r1)=r{reg}\n"));
+            for _ in 0..4 {
+                source.push_str(" r0=#3\n trap0(#0)\n r1=add(r1,#1)\n");
+            }
+        }
+        source.push_str(&format!(
+            " r0=#24\n r1=#0\n r2=#0\n trap0(#0)\n jump .
+         .org {WORKER}\nworker:\n wait(r4)\n r5=modectl\n memw(r8)=r5\n stop(r4)\n jump .\n"
+        ));
+        let Some((image, data)) = system_oracle(&source, 3, System::UpstreamCoordinator) else {
+            return;
+        };
+        let observed: Vec<_> = data
+            .chunks_exact(4)
+            .map(|w| {
+                let mode = u32::from_le_bytes(w.try_into().unwrap());
+                assert_eq!(mode & !0x20002, 1, "coordinator must remain running");
+                (mode >> 1) & 0x10001
+            })
+            .collect();
+        assert_eq!(observed, [0x10001, 1, 0]);
+        for level in [
+            None,
+            Some(OptLevel::O0),
+            Some(OptLevel::O1),
+            Some(OptLevel::O2),
+        ] {
+            let size = DATA + 4096;
+            let ram = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), size)]).unwrap());
+            ram.write_slice(&image, GuestAddress(0)).unwrap();
+            let mut cpu = HexagonVcpu::new_hardware(0, ram.clone(), ISA, Endianness::Little);
+            let mut r = HexagonRegisters::default();
+            r.set_pc(WORKER as u32);
+            r.r[8] = DATA as u32;
+            r.r[4] = ignored as u32;
+            let mut ctx = packet::context(&r);
+            cpu.set_state(&CpuState::hexagon(r)).unwrap();
+            let ArchRegState::Hexagon(h) = &mut ctx.arch_regs else {
+                unreachable!()
+            };
+            h.hardware = Some(Box::new(HexagonHardware::new(ISA)));
+            let mut mem = FlatMemory::new(size);
+            mem.load(0, &image);
+            for k in 0..4 {
+                let pc = WORKER + 4 * k;
+                assert_eq!(cpu.current_pc(), pc as u64);
+                let step = match level {
+                    #[cfg(all(
+                        feature = "smir-jit",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    ))]
+                    Some(level) => {
+                        let step = cpu.step_jit(level).unwrap();
+                        if std::env::var_os("RAX_NO_JIT").is_none() {
+                            assert_eq!(cpu.jit_stats().native_packets, k as u64 + 1);
+                        }
+                        step
+                    }
+                    _ => cpu.step_insn().unwrap(),
+                };
+                if k == 0 || k == 3 {
+                    assert!(matches!(step, Some(VcpuExit::Hlt)));
+                } else {
+                    assert!(step.is_none());
+                }
+                let mode = cpu.hardware().unwrap().read(17);
+                assert_eq!(mode, observed[[0, 1, 1, 2][k]]);
+                if let Some(level) = level {
+                    let word = u32::from_le_bytes(image[pc..pc + 4].try_into().unwrap());
+                    let f = packet::function_at(&[word], level, ISA, pc as u64);
+                    let result = SmirInterpreter::new().execute_block(
+                        &mut ctx,
+                        &mut mem,
+                        f.entry_block().unwrap(),
+                    );
+                    assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
+                    assert_eq!(ctx.pc, cpu.current_pc());
+                    let ArchRegState::Hexagon(h) = &mut ctx.arch_regs else {
+                        unreachable!()
+                    };
+                    assert_eq!(h.hardware.as_deref(), cpu.hardware());
+                    if k == 0 {
+                        assert!(h.hardware.as_deref_mut().unwrap().resume_thread());
+                    }
+                }
+                if k == 0 {
+                    cpu.wake();
+                }
+            }
+            let mut bytes = [0u8; 4];
+            ram.read_slice(&mut bytes, GuestAddress(DATA as u64))
+                .unwrap();
+            assert_eq!(u32::from_le_bytes(bytes), observed[1]);
+            if level.is_some() {
+                mem.read(DATA as u64, &mut bytes).unwrap();
+                assert_eq!(u32::from_le_bytes(bytes), observed[1]);
+            }
+        }
+    }
+    eprintln!("Hexagon upstream: 6 cross-thread MODECTL observations checked");
 }

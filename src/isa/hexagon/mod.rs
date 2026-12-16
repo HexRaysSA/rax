@@ -5,7 +5,9 @@ mod cpu;
 pub mod decode;
 pub(crate) mod fp;
 pub(crate) mod hardware;
-pub use hardware::{Hardware as HexagonHardware, Privilege as HexagonPrivilege};
+pub use hardware::{
+    Hardware as HexagonHardware, Privilege as HexagonPrivilege, ThreadState as HexagonThreadState,
+};
 pub(crate) mod hvm;
 pub(crate) mod indexed;
 pub(crate) mod memory_access;

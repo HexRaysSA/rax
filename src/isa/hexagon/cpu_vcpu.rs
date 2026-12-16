@@ -25,7 +25,10 @@ impl HexagonVcpu {
     /// suspended at an MMIO exit commits when it is resumed and completes.
     pub(super) fn step_counted(&mut self) -> Result<Option<VcpuExit>> {
         #[cfg(feature = "debug")]
-        if self.effects.initial.is_none() && self.debugger.breakpoints.contains(&self.regs.pc()) {
+        if self.effects.initial.is_none()
+            && self.hardware().is_none_or(|hw| !hw.idle())
+            && self.debugger.breakpoints.contains(&self.regs.pc())
+        {
             return Ok(Some(VcpuExit::GdbBreakpoint {
                 addr: u64::from(self.regs.pc()),
             }));
@@ -91,11 +94,15 @@ impl VCpu for HexagonVcpu {
     }
 
     fn can_inject_interrupt(&self) -> bool {
-        self.hvm_interrupt_window() != 0
+        self.hvm_interrupt_window() | self.hardware_interrupt_window() != 0
     }
 
     fn inject_interrupt(&mut self, vector: u8) -> Result<bool> {
         let mask = 1u32.checked_shl(u32::from(vector)).unwrap_or(0);
+        if self.hardware.is_some() {
+            return Ok(self.hardware_interrupt_window() & mask != 0
+                && self.post_hardware_interrupt(vector));
+        }
         Ok(self.hvm_interrupt_window() & mask != 0 && self.post_hvm_interrupt(vector))
     }
 
@@ -251,6 +258,9 @@ impl VCpu for HexagonVcpu {
 
     fn wake(&mut self) {
         self.halted = false;
+        if let Some(hw) = self.hardware.as_deref_mut() {
+            hw.resume_thread();
+        }
         if let Some(vm) = &mut self.hvm {
             // An explicit monitor restart does not claim an interrupt.
             vm.interrupts.waiting = false;

@@ -203,7 +203,11 @@ fn check_frame<const N: usize>(
 }
 
 fn verify(name: &str, source: &str) -> bool {
-    let Some((image, data)) = oracle(source, FIELDS) else {
+    verify_system(name, source, System::Qualcomm)
+}
+
+fn verify_system(name: &str, source: &str, system: System) -> bool {
+    let Some((image, data)) = system_oracle(source, FIELDS, system) else {
         return false;
     };
     let expected: Vec<_> = data
@@ -345,4 +349,17 @@ fn return_reads_entry_state_and_commits_peer_effects() {
         "Hexagon V68 monitor: {} RTE frame fields checked",
         cases.len() * FIELDS
     );
+}
+
+#[test]
+fn nonmaskable_interrupt_and_nested_fault_frames() {
+    // The September simulator ignores self-NMI. Upstream delivers it as
+    // an imprecise event. Keep the interrupted PC stable until delivery.
+    for ssr in [0, 0x41102, 0x212ef] {
+        let program = firmware_for("r4=#1\n nmi(r4)\nhere: jump here", ssr, None, false);
+        if !verify_system("NMI", &program, System::Upstream) {
+            return;
+        }
+    }
+    eprintln!("Hexagon V68 monitor: {} NMI fields checked", 3 * FIELDS);
 }

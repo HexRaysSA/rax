@@ -59,14 +59,39 @@ pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
     let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
         return None;
     };
-    let pc = h
-        .hardware
-        .as_deref_mut()?
-        .take_interrupt(context.pc as u32)?;
+    let hw = h.hardware.as_deref_mut()?;
+    let Some(pc) = hw.take_interrupt(context.pc as u32) else {
+        return hw.idle().then_some(BlockResult::Exit(ExitReason::Halt));
+    };
     context.exclusive_monitor.clear();
     context.pc = pc.into();
     context.arch_regs.set_pc(context.pc);
     Some(BlockResult::Continue(context.pc))
+}
+
+pub(super) fn thread(
+    context: &mut SmirContext,
+    command: crate::isa::hexagon::decode::ThreadCommand,
+    multiple: bool,
+) -> Option<BlockResult> {
+    use crate::isa::hexagon::decode::ThreadCommand;
+    if multiple && !matches!(command, ThreadCommand::Start | ThreadCommand::Nmi) {
+        return None;
+    }
+    let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
+        return None;
+    };
+    let hw = h.hardware.as_deref_mut()?;
+    if let Some(target) = hw.thread_command(command, context.pc as u32) {
+        context.exclusive_monitor.clear();
+        context.pc = target.into();
+        context.arch_regs.set_pc(context.pc);
+        return Some(BlockResult::Continue(context.pc));
+    }
+    if command == ThreadCommand::Stop {
+        context.exclusive_monitor.clear();
+    }
+    hw.idle().then_some(BlockResult::Exit(ExitReason::Halt))
 }
 
 pub(super) fn handle_exit(context: &mut SmirContext, result: BlockResult) -> BlockResult {

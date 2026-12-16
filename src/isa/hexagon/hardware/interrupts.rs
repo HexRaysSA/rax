@@ -1,5 +1,5 @@
 //! V69 SYSTEM interrupt controls for the single-thread Monitor board.
-use super::{EX, Hardware, IAD, IPEND, SSR, SYSCFG, Transfer};
+use super::{EX, Hardware, IAD, IPEND, SSR, SYSCFG, ThreadState, Transfer};
 use crate::isa::hexagon::decode::InterruptOperation;
 use crate::vm::vcpu::HexagonRegisters;
 
@@ -48,18 +48,39 @@ impl Hardware {
         self.set(if auto_disable { IAD } else { IPEND }, value);
     }
 
+    /// Latch an external edge even while masked. Only a reset can
+    /// reactivate a stopped thread.
+    pub fn post_interrupt(&mut self, line: u8) -> bool {
+        let Some(mask) = 1u32.checked_shl(line.into()) else {
+            return false;
+        };
+        if self.thread_state() == ThreadState::Stopped {
+            return false;
+        }
+        self.set(IPEND, self.get(IPEND) | mask);
+        true
+    }
+
+    pub(crate) fn interrupt_window(&self) -> u32 {
+        if self.thread_state() == ThreadState::Stopped
+            || self.get(SSR) & (IE | EX) != IE
+            || self.get(SYSCFG) & GIE == 0
+        {
+            return 0;
+        }
+        !self.get(IAD) & !self.get(IMASK)
+    }
+
     /// The simulator clears the accepted pending bit and sets the matching
     /// auto-disable bit. Other requests stay latched across exception entry.
     pub(crate) fn take_interrupt(&mut self, pc: u32) -> Option<u32> {
         let ssr = self.get(SSR);
-        if ssr & (IE | EX) != IE || self.get(SYSCFG) & GIE == 0 {
-            return None;
-        }
         let pending = self.get(IPEND);
-        let ready = pending & !self.get(IAD) & !self.get(IMASK);
+        let ready = pending & self.interrupt_window();
         if ready == 0 {
             return None;
         }
+        self.resume_thread();
         let line = ready.trailing_zeros();
         let mask = 1 << line;
         self.set(IPEND, pending & !mask);
