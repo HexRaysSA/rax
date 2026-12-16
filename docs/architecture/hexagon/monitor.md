@@ -274,6 +274,39 @@ Restore requires strictly increasing keys within the array, in-range
 selectors and canonical nonzero values. Earlier versions supply empty
 arrays.
 
+## Global L2 maintenance
+
+`l2gclean`, `l2gcleaninv`, `l2gunlock` and `l2kill` issue alone in
+slot 0 and require Monitor privilege. Clean changes state 6 to state 4.
+Clean-and-invalidate and kill clear the state field. Unlock clears only
+bit 4. Each visits all populated ways, including locked lines. The
+first two operations also accept an even-aligned GPR pair.
+
+For a 128-byte line, the low seven address bits select a byte. Set
+bits 7:5 therefore supply PA[14:12]. Concatenating the diagnostic tag's
+PA[35:15] with those three bits yields the 24-bit physical page number.
+The ranged operations visit a line when
+`(page & Rtt[23:0]) == Rtt[55:32]`. A match bit outside the mask
+prevents all matches. Neither operand undergoes virtual translation.
+The [V68 global instruction table](80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.txt#L80215)
+and [V69 PRM, pp. 329–330](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf)
+agree with V62. Support before V62 is provisional. The earlier User
+manuals do not establish which Monitor instructions are present.
+
+The board publishes the coherent tag changes at retirement and keeps
+[SYSCFG.L2GCA, bit 31](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/reg_fields_def.h.inc#L94)
+set through the next packet's register reads. The next retirement clears
+the bit unless it launches another global operation. The manuals specify
+background processing without a fixed latency. One packet is the board's
+timing model. Both pinned system simulators return zero immediately.
+The differential test therefore checks completion after a synchronization
+packet and the preservation of both source registers.
+
+A checkpoint taken while L2GCA is set uses `RAXHS009` with the full
+HS008 layout, even with no tag rows. The bit records an outstanding
+completion indication. Restore never issues the operation a second time.
+Older versions require L2GCA to be clear.
+
 ## Indexed instruction cache operations
 
 The Monitor board selects 32 KiB of instruction storage with 32-byte

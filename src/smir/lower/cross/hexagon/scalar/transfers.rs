@@ -278,6 +278,28 @@ impl<H: Host> Compiler<'_, H> {
         Some(())
     }
 
+    pub(super) fn global_range(
+        &mut self,
+        command: crate::isa::hexagon::decode::L2GlobalCommand,
+        [mask, compare]: [VReg; 2],
+    ) -> Option<()> {
+        if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
+            return None;
+        }
+        // Physical page number fields, not virtual addresses. Keep match
+        // bits outside the supplied mask so an impossible match stays so.
+        for (reg, cell) in [(mask, memory::ADDRESS), (compare, memory::VALUE)] {
+            self.read(A, reg)?;
+            self.constant(And, 0x00ff_ffff);
+            self.host.store(cell, A);
+        }
+        self.transfers.boundaries.push(memory::Boundary {
+            resume: self.host.finish(),
+            kind: TransferKind::GlobalRange(command),
+        });
+        Some(())
+    }
+
     pub(super) fn tlb_request(
         &mut self,
         op: crate::isa::hexagon::decode::TlbOperation<VReg>,

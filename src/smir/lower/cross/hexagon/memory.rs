@@ -62,6 +62,7 @@ pub(crate) enum TransferKind {
     InstructionInvalidate,
     InstructionIndex(crate::isa::hexagon::decode::IcacheCommand),
     CacheTag(crate::isa::hexagon::decode::TagCommand),
+    GlobalRange(crate::isa::hexagon::decode::L2GlobalCommand),
     Tlb(crate::isa::hexagon::decode::TlbCommand),
     LoadLocked(MemWidth),
     StoreConditional(MemWidth),
@@ -106,6 +107,7 @@ impl Boundary {
                 | TransferKind::InstructionInvalidate
                 | TransferKind::InstructionIndex(_)
                 | TransferKind::CacheTag(_)
+                | TransferKind::GlobalRange(_)
         ) {
             // The full 32-bit address or TLB key is a register input. No alignment guard.
             return Some(Selection::Enabled(Access {
@@ -274,6 +276,7 @@ impl NativePacket {
                             | TransferKind::StoreConditional(_)
                             | TransferKind::Physical
                             | TransferKind::Tlb(_)
+                            | TransferKind::GlobalRange(_)
                     ) || matches!(access.kind, TransferKind::InstructionIndex(command) if command.has_input())
                         || matches!(access.kind, TransferKind::CacheTag(command) if command.has_input());
                     let transfer = Transfer {

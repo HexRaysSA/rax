@@ -216,6 +216,7 @@ pub(crate) fn packet_word(
     isa: HexagonIsa,
 ) -> Result<(DecodedWord, Option<u8>), OpcodeRestriction> {
     if let Some(insn) = SystemOperation::decode(word)
+        .or(SystemOperation::decode_global(word)?)
         .or(IcacheOperation::decode(word, isa)?.map(SystemOperation::InstructionCache))
         .or(TagOperation::decode(word).map(SystemOperation::CacheTag))
         .or(TlbOperation::decode(word)?.map(SystemOperation::Tlb))

@@ -1,7 +1,7 @@
 //! Monitor instruction cache maintenance. Store only nonzero array
 //! entries, in set/way order. The index is a selector, never a VA to walk.
 use super::Hardware;
-use crate::isa::hexagon::decode::{Cache, IcacheCommand};
+use crate::isa::hexagon::decode::{Cache, IcacheCommand, L2GlobalCommand};
 use serde::{Deserialize, Serialize};
 
 mod fetch;
@@ -44,20 +44,44 @@ impl Selection {
 #[derive(Clone, Copy)]
 pub(crate) enum Change {
     All(Cache),
+    Global {
+        command: L2GlobalCommand,
+        mask: u32,
+        compare: u32,
+    },
     Tag(super::tags::TagWrite),
     InstructionSet(u32),
     Invalidate(Selection),
-    WriteTag { key: u16, tag: u32 },
-    WriteData { key: u16, word: u8, value: u32 },
+    WriteTag {
+        key: u16,
+        tag: u32,
+    },
+    WriteData {
+        key: u16,
+        word: u8,
+        value: u32,
+    },
 }
 
 impl Change {
+    pub(crate) fn global(command: L2GlobalCommand, [mask, compare]: [u32; 2]) -> Self {
+        Self::Global {
+            command,
+            mask: mask & 0x00ff_ffff,
+            compare: compare & 0x00ff_ffff,
+        }
+    }
+
+    pub(crate) fn starts_global(self) -> bool {
+        matches!(self, Self::All(Cache::Unified) | Self::Global { .. })
+    }
+
     /// An array write can change instruction bytes or their identity.
     /// Evict host code conservatively even when the line was invalid.
     pub(crate) fn selection(self) -> Option<Selection> {
         Some(match self {
             Self::All(Cache::Instruction) => Selection { index: 0, mask: 0 },
-            Self::Tag(_) | Self::All(_) => return None,
+            Self::Global { .. } | Self::Tag(_) | Self::All(_) => return None,
             Self::InstructionSet(index) => Selection { index, mask: 0xfe0 },
             Self::Invalidate(selection) => selection,
             Self::WriteTag { key, .. } | Self::WriteData { key, .. } => Selection {
@@ -201,6 +225,11 @@ impl Hardware {
     pub(crate) fn publish_cache(&mut self, change: Change) {
         use crate::isa::hexagon::decode::TagArray;
         match change {
+            Change::Global {
+                command,
+                mask,
+                compare,
+            } => self.tags.global(command, mask, compare),
             Change::Tag(write) => self.tags.publish(write),
             Change::All(Cache::Data) => self.tags.kill(TagArray::Data),
             Change::All(Cache::Unified) => self.tags.kill(TagArray::L2),

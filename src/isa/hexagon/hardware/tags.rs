@@ -2,7 +2,7 @@
 //! V68 PRM Data cache maintenance monitor instructions, L2 cache operations
 //! by index and L2 tag read/write. See also V69 PRM pp.315, 328 and 332.
 use super::{Hardware, icache::Change};
-use crate::isa::hexagon::decode::{TagAction, TagArray, TagCommand};
+use crate::isa::hexagon::decode::{L2GlobalCommand, TagAction, TagArray, TagCommand};
 use serde::{Deserialize, Serialize};
 
 const D_STATE: u32 = 3 << 29;
@@ -72,6 +72,14 @@ fn port_value(array: TagArray, revision: u8, value: u32) -> u32 {
     }
 }
 
+fn clean_l2(value: u32) -> u32 {
+    if value & L2_STATE == 6 {
+        (value & !L2_STATE) | 4
+    } else {
+        value
+    }
+}
+
 fn invalidated(array: TagArray, value: u32) -> u32 {
     value
         & !match array {
@@ -125,6 +133,25 @@ impl Tags {
         }
     }
 
+    /// V69 PRM pp.329-332. Only PA[35:15] comes from the tag.
+    /// Each set step covers 128 bytes, so set[7:5] supplies PA[14:12].
+    /// O(populated lines), constant auxiliary space. A missing row is
+    /// unchanged by every global operation.
+    pub(super) fn global(&mut self, command: L2GlobalCommand, mask: u32, compare: u32) {
+        self.l2.retain_mut(|(key, value)| {
+            let set = u32::from(*key) / L2_WAYS;
+            let ppn = ((*value >> 8) & 0x1f_ffff) << 3 | (set >> 5) & 7;
+            if ppn & mask == compare {
+                *value = match command {
+                    L2GlobalCommand::Unlock => *value & !0x10,
+                    L2GlobalCommand::Clean => clean_l2(*value),
+                    L2GlobalCommand::CleanInvalidate => invalidated(TagArray::L2, *value),
+                };
+            }
+            *value != 0
+        });
+    }
+
     pub(super) fn kill(&mut self, array: TagArray) {
         self.rows_mut(array).retain_mut(|(_, value)| {
             *value = invalidated(array, *value);
@@ -153,7 +180,7 @@ impl Hardware {
         let next = match command.action {
             Read => return (old, None),
             Write => port_value(array, revision, value),
-            Clean if array == TagArray::L2 && old & L2_STATE == 6 => (old & !L2_STATE) | 4,
+            Clean if array == TagArray::L2 => clean_l2(old),
             Clean => old,
             Invalidate | CleanInvalidate => invalidated(array, old),
         };

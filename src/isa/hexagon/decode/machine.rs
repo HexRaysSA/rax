@@ -48,7 +48,31 @@ impl ThreadCommand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum L2GlobalCommand {
+    Unlock,
+    Clean,
+    CleanInvalidate,
+}
+
+impl L2GlobalCommand {
+    pub(crate) fn opcode(self, ranged: bool) -> &'static str {
+        match (self, ranged) {
+            (Self::Unlock, _) => "Y5_l2gunlock",
+            (Self::Clean, false) => "Y5_l2gclean",
+            (Self::Clean, true) => "Y6_l2gcleanpa",
+            (Self::CleanInvalidate, false) => "Y5_l2gcleaninv",
+            (Self::CleanInvalidate, true) => "Y6_l2gcleaninvpa",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemOperation<R> {
+    /// Rtt holds the low-word physical page mask and high-word match.
+    L2Global {
+        command: L2GlobalCommand,
+        pages: Option<[R; 2]>,
+    },
     Thread {
         command: ThreadCommand,
         mask: Option<R>,
@@ -68,6 +92,28 @@ pub enum SystemOperation<R> {
 }
 
 impl SystemOperation<u8> {
+    pub(super) fn decode_global(
+        word: u32,
+    ) -> Result<Option<Self>, super::packet::OpcodeRestriction> {
+        use L2GlobalCommand::*;
+        let (command, ranged) = match word & 0xffe0_1c00 {
+            0xa820_0800 => (Unlock, false),
+            0xa820_1000 => (Clean, false),
+            0xa820_1800 => (CleanInvalidate, false),
+            _ if word & 0xffe0_0000 == 0xa6a0_0000 => (Clean, true),
+            _ if word & 0xffe0_0000 == 0xa6c0_0000 => (CleanInvalidate, true),
+            _ => return Ok(None),
+        };
+        let t = ((word >> 8) & 31) as u8;
+        if ranged && t & 1 != 0 {
+            return Err(super::packet::OpcodeRestriction::ReservedSupervisor);
+        }
+        Ok(Some(Self::L2Global {
+            command,
+            pages: ranged.then_some([t, t + 1]),
+        }))
+    }
+
     pub(super) fn decode(word: u32) -> Option<Self> {
         Some(match word {
             _ if word & 0xffe0_2060 == 0x9200_2000 => Self::PhysicalLoad {
@@ -104,6 +150,10 @@ impl SystemOperation<u8> {
                 command,
                 mask: mask.map(reg),
             },
+            Self::L2Global { command, pages } => SystemOperation::L2Global {
+                command,
+                pages: pages.map(|regs| regs.map(reg)),
+            },
             Self::Tlb(op) => SystemOperation::Tlb(op.map(reg)),
             Self::InstructionCache(op) => SystemOperation::InstructionCache(op.map(reg)),
             Self::CacheTag(op) => SystemOperation::CacheTag(op.map(reg)),
@@ -130,6 +180,7 @@ impl<R: Copy> SystemOperation<R> {
     pub(crate) fn opcode(self) -> &'static str {
         match self {
             Self::Thread { command, .. } => command.opcode(),
+            Self::L2Global { command, pages } => command.opcode(pages.is_some()),
             Self::Tlb(op) => op.command.opcode(),
             Self::InstructionCache(op) => op.command.opcode(),
             Self::CacheTag(op) => op.command.opcode(),
@@ -144,6 +195,7 @@ impl<R: Copy> SystemOperation<R> {
     pub(crate) fn sources(self) -> impl Iterator<Item = R> {
         match self {
             Self::Thread { mask, .. } => [mask, None, None],
+            Self::L2Global { pages, .. } => [pages.map(|p| p[0]), pages.map(|p| p[1]), None],
             Self::Invalidate(_) => [None; 3],
             Self::InvalidateAddress { base } => [Some(base), None, None],
             Self::InstructionCache(op) => [Some(op.index), op.value, None],
@@ -157,9 +209,10 @@ impl<R: Copy> SystemOperation<R> {
 
     pub(crate) fn destinations(self) -> impl Iterator<Item = R> {
         let (low, high) = match self {
-            Self::Thread { .. } | Self::Invalidate(_) | Self::InvalidateAddress { .. } => {
-                (None, None)
-            }
+            Self::L2Global { .. }
+            | Self::Thread { .. }
+            | Self::Invalidate(_)
+            | Self::InvalidateAddress { .. } => (None, None),
             Self::InstructionCache(op) => (op.dst, None),
             Self::CacheTag(op) => (op.dst, None),
             Self::PhysicalLoad { dst, .. } => (Some(dst), None),

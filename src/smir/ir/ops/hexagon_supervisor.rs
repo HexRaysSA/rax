@@ -77,12 +77,20 @@ impl crate::isa::hexagon::decode::SystemOperation<VReg> {
         {
             return false;
         }
-        if let SystemOperation::Tlb(op) = self {
-            fn pair([lo, hi]: [VReg; 2]) -> bool {
-                matches!((lo,hi),
+        fn pair([lo, hi]: [VReg; 2]) -> bool {
+            matches!((lo,hi),
                     (VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n))), VReg::Arch(ArchReg::Hexagon(HexagonReg::R(m))))
                     if n < 32 && n&1==0 && m==n+1)
-            }
+        }
+        if let SystemOperation::L2Global {
+            command,
+            pages: Some(regs),
+        } = self
+            && (command == crate::isa::hexagon::decode::L2GlobalCommand::Unlock || !pair(regs))
+        {
+            return false;
+        }
+        if let SystemOperation::Tlb(op) = self {
             if op.command.has_pair() != op.entry.is_some()
                 || op.command.has_argument() != op.argument.is_some()
                 || op.command.has_result() != op.result.is_some()

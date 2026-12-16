@@ -841,3 +841,29 @@ fn data_and_unified_tag_reset_and_maintenance() {
         check(&cases, &image, &expected);
     }
 }
+
+#[test]
+fn global_l2_completion_and_physical_range_inputs() {
+    // The pinned system emulators do no cache work. They can still
+    // verify decode, pair preservation, and status after a drain.
+    let mut cases = Vec::new();
+    for action in [
+        "l2kill",
+        "l2gclean",
+        "l2gcleaninv",
+        "l2gunlock",
+        "l2gclean(r7:6)",
+        "l2gcleaninv(r7:6)",
+    ] {
+        for result in ["r6", "r7", "syscfg", "l2tagr(r4)"] {
+            cases.push((format!("{action} {result}"),
+                format!("r6=##0xa5800001\n r7=##0xf5800000\n r4=##0x3ff07\n {action}\n isync\n r2={result}")));
+        }
+    }
+    for system in [System::Qualcomm, System::Upstream] {
+        let Some((image, expected)) = system_oracle(&firmware(&cases), cases.len(), system) else {
+            return;
+        };
+        check(&cases, &image, &expected);
+    }
+}

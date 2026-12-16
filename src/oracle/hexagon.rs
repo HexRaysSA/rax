@@ -141,6 +141,15 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                     {"letter":"d","bits":[4,3,2,1,0],"value":dst,"width":5},
                 ])
             }
+            HexInsn::System(hex_decode::SystemOperation::L2Global { pages, .. }) => pages
+                .map_or_else(
+                    || json!([]),
+                    |[mask, _]| {
+                        json!([
+                            {"letter":"t","bits":[12,11,10,9,8],"value":mask,"width":5}
+                        ])
+                    },
+                ),
             HexInsn::System(hex_decode::SystemOperation::CacheTag(op)) => {
                 cache_index_fields(op.index, op.value, op.dst)
             }
@@ -407,6 +416,11 @@ pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
         hex_decode::SystemOperation::Thread { command, mask } => json!({
             "opcode":"hexagon_thread", "command":command.opcode(),
             "thread_mask":mask.map(|reg|reg.oracle_json()),
+        }),
+        hex_decode::SystemOperation::L2Global { command, pages } => json!({
+            "opcode":"hexagon_l2_global", "command":command.opcode(pages.is_some()),
+            "page_mask":pages.map(|p|p[0].oracle_json()),
+            "page_match":pages.map(|p|p[1].oracle_json()),
         }),
         hex_decode::SystemOperation::CacheTag(op) => json!({
             "opcode":"hexagon_cache_tag", "command":op.command.opcode(),

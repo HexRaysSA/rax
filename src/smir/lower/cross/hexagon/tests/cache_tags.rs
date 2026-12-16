@@ -80,3 +80,31 @@ fn cache_group_admission_checks_the_encoded_packet_and_exact_operands() {
         assert!(lower_both(&ops, Profile::CycleAndTimer).is_none());
     }
 }
+
+#[test]
+fn global_l2_ranges_require_an_encoded_pair_and_solo_packet() {
+    use crate::isa::hexagon::decode::L2GlobalCommand as Command;
+    for command in [Command::Unlock, Command::Clean, Command::CleanInvalidate] {
+        for (pages, ok) in [
+            (None, true),
+            (Some([r(30), r(31)]), command != Command::Unlock),
+            (Some([r(1), r(2)]), false),
+            (Some([r(0), r(3)]), false),
+            (Some([r(32), r(33)]), false),
+            (Some([VReg::imm(0), r(1)]), false),
+            (Some([r(30), arch(HexagonReg::P(0))]), false),
+        ] {
+            let op = K::HexagonSystem(SystemOperation::L2Global { command, pages });
+            let ops = packet([op.clone()]);
+            assert!(!op.is_jit_safe());
+            assert!(!ops[1].is_jit_safe());
+            assert!(op.has_side_effects());
+            assert_eq!(
+                lower_both(&ops, Profile::CycleAndTimer).is_some(),
+                ok,
+                "{op:?}"
+            );
+            assert!(lower_both(&packet([add(), op]), Profile::CycleAndTimer).is_none());
+        }
+    }
+}

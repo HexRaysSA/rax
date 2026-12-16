@@ -143,6 +143,12 @@ impl HexagonVcpu {
         }
         if let SystemOperation::Invalidate(cache) = op {
             self.effects.cache = Some(CacheAction::All(cache));
+        } else if let SystemOperation::L2Global {
+            command,
+            pages: None,
+        } = op
+        {
+            self.effects.cache = Some(CacheAction::global(command, [0; 2]));
         }
         true
     }
@@ -173,6 +179,14 @@ impl HexagonVcpu {
             && mask.is_none_or(|r| self.old_regs().r[usize::from(r)] & 1 != 0)
         {
             self.effects.thread = Some(command);
+        }
+        if let SystemOperation::L2Global {
+            command,
+            pages: Some(regs),
+        } = op
+        {
+            let pages = regs.map(|r| self.old_regs().r[usize::from(r)]);
+            self.effects.cache = Some(CacheAction::global(command, pages));
         }
         if let SystemOperation::CacheTag(operation) = op {
             let r = &self.old_regs().r;
@@ -290,7 +304,10 @@ impl HexagonVcpu {
                 }
                 self.regs.set_pc(delivery.target);
             }
-            hw.retire(config);
+            hw.retire(
+                config,
+                self.effects.cache.is_some_and(CacheAction::starts_global),
+            );
             self.regs.c[14] = hw.read(30);
             self.regs.c[15] = hw.read(31);
         }

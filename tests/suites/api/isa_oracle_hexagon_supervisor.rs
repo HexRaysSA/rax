@@ -396,3 +396,46 @@ fn data_and_unified_tag_ports_report_operands_and_issue_groups() {
         );
     }
 }
+
+#[test]
+fn global_l2_reports_both_physical_page_inputs_and_rejects_odd_pairs() {
+    for (word, opcode, ranged) in [
+        (0xa83f_ebff, "Y5_l2gunlock", false),
+        (0xa83f_f3ff, "Y5_l2gclean", false),
+        (0xa83f_fbff, "Y5_l2gcleaninv", false),
+        (0xa6bf_feff, "Y6_l2gcleanpa", true),
+        (0xa6df_feff, "Y6_l2gcleaninvpa", true),
+    ] {
+        for endian in [Endianness::Little, Endianness::Big] {
+            let value = packet_endian(&[word], endian);
+            let d = &value["decoded_ops"][0];
+            assert_eq!(d["opcode"], opcode);
+            let fields = d["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), usize::from(ranged));
+            if ranged {
+                assert_eq!(fields[0]["value"], 30);
+            }
+            let op = value["smir"]["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["opcode"] == "hexagon_l2_global")
+                .unwrap();
+            assert_eq!(op["kind"]["command"], opcode);
+            assert_eq!(op["side_effects"], true);
+            assert_eq!(op["writes"].as_array().unwrap().len(), 0);
+            if ranged {
+                assert_eq!(op["kind"]["page_mask"]["name"], "r30");
+                assert_eq!(op["kind"]["page_match"]["name"], "r31");
+            }
+            assert_eq!(!op["kind"]["page_mask"].is_null(), ranged);
+            assert_eq!(!op["kind"]["page_match"].is_null(), ranged);
+            assert_eq!(op["memory"]["reads"], false);
+            assert_eq!(op["memory"]["writes"], false);
+        }
+        if ranged {
+            assert_rejected(&packet(&[word | 0x100]), "odd supervisor register pair");
+        }
+        assert_rejected(&packet(&[0x7800_4021, word]), "must execute alone");
+    }
+}

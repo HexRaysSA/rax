@@ -567,6 +567,7 @@ impl SmirInterpreter {
         let mut virtual_call = None;
         let mut hardware_trap = None;
         let mut thread_command = None;
+        let mut launch_global = false;
         let mut rte = false;
         let mut floating_point = false;
         let mut isdb_stop = None;
@@ -689,7 +690,21 @@ impl SmirInterpreter {
                                 thread_command = Some(command);
                             }
                         }
+                        SystemOperation::L2Global { command, pages } => {
+                            let selection = pages.map_or([0; 2], |regs| {
+                                regs.map(|reg| context.read_vreg(reg) as u32)
+                            });
+                            if let ArchRegState::Hexagon(h) = &mut context.arch_regs {
+                                h.hardware
+                                    .as_deref_mut()
+                                    .expect("admitted global operation")
+                                    .publish_cache(Change::global(command, selection));
+                            }
+                            launch_global = true;
+                            memory.fence(FenceKind::Full);
+                        }
                         SystemOperation::Invalidate(cache) => {
+                            launch_global = Change::All(cache).starts_global();
                             if let ArchRegState::Hexagon(h) = &mut context.arch_regs {
                                 h.hardware
                                     .as_deref_mut()
@@ -965,7 +980,7 @@ impl SmirInterpreter {
                             hw.return_from_exception(old.read(6));
                             rte = false;
                         }
-                        hw.retire(old.read(18));
+                        hw.retire(old.read(18), std::mem::take(&mut launch_global));
                         h.upcycle = hw.pcycle();
                     }
                     if let Some((trace, pc)) = pending_trace.take() {

@@ -19,6 +19,7 @@ const BADVA0: u8 = 4;
 const SSR: u8 = 6;
 const MODECTL: u8 = 17;
 const SYSCFG: u8 = 18;
+const L2GCA: u32 = 1 << 31;
 const PCYCLE: u8 = 30;
 const IPEND: u8 = 101;
 const IAD: u8 = 102;
@@ -211,7 +212,17 @@ impl Hardware {
         }
     }
 
-    pub(crate) fn retire(&mut self, entry_config: u32) {
+    pub(crate) fn global_active(&self) -> bool {
+        self.get(SYSCFG) & L2GCA != 0
+    }
+
+    pub(crate) fn retire(&mut self, entry_config: u32, launch_global: bool) {
+        // The global operation publishes coherent rows at commit. Model
+        // a one-packet drain, observable to the next SYSCFG reader.
+        if launch_global || self.global_active() {
+            let config = self.get(SYSCFG) & !L2GCA;
+            self.set(SYSCFG, config | if launch_global { L2GCA } else { 0 });
+        }
         if entry_config & (1 << 6) != 0 {
             // Qualcomm sim translate.c PCYCLES_PER_PACKET. PCYCLE is
             // advanced after a write. TIMER has no source on this board.
@@ -241,10 +252,16 @@ impl Hardware {
             && self.icache.valid(reset.get(29) as u8)
             && self.tags.valid(reset.get(29) as u8)
             && (0..128).all(|index| {
-                let locks = if index == SYSCFG { tlb::LOCK_MASK } else { 0 };
+                let hardware_bits = if index == SYSCFG {
+                    tlb::LOCK_MASK | L2GCA
+                } else {
+                    0
+                };
                 // The hardware exception path records the complete PC in ELR.
                 matches!(index, 3 | 56 | 57 | IPEND | IAD | MODECTL)
-                    || (self.get(index) ^ reset.get(index)) & !(Self::writable(index) | locks) == 0
+                    || (self.get(index) ^ reset.get(index))
+                        & !(Self::writable(index) | hardware_bits)
+                        == 0
             })
     }
 }

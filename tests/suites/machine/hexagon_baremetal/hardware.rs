@@ -683,6 +683,7 @@ mod guest;
 mod icache;
 mod ifetch;
 mod interrupts;
+mod l2_global;
 mod mmu;
 mod packet_count;
 mod priority;

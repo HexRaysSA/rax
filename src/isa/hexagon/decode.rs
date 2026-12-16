@@ -11,7 +11,7 @@ mod icache;
 mod machine;
 mod memory;
 pub(crate) use machine::physical_word_address;
-pub use machine::{Cache, SystemOperation, ThreadCommand};
+pub use machine::{Cache, L2GlobalCommand, SystemOperation, ThreadCommand};
 mod packet;
 mod supervisor;
 mod tlb;

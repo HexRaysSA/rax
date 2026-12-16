@@ -129,6 +129,16 @@ impl HexagonVcpu {
                 )?;
                 return Ok(Some(0));
             }
+            TransferKind::GlobalRange(command) => {
+                if following.is_some() || !self.hardware().is_some_and(|hw| hw.monitor()) {
+                    return Ok(None);
+                }
+                service.cache = Some(hardware::CacheAction::global(
+                    command,
+                    [address, value as u32],
+                ));
+                return Ok(Some(0));
+            }
             TransferKind::CacheTag(command) => {
                 let Some(hw) = self.hardware().filter(|hw| hw.monitor()) else {
                     return Ok(None);

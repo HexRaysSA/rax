@@ -317,7 +317,12 @@ impl<H: Host> Compiler<'_, H> {
                 use crate::isa::hexagon::decode::SystemOperation;
                 match operation {
                     // CPU admission stages an invalidate for successful retirement.
-                    SystemOperation::Invalidate(_) => Some(()),
+                    SystemOperation::Invalidate(_)
+                    | SystemOperation::L2Global { pages: None, .. } => Some(()),
+                    SystemOperation::L2Global {
+                        command,
+                        pages: Some(pair),
+                    } => self.global_range(command, pair),
                     SystemOperation::Thread { command, mask } => {
                         let source = if let Some(reg) = mask {
                             let VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n @ 0..=31))) = reg
