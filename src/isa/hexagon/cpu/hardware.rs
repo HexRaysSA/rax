@@ -19,6 +19,8 @@ impl HexagonVcpu {
         cpu
     }
 
+    /// Local state at the last issue or host operation. For a live view
+    /// that includes changes made by peers use [Self::hardware_snapshot].
     pub fn hardware(&self) -> Option<&Hardware> {
         self.hardware.as_deref()
     }
@@ -52,14 +54,25 @@ impl HexagonVcpu {
     pub fn post_hardware_interrupt(&mut self, line: u8) -> bool {
         self.effects.initial.is_none()
             && self
-                .hardware
-                .as_deref_mut()
-                .is_some_and(|hw| hw.post_interrupt(line))
+                .at_core_boundary(|cpu| {
+                    cpu.hardware
+                        .as_deref_mut()
+                        .is_some_and(|hw| hw.post_interrupt(line))
+                })
+                .unwrap_or(false)
     }
 
     pub(super) fn hardware_interrupt_window(&self) -> u32 {
         if self.halted || self.effects.initial.is_some() {
             return 0;
+        }
+        if self.core.is_some() {
+            return self
+                .coherent_hardware()
+                .ok()
+                .flatten()
+                .as_deref()
+                .map_or(0, Hardware::interrupt_window);
         }
         self.hardware().map_or(0, Hardware::interrupt_window)
     }
@@ -69,23 +82,30 @@ impl HexagonVcpu {
         if self.hardware.is_none() || self.effects.initial.is_some() {
             return false;
         }
-        self.halted = false;
-        self.retire_thread(ThreadCommand::Start);
-        true
+        self.at_core_boundary(|cpu| {
+            cpu.halted = false;
+            cpu.retire_thread(ThreadCommand::Start);
+        })
+        .is_ok()
     }
 
     /// Deliver an NMI immediately at a packet boundary. A stopped
     /// processor responds only to reset.
     pub fn post_hardware_nmi(&mut self) -> bool {
-        if self.effects.initial.is_some()
-            || self
-                .hardware()
-                .is_none_or(|hw| hw.thread_state() == ThreadState::Stopped)
-        {
+        if self.effects.initial.is_some() {
             return false;
         }
-        self.retire_thread(ThreadCommand::Nmi);
-        true
+        self.at_core_boundary(|cpu| {
+            if cpu
+                .hardware()
+                .is_none_or(|hw| hw.thread_state() == ThreadState::Stopped)
+            {
+                return false;
+            }
+            cpu.retire_thread(ThreadCommand::Nmi);
+            true
+        })
+        .unwrap_or(false)
     }
 
     pub(super) fn retire_thread(&mut self, command: ThreadCommand) {
@@ -101,7 +121,35 @@ impl HexagonVcpu {
         }
     }
 
-    pub(super) fn step_hardware(&mut self) -> Result<Option<VcpuExit>> {
+    pub(super) fn step_hardware_local(&mut self) -> Result<Option<VcpuExit>> {
+        // Shared threads apply START/NMI before consulting the debugger.
+        #[cfg(feature = "debug")]
+        if self.effects.initial.is_none()
+            && self.hardware().is_some_and(|hw| !hw.idle())
+            && self.debugger.breakpoints.contains(&self.regs.pc())
+        {
+            return Ok(Some(VcpuExit::GdbBreakpoint {
+                addr: u64::from(self.regs.pc()),
+            }));
+        }
+        // A pending miss enters the handler before a new fetch or interrupt.
+        if self.effects.initial.is_none() {
+            use crate::isa::hexagon::hardware::LockPoll;
+            match self
+                .hardware
+                .as_deref_mut()
+                .expect("Monitor issue")
+                .poll_lock()
+            {
+                LockPoll::Waiting => return Ok(Some(VcpuExit::Hlt)),
+                LockPoll::Vector(target) => {
+                    self.monitor.clear();
+                    self.set_pc(target);
+                    return Ok(None);
+                }
+                LockPoll::Ready => {}
+            }
+        }
         // Never interrupt a suspended packet while a device request is live.
         if self.effects.initial.is_none()
             && let Some(target) = self
@@ -127,12 +175,12 @@ impl HexagonVcpu {
             Ok(Some(VcpuExit::Exception(cause))) => Event::fault(cause),
             result => return result,
         };
+        let hw = self.hardware.as_deref_mut().expect("hardware mode");
+        if hw.defer_miss(event, self.regs.pc()) {
+            return Ok(Some(VcpuExit::Hlt));
+        }
         self.monitor.clear();
-        let vector = self
-            .hardware
-            .as_deref_mut()
-            .expect("hardware mode")
-            .enter_event(event, self.regs.pc());
+        let vector = hw.enter_event(event, self.regs.pc());
         self.set_pc(vector);
         Ok(None)
     }
@@ -206,10 +254,8 @@ impl HexagonVcpu {
             }
             self.effects.cache = change;
         }
-        if let SystemOperation::Thread { command, mask } = op
-            && mask.is_none_or(|r| self.old_regs().r[usize::from(r)] & 1 != 0)
-        {
-            self.effects.thread = Some(command);
+        if let SystemOperation::Thread { command, mask } = op {
+            self.effects.thread = Some((command, mask.map(|r| self.old_regs().r[usize::from(r)])));
         }
         if let SystemOperation::L2Global {
             command,
@@ -282,7 +328,7 @@ impl HexagonVcpu {
     }
 
     pub(super) fn admit_supervisor(&mut self, access: SupervisorTransfer) -> bool {
-        let Some(hw) = self.hardware().filter(|hw| hw.monitor()) else {
+        let Some(hw) = self.issued_hardware().filter(|hw| hw.monitor()) else {
             return false;
         };
         self.effects.supervisor = Some(Transfer::new(access, hw, self.old_regs()));
@@ -333,7 +379,7 @@ impl HexagonVcpu {
         let pc = self.old_regs().pc();
         if let Some(hw) = self.hardware.as_deref_mut() {
             let entry_ssr = hw.read(6);
-            let config = hw.read(18);
+            let config = self.effects.issued.as_deref().unwrap_or(hw).read(18);
             if let Some(transfer) = self.effects.supervisor {
                 transfer.publish(hw);
             }
@@ -354,8 +400,7 @@ impl HexagonVcpu {
                 config,
                 self.effects.cache.is_some_and(CacheAction::starts_global),
             );
-            self.regs.c[14] = hw.read(30);
-            self.regs.c[15] = hw.read(31);
+            hw.project_clocks(&mut self.regs.c);
         }
     }
 }

@@ -516,7 +516,8 @@ fn monitor_board_round_trips_the_system_file_without_changing_flat_boot() {
             None,
         )
     };
-    assert!(setup(2).is_err());
+    assert!(setup(2).is_ok());
+    assert!(setup(7).is_err());
     let config = setup(1).unwrap();
     assert_eq!(config.arch, ArchKind::Hexagon);
     assert_eq!(config.backend, BackendKind::Emulator);
@@ -552,4 +553,109 @@ fn monitor_board_round_trips_the_system_file_without_changing_flat_boot() {
     assert!(cpu.step_insn().unwrap().is_none());
     assert_eq!(regs(&**cpu).r[3], 55);
     assert_eq!(cpu.instruction_count(), 3);
+}
+
+#[test]
+fn monitor_threads_restore_pending_start_shared_state_and_vm_turns() {
+    use crate::config::{HexagonBoardKind, HexagonIsa};
+    let f = Fixture::new();
+    let mut image = vec![0u8; 0x110];
+    // EVB=R1, START(R4), STOP(R4). The worker observes HTID, EVB
+    // and MODECTL after the supervisor has stopped itself.
+    for (offset, word) in [
+        (0, 0x6701_c010u32),
+        (4, 0x6464_c020),
+        (8, 0x6464_c000),
+        (0x100, 0x6e88_c006),
+        (0x104, 0x6e90_c008),
+        (0x108, 0x6e91_c005),
+        (0x10c, 0x6464_c000),
+    ] {
+        image[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    std::fs::write(&f.kernel, image).unwrap();
+    let config = VmConfig::from_sources(
+        CliConfig {
+            hexagon_board: Some(HexagonBoardKind::Monitor),
+            hexagon_isa: Some(HexagonIsa::V68),
+            kernel: Some(f.kernel.clone()),
+            memory: Some(MemorySize(128 << 20)),
+            vcpus: Some(2),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let mut vm = Vmm::new(config).unwrap();
+    assert_eq!(vm.coordinator.online, [true, true]);
+    configure(&mut *vm.vcpus[0], |r| {
+        r.r[1] = 0x100;
+        r.r[4] = 2;
+    });
+    assert!(vm.vcpus[0].step_insn().unwrap().is_none());
+    let idle = vm.vcpus[1].capture_backend_context().unwrap();
+    assert!(vm.vcpus[0].step_insn().unwrap().is_none());
+    vm.take_snapshot_bundle(2)
+        .unwrap()
+        .save(&f.checkpoint)
+        .unwrap();
+    let mut saved = SnapshotBundle::load(&f.checkpoint).unwrap();
+    for record in saved.backend_contexts().unwrap().entries() {
+        assert_eq!(&record.as_ref().unwrap().data[..8], b"RAXHS010");
+    }
+    let inferred = VmConfig::from_checkpoint_bundle(&saved, CliConfig::default()).unwrap();
+    assert_eq!(inferred.hexagon_board, Some(HexagonBoardKind::Monitor));
+    assert_eq!(inferred.vcpus, 2);
+    let mut resumed = Vmm::new_resume_bundle(inferred.clone(), &saved).unwrap();
+    assert_eq!(resumed.coordinator.online, [true, true]);
+    for index in 0..2 {
+        let turn = resumed.execute_turn().unwrap().unwrap();
+        assert_eq!(turn.cpu_index, index);
+        assert!(matches!(turn.exit, VcpuExit::Hlt));
+    }
+    let worker = regs(&*resumed.vcpus[1]);
+    assert_eq!((worker.r[6], worker.r[8], worker.r[5]), (1, 0x100, 2));
+    assert_eq!(resumed.vcpus[0].instruction_count(), 3);
+    assert_eq!(resumed.vcpus[1].instruction_count(), 4);
+    let stopped = resumed.take_snapshot_bundle(7).unwrap();
+    let mut target = Vmm::new_resume_bundle(inferred, &stopped).unwrap();
+    for cpu in &mut target.vcpus {
+        let before = cpu.instruction_count();
+        assert!(matches!(cpu.step_insn().unwrap(), Some(VcpuExit::Hlt)));
+        assert_eq!(cpu.instruction_count(), before);
+    }
+    // Both records are individually valid. Mixing different generations of
+    // the core must fail before any replacement becomes externally visible.
+    let mut entries = saved.take_backend_contexts().unwrap().entries().to_vec();
+    entries[1] = idle;
+    let mixed = saved.with_backend_contexts(entries).unwrap();
+    let snapshot = |vm: &Vmm| {
+        vm.vcpus
+            .iter()
+            .map(|cpu| cpu.capture_backend_context().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot(&target);
+    target
+        .guest_mem
+        .memory()
+        .write_slice(&[0x5a], GuestAddress(0x2000))
+        .unwrap();
+    let error = target
+        .restore_snapshot_bundle(&mixed)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("inconsistent Hexagon shared core records"),
+        "{error}"
+    );
+    assert_eq!(snapshot(&target), before);
+    assert_eq!(
+        target
+            .guest_mem
+            .memory()
+            .read_obj::<u8>(GuestAddress(0x2000))
+            .unwrap(),
+        0x5a
+    );
 }

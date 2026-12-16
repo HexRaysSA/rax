@@ -57,7 +57,7 @@ impl HexagonVcpu {
                 cause: VMEM_ADDRESS_ERROR,
             })
         };
-        if let Some(hw) = self.hardware().filter(|hw| hw.mmu_enabled()) {
+        if let Some(hw) = self.issued_hardware().filter(|hw| hw.mmu_enabled()) {
             let hit = hw
                 .translate_as(
                     address,
@@ -195,7 +195,7 @@ impl HexagonVcpu {
     /// the first translation, even when no enabled lane reaches its end.
     /// The flat profile has no guest page table.
     pub(super) fn check_indexed_region(&self, base: u32, limit: u32, write: bool) -> Result<()> {
-        if self.hvm.is_some() || self.hardware().is_some_and(|hw| hw.mmu_enabled()) {
+        if self.hvm.is_some() || self.issued_hardware().is_some_and(|hw| hw.mmu_enabled()) {
             let access = if write { Write } else { Read };
             let (_, remaining) = self.translated(base, access, Target::Vector)?;
             if limit as usize >= remaining {

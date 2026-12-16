@@ -336,7 +336,6 @@ impl<H: Host> Compiler<'_, H> {
                                 return None;
                             };
                             self.read(A, reg)?;
-                            self.constant(And, 1);
                             Some(n)
                         } else {
                             self.host.immediate(A, 1);
@@ -386,7 +385,7 @@ impl<H: Host> Compiler<'_, H> {
             }
             K::HexagonSupervisor(access) => {
                 use crate::smir::ir::ops::HexagonSupervisorOp::{
-                    Read, Return, Write, WriteInterrupt,
+                    Read, ReadThread, Return, Write, WriteInterrupt, WriteThread,
                 };
                 match access {
                     Return { dst } => {
@@ -400,6 +399,17 @@ impl<H: Host> Compiler<'_, H> {
                     Read { index, dst } => {
                         self.host.load(A, self.controls.system_cell(index, false)?);
                         self.write(dst, W32)
+                    }
+                    ReadThread { index, thread, dst } => {
+                        self.host
+                            .load(A, self.controls.peer_cell(index, thread, false)?);
+                        self.write(dst, W32)
+                    }
+                    WriteThread { index, thread, src } => {
+                        self.read(A, src)?;
+                        self.host
+                            .store(self.controls.peer_cell(index, thread, true)?, A);
+                        Some(())
                     }
                     Write { src, .. } | WriteInterrupt { src, .. } => {
                         self.read(A, src)?;

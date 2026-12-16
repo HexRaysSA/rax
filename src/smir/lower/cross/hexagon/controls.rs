@@ -10,7 +10,7 @@ pub(crate) struct PacketState {
     pub(crate) guest: Option<(crate::isa::hexagon::decode::GuestTransfer, [u32; 2])>,
     pub(crate) return_pc: Option<u32>,
     pub(crate) thread: Option<(ThreadCommand, Option<u8>)>,
-    pub(crate) selected_thread: Option<ThreadCommand>,
+    pub(crate) selected_thread: Option<(ThreadCommand, Option<u32>)>,
     pub(crate) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(crate) predicates: u8,
     pub(crate) inner_end: bool,
@@ -26,6 +26,9 @@ pub(super) struct Controls {
     pub(super) rte: bool,
     pub(super) thread: Option<(ThreadCommand, Option<u8>)>,
     guest: bool,
+    thread_bank: Option<u8>,
+    peer_reads: u8,
+    peer_writes: u8,
     supervisor_reads: u128,
     supervisor_writes: u128,
     reads: u32,
@@ -120,6 +123,19 @@ impl Controls {
             }
         }
         if let Some(transfer) = &mut state.supervisor
+            && self.peer_writes != 0
+        {
+            if let Some(id) = transfer.priority_target {
+                if usize::from(id) < MAX_THREADS {
+                    transfer.gpr[0] = frame[SYSTEM_OUT + usize::from(id)] as u32;
+                }
+            } else {
+                for (id, value) in transfer.peers.iter_mut().enumerate() {
+                    *value = frame[SYSTEM_OUT + id] as u32;
+                }
+            }
+        }
+        if let Some(transfer) = &mut state.supervisor
             && self.supervisor_writes != 0
         {
             for half in 0..=u8::from(transfer.access.pair) {
@@ -135,8 +151,8 @@ impl Controls {
                     frame[SYSTEM_OUT + usize::from((access.guest + half) & 1)] as u32;
             }
         }
-        if let Some((command, _)) = self.thread {
-            state.selected_thread = (frame[SYSTEM_OUT] & 1 != 0).then_some(command);
+        if let Some((command, mask)) = self.thread {
+            state.selected_thread = Some((command, mask.map(|_| frame[SYSTEM_OUT] as u32)));
         }
         state.isync = self.isync;
     }
@@ -160,7 +176,33 @@ impl Controls {
         self.slot_cell(index, write)
     }
 
+    pub(super) fn peer_cell(&mut self, index: u8, thread: u8, write: bool) -> Option<usize> {
+        if self.guest
+            || self.supervisor_reads | self.supervisor_writes != 0
+            || !matches!(index, 2 | 10)
+            || usize::from(thread) >= MAX_THREADS
+            || self.thread_bank.is_some_and(|bank| bank != index)
+        {
+            return None;
+        }
+        self.thread_bank = Some(index);
+        let (seen, base) = if write {
+            (&mut self.peer_writes, SYSTEM_OUT)
+        } else {
+            (&mut self.peer_reads, SYSTEM_IN)
+        };
+        let bit = 1u8 << thread;
+        if *seen & bit != 0 {
+            return None;
+        }
+        *seen |= bit;
+        Some(base + usize::from(thread))
+    }
+
     fn slot_cell(&mut self, index: u8, write: bool) -> Option<usize> {
+        if self.thread_bank.is_some() {
+            return None;
+        }
         let bit = 1u128.checked_shl(u32::from(index))?;
         let (seen, cell) = if write {
             (&mut self.supervisor_writes, SYSTEM_OUT)
@@ -197,6 +239,29 @@ impl Controls {
         if self.guest != state.guest.is_some() {
             return false;
         }
+        if let Some(index) = self.thread_bank {
+            let transfer = match &state.supervisor {
+                Some(t) if t.access.addresses_threads() && t.access.system == index => t,
+                _ => return false,
+            };
+            let mask = (1u8 << MAX_THREADS) - 1;
+            if self.peer_reads != mask
+                || self.peer_writes
+                    != if transfer.access.writes_system() {
+                        mask
+                    } else {
+                        0
+                    }
+                || state.guest.is_some()
+                || self.rte
+            {
+                return false;
+            }
+            for (id, value) in transfer.peers.into_iter().enumerate() {
+                frame[SYSTEM_IN + id] = u64::from(value);
+            }
+            return true;
+        }
         if let Some((access, values)) = state.guest {
             let mask = (if access.pair { 3u128 } else { 1u128 }) << access.guest;
             let (reads, writes) = if access.to_guest {
@@ -220,6 +285,9 @@ impl Controls {
             return self.supervisor_reads == 0 && self.supervisor_writes == 0;
         };
         let access = transfer.access;
+        if access.addresses_threads() {
+            return false;
+        }
         let mask = (if access.pair { 3u128 } else { 1u128 }) << access.system;
         let reads = if access.operation == SupervisorOperation::Write {
             0

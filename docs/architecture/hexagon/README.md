@@ -162,7 +162,8 @@ takes priority. Recognizing an encoded S index does not establish that
 a particular processor implements that register.
 
 Use `--hexagon-board monitor` or `HexagonVcpu::new_hardware` for a
-single firmware thread. The raw and ELF loaders are the same as for
+single firmware thread. Add `--vcpus N` or use `HexagonCore::vcpu`
+for [a shared Monitor core](monitor.md#thread-control). The raw and ELF loaders are the same as for
 bare metal. For SMIR initialize `HexagonRegState.hardware` with
 `Some(Box::new(HexagonHardware::new(isa)))` and leave `hvm` empty.
 The hardware profile starts with SSR.EX set. EX overrides the saved
@@ -184,10 +185,11 @@ Unimplemented numbers read as zero and ignore writes. The BADVA view
 selects BADVA0 or BADVA1 using SSR.BVS. REV has the simulator family
 prefix `0x8d00` and the selected revision in packed decimal. Qualcomm's
 sim machine reports `0x8d68` for all tested selectors, so only V68 has
-an independent REV comparison. IMASK retains all 32 bits as in the
-sim emulator and the interrupt mask instructions. This conflicts with
-the upper-half expectation in Qualcomm's pre-V81
-[register test](https://github.com/qualcomm/qemu-hexagon-testing/blob/498c1e855439fcee8474f52cc4526e0fa2af48d9/hexagon-arch-tests/src/bin/test_sys_regs.rs#L49-L82).
+an independent REV comparison. IMASK has 32 bits. Before V81 an
+ordinary write to S10 changes bits 15–0 and preserves bits 31–16.
+SETIMASK and IASSIGNW can change the high half. This distinction
+agrees with [upstream system QEMU](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/op_helper.c#L1953-L2006)
+and Qualcomm's pre-V81 [register test](https://github.com/qualcomm/qemu-hexagon-testing/blob/498c1e855439fcee8474f52cc4526e0fa2af48d9/hexagon-arch-tests/src/bin/test_sys_regs.rs#L49-L82).
 
 The monitor register suite compares 249 observations with the Qualcomm
 V68 system emulator. Its [pair exchange translator](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/gen_tcg_sys.h#L54-L60)
@@ -196,13 +198,13 @@ single exchanges on both engines, then substitutes a pair exchange and
 a NOP on RAX and requires the same result. Separate packet tests check
 both halves and rollback. The hardware profile also translates memory
 and handles JTLB events as described below. The [thread controls](monitor.md#thread-control)
-operate on one hardware thread. The [data and L2 tag ports](monitor.md#indexed-data-and-l2-cache-operations)
-support explicit maintenance. Automatic data fills, performance monitoring
-and scheduling multiple threads remain separate.
+select hardware threads on the same core. The [data and L2 tag ports](monitor.md#indexed-data-and-l2-cache-operations)
+support explicit maintenance. Automatic data fills and performance
+monitoring remain separate.
 
 ### Monitor cache reset and physical reads
 
-The Monitor board has one hardware thread and coherent RAM. Stores reach
+All Monitor threads use coherent RAM. Stores reach
 RAM at packet retirement, so `dckill` and `l2kill` have no dirty lines to
 discard. All three global invalidations serialize memory. `ickill` also
 evicts translated packets after the native leaf returns. Each instruction
@@ -220,7 +222,8 @@ inputs and compare aligned loads against the system emulator.
 The first 256 bytes at `CFGBASE << 16` (physical `0xde00_0000`) expose
 the board geometry. Offsets `0x2c`, `0x40`, `0x44`, and `0x50` report
 128 JTLB entries, the two L2 size fields of `0x400`, and 128-byte L2
-lines. Offset `0x48` reports thread mask 1. On V60 and later `0x6c`
+lines. Offset `0x48` reports `(1 << N) - 1` for the configured thread count.
+On V68 and V69, `0x68` reports DMA version 1. On V60 and later `0x6c`
 reports log2 of the 128-byte vector length. The remaining words in that
 window read as zero. These are configuration reads for firmware startup.
 See [indexed instruction cache operations](monitor.md#indexed-instruction-cache-operations)
@@ -247,9 +250,16 @@ in that case. No portable guest behavior relies on this choice.
 
 `tlblock` and `k0lock` set SYSCFG bits 11 and 12 respectively. A
 repeated acquisition waits at the same PC and returns a halt exit with
-no retirement. `tlbunlock` and `k0unlock` clear the corresponding bits.
-Writing SYSCFG directly preserves both bits. This board models one
-thread. Cross-thread arbitration requires a multi-thread machine.
+no retirement. Writing SYSCFG directly preserves both bits. The owner's
+`tlbunlock` or `k0unlock` releases the lock. RTE releases TLBLOCK only.
+A release reserves the lock for the next waiter in cyclic HTID order,
+starting after the releasing thread. A retry by an earlier scheduled
+thread cannot steal the reservation. Ownership and the tie break follow
+[upstream TLB arbitration](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/hex_mmu.c#L226-L301)
+and the [V69 fairness requirement](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=318).
+For a miss while another thread holds TLBLOCK, RAX retains the original
+fault address, cause and packet PC until handoff. This choice needs a
+hardware check when a peer also fills that translation before release.
 
 ### Hardware address translation and faults
 
@@ -327,11 +337,11 @@ firmware. Its [RTE translation](https://github.com/qualcomm/qemu/blob/hexagon-sy
 also returns in User and Guest mode. RAX raises the specified `0x1b`.
 The [Qualcomm test startup code](https://github.com/qualcomm/qemu-hexagon-testing/blob/498c1e855439fcee8474f52cc4526e0fa2af48d9/hexagon-arch-tests/asm/crt0.S#L723)
 executes another `tlblock` inside the TLB miss handler. Since the miss
-already acquired it, this waits for a release on the single-thread board.
+already acquired it, the same thread waits indefinitely for its own release.
 
 ### Monitor software interrupts
 
-The single-thread Monitor implements `swi`, `cswi`, `siad`, `ciad`,
+The Monitor implements `swi`, `cswi`, `siad`, `ciad`,
 `iassignr`, `iassignw`, `getimask` and `setimask`. They occupy slot 3
 and accept only ALU32 and non-floating-point XTYPE companions. Each
 uses the packet-entry register values. IPEND holds pending lines, IAD
@@ -354,9 +364,12 @@ from six interrupt entries, including line 31. The
 selects four interrupt-number bits for `iassignw` and exposes only the
 low half through its [thread mask helpers](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/op_helper.c#L1828-L1867).
 RAX follows [V69 pp. 317, 320–322 and 338](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=317)
-for all 32 lines. A nonzero thread selector is undefined on this board.
-RAX follows the simulator for these inputs by returning zero on reads and
-ignoring writes. These checks cover software requests to the Monitor.
+for all 32 lines. The upstream differential checks 131 more register
+values across S10, GETIMASK, SETIMASK and both assignment instructions.
+The tests also pin the three observations that distinguish upstream from
+the older Qualcomm simulator. Selectors outside the implemented thread set
+read as zero and ignore writes. See [thread priority](monitor.md#thread-priority)
+for the cross-thread and scheduling tests.
 [Direct interrupt delivery](monitor.md#interrupt-delivery) also accepts
 software requests on lines 3–5. External device routing is separate.
 
@@ -414,6 +427,9 @@ An empty array normally keeps the previous version. A waiting or stopped
 thread uses [`RAXHS007`](monitor.md#thread-control), including when its
 array is empty. Nonempty data or unified tags select
 [`RAXHS008`](monitor.md#indexed-data-and-l2-cache-operations).
+`RAXHS009` retains a pending global cache operation. Multiple Monitor
+threads use [`RAXHS010`](monitor.md#thread-control), including for a
+stopped worker or suspended packet.
 
 ### Comet interrupts
 
@@ -827,7 +843,7 @@ making V62 the first public selector with it. See
 Both counters read the packet-entry value. Guest instructions cannot
 write them. The host can seed the halves through the register interface.
 
-The single-thread Monitor follows the simulator's
+The Monitor core follows the simulator's
 [three cycles per enabled packet](https://github.com/qualcomm/qemu/blob/hexagon-sysemu-28-sept-2026/target/hexagon/translate.c#L1234).
 SYSCFG.PCYCLEEN is sampled at packet entry. SSR.CE controls reads of
 UPCYCLE, an alias of PCYCLE. The sim configuration has no ticking
@@ -1387,7 +1403,7 @@ input or queuing output. The existing MMIO cursor then handles suspension
 and checkpoint restore. Comet timer accesses stay inside the vCPU. A
 store-release excludes the timer aperture, as required for device memory
 by [V69 pages 286 and 303](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=303).
-The single-thread machine serializes both release scopes at publication.
+The emulator serializes both release scopes at publication.
 
 A load with an address update claims its result and the updated base
 separately. If the base overlaps either result half, an enabled load

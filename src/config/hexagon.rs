@@ -27,12 +27,16 @@ impl HexagonBoardKind {
                 }
                 saved = Self::Comet;
             } else if HexagonVcpu::checkpoint_is_hardware(raw) {
-                if entries.len() != 1 {
+                if !entries.iter().all(|raw| {
+                    raw.as_ref()
+                        .is_some_and(HexagonVcpu::checkpoint_is_hardware)
+                }) {
                     return Err(Error::InvalidConfig(
-                        "Hexagon monitor checkpoint requires one CPU".into(),
+                        "mixed Hexagon Monitor and non-Monitor contexts".into(),
                     ));
                 }
                 saved = Self::Monitor;
+                break;
             }
         }
         if requested.is_some_and(|board| board != saved) {
@@ -76,10 +80,13 @@ impl VmConfig {
                 "hexagon-board requires a Hexagon guest".into(),
             ));
         }
-        if board == Some(HexagonBoardKind::Monitor) && self.vcpus != 1 {
-            return Err(Error::InvalidConfig(
-                "Hexagon monitor requires exactly one vCPU".into(),
-            ));
+        if board == Some(HexagonBoardKind::Monitor) {
+            let limit = crate::isa::hexagon::HexagonCore::maximum_threads(self.hexagon_isa);
+            if !(1..=limit).contains(&self.vcpus) {
+                return Err(Error::InvalidConfig(format!(
+                    "Hexagon Monitor requires 1 to {limit} threads"
+                )));
+            }
         }
         if board == Some(HexagonBoardKind::Comet) {
             HexagonBoardKind::validate_comet_topology(self.vcpus, self.memory.bytes())?;

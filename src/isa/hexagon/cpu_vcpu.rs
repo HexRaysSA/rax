@@ -26,7 +26,7 @@ impl HexagonVcpu {
     pub(super) fn step_counted(&mut self) -> Result<Option<VcpuExit>> {
         #[cfg(feature = "debug")]
         if self.effects.initial.is_none()
-            && self.hardware().is_none_or(|hw| !hw.idle())
+            && self.hardware.is_none()
             && self.debugger.breakpoints.contains(&self.regs.pc())
         {
             return Ok(Some(VcpuExit::GdbBreakpoint {
@@ -182,6 +182,15 @@ impl VCpu for HexagonVcpu {
         &mut self,
         scope: &'scope crate::vm::memory::checkpoint::CheckpointPublication<'bindings>,
     ) -> Result<crate::vm::memory::checkpoint::CpuPublication<'scope, 'bindings>> {
+        if let Some(core) = &self.core {
+            let shared = scope.hexagon_core.get_or_init(|| core.clone());
+            if !shared.matches(self.hardware().expect("Monitor thread"))? {
+                return Err(Error::InvalidConfig(
+                    "inconsistent Hexagon shared core records".into(),
+                ));
+            }
+            self.core = Some(shared.clone());
+        }
         self.publication(scope)
     }
     fn restore_checkpoint_context(
@@ -205,7 +214,13 @@ impl VCpu for HexagonVcpu {
         if self.halted {
             return Ok(VcpuExit::Hlt);
         }
-        for _ in 0..RUN_BATCH_PACKETS {
+        // A short time slice lets a polling coordinator yield to workers.
+        let batch = if self.core.is_some() {
+            64
+        } else {
+            RUN_BATCH_PACKETS
+        };
+        for _ in 0..batch {
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -258,8 +273,13 @@ impl VCpu for HexagonVcpu {
 
     fn wake(&mut self) {
         self.halted = false;
-        if let Some(hw) = self.hardware.as_deref_mut() {
-            hw.resume_thread();
+        if self.hardware.is_some() && self.effects.initial.is_none() {
+            let _ = self.at_core_boundary(|cpu| {
+                cpu.hardware
+                    .as_deref_mut()
+                    .expect("hardware wake")
+                    .resume_thread();
+            });
         }
         if let Some(vm) = &mut self.hvm {
             // An explicit monitor restart does not claim an interrupt.
@@ -273,7 +293,13 @@ impl VCpu for HexagonVcpu {
     }
 
     fn get_state(&self) -> Result<CpuState> {
-        Ok(CpuState::hexagon(self.old_regs().clone()))
+        let mut registers = self.old_regs().clone();
+        if let Some(core) = &self.core
+            && self.effects.initial.is_none()
+        {
+            core.try_lock()?.project_clocks(&mut registers.c);
+        }
+        Ok(CpuState::hexagon(registers))
     }
 
     fn set_state(&mut self, state: &CpuState) -> Result<()> {
@@ -285,14 +311,12 @@ impl VCpu for HexagonVcpu {
                 ));
             }
         };
+        self.seed_hardware_clocks(&state.regs.c)?;
         self.discard_packet();
         self.monitor.clear();
         self.fp_trap_enables = None;
         self.clocks.reseed();
         self.regs = state.regs.clone();
-        if let Some(hw) = self.hardware.as_deref_mut() {
-            hw.seed_clocks(&self.regs.c);
-        }
         Ok(())
     }
 
@@ -314,6 +338,7 @@ impl VCpu for HexagonVcpu {
             }
             return Ok(());
         }
+        self.seed_hardware_clocks(&state.regs.c)?;
         if self.regs.c[14..16] != state.regs.c[14..16] {
             self.clocks.reseed();
         }
@@ -324,9 +349,6 @@ impl VCpu for HexagonVcpu {
             self.fp_trap_enables = None;
         }
         self.regs = state.regs.clone();
-        if let Some(hw) = self.hardware.as_deref_mut() {
-            hw.seed_clocks(&self.regs.c);
-        }
         Ok(())
     }
 

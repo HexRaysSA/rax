@@ -491,6 +491,12 @@ pub(super) fn supervisor_json(op: crate::smir::ir::ops::HexagonSupervisorOp) -> 
         Read { index, dst } => {
             json!({"opcode":"hexagon_supervisor_read","index":index,"dst":dst.oracle_json()})
         }
+        ReadThread { index, thread, dst } => {
+            json!({"opcode":"hexagon_supervisor_read","index":index,"thread":thread,"dst":dst.oracle_json()})
+        }
+        WriteThread { index, thread, src } => {
+            json!({"opcode":"hexagon_supervisor_write","index":index,"thread":thread,"src":src.oracle_json()})
+        }
         WriteInterrupt { auto_disable, src } => {
             json!({"opcode":"hexagon_interrupt_write","index":if auto_disable {102} else {101},"src":src.oracle_json()})
         }

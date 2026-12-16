@@ -25,7 +25,7 @@ impl HexagonVcpu {
         if !access.to_guest {
             for half in 0..=u8::from(access.pair) {
                 let index = access.guest + half;
-                words[half as usize] = if let Some(hw) = self.hardware() {
+                words[half as usize] = if let Some(hw) = self.issued_hardware() {
                     hw.read_guest(index)
                 } else {
                     self.hvm.as_ref().expect("admitted G4").events.record[index as usize]

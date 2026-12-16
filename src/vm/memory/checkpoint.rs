@@ -77,6 +77,7 @@ impl CheckpointBindings {
             activation_clock,
             importing_clock: incoming.is_some(),
             activation_epoch: OnceLock::new(),
+            hexagon_core: OnceLock::new(),
             memory: RefCell::new(memory),
             gics,
             s3c_uarts,
@@ -98,6 +99,8 @@ pub struct CheckpointPublication<'bindings> {
     activation_clock: crate::vm::timing::ClockEpoch,
     importing_clock: bool,
     activation_epoch: OnceLock<crate::vm::timing::ClockEpoch>,
+    /// A detached Monitor cluster, shared only by this restore transaction.
+    pub(crate) hexagon_core: OnceLock<crate::isa::hexagon::HexagonCore>,
     memory: RefCell<FrozenDomain<'bindings>>,
     gics: Vec<RefCell<MutexGuard<'bindings, Gic>>>,
     s3c_uarts: Vec<RefCell<MutexGuard<'bindings, S3cUart>>>,

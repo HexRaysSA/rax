@@ -78,6 +78,19 @@ impl SupervisorTransfer {
         }
     }
 
+    /// These instructions address the per-thread IMASK or priority
+    /// bank independently of the issuing hardware thread.
+    pub(crate) fn addresses_threads(self) -> bool {
+        use InterruptOperation::*;
+        matches!(
+            self.operation,
+            SupervisorOperation::SetPriority { .. }
+                | SupervisorOperation::Interrupt(
+                    Assign | ReadAssignment { .. } | ReadMask { .. } | WriteMask { .. }
+                )
+        )
+    }
+
     pub(crate) fn writes_system(self) -> bool {
         self.operation == SupervisorOperation::Swap || !self.writes_gpr()
     }

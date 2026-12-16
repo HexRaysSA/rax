@@ -34,7 +34,7 @@ pub(super) struct PacketEffects {
     pub(super) trace: Option<crate::isa::hexagon::HexagonTraceInstruction>,
     pub(super) rte: bool,
     pub(super) hardware_trap: Option<crate::isa::hexagon::hardware::Event>,
-    pub(super) thread: Option<crate::isa::hexagon::decode::ThreadCommand>,
+    pub(super) thread: Option<(crate::isa::hexagon::decode::ThreadCommand, Option<u32>)>,
     pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
     pub(super) dma_retry: bool,
     pub(super) dma: Option<crate::isa::hexagon::HexagonDma>,
@@ -47,6 +47,8 @@ pub(super) struct PacketEffects {
     /// Number of final writes that are deferred element additions.
     pub(super) scatter_adds: u8,
     pub(super) initial: Option<Box<HexagonRegisters>>,
+    /// Shared S and translation inputs captured only on the first I/O suspension.
+    pub(super) issued: Option<Box<crate::isa::hexagon::HexagonHardware>>,
     writes: Mutex<Vec<MemoryWrite>>,
     pub(super) outputs: VecDeque<VcpuExit>,
     finished: Option<FinishedPacket>,
@@ -409,7 +411,12 @@ impl HexagonVcpu {
         }
         let thread = self.effects.thread;
         self.discard_packet();
-        if let Some(command) = thread {
+        if let Some((command, mask)) = thread
+            && self
+                .hardware
+                .as_deref_mut()
+                .is_some_and(|hw| hw.select_threads(command, mask))
+        {
             use crate::isa::hexagon::decode::ThreadCommand;
             // Software reset and NMI take precedence over a duplicate
             // translation. An exception prevents entering an idle state.

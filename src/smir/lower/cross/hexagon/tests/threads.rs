@@ -74,7 +74,77 @@ fn thread_mask_is_evaluated_on_each_invocation_and_admission_must_agree() {
             Some(Outcome::Ready)
         ));
         code.publish(&mut regs, &frame, &mut state);
-        assert_eq!(state.selected_thread, (mask & 1 != 0).then_some(Nmi));
+        assert_eq!(state.selected_thread, Some((Nmi, Some(mask))));
         assert_eq!(regs.r[31], mask);
     }
+}
+
+#[test]
+fn peer_cells_reject_duplicate_mixed_or_unimplemented_registers() {
+    use crate::smir::ir::ops::HexagonSupervisorOp::*;
+    let read = |index, thread| {
+        K::HexagonSupervisor(ReadThread {
+            index,
+            thread,
+            dst: r(0),
+        })
+    };
+    let write = |index, thread| {
+        K::HexagonSupervisor(WriteThread {
+            index,
+            thread,
+            src: r(1),
+        })
+    };
+    for body in [
+        vec![read(2, 6)],
+        vec![write(10, u8::MAX)],
+        vec![read(6, 0)],
+        vec![write(1, 0)],
+        vec![read(2, 1), write(10, 0)],
+        vec![read(10, 4), read(10, 4)],
+        vec![write(2, 1), write(2, 1)],
+        vec![
+            read(10, 1),
+            K::HexagonSupervisor(Write {
+                index: 10,
+                src: r(3),
+            }),
+        ],
+        vec![
+            K::HexagonSupervisor(Read {
+                index: 2,
+                dst: r(3),
+            }),
+            write(2, 1),
+        ],
+    ] {
+        assert!(lower_both(&packet(body), Profile::CycleAndTimer).is_none());
+    }
+    // A partial bank has no valid admission record, even on a one-thread board.
+    use crate::isa::hexagon::decode::{
+        InterruptOperation, SupervisorOperation, SupervisorTransfer,
+    };
+    let regs = HexagonRegisters::default();
+    let access = SupervisorTransfer {
+        operation: SupervisorOperation::Interrupt(InterruptOperation::ReadMask { thread: 1 }),
+        system: 10,
+        gpr: 0,
+        pair: false,
+    };
+    let hardware = crate::isa::hexagon::HexagonHardware::new(HexagonIsa::V68);
+    let transfer = crate::isa::hexagon::hardware::Transfer::new(access, &hardware, &regs);
+    let state = PacketState {
+        supervisor: Some(transfer),
+        ..Default::default()
+    };
+    let mut frame = Vec::new();
+    let code = lower_leaf(&packet([read(10, 0)]));
+    assert!(
+        code.compute(&regs, &mut frame, &state, |_| panic!(
+            "unexpected memory request"
+        ))
+        .unwrap()
+        .is_none()
+    );
 }

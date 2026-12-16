@@ -8,7 +8,8 @@ pub use dma::Engine as HexagonDma;
 pub(crate) mod fp;
 pub(crate) mod hardware;
 pub use hardware::{
-    Hardware as HexagonHardware, Privilege as HexagonPrivilege, ThreadState as HexagonThreadState,
+    Hardware as HexagonHardware, HexagonCore, Privilege as HexagonPrivilege,
+    ThreadState as HexagonThreadState,
 };
 pub(crate) mod hvm;
 pub(crate) mod indexed;

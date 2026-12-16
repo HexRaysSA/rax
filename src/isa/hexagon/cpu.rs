@@ -1,5 +1,6 @@
 mod alignment;
 mod atomic;
+mod cluster;
 mod debugger;
 mod destinations;
 mod dma;
@@ -230,6 +231,7 @@ pub struct HexagonVcpu {
     mem: Arc<GuestMemoryMmap>,
     hvm: Option<super::hvm::Hvm>,
     hardware: Option<Box<super::hardware::Hardware>>,
+    core: Option<super::HexagonCore>,
     dma: super::HexagonDma,
     halted: bool,
     pending_mmio: Option<MmioPending>,
@@ -291,6 +293,7 @@ impl HexagonVcpu {
             mem,
             hvm: None,
             hardware: None,
+            core: None,
             dma: Default::default(),
             halted: false,
             pending_mmio: None,
@@ -952,7 +955,10 @@ impl HexagonVcpu {
             }
             self.effects.rte = rules.rte;
             if let Some(super::decode::SystemOperation::Tlb(op)) = rules.machine
-                && self.hardware().is_some_and(|hw| hw.lock_busy(op.command))
+                && self
+                    .hardware
+                    .as_deref_mut()
+                    .is_some_and(|hw| hw.queue_lock(op.command))
             {
                 return Ok(Some(VcpuExit::Hlt));
             }

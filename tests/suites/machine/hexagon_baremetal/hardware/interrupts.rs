@@ -90,16 +90,17 @@ fn interrupt_operations_use_entry_sources_and_only_arithmetic_companions() {
 
 #[test]
 fn pending_request_survives_masked_checkpoint_and_waits_for_mmio_retirement() {
-    // The IMASK write and MMIO read share one packet. Until the input
-    // completes the interrupt remains pending and the old mask is visible.
+    // S10 and MMIO share one packet. S10 may clear line 15 only.
+    // The pending high line must remain masked until IASSIGNW retires.
     let words = [
         0x6701_c010, // EVB=R1
         0x6702_c012, // SYSCFG=R2
-        0x6704_c00a, // IMASK=R4
+        0x6484_c200, // setimask(P2,R4)
         0x6703_c006, // SSR=R3
-        SWI,
+        SWI | (1 << 16),
         0x6700_400a,
         0x9187_c00a, // IMASK=R0, R10=memw(R7)
+        0x6400_c040, // iassignw(R0) unmasks line 31
         0x7800_c02a, // R10=#1 is interrupted
     ];
     let ram = image(&words, Endianness::Little);
@@ -109,7 +110,9 @@ fn pending_request_survives_masked_checkpoint_and_waits_for_mmio_retirement() {
     r.r[1] = 0x1000;
     r.r[2] = 16;
     r.r[3] = 0x40000;
-    r.r[4] = 0x8000_0000;
+    r.r[0] = 31 << 16;
+    r.r[4] = 0x8000_8000;
+    r.r[5] = 0x8000_0000;
     r.r[7] = 0xf000_0000;
     cpu.set_state(&CpuState::hexagon(r)).unwrap();
     for _ in 0..5 {
@@ -132,17 +135,20 @@ fn pending_request_survives_masked_checkpoint_and_waits_for_mmio_retirement() {
         Ok(Some(VcpuExit::MmioRead { .. }))
     ));
     assert_eq!(next.hardware().unwrap().read(101), 0x8000_0000);
-    assert_eq!(next.hardware().unwrap().read(10), 0x8000_0000);
+    assert_eq!(next.hardware().unwrap().read(10), 0x8000_8000);
     next.complete_io_in(&0x7654_3210u32.to_le_bytes());
     assert!(next.step_insn().unwrap().is_none());
     assert_eq!(next.current_pc(), 28);
+    assert_eq!(next.hardware().unwrap().read(10), 0x8000_0000);
+    assert!(next.step_insn().unwrap().is_none());
+    assert_eq!(next.current_pc(), 32);
     assert_eq!(next.hardware().unwrap().read(10), 0);
     assert!(next.step_insn().unwrap().is_none());
     assert_eq!(next.current_pc(), 0x10bc);
-    assert_eq!(next.instruction_count(), 6);
+    assert_eq!(next.instruction_count(), 7);
     assert_eq!(regs(&next).r[10], 0x7654_3210);
     let hw = next.hardware().unwrap();
-    assert_eq!(hw.read(3), 28);
+    assert_eq!(hw.read(3), 32);
     assert_eq!(hw.read(6), 0x600df);
     assert_eq!(hw.read(101), 0);
     assert_eq!(hw.read(102), 0x8000_0000);
@@ -188,7 +194,7 @@ fn selector_sources_are_old_and_undefined_thread_indices_cannot_change_imask() {
     r.r[5] = u32::MAX;
     r.r[6] = 0x0800_0042;
     r.p[2] = 0xff;
-    let (after, hw) = traced(&[0x6706_c00a, SET, GET, (IASSIGNR & !31) | 4], r);
+    let (after, hw) = traced(&[0x6486_c100, SET, GET, (IASSIGNR & !31) | 4], r);
     assert_eq!(hw.read(10), 0x0800_0042);
     assert_eq!(after.r[3], 0);
     assert_eq!(after.r[4], 1);

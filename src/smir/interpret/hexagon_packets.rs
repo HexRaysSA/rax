@@ -295,7 +295,7 @@ fn write_conflict() -> BlockResult {
 /// Table 8-15 orders a known multiple-write exception before data faults.
 /// Stop at this packet's commit, so a later collision cannot preempt a
 /// breakpoint, an instruction limit, or effects of an earlier packet.
-fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResult> {
+fn entry_claims(ops: &[SmirOp], context: &mut SmirContext) -> Result<u32, BlockResult> {
     let mut claimed = 0;
     let mut vectors = 0;
     let mut conflict = false;
@@ -334,9 +334,14 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
                     vector: crate::isa::hexagon::decode::SUPERVISOR_PRIVILEGE,
                 }));
             }
-            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Tlb(op)) if matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| hw.lock_busy(op.command))) =>
-            {
-                return Err(BlockResult::Exit(ExitReason::Halt));
+            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Tlb(op)) => {
+                if let ArchRegState::Hexagon(h) = &mut context.arch_regs
+                    && h.hardware
+                        .as_deref_mut()
+                        .is_some_and(|hw| hw.queue_lock(op.command))
+                {
+                    return Err(BlockResult::Exit(ExitReason::Halt));
+                }
             }
             OpKind::HexagonGuestRead { index, .. } | OpKind::HexagonGuestWrite { index, .. } => {
                 hvm::check_guest_register(context, index).map_err(BlockResult::Exit)?;
@@ -373,6 +378,21 @@ fn entry_claims(ops: &[SmirOp], context: &SmirContext) -> Result<u32, BlockResul
 
 impl SmirInterpreter {
     pub(super) fn execute_hexagon_packets(
+        &self,
+        context: &mut SmirContext,
+        memory: &mut dyn SmirMemory,
+        block: &SmirBlock,
+        limit: u64,
+    ) -> BlockResult {
+        if let ArchRegState::Hexagon(h) = &context.arch_regs
+            && let Some(core) = h.core.clone()
+        {
+            return self.execute_core_thread(&core, context, memory, block, limit);
+        }
+        self.execute_hexagon_local(context, memory, block, limit)
+    }
+
+    fn execute_hexagon_local(
         &self,
         context: &mut SmirContext,
         memory: &mut dyn SmirMemory,
@@ -506,7 +526,7 @@ impl SmirInterpreter {
                     saw_rte = true;
                 }
                 OpKind::HexagonSupervisor(access)
-                    if active != Some(op.guest_pc) || access.index() >= 128 =>
+                    if active != Some(op.guest_pc) || !access.valid() =>
                 {
                     return BlockResult::Exit(ExitReason::Unsupported {
                         addr: op.guest_pc,
@@ -724,9 +744,8 @@ impl SmirInterpreter {
                             }
                         }
                         SystemOperation::Thread { command, mask } => {
-                            if mask.is_none_or(|reg| context.read_vreg(reg) & 1 != 0) {
-                                thread_command = Some(command);
-                            }
+                            thread_command =
+                                Some((command, mask.map(|reg| context.read_vreg(reg) as u32)));
                         }
                         SystemOperation::L2Address { base, predicate } => {
                             let address = context.read_vreg(base) as u32;
@@ -895,12 +914,12 @@ impl SmirInterpreter {
                 }
                 OpKind::HexagonSupervisor(access) => {
                     use crate::smir::ir::ops::HexagonSupervisorOp::{
-                        Read, Return, Write, WriteInterrupt,
+                        Read, ReadThread, Return, Write, WriteInterrupt, WriteThread,
                     };
                     // The snapshot keeps the pre-packet S file across a pair
                     // exchange and rolls back a write if a peer access fails.
                     match access {
-                        Read { dst, .. } | Return { dst } => {
+                        Read { dst, .. } | ReadThread { dst, .. } | Return { dst } => {
                             let index = access.index();
                             rte |= matches!(access, Return { .. });
                             let Some(ArchRegState::Hexagon(entry)) =
@@ -911,11 +930,14 @@ impl SmirInterpreter {
                                     operation: "missing Hexagon packet entry",
                                 });
                             };
-                            let value = entry
+                            let hw = entry
                                 .hardware
                                 .as_deref()
-                                .expect("admitted supervisor transfer")
-                                .read(index);
+                                .expect("admitted supervisor transfer");
+                            let value = match access {
+                                ReadThread { thread, .. } => hw.read_thread(index, thread),
+                                _ => hw.read(index),
+                            };
                             context.write_vreg(dst, u64::from(value));
                         }
                         WriteInterrupt { auto_disable, src } => {
@@ -927,13 +949,19 @@ impl SmirInterpreter {
                                     .update_interrupt(auto_disable, value);
                             }
                         }
-                        Write { index, src } => {
+                        Write { index, src } | WriteThread { index, src, .. } => {
                             let value = context.read_vreg(src) as u32;
                             if let ArchRegState::Hexagon(h) = &mut context.arch_regs {
-                                h.hardware
+                                let hw = h
+                                    .hardware
                                     .as_deref_mut()
-                                    .expect("admitted supervisor transfer")
-                                    .write(index, value);
+                                    .expect("admitted supervisor transfer");
+                                match access {
+                                    WriteThread { thread, .. } => {
+                                        hw.write_thread(index, thread, value)
+                                    }
+                                    _ => hw.write(index, value),
+                                }
                             }
                         }
                     }

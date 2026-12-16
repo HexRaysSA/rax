@@ -765,6 +765,10 @@ impl Vmm {
                 )? {
                     vcpu.set_state(&initial_state)?;
                     coordinator.online[usize::from(cpu_id)] = true;
+                } else if config.hexagon_board == Some(crate::config::HexagonBoardKind::Monitor) {
+                    // Secondary Monitor threads are present but stopped.
+                    // MODECTL, not the host coordinator, gates the first fetch.
+                    coordinator.online[usize::from(cpu_id)] = true;
                 }
             }
             if cpu_id == 0 {

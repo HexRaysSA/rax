@@ -1,14 +1,19 @@
-//! Single-thread system register file. The instruction carries a seven-bit
+//! Monitor system register file. The instruction carries a seven-bit
 //! number. The selected processor defines which of those addresses exist.
 //! V69 PRM pp.312,346–347 and Qualcomm's Hexagon sim DSP register map
 //! (hexagon-sysemu-28-sept-2026, hex_regs.h, genptr.c, hexagon_globalreg.c).
 use crate::config::HexagonIsa;
 use serde::{Deserialize, Serialize};
+mod cluster;
+pub use cluster::HexagonCore;
+pub(crate) use cluster::{MAX_THREADS, ThreadFile};
 mod events;
 mod guest;
 pub(crate) mod icache;
 pub(crate) use events::Event;
 mod interrupts;
+mod locks;
+pub(crate) use locks::LockPoll;
 mod tags;
 mod threads;
 pub use threads::ThreadState;
@@ -37,6 +42,9 @@ pub enum Privilege {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hardware {
+    /// Carried separately by the multi-thread checkpoint format.
+    #[serde(skip)]
+    pub(crate) threads: Option<Box<ThreadFile>>,
     pub(crate) system: SystemFile,
     pub(crate) guest: [u32; 4],
     pub(crate) icache: icache::Array,
@@ -71,6 +79,7 @@ impl Hardware {
     pub fn new(isa: HexagonIsa) -> Self {
         let revision = u32::from(Self::revision(isa));
         let mut hw = Self {
+            threads: None,
             system: SystemFile::default(),
             guest: [0; 4],
             icache: Default::default(),
@@ -85,14 +94,14 @@ impl Hardware {
     }
 
     /// Monitor board configuration page. Addresses are physical bytes.
-    /// The geometry follows the V68 sim. Only hardware thread 0 is present.
+    /// The geometry follows the V68 sim, limited to the configured threads.
     /// Absent peripherals and unassigned words read as zero.
     pub(crate) fn config_word(&self, address: u64) -> Option<u32> {
         let offset = address.checked_sub(u64::from(self.get(27)) << 16)?;
         Some(match offset {
             0x2c => tlb::COUNT, // JTLB entries
             0x40 | 0x44 => 0x400,
-            0x48 => 1,                                // implemented thread mask
+            0x48 => self.thread_mask(),
             0x50 => 128,                              // L2 line size in bytes
             0x68 if self.get(29) & 0xff >= 0x68 => 1, // User DMA
             0x6c if self.get(29) & 0xff >= 0x60 => 7,
@@ -107,6 +116,9 @@ impl Hardware {
 
     fn set(&mut self, index: u8, value: u32) {
         self.system.banks[usize::from(index >> 5)][usize::from(index & 31)] = value;
+        if index == SSR && self.threads.is_some() {
+            self.set_interruptible(self.interruptible());
+        }
     }
 
     /// The EX bit overrides the saved UM and GM during exception entry.
@@ -168,7 +180,10 @@ impl Hardware {
 
     fn writable(index: u8) -> u32 {
         match index {
-            2 => 0x00ff_00ff,  // STID
+            2 => 0x00ff_00ff, // STID
+            // S-register transfers on pre-V81 cores preserve the high
+            // half. SETIMASK and IASSIGNW have their own 32-bit path.
+            10 => 0xffff,
             3 | 36 | 38 => !3, // ELR and breakpoint PCs
             SSR => !0x8000,
             7 => 0xef1f_00db, // CCR
@@ -180,24 +195,9 @@ impl Hardware {
             33 => 0x1fff_ffff,
             37 | 39 => 0x03ff_8fff,
             42 => 1,
-            0
-            | 1
-            | 4
-            | 5
-            | 10
-            | 12
-            | 24
-            | 26
-            | 28
-            | 30
-            | 31
-            | 34
-            | 35
-            | 41
-            | 43..=55
-            | 58
-            | 77
-            | 80 => u32::MAX,
+            0 | 1 | 4 | 5 | 12 | 24 | 26 | 28 | 30 | 31 | 34 | 35 | 41 | 43..=55 | 58 | 77 | 80 => {
+                u32::MAX
+            }
             _ => 0,
         }
     }
@@ -209,7 +209,11 @@ impl Hardware {
             // can still save the exact PC of a misaligned fetch.
             self.set(index, value & mask);
         } else if mask != 0 {
-            self.set(index, (self.get(index) & !mask) | (value & mask));
+            let value = (self.get(index) & !mask) | (value & mask);
+            self.set(index, value);
+            if matches!(index, 2 | 10) {
+                self.write_thread(index, self.get(8) as u8, value);
+            }
         }
     }
 
@@ -236,6 +240,7 @@ impl Hardware {
     pub(crate) fn from_registers(banks: [[u32; 32]; 4]) -> Option<Self> {
         // HS001 could not acquire a lock and contained no TLB file.
         let hw = Self {
+            threads: None,
             system: SystemFile {
                 banks,
                 ..Default::default()
@@ -250,16 +255,19 @@ impl Hardware {
     pub(crate) fn valid(&self, isa: HexagonIsa) -> bool {
         let reset = Self::new(isa);
         self.valid_mode()
+            && self.threads.as_deref().is_none_or(|t| t.supported_by(isa))
             && self.icache.valid(reset.get(29) as u8)
             && self.tags.valid(reset.get(29) as u8)
             && (0..128).all(|index| {
                 let hardware_bits = if index == SYSCFG {
                     tlb::LOCK_MASK | L2GCA
+                } else if index == 10 {
+                    0xffff_0000
                 } else {
                     0
                 };
                 // The hardware exception path records the complete PC in ELR.
-                matches!(index, 3 | 56 | 57 | IPEND | IAD | MODECTL)
+                matches!(index, 3 | 8 | 56 | 57 | IPEND | IAD | MODECTL)
                     || (self.get(index) ^ reset.get(index))
                         & !(Self::writable(index) | hardware_bits)
                         == 0
@@ -276,6 +284,8 @@ pub(crate) struct Transfer {
     pub access: SupervisorTransfer,
     pub system: [u32; 2],
     pub gpr: [u32; 2],
+    pub peers: [u32; MAX_THREADS],
+    pub priority_target: Option<u8>,
 }
 
 impl Transfer {
@@ -288,27 +298,36 @@ impl Transfer {
             access,
             system: [0; 2],
             gpr: [0; 2],
+            peers: if access.addresses_threads() {
+                std::array::from_fn(|i| hardware.read_thread(access.system, i as u8))
+            } else {
+                [0; MAX_THREADS]
+            },
+            priority_target: None,
         };
         for half in 0..=u8::from(access.pair) {
             transfer.system[half as usize] = hardware.read(access.system + half);
             transfer.gpr[half as usize] = regs.r[(access.gpr + half) as usize];
         }
-        // V66–V69 SETPRIO may issue with a load or store. Prepare the
-        // merged word from entry values both here and on MMIO restore.
-        // Selectors outside this board's sole thread are undefined.
+        // SETPRIO may share a packet with device I/O. Preserve both
+        // operands but only replace the selected priority byte on commit.
         if let SupervisorOperation::SetPriority { predicate } = access.operation {
-            let old = transfer.system[0];
-            transfer.gpr[0] = if regs.p[predicate as usize] == 0 {
-                (old & !0x00ff_0000) | ((transfer.gpr[0] & 0xff) << 16)
-            } else {
-                old
-            };
+            transfer.priority_target = Some(regs.p[predicate as usize]);
+            transfer.gpr[0] = (transfer.gpr[0] & 0xff) << 16;
         }
         transfer
     }
 
     pub(crate) fn publish(self, hardware: &mut Hardware) {
-        if matches!(self.access.operation, SupervisorOperation::Interrupt(_)) {
+        if let Some(id) = self.priority_target {
+            hardware.write_thread(2, id, self.gpr[0]);
+        } else if self.access.addresses_threads() {
+            if self.access.writes_system() {
+                for (id, value) in self.peers.into_iter().enumerate() {
+                    hardware.write_thread(10, id as u8, value);
+                }
+            }
+        } else if matches!(self.access.operation, SupervisorOperation::Interrupt(_)) {
             if self.access.writes_system() {
                 hardware.set(self.access.system, self.gpr[0]);
             }

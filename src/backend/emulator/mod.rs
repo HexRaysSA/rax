@@ -26,7 +26,7 @@ use crate::config::{
 };
 use crate::error::{Error, Result};
 use crate::isa::arm::aarch32::events::EventGroup;
-use crate::isa::hexagon::HexagonVcpu;
+use crate::isa::hexagon::{HexagonCore, HexagonVcpu};
 use crate::isa::riscv::RiscVConfig;
 use crate::isa::x86_64::X86_64Vcpu;
 use crate::machine::gsc::runtime::GscVcpu;
@@ -147,6 +147,7 @@ impl Backend for EmulatorBackend {
 pub struct EmulatorVm {
     machine: MachineFamily,
     hexagon_monitor: bool,
+    hexagon_core: OnceLock<HexagonCore>,
     aarch32_isa: Aarch32Isa,
     checkpoint_targets: bool,
     arm_cluster: OnceLock<Arc<aarch64::cluster::ArmCluster>>,
@@ -172,6 +173,7 @@ impl EmulatorVm {
         EmulatorVm {
             machine: MachineFamily::from_env(arch),
             hexagon_monitor: false,
+            hexagon_core: OnceLock::new(),
             aarch32_isa: Aarch32Isa::default(),
             checkpoint_targets: false,
             arm_cluster: OnceLock::new(),
@@ -245,10 +247,22 @@ impl Vm for EmulatorVm {
     }
 
     fn configure_cpu_topology(&self, count: u8, ram_end: u64) -> Result<()> {
-        if self.hexagon_monitor && count != 1 {
-            return Err(Error::InvalidConfig(
-                "Hexagon monitor requires exactly one vCPU".into(),
-            ));
+        if self.hexagon_monitor {
+            let created = self
+                .created_cpus
+                .lock()
+                .map_err(|_| Error::Emulator("CPU topology lock poisoned".into()))?;
+            if !created.is_empty() {
+                return Err(Error::InvalidConfig(
+                    "CPU topology must precede vCPU creation".into(),
+                ));
+            }
+            return self
+                .hexagon_core
+                .set(HexagonCore::new(self.hexagon_isa, count)?)
+                .map_err(|_| {
+                    Error::InvalidConfig("Hexagon Monitor topology already configured".into())
+                });
         }
         if self.machine == MachineFamily::Comet {
             return HexagonBoardKind::validate_comet_topology(count, ram_end);
@@ -341,17 +355,23 @@ impl Vm for EmulatorVm {
         let cpu: Result<Box<dyn VCpu>> = match self.arch {
             ArchKind::X86_64 => Ok(Box::new(X86_64Vcpu::new(id, mem))),
             ArchKind::Hexagon if self.hexagon_monitor => {
-                if id != 0 || !created.is_empty() {
-                    return Err(Error::InvalidConfig(
-                        "Hexagon monitor has only vCPU 0".into(),
-                    ));
+                if created.contains(&id) {
+                    return Err(Error::InvalidConfig("duplicate Hexagon thread id".into()));
                 }
-                Ok(Box::new(HexagonVcpu::new_hardware(
-                    id,
-                    mem,
-                    self.hexagon_isa,
-                    self.hexagon_endian,
-                )))
+                if let Some(core) = self.hexagon_core.get() {
+                    Ok(Box::new(core.vcpu(id, mem, self.hexagon_endian)?))
+                } else if id == 0 {
+                    Ok(Box::new(HexagonVcpu::new_hardware(
+                        id,
+                        mem,
+                        self.hexagon_isa,
+                        self.hexagon_endian,
+                    )))
+                } else {
+                    Err(Error::InvalidConfig(
+                        "configure Hexagon threads before creating a secondary".into(),
+                    ))
+                }
             }
             ArchKind::Hexagon if self.machine == MachineFamily::Comet => {
                 if id != 0 || !created.is_empty() {

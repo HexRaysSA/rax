@@ -72,6 +72,17 @@ pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
         return None;
     };
     let hw = h.hardware.as_deref_mut()?;
+    use crate::isa::hexagon::hardware::LockPoll;
+    match hw.poll_lock() {
+        LockPoll::Waiting => return Some(BlockResult::Exit(ExitReason::Halt)),
+        LockPoll::Vector(target) => {
+            context.exclusive_monitor.clear();
+            context.pc = target.into();
+            context.arch_regs.set_pc(context.pc);
+            return Some(BlockResult::Continue(context.pc));
+        }
+        LockPoll::Ready => {}
+    }
     let Some(pc) = hw.take_interrupt(context.pc as u32) else {
         return hw.idle().then_some(BlockResult::Exit(ExitReason::Halt));
     };
@@ -83,7 +94,7 @@ pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
 
 pub(super) fn thread(
     context: &mut SmirContext,
-    command: crate::isa::hexagon::decode::ThreadCommand,
+    (command, mask): (crate::isa::hexagon::decode::ThreadCommand, Option<u32>),
     multiple: bool,
 ) -> Option<BlockResult> {
     use crate::isa::hexagon::decode::ThreadCommand;
@@ -94,6 +105,9 @@ pub(super) fn thread(
         return None;
     };
     let hw = h.hardware.as_deref_mut()?;
+    if !hw.select_threads(command, mask) {
+        return None;
+    }
     if let Some(target) = hw.thread_command(command, context.pc as u32) {
         context.exclusive_monitor.clear();
         context.pc = target.into();
@@ -131,6 +145,9 @@ pub(super) fn deliver(context: &mut SmirContext, event: MonitorEvent) -> BlockRe
         });
     };
     let pc = context.pc as u32;
+    if hw.defer_miss(event, pc) {
+        return BlockResult::Exit(ExitReason::Halt);
+    }
     let delivery = hw.deliver(event, pc, &mut h.r);
     h.sp = h.r[29];
     h.fp = h.r[30];
@@ -215,5 +232,53 @@ impl PacketMemory<'_> {
             }
         }
         None
+    }
+}
+
+impl SmirInterpreter {
+    pub(super) fn execute_core_thread(
+        &self,
+        core: &crate::isa::hexagon::HexagonCore,
+        context: &mut SmirContext,
+        memory: &mut dyn SmirMemory,
+        block: &SmirBlock,
+        limit: u64,
+    ) -> BlockResult {
+        let unsupported = || {
+            BlockResult::Exit(ExitReason::Unsupported {
+                addr: block.ops.first().map_or(0, |op| op.guest_pc),
+                operation: "invalid Hexagon Monitor thread",
+            })
+        };
+        let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
+            return unsupported();
+        };
+        let Some(local) = h.hardware.as_deref_mut() else {
+            return unsupported();
+        };
+        if h.hvm.is_some() {
+            return unsupported();
+        }
+        let Ok(issue) = core.begin_smir(local) else {
+            return unsupported();
+        };
+        h.upcycle = local.pcycle();
+        h.utimer = u64::from(local.read(56)) | (u64::from(local.read(57)) << 32);
+        if let Some(target) = local.pending_target(context.pc as u32) {
+            context.exclusive_monitor.clear();
+            context.pc = target.into();
+            h.pc = target;
+            if block.ops.first().is_none_or(|op| op.guest_pc != context.pc) {
+                issue.publish(local);
+                return BlockResult::Continue(context.pc);
+            }
+        }
+        let result = self.execute_hexagon_local(context, memory, block, limit);
+        if let ArchRegState::Hexagon(h) = &context.arch_regs
+            && let Some(local) = h.hardware.as_deref()
+        {
+            issue.publish(local);
+        }
+        result
     }
 }

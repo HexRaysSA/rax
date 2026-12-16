@@ -186,8 +186,14 @@ fn interrupt_sources_effects_and_legal_companions_are_explicit() {
                     )
                 })
                 .collect();
-            assert_eq!(accesses.len(), 1 + usize::from(write), "{opcode}");
-            for access in accesses {
+            let lanes = if index == 10 { 6 } else { 1 };
+            assert_eq!(accesses.len(), lanes * (1 + usize::from(write)), "{opcode}");
+            for (i, access) in accesses.into_iter().enumerate() {
+                if index == 10 {
+                    assert_eq!(access["kind"]["thread"], i / (1 + usize::from(write)));
+                } else {
+                    assert!(access["kind"].get("thread").is_none());
+                }
                 assert_eq!(access["kind"]["index"], index);
                 assert_eq!(access["side_effects"], true);
             }
@@ -309,7 +315,11 @@ fn setprio_names_the_predicate_and_changes_only_the_thread_id_register() {
             let ops = value["smir"]["ops"].as_array().unwrap();
             for name in ["hexagon_supervisor_read", "hexagon_supervisor_write"] {
                 let mut selected = ops.iter().filter(|o| o["opcode"] == name);
-                assert_eq!(selected.next().unwrap()["kind"]["index"], 2);
+                for id in 0..6 {
+                    let access = &selected.next().unwrap()["kind"];
+                    assert_eq!(access["index"], 2);
+                    assert_eq!(access["thread"], id);
+                }
                 assert!(selected.next().is_none());
             }
         }

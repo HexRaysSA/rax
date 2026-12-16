@@ -47,6 +47,7 @@ const FETCH_TAG: &[u8; 8] = b"RAXHS006";
 const IDLE_TAG: &[u8; 8] = b"RAXHS007";
 const CACHE_TAG: &[u8; 8] = b"RAXHS008";
 const GLOBAL_TAG: &[u8; 8] = b"RAXHS009";
+const CORE_TAG: &[u8; 8] = b"RAXHS010";
 #[path = "checkpoint_bus.rs"]
 mod bus;
 #[path = "checkpoint_dma.rs"]
@@ -779,6 +780,7 @@ impl Image {
             admitted_words,
             floating_point,
             initial: self.initial,
+            issued: None,
             writes: Mutex::new(
                 self.writes
                     .into_iter()
@@ -847,6 +849,18 @@ impl HexagonVcpu {
     ) -> Result<BackendContext> {
         self.check_publication()?;
         let mut image = Image::capture(self)?;
+        let shared = self.coherent_hardware()?;
+        let hardware = shared.as_deref().or_else(|| self.hardware());
+        let issued = self.effects.issued.as_deref();
+        if issued.is_some() != (shared.is_some() && image.initial.is_some()) {
+            return Err(invalid("missing or unexpected shared packet inputs"));
+        }
+        let entry = issued.or(hardware);
+        if let Some(hw) = shared.as_deref()
+            && issued.is_none()
+        {
+            hw.project_clocks(&mut image.registers.c);
+        }
         image.reservation = right.map(|r| r.address as u32);
         let bus = bus::capture(self, &image, right)?;
         image.validate(self)?;
@@ -868,7 +882,7 @@ impl HexagonVcpu {
             guest,
             supervisor,
             ..
-        } = image.validate_words(admitted, tracing, counting, self.hardware())?;
+        } = image.validate_words(admitted, tracing, counting, entry)?;
         if self.hardware.is_some()
             && guest
                 .filter(|g| g.to_guest)
@@ -900,10 +914,12 @@ impl HexagonVcpu {
             floating_point: self.effects.floating_point,
             reservation_size: right.map(|r| r.size),
         };
-        let (tag, payload) = if let Some(hw) = self.hardware() {
+        let (tag, payload) = if let Some(hw) = hardware {
             if self.hvm.is_some()
                 || !hw.valid(self._isa)
-                || !hw.matches_clocks(&current.core.registers.c)
+                || !issued
+                    .unwrap_or(hw)
+                    .matches_clocks(&current.core.registers.c)
             {
                 return Err(invalid("invalid hardware register file"));
             }
@@ -912,7 +928,7 @@ impl HexagonVcpu {
             {
                 return Err(invalid("suspended or halted idle thread"));
             }
-            monitor::encode(hw, &current, guest.is_some())
+            monitor::encode(hw, issued, &current, guest.is_some())
         } else if let Some(vm) = &self.hvm {
             if !vm.valid(self.endian) {
                 return Err(invalid("invalid HVM execution state"));
@@ -1145,6 +1161,7 @@ impl HexagonVcpu {
         let legacy = tag == LEGACY_TAG;
         let mut hvm = None;
         let mut hardware = None;
+        let mut issued = None;
         let mut guest_write = None;
         let CurrentImage {
             scatter_adds,
@@ -1153,7 +1170,17 @@ impl HexagonVcpu {
             floating_point,
             reservation_size,
         } = if hardware_image {
-            let (hw, cpu) = monitor::restore(hardware_tag, payload, self._isa)?;
+            let (hw, entry, cpu) = monitor::restore(hardware_tag, payload, self._isa)?;
+            issued = entry;
+            if hw.thread_mask()
+                != self
+                    .hardware()
+                    .expect("checked hardware profile")
+                    .thread_mask()
+                || hw.read(8) != self.hardware().expect("checked hardware profile").read(8)
+            {
+                return Err(invalid("Monitor thread identity or topology differs"));
+            }
             hardware = Some(hw);
             cpu
         } else if virtual_image {
@@ -1279,7 +1306,8 @@ impl HexagonVcpu {
                 reservation_size: None,
             }
         };
-        let (upper, multiple) = bus::apply(bus, &mut image, hardware.as_deref())?;
+        let (upper, multiple) =
+            bus::apply(bus, &mut image, issued.as_deref().or(hardware.as_deref()))?;
         let physical = match (image.reservation, reservation_size) {
             (None, None) => None,
             (Some(addr), Some(size @ (4 | 8))) => {
@@ -1327,6 +1355,9 @@ impl HexagonVcpu {
         let mut candidate = Self::new(self.id, self.mem.clone(), self._isa, self.endian);
         candidate.hvm = hvm;
         candidate.hardware = hardware;
+        if let Some(core) = &self.core {
+            candidate.core = Some(core.detached(candidate.hardware().expect("Monitor thread"))?);
+        }
         candidate.dma = dma;
         // Debugger attachment belongs to the receiving host session.
         candidate.debugger = self.debugger.clone();
@@ -1337,7 +1368,12 @@ impl HexagonVcpu {
             rte,
             guest,
             supervisor,
-        } = image.validate_words(admitted, tracing, counting, candidate.hardware())?;
+        } = image.validate_words(
+            admitted,
+            tracing,
+            counting,
+            issued.as_deref().or(candidate.hardware()),
+        )?;
         if let Some(hw) = candidate.hardware() {
             if hw.idle() && bus_image {
                 return Err(invalid("device prefix on an idle thread"));
@@ -1355,6 +1391,7 @@ impl HexagonVcpu {
             paired_gather,
             scatter_adds,
         );
+        candidate.effects.issued = issued;
         *candidate.effects.multiple.get_mut() = multiple;
         candidate.effects.guest_write =
             guest_write.map(|access| (access, access.source(&candidate.old_regs().r)));
@@ -1400,10 +1437,19 @@ impl HexagonVcpu {
         emulator: &EmulatorState,
         raw: &BackendContext,
     ) -> Result<()> {
-        let candidate = self.prepare_private(state, emulator, raw)?;
+        let mut candidate = self.prepare_private(state, emulator, raw)?;
         let bindings = CheckpointBindings::new(&self.mem, vec![]);
         let scope = bindings.enter()?;
-        candidate.publication(&scope)?.commit();
+        let publication = candidate.publication(&scope)?;
+        if let Some(core) = &self.core {
+            if !core.matches(candidate.hardware().expect("validated Monitor thread"))? {
+                return Err(invalid(
+                    "changing shared Monitor state requires a complete core checkpoint",
+                ));
+            }
+            candidate.core = Some(core.clone());
+        }
+        publication.commit();
         *self = candidate;
         Ok(())
     }

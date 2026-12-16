@@ -3,9 +3,10 @@
 //! HS007 stores a full hardware image when a thread is waiting or off.
 //! HS008 additionally carries nonempty L1 data or unified tag arrays.
 //! HS009 uses the full HS008 shape during a global operation's drain.
+//! HS010 additionally records core topology and pending peer requests.
 use super::*;
 use crate::isa::hexagon::hardware::{
-    SystemFile,
+    SystemFile, ThreadFile,
     icache::{Array, Line},
 };
 
@@ -23,17 +24,27 @@ pub(super) fn array_image(tag: &[u8]) -> bool {
         || tag == IDLE_TAG
         || tag == CACHE_TAG
         || tag == GLOBAL_TAG
+        || tag == CORE_TAG
 }
 
 pub(super) fn encode(
     hw: &Hardware,
+    issued: Option<&Hardware>,
     current: &CurrentImage,
     pending_guest: bool,
 ) -> (
     &'static [u8; 8],
     std::result::Result<Vec<u8>, uklad::error::EncodeError>,
 ) {
-    if hw.global_active() || hw.tags.present() {
+    if let Some(threads) = hw.threads.as_deref() {
+        // Admitted S inputs and translations can differ from the live core
+        // after another thread runs during a device continuation.
+        let entry = issued.map(|old| (&old.system, old.threads.as_deref().expect("shared issue")));
+        (
+            CORE_TAG,
+            crate::codec::serialize_limited(&(hw, threads, entry, current), MAX_PAYLOAD),
+        )
+    } else if hw.global_active() || hw.tags.present() {
         (
             if hw.global_active() {
                 GLOBAL_TAG
@@ -75,13 +86,46 @@ pub(super) fn restore(
     tag: &[u8],
     payload: &[u8],
     isa: HexagonIsa,
-) -> Result<(Box<Hardware>, CurrentImage)> {
+) -> Result<(Box<Hardware>, Option<Box<Hardware>>, CurrentImage)> {
+    let mut issued = None;
     let (hw, cpu): (Box<Hardware>, CurrentImage) = if tag == HARDWARE_V1_TAG {
         let (banks, cpu) =
             crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
         let hw = Hardware::from_registers(banks)
             .ok_or_else(|| invalid("locked legacy hardware image"))?;
         (Box::new(hw), cpu)
+    } else if tag == CORE_TAG {
+        let (mut hw, threads, entry, cpu): (
+            Box<Hardware>,
+            Box<ThreadFile>,
+            Option<(Box<SystemFile>, Box<ThreadFile>)>,
+            CurrentImage,
+        ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+        hw.threads = Some(threads);
+        if entry.is_some() != cpu.core.initial.is_some() {
+            return Err(invalid("shared issue phase differs"));
+        }
+        if let Some((system, threads)) = entry {
+            let mut old = hw.clone();
+            old.system = *system;
+            old.threads = Some(threads);
+            if !hw.valid(isa)
+                || !old.valid(isa)
+                || old.idle()
+                || old.thread_mask() != hw.thread_mask()
+                // A peer may change IMASK and STID.PRIO while a
+                // device transaction is suspended. STID.ID stays private.
+                || (0..16).any(|s| match s {
+                    10 => false,
+                    2 => (old.read(2) ^ hw.read(2)) & !0xff_0000 != 0,
+                    _ => old.read(s) != hw.read(s),
+                })
+            {
+                return Err(invalid("invalid shared packet inputs"));
+            }
+            issued = Some(old);
+        }
+        (hw, cpu)
     } else if tag == CACHE_TAG || tag == GLOBAL_TAG {
         crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
     } else if tag == FETCH_TAG || tag == IDLE_TAG {
@@ -89,6 +133,7 @@ pub(super) fn restore(
             crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
         (
             Box::new(Hardware {
+                threads: None,
                 system: *system,
                 guest,
                 icache,
@@ -112,6 +157,7 @@ pub(super) fn restore(
             };
         (
             Box::new(Hardware {
+                threads: None,
                 system: *system,
                 guest,
                 icache: Array::maintained(lines),
@@ -120,13 +166,15 @@ pub(super) fn restore(
             cpu,
         )
     };
-    if (tag == GLOBAL_TAG) != hw.global_active() || hw.global_active() && hw.idle() {
+    if tag != CORE_TAG
+        && ((tag == GLOBAL_TAG) != hw.global_active() || hw.global_active() && hw.idle())
+    {
         return Err(invalid(
             "global L2 activity differs from checkpoint version",
         ));
     }
-    let full = tag == CACHE_TAG || tag == GLOBAL_TAG;
-    if tag != GLOBAL_TAG && (tag == CACHE_TAG) != hw.tags.present() {
+    let full = tag == CACHE_TAG || tag == GLOBAL_TAG || tag == CORE_TAG;
+    if tag != CORE_TAG && tag != GLOBAL_TAG && (tag == CACHE_TAG) != hw.tags.present() {
         return Err(invalid("cache tag version differs"));
     }
     if (!full && (tag == IDLE_TAG) != hw.idle())
@@ -143,8 +191,13 @@ pub(super) fn restore(
     {
         return Err(invalid("instruction cache version differs"));
     }
-    if !hw.valid(isa) || !hw.matches_clocks(&cpu.core.registers.c) {
+    if !hw.valid(isa)
+        || !issued
+            .as_deref()
+            .unwrap_or(&hw)
+            .matches_clocks(&cpu.core.registers.c)
+    {
         return Err(invalid("invalid hardware register file"));
     }
-    Ok((hw, cpu))
+    Ok((hw, issued, cpu))
 }

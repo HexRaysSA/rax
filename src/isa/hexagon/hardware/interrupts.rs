@@ -1,9 +1,10 @@
-//! V69 SYSTEM interrupt controls for the single-thread Monitor board.
+//! V69 SYSTEM interrupt controls for the Monitor board.
 use super::{EX, Hardware, IAD, IPEND, SSR, SYSCFG, ThreadState, Transfer};
 use crate::isa::hexagon::decode::InterruptOperation;
 use crate::vm::vcpu::HexagonRegisters;
 
 const IMASK: u8 = 10;
+const SCHEDCFG: u8 = 25;
 const IE: u32 = 1 << 18;
 const GIE: u32 = 1 << 4;
 
@@ -18,23 +19,35 @@ impl Transfer {
         use InterruptOperation::*;
         let old = self.system[0];
         let value = self.gpr[0];
-        self.gpr[0] = match op {
-            Raise | Disable => old | value,
-            Cancel | Enable => old & !value,
+        match op {
+            Raise | Disable => self.gpr[0] = old | value,
+            Cancel | Enable => self.gpr[0] = old & !value,
             Assign => {
                 let bit = (value >> 16) & 31;
-                (old & !(1 << bit)) | ((value & 1) << bit)
+                for (id, mask) in self.peers.iter_mut().enumerate() {
+                    *mask = (*mask & !(1 << bit)) | (((value >> id) & 1) << bit);
+                }
             }
             ReadAssignment { src } => {
                 let bit = (regs.r[src as usize] >> 16) & 31;
-                return Some((old >> bit) & 1);
+                return Some(
+                    self.peers
+                        .iter()
+                        .enumerate()
+                        .fold(0, |result, (id, mask)| result | (((mask >> bit) & 1) << id)),
+                );
             }
-            ReadMask { thread } => return Some(if regs.r[thread as usize] == 0 { old } else { 0 }),
+            ReadMask { thread } => {
+                return Some(
+                    self.peers
+                        .get(regs.r[thread as usize] as usize)
+                        .copied()
+                        .unwrap_or(0),
+                );
+            }
             WriteMask { predicate } => {
-                if regs.p[predicate as usize] == 0 {
-                    value
-                } else {
-                    old
+                if let Some(mask) = self.peers.get_mut(regs.p[predicate as usize] as usize) {
+                    *mask = value;
                 }
             }
         };
@@ -61,14 +74,24 @@ impl Hardware {
         true
     }
 
+    pub(super) fn interruptible(&self) -> bool {
+        self.get(SSR) & (IE | EX) == IE
+    }
+
     pub(crate) fn interrupt_window(&self) -> u32 {
         if self.thread_state() == ThreadState::Stopped
-            || self.get(SSR) & (IE | EX) != IE
+            || self.acquiring()
+            || !self.interruptible()
             || self.get(SYSCFG) & GIE == 0
         {
             return 0;
         }
-        !self.get(IAD) & !self.get(IMASK)
+        let lines = !self.get(IAD) & !self.get(IMASK);
+        if self.get(SCHEDCFG) & (1 << 8) != 0 {
+            self.steer_interrupts(lines)
+        } else {
+            lines
+        }
     }
 
     /// The simulator clears the accepted pending bit and sets the matching

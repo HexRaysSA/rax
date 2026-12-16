@@ -1,8 +1,8 @@
-//! Single-thread software-managed JTLB. V69 PRM pp.318–319,344–345.
+//! Software-managed JTLB shared by all processor threads. V69 PRM pp.318–319,344–345.
 //! The sim configuration has 128 entries. Its index wrap and physical
 //! page descriptor follow Qualcomm hex_mmu.c and hexagon_tlb.c.
 mod translation;
-use super::{Hardware, SYSCFG};
+use super::Hardware;
 use crate::isa::hexagon::decode::TlbCommand;
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ const MISS: u32 = 0x8000_0000;
 const MULTIPLE: u32 = u32::MAX;
 const VPN: u32 = 0x000f_ffff;
 pub(super) const TLB_LOCK: u32 = 1 << 11;
-const K0_LOCK: u32 = 1 << 12;
+pub(super) const K0_LOCK: u32 = 1 << 12;
 pub(super) const LOCK_MASK: u32 = TLB_LOCK | K0_LOCK;
 pub(super) const COUNT: u32 = 128;
 
@@ -140,15 +140,6 @@ impl Hardware {
         self.system.tlb.read(index)
     }
 
-    pub(crate) fn lock_busy(&self, command: TlbCommand) -> bool {
-        let mask = match command {
-            TlbCommand::AcquireTlb => TLB_LOCK,
-            TlbCommand::AcquireK0 => K0_LOCK,
-            _ => return false,
-        };
-        self.get(SYSCFG) & mask != 0
-    }
-
     pub(crate) fn request_tlb(&self, command: TlbCommand, arg: u32, entry: u64) -> Reply {
         use TlbCommand::*;
         let mut value = 0;
@@ -197,17 +188,7 @@ impl Hardware {
                     }
                 }
             }
-            Change::Lock { mask, acquire } => {
-                let config = self.get(SYSCFG);
-                self.set(
-                    SYSCFG,
-                    if acquire {
-                        config | mask
-                    } else {
-                        config & !mask
-                    },
-                );
-            }
+            Change::Lock { mask, acquire } => self.publish_lock(mask, acquire),
         }
     }
 }

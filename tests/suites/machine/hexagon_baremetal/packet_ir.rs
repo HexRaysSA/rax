@@ -237,6 +237,24 @@ fn malformed_packet_boundaries_reject_before_any_operation() {
             }),
             OpKind::HexagonPacketCommit,
         ],
+        vec![
+            OpKind::HexagonPacketBegin,
+            OpKind::HexagonSupervisor(HexagonSupervisorOp::ReadThread {
+                index: 10,
+                thread: 6,
+                dst: tmp,
+            }),
+            OpKind::HexagonPacketCommit,
+        ],
+        vec![
+            OpKind::HexagonPacketBegin,
+            OpKind::HexagonSupervisor(HexagonSupervisorOp::WriteThread {
+                index: 6,
+                thread: 1,
+                src: tmp,
+            }),
+            OpKind::HexagonPacketCommit,
+        ],
         vec![OpKind::HexagonZeroLine {
             addr: Address::Absolute(0),
         }],
@@ -353,7 +371,21 @@ fn packet_boundaries_are_observable_optimization_and_native_admission_barriers()
     assert!(read.source_vregs().is_empty());
     assert_eq!(store.source_vregs(), vec![src]);
     assert!(store.dests().is_empty());
-    for op in [read, store] {
+    let peer_read = OpKind::HexagonSupervisor(HexagonSupervisorOp::ReadThread {
+        index: 2,
+        thread: 5,
+        dst: src,
+    });
+    let peer_write = OpKind::HexagonSupervisor(HexagonSupervisorOp::WriteThread {
+        index: 10,
+        thread: 0,
+        src,
+    });
+    assert_eq!(peer_read.dests(), vec![src]);
+    assert!(peer_read.source_vregs().is_empty());
+    assert_eq!(peer_write.source_vregs(), vec![src]);
+    assert!(peer_write.dests().is_empty());
+    for op in [read, store, peer_read, peer_write] {
         assert!(op.has_side_effects());
         assert!(!op.reads_memory() && !op.writes_memory());
         assert!(!op.is_jit_safe());

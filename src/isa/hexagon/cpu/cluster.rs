@@ -1,0 +1,92 @@
+//! Serial issue on a shared processor. A packet takes its translation
+//! snapshot and updates the shared file under the same lock. Suspension
+//! releases the lock, retaining the already admitted private operands.
+use super::*;
+use crate::isa::hexagon::HexagonCore;
+
+impl HexagonCore {
+    /// Create a Monitor thread. The caller supplies one shared RAM map,
+    /// and one distinct identifier in 0..thread_count() per context.
+    pub fn vcpu(
+        &self,
+        id: u32,
+        mem: Arc<GuestMemoryMmap>,
+        endian: Endianness,
+    ) -> Result<HexagonVcpu> {
+        let mut cpu = HexagonVcpu::new(id, mem, self.isa, endian);
+        cpu.hardware = Some(self.hardware(id)?);
+        self.bind_vcpu(id, &cpu.mem, endian)?;
+        if self.thread_count() > 1 {
+            cpu.core = Some(self.clone());
+        }
+        Ok(cpu)
+    }
+}
+
+impl HexagonVcpu {
+    pub(super) fn issued_hardware(&self) -> Option<&crate::isa::hexagon::HexagonHardware> {
+        self.effects.issued.as_deref().or_else(|| self.hardware())
+    }
+
+    pub(super) fn coherent_hardware(
+        &self,
+    ) -> Result<Option<Box<crate::isa::hexagon::HexagonHardware>>> {
+        let Some(core) = &self.core else {
+            return Ok(None);
+        };
+        let mut hw = self.hardware.clone().expect("Monitor thread");
+        hw.import_global(&**core.try_lock()?);
+        Ok(Some(hw))
+    }
+
+    /// Current system state, including peer updates since the last packet.
+    /// Fails if a concurrent publication prevents a coherent read.
+    pub fn hardware_snapshot(&self) -> Result<Option<Box<crate::isa::hexagon::HexagonHardware>>> {
+        if self.core.is_some() {
+            self.coherent_hardware()
+        } else {
+            Ok(self.hardware.clone())
+        }
+    }
+
+    pub(super) fn seed_hardware_clocks(&mut self, controls: &[u32; 32]) -> Result<()> {
+        if let Some(core) = &self.core {
+            core.try_lock()?.seed_clocks(controls);
+        }
+        if let Some(hw) = self.hardware.as_deref_mut() {
+            hw.seed_clocks(controls);
+        }
+        Ok(())
+    }
+
+    /// The caller can read or mutate the system file. Only a fresh
+    /// instruction or an explicit host event consumes pending redirects.
+    pub(super) fn at_core_boundary<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T> {
+        let Some(core) = self.core.clone() else {
+            return Ok(operation(self));
+        };
+        let mut global = core.lock()?;
+        let local = self.hardware.as_deref_mut().expect("Monitor thread");
+        local.import_global(&global);
+        if self.effects.initial.is_none() {
+            local.project_clocks(&mut self.regs.c);
+            if let Some(target) = local.pending_target(self.regs.pc()) {
+                self.monitor.clear();
+                self.regs.set_pc(target);
+            }
+        }
+        let result = operation(self);
+        if self.effects.initial.is_some() && self.effects.issued.is_none() {
+            self.effects.issued = self.hardware.clone();
+        }
+        global.import_global(self.hardware().expect("Monitor thread"));
+        Ok(result)
+    }
+
+    pub(super) fn step_hardware(&mut self) -> Result<Option<VcpuExit>> {
+        self.at_core_boundary(Self::step_hardware_local)?
+    }
+}

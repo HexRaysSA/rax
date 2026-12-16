@@ -840,6 +840,8 @@ pub struct HexagonRegState {
     pub hvm: Option<crate::isa::hexagon::HexagonHvm>,
     /// Hardware Monitor state and virtualized HVM state are mutually exclusive.
     pub hardware: Option<Box<crate::isa::hexagon::HexagonHardware>>,
+    /// Optional shared Monitor processor, paired with a hardware thread file.
+    pub core: Option<crate::isa::hexagon::HexagonCore>,
     /// The DMA engine belongs to this Hexagon thread.
     pub dma: crate::isa::hexagon::HexagonDma,
     /// General purpose registers R0-R31

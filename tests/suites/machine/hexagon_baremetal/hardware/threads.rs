@@ -442,3 +442,6 @@ fn smir_start_preempts_fallthrough_and_wait_checks_the_running_revision() {
         }
     }
 }
+
+mod core;
+mod routing;

@@ -1,6 +1,6 @@
 //! V69 Tables 8-15, RTE (p.337) and TRAP (p.366). Trap immediates
 //! have their own namespace and can coincide with any exception code.
-use super::{BADVA0, EX, Hardware, SSR, SYSCFG, tlb};
+use super::{BADVA0, EX, Hardware, SSR, tlb};
 use crate::error::MemoryAccessKind;
 use crate::isa::hexagon::fp::FP_TRAP;
 
@@ -114,11 +114,11 @@ impl Hardware {
         } else {
             if vector == 1 {
                 // Global DIAG[7:4] identifies the imprecise event and
-                // [3:0] the initiating thread (zero on this board).
-                self.set(DIAG, u32::from(cause & 0xf) << 4);
+                // [3:0] the affected hardware thread.
+                self.set(DIAG, (u32::from(cause & 0xf) << 4) | self.read(8));
             }
             if matches!(vector, 4 | 6) {
-                self.set(SYSCFG, self.get(SYSCFG) | tlb::TLB_LOCK);
+                self.publish_lock(tlb::TLB_LOCK, true);
             }
             if let Some(address) = address {
                 next = (next & !ADDRESS_STATUS) | VALID_ADDRESS;
@@ -144,6 +144,6 @@ impl Hardware {
     /// can change the stored ELR, but cannot redirect this return.
     pub(crate) fn return_from_exception(&mut self, entry_ssr: u32) {
         self.set(SSR, entry_ssr & !EX);
-        self.set(SYSCFG, self.get(SYSCFG) & !tlb::TLB_LOCK);
+        self.publish_lock(tlb::TLB_LOCK, false);
     }
 }

@@ -43,8 +43,10 @@ const P3_SELECTED: usize = CONTROL + 32;
 const SCRATCH: usize = P3_SELECTED + 1;
 const FRAME_FAULT: usize = memory::VALUE + 1;
 const SYSTEM_IN: usize = FRAME_FAULT + 1;
-const SYSTEM_OUT: usize = SYSTEM_IN + 2;
-const RETURN_PC: usize = SYSTEM_OUT + 2;
+// Slot 3 owns either a register pair or one cell per hardware thread.
+const MAX_THREADS: usize = crate::isa::hexagon::hardware::MAX_THREADS;
+const SYSTEM_OUT: usize = SYSTEM_IN + MAX_THREADS;
+const RETURN_PC: usize = SYSTEM_OUT + MAX_THREADS;
 const FIRST_TEMP: usize = RETURN_PC + 1;
 
 /// A checked store can precede a precise frame exception. A rejected

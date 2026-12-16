@@ -80,27 +80,7 @@ impl HexagonLifter {
                 use crate::isa::hexagon::decode::SupervisorOperation;
                 use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write};
                 if let SupervisorOperation::SetPriority { predicate } = access.operation {
-                    let index = access.system;
-                    let old = ctx.alloc_vreg();
-                    let merged = ctx.alloc_vreg();
-                    let result = ctx.alloc_vreg();
-                    push(OpKind::HexagonSupervisor(Read { index, dst: old }));
-                    push(OpKind::Bfi {
-                        dst: merged,
-                        dst_in: old,
-                        src: self.hex_reg(access.gpr),
-                        lsb: 16,
-                        width_bits: 8,
-                        op_width: OpWidth::W32,
-                    });
-                    push(OpKind::Select {
-                        dst: result,
-                        cond: self.hex_pred(predicate),
-                        src_true: old,
-                        src_false: merged,
-                        width: OpWidth::W32,
-                    });
-                    push(OpKind::HexagonSupervisor(Write { index, src: result }));
+                    self.lift_selected_thread(access, self.hex_pred(predicate), ctx, push);
                     return Ok((ops, ControlFlow::Fallthrough));
                 }
                 if let SupervisorOperation::Interrupt(command) = access.operation {

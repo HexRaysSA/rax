@@ -291,7 +291,10 @@ fn system_register_masks_and_exchange() {
         cases.push((format!("S{index} reset"), format!(".word {:#x}", read | 2)));
         for pattern in [u32::MAX, 0xa5a5_5a5a, 0x55aa_f00f] {
             let value = match index {
-                6 => pattern & 0x81f4_ffff,  // Stay in Monitor.
+                6 => pattern & 0x81f4_ffff, // Stay in Monitor.
+                // The older sim writes all 32 bits through S10. Check the
+                // high half separately against both models below.
+                10 => pattern & 0xffff,
                 18 => pattern & 0x7fff_ffbe, // MMU and PCYCLE remain disabled.
                 _ => pattern,
             };
@@ -528,7 +531,7 @@ fn software_interrupt_bitmaps() {
         cases.push((
             format!("read assignment {line}"),
             format!(
-                "r4=##0x825a4b83\n imask=r4\n r4=##{:#x}\n r2=iassignr(r4)",
+                "r4=##0x4b83\n imask=r4\n r4=##{:#x}\n r2=iassignr(r4)",
                 line << 16
             ),
         ));
@@ -681,8 +684,8 @@ fn thread_masks_and_resume_of_running_thread() {
     }
 }
 
-/// A second simulator thread can observe a worker while the worker has
-/// no instruction stream. Normalize its MODECTL bits for RAX thread 0.
+/// Run the complete two-thread firmware through all engines. Also
+/// isolate the worker by projecting each observed MODECTL onto bit zero.
 #[test]
 fn wait_resume_and_stop_observed_by_an_independent_thread() {
     use rax::vm::vcpu::VcpuExit;
@@ -698,7 +701,7 @@ fn wait_resume_and_stop_observed_by_an_independent_thread() {
         watch:\n r6=modectl\n p0=tstbit(r6,#17)\n if (!p0) jump watch
          resume(r4)
         finish:\n r7=modectl\n p0=tstbit(r7,#1)\n if (p0) jump finish
-         r5=memw(r8)\n"
+         r5=memw(r8)\n jump report\n .org 0x200\nreport:\n"
         );
         for reg in [6, 5, 7] {
             source.push_str(&format!(" r1=##{DATA}\n memw(r1)=r{reg}\n"));
@@ -722,6 +725,7 @@ fn wait_resume_and_stop_observed_by_an_independent_thread() {
             })
             .collect();
         assert_eq!(observed, [0x10001, 1, 0]);
+        check_coordinator(&image, &data, 0x310);
         for level in [
             None,
             Some(OptLevel::O0),
@@ -940,4 +944,263 @@ fn discovered_dma_version_matches_v68n_configuration_table() {
     };
     assert_eq!(&expected[..], &1u32.to_le_bytes());
     check(&cases, &image, &expected);
+}
+
+/// Independent cores for architectural execution and SMIR. Keep the two
+/// schedulers in lockstep and stop before the reporting code reuses DATA.
+fn check_coordinator(image: &[u8], expected: &[u8], stop_pc: u64) {
+    use rax::isa::hexagon::HexagonCore;
+    use rax::vm::vcpu::VcpuExit;
+    for level in [
+        None,
+        Some(OptLevel::O0),
+        Some(OptLevel::O1),
+        Some(OptLevel::O2),
+    ] {
+        let size = DATA + 4096;
+        let ram = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), size)]).unwrap());
+        ram.write_slice(image, GuestAddress(0)).unwrap();
+        let core = HexagonCore::new(ISA, 2).unwrap();
+        let mut cpus = [0, 1].map(|id| core.vcpu(id, ram.clone(), Endianness::Little).unwrap());
+        let shared = HexagonCore::new(ISA, 2).unwrap();
+        let mut contexts = [0, 1].map(|id| {
+            let mut ctx = packet::context(&HexagonRegisters::default());
+            let ArchRegState::Hexagon(h) = &mut ctx.arch_regs else {
+                unreachable!()
+            };
+            h.hardware = Some(shared.hardware(id).unwrap());
+            h.core = Some(shared.clone());
+            ctx
+        });
+        let mut mem = FlatMemory::new(size);
+        mem.load(0, image);
+        for tick in 0..256 {
+            if cpus[0].current_pc() == 0x200 {
+                break;
+            }
+            let id = tick % 2;
+            let cpu = &mut cpus[id];
+            let pc = cpu.current_pc();
+            let step = match level {
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                Some(level) => {
+                    let step = cpu.step_jit(level).unwrap();
+                    if std::env::var_os("RAX_NO_JIT").is_none() {
+                        assert_eq!(cpu.jit_stats().fallbacks, 0, "thread {id} PC {pc:#x}");
+                        assert_eq!(cpu.jit_stats().native_packets, cpu.instruction_count());
+                    }
+                    step
+                }
+                _ => cpu.step_insn().unwrap(),
+            };
+            assert!(
+                matches!(step, None | Some(VcpuExit::Hlt)),
+                "{id} {pc:x} {step:?}"
+            );
+            if let Some(level) = level {
+                let ctx = &mut contexts[id];
+                let mut words = vec![];
+                for word in image[pc as usize..].chunks_exact(4).take(4) {
+                    let w = u32::from_le_bytes(word.try_into().unwrap());
+                    words.push(w);
+                    if matches!(w >> 14 & 3, 0 | 3) {
+                        break;
+                    }
+                }
+                let f = packet::control_function_at(&words, level, ISA, pc);
+                let result =
+                    SmirInterpreter::new().execute_block(ctx, &mut mem, f.entry_block().unwrap());
+                assert!(
+                    matches!(
+                        result,
+                        BlockResult::Exit(ExitReason::Halt) | BlockResult::Continue(_)
+                    ),
+                    "{id} {pc:x} {result:?}"
+                );
+                assert_eq!(
+                    (ctx.pc, ctx.insn_count),
+                    (cpu.current_pc(), cpu.instruction_count()),
+                    "{id} {pc:x} {level:?}"
+                );
+                let ArchRegState::Hexagon(h) = &ctx.arch_regs else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    h.hardware.as_deref(),
+                    cpu.hardware(),
+                    "{id} {pc:x} {level:?}"
+                );
+                assert_eq!(h.r, packet::regs(cpu).r);
+            }
+        }
+        assert_eq!(
+            (cpus[0].current_pc(), cpus[1].current_pc()),
+            (0x200, stop_pc)
+        );
+        let r = packet::regs(&cpus[0]).r;
+        let result = [r[6], r[5], r[7]].map(u32::to_le_bytes);
+        assert_eq!(result.as_flattened(), expected, "dual thread {level:?}");
+        let mut bytes = [0; 4];
+        ram.read_slice(&mut bytes, GuestAddress(DATA as u64))
+            .unwrap();
+        assert_eq!(bytes, expected[4..8]);
+        if level.is_some() {
+            mem.read(DATA as u64, &mut bytes).unwrap();
+            assert_eq!(bytes, expected[4..8]);
+        }
+    }
+}
+
+/// A nonzero thread writes its own STID and suspends. The coordinator
+/// sets the worker's priority and routes interrupt 31 to neither thread.
+/// After wakeup the worker observes STID, then changes its local IMASK.
+#[test]
+fn peer_mask_assignment_and_priority_are_visible_across_wait() {
+    let mut source = format!(
+        ".text\n.global _start\n_start:\n jump body
+         .org 0x20\n rte\n .org {START}\nbody:
+         r0=#0\n ssr=r0\n isync
+         r8=##{DATA}\n r4=#2\n r10=htid\n r10=and(r10,#15)
+         p0=cmp.eq(r10,#0)\n if (!p0) jump worker
+         start(r4)
+        watch:\n r6=modectl\n p0=tstbit(r6,#17)\n if (!p0) jump watch
+         r9=#1\n p2=r9\n r3=##0xa7fa\n setimask(p2,r3)
+         r3=getimask(r9)\n r2=##0x1f0003\n iassignw(r2)\n r6=iassignr(r2)
+         r3=asl(r3,#8)\n r6=or(r3,r6)\n r2=#123\n setprio(p2,r2)\n resume(r4)
+        finish:\n r7=modectl\n p0=tstbit(r7,#1)\n if (p0) jump finish
+         r5=memw(r8)\n r7=getimask(r9)\n jump report\n .org 0x200\nreport:\n"
+    );
+    for reg in [6, 5, 7] {
+        source.push_str(&format!(" r1=##{DATA}\n memw(r1)=r{reg}\n"));
+        for _ in 0..4 {
+            source.push_str(" r0=#3\n trap0(#0)\n r1=add(r1,#1)\n");
+        }
+    }
+    source.push_str(
+        " r0=#24\n r1=#0\n r2=#0\n trap0(#0)\n jump .
+         .org 0x300\nworker:\n r5=#62\n stid=r5\n wait(r4)\n r5=stid\n memw(r8)=r5
+         r5=#0x5a17\n imask=r5\n stop(r4)\n jump .\n",
+    );
+    let Some((image, data)) = system_oracle(&source, 3, System::UpstreamCoordinator) else {
+        return;
+    };
+    let expected = [0x00a7_fa03u32, 0x007b_003e, 0x8000_5a17].map(u32::to_le_bytes);
+    assert_eq!(data, expected.as_flattened());
+    check_coordinator(&image, &data, 0x320);
+    eprintln!(
+        "Hexagon upstream: 3 cross-thread assignment, priority and IMASK observations checked"
+    );
+}
+
+/// A pre-V81 S10 transfer preserves the high half. SETIMASK instead
+/// writes all 32 bits. Pin the older vendor simulator's two conflicting
+/// results explicitly so neither model can silently change the comparison.
+#[test]
+fn ordinary_imask_writes_preserve_high_lines_and_assignment_reaches_all_32() {
+    let split = [
+        (
+            "direct".into(),
+            "r4=##0xaaaa5a17\n imask=r4\n r2=imask".into(),
+        ),
+        (
+            "selected".into(),
+            "r5=#0\n p2=r5\n r4=##0xc5c5a741\n setimask(p2,r4)\n r2=getimask(r5)".into(),
+        ),
+        (
+            "preserve".into(),
+            "r4=##0x8282beef\n imask=r4\n r2=imask".into(),
+        ),
+    ];
+    let Some((_, vendor)) = oracle(&firmware(&split), split.len()) else {
+        return;
+    };
+    let legacy = [0xaaaa_5a17u32, 0x0000_a741, 0x8282_beef].map(u32::to_le_bytes);
+    assert_eq!(
+        vendor,
+        legacy.as_flattened(),
+        "Qualcomm simulator IMASK behavior changed"
+    );
+    let mut cases = split.to_vec();
+    for line in 0..32u32 {
+        for set in 0..=1 {
+            let init = if set == 0 { u32::MAX } else { 0 };
+            cases.push((format!("assignment {line} <- {set}"), format!(
+                "r4=##{init:#x}\n setimask(p2,r4)\n r4=##{:#x}\n iassignw(r4)\n r2=getimask(r5)",
+                line << 16 | set
+            )));
+            cases.push((format!("read assignment {line}"), "r2=iassignr(r4)".into()));
+        }
+    }
+    let Some((image, data)) = system_oracle(&firmware(&cases), cases.len(), System::Upstream)
+    else {
+        return;
+    };
+    let expected = [0x0000_5a17u32, 0xc5c5_a741, 0xc5c5_beef].map(u32::to_le_bytes);
+    assert_eq!(&data[..12], expected.as_flattened());
+    for (line, row) in data[12..].chunks_exact(16).enumerate() {
+        let bit = 1u32 << line;
+        assert_eq!(row, [!bit, 0, bit, 1].map(u32::to_le_bytes).as_flattened());
+    }
+    check(&cases, &image, &data);
+}
+
+/// With SCHEDCFG.EN, each line goes to the eligible thread with the
+/// largest numeric STID.PRIO. The winner stores HTID+1 from the handler.
+#[test]
+fn scheduled_interrupt_steering_uses_priority_enable_and_per_line_mask() {
+    for (a, b, ie, masked, winner) in [
+        (200, 10, true, false, 1u32),
+        (10, 200, true, false, 2),
+        (0, 255, false, false, 1),
+        (0, 255, true, true, 1),
+    ] {
+        let mut source = format!(
+            ".text\n.global _start\n_start:\n jump body
+             .org 0x20\n rte\n .org 0x5c\n jump irq\n .org 0x80\nirq:
+             r14=htid\n r14=and(r14,#15)\n r14=add(r14,#1)\n memw(r8)=r14\n rte
+             .org {START}\nbody:
+             r0=#0\n ssr=r0\n isync
+             r8=##{DATA}\n r4=#2\n r10=htid\n r10=and(r10,#15)
+             p0=cmp.eq(r10,#0)\n if (!p0) jump worker
+             r3=#16\n syscfg=r3\n r3=#0x107\n .word 0x6703c019
+             r3=##{prio0}\n stid=r3\n r3=##0x40000\n ssr=r3\n isync
+             start(r4)
+            watch:\n r6=modectl\n p0=tstbit(r6,#17)\n if (!p0) jump watch
+             r3=##0x70000\n r6=iassignr(r3)\n r3=#128\n swi(r3)
+            poll:\n r5=memw(r8)\n p0=cmp.eq(r5,#0)\n if (p0) jump poll
+             resume(r4)
+            finish:\n r7=modectl\n p0=tstbit(r7,#1)\n if (p0) jump finish
+             jump report\n .org 0x200\nreport:\n",
+            prio0 = a << 16
+        );
+        for reg in [6, 5, 7] {
+            source.push_str(&format!(" r1=##{DATA}\n memw(r1)=r{reg}\n"));
+            for _ in 0..4 {
+                source.push_str(" r0=#3\n trap0(#0)\n r1=add(r1,#1)\n");
+            }
+        }
+        source.push_str(&format!(
+            " r0=#24\n r1=#0\n r2=#0\n trap0(#0)\n jump .
+             .org 0x300\nworker:\n r3=##{prio1}\n stid=r3\n r3=#{mask}\n imask=r3
+             r3=##{status}\n ssr=r3\n isync\n wait(r4)\n jump done
+             .org 0x340\ndone:\n stop(r4)\n jump .\n",
+            prio1 = b << 16,
+            mask = u32::from(masked) << 7,
+            status = u32::from(ie) << 18
+        ));
+        let Some((image, data)) = system_oracle(&source, 3, System::UpstreamCoordinator) else {
+            return;
+        };
+        let expected = [u32::from(masked) << 1, winner, 1].map(u32::to_le_bytes);
+        assert_eq!(
+            data,
+            expected.as_flattened(),
+            "priorities {a} {b}, IE={ie}, mask={masked}"
+        );
+        check_coordinator(&image, &data, 0x344);
+    }
+    eprintln!("Hexagon upstream: 12 cross-thread interrupt steering observations checked");
 }

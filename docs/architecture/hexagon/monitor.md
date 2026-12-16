@@ -63,8 +63,34 @@ External interrupt sources still need a device controller.
 See [V68 PRM, System instructions](80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.txt#L81394-L83790)
 and V69 PRM pp. 335–336, 339, 341–342 and 348.
 
-The Monitor board has one hardware thread. MODECTL bit 0 enables it
-and bit 16 indicates Wait mode. `stop(Rs)` and `wait(Rs)` are solo
+Use `--hexagon-board monitor --vcpus N` to configure one processor.
+Thread 0 starts at the firmware entry. The remaining threads start
+stopped. The V68 and V69 board limit of six threads comes from the
+[V68N configuration](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/hexagon/machine_cfg_v68n_1024.h.inc#L29).
+Earlier selectors use the four-thread
+[V66G configuration](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/hexagon/machine_cfg_v66g_1024.h.inc).
+These limits select board profiles. They do not establish the topology
+of every physical implementation of those ISA revisions.
+
+Each thread has its own GPRs, predicates, vectors, DMA engine, guest
+registers and S0 through S15, including HTID in S8. S16 and above,
+the JTLB, hardware locks, instruction cache and tag arrays are shared.
+See the [system register boundary](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/hex_regs.h#L152).
+The VM rotates through the configured threads. Issue is serialized.
+A device exit releases the core until the suspended packet resumes.
+Shared clock and cache progress is deterministic, without a cycle-accurate
+model of simultaneous issue. A thread can address another thread's
+IMASK and STID.PRIO through the dedicated SYSTEM instructions.
+
+For direct and JIT execution, create one `HexagonCore::new(isa, N)` and
+call `vcpu(id, ram.clone(), endian)` once per ID with one RAM allocation.
+`hardware()` returns the last local projection. `hardware_snapshot()`
+also observes changes published by peers. For SMIR set each context's
+`hardware` to `Some(core.hardware(id)?)` and `core` to `Some(core.clone())`.
+A block reserves the core during execution. Reentry from memory callbacks
+is rejected without holding a mutex across the callback.
+
+MODECTL bit `t` enables thread `t` and bit `16 + t` indicates Wait mode. `stop(Rs)` and `wait(Rs)` are solo
 slot 3 Monitor operations. Their encoded Rs fields are unused. Both
 retire once. Subsequent steps return `Hlt` without fetching, advancing
 the PC or charging packets. The architectural state is available through
@@ -81,8 +107,10 @@ change it.
   effect. RAX retains registers until reset, although the architecture
   permits the contents to be lost. `start_hardware_thread()` clears
   SSR, enables the thread and transfers control to EVB.
-* `start`, `resume` and `nmi` select thread zero with Rs bit 0.
-  Higher bits have no recipients. START applies the software reset
+* `start`, `resume` and `nmi` select each thread whose bit is set in Rs.
+  Unimplemented bits have no recipients. START latches EVB at retirement.
+  A target finishes pending device I/O before taking a redirect. A stale
+  SMIR block returns the new PC without retiring. START applies the reset
   even when selected by the issuing thread, following the [V69 START
   description](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf#page=341).
   The [upstream simulator](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/cpu_helper.c#L402-L420)
@@ -100,29 +128,54 @@ change it.
 These host requests return false during suspended device I/O.
 Complete that packet before retrying.
 
-A waiting or stopped CPU uses checkpoint version `RAXHS007`. It carries
+A single waiting or stopped CPU uses checkpoint version `RAXHS007`. It carries
 the complete HS006 register and cache image, including empty arrays.
 Restore requires Monitor privilege, a valid MODECTL, a supported Wait
 revision and no suspended I/O. Running threads retain their previous
-wire versions. The differential test uses a second upstream QEMU
-thread to observe a worker through WAIT, RESUME and STOP. It compares
-the worker's enabled and waiting bits with RAX thread zero. It does
-not test scheduling more than one RAX hardware thread.
+wire versions. With multiple threads each `RAXHS010` record carries
+the complete shared file, topology, queued resets, NMIs, lock requests,
+pending TLB misses, masks, priorities and interrupt eligibility. For an unfinished I/O packet, a separate copy of
+the entry system registers, thread state and translations keeps the old
+operands and clock values stable across peer updates. Restore validates
+all thread identities, checks the private register views against the
+shared file and requires identical shared state before publishing any CPU
+or RAM.
+A single-thread restore cannot overwrite a live peer's shared state.
+
+The system differential runs the same two-thread firmware in upstream
+QEMU and RAX. The supervisor reads MODECTL while the worker waits,
+resumes the worker and reads its RAM result after STOP. Both engines
+must produce `0x00020003`, `0x00000003` and `0x00000001` in order.
 
 ## Thread priority
 
 On V66 through V69, `setprio(Pt,Rs)` uses the selector and value from
-packet entry. For thread zero, bits 7–0 of Rs replace bits 23–16 of STID.
+packet entry. Bits 7–0 of Rs replace bits 23–16 of the selected thread's STID.
 The software thread ID in bits 7–0 is unchanged. Results for selectors
 outside the implemented thread set are undefined in the architecture.
-The one-thread Monitor board leaves STID unchanged in that case.
+RAX leaves STID unchanged in that case. GETIMASK and SETIMASK also
+select a thread by ID. IASSIGNR gathers one IMASK bit from each thread,
+and IASSIGNW changes that bit across the whole core. A set bit masks
+delivery. The bank includes stopped threads. Absent IDs contribute zero.
+
+With SCHEDCFG.EN (bit 8) clear, the first eligible thread to reach a
+packet boundary can accept a pending line. When enabled, RAX follows
+[upstream interrupt steering](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/hex_interrupts.c#L218-L251)
+and gives the largest numeric STID.PRIO first choice for each line.
+A masked, stopped, exception-active or interrupt-disabled peer cannot
+win. A thread waiting to acquire a hardware lock is also excluded.
+Equal priorities use issue order. The upstream differential checks
+both priority orders, a disabled worker and a masked worker. The
+physical tie breaker and SCHEDCFG.INTNO behavior remain unverified.
 
 The V66 through V69 manuals permit memory companions for this slot 3
 operation. The update remains private while the packet is waiting for
 device I/O. Restoring a suspended packet recomputes the same priority
 from its entry registers even when the load overwrites Rs. The
 `monitor::thread_priority_and_software_id` differential test compares 28
-defined cases against each pinned system simulator.
+defined cases against each pinned system simulator. Two-thread firmware
+also sets priority while the target waits, checks assignment of line 31
+and verifies that a local S10 write preserves that line on wakeup.
 
 ## Virtual services
 

@@ -95,6 +95,70 @@ pub(crate) fn function_at(
     function
 }
 
+// Preserve the real indirect terminator for indirect transfers and RTE.
+// Straight-line fixtures terminate the block with a synthetic halt.
+pub(crate) fn control_function_at(
+    words: &[u32],
+    level: rax::smir::optimize::OptLevel,
+    isa: HexagonIsa,
+    pc: u64,
+) -> rax::smir::ir::SmirFunction {
+    use rax::smir::ir::types::{BlockId, FunctionId, SourceArch};
+    use rax::smir::ir::{FunctionBuilder, Terminator, TrapKind};
+    use rax::smir::lift::ControlFlow;
+    use rax::smir::{HexagonLifter, LiftContext, SmirLifter};
+    let mut lifter = HexagonLifter::new(isa);
+    let mut context = LiftContext::new(SourceArch::Hexagon);
+    let mut builder = FunctionBuilder::new(FunctionId(0), pc);
+    let mut end = Terminator::Trap {
+        kind: TrapKind::Halt,
+    };
+    for (index, word) in words.iter().enumerate() {
+        let lifted = lifter
+            .lift_insn(pc + 4 * index as u64, &word.to_le_bytes(), &mut context)
+            .unwrap();
+        for op in lifted.ops {
+            builder.push_op(op.guest_pc, op.kind);
+        }
+        match lifted.control_flow {
+            // Standalone block execution uses guest addresses as block IDs.
+            ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
+                end = Terminator::Branch {
+                    target: BlockId(target as u32),
+                };
+            }
+            ControlFlow::CondBranchReg {
+                cond,
+                taken,
+                not_taken,
+            } => {
+                end = Terminator::CondBranch {
+                    cond,
+                    true_target: BlockId(taken as u32),
+                    false_target: BlockId(not_taken as u32),
+                };
+            }
+            ControlFlow::IndirectBranch { target } => {
+                end = Terminator::IndirectBranch {
+                    target,
+                    possible_targets: vec![],
+                }
+            }
+            ControlFlow::Syscall => {
+                end = Terminator::Trap {
+                    kind: TrapKind::SystemCall,
+                }
+            }
+            ControlFlow::Fallthrough | ControlFlow::NextInsn => {}
+            other => panic!("unexpected event probe transfer {other:?}"),
+        }
+    }
+    builder.set_terminator(end);
+    let mut function = builder.finish();
+    rax::smir::optimize::optimize_function(&mut function, level);
+    function
+}
+
 pub(crate) fn context(registers: &HexagonRegisters) -> rax::smir::SmirContext {
     use rax::smir::ir::types::{ArchReg, HexagonReg};
     let mut state = rax::smir::SmirContext::new_hexagon();
