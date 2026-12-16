@@ -109,6 +109,7 @@ pub(super) fn thread(
         return None;
     }
     if let Some(target) = hw.thread_command(command, context.pc as u32) {
+        hvx::project(hw, &mut h.v, &mut h.q);
         context.exclusive_monitor.clear();
         context.pc = target.into();
         context.arch_regs.set_pc(context.pc);
@@ -264,7 +265,9 @@ impl SmirInterpreter {
         };
         h.upcycle = local.pcycle();
         h.utimer = u64::from(local.read(56)) | (u64::from(local.read(57)) << 32);
-        if let Some(target) = local.pending_target(context.pc as u32) {
+        let redirect = local.pending_target(context.pc as u32);
+        hvx::project(local, &mut h.v, &mut h.q);
+        if let Some(target) = redirect {
             context.exclusive_monitor.clear();
             context.pc = target.into();
             h.pc = target;

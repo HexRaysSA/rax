@@ -49,12 +49,16 @@ impl HexagonVcpu {
         }
     }
 
-    pub(super) fn seed_hardware_clocks(&mut self, controls: &[u32; 32]) -> Result<()> {
+    pub(super) fn seed_hardware_state(&mut self, regs: &HexagonRegisters) -> Result<()> {
         if let Some(core) = &self.core {
-            core.try_lock()?.seed_clocks(controls);
+            let index = self.hardware().expect("Monitor thread").vector_index();
+            let mut shared = core.try_lock()?;
+            shared.seed_clocks(&regs.c);
+            shared.seed_vectors(index, regs);
         }
         if let Some(hw) = self.hardware.as_deref_mut() {
-            hw.seed_clocks(controls);
+            hw.seed_clocks(&regs.c);
+            hw.seed_vectors(hw.vector_index(), regs);
         }
         Ok(())
     }
@@ -77,6 +81,7 @@ impl HexagonVcpu {
                 self.monitor.clear();
                 self.regs.set_pc(target);
             }
+            local.select_vectors(local.vector_index(), &mut self.regs);
         }
         let result = operation(self);
         if self.effects.initial.is_some() && self.effects.issued.is_none() {

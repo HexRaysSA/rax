@@ -230,6 +230,7 @@ impl Hardware {
         self.icache.clone_from(&source.icache);
         self.tags.clone_from(&source.tags);
         self.threads.clone_from(&source.threads);
+        self.hvx.clone_from(&source.hvx);
         if self.threads.is_some() {
             let id = self.get(HTID) as u8;
             self.set(10, self.read_thread(10, id));

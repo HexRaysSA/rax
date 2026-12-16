@@ -297,7 +297,10 @@ impl VCpu for HexagonVcpu {
         if let Some(core) = &self.core
             && self.effects.initial.is_none()
         {
-            core.try_lock()?.project_clocks(&mut registers.c);
+            let shared = core.try_lock()?;
+            shared.project_clocks(&mut registers.c);
+            let index = self.hardware().expect("Monitor thread").vector_index();
+            shared.select_vectors(index, &mut registers);
         }
         Ok(CpuState::hexagon(registers))
     }
@@ -311,7 +314,7 @@ impl VCpu for HexagonVcpu {
                 ));
             }
         };
-        self.seed_hardware_clocks(&state.regs.c)?;
+        self.seed_hardware_state(&state.regs)?;
         self.discard_packet();
         self.monitor.clear();
         self.fp_trap_enables = None;
@@ -338,7 +341,7 @@ impl VCpu for HexagonVcpu {
             }
             return Ok(());
         }
-        self.seed_hardware_clocks(&state.regs.c)?;
+        self.seed_hardware_state(&state.regs)?;
         if self.regs.c[14..16] != state.regs.c[14..16] {
             self.clocks.reseed();
         }

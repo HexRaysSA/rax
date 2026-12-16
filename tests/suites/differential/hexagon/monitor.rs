@@ -9,6 +9,8 @@ use rax::smir::{BlockResult, ExitReason, FlatMemory, SmirInterpreter};
 
 #[path = "monitor_events.rs"]
 mod events;
+#[path = "monitor_hvx.rs"]
+mod hvx;
 #[path = "../../../support/hexagon_memory.rs"]
 mod packet;
 

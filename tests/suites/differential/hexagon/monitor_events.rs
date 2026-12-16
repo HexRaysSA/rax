@@ -337,3 +337,20 @@ fn dma_configuration_requires_monitor_privilege() {
         }
     }
 }
+
+#[test]
+fn hvx_disabled_precedes_operand_access_and_faults_at_packet_pc() {
+    for (name, code, ssr) in [
+        ("HVX disabled", ".word 0x19a4c020", 0x2000_0000),
+        ("HVX user disabled", ".word 0x9200c022", 0x3801_0000),
+    ] {
+        let source = firmware_for(code, ssr, None, false);
+        if !verify_system(name, &source, System::Upstream) {
+            return;
+        }
+    }
+    eprintln!(
+        "Hexagon V68 HVX: {} disabled-coprocessor frame fields checked",
+        2 * FIELDS
+    );
+}

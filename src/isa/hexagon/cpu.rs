@@ -516,15 +516,24 @@ impl HexagonVcpu {
         }
         // Commit in-flight HVX vector / vector-predicate writes. `.tmp` loads
         // (new_v_tmp) are scratch: discard them without writing the register file.
+        // A shared core needs the exact write set until device acknowledgement,
+        // including writes that reproduce the packet-entry value. discard_packet
+        // clears the buffers after publication.
         for idx in 0..32 {
-            if let Some(value) = self.new_v[idx].take() {
+            if let Some(value) = self.new_v[idx] {
                 self.regs.v[idx] = value;
+                if self.core.is_none() {
+                    self.new_v[idx] = None;
+                }
             }
             self.new_v_tmp[idx] = None;
         }
         for idx in 0..4 {
-            if let Some(value) = self.new_q[idx].take() {
+            if let Some(value) = self.new_q[idx] {
                 self.regs.q[idx] = value;
+                if self.core.is_none() {
+                    self.new_q[idx] = None;
+                }
             }
         }
     }
@@ -931,6 +940,11 @@ impl HexagonVcpu {
                 return Err(
                     self.invalid_packet(self.regs.pc(), "invalid HVX histogram packet".into())
                 );
+            }
+            // V69 PRM Table 8-15. Check XE after structural validation,
+            // before privilege, multiple writes and speculative VMEM reads.
+            if rules.uses_hvx() && self.hardware().is_some_and(|hw| !hw.hvx_enabled()) {
+                return Ok(Some(VcpuExit::Exception(0x16)));
             }
             // Table 8-15. An invalid packet takes priority. A valid
             // supervisor access faults before write conflicts, speculative

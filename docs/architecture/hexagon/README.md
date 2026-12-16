@@ -223,8 +223,9 @@ The first 256 bytes at `CFGBASE << 16` (physical `0xde00_0000`) expose
 the board geometry. Offsets `0x2c`, `0x40`, `0x44`, and `0x50` report
 128 JTLB entries, the two L2 size fields of `0x400`, and 128-byte L2
 lines. Offset `0x48` reports `(1 << N) - 1` for the configured thread count.
-On V68 and V69, `0x68` reports DMA version 1. On V60 and later `0x6c`
-reports log2 of the 128-byte vector length. The remaining words in that
+On V68 and V69, `0x68` reports DMA version 1. On V60 and later, `0x30`
+reports coprocessor presence, `0x34` reports four [HVX contexts](monitor.md#hvx-contexts)
+and `0x6c` reports log2 of the 128-byte vector length. The remaining words in that
 window read as zero. These are configuration reads for firmware startup.
 See [indexed instruction cache operations](monitor.md#indexed-instruction-cache-operations)
 for the Monitor array geometry. Configuration reads do not model timing.
@@ -438,7 +439,9 @@ array is empty. Nonempty data or unified tags select
 [`RAXHS008`](monitor.md#indexed-data-and-l2-cache-operations).
 `RAXHS009` retains a pending global cache operation. Multiple Monitor
 threads use [`RAXHS010`](monitor.md#thread-control), including for a
-stopped worker or suspended packet.
+stopped worker or suspended packet. `RAXHS011` adds the shared V and Q
+files when the core has live vector state. Older formats seed the selected
+context from the saved CPU registers and leave the other files zero.
 
 ### Comet interrupts
 

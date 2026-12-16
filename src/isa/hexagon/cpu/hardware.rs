@@ -114,6 +114,7 @@ impl HexagonVcpu {
             .as_deref_mut()
             .expect("admitted thread command");
         if let Some(target) = hw.thread_command(command, self.regs.pc()) {
+            hw.select_vectors(hw.vector_index(), &mut self.regs);
             self.monitor.clear();
             self.set_pc(target);
         } else if command == ThreadCommand::Stop {
@@ -379,6 +380,13 @@ impl HexagonVcpu {
         let pc = self.old_regs().pc();
         if let Some(hw) = self.hardware.as_deref_mut() {
             let entry_ssr = hw.read(6);
+            let index = hw.vector_index();
+            hw.retire_vectors(
+                &mut self.regs,
+                &self.new_v,
+                &self.new_q,
+                self.effects.issued.is_some(),
+            );
             let config = self.effects.issued.as_deref().unwrap_or(hw).read(18);
             if let Some(transfer) = self.effects.supervisor {
                 transfer.publish(hw);
@@ -401,6 +409,9 @@ impl HexagonVcpu {
                 self.effects.cache.is_some_and(CacheAction::starts_global),
             );
             hw.project_clocks(&mut self.regs.c);
+            if index != hw.vector_index() {
+                hw.select_vectors(hw.vector_index(), &mut self.regs);
+            }
         }
     }
 }

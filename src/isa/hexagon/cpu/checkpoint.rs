@@ -48,6 +48,7 @@ const IDLE_TAG: &[u8; 8] = b"RAXHS007";
 const CACHE_TAG: &[u8; 8] = b"RAXHS008";
 const GLOBAL_TAG: &[u8; 8] = b"RAXHS009";
 const CORE_TAG: &[u8; 8] = b"RAXHS010";
+const VECTOR_TAG: &[u8; 8] = b"RAXHS011";
 #[path = "checkpoint_bus.rs"]
 mod bus;
 #[path = "checkpoint_dma.rs"]
@@ -653,6 +654,9 @@ impl Image {
                 if let Some(error) = rules.predicate_error() {
                     return Err(invalid(error.diagnostic()));
                 }
+                if rules.uses_hvx() && hardware.is_some_and(|hw| !hw.hvx_enabled()) {
+                    return Err(invalid("disabled HVX in suspended packet"));
+                }
                 if rules.vector_write_conflict(&self.registers.p) {
                     return Err(invalid("conflicting suspended vector writes"));
                 }
@@ -860,6 +864,7 @@ impl HexagonVcpu {
             && issued.is_none()
         {
             hw.project_clocks(&mut image.registers.c);
+            hw.select_vectors(hw.vector_index(), &mut image.registers);
         }
         image.reservation = right.map(|r| r.address as u32);
         let bus = bus::capture(self, &image, right)?;

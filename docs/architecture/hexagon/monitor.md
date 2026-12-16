@@ -72,9 +72,10 @@ Earlier selectors use the four-thread
 These limits select board profiles. They do not establish the topology
 of every physical implementation of those ISA revisions.
 
-Each thread has its own GPRs, predicates, vectors, DMA engine, guest
+Each thread has its own GPRs, scalar predicates, DMA engine, guest
 registers and S0 through S15, including HTID in S8. S16 and above,
-the JTLB, hardware locks, instruction cache and tag arrays are shared.
+the JTLB, hardware locks, [vector files](#hvx-contexts), instruction cache
+and tag arrays are shared.
 See the [system register boundary](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/hex_regs.h#L152).
 The VM rotates through the configured threads. Issue is serialized.
 A device exit releases the core until the suspended packet resumes.
@@ -146,6 +147,37 @@ The system differential runs the same two-thread firmware in upstream
 QEMU and RAX. The supervisor reads MODECTL while the worker waits,
 resumes the worker and reads its RAM result after STOP. Both engines
 must produce `0x00020003`, `0x00000003` and `0x00000001` in order.
+
+## HVX contexts
+
+The Monitor uses four 128-byte vector contexts on V60 through V69.
+Each holds 32 V registers and four 128-bit Q registers. Context count
+is implementation-defined. This profile follows the
+[V68N configuration](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/hw/hexagon/machine_cfg_v68n_1024.h.inc#L23-L24).
+It does not model the 64-byte mode of earlier HVX implementations.
+
+SSR.XA (bits 29–27) selects the file for a hardware thread. The V69 HVX
+manual §1.2.2 assigns encodings 4 through 7 to contexts 0 through 3.
+The V68N and Qualcomm simulators also accept 0 through 3 as aliases.
+RAX preserves all three bits on readback and implements the same
+[selection rule](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/cpu_helper.c#L123-L219).
+START clears SSR and selects context zero. An assignment change leaves
+the previous file intact, so another thread can take it over.
+
+SSR.XE (bit 31) enables HVX issue. With XE clear a valid HVX packet
+raises cause `0x16` at its start PC, including a predicated-off VMEM
+operation. Invalid packets take precedence (V69 PRM Table 8-15).
+The gate precedes speculative vector loads and native entry. A packet
+that writes SSR reads and commits its vector operands using the entry
+assignment. The following packet uses the new assignment.
+
+`get_state` projects the selected file. `set_state` and `update_state`
+publish edits to that file. A suspended device access retains the entry
+projection until retirement. The core preserves concurrent changes to
+untouched registers, even when a packet writes its original value back
+to a different register. Checkpoint version `RAXHS011` adds the shared
+files to the Monitor image. Restore checks the selected projection when
+there is no pending peer-visible device transaction.
 
 ## Thread priority
 

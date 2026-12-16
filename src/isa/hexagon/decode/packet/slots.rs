@@ -113,6 +113,7 @@ impl VectorDependencies {
 
 #[derive(Default)]
 pub(super) struct Slots {
+    pub(super) uses_hvx: bool,
     unavailable: u8,
     duplex_remaining: u8,
     one: Slot,
@@ -154,6 +155,7 @@ impl Slots {
             mask &= 1 << self.duplex_remaining;
         }
         let issue = op.and_then(|code| vector_issue(code, revision));
+        self.uses_hvx |= issue.is_some();
         let current = Slot::classify(insn, issue.map_or(Port::None, |(_, port)| port));
         // Gather always issues in slot 1. Its per-instruction definition
         // drops a lone gather, without an implicit memory transaction.

@@ -9,6 +9,7 @@ pub use cluster::HexagonCore;
 pub(crate) use cluster::{MAX_THREADS, ThreadFile};
 mod events;
 mod guest;
+pub(crate) mod hvx;
 pub(crate) mod icache;
 pub(crate) use events::Event;
 mod interrupts;
@@ -45,6 +46,9 @@ pub struct Hardware {
     /// Carried separately by the multi-thread checkpoint format.
     #[serde(skip)]
     pub(crate) threads: Option<Box<ThreadFile>>,
+    /// Immutable snapshots shared across Monitor issue and checkpoint views.
+    #[serde(skip)]
+    pub(crate) hvx: hvx::Bank,
     pub(crate) system: SystemFile,
     pub(crate) guest: [u32; 4],
     pub(crate) icache: icache::Array,
@@ -80,6 +84,7 @@ impl Hardware {
         let revision = u32::from(Self::revision(isa));
         let mut hw = Self {
             threads: None,
+            hvx: Default::default(),
             system: SystemFile::default(),
             guest: [0; 4],
             icache: Default::default(),
@@ -99,7 +104,9 @@ impl Hardware {
     pub(crate) fn config_word(&self, address: u64) -> Option<u32> {
         let offset = address.checked_sub(u64::from(self.get(27)) << 16)?;
         Some(match offset {
-            0x2c => tlb::COUNT, // JTLB entries
+            0x2c => tlb::COUNT,          // JTLB entries
+            0x30 if self.has_hvx() => 1, // coprocessor present
+            0x34 if self.has_hvx() => hvx::CONTEXTS as u32,
             0x40 | 0x44 => 0x400,
             0x48 => self.thread_mask(),
             0x50 => 128,                              // L2 line size in bytes
@@ -241,6 +248,7 @@ impl Hardware {
         // HS001 could not acquire a lock and contained no TLB file.
         let hw = Self {
             threads: None,
+            hvx: Default::default(),
             system: SystemFile {
                 banks,
                 ..Default::default()

@@ -236,3 +236,70 @@ fn audit(
         "[audit] all {total} {family:?} encodings by revision, native entries O0/O1/O2 {counts:?}"
     );
 }
+
+/// A revision error precedes the coprocessor guard. Exercise real packet
+/// admission for every encoding, including forwards, indexed memory, and
+/// instructions with no live result. No disabled packet may enter native code.
+#[test]
+fn monitor_hvx_admission_checks_revision_before_xe_for_every_encoding() {
+    use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass};
+    let versions = versions(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tools/hexagon/hvx_versions.txt"
+    )));
+    let ram = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x20000)]).unwrap());
+    ram.write_obj(0x6700_c006u32.to_le(), GuestAddress(0xffc))
+        .unwrap(); // SSR=R0
+    let mut counts = [[0; 2]; 10];
+    for enc in ENCODINGS_BY_ICLASS
+        .into_iter()
+        .flatten()
+        .chain(ENCODINGS_MISC)
+        .filter(|enc| enc.class == EncClass::ExtMmvec)
+    {
+        let name = opcode::opcode_name(enc.opcode);
+        let words = vmem::profile_packet(enc);
+        for (i, word) in words.iter().enumerate() {
+            ram.write_obj(word.to_le(), GuestAddress(0x1000 + i as u64 * 4))
+                .unwrap();
+        }
+        for (index, (isa, version, _)) in PROFILES.into_iter().enumerate() {
+            let legal = version >= versions[name];
+            let mut cpu = HexagonVcpu::new_hardware(0, ram.clone(), isa, Endianness::Little);
+            let mut entry = HexagonRegisters::default();
+            entry.set_pc(0xffc);
+            cpu.set_state(&CpuState::hexagon(entry)).unwrap();
+            assert!(cpu.step_insn().unwrap().is_none());
+            assert_eq!(cpu.hardware().unwrap().read(6), 0, "{isa:?} {name}");
+            let state = vmem::input(index as u32 & 3, name);
+            cpu.set_state(&state).unwrap();
+            let before = registers(&cpu);
+            let result = cpu.step_jit(OptLevel::O2);
+            let label = || format!("{isa:?} {name} {words:08x?} {result:?}");
+            assert!(matches!(result, Ok(None)), "{}", label());
+            let hw = cpu.hardware().unwrap();
+            assert_eq!(
+                hw.read(6) & 255,
+                if legal { 0x16 } else { 0x15 },
+                "{}",
+                label()
+            );
+            assert_eq!((hw.read(3), cpu.current_pc()), (0x1000, 8), "{}", label());
+            assert_eq!(cpu.instruction_count(), 1, "{}", label());
+            assert_eq!(cpu.jit_stats().native_packets, 0, "{}", label());
+            assert_eq!(cpu.jit_stats().fallbacks, 0, "{}", label());
+            let after = registers(&cpu);
+            assert_eq!(before.r, after.r, "{}", label());
+            assert_eq!(before.p, after.p, "{}", label());
+            assert_eq!(before.v, after.v, "{}", label());
+            assert_eq!(before.q, after.q, "{}", label());
+            counts[index][usize::from(legal)] += 1;
+        }
+    }
+    assert_eq!(counts.map(|[a, b]| a + b), [597; 10]);
+    assert_eq!(
+        counts.map(|[_, b]| b),
+        [0, 0, 0, 380, 471, 513, 519, 519, 590, 597]
+    );
+    eprintln!("[audit] disabled Monitor HVX encodings by revision [invalid, XE fault] {counts:?}");
+}

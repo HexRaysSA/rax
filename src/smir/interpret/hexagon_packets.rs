@@ -3,6 +3,7 @@
 mod dma;
 mod hardware;
 mod hvm;
+mod hvx;
 
 use super::*;
 use crate::devices::comet_timer::CometTimer;
@@ -296,6 +297,11 @@ fn write_conflict() -> BlockResult {
 /// Stop at this packet's commit, so a later collision cannot preempt a
 /// breakpoint, an instruction limit, or effects of an earlier packet.
 fn entry_claims(ops: &[SmirOp], context: &mut SmirContext) -> Result<u32, BlockResult> {
+    if let ArchRegState::Hexagon(h) = &context.arch_regs
+        && let Some(hw) = h.hardware.as_deref()
+    {
+        hvx::check(hw, ops)?;
+    }
     let mut claimed = 0;
     let mut vectors = 0;
     let mut conflict = false;
@@ -1075,6 +1081,7 @@ impl SmirInterpreter {
                             hw.return_from_exception(old.read(6));
                             rte = false;
                         }
+                        hvx::retire(hw, entry, &mut h.v, &mut h.q);
                         hw.retire(old.read(18), std::mem::take(&mut launch_global));
                         h.upcycle = hw.pcycle();
                     }

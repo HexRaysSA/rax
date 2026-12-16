@@ -4,9 +4,10 @@
 //! HS008 additionally carries nonempty L1 data or unified tag arrays.
 //! HS009 uses the full HS008 shape during a global operation's drain.
 //! HS010 additionally records core topology and pending peer requests.
+//! HS011 carries the four live HVX files and optional HS010 thread state.
 use super::*;
 use crate::isa::hexagon::hardware::{
-    SystemFile, ThreadFile,
+    SystemFile, ThreadFile, hvx,
     icache::{Array, Line},
 };
 
@@ -25,6 +26,7 @@ pub(super) fn array_image(tag: &[u8]) -> bool {
         || tag == CACHE_TAG
         || tag == GLOBAL_TAG
         || tag == CORE_TAG
+        || tag == VECTOR_TAG
 }
 
 pub(super) fn encode(
@@ -36,10 +38,23 @@ pub(super) fn encode(
     &'static [u8; 8],
     std::result::Result<Vec<u8>, uklad::error::EncodeError>,
 ) {
-    if let Some(threads) = hw.threads.as_deref() {
+    // A peer can clear the last live register while a device request
+    // holds a nonzero entry file. Retain the distinction from old HS010.
+    let entry = issued.map(|old| (&old.system, old.threads.as_deref().expect("shared issue")));
+    if hw.hvx.iter().any(Option::is_some)
+        || issued.is_some_and(|old| old.hvx.iter().any(Option::is_some))
+    {
+        let files = hw.hvx.each_ref().map(Option::as_deref);
+        (
+            VECTOR_TAG,
+            crate::codec::serialize_limited(
+                &(hw, hw.threads.as_deref(), entry, files, current),
+                MAX_PAYLOAD,
+            ),
+        )
+    } else if let Some(threads) = hw.threads.as_deref() {
         // Admitted S inputs and translations can differ from the live core
         // after another thread runs during a device continuation.
-        let entry = issued.map(|old| (&old.system, old.threads.as_deref().expect("shared issue")));
         (
             CORE_TAG,
             crate::codec::serialize_limited(&(hw, threads, entry, current), MAX_PAYLOAD),
@@ -88,21 +103,45 @@ pub(super) fn restore(
     isa: HexagonIsa,
 ) -> Result<(Box<Hardware>, Option<Box<Hardware>>, CurrentImage)> {
     let mut issued = None;
-    let (hw, cpu): (Box<Hardware>, CurrentImage) = if tag == HARDWARE_V1_TAG {
+    let (mut hw, cpu): (Box<Hardware>, CurrentImage) = if tag == HARDWARE_V1_TAG {
         let (banks, cpu) =
             crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
         let hw = Hardware::from_registers(banks)
             .ok_or_else(|| invalid("locked legacy hardware image"))?;
         (Box::new(hw), cpu)
-    } else if tag == CORE_TAG {
-        let (mut hw, threads, entry, cpu): (
-            Box<Hardware>,
-            Box<ThreadFile>,
-            Option<(Box<SystemFile>, Box<ThreadFile>)>,
-            CurrentImage,
-        ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
-        hw.threads = Some(threads);
-        if entry.is_some() != cpu.core.initial.is_some() {
+    } else if tag == CORE_TAG || tag == VECTOR_TAG {
+        type Entry = Option<(Box<SystemFile>, Box<ThreadFile>)>;
+        let (mut hw, entry, cpu) = if tag == VECTOR_TAG {
+            let (mut hw, threads, entry, files, cpu): (
+                Box<Hardware>,
+                Option<Box<ThreadFile>>,
+                Entry,
+                [Option<Box<hvx::Registers>>; hvx::CONTEXTS],
+                CurrentImage,
+            ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            if !hw.has_hvx()
+                || files
+                    .iter()
+                    .flatten()
+                    .any(|file| **file == hvx::Registers::ZERO)
+                || (entry.is_none() && files.iter().all(Option::is_none))
+            {
+                return Err(invalid("invalid HVX context file"));
+            }
+            hw.threads = threads;
+            hw.hvx = files.map(|file| file.map(std::sync::Arc::from));
+            (hw, entry, cpu)
+        } else {
+            let (mut hw, threads, entry, cpu): (
+                Box<Hardware>,
+                Box<ThreadFile>,
+                Entry,
+                CurrentImage,
+            ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            hw.threads = Some(threads);
+            (hw, entry, cpu)
+        };
+        if entry.is_some() != (hw.threads.is_some() && cpu.core.initial.is_some()) {
             return Err(invalid("shared issue phase differs"));
         }
         if let Some((system, threads)) = entry {
@@ -134,6 +173,7 @@ pub(super) fn restore(
         (
             Box::new(Hardware {
                 threads: None,
+                hvx: Default::default(),
                 system: *system,
                 guest,
                 icache,
@@ -158,6 +198,7 @@ pub(super) fn restore(
         (
             Box::new(Hardware {
                 threads: None,
+                hvx: Default::default(),
                 system: *system,
                 guest,
                 icache: Array::maintained(lines),
@@ -166,15 +207,16 @@ pub(super) fn restore(
             cpu,
         )
     };
-    if tag != CORE_TAG
+    let shared_format = tag == CORE_TAG || tag == VECTOR_TAG;
+    if !shared_format
         && ((tag == GLOBAL_TAG) != hw.global_active() || hw.global_active() && hw.idle())
     {
         return Err(invalid(
             "global L2 activity differs from checkpoint version",
         ));
     }
-    let full = tag == CACHE_TAG || tag == GLOBAL_TAG || tag == CORE_TAG;
-    if tag != CORE_TAG && tag != GLOBAL_TAG && (tag == CACHE_TAG) != hw.tags.present() {
+    let full = tag == CACHE_TAG || tag == GLOBAL_TAG || shared_format;
+    if !shared_format && tag != GLOBAL_TAG && (tag == CACHE_TAG) != hw.tags.present() {
         return Err(invalid("cache tag version differs"));
     }
     if (!full && (tag == IDLE_TAG) != hw.idle())
@@ -198,6 +240,19 @@ pub(super) fn restore(
             .matches_clocks(&cpu.core.registers.c)
     {
         return Err(invalid("invalid hardware register file"));
+    }
+    // The public state is the entry image until a suspended packet
+    // retires. Uncommitted vector results belong exclusively to that packet.
+    let regs = cpu.core.initial.as_deref().unwrap_or(&cpu.core.registers);
+    let index = hw.vector_index();
+    if tag != VECTOR_TAG {
+        // Older versions only carried the selected file.
+        hw.seed_vectors(index, regs);
+    } else if issued.is_none() && !hw.vectors(index).matches(regs) {
+        return Err(invalid("HVX projection differs from selected context"));
+    }
+    if let Some(old) = issued.as_deref_mut() {
+        old.seed_vectors(index, regs);
     }
     Ok((hw, issued, cpu))
 }

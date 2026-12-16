@@ -402,6 +402,10 @@ impl PacketRules {
         (self.end_loops & 1 != 0, self.end_loops & 2 != 0)
     }
 
+    pub(crate) fn uses_hvx(&self) -> bool {
+        self.issue.uses_hvx
+    }
+
     pub(crate) fn valid_histogram(&self) -> bool {
         self.vectors.valid_histogram()
     }
