@@ -274,6 +274,39 @@ Restore requires strictly increasing keys within the array, in-range
 selectors and canonical nonzero values. Earlier versions supply empty
 arrays.
 
+## L2 locks by address
+
+`Pd=l2locka(Rs)` and `l2unlocka(Rs)` are Monitor instructions in
+slot 0. Both allow ALU and non-floating-point XTYPE companions. Pd is
+a late, exclusive result. Another slot may read the packet's old Pd.
+It cannot use Pd.new or contribute a second write to Pd. The
+[V68 instruction description](80-N2040-46_REV_B_Hexagon_V68_Programmers_Reference_Manual.txt#L80739)
+agrees with V62 and [V69 p. 331](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf).
+As with global L2 operations, availability before V62 is provisional.
+
+The board translates the byte address with the packet-entry JTLB.
+PA[16:7] selects one of 1,024 sets. A valid entry with matching
+PA[35:15] identifies the line. A lock hit returns 0xff and preserves
+the existing state and attributes. An unlock hit clears only the lock
+bit. An unlock miss has no effect.
+
+On a lock miss, the board selects the lowest numbered available invalid
+way, then the lowest numbered replaceable valid way. It excludes locked
+and reserved ways. The new row is clean and locked. If all ways are
+unavailable, Pd receives zero. The model introduces no transient
+failures. A coherent fill updates the diagnostic row without an extra
+architectural data read or MMIO callback. Data remains in backing RAM.
+This policy does not model external fill traffic or its timing.
+
+RAX treats a missing translation as a data read miss (0x70) and cancels
+all peer effects. This choice follows the allocating fetch and the
+general address rules. Neither system simulator translates this address.
+[Upstream's lock and unlock implementations](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/sys_macros.h#L129-L135)
+always report lock success and discard unlock. The differential tests
+compare successful predicates and companion results on both targets
+and check privilege entry on upstream. Separate tests cover exhaustion,
+JTLB misses, repeated hits, duplicate mappings and physical bit 35.
+
 ## Global L2 maintenance
 
 `l2gclean`, `l2gcleaninv`, `l2gunlock` and `l2kill` issue alone in

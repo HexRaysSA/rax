@@ -867,3 +867,27 @@ fn global_l2_completion_and_physical_range_inputs() {
         check(&cases, &image, &expected);
     }
 }
+
+#[test]
+fn l2_address_lock_predicates_and_old_arithmetic_peers() {
+    // The pinned emulators always report success. Use a single live
+    // line, and compare the full predicate, input and ALU peer effects.
+    let mut cases = Vec::new();
+    for p in 0..4 {
+        for address in [0u32, 0x1ff, 0xffff_ff81] {
+            cases.push((format!("lock P{p} at {address:#x}"),format!(
+                "r4=##{address:#x}\n p{p}=cmp.eq(r4,#1)\n {{r4=add(r4,#1)\n p{p}=l2locka(r4)}}\n r2=p{p}"
+            )));
+            cases.push((
+                format!("unlock peer {p}"),
+                format!("r4=##{address:#x}\n {{r4=add(r4,#1)\n l2unlocka(r4)}}\n r2=r4"),
+            ));
+        }
+    }
+    for system in [System::Qualcomm, System::Upstream] {
+        let Some((image, expected)) = system_oracle(&firmware(&cases), cases.len(), system) else {
+            return;
+        };
+        check(&cases, &image, &expected);
+    }
+}

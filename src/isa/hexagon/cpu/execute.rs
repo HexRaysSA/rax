@@ -699,7 +699,7 @@ impl HexagonVcpu {
                 let rt = self.regs.r[amt as usize];
                 new_r[dst as usize] = Some(hex_reg_shift32(val, rt, kind));
             }
-            DecodedInsn::System(op) => self.system_result(op, new_r)?,
+            DecodedInsn::System(op) => self.system_result(op, new_r, new_p)?,
             DecodedInsn::SupervisorTransfer(access) => self.supervisor_result(access, new_r)?,
             DecodedInsn::GuestTransfer(access) => {
                 self.guest_transfer(access, new_r);

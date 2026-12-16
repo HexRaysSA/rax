@@ -96,6 +96,9 @@ impl Dependencies {
             }
             DecodedInsn::LoopStartImm { lpcfg: Some(_), .. }
             | DecodedInsn::LoopStartReg { lpcfg: Some(_), .. } => 1 << 3,
+            DecodedInsn::System(SystemOperation::L2Address {
+                predicate: Some(p), ..
+            }) => 1 << p,
             DecodedInsn::StoreCond {
                 success_pred: Some(p),
                 ..

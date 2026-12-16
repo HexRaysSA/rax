@@ -108,3 +108,28 @@ fn global_l2_ranges_require_an_encoded_pair_and_solo_packet() {
         }
     }
 }
+
+#[test]
+fn l2_address_requires_a_gpr_and_optional_late_predicate() {
+    for base in [r(31), r(32), VReg::imm(0), arch(HexagonReg::P(0))] {
+        for predicate in [
+            None,
+            Some(arch(HexagonReg::P(3))),
+            Some(arch(HexagonReg::P(4))),
+            Some(r(0)),
+            Some(VReg::imm(0)),
+        ] {
+            let op = K::HexagonSystem(SystemOperation::L2Address { base, predicate });
+            let ok =
+                base == r(31) && (predicate.is_none() || predicate == Some(arch(HexagonReg::P(3))));
+            assert!(!op.is_jit_safe());
+            assert!(op.has_side_effects());
+            assert_eq!(
+                lower_both(&packet([op.clone()]), Profile::CycleAndTimer).is_some(),
+                ok,
+                "{op:?}"
+            );
+            assert!(lower_both(&packet([add(), op]), Profile::CycleAndTimer).is_none());
+        }
+    }
+}

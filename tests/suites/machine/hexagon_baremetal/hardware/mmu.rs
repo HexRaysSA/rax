@@ -100,6 +100,7 @@ fn run(initial: &HexagonRegisters, body: &[u32], check: impl Fn(&HexagonVcpu, &G
                 };
                 assert_eq!(h.hardware.as_deref(), cpu.hardware(), "{pc:x} {level:?}");
                 assert_eq!(h.r, regs(&cpu).r, "{pc:x} {level:?}");
+                assert_eq!(h.p, regs(&cpu).p, "{pc:x} {level:?}");
                 assert_eq!(
                     (ctx.pc, ctx.insn_count),
                     (cpu.current_pc(), cpu.instruction_count()),
@@ -665,4 +666,58 @@ fn icinva_evicts_every_matching_word_only_when_permitted() {
             }
         }
     }
+}
+
+#[test]
+fn l2_address_operations_translate_the_line_and_cancel_faulting_peers() {
+    // L2LOCKA and L2UNLOCKA use R3, denoting 0x40000000 in ASID 0x12.
+    for command in [0xa0e3_e001, 0xa663_c000] {
+        let mut r = mapped(0x1300, 0x0700_0005);
+        r.p[1] = 0x55;
+        r.r[3] += 0x7f;
+        run(&r, &[0x7800_4022, command], |cpu, _| {
+            assert_fault(cpu, 0x70, 6, BASE + 0x7f);
+            assert_eq!(regs(cpu).p[1], 0x55);
+            assert_eq!(regs(cpu).r[2], 0x1234_5678);
+        });
+        for mode in [0x10000, 0x90000] {
+            let r = mapped(mode | 0x1300, 0x0700_0005);
+            run(&r, &[command], |cpu, _| {
+                let hw = cpu.hardware().unwrap();
+                assert_eq!(hw.read(6) & 255, 0x1b);
+                assert_eq!(hw.read(3), START);
+                assert_eq!(hw.read(18) & 0x800, 0);
+                assert_eq!(regs(cpu).p[1], 0);
+            });
+        }
+    }
+
+    // Two virtual pages alias PA 0x8_0000_2000. Reading the physical
+    // tag through set 0x40 distinguishes PA[35] from its low RAM alias.
+    let mut r = mapped(0x1200, 0x0700_0005);
+    r.r[7] |= 1 << 29;
+    r.r[10] = r.r[6];
+    r.r[11] = r.r[7] + 1;
+    r.r[12] = BASE + 0x107f;
+    r.r[13] = 0x4000;
+    run(
+        &r,
+        &[0xa0e3_e001, 0xa46d_c010, 0xa66c_c000, 0xa46d_c011],
+        |cpu, _| {
+            let after = regs(cpu);
+            assert_eq!(after.p[1], 255);
+            assert_eq!(&after.r[16..18], &[0x1000_0014, 0x1000_0004]);
+        },
+    );
+
+    let mut r = mapped(0x1200, 0x0700_0005);
+    r.r[10] = 0x0700_0007;
+    r.r[11] = 0xc004_0000;
+    run(&r, &[0xa0e3_e001], |cpu, _| {
+        assert_eq!(regs(cpu).p[1], 255);
+        let hw = cpu.hardware().unwrap();
+        assert_eq!(hw.read(3), START + 4);
+        assert_eq!(hw.read(6) & 255, 0x44);
+        assert_eq!(cpu.current_pc(), u64::from(EVB + 4));
+    });
 }

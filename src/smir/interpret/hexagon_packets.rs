@@ -690,6 +690,35 @@ impl SmirInterpreter {
                                 thread_command = Some(command);
                             }
                         }
+                        SystemOperation::L2Address { base, predicate } => {
+                            let address = context.read_vreg(base) as u32;
+                            let physical = match memory.translate(u64::from(address), false) {
+                                Ok((physical, _)) => physical,
+                                Err(error) => {
+                                    let reason = memory.walk_exit(op.guest_pc, error, false);
+                                    snapshot
+                                        .take()
+                                        .expect("validated L2 address")
+                                        .restore(context);
+                                    return memory.hardware.failure(context, reason);
+                                }
+                            };
+                            let ArchRegState::Hexagon(h) = &mut context.arch_regs else {
+                                return BlockResult::Exit(ExitReason::Unsupported {
+                                    addr: op.guest_pc,
+                                    operation: "missing Hexagon hardware",
+                                });
+                            };
+                            let hw = h.hardware.as_deref_mut().expect("admitted L2 address");
+                            let (result, change) = hw.l2_address(physical, predicate.is_some());
+                            if let Some(change) = change {
+                                hw.publish_cache(change);
+                            }
+                            memory.fence(FenceKind::Full);
+                            if let Some(p) = predicate {
+                                context.write_vreg(p, u64::from(result));
+                            }
+                        }
                         SystemOperation::L2Global { command, pages } => {
                             let selection = pages.map_or([0; 2], |regs| {
                                 regs.map(|reg| context.read_vreg(reg) as u32)

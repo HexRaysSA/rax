@@ -363,3 +363,20 @@ fn nonmaskable_interrupt_and_nested_fault_frames() {
     }
     eprintln!("Hexagon V68 monitor: {} NMI fields checked", 3 * FIELDS);
 }
+
+#[test]
+fn l2_address_privilege_precedes_any_translation() {
+    // The earlier vendor target bypasses privilege for these opcodes.
+    // The upstream V68N target raises the documented privilege exception.
+    for instruction in ["p2=l2locka(r8)", "l2unlocka(r8)"] {
+        for mode in [0x10000, 0x90000] {
+            if !verify_system(
+                &format!("privilege {instruction} {mode:x}"),
+                &firmware_for(instruction, mode, None, false),
+                System::Upstream,
+            ) {
+                return;
+            }
+        }
+    }
+}

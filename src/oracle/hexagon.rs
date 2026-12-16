@@ -141,6 +141,14 @@ pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Resul
                     {"letter":"d","bits":[4,3,2,1,0],"value":dst,"width":5},
                 ])
             }
+            HexInsn::System(hex_decode::SystemOperation::L2Address { base, predicate }) => {
+                let mut fields =
+                    vec![json!({"letter":"s","bits":[20,19,18,17,16],"value":base,"width":5})];
+                if let Some(p) = predicate {
+                    fields.push(json!({"letter":"d","bits":[1,0],"value":p,"width":2}));
+                }
+                Value::Array(fields)
+            }
             HexInsn::System(hex_decode::SystemOperation::L2Global { pages, .. }) => pages
                 .map_or_else(
                     || json!([]),
@@ -416,6 +424,11 @@ pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
         hex_decode::SystemOperation::Thread { command, mask } => json!({
             "opcode":"hexagon_thread", "command":command.opcode(),
             "thread_mask":mask.map(|reg|reg.oracle_json()),
+        }),
+        hex_decode::SystemOperation::L2Address { base, predicate } => json!({
+            "opcode":"hexagon_l2_address", "command":op.opcode(),
+            "base":base.oracle_json(),"predicate":predicate.map(|p|p.oracle_json()),
+            "late_predicate":predicate.is_some(),
         }),
         hex_decode::SystemOperation::L2Global { command, pages } => json!({
             "opcode":"hexagon_l2_global", "command":command.opcode(pages.is_some()),

@@ -170,11 +170,34 @@ impl HexagonVcpu {
         })
     }
 
+    pub(super) fn l2_by_address(
+        &self,
+        address: u32,
+        lock: bool,
+    ) -> Result<(u8, Option<CacheAction>)> {
+        // The allocating port translates the EA even on a hit. It never
+        // issues an ordinary guest-visible read to the corresponding PA.
+        let physical = self.logical_address(address, crate::error::MemoryAccessKind::Read)?;
+        Ok(self
+            .hardware()
+            .expect("admitted L2 operation")
+            .l2_address(physical, lock))
+    }
+
     pub(super) fn system_result(
         &mut self,
         op: SystemOperation<u8>,
         new_r: &mut [Option<u32>; 32],
+        new_p: &mut [Option<u8>; 4],
     ) -> Result<()> {
+        if let SystemOperation::L2Address { base, predicate } = op {
+            let (result, change) =
+                self.l2_by_address(self.old_regs().r[usize::from(base)], predicate.is_some())?;
+            if let Some(p) = predicate {
+                new_p[usize::from(p)] = Some(result);
+            }
+            self.effects.cache = change;
+        }
         if let SystemOperation::Thread { command, mask } = op
             && mask.is_none_or(|r| self.old_regs().r[usize::from(r)] & 1 != 0)
         {

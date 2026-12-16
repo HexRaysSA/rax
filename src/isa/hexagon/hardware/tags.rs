@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 const D_STATE: u32 = 3 << 29;
 const L2_STATE: u32 = 7;
+const L2_LOCK: u32 = 1 << 4;
+const L2_RESERVE: u32 = 1 << 3;
+const L2_ADDRESS: u32 = 0x1fff_ff00;
 const L2_SETS: u32 = 1024;
 const L2_WAYS: u32 = 8;
 
@@ -143,7 +146,7 @@ impl Tags {
             let ppn = ((*value >> 8) & 0x1f_ffff) << 3 | (set >> 5) & 7;
             if ppn & mask == compare {
                 *value = match command {
-                    L2GlobalCommand::Unlock => *value & !0x10,
+                    L2GlobalCommand::Unlock => *value & !L2_LOCK,
                     L2GlobalCommand::Clean => clean_l2(*value),
                     L2GlobalCommand::CleanInvalidate => invalidated(TagArray::L2, *value),
                 };
@@ -161,6 +164,54 @@ impl Tags {
 }
 
 impl Hardware {
+    /// V69 PRM p.331. Probe all ways before claiming a victim. A hit
+    /// succeeds even when the remaining ways are unavailable. The board
+    /// has coherent backing so a fill changes only the diagnostic row.
+    pub(crate) fn l2_address(&self, physical: u64, lock: bool) -> (u8, Option<Change>) {
+        let set = ((physical >> 7) as u32) & (L2_SETS - 1);
+        let tag = ((physical >> 15) as u32) << 8;
+        let first = (set * L2_WAYS) as u16;
+        let rows = &self.tags.l2;
+        let mut i = rows.partition_point(|row| row.0 < first);
+        let mut invalid = None;
+        let mut replaceable = None;
+        let update = |key, value| {
+            Some(Change::Tag(TagWrite {
+                array: TagArray::L2,
+                key,
+                value,
+            }))
+        };
+        for key in first..first + L2_WAYS as u16 {
+            let value = if let Some(&(_, value)) = rows.get(i).filter(|row| row.0 == key) {
+                i += 1;
+                value
+            } else {
+                0
+            };
+            let state = value & L2_STATE;
+            if matches!(state, 4 | 6) && (value & L2_ADDRESS) == tag {
+                let next = if lock {
+                    value | L2_LOCK
+                } else {
+                    value & !L2_LOCK
+                };
+                return (0xff, update(key, next));
+            }
+            if value & (L2_LOCK | L2_RESERVE) == 0 {
+                if state == 0 {
+                    invalid.get_or_insert(key);
+                } else if matches!(state, 4 | 6) {
+                    replaceable.get_or_insert(key);
+                }
+            }
+        }
+        if lock && let Some(key) = invalid.or(replaceable) {
+            return (0xff, update(key, tag | L2_LOCK | 4));
+        }
+        (0, None)
+    }
+
     pub(crate) fn request_tag(
         &self,
         command: TagCommand,

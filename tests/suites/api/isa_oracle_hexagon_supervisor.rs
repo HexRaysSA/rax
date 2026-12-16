@@ -439,3 +439,49 @@ fn global_l2_reports_both_physical_page_inputs_and_rejects_odd_pairs() {
         assert_rejected(&packet(&[0x7800_4021, word]), "must execute alone");
     }
 }
+
+#[test]
+fn l2_address_names_the_late_predicate_and_rejects_illegal_dependencies() {
+    for p in 0..4 {
+        for endian in [Endianness::Little, Endianness::Big] {
+            for (word, lock) in [(0xa0ff_fffc | p, true), (0xa67f_fffc | p, false)] {
+                let value = packet_endian(&[word], endian);
+                let d = &value["decoded_ops"][0];
+                assert_eq!(
+                    d["opcode"],
+                    if lock { "Y5_l2locka" } else { "Y5_l2unlocka" }
+                );
+                assert_eq!(d["fields"][0]["value"], 31);
+                assert_eq!(d["fields"].as_array().unwrap().len(), 1 + usize::from(lock));
+                if lock {
+                    assert_eq!(d["fields"][1]["value"], p);
+                }
+                let op = value["smir"]["ops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|o| o["opcode"] == "hexagon_l2_address")
+                    .unwrap();
+                assert_eq!(op["kind"]["base"]["name"], "r31");
+                assert_eq!(op["kind"]["late_predicate"], lock);
+                assert_eq!(op["side_effects"], true);
+                assert_eq!(op["writes"].as_array().unwrap().len(), usize::from(lock));
+                if lock {
+                    assert_eq!(op["writes"][0]["name"], format!("p{p}"));
+                    assert_eq!(op["kind"]["predicate"], op["writes"][0]);
+                }
+            }
+        }
+    }
+    let lock = 0xa0e8_e001;
+    assert_rejected(&packet(&[0x7e20_6029, lock]), "ineligible Hexagon .new");
+    assert_rejected(
+        &packet(&[0xf207_4801, lock]),
+        "conflicting Hexagon predicate",
+    );
+    assert_rejected(&packet(&[0xeb01_4203, lock]), "data cache packet grouping");
+    assert_eq!(
+        packet(&[0xf207_4802, lock])["decoded_ops"][1]["opcode"],
+        "Y5_l2locka"
+    );
+}

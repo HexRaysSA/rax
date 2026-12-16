@@ -63,6 +63,7 @@ pub(crate) enum TransferKind {
     InstructionIndex(crate::isa::hexagon::decode::IcacheCommand),
     CacheTag(crate::isa::hexagon::decode::TagCommand),
     GlobalRange(crate::isa::hexagon::decode::L2GlobalCommand),
+    L2Address { lock: bool },
     Tlb(crate::isa::hexagon::decode::TlbCommand),
     LoadLocked(MemWidth),
     StoreConditional(MemWidth),
@@ -107,6 +108,7 @@ impl Boundary {
                 | TransferKind::InstructionInvalidate
                 | TransferKind::InstructionIndex(_)
                 | TransferKind::CacheTag(_)
+                | TransferKind::L2Address { .. }
                 | TransferKind::GlobalRange(_)
         ) {
             // The full 32-bit address or TLB key is a register input. No alignment guard.

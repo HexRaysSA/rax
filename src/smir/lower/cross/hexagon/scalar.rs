@@ -343,12 +343,26 @@ impl<H: Host> Compiler<'_, H> {
                     SystemOperation::InvalidateAddress { base } => {
                         self.instruction_invalidate(base)
                     }
-                    SystemOperation::InstructionCache(op) => {
-                        self.cache_index(op, TransferKind::InstructionIndex(op.command))
-                    }
-                    SystemOperation::CacheTag(op) => {
-                        self.cache_index(op, TransferKind::CacheTag(op.command))
-                    }
+                    SystemOperation::L2Address { base, predicate } => self.cache_request(
+                        base,
+                        None,
+                        predicate,
+                        TransferKind::L2Address {
+                            lock: predicate.is_some(),
+                        },
+                    ),
+                    SystemOperation::InstructionCache(op) => self.cache_request(
+                        op.index,
+                        op.value,
+                        op.dst,
+                        TransferKind::InstructionIndex(op.command),
+                    ),
+                    SystemOperation::CacheTag(op) => self.cache_request(
+                        op.index,
+                        op.value,
+                        op.dst,
+                        TransferKind::CacheTag(op.command),
+                    ),
                     SystemOperation::Tlb(op) => self.tlb_request(op),
                     SystemOperation::PhysicalLoad { dst, low, high } => {
                         self.physical_load(dst, low, high)

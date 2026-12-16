@@ -55,11 +55,18 @@ impl HexagonSupervisorOp {
 }
 
 impl crate::isa::hexagon::decode::SystemOperation<VReg> {
-    /// SYSTEM operands are encoded GPRs. Reject synthetic operands
+    /// SYSTEM uses GPR inputs and GPR or late predicate results. Reject synthetic operands
     /// before entering a packet or touching the physical address space.
     pub(crate) fn valid(self) -> bool {
         use crate::isa::hexagon::decode::{SystemOperation, TlbCommand};
         use crate::smir::ir::types::{ArchReg, HexagonReg};
+        if let SystemOperation::L2Address { base, predicate } = self {
+            return matches!(base, VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31))))
+                && matches!(
+                    predicate,
+                    None | Some(VReg::Arch(ArchReg::Hexagon(HexagonReg::P(0..=3))))
+                );
+        }
         if let SystemOperation::Thread { command, mask } = self
             && command.uses_mask() != mask.is_some()
         {
@@ -174,8 +181,12 @@ impl crate::isa::hexagon::decode::SystemOperation<VReg> {
                 extension = Some(value);
             }
         }
-        rules.machine.is_some_and(|command| {
-            command.map(|r| VReg::Arch(ArchReg::Hexagon(HexagonReg::R(r)))) == self
-        })
+        rules.predicate_error().is_none()
+            && rules.machine.is_some_and(|command| {
+                command.map(
+                    |r| VReg::Arch(ArchReg::Hexagon(HexagonReg::R(r))),
+                    |p| VReg::Arch(ArchReg::Hexagon(HexagonReg::P(p))),
+                ) == self
+            })
     }
 }

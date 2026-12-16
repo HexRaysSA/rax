@@ -137,6 +137,7 @@ fn traced_revision(
                 unreachable!()
             };
             assert_eq!(h.r, after.r, "{level:?} {pc:x} {packet:x?}");
+            assert_eq!(h.p, after.p, "{level:?} {pc:x} {packet:x?}");
             assert_eq!(ctx.pc, cpu.current_pc());
             assert_eq!(
                 h.hardware.as_deref(),
@@ -161,6 +162,11 @@ fn traced_revision(
                     regs(&native).r,
                     after.r,
                     "{level:?} native {pc:x} {packet:x?}"
+                );
+                assert_eq!(
+                    regs(&native).p,
+                    after.p,
+                    "{level:?} native predicate {pc:x} {packet:x?}"
                 );
                 assert_eq!(
                     native.hardware(),
@@ -684,6 +690,7 @@ mod icache;
 mod ifetch;
 mod interrupts;
 mod l2_global;
+mod l2_lock;
 mod mmu;
 mod packet_count;
 mod priority;

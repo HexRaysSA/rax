@@ -129,6 +129,14 @@ impl HexagonVcpu {
                 )?;
                 return Ok(Some(0));
             }
+            TransferKind::L2Address { lock } => {
+                if following.is_some() || !self.hardware().is_some_and(|hw| hw.monitor()) {
+                    return Ok(None);
+                }
+                let (result, change) = self.l2_by_address(address, lock)?;
+                service.cache = change;
+                return Ok(Some(u64::from(result)));
+            }
             TransferKind::GlobalRange(command) => {
                 if following.is_some() || !self.hardware().is_some_and(|hw| hw.monitor()) {
                     return Ok(None);

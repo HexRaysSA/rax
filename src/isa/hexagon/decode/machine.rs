@@ -68,6 +68,11 @@ impl L2GlobalCommand {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemOperation<R> {
+    /// L2LOCKA has a late predicate result. L2UNLOCKA has no result.
+    L2Address {
+        base: R,
+        predicate: Option<R>,
+    },
     /// Rtt holds the low-word physical page mask and high-word match.
     L2Global {
         command: L2GlobalCommand,
@@ -116,6 +121,14 @@ impl SystemOperation<u8> {
 
     pub(super) fn decode(word: u32) -> Option<Self> {
         Some(match word {
+            _ if word & 0xffe0_2000 == 0xa0e0_2000 => Self::L2Address {
+                base: ((word >> 16) & 31) as u8,
+                predicate: Some((word & 3) as u8),
+            },
+            _ if word & 0xffe0_0000 == 0xa660_0000 => Self::L2Address {
+                base: ((word >> 16) & 31) as u8,
+                predicate: None,
+            },
             _ if word & 0xffe0_2060 == 0x9200_2000 => Self::PhysicalLoad {
                 dst: (word & 31) as u8,
                 low: ((word >> 16) & 31) as u8,
@@ -144,8 +157,16 @@ impl SystemOperation<u8> {
         }
     }
 
-    pub(crate) fn map<T>(self, mut reg: impl FnMut(u8) -> T) -> SystemOperation<T> {
+    pub(crate) fn map<T>(
+        self,
+        mut reg: impl FnMut(u8) -> T,
+        pred: impl FnOnce(u8) -> T,
+    ) -> SystemOperation<T> {
         match self {
+            Self::L2Address { base, predicate } => SystemOperation::L2Address {
+                base: reg(base),
+                predicate: predicate.map(pred),
+            },
             Self::Thread { command, mask } => SystemOperation::Thread {
                 command,
                 mask: mask.map(reg),
@@ -174,11 +195,18 @@ impl<R: Copy> SystemOperation<R> {
     /// Tag writes are solo. Reads and indexed maintenance can follow
     /// ALU32 and non-FP XTYPE operations.
     pub(crate) fn permits_alu(self) -> bool {
-        matches!(self, Self::CacheTag(op) if !op.command.has_input())
+        matches!(self, Self::L2Address { .. })
+            || matches!(self, Self::CacheTag(op) if !op.command.has_input())
     }
 
     pub(crate) fn opcode(self) -> &'static str {
         match self {
+            Self::L2Address {
+                predicate: Some(_), ..
+            } => "Y5_l2locka",
+            Self::L2Address {
+                predicate: None, ..
+            } => "Y5_l2unlocka",
             Self::Thread { command, .. } => command.opcode(),
             Self::L2Global { command, pages } => command.opcode(pages.is_some()),
             Self::Tlb(op) => op.command.opcode(),
@@ -197,7 +225,9 @@ impl<R: Copy> SystemOperation<R> {
             Self::Thread { mask, .. } => [mask, None, None],
             Self::L2Global { pages, .. } => [pages.map(|p| p[0]), pages.map(|p| p[1]), None],
             Self::Invalidate(_) => [None; 3],
-            Self::InvalidateAddress { base } => [Some(base), None, None],
+            Self::L2Address { base, .. } | Self::InvalidateAddress { base } => {
+                [Some(base), None, None]
+            }
             Self::InstructionCache(op) => [Some(op.index), op.value, None],
             Self::CacheTag(op) => [Some(op.index), op.value, None],
             Self::PhysicalLoad { low, high, .. } => [Some(low), Some(high), None],
@@ -208,7 +238,16 @@ impl<R: Copy> SystemOperation<R> {
     }
 
     pub(crate) fn destinations(self) -> impl Iterator<Item = R> {
+        let predicate = match self {
+            Self::L2Address { predicate, .. } => predicate,
+            _ => None,
+        };
+        self.gpr_destinations().chain(predicate)
+    }
+
+    pub(crate) fn gpr_destinations(self) -> impl Iterator<Item = R> {
         let (low, high) = match self {
+            Self::L2Address { .. } => (None, None),
             Self::L2Global { .. }
             | Self::Thread { .. }
             | Self::Invalidate(_)

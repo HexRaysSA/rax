@@ -55,6 +55,16 @@ impl PacketPredicates {
         address: GuestAddr,
         context: &mut LiftContext,
     ) -> Result<Vec<SmirOp>, LiftError> {
+        // L2LOCKA is a final-slot exclusive late write. Packet admission
+        // rejects both .new use and any competing write to Pd. Every
+        // possible old read has already issued, so no forwarding copies
+        // belong around this operation (including a solo system packet).
+        if matches!(
+            insn,
+            DecodedInsn::System(crate::isa::hexagon::decode::SystemOperation::L2Address { .. })
+        ) {
+            return Ok(operations);
+        }
         let mut reads = [false; 4];
         let mut writes = [false; 4];
         for op in &operations {

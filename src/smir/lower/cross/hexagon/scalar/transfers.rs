@@ -253,17 +253,19 @@ impl<H: Host> Compiler<'_, H> {
         Some(())
     }
 
-    pub(super) fn cache_index<C>(
+    pub(super) fn cache_request(
         &mut self,
-        op: crate::isa::hexagon::decode::CacheIndex<VReg, C>,
+        index: VReg,
+        value: Option<VReg>,
+        dst: Option<VReg>,
         kind: TransferKind,
     ) -> Option<()> {
         if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
             return None;
         }
-        self.read(A, op.index)?;
+        self.read(A, index)?;
         self.host.store(memory::ADDRESS, A);
-        if let Some(value) = op.value {
+        if let Some(value) = value {
             self.read(A, value)?;
             self.host.store(memory::VALUE, A);
         }
@@ -271,7 +273,7 @@ impl<H: Host> Compiler<'_, H> {
             resume: self.host.finish(),
             kind,
         });
-        if let Some(dst) = op.dst {
+        if let Some(dst) = dst {
             self.host.load(A, memory::VALUE);
             self.write(dst, W32)?;
         }
