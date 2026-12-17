@@ -63,7 +63,14 @@ cargo test --locked --no-default-features --example k300i
 
 The example starts at the low reset vector, executes ARMv5TEJ and Thumb code, and prints the guest RAM log on stdout. Progress and the stop reason go to stderr. Success requires the guest to report `FS: Server processes started.` and reach the expected wait for interrupt within 20 million steps.
 
-This startup model uses flat addresses, writable low vectors, synthetic read-only CFI flash geometry and immediate device readiness. Unimplemented addresses retain writes and initially read as zero. It stops before interrupt-driven operation, filesystem mounts, the phone UI and Java application execution.
+Append `--continue` after the raw image path to deliver synthetic OSE ticks at interrupt waits and run the NOR filesystem probe. With the main image alone, the guest reports 72 available flash blocks and an unconfigured filesystem. This returns a nonzero exit status. To provide filesystem contents, append a dump path after `--continue`. The loader accepts either a 32 MiB raw flash dump or an 18 MiB file containing the following segments in order.
+
+| Guest address range (inclusive) | Size |
+|---|---|
+| `0x44D00000..0x44EFFFFF` | 2 MiB |
+| `0x45000000..0x45FFFFFF` | 16 MiB |
+
+Only those two segments are imported. The model uses flat addresses, writable low vectors, synthetic CFI geometry and immediate device readiness. Flash programming and erasure stay in memory. Unimplemented addresses retain writes and initially read as zero. The continuation is diagnostic and stops on an unconfigured filesystem, unsupported execution or the step limit. Configured mounts, UI startup and Java applications remain unverified.
 
 ## Current project shape
 

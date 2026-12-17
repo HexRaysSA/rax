@@ -15,6 +15,9 @@ const IMAGE_HASH: &str = "49c6dae557f34531eb0bbee6263f803025e9c856f0c8a41b8f3210
 const FLASH: u32 = 0x4400_0000;
 const RAM: u32 = 0x4c00_0000;
 const BUDGET: u32 = 20_000_000;
+const FS_START: u32 = 0x44d0_0000;
+const FS_END: u32 = 0x4600_0000;
+const UNCONFIGURED: &[u8] = b"FS: The file system has not been configured, please do so.";
 
 #[derive(Default)]
 enum FlashMode {
@@ -22,6 +25,10 @@ enum FlashMode {
     Array,
     Query,
     Id,
+    Program(u32),
+    Erase(u32),
+    Status(u8),
+    Lock,
 }
 
 // Synthetic x16 Intel-style CFI responses for the reads issued by the RAM
@@ -41,7 +48,7 @@ fn query(index: u32) -> u8 {
         0x23..=0x25 => 3,
         0x27 => 25,
         0x28 => 1,
-        0x2a => 5,
+        0x2a => 6, // The driver at 0xbfe4 checks for a 64-byte buffer.
         0x2c => 1,
         0x2d => 255,
         0x30 => 2,
@@ -84,9 +91,15 @@ impl Bus {
             0xf904_0002 => 8,
             FLASH..=0x45ff_ffff => {
                 let offset = address - FLASH;
+                if address >= FS_START {
+                    if let FlashMode::Status(status) = self.mode {
+                        return if address & 1 == 0 { status } else { 0 };
+                    }
+                }
                 if offset < 512 {
                     match self.mode {
-                        FlashMode::Query => {
+                        // Both 0x98 and the second driver's 0x90 probe at 0xbe64 read QRY.
+                        FlashMode::Query | FlashMode::Id if offset >= 0x20 => {
                             return if offset & 1 == 0 {
                                 query(offset / 2)
                             } else {
@@ -100,7 +113,7 @@ impl Bus {
                                 _ => 0,
                             };
                         }
-                        FlashMode::Array => {}
+                        _ => {}
                     }
                 }
                 self.flash[offset as usize]
@@ -127,6 +140,45 @@ impl Bus {
                 self.sparse.insert(address, value);
             }
         }
+    }
+
+    // Program and erase only the in-memory filesystem extension. Startup
+    // issues x16 commands from ITCM at 0xb8c4 and 0xb978. No host writeback.
+    fn flash_command(&mut self, address: u32, value: u16) {
+        let offset = (address - FLASH) as usize;
+        self.mode = match (&self.mode, value) {
+            (FlashMode::Program(target), _) if *target == address => {
+                for (cell, byte) in self.flash[offset..offset + 2]
+                    .iter_mut()
+                    .zip(value.to_le_bytes())
+                {
+                    *cell &= byte;
+                }
+                FlashMode::Status(0x80)
+            }
+            (FlashMode::Erase(target), 0xd0) if *target == address => {
+                let base = offset & !0x1ffff;
+                self.flash[base..base + 0x20000].fill(0xff);
+                FlashMode::Status(0x80)
+            }
+            (FlashMode::Lock, 0x01 | 0xd0) => FlashMode::Status(0x80),
+            (_, 0xff) => FlashMode::Array,
+            (_, 0x40) => FlashMode::Program(address),
+            (_, 0x20) => FlashMode::Erase(address),
+            (_, 0x60) => FlashMode::Lock,
+            (_, 0x50 | 0x70) => FlashMode::Status(0x80),
+            _ => FlashMode::Status(0xb0),
+        };
+    }
+
+    // One deterministic scheduler tick per WFI. The guest dispatcher in
+    // low memory (0x564) maps cascade 28 + source 25 to OSE interrupt 0x8e.
+    fn tick(&mut self) -> Access<()> {
+        self.write_byte(0xf905_0000, self.get(0xf905_0000).wrapping_add(1))?;
+        self.write_word(0xfb02_0110, 28)?;
+        self.write_word(0xfb02_0210, 25)?;
+        self.write_word(0xfb02_0200, 1 << 25)?;
+        self.write_word(0xfb02_0100, 1 << 28)
     }
 
     fn log(&self) -> &[u8] {
@@ -156,6 +208,13 @@ impl ArmMemory for Bus {
         Ok(())
     }
     fn write_halfword(&mut self, a: u32, v: u16) -> Access<()> {
+        if (FS_START..0x44f0_0000).contains(&a) || (0x4500_0000..FS_END).contains(&a) {
+            if a & 1 != 0 {
+                return Err(MemoryError::Unaligned(a));
+            }
+            self.flash_command(a, v);
+            return Ok(());
+        }
         for (i, b) in v.to_le_bytes().into_iter().enumerate() {
             self.put(a.wrapping_add(i as u32), b)
         }
@@ -169,13 +228,38 @@ impl ArmMemory for Bus {
     }
 }
 
-fn boot(bus: &mut Bus, budget: u32) -> Result<(), String> {
+fn boot(bus: &mut Bus, budget: u32, continue_boot: bool) -> Result<(), String> {
     let mut cpu = Armv7Cpu::new();
     cpu.configure_isa(Aarch32Isa::V5TEJ);
     let mut decoder = Decoder::new(ExecutionState::Aarch32);
     let mut calls = 0;
+    let mut pending = false;
+    let mut ticks = 0;
+    let mut handlers = 0;
     for count in 1..=budget {
+        if pending && !cpu.cpsr.i {
+            pending = false;
+            Executor::new(&mut cpu, bus).take_exception(ExceptionType::Irq);
+            bus.write_word(0xfb02_0100, 0)
+                .map_err(|error| error.to_string())?;
+            bus.write_word(0xfb02_0200, 0)
+                .map_err(|error| error.to_string())?;
+        }
         let pc = cpu.regs[15];
+        if pc == 0x4474_94f0 && cpu.cpsr.t {
+            handlers += 1;
+        }
+        if count % 4096 == 0
+            && ticks > 0
+            && bus
+                .log()
+                .windows(UNCONFIGURED.len())
+                .any(|line| line == UNCONFIGURED)
+        {
+            return Err(format!(
+                "unconfigured SEMC filesystem at step {count}, ticks={ticks} OSTICK entries={handlers}; supply a configured flash dump"
+            ));
+        }
         if count % 2_000_000 == 0 {
             eprintln!("step={count} pc={pc:#010x} svc={calls}");
         }
@@ -205,9 +289,21 @@ fn boot(bus: &mut Bus, budget: u32) -> Result<(), String> {
                 calls += 1;
             }
             ExecResult::Halt => {
-                eprintln!("wait at {pc:#010x} step={count} svc={calls}");
+                if ticks == 0 {
+                    eprintln!("wait at {pc:#010x} step={count} svc={calls}");
+                }
                 if pc == 0x44c2_3c1c && calls > 0 && server_started(bus.log()) {
-                    return Ok(());
+                    if !continue_boot {
+                        return Ok(());
+                    }
+                    if pending {
+                        return Err("masked IRQ still pending at WFI".into());
+                    }
+                    bus.tick().map_err(|error| error.to_string())?;
+                    pending = true;
+                    ticks += 1;
+                    cpu.regs[15] = pc.wrapping_add(4);
+                    continue;
                 }
                 return Err("wait before SEMC filesystem startup".into());
             }
@@ -228,6 +324,19 @@ fn server_started(log: &[u8]) -> bool {
     .all(|expected| lines.any(|line| line == expected.as_bytes()))
 }
 
+fn load_fs(bus: &mut Bus, dump: &[u8]) -> Result<(), String> {
+    // Accept a complete 32 MiB flash dump or the two consecutive segments.
+    let start = (FS_START - FLASH) as usize;
+    let (first, second) = match dump.len() {
+        0x2000000 => (&dump[start..0xf00000], &dump[0x1000000..]),
+        0x1200000 => dump.split_at(0x200000),
+        _ => return Err("expected 32 MiB flash or 18 MiB concatenated filesystem segments".into()),
+    };
+    bus.flash[start..0xf00000].copy_from_slice(first);
+    bus.flash[0x1000000..].copy_from_slice(second);
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let path = std::env::args_os()
         .nth(1)
@@ -238,7 +347,22 @@ fn run() -> Result<(), String> {
     }
     eprintln!("K300i R2AE033 reset, ARMv5TEJ, limit {BUDGET} instructions");
     let mut bus = Bus::new(image);
-    let result = boot(&mut bus, BUDGET);
+    let mut args = std::env::args_os().skip(2);
+    let continue_boot = match args.next() {
+        None => false,
+        Some(flag) if flag == "--continue" => true,
+        _ => return Err("expected --continue [flash-dump]".into()),
+    };
+    if let Some(path) = args.next() {
+        if args.next().is_some() {
+            return Err("unexpected extra argument".into());
+        }
+        load_fs(
+            &mut bus,
+            &std::fs::read(path).map_err(|error| error.to_string())?,
+        )?;
+    }
+    let result = boot(&mut bus, BUDGET, continue_boot);
     println!("{}", String::from_utf8_lossy(bus.log()));
     result
 }
@@ -255,7 +379,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bus, FLASH, RAM, boot, server_started};
+    use super::{Bus, FLASH, FS_END, FS_START, RAM, boot, load_fs, server_started};
     use rax::isa::arm::aarch32::cpu::ArmMemory;
 
     #[test]
@@ -263,7 +387,7 @@ mod tests {
         let mut bus = Bus::new(0xeaff_fffeu32.to_le_bytes().to_vec());
         assert_eq!(bus.read_word(0).unwrap(), 0xeaff_fffe);
         assert_eq!(
-            boot(&mut bus, 10).unwrap_err(),
+            boot(&mut bus, 10, false).unwrap_err(),
             "budget exhausted at 0x00000000"
         );
         bus.write_word(0, 0).unwrap();
@@ -289,6 +413,8 @@ mod tests {
         assert_eq!((field(0x2d) + 1) * field(0x2f) * 256, 32 << 20);
         bus.write_halfword(FLASH, 0x90).unwrap();
         assert_eq!(bus.read_halfword(FLASH).unwrap(), 0x89);
+        assert_eq!(bus.read_halfword(FLASH + 0x20).unwrap(), u16::from(b'Q'));
+        assert_eq!(1u32 << bus.get(FLASH + 0x54), 64);
         bus.write_halfword(FLASH, 0xff).unwrap();
         assert_eq!(bus.read_halfword(FLASH).unwrap(), 0xff42);
     }
@@ -300,5 +426,56 @@ mod tests {
             b"OS: core startup of System\nOS: Failed to add flash @ 0x44000000"
         ));
         assert!(server_started(b"OS: core startup of System\nOS: MMU and data cache setup\nFS: Server processes started."));
+    }
+
+    #[test]
+    fn x16_program_clears_bits_and_erase_stops_at_block_boundary() {
+        let mut bus = Bus::new(Vec::new());
+        let last = FS_END - 2;
+        for (address, data) in [(last, 0xf00f), (last, 0x0ff0), (last - 0x20000, 0x1234)] {
+            bus.write_halfword(address, 0x40).unwrap();
+            bus.write_halfword(address, data).unwrap();
+            assert_eq!(bus.read_halfword(address).unwrap(), 0x80);
+            bus.write_halfword(address, 0xff).unwrap();
+        }
+        assert_eq!(bus.read_halfword(last).unwrap(), 0);
+        bus.write_halfword(last, 0x20).unwrap();
+        bus.write_halfword(last, 0xd0).unwrap();
+        bus.write_halfword(last, 0xff).unwrap();
+        assert_eq!(bus.read_halfword(last).unwrap(), 0xffff);
+        assert_eq!(bus.read_halfword(last - 0x20000).unwrap(), 0x1234);
+        assert!(bus.write_halfword(FS_END - 1, 0x40).is_err());
+    }
+
+    #[test]
+    fn import_only_filesystem_segments() {
+        let mut bus = Bus::new(vec![42]);
+        assert!(load_fs(&mut bus, &[1, 2]).is_err());
+        for size in [0x1200000, 0x2000000] {
+            let mut dump = vec![0; size];
+            dump[size - 0x1000000] = 99;
+            load_fs(&mut bus, &dump).unwrap();
+            assert_eq!(bus.get(FLASH), 42);
+            assert_eq!(bus.get(FS_START), 0);
+            assert_eq!(bus.get(0x44ef_ffff), 0);
+            assert_eq!(bus.get(0x44f0_0000), 255);
+            assert_eq!(bus.get(0x44ff_ffff), 255);
+            assert_eq!(bus.get(0x4500_0000), 99);
+            assert_eq!(bus.get(FS_END - 1), 0);
+        }
+    }
+
+    #[test]
+    fn scheduler_wakeup_routes_source_and_wraps_counter() {
+        let mut bus = Bus::new(Vec::new());
+        bus.write_byte(0xf905_0000, 255).unwrap();
+        bus.tick().unwrap();
+        assert_eq!(bus.get(0xf905_0000), 0);
+        assert_eq!(bus.read_word(0xfb02_0100).unwrap(), 1 << 28);
+        assert_eq!(bus.read_word(0xfb02_0200).unwrap(), 1 << 25);
+        assert_eq!(
+            bus.read_word(0xfb02_0110).unwrap() + bus.read_word(0xfb02_0210).unwrap(),
+            53
+        );
     }
 }
