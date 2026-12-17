@@ -927,10 +927,21 @@ unsafe extern "C" fn rax_a64_atomic_rmw(
     if !cpu.memory.is_big_endian() && (addr & 0xFFF) + u64::from(size) <= 4096 {
         match cpu.translate_address(addr, true, false).and_then(|pa| {
             cpu.memory
-                .atomic_rmw_le(pa, size as usize, ram_op, o, std::sync::atomic::Ordering::SeqCst)
+                .atomic_rmw_le(
+                    pa,
+                    size as usize,
+                    ram_op,
+                    o,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
                 .map_err(ArmError::from)
         }) {
-            Ok(old) => return A64LoadRet { value: old & mask, ok: 1 },
+            Ok(old) => {
+                return A64LoadRet {
+                    value: old & mask,
+                    ok: 1,
+                };
+            }
             Err(error) => {
                 if cpu.jit.bounded_active {
                     cpu.execution.native_fault = Some(error);
@@ -1015,7 +1026,12 @@ unsafe extern "C" fn rax_a64_cas(
                 )
                 .map_err(ArmError::from)
         }) {
-            Ok((old, _)) => return A64LoadRet { value: old & mask, ok: 1 },
+            Ok((old, _)) => {
+                return A64LoadRet {
+                    value: old & mask,
+                    ok: 1,
+                };
+            }
             Err(error) => {
                 if cpu.jit.bounded_active {
                     cpu.execution.native_fault = Some(error);
@@ -1175,9 +1191,7 @@ impl Aarch64ClusterCoherency {
             tlbi_epoch: std::sync::atomic::AtomicU64::new(0),
             ic_epoch: std::sync::atomic::AtomicU64::new(0),
             cpu_count,
-            kicks: (0..cpu_count)
-                .map(|_| std::sync::OnceLock::new())
-                .collect(),
+            kicks: (0..cpu_count).map(|_| std::sync::OnceLock::new()).collect(),
         }
     }
 
@@ -1260,9 +1274,7 @@ impl AArch64Cpu {
 
     #[inline]
     pub(crate) fn is_smp(&self) -> bool {
-        self.cluster_coherency
-            .as_ref()
-            .is_some_and(|c| c.is_smp())
+        self.cluster_coherency.as_ref().is_some_and(|c| c.is_smp())
     }
 
     fn step_direct(&mut self, system_mode: bool) -> Result<CpuExit, ArmError> {

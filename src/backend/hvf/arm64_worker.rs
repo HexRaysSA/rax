@@ -16,8 +16,7 @@ struct Arm64HvfKickBackend {
 impl crate::vm::sync::BackendKick for Arm64HvfKickBackend {
     fn kick_backend(&self) {
         if self.live.load(std::sync::atomic::Ordering::Acquire) {
-            let mut handle =
-                self.hv_vcpu.load(std::sync::atomic::Ordering::Acquire) as hv_vcpu_t;
+            let mut handle = self.hv_vcpu.load(std::sync::atomic::Ordering::Acquire) as hv_vcpu_t;
             // SAFETY: `handle` is a live ARM64 HVF vCPU handle guarded by `live`.
             unsafe {
                 let _ = hv_vcpus_exit(&mut handle, 1);

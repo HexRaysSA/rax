@@ -9,13 +9,7 @@ pub(super) enum ResultSign {
 }
 
 impl ResultSign {
-    fn apply(
-        self,
-        fpscr: &mut Fpscr,
-        bits: u64,
-        status: u32,
-        double: bool,
-    ) -> u64 {
+    fn apply(self, fpscr: &mut Fpscr, bits: u64, status: u32, double: bool) -> u64 {
         let (sign, canonical_nan) = if double {
             (1 << 63, 0x7ff8_0000_0000_0000)
         } else {

@@ -295,7 +295,10 @@ impl SyncState {
     }
 
     pub(crate) fn begin_once(&mut self, address: u64, tid: u32) -> Option<OnceCallback> {
-        let mut owners = self.once_callbacks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut owners = self
+            .once_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         owners.try_reserve(1).ok()?;
         owners.insert(address, tid);
         Some(OnceCallback {

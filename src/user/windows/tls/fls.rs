@@ -594,6 +594,11 @@ impl TlsState {
     /// Forced thread termination drops only its own abandoned-continuation
     /// diagnostics; unrelated owners must still be reported at the frontier.
     pub fn fls_discard_abandoned_owner(&mut self, tid: u32) {
-        self.fls.0.lock().unwrap().abandoned.retain(|a| a.tid != tid);
+        self.fls
+            .0
+            .lock()
+            .unwrap()
+            .abandoned
+            .retain(|a| a.tid != tid);
     }
 }

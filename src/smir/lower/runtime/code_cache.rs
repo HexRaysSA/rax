@@ -291,7 +291,10 @@ where
 {
     pub fn new() -> Self {
         Self {
-            entries: (0..L1_SIZE).map(|_| None).collect::<Vec<_>>().into_boxed_slice(),
+            entries: (0..L1_SIZE)
+                .map(|_| None)
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
             observed_smc_epoch: 0,
         }
     }
@@ -377,7 +380,8 @@ mod tests {
     #[test]
     fn single_flight_deduplicates_concurrent_compilation_and_smc_invalidates() {
         let dir = CodePageDirectory::new_standalone();
-        let cache: Arc<SharedCodeCache<u64, u32>> = Arc::new(SharedCodeCache::new(dir.clone(), 256));
+        let cache: Arc<SharedCodeCache<u64, u32>> =
+            Arc::new(SharedCodeCache::new(dir.clone(), 256));
         let compile_calls = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(std::sync::Barrier::new(8));
         const TEST_PAGE: usize = 0x1000;

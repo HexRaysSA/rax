@@ -21,7 +21,9 @@ fn cancelled_publication_preserves_uart_and_repeated_commit_does_not_rewind_inpu
     live.lock().unwrap().queue_input(&[0x77]);
     let mut target = Armv6Vcpu::new(0, memory.clone());
     target.attach_s3c_uart(live.clone());
-    target.cpu.join_event_group(&Arc::new(EventGroup::default()));
+    target
+        .cpu
+        .join_event_group(&Arc::new(EventGroup::default()));
     target.cpu.send_event(true);
     let pending_event = target.cpu.event_state();
     target.trace_log_budget = 7;

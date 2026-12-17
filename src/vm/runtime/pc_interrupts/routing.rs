@@ -72,8 +72,7 @@ pub(super) fn route_messages(
                 accepted = true;
                 delivered.push((id, true));
             } else {
-                let got =
-                    apic.receive_external_interrupt(request.vector, request.level_triggered);
+                let got = apic.receive_external_interrupt(request.vector, request.level_triggered);
                 if got {
                     delivered.push((id, false));
                 }

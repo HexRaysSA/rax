@@ -237,11 +237,7 @@ impl SmirMemory for SharedRamSmirMemory {
         let ((old_lo, old_hi), ok) = self.domain.with_coherent_host_write(ptr as usize, 16, || {
             // SAFETY: `contiguous_host_ptr` verified 16 mapped bytes of RAM.
             unsafe {
-                atomic_ram::atomic_cas_128_le_ptr(
-                    ptr,
-                    (expected[0], expected[1]),
-                    (new[0], new[1]),
-                )
+                atomic_ram::atomic_cas_128_le_ptr(ptr, (expected[0], expected[1]), (new[0], new[1]))
             }
         });
         if ok {

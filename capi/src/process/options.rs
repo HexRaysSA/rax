@@ -403,7 +403,9 @@ mod tests {
             serde_json::json!({"cpus": 0}),
             serde_json::json!({"cpus": 65}),
         ] {
-            let err = config(&serde_json::to_vec(&bad_val).unwrap()).err().unwrap();
+            let err = config(&serde_json::to_vec(&bad_val).unwrap())
+                .err()
+                .unwrap();
             assert_eq!(err.0, RaxStatus::Arg);
         }
     }

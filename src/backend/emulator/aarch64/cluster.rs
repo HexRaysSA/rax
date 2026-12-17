@@ -187,9 +187,7 @@ impl ArmCluster {
         })
     }
 
-    pub(super) fn coherency(
-        &self,
-    ) -> Arc<crate::isa::arm::aarch64::cpu::Aarch64ClusterCoherency> {
+    pub(super) fn coherency(&self) -> Arc<crate::isa::arm::aarch64::cpu::Aarch64ClusterCoherency> {
         self.coherency.clone()
     }
 
@@ -306,7 +304,10 @@ impl ArmCluster {
             pstate,
         });
         drop(control);
-        self.kick_cpu(target, crate::vm::sync::kick_bits::IPI | crate::vm::sync::kick_bits::WAKE);
+        self.kick_cpu(
+            target,
+            crate::vm::sync::kick_bits::IPI | crate::vm::sync::kick_bits::WAKE,
+        );
         Ok(0)
     }
 

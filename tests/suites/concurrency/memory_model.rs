@@ -8,11 +8,11 @@ use rax::backend::emulator::aarch64::Aarch64Vcpu;
 use rax::backend::emulator::riscv::RiscVVcpu;
 use rax::isa::riscv::RiscVConfig;
 use rax::isa::x86_64::X86_64Vcpu;
+use rax::smir::lower::SmirLowerer;
+use rax::smir::lower::aarch64::Aarch64Lowerer;
 use rax::smir::lower::aarch64::tso::{
     A64_DMB_ISHLD, A64_DMB_ISHST, ResolvedTsoStrategy, TsoPolicy, resolve_tso_strategy,
 };
-use rax::smir::lower::aarch64::Aarch64Lowerer;
-use rax::smir::lower::SmirLowerer;
 use rax::vm::memory::atomic_ram::{
     atomic_load_le_ptr, atomic_store_le_ptr, contiguous_host_ptr, read_u64_le_relaxed_ptr,
     write_u64_le_relaxed_ptr,
@@ -323,7 +323,8 @@ fn dekker_llsc_vs_concurrent_plain_store_linearizable() {
     let mem = alloc_shared_ram(0x2000);
     let domain = MemoryDomain::for_memory(&mem);
     let ptr = SendPtr(contiguous_host_ptr(&mem, 0x100, 4).unwrap());
-    mem.write_slice(&0u32.to_le_bytes(), GuestAddress(0x100)).unwrap();
+    mem.write_slice(&0u32.to_le_bytes(), GuestAddress(0x100))
+        .unwrap();
 
     // 4 threads acquire/release a spinlock via LL/SC (simulating musl a_swap)
     // and release it via coherent plain store 0 (simulating musl a_store).
@@ -367,7 +368,8 @@ fn dekker_llsc_vs_concurrent_plain_store_linearizable() {
 
     assert_eq!(shared_counter.load(Ordering::Relaxed), 4 * LOCK_ITERS);
     let mut lock_bytes = [0u8; 4];
-    mem.read_slice(&mut lock_bytes, GuestAddress(0x100)).unwrap();
+    mem.read_slice(&mut lock_bytes, GuestAddress(0x100))
+        .unwrap();
     assert_eq!(u32::from_le_bytes(lock_bytes), 0);
 }
 
@@ -432,27 +434,27 @@ fn x86_64_parallel_lock_cmpxchg_and_cmpxchg16b_shared_ram() {
     let code64: &[u8] = &[
         0x48, 0xc7, 0xc1, 0xc8, 0x00, 0x00, 0x00, // mov rcx, 200
         0x48, 0xc7, 0xc3, 0x00, 0x40, 0x00, 0x00, // mov rbx, 0x4000
-        0x48, 0x8b, 0x03,                         // loop_top: mov rax, [rbx]
-        0x48, 0x8d, 0x50, 0x01,                   // retry: lea rdx, [rax + 1]
-        0xf0, 0x48, 0x0f, 0xb1, 0x13,             // lock cmpxchg [rbx], rdx
-        0x75, 0xf5,                               // jnz retry
-        0x48, 0xff, 0xc9,                         // dec rcx
-        0x75, 0xed,                               // jnz loop_top
-        0xf4,                                     // hlt
+        0x48, 0x8b, 0x03, // loop_top: mov rax, [rbx]
+        0x48, 0x8d, 0x50, 0x01, // retry: lea rdx, [rax + 1]
+        0xf0, 0x48, 0x0f, 0xb1, 0x13, // lock cmpxchg [rbx], rdx
+        0x75, 0xf5, // jnz retry
+        0x48, 0xff, 0xc9, // dec rcx
+        0x75, 0xed, // jnz loop_top
+        0xf4, // hlt
     ];
     // 128-bit LOCK CMPXCHG16B loop (100 iterations at 0x2000 -> 16B pair at 0x4100)
     let code128: &[u8] = &[
         0x49, 0xc7, 0xc0, 0x64, 0x00, 0x00, 0x00, // mov r8, 100
         0x48, 0xc7, 0xc6, 0x00, 0x41, 0x00, 0x00, // mov rsi, 0x4100
-        0x48, 0x8b, 0x06,                         // top: mov rax, [rsi]
-        0x48, 0x8b, 0x56, 0x08,                   // mov rdx, [rsi + 8]
-        0x48, 0x8d, 0x58, 0x01,                   // retry: lea rbx, [rax + 1]
-        0x48, 0x8d, 0x4a, 0x01,                   // lea rcx, [rdx + 1]
-        0xf0, 0x48, 0x0f, 0xc7, 0x0e,             // lock cmpxchg16b [rsi]
-        0x75, 0xf1,                               // jnz retry
-        0x49, 0xff, 0xc8,                         // dec r8
-        0x75, 0xe5,                               // jnz top
-        0xf4,                                     // hlt
+        0x48, 0x8b, 0x06, // top: mov rax, [rsi]
+        0x48, 0x8b, 0x56, 0x08, // mov rdx, [rsi + 8]
+        0x48, 0x8d, 0x58, 0x01, // retry: lea rbx, [rax + 1]
+        0x48, 0x8d, 0x4a, 0x01, // lea rcx, [rdx + 1]
+        0xf0, 0x48, 0x0f, 0xc7, 0x0e, // lock cmpxchg16b [rsi]
+        0x75, 0xf1, // jnz retry
+        0x49, 0xff, 0xc8, // dec r8
+        0x75, 0xe5, // jnz top
+        0xf4, // hlt
     ];
     mem.write_slice(code64, GuestAddress(0x1000)).unwrap();
     mem.write_slice(code128, GuestAddress(0x2000)).unwrap();
@@ -461,7 +463,8 @@ fn x86_64_parallel_lock_cmpxchg_and_cmpxchg16b_shared_ram() {
         (0x1000u64, 0x4000u64, 800u64, false),
         (0x2000u64, 0x4100u64, 400u64, true),
     ] {
-        mem.write_slice(&[0u8; 16], GuestAddress(target_addr)).unwrap();
+        mem.write_slice(&[0u8; 16], GuestAddress(target_addr))
+            .unwrap();
         let barrier = Arc::new(Barrier::new(4));
         std::thread::scope(|s| {
             for id in 0..4u32 {
@@ -636,7 +639,9 @@ fn riscv64_parallel_amo_and_lr_sc_shared_ram() {
                     bar.wait();
                     loop {
                         match vcpu.step_insn().unwrap() {
-                            Some(VcpuExit::Debug) | Some(VcpuExit::Hlt) | Some(VcpuExit::Exception(_)) => {
+                            Some(VcpuExit::Debug)
+                            | Some(VcpuExit::Hlt)
+                            | Some(VcpuExit::Exception(_)) => {
                                 break;
                             }
                             Some(other) => panic!("unexpected riscv exit: {other:?}"),

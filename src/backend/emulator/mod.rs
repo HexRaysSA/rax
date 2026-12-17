@@ -275,9 +275,9 @@ impl Vm for EmulatorVm {
             if count > 1 {
                 let _ = self
                     .hvm_cluster
-                    .set(crate::isa::hexagon::hvm::cluster::HvmCluster::new(usize::from(
-                        count,
-                    )));
+                    .set(crate::isa::hexagon::hvm::cluster::HvmCluster::new(
+                        usize::from(count),
+                    ));
             }
             return Ok(());
         }
@@ -285,9 +285,9 @@ impl Vm for EmulatorVm {
             if count > 1 {
                 let _ = self
                     .hvm_cluster
-                    .set(crate::isa::hexagon::hvm::cluster::HvmCluster::new(usize::from(
-                        count,
-                    )));
+                    .set(crate::isa::hexagon::hvm::cluster::HvmCluster::new(
+                        usize::from(count),
+                    ));
             }
             return Ok(());
         }
@@ -398,13 +398,10 @@ impl Vm for EmulatorVm {
                     return Err(Error::InvalidConfig("Comet has only vCPU 0".into()));
                 }
                 HexagonBoardKind::validate_comet_topology(
-                    self.hvm_cluster
-                        .get()
-                        .map_or(1, |c| c.vp_count() as u8),
+                    self.hvm_cluster.get().map_or(1, |c| c.vp_count() as u8),
                     mem.last_addr().raw_value().saturating_add(1),
                 )?;
-                let mut cpu =
-                    HexagonVcpu::new_hvm(id, mem, self.hexagon_isa, self.hexagon_endian);
+                let mut cpu = HexagonVcpu::new_hvm(id, mem, self.hexagon_isa, self.hexagon_endian);
                 if let Some(cluster) = self.hvm_cluster.get() {
                     cpu.attach_hvm_cluster(cluster.clone());
                 }

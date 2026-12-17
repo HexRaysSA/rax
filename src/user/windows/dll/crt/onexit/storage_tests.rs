@@ -586,7 +586,8 @@ fn generation_and_guest_address_exhaustion_fail_without_publication() {
         tables.register(c.p, h, table, 0x1234).unwrap();
         tables
             .0
-            .lock().unwrap()
+            .lock()
+            .unwrap()
             .tables
             .get_mut(&table)
             .unwrap()

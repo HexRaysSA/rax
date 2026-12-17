@@ -31,10 +31,7 @@ impl MmioBus {
             .ok_or_else(|| {
                 Error::InvalidConfig("CPU-local MMIO window is not registered".into())
             })?;
-        let original = std::mem::replace(
-            &mut self.devices[index].1,
-            std::sync::Mutex::new(device),
-        );
+        let original = std::mem::replace(&mut self.devices[index].1, std::sync::Mutex::new(device));
         let restore = Restore {
             bus: self,
             index,

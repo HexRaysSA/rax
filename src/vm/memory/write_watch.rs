@@ -129,11 +129,7 @@ impl WriteWatch {
             return Ok(None);
         }
         let mut bytes = vec![0; self.size];
-        super::atomic_ram::read_bytes_relaxed(
-            &self.domain._backing,
-            self.address,
-            &mut bytes,
-        )?;
+        super::atomic_ram::read_bytes_relaxed(&self.domain._backing, self.address, &mut bytes)?;
         Ok(Some(WriteSnapshot {
             bytes,
             written: written.clone(),

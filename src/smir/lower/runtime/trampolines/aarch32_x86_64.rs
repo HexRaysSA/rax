@@ -230,7 +230,11 @@ pub(crate) fn is_aarch32_host_insn_admitted(
                         return false;
                     };
                     *addr <= u64::from(u32::MAX)
-                        && (if *dst_t { *addr & 1 == 0 } else { *addr & 3 == 0 })
+                        && (if *dst_t {
+                            *addr & 1 == 0
+                        } else {
+                            *addr & 3 == 0
+                        })
                         && link_ok(link, Some(cont_pc | u64::from(!*dst_t)))
                         && ordinary_ok(prefix)
                 }

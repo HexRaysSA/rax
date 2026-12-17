@@ -526,13 +526,12 @@ impl X86InstructionBytes {
         };
 
         let reg_index = ((modrm >> 3) & 0x07) | if rex_r { 8 } else { 0 };
-        let state_gpr_dst = if desc.special == X86LegacySseMemorySpecial::GprDst
-            && matches!(reg_index, 4 | 5)
-        {
-            Some(reg_index)
-        } else {
-            None
-        };
+        let state_gpr_dst =
+            if desc.special == X86LegacySseMemorySpecial::GprDst && matches!(reg_index, 4 | 5) {
+                Some(reg_index)
+            } else {
+                None
+            };
 
         let mut out = [0u8; 15];
         let mut out_len = 0usize;
@@ -555,12 +554,15 @@ impl X86InstructionBytes {
         // Preserve REX.W (only when semantically meaningful) and REX.R (cleared
         // when `state_gpr_dst` rewrites ModR/M.reg to RAX). Always clear REX.X
         // and REX.B because the rewritten memory operand is `[rsp]` / `[rsp+8]`.
-        let out_rex_bits = (if desc.preserve_rex_w && rex_w { 0x08 } else { 0 })
-            | (if state_gpr_dst.is_none() && rex_r {
-                0x04
-            } else {
-                0
-            });
+        let out_rex_bits = (if desc.preserve_rex_w && rex_w {
+            0x08
+        } else {
+            0
+        }) | (if state_gpr_dst.is_none() && rex_r {
+            0x04
+        } else {
+            0
+        });
         if out_rex_bits != 0 {
             out[out_len] = 0x40 | out_rex_bits;
             out_len += 1;

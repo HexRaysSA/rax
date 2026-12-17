@@ -901,7 +901,10 @@ impl JitContext {
             return;
         };
         let mut old = [0u8; 64];
-        if unsafe { &*self.memory }.read(addr, &mut old[..size]).is_ok() {
+        if unsafe { &*self.memory }
+            .read(addr, &mut old[..size])
+            .is_ok()
+        {
             log.push((addr, size as u8, old));
         }
     }
@@ -915,7 +918,8 @@ impl JitContext {
         if !self.code_pages.is_null() && !self.smc_dirty.is_null() {
             let pages = unsafe { &*self.code_pages };
             if !pages.is_empty()
-                && (pages.contains(&first_page) || (last_page != first_page && pages.contains(&last_page)))
+                && (pages.contains(&first_page)
+                    || (last_page != first_page && pages.contains(&last_page)))
             {
                 unsafe { *self.smc_dirty = true };
                 self.invalidate_write_tlb_page(first_page);
@@ -937,7 +941,8 @@ impl JitContext {
         if write && !self.code_pages.is_null() && unsafe { (*self.code_pages).contains(&va_page) } {
             return;
         }
-        let Some(host_ptr) = (unsafe { &*self.memory }).jit_ram_page_host_ptr(va_page, write) else {
+        let Some(host_ptr) = (unsafe { &*self.memory }).jit_ram_page_host_ptr(va_page, write)
+        else {
             return;
         };
         let tlb = unsafe { &mut *self.fast_tlb };

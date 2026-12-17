@@ -65,12 +65,9 @@ pub(super) unsafe extern "C" fn rax_jit_cmpccxadd(
     let record_checkpoint = vcpu.mmu.mem_record_checkpoint();
     let base_rflags = state.rflags;
     let mut final_rflags = base_rflags;
-    let res = vcpu.mmu.atomic_cmpccxadd_mem(
-        address,
-        size as u8,
-        add,
-        &vcpu.sregs,
-        |old_val| {
+    let res = vcpu
+        .mmu
+        .atomic_cmpccxadd_mem(address, size as u8, add, &vcpu.sregs, |old_val| {
             let old_masked = old_val & mask;
             let mut rf = base_rflags;
             flags::update_flags_sub(
@@ -82,8 +79,7 @@ pub(super) unsafe extern "C" fn rax_jit_cmpccxadd(
             );
             final_rflags = rf;
             flags::condition_holds(rf, condition_code as u8)
-        },
-    );
+        });
     vcpu.jit_mem_trace = staged_trace;
     let Ok((old, matched)) = res else {
         vcpu.mmu.restore_mem_record_checkpoint(record_checkpoint);

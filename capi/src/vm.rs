@@ -240,8 +240,7 @@ fn run_single_vcpu_worker(
     let supports_step = vcpu.supports_stepping();
     let mut executed: u64 = 0;
 
-    let timed_out =
-        || timeout_us != 0 && (start.elapsed().as_micros() as u64) >= timeout_us;
+    let timed_out = || timeout_us != 0 && (start.elapsed().as_micros() as u64) >= timeout_us;
 
     if supports_step {
         loop {
@@ -380,8 +379,7 @@ fn run_deterministic_rr(
     let mut done = vec![false; n];
     let mut first_err = RaxStatus::Ok;
 
-    let timed_out =
-        || timeout_us != 0 && (start.elapsed().as_micros() as u64) >= timeout_us;
+    let timed_out = || timeout_us != 0 && (start.elapsed().as_micros() as u64) >= timeout_us;
 
     loop {
         if done.iter().all(|&d| d) {
@@ -393,7 +391,8 @@ fn run_deterministic_rr(
             }
             let vcpu = &mut vcpus[i];
             if !vcpu.supports_stepping() {
-                let (st, info) = run_single_vcpu_worker(vcpu, stop_flag, max_insns, timeout_us, start);
+                let (st, info) =
+                    run_single_vcpu_worker(vcpu, stop_flag, max_insns, timeout_us, start);
                 last_exits[i] = info;
                 done[i] = true;
                 if st != RaxStatus::Ok && first_err == RaxStatus::Ok {
@@ -593,8 +592,13 @@ pub extern "C" fn rax_vm_open(cfg: *const RaxVmConfig, out: *mut *mut RaxVm) -> 
             Ok(m) => Arc::new(m),
             Err(_) => return RaxStatus::Map,
         };
-        let translation = arch::is_user(mode)
-            .then(|| Arc::new(RegionTranslation::new(vec![(raw.mem_base, mem_size, perms)])));
+        let translation = arch::is_user(mode).then(|| {
+            Arc::new(RegionTranslation::new(vec![(
+                raw.mem_base,
+                mem_size,
+                perms,
+            )]))
+        });
 
         let mut vcpus = Vec::with_capacity(raw.vcpu_count as usize);
         let mut kicks = Vec::with_capacity(raw.vcpu_count as usize);
@@ -725,7 +729,12 @@ pub extern "C" fn rax_vm_mem_map(vm: *mut RaxVm, addr: u64, size: u64, perms: u3
             Err(_) => return RaxStatus::Map,
         };
         if let Some(ref tr) = v.translation {
-            tr.set(new_regions.iter().map(|r| (r.base, r.size, r.perms)).collect());
+            tr.set(
+                new_regions
+                    .iter()
+                    .map(|r| (r.base, r.size, r.perms))
+                    .collect(),
+            );
         }
         // Rebuild vCPUs preserving architectural state so every core observes the new memory map.
         let mut new_vcpus = Vec::with_capacity(v.vcpus.len());
@@ -1151,10 +1160,10 @@ mod tests {
         let code: &[u8] = &[
             0x48, 0xc7, 0xc1, 0xfa, 0x00, 0x00, 0x00, // mov rcx, 250
             0x48, 0xc7, 0xc3, 0x00, 0x40, 0x00, 0x00, // mov rbx, 0x4000
-            0xf0, 0x48, 0x83, 0x03, 0x01,             // lock add qword [rbx], 1
-            0x48, 0xff, 0xc9,                         // dec rcx
-            0x75, 0xf6,                               // jnz -10
-            0xf4,                                     // hlt
+            0xf0, 0x48, 0x83, 0x03, 0x01, // lock add qword [rbx], 1
+            0x48, 0xff, 0xc9, // dec rcx
+            0x75, 0xf6, // jnz -10
+            0xf4, // hlt
         ];
 
         for mode in [RAX_THREADING_PARALLEL, RAX_THREADING_DETERMINISTIC] {
@@ -1170,7 +1179,10 @@ mod tests {
                 RaxStatus::Ok
             );
             for id in 0..4 {
-                assert_eq!(rax_vm_vcpu_reg_write_u64(vm, id, X86_RIP, 0x1000), RaxStatus::Ok);
+                assert_eq!(
+                    rax_vm_vcpu_reg_write_u64(vm, id, X86_RIP, 0x1000),
+                    RaxStatus::Ok
+                );
             }
             assert_eq!(rax_vm_run(vm, 0, 0), RaxStatus::Ok);
             let mut counter = 0u64.to_le_bytes();
@@ -1184,7 +1196,10 @@ mod tests {
                 assert_eq!(rax_vm_vcpu_last_exit(vm, id, &mut exit), RaxStatus::Ok);
                 assert_eq!(exit.reason, RAX_STOP_HLT);
                 let mut rbx = 0u64;
-                assert_eq!(rax_vm_vcpu_reg_read_u64(vm, id, X86_RBX, &mut rbx), RaxStatus::Ok);
+                assert_eq!(
+                    rax_vm_vcpu_reg_read_u64(vm, id, X86_RBX, &mut rbx),
+                    RaxStatus::Ok
+                );
                 assert_eq!(rbx, 0x4000);
             }
             rax_vm_close(vm);
@@ -1201,7 +1216,10 @@ mod tests {
             RaxStatus::Ok
         );
         for id in 0..2 {
-            assert_eq!(rax_vm_vcpu_reg_write_u64(vm, id, X86_RIP, 0x1000), RaxStatus::Ok);
+            assert_eq!(
+                rax_vm_vcpu_reg_write_u64(vm, id, X86_RIP, 0x1000),
+                RaxStatus::Ok
+            );
             assert_eq!(rax_vm_vcpu_reg_write_u64(vm, id, X86_RAX, 0), RaxStatus::Ok);
         }
 
@@ -1220,7 +1238,10 @@ mod tests {
             assert_eq!(rax_vm_vcpu_last_exit(vm, id, &mut exit), RaxStatus::Ok);
             assert_eq!(exit.reason, RAX_STOP_STOPPED);
             let mut rax = 0u64;
-            assert_eq!(rax_vm_vcpu_reg_read_u64(vm, id, X86_RAX, &mut rax), RaxStatus::Ok);
+            assert_eq!(
+                rax_vm_vcpu_reg_read_u64(vm, id, X86_RAX, &mut rax),
+                RaxStatus::Ok
+            );
             assert!(rax > 0, "vCPU {id} did not execute before stop");
         }
         rax_vm_close(vm);

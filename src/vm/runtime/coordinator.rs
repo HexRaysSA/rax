@@ -644,7 +644,9 @@ impl Vmm {
                 IpiRequest::Sipi { vector, .. } => {
                     self.start_x86_cpu(index, *vector)?;
                     if let Some(kick) = self.vcpus[index].kick_handle() {
-                        kick.raise(crate::vm::sync::kick_bits::IPI | crate::vm::sync::kick_bits::WAKE);
+                        kick.raise(
+                            crate::vm::sync::kick_bits::IPI | crate::vm::sync::kick_bits::WAKE,
+                        );
                     }
                 }
                 IpiRequest::Smi { .. } => {

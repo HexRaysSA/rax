@@ -246,7 +246,10 @@ mod tests {
 
         let k2 = kick.clone();
         let handle = std::thread::spawn(move || {
-            k2.wait_until(kick_bits::IRQ | kick_bits::STOP, Some(Duration::from_secs(5)))
+            k2.wait_until(
+                kick_bits::IRQ | kick_bits::STOP,
+                Some(Duration::from_secs(5)),
+            )
         });
 
         std::thread::sleep(Duration::from_millis(5));

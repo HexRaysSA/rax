@@ -119,7 +119,9 @@ impl AluReadInput {
             return false;
         }
         match self.operation {
-            Operation::ImplicitMultiply { rdx_before, .. } => self.size == 1 || rdx_before == registers[2],
+            Operation::ImplicitMultiply { rdx_before, .. } => {
+                self.size == 1 || rdx_before == registers[2]
+            }
             Operation::Mulx { low_destination } => {
                 let factor_mask = u64::MAX >> (64 - u32::from(self.size) * 8);
                 (code == 64 || low_destination < 8)
@@ -324,7 +326,9 @@ impl AluReadInput {
                 value
             }
             Operation::Mulx { low_destination } => {
-                let (high, _) = self.destination.ok_or("missing MMIO MULX high destination")?;
+                let (high, _) = self
+                    .destination
+                    .ok_or("missing MMIO MULX high destination")?;
                 let (low_value, high_value) = bmi2::multiply_halves(width_bits, self.other, memory);
                 let low_destination = usize::from(low_destination);
                 let low = (low_destination != high.index).then_some((low_destination, low_value));
@@ -685,7 +689,10 @@ fn prepare_mulx<M: PhysicalMemory>(
     let width = source.width_bits;
     if !instruction.operands_complete
         || instruction.flow != Flow::Next
-        || instruction.operands.iter().any(|operand| operand.conditional)
+        || instruction
+            .operands
+            .iter()
+            .any(|operand| operand.conditional)
         || record.qualification & 3 != 1
         || source.kind != OperandKind::Memory
         || !source.read
@@ -713,7 +720,9 @@ fn prepare_mulx<M: PhysicalMemory>(
     let input = AluReadInput {
         size,
         length,
-        operation: Operation::Mulx { low_destination: low.index as u8 },
+        operation: Operation::Mulx {
+            low_destination: low.index as u8,
+        },
         other: context.registers[2] & high.mask(),
         memory_left: false,
         flags_before: context.rflags,

@@ -463,7 +463,9 @@ impl Scheduler {
                         self.running.extend(root.children.newborn.drain(..));
                         self.turns_to_root = self.running.len();
                     }
-                    super::parallel::ParallelExit::Cancelled => unreachable!("no cancellation flag"),
+                    super::parallel::ParallelExit::Cancelled => {
+                        unreachable!("no cancellation flag")
+                    }
                 }
             }
             match self.run_slice(root, 1, &cancelled) {

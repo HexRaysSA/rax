@@ -148,11 +148,17 @@ impl RmwInput {
         }
         if matches!(self.flags, FlagEffect::ComparePair) {
             return match self.operation {
-                MmioRmwOp::CompareExchange { expected, replacement } => {
+                MmioRmwOp::CompareExchange {
+                    expected,
+                    replacement,
+                } => {
                     expected == register_pair32(registers, 0, 2)
                         && replacement == register_pair32(registers, 3, 1)
                 }
-                MmioRmwOp::CompareExchange16B { expected, replacement } => {
+                MmioRmwOp::CompareExchange16B {
+                    expected,
+                    replacement,
+                } => {
                     code == 64
                         && expected == register_pair64(registers, 0, 2)
                         && replacement == register_pair64(registers, 3, 1)

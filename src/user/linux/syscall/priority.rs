@@ -55,12 +55,7 @@ fn find(c: &Ctx<'_>, pid: i32) -> Result<Sched, Errno> {
     {
         return Ok(t.sched.lock().unwrap().clone());
     }
-    if let Some(sched) = c
-        .p
-        .parallel_inboxes
-        .as_ref()
-        .and_then(|m| m.sched_of(pid))
-    {
+    if let Some(sched) = c.p.parallel_inboxes.as_ref().and_then(|m| m.sched_of(pid)) {
         return Ok(sched.lock().unwrap().clone());
     }
     Err(Errno(ESRCH))

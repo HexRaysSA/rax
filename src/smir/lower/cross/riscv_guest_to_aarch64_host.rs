@@ -1080,7 +1080,11 @@ impl RiscVAarch64Lowerer {
         Ok(())
     }
 
-    fn emit_fast_tlb_probe(&mut self, size: u32, write: bool) -> Result<Vec<(usize, u32)>, LowerError> {
+    fn emit_fast_tlb_probe(
+        &mut self,
+        size: u32,
+        write: bool,
+    ) -> Result<Vec<(usize, u32)>, LowerError> {
         let mut slow = Vec::with_capacity(3);
         let tlb_off = if write {
             RV_WRITE_TLB_PTR_OFFSET
@@ -2019,14 +2023,13 @@ impl RiscVAarch64Lowerer {
         })
     }
 
-    fn emit_branch_or_backedge(&mut self, from: BlockId, target: BlockId) -> Result<(), LowerError> {
+    fn emit_branch_or_backedge(
+        &mut self,
+        from: BlockId,
+        target: BlockId,
+    ) -> Result<(), LowerError> {
         if let Some(&target_pc) = self.backedges.get(&(from, target)) {
-            self.emit_ldst_unsigned(
-                TMP0,
-                STATE,
-                true,
-                RV_EXIT_REQUEST_PTR_OFFSET,
-            );
+            self.emit_ldst_unsigned(TMP0, STATE, true, RV_EXIT_REQUEST_PTR_OFFSET);
             let null_kick = self.code.position();
             self.emit(0xb400_0000 | u32::from(TMP0)); // cbz tmp0, skip_kick
             // ldr w(TMP0), [TMP0] (zero-extends to x(TMP0))

@@ -136,11 +136,10 @@ pub fn entry(
         }
         Verdict::KillThread(datum) | Verdict::KillProcess(datum) => {
             c.t.seccomp.mode = sc::MODE_DEAD;
-            let in_flight_others = c
-                .p
-                .parallel_inboxes
-                .as_ref()
-                .map_or(0, |m| m.other_live_count(c.t.tid));
+            let in_flight_others =
+                c.p.parallel_inboxes
+                    .as_ref()
+                    .map_or(0, |m| m.other_live_count(c.t.tid));
             let last = c.peers.lo.is_empty() && c.peers.hi.is_empty() && in_flight_others == 0;
             if matches!(verdict, Verdict::KillThread(_)) && !last {
                 return Some(Outcome::KillThread(SIGSYS));

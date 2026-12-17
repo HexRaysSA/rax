@@ -295,11 +295,23 @@ mod tests {
         let mut st_par = vec![RaxStatus::Internal; items.len()];
 
         assert_eq!(
-            rax_decode_batch(items.as_ptr(), items.len(), 1, dec_seq.as_mut_ptr(), std::ptr::null_mut()),
+            rax_decode_batch(
+                items.as_ptr(),
+                items.len(),
+                1,
+                dec_seq.as_mut_ptr(),
+                std::ptr::null_mut()
+            ),
             RaxStatus::Ok
         );
         assert_eq!(
-            rax_decode_batch(items.as_ptr(), items.len(), 4, dec_par.as_mut_ptr(), st_par.as_mut_ptr()),
+            rax_decode_batch(
+                items.as_ptr(),
+                items.len(),
+                4,
+                dec_par.as_mut_ptr(),
+                st_par.as_mut_ptr()
+            ),
             RaxStatus::Ok
         );
         for i in 0..items.len() {
@@ -317,11 +329,23 @@ mod tests {
         let mut an_par = vec![RaxAnalysis::zeroed(); items.len()];
         let mut an_st = vec![RaxStatus::Internal; items.len()];
         assert_eq!(
-            rax_analyze_batch(items.as_ptr(), items.len(), 1, an_seq.as_mut_ptr(), std::ptr::null_mut()),
+            rax_analyze_batch(
+                items.as_ptr(),
+                items.len(),
+                1,
+                an_seq.as_mut_ptr(),
+                std::ptr::null_mut()
+            ),
             RaxStatus::Ok
         );
         assert_eq!(
-            rax_analyze_batch(items.as_ptr(), items.len(), 4, an_par.as_mut_ptr(), an_st.as_mut_ptr()),
+            rax_analyze_batch(
+                items.as_ptr(),
+                items.len(),
+                4,
+                an_par.as_mut_ptr(),
+                an_st.as_mut_ptr()
+            ),
             RaxStatus::Ok
         );
         for i in 0..items.len() {
@@ -329,7 +353,10 @@ mod tests {
             assert_ne!(an_par[i].flags & RAX_ANALYSIS_VALID, 0);
             assert_ne!(an_par[i].flags & RAX_ANALYSIS_HAS_SMIR, 0);
             assert_eq!(an_seq[i].flags, an_par[i].flags);
-            assert_eq!(an_seq[i].required_effect_count, an_par[i].required_effect_count);
+            assert_eq!(
+                an_seq[i].required_effect_count,
+                an_par[i].required_effect_count
+            );
             assert_eq!(an_seq[i].smir_op_count, an_par[i].smir_op_count);
         }
     }

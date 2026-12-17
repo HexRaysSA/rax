@@ -162,10 +162,7 @@ mod tests {
         });
 
         assert!(table.match_read(0x1000, 4).is_none());
-        assert_eq!(
-            table.match_write(0x1002, 2).map(|w| w.addr),
-            Some(0x1000)
-        );
+        assert_eq!(table.match_write(0x1002, 2).map(|w| w.addr), Some(0x1000));
         assert_eq!(table.match_read(0x2004, 4).map(|w| w.addr), Some(0x2000));
         assert!(table.match_write(0x2004, 4).is_none());
         assert_eq!(table.match_read(0x3000, 1).map(|w| w.addr), Some(0x3000));

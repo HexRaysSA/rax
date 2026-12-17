@@ -450,7 +450,8 @@ impl crate::devices::pci::PciIrqSink for PcPciIrqSink {
                 apics.push(guard);
             }
             let selected = |apic: &LocalApic| {
-                (nmi || apic.is_enabled()) && routing::matches_destination(apic, destination, logical)
+                (nmi || apic.is_enabled())
+                    && routing::matches_destination(apic, destination, logical)
             };
             let lowest = (delivery_mode == 1)
                 .then(|| {

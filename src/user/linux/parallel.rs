@@ -178,7 +178,10 @@ impl ParallelInboxes {
     pub(crate) fn sched_of(&self, tid: i32) -> Option<Arc<Mutex<super::priority::Sched>>> {
         let map = self.workers.lock().unwrap_or_else(|e| e.into_inner());
         let inbox = map.get(&tid)?;
-        inbox.alive.load(Ordering::Acquire).then(|| inbox.sched.clone())
+        inbox
+            .alive
+            .load(Ordering::Acquire)
+            .then(|| inbox.sched.clone())
     }
 
     /// Snapshot of all live off-lock workers' `(tid, Arc<Mutex<Sched>>)`.
@@ -205,7 +208,11 @@ impl ParallelInboxes {
         if !inbox.alive.load(Ordering::Acquire) {
             return 0;
         }
-        inbox.meta.lock().unwrap_or_else(|e| e.into_inner()).sysvsem_id
+        inbox
+            .meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sysvsem_id
     }
 
     /// Whether any live off-lock worker besides `exclude_tid` holds a SysV undo list.
@@ -252,12 +259,7 @@ impl ParallelInboxes {
 
     /// Propagate a `SECCOMP_FILTER_FLAG_TSYNC` filter chain and `no_new_privs`
     /// to every live off-lock worker besides `exclude_tid`.
-    pub(crate) fn tsync_apply(
-        &self,
-        exclude_tid: i32,
-        chain: &super::seccomp::Seccomp,
-        nnp: bool,
-    ) {
+    pub(crate) fn tsync_apply(&self, exclude_tid: i32, chain: &super::seccomp::Seccomp, nnp: bool) {
         let targets: Vec<Arc<WorkerInbox>> = {
             let map = self.workers.lock().unwrap_or_else(|e| e.into_inner());
             map.iter()
@@ -283,7 +285,13 @@ impl ParallelInboxes {
         if !target.alive.load(Ordering::Acquire) {
             return None;
         }
-        Some(target.meta.lock().unwrap_or_else(|e| e.into_inner()).cpu_affinity)
+        Some(
+            target
+                .meta
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .cpu_affinity,
+        )
     }
 
     /// Update an off-lock worker's CPU affinity mask.
@@ -310,7 +318,14 @@ impl ParallelInboxes {
         if !target.alive.load(Ordering::Acquire) {
             return None;
         }
-        Some(target.meta.lock().unwrap_or_else(|e| e.into_inner()).comm.clone())
+        Some(
+            target
+                .meta
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .comm
+                .clone(),
+        )
     }
 
     /// Update an off-lock worker's `comm` name by TID (`comm_write`).
@@ -761,13 +776,8 @@ pub(super) fn run_parallel(
             if thread.cpu_id != cpu_slot.cpu_id() {
                 thread.cpu_id = cpu_slot.cpu_id();
                 if let Some(r) = &mut thread.rseq {
-                    let _ = super::rseq::set_ids(
-                        &ctx.space,
-                        r.addr,
-                        thread.cpu_id,
-                        0,
-                        thread.cpu_id,
-                    );
+                    let _ =
+                        super::rseq::set_ids(&ctx.space, r.addr, thread.cpu_id, 0, thread.cpu_id);
                 }
             }
 
@@ -925,8 +935,7 @@ pub(super) fn run_parallel(
                     }
                     CpuEvent::Internal(why) => {
                         let pc = proc.threads[idx].cpu.pc();
-                        proc.state.exit =
-                            Some(ExitStatus::Internal(format!("{why} (pc {pc:#x})")));
+                        proc.state.exit = Some(ExitStatus::Internal(format!("{why} (pc {pc:#x})")));
                         ctx.stop_all.store(true, Ordering::Release);
                         ctx.wake_all(kick_bits::STOP);
                         break 'worker;
@@ -1111,10 +1120,7 @@ pub(super) fn run_parallel(
             if ctx_ref.active_workers.load(Ordering::Acquire) == 0 {
                 break;
             }
-            if ctx_ref
-                .cancelled
-                .is_some_and(|c| c.load(Ordering::Acquire))
-            {
+            if ctx_ref.cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
                 ctx_ref.stop_all.store(true, Ordering::Release);
                 ctx_ref.wake_all(kick_bits::STOP);
             }

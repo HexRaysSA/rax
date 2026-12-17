@@ -90,19 +90,15 @@ pub(in crate::isa::x86_64) fn cmpccxadd(
     let add = add & mask;
     let base_rflags = vcpu.regs.rflags;
     let mut final_rflags = base_rflags;
-    let (old, _) = vcpu.mmu.atomic_cmpccxadd_mem(
-        address,
-        size,
-        add,
-        &vcpu.sregs,
-        |observed| {
+    let (old, _) = vcpu
+        .mmu
+        .atomic_cmpccxadd_mem(address, size, add, &vcpu.sregs, |observed| {
             let obs = observed & mask;
             let mut cand = base_rflags;
             flags::update_flags_sub(&mut cand, obs, cmp, obs.wrapping_sub(cmp) & mask, size);
             final_rflags = cand;
             flags::condition_holds(cand, condition_code)
-        },
-    )?;
+        })?;
 
     vcpu.set_reg(cmp_register, old & mask, size);
     vcpu.regs.rflags = final_rflags;
@@ -207,9 +203,9 @@ pub fn cmpxchg_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
     let al = (vcpu.regs.rax & 0xFF) as u8;
 
     let (dst, matched) = if is_memory && ctx.has_lock {
-        let (old, ok) = vcpu
-            .mmu
-            .atomic_cas_mem(addr, 1, u64::from(al), u64::from(src), &vcpu.sregs)?;
+        let (old, ok) =
+            vcpu.mmu
+                .atomic_cas_mem(addr, 1, u64::from(al), u64::from(src), &vcpu.sregs)?;
         (old as u8, ok)
     } else if is_memory {
         let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)?;

@@ -212,9 +212,8 @@ pub(super) fn run_parallel(
         let mut thread_opt = Some(initial);
         let kick = Arc::new(VcpuKick::new());
         ctx.space.register_kick(&kick);
-        let wake_pipe = Arc::new(
-            WakePipe::new().expect("failed to create Darwin worker wake pipe"),
-        );
+        let wake_pipe =
+            Arc::new(WakePipe::new().expect("failed to create Darwin worker wake pipe"));
         {
             let mut map = ctx.workers_map.lock().unwrap_or_else(|e| e.into_inner());
             map.insert(
@@ -461,10 +460,7 @@ pub(super) fn run_parallel(
             if ctx_ref.active_workers.load(Ordering::Acquire) == 0 {
                 break;
             }
-            if ctx_ref
-                .cancelled
-                .is_some_and(|c| c.load(Ordering::Acquire))
-            {
+            if ctx_ref.cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
                 ctx_ref.stop_all.store(true, Ordering::Release);
                 ctx_ref.wake_all(kick_bits::STOP);
             }

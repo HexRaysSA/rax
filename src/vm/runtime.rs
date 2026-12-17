@@ -827,7 +827,10 @@ impl Vmm {
         if config.arch == ArchKind::X86_64 && !local_apics.is_empty() {
             let bank: Vec<Box<dyn crate::devices::bus::MmioDevice>> = local_apics
                 .iter()
-                .map(|apic| Box::new(LapicDevice::new(apic.clone())) as Box<dyn crate::devices::bus::MmioDevice>)
+                .map(|apic| {
+                    Box::new(LapicDevice::new(apic.clone()))
+                        as Box<dyn crate::devices::bus::MmioDevice>
+                })
                 .collect();
             mmio_bus.register_per_cpu(
                 MmioRange {

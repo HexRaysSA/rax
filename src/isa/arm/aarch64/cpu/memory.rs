@@ -591,38 +591,37 @@ impl AArch64Cpu {
             let s2 = self.get_x((s + 1) as u8);
             let t1 = self.get_x(rt);
             let t2 = self.get_x((t + 1) as u8);
-            let (lo, hi) = if !self.memory.is_big_endian()
-                && (addr & 0xFFF) + (total as u64) <= 4096
-            {
-                let pa = self.translate_address(addr, true, false)?;
-                self.memory
-                    .atomic_cas_pair_le(pa, elsize, (s1, s2), (t1, t2), order)?
-                    .0
-            } else if sz == 0 {
-                let hi_addr = addr.wrapping_add(4);
-                let lo = self.mem_read_u32(addr)?;
-                let hi = self.mem_read_u32(hi_addr)?;
-                if lo == s1 as u32 && hi == s2 as u32 {
-                    self.mem_write_u32(addr, t1 as u32)?;
-                    self.mem_write_u32(hi_addr, t2 as u32)?;
-                }
-                if order != std::sync::atomic::Ordering::Relaxed {
-                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-                }
-                (u64::from(lo), u64::from(hi))
-            } else {
-                let hi_addr = addr.wrapping_add(8);
-                let lo = self.mem_read_u64(addr)?;
-                let hi = self.mem_read_u64(hi_addr)?;
-                if lo == s1 && hi == s2 {
-                    self.mem_write_u64(addr, t1)?;
-                    self.mem_write_u64(hi_addr, t2)?;
-                }
-                if order != std::sync::atomic::Ordering::Relaxed {
-                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-                }
-                (lo, hi)
-            };
+            let (lo, hi) =
+                if !self.memory.is_big_endian() && (addr & 0xFFF) + (total as u64) <= 4096 {
+                    let pa = self.translate_address(addr, true, false)?;
+                    self.memory
+                        .atomic_cas_pair_le(pa, elsize, (s1, s2), (t1, t2), order)?
+                        .0
+                } else if sz == 0 {
+                    let hi_addr = addr.wrapping_add(4);
+                    let lo = self.mem_read_u32(addr)?;
+                    let hi = self.mem_read_u32(hi_addr)?;
+                    if lo == s1 as u32 && hi == s2 as u32 {
+                        self.mem_write_u32(addr, t1 as u32)?;
+                        self.mem_write_u32(hi_addr, t2 as u32)?;
+                    }
+                    if order != std::sync::atomic::Ordering::Relaxed {
+                        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                    }
+                    (u64::from(lo), u64::from(hi))
+                } else {
+                    let hi_addr = addr.wrapping_add(8);
+                    let lo = self.mem_read_u64(addr)?;
+                    let hi = self.mem_read_u64(hi_addr)?;
+                    if lo == s1 && hi == s2 {
+                        self.mem_write_u64(addr, t1)?;
+                        self.mem_write_u64(hi_addr, t2)?;
+                    }
+                    if order != std::sync::atomic::Ordering::Relaxed {
+                        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                    }
+                    (lo, hi)
+                };
             if sz == 0 {
                 self.set_w(rs, lo as u32);
                 self.set_w((s + 1) as u8, hi as u32);
@@ -670,8 +669,12 @@ impl AArch64Cpu {
             } else {
                 let val = if rt == 31 { 0 } else { self.get_x(rt) };
                 if !self.memory.is_big_endian() {
-                    self.memory
-                        .atomic_store_le(pa, width, val, std::sync::atomic::Ordering::SeqCst)?;
+                    self.memory.atomic_store_le(
+                        pa,
+                        width,
+                        val,
+                        std::sync::atomic::Ordering::SeqCst,
+                    )?;
                 } else {
                     std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
                     match size {
@@ -1276,7 +1279,8 @@ impl AArch64Cpu {
 
         let old = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
             let pa = self.translate_address(addr, true, false)?;
-            self.memory.atomic_rmw_le(pa, width, ram_op, operand, order)?
+            self.memory
+                .atomic_rmw_le(pa, width, ram_op, operand, order)?
         } else {
             let old = match size {
                 0 => self.mem_read_u8(addr)? as u64,

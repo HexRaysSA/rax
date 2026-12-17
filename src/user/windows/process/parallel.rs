@@ -195,7 +195,13 @@ impl Shared<'_> {
         added
     }
 
-    fn thread_can_pass_startup_gate(&self, tid: u32, main: bool, attached: bool, obj: crate::user::windows::objects::ObjId) -> bool {
+    fn thread_can_pass_startup_gate(
+        &self,
+        tid: u32,
+        main: bool,
+        attached: bool,
+        obj: crate::user::windows::objects::ObjId,
+    ) -> bool {
         if self.main_attached || main || attached {
             return true;
         }
@@ -232,11 +238,7 @@ pub(super) fn run_parallel(
     let slice_insns = proc.cfg.slice_insns.max(1);
     let cpu_slots = Arc::new(CpuSlotAllocator::new(proc.virtual_cpus));
 
-    let main_tid = proc
-        .threads
-        .values()
-        .find(|t| t.main)
-        .map(|t| t.tid);
+    let main_tid = proc.threads.values().find(|t| t.main).map(|t| t.tid);
     let main_attached = proc
         .threads
         .values()
@@ -304,10 +306,7 @@ pub(super) fn run_parallel(
                 break;
             }
             if shared.cancelled.is_some() {
-                let (next, _) = shared
-                    .spawn_cv
-                    .wait_timeout(guard, TIMER_POLL_CAP)
-                    .unwrap();
+                let (next, _) = shared.spawn_cv.wait_timeout(guard, TIMER_POLL_CAP).unwrap();
                 guard = next;
             } else {
                 guard = shared.spawn_cv.wait(guard).unwrap();
@@ -566,7 +565,11 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
                     // Event-driven sleep: put `Thread` back into `Proc.threads`
                     // so siblings/quiesce can inspect or signal it cleanly, then
                     // sleep on `state_cv` until signaled or the next deadline.
-                    let deadline = wait_clone.deadline().into_iter().chain(next_deadline(g.proc)).min();
+                    let deadline = wait_clone
+                        .deadline()
+                        .into_iter()
+                        .chain(next_deadline(g.proc))
+                        .min();
                     g.proc.threads.insert(tid, t);
                     if let Some(at) = deadline {
                         let delay = at.saturating_duration_since(Instant::now());

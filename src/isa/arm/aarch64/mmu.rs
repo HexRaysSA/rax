@@ -563,13 +563,13 @@ impl Mmu {
             let entry_value = memory
                 .atomic_load_le(entry_addr, 8, std::sync::atomic::Ordering::Acquire)
                 .map_err(|_| TranslationFault {
-                fault_type: TranslationFaultType::ExternalAbort,
-                level,
-                stage2: false,
-                s1ptw: false,
-                va,
-                ipa: None,
-            })?;
+                    fault_type: TranslationFaultType::ExternalAbort,
+                    level,
+                    stage2: false,
+                    s1ptw: false,
+                    va,
+                    ipa: None,
+                })?;
 
             let entry = PageTableEntry::from_raw(entry_value);
 

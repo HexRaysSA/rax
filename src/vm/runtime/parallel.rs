@@ -368,7 +368,11 @@ impl SharedDispatch {
             VcpuExit::Hlt => Ok(false),
             VcpuExit::Shutdown | VcpuExit::SystemEvent { .. } => {
                 #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-                if let Some(kvm) = self.vm.as_any().downcast_ref::<crate::backend::kvm::KvmVm>() {
+                if let Some(kvm) = self
+                    .vm
+                    .as_any()
+                    .downcast_ref::<crate::backend::kvm::KvmVm>()
+                {
                     let _ = kvm.power_off();
                 }
                 state.request_shutdown();
@@ -424,7 +428,10 @@ impl SharedDispatch {
                         pc.set_powered_off(true);
                     }
                     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-                    if let Some(kvm) = self.vm.as_any().downcast_ref::<crate::backend::kvm::KvmVm>()
+                    if let Some(kvm) = self
+                        .vm
+                        .as_any()
+                        .downcast_ref::<crate::backend::kvm::KvmVm>()
                     {
                         let _ = kvm.power_off();
                     }
@@ -496,7 +503,11 @@ impl SharedDispatch {
             VcpuExit::Exception(vector) => {
                 #[cfg(feature = "debug")]
                 if vector == 3 && state.gdb_attached.load(Ordering::Acquire) {
-                    let bp_addr = vcpu.get_regs().map(|r| r.rip).unwrap_or(0).saturating_sub(1);
+                    let bp_addr = vcpu
+                        .get_regs()
+                        .map(|r| r.rip)
+                        .unwrap_or(0)
+                        .saturating_sub(1);
                     let is_gdb_bp = state
                         .gdb_breakpoints
                         .read()
@@ -562,8 +573,7 @@ fn resolve_simple_targets(
                 } else if format == 0xf {
                     logical_id & destination != 0
                 } else if format == 0 {
-                    logical_id & 0xf0 == destination & 0xf0
-                        && logical_id & destination & 0x0f != 0
+                    logical_id & 0xf0 == destination & 0xf0 && logical_id & destination & 0x0f != 0
                 } else {
                     false
                 }
@@ -705,7 +715,8 @@ impl Vmm {
                     .spawn_scoped(scope, move || {
                         let _timing = shared.timing_context.enter();
                         #[cfg(feature = "trace")]
-                        let _trace = crate::observability::trace::VcpuTraceGuard::enter(cpu_id as u32);
+                        let _trace =
+                            crate::observability::trace::VcpuTraceGuard::enter(cpu_id as u32);
                         crate::observability::memtrace::set_current_actor_id(cpu_id as u32);
                         let mut participant = state.quiesce.register(kick.clone());
                         // Start inactive while retrieving the vCPU (or waiting offline).
@@ -1189,8 +1200,8 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
 
         // 3. Service any pending lifecycle/power transitions (INIT, SIPI, PSCI)
         // under QuiesceBarrier so all vCPUs are safely parked.
-        let needs_power = state.coord_flag.swap(false, Ordering::AcqRel)
-            || has_pending_lifecycle_work(vmm);
+        let needs_power =
+            state.coord_flag.swap(false, Ordering::AcqRel) || has_pending_lifecycle_work(vmm);
         if needs_power {
             with_quiesced_vmm(vmm, state, count, |vmm| {
                 vmm.route_interprocessor_requests()?;
@@ -1217,9 +1228,7 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
         }
     }
     #[cfg(feature = "debug")]
-    if !debugger_killed
-        && let Some(ref channels) = vmm.gdb_channels
-    {
+    if !debugger_killed && let Some(ref channels) = vmm.gdb_channels {
         let _ = channels.resp_tx.send(GdbResponse::Exited(0));
     }
     Ok(())

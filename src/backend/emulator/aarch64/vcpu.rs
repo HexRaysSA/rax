@@ -619,9 +619,7 @@ impl VCpu for Aarch64Vcpu {
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
-                let (step, attempts) = if use_jit_burst
-                    && (sampled_jump || remaining == budget)
-                {
+                let (step, attempts) = if use_jit_burst && (sampled_jump || remaining == budget) {
                     let pc = self.cpu.get_pc();
                     let before = self.cpu.instruction_count();
                     let (step, attempts) = self.cpu.step_system_jit_burst(remaining, sampled_jump);

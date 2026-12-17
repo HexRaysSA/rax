@@ -852,7 +852,11 @@ fn nested_dispatcher_containment_disables_each_filter_then_searches_real_outer_h
             Outcome::Continue
         );
         assert_eq!(t.cpu.pc(), handler);
-        assert_eq!(hits.load(Ordering::Relaxed), 1, "disabled inner filter must not catch itself");
+        assert_eq!(
+            hits.load(Ordering::Relaxed),
+            1,
+            "disabled inner filter must not catch itself"
+        );
         assert_eq!(
             drops.load(Ordering::Relaxed),
             0,

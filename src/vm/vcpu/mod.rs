@@ -490,10 +490,7 @@ pub trait VCpu: Send {
     }
 
     /// Bind PC HPET MMIO to the same device polled by the VMM.
-    fn attach_hpet(
-        &mut self,
-        _hpet: std::sync::Arc<std::sync::Mutex<crate::devices::hpet::Hpet>>,
-    ) {
+    fn attach_hpet(&mut self, _hpet: std::sync::Arc<std::sync::Mutex<crate::devices::hpet::Hpet>>) {
     }
 
     /// Attach the shared PL011 console device so the vCPU's memory bridge can

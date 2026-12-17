@@ -408,14 +408,21 @@ pub fn status(p: &ProcState, t: &Thread, threads: usize) -> Vec<u8> {
     let _ = writeln!(s, "NoNewPrivs:\t{}", u8::from(t.no_new_privs));
     let _ = writeln!(s, "Seccomp:\t{}", t.seccomp.mode);
     let _ = writeln!(s, "Seccomp_filters:\t{}", t.seccomp.count());
-    let ncpus = p.virtual_cpus.clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS);
+    let ncpus = p
+        .virtual_cpus
+        .clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS);
     let cpu_mask: u64 = if ncpus >= 64 {
         u64::MAX
     } else {
         (1u64 << ncpus) - 1
     };
     if ncpus > 32 {
-        let _ = writeln!(s, "Cpus_allowed:\t{:x},{:08x}", cpu_mask >> 32, cpu_mask as u32);
+        let _ = writeln!(
+            s,
+            "Cpus_allowed:\t{:x},{:08x}",
+            cpu_mask >> 32,
+            cpu_mask as u32
+        );
     } else {
         let _ = writeln!(s, "Cpus_allowed:\t{cpu_mask:x}");
     }
@@ -649,7 +656,9 @@ pub fn lookup(p: &ProcState, cur: &Thread, threads: &[&Thread], guest: &str) -> 
         "/sys/devices/system/cpu/online"
         | "/sys/devices/system/cpu/possible"
         | "/sys/devices/system/cpu/present" => {
-            let ncpus = p.virtual_cpus.clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS);
+            let ncpus = p
+                .virtual_cpus
+                .clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS);
             let text = if ncpus <= 1 {
                 "0\n".to_string()
             } else {
@@ -678,9 +687,7 @@ pub fn owned(p: &ProcState, threads: &[&Thread], guest: &str) -> bool {
     // A live guest thread or a known process link retains its existing route.
     let is_live_tid = |id: i32| {
         threads.iter().any(|t| t.tid == id)
-            || p.parallel_inboxes
-                .as_ref()
-                .is_some_and(|m| m.has_tid(id))
+            || p.parallel_inboxes.as_ref().is_some_and(|m| m.has_tid(id))
     };
     if let Some(id) = path.strip_prefix("/proc/")
         && let Ok(id) = id.split('/').next().unwrap_or("").parse::<i32>()
@@ -900,9 +907,7 @@ fn thread_entry(
             let n = rest.strip_prefix("fdinfo/")?.parse::<i32>().ok()?;
             let own = |tid: i32| {
                 all.iter().any(|t| t.tid == tid)
-                    || p.parallel_inboxes
-                        .as_ref()
-                        .is_some_and(|m| m.has_tid(tid))
+                    || p.parallel_inboxes.as_ref().is_some_and(|m| m.has_tid(tid))
             };
             super::fdinfo::fdinfo(p, &own, n).map(ProcEntry::File)
         }

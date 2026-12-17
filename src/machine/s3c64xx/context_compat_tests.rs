@@ -122,7 +122,8 @@ fn checkpoint_admits_only_the_versioned_spsr_projection() {
     cpu.cpu.spsr_svc = Psr::default();
     let mut v4_public = with_spsr(0).as_aarch32().unwrap().clone();
     v4_public.sregs = Default::default();
-    cpu.apply_context_record(&CpuState::Aarch32(v4_public), &v4).unwrap();
+    cpu.apply_context_record(&CpuState::Aarch32(v4_public), &v4)
+        .unwrap();
     assert_eq!(
         cpu.get_state().unwrap().as_aarch32().unwrap().regs.spsr,
         SAVED

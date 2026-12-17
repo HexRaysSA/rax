@@ -166,7 +166,8 @@ pub(super) fn handle(
                     GdbResponse::Ok => send_ok(stream)?,
                     GdbResponse::ThreadStop { signal, index } => {
                         send_ok(stream)?;
-                        if let Some(body) = non_stop.push_stop(StopEvent::thread_stop(signal, index))
+                        if let Some(body) =
+                            non_stop.push_stop(StopEvent::thread_stop(signal, index))
                         {
                             non_stop::send_stop_notification(stream, &body)?;
                         }
@@ -178,8 +179,8 @@ pub(super) fn handle(
                         addr,
                     } => {
                         send_ok(stream)?;
-                        if let Some(body) =
-                            non_stop.push_stop(StopEvent::watchpoint_stop(signal, index, kind, addr))
+                        if let Some(body) = non_stop
+                            .push_stop(StopEvent::watchpoint_stop(signal, index, kind, addr))
                         {
                             non_stop::send_stop_notification(stream, &body)?;
                         }

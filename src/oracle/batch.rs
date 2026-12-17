@@ -61,10 +61,7 @@ pub fn decode_batch_json(
     let mut slots: Vec<Option<Result<Value, String>>> = (0..inputs.len()).map(|_| None).collect();
 
     std::thread::scope(|scope| {
-        for (in_chunk, out_chunk) in inputs
-            .chunks(chunk_size)
-            .zip(slots.chunks_mut(chunk_size))
-        {
+        for (in_chunk, out_chunk) in inputs.chunks(chunk_size).zip(slots.chunks_mut(chunk_size)) {
             scope.spawn(move || {
                 for (item, slot) in in_chunk.iter().zip(out_chunk.iter_mut()) {
                     *slot = Some(decode_to_json(&item.bytes, &item.options));
@@ -97,10 +94,7 @@ pub fn decode_batch_json_with_seed(
     let mut slots: Vec<Option<Result<Value, String>>> = (0..inputs.len()).map(|_| None).collect();
 
     std::thread::scope(|scope| {
-        for (in_chunk, out_chunk) in inputs
-            .chunks(chunk_size)
-            .zip(slots.chunks_mut(chunk_size))
-        {
+        for (in_chunk, out_chunk) in inputs.chunks(chunk_size).zip(slots.chunks_mut(chunk_size)) {
             scope.spawn(move || {
                 for ((bytes, opts, seed), slot) in in_chunk.iter().zip(out_chunk.iter_mut()) {
                     *slot = Some(decode_to_json_with_seed(bytes, opts, seed.as_ref()));

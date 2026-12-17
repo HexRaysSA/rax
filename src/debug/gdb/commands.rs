@@ -118,8 +118,7 @@ pub(super) fn handle_command_stateful(
     non_stop: &mut NonStopState,
     cached_arch: &mut Option<ArchKind>,
 ) -> std::io::Result<bool> {
-    if let Some(keep) =
-        super::thread_commands::handle(packet, stream, channels, pending, non_stop)?
+    if let Some(keep) = super::thread_commands::handle(packet, stream, channels, pending, non_stop)?
     {
         return Ok(keep);
     }
@@ -299,11 +298,7 @@ pub(super) fn handle_command_stateful(
                 };
                 channels.cmd_tx.send(req).ok();
             } else if let Some(kind) = WatchpointKind::from_rsp_type(bp_type) {
-                let len = parts
-                    .get(2)
-                    .and_then(|s| parse_addr(s))
-                    .unwrap_or(1)
-                    .max(1);
+                let len = parts.get(2).and_then(|s| parse_addr(s)).unwrap_or(1).max(1);
                 let req = if cmd == 'Z' {
                     GdbCommand::SetWatchpoint { kind, addr, len }
                 } else {

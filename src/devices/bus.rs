@@ -158,7 +158,8 @@ impl IoBus {
                     .map_err(|_| Error::Emulator("PIO device lock poisoned".into()))?;
                 *byte = guard.read(current_port);
             } else if let Some(ref pci) = self.pci {
-                *byte = crate::devices::pci::PciStub::io_read_via(pci, current_port).unwrap_or(0xff);
+                *byte =
+                    crate::devices::pci::PciStub::io_read_via(pci, current_port).unwrap_or(0xff);
             } else {
                 *byte = 0xff;
             }

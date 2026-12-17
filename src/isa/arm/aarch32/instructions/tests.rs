@@ -2143,15 +2143,20 @@ fn armv8_exception_returns_restore_illegal_execution_status() {
     const TARGET: u32 = 0x500;
     let mut mismatches = Vec::new();
     for (operation, raw, base, writeback) in [
-        ("MOVS",          0xe1b0_f00eu32, 0,  0),
-        ("LDMIA",         0xe8f2_8001,    2,  8),
-        ("POP-form",      0xe8fd_8001,    13, 8),
-        ("RFEIA",         0xf8b2_0a00,    2,  8),
-        ("ERET",          0xe160_006e,    0,  0),
+        ("MOVS", 0xe1b0_f00eu32, 0, 0),
+        ("LDMIA", 0xe8f2_8001, 2, 8),
+        ("POP-form", 0xe8fd_8001, 13, 8),
+        ("RFEIA", 0xf8b2_0a00, 2, 8),
+        ("ERET", 0xe160_006e, 0, 0),
     ] {
         let decoded = Decoder::new_arm().decode(&raw.to_le_bytes()).unwrap();
-        for (mode, legal) in [(0x13, true), (0x1f, true), (0x15, false),
-                             (0x16, false), (0x1a, false)] {
+        for (mode, legal) in [
+            (0x13, true),
+            (0x1f, true),
+            (0x15, false),
+            (0x16, false),
+            (0x1a, false),
+        ] {
             let mut cpu = make_cpu();
             cpu.configure_fp_profile(Aarch32Isa::V8A32);
             cpu.set_nonsecure(true);
@@ -2170,14 +2175,25 @@ fn armv8_exception_returns_restore_illegal_execution_status() {
             }
             let mut executor = Executor::new(&mut cpu, &mut memory);
             let outcome = executor.execute(&decoded);
-            let expected = if legal { saved } else { SAVED_STATUS | (1 << 20) | 0x13 };
+            let expected = if legal {
+                saved
+            } else {
+                SAVED_STATUS | (1 << 20) | 0x13
+            };
             if !matches!(outcome, ExecResult::Branch(TARGET))
                 || executor.cpu.cpsr.to_u32() != expected
                 || executor.cpu.is_secure()
-                || (writeback != 0 && executor.cpu.cpsr.mode == 0x13
+                || (writeback != 0
+                    && executor.cpu.cpsr.mode == 0x13
                     && executor.cpu.regs[base] != 0x200 + writeback)
             {
-                mismatches.push((operation, mode, outcome, executor.cpu.cpsr.to_u32(), expected));
+                mismatches.push((
+                    operation,
+                    mode,
+                    outcome,
+                    executor.cpu.cpsr.to_u32(),
+                    expected,
+                ));
             }
             if !legal
                 && ExceptionType::for_illegal_aarch32_state(executor.cpu)
@@ -2223,9 +2239,16 @@ fn armv8_exception_returns_from_hyp_set_il_before_the_destination() {
         let mut executor = Executor::new(&mut cpu, &mut memory);
         executor.exclusive_monitor.address = Some(0x800);
         executor.exclusive_monitor.size = 4;
-        assert!(matches!(executor.execute(&eret), ExecResult::Branch(TARGET)));
+        assert!(matches!(
+            executor.execute(&eret),
+            ExecResult::Branch(TARGET)
+        ));
         assert_eq!(executor.exclusive_monitor.address, None);
-        let expected = if legal { FLAGS | mode } else { FLAGS | 0x0010_001a };
+        let expected = if legal {
+            FLAGS | mode
+        } else {
+            FLAGS | 0x0010_001a
+        };
         assert_eq!(executor.cpu.cpsr.to_u32(), expected);
         assert!(!executor.cpu.is_secure());
 
@@ -2379,8 +2402,8 @@ fn a32_banked_transfers_require_a_mode_with_an_spsr() {
 #[test]
 fn armv8_thumb_returns_restore_only_admitted_it_state() {
     use crate::config::Aarch32Isa;
-    use crate::isa::arm::aarch32::cp15::Sctlr;
     use crate::isa::arm::Decoder;
+    use crate::isa::arm::aarch32::cp15::Sctlr;
 
     const TARGET: u32 = 0x503;
     const FRAME: u32 = 0x200;
@@ -2390,8 +2413,15 @@ fn armv8_thumb_returns_restore_only_admitted_it_state() {
         (true, [0xde, 0xf3, 0x00, 0x8f]),  // ERET
     ] {
         let insn = Decoder::new_thumb().decode(&code).unwrap();
-        assert_eq!(insn.mnemonic, if hyp { Mnemonic::ERET } else { Mnemonic::RFE });
-        let handler = if hyp { ProcessorMode::Hyp } else { ProcessorMode::Supervisor };
+        assert_eq!(
+            insn.mnemonic,
+            if hyp { Mnemonic::ERET } else { Mnemonic::RFE }
+        );
+        let handler = if hyp {
+            ProcessorMode::Hyp
+        } else {
+            ProcessorMode::Supervisor
+        };
         for (itd, thumb, it, illegal, expected_it) in [
             (false, true, 0x0c, false, 0x0c),
             (true, true, 0x0c, false, 0),

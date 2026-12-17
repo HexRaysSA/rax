@@ -124,20 +124,12 @@ impl Mmu {
                 };
                 if ok {
                     self.memory_domain.notify_host_write(ptr, usize::from(size));
-                    self.code_pages.notify_write_host(
-                        ptr,
-                        usize::from(size),
-                        self.kick.as_ref(),
-                    );
+                    self.code_pages
+                        .notify_write_host(ptr, usize::from(size), self.kick.as_ref());
                 }
                 self.record(crate::vm::vcpu::MemAccess::Read, vaddr, size, old);
                 if ok {
-                    self.record(
-                        crate::vm::vcpu::MemAccess::Write,
-                        vaddr,
-                        size,
-                        replacement,
-                    );
+                    self.record(crate::vm::vcpu::MemAccess::Write, vaddr, size, replacement);
                 }
                 return Ok((old, ok));
             }
@@ -178,9 +170,8 @@ impl Mmu {
 
         let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
         if let Some(ptr) = self.ram_atomic_ptr(paddr, 16) {
-            let (old, ok) = unsafe {
-                atomic_ram::atomic_cas_128_le_ptr(ptr as *mut u8, expected, replacement)
-            };
+            let (old, ok) =
+                unsafe { atomic_ram::atomic_cas_128_le_ptr(ptr as *mut u8, expected, replacement) };
             if ok {
                 self.memory_domain.notify_host_write(ptr, 16);
                 self.code_pages
@@ -249,7 +240,11 @@ impl Mmu {
                 self.memory_domain.notify_host_write(ptr, usize::from(size));
                 self.code_pages
                     .notify_write_host(ptr, usize::from(size), self.kick.as_ref());
-                let mask = if size == 8 { u64::MAX } else { u64::from(u32::MAX) };
+                let mask = if size == 8 {
+                    u64::MAX
+                } else {
+                    u64::from(u32::MAX)
+                };
                 let written = if matched {
                     old.wrapping_add(addend) & mask
                 } else {
@@ -269,7 +264,11 @@ impl Mmu {
         let mut buf = [0u8; 8];
         self.read(vaddr, &mut buf[..usize::from(size)], sregs)?;
         self.preflight_write_range(vaddr, usize::from(size), sregs)?;
-        let mask = if size == 8 { u64::MAX } else { u64::from(u32::MAX) };
+        let mask = if size == 8 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        };
         let old = u64::from_le_bytes(buf) & mask;
         let matched = predicate(old);
         let new = if matched {

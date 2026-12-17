@@ -365,7 +365,8 @@ impl OnExitState {
         };
         let size = bytes(p, capacity)?;
         self.0
-            .lock().unwrap()
+            .lock()
+            .unwrap()
             .owned
             .try_reserve(1)
             .map_err(|_| TableError::NoMemory)?;

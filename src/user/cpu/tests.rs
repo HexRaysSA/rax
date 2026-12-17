@@ -417,7 +417,10 @@ fn a64_user_native_slice_reports_memory_fault_after_committed_prefix() {
     assert_eq!(cpu.core().instruction_count(), 1000);
 }
 
-#[cfg(all(feature = "smir-jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[test]
 fn a64_user_run_promotes_natively_and_advances_cycle_count() {
     use crate::isa::arm::common::cpu::ArmCpu;
@@ -434,7 +437,8 @@ fn a64_user_run_promotes_natively_and_advances_cycle_count() {
     let mut interp = a64(&code);
     interp.core_mut().set_jit_enabled(false);
     for cpu in [&mut jit, &mut interp] {
-        cpu.core_mut().bind_el0_cycle_counter(|cycles| cycles * 3 + 7);
+        cpu.core_mut()
+            .bind_el0_cycle_counter(|cycles| cycles * 3 + 7);
         cpu.core_mut().set_x(2, 200);
     }
 
@@ -446,11 +450,17 @@ fn a64_user_run_promotes_natively_and_advances_cycle_count() {
     assert_eq!(jit.core().get_x(0), 200);
     assert_eq!(jit.core().get_x(3), interp.core().get_x(3));
     assert_eq!(jit.core().cycle_count(), interp.core().cycle_count());
-    assert_eq!(jit.core().instruction_count(), interp.core().instruction_count());
+    assert_eq!(
+        jit.core().instruction_count(),
+        interp.core().instruction_count()
+    );
     assert!(jit.core().bounded_native_runs() > 0);
 }
 
-#[cfg(all(feature = "smir-jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[test]
 fn a64_user_tbi0_tagged_pointers_match_interpreter_under_jit() {
     let code = [
@@ -1544,7 +1554,9 @@ fn x86_user_run_budget_respects_rflags_tf_single_step() {
             assert_eq!(actual.vector, 1);
             assert_eq!(actual.return_rip, CODE + 1);
         }
-        (actual, expected) => panic!("expected #DB parity: actual={actual:?} expected={expected:?}"),
+        (actual, expected) => {
+            panic!("expected #DB parity: actual={actual:?} expected={expected:?}")
+        }
     }
 }
 

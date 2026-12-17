@@ -97,9 +97,7 @@ impl Aarch32X86_64Lowerer {
 
     pub(super) fn lower_terminator(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
         match &block.terminator {
-            Terminator::Branch { target } => {
-                self.emit_jump_to_block(block.id, *target)
-            }
+            Terminator::Branch { target } => self.emit_jump_to_block(block.id, *target),
             Terminator::CondBranch {
                 cond,
                 true_target,

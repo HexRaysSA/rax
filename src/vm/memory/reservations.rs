@@ -9,9 +9,7 @@ use crate::vm::sync::kick::{VcpuKick, kick_bits};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use vm_memory::{
-    GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion,
-};
+use vm_memory::{GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion};
 
 #[path = "reservation_atomic.rs"]
 mod atomic;
@@ -179,15 +177,12 @@ impl SlotEntry {
                     );
                 }
             }
-            let _ = tr.active_monitors.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |c| c.checked_sub(1),
-            );
+            let _ = tr
+                .active_monitors
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
         }
-        let _ = ACTIVE_RESERVATIONS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
-            c.checked_sub(1)
-        });
+        let _ = ACTIVE_RESERVATIONS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
     }
 
     fn set(&self, next: Option<PhysicalReservation>) -> Option<PhysicalReservation> {
@@ -516,7 +511,10 @@ impl MemoryDomain {
                 }
             }
         }
-        FrozenDomain { domain: self, state }
+        FrozenDomain {
+            domain: self,
+            state,
+        }
     }
     fn physical_address(memory: &GuestMemoryMmap, address: u64) -> Option<usize> {
         let region = memory.find_region(GuestAddress(address))?;
@@ -752,8 +750,12 @@ impl MemoryDomain {
                     // SAFETY: preflight verified the single-region bounds.
                     unsafe { atomic_ram::write_bytes_relaxed_ptr(ptr, bytes) };
                 });
-                CodePageDirectory::for_memory(memory)
-                    .notify_write_memory(memory, address, bytes.len(), None);
+                CodePageDirectory::for_memory(memory).notify_write_memory(
+                    memory,
+                    address,
+                    bytes.len(),
+                    None,
+                );
                 return Ok(());
             }
         }
@@ -766,8 +768,12 @@ impl MemoryDomain {
         };
         notify_invalidated_kicks(wakes);
         if res.is_ok() {
-            CodePageDirectory::for_memory(memory)
-                .notify_write_memory(memory, address, bytes.len(), None);
+            CodePageDirectory::for_memory(memory).notify_write_memory(
+                memory,
+                address,
+                bytes.len(),
+                None,
+            );
         }
         res
     }
@@ -793,8 +799,12 @@ impl MemoryDomain {
             old
         };
         notify_invalidated_kicks(wakes);
-        CodePageDirectory::for_memory(memory)
-            .notify_write_memory(memory, address, usize::from(size), None);
+        CodePageDirectory::for_memory(memory).notify_write_memory(
+            memory,
+            address,
+            usize::from(size),
+            None,
+        );
         Ok(old)
     }
 }
@@ -977,7 +987,12 @@ pub struct MappingReservation {
 impl Monitor {
     /// Bind a newly allocated cluster monitor to its PE before publication.
     pub(crate) fn bind_wfe(&self, event: Arc<AtomicBool>, kick: Arc<VcpuKick>) {
-        assert!(self.slot.on_invalidate.set(MonitorWake { event, kick }).is_ok());
+        assert!(
+            self.slot
+                .on_invalidate
+                .set(MonitorWake { event, kick })
+                .is_ok()
+        );
     }
 
     pub(crate) fn domain(&self) -> &Arc<MemoryDomain> {
@@ -1116,8 +1131,12 @@ impl Monitor {
         };
         notify_invalidated_kicks(wakes);
         if written {
-            CodePageDirectory::for_memory(memory)
-                .notify_write_memory(memory, address, bytes.len(), None);
+            CodePageDirectory::for_memory(memory).notify_write_memory(
+                memory,
+                address,
+                bytes.len(),
+                None,
+            );
         }
         Ok(written)
     }
@@ -1322,10 +1341,7 @@ mod tests {
         let event = Arc::new(super::AtomicBool::new(false));
         monitor.bind_wfe(event.clone(), kick.clone());
 
-        let host_base = memory
-            .find_region(GuestAddress(0))
-            .unwrap()
-            .as_ptr() as usize;
+        let host_base = memory.find_region(GuestAddress(0)).unwrap().as_ptr() as usize;
         assert!(!domain.has_page_reservation(host_base + 128));
 
         monitor.read_exclusive(&memory, 128, 8).unwrap();

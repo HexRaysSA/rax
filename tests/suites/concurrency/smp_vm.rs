@@ -139,24 +139,25 @@ fn riscv64_smp_sbi_v2_hsm_ipi_rfence_cluster() {
     mem.write_slice(&ECALL.to_le_bytes(), GuestAddress(0x1000))
         .unwrap();
 
-    let mut run_sbi = |hart: &mut Box<dyn VCpu>, eid: u64, fid: u64, a0: u64, a1: u64, a2: u64| -> (i64, u64) {
-        let CpuState::RiscV(mut st) = hart.get_state().unwrap() else {
-            panic!();
+    let mut run_sbi =
+        |hart: &mut Box<dyn VCpu>, eid: u64, fid: u64, a0: u64, a1: u64, a2: u64| -> (i64, u64) {
+            let CpuState::RiscV(mut st) = hart.get_state().unwrap() else {
+                panic!();
+            };
+            st.regs.pc = 0x1000;
+            st.regs.privilege = Some(1); // S-mode so ECALL routes to SBI v2.0 handler
+            st.regs.x[17] = eid;
+            st.regs.x[16] = fid;
+            st.regs.x[10] = a0;
+            st.regs.x[11] = a1;
+            st.regs.x[12] = a2;
+            hart.update_state(&CpuState::RiscV(st)).unwrap();
+            let _ = hart.step_insn().unwrap();
+            let CpuState::RiscV(after) = hart.get_state().unwrap() else {
+                panic!();
+            };
+            (after.regs.x[10] as i64, after.regs.x[11])
         };
-        st.regs.pc = 0x1000;
-        st.regs.privilege = Some(1); // S-mode so ECALL routes to SBI v2.0 handler
-        st.regs.x[17] = eid;
-        st.regs.x[16] = fid;
-        st.regs.x[10] = a0;
-        st.regs.x[11] = a1;
-        st.regs.x[12] = a2;
-        hart.update_state(&CpuState::RiscV(st)).unwrap();
-        let _ = hart.step_insn().unwrap();
-        let CpuState::RiscV(after) = hart.get_state().unwrap() else {
-            panic!();
-        };
-        (after.regs.x[10] as i64, after.regs.x[11])
-    };
 
     // 1. SBI Base: probe spec version >= 2.0 (EID=0x10, FID=0)
     let (err, ver) = run_sbi(&mut harts[0], 0x10, 0, 0, 0, 0);
@@ -169,7 +170,10 @@ fn riscv64_smp_sbi_v2_hsm_ipi_rfence_cluster() {
         assert_eq!(err, 0, "SBI HSM hart_stop failed for hart {target}");
         let (err, status) = run_sbi(&mut harts[0], 0x0048_534D, 2, target as u64, 0, 0);
         assert_eq!(err, 0);
-        assert_eq!(status, 1, "expected HsmState::Stopped (1) for hart {target}");
+        assert_eq!(
+            status, 1,
+            "expected HsmState::Stopped (1) for hart {target}"
+        );
         let (err, _) = run_sbi(
             &mut harts[0],
             0x0048_534D,
@@ -253,7 +257,9 @@ fn x86_64_lapic_ipi_storm_and_kicks() {
                     dev.write(LAPIC_BASE + 0x310, &((dst as u32) << 24).to_le_bytes());
                     // ICR Low (LAPIC_BASE + 0x300): Fixed delivery (000) | vector
                     dev.write(LAPIC_BASE + 0x300, &vector.to_le_bytes());
-                    if let Some(IpiRequest::Fixed { .. }) = apics[src].lock().unwrap().take_pending_ipi() {
+                    if let Some(IpiRequest::Fixed { .. }) =
+                        apics[src].lock().unwrap().take_pending_ipi()
+                    {
                         total.fetch_add(1, Ordering::Relaxed);
                         kicks[dst].raise(kick_bits::IRQ);
                     }
@@ -275,8 +281,10 @@ fn smc_cross_vcpu_code_page_directory_invalidation() {
         dir.register_kick(k);
     }
 
-    let code_addr = rax::vm::memory::atomic_ram::contiguous_host_ptr(&mem, 0x1000, 64).unwrap() as usize;
-    let data_addr = rax::vm::memory::atomic_ram::contiguous_host_ptr(&mem, 0x2000, 64).unwrap() as usize;
+    let code_addr =
+        rax::vm::memory::atomic_ram::contiguous_host_ptr(&mem, 0x1000, 64).unwrap() as usize;
+    let data_addr =
+        rax::vm::memory::atomic_ram::contiguous_host_ptr(&mem, 0x2000, 64).unwrap() as usize;
 
     let epoch0 = dir.smc_epoch();
     dir.mark_code_page(code_addr, Some(&kicks[0]));
@@ -396,6 +404,8 @@ fn async_io_pool_concurrent_dma_and_deterministic_flush() {
     let mut buf_sync = vec![0u8; total_bytes];
     let mut buf_async = vec![0u8; total_bytes];
     mem_sync.read_slice(&mut buf_sync, GuestAddress(0)).unwrap();
-    mem_async.read_slice(&mut buf_async, GuestAddress(0)).unwrap();
+    mem_async
+        .read_slice(&mut buf_async, GuestAddress(0))
+        .unwrap();
     assert_eq!(buf_sync, buf_async);
 }

@@ -214,7 +214,9 @@ const BRK_666: u32 = 0xd420_0000 | (666 << 5);
 /// The commpage pages for `abi`.
 pub fn build(abi: DarwinAbi, info: &MachineInfo) -> Vec<CommPage> {
     let page = abi.page_size() as usize;
-    let ncpus = info.ncpus.clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS as u8);
+    let ncpus = info
+        .ncpus
+        .clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS as u8);
     let caps = cpu_capabilities_for(abi, ncpus);
     match abi {
         DarwinAbi::X86_64 => {

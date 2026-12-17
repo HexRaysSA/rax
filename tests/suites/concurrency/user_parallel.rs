@@ -114,7 +114,10 @@ fn cpu_slot_allocator_respects_affinity_and_never_oversubscribes_slot() {
     assert_eq!(g.cpu_id(), 2);
     drop(g);
 
-    assert_eq!(resolve_virtual_cpus(Some(8), UserThreadingMode::Parallel), 8);
+    assert_eq!(
+        resolve_virtual_cpus(Some(8), UserThreadingMode::Parallel),
+        8
+    );
     assert_eq!(
         resolve_virtual_cpus(None, UserThreadingMode::Deterministic),
         1
@@ -141,15 +144,15 @@ fn build_multithreaded_x86_64_elf() -> Vec<u8> {
     //   rsi = 0x00401800
     //   rdx = 0, r10 = 0, r8 = 0
     code.extend_from_slice(&[
-        0x48, 0xc7, 0xc0, 56, 0, 0, 0,                   // mov rax, 56
-        0x48, 0xc7, 0xc7, 0x00, 0x0f, 0x01, 0x00,        // mov rdi, 0x10f00
-        0x48, 0xc7, 0xc6, 0x00, 0x18, 0x40, 0x00,        // mov rsi, 0x401800
-        0x48, 0x31, 0xd2,                                // xor rdx, rdx
-        0x4d, 0x31, 0xd2,                                // xor r10, r10
-        0x4d, 0x31, 0xc0,                                // xor r8, r8
-        0x0f, 0x05,                                      // syscall
-        0x48, 0x85, 0xc0,                                // test rax, rax
-        0x74, 0x26,                                      // jz child_entry (+38 bytes)
+        0x48, 0xc7, 0xc0, 56, 0, 0, 0, // mov rax, 56
+        0x48, 0xc7, 0xc7, 0x00, 0x0f, 0x01, 0x00, // mov rdi, 0x10f00
+        0x48, 0xc7, 0xc6, 0x00, 0x18, 0x40, 0x00, // mov rsi, 0x401800
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x0f, 0x05, // syscall
+        0x48, 0x85, 0xc0, // test rax, rax
+        0x74, 0x26, // jz child_entry (+38 bytes)
     ]);
     // Parent (38 bytes):
     //   mov rbx, 0x401000         (7)
@@ -170,15 +173,15 @@ fn build_multithreaded_x86_64_elf() -> Vec<u8> {
     let mut c: Vec<u8> = Vec::new();
     // clone syscall
     c.extend_from_slice(&[
-        0x48, 0xc7, 0xc0, 56, 0, 0, 0,            // mov rax, 56
+        0x48, 0xc7, 0xc0, 56, 0, 0, 0, // mov rax, 56
         0x48, 0xc7, 0xc7, 0x00, 0x0f, 0x01, 0x00, // mov rdi, 0x10f00
         0x48, 0xc7, 0xc6, 0x00, 0x18, 0x40, 0x00, // mov rsi, 0x401800
-        0x48, 0x31, 0xd2,                         // xor rdx, rdx
-        0x4d, 0x31, 0xd2,                         // xor r10, r10
-        0x4d, 0x31, 0xc0,                         // xor r8, r8
-        0x0f, 0x05,                               // syscall
-        0x48, 0x85, 0xc0,                         // test rax, rax
-        0x74, 0x00,                               // jz child (patched below)
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x0f, 0x05, // syscall
+        0x48, 0x85, 0xc0, // test rax, rax
+        0x74, 0x00, // jz child (patched below)
     ]);
     let jz_patch = c.len() - 1;
 
@@ -262,7 +265,10 @@ fn linux_multithreaded_guest_runs_in_both_parallel_and_deterministic_modes() {
     use rax::user::linux::{ExitStatus, LinuxConfig, LinuxProcess};
 
     let elf = build_multithreaded_x86_64_elf();
-    for mode in [UserThreadingMode::Parallel, UserThreadingMode::Deterministic] {
+    for mode in [
+        UserThreadingMode::Parallel,
+        UserThreadingMode::Deterministic,
+    ] {
         for run in 0..4 {
             let mut cfg = LinuxConfig::embedded(
                 "/mt_test",
@@ -274,9 +280,8 @@ fn linux_multithreaded_guest_runs_in_both_parallel_and_deterministic_modes() {
             .unwrap();
             cfg.threading_mode = mode;
             cfg.cpus = Some(4);
-            let mut proc =
-                LinuxProcess::spawn(cfg, ImageFile::new(elf.clone(), "/mt_test"))
-                    .expect("spawn multithreaded guest");
+            let mut proc = LinuxProcess::spawn(cfg, ImageFile::new(elf.clone(), "/mt_test"))
+                .expect("spawn multithreaded guest");
             let status = proc.run();
             assert_eq!(
                 status,

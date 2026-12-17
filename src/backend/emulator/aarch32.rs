@@ -384,15 +384,15 @@ impl ArmMemory for EmbedBridge {
         }
         let ptr = crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, u64::from(pa), 1)
             .ok_or_else(|| {
-                self.fail(physical_fault(
-                    pa,
-                    1,
-                    access,
-                    vm_memory::GuestMemoryError::InvalidGuestAddress(vm_memory::GuestAddress(
-                        u64::from(pa),
-                    )),
-                ))
-            })?;
+            self.fail(physical_fault(
+                pa,
+                1,
+                access,
+                vm_memory::GuestMemoryError::InvalidGuestAddress(vm_memory::GuestAddress(
+                    u64::from(pa),
+                )),
+            ))
+        })?;
         // SAFETY: `contiguous_host_ptr` verified 1 mapped byte inside `self.mem`.
         let prev = unsafe {
             crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
@@ -404,8 +404,11 @@ impl ArmMemory for EmbedBridge {
             )
         } as u8;
         MemoryDomain::for_memory(&self.mem).notify_host_write(ptr as usize, 1);
-        crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
-            .notify_write_host(ptr as usize, 1, None);
+        crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem).notify_write_host(
+            ptr as usize,
+            1,
+            None,
+        );
         Ok(prev)
     }
 
@@ -430,7 +433,11 @@ impl ArmMemory for EmbedBridge {
         if let Some(ptr) =
             crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, u64::from(pa), 4)
         {
-            let le_val = if big_endian { value.swap_bytes() } else { value };
+            let le_val = if big_endian {
+                value.swap_bytes()
+            } else {
+                value
+            };
             // SAFETY: `contiguous_host_ptr` verified 4 mapped bytes inside `self.mem`.
             let prev_le = unsafe {
                 crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(

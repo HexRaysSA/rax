@@ -183,8 +183,7 @@ impl Hpet {
             int_status: 0,
             timers: [Timer::new(); NUM_TIMERS],
             epoch: Instant::now(),
-            epoch_vm_nanos: crate::vm::timing::TimingContext::current()
-                .map(|c| c.elapsed_nanos()),
+            epoch_vm_nanos: crate::vm::timing::TimingContext::current().map(|c| c.elapsed_nanos()),
             counter_offset: 0,
             running: false,
             last_counter: 0,

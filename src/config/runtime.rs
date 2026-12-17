@@ -558,7 +558,9 @@ impl VmConfig {
             return Err(Error::InvalidConfig("vcpus must be at least 1".to_string()));
         }
         if self.quantum == 0 {
-            return Err(Error::InvalidConfig("quantum must be at least 1".to_string()));
+            return Err(Error::InvalidConfig(
+                "quantum must be at least 1".to_string(),
+            ));
         }
         if let Some(mode) = self.clock_mode {
             self.validate_clock_mode(mode)?;

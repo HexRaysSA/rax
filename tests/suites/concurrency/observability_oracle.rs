@@ -27,11 +27,11 @@ fn parallel_batch_oracle_exact_order_and_multi_isa_equivalence() {
     hx_opts.isa = OracleIsa::Hexagon;
 
     let templates: &[(&[u8], OracleOptions)] = &[
-        (&[0x48, 0x01, 0xd8], x86_opts.clone()),       // x86 add rax, rbx
-        (&[0xc3], x86_opts),                           // x86 ret
-        (&[0x00, 0x00, 0x01, 0x8b], a64_opts),         // arm64 add x0, x0, x1
-        (&[0x93, 0x00, 0x10, 0x00], rv_opts),          // rv64 addi ra, zero, 1
-        (&0x5400_c000u32.to_le_bytes(), hx_opts),      // hexagon J2_trap0
+        (&[0x48, 0x01, 0xd8], x86_opts.clone()),  // x86 add rax, rbx
+        (&[0xc3], x86_opts),                      // x86 ret
+        (&[0x00, 0x00, 0x01, 0x8b], a64_opts),    // arm64 add x0, x0, x1
+        (&[0x93, 0x00, 0x10, 0x00], rv_opts),     // rv64 addi ra, zero, 1
+        (&0x5400_c000u32.to_le_bytes(), hx_opts), // hexagon J2_trap0
     ];
 
     let inputs: Vec<BatchDecodeInput> = (0..120)
@@ -153,7 +153,11 @@ fn user_trace_concurrent_threads_preserve_complete_lines() {
     let text = std::fs::read_to_string(&path).expect("read user trace");
     let _ = std::fs::remove_file(&path);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 800, "expected 800 trace lines without truncation");
+    assert_eq!(
+        lines.len(),
+        800,
+        "expected 800 trace lines without truncation"
+    );
     for line in &lines {
         assert!(
             line.contains("x86_64") && line.contains("90"),

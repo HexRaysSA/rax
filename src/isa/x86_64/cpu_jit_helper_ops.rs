@@ -262,9 +262,9 @@ pub(super) unsafe extern "C" fn rax_jit_cmpxchg8b16b(
     } else {
         let expected = u64::from(state.gpr[0] as u32) | (u64::from(state.gpr[2] as u32) << 32);
         let replacement = u64::from(state.gpr[3] as u32) | (u64::from(state.gpr[1] as u32) << 32);
-        let Ok((old, matched)) = vcpu
-            .mmu
-            .atomic_cas_mem(addr, 8, expected, replacement, &vcpu.sregs)
+        let Ok((old, matched)) =
+            vcpu.mmu
+                .atomic_cas_mem(addr, 8, expected, replacement, &vcpu.sregs)
         else {
             vcpu.jit_mem_trace = staged_trace;
             vcpu.mmu.restore_mem_record_checkpoint(record_checkpoint);

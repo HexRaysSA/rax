@@ -528,10 +528,12 @@ impl WinCpu {
                 }
                 CpuStop::Yield
             }
-            WinCpu::Arm64(cpu) => map_a64_exit(cpu.run_observed_pc(budget, |ordinal, pc, space| {
-                guard(pc)?;
-                super::system_time::observe(ordinal, space)
-            })),
+            WinCpu::Arm64(cpu) => {
+                map_a64_exit(cpu.run_observed_pc(budget, |ordinal, pc, space| {
+                    guard(pc)?;
+                    super::system_time::observe(ordinal, space)
+                }))
+            }
             WinCpu::Arm64Ec(_) => self.run_routed(budget, |pc, _, _| {
                 guard(pc).map(|()| hybrid::InstructionRoute::Stay)
             }),
@@ -542,11 +544,7 @@ impl WinCpu {
     /// `KUSER_SHARED_DATA` refresh chunks (`REFRESH_INSNS`), discarding native
     /// JIT code on [`crate::vm::sync::kick_bits::SMC_INVALIDATE`] and returning
     /// [`CpuStop::Yield`] promptly on pause/stop kicks.
-    pub fn run_interruptible(
-        &mut self,
-        budget: u64,
-        kick: &crate::vm::sync::VcpuKick,
-    ) -> CpuStop {
+    pub fn run_interruptible(&mut self, budget: u64, kick: &crate::vm::sync::VcpuKick) -> CpuStop {
         use crate::vm::sync::kick_bits;
         if budget == 0 {
             return CpuStop::Yield;
@@ -1029,7 +1027,9 @@ mod tests {
         //   4: 48 ff c9     dec rcx
         //   7: 75 f7        jnz 0
         //   9: eb 35        jmp +0x35 (to offset 0x40)
-        let x64_code: &[u8] = &[0x48, 0x83, 0xc0, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf7, 0xeb, 0x35];
+        let x64_code: &[u8] = &[
+            0x48, 0x83, 0xc0, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf7, 0xeb, 0x35,
+        ];
         code[..x64_code.len()].copy_from_slice(x64_code);
         // ARM64 loop at offset 0x40:
         //   ADD X8, X8, #2 (X8 aliases RAX!)
@@ -1069,7 +1069,10 @@ mod tests {
         assert_eq!(cpu.instruction_arch(), WinArch::Arm64);
         // RAX/X8 = 200 (from x64 loop) + 150 * 2 (from ARM64 loop) = 500!
         assert_eq!(cpu.gpr(0), 500);
-        #[cfg(all(feature = "smir-jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         if let WinCpu::Arm64Ec(ec) = &cpu {
             assert!(ec.arm64.core().bounded_native_runs() > 0);
         }

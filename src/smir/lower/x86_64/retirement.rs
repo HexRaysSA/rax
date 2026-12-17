@@ -278,12 +278,7 @@ impl X86_64Lowerer {
         drop(e);
         self.code.emit_bytes(&[0xe3, 0]); // jrcxz skip_kick (null ptr)
         let kick_null = self.code.position() - 1;
-        X86Emitter::new(&mut self.code).emit_mov_rm(
-            PhysReg::Rcx,
-            PhysReg::Rcx,
-            0,
-            OpWidth::W32,
-        );
+        X86Emitter::new(&mut self.code).emit_mov_rm(PhysReg::Rcx, PhysReg::Rcx, 0, OpWidth::W32);
         self.code.emit_bytes(&[0xe3, 0]); // jrcxz skip_kick (*ptr == 0)
         let kick_zero = self.code.position() - 1;
         let kick_jump = self.code.position();

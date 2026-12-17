@@ -435,11 +435,9 @@ impl Proc {
         if self.next_tid == 0 || self.next_tid & 3 != 0 {
             return self.next_tid;
         }
-        self.family_ids
-            .as_ref()
-            .map_or(self.next_tid, |ids| {
-                self.next_tid.max(ids.load(Ordering::Acquire))
-            })
+        self.family_ids.as_ref().map_or(self.next_tid, |ids| {
+            self.next_tid.max(ids.load(Ordering::Acquire))
+        })
     }
 
     fn allocate_client_id(&mut self) -> Option<u32> {

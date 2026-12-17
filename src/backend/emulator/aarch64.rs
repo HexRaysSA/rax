@@ -403,9 +403,8 @@ impl GuestBridge {
         let Some(end) = addr.checked_add(len as u64) else {
             return true;
         };
-        let overlaps = |base: u64, size: u64| {
-            size != 0 && base < end && addr < base.saturating_add(size)
-        };
+        let overlaps =
+            |base: u64, size: u64| size != 0 && base < end && addr < base.saturating_add(size);
         overlaps(UART_BASE, UART_SIZE)
             || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
             || crate::machine::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
@@ -520,13 +519,14 @@ impl ArmMemory for GuestBridge {
             let available = region.len() - (current - region.start_addr().0);
             done += (available as usize).min(data.len() - done);
         }
-        self.exclusive.domain().write(&self.mem, addr, data).map_err(|error| {
-            MemoryError::Unmapped {
+        self.exclusive
+            .domain()
+            .write(&self.mem, addr, data)
+            .map_err(|error| MemoryError::Unmapped {
                 addr: Self::failed_address(addr, error),
                 access: AccessType::Write,
                 size: data.len(),
-            }
-        })?;
+            })?;
         self.recorder.record(MemAccess::Write, addr, data);
         Ok(())
     }
@@ -582,9 +582,7 @@ impl ArmMemory for GuestBridge {
         {
             return None;
         }
-        if write
-            && (self.gic_cpus > 1 || crate::vm::memory::reservations::write_watches_active())
-        {
+        if write && (self.gic_cpus > 1 || crate::vm::memory::reservations::write_watches_active()) {
             return None;
         }
         if self.devices_enabled {
@@ -663,8 +661,7 @@ impl ArmMemory for GuestBridge {
                 .with_coherent_host_write(ptr as usize, width, || unsafe {
                     crate::vm::memory::atomic_ram::atomic_store_le_ptr(ptr, width, value, order);
                 });
-            self.code_pages
-                .notify_write_host(ptr as usize, width, None);
+            self.code_pages.notify_write_host(ptr as usize, width, None);
             self.recorder
                 .record(MemAccess::Write, addr, &value.to_le_bytes()[..width]);
             return Ok(());
@@ -693,18 +690,16 @@ impl ArmMemory for GuestBridge {
             && let Some(ptr) =
                 crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, width)
         {
-            let old = self.exclusive.domain().with_coherent_host_write(
-                ptr as usize,
-                width,
-                || unsafe {
-                    crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
-                        ptr, width, op, operand, order,
-                    )
-                },
-            );
+            let old =
+                self.exclusive
+                    .domain()
+                    .with_coherent_host_write(ptr as usize, width, || unsafe {
+                        crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
+                            ptr, width, op, operand, order,
+                        )
+                    });
             let new = op.apply(old, operand, width);
-            self.code_pages
-                .notify_write_host(ptr as usize, width, None);
+            self.code_pages.notify_write_host(ptr as usize, width, None);
             self.recorder
                 .record(MemAccess::Read, addr, &old.to_le_bytes()[..width]);
             self.recorder
@@ -741,23 +736,21 @@ impl ArmMemory for GuestBridge {
                 Ordering::Acquire | Ordering::AcqRel => Ordering::Acquire,
                 _ => Ordering::SeqCst,
             };
-            let (old, ok) = self.exclusive.domain().with_coherent_host_write(
-                ptr as usize,
-                width,
-                || unsafe {
-                    crate::vm::memory::atomic_ram::atomic_cas_le_ptr(
-                        ptr,
-                        width,
-                        expected,
-                        replacement,
-                        order,
-                        fail,
-                    )
-                },
-            );
+            let (old, ok) =
+                self.exclusive
+                    .domain()
+                    .with_coherent_host_write(ptr as usize, width, || unsafe {
+                        crate::vm::memory::atomic_ram::atomic_cas_le_ptr(
+                            ptr,
+                            width,
+                            expected,
+                            replacement,
+                            order,
+                            fail,
+                        )
+                    });
             if ok {
-                self.code_pages
-                    .notify_write_host(ptr as usize, width, None);
+                self.code_pages.notify_write_host(ptr as usize, width, None);
             }
             self.recorder
                 .record(MemAccess::Read, addr, &old.to_le_bytes()[..width]);
@@ -800,40 +793,38 @@ impl ArmMemory for GuestBridge {
             && let Some(ptr) =
                 crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, total)
         {
-            let ((old_lo, old_hi), ok) = self.exclusive.domain().with_coherent_host_write(
-                ptr as usize,
-                total,
-                || {
-                    if elsize == 4 {
-                        let exp64 =
-                            (expected.0 & 0xFFFF_FFFF) | ((expected.1 & 0xFFFF_FFFF) << 32);
-                        let rep64 =
-                            (replacement.0 & 0xFFFF_FFFF) | ((replacement.1 & 0xFFFF_FFFF) << 32);
-                        let fail = match order {
-                            Ordering::Release | Ordering::Relaxed => Ordering::Relaxed,
-                            Ordering::Acquire | Ordering::AcqRel => Ordering::Acquire,
-                            _ => Ordering::SeqCst,
-                        };
-                        let (old64, ok) = unsafe {
-                            crate::vm::memory::atomic_ram::atomic_cas_le_ptr(
-                                ptr, 8, exp64, rep64, order, fail,
-                            )
-                        };
-                        ((old64 & 0xFFFF_FFFF, old64 >> 32), ok)
-                    } else {
-                        unsafe {
-                            crate::vm::memory::atomic_ram::atomic_cas_128_le_ptr(
-                                ptr,
-                                expected,
-                                replacement,
-                            )
+            let ((old_lo, old_hi), ok) =
+                self.exclusive
+                    .domain()
+                    .with_coherent_host_write(ptr as usize, total, || {
+                        if elsize == 4 {
+                            let exp64 =
+                                (expected.0 & 0xFFFF_FFFF) | ((expected.1 & 0xFFFF_FFFF) << 32);
+                            let rep64 = (replacement.0 & 0xFFFF_FFFF)
+                                | ((replacement.1 & 0xFFFF_FFFF) << 32);
+                            let fail = match order {
+                                Ordering::Release | Ordering::Relaxed => Ordering::Relaxed,
+                                Ordering::Acquire | Ordering::AcqRel => Ordering::Acquire,
+                                _ => Ordering::SeqCst,
+                            };
+                            let (old64, ok) = unsafe {
+                                crate::vm::memory::atomic_ram::atomic_cas_le_ptr(
+                                    ptr, 8, exp64, rep64, order, fail,
+                                )
+                            };
+                            ((old64 & 0xFFFF_FFFF, old64 >> 32), ok)
+                        } else {
+                            unsafe {
+                                crate::vm::memory::atomic_ram::atomic_cas_128_le_ptr(
+                                    ptr,
+                                    expected,
+                                    replacement,
+                                )
+                            }
                         }
-                    }
-                },
-            );
+                    });
             if ok {
-                self.code_pages
-                    .notify_write_host(ptr as usize, total, None);
+                self.code_pages.notify_write_host(ptr as usize, total, None);
             }
             return Ok(((old_lo, old_hi), ok));
         }

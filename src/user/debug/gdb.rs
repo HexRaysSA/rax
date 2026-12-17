@@ -44,11 +44,8 @@ pub trait UserDebugTarget {
     /// Guest address space for debugger memory inspection/patching.
     fn address_space(&self) -> &AddressSpace;
     /// Step a single scheduler/instruction slice on the target.
-    fn step_slice(
-        &mut self,
-        max_insns_per_turn: u64,
-        cancelled: &AtomicBool,
-    ) -> UserDebugRunResult;
+    fn step_slice(&mut self, max_insns_per_turn: u64, cancelled: &AtomicBool)
+    -> UserDebugRunResult;
     /// Execute until a breakpoint address is reached, `cancelled` is raised, or exit.
     fn continue_until(
         &mut self,
@@ -92,7 +89,10 @@ pub fn user_target_xml(arch: ArchKind) -> String {
                 ("fs", 32, "int32"),
                 ("gs", 32, "int32"),
             ] {
-                let _ = writeln!(xml, "    <reg name=\"{name}\" bitsize=\"{bits}\" type=\"{ty}\"/>");
+                let _ = writeln!(
+                    xml,
+                    "    <reg name=\"{name}\" bitsize=\"{bits}\" type=\"{ty}\"/>"
+                );
             }
             xml.push_str("  </feature>\n");
         }
@@ -809,7 +809,8 @@ impl UserGdbServer {
                     } else {
                         send_rsp(stream, "OK")?;
                     }
-                } else if let Some(params) = packet.strip_prefix("qXfer:features:read:target.xml:") {
+                } else if let Some(params) = packet.strip_prefix("qXfer:features:read:target.xml:")
+                {
                     if let Some((off_s, len_s)) = params.split_once(',')
                         && let (Ok(off), Ok(len)) = (
                             usize::from_str_radix(off_s, 16),

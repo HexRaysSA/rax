@@ -332,7 +332,10 @@ fn sse4a_state_detection_layout_and_o2_retention_are_exact() {
     );
     assert_eq!(GuestRegs::default().exit_request_ptr, 0);
     assert_eq!(
-        std::mem::offset_of!(crate::smir::lower::runtime::RiscVGuestRegs, exit_request_ptr),
+        std::mem::offset_of!(
+            crate::smir::lower::runtime::RiscVGuestRegs,
+            exit_request_ptr
+        ),
         crate::smir::lower::runtime::RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET as usize
     );
     assert_eq!(

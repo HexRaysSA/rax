@@ -102,7 +102,8 @@ pub(super) fn shared_memory(
                 AtomicKind::Xchg => RamAtomicOp::Swap,
                 AtomicKind::Cmpxchg => return Err(fault()),
             };
-            let old = unsafe { atomic_ram::atomic_rmw_le_ptr(ptr, bytes, op, operand, Ordering::SeqCst) };
+            let old =
+                unsafe { atomic_ram::atomic_rmw_le_ptr(ptr, bytes, op, operand, Ordering::SeqCst) };
             domain.notify_host_write(ptr as usize, bytes);
             cpd.notify_write_host(ptr as usize, bytes, None);
             old
@@ -116,11 +117,16 @@ pub(super) fn shared_memory(
                 v.swap_bytes()
             }
         };
-        let mut cur_le = unsafe { atomic_ram::atomic_load_le_ptr(ptr as *const u8, bytes, Ordering::SeqCst) };
+        let mut cur_le =
+            unsafe { atomic_ram::atomic_load_le_ptr(ptr as *const u8, bytes, Ordering::SeqCst) };
         loop {
             let old_be = swap_endian(cur_le);
             if kind == AtomicKind::Cmpxchg {
-                let mask = if bytes == 4 { u64::from(u32::MAX) } else { u64::MAX };
+                let mask = if bytes == 4 {
+                    u64::from(u32::MAX)
+                } else {
+                    u64::MAX
+                };
                 if (old_be & mask) != (expected & mask) {
                     break old_be & mask;
                 }

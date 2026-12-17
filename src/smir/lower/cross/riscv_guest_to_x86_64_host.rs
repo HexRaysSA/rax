@@ -1928,16 +1928,15 @@ impl RiscVX86_64Lowerer {
         })
     }
 
-    fn emit_branch_or_backedge(&mut self, from: BlockId, target: BlockId) -> Result<(), LowerError> {
+    fn emit_branch_or_backedge(
+        &mut self,
+        from: BlockId,
+        target: BlockId,
+    ) -> Result<(), LowerError> {
         if let Some(&target_pc) = self.backedges.get(&(from, target)) {
             {
                 let mut e = X86Emitter::new(&mut self.code);
-                e.emit_mov_rm(
-                    TMP0,
-                    STATE,
-                    RV_EXIT_REQUEST_PTR_OFFSET,
-                    OpWidth::W64,
-                );
+                e.emit_mov_rm(TMP0, STATE, RV_EXIT_REQUEST_PTR_OFFSET, OpWidth::W64);
                 e.emit_test_rr(TMP0, TMP0, OpWidth::W64);
             }
             let null_kick = self.emit_jcc_placeholder(X86Cond::E);

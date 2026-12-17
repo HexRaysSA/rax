@@ -312,7 +312,10 @@ mod tests {
         let g1 = alloc.acquire();
         let g2 = alloc.acquire();
         let g3 = alloc.acquire();
-        assert_eq!([g0.cpu_id(), g1.cpu_id(), g2.cpu_id(), g3.cpu_id()], [0, 1, 2, 3]);
+        assert_eq!(
+            [g0.cpu_id(), g1.cpu_id(), g2.cpu_id(), g3.cpu_id()],
+            [0, 1, 2, 3]
+        );
         assert_eq!(alloc.active_mask(), 0b1111);
 
         // Oversubscribed acquisition stays within 0..4 without blocking.

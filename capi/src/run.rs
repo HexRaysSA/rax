@@ -450,7 +450,9 @@ fn run_emulation(
         timeout_us != 0 && (start.elapsed().as_micros() as u64) >= timeout_us
     };
     let stopped = |eptr: *mut Engine| -> bool {
-        unsafe { (*std::ptr::addr_of!((*eptr).stop_flag)).load(std::sync::atomic::Ordering::Acquire) }
+        unsafe {
+            (*std::ptr::addr_of!((*eptr).stop_flag)).load(std::sync::atomic::Ordering::Acquire)
+        }
     };
 
     if want_step {

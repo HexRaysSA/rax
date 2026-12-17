@@ -82,13 +82,7 @@ mod tracker {
                         "RAX lock-rank violation: attempting to acquire `{name}` \
                          (rank {:?}={}, key {key:#x}) while holding `{}` \
                          (rank {:?}={}, key {:#x}); full held stack: {:?}",
-                        rank,
-                        rank as u8,
-                        top.name,
-                        top.rank,
-                        top.rank as u8,
-                        top.key,
-                        *held,
+                        rank, rank as u8, top.name, top.rank, top.rank as u8, top.key, *held,
                     );
                 }
                 held.push(HeldLock { rank, key, name });

@@ -161,7 +161,14 @@ impl<H: Host> Compiler<'_, H> {
                 signed,
                 interleave,
             } => {
-                return self.extend_pair([dst_lo, dst_hi], src, src_elem, signed, interleave, false);
+                return self.extend_pair(
+                    [dst_lo, dst_hi],
+                    src,
+                    src_elem,
+                    signed,
+                    interleave,
+                    false,
+                );
             }
             K::VUnpackOAcc {
                 dst_lo,

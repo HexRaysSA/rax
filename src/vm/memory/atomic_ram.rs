@@ -21,9 +21,7 @@
 //! 3. **Coherence hooks** integrating with `MemoryDomain` (exclusive monitors &
 //!    write watches) and `CodePageDirectory` (cross-vCPU SMC invalidation).
 
-use std::sync::atomic::{
-    AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence,
-};
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion};
 
@@ -118,7 +116,11 @@ impl RamAtomicOp {
     #[inline]
     pub fn apply(self, old: u64, operand: u64, width: usize) -> u64 {
         let bits = (width * 8) as u32;
-        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let mask = if bits == 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
         let o = old & mask;
         let rhs = operand & mask;
         let res = match self {
@@ -210,19 +212,25 @@ pub unsafe fn write_bytes_relaxed_ptr(mut ptr: *mut u8, mut src: &[u8]) {
         if len >= 8 && (addr & 7) == 0 {
             let mut buf = [0u8; 8];
             buf.copy_from_slice(&src[..8]);
-            unsafe { (&*(ptr as *const AtomicU64)).store(u64::from_ne_bytes(buf), Ordering::Relaxed) };
+            unsafe {
+                (&*(ptr as *const AtomicU64)).store(u64::from_ne_bytes(buf), Ordering::Relaxed)
+            };
             ptr = unsafe { ptr.add(8) };
             src = &src[8..];
         } else if len >= 4 && (addr & 3) == 0 {
             let mut buf = [0u8; 4];
             buf.copy_from_slice(&src[..4]);
-            unsafe { (&*(ptr as *const AtomicU32)).store(u32::from_ne_bytes(buf), Ordering::Relaxed) };
+            unsafe {
+                (&*(ptr as *const AtomicU32)).store(u32::from_ne_bytes(buf), Ordering::Relaxed)
+            };
             ptr = unsafe { ptr.add(4) };
             src = &src[4..];
         } else if len >= 2 && (addr & 1) == 0 {
             let mut buf = [0u8; 2];
             buf.copy_from_slice(&src[..2]);
-            unsafe { (&*(ptr as *const AtomicU16)).store(u16::from_ne_bytes(buf), Ordering::Relaxed) };
+            unsafe {
+                (&*(ptr as *const AtomicU16)).store(u16::from_ne_bytes(buf), Ordering::Relaxed)
+            };
             ptr = unsafe { ptr.add(2) };
             src = &src[2..];
         } else {
@@ -448,11 +456,19 @@ pub unsafe fn atomic_rmw_le_ptr(
             // Direct single-instruction fast paths on little-endian hosts.
             #[cfg(target_endian = "little")]
             match op {
-                RamAtomicOp::Add => return u64::from(cell.fetch_add(operand as $int_ty, rmw_order)),
-                RamAtomicOp::Sub => return u64::from(cell.fetch_sub(operand as $int_ty, rmw_order)),
-                RamAtomicOp::And => return u64::from(cell.fetch_and(operand as $int_ty, rmw_order)),
+                RamAtomicOp::Add => {
+                    return u64::from(cell.fetch_add(operand as $int_ty, rmw_order));
+                }
+                RamAtomicOp::Sub => {
+                    return u64::from(cell.fetch_sub(operand as $int_ty, rmw_order));
+                }
+                RamAtomicOp::And => {
+                    return u64::from(cell.fetch_and(operand as $int_ty, rmw_order));
+                }
                 RamAtomicOp::Or => return u64::from(cell.fetch_or(operand as $int_ty, rmw_order)),
-                RamAtomicOp::Xor => return u64::from(cell.fetch_xor(operand as $int_ty, rmw_order)),
+                RamAtomicOp::Xor => {
+                    return u64::from(cell.fetch_xor(operand as $int_ty, rmw_order));
+                }
                 RamAtomicOp::Swap => return u64::from(cell.swap(operand as $int_ty, rmw_order)),
                 _ => {}
             }
@@ -784,11 +800,7 @@ pub fn write_bytes_relaxed(
 /// Resolve a contiguous writable host pointer for `[address, address + len)` if
 /// the entire span lies inside a single `GuestMemoryMmap` region.
 #[inline]
-pub fn contiguous_host_ptr(
-    memory: &GuestMemoryMmap,
-    address: u64,
-    len: usize,
-) -> Option<*mut u8> {
+pub fn contiguous_host_ptr(memory: &GuestMemoryMmap, address: u64, len: usize) -> Option<*mut u8> {
     if len == 0 {
         return None;
     }

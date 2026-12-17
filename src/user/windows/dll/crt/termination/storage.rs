@@ -245,7 +245,8 @@ impl TerminationState {
         }
         let generation = self
             .0
-            .lock().unwrap()
+            .lock()
+            .unwrap()
             .next_buffer
             .checked_add(1)
             .ok_or(TerminationError::GenerationExhausted)?;

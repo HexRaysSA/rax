@@ -435,7 +435,12 @@ impl StdioState {
         if index >= 3 {
             return None;
         }
-        self.0.lock().unwrap().streams.get(index).map(|stream| stream.file)
+        self.0
+            .lock()
+            .unwrap()
+            .streams
+            .get(index)
+            .map(|stream| stream.file)
     }
     pub(super) fn mode_cell(&self, index: usize) -> Option<u64> {
         self.0.lock().unwrap().mode_cells.get(index).copied()
@@ -454,7 +459,15 @@ impl StdioState {
     pub(super) fn descriptor(&self, fd: i32) -> Result<Descriptor, StdioError> {
         usize::try_from(fd)
             .ok()
-            .and_then(|fd| self.0.lock().unwrap().descriptors.get(fd).copied().flatten())
+            .and_then(|fd| {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .descriptors
+                    .get(fd)
+                    .copied()
+                    .flatten()
+            })
             .ok_or(StdioError::Invalid)
     }
     pub(super) fn publish_descriptor(
@@ -605,7 +618,8 @@ impl StdioState {
         self.validate_buffer(p, old.buffer)?;
         let new_block = if mode != IONBF && user == 0 {
             self.0
-                .lock().unwrap()
+                .lock()
+                .unwrap()
                 .blocks
                 .try_reserve(1)
                 .map_err(|_| StdioError::NoMemory)?;
@@ -674,7 +688,8 @@ impl StdioState {
         {
             self.preflight(p, file)?;
             self.0
-                .lock().unwrap()
+                .lock()
+                .unwrap()
                 .blocks
                 .try_reserve(1)
                 .map_err(|_| StdioError::NoMemory)?;
@@ -706,7 +721,8 @@ impl StdioState {
         {
             let block = self
                 .0
-                .lock().unwrap()
+                .lock()
+                .unwrap()
                 .blocks
                 .iter()
                 .find(|b| b.base == address)
@@ -722,7 +738,8 @@ impl StdioState {
         {
             let block = self
                 .0
-                .lock().unwrap()
+                .lock()
+                .unwrap()
                 .blocks
                 .iter()
                 .find(|b| b.base == address)
@@ -772,7 +789,8 @@ impl StdioState {
         // Two live descriptors cannot both claim one transferred HANDLE.
         if self
             .0
-            .lock().unwrap()
+            .lock()
+            .unwrap()
             .descriptors
             .iter()
             .flatten()

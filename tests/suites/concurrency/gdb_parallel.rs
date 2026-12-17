@@ -147,11 +147,11 @@ fn build_minimal_exit_elf(exit_code: u8) -> (Vec<u8>, u64) {
     const ENTRY: u64 = BASE + CODE_OFF as u64;
     // nop; nop; mov rdi, exit_code; mov rax, 231 (exit_group); syscall
     let code: [u8; 18] = [
-        0x90,                                      // nop (ENTRY)
-        0x90,                                      // nop (ENTRY + 1)
-        0x48, 0xc7, 0xc7, exit_code, 0, 0, 0,      // mov rdi, exit_code (ENTRY + 2)
-        0x48, 0xc7, 0xc0, 231, 0, 0, 0,            // mov rax, 231
-        0x0f, 0x05,                                // syscall
+        0x90, // nop (ENTRY)
+        0x90, // nop (ENTRY + 1)
+        0x48, 0xc7, 0xc7, exit_code, 0, 0, 0, // mov rdi, exit_code (ENTRY + 2)
+        0x48, 0xc7, 0xc0, 231, 0, 0, 0, // mov rax, 231
+        0x0f, 0x05, // syscall
     ];
     let mut elf = vec![0u8; 0x1000];
     elf[0..4].copy_from_slice(b"\x7fELF");
@@ -220,7 +220,8 @@ fn user_gdb_server_live_session_breakpoints_step_target_xml_and_exit() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
 
-    let server_handle = std::thread::spawn(move || UserGdbServer::serve_listener(&listener, &mut proc));
+    let server_handle =
+        std::thread::spawn(move || UserGdbServer::serve_listener(&listener, &mut proc));
 
     let mut client = TcpStream::connect(addr).unwrap();
     let supported = rsp_send_recv(&mut client, "qSupported");

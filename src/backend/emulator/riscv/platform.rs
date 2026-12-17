@@ -4,21 +4,21 @@
 //! The platform supplies a 10 MHz clock; this is independent of CPU retirement
 //! frequency. Unimplemented slots read zero and ignore writes. Unsupported
 //! widths, alignment and boundary crossings fault before any state changes.
+use super::sbi::{
+    HartStartRequest, HsmState, SBI_ERR_ALREADY_STARTED, SBI_ERR_ALREADY_STOPPED,
+    SBI_ERR_INVALID_PARAM, SBI_SUCCESS,
+};
 use crate::devices::bus::MmioDevice;
 use crate::devices::serial::Serial16550;
 use crate::error::{Error, Result};
 use crate::isa::riscv::{MemError, MemResult};
+use crate::vm::sync::{VcpuKick, kick_bits};
 use crate::vm::timing::{CLOCK_EPOCH_QUANTA, ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicU8, AtomicU64, Ordering},
 };
-use super::sbi::{
-    HartStartRequest, HsmState, SBI_ERR_ALREADY_STARTED, SBI_ERR_ALREADY_STOPPED,
-    SBI_ERR_INVALID_PARAM, SBI_SUCCESS,
-};
-use crate::vm::sync::{VcpuKick, kick_bits};
 
 mod plic;
 

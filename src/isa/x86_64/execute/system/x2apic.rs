@@ -143,7 +143,10 @@ mod tests {
         vcpu.mmu.attach_local_apic(lapic.clone());
 
         // Before EXTD is enabled, x2APIC MSR access raises #GP.
-        assert_eq!(read_x2apic_msr(&vcpu, 0x802), Err(X86MsrFault::GeneralProtection));
+        assert_eq!(
+            read_x2apic_msr(&vcpu, 0x802),
+            Err(X86MsrFault::GeneralProtection)
+        );
 
         // Enable x2APIC mode.
         vcpu.apic_base |= identity::APIC_BASE_EXTD;
@@ -151,7 +154,10 @@ mod tests {
         assert_eq!(read_x2apic_msr(&vcpu, 0x80D), Ok(1 << 3));
 
         // Write-only / read-only enforcement.
-        assert_eq!(read_x2apic_msr(&vcpu, 0x80B), Err(X86MsrFault::GeneralProtection));
+        assert_eq!(
+            read_x2apic_msr(&vcpu, 0x80B),
+            Err(X86MsrFault::GeneralProtection)
+        );
         assert_eq!(
             write_x2apic_msr(&mut vcpu, 0x80B, 1),
             Err(X86MsrFault::GeneralProtection)

@@ -1081,7 +1081,11 @@ fn bmi2_shifts_and_rotate_device_sources_preserve_flags_and_resume() {
                     continue;
                 }
             };
-            assert!(ram.reads.iter().all(|&(address, _)| address != record.physical));
+            assert!(
+                ram.reads
+                    .iter()
+                    .all(|&(address, _)| address != record.physical)
+            );
             let Action::AluRead(input) = plan.action else {
                 panic!("expected one read");
             };
@@ -1093,7 +1097,10 @@ fn bmi2_shifts_and_rotate_device_sources_preserve_flags_and_resume() {
             let mut host = CompletionHost::default();
             let source = (high | 3).to_le_bytes();
             state.complete(&mut host, &source[..size as usize]);
-            assert_eq!((host.index, host.value, host.length), (0, expected, code.len() as u64));
+            assert_eq!(
+                (host.index, host.value, host.length),
+                (0, expected, code.len() as u64)
+            );
             assert_eq!(host.calls, ["gpr", "finish"]);
             assert!(state.ready().is_ok());
         }
@@ -1104,15 +1111,19 @@ fn bmi2_shifts_and_rotate_device_sources_preserve_flags_and_resume() {
 #[test]
 fn bmi2_shifts_and_rotate_reject_illegal_operands_before_device_request() {
     for code in [
-        &[0xc4, 0xe2, 0x75, 0xf7, 0x07][..],    // SHLX VEX.L=1
-        &[0xc4, 0xe3, 0x7f, 0xf0, 0x07, 1],    // RORX VEX.L=1
-        &[0xc4, 0xe3, 0x73, 0xf0, 0x07, 1],    // RORX encoded vvvv is not 1111
-        &[0xc4, 0xe3, 0x7b, 0xf0, 0xc7, 1],    // RORX register source
-        &[0x66, 0xc4, 0xe3, 0x7b, 0xf0, 0x07, 1],  // legacy operand-size prefix
+        &[0xc4, 0xe2, 0x75, 0xf7, 0x07][..],      // SHLX VEX.L=1
+        &[0xc4, 0xe3, 0x7f, 0xf0, 0x07, 1],       // RORX VEX.L=1
+        &[0xc4, 0xe3, 0x73, 0xf0, 0x07, 1],       // RORX encoded vvvv is not 1111
+        &[0xc4, 0xe3, 0x7b, 0xf0, 0xc7, 1],       // RORX register source
+        &[0x66, 0xc4, 0xe3, 0x7b, 0xf0, 0x07, 1], // legacy operand-size prefix
     ] {
         let (context, mut ram, record) = fixture(code);
         assert!(prepare(&context, &mut ram, record).is_err(), "{code:02x?}");
-        assert!(ram.reads.iter().all(|&(address, _)| address != record.physical));
+        assert!(
+            ram.reads
+                .iter()
+                .all(|&(address, _)| address != record.physical)
+        );
     }
 }
 
@@ -1152,7 +1163,11 @@ fn mulx_device_reads_restore_both_product_lanes_and_preserve_flags() {
                         continue;
                     }
                 };
-                assert!(ram.reads.iter().all(|&(address, _)| address != record.physical));
+                assert!(
+                    ram.reads
+                        .iter()
+                        .all(|&(address, _)| address != record.physical)
+                );
                 let Action::AluRead(input) = plan.action else {
                     panic!("expected one read");
                 };
@@ -1162,19 +1177,33 @@ fn mulx_device_reads_restore_both_product_lanes_and_preserve_flags() {
                 let write_low = (low != high).then_some((low, expected_low));
                 assert_eq!(
                     input.completion(&bytes[..size]).unwrap(),
-                    ([write_low, Some((high, expected_high))], None, code.len() as u64)
+                    (
+                        [write_low, Some((high, expected_high))],
+                        None,
+                        code.len() as u64
+                    )
                 );
                 let mut pending = mmio::InputState::default();
                 pending.begin_alu_read(input).unwrap();
                 let encoded = rax::codec::serialize(&pending).unwrap();
-                let mut pending: mmio::InputState = rax::codec::deserialize_strict(&encoded).unwrap();
+                let mut pending: mmio::InputState =
+                    rax::codec::deserialize_strict(&encoded).unwrap();
                 pending.validate_checkpoint().unwrap();
                 assert_eq!(pending.descriptor(), Some((size as u8, None)));
                 let mut host = CompletionHost::default();
                 pending.complete(&mut host, &bytes[..size]);
-                assert_eq!((host.index, host.value, host.length), (high, expected_high, 5));
-                assert_eq!(host.calls, if low == high { &["gpr", "finish"][..] }
-                                             else { &["gpr", "gpr", "finish"][..] });
+                assert_eq!(
+                    (host.index, host.value, host.length),
+                    (high, expected_high, 5)
+                );
+                assert_eq!(
+                    host.calls,
+                    if low == high {
+                        &["gpr", "finish"][..]
+                    } else {
+                        &["gpr", "gpr", "finish"][..]
+                    }
+                );
                 assert!(pending.ready().is_ok());
             }
         }
@@ -1186,16 +1215,20 @@ fn mulx_device_reads_restore_both_product_lanes_and_preserve_flags() {
 fn mulx_rejects_illegal_operand_before_device_request() {
     for (code, qualification, offset) in [
         (&[0xc4, 0xe2, 0x77, 0xf6, 0x07][..], 0x181, 0), // VEX.L=1
-        (&[0xc4, 0xe2, 0x72, 0xf6, 0x07], 0x181, 0), // wrong mandatory prefix
-        (&[0xc4, 0xe2, 0x73, 0xf6, 0xc7], 0x181, 0), // register source
+        (&[0xc4, 0xe2, 0x72, 0xf6, 0x07], 0x181, 0),     // wrong mandatory prefix
+        (&[0xc4, 0xe2, 0x73, 0xf6, 0xc7], 0x181, 0),     // register source
         (&[0x66, 0xc4, 0xe2, 0x73, 0xf6, 0x07], 0x181, 0), // legacy operand-size prefix
-        (&[0xc4, 0xe2, 0x73, 0xf6, 0x07], 0x182, 0), // write exit
-        (&[0xc4, 0xe2, 0x73, 0xf6, 0x07], 0x181, 4), // physical mismatch
+        (&[0xc4, 0xe2, 0x73, 0xf6, 0x07], 0x182, 0),     // write exit
+        (&[0xc4, 0xe2, 0x73, 0xf6, 0x07], 0x181, 4),     // physical mismatch
     ] {
         let (context, mut ram, mut record) = fixture(code);
         record.qualification = qualification;
         record.physical += offset;
         assert!(prepare(&context, &mut ram, record).is_err(), "{code:02x?}");
-        assert!(ram.reads.iter().all(|&(address, _)| address != record.physical));
+        assert!(
+            ram.reads
+                .iter()
+                .all(|&(address, _)| address != record.physical)
+        );
     }
 }

@@ -140,19 +140,13 @@ impl ExecSlabPool {
         // Platforms using the chunked slab pool:
         // - Linux (dual-mapped memfd_create RW + RX)
         // - Apple Silicon macOS (MAP_JIT 2 MiB slabs)
-        #[cfg(not(any(
-            target_os = "linux",
-            all(target_arch = "aarch64", target_os = "macos")
-        )))]
+        #[cfg(not(any(target_os = "linux", all(target_arch = "aarch64", target_os = "macos"))))]
         {
             let _ = (class_idx, slot_len);
             return None;
         }
 
-        #[cfg(any(
-            target_os = "linux",
-            all(target_arch = "aarch64", target_os = "macos")
-        ))]
+        #[cfg(any(target_os = "linux", all(target_arch = "aarch64", target_os = "macos")))]
         {
             let pid = std::process::id();
             let pool = Self::global();

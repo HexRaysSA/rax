@@ -209,7 +209,9 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         if budget == 0 {
             return (X86Exit::Yield, 0);
         }
-        if budget == 1 || crate::user::trace::is_enabled() || crate::observability::memtrace::is_active()
+        if budget == 1
+            || crate::user::trace::is_enabled()
+            || crate::observability::memtrace::is_active()
         {
             let mut retired = 0u64;
             while retired < budget {

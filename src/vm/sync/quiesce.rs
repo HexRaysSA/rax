@@ -52,7 +52,10 @@ pub struct QuiesceBarrier {
 impl std::fmt::Debug for QuiesceBarrier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("QuiesceBarrier")
-            .field("stop_requested", &self.stop_requested.load(Ordering::Relaxed))
+            .field(
+                "stop_requested",
+                &self.stop_requested.load(Ordering::Relaxed),
+            )
             .field("epoch", &self.epoch_atomic.load(Ordering::Relaxed))
             .field("active", &self.active_atomic.load(Ordering::Relaxed))
             .finish_non_exhaustive()
@@ -293,7 +296,9 @@ impl QuiesceParticipant {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         st.active -= 1;
-        self.barrier.active_atomic.store(st.active, Ordering::Release);
+        self.barrier
+            .active_atomic
+            .store(st.active, Ordering::Release);
         self.active = false;
         self.barrier.all_parked_cv.notify_all();
     }
@@ -317,7 +322,9 @@ impl QuiesceParticipant {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         st.active += 1;
-        self.barrier.active_atomic.store(st.active, Ordering::Release);
+        self.barrier
+            .active_atomic
+            .store(st.active, Ordering::Release);
         self.active = true;
         self.kick.clear(kick_bits::QUIESCE);
     }

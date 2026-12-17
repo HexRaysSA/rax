@@ -74,12 +74,8 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
                 return Err(kr::KERN_INVALID_ARGUMENT);
             }
             let count = req.u32(36).min(68);
-            let words = host_info_with_cpus(
-                ctx.proc.abi,
-                req.i32(32),
-                count,
-                ctx.proc.machine.ncpus,
-            )?;
+            let words =
+                host_info_with_cpus(ctx.proc.abi, req.i32(32), count, ctx.proc.machine.ncpus)?;
             Ok(info_reply(&words))
         }
         h::HOST_GET_IO_MAIN => {

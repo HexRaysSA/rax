@@ -130,7 +130,13 @@ pub(crate) fn handle_ecall(hart_id: u32, cpu: &mut RiscVCpu, platform: &Platform
         EID_IPI => {
             if fid == 0 {
                 let err = platform.sbi_send_ipi(a0, a1);
-                (SbiRet { error: err, value: 0 }, SbiOutcome::Continue)
+                (
+                    SbiRet {
+                        error: err,
+                        value: 0,
+                    },
+                    SbiOutcome::Continue,
+                )
             } else {
                 (SbiRet::err(SBI_ERR_NOT_SUPPORTED), SbiOutcome::Continue)
             }
@@ -139,19 +145,31 @@ pub(crate) fn handle_ecall(hart_id: u32, cpu: &mut RiscVCpu, platform: &Platform
             // Legacy send_ipi takes a hart_mask pointer in a0; treat direct mask
             // as fallback when invoked without virtual translation.
             let err = platform.sbi_send_ipi(a0, 0);
-            (SbiRet { error: err, value: 0 }, SbiOutcome::Continue)
+            (
+                SbiRet {
+                    error: err,
+                    value: 0,
+                },
+                SbiOutcome::Continue,
+            )
         }
         EID_RFENCE => {
             let ret = match fid {
                 0 => {
                     // sbi_remote_fence_i(hart_mask, hart_mask_base)
                     let err = platform.sbi_remote_fence(a0, a1, true, false);
-                    SbiRet { error: err, value: 0 }
+                    SbiRet {
+                        error: err,
+                        value: 0,
+                    }
                 }
                 1 | 2 => {
                     // sbi_remote_sfence_vma / sbi_remote_sfence_vma_asid
                     let err = platform.sbi_remote_fence(a0, a1, false, true);
-                    SbiRet { error: err, value: 0 }
+                    SbiRet {
+                        error: err,
+                        value: 0,
+                    }
                 }
                 _ => SbiRet::err(SBI_ERR_NOT_SUPPORTED),
             };
@@ -159,11 +177,23 @@ pub(crate) fn handle_ecall(hart_id: u32, cpu: &mut RiscVCpu, platform: &Platform
         }
         EID_LEGACY_REMOTE_FENCE_I => {
             let err = platform.sbi_remote_fence(a0, 0, true, false);
-            (SbiRet { error: err, value: 0 }, SbiOutcome::Continue)
+            (
+                SbiRet {
+                    error: err,
+                    value: 0,
+                },
+                SbiOutcome::Continue,
+            )
         }
         EID_LEGACY_REMOTE_SFENCE_VMA => {
             let err = platform.sbi_remote_fence(a0, 0, false, true);
-            (SbiRet { error: err, value: 0 }, SbiOutcome::Continue)
+            (
+                SbiRet {
+                    error: err,
+                    value: 0,
+                },
+                SbiOutcome::Continue,
+            )
         }
         EID_HSM => handle_hsm(hart_id, fid, a0, a1, a2, platform),
         EID_SRST => {
@@ -240,7 +270,13 @@ fn handle_hsm(
         // sbi_hart_start(hartid, start_addr, opaque)
         0 => {
             let err = platform.sbi_hart_start(a0, a1, a2);
-            (SbiRet { error: err, value: 0 }, SbiOutcome::Continue)
+            (
+                SbiRet {
+                    error: err,
+                    value: 0,
+                },
+                SbiOutcome::Continue,
+            )
         }
         // sbi_hart_stop()
         1 => {
@@ -250,7 +286,13 @@ fn handle_hsm(
             } else {
                 SbiOutcome::Continue
             };
-            (SbiRet { error: err, value: 0 }, outcome)
+            (
+                SbiRet {
+                    error: err,
+                    value: 0,
+                },
+                outcome,
+            )
         }
         // sbi_hart_get_status(hartid)
         2 => match platform.sbi_hart_status(a0) {
@@ -265,7 +307,13 @@ fn handle_hsm(
             } else {
                 SbiOutcome::Continue
             };
-            (SbiRet { error: err, value: 0 }, outcome)
+            (
+                SbiRet {
+                    error: err,
+                    value: 0,
+                },
+                outcome,
+            )
         }
         _ => (SbiRet::err(SBI_ERR_NOT_SUPPORTED), SbiOutcome::Continue),
     }
@@ -288,7 +336,10 @@ mod tests {
         let k1 = Arc::new(VcpuKick::new());
         platform.register_kick(1, k1.clone());
 
-        let mut cpu = RiscVCpu::new(RiscVConfig::rv64gc(), Box::new(FlatMemory::new(0x8000_0000, 0x1000)));
+        let mut cpu = RiscVCpu::new(
+            RiscVConfig::rv64gc(),
+            Box::new(FlatMemory::new(0x8000_0000, 0x1000)),
+        );
         cpu.set_privilege(Priv::Supervisor);
         cpu.set_pc(0x8020_0000);
 

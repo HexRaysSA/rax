@@ -1147,11 +1147,25 @@ impl Aarch64Lifter {
             }
 
             Mnemonic::STLRB | Mnemonic::STLLRB | Mnemonic::STLURB => {
-                self.lift_atomic_store(insn, MemWidth::B1, MemoryOrder::Release, pc, &mut ops, ctx)?;
+                self.lift_atomic_store(
+                    insn,
+                    MemWidth::B1,
+                    MemoryOrder::Release,
+                    pc,
+                    &mut ops,
+                    ctx,
+                )?;
             }
 
             Mnemonic::STLRH | Mnemonic::STLLRH | Mnemonic::STLURH => {
-                self.lift_atomic_store(insn, MemWidth::B2, MemoryOrder::Release, pc, &mut ops, ctx)?;
+                self.lift_atomic_store(
+                    insn,
+                    MemWidth::B2,
+                    MemoryOrder::Release,
+                    pc,
+                    &mut ops,
+                    ctx,
+                )?;
             }
 
             Mnemonic::SWP

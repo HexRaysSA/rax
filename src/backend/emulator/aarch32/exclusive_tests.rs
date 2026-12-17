@@ -221,7 +221,10 @@ fn armv8_return_clears_the_backing_exclusive_reservation() {
     assert!(cpu.step_insn().unwrap().is_none());
     assert_eq!(cpu.current_pc(), u64::from(PEER));
     assert_eq!(cpu.instruction_count(), count + 1);
-    assert!(cpu.bridge.exclusive.get().is_none(), "return retained the backing reservation");
+    assert!(
+        cpu.bridge.exclusive.get().is_none(),
+        "return retained the backing reservation"
+    );
     assert!(cpu.save_context().is_ok());
 
     cpu.cpu.regs[1] = 9;

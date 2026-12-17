@@ -233,9 +233,7 @@ impl EpochParticipant {
         // Full fence ensures the pinned epoch is visible before any subsequent
         // lock-free loads of shared pointers (Dekker pair with advance_locked).
         fence(Ordering::SeqCst);
-        EpochGuard {
-            participant: self,
-        }
+        EpochGuard { participant: self }
     }
 
     /// Quiescent-point heartbeat: unpins and re-pins if convenient, or advances
@@ -262,7 +260,10 @@ pub struct EpochGuard<'a> {
 impl Drop for EpochGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.participant.slot.epoch.store(UNPINNED, Ordering::Release);
+        self.participant
+            .slot
+            .epoch
+            .store(UNPINNED, Ordering::Release);
     }
 }
 

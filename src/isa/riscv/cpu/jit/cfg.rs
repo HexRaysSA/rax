@@ -17,9 +17,7 @@ use super::{
 use crate::isa::riscv::decode::decode_at;
 use crate::smir::RiscVLifter;
 use crate::smir::ir::ops::{OpKind, SmirOp};
-use crate::smir::ir::types::{
-    ArchReg, BlockId, FunctionId, OpId, RiscVReg, SourceArch, VReg,
-};
+use crate::smir::ir::types::{ArchReg, BlockId, FunctionId, OpId, RiscVReg, SourceArch, VReg};
 use crate::smir::ir::{CallingConv, SmirBlock, SmirFunction, Terminator};
 use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
 #[cfg(target_arch = "aarch64")]
@@ -277,7 +275,9 @@ fn terminator_vreg_uses(term: &Terminator) -> Vec<VReg> {
 fn vreg_uses_fp(v: VReg) -> bool {
     matches!(
         v,
-        VReg::Arch(ArchReg::RiscV(RiscVReg::F(_) | RiscVReg::Csr(0x001..=0x003)))
+        VReg::Arch(ArchReg::RiscV(
+            RiscVReg::F(_) | RiscVReg::Csr(0x001..=0x003)
+        ))
     )
 }
 
@@ -322,8 +322,7 @@ fn compute_backedges_and_max_slice(
     func: &SmirFunction,
     block_insn_counts: &HashMap<BlockId, u64>,
 ) -> (HashMap<(BlockId, BlockId), u64>, u64) {
-    let block_map: HashMap<BlockId, &SmirBlock> =
-        func.blocks.iter().map(|b| (b.id, b)).collect();
+    let block_map: HashMap<BlockId, &SmirBlock> = func.blocks.iter().map(|b| (b.id, b)).collect();
     let mut state: HashMap<BlockId, u8> = HashMap::with_capacity(func.blocks.len());
     let mut backedges: HashMap<(BlockId, BlockId), u64> = HashMap::new();
     let mut postorder: Vec<BlockId> = Vec::with_capacity(func.blocks.len());
@@ -635,7 +634,9 @@ impl RiscVCpu {
         let address_mask = self.xmask();
 
         let in_window = |addr: u64, len: u64| -> bool {
-            addr >= entry && (addr & 1) == 0 && addr.checked_add(len).is_some_and(|e| e <= window_end)
+            addr >= entry
+                && (addr & 1) == 0
+                && addr.checked_add(len).is_some_and(|e| e <= window_end)
         };
 
         // Pass 1: Discover reachable basic-block heads inside `[entry, window_end)`.
@@ -657,7 +658,8 @@ impl RiscVCpu {
             let mut pc = head;
             let mut steps = 0usize;
             while steps < 64 && in_window(pc, 2) {
-                let Ok(insn) = decode_at(self.mem.as_ref(), pc, self.cfg.xlen, &self.cfg.isa) else {
+                let Ok(insn) = decode_at(self.mem.as_ref(), pc, self.cfg.xlen, &self.cfg.isa)
+                else {
                     break;
                 };
                 let len = u64::from(insn.len);
@@ -665,7 +667,9 @@ impl RiscVCpu {
                     break;
                 }
                 let raw = insn.raw.to_le_bytes();
-                let Ok(mut lifted) = lifter.lift_insn(pc, &raw[..usize::from(insn.len)], &mut disc_ctx) else {
+                let Ok(mut lifted) =
+                    lifter.lift_insn(pc, &raw[..usize::from(insn.len)], &mut disc_ctx)
+                else {
                     break;
                 };
                 rewrite_cbo_zero_for_jit(self.cfg, pc, &insn, &mut lifted, &mut disc_ctx);
@@ -688,13 +692,12 @@ impl RiscVCpu {
                         break;
                     }
                     ControlFlow::CondBranchReg {
-                        taken,
-                        not_taken,
-                        ..
+                        taken, not_taken, ..
                     } => {
                         for raw_t in [taken, not_taken] {
                             let t = raw_t & address_mask;
-                            if heads.len() < RV_JIT_MAX_BLOCKS && in_window(t, 2) && heads.insert(t) {
+                            if heads.len() < RV_JIT_MAX_BLOCKS && in_window(t, 2) && heads.insert(t)
+                            {
                                 worklist.push(t);
                             }
                         }
@@ -739,7 +742,8 @@ impl RiscVCpu {
             let mut terminator: Option<Terminator> = None;
 
             while total_insns < RV_JIT_MAX_INSNS && pc < next_head_bound && in_window(pc, 2) {
-                let Ok(insn) = decode_at(self.mem.as_ref(), pc, self.cfg.xlen, &self.cfg.isa) else {
+                let Ok(insn) = decode_at(self.mem.as_ref(), pc, self.cfg.xlen, &self.cfg.isa)
+                else {
                     break;
                 };
                 let len = u64::from(insn.len);
@@ -750,7 +754,9 @@ impl RiscVCpu {
                     break;
                 }
                 let raw = insn.raw.to_le_bytes();
-                let Ok(mut lifted) = lifter.lift_insn(pc, &raw[..usize::from(insn.len)], &mut context) else {
+                let Ok(mut lifted) =
+                    lifter.lift_insn(pc, &raw[..usize::from(insn.len)], &mut context)
+                else {
                     break;
                 };
                 rewrite_cbo_zero_for_jit(self.cfg, pc, &insn, &mut lifted, &mut context);
@@ -1071,10 +1077,7 @@ impl RiscVCpu {
     }
 
     /// Lockstep `RAX_JIT_VERIFY=1` single-pass store-undo verifier.
-    fn run_cfg_region_verified(
-        &mut self,
-        region: &Arc<RvMultiRegion>,
-    ) -> (u64, RiscVExit) {
+    fn run_cfg_region_verified(&mut self, region: &Arc<RvMultiRegion>) -> (u64, RiscVExit) {
         let pre = RvVerifySnapshot::capture(self);
         let pre_cycle = self.cycle;
         let pre_instret = self.instret;
@@ -1086,8 +1089,7 @@ impl RiscVCpu {
 
         // On traps/syscalls/breakpoints, commit directly through the architectural
         // exit handler without replaying side-effecting traps.
-        if exit_reason != RiscVGuestRegs::EXIT_RETURN
-            && exit_reason != RiscVGuestRegs::EXIT_BUDGET
+        if exit_reason != RiscVGuestRegs::EXIT_RETURN && exit_reason != RiscVGuestRegs::EXIT_BUDGET
         {
             return self.finish_cfg_non_continue_exit(retired, exit_reason, fault);
         }
@@ -1126,20 +1128,32 @@ impl RiscVCpu {
         if post_native != post_interp {
             let mut diffs = Vec::new();
             if post_native.pc != post_interp.pc {
-                diffs.push(format!("pc: native={:#x} interp={:#x}", post_native.pc, post_interp.pc));
+                diffs.push(format!(
+                    "pc: native={:#x} interp={:#x}",
+                    post_native.pc, post_interp.pc
+                ));
             }
             for i in 0..32 {
                 if post_native.x[i] != post_interp.x[i] {
-                    diffs.push(format!("x{i}: native={:#x} interp={:#x}", post_native.x[i], post_interp.x[i]));
+                    diffs.push(format!(
+                        "x{i}: native={:#x} interp={:#x}",
+                        post_native.x[i], post_interp.x[i]
+                    ));
                 }
             }
             for i in 0..32 {
                 if post_native.f[i] != post_interp.f[i] {
-                    diffs.push(format!("f{i}: native={:#x} interp={:#x}", post_native.f[i], post_interp.f[i]));
+                    diffs.push(format!(
+                        "f{i}: native={:#x} interp={:#x}",
+                        post_native.f[i], post_interp.f[i]
+                    ));
                 }
             }
             if post_native.fcsr != post_interp.fcsr {
-                diffs.push(format!("fcsr: native={:#x} interp={:#x}", post_native.fcsr, post_interp.fcsr));
+                diffs.push(format!(
+                    "fcsr: native={:#x} interp={:#x}",
+                    post_native.fcsr, post_interp.fcsr
+                ));
             }
             if post_native.v != post_interp.v {
                 diffs.push("v[0..32] mismatch".to_string());
@@ -1270,8 +1284,7 @@ impl RiscVCpu {
                 vec_marshalled = true;
             }
 
-            let loop_budget =
-                (remaining / region.max_slice_insns).clamp(1, RV_JIT_MAX_LOOP_BUDGET);
+            let loop_budget = (remaining / region.max_slice_insns).clamp(1, RV_JIT_MAX_LOOP_BUDGET);
             gr.retired_count = 0;
             gr.retirement_budget = remaining;
             gr.loop_budget = loop_budget;

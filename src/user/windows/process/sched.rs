@@ -317,7 +317,12 @@ pub(super) fn shutdown(p: &mut Proc, code: u32) -> ExitStatus {
     }
 }
 
-pub(super) fn apply_outcome(p: &mut Proc, mut t: Thread, mut outcome: Outcome, last_exit: &mut u32) {
+pub(super) fn apply_outcome(
+    p: &mut Proc,
+    mut t: Thread,
+    mut outcome: Outcome,
+    last_exit: &mut u32,
+) {
     if let Outcome::ProcessTerminate(code) = outcome {
         // The address space is dying: guest rollback/LDR writes and DLL/FLS
         // callbacks must not override forced termination or its exit status.

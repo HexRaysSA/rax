@@ -368,7 +368,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                     self.code_epoch = self.space.code_epoch();
                 }
             }
-            Ok(false) => {
+            Ok(false) =>
+            {
                 #[cfg(all(
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
