@@ -91,15 +91,9 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Vec<HexState>
     }
 
     let count = cases.len();
-    let out = oracle_wire::run_on(
-        &oracle_wire::fp_emulator(),
-        oracle,
-        "v68",
-        payload,
-        count,
-        196,
-        184,
-    );
+    // V68 PRM Rev. B p. 532 requires nearest-even even at subnormal ties.
+    // The pinned conversion oracle rounds 0.5 * 2^-149 to 2^-149 for :lib.
+    let out = oracle_wire::run(oracle, "v68", payload, count, 196, 184);
     let mut res = Vec::with_capacity(count);
     let mut off = 8;
     for _ in 0..count {
