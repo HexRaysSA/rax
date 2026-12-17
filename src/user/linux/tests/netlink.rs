@@ -562,11 +562,18 @@ fn options_follow_netlink_setsockopt() {
         assert_eq!(len, 8);
         assert_eq!((u32_of(&v, 0), u32_of(&v, 4)), (1, 1));
         assert_eq!(&v[8..], &[0xAA; 8]);
-        let (len, v) = n
-            .getopt(fd, SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS, 6)
-            .unwrap();
-        assert_eq!((len, u32_of(&v, 0)), (8, 1));
-        assert_eq!(&v[4..6], &[0xAA; 2]);
+        for capacity in 0..=8 {
+            let (len, v) = n
+                .getopt(fd, SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS, capacity)
+                .unwrap();
+            assert_eq!(len, 8);
+            let mut expected = [0xAA; 16];
+            for word in expected[..capacity as usize].chunks_exact_mut(4) {
+                word.copy_from_slice(&1u32.to_le_bytes());
+            }
+            assert_eq!(v, &expected[..capacity as usize]);
+            assert_eq!(get(&n.h, n.m + 0x200, 16), expected);
+        }
         // The name shows the first 32 groups; a bind replaces them.
         assert_eq!(u32_of(&n.name(fd, false), 8), 1);
         assert_eq!(n.bind(fd, &nladdr(0, 2)), 0);

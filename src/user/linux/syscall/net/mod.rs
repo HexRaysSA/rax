@@ -785,6 +785,16 @@ fn netlink_getsockopt(c: &Ctx<'_>, s: &Socket, opt: i32, val: u64, ulen: u64) ->
     }
     let (v, report) = match &s.netlink {
         Some(n) => n.getsockopt(opt, len as usize)?,
+        None if opt == netlink::NETLINK_LIST_MEMBERSHIPS => {
+            // Linux reports the full bitmap length even for a short buffer.
+            // Keep the host result separate from the guest's complete u32
+            // slots, including when the guest only queries the size.
+            let mut bitmap = vec![0; (len as usize).max(4096)];
+            let report = sys::getsockopt_into(&s.file, lx::SOL_NETLINK, opt, &mut bitmap)?;
+            let bytes = (len as usize).min(report as usize);
+            bitmap.truncate(bytes - bytes % 4);
+            (bitmap, report)
+        }
         None => {
             // The host writes what it writes; the rest stays the guest's.
             let mut v = c.read_mem(val, len as usize)?;
