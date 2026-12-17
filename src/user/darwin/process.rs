@@ -740,6 +740,41 @@ pub struct Carried {
     pub tid: u64,
 }
 
+/// Capture debug state before releasing the process lock. A resumed BSD
+/// call can complete a pending x86 single step without executing user code.
+pub(super) struct UserSlice {
+    step: stepping::Step,
+    stepping: bool,
+    continuing: bool,
+    deterministic: bool,
+}
+
+impl UserSlice {
+    pub(super) fn capture(proc: &Proc, thread: &Thread) -> Self {
+        let step = stepping::Step::capture(proc, thread);
+        Self {
+            stepping: step.enabled(thread),
+            step,
+            continuing: thread.mach.exception.is_none() && thread.pending_unix.is_some(),
+            deterministic: proc.config.threading_mode
+                == crate::user::sched::UserThreadingMode::Deterministic,
+        }
+    }
+
+    pub(super) fn run(&self, thread: &mut Thread, budget: u64) -> Option<Trap> {
+        if thread.mach.exception.is_some() || self.continuing {
+            None
+        } else if self.stepping {
+            self.step.enter_user(thread);
+            Some(thread.cpu.step())
+        } else if self.deterministic {
+            Some(thread.cpu.run_deterministic(budget))
+        } else {
+            Some(thread.cpu.run(budget))
+        }
+    }
+}
+
 impl DarwinProcess {
     /// Loads `image` and prepares its main thread, as `execve` does for the
     /// first program.
@@ -975,49 +1010,11 @@ impl DarwinProcess {
             // A workqueue thread given a request sets itself up first.
             super::workq::run_pending(&mut self.proc, &mut thread);
             let t0 = thread_cpu_ns();
-            let step = stepping::Step::capture(&self.proc, &thread);
-            let stepping = step.enabled(&thread);
-            let continuing = thread.mach.exception.is_none() && thread.pending_unix.is_some();
-            // A thread whose exception a handler had goes on with the
-            // handler's reply first.
-            let trap = if thread.mach.exception.is_some() || continuing {
-                None
-            } else if stepping {
-                step.enter_user(&mut thread);
-                Some(thread.cpu.step())
-            } else if self.proc.config.threading_mode
-                == crate::user::sched::UserThreadingMode::Deterministic
-            {
-                Some(thread.cpu.run_deterministic(self.proc.config.slice_insns))
-            } else {
-                Some(thread.cpu.run(self.proc.config.slice_insns))
-            };
+            let slice = UserSlice::capture(&self.proc, &thread);
+            let continuing = slice.continuing;
+            let trap = slice.run(&mut thread, self.proc.config.slice_insns);
             let t1 = thread_cpu_ns();
-            let stepped_instruction = step.completed(&thread, trap.as_ref());
-            match trap {
-                Some(Trap::Yield) if stepping => {}
-                Some(trap) => self.handle(&mut thread, trap),
-                None if continuing => syscall::resume_unix(&mut self.proc, &mut thread),
-                None => super::exception::resume(&mut self.proc, &mut thread),
-            }
-            if stepped_instruction
-                && thread.wait.is_none()
-                && !thread.exited
-                && self.proc.exit.is_none()
-                && self.proc.exec.is_none()
-                && step.enabled(&thread)
-            {
-                #[cfg(unix)]
-                syscall::bsd::ptrace::stepped(&mut self.proc.tracing, &mut thread);
-                super::exception::raise_single_step_with_syndrome(
-                    &mut self.proc,
-                    &mut thread,
-                    step.arm_syndrome,
-                );
-            }
-            if let Some(g) = self.proc.guard_ast.take() {
-                super::exception::post_guard(&mut thread.mach.guard_ast, g);
-            }
+            self.finish_slice(&mut thread, slice, trap);
             let t2 = thread_cpu_ns();
             let (user, system) = if continuing {
                 (0, t2.saturating_sub(t0))
@@ -1119,8 +1116,37 @@ impl DarwinProcess {
         self.execution_suspended()
     }
 
-    pub(super) fn handle_trap_pub(&mut self, thread: &mut Thread, trap: Trap) {
-        self.handle(thread, trap);
+    pub(super) fn finish_slice(
+        &mut self,
+        thread: &mut Thread,
+        slice: UserSlice,
+        trap: Option<Trap>,
+    ) {
+        let stepped_instruction = slice.step.completed(thread, trap.as_ref());
+        match trap {
+            Some(Trap::Yield) if slice.stepping => {}
+            Some(trap) => self.handle(thread, trap),
+            None if slice.continuing => syscall::resume_unix(&mut self.proc, thread),
+            None => super::exception::resume(&mut self.proc, thread),
+        }
+        if stepped_instruction
+            && thread.wait.is_none()
+            && !thread.exited
+            && self.proc.exit.is_none()
+            && self.proc.exec.is_none()
+            && slice.step.enabled(thread)
+        {
+            #[cfg(unix)]
+            syscall::bsd::ptrace::stepped(&mut self.proc.tracing, thread);
+            super::exception::raise_single_step_with_syndrome(
+                &mut self.proc,
+                thread,
+                slice.step.arm_syndrome,
+            );
+        }
+        if let Some(g) = self.proc.guard_ast.take() {
+            super::exception::post_guard(&mut thread.mach.guard_ast, g);
+        }
     }
 
     fn execution_suspended(&self) -> bool {

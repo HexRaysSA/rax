@@ -476,3 +476,20 @@ fn x86_mach_tf_clear_restores_untraced_execution() {
         RunStatus::Complete(ExitStatus::Exited(37))
     );
 }
+
+#[test]
+fn parallel_worker_honors_mach_single_step() {
+    use crate::user::darwin::parallel::{ParallelOutcome, run_parallel};
+    let mut process = bounded_tests::process(DarwinAbi::Arm64);
+    let tid = arm(&mut process, true);
+    let pc = process.proc.threads[&tid].cpu.pc();
+    assert!(matches!(
+        run_parallel(&mut process, None),
+        ParallelOutcome::Exited
+    ));
+    assert!(matches!(
+        process.proc.exit,
+        Some(ExitStatus::Signaled { signo: signal::SIGTRAP, pc: stopped, .. })
+            if stopped == pc + 4
+    ));
+}

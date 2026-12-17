@@ -17,8 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::arch::Trap;
-use super::process::{DarwinProcess, ExitStatus, Thread};
+use super::process::{DarwinProcess, ExitStatus, Thread, UserSlice};
 use super::signal;
 use super::syscall;
 use crate::user::linux::syscall::child::fork_server::ParallelForkGuard;
@@ -237,7 +236,7 @@ pub(super) fn run_parallel(
             }
 
             // ---- Pre-entry: timers, kevent, posted wakes, sleep check ----
-            let (mut thread, continuing, exception_pending) = {
+            let (mut thread, slice) = {
                 let mut guard = ctx.proc.lock().unwrap_or_else(|e| e.into_inner());
                 while guard.returning != 0 {
                     guard = ctx.state_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
@@ -334,16 +333,13 @@ pub(super) fn run_parallel(
                 }
                 t.mach.csw += 1;
                 super::workq::run_pending(&mut dp.proc, &mut t);
-                let continuing = t.mach.exception.is_none() && t.pending_unix.is_some();
-                let exc = t.mach.exception.is_some();
+                let slice = UserSlice::capture(&dp.proc, &t);
                 guard.running += 1;
-                (t, continuing, exc)
+                (t, slice)
             };
 
-            // ---- Hot User-Mode Execution (ZERO locks held!) ----
-            let trap = if exception_pending || continuing {
-                None
-            } else {
+            // Run user code outside the process mutex.
+            let trap = {
                 let cpu_slot = ctx.cpu_slots.acquire();
                 let pending_kicks = kick.take_all();
                 if (pending_kicks & (kick_bits::TLB | kick_bits::SMC)) != 0 {
@@ -358,10 +354,10 @@ pub(super) fn run_parallel(
                     break 'worker;
                 }
                 let ebr_pin = ebr.pin();
-                let tr = thread.cpu.run(ctx.slice_insns);
+                let tr = slice.run(&mut thread, ctx.slice_insns);
                 drop(ebr_pin);
                 drop(cpu_slot);
-                Some(tr)
+                tr
             };
 
             // ---- Post-execution Kernel Handling ----
@@ -389,15 +385,7 @@ pub(super) fn run_parallel(
                     break 'worker;
                 };
 
-                match trap {
-                    Some(Trap::Yield) => {}
-                    Some(tr) => dp.handle_trap_pub(&mut thread, tr),
-                    None if continuing => syscall::resume_unix(&mut dp.proc, &mut thread),
-                    None => super::exception::resume(&mut dp.proc, &mut thread),
-                }
-                if let Some(g) = dp.proc.guard_ast.take() {
-                    super::exception::post_guard(&mut thread.mach.guard_ast, g);
-                }
+                dp.finish_slice(&mut thread, slice, trap);
                 if thread.wait.is_none() && !thread.exited && dp.proc.exit.is_none() {
                     signal::ast(&mut dp.proc, &mut thread);
                     super::exception::guard_ast(&mut dp.proc, &mut thread);
