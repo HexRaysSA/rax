@@ -78,6 +78,29 @@ fn file_information_names_nt_open_retains_volume_and_relative_root_with_sync_onl
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn file_information_names_use_the_resolved_drive_spelling() {
+    for arch in WinArch::ALL {
+        let mut h = Harness::new(arch);
+        let volume = h.directory.0.join("MixedCase");
+        std::fs::create_dir(&volume).unwrap();
+        std::fs::write(volume.join("fixture.bin"), b"retained").unwrap();
+        let alias = h.directory.0.join("MIXEDCASE");
+        // A case-sensitive host directory has no alternative case spelling.
+        if !alias.is_dir() {
+            continue;
+        }
+        Arc::make_mut(&mut h.process.state_mut().cfg)
+            .drives
+            .set('D', alias);
+        h.name("\\??\\D:\\fixture.bin");
+        let handle = open(&mut h, false);
+        name(&mut h, handle, "\\fixture.bin");
+        h.process.state_mut().objects.close(handle).unwrap();
+    }
+}
+
 #[test]
 fn file_information_names_selected_library_keeps_guest_namespace_and_read_only_authority() {
     for arch in WinArch::ALL {

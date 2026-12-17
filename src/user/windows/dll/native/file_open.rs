@@ -340,12 +340,20 @@ pub(super) fn kernel(
             .mark_delete(acquired.path.clone(), false)
             .map_err(|e| c.unsupported(format!("deferred NT delete: {e}")))?;
     }
-    let name_origin = super::file_name_origin::nt(
-        c,
-        attrs.root,
-        name.as_deref(),
-        resolved.runtime_library.then_some(acquired.path.as_path()),
-    );
+    let name_origin = if attrs.root == 0 && !resolved.runtime_library {
+        // Use the canonical volume spelling used for the absolute open.
+        // FILE_NAME_OPENED can otherwise retain a short or differently
+        // cased drive mapping that is not a prefix of the opened path.
+        crate::user::windows::fs::FileNameOrigin::capture(&resolved.base, Vec::new())
+            .map_err(|e| format!("retained naming root: {e}"))
+    } else {
+        super::file_name_origin::nt(
+            c,
+            attrs.root,
+            name.as_deref(),
+            resolved.runtime_library.then_some(acquired.path.as_path()),
+        )
+    };
     let file = FileObj {
         host: Some(acquired.file),
         host_path: acquired.path,
