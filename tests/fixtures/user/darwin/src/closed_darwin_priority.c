@@ -59,13 +59,10 @@ static void check_scheduling_info(int nice, bool forked) {
     int expected = 31 - nice;
     if (expected > ext.pth_maxpriority) expected = ext.pth_maxpriority;
     require(task.base_priority == expected, "task base reflects nice");
-    int thread_base = ext.pth_maxpriority < 31 ? ext.pth_maxpriority : 31;
-    if (ext.pth_priority != (forked ? expected : thread_base)) {
-        fprintf(stderr, "nice=%d forked=%d task=%d thread=%d ceiling=%d main=%d\n",
-                nice, forked, task.base_priority, ext.pth_priority,
-                ext.pth_maxpriority, pthread_main_np());
-    }
-    require(ext.pth_priority == (forked ? expected : thread_base),
+    // Utility and background clamps keep the fork survivor at its QoS priority.
+    int thread_base = forked ? expected : 31;
+    if (ext.pth_maxpriority < 31) thread_base = ext.pth_maxpriority;
+    require(ext.pth_priority == thread_base,
             "thread base follows fork or exec policy");
     policy_timeshare_info_data_t timeshare = {0};
     count = POLICY_TIMESHARE_INFO_COUNT;
@@ -113,6 +110,8 @@ static void reap_ok(pid_t pid) {
 static void check_family(const char *self) {
     require(setsid() == getpid(), "isolated session");
     int initial = priority(PRIO_PROCESS, 0);
+    // Reapply the inherited nice value so Mach reflects the inherited QoS ceiling.
+    require(setpriority(PRIO_PROCESS, 0, initial) == 0, "reapply inherited nice");
     check_scheduling_info(initial, true);
     require(priority(PRIO_PROCESS, getpid()) == initial, "explicit self PID");
     require(priority(PRIO_PGRP, 0) == initial, "implicit group");

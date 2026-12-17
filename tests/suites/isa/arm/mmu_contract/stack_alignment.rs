@@ -31,11 +31,20 @@ const ACCESSES: &[(u32, &str)] = &[
 fn stack_cpu(instruction: u32, el: u8, controls: u64, sp: u64) -> AArch64Cpu {
     let mut memory = FlatMemory::new(0, 0x10000);
     memory.write_u32(0, instruction).unwrap();
+    // Enable SVE at EL3 and EL1 before testing SP alignment at EL0/EL1.
+    memory.write_u32(4, 0xd51e_1149).unwrap(); // MSR CPTR_EL3, X9
+    memory.write_u32(8, 0xd518_1049).unwrap(); // MSR CPACR_EL1, X9
     let config = AArch64Config {
-        initial_el: el,
+        initial_el: 3,
         ..AArch64Config::v9_0()
     };
     let mut cpu = AArch64Cpu::new(config, Box::new(memory));
+    cpu.set_pc(4);
+    cpu.set_x(9, 1 << 8); // EZ
+    cpu.step().unwrap();
+    cpu.set_x(9, (3 << 20) | (3 << 16)); // FPEN, ZEN
+    cpu.step().unwrap();
+    cpu.set_pstate_bits(if el == 0 { 0 } else { 5 }).unwrap();
     let mut regs = cpu.export_sregs();
     regs.sctlr_el1 = controls;
     regs.vbar_el1 = 0x8000;

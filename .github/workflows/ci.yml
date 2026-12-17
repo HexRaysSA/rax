@@ -72,6 +72,8 @@ jobs:
         with:
           toolchain: stable
           cache-key: smp-debugger
+      - name: Reserve headroom for debugger library test compilation
+        run: bash tools/ci/linux-library-memory.sh
       - name: Install independent GDB and QEMU tools
         run: |
           sudo apt-get update

@@ -571,7 +571,13 @@ impl Mmu {
                     ipa: None,
                 })?;
 
-            let entry = PageTableEntry::from_raw(entry_value);
+            // The atomic primitive returns little-endian bytes irrespective of
+            // the backend byte order used for translation-table descriptors.
+            let entry = PageTableEntry::from_raw(if memory.is_big_endian() {
+                entry_value.swap_bytes()
+            } else {
+                entry_value
+            });
 
             // Check validity
             if !entry.is_valid() || (level == 3 && !entry.is_table()) {

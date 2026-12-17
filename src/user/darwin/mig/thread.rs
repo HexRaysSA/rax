@@ -79,10 +79,11 @@ pub(crate) fn scheduling_priority(proc: &Proc) -> (u32, u32) {
     (super::task::base_priority(proc, ceiling), ceiling)
 }
 
-/// The fork-surviving thread follows task importance. Newly started threads
-/// have their own default QoS.
+/// A fork survivor follows task importance unless inherited QoS sets
+/// its priority. Under a utility clamp, nice 20 lowers the task to 11
+/// while the thread stays at 20. New threads use the clamped default.
 pub(crate) fn base_priority(thread: &Thread, task_base: u32, ceiling: u32) -> u32 {
-    if thread.uses_task_priority {
+    if thread.uses_task_priority && ceiling >= BASEPRI_DEFAULT {
         task_base
     } else {
         BASEPRI_DEFAULT.min(ceiling)
