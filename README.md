@@ -52,6 +52,19 @@ This baseline deliberately excludes KVM, Hypervisor.framework, and the native JI
 
 Continue with [Getting started](docs/getting-started/overview.md) for host prerequisites and the path appropriate to your guest.
 
+## Boot a K300i main image to OSE filesystem startup
+
+The [K300i example](examples/k300i.rs) accepts a local Sony Ericsson R2AE033 raw main image. It checks the SHA-256 digest before running. The firmware is not distributed with RAX.
+
+```sh
+cargo run --locked --no-default-features --example k300i -- /path/to/K300i_GENERIC_SW_EU1_R2AE033_CID29.raw
+cargo test --locked --no-default-features --example k300i
+```
+
+The example starts at the low reset vector, executes ARMv5TEJ and Thumb code, and prints the guest RAM log on stdout. Progress and the stop reason go to stderr. Success requires the guest to report `FS: Server processes started.` and reach the expected wait for interrupt within 20 million steps.
+
+This startup model uses flat addresses, writable low vectors, synthetic read-only CFI flash geometry and immediate device readiness. Unimplemented addresses retain writes and initially read as zero. It stops before interrupt-driven operation, filesystem mounts, the phone UI and Java application execution.
+
 ## Current project shape
 
 | Guest family / interface | Runnable paths | Machine or process use | Principal evidence | Important boundary |
