@@ -5372,6 +5372,14 @@ mod jit_leave_tests;
 #[path = "cpu_jit_vsib_tests.rs"]
 mod jit_vsib_tests;
 
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "cpu_jit_vsib_compat_tests.rs"]
+mod jit_vsib_compat_tests;
+
 #[cfg(all(test, feature = "smir-jit", target_arch = "x86_64"))]
 #[path = "cpu_jit_stack_flags_tests.rs"]
 mod jit_stack_flags_tests;
