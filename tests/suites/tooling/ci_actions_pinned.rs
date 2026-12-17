@@ -898,3 +898,28 @@ fn windows_capi_probe_outputs_are_fresh_and_uploaded_outside_the_cargo_cache() {
     assert!(outputs.len() >= 15);
     assert_eq!(outputs, uploads);
 }
+
+#[test]
+fn macos_library_partitions_share_filters_and_keep_integrations_unfiltered() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    for name in ["ci.yml", "full-suite.yml"] {
+        let workflow = read_workflow(dir.join(name)).unwrap();
+        assert_eq!(
+            workflow
+                .matches("uses: ./.github/workflows/macos-library.yml")
+                .count(),
+            1
+        );
+        assert!(!workflow.contains("--skip vm::runtime"));
+    }
+    let workflow = read_workflow(dir.join("macos-library.yml")).unwrap();
+    for marker in [
+        "partition: [checkpoints, remaining]",
+        "filters=(\"${heavy[@]}\")",
+        "if [ \"${{ matrix.partition }}\" = \"remaining\" ]; then",
+        "for group in \"${heavy[@]}\"; do filters+=(--skip \"$group\"); done",
+        "--lib -- --include-ignored --test-threads=1 --nocapture \"${filters[@]}\"",
+    ] {
+        assert!(workflow.contains(marker), "missing {marker}");
+    }
+}

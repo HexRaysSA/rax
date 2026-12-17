@@ -37,6 +37,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  macos-library:
+    uses: ./.github/workflows/macos-library.yml
+
   # ---------------------------------------------------------------------------
   # Format + lints. Uses the full (default) Linux feature set incl. kvm/smir-jit
   # so clippy sees the most code paths.
@@ -179,7 +182,7 @@ jobs:
         shell: bash
         run: |
           cargo test ${{ matrix.features }} \
-            --lib \
+            ${{ runner.os == 'Linux' && '--lib' || '' }} \
             --test ci_actions_pinned \
             --test x86_64 \
             --test asm_instructions \

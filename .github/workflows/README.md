@@ -89,10 +89,19 @@ Experimental build-only wasm: wasm32-wasip2 and wasm32-unknown-unknown.
 - **Shared setup** lives in [`../actions/setup-rust`](../actions/setup-rust):
   toolchain install + `Swatinem/rust-cache` + CI build defaults.
 
+## macOS library validation
+
+Both CI and Full suite call [macos-library.yml](macos-library.yml). On each
+macOS architecture, one job runs the most expensive VM checkpoint groups.
+A second job excludes those same groups with libtest `--skip` and runs the
+remaining library tests. Both jobs include ignored tests and run serially.
+The split keeps each job within the six-hour runner limit. Integration
+binaries retain their full selection in the calling workflow.
+
 ## Linux process validation
 
 `ci.yml` selects `user_linux` in the serial core slice, and `full-suite.yml`
-selects it in the serial unit shard alongside library tests. Its syscall
+selects it in the serial unit shard on Linux and macOS. Its syscall
 fixtures and morok whole programs compare recorded Linux output and exit
 status for x86-64, AArch64, and RV64. The output projection, translator
 substitutions, and i386 library-test boundary are described in the
