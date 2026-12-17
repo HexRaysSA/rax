@@ -1007,7 +1007,7 @@ fn corpus_results(n_inputs: usize, seed: u64) -> Option<std::collections::BTreeM
             meta.push(idx);
         }
     }
-    let outs = run_oracle_on(&oracle_wire::fp_emulator(), &oracle, &ocases);
+    let outs = run_oracle_on(&oracle_wire::upstream_emulator(), &oracle, &ocases);
 
     let mut stats: BTreeMap<String, Stat> = BTreeMap::new();
     for (i, (words, st)) in ocases.iter().enumerate() {

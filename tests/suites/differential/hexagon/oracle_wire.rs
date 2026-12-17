@@ -125,11 +125,11 @@ pub(super) fn check_reply(bytes: &[u8], count: usize, stride: usize) -> Result<(
     Ok(())
 }
 
-/// QEMU 8.2 raises FP invalid on unsigned conversion of negative zero.
+/// QEMU 8.2 lacks V66 and raises FP invalid on unsigned conversion of -0.
 /// The September Qualcomm build misses nearest-even subnormal ties in
-/// float_round_nearest_even_max. The pinned upstream revision fixes both.
+/// float_round_nearest_even_max. The pinned upstream revision covers all three.
 /// Control-register fixtures rely on the separate Linux user-mode model.
-pub(super) fn fp_emulator() -> std::path::PathBuf {
+pub(super) fn upstream_emulator() -> std::path::PathBuf {
     std::env::var_os("RAX_HEXAGON_UPSTREAM_QEMU")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "qemu-hexagon".into())
@@ -143,8 +143,13 @@ pub(super) fn run(
     input_stride: usize,
     output_stride: usize,
 ) -> Vec<u8> {
+    let emulator = if cpu == "v66" {
+        upstream_emulator()
+    } else {
+        "qemu-hexagon".into()
+    };
     run_on(
-        Path::new("qemu-hexagon"),
+        &emulator,
         oracle,
         cpu,
         payload,

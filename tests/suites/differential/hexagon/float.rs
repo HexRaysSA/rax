@@ -93,7 +93,7 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Vec<HexState>
     let count = cases.len();
     // V68 PRM Rev. B p. 532 requires nearest-even even at subnormal ties.
     let out = oracle_wire::run_on(
-        &oracle_wire::fp_emulator(),
+        &oracle_wire::upstream_emulator(),
         oracle,
         "v68",
         payload,
