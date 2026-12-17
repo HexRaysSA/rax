@@ -95,10 +95,69 @@ impl Vmm {
     }
 
     pub(super) fn service_pc_pit(&self) -> Result<()> {
-        if self.poll_pc_pit()? {
+        let pit_fired = self.poll_pc_pit()?;
+        let hpet_fired = self.poll_pc_hpet()?;
+        if pit_fired || hpet_fired {
             self.route_pc_interrupts()?;
         }
         Ok(())
+    }
+
+    pub(super) fn poll_pc_hpet(&self) -> Result<bool> {
+        if self.checkpoint_config.arch != ArchKind::X86_64 {
+            return Ok(false);
+        }
+        let Some(pc) = &self.pc_devices else {
+            return Ok(false);
+        };
+        let fired_gsis = {
+            let mut hpet = pc
+                .hpet
+                .lock()
+                .map_err(|_| Error::Emulator("HPET timer lock poisoned".into()))?;
+            if !hpet.is_enabled() {
+                return Ok(false);
+            }
+            if !hpet.tick() {
+                return Ok(false);
+            }
+            let mask = hpet.pending_timers();
+            let mut gsis = Vec::new();
+            for t in 0..crate::devices::hpet::NUM_TIMERS {
+                if (mask & (1 << t)) != 0 {
+                    if let Some(gsi) = hpet.timer_gsi(t) {
+                        gsis.push((gsi, hpet.legacy_routing() && t == 0));
+                    }
+                }
+            }
+            gsis
+        };
+        if fired_gsis.is_empty() {
+            return Ok(false);
+        }
+        if self.vm.uses_native_x86_irqchip() {
+            for (gsi, _) in fired_gsis {
+                let _ = self.vm.set_irq_line(u32::from(gsi), true);
+                let _ = self.vm.set_irq_line(u32::from(gsi), false);
+            }
+        } else {
+            let mut ioapic = pc
+                .ioapic
+                .lock()
+                .map_err(|_| Error::Emulator("HPET IOAPIC lock poisoned".into()))?;
+            let mut pic = self
+                .pic
+                .lock()
+                .map_err(|_| Error::Emulator("HPET PIC lock poisoned".into()))?;
+            for (gsi, legacy_irq0) in fired_gsis {
+                if legacy_irq0 {
+                    pic.pulse_irq(0);
+                }
+                ioapic.set_irq(gsi, true);
+                ioapic.set_irq(gsi, false);
+            }
+        }
+        Ok(true)
     }
 
     fn pc_serial_level(&self) -> Result<Option<(u8, bool)>> {
@@ -196,7 +255,19 @@ impl Vmm {
         if let Some((pin, asserted)) = serial {
             ioapic.set_irq(pin, asserted);
         }
-        routing::route_messages(&mut ioapic, &mut apics)
+        let delivered = routing::route_messages(&mut ioapic, &mut apics)?;
+        drop(apics);
+        drop(ioapic);
+        for (cpu_id, is_nmi) in delivered {
+            if let Some(kick) = self.vcpu_kicks.get(cpu_id) {
+                kick.raise(if is_nmi {
+                    crate::vm::sync::kick_bits::IPI
+                } else {
+                    crate::vm::sync::kick_bits::IRQ
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn poll_pc_rtc(&self) -> Result<()> {
@@ -287,5 +358,126 @@ impl Vmm {
         }
         pit.clear_interrupt();
         Ok(true)
+    }
+}
+
+/// PCI INTx/MSI interrupt sink wired to the PC IOAPIC, legacy 8259 PIC,
+/// per-CPU LAPICs, and [`VcpuKick`](crate::vm::sync::VcpuKick) handles.
+pub(super) struct PcPciIrqSink {
+    vm: Arc<dyn Vm>,
+    ioapic: Arc<std::sync::Mutex<crate::devices::ioapic::IoApic>>,
+    pic: Arc<std::sync::Mutex<DualPic>>,
+    local_apics: Vec<Arc<std::sync::Mutex<LocalApic>>>,
+    vcpu_kicks: Vec<Arc<crate::vm::sync::VcpuKick>>,
+}
+
+impl PcPciIrqSink {
+    pub(super) fn new(
+        vm: Arc<dyn Vm>,
+        ioapic: Arc<std::sync::Mutex<crate::devices::ioapic::IoApic>>,
+        pic: Arc<std::sync::Mutex<DualPic>>,
+        local_apics: Vec<Arc<std::sync::Mutex<LocalApic>>>,
+        vcpu_kicks: Vec<Arc<crate::vm::sync::VcpuKick>>,
+    ) -> Self {
+        Self {
+            vm,
+            ioapic,
+            pic,
+            local_apics,
+            vcpu_kicks,
+        }
+    }
+}
+
+impl crate::devices::pci::PciIrqSink for PcPciIrqSink {
+    fn set_intx(&self, irq: u8, asserted: bool) {
+        if self.vm.uses_native_x86_irqchip() {
+            let _ = self.vm.set_irq_line(u32::from(irq), asserted);
+            return;
+        }
+        let delivered = {
+            let Ok(mut ioapic) = self.ioapic.lock() else {
+                return;
+            };
+            ioapic.set_irq(irq, asserted);
+            if irq < 16 {
+                if let Ok(mut pic) = self.pic.lock() {
+                    pic.set_irq(irq, asserted);
+                }
+            }
+            let mut apics = Vec::with_capacity(self.local_apics.len());
+            for lapic in &self.local_apics {
+                let Ok(guard) = lapic.lock() else {
+                    return;
+                };
+                apics.push(guard);
+            }
+            routing::route_messages(&mut ioapic, &mut apics).unwrap_or_default()
+        };
+        if !delivered.is_empty() {
+            for (cpu, _) in delivered {
+                if let Some(kick) = self.vcpu_kicks.get(cpu) {
+                    kick.raise(crate::vm::sync::kick_bits::IRQ);
+                }
+            }
+        } else if asserted && irq < 16 {
+            if let Some(kick) = self.vcpu_kicks.first() {
+                kick.raise(crate::vm::sync::kick_bits::IRQ);
+            }
+        }
+    }
+
+    fn send_msi(&self, addr: u64, data: u32) {
+        if (addr & 0xFFF0_0000) != 0xFEE0_0000 {
+            return;
+        }
+        let destination = ((addr >> 12) & 0xFF) as u8;
+        let logical = ((addr >> 2) & 1) != 0;
+        let vector = (data & 0xFF) as u8;
+        let delivery_mode = ((data >> 8) & 0x7) as u8;
+        let level_triggered = ((data >> 15) & 1) != 0;
+        if !matches!(delivery_mode, 0 | 1 | 4) {
+            return;
+        }
+        let nmi = delivery_mode == 4;
+        let mut wake_cpus = Vec::new();
+        {
+            let mut apics = Vec::with_capacity(self.local_apics.len());
+            for lapic in &self.local_apics {
+                let Ok(guard) = lapic.lock() else {
+                    return;
+                };
+                apics.push(guard);
+            }
+            let selected = |apic: &LocalApic| {
+                (nmi || apic.is_enabled()) && routing::matches_destination(apic, destination, logical)
+            };
+            let lowest = (delivery_mode == 1)
+                .then(|| {
+                    apics
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, apic)| selected(apic))
+                        .min_by_key(|(id, apic)| (apic.read_register(0xa0), apic.apic_id(), *id))
+                        .map(|(id, _)| id)
+                })
+                .flatten();
+            for (id, apic) in apics.iter_mut().enumerate() {
+                if !selected(apic) || (delivery_mode == 1 && lowest != Some(id)) {
+                    continue;
+                }
+                if nmi {
+                    apic.set_pending_nmi();
+                    wake_cpus.push(id);
+                } else if apic.receive_external_interrupt(vector, level_triggered) {
+                    wake_cpus.push(id);
+                }
+            }
+        }
+        for cpu in wake_cpus {
+            if let Some(kick) = self.vcpu_kicks.get(cpu) {
+                kick.raise(crate::vm::sync::kick_bits::IRQ);
+            }
+        }
     }
 }

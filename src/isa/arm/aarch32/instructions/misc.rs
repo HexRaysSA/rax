@@ -230,17 +230,51 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             Mnemonic::LDP => self.exec_ldrd(insn),
             Mnemonic::STP => self.exec_strd(insn),
 
-            // Load/Store Exclusive
-            // The acquire/release exclusives order accesses no differently
-            // for one thread.
-            Mnemonic::LDXR | Mnemonic::LDAXR => self.exec_load_exclusive(insn, 4),
-            Mnemonic::STXR | Mnemonic::STLXR => self.exec_store_exclusive(insn, 4),
-            Mnemonic::LDXRB | Mnemonic::LDAXRB => self.exec_load_exclusive(insn, 1),
-            Mnemonic::STXRB | Mnemonic::STLXRB => self.exec_store_exclusive(insn, 1),
-            Mnemonic::LDXRH | Mnemonic::LDAXRH => self.exec_load_exclusive(insn, 2),
-            Mnemonic::STXRH | Mnemonic::STLXRH => self.exec_store_exclusive(insn, 2),
-            Mnemonic::LDXP | Mnemonic::LDAXP => self.exec_load_exclusive(insn, 8),
-            Mnemonic::STXP | Mnemonic::STLXP => self.exec_store_exclusive(insn, 8),
+            // Load/Store Exclusive (preserving acquire/release fences for LDAEX*/STLEX*).
+            Mnemonic::LDXR => self.exec_load_exclusive(insn, 4),
+            Mnemonic::LDAXR => {
+                let res = self.exec_load_exclusive(insn, 4);
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                res
+            }
+            Mnemonic::STXR => self.exec_store_exclusive(insn, 4),
+            Mnemonic::STLXR => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+                self.exec_store_exclusive(insn, 4)
+            }
+            Mnemonic::LDXRB => self.exec_load_exclusive(insn, 1),
+            Mnemonic::LDAXRB => {
+                let res = self.exec_load_exclusive(insn, 1);
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                res
+            }
+            Mnemonic::STXRB => self.exec_store_exclusive(insn, 1),
+            Mnemonic::STLXRB => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+                self.exec_store_exclusive(insn, 1)
+            }
+            Mnemonic::LDXRH => self.exec_load_exclusive(insn, 2),
+            Mnemonic::LDAXRH => {
+                let res = self.exec_load_exclusive(insn, 2);
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                res
+            }
+            Mnemonic::STXRH => self.exec_store_exclusive(insn, 2),
+            Mnemonic::STLXRH => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+                self.exec_store_exclusive(insn, 2)
+            }
+            Mnemonic::LDXP => self.exec_load_exclusive(insn, 8),
+            Mnemonic::LDAXP => {
+                let res = self.exec_load_exclusive(insn, 8);
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                res
+            }
+            Mnemonic::STXP => self.exec_store_exclusive(insn, 8),
+            Mnemonic::STLXP => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+                self.exec_store_exclusive(insn, 8)
+            }
             Mnemonic::LDAR => self.exec_lda(insn, 4),
             Mnemonic::LDARB => self.exec_lda(insn, 1),
             Mnemonic::LDARH => self.exec_lda(insn, 2),
@@ -265,8 +299,11 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             Mnemonic::SVC | Mnemonic::SWI => self.exec_svc(insn),
             Mnemonic::HVC => self.exec_hvc(insn),
             Mnemonic::ERET => self.exec_eret(insn),
+            Mnemonic::YIELD => {
+                std::hint::spin_loop();
+                ExecResult::Continue
+            }
             Mnemonic::NOP
-            | Mnemonic::YIELD
             | Mnemonic::SEV
             | Mnemonic::SEVL
             | Mnemonic::DGH
@@ -292,7 +329,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             Mnemonic::MRS => self.exec_mrs(insn),
             Mnemonic::MSR => self.exec_msr(insn),
             // Memory barriers
-            Mnemonic::DMB | Mnemonic::DSB | Mnemonic::ISB | Mnemonic::SB => ExecResult::Continue,
+            Mnemonic::DMB | Mnemonic::DSB | Mnemonic::ISB | Mnemonic::SB => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                ExecResult::Continue
+            }
             Mnemonic::IT => self.exec_it(insn),
 
             // Coprocessor

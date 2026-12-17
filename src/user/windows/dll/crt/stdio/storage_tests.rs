@@ -71,9 +71,9 @@ fn initial_profiles_have_stable_standard_files_real_cells_and_distinct_descripto
             } else {
                 3 * width
             };
-            assert_eq!(s.0.borrow().file_stride, stride);
+            assert_eq!(s.0.lock().unwrap().file_stride, stride);
             assert_eq!(
-                s.0.borrow().streams.len(),
+                s.0.lock().unwrap().streams.len(),
                 if kind == RuntimeKind::Msvcrt { 20 } else { 3 }
             );
             assert_eq!(c.mem().u32(s.mode_cell(0).unwrap()).unwrap(), O_TEXT as u32);
@@ -126,7 +126,7 @@ fn real_legacy_data_writes_exact_array_preserves_adjacent_bytes_and_is_not_owned
         assert_eq!(s.mode_cell(0), Some(base));
         assert_eq!(s.mode_cell(1), Some(base + 4));
         assert_eq!(s.standard_file(0), Some(base + 16));
-        assert!(s.0.borrow().blocks.is_empty());
+        assert!(s.0.lock().unwrap().blocks.is_empty());
         let fd_at = if stride == 32 { 16 } else { 28 };
         let flag_at = if stride == 32 { 12 } else { 24 };
         for index in 0..3 {
@@ -371,7 +371,7 @@ fn invalid_handle_flags_and_pointer_width_cannot_add_descriptors_or_pins() {
             assert!(!f.write);
             assert_eq!(f.addr, 1 << 32);
         }
-        assert_eq!(s.0.borrow().descriptors.len(), 3);
+        assert_eq!(s.0.lock().unwrap().descriptors.len(), 3);
         assert!(matches!(
             c.p.objects.close(handle).unwrap(),
             Some(Object::Null)
@@ -630,7 +630,7 @@ fn generation_and_revision_exhaustion_reject_without_partial_publication() {
         let candidate = fresh(c, RuntimeKind::Ucrt);
         let s = &candidate.state;
         let file = s.standard_file(1).unwrap();
-        s.0.borrow_mut().next_generation = u64::MAX;
+        s.0.lock().unwrap().next_generation = u64::MAX;
         let before = c.p.vm.committed_bytes();
         assert!(matches!(
             s.replace_buffer(c.p, file, IONBF, 0, 0),
@@ -646,7 +646,7 @@ fn generation_and_revision_exhaustion_reject_without_partial_publication() {
             c.p.objects.close(handle).unwrap(),
             Some(Object::Null)
         ));
-        s.0.borrow_mut().streams[1].revision = u64::MAX;
+        s.0.lock().unwrap().streams[1].revision = u64::MAX;
         let old = s.stream(file).unwrap();
         assert!(matches!(
             s.publish(c.p, file, old.generation, old),
@@ -669,7 +669,7 @@ fn discard_is_idempotent_no_guest_writes_and_releases_only_owned_storage_and_pin
             .unwrap();
         s.replace_buffer(c.p, file, IOFBF, user, 8).unwrap();
         c.p.vm.protect(user, PAGE_SIZE, prot::NOACCESS).unwrap();
-        for block in s.0.borrow().blocks.iter().copied() {
+        for block in s.0.lock().unwrap().blocks.iter().copied() {
             c.p.vm
                 .protect(block.base, block.size, prot::NOACCESS)
                 .unwrap();
@@ -691,7 +691,7 @@ fn fdopen_failure_is_atomic_and_closed_legacy_slot_reuse_changes_lifetime_genera
         let candidate = fresh(c, RuntimeKind::Msvcrt);
         let s = &candidate.state;
         let (_, _, fd) = adopted(c, s, 2 | O_TEXT);
-        let inactive = s.0.borrow().streams[3].file;
+        let inactive = s.0.lock().unwrap().streams[3].file;
         let page = inactive & !(PAGE_SIZE - 1);
         c.p.vm.protect(page, PAGE_SIZE, prot::READONLY).unwrap();
         let old = s.descriptor(fd).unwrap();

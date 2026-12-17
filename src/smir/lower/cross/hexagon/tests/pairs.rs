@@ -44,6 +44,7 @@ fn forwarding_is_limited_to_store_data_and_two_ordinary_transfers() {
                 dst: r(5),
                 addr: Address::Direct(r(3)),
                 width: B4,
+                order: crate::smir::ir::types::MemoryOrder::Acquire,
             },
         ],
         vec![

@@ -66,6 +66,13 @@ const RV_WRITE_TLB_PTR_OFFSET: i32 = RV_READ_TLB_PTR_OFFSET + 8;
 const RV_RETIRED_COUNT_OFFSET: i32 = RV_WRITE_TLB_PTR_OFFSET + 8;
 const RV_RETIREMENT_BUDGET_OFFSET: i32 = RV_RETIRED_COUNT_OFFSET + 8;
 const RV_LOOP_BUDGET_OFFSET: i32 = RV_RETIREMENT_BUDGET_OFFSET + 8;
+const RV_INSN_FALLBACK_FN_OFFSET: i32 = RV_LOOP_BUDGET_OFFSET + 8;
+const RV_EXIT_REQUEST_PTR_OFFSET: i32 = RV_INSN_FALLBACK_FN_OFFSET + 8;
+#[cfg(feature = "smir-jit")]
+const _: () = assert!(
+    RV_EXIT_REQUEST_PTR_OFFSET
+        == crate::smir::lower::runtime::RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET
+);
 /// `vlenb` is a read-only architectural constant for the 128-bit RVV state
 /// represented by [`RiscVGuestRegs`](crate::smir::lower::runtime::RiscVGuestRegs).
 const RV_VLENB: i64 = 16;
@@ -1494,6 +1501,9 @@ impl RiscVX86_64Lowerer {
                     e.emit_nop();
                 }
             }
+            OpKind::SpinHint => {
+                self.code.emit_bytes(&[0xF3, 0x90]); // PAUSE
+            }
             OpKind::Mov { dst, src, width } => {
                 Self::require_scalar_width(*width, "Mov")?;
                 self.load_src_to(src, ACC, *width)?;
@@ -1815,15 +1825,44 @@ impl RiscVX86_64Lowerer {
                 *failure_order,
                 op.guest_pc,
             )?,
-            OpKind::LoadExclusive { dst, addr, width } => {
-                self.lower_load_exclusive(*dst, addr, *width, op.guest_pc)?
+            OpKind::LoadExclusive {
+                dst,
+                addr,
+                width,
+                order,
+            } => {
+                self.lower_load_exclusive(*dst, addr, *width, op.guest_pc)?;
+                if matches!(
+                    order,
+                    MemoryOrder::Acquire | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mfence();
+                }
             }
             OpKind::StoreExclusive {
                 status,
                 src,
                 addr,
                 width,
-            } => self.lower_store_exclusive(*status, *src, addr, *width, op.guest_pc)?,
+                order,
+            } => {
+                if matches!(
+                    order,
+                    MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mfence();
+                }
+                self.lower_store_exclusive(*status, *src, addr, *width, op.guest_pc)?;
+                if matches!(
+                    order,
+                    MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mfence();
+                }
+            }
             OpKind::ClearExclusive => self.lower_clear_exclusive(),
             OpKind::RvIntCrypto {
                 dst,
@@ -1893,6 +1932,24 @@ impl RiscVX86_64Lowerer {
         if let Some(&target_pc) = self.backedges.get(&(from, target)) {
             {
                 let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(
+                    TMP0,
+                    STATE,
+                    RV_EXIT_REQUEST_PTR_OFFSET,
+                    OpWidth::W64,
+                );
+                e.emit_test_rr(TMP0, TMP0, OpWidth::W64);
+            }
+            let null_kick = self.emit_jcc_placeholder(X86Cond::E);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(TMP0, TMP0, 0, OpWidth::W32);
+                e.emit_test_rr(TMP0, TMP0, OpWidth::W32);
+            }
+            let kicked = self.emit_jcc_placeholder(X86Cond::Ne);
+            self.patch_rel32_to_current(null_kick)?;
+            {
+                let mut e = X86Emitter::new(&mut self.code);
                 e.emit_mov_rm(TMP0, STATE, RV_LOOP_BUDGET_OFFSET, OpWidth::W64);
                 e.emit_sub_ri(TMP0, 1, OpWidth::W64);
                 e.emit_mov_mr(STATE, RV_LOOP_BUDGET_OFFSET, TMP0, OpWidth::W64);
@@ -1912,6 +1969,7 @@ impl RiscVX86_64Lowerer {
             }
             self.pending_jumps
                 .push((offset + 1, target, RelocKind::PcRel32));
+            self.patch_rel32_to_current(kicked)?;
             self.patch_rel32_to_current(exhausted_loop)?;
             self.patch_rel32_to_current(exhausted_ret)?;
             self.emit_arch_exit(target_pc, EXIT_BUDGET);

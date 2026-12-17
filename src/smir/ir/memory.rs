@@ -9,6 +9,9 @@ mod endian_atomic;
 #[path = "packet_memory.rs"]
 mod packet_memory;
 pub use packet_memory::{PacketCommitError, PacketReservation, PacketReservations, PacketWrite};
+#[path = "shared_ram.rs"]
+mod shared_ram;
+pub use shared_ram::SharedRamSmirMemory;
 
 // ============================================================================
 // Memory Error
@@ -642,8 +645,18 @@ impl SmirMemory for FlatMemory {
         self.exclusive_addr = None;
     }
 
-    fn fence(&mut self, _kind: FenceKind) {
-        // No-op for single-threaded interpreter
+    fn fence(&mut self, kind: FenceKind) {
+        use std::sync::atomic::{Ordering, fence};
+        match kind {
+            FenceKind::LoadLoad => fence(Ordering::Acquire),
+            FenceKind::StoreStore => fence(Ordering::Release),
+            FenceKind::LoadStore
+            | FenceKind::StoreLoad
+            | FenceKind::Full
+            | FenceKind::ISync
+            | FenceKind::DSync
+            | FenceKind::InstructionSerialize => fence(Ordering::SeqCst),
+        }
     }
 
     fn probe(&self, addr: GuestAddr, size: usize, _write: bool) -> Result<(), MemoryError> {

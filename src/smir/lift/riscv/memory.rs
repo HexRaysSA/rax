@@ -562,6 +562,7 @@ impl RiscVLifter {
                         dst: result,
                         addr: address,
                         width,
+                        order,
                     }
                 }
                 0b00011 => {
@@ -572,6 +573,7 @@ impl RiscVLifter {
                         src: rs2,
                         addr: address,
                         width,
+                        order,
                     }
                 }
                 0b00001 => OpKind::AtomicRmw {

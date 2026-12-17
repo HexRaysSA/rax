@@ -49,7 +49,7 @@ fn software_disabled_inline_lapic_keeps_lvt_masks_across_checkpoint_restore() {
             write_register(&source, register, 0x51);
         }
         if legacy {
-            source.lapic.borrow_mut().svr = 0xff;
+            source.lapic.lock().unwrap().svr = 0xff;
         } else {
             write_register(&source, SVR, 0xff);
             for register in registers {
@@ -172,7 +172,7 @@ fn incompatible_binding_and_invalid_record_fail_before_target_changes() {
     });
     assert!(context.prepare(&target).is_err());
     assert_eq!(read_register(&target, 0x80), 0x33);
-    let held = source.lapic.borrow_mut();
+    let held = source.lapic.lock().unwrap();
     assert!(source.checkpoint_state().is_err());
     drop(held);
 }

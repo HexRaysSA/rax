@@ -393,6 +393,23 @@ impl GuestBridge {
         }
     }
 
+    fn devices_enabled_for_range(&self, addr: u64, len: usize) -> bool {
+        if !self.devices_enabled {
+            return false;
+        }
+        let Some(end) = addr.checked_add(len as u64) else {
+            return true;
+        };
+        let overlaps = |base: u64, size: u64| {
+            size != 0 && base < end && addr < base.saturating_add(size)
+        };
+        overlaps(UART_BASE, UART_SIZE)
+            || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
+            || crate::machine::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
+                .into_iter()
+                .any(|(base, size)| overlaps(base, size))
+    }
+
     fn read_unrecorded(&self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
         if self.devices_enabled && in_window(addr, UART_BASE, UART_SIZE) {
             if let Some(uart) = self.late.uart.get() {
@@ -416,13 +433,13 @@ impl GuestBridge {
             self.gic_read(addr, buf);
             return Ok(());
         }
-        self.mem
-            .read_slice(buf, GuestAddress(addr))
-            .map_err(|error| MemoryError::Unmapped {
+        crate::vm::memory::atomic_ram::read_bytes_relaxed(&self.mem, addr, buf).map_err(|error| {
+            MemoryError::Unmapped {
                 addr: Self::failed_address(addr, error),
                 access: AccessType::Read,
                 size: buf.len(),
-            })
+            }
+        })
     }
 }
 
@@ -552,13 +569,18 @@ impl ArmMemory for GuestBridge {
                 return false;
             }
         }
-        self.mem.read_slice(buf, GuestAddress(addr)).is_ok()
+        crate::vm::memory::atomic_ram::read_bytes_relaxed(&self.mem, addr, buf).is_ok()
     }
 
-    fn jit_ram_page_host_ptr(&self, phys_page: u64, _write: bool) -> Option<*mut u8> {
+    fn jit_ram_page_host_ptr(&self, phys_page: u64, write: bool) -> Option<*mut u8> {
         if phys_page & 0xFFF != 0
             || self.translation.is_some()
             || self.recorder.enabled.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        if write
+            && (self.gic_cpus > 1 || crate::vm::memory::reservations::write_watches_active())
         {
             return None;
         }
@@ -584,7 +606,268 @@ impl ArmMemory for GuestBridge {
         if offset.checked_add(4096)? > region.len() {
             return None;
         }
-        self.mem.get_host_address(GuestAddress(phys_page)).ok()
+        let host_ptr = self.mem.get_host_address(GuestAddress(phys_page)).ok()?;
+        if write {
+            let host_addr = host_ptr as usize;
+            if self.exclusive.domain().has_page_reservation(host_addr)
+                || crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+                    .is_code_page(host_addr)
+            {
+                return None;
+            }
+        }
+        Some(host_ptr)
+    }
+
+    fn atomic_load_le(
+        &self,
+        addr: u64,
+        width: usize,
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<u64> {
+        if self.translation.is_none()
+            && !self.devices_enabled_for_range(addr, width)
+            && !self.recorder.enabled.load(Ordering::Relaxed)
+            && let Some(ptr) =
+                crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, width)
+        {
+            return Ok(unsafe {
+                crate::vm::memory::atomic_ram::atomic_load_le_ptr(ptr as *const u8, width, order)
+            });
+        }
+        let mut buf = [0u8; 8];
+        self.read(addr, &mut buf[..width])?;
+        if matches!(order, Ordering::Acquire | Ordering::SeqCst) {
+            std::sync::atomic::fence(order);
+        }
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    fn atomic_store_le(
+        &mut self,
+        addr: u64,
+        width: usize,
+        value: u64,
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<()> {
+        if self.translation.is_none()
+            && !self.devices_enabled_for_range(addr, width)
+            && !crate::vm::memory::reservations::write_watches_active()
+            && let Some(ptr) =
+                crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, width)
+        {
+            self.exclusive
+                .domain()
+                .with_coherent_host_write(ptr as usize, width, || unsafe {
+                    crate::vm::memory::atomic_ram::atomic_store_le_ptr(ptr, width, value, order);
+                });
+            crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+                .notify_write_host(ptr as usize, width, None);
+            self.recorder
+                .record(MemAccess::Write, addr, &value.to_le_bytes()[..width]);
+            return Ok(());
+        }
+        if matches!(order, Ordering::Release | Ordering::SeqCst) {
+            std::sync::atomic::fence(order);
+        }
+        self.write(addr, &value.to_le_bytes()[..width])?;
+        if order == Ordering::SeqCst {
+            std::sync::atomic::fence(Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn atomic_rmw_le(
+        &mut self,
+        addr: u64,
+        width: usize,
+        op: crate::vm::memory::atomic_ram::RamAtomicOp,
+        operand: u64,
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<u64> {
+        if self.translation.is_none()
+            && !self.devices_enabled_for_range(addr, width)
+            && !crate::vm::memory::reservations::write_watches_active()
+            && let Some(ptr) =
+                crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, width)
+        {
+            let old = self.exclusive.domain().with_coherent_host_write(
+                ptr as usize,
+                width,
+                || unsafe {
+                    crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
+                        ptr, width, op, operand, order,
+                    )
+                },
+            );
+            let new = op.apply(old, operand, width);
+            crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+                .notify_write_host(ptr as usize, width, None);
+            self.recorder
+                .record(MemAccess::Read, addr, &old.to_le_bytes()[..width]);
+            self.recorder
+                .record(MemAccess::Write, addr, &new.to_le_bytes()[..width]);
+            return Ok(old);
+        }
+        let physical = self.exclusive_physical(addr, width, MemoryAccessKind::Write)?;
+        let _stripe = crate::vm::memory::atomic_ram::lock_split_stripes(physical as usize, width);
+        let mut buf = [0u8; 8];
+        self.read(addr, &mut buf[..width])?;
+        let old = u64::from_le_bytes(buf);
+        let new = op.apply(old, operand, width);
+        self.write(addr, &new.to_le_bytes()[..width])?;
+        std::sync::atomic::fence(Ordering::SeqCst);
+        Ok(old)
+    }
+
+    fn atomic_cas_le(
+        &mut self,
+        addr: u64,
+        width: usize,
+        expected: u64,
+        replacement: u64,
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<(u64, bool)> {
+        if self.translation.is_none()
+            && !self.devices_enabled_for_range(addr, width)
+            && !crate::vm::memory::reservations::write_watches_active()
+            && let Some(ptr) =
+                crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, width)
+        {
+            let fail = match order {
+                Ordering::Release | Ordering::Relaxed => Ordering::Relaxed,
+                Ordering::Acquire | Ordering::AcqRel => Ordering::Acquire,
+                _ => Ordering::SeqCst,
+            };
+            let (old, ok) = self.exclusive.domain().with_coherent_host_write(
+                ptr as usize,
+                width,
+                || unsafe {
+                    crate::vm::memory::atomic_ram::atomic_cas_le_ptr(
+                        ptr,
+                        width,
+                        expected,
+                        replacement,
+                        order,
+                        fail,
+                    )
+                },
+            );
+            if ok {
+                crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+                    .notify_write_host(ptr as usize, width, None);
+            }
+            self.recorder
+                .record(MemAccess::Read, addr, &old.to_le_bytes()[..width]);
+            if ok {
+                self.recorder
+                    .record(MemAccess::Write, addr, &replacement.to_le_bytes()[..width]);
+            }
+            return Ok((old, ok));
+        }
+        let physical = self.exclusive_physical(addr, width, MemoryAccessKind::Write)?;
+        let _stripe = crate::vm::memory::atomic_ram::lock_split_stripes(physical as usize, width);
+        let mut buf = [0u8; 8];
+        self.read(addr, &mut buf[..width])?;
+        let mask = if width == 8 {
+            u64::MAX
+        } else {
+            (1u64 << (width * 8)) - 1
+        };
+        let old = u64::from_le_bytes(buf) & mask;
+        let ok = old == (expected & mask);
+        if ok {
+            self.write(addr, &replacement.to_le_bytes()[..width])?;
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        Ok((old, ok))
+    }
+
+    fn atomic_cas_pair_le(
+        &mut self,
+        addr: u64,
+        elsize: usize,
+        expected: (u64, u64),
+        replacement: (u64, u64),
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<((u64, u64), bool)> {
+        let total = elsize * 2;
+        if self.translation.is_none()
+            && !self.devices_enabled_for_range(addr, total)
+            && !crate::vm::memory::reservations::write_watches_active()
+            && let Some(ptr) =
+                crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, total)
+        {
+            let ((old_lo, old_hi), ok) = self.exclusive.domain().with_coherent_host_write(
+                ptr as usize,
+                total,
+                || {
+                    if elsize == 4 {
+                        let exp64 =
+                            (expected.0 & 0xFFFF_FFFF) | ((expected.1 & 0xFFFF_FFFF) << 32);
+                        let rep64 =
+                            (replacement.0 & 0xFFFF_FFFF) | ((replacement.1 & 0xFFFF_FFFF) << 32);
+                        let fail = match order {
+                            Ordering::Release | Ordering::Relaxed => Ordering::Relaxed,
+                            Ordering::Acquire | Ordering::AcqRel => Ordering::Acquire,
+                            _ => Ordering::SeqCst,
+                        };
+                        let (old64, ok) = unsafe {
+                            crate::vm::memory::atomic_ram::atomic_cas_le_ptr(
+                                ptr, 8, exp64, rep64, order, fail,
+                            )
+                        };
+                        ((old64 & 0xFFFF_FFFF, old64 >> 32), ok)
+                    } else {
+                        unsafe {
+                            crate::vm::memory::atomic_ram::atomic_cas_128_le_ptr(
+                                ptr,
+                                expected,
+                                replacement,
+                            )
+                        }
+                    }
+                },
+            );
+            if ok {
+                crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+                    .notify_write_host(ptr as usize, total, None);
+            }
+            return Ok(((old_lo, old_hi), ok));
+        }
+        let physical = self.exclusive_physical(addr, total, MemoryAccessKind::Write)?;
+        let _stripe = crate::vm::memory::atomic_ram::lock_split_stripes(physical as usize, total);
+        let mut buf = [0u8; 16];
+        self.read(addr, &mut buf[..total])?;
+        let (old_lo, old_hi) = if elsize == 4 {
+            (
+                u64::from(u32::from_le_bytes(buf[0..4].try_into().unwrap())),
+                u64::from(u32::from_le_bytes(buf[4..8].try_into().unwrap())),
+            )
+        } else {
+            (
+                u64::from_le_bytes(buf[0..8].try_into().unwrap()),
+                u64::from_le_bytes(buf[8..16].try_into().unwrap()),
+            )
+        };
+        let exp = if elsize == 4 {
+            (expected.0 & 0xFFFF_FFFF, expected.1 & 0xFFFF_FFFF)
+        } else {
+            expected
+        };
+        let ok = (old_lo, old_hi) == exp;
+        if ok {
+            if elsize == 4 {
+                buf[0..4].copy_from_slice(&(replacement.0 as u32).to_le_bytes());
+                buf[4..8].copy_from_slice(&(replacement.1 as u32).to_le_bytes());
+            } else {
+                buf[0..8].copy_from_slice(&replacement.0.to_le_bytes());
+                buf[8..16].copy_from_slice(&replacement.1.to_le_bytes());
+            }
+            self.write(addr, &buf[..total])?;
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        Ok(((old_lo, old_hi), ok))
     }
 
     fn mark_exclusive(&mut self, addr: u64, size: u8) {
@@ -801,6 +1084,7 @@ impl Aarch64Vcpu {
             .map_err(|_| Error::Emulator("GIC lock poisoned".into()))?
             .irq_line(id as usize)
             .ok_or_else(|| Error::InvalidConfig("missing CPU IRQ binding".into()))?;
+        let kick_cluster = cluster.clone();
         let mut cpu = Self::build(
             id,
             mem,
@@ -809,6 +1093,7 @@ impl Aarch64Vcpu {
             AArch64Config::default(),
             Some((cluster, line)),
         );
+        kick_cluster.register_kick(id, cpu.cpu.kick().clone());
         cpu.powered_off = id != 0;
         Ok(cpu)
     }

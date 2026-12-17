@@ -1871,6 +1871,7 @@ impl OpKind {
             | OpKind::ReadSysReg { .. }
             | OpKind::EbpfInstruction { .. }
             | OpKind::Nop
+            | OpKind::SpinHint
             | OpKind::Undefined { .. }
             | OpKind::Breakpoint => {}
 

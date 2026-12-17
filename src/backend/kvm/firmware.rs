@@ -54,6 +54,7 @@ impl KvmVm {
             io_apic_address,
             isa_irq0_pin: 0,
         };
-        multiprocessor::publish(memory, count, &profile, boot_image)
+        multiprocessor::publish(memory, count, &profile, boot_image)?;
+        crate::machine::pc::acpi::publish(memory, count, boot_image)
     }
 }

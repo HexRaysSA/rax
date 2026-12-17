@@ -1471,7 +1471,7 @@ fn failed_native_rtc_acknowledgement_disables_guest_entry() {
     let vm = &mut fixture.vm;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let entry_disabled = Arc::new(AtomicBool::new(false));
-    vm.vm = Box::new(FaultedRtcIrq {
+    vm.vm = Arc::new(FaultedRtcIrq {
         calls: calls.clone(),
         entry_disabled: entry_disabled.clone(),
     });

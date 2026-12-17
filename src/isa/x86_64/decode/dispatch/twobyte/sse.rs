@@ -1517,31 +1517,43 @@ impl X86_64Vcpu {
         // Both comparison outcomes issue a write cycle. Validate the entire
         // write before the first operand read, including a split CMPXCHG8B.
         self.mmu.preflight_write_range(addr, width, &self.sregs)?;
-        // The serial VM scheduler runs the instruction to completion before
-        // another guest CPU can access the operand.
         let matched = if wide {
-            let old = self.read_mem_pair(addr)?;
-            let matched = old == (self.regs.rax, self.regs.rdx);
-            let new = if matched {
-                (self.regs.rbx, self.regs.rcx)
+            let (old, matched) = if ctx.has_lock {
+                self.mmu.atomic_cas_128_mem(
+                    addr,
+                    (self.regs.rax, self.regs.rdx),
+                    (self.regs.rbx, self.regs.rcx),
+                    &self.sregs,
+                )?
             } else {
-                old
+                let old = self.read_mem_pair(addr)?;
+                let matched = old == (self.regs.rax, self.regs.rdx);
+                let new = if matched {
+                    (self.regs.rbx, self.regs.rcx)
+                } else {
+                    old
+                };
+                self.write_mem_pair(addr, new.0, new.1)?;
+                (old, matched)
             };
-            self.write_mem_pair(addr, new.0, new.1)?;
             if !matched {
                 (self.regs.rax, self.regs.rdx) = old;
             }
             matched
         } else {
             let pair = |low: u64, high: u64| u64::from(low as u32) | (high << 32);
-            let old = self.read_mem(addr, 8)?;
-            let matched = old == pair(self.regs.rax, self.regs.rdx);
-            let new = if matched {
-                pair(self.regs.rbx, self.regs.rcx)
+            let expected = pair(self.regs.rax, self.regs.rdx);
+            let replacement = pair(self.regs.rbx, self.regs.rcx);
+            let (old, matched) = if ctx.has_lock {
+                self.mmu
+                    .atomic_cas_mem(addr, 8, expected, replacement, &self.sregs)?
             } else {
-                old
+                let old = self.read_mem(addr, 8)?;
+                let matched = old == expected;
+                let new = if matched { replacement } else { old };
+                self.write_mem(addr, new, 8)?;
+                (old, matched)
             };
-            self.write_mem(addr, new, 8)?;
             if !matched {
                 self.regs.rax = u64::from(old as u32);
                 self.regs.rdx = old >> 32;

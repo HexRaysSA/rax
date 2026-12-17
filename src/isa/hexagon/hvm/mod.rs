@@ -1,4 +1,5 @@
 //! Guest-mode services of the Hexagon Virtual Machine (80-NB419-3).
+pub(crate) mod cluster;
 pub(crate) mod events;
 pub(crate) mod interrupts;
 pub(crate) mod mmu;
@@ -17,6 +18,10 @@ pub struct Hvm {
     pub(crate) events: events::EventState,
     pub(crate) interrupts: interrupts::Interrupts,
     pub(crate) time: time::Time,
+    #[serde(skip)]
+    pub(crate) vp_id: u32,
+    #[serde(skip)]
+    pub(crate) cluster: cluster::ClusterHandle,
 }
 
 impl Hvm {
@@ -26,6 +31,12 @@ impl Hvm {
             endian,
             ..Self::default()
         }
+    }
+
+    /// Attach this HVM instance to a multi-VP [`cluster::HvmCluster`].
+    pub fn attach_cluster(&mut self, vp_id: u32, cluster: std::sync::Arc<cluster::HvmCluster>) {
+        self.vp_id = vp_id;
+        self.cluster = cluster::ClusterHandle(Some(cluster));
     }
 
     pub(crate) fn valid(&self, endian: crate::config::Endianness) -> bool {

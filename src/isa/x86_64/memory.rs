@@ -1,21 +1,26 @@
 //! Memory Management Unit - page table translation with TLB caching.
 
-use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use crate::devices::ioapic::{IOAPIC_BASE, IOAPIC_SIZE};
 use crate::devices::pci::PciStub;
 
-use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
+use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use crate::vm::memory::FlatTranslation;
+use crate::vm::memory::atomic_ram;
+use crate::vm::memory::code_pages::CodePageDirectory;
+use crate::vm::memory::reservations::MemoryDomain;
+use crate::vm::sync::kick::VcpuKick;
 use crate::vm::timing;
 use crate::vm::vcpu::SystemRegisters;
 
 use super::linear::crossing_next;
 
+#[path = "memory/atomic.rs"]
+mod atomic;
 pub(super) mod checkpoint;
 #[path = "memory/ram.rs"]
 mod ram;
@@ -521,13 +526,22 @@ pub struct Mmu {
     /// (the old per-handler `check_smc` missed the ~39 sites that call
     /// `write_u*` directly).
     smc_dirty_pages: Vec<u64>,
-    /// Inline LAPIC for emulator (handles MMIO to 0xFEE00000)
-    /// Uses RefCell for interior mutability since read_phys/write_phys take &self
-    lapic: RefCell<InlineLapic>,
+    /// Inline LAPIC for emulator (handles MMIO to 0xFEE00000).
+    /// Protected by `Mutex` so `Mmu` has no `!Sync` `RefCell`.
+    lapic: Mutex<InlineLapic>,
+    /// Shared reservation domain & physical code-page SMC directory for this backing.
+    memory_domain: Arc<MemoryDomain>,
+    code_pages: Arc<CodePageDirectory>,
+    /// Optional owning vCPU's kick handle (excluded from self-originated SMC broadcasts).
+    kick: Option<Arc<VcpuKick>>,
+    /// Per-vCPU current RIP used for memory-access recording (`MemRecord.rip`),
+    /// avoiding process-global `CURRENT_RIP` races across concurrent vCPUs.
+    current_rip: u64,
     /// VM-owned controller shared with interrupt delivery and checkpoint capture.
     shared_lapic: Option<Arc<Mutex<crate::devices::lapic::LocalApic>>>,
     shared_priority: Option<crate::devices::lapic::priority::PriorityHandle>,
     shared_ioapic: Option<Arc<Mutex<crate::devices::ioapic::IoApic>>>,
+    shared_hpet: Option<Arc<Mutex<crate::devices::hpet::Hpet>>>,
     ioapic_mmio: bool,
     /// Cached host base pointer + length of the contiguous RAM region at GPA 0.
     /// Lets read_phys/write_phys serve in-RAM accesses with a direct pointer copy,
@@ -591,6 +605,8 @@ impl Mmu {
         } else {
             LAPIC_BASE
         };
+        let memory_domain = MemoryDomain::for_memory(&memory);
+        let code_pages = CodePageDirectory::for_memory(&memory);
         Mmu {
             memory,
             tlb: vec![TlbEntry::default(); TLB_SIZE]
@@ -624,10 +640,15 @@ impl Mmu {
             protection: Default::default(),
             code_page_bitmap: Box::new([0u8; CODE_PAGE_BITMAP_SIZE]),
             smc_dirty_pages: Vec::new(),
-            lapic: RefCell::new(InlineLapic::new()),
+            lapic: Mutex::new(InlineLapic::new()),
+            memory_domain,
+            code_pages,
+            kick: None,
+            current_rip: 0,
             shared_lapic: None,
             shared_priority: None,
             shared_ioapic: None,
+            shared_hpet: None,
             ioapic_mmio: false,
             ram_host_base,
             ram_len,
@@ -696,6 +717,27 @@ impl Mmu {
         self.fetch_active = on;
     }
 
+    /// Bind the owning vCPU's kick handle so SMC directory broadcasts skip self.
+    pub(crate) fn attach_kick(&mut self, kick: Arc<VcpuKick>) {
+        self.code_pages.register_kick(&kick);
+        self.kick = Some(kick);
+    }
+
+    #[inline]
+    pub(crate) fn code_pages(&self) -> &Arc<CodePageDirectory> {
+        &self.code_pages
+    }
+
+    #[inline]
+    pub(crate) fn memory_domain(&self) -> &Arc<MemoryDomain> {
+        &self.memory_domain
+    }
+
+    #[inline]
+    pub(super) fn set_current_rip(&mut self, rip: u64) {
+        self.current_rip = rip;
+    }
+
     /// Records a data read/write. Gated on `mem_rec_on`; suppressed during a
     /// fetch (the fetch is recorded separately via [`Mmu::record_fetch`]).
     #[inline]
@@ -706,7 +748,7 @@ impl Mmu {
                 addr,
                 size,
                 value,
-                rip: super::cpu::CURRENT_RIP.load(Ordering::Relaxed),
+                rip: self.current_rip,
             });
         }
     }
@@ -783,17 +825,26 @@ impl Mmu {
         if self.shared_lapic.is_some() {
             return None;
         }
-        self.lapic.borrow_mut().tick_timer()
+        self.lapic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick_timer()
     }
 
     /// Clear pending LAPIC timer interrupt (call after successful injection)
     pub fn clear_lapic_pending(&self) {
-        self.lapic.borrow_mut().clear_pending()
+        self.lapic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear_pending()
     }
 
     /// Check if there's a pending LAPIC timer interrupt
     pub fn has_lapic_pending(&self) -> bool {
-        self.lapic.borrow().has_pending()
+        self.lapic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .has_pending()
     }
 
     // =========================================================================
@@ -824,6 +875,18 @@ impl Mmu {
                 let idx = ((vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
                 self.jit_write_tlb[idx].tag = JIT_FAST_TLB_INVALID;
             }
+        }
+    }
+
+    /// Register a compiled code page's physical RAM host frame in the shared
+    /// [`CodePageDirectory`] so peer vCPUs writing to that physical page
+    /// invalidate their write fast-TLBs and raise `kick_bits::SMC`.
+    pub fn mark_code_page_in_directory(&mut self, vaddr: u64, sregs: &SystemRegisters) {
+        self.mark_code_page(vaddr);
+        if let Ok(paddr) = self.translate(vaddr, AccessType::Execute, sregs)
+            && let Some(host_ptr) = self.ram_ptr::<1>(paddr)
+        {
+            self.code_pages.mark_code_page(host_ptr, self.kick.as_ref());
         }
     }
 
@@ -1106,6 +1169,11 @@ impl Mmu {
                 None => return,
             }
         };
+        if self.code_pages.is_code_page(host_page as usize)
+            || self.memory_domain.has_page_reservation(host_page as usize)
+        {
+            return;
+        }
         let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
         self.jit_write_tlb[idx] = JitFastTlbEntry {
             tag: page_vaddr,
@@ -1136,7 +1204,7 @@ impl Mmu {
         // (`ram_write_ptr::<4096>`), and `(vaddr & 0xFFF) <= 0xFF8` guarantees
         // all 8 bytes lie within that page.
         unsafe {
-            std::ptr::write_unaligned(host_ptr as *mut u64, val.to_le());
+            atomic_ram::write_u64_le_relaxed_ptr(host_ptr, val);
         }
         true
     }
@@ -1281,6 +1349,12 @@ impl Mmu {
                 && paddr
                     .checked_add(size as u64)
                     .is_some_and(|end| end <= IOAPIC_BASE + IOAPIC_SIZE)
+        } else if self.overlaps_hpet(paddr, size as u64) {
+            use crate::devices::hpet::{HPET_BASE, HPET_SIZE};
+            paddr >= HPET_BASE
+                && paddr
+                    .checked_add(size as u64)
+                    .is_some_and(|end| end <= HPET_BASE + HPET_SIZE)
         } else {
             Self::is_lapic_addr(paddr)
                 || self.in_pci_aperture(paddr)
@@ -1332,6 +1406,7 @@ impl Mmu {
                 || overlaps_lapic
                 || overlaps_pci
                 || self.overlaps_ioapic(paddr, chunk as u64)
+                || self.overlaps_hpet(paddr, chunk as u64)
             {
                 return false;
             }
@@ -1699,7 +1774,7 @@ impl Mmu {
         let v = if let Some(p) = self.ram_ptr::<1>(paddr) {
             // SAFETY: ram_ptr verified [paddr, paddr+1) is in the RAM region and
             // not in MMIO; p is the corresponding host address.
-            unsafe { (p as *const u8).read() }
+            unsafe { atomic_ram::read_u8_relaxed_ptr(p as *const u8) }
         } else {
             let mut buf = [0u8; 1];
             self.read_phys(paddr, &mut buf)?;
@@ -1720,7 +1795,7 @@ impl Mmu {
             let paddr = self.translate(vaddr, AccessType::Read, sregs)?;
             let v = if let Some(p) = self.ram_ptr::<2>(paddr) {
                 // SAFETY: ram_ptr verified [paddr, paddr+2) is in-RAM, non-MMIO.
-                u16::from_le(unsafe { (p as *const u16).read_unaligned() })
+                unsafe { atomic_ram::read_u16_le_relaxed_ptr(p as *const u8) }
             } else {
                 let mut buf = [0u8; 2];
                 self.read_phys(paddr, &mut buf)?;
@@ -1746,7 +1821,7 @@ impl Mmu {
             let paddr = self.translate(vaddr, AccessType::Read, sregs)?;
             let v = if let Some(p) = self.ram_ptr::<4>(paddr) {
                 // SAFETY: ram_ptr verified [paddr, paddr+4) is in-RAM, non-MMIO.
-                u32::from_le(unsafe { (p as *const u32).read_unaligned() })
+                unsafe { atomic_ram::read_u32_le_relaxed_ptr(p as *const u8) }
             } else {
                 let mut buf = [0u8; 4];
                 self.read_phys(paddr, &mut buf)?;
@@ -1772,7 +1847,7 @@ impl Mmu {
             let paddr = self.translate(vaddr, AccessType::Read, sregs)?;
             let v = if let Some(p) = self.ram_ptr::<8>(paddr) {
                 // SAFETY: ram_ptr verified [paddr, paddr+8) is in-RAM, non-MMIO.
-                u64::from_le(unsafe { (p as *const u64).read_unaligned() })
+                unsafe { atomic_ram::read_u64_le_relaxed_ptr(p as *const u8) }
             } else {
                 let mut buf = [0u8; 8];
                 self.read_phys(paddr, &mut buf)?;
@@ -1836,7 +1911,9 @@ impl Mmu {
         let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
         if let Some(p) = self.ram_write_ptr::<1>(paddr) {
             // SAFETY: ram_ptr verified [paddr, paddr+1) is in-RAM, non-MMIO.
-            unsafe { (p as *mut u8).write(value) };
+            unsafe { atomic_ram::write_u8_relaxed_ptr(p as *mut u8, value) };
+            self.memory_domain.notify_host_write(p, 1);
+            self.code_pages.notify_write_host(p, 1, self.kick.as_ref());
         } else {
             self.write_phys(paddr, &[value])?;
         }
@@ -1855,7 +1932,9 @@ impl Mmu {
             let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
             if let Some(p) = self.ram_write_ptr::<2>(paddr) {
                 // SAFETY: ram_ptr verified [paddr, paddr+2) is in-RAM, non-MMIO.
-                unsafe { (p as *mut u16).write_unaligned(value.to_le()) };
+                unsafe { atomic_ram::write_u16_le_relaxed_ptr(p as *mut u8, value) };
+                self.memory_domain.notify_host_write(p, 2);
+                self.code_pages.notify_write_host(p, 2, self.kick.as_ref());
             } else {
                 self.write_phys(paddr, &value.to_le_bytes())?;
             }
@@ -1877,7 +1956,9 @@ impl Mmu {
             let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
             if let Some(p) = self.ram_write_ptr::<4>(paddr) {
                 // SAFETY: ram_ptr verified [paddr, paddr+4) is in-RAM, non-MMIO.
-                unsafe { (p as *mut u32).write_unaligned(value.to_le()) };
+                unsafe { atomic_ram::write_u32_le_relaxed_ptr(p as *mut u8, value) };
+                self.memory_domain.notify_host_write(p, 4);
+                self.code_pages.notify_write_host(p, 4, self.kick.as_ref());
             } else {
                 self.write_phys(paddr, &value.to_le_bytes())?;
             }
@@ -1899,7 +1980,9 @@ impl Mmu {
             let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
             if let Some(p) = self.ram_write_ptr::<8>(paddr) {
                 // SAFETY: ram_ptr verified [paddr, paddr+8) is in-RAM, non-MMIO.
-                unsafe { (p as *mut u64).write_unaligned(value.to_le()) };
+                unsafe { atomic_ram::write_u64_le_relaxed_ptr(p as *mut u8, value) };
+                self.memory_domain.notify_host_write(p, 8);
+                self.code_pages.notify_write_host(p, 8, self.kick.as_ref());
             } else {
                 self.write_phys(paddr, &value.to_le_bytes())?;
             }

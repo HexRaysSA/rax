@@ -19,6 +19,7 @@ mod hybrid;
 pub(crate) mod image_information;
 mod lifecycle;
 pub(crate) mod native_start;
+mod parallel;
 pub(crate) mod processor;
 mod sched;
 mod services;
@@ -37,11 +38,10 @@ pub(crate) mod registry_notify;
 pub use thread::{Thread, ThreadState, UserApc};
 
 use crate::host::time::Instant;
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::arch::WinArch;
 use super::dll::crt::CrtState;
@@ -149,6 +149,10 @@ pub struct WindowsConfig {
     pub computer_name: String,
     /// `GetUserName`.
     pub user_name: String,
+    /// Guest-thread scheduling policy (`Auto`, `Parallel`, or `Deterministic`).
+    pub threading_mode: crate::user::sched::UserThreadingMode,
+    /// Virtual CPU count exposed to the guest (`None` resolves automatically).
+    pub cpus: Option<u32>,
 }
 
 impl WindowsConfig {
@@ -174,6 +178,8 @@ impl WindowsConfig {
         config.drives = DriveMap::empty();
         config.cwd = Some("C:\\".into());
         config.seed = Some(0);
+        config.threading_mode = crate::user::sched::UserThreadingMode::Deterministic;
+        config.cpus = Some(1);
         Ok(config)
     }
 
@@ -204,6 +210,8 @@ impl WindowsConfig {
             version: WinVersion::default(),
             computer_name: "RAX".into(),
             user_name: "user".into(),
+            threading_mode: crate::user::sched::UserThreadingMode::Auto,
+            cpus: None,
         }
     }
 }
@@ -312,7 +320,9 @@ pub struct Proc {
     /// Process identifier.
     pub pid: u32,
     pub(crate) parent_pid: u32,
-    pub(crate) family_ids: Option<Rc<Cell<u32>>>,
+    pub(crate) family_ids: Option<Arc<AtomicU32>>,
+    pub(crate) virtual_cpus: u32,
+    pub(crate) parallel_in_flight: usize,
     pub(crate) children: family::Children,
     pub(crate) creation_manifest: Option<(u64, u32)>,
     /// The PEB.
@@ -416,7 +426,7 @@ impl Proc {
         let t = self.next_client_id();
         self.next_tid = t + 4;
         if let Some(ids) = &self.family_ids {
-            ids.set(self.next_tid);
+            ids.fetch_max(self.next_tid, Ordering::AcqRel);
         }
         t
     }
@@ -427,7 +437,9 @@ impl Proc {
         }
         self.family_ids
             .as_ref()
-            .map_or(self.next_tid, |ids| self.next_tid.max(ids.get()))
+            .map_or(self.next_tid, |ids| {
+                self.next_tid.max(ids.load(Ordering::Acquire))
+            })
     }
 
     fn allocate_client_id(&mut self) -> Option<u32> {

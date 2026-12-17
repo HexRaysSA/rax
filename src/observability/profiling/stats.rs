@@ -229,6 +229,39 @@ impl OpcodeStats {
         self.bytes_written += mem.bytes_written as u64;
     }
 
+    /// Merge another `OpcodeStats` shard into `self` using Chan's parallel
+    /// variance algorithm (exact Welford merge across threads).
+    pub fn merge(&mut self, other: &OpcodeStats) {
+        if other.count == 0 {
+            return;
+        }
+        if self.count == 0 {
+            *self = other.clone();
+            return;
+        }
+        let n_a = self.count as f64;
+        let n_b = other.count as f64;
+        let total = n_a + n_b;
+        let delta = other.mean - self.mean;
+        self.mean += delta * (n_b / total);
+        self.m2 += other.m2 + delta * delta * (n_a * n_b / total);
+        self.count += other.count;
+        self.total_nanos = self.total_nanos.saturating_add(other.total_nanos);
+        if other.min_nanos < self.min_nanos {
+            self.min_nanos = other.min_nanos;
+        }
+        if other.max_nanos > self.max_nanos {
+            self.max_nanos = other.max_nanos;
+        }
+        for (dst, src) in self.latency_buckets.iter_mut().zip(&other.latency_buckets) {
+            *dst += *src;
+        }
+        self.mem_reads += other.mem_reads;
+        self.mem_writes += other.mem_writes;
+        self.bytes_read += other.bytes_read;
+        self.bytes_written += other.bytes_written;
+    }
+
     /// Get the computed mean latency in nanoseconds.
     #[inline]
     pub fn mean_nanos(&self) -> f64 {

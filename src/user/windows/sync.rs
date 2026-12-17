@@ -20,9 +20,8 @@
 //! byte write; mappings must remain stable under the serialized-process contract.
 
 use crate::host::time::Instant;
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use super::layout::offsets;
 use super::memory::{Mem, MemFault};
@@ -250,27 +249,33 @@ pub struct SyncState {
     parked: HashMap<u32, Wait>,
     /// Successful poll already consumed/dequeued its lock registration.
     completed: HashSet<u32>,
-    once_callbacks: Rc<RefCell<HashMap<u64, u32>>>,
+    once_callbacks: Arc<Mutex<HashMap<u64, u32>>>,
     once_manual: HashMap<u64, u32>,
 }
 
 pub(crate) struct OnceCallback {
-    owners: Rc<RefCell<HashMap<u64, u32>>>,
+    owners: Arc<Mutex<HashMap<u64, u32>>>,
     address: u64,
 }
 
 impl Drop for OnceCallback {
     fn drop(&mut self) {
-        self.owners.borrow_mut().remove(&self.address);
+        self.owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.address);
     }
 }
 
 impl SyncState {
     pub(crate) fn once_owner(&self, address: u64) -> Option<u32> {
-        self.once_manual
-            .get(&address)
-            .copied()
-            .or_else(|| self.once_callbacks.borrow().get(&address).copied())
+        self.once_manual.get(&address).copied().or_else(|| {
+            self.once_callbacks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&address)
+                .copied()
+        })
     }
 
     pub(crate) fn begin_manual_once(&mut self, address: u64, tid: u32) -> bool {
@@ -290,7 +295,7 @@ impl SyncState {
     }
 
     pub(crate) fn begin_once(&mut self, address: u64, tid: u32) -> Option<OnceCallback> {
-        let mut owners = self.once_callbacks.borrow_mut();
+        let mut owners = self.once_callbacks.lock().unwrap_or_else(|e| e.into_inner());
         owners.try_reserve(1).ok()?;
         owners.insert(address, tid);
         Some(OnceCallback {

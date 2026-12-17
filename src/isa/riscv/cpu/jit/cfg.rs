@@ -1023,6 +1023,7 @@ impl RiscVCpu {
         gr.retired_count = 0;
         gr.retirement_budget = retirement_budget;
         gr.loop_budget = loop_budget.max(1);
+        gr.exit_request_ptr = self.kick.bits_ptr() as u64;
         gr.exit_reason = 0;
         if allow_fast_tlb && self.cfg.xlen == Xlen::Rv64 {
             gr.read_tlb_ptr = self.jit.cfg.fast_tlb.read_ptr();
@@ -1274,6 +1275,7 @@ impl RiscVCpu {
             gr.retired_count = 0;
             gr.retirement_budget = remaining;
             gr.loop_budget = loop_budget;
+            gr.exit_request_ptr = self.kick.bits_ptr() as u64;
             gr.exit_reason = 0;
 
             region.exec.run_riscv(region.entry_offset, &mut gr);
@@ -1296,6 +1298,7 @@ impl RiscVCpu {
             if last_exit_reason != RiscVGuestRegs::EXIT_RETURN
                 || context.fault.is_some()
                 || self.jit.cfg.smc_dirty
+                || self.kick.is_pending()
                 || retired == 0
                 || hops >= RV_JIT_MAX_CHAIN_HOPS
                 || remaining == 0

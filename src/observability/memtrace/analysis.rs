@@ -310,8 +310,9 @@ struct Analyzer {
     instr_dropped: u64,
     /// Page-to-page execution edges, recorded when control changes page.
     edges: HashMap<(u64, u64), u64>,
-    /// Page of the previous executed instruction, for [`Self::edges`].
-    last_exec_page: Option<u64>,
+    /// Page of the previous executed instruction per actor (`vcpu_id`/`tid`),
+    /// for [`Self::edges`] without fabricating cross-thread control-flow edges.
+    last_exec_page: HashMap<u32, u64>,
     totals: Totals,
     header_ok: bool,
     arch: u32,
@@ -366,7 +367,7 @@ fn analyze_stream<R: Read>(reader: &mut R, meter: &mut Progress) -> io::Result<R
         instr: HashMap::new(),
         instr_dropped: 0,
         edges: HashMap::new(),
-        last_exec_page: None,
+        last_exec_page: HashMap::new(),
         totals: Totals::default(),
         header_ok: header[..8] == MAGIC[..],
         arch: u32::from_le_bytes(header[12..16].try_into().unwrap()),
@@ -404,6 +405,7 @@ fn analyze_stream<R: Read>(reader: &mut R, meter: &mut Progress) -> io::Result<R
         let a = u64::from_le_bytes(record[4..12].try_into().unwrap());
         let b = u64::from_le_bytes(record[12..20].try_into().unwrap());
         let c = u64::from_le_bytes(record[20..28].try_into().unwrap());
+        let actor_id = u32::from_le_bytes(record[28..32].try_into().unwrap());
         let mut name = Vec::new();
         if name_len > 0 {
             name.resize(name_len, 0);
@@ -413,7 +415,7 @@ fn analyze_stream<R: Read>(reader: &mut R, meter: &mut Progress) -> io::Result<R
         match tag {
             TAG_READ => analyzer.access(a, b, aux, c, false),
             TAG_WRITE => analyzer.access(a, b, aux, c, true),
-            TAG_EXEC => analyzer.exec(a, aux),
+            TAG_EXEC => analyzer.exec(a, aux, actor_id),
             TAG_SNAPSHOT => analyzer.begin_snapshot(),
             TAG_MAP => {
                 let start = a;
@@ -622,7 +624,7 @@ impl Analyzer {
         }
     }
 
-    fn exec(&mut self, addr: u64, size: u8) {
+    fn exec(&mut self, addr: u64, size: u8, actor_id: u32) {
         self.seq += 1;
         self.totals.accesses += 1;
         self.totals.execs += 1;
@@ -646,11 +648,11 @@ impl Analyzer {
         } else {
             self.instr_dropped += 1;
         }
-        // Control flow between pages, not between instructions: a handler
-        // stays inside its page for many instructions, so page changes are
-        // rare and cheap to count.
-        if self.last_exec_page != Some(page) {
-            if let Some(previous) = self.last_exec_page.replace(page) {
+        // Control flow between pages, tracked per actor (`vcpu_id`/`tid`) so
+        // interleaved multi-vCPU/multi-thread streams never fabricate false
+        // cross-thread CFG edges.
+        if self.last_exec_page.get(&actor_id).copied() != Some(page) {
+            if let Some(previous) = self.last_exec_page.insert(actor_id, page) {
                 let edge = (previous, page);
                 if let Some(count) = self.edges.get_mut(&edge) {
                     *count += 1;

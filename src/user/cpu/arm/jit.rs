@@ -1431,6 +1431,8 @@ mod imp {
                     && remaining > 1
                     && !self.cpu.cpsr.in_it_block()
                     && !self.cpu.cpsr.j
+                    && self.monitor.address.is_none()
+                    && !(0xFFFF_0F60..0xFFFF_1000).contains(&pc)
                     && ((thumb && (pc & 1) == 0) || (!thumb && (pc & 3) == 0));
                 force_single_step = false;
 

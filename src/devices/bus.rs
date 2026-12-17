@@ -109,7 +109,7 @@ impl IoRange {
 }
 
 pub struct IoBus {
-    devices: Vec<(IoRange, Box<dyn IoDevice>)>,
+    devices: Vec<(IoRange, std::sync::Mutex<Box<dyn IoDevice>>)>,
     /// Optional PCI host bridge consulted for ports not claimed by a fixed
     /// device — this is how dynamically-assigned PCI I/O BARs are reached.
     pci: Option<std::sync::Arc<std::sync::Mutex<crate::devices::pci::PciStub>>>,
@@ -140,54 +140,58 @@ impl IoBus {
                 });
             }
         }
-        self.devices.push((range, dev));
+        self.devices.push((range, std::sync::Mutex::new(dev)));
         Ok(())
     }
 
-    pub fn read(&mut self, port: u16, data: &mut [u8]) -> Result<()> {
+    /// Concurrent `&self` port-I/O read: locks only the addressed device.
+    pub fn read_shared(&self, port: u16, data: &mut [u8]) -> Result<()> {
         for (index, byte) in data.iter_mut().enumerate() {
             let current_port = port.saturating_add(index as u16);
-            if let Some(dev_index) = self
+            if let Some((_, device)) = self
                 .devices
                 .iter()
-                .position(|(range, _)| range.contains(current_port))
+                .find(|(range, _)| range.contains(current_port))
             {
-                let device = &mut self.devices[dev_index].1;
-                *byte = device.read(current_port);
-            } else if let Some(ref pci) = self.pci {
-                // Fall back to a PCI I/O BAR, else open bus (0xff).
-                *byte = pci
+                let mut guard = device
                     .lock()
-                    .ok()
-                    .and_then(|mut b| b.io_read(current_port))
-                    .unwrap_or(0xff);
+                    .map_err(|_| Error::Emulator("PIO device lock poisoned".into()))?;
+                *byte = guard.read(current_port);
+            } else if let Some(ref pci) = self.pci {
+                *byte = crate::devices::pci::PciStub::io_read_via(pci, current_port).unwrap_or(0xff);
             } else {
-                // Return 0xff for unhandled ports (no device present)
                 *byte = 0xff;
             }
         }
         Ok(())
     }
 
-    pub fn write(&mut self, port: u16, data: &[u8]) -> Result<()> {
+    /// Concurrent `&self` port-I/O write: locks only the addressed device.
+    pub fn write_shared(&self, port: u16, data: &[u8]) -> Result<()> {
         for (index, byte) in data.iter().enumerate() {
             let current_port = port.saturating_add(index as u16);
-            if let Some(dev_index) = self
+            if let Some((_, device)) = self
                 .devices
                 .iter()
-                .position(|(range, _)| range.contains(current_port))
+                .find(|(range, _)| range.contains(current_port))
             {
-                let device = &mut self.devices[dev_index].1;
-                device.write(current_port, *byte);
+                let mut guard = device
+                    .lock()
+                    .map_err(|_| Error::Emulator("PIO device lock poisoned".into()))?;
+                guard.write(current_port, *byte);
             } else if let Some(ref pci) = self.pci {
-                // Fall back to a PCI I/O BAR if one decodes this port.
-                if let Ok(mut b) = pci.lock() {
-                    b.io_write(current_port, *byte);
-                }
+                crate::devices::pci::PciStub::io_write_via(pci, current_port, *byte);
             }
-            // Silently ignore writes to unhandled ports
         }
         Ok(())
+    }
+
+    pub fn read(&mut self, port: u16, data: &mut [u8]) -> Result<()> {
+        self.read_shared(port, data)
+    }
+
+    pub fn write(&mut self, port: u16, data: &[u8]) -> Result<()> {
+        self.write_shared(port, data)
     }
 }
 
@@ -210,7 +214,10 @@ impl MmioRange {
 }
 
 pub struct MmioBus {
-    devices: Vec<(MmioRange, Box<dyn MmioDevice>)>,
+    devices: Vec<(MmioRange, std::sync::Mutex<Box<dyn MmioDevice>>)>,
+    /// Per-vCPU banked MMIO windows (e.g. x86 Local APIC at `0xFEE0_0000`)
+    /// resolved by `cpu_index` without mutating the bus or taking a global lock.
+    per_cpu_devices: Vec<(MmioRange, Vec<std::sync::Mutex<Box<dyn MmioDevice>>>)>,
     fallback: fallback::Fallback,
 }
 
@@ -218,13 +225,44 @@ impl MmioBus {
     pub fn new() -> Self {
         MmioBus {
             devices: Vec::new(),
+            per_cpu_devices: Vec::new(),
             fallback: fallback::Fallback::default(),
         }
     }
 
     /// Fixed device windows. Native backends must exclude their complete pages.
     pub fn ranges(&self) -> Vec<MmioRange> {
-        self.devices.iter().map(|(range, _)| *range).collect()
+        let mut ranges: Vec<MmioRange> = self.devices.iter().map(|(range, _)| *range).collect();
+        for (range, _) in &self.per_cpu_devices {
+            if !ranges
+                .iter()
+                .any(|existing| existing.base == range.base && existing.len == range.len)
+            {
+                ranges.push(*range);
+            }
+        }
+        ranges
+    }
+
+    /// Register a CPU-banked MMIO window (e.g. per-vCPU LAPIC). Takes precedence
+    /// in [`Self::read_shared`]/[`Self::write_shared`]/[`Self::rmw_shared`]
+    /// while preserving legacy single-CPU [`Self::read`]/[`Self::write`] behavior.
+    pub fn register_per_cpu(
+        &mut self,
+        range: MmioRange,
+        per_cpu: Vec<Box<dyn MmioDevice>>,
+    ) -> Result<()> {
+        for (existing_range, _) in &self.per_cpu_devices {
+            if existing_range.overlaps(&range) {
+                return Err(Error::MmioOverlap {
+                    base: range.base,
+                    len: range.len,
+                });
+            }
+        }
+        let wrapped = per_cpu.into_iter().map(std::sync::Mutex::new).collect();
+        self.per_cpu_devices.push((range, wrapped));
+        Ok(())
     }
 
     /// Route unclaimed native MMIO exits through live PCI BAR decode.
@@ -256,7 +294,7 @@ impl MmioBus {
                 });
             }
         }
-        self.devices.push((range, dev));
+        self.devices.push((range, std::sync::Mutex::new(dev)));
         Ok(())
     }
 
@@ -299,20 +337,18 @@ impl MmioBus {
         Ok((None, self.fallback.chunk(addr, count, access)?))
     }
 
-    fn transfer(
-        &mut self,
+    fn transfer_shared(
+        &self,
         addr: u64,
         len: usize,
         access: fallback::Access,
-        mut publish: impl FnMut(&mut Self, Option<usize>, std::ops::Range<usize>) -> Result<()>,
+        mut publish: impl FnMut(&Self, Option<usize>, std::ops::Range<usize>) -> Result<()>,
     ) -> Result<()> {
         Self::validate_extent(addr, len)?;
         if len == 0 {
             return Ok(());
         }
         let (first, count) = self.transaction_chunk(addr, len, access)?;
-        // Resolve every fallible routing and RAM admission before the first
-        // callback. The normal single-chunk path needs no allocation.
         let mut tail = Vec::new();
         let mut offset = count;
         while offset < len {
@@ -328,15 +364,120 @@ impl MmioBus {
         Ok(())
     }
 
+    fn per_cpu_device(
+        &self,
+        cpu_index: usize,
+        addr: u64,
+    ) -> Option<&std::sync::Mutex<Box<dyn MmioDevice>>> {
+        let (_, bank) = self
+            .per_cpu_devices
+            .iter()
+            .find(|(range, _)| range.contains(addr))?;
+        bank.get(cpu_index)
+    }
+
+    /// Concurrent `&self` MMIO read routed by `cpu_index` for per-CPU banks.
+    pub fn read_shared(&self, cpu_index: usize, addr: u64, data: &mut [u8]) -> Result<()> {
+        self.transfer_shared(
+            addr,
+            data.len(),
+            fallback::Access::Read,
+            |bus, device, part| {
+                let current = addr + part.start as u64;
+                if let Some(banked) = bus.per_cpu_device(cpu_index, current) {
+                    let mut guard = banked
+                        .lock()
+                        .map_err(|_| Error::Emulator("per-CPU MMIO device lock poisoned".into()))?;
+                    guard.read(current, &mut data[part]);
+                    Ok(())
+                } else if let Some(index) = device {
+                    let mut guard = bus.devices[index]
+                        .1
+                        .lock()
+                        .map_err(|_| Error::Emulator("MMIO device lock poisoned".into()))?;
+                    guard.read(current, &mut data[part]);
+                    Ok(())
+                } else {
+                    bus.fallback.read(current, &mut data[part])
+                }
+            },
+        )
+    }
+
+    /// Concurrent `&self` MMIO write routed by `cpu_index` for per-CPU banks.
+    pub fn write_shared(&self, cpu_index: usize, addr: u64, data: &[u8]) -> Result<()> {
+        self.transfer_shared(
+            addr,
+            data.len(),
+            fallback::Access::Write,
+            |bus, device, part| {
+                let current = addr + part.start as u64;
+                if let Some(banked) = bus.per_cpu_device(cpu_index, current) {
+                    let mut guard = banked
+                        .lock()
+                        .map_err(|_| Error::Emulator("per-CPU MMIO device lock poisoned".into()))?;
+                    guard.write(current, &data[part]);
+                    Ok(())
+                } else if let Some(index) = device {
+                    let mut guard = bus.devices[index]
+                        .1
+                        .lock()
+                        .map_err(|_| Error::Emulator("MMIO device lock poisoned".into()))?;
+                    guard.write(current, &data[part]);
+                    Ok(())
+                } else {
+                    bus.fallback.write(current, &data[part])
+                }
+            },
+        )
+    }
+
+    /// Concurrent `&self` MMIO read-modify-write routed by `cpu_index` for per-CPU banks.
+    pub fn rmw_shared(
+        &self,
+        cpu_index: usize,
+        addr: u64,
+        size: u8,
+        operation: MmioRmwOp,
+    ) -> Result<Vec<u8>> {
+        operation.validate(size)?;
+        Self::validate_extent(addr, usize::from(size))?;
+        let (device, count) =
+            self.transaction_chunk(addr, usize::from(size), fallback::Access::Rmw)?;
+        if count != usize::from(size) {
+            return Err(Error::InvalidConfig(
+                "MMIO RMW crosses device mappings".into(),
+            ));
+        }
+        if let Some(banked) = self.per_cpu_device(cpu_index, addr) {
+            return banked
+                .lock()
+                .map_err(|_| Error::Emulator("per-CPU MMIO RMW lock poisoned".into()))?
+                .read_modify_write(addr, size, operation);
+        }
+        match device {
+            Some(index) => self.devices[index]
+                .1
+                .lock()
+                .map_err(|_| Error::Emulator("MMIO RMW lock poisoned".into()))?
+                .read_modify_write(addr, size, operation),
+            None => self.fallback.rmw(addr, size, operation),
+        }
+    }
+
     pub fn read(&mut self, addr: u64, data: &mut [u8]) -> Result<()> {
-        self.transfer(
+        self.transfer_shared(
             addr,
             data.len(),
             fallback::Access::Read,
             |bus, device, part| {
                 let current = addr + part.start as u64;
                 if let Some(index) = device {
-                    bus.devices[index].1.read(current, &mut data[part]);
+                    let mut guard = bus.devices[index]
+                        .1
+                        .lock()
+                        .map_err(|_| Error::Emulator("MMIO device lock poisoned".into()))?;
+                    guard.read(current, &mut data[part]);
                     Ok(())
                 } else {
                     bus.fallback.read(current, &mut data[part])
@@ -346,14 +487,18 @@ impl MmioBus {
     }
 
     pub fn write(&mut self, addr: u64, data: &[u8]) -> Result<()> {
-        self.transfer(
+        self.transfer_shared(
             addr,
             data.len(),
             fallback::Access::Write,
             |bus, device, part| {
                 let current = addr + part.start as u64;
                 if let Some(index) = device {
-                    bus.devices[index].1.write(current, &data[part]);
+                    let mut guard = bus.devices[index]
+                        .1
+                        .lock()
+                        .map_err(|_| Error::Emulator("MMIO device lock poisoned".into()))?;
+                    guard.write(current, &data[part]);
                     Ok(())
                 } else {
                     bus.fallback.write(current, &data[part])
@@ -383,6 +528,8 @@ impl MmioBus {
         match device {
             Some(index) => self.devices[index]
                 .1
+                .lock()
+                .map_err(|_| Error::Emulator("MMIO RMW lock poisoned".into()))?
                 .read_modify_write(addr, size, operation),
             None => self.fallback.rmw(addr, size, operation),
         }

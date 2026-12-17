@@ -12,7 +12,7 @@ fn heap(c: &mut Ctx, kind: RuntimeKind) -> u64 {
     state::ensure_heap(c, kind).unwrap()
 }
 fn queue(state: &TerminationState, kind: Kind) -> Queue {
-    state.0.borrow().queues[kind.index()]
+    state.0.lock().unwrap().queues[kind.index()]
 }
 fn fault<T>(result: Result<T, TerminationError>) -> MemFault {
     match result {
@@ -144,7 +144,7 @@ fn nested_drain_consumes_remaining_slots_once_and_outer_safely_observes_reset() 
         assert_eq!(finish(&s, c, Kind::Ordinary), [0x1001, 0x1000]);
         assert_eq!(outer.next(c.p).unwrap(), None);
         outer.finish(c.p).unwrap();
-        assert!(s.0.borrow().active.is_empty());
+        assert!(s.0.lock().unwrap().active.is_empty());
         assert!(s.take_abandoned().unwrap().is_empty());
         s.discard_process(c.p).unwrap();
     });
@@ -429,8 +429,8 @@ fn abandoned_receipt_preserves_remaining_global_callbacks_and_owner_identity() {
         let generation = drain.ticket.generation;
         assert_eq!(drain.next(c.p).unwrap(), Some(0x1001));
         drop(drain);
-        assert_eq!(Rc::strong_count(&s.0), 1);
-        assert!(s.0.borrow().active.is_empty());
+        assert_eq!(Arc::strong_count(&s.0), 1);
+        assert!(s.0.lock().unwrap().active.is_empty());
         let mut receipts = s.take_abandoned().unwrap();
         assert_eq!(receipts.len(), 1);
         let receipt = receipts.pop().unwrap();
@@ -458,16 +458,16 @@ fn receipt_extraction_keeps_pre_reserved_drop_capacity_and_process_discard_is_ho
         ];
         let a = s.begin(Kind::Ordinary, c.t.tid).unwrap();
         let b = s.begin(Kind::Quick, c.t.tid).unwrap();
-        let capacity = s.0.borrow().abandoned.capacity();
+        let capacity = s.0.lock().unwrap().abandoned.capacity();
         assert!(matches!(
             s.discard_process(c.p),
             Err(TerminationError::Internal(_))
         ));
         drop(a);
         let receipts = s.take_abandoned().unwrap();
-        assert_eq!(s.0.borrow().abandoned.capacity(), capacity);
+        assert_eq!(s.0.lock().unwrap().abandoned.capacity(), capacity);
         drop(b);
-        assert_eq!(s.0.borrow().abandoned.capacity(), capacity);
+        assert_eq!(s.0.lock().unwrap().abandoned.capacity(), capacity);
         for block in blocks {
             c.p.vm
                 .protect(block.base & !(PAGE_SIZE - 1), PAGE_SIZE, prot::NOACCESS)
@@ -497,15 +497,15 @@ fn generation_revision_and_guest_width_exhaustion_are_checked_before_effects() {
     run(|c| {
         let s = TerminationState::default();
         let h = heap(c, RuntimeKind::Ucrt);
-        s.0.borrow_mut().next_buffer = u64::MAX;
+        s.0.lock().unwrap().next_buffer = u64::MAX;
         assert!(matches!(
             s.register(c.p, h, Kind::Ordinary, 1),
             Err(TerminationError::GenerationExhausted)
         ));
         assert!(queue(&s, Kind::Ordinary).buffer.is_none());
-        s.0.borrow_mut().next_buffer = 0;
+        s.0.lock().unwrap().next_buffer = 0;
         s.register(c.p, h, Kind::Ordinary, 0x1111).unwrap();
-        s.0.borrow_mut().queues[0].revision = u64::MAX;
+        s.0.lock().unwrap().queues[0].revision = u64::MAX;
         let before = queue(&s, Kind::Ordinary);
         assert!(matches!(
             s.register(c.p, h, Kind::Ordinary, 2),
@@ -524,7 +524,7 @@ fn generation_revision_and_guest_width_exhaustion_are_checked_before_effects() {
             0x1111
         );
         drop(drain);
-        s.0.borrow_mut().next_ticket = u64::MAX;
+        s.0.lock().unwrap().next_ticket = u64::MAX;
         assert!(matches!(
             s.begin(Kind::Quick, c.t.tid),
             Err(TerminationError::GenerationExhausted)

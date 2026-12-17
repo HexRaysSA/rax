@@ -3,10 +3,14 @@
 //! Views retain their own address maps but share allocation locks. Acquire those
 //! locks in host-address order, then monitor slots. No device or translation
 //! callback runs under these locks. External raw aliases remain caller-owned.
+use super::atomic_ram;
+use super::code_pages::CodePageDirectory;
+use crate::vm::sync::kick::{VcpuKick, kick_bits};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering, fence};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 use vm_memory::{
-    Bytes, GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion,
+    GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion,
 };
 
 #[path = "reservation_atomic.rs"]
@@ -23,11 +27,198 @@ pub(crate) fn write_watches_active() -> bool {
     write_watch::active()
 }
 
+/// Process-wide count of armed exclusive monitor reservations.
+static ACTIVE_RESERVATIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Fast lock-free predicate indicating whether any exclusive reservation is
+/// currently armed anywhere in the process.
+#[inline]
+pub(crate) fn reservations_active() -> bool {
+    ACTIVE_RESERVATIONS.load(Ordering::Relaxed) != 0
+}
+
+const PAGE_RES_BUCKETS: usize = 4096;
+const PAGE_RES_MASK: usize = PAGE_RES_BUCKETS - 1;
+
+#[inline]
+fn page_res_bucket(host_addr: usize) -> usize {
+    let pfn = host_addr >> 12;
+    (pfn ^ (pfn >> 12) ^ (pfn >> 24)) & PAGE_RES_MASK
+}
+
+struct AllocationTrackers {
+    has_registered_monitors: AtomicBool,
+    active_monitors: AtomicU32,
+    page_res_counts: Box<[AtomicU32; PAGE_RES_BUCKETS]>,
+    page_writers: Box<[AtomicU32; PAGE_RES_BUCKETS]>,
+}
+
+impl AllocationTrackers {
+    fn new() -> Self {
+        let buckets: Box<[AtomicU32; PAGE_RES_BUCKETS]> = (0..PAGE_RES_BUCKETS)
+            .map(|_| AtomicU32::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("exact bucket count"));
+        let writers: Box<[AtomicU32; PAGE_RES_BUCKETS]> = (0..PAGE_RES_BUCKETS)
+            .map(|_| AtomicU32::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("exact bucket count"));
+        Self {
+            has_registered_monitors: AtomicBool::new(false),
+            active_monitors: AtomicU32::new(0),
+            page_res_counts: buckets,
+            page_writers: writers,
+        }
+    }
+
+    #[inline]
+    fn has_page_reservation(&self, host_addr: usize) -> bool {
+        self.active_monitors.load(Ordering::Relaxed) != 0
+            && self.page_res_counts[page_res_bucket(host_addr)].load(Ordering::Acquire) != 0
+    }
+}
+
 /// Matches AArch64 CTR_EL0.ERG=4; RISC-V uses the same 64-byte reservation set.
 const GRANULE: usize = 64;
 type Identity = Vec<(u64, u64, usize)>;
 type PhysicalKey = (usize, usize);
-type Slot = Mutex<Option<PhysicalReservation>>;
+
+struct SlotEntry {
+    reservation: Mutex<Option<PhysicalReservation>>,
+    on_invalidate: RwLock<Option<Arc<VcpuKick>>>,
+    trackers: Vec<(PhysicalKey, Arc<AllocationTrackers>)>,
+}
+
+impl SlotEntry {
+    fn new(trackers: Vec<(PhysicalKey, Arc<AllocationTrackers>)>) -> Self {
+        Self {
+            reservation: Mutex::new(None),
+            on_invalidate: RwLock::new(None),
+            trackers,
+        }
+    }
+
+    fn increment_counts(&self, res: &PhysicalReservation) {
+        ACTIVE_RESERVATIONS.fetch_add(1, Ordering::SeqCst);
+        let mut seen_pages = [usize::MAX; 16];
+        let mut page_count = 0usize;
+        for &g in &res.granules[..usize::from(res.count)] {
+            let page = g & !0xFFF;
+            if !seen_pages[..page_count].contains(&page) {
+                seen_pages[page_count] = page;
+                page_count += 1;
+            }
+        }
+        for (key, tr) in &self.trackers {
+            let overlaps_alloc = res.granules[..usize::from(res.count)].iter().any(|&g| {
+                (g as u128) < key.1 as u128 && (g as u128) + (res.granule as u128) > key.0 as u128
+            });
+            if !overlaps_alloc {
+                continue;
+            }
+            tr.active_monitors.fetch_add(1, Ordering::SeqCst);
+            for &page in &seen_pages[..page_count] {
+                if (page as u128) < key.1 as u128 && (page as u128) + 4096 > key.0 as u128 {
+                    let bucket = page_res_bucket(page);
+                    tr.page_res_counts[bucket].fetch_add(1, Ordering::SeqCst);
+                    // Wait for any lock-free fast-path writer on this page
+                    // bucket that observed `page_res_counts == 0` to finish
+                    // its RAM store before our exclusive load reads RAM.
+                    while tr.page_writers[bucket].load(Ordering::SeqCst) != 0 {
+                        std::hint::spin_loop();
+                    }
+                }
+            }
+        }
+    }
+
+    fn decrement_counts(&self, res: &PhysicalReservation) {
+        let mut seen_pages = [usize::MAX; 16];
+        let mut page_count = 0usize;
+        for &g in &res.granules[..usize::from(res.count)] {
+            let page = g & !0xFFF;
+            if !seen_pages[..page_count].contains(&page) {
+                seen_pages[page_count] = page;
+                page_count += 1;
+            }
+        }
+        for (key, tr) in &self.trackers {
+            let overlaps_alloc = res.granules[..usize::from(res.count)].iter().any(|&g| {
+                (g as u128) < key.1 as u128 && (g as u128) + (res.granule as u128) > key.0 as u128
+            });
+            if !overlaps_alloc {
+                continue;
+            }
+            for &page in &seen_pages[..page_count] {
+                if (page as u128) < key.1 as u128 && (page as u128) + 4096 > key.0 as u128 {
+                    let _ = tr.page_res_counts[page_res_bucket(page)].fetch_update(
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                        |c| c.checked_sub(1),
+                    );
+                }
+            }
+            let _ = tr.active_monitors.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |c| c.checked_sub(1),
+            );
+        }
+        let _ = ACTIVE_RESERVATIONS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+            c.checked_sub(1)
+        });
+    }
+
+    fn set(&self, next: Option<PhysicalReservation>) -> Option<PhysicalReservation> {
+        let mut guard = slot_lock(self);
+        let prev = *guard;
+        if let Some(ref old) = prev {
+            self.decrement_counts(old);
+        }
+        if let Some(ref new_res) = next {
+            self.increment_counts(new_res);
+        }
+        *guard = next;
+        prev
+    }
+
+    fn take(&self) -> Option<PhysicalReservation> {
+        let mut guard = slot_lock(self);
+        let prev = guard.take();
+        if let Some(ref old) = prev {
+            self.decrement_counts(old);
+        }
+        prev
+    }
+
+    fn kick(&self) -> Option<Arc<VcpuKick>> {
+        self.on_invalidate.read().ok().and_then(|g| g.clone())
+    }
+}
+
+impl Drop for SlotEntry {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.reservation.lock() {
+            if let Some(old) = guard.take() {
+                self.decrement_counts(&old);
+            }
+        }
+    }
+}
+
+type Slot = SlotEntry;
+
+pub(super) fn notify_invalidated_kicks(kicks: Vec<Arc<VcpuKick>>) {
+    for kick in kicks {
+        // ARM ARM B2.9.5: clearing a PE's global exclusive monitor generates a
+        // WFE wakeup event on that PE.
+        kick.raise(kick_bits::WAKE);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Reservation {
@@ -62,12 +253,14 @@ impl PhysicalReservation {
     }
 }
 fn slot_lock(slot: &Slot) -> MutexGuard<'_, Option<PhysicalReservation>> {
-    match slot.lock() {
+    match slot.reservation.lock() {
         Ok(guard) => guard,
         Err(error) => {
             let mut guard = error.into_inner();
-            *guard = None;
-            slot.clear_poison();
+            if let Some(old) = guard.take() {
+                slot.decrement_counts(&old);
+            }
+            slot.reservation.clear_poison();
             guard
         }
     }
@@ -80,10 +273,12 @@ struct State {
 struct Allocation {
     key: PhysicalKey,
     state: Arc<Mutex<State>>,
+    trackers: Arc<AllocationTrackers>,
 }
 struct AllocationRange {
     end: usize,
     state: Weak<Mutex<State>>,
+    trackers: Weak<AllocationTrackers>,
 }
 #[derive(Default)]
 struct Registry {
@@ -95,7 +290,15 @@ fn registry() -> &'static Mutex<Registry> {
     REGISTRY.get_or_init(Default::default)
 }
 
-pub(crate) struct MemoryDomain {
+impl std::fmt::Debug for MemoryDomain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryDomain")
+            .field("allocations", &self.allocations.len())
+            .finish()
+    }
+}
+
+pub struct MemoryDomain {
     allocations: Vec<Allocation>,
     // Retaining every mapping prevents host-address reuse while locks are live.
     _backing: GuestMemoryMmap,
@@ -160,43 +363,50 @@ impl MemoryDomain {
                 .range(..end)
                 .filter(|(_, range)| range.end > start)
                 .filter_map(|(&base, range)| {
-                    range.state.upgrade().map(|state| (base, range.end, state))
+                    let state = range.state.upgrade()?;
+                    let trackers = range.trackers.upgrade()?;
+                    Some((base, range.end, state, trackers))
                 })
                 .collect();
             let mut cursor = start;
-            for (base, limit, state) in existing {
+            for (base, limit, state, trackers) in existing {
                 if cursor < base {
                     let fresh = Arc::new(Mutex::new(State::default()));
+                    let fresh_tr = Arc::new(AllocationTrackers::new());
                     registry.allocations.insert(
                         cursor,
                         AllocationRange {
                             end: base,
                             state: Arc::downgrade(&fresh),
+                            trackers: Arc::downgrade(&fresh_tr),
                         },
                     );
-                    allocations.insert(cursor, (base, fresh));
+                    allocations.insert(cursor, (base, fresh, fresh_tr));
                 }
-                allocations.insert(base, (limit, state));
+                allocations.insert(base, (limit, state, trackers));
                 cursor = cursor.max(limit.min(end));
             }
             if cursor < end {
                 let fresh = Arc::new(Mutex::new(State::default()));
+                let fresh_tr = Arc::new(AllocationTrackers::new());
                 registry.allocations.insert(
                     cursor,
                     AllocationRange {
                         end,
                         state: Arc::downgrade(&fresh),
+                        trackers: Arc::downgrade(&fresh_tr),
                     },
                 );
-                allocations.insert(cursor, (end, fresh));
+                allocations.insert(cursor, (end, fresh, fresh_tr));
             }
         }
         let domain = Arc::new(Self {
             allocations: allocations
                 .into_iter()
-                .map(|(start, (end, state))| Allocation {
+                .map(|(start, (end, state, trackers))| Allocation {
                     key: (start, end),
                     state,
+                    trackers,
                 })
                 .collect(),
             _backing: memory.clone(),
@@ -204,13 +414,64 @@ impl MemoryDomain {
         registry.views.insert(key, Arc::downgrade(&domain));
         domain
     }
+
+    /// Lock-free check whether any exclusive monitor is armed on the 4 KiB
+    /// physical page containing `host_addr`. Used by JIT fast-TLBs to refuse
+    /// caching direct-write host pointers to reserved pages.
+    #[inline]
+    pub(crate) fn has_page_reservation(&self, host_addr: usize) -> bool {
+        if !reservations_active() {
+            return false;
+        }
+        self.allocations.iter().any(|alloc| {
+            host_addr >= alloc.key.0
+                && host_addr < alloc.key.1
+                && alloc.trackers.has_page_reservation(host_addr)
+        })
+    }
+
+    #[inline]
+    fn has_page_reservation_range(&self, host_addr: usize, len: usize) -> bool {
+        if !reservations_active() || len == 0 {
+            return false;
+        }
+        let first_page = host_addr & !0xFFF;
+        let last_page = host_addr.saturating_add(len - 1) & !0xFFF;
+        let mut page = first_page;
+        loop {
+            if self.has_page_reservation(page) {
+                return true;
+            }
+            if page == last_page {
+                return false;
+            }
+            page = page.saturating_add(4096);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn has_registered_monitors(&self) -> bool {
+        self.allocations
+            .iter()
+            .any(|a| a.trackers.has_registered_monitors.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    fn has_active_monitors(&self) -> bool {
+        reservations_active()
+            && self
+                .allocations
+                .iter()
+                .any(|a| a.trackers.active_monitors.load(Ordering::Acquire) != 0)
+    }
+
     fn allocation_lock(allocation: &Allocation) -> MutexGuard<'_, State> {
         match allocation.state.lock() {
             Ok(guard) => guard,
             Err(error) => {
                 let guard = error.into_inner();
                 for monitor in guard.monitors.iter().filter_map(Weak::upgrade) {
-                    *slot_lock(&monitor) = None;
+                    monitor.take();
                 }
                 for writes in guard.writes.iter().filter_map(Weak::upgrade) {
                     writes.invalidate();
@@ -280,9 +541,18 @@ impl MemoryDomain {
     }
 
     fn register_with_granule(self: &Arc<Self>, granule: usize) -> Monitor {
-        let slot = Arc::new(Mutex::new(None));
+        let trackers: Vec<_> = self
+            .allocations
+            .iter()
+            .map(|a| (a.key, a.trackers.clone()))
+            .collect();
+        let slot = Arc::new(SlotEntry::new(trackers));
         let mut guards = self.lock();
-        for state in guards.states() {
+        for (alloc, state) in self.allocations.iter().zip(guards.states().iter_mut()) {
+            alloc
+                .trackers
+                .has_registered_monitors
+                .store(true, Ordering::Release);
             state.monitors.retain(|slot| slot.strong_count() != 0);
             state.monitors.push(Arc::downgrade(&slot));
         }
@@ -292,7 +562,14 @@ impl MemoryDomain {
             slot,
         }
     }
-    fn invalidate(&self, guards: &mut DomainGuards<'_>, address: u64, size: usize) {
+
+    pub(super) fn invalidate_collecting(
+        &self,
+        guards: &mut DomainGuards<'_>,
+        address: u64,
+        size: usize,
+        wakes: &mut Vec<Arc<VcpuKick>>,
+    ) {
         let mut done = 0;
         while done < size {
             // Whole-range admission precedes every caller's invalidation.
@@ -304,37 +581,149 @@ impl MemoryDomain {
             let offset = current - region.start_addr().0;
             let count = ((region.len() - offset) as usize).min(size - done);
             let physical = region.as_ptr() as usize + offset as usize;
-            for (index, allocation) in self.allocations.iter().enumerate() {
-                if physical as u128 >= allocation.key.1 as u128
-                    || physical as u128 + count as u128 <= allocation.key.0 as u128
+            self.invalidate_physical_collecting(guards, physical, count, wakes);
+            done += count;
+        }
+    }
+
+    fn invalidate_physical_collecting(
+        &self,
+        guards: &mut DomainGuards<'_>,
+        physical: usize,
+        count: usize,
+        wakes: &mut Vec<Arc<VcpuKick>>,
+    ) {
+        for (index, allocation) in self.allocations.iter().enumerate() {
+            if physical as u128 >= allocation.key.1 as u128
+                || physical as u128 + count as u128 <= allocation.key.0 as u128
+            {
+                continue;
+            }
+            let state = &mut guards.states()[index];
+            state.monitors.retain(|monitor| {
+                let Some(monitor) = monitor.upgrade() else {
+                    return false;
+                };
+                let mut cleared = false;
                 {
-                    continue;
-                }
-                let state = &mut guards.states()[index];
-                state.monitors.retain(|monitor| {
-                    let Some(monitor) = monitor.upgrade() else {
-                        return false;
-                    };
                     let mut slot = slot_lock(&monitor);
                     if slot
                         .as_ref()
                         .is_some_and(|reservation| reservation.overlaps(physical, count))
                     {
-                        *slot = None;
+                        if let Some(old) = slot.take() {
+                            monitor.decrement_counts(&old);
+                            cleared = true;
+                        }
                     }
-                    true
-                });
-                state.writes.retain(|writes| {
-                    let Some(writes) = writes.upgrade() else {
-                        return false;
-                    };
-                    writes.record(physical, count);
-                    true
-                });
-            }
-            done += count;
+                }
+                if cleared {
+                    if let Some(kick) = monitor.kick() {
+                        wakes.push(kick);
+                    }
+                }
+                true
+            });
+            state.writes.retain(|writes| {
+                let Some(writes) = writes.upgrade() else {
+                    return false;
+                };
+                writes.record(physical, count);
+                true
+            });
         }
     }
+
+    /// Notify overlapping exclusive monitors and write watches after a fast-path
+    /// host-pointer store to `[host_addr, host_addr + len)`.
+    ///
+    /// Fast path is lock-free when no monitors or watches are active on this
+    /// domain (and fence-free when no monitors have ever been registered).
+    #[inline]
+    pub(crate) fn notify_host_write(&self, host_addr: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        if !write_watches_active() && !self.has_registered_monitors() {
+            return;
+        }
+        self.notify_host_write_slow(host_addr, len);
+    }
+
+    #[cold]
+    fn notify_host_write_slow(&self, host_addr: usize, len: usize) {
+        if !write_watches_active() {
+            // Dekker fence paired with Monitor::read_exclusive's SeqCst increment.
+            fence(Ordering::SeqCst);
+            if !self.has_page_reservation_range(host_addr, len) {
+                return;
+            }
+        }
+        let mut wakes = Vec::new();
+        {
+            let mut guards = self.lock();
+            self.invalidate_physical_collecting(&mut guards, host_addr, len, &mut wakes);
+        }
+        notify_invalidated_kicks(wakes);
+    }
+
+    /// Execute a host-pointer RAM write coherently with concurrent LL/SC
+    /// exclusive monitors and write watches.
+    ///
+    /// - When no exclusive monitors are registered on this domain (e.g. x86-64
+    ///   without aliased ARM/RISC-V views) and no write watches are active,
+    ///   runs `write_fn` directly with zero fences or locks.
+    /// - When monitors are registered, uses a Dekker pair (`page_writers` vs
+    ///   `page_res_counts`) so writes to unreserved 4 KiB pages stay lock-free
+    ///   while writes to pages with an active reservation serialize under the
+    ///   domain lock *atomically* with invalidating overlapping monitors (so a
+    ///   concurrent `write_exclusive` can never commit on top of a plain store
+    ///   whose invalidation was delayed).
+    #[inline]
+    pub fn with_coherent_host_write<R>(
+        &self,
+        host_addr: usize,
+        len: usize,
+        write_fn: impl FnOnce() -> R,
+    ) -> R {
+        if len == 0 || (!write_watches_active() && !self.has_registered_monitors()) {
+            return write_fn();
+        }
+        self.with_coherent_host_write_slow(host_addr, len, write_fn)
+    }
+
+    #[cold]
+    fn with_coherent_host_write_slow<R>(
+        &self,
+        host_addr: usize,
+        len: usize,
+        write_fn: impl FnOnce() -> R,
+    ) -> R {
+        if !write_watches_active() && (host_addr & 0xFFF) + len <= 4096 {
+            if let Some(alloc) = self.allocations.iter().find(|alloc| {
+                (host_addr as u128) >= alloc.key.0 as u128
+                    && (host_addr as u128) + (len as u128) <= alloc.key.1 as u128
+            }) {
+                let bucket = page_res_bucket(host_addr);
+                alloc.trackers.page_writers[bucket].fetch_add(1, Ordering::SeqCst);
+                if alloc.trackers.page_res_counts[bucket].load(Ordering::SeqCst) == 0 {
+                    let result = write_fn();
+                    alloc.trackers.page_writers[bucket].fetch_sub(1, Ordering::Release);
+                    return result;
+                }
+                alloc.trackers.page_writers[bucket].fetch_sub(1, Ordering::Release);
+            }
+        }
+        let mut wakes = Vec::new();
+        let result = {
+            let mut guards = self.lock();
+            self.invalidate_physical_collecting(&mut guards, host_addr, len, &mut wakes);
+            write_fn()
+        };
+        notify_invalidated_kicks(wakes);
+        result
+    }
+
     pub fn write(
         &self,
         memory: &GuestMemoryMmap,
@@ -342,10 +731,44 @@ impl MemoryDomain {
         bytes: &[u8],
     ) -> Result<(), GuestMemoryError> {
         preflight_write(memory, address, bytes.len())?;
-        let mut state = self.lock();
-        self.invalidate(&mut state, address, bytes.len());
-        memory.write_slice(bytes, GuestAddress(address))
+        // Lock-free fast path when no monitors are registered and no watches exist.
+        if !write_watches_active() && !self.has_registered_monitors() {
+            atomic_ram::write_bytes_relaxed(memory, address, bytes)?;
+            CodePageDirectory::for_memory(memory)
+                .notify_write_memory(memory, address, bytes.len(), None);
+            return Ok(());
+        }
+        // Single-page coherent fast path: avoids `domain.lock()` when the target
+        // page has no active reservation, while preserving strict linearizability
+        // with concurrent `read_exclusive`/`write_exclusive`.
+        if let Some(region) = memory.find_region(GuestAddress(address)) {
+            let offset = (address - region.start_addr().0) as usize;
+            if offset + bytes.len() <= region.len() as usize {
+                let ptr = unsafe { region.as_ptr().add(offset) };
+                self.with_coherent_host_write(ptr as usize, bytes.len(), || {
+                    // SAFETY: preflight verified the single-region bounds.
+                    unsafe { atomic_ram::write_bytes_relaxed_ptr(ptr, bytes) };
+                });
+                CodePageDirectory::for_memory(memory)
+                    .notify_write_memory(memory, address, bytes.len(), None);
+                return Ok(());
+            }
+        }
+
+        let mut wakes = Vec::new();
+        let res = {
+            let mut state = self.lock();
+            self.invalidate_collecting(&mut state, address, bytes.len(), &mut wakes);
+            atomic_ram::write_bytes_relaxed(memory, address, bytes)
+        };
+        notify_invalidated_kicks(wakes);
+        if res.is_ok() {
+            CodePageDirectory::for_memory(memory)
+                .notify_write_memory(memory, address, bytes.len(), None);
+        }
+        res
     }
+
     pub(crate) fn read_modify_write(
         &self,
         memory: &GuestMemoryMmap,
@@ -355,13 +778,20 @@ impl MemoryDomain {
     ) -> crate::error::Result<Vec<u8>> {
         operation.validate(size)?;
         preflight_write(memory, address, usize::from(size))?;
-        let mut state = self.lock();
-        let mut old = vec![0; usize::from(size)];
-        memory.read_slice(&mut old, GuestAddress(address))?;
-        let mut new = old.clone();
-        operation.apply(&mut new)?;
-        self.invalidate(&mut state, address, new.len());
-        memory.write_slice(&new, GuestAddress(address))?;
+        let mut wakes = Vec::new();
+        let old = {
+            let mut state = self.lock();
+            let mut old = vec![0; usize::from(size)];
+            atomic_ram::read_bytes_relaxed(memory, address, &mut old)?;
+            let mut new = old.clone();
+            operation.apply(&mut new)?;
+            self.invalidate_collecting(&mut state, address, new.len(), &mut wakes);
+            atomic_ram::write_bytes_relaxed(memory, address, &new)?;
+            old
+        };
+        notify_invalidated_kicks(wakes);
+        CodePageDirectory::for_memory(memory)
+            .notify_write_memory(memory, address, usize::from(size), None);
         Ok(old)
     }
 }
@@ -396,13 +826,15 @@ impl FrozenDomain<'_> {
     pub(super) fn restore(&self, monitor: &Monitor, reservation: Option<Reservation>) {
         debug_assert!(self.owns(monitor));
         debug_assert!(reservation.is_none_or(|value| self.admits(value)));
-        *slot_lock(&monitor.slot) = reservation
+        let next = reservation
             .and_then(|value| monitor.domain.physical_reservation(value, monitor.granule));
+        monitor.slot.set(next);
     }
     pub(super) fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
         preflight_write(&self.domain._backing, address, bytes.len())?;
+        let mut wakes = Vec::new();
         self.domain
-            .invalidate(&mut self.state, address, bytes.len());
+            .invalidate_collecting(&mut self.state, address, bytes.len(), &mut wakes);
         #[cfg(unix)]
         let readable = self
             .domain
@@ -414,19 +846,20 @@ impl FrozenDomain<'_> {
         const CHUNK: usize = 64 * 1024;
         let mut previous = [0; CHUNK];
         for (index, chunk) in bytes.chunks(CHUNK).enumerate() {
-            let current = GuestAddress(address + (index * CHUNK) as u64);
+            let current = address + (index * CHUNK) as u64;
             if readable {
                 super::read_checkpoint_memory(
                     &self.domain._backing,
-                    current.0,
+                    current,
                     &mut previous[..chunk.len()],
                 )?;
                 if previous[..chunk.len()] == *chunk {
                     continue;
                 }
             }
-            self.domain._backing.write_slice(chunk, current)?;
+            atomic_ram::write_bytes_relaxed(&self.domain._backing, current, chunk)?;
         }
+        notify_invalidated_kicks(wakes);
         Ok(())
     }
 }
@@ -447,12 +880,20 @@ pub(crate) fn write_scatter(
         preflight_write(memory, address, bytes.len())?;
     }
     let domain = MemoryDomain::for_memory(memory);
-    let mut state = domain.lock();
-    for &(address, bytes) in pieces {
-        domain.invalidate(&mut state, address, bytes.len());
+    let mut wakes = Vec::new();
+    {
+        let mut state = domain.lock();
+        for &(address, bytes) in pieces {
+            domain.invalidate_collecting(&mut state, address, bytes.len(), &mut wakes);
+        }
+        for &(address, bytes) in pieces {
+            atomic_ram::write_bytes_relaxed(memory, address, bytes)?;
+        }
     }
+    notify_invalidated_kicks(wakes);
+    let cpd = CodePageDirectory::for_memory(memory);
     for &(address, bytes) in pieces {
-        memory.write_slice(bytes, GuestAddress(address))?;
+        cpd.notify_write_memory(memory, address, bytes.len(), None);
     }
     Ok(())
 }
@@ -504,7 +945,7 @@ fn preflight_access(
 }
 
 #[derive(Clone)]
-pub(crate) struct Monitor {
+pub struct Monitor {
     domain: Arc<MemoryDomain>,
     granule: usize,
     slot: Arc<Slot>,
@@ -523,6 +964,18 @@ pub struct MappingReservation {
     monitor: Monitor,
 }
 impl Monitor {
+    /// Attach a [`VcpuKick`] notified (`kick_bits::WAKE`) whenever a peer store
+    /// clears this monitor's armed reservation (ARM ARM B2.9.5 WFE event).
+    pub(crate) fn set_on_invalidate_kick(&self, kick: Option<Arc<VcpuKick>>) {
+        if let Ok(mut guard) = self.slot.on_invalidate.write() {
+            *guard = kick;
+        }
+    }
+
+    pub(crate) fn domain(&self) -> &Arc<MemoryDomain> {
+        &self.domain
+    }
+
     pub(crate) fn mapping_witness(&self) -> MappingReservation {
         MappingReservation {
             monitor: self.clone(),
@@ -537,7 +990,9 @@ impl Monitor {
         let mut current = slot_lock(&self.slot);
         let keep = current.is_some() && *current == source;
         if !keep {
-            *current = None;
+            if let Some(old) = current.take() {
+                self.slot.decrement_counts(&old);
+            }
         }
         keep
     }
@@ -547,8 +1002,8 @@ impl Monitor {
         address: u64,
         buf: &mut [u8],
     ) -> Result<(), GuestMemoryError> {
-        let _domain = self.domain.lock();
-        memory.read_slice(buf, GuestAddress(address))
+        // Data-race-free atomic read without contending on the whole-domain lock.
+        atomic_ram::read_bytes_relaxed(memory, address, buf)
     }
     /// Read RAM after checking every mapping that contributes bytes.
     pub(crate) fn read_protected(
@@ -567,30 +1022,32 @@ impl Monitor {
                 if region.prot() & libc::PROT_READ == 0 {
                     return Err(GuestMemoryError::InvalidGuestAddress(base));
                 }
-                let _domain = self.domain.lock();
-                return region.read_slice(buf, vm_memory::MemoryRegionAddress(offset));
+                let ptr = unsafe { region.as_ptr().add(offset as usize) } as *const u8;
+                unsafe { atomic_ram::read_bytes_relaxed_ptr(ptr, buf) };
+                return Ok(());
             }
         }
         // Admit the entire span before copying any part of a multi-region read.
         preflight_read(memory, address, buf.len())?;
-        self.read(memory, address, buf)
+        atomic_ram::read_bytes_relaxed(memory, address, buf)
     }
     pub fn get(&self) -> Option<Reservation> {
         slot_lock(&self.slot).as_ref().map(|value| value.logical)
     }
     pub fn clear(&self) {
         let _domain = self.domain.lock();
-        *slot_lock(&self.slot) = None;
+        self.slot.take();
     }
     pub fn mark(&self, address: u64, size: u8) {
         let _domain = self.domain.lock();
-        *slot_lock(&self.slot) = self
+        let next = self
             .domain
             .physical_reservation(Reservation { address, size }, self.granule);
+        self.slot.set(next);
     }
     pub fn check(&self, address: u64, size: u8) -> bool {
         let _domain = self.domain.lock();
-        slot_lock(&self.slot)
+        self.slot
             .take()
             .is_some_and(|value| value.logical == Reservation { address, size })
     }
@@ -601,7 +1058,7 @@ impl Monitor {
         size: usize,
     ) -> Result<Vec<u8>, GuestMemoryError> {
         let _domain = self.domain.lock();
-        *slot_lock(&self.slot) = None;
+        self.slot.take();
         let logical = Reservation {
             address,
             size: u8::try_from(size).unwrap_or(0),
@@ -609,9 +1066,14 @@ impl Monitor {
         let Some(physical) = self.domain.physical_reservation(logical, self.granule) else {
             return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(address)));
         };
+        // Publish reservation counts with SeqCst BEFORE reading RAM (Dekker
+        // symmetry with fast-path writers in MemoryDomain::write).
+        self.slot.set(Some(physical));
         let mut bytes = vec![0; size];
-        memory.read_slice(&mut bytes, GuestAddress(address))?;
-        *slot_lock(&self.slot) = Some(physical);
+        if let Err(err) = atomic_ram::read_bytes_relaxed(memory, address, &mut bytes) {
+            self.slot.take();
+            return Err(err);
+        }
         Ok(bytes)
     }
     pub fn write_exclusive(
@@ -620,21 +1082,32 @@ impl Monitor {
         address: u64,
         bytes: &[u8],
     ) -> Result<bool, GuestMemoryError> {
-        let mut domain = self.domain.lock();
-        let expected = Reservation {
-            address,
-            size: u8::try_from(bytes.len()).unwrap_or(0),
+        let mut wakes = Vec::new();
+        let written = {
+            let mut domain = self.domain.lock();
+            let expected = Reservation {
+                address,
+                size: u8::try_from(bytes.len()).unwrap_or(0),
+            };
+            if !self
+                .slot
+                .take()
+                .is_some_and(|value| value.logical == expected)
+            {
+                return Ok(false);
+            }
+            preflight_write(memory, address, bytes.len())?;
+            self.domain
+                .invalidate_collecting(&mut domain, address, bytes.len(), &mut wakes);
+            atomic_ram::write_bytes_relaxed(memory, address, bytes)?;
+            true
         };
-        if !slot_lock(&self.slot)
-            .take()
-            .is_some_and(|value| value.logical == expected)
-        {
-            return Ok(false);
+        notify_invalidated_kicks(wakes);
+        if written {
+            CodePageDirectory::for_memory(memory)
+                .notify_write_memory(memory, address, bytes.len(), None);
         }
-        preflight_write(memory, address, bytes.len())?;
-        self.domain.invalidate(&mut domain, address, bytes.len());
-        memory.write_slice(bytes, GuestAddress(address))?;
-        Ok(true)
+        Ok(written)
     }
 }
 
@@ -824,6 +1297,32 @@ mod tests {
                 .sum::<usize>(),
             1
         );
+    }
+
+    #[test]
+    fn peer_write_raises_wfe_wake_kick_and_clears_page_reservation_tracking() {
+        use crate::vm::sync::kick::{VcpuKick, kick_bits};
+        use vm_memory::{GuestMemory, GuestMemoryRegion};
+        let memory = memory();
+        let domain = MemoryDomain::for_memory(&memory);
+        let monitor = domain.register();
+        let kick = Arc::new(VcpuKick::new());
+        monitor.set_on_invalidate_kick(Some(kick.clone()));
+
+        let host_base = memory
+            .find_region(GuestAddress(0))
+            .unwrap()
+            .as_ptr() as usize;
+        assert!(!domain.has_page_reservation(host_base + 128));
+
+        monitor.read_exclusive(&memory, 128, 8).unwrap();
+        assert!(domain.has_page_reservation(host_base + 128));
+        assert_eq!(kick.peek(), 0);
+
+        // Peer write clears the reservation AND triggers WFE WAKE kick.
+        write(&memory, 128, &[7; 8]).unwrap();
+        assert!(!domain.has_page_reservation(host_base + 128));
+        assert_eq!(kick.take(kick_bits::WAKE), kick_bits::WAKE);
     }
 }
 

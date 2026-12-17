@@ -388,6 +388,14 @@ pub struct GuestRegs {
     /// Pointer to `Mmu::jit_write_tlb` (`[JitFastTlbEntry; 1024]`) or `0` when
     /// inline fast-TLB writes are disabled for this invocation. Append-only.
     pub jit_write_tlb: u64,
+    /// Optional atomic compare-and-swap helper (`X86AtomicCasFn`) executing one
+    /// indivisible host-atomic CAS on plain RAM for `OpKind::Cas` / `LOCK CMPXCHG`.
+    /// Append-only.
+    pub cas_fn: u64,
+    /// Pointer to this vCPU's `VcpuKick` atomic bits (`*const AtomicU32`, or `0`
+    /// in standalone frames). Checked on budgeted backward edges without touching
+    /// guest RFLAGS for sub-microsecond asynchronous preemption. Append-only.
+    pub exit_request_ptr: u64,
 }
 
 pub const X86_VECTOR_STATE_INACTIVE: u64 = 0;
@@ -515,6 +523,8 @@ impl Default for GuestRegs {
             ss_base: 0,
             jit_read_tlb: 0,
             jit_write_tlb: 0,
+            cas_fn: 0,
+            exit_request_ptr: 0,
         }
     }
 }

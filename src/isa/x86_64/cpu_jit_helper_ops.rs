@@ -226,21 +226,23 @@ pub(super) unsafe extern "C" fn rax_jit_cmpxchg8b16b(
     }
 
     let staged_trace = vcpu.jit_mem_trace.take();
+    let record_checkpoint = vcpu.mmu.mem_record_checkpoint();
     if wide {
-        let Ok((old_lo, old_hi)) = vcpu.read_mem_pair(addr) else {
+        let Ok(((old_lo, old_hi), matched)) = vcpu.mmu.atomic_cas_128_mem(
+            addr,
+            (state.gpr[0], state.gpr[2]),
+            (state.gpr[3], state.gpr[1]),
+            &vcpu.sregs,
+        ) else {
             vcpu.jit_mem_trace = staged_trace;
+            vcpu.mmu.restore_mem_record_checkpoint(record_checkpoint);
             return 0;
         };
-        let matched = old_lo == state.gpr[0] && old_hi == state.gpr[2];
         let (new_lo, new_hi) = if matched {
             (state.gpr[3], state.gpr[1])
         } else {
             (old_lo, old_hi)
         };
-        if vcpu.write_mem_pair(addr, new_lo, new_hi).is_err() {
-            vcpu.jit_mem_trace = staged_trace;
-            return 0;
-        }
         vcpu.jit_mem_trace = staged_trace;
         vcpu.push_jit_mem_trace((0, addr, 8, old_lo));
         vcpu.push_jit_mem_trace((0, addr + 8, 8, old_hi));
@@ -258,18 +260,17 @@ pub(super) unsafe extern "C" fn rax_jit_cmpxchg8b16b(
             (state.rflags & !flags::bits::ZF) | if matched { flags::bits::ZF } else { 0 };
         1
     } else {
-        let Ok(old) = vcpu.read_mem(addr, 8) else {
-            vcpu.jit_mem_trace = staged_trace;
-            return 0;
-        };
         let expected = u64::from(state.gpr[0] as u32) | (u64::from(state.gpr[2] as u32) << 32);
         let replacement = u64::from(state.gpr[3] as u32) | (u64::from(state.gpr[1] as u32) << 32);
-        let matched = old == expected;
-        let written = if matched { replacement } else { old };
-        if vcpu.write_mem(addr, written, 8).is_err() {
+        let Ok((old, matched)) = vcpu
+            .mmu
+            .atomic_cas_mem(addr, 8, expected, replacement, &vcpu.sregs)
+        else {
             vcpu.jit_mem_trace = staged_trace;
+            vcpu.mmu.restore_mem_record_checkpoint(record_checkpoint);
             return 0;
-        }
+        };
+        let written = if matched { replacement } else { old };
         vcpu.jit_mem_trace = staged_trace;
         vcpu.push_jit_mem_trace((0, addr, 8, old));
         vcpu.push_jit_mem_trace((1, addr, 8, written));

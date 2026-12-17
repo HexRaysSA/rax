@@ -3,7 +3,7 @@
 use super::file::FileConfig;
 use super::kinds::{
     Aarch32Isa, Aarch64Isa, ArchKind, Arm32BoardKind, BackendKind, CortexMIsa, CortexRIsa,
-    Endianness, HexagonBoardKind, HexagonIsa,
+    Endianness, HexagonBoardKind, HexagonIsa, ThreadingMode, TsoPolicy,
 };
 use super::values::{Address, MemorySize};
 use super::{ImageAccess, StorageConfig};
@@ -35,6 +35,11 @@ pub struct CliConfig {
     pub memory: Option<MemorySize>,
     pub vcpus: Option<u8>,
     pub hvf_parallel_vcpus: Option<bool>,
+    pub threading_mode: Option<ThreadingMode>,
+    pub tso_policy: Option<TsoPolicy>,
+    pub io_threads: Option<usize>,
+    pub quantum: Option<u64>,
+    pub clock_mode: Option<ClockMode>,
     pub kernel: Option<PathBuf>,
     pub initrd: Option<PathBuf>,
     pub cmdline: Option<String>,
@@ -96,6 +101,16 @@ pub struct VmConfig {
     pub vcpus: u8,
     /// Host scheduling policy for Intel HVF, explicitly selected on resume.
     pub hvf_parallel_vcpus: bool,
+    /// Host threading policy for multi-vCPU execution (`Auto`, `Parallel`, `Deterministic`).
+    pub threading_mode: ThreadingMode,
+    /// Cross-ISA TSO policy for x86-64 guests on AArch64 hosts.
+    pub tso_policy: TsoPolicy,
+    /// Worker thread count for asynchronous DMA/storage I/O (0 = inline sync).
+    pub io_threads: usize,
+    /// Retirement budget per scheduling quantum (instructions / packets).
+    pub quantum: u64,
+    /// Optional explicit clock mode override (defaults to `ClockMode::Wall`).
+    pub clock_mode: Option<ClockMode>,
     pub kernel: PathBuf,
     pub initrd: Option<PathBuf>,
     pub cmdline: String,
@@ -258,6 +273,17 @@ impl VmConfig {
                 .hvf_parallel_vcpus
                 .or(file.hvf_parallel_vcpus)
                 .unwrap_or(false),
+            threading_mode: cli
+                .threading_mode
+                .or(file.threading_mode)
+                .unwrap_or_default(),
+            tso_policy: cli.tso_policy.or(file.tso_policy).unwrap_or_default(),
+            io_threads: cli.io_threads.or(file.io_threads).unwrap_or(2),
+            quantum: cli
+                .quantum
+                .or(file.quantum)
+                .unwrap_or(crate::vm::vcpu::DEFAULT_RETIREMENT_QUANTUM),
+            clock_mode: cli.clock_mode.or(file.clock_mode),
             kernel,
             initrd,
             cmdline,
@@ -351,6 +377,13 @@ impl VmConfig {
             memory: cli.memory.unwrap_or(MemorySize(cp.memory_bytes)),
             vcpus: cli.vcpus.unwrap_or(cp.vcpus),
             hvf_parallel_vcpus: cli.hvf_parallel_vcpus.unwrap_or(false),
+            threading_mode: cli.threading_mode.unwrap_or_default(),
+            tso_policy: cli.tso_policy.unwrap_or_default(),
+            io_threads: cli.io_threads.unwrap_or(2),
+            quantum: cli
+                .quantum
+                .unwrap_or(crate::vm::vcpu::DEFAULT_RETIREMENT_QUANTUM),
+            clock_mode: cli.clock_mode,
             kernel: cli.kernel.unwrap_or(cp.kernel),
             initrd: cli.initrd.or(cp.initrd),
             cmdline: cli.cmdline.unwrap_or(cp.cmdline),
@@ -416,6 +449,12 @@ impl VmConfig {
     /// Select only clock modes whose retirement source the backend implements.
     /// This check precedes host backend, device and memory construction.
     pub(crate) fn validate_clock_mode(&self, mode: ClockMode) -> Result<()> {
+        if mode.uses_retirement() && self.threading_mode == ThreadingMode::Parallel {
+            return Err(Error::InvalidConfig(
+                "parallel threading mode is incompatible with deterministic retired clock mode"
+                    .into(),
+            ));
+        }
         validate_clock_mode(self.backend, self.arch, mode)
     }
 
@@ -517,6 +556,12 @@ impl VmConfig {
         }
         if self.vcpus == 0 {
             return Err(Error::InvalidConfig("vcpus must be at least 1".to_string()));
+        }
+        if self.quantum == 0 {
+            return Err(Error::InvalidConfig("quantum must be at least 1".to_string()));
+        }
+        if let Some(mode) = self.clock_mode {
+            self.validate_clock_mode(mode)?;
         }
         if self.hvf_parallel_vcpus
             && (self.backend != BackendKind::Hvf

@@ -6,7 +6,7 @@ use super::window_classes::{Class, Name};
 use crate::user::windows::memory::{Mem, VirtualMemory, VmError};
 use crate::user::windows::object_namespace::csr::client_data::CsrClientData;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub(crate) const WCA_NCRENDERING_ENABLED: u32 = 1;
 
@@ -103,7 +103,7 @@ pub(crate) enum PropertyOperation {
 
 pub(crate) struct Window {
     pub(crate) owner: u32,
-    pub(crate) class: Rc<Class>,
+    pub(crate) class: Arc<Class>,
     pub(crate) client_address: u64,
     pub(crate) destroying: bool,
     pub(crate) creation: Creation,
@@ -138,7 +138,7 @@ impl State {
         vm: &mut VirtualMemory,
         pid: u32,
         owner: u32,
-        class: Rc<Class>,
+        class: Arc<Class>,
         creation: Creation,
         csr: &CsrClientData,
     ) -> Result<u32, VmError> {

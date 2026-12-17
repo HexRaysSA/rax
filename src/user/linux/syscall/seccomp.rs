@@ -136,7 +136,12 @@ pub fn entry(
         }
         Verdict::KillThread(datum) | Verdict::KillProcess(datum) => {
             c.t.seccomp.mode = sc::MODE_DEAD;
-            let last = c.peers.lo.is_empty() && c.peers.hi.is_empty();
+            let in_flight_others = c
+                .p
+                .parallel_inboxes
+                .as_ref()
+                .map_or(0, |m| m.other_live_count(c.t.tid));
+            let last = c.peers.lo.is_empty() && c.peers.hi.is_empty() && in_flight_others == 0;
             if matches!(verdict, Verdict::KillThread(_)) && !last {
                 return Some(Outcome::KillThread(SIGSYS));
             }
@@ -281,7 +286,12 @@ fn set_mode_filter(c: &mut Ctx<'_>, flags: u32, uargs: u64) -> SysResult {
                 !(t.seccomp.mode == sc::MODE_DISABLED
                     || (t.seccomp.mode == sc::MODE_FILTER && t.seccomp.within(mine)))
             })
-            .map(|t| t.tid);
+            .map(|t| t.tid)
+            .or_else(|| {
+                c.p.parallel_inboxes
+                    .as_ref()
+                    .and_then(|m| m.tsync_check(c.t.tid, mine))
+            });
         if let Some(tid) = failed {
             if flags & FLAG_TSYNC_ESRCH != 0 {
                 return Err(Errno(ESRCH));
@@ -296,6 +306,9 @@ fn set_mode_filter(c: &mut Ctx<'_>, flags: u32, uargs: u64) -> SysResult {
         for t in c.peers.lo.iter_mut().chain(c.peers.hi.iter_mut()) {
             t.seccomp = chain.clone();
             t.no_new_privs |= nnp;
+        }
+        if let Some(inboxes) = &c.p.parallel_inboxes {
+            inboxes.tsync_apply(c.t.tid, &chain, nnp);
         }
     }
     Ok(0)

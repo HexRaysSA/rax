@@ -7,9 +7,8 @@
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::error::MemoryAccessKind;
 use crate::user::windows::hle::{ApiErr, ApiResult, Arg::*, Conv::Stdcall, Ctx, Export, Flow};
@@ -225,7 +224,7 @@ pub struct LoaderState {
     owner: Option<(u32, u32)>,
     /// The process-owned critical section published through the portable PEB.
     pub(crate) guest_lock: Option<u64>,
-    abandoned: Rc<RefCell<Vec<Abandoned>>>,
+    abandoned: Arc<Mutex<Vec<Abandoned>>>,
     /// Threads already running their normal DLL_THREAD_DETACH continuations.
     pub(crate) exiting_threads: HashSet<u32>,
     /// Normal process DLL_PROCESS_DETACH has already begun.
@@ -249,14 +248,14 @@ impl LoaderState {
 pub(crate) struct LoaderGuard {
     tid: u32,
     journal: Option<Journal>,
-    abandoned: Rc<RefCell<Vec<Abandoned>>>,
+    abandoned: Arc<Mutex<Vec<Abandoned>>>,
     armed: bool,
 }
 
 impl Drop for LoaderGuard {
     fn drop(&mut self) {
         if self.armed {
-            self.abandoned.borrow_mut().push(Abandoned {
+            self.abandoned.lock().unwrap().push(Abandoned {
                 tid: self.tid,
                 journal: self.journal,
             });
@@ -298,7 +297,7 @@ fn release(p: &mut Proc, tid: u32) -> Result<(), ApiErr> {
     Ok(())
 }
 
-type Locked = Box<dyn FnOnce(&mut Ctx, LoaderGuard) -> ApiResult>;
+type Locked = Box<dyn FnOnce(&mut Ctx, LoaderGuard) -> ApiResult + Send>;
 
 /// Serializes entrypoints, not ordinary execution of already attached threads.
 pub(crate) fn with_lock(c: &mut Ctx, then: Locked) -> ApiResult {
@@ -342,7 +341,7 @@ fn in_lock(c: &mut Ctx, then: Locked) -> ApiResult {
     let guard = LoaderGuard {
         tid,
         journal: None,
-        abandoned: Rc::clone(&c.p.loader.abandoned),
+        abandoned: Arc::clone(&c.p.loader.abandoned),
         armed: true,
     };
     then(c, guard)
@@ -926,7 +925,7 @@ pub(crate) fn abort_process(p: &mut Proc) {
 
 /// Abandoned initializers do not silently leave a held lock or an admitted image.
 pub(crate) fn cleanup_abandoned(p: &mut Proc, current: &mut Thread) -> Result<(), String> {
-    let pending = std::mem::take(&mut *p.loader.abandoned.borrow_mut());
+    let pending = std::mem::take(&mut *p.loader.abandoned.lock().unwrap());
     let abandoned_any = !pending.is_empty();
     let mut first_error = None;
     for abandoned in pending {

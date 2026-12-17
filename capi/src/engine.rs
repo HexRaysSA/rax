@@ -1,10 +1,12 @@
 //! Engine handle: lifecycle, configuration, and shared state.
 
 use std::os::raw::{c_char, c_int};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use rax_engine::memory::vm::GuestMemoryMmap;
 use rax_engine::riscv::RiscVConfig;
+use rax_engine::vm::sync::{VcpuKick, kick_bits};
 
 use crate::arch::{self, RaxArch};
 use crate::guard;
@@ -32,7 +34,7 @@ pub const RAX_OPEN_NO_DEFAULT_STATE: u32 = 1 << 0;
 
 /// The live engine object. Opaque to C (`rax_engine *`).
 pub struct Engine {
-    magic: u64,
+    magic: AtomicU64,
     pub(crate) arch: RaxArch,
     pub(crate) mode: u32,
     pub(crate) riscv_config: Option<RiscVConfig>,
@@ -62,15 +64,51 @@ pub struct Engine {
     /// Full CPU restoration preserves backend counters while the C API starts
     /// its documented observation count at zero.
     pub(crate) icount_origin: u64,
-    /// Cooperative stop flag honoured by the run loop.
-    pub(crate) stop_flag: std::cell::Cell<bool>,
+    /// Cooperative stop flag honoured by the run loop. Atomic so
+    /// `rax_emu_stop` may be called safely from another OS thread while
+    /// `rax_emu_start` / `rax_emu_step` is executing.
+    pub(crate) stop_flag: Arc<AtomicBool>,
+    /// Asynchronous wakeup/stop kick handle wired to the active vCPU.
+    pub(crate) kick: RwLock<Option<Arc<VcpuKick>>>,
     /// True while inside the run loop (re-entrancy guard for control calls).
-    pub(crate) running: bool,
+    pub(crate) running: AtomicBool,
     /// Detailed message for the most recent failure on this engine.
     pub(crate) err_msg: String,
 }
 
 impl Engine {
+    #[inline]
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn set_running(&self, value: bool) {
+        self.running.store(value, Ordering::Release);
+    }
+
+    #[inline]
+    pub(crate) fn is_stop_requested(&self) -> bool {
+        self.stop_flag.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn clear_stop(&self) {
+        self.stop_flag.store(false, Ordering::Release);
+        if let Ok(guard) = self.kick.read()
+            && let Some(ref kick) = *guard
+        {
+            kick.take(kick_bits::STOP);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn refresh_kick(&self) {
+        if let Ok(mut guard) = self.kick.write() {
+            *guard = self.vcpu.kick_handle();
+        }
+    }
+
     /// Records a detailed error message and returns the status unchanged.
     pub(crate) fn fail(&mut self, status: RaxStatus, msg: impl Into<String>) -> RaxStatus {
         self.err_msg = msg.into();
@@ -136,11 +174,11 @@ pub(crate) unsafe fn engine_mut<'a>(p: *mut Engine) -> Option<&'a mut Engine> {
     if p.is_null() {
         return None;
     }
-    let e = unsafe { &mut *p };
-    if e.magic != ENGINE_MAGIC {
+    let magic = unsafe { (*std::ptr::addr_of!((*p).magic)).load(Ordering::Acquire) };
+    if magic != ENGINE_MAGIC {
         return None;
     }
-    Some(e)
+    Some(unsafe { &mut *p })
 }
 
 /// Converts a raw handle to a shared reference, validating the magic.
@@ -148,11 +186,33 @@ pub(crate) unsafe fn engine_ref<'a>(p: *const Engine) -> Option<&'a Engine> {
     if p.is_null() {
         return None;
     }
-    let e = unsafe { &*p };
-    if e.magic != ENGINE_MAGIC {
+    let magic = unsafe { (*std::ptr::addr_of!((*p).magic)).load(Ordering::Acquire) };
+    if magic != ENGINE_MAGIC {
         return None;
     }
-    Some(e)
+    Some(unsafe { &*p })
+}
+
+/// Thread-safe asynchronous stop on a raw engine handle without forming an
+/// `&mut Engine` reference (safe to invoke from another thread concurrently
+/// with `rax_emu_start` / `rax_emu_step`).
+pub(crate) unsafe fn stop_engine_atomic(p: *mut Engine) -> RaxStatus {
+    if p.is_null() {
+        return RaxStatus::Handle;
+    }
+    let magic = unsafe { (*std::ptr::addr_of!((*p).magic)).load(Ordering::Acquire) };
+    if magic != ENGINE_MAGIC {
+        return RaxStatus::Handle;
+    }
+    unsafe {
+        (*std::ptr::addr_of!((*p).stop_flag)).store(true, Ordering::Release);
+        if let Ok(guard) = (*std::ptr::addr_of!((*p).kick)).read()
+            && let Some(ref kick) = *guard
+        {
+            kick.raise(kick_bits::STOP);
+        }
+    }
+    RaxStatus::Ok
 }
 
 /// Internal constructor shared by both openers.
@@ -202,8 +262,9 @@ fn open_internal(
         vcpu.set_state(&st).map_err(|_| RaxStatus::Backend)?;
     }
 
+    let kick = vcpu.kick_handle();
     Ok(Box::new(Engine {
-        magic: ENGINE_MAGIC,
+        magic: AtomicU64::new(ENGINE_MAGIC),
         arch,
         mode,
         riscv_config,
@@ -220,8 +281,9 @@ fn open_internal(
         last_syscall: crate::user::RaxSyscallInfo::default(),
         icount_base: 0,
         icount_origin: 0,
-        stop_flag: std::cell::Cell::new(false),
-        running: false,
+        stop_flag: Arc::new(AtomicBool::new(false)),
+        kick: RwLock::new(kick),
+        running: AtomicBool::new(false),
         err_msg: String::new(),
     }))
 }
@@ -387,11 +449,16 @@ pub extern "C" fn rax_engine_close(engine: *mut Engine) {
         }
         unsafe {
             // Validate before reclaiming; if the magic is wrong this is not a
-            // live engine and we must not free it.
-            if (*engine).magic != ENGINE_MAGIC {
+            // live engine and we must not free it. Refuse to free a handle that
+            // is actively running on another thread.
+            let magic = (*std::ptr::addr_of!((*engine).magic)).load(Ordering::Acquire);
+            if magic != ENGINE_MAGIC {
                 return RaxStatus::Handle;
             }
-            (*engine).magic = 0;
+            if (*std::ptr::addr_of!((*engine).running)).load(Ordering::Acquire) {
+                return RaxStatus::State;
+            }
+            (*std::ptr::addr_of!((*engine).magic)).store(0, Ordering::Release);
             drop(Box::from_raw(engine));
         }
         RaxStatus::Ok
@@ -407,7 +474,7 @@ pub extern "C" fn rax_engine_reset(engine: *mut Engine) -> RaxStatus {
             Some(e) => e,
             None => return RaxStatus::Handle,
         };
-        if e.running {
+        if e.is_running() {
             return e.fail(RaxStatus::State, "cannot reset while the engine is running");
         }
         e.clear_err();
@@ -417,13 +484,14 @@ pub extern "C" fn rax_engine_reset(engine: *mut Engine) -> RaxStatus {
             Err(err) => return e.fail_engine(&err),
         };
         e.vcpu = vcpu;
+        e.refresh_kick();
         e.last_exit = ExitInfo::none();
         e.last_fault = crate::fault::RaxFaultInfo::default();
         e.last_exception = RaxExceptionInfo::default();
         e.last_syscall = crate::user::RaxSyscallInfo::default();
         e.icount_base = 0;
         e.icount_origin = 0;
-        e.stop_flag.set(false);
+        e.clear_stop();
         RaxStatus::Ok
     })
 }

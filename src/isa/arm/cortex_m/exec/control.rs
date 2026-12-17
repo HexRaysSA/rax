@@ -46,9 +46,10 @@ impl CortexMCpu {
                     0b0111011 => match (insn >> 4) & 0xF {
                         // CLREX.
                         0b0010 => self.memory.clear_exclusive(),
-                        // DSB (and SSBB, PSSBB), DMB, ISB: memory is
-                        // sequentially consistent here.
-                        0b0100..=0b0110 => {}
+                        // DSB (and SSBB, PSSBB), DMB, ISB: real host barrier.
+                        0b0100..=0b0110 => {
+                            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                        }
                         _ => return Err(Fault::Undefined(insn)),
                     },
                     0b0111110 | 0b0111111 => self.mrs(insn)?,
@@ -93,6 +94,10 @@ impl CortexMCpu {
     /// NOP, YIELD, WFE, WFI, SEV (A7.7.x); other hints execute as NOPs.
     pub(super) fn hint(&mut self, hint: u32) -> CpuExit {
         match hint {
+            1 => {
+                std::hint::spin_loop();
+                CpuExit::Continue
+            }
             2 => {
                 if self.event_register {
                     self.event_register = false;

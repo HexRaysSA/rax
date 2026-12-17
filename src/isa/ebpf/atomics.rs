@@ -1,18 +1,14 @@
 //! Direct CPU atomic transactions for private and shared guest memory.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap, VolatileMemory};
+use std::sync::atomic::Ordering;
+use vm_memory::GuestMemoryMmap;
 
 use super::{AtomicKind, EbpfMemFault, EbpfMemWidth};
 use crate::smir::ir::memory::SmirMemory;
 use crate::smir::ir::types::{AtomicOp, Endian, MemWidth, MemoryOrder};
-
-// Serialize overlapping mixed-width atomics between eBPF contexts: Rust's
-// atomic reference contract forbids concurrent, overlapping mixed-size accesses.
-// No guest callback or re-entry occurs while holding this lock. Host atomic
-// users outside this interface must use a consistent width for each object.
-static GUEST_ATOMIC_LOCK: Mutex<()> = Mutex::new(());
+use crate::vm::memory::atomic_ram::{self, RamAtomicOp};
+use crate::vm::memory::code_pages::CodePageDirectory;
+use crate::vm::memory::reservations::MemoryDomain;
 
 pub(super) fn private_memory(
     memory: &mut dyn SmirMemory,
@@ -67,56 +63,93 @@ pub(super) fn shared_memory(
         size: width.bytes(),
         write: true,
     };
-    if !matches!(width, EbpfMemWidth::B4 | EbpfMemWidth::B8) {
+    let bytes = match width {
+        EbpfMemWidth::B4 => 4usize,
+        EbpfMemWidth::B8 => 8usize,
+        _ => return Err(fault()),
+    };
+    // Enforce architectural alignment & mapping bounds without a global mutex.
+    if (addr as usize) & (bytes - 1) != 0 {
         return Err(fault());
     }
-    let _guard = GUEST_ATOMIC_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let slice = memory
-        .get_slice(GuestAddress(addr), width.bytes())
-        .map_err(|_| fault())?;
-    // vm-memory checks bounds, host alignment, and the reference lifetime. This
-    // mapping uses the () bitmap; writes require no dirty-bitmap notification.
-    macro_rules! transaction {
-        ($atomic:ty, $word:ty) => {{
-            let atomic = slice.get_atomic_ref::<$atomic>(0).map_err(|_| fault())?;
-            let mut observed = atomic.load(Ordering::SeqCst);
-            loop {
-                let old = match endian {
-                    Endian::Little => <$word>::from_le(observed),
-                    Endian::Big => <$word>::from_be(observed),
-                };
-                let operand = operand as $word;
-                if kind == AtomicKind::Cmpxchg && old != expected as $word {
-                    return Ok(old as u64);
-                }
-                let replacement = match kind {
-                    AtomicKind::Add { .. } => old.wrapping_add(operand),
-                    AtomicKind::Or { .. } => old | operand,
-                    AtomicKind::And { .. } => old & operand,
-                    AtomicKind::Xor { .. } => old ^ operand,
-                    AtomicKind::Xchg | AtomicKind::Cmpxchg => operand,
-                };
-                let replacement = match endian {
-                    Endian::Little => replacement.to_le(),
-                    Endian::Big => replacement.to_be(),
-                };
-                match atomic.compare_exchange_weak(
-                    observed,
-                    replacement,
+    let ptr = atomic_ram::contiguous_host_ptr(memory, addr, bytes).ok_or_else(fault)?;
+    let domain = MemoryDomain::for_memory(memory);
+    let cpd = CodePageDirectory::for_memory(memory);
+
+    let old = if endian == Endian::Little {
+        if kind == AtomicKind::Cmpxchg {
+            let (old, ok) = unsafe {
+                atomic_ram::atomic_cas_le_ptr(
+                    ptr,
+                    bytes,
+                    expected,
+                    operand,
                     Ordering::SeqCst,
                     Ordering::SeqCst,
-                ) {
-                    Ok(_) => return Ok(old as u64),
-                    Err(actual) => observed = actual,
+                )
+            };
+            if ok {
+                domain.notify_host_write(ptr as usize, bytes);
+                cpd.notify_write_host(ptr as usize, bytes, None);
+            }
+            old
+        } else {
+            let op = match kind {
+                AtomicKind::Add { .. } => RamAtomicOp::Add,
+                AtomicKind::Or { .. } => RamAtomicOp::Or,
+                AtomicKind::And { .. } => RamAtomicOp::And,
+                AtomicKind::Xor { .. } => RamAtomicOp::Xor,
+                AtomicKind::Xchg => RamAtomicOp::Swap,
+                AtomicKind::Cmpxchg => return Err(fault()),
+            };
+            let old = unsafe { atomic_ram::atomic_rmw_le_ptr(ptr, bytes, op, operand, Ordering::SeqCst) };
+            domain.notify_host_write(ptr as usize, bytes);
+            cpd.notify_write_host(ptr as usize, bytes, None);
+            old
+        }
+    } else {
+        // Big-endian CAS loop over aligned host atomics (no global lock).
+        let swap_endian = |v: u64| {
+            if bytes == 4 {
+                u64::from((v as u32).swap_bytes())
+            } else {
+                v.swap_bytes()
+            }
+        };
+        let mut cur_le = unsafe { atomic_ram::atomic_load_le_ptr(ptr as *const u8, bytes, Ordering::SeqCst) };
+        loop {
+            let old_be = swap_endian(cur_le);
+            if kind == AtomicKind::Cmpxchg {
+                let mask = if bytes == 4 { u64::from(u32::MAX) } else { u64::MAX };
+                if (old_be & mask) != (expected & mask) {
+                    break old_be & mask;
                 }
             }
-        }};
-    }
-    match width {
-        EbpfMemWidth::B4 => transaction!(AtomicU32, u32),
-        EbpfMemWidth::B8 => transaction!(AtomicU64, u64),
-        _ => Err(fault()),
-    }
+            let next_be = match kind {
+                AtomicKind::Add { .. } => old_be.wrapping_add(operand),
+                AtomicKind::Or { .. } => old_be | operand,
+                AtomicKind::And { .. } => old_be & operand,
+                AtomicKind::Xor { .. } => old_be ^ operand,
+                AtomicKind::Xchg | AtomicKind::Cmpxchg => operand,
+            };
+            let next_le = swap_endian(next_be);
+            let (actual_le, ok) = unsafe {
+                atomic_ram::atomic_cas_le_ptr(
+                    ptr,
+                    bytes,
+                    cur_le,
+                    next_le,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+            };
+            if ok {
+                domain.notify_host_write(ptr as usize, bytes);
+                cpd.notify_write_host(ptr as usize, bytes, None);
+                break old_be;
+            }
+            cur_le = actual_le;
+        }
+    };
+    Ok(old)
 }

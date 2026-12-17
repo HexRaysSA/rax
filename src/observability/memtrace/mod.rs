@@ -25,7 +25,7 @@
 //! | 4      | 8     | address, or map start for [`TAG_MAP`] |
 //! | 12     | 8     | value, or map end for [`TAG_MAP`] |
 //! | 20     | 8     | instruction address that performed the access |
-//! | 28     | 4     | reserved, zero |
+//! | 28     | 4     | actor ID (`vcpu_id` or guest `tid`, 0 when untagged) |
 //!
 //! A [`TAG_MAP`] record is followed by its name bytes (no terminator). Map
 //! records are snapshots: a reader applies them in order to the address space
@@ -35,6 +35,7 @@
 pub mod analysis;
 
 use crate::host::time::{Duration, Instant};
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -69,6 +70,23 @@ pub const RECORD_LEN: usize = 32;
 pub const HEADER_LEN: usize = 16;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static CURRENT_ACTOR_ID: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Set the actor identifier (`vcpu_id` or guest `tid`) recorded in bytes
+/// `28..32` of subsequent memory trace records emitted on this host thread.
+#[inline(always)]
+pub fn set_current_actor_id(actor_id: u32) {
+    CURRENT_ACTOR_ID.with(|cell| cell.set(actor_id));
+}
+
+/// Read the active actor identifier for this host thread (`0` when untagged).
+#[inline(always)]
+pub fn current_actor_id() -> u32 {
+    CURRENT_ACTOR_ID.with(Cell::get)
+}
 
 struct Sink {
     writer: BufWriter<File>,
@@ -237,8 +255,13 @@ fn bytes_per_second(bytes: u64, elapsed: Duration) -> String {
     compact((bytes as f64 / seconds) as u64)
 }
 
-/// Records a batch of vCPU accesses.
+/// Records a batch of vCPU accesses using this host thread's active actor ID.
 pub fn record(records: &[MemRecord]) {
+    record_for(current_actor_id(), records);
+}
+
+/// Records a batch of accesses tagged with explicit `actor_id` (`vcpu_id` or `tid`).
+pub fn record_for(actor_id: u32, records: &[MemRecord]) {
     if !is_active() || records.is_empty() {
         return;
     }
@@ -257,6 +280,7 @@ pub fn record(records: &[MemRecord]) {
             record.value,
             record.rip,
             0,
+            actor_id,
         );
     }
     write_all(&buf, records.len() as u64);
@@ -278,24 +302,33 @@ where
         return;
     }
     let mut buf = Vec::new();
-    push_record(&mut buf, TAG_SNAPSHOT, 0, 0, 0, 0, 0);
+    push_record(&mut buf, TAG_SNAPSHOT, 0, 0, 0, 0, 0, 0);
     for (start, end, perms, name) in maps {
         let name = name.unwrap_or_default();
         let len = name.len().min(u16::MAX as usize);
-        push_record(&mut buf, TAG_MAP, perms, start, end, 0, len as u16);
+        push_record(&mut buf, TAG_MAP, perms, start, end, 0, len as u16, 0);
         buf.extend_from_slice(&name.as_bytes()[..len]);
     }
     write_all(&buf, 0);
 }
 
-fn push_record(buf: &mut Vec<u8>, tag: u8, aux: u8, a: u64, b: u64, c: u64, name_len: u16) {
+fn push_record(
+    buf: &mut Vec<u8>,
+    tag: u8,
+    aux: u8,
+    a: u64,
+    b: u64,
+    c: u64,
+    name_len: u16,
+    actor_id: u32,
+) {
     buf.push(tag);
     buf.push(aux);
     buf.extend_from_slice(&name_len.to_le_bytes());
     buf.extend_from_slice(&a.to_le_bytes());
     buf.extend_from_slice(&b.to_le_bytes());
     buf.extend_from_slice(&c.to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&actor_id.to_le_bytes());
 }
 
 #[cfg(test)]
@@ -305,12 +338,13 @@ mod tests {
     #[test]
     fn record_layout_is_stable() {
         let mut buf = Vec::new();
-        push_record(&mut buf, TAG_WRITE, 8, 0x1122, 0x3344, 0x5566, 0);
+        push_record(&mut buf, TAG_WRITE, 8, 0x1122, 0x3344, 0x5566, 0, 7);
         assert_eq!(buf.len(), RECORD_LEN);
         assert_eq!(buf[0], TAG_WRITE);
         assert_eq!(buf[1], 8);
         assert_eq!(u64::from_le_bytes(buf[4..12].try_into().unwrap()), 0x1122);
         assert_eq!(u64::from_le_bytes(buf[12..20].try_into().unwrap()), 0x3344);
         assert_eq!(u64::from_le_bytes(buf[20..28].try_into().unwrap()), 0x5566);
+        assert_eq!(u32::from_le_bytes(buf[28..32].try_into().unwrap()), 7);
     }
 }

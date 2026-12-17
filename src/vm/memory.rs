@@ -1,5 +1,7 @@
+pub mod atomic_ram;
 pub mod checkpoint;
-pub(crate) mod reservations;
+pub mod code_pages;
+pub mod reservations;
 #[cfg(windows)]
 mod windows_backing;
 pub use reservations::MappingReservation;

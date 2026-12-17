@@ -1,7 +1,9 @@
 //! Typed optional PCI ownership and atomic device-set state replacement.
 use super::{Ac97NabmWindow, Ac97NamWindow, GuestDmaMem, PCI_MMIO_AP_BASE};
 use crate::config::StorageConfig;
-use crate::devices::bus::{SharedIoDevice, SharedMmioDevice};
+use crate::devices::bus::{MmioDevice, SharedIoDevice, SharedMmioDevice};
+use crate::devices::io_pool::IoPoolHandle;
+use crate::devices::pci::PciIrqSink;
 use crate::devices::{ac97, ahci, e1000, nvme, pci, uhci};
 use crate::error::{Error, Result};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,12 +23,103 @@ pub struct PciDeviceCheckpoint {
     pub bridge: pci::PciCheckpoint,
     pub endpoints: Option<PciEndpointCheckpoint>,
 }
+/// PCI INTx IRQ lines assigned to optional storage controllers.
+pub(super) const NVME_PCI_IRQ: u8 = 11;
+pub(super) const AHCI_PCI_IRQ: u8 = 10;
+
+struct AsyncNvmeMmio {
+    dev: Arc<Mutex<nvme::NvmeController<GuestDmaMem>>>,
+    io_pool: Arc<Mutex<Option<IoPoolHandle>>>,
+}
+
+impl MmioDevice for AsyncNvmeMmio {
+    fn read(&mut self, addr: u64, data: &mut [u8]) {
+        if let Ok(mut guard) = self.dev.lock() {
+            guard.read(addr, data);
+        }
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) {
+        let pool = self
+            .io_pool
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|p| p.is_parallel());
+        if let Some(pool) = pool {
+            if addr >= nvme::REG_DOORBELL_BASE && (addr & 3) == 0 && data.len() == 4 {
+                let value = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+                let needs_run = match self.dev.lock() {
+                    Ok(mut guard) => guard.write_doorbell_deferred(addr, value),
+                    Err(_) => false,
+                };
+                if needs_run {
+                    let dev = self.dev.clone();
+                    pool.submit(move || {
+                        if let Ok(mut guard) = dev.lock() {
+                            guard.process_pending_queues();
+                        }
+                    });
+                }
+                return;
+            }
+        }
+        if let Ok(mut guard) = self.dev.lock() {
+            guard.write(addr, data);
+        }
+    }
+}
+
+struct AsyncAhciMmio {
+    dev: Arc<Mutex<ahci::AhciController<GuestDmaMem>>>,
+    io_pool: Arc<Mutex<Option<IoPoolHandle>>>,
+}
+
+impl MmioDevice for AsyncAhciMmio {
+    fn read(&mut self, addr: u64, data: &mut [u8]) {
+        if let Ok(mut guard) = self.dev.lock() {
+            guard.read(addr, data);
+        }
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) {
+        let pool = self
+            .io_pool
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|p| p.is_parallel());
+        if let Some(pool) = pool {
+            if addr == ahci::PORT_BASE + ahci::PX_CI && data.len() == 4 {
+                let value = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+                let needs_run = match self.dev.lock() {
+                    Ok(mut guard) => guard.queue_port_ci(value),
+                    Err(_) => false,
+                };
+                if needs_run {
+                    let dev = self.dev.clone();
+                    pool.submit(move || {
+                        if let Ok(mut guard) = dev.lock() {
+                            guard.process_pending_commands();
+                        }
+                    });
+                }
+                return;
+            }
+        }
+        if let Ok(mut guard) = self.dev.lock() {
+            guard.write(addr, data);
+        }
+    }
+}
+
 struct Endpoints {
     e1000: Arc<Mutex<e1000::E1000>>,
     uhci: Arc<Mutex<uhci::Uhci>>,
     nvme: Arc<Mutex<nvme::NvmeController<GuestDmaMem>>>,
     ahci: Arc<Mutex<ahci::AhciController<GuestDmaMem>>>,
     ac97: Arc<Mutex<ac97::Ac97>>,
+    io_pool: Arc<Mutex<Option<IoPoolHandle>>>,
 }
 /// Retains typed handles to exactly the models registered behind the bridge.
 /// Capture/restore hold the bridge lock before taking endpoint locks, matching
@@ -74,6 +167,37 @@ impl PciDevices {
     /// Access the actual runtime bridge for config/PIO/MMIO dispatch.
     pub fn bridge(&self) -> Arc<Mutex<pci::PciStub>> {
         self.bridge.clone()
+    }
+
+    /// Attach the VMM's async I/O worker pool handle and PCI interrupt sink.
+    pub(super) fn attach_runtime_services(
+        &self,
+        io_pool: IoPoolHandle,
+        irq_sink: Option<Arc<dyn PciIrqSink>>,
+    ) {
+        if let Some(sink) = &irq_sink {
+            if let Ok(mut bridge) = self.bridge.lock() {
+                bridge.set_irq_sink(sink.clone());
+            }
+        }
+        if let Some(e) = &self.endpoints {
+            if let Ok(mut slot) = e.io_pool.lock() {
+                *slot = Some(io_pool);
+            }
+            if let Some(sink) = irq_sink {
+                if let Ok(mut nvme) = e.nvme.lock() {
+                    let s = sink.clone();
+                    nvme.attach_irq_callback(Arc::new(move |asserted| {
+                        s.set_intx(NVME_PCI_IRQ, asserted);
+                    }));
+                }
+                if let Ok(mut ahci) = e.ahci.lock() {
+                    ahci.attach_irq_callback(Arc::new(move |asserted| {
+                        sink.set_intx(AHCI_PCI_IRQ, asserted);
+                    }));
+                }
+            }
+        }
     }
     pub(super) fn bridge_only(
         bridge: Arc<Mutex<pci::PciStub>>,
@@ -177,6 +301,12 @@ impl PciDevices {
                 let mut audio_live = locked(&e.ac97)?;
                 let result =
                     bridge.restore_checkpoint_with(checkpoint.bridge, commit, state_error)?;
+                if let Some(cb) = n_live.irq_callback() {
+                    n.attach_irq_callback(cb);
+                }
+                if let Some(cb) = a_live.irq_callback() {
+                    a.attach_irq_callback(cb);
+                }
                 *net_live = net;
                 *usb_live = usb;
                 *n_live = n;
@@ -264,6 +394,8 @@ impl PciDevices {
             Box::new(SharedIoDevice::new(uhci.clone())),
         );
 
+        let io_pool: Arc<Mutex<Option<IoPoolHandle>>> = Arc::new(Mutex::new(None));
+
         // NVMe controller at 00:03.0 — BAR0 is an 8 KiB MMIO register block. The
         // controller DMAs its admin queues from guest RAM via the Mem adapter. With
         // no disk attached it enumerates with zero namespaces.
@@ -278,13 +410,18 @@ impl PciDevices {
         nvme_cfg.set_bar(0, Bar::mem32(0x2000));
         nvme_cfg.set_u32(0x10, (PCI_MMIO_AP_BASE + 0x10_0000) as u32);
         nvme_cfg.set_u16(0x04, 0x0006); // memory-space + bus-master enable
+        nvme_cfg.set_u8(0x3c, NVME_PCI_IRQ);
+        nvme_cfg.set_u8(0x3d, 0x01); // INTA#
         bridge.attach_mmio(
             0,
             3,
             0,
             nvme_cfg,
             0,
-            Box::new(SharedMmioDevice::new(nvme.clone())),
+            Box::new(AsyncNvmeMmio {
+                dev: nvme.clone(),
+                io_pool: io_pool.clone(),
+            }),
         );
 
         // AHCI SATA controller at 00:04.0 — ABAR (BAR5) is an 8 KiB MMIO block. No
@@ -300,13 +437,18 @@ impl PciDevices {
         ahci_cfg.set_bar(5, Bar::mem32(0x2000));
         ahci_cfg.set_u32(0x10 + 5 * 4, (PCI_MMIO_AP_BASE + 0x20_0000) as u32);
         ahci_cfg.set_u16(0x04, 0x0006);
+        ahci_cfg.set_u8(0x3c, AHCI_PCI_IRQ);
+        ahci_cfg.set_u8(0x3d, 0x01); // INTA#
         bridge.attach_mmio(
             0,
             4,
             0,
             ahci_cfg,
             5,
-            Box::new(SharedMmioDevice::new(ahci.clone())),
+            Box::new(AsyncAhciMmio {
+                dev: ahci.clone(),
+                io_pool: io_pool.clone(),
+            }),
         );
 
         // Intel ICH AC'97 audio at 00:05.0 — two I/O BARs: BAR0 = NAM (256-byte
@@ -341,6 +483,7 @@ impl PciDevices {
                 nvme,
                 ahci,
                 ac97,
+                io_pool,
             }),
         })
     }

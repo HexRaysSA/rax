@@ -26,7 +26,6 @@
 
 use crate::host::time::Instant;
 
-#[cfg(not(unix))]
 use super::abi::Errno;
 use super::arch::{Rv, SysResult};
 use super::mach::ipc::{IpcSpace, KObject, Port, Right};
@@ -45,6 +44,12 @@ const VM_INHERIT_NONE: u32 = 2;
 pub fn fork(ctx: &mut Ctx<'_>) -> SysResult {
     if ctx.proc.family.is_some() {
         return closed::fork(ctx);
+    }
+    if crate::user::linux::syscall::child::fork_server::is_parallel_active() {
+        // Quiesce and join all parallel worker threads so host `fork(2)` runs
+        // in a genuinely single-threaded host process on retry.
+        ctx.proc.parallel_quiesce_requested = true;
+        return Err(Errno::ERESTART);
     }
     #[cfg(unix)]
     {

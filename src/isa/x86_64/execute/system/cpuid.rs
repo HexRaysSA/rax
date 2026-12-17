@@ -93,6 +93,7 @@ pub(crate) struct X86CpuidState {
     pub tbm: bool,
     pub xop: bool,
     pub apx: bool,
+    pub x2apic: bool,
 }
 
 /// Evaluate the emulator's deterministic CPUID profile.
@@ -150,6 +151,7 @@ pub(crate) fn evaluate_cpuid(
                                   | (1 << 17)  // PCID
                                   | (1 << 19)  // SSE4.1
                                   | (1 << 20)  // SSE4.2
+                                  | (u32::from(state.x2apic) << 21) // x2APIC
                                   | (1 << 22)  // MOVBE
                                   | (1 << 23)  // POPCNT
                                   | (1 << 25)  // AESNI
@@ -386,6 +388,7 @@ pub fn cpuid(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
             tbm: vcpu.tbm_enabled(),
             xop: vcpu.xop_enabled(),
             apx: vcpu.apx_enabled(),
+            x2apic: vcpu.mmu.shared_lapic().is_some(),
         },
     );
 
@@ -430,6 +433,7 @@ mod tests {
             segment_override: None,
             evex: None,
             opcode: 0xa2,
+            has_lock: false,
             boundary_gp: false,
             boundary_fault: None,
         }

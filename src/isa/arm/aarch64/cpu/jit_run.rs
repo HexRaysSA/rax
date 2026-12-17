@@ -264,6 +264,7 @@ impl AArch64Cpu {
         self.marshal_into_pooled(&mut gr, region.uses_fp);
         gr.ctx = (self as *mut AArch64Cpu) as u64;
         gr.loop_budget = loop_budget.max(1);
+        gr.exit_request_ptr = self.kick.bits_ptr() as u64;
         gr.retired_count = 0;
         gr.retirement_budget = retirement_budget;
         gr.exit_flags = 0;
@@ -390,6 +391,7 @@ impl AArch64Cpu {
             let loop_budget =
                 (remaining / region.max_slice_insns).clamp(1, A64_JIT_MAX_LOOP_BUDGET);
             gr.loop_budget = loop_budget;
+            gr.exit_request_ptr = self.kick.bits_ptr() as u64;
             gr.retired_count = 0;
             gr.retirement_budget = remaining;
             gr.exit_flags = 0;
@@ -422,6 +424,7 @@ impl AArch64Cpu {
             // zero forward progress, or hop limit.
             if self.jit.smc_dirty
                 || self.jit.fallback_exit.is_some()
+                || self.kick.is_pending()
                 || retired == 0
                 || hops >= A64_JIT_MAX_CHAIN_HOPS
                 || remaining == 0

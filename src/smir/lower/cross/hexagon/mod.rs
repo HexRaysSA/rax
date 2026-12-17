@@ -118,6 +118,7 @@ trait Host {
     fn load_chunk(&mut self, reg: Reg, base: usize);
     fn store_chunk(&mut self, base: usize, reg: Reg);
     fn end_chunks(&mut self, start: usize, count: usize) -> Option<()>;
+    fn fence(&mut self);
     /// End a leaf. The returned code length is a valid boundary
     /// between two leaves, never a guest-selected branch target.
     fn finish(&mut self) -> usize;

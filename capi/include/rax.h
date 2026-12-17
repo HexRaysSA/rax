@@ -16,8 +16,12 @@
  *  - Arguments are validated; NULL handles / bad arguments are reported, never
  *    dereferenced. A Rust panic can never cross this boundary (it becomes
  *    RAX_ERR_INTERNAL).
- *  - An `rax_engine` handle is NOT thread-safe: use one handle from one thread
- *    at a time. Distinct handles are independent and may run concurrently.
+ *  - An `rax_engine` handle is NOT generally thread-safe: drive a single handle
+ *    from one thread at a time. The exception is `rax_emu_stop`, which is safe
+ *    to invoke asynchronously from any thread while `rax_emu_start` or
+ *    `rax_emu_step` is running. Distinct handles are independent and may run
+ *    concurrently. Multi-vCPU execution is exposed through `rax_vm_*` (ABI
+ *    1.20), whose `rax_vm_stop` and `rax_vm_vcpu_kick` are thread-safe.
  *  - The library never takes ownership of caller buffers; data is copied in/out.
  *  - This ABI is stable: enum values are frozen and only ever appended to;
  *    structs carry a leading size or trailing reserved fields for extension.
@@ -49,7 +53,7 @@ extern "C" {
  * Versioning
  * ======================================================================== */
 #define RAX_API_MAJOR 1u
-#define RAX_API_MINOR 19u
+#define RAX_API_MINOR 20u
 #define RAX_API_PATCH 0u
 
 /* ===========================================================================
@@ -1553,6 +1557,106 @@ RAX_API rax_status rax_arm_system_info(int arch, uint32_t mode, uint64_t pc,
 RAX_API rax_status rax_smir_lift_arm(int arch, uint32_t mode, uint64_t pc,
     const void *bytes, size_t len, rax_smir_instruction *out,
     rax_smir_op *ops, size_t capacity);
+
+/* ===========================================================================
+ * Multi-vCPU virtual machines and parallel batch oracle (ABI 1.20)
+ * ======================================================================== */
+
+/* Threading modes for rax_vm_config.threading_mode. */
+#define RAX_THREADING_AUTO          0u
+#define RAX_THREADING_PARALLEL      1u
+#define RAX_THREADING_DETERMINISTIC 2u
+
+/* Maximum vCPU count per rax_vm handle. */
+#define RAX_VM_MAX_VCPUS            64u
+
+/* Opaque multi-vCPU virtual machine handle. */
+typedef struct rax_vm rax_vm;
+
+/* Configuration for rax_vm_open (56 bytes, naturally aligned, zero padding). */
+typedef struct rax_vm_config {
+    uint32_t size;           /* sizeof(rax_vm_config), minimum 48 */
+    int32_t  arch;           /* RAX_ARCH_* */
+    uint32_t mode;           /* RAX_MODE_* */
+    uint32_t vcpu_count;     /* 1..=RAX_VM_MAX_VCPUS */
+    uint64_t mem_base;       /* page-aligned initial RAM base */
+    uint64_t mem_size;       /* page-aligned RAM size (0 = default 256 MiB) */
+    uint32_t mem_perms;      /* RAX_PROT_* (0 = RAX_PROT_ALL) */
+    uint32_t flags;          /* RAX_OPEN_* */
+    uint32_t threading_mode; /* RAX_THREADING_* */
+    uint32_t _reserved;      /* must be 0 */
+    uint64_t riscv_ext;      /* RAX_RISCV_EXT_* (0 unless arch == RAX_ARCH_RISCV64) */
+} rax_vm_config;
+
+/* Open a multi-vCPU VM sharing one coherent guest physical address space. */
+RAX_API rax_status rax_vm_open(const rax_vm_config *cfg, rax_vm **out);
+
+/* Close a multi-vCPU VM handle. NULL is a no-op. Refuses to free while
+ * rax_vm_run is active on another thread (stop and join first). */
+RAX_API void rax_vm_close(rax_vm *vm);
+
+/* Return the number of vCPUs owned by vm, or 0 on an invalid handle. */
+RAX_API uint32_t rax_vm_vcpu_count(const rax_vm *vm);
+
+/* Map an additional page-aligned physical region [addr, addr + size). */
+RAX_API rax_status rax_vm_mem_map(rax_vm *vm, uint64_t addr, uint64_t size,
+                                  uint32_t perms);
+
+/* Read/write shared guest physical RAM (coherent across all vCPUs). */
+RAX_API rax_status rax_vm_mem_read(const rax_vm *vm, uint64_t addr, void *buf,
+                                   size_t len);
+RAX_API rax_status rax_vm_mem_write(rax_vm *vm, uint64_t addr,
+                                    const void *bytes, size_t len);
+
+/* Read/write registers on vcpu_id (0..rax_vm_vcpu_count(vm)) while stopped. */
+RAX_API rax_status rax_vm_vcpu_reg_read(rax_vm *vm, uint32_t vcpu_id,
+                                        int regid, void *value,
+                                        size_t *out_size);
+RAX_API rax_status rax_vm_vcpu_reg_write(rax_vm *vm, uint32_t vcpu_id,
+                                         int regid, const void *value);
+RAX_API rax_status rax_vm_vcpu_reg_read_u64(rax_vm *vm, uint32_t vcpu_id,
+                                            int regid, uint64_t *value);
+RAX_API rax_status rax_vm_vcpu_reg_write_u64(rax_vm *vm, uint32_t vcpu_id,
+                                             int regid, uint64_t value);
+
+/* Execute all vCPUs concurrently (in AUTO/PARALLEL mode when vcpu_count > 1)
+ * or deterministically round-robin until max_insns_per_vcpu (0 = unlimited),
+ * timeout_us (0 = none), rax_vm_stop, or guest halt/fault. */
+RAX_API rax_status rax_vm_run(rax_vm *vm, uint64_t max_insns_per_vcpu,
+                              uint64_t timeout_us);
+
+/* Thread-safe asynchronous stop broadcast to all vCPUs. Safe to call from any
+ * thread while rax_vm_run is executing. */
+RAX_API rax_status rax_vm_stop(rax_vm *vm);
+
+/* Thread-safe asynchronous wakeup/IPI kick for vcpu_id. */
+RAX_API rax_status rax_vm_vcpu_kick(rax_vm *vm, uint32_t vcpu_id);
+
+/* Copy vcpu_id's most recent exit descriptor into *out. */
+RAX_API rax_status rax_vm_vcpu_last_exit(const rax_vm *vm, uint32_t vcpu_id,
+                                         rax_exit *out);
+
+/* One instruction input descriptor for parallel batch decode/analysis. */
+typedef struct rax_batch_item {
+    const void *bytes;
+    size_t      len;
+    uint64_t    pc;
+    int32_t     arch;
+    uint32_t    mode;
+} rax_batch_item;
+
+/* Decode count independent instructions in parallel across up to threads
+ * workers (0 = host CPU count, 1 = inline). out_statuses may be NULL. */
+RAX_API rax_status rax_decode_batch(const rax_batch_item *items, size_t count,
+                                    uint32_t threads, rax_decoded *out_decoded,
+                                    rax_status *out_statuses);
+
+/* Analyze count independent instruction summaries in parallel across up to
+ * threads workers (0 = host CPU count, 1 = inline). out_statuses may be NULL. */
+RAX_API rax_status rax_analyze_batch(const rax_batch_item *items, size_t count,
+                                     uint32_t threads,
+                                     rax_analysis *out_analyses,
+                                     rax_status *out_statuses);
 
 #ifdef __cplusplus
 } /* extern "C" */

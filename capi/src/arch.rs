@@ -195,19 +195,32 @@ pub(crate) fn build_vcpu(
     riscv_config: Option<RiscVConfig>,
     translation: Option<&std::sync::Arc<crate::user::RegionTranslation>>,
 ) -> rax_engine::Result<Vcpu> {
+    build_vcpu_with_id(0, arch, mode, mem, riscv_config, translation)
+}
+
+/// Builds a fresh emulator vCPU with a specific architectural `id` (APIC ID /
+/// MPIDR / mhartid / Hexagon hardware thread ID).
+pub(crate) fn build_vcpu_with_id(
+    id: u32,
+    arch: RaxArch,
+    mode: u32,
+    mem: std::sync::Arc<rax_engine::memory::vm::GuestMemoryMmap>,
+    riscv_config: Option<RiscVConfig>,
+    translation: Option<&std::sync::Arc<crate::user::RegionTranslation>>,
+) -> rax_engine::Result<Vcpu> {
     if is_user(mode) {
         let translation = translation.cloned().ok_or_else(|| {
             rax_engine::Error::InvalidConfig("user mode requires an address space".to_string())
         })?;
         return Ok(match arch {
             RaxArch::X86 => {
-                let mut core = rax_engine::isa::x86_64::X86_64Vcpu::new(0, mem);
+                let mut core = rax_engine::isa::x86_64::X86_64Vcpu::new(id, mem);
                 core.enable_user_mode(translation);
                 core.set_user_compat(mode & RAX_MODE_32 != 0);
                 Vcpu::X86User(Box::new(core))
             }
             RaxArch::Arm64 => Vcpu::Arm64User(Box::new(
-                rax_engine::backend::emulator::aarch64::Aarch64Vcpu::new_user(0, mem, translation),
+                rax_engine::backend::emulator::aarch64::Aarch64Vcpu::new_user(id, mem, translation),
             )),
             RaxArch::Arm => Vcpu::ArmUser(Box::new(crate::arm_user::ArmUserVcpu::new(
                 mem,
@@ -216,7 +229,7 @@ pub(crate) fn build_vcpu(
             ))),
             RaxArch::Riscv64 => Vcpu::RiscvUser(Box::new(
                 rax_engine::backend::emulator::riscv::RiscVVcpu::new_user(
-                    0,
+                    id,
                     mem,
                     riscv_config.unwrap_or_else(RiscVConfig::rv64gc),
                     translation,
@@ -236,17 +249,17 @@ pub(crate) fn build_vcpu(
     // vCPUs for full-machine runs only).
     use rax_engine::backend::emulator::{aarch32, aarch64, cortex_m, riscv};
     let vcpu: Box<dyn rax_engine::cpu::VCpu> = match arch {
-        RaxArch::X86 => Box::new(rax_engine::isa::x86_64::X86_64Vcpu::new(0, mem)),
-        RaxArch::Arm64 => Box::new(aarch64::Aarch64Vcpu::new_micro(0, mem)),
-        RaxArch::Arm => Box::new(aarch32::Aarch32Vcpu::new(0, mem)),
-        RaxArch::CortexM => Box::new(cortex_m::CortexMVcpu::new(0, mem)),
+        RaxArch::X86 => Box::new(rax_engine::isa::x86_64::X86_64Vcpu::new(id, mem)),
+        RaxArch::Arm64 => Box::new(aarch64::Aarch64Vcpu::new_micro(id, mem)),
+        RaxArch::Arm => Box::new(aarch32::Aarch32Vcpu::new(id, mem)),
+        RaxArch::CortexM => Box::new(cortex_m::CortexMVcpu::new(id, mem)),
         RaxArch::Riscv64 => Box::new(riscv::RiscVVcpu::new_embedded(
-            0,
+            id,
             mem,
             riscv_config.unwrap_or_else(RiscVConfig::rv64gc),
         )),
         RaxArch::Hexagon => Box::new(rax_engine::isa::hexagon::HexagonVcpu::new(
-            0,
+            id,
             mem,
             HexagonIsa::default(),
             endianness(mode),

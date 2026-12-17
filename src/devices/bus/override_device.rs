@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 struct Restore<'a> {
     bus: &'a mut MmioBus,
     index: usize,
-    original: Option<Box<dyn MmioDevice>>,
+    original: Option<std::sync::Mutex<Box<dyn MmioDevice>>>,
 }
 impl Drop for Restore<'_> {
     fn drop(&mut self) {
@@ -31,7 +31,10 @@ impl MmioBus {
             .ok_or_else(|| {
                 Error::InvalidConfig("CPU-local MMIO window is not registered".into())
             })?;
-        let original = std::mem::replace(&mut self.devices[index].1, device);
+        let original = std::mem::replace(
+            &mut self.devices[index].1,
+            std::sync::Mutex::new(device),
+        );
         let restore = Restore {
             bus: self,
             index,

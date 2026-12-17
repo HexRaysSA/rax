@@ -83,6 +83,52 @@ fn apply_group1(vcpu: &mut X86_64Vcpu, op: u8, dst: u64, imm: u64, op_size: u8) 
     }
 }
 
+fn apply_group1_mem_locked(
+    vcpu: &mut X86_64Vcpu,
+    addr: u64,
+    op: u8,
+    imm: u64,
+    op_size: u8,
+) -> Result<()> {
+    use crate::vm::memory::atomic_ram::RamAtomicOp;
+    let ram_op = match op {
+        0 => RamAtomicOp::Add,
+        1 => RamAtomicOp::Or,
+        2 => {
+            vcpu.materialize_flags();
+            RamAtomicOp::Adc((vcpu.regs.rflags & flags::bits::CF) != 0)
+        }
+        3 => {
+            vcpu.materialize_flags();
+            RamAtomicOp::Sbb((vcpu.regs.rflags & flags::bits::CF) != 0)
+        }
+        4 => RamAtomicOp::And,
+        5 => RamAtomicOp::Sub,
+        6 => RamAtomicOp::Xor,
+        _ => return Ok(()),
+    };
+    let (old, result) = vcpu
+        .mmu
+        .atomic_rmw_mem(addr, op_size, ram_op, imm, &vcpu.sregs)?;
+    match op {
+        0 => vcpu.set_lazy_add(old, imm, result, op_size),
+        1 | 4 | 6 => vcpu.set_lazy_logic(result, op_size),
+        2 => {
+            let cf_in = (vcpu.regs.rflags & flags::bits::CF) != 0;
+            flags::update_flags_adc(&mut vcpu.regs.rflags, old, imm, cf_in, result, op_size);
+            vcpu.clear_lazy_flags();
+        }
+        3 => {
+            let cf_in = (vcpu.regs.rflags & flags::bits::CF) != 0;
+            flags::update_flags_sbb(&mut vcpu.regs.rflags, old, imm, cf_in, result, op_size);
+            vcpu.clear_lazy_flags();
+        }
+        5 => vcpu.set_lazy_sub(old, imm, result, op_size),
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Cold path for Group 1 r/m,imm8 (0x83) when the operand is in memory.
 #[cold]
 #[inline(never)]
@@ -96,11 +142,15 @@ fn group1_rm_imm8_mem(
     ctx.rip_relative_offset = 1;
     let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
     ctx.cursor = modrm_start + 1 + extra;
-    let dst = vcpu.read_mem(addr, op_size)?;
     let imm = ctx.consume_u8()? as i8 as i64 as u64;
-    let (result, update_dest) = apply_group1(vcpu, op, dst, imm, op_size);
-    if update_dest {
-        vcpu.write_mem(addr, result, op_size)?;
+    if ctx.has_lock && op != 7 {
+        apply_group1_mem_locked(vcpu, addr, op, imm, op_size)?;
+    } else {
+        let dst = vcpu.read_mem(addr, op_size)?;
+        let (result, update_dest) = apply_group1(vcpu, op, dst, imm, op_size);
+        if update_dest {
+            vcpu.write_mem(addr, result, op_size)?;
+        }
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -118,11 +168,15 @@ fn group1_rm8_imm8_mem(
     ctx.rip_relative_offset = 1;
     let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
     ctx.cursor = modrm_start + 1 + extra;
-    let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
     let imm = ctx.consume_u8()? as u64;
-    let (result, update_dest) = apply_group1(vcpu, op, dst, imm, 1);
-    if update_dest {
-        vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+    if ctx.has_lock && op != 7 {
+        apply_group1_mem_locked(vcpu, addr, op, imm, 1)?;
+    } else {
+        let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
+        let (result, update_dest) = apply_group1(vcpu, op, dst, imm, 1);
+        if update_dest {
+            vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+        }
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -165,16 +219,20 @@ fn group1_rm_imm32_mem(
     ctx.rip_relative_offset = imm_size as usize;
     let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
     ctx.cursor = modrm_start + 1 + extra;
-    let dst = vcpu.read_mem(addr, op_size)?;
     let imm = ctx.consume_imm(imm_size)?;
     let imm = if op_size == 8 {
         imm as i32 as i64 as u64
     } else {
         imm
     };
-    let (result, update_dest) = apply_group1(vcpu, op, dst, imm, op_size);
-    if update_dest {
-        vcpu.write_mem(addr, result, op_size)?;
+    if ctx.has_lock && op != 7 {
+        apply_group1_mem_locked(vcpu, addr, op, imm, op_size)?;
+    } else {
+        let dst = vcpu.read_mem(addr, op_size)?;
+        let (result, update_dest) = apply_group1(vcpu, op, dst, imm, op_size);
+        if update_dest {
+            vcpu.write_mem(addr, result, op_size)?;
+        }
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)

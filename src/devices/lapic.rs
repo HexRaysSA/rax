@@ -461,6 +461,11 @@ impl LocalApic {
             .or_else(|| self.pending_ipis.pop_front())
     }
 
+    /// Re-enqueue a deferred IPI request for coordinator processing.
+    pub(crate) fn requeue_pending_ipi(&mut self, request: IpiRequest) {
+        self.enqueue_ipi(request);
+    }
+
     /// Check if there's a pending IPI
     pub fn has_pending_ipi(&self) -> bool {
         self.pending_ipi.is_some() || self.has_queued_ipis()

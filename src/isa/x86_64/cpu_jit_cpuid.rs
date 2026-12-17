@@ -15,8 +15,8 @@ pub(super) unsafe extern "C" fn rax_jit_cpuid(state: *mut GuestRegs) {
     let subleaf = state.gpr[1] as u32;
     // SAFETY: nonzero ctx is the owning live CPU, separate from this stack
     // frame. Only its immutable identity is read; no reference is retained.
-    let initial_apic_id =
-        unsafe { (state.ctx as *const super::X86_64Vcpu).as_ref() }.map_or(0, |cpu| cpu.id);
+    let (initial_apic_id, x2apic) = unsafe { (state.ctx as *const super::X86_64Vcpu).as_ref() }
+        .map_or((0, false), |cpu| (cpu.id, cpu.mmu.shared_lapic().is_some()));
     let (eax, ebx, ecx, edx) = evaluate_cpuid(
         leaf,
         subleaf,
@@ -30,6 +30,7 @@ pub(super) unsafe extern "C" fn rax_jit_cpuid(state: *mut GuestRegs) {
             tbm: state.cpuid_tbm != 0,
             xop: state.cpuid_xop != 0,
             apx: state.apx_enabled != 0,
+            x2apic,
         },
     );
     state.gpr[0] = u64::from(eax);

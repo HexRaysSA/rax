@@ -55,7 +55,10 @@ impl Aarch64Lowerer {
             self.emit_dmb_ish();
         }
         self.emit_jit_mem_store_op(guest_pc, src, addr, width)?;
-        if matches!(order, MemoryOrder::SeqCst) {
+        if matches!(
+            order,
+            MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+        ) {
             self.emit_dmb_ish();
         }
         Ok(())
@@ -289,6 +292,7 @@ impl Aarch64Lowerer {
         dst: VReg,
         addr: &Address,
         width: MemWidth,
+        order: MemoryOrder,
     ) -> Result<(), LowerError> {
         let size = Self::mem_width_bytes(width)?;
         self.emit_mem_helper_spill()?;
@@ -316,6 +320,12 @@ impl Aarch64Lowerer {
 
         let cbz_ok = self.code.position();
         self.emit(0xb400_0000 | 1);
+        if matches!(
+            order,
+            MemoryOrder::Acquire | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+        ) {
+            self.emit_dmb_ish();
+        }
         self.emit_store_spilled_mem_dst(0, dst, 0)?;
         self.emit_mem_helper_reload()?;
         let done = self.code.position();
@@ -339,8 +349,15 @@ impl Aarch64Lowerer {
         src: VReg,
         addr: &Address,
         width: MemWidth,
+        order: MemoryOrder,
     ) -> Result<(), LowerError> {
         let size = Self::mem_width_bytes(width)?;
+        if matches!(
+            order,
+            MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+        ) {
+            self.emit_dmb_ish();
+        }
         self.emit_mem_helper_spill()?;
         self.emit_push_scratch(30);
         self.emit_mem_helper_addr_with_delta(addr, 16)?; // x1 = addr
@@ -367,6 +384,12 @@ impl Aarch64Lowerer {
 
         let cbz_ok = self.code.position();
         self.emit(0xb400_0000 | 1);
+        if matches!(
+            order,
+            MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+        ) {
+            self.emit_dmb_ish();
+        }
         self.emit_store_spilled_mem_dst(0, status, 0)?;
         self.emit_mem_helper_reload()?;
         let done = self.code.position();

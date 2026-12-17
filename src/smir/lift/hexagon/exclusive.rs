@@ -27,6 +27,7 @@ impl HexagonLifter {
                 dst: result,
                 addr: Address::Direct(self.hex_reg(base)),
                 width: self.hex_mem_width(width),
+                order: MemoryOrder::Acquire,
             },
         ));
         *id += 1;
@@ -79,6 +80,7 @@ impl HexagonLifter {
                 src,
                 addr,
                 width,
+                order: MemoryOrder::Release,
             },
         ));
         *id += 1;

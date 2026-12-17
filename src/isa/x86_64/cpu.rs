@@ -539,6 +539,8 @@ pub struct X86_64Vcpu {
     /// Windows ARM64EC homogeneous code ranges so neither native regions nor
     /// budgeted interpreter steps execute across an ISA boundary).
     pub(super) jit_pc_bounds: Option<(u64, u64)>,
+    /// Asynchronous cross-thread kick & JIT safepoint handle for this vCPU.
+    pub(crate) kick: Arc<crate::vm::sync::kick::VcpuKick>,
 }
 
 /// Pending I/O operation.
@@ -699,6 +701,8 @@ pub(super) struct InsnContext {
     /// opcode-derived register / condition-code arguments without it being passed
     /// as a separate parameter.
     pub opcode: u8,
+    /// True when the instruction carries a LOCK (0xF0) prefix.
+    pub has_lock: bool,
     /// Set when `fetch` truncated the instruction-byte buffer because the
     /// instruction stream crossed from canonical into non-canonical linear space.
     /// When true, running past `bytes_len` surfaces #GP(0) — an architectural fault
@@ -1623,9 +1627,9 @@ impl X86_64Vcpu {
             RIP_HISTORY[idx].store(self.regs.rip, Ordering::Relaxed);
         }
         // Memory-access recording attributes each access to the instruction
-        // that made it, so the current RIP must be live while recording.
+        // that made it on this vCPU without racing on process-global statics.
         if self.mmu.mem_rec_on() {
-            CURRENT_RIP.store(self.regs.rip, Ordering::Relaxed);
+            self.mmu.set_current_rip(self.regs.rip);
         }
 
         let rip = self.regs.rip;
@@ -1677,6 +1681,7 @@ impl X86_64Vcpu {
                     segment_override: cached.segment_override,
                     evex: None,
                     opcode: cached.opcode,
+                    has_lock: cached.has_lock,
                     // Boundary-truncated instructions are never cached (see the fill
                     // path below), so a cache hit always has the full instruction.
                     boundary_gp: false,
@@ -1786,6 +1791,7 @@ impl X86_64Vcpu {
         // Detect a LOCK (0xF0) prefix once, here on the fill path, and cache the
         // verdict so hits skip the prefix-byte scan entirely.
         let has_lock = ctx.bytes[..opcode_cursor.min(ctx.bytes_len)].contains(&0xF0);
+        ctx.has_lock = has_lock;
 
         // Cache the decoded instruction and the byte window it was decoded from.
         // Never cache a boundary-truncated fetch: its byte window is short, so a
@@ -2230,6 +2236,34 @@ impl X86_64Vcpu {
         if self.mmu.has_smc_dirty() {
             for page_base in self.mmu.take_smc_dirty() {
                 self.invalidate_code_page(page_base);
+            }
+        }
+        let remote = self
+            .kick
+            .take(crate::vm::sync::kick::kick_bits::SMC | crate::vm::sync::kick::kick_bits::TLB);
+        if remote != 0 {
+            if remote & crate::vm::sync::kick::kick_bits::TLB != 0 {
+                self.mmu.flush_tlb();
+            }
+            if remote & crate::vm::sync::kick::kick_bits::SMC != 0 {
+                for entry in self.decode_cache.iter_mut() {
+                    entry.bytes_len = 0;
+                    entry.rip = 0;
+                }
+                self.mmu.clear_code_pages();
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                {
+                    self.jit_cache.clear();
+                    self.jit_ineligible.clear();
+                    self.jit_ineligible_dirty.clear();
+                    self.jit_hot.clear();
+                    if self.jit_active_source_range.is_some() {
+                        self.jit_active_region_stale = true;
+                    }
+                }
             }
         }
     }
@@ -3330,7 +3364,7 @@ use jit_mem_store::rax_jit_mem_store;
 #[path = "cpu_jit_mem_atomic.rs"]
 mod jit_mem_atomic;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-use jit_mem_atomic::rax_jit_mem_atomic_rmw;
+use jit_mem_atomic::{rax_jit_mem_atomic_rmw, rax_jit_mem_cas};
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[path = "cpu_jit_cmpccxadd.rs"]
@@ -3501,17 +3535,27 @@ fn jit_mem_enabled() -> bool {
     *ON.get_or_init(|| jit_default_enabled(std::env::var_os("RAX_JIT_NO_MEM").is_some()))
 }
 
-/// Guest entry PC of the JIT region currently executing natively (RAX_JIT_TRACE).
+/// Per-thread signal-safe native JIT crash context (RAX_JIT_TRACE).
+///
+/// Stored per OS thread via `thread_local!` so concurrent vCPUs never clobber
+/// each other's crash attribution when a fault occurs inside JIT code.
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-static JIT_LAST_ENTRY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+struct JitCrashSlot {
+    entry: AtomicU64,
+    host_base: AtomicU64,
+    host_len: AtomicU64,
+}
 
-/// Host executable mapping currently entered by the native JIT. These bounds
-/// let the crash handler report a stable native offset and nearby bytes without
-/// allocation, locking, or symbolization in signal context.
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-static JIT_LAST_HOST_BASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-static JIT_LAST_HOST_LEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    static JIT_CRASH_SLOT: JitCrashSlot = const {
+        JitCrashSlot {
+            entry: AtomicU64::new(0),
+            host_base: AtomicU64::new(0),
+            host_len: AtomicU64::new(0),
+        }
+    };
+}
 
 /// SIGSEGV/SIGBUS/SIGILL handler: a host fault inside native JIT code prints
 /// the guest region entry + faulting address, restores any raw terminal state,
@@ -3558,12 +3602,19 @@ extern "C" fn jit_crash_handler(
     put(b"\n[JIT-CRASH] sig=", &mut buf, &mut n);
     put_hex(sig as u64, &mut buf, &mut n);
     put(b" entry=", &mut buf, &mut n);
-    put_hex(JIT_LAST_ENTRY.load(Ordering::Relaxed), &mut buf, &mut n);
+    let (entry, host_base, host_len) = JIT_CRASH_SLOT
+        .try_with(|slot| {
+            (
+                slot.entry.load(Ordering::Relaxed),
+                slot.host_base.load(Ordering::Relaxed),
+                slot.host_len.load(Ordering::Relaxed),
+            )
+        })
+        .unwrap_or((0, 0, 0));
+    put_hex(entry, &mut buf, &mut n);
     put(b" addr=", &mut buf, &mut n);
     let addr = unsafe { (*info).si_addr() } as u64;
     put_hex(addr, &mut buf, &mut n);
-    let host_base = JIT_LAST_HOST_BASE.load(Ordering::Relaxed);
-    let host_len = JIT_LAST_HOST_LEN.load(Ordering::Relaxed);
     let host_end = host_base.saturating_add(host_len);
     if addr >= host_base && addr < host_end {
         put(b" host_off=", &mut buf, &mut n);
@@ -4051,6 +4102,7 @@ impl X86_64Vcpu {
         gr.load_fn = rax_jit_mem_load as usize as u64;
         gr.store_fn = rax_jit_mem_store as usize as u64;
         gr.atomic_rmw_fn = rax_jit_mem_atomic_rmw as usize as u64;
+        gr.cas_fn = rax_jit_mem_cas as usize as u64;
         gr.vec_load_fn = rax_jit_vec_load as usize as u64;
         gr.vec_store_fn = rax_jit_vec_store as usize as u64;
         gr.pair_load_fn = rax_jit_pair_load as usize as u64;
@@ -4202,6 +4254,7 @@ impl X86_64Vcpu {
         gr.interrupt_inhibit = 0;
 
         self.refresh_jit_fast_tlb_ptrs(&mut gr, true);
+        gr.exit_request_ptr = self.kick.bits_ptr() as u64;
         let gr_ptr: *mut GuestRegs = &mut *gr;
         let prev_guest_regs = self.jit_active_guest_regs;
         self.jit_active_guest_regs = ActiveGuestRegsPtr::from_ptr(gr_ptr);
@@ -4231,6 +4284,7 @@ impl X86_64Vcpu {
             if self.jit_callout_exit.is_some()
                 || self.user_trap_pending().is_some()
                 || self.mmu.has_smc_dirty()
+                || self.kick.is_pending()
                 || gr.stack_flags_rflags_valid != 0
                 || gr.interrupt_inhibit != 0
             {
@@ -4336,10 +4390,13 @@ impl X86_64Vcpu {
                 // The handler uses POSIX signals; other hosts have no native regions.
                 #[cfg(unix)]
                 jit_install_crash_handler();
-                JIT_LAST_ENTRY.store(self.regs.rip, Ordering::Relaxed);
                 let (host_base, host_len) = region.exec.mapping_bounds();
-                JIT_LAST_HOST_BASE.store(host_base as u64, Ordering::Relaxed);
-                JIT_LAST_HOST_LEN.store(host_len as u64, Ordering::Relaxed);
+                let rip = self.regs.rip;
+                JIT_CRASH_SLOT.with(|slot| {
+                    slot.entry.store(rip, Ordering::Relaxed);
+                    slot.host_base.store(host_base as u64, Ordering::Relaxed);
+                    slot.host_len.store(host_len as u64, Ordering::Relaxed);
+                });
                 static DUMP_AT: OnceLock<Option<u64>> = OnceLock::new();
                 let dump_at = *DUMP_AT.get_or_init(|| {
                     std::env::var("RAX_JIT_DUMP")
@@ -4539,6 +4596,7 @@ impl X86_64Vcpu {
         }
 
         gr.loop_budget = loop_budget.max(1);
+        gr.exit_request_ptr = self.kick.bits_ptr() as u64;
         self.refresh_jit_fast_tlb_ptrs(&mut gr, !region.mutates_paging_controls);
         let gr_ptr: *mut GuestRegs = &mut *gr;
         let prev_guest_regs = self.jit_active_guest_regs;

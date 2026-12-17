@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 pub const RETIREMENT_FREQUENCY_HZ: u64 = 3_000_000_000;
 pub(crate) const SUBNANOSECOND_QUANTA: u128 = 3;
 pub(crate) const CLOCK_EPOCH_QUANTA: u128 = (1u128 << 64) * SUBNANOSECOND_QUANTA;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
 pub enum ClockMode {
     Wall,
     Retired,

@@ -57,6 +57,7 @@ impl Aarch64Lowerer {
             atomic_pair_helpers: false,
             require_word_aligned_pairs: false,
             x86_canonical_cf: false,
+            tso_strategy: ResolvedTsoStrategy::Relaxed,
         }
     }
 

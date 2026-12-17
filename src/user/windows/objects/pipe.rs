@@ -1,9 +1,8 @@
 //! Guest-owned anonymous byte pipes. An endpoint remains open while a handle
 //! table or a pending I/O operation holds a reference to it.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use super::super::nt::status::{
     STATUS_ACCESS_DENIED, STATUS_INSUFFICIENT_RESOURCES, STATUS_PIPE_BROKEN,
@@ -28,13 +27,13 @@ struct Channel {
 
 #[derive(Debug)]
 struct End {
-    channel: Rc<RefCell<Channel>>,
+    channel: Arc<Mutex<Channel>>,
     write: bool,
 }
 
 impl Drop for End {
     fn drop(&mut self) {
-        let mut channel = self.channel.borrow_mut();
+        let mut channel = self.channel.lock().unwrap_or_else(|e| e.into_inner());
         if self.write {
             channel.writer = if channel.writer == Writer::Opening {
                 Writer::Waiting
@@ -50,7 +49,7 @@ impl Drop for End {
 
 /// A reference to an open read or write endpoint.
 #[derive(Clone, Debug)]
-pub struct PipeEnd(Rc<End>);
+pub struct PipeEnd(Arc<End>);
 
 pub(crate) struct PipeInformation {
     pub file_index: u64,
@@ -64,15 +63,15 @@ pub(crate) struct PipeInformation {
 
 impl PartialEq for PipeEnd {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 impl Eq for PipeEnd {}
 
 impl PipeEnd {
     pub(crate) fn reader(quota: u32, file_index: u64) -> Self {
-        Self(Rc::new(End {
-            channel: Rc::new(RefCell::new(Channel {
+        Self(Arc::new(End {
+            channel: Arc::new(Mutex::new(Channel {
                 bytes: VecDeque::new(),
                 capacity: quota as usize,
                 file_index,
@@ -84,25 +83,25 @@ impl PipeEnd {
     }
 
     pub(crate) fn prepare_writer(&self) -> Option<Self> {
-        let mut channel = self.0.channel.borrow_mut();
+        let mut channel = self.0.channel.lock().unwrap_or_else(|e| e.into_inner());
         if self.0.write || channel.writer != Writer::Waiting {
             return None;
         }
         channel.writer = Writer::Opening;
-        Some(Self(Rc::new(End {
+        Some(Self(Arc::new(End {
             channel: self.0.channel.clone(),
             write: true,
         })))
     }
 
     pub(crate) fn finish_writer_open(&self) {
-        let mut channel = self.0.channel.borrow_mut();
+        let mut channel = self.0.channel.lock().unwrap_or_else(|e| e.into_inner());
         debug_assert!(self.0.write && channel.writer == Writer::Opening);
         channel.writer = Writer::Open;
     }
 
     pub(crate) fn ready(&self) -> bool {
-        let channel = self.0.channel.borrow();
+        let channel = self.0.channel.lock().unwrap_or_else(|e| e.into_inner());
         if self.0.write {
             !channel.reader_open || channel.bytes.len() < channel.capacity
         } else {
@@ -111,7 +110,7 @@ impl PipeEnd {
     }
 
     pub(crate) fn information(&self) -> PipeInformation {
-        let channel = self.0.channel.borrow();
+        let channel = self.0.channel.lock().unwrap_or_else(|e| e.into_inner());
         let server_end = !self.0.write;
         let state = match (channel.reader_open, channel.writer) {
             (false, _) | (_, Writer::Closed) => 4, // FILE_PIPE_CLOSING_STATE
@@ -144,7 +143,7 @@ impl PipeEnd {
         if self.0.write {
             return Err(STATUS_ACCESS_DENIED);
         }
-        let mut channel = self.0.channel.borrow_mut();
+        let mut channel = self.0.channel.lock().unwrap_or_else(|e| e.into_inner());
         if requested != 0 && channel.bytes.is_empty() {
             return if channel.writer == Writer::Closed {
                 Err(STATUS_PIPE_BROKEN)
@@ -167,7 +166,7 @@ impl PipeEnd {
         if !self.0.write {
             return Err(STATUS_ACCESS_DENIED);
         }
-        let mut channel = self.0.channel.borrow_mut();
+        let mut channel = self.0.channel.lock().unwrap_or_else(|e| e.into_inner());
         if !channel.reader_open {
             return Err(STATUS_PIPE_BROKEN);
         }

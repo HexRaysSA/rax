@@ -1212,23 +1212,29 @@ pub enum OpKind {
         order: MemoryOrder,
     },
 
-    /// Load-exclusive (ARM LDXR)
+    /// Load-exclusive (ARM LDXR/LDAXR, RISC-V LR, Hexagon mem*_locked)
     LoadExclusive {
         dst: VReg,
         addr: Address,
         width: MemWidth,
+        order: MemoryOrder,
     },
 
-    /// Store-exclusive (ARM STXR)
+    /// Store-exclusive (ARM STXR/STLXR, RISC-V SC, Hexagon mem*_locked)
     StoreExclusive {
         status: VReg,
         src: VReg,
         addr: Address,
         width: MemWidth,
+        order: MemoryOrder,
     },
 
     /// Clear exclusive monitor
     ClearExclusive,
+
+    /// Microarchitectural spin-wait hint (`PAUSE`, `YIELD`, `J2_pause`).
+    /// Preserved across optimization so spinlocks emit a real host backoff hint.
+    SpinHint,
 
     /// Prefetch hint
     Prefetch {

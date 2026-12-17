@@ -1331,6 +1331,22 @@ pub trait ArmMemory {
     /// Discard any memory-owned reservation for this processor.
     fn clear_exclusive(&mut self) {}
 
+    /// Atomic 8-bit swap (`SWPB`). Shared-memory backends override this with a
+    /// host atomic `swap(SeqCst)`.
+    fn atomic_swap_byte(&mut self, addr: u32, value: u8) -> Result<u8, MemoryError> {
+        let old = self.read_byte(addr)?;
+        self.write_byte(addr, value)?;
+        Ok(old)
+    }
+
+    /// Atomic 32-bit word swap (`SWP`). Shared-memory backends override this
+    /// with a host atomic `swap(SeqCst)`.
+    fn atomic_swap_word(&mut self, addr: u32, value: u32) -> Result<u32, MemoryError> {
+        let old = self.read_word(addr)?;
+        self.write_word(addr, value)?;
+        Ok(old)
+    }
+
     /// Check if unaligned access is allowed.
     fn allows_unaligned(&self) -> bool {
         true

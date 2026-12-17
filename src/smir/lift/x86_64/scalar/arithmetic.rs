@@ -841,60 +841,86 @@ impl X86_64Lifter {
         ops.extend(pre_ops);
 
         let old_dst = ctx.alloc_vreg();
-        ops.push(SmirOp::new(
-            OpId(ops.len() as u16),
-            pc,
-            OpKind::Load {
-                dst: old_dst,
-                addr: addr.clone(),
-                width: mem_width,
-                sign: SignExtend::Zero,
-            },
-        ));
+        if prefix.lock {
+            let matched = ctx.alloc_vreg();
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::Cas {
+                    dst: old_dst,
+                    success: matched,
+                    addr,
+                    expected: saved_acc,
+                    new_val: saved_src,
+                    width: mem_width,
+                    order: MemoryOrder::SeqCst,
+                },
+            ));
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::Cmp {
+                    src1: saved_acc,
+                    src2: SrcOperand::Reg(old_dst),
+                    width,
+                },
+            ));
+        } else {
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::Load {
+                    dst: old_dst,
+                    addr: addr.clone(),
+                    width: mem_width,
+                    sign: SignExtend::Zero,
+                },
+            ));
 
-        ops.push(SmirOp::new(
-            OpId(ops.len() as u16),
-            pc,
-            OpKind::Cmp {
-                src1: saved_acc,
-                src2: SrcOperand::Reg(old_dst),
-                width,
-            },
-        ));
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::Cmp {
+                    src1: saved_acc,
+                    src2: SrcOperand::Reg(old_dst),
+                    width,
+                },
+            ));
 
-        let matched = ctx.alloc_vreg();
-        ops.push(SmirOp::new(
-            OpId(ops.len() as u16),
-            pc,
-            OpKind::SetCC {
-                dst: matched,
-                cond: Condition::Eq,
-                width: OpWidth::W8,
-            },
-        ));
+            let matched = ctx.alloc_vreg();
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::SetCC {
+                    dst: matched,
+                    cond: Condition::Eq,
+                    width: OpWidth::W8,
+                },
+            ));
 
-        let new_dst = ctx.alloc_vreg();
-        ops.push(SmirOp::new(
-            OpId(ops.len() as u16),
-            pc,
-            OpKind::Select {
-                dst: new_dst,
-                cond: matched,
-                src_true: saved_src,
-                src_false: old_dst,
-                width,
-            },
-        ));
-        ops.push(SmirOp::new(
-            OpId(ops.len() as u16),
-            pc,
-            OpKind::PredStore {
-                src: SrcOperand::Reg(new_dst),
-                cond: matched,
-                addr,
-                width: mem_width,
-            },
-        ));
+            let new_dst = ctx.alloc_vreg();
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::Select {
+                    dst: new_dst,
+                    cond: matched,
+                    src_true: saved_src,
+                    src_false: old_dst,
+                    width,
+                },
+            ));
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::PredStore {
+                    src: SrcOperand::Reg(new_dst),
+                    cond: matched,
+                    addr,
+                    width: mem_width,
+                },
+            ));
+        }
         // On a mismatch the accumulator takes the old destination value; on a
         // match it must be left UNCHANGED. A predicated CMove writes only on the
         // mismatch path (ZF=0 → Ne), preserving the high bits on the no-op

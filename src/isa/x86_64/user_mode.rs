@@ -437,6 +437,7 @@ impl X86_64Vcpu {
                 tbm: self.tbm_enabled(),
                 xop: self.xop_enabled(),
                 apx: self.apx_enabled(),
+                x2apic: false,
             },
         )
     }

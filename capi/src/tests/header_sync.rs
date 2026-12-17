@@ -232,3 +232,38 @@ fn arm32_profile_and_prev6_register_ids_match_the_header() {
         assert!(HEADER.contains(family), "{family}");
     }
 }
+
+#[test]
+fn multithreading_abi_1_20_constants_and_layouts_match_the_header() {
+    use crate::oracle_batch::RaxBatchItem;
+    use crate::vm::*;
+    use std::mem::{offset_of, size_of};
+
+    assert_eq!(define("RAX_API_MINOR"), 20);
+    for (name, value) in [
+        ("RAX_THREADING_AUTO", RAX_THREADING_AUTO),
+        ("RAX_THREADING_PARALLEL", RAX_THREADING_PARALLEL),
+        ("RAX_THREADING_DETERMINISTIC", RAX_THREADING_DETERMINISTIC),
+        ("RAX_VM_MAX_VCPUS", RAX_VM_MAX_VCPUS),
+    ] {
+        assert_eq!(define(name), u64::from(value), "{name}");
+    }
+
+    assert_eq!(size_of::<RaxVmConfig>(), 56);
+    assert_eq!(offset_of!(RaxVmConfig, size), 0);
+    assert_eq!(offset_of!(RaxVmConfig, arch), 4);
+    assert_eq!(offset_of!(RaxVmConfig, mode), 8);
+    assert_eq!(offset_of!(RaxVmConfig, vcpu_count), 12);
+    assert_eq!(offset_of!(RaxVmConfig, mem_base), 16);
+    assert_eq!(offset_of!(RaxVmConfig, mem_size), 24);
+    assert_eq!(offset_of!(RaxVmConfig, mem_perms), 32);
+    assert_eq!(offset_of!(RaxVmConfig, flags), 36);
+    assert_eq!(offset_of!(RaxVmConfig, threading_mode), 40);
+    assert_eq!(offset_of!(RaxVmConfig, _reserved), 44);
+    assert_eq!(offset_of!(RaxVmConfig, riscv_ext), 48);
+
+    assert_eq!(
+        size_of::<RaxBatchItem>(),
+        size_of::<*const core::ffi::c_void>() + size_of::<usize>() + 16
+    );
+}

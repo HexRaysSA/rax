@@ -8,6 +8,24 @@ use std::sync::mpsc;
 type Operation = Box<dyn FnOnce(&mut HvfArm64Core) + Send + 'static>;
 type HostSliceReply = mpsc::Receiver<Result<Option<VcpuExit>>>;
 
+struct Arm64HvfKickBackend {
+    hv_vcpu: std::sync::atomic::AtomicU64,
+    live: std::sync::atomic::AtomicBool,
+}
+
+impl crate::vm::sync::BackendKick for Arm64HvfKickBackend {
+    fn kick_backend(&self) {
+        if self.live.load(std::sync::atomic::Ordering::Acquire) {
+            let mut handle =
+                self.hv_vcpu.load(std::sync::atomic::Ordering::Acquire) as hv_vcpu_t;
+            // SAFETY: `handle` is a live ARM64 HVF vCPU handle guarded by `live`.
+            unsafe {
+                let _ = hv_vcpus_exit(&mut handle, 1);
+            }
+        }
+    }
+}
+
 /// ARM64 HVF vCPU whose native handle remains on its creating thread.
 pub struct HvfArm64Vcpu {
     id: u32,
@@ -17,6 +35,8 @@ pub struct HvfArm64Vcpu {
     // Collection takes the receiver by value. The mutex preserves Sync for
     // the concrete vCPU type, since a channel receiver alone is not Sync.
     pending_entry: Option<Mutex<HostSliceReply>>,
+    kick: Arc<crate::vm::sync::VcpuKick>,
+    kick_backend: Arc<Arm64HvfKickBackend>,
 }
 
 impl HvfArm64Vcpu {
@@ -28,6 +48,11 @@ impl HvfArm64Vcpu {
         let (sender, receiver) = mpsc::channel::<Operation>();
         let frontend_lifetime = lifetime.clone();
         let (ready, created) = mpsc::sync_channel(1);
+        let kick_backend = Arc::new(Arm64HvfKickBackend {
+            hv_vcpu: std::sync::atomic::AtomicU64::new(0),
+            live: std::sync::atomic::AtomicBool::new(false),
+        });
+        let worker_kick = kick_backend.clone();
         let worker = std::thread::Builder::new()
             .name(format!("rax-hvf-arm64-{id}"))
             .spawn(move || {
@@ -38,23 +63,41 @@ impl HvfArm64Vcpu {
                         return;
                     }
                 };
+                worker_kick
+                    .hv_vcpu
+                    .store(core.vcpu as u64, std::sync::atomic::Ordering::Release);
+                worker_kick
+                    .live
+                    .store(true, std::sync::atomic::Ordering::Release);
                 if ready.send(Ok(())).is_err() {
+                    worker_kick
+                        .live
+                        .store(false, std::sync::atomic::Ordering::Release);
                     return;
                 }
                 for operation in receiver {
                     operation(&mut core);
                 }
+                worker_kick
+                    .live
+                    .store(false, std::sync::atomic::Ordering::Release);
                 // Core destruction, including the kick-thread join, runs here.
             })
             .map_err(|error| Error::Emulator(format!("ARM64 HVF owner spawn failed: {error}")))?;
         match created.recv() {
-            Ok(Ok(())) => Ok(Self {
-                id,
-                sender: Some(sender),
-                worker: Some(worker),
-                lifetime: frontend_lifetime,
-                pending_entry: None,
-            }),
+            Ok(Ok(())) => {
+                let kick = Arc::new(crate::vm::sync::VcpuKick::new());
+                kick.set_backend(Some(kick_backend.clone()));
+                Ok(Self {
+                    id,
+                    sender: Some(sender),
+                    worker: Some(worker),
+                    lifetime: frontend_lifetime,
+                    pending_entry: None,
+                    kick,
+                    kick_backend,
+                })
+            }
             result => {
                 drop(sender);
                 let _ = worker.join();
@@ -189,6 +232,10 @@ mod timing_tests {
 }
 
 impl VCpu for HvfArm64Vcpu {
+    fn kick_handle(&self) -> Option<Arc<crate::vm::sync::VcpuKick>> {
+        Some(self.kick.clone())
+    }
+
     fn start_aarch64_cpu(&mut self, entry: u64, context: u64, pstate: u64) -> Result<()> {
         self.request(move |core| core.start_cpu(entry, context, pstate, false))
     }

@@ -1,6 +1,58 @@
-//! Select the originating CPU's LAPIC for a complete public MMIO transaction.
+//! Concurrent `&self` MMIO routing with per-CPU LAPIC banks and legacy override compatibility.
 use super::*;
 use crate::devices::bus::MmioRmwOp;
+
+/// Concurrent `&self` MMIO read routed through `per_cpu_devices` (LAPIC) when registered.
+pub(super) fn read_shared(
+    bus: &MmioBus,
+    apics: &[Arc<std::sync::Mutex<LocalApic>>],
+    cpu: usize,
+    address: u64,
+    bytes: &mut [u8],
+) -> Result<()> {
+    let end = u128::from(address) + bytes.len() as u128;
+    if bytes.len() != 0 && address < LAPIC_BASE + LAPIC_SIZE && end > u128::from(LAPIC_BASE) {
+        if apics.get(cpu).is_none() {
+            return Err(Error::InvalidConfig("MMIO CPU has no local APIC".into()));
+        }
+    }
+    bus.read_shared(cpu, address, bytes)
+}
+
+/// Concurrent `&self` MMIO write routed through `per_cpu_devices` (LAPIC) when registered.
+pub(super) fn write_shared(
+    bus: &MmioBus,
+    apics: &[Arc<std::sync::Mutex<LocalApic>>],
+    cpu: usize,
+    address: u64,
+    bytes: &[u8],
+) -> Result<()> {
+    let end = u128::from(address) + bytes.len() as u128;
+    if bytes.len() != 0 && address < LAPIC_BASE + LAPIC_SIZE && end > u128::from(LAPIC_BASE) {
+        if apics.get(cpu).is_none() {
+            return Err(Error::InvalidConfig("MMIO CPU has no local APIC".into()));
+        }
+    }
+    bus.write_shared(cpu, address, bytes)
+}
+
+/// Concurrent `&self` MMIO RMW routed through `per_cpu_devices` (LAPIC) when registered.
+pub(super) fn rmw_shared(
+    bus: &MmioBus,
+    apics: &[Arc<std::sync::Mutex<LocalApic>>],
+    cpu: usize,
+    address: u64,
+    size: u8,
+    operation: MmioRmwOp,
+) -> Result<Vec<u8>> {
+    let end = u128::from(address) + u128::from(size);
+    if size != 0 && address < LAPIC_BASE + LAPIC_SIZE && end > u128::from(LAPIC_BASE) {
+        if apics.get(cpu).is_none() {
+            return Err(Error::InvalidConfig("MMIO CPU has no local APIC".into()));
+        }
+    }
+    bus.rmw_shared(cpu, address, size, operation)
+}
 
 fn with_cpu<T>(
     bus: &mut MmioBus,

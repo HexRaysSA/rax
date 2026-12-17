@@ -416,6 +416,8 @@ impl RiscVVcpu {
             physical_memory: _,
             exclusive,
             checkpoint_activation: _,
+            last_remote_tlb_epoch: _,
+            last_remote_icache_epoch: _,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")

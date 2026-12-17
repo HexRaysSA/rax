@@ -69,6 +69,10 @@
 
 use super::bus::MmioDevice;
 use super::virtio::block_image::BlockImage;
+use std::sync::Arc;
+
+/// Callback invoked whenever the controller's aggregate interrupt line changes.
+pub type IrqCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
 #[path = "nvme/checkpoint.rs"]
 mod checkpoint;
@@ -315,6 +319,9 @@ pub struct NvmeController<M: Mem> {
 
     // Negotiated number of I/O queues (Set Features 0x07), 1-based count.
     max_io_queues: u16,
+
+    // Optional runtime interrupt-line callback (non-checkpointed runtime handle).
+    irq_callback: Option<IrqCallback>,
 }
 
 impl<M: Mem> NvmeController<M> {
@@ -348,6 +355,7 @@ impl<M: Mem> NvmeController<M> {
             io_queues_created: false,
             disk,
             max_io_queues,
+            irq_callback: None,
         }
     }
 
@@ -385,6 +393,103 @@ impl<M: Mem> NvmeController<M> {
                 .iter()
                 .zip(&self.io_cq_interrupts)
                 .any(|(queue, enabled)| *enabled && pending(queue))
+    }
+
+    /// Attach an interrupt-line callback notified whenever the pin level changes.
+    pub fn attach_irq_callback(&mut self, callback: IrqCallback) {
+        self.irq_callback = Some(callback);
+    }
+
+    /// Return the currently attached interrupt-line callback, if any.
+    pub fn irq_callback(&self) -> Option<IrqCallback> {
+        self.irq_callback.clone()
+    }
+
+    fn sync_irq_line(&self) {
+        if let Some(cb) = &self.irq_callback {
+            cb(self.take_interrupt());
+        }
+    }
+
+    /// Record a doorbell write without executing submission queues yet.
+    /// Returns `true` if one or more queues have commands ready to process.
+    pub fn write_doorbell_deferred(&mut self, offset: u64, value: u32) -> bool {
+        if self.csts & (CSTS_RDY | CSTS_CFS) != CSTS_RDY {
+            return false;
+        }
+        let stride = self.doorbell_stride();
+        let idx = (offset - REG_DOORBELL_BASE) / stride;
+        let qid = (idx / 2) as usize;
+        let is_cq = idx % 2 == 1;
+
+        if is_cq {
+            let queue = if qid == 0 {
+                Some(&mut self.admin_cq)
+            } else {
+                self.io_cqs.get_mut(qid)
+            };
+            let Some(queue) = queue else {
+                return false;
+            };
+            if !queue.accepts_doorbell(value) {
+                self.csts |= CSTS_CFS;
+                self.sync_irq_line();
+                return false;
+            }
+            let occupied = (queue.tail + queue.size - queue.head) % queue.size;
+            let consumed = (value + queue.size - queue.head) % queue.size;
+            if consumed > occupied {
+                self.csts |= CSTS_CFS;
+                self.sync_irq_line();
+                return false;
+            }
+            queue.head = value;
+            self.sync_irq_line();
+            if qid == 0 {
+                return self.admin_sq.active && self.admin_sq.head != self.admin_sq.tail;
+            }
+            return self
+                .io_sqs
+                .iter()
+                .skip(1)
+                .any(|sq| sq.active && sq.cqid as usize == qid && sq.head != sq.tail);
+        }
+
+        if qid == 0 {
+            if !self.admin_sq.accepts_doorbell(value) {
+                self.csts |= CSTS_CFS;
+                self.sync_irq_line();
+                return false;
+            }
+            self.admin_sq.tail = value;
+            self.admin_sq.active && self.admin_sq.head != self.admin_sq.tail
+        } else if qid < self.io_sqs.len() {
+            if !self.io_sqs[qid].accepts_doorbell(value) {
+                self.csts |= CSTS_CFS;
+                self.sync_irq_line();
+                return false;
+            }
+            self.io_sqs[qid].tail = value;
+            self.io_sqs[qid].active && self.io_sqs[qid].head != self.io_sqs[qid].tail
+        } else {
+            false
+        }
+    }
+
+    /// Process all pending admin and I/O submission queue entries and update
+    /// the attached PCI INTx interrupt line.
+    pub fn process_pending_queues(&mut self) {
+        if self.csts & (CSTS_RDY | CSTS_CFS) != CSTS_RDY {
+            self.sync_irq_line();
+            return;
+        }
+        self.process_admin_sq();
+        for sqid in 1..self.io_sqs.len() {
+            if self.io_sqs[sqid].active && self.io_sqs[sqid].head != self.io_sqs[sqid].tail {
+                self.process_io_sq(sqid as u16);
+            }
+        }
+        self.sync_irq_line();
     }
 
     /// Compatibility entry point. An injected pin interrupt remains asserted
@@ -556,6 +661,7 @@ impl<M: Mem> NvmeController<M> {
             o if o >= REG_DOORBELL_BASE => self.write_doorbell(o, value),
             _ => {}
         }
+        self.sync_irq_line();
     }
 
     /// Handle a doorbell write: update the producer/consumer index and, for an

@@ -136,7 +136,7 @@ fn initialize_profile(p: &mut Proc, profile: Profile) -> Result<(), u32> {
             )
             .map_err(|_| STATUS_NO_MEMORY)?;
         for (offset, value) in [
-            (native_offsets.peb_number_of_processors, 1),
+            (native_offsets.peb_number_of_processors, p.virtual_cpus),
             (native_offsets.peb_os_major, p.cfg.version.major),
             (native_offsets.peb_os_minor, p.cfg.version.minor),
             (native_offsets.peb_os_platform_id, 2),

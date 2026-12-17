@@ -1735,6 +1735,7 @@ impl SmirInterpreter {
                         tbm: x86.tbm,
                         xop: x86.xop,
                         apx: x86.apx_enabled,
+                        x2apic: false,
                     },
                 );
                 for (dst, value) in [

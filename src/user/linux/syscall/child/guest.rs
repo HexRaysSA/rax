@@ -48,6 +48,7 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
     }
     let mut leader = Thread::new(pid, cpu);
     leader.sigmask = c.t.sigmask;
+    leader.cpu_affinity = c.t.cpu_affinity;
     leader.altstack = if shared && flags & CLONE_VFORK == 0 {
         AltStack::DISABLED
     } else {
@@ -113,6 +114,8 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
         environ: p.environ.clone(),
         entropy: p.entropy.forked(pid),
         config: p.config.clone(),
+        virtual_cpus: p.virtual_cpus,
+        cpu_slots: Arc::new(crate::user::sched::CpuSlotAllocator::new(p.virtual_cpus)),
         exit: None,
         next_tid: pid + 1,
         procfs_thread_ids: super::super::super::procfs::ThreadIds::new(pid),
@@ -149,6 +152,8 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
         exec_keep: p.exec_keep.clone(),
         locked_vm_users: Default::default(),
         uring_parked: Vec::new(),
+        parallel_inboxes: None,
+        fork_quiesce_tid: None,
     };
     let mut child = LinuxProcess {
         state,

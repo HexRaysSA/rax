@@ -52,13 +52,15 @@ pub const EXTENT: u64 = 256 << 10;
 #[derive(Debug)]
 pub struct FrameArena {
     mem: Arc<GuestMemoryMmap>,
+    domain: Arc<crate::vm::memory::reservations::MemoryDomain>,
     #[cfg(unix)]
     process_backing: Option<process_backing::ProcessBacking>,
     #[cfg(windows)]
     windows: Option<Arc<super::windows_arena::WindowsArena>>,
     size: u64,
     reserved: Vec<(u64, u64)>,
-    state: Mutex<ArenaState>,
+    state: Arc<Mutex<ArenaState>>,
+    ebr: Arc<crate::vm::sync::EpochDomain>,
 }
 
 impl FrameArena {
@@ -113,21 +115,25 @@ impl FrameArena {
         #[cfg(not(windows))]
         let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), size as usize)])
             .map_err(|_| MmError::OutOfMemory)?;
+        let mem = Arc::new(mem);
+        let domain = crate::vm::memory::reservations::MemoryDomain::for_memory(&mem);
         Ok(FrameArena {
-            mem: Arc::new(mem),
+            mem,
+            domain,
             #[cfg(unix)]
             process_backing: None,
             #[cfg(windows)]
             windows,
             size,
             reserved: reserved.to_vec(),
-            state: Mutex::new(ArenaState {
+            state: Arc::new(Mutex::new(ArenaState {
                 bump: 0,
                 free: Vec::new(),
                 in_use: 0,
                 top: size,
                 free_extents: Vec::new(),
-            }),
+            })),
+            ebr: Arc::new(crate::vm::sync::EpochDomain::new()),
         })
     }
 
@@ -136,10 +142,10 @@ impl FrameArena {
     /// shared objects before publishing the resulting address space.
     pub(crate) fn snapshot_storage(&self) -> Result<Self, MmError> {
         #[cfg(unix)]
-        let mut snapshot = Self::new_process_shared(self.size, &self.reserved)?;
+        let snapshot = Self::new_process_shared(self.size, &self.reserved)?;
         #[cfg(not(unix))]
-        let mut snapshot = Self::new(self.size, &self.reserved)?;
-        *snapshot.state.get_mut().map_err(|_| {
+        let snapshot = Self::new(self.size, &self.reserved)?;
+        *snapshot.state.lock().map_err(|_| {
             MmError::InvalidArgument("snapshot arena allocation metadata poisoned")
         })? = self
             .state
@@ -147,6 +153,25 @@ impl FrameArena {
             .map_err(|_| MmError::InvalidArgument("arena allocation metadata poisoned"))?
             .clone();
         Ok(snapshot)
+    }
+
+    /// Epoch reclamation domain guarding concurrent frame/extent recycling.
+    #[inline]
+    pub fn ebr_domain(&self) -> &Arc<crate::vm::sync::EpochDomain> {
+        &self.ebr
+    }
+
+    /// Whether any exclusive LL/SC monitor has been registered on this arena's
+    /// physical memory domain.
+    #[inline]
+    pub(crate) fn has_registered_monitors(&self) -> bool {
+        self.domain.has_registered_monitors()
+    }
+
+    /// Attempt to advance the EBR epoch and recycle matured frames/extents.
+    #[inline]
+    pub fn try_reclaim(&self) {
+        let _ = self.ebr.try_advance();
     }
 
     /// The guest-physical memory holding every frame.
@@ -212,39 +237,59 @@ impl FrameArena {
         if !self.available() {
             return Err(MmError::OutOfMemory);
         }
-        let mut st = self.state.lock().unwrap();
-        if let Some(&frame) = st.free.last() {
-            self.prepare_storage(frame)?;
-            st.free.pop();
-            st.in_use += 1;
-            drop(st);
-            self.write(frame, &[0u8; PAGE_SIZE as usize]);
-            return Ok(frame);
-        }
-        loop {
-            let frame = st.bump;
-            if frame + PAGE_SIZE > st.top {
-                return Err(MmError::OutOfMemory);
+        for attempt in 0..2 {
+            let mut st = self.state.lock().unwrap();
+            if let Some(&frame) = st.free.last() {
+                self.prepare_storage(frame)?;
+                st.free.pop();
+                st.in_use += 1;
+                drop(st);
+                self.write(frame, &[0u8; PAGE_SIZE as usize]);
+                return Ok(frame);
             }
-            if self.is_reserved(frame) {
+            loop {
+                let frame = st.bump;
+                if frame + PAGE_SIZE > st.top {
+                    drop(st);
+                    if attempt == 0 && self.ebr.try_advance() > 0 {
+                        break;
+                    }
+                    return Err(MmError::OutOfMemory);
+                }
+                if self.is_reserved(frame) {
+                    st.bump += PAGE_SIZE;
+                    continue;
+                }
+                self.prepare_storage(frame)?;
+                // Never-used frames of an anonymous mapping are already zero.
                 st.bump += PAGE_SIZE;
-                continue;
+                st.in_use += 1;
+                return Ok(frame);
             }
-            self.prepare_storage(frame)?;
-            // Never-used frames of an anonymous mapping are already zero.
-            st.bump += PAGE_SIZE;
-            st.in_use += 1;
-            return Ok(frame);
         }
+        Err(MmError::OutOfMemory)
     }
 
-    /// Returns `frame` to the pool.
+    /// Returns `frame` to the pool. When parallel reader threads are active on
+    /// this arena's [`EpochDomain`], recycling is deferred until every pinned
+    /// reader passes a quiescent point.
     pub fn free(&self, frame: u64) {
         debug_assert_eq!(frame & (PAGE_SIZE - 1), 0);
         debug_assert!(frame < self.size);
-        let mut st = self.state.lock().unwrap();
-        st.in_use -= 1;
-        st.free.push(frame);
+        {
+            let mut st = self.state.lock().unwrap();
+            st.in_use -= 1;
+            if !self.ebr.has_participants() {
+                st.free.push(frame);
+                return;
+            }
+        }
+        let state = self.state.clone();
+        self.ebr.defer(move || {
+            if let Ok(mut st) = state.lock() {
+                st.free.push(frame);
+            }
+        });
     }
 
     /// Allocates an extent for a shared mapping and returns its
@@ -253,35 +298,52 @@ impl FrameArena {
         if !self.available() {
             return Err(MmError::OutOfMemory);
         }
-        let mut st = self.state.lock().unwrap();
-        if let Some(&pa) = st.free_extents.last() {
-            self.prepare_storage(pa)?;
-            st.free_extents.pop();
-            return Ok(pa);
-        }
-        loop {
-            let pa = st.top.saturating_sub(EXTENT) & !(EXTENT - 1);
-            if st.top < EXTENT || pa < st.bump {
-                return Err(MmError::OutOfMemory);
+        for attempt in 0..2 {
+            let mut st = self.state.lock().unwrap();
+            if let Some(&pa) = st.free_extents.last() {
+                self.prepare_storage(pa)?;
+                st.free_extents.pop();
+                return Ok(pa);
             }
-            if self
-                .reserved
-                .iter()
-                .any(|&(start, len)| pa < start.saturating_add(len) && pa + EXTENT > start)
-            {
+            loop {
+                let pa = st.top.saturating_sub(EXTENT) & !(EXTENT - 1);
+                if st.top < EXTENT || pa < st.bump {
+                    drop(st);
+                    if attempt == 0 && self.ebr.try_advance() > 0 {
+                        break;
+                    }
+                    return Err(MmError::OutOfMemory);
+                }
+                if self
+                    .reserved
+                    .iter()
+                    .any(|&(start, len)| pa < start.saturating_add(len) && pa + EXTENT > start)
+                {
+                    st.top = pa;
+                    continue;
+                }
+                self.prepare_storage(pa)?;
                 st.top = pa;
-                continue;
+                return Ok(pa);
             }
-            self.prepare_storage(pa)?;
-            st.top = pa;
-            return Ok(pa);
         }
+        Err(MmError::OutOfMemory)
     }
 
-    /// Returns extent `pa`, detached, to the pool.
+    /// Returns extent `pa`, detached, to the pool (deferred via EBR when
+    /// parallel reader threads are registered).
     pub fn free_extent(&self, pa: u64) {
         debug_assert_eq!(pa & (EXTENT - 1), 0);
-        self.state.lock().unwrap().free_extents.push(pa);
+        if !self.ebr.has_participants() {
+            self.state.lock().unwrap().free_extents.push(pa);
+            return;
+        }
+        let state = self.state.clone();
+        self.ebr.defer(move || {
+            if let Ok(mut st) = state.lock() {
+                st.free_extents.push(pa);
+            }
+        });
     }
 
     /// Whether guest-physical `pa` lies in the extents (above every frame).
@@ -459,14 +521,16 @@ impl FrameArena {
         Ok(())
     }
 
-    /// Reads `buf.len()` bytes at guest-physical `pa`. The range must lie in
-    /// one allocated frame.
+    /// Reads `buf.len()` bytes at guest-physical `pa` using data-race-free
+    /// atomic byte/word loads. The range must lie in one allocated frame.
     #[inline]
     pub fn read(&self, pa: u64, buf: &mut [u8]) {
         debug_assert!((pa & (PAGE_SIZE - 1)) + buf.len() as u64 <= PAGE_SIZE);
-        self.mem
-            .read_slice(buf, GuestAddress(pa))
-            .expect("arena frame address lies inside the arena");
+        let ptr = self.host_address(pa);
+        // SAFETY: `pa..pa+buf.len()` lies within one allocated arena frame.
+        unsafe {
+            crate::vm::memory::atomic_ram::read_bytes_relaxed_ptr(ptr, buf);
+        }
     }
 
     /// Writes `data` at guest-physical `pa`. The range must lie in one
@@ -474,7 +538,69 @@ impl FrameArena {
     #[inline]
     pub fn write(&self, pa: u64, data: &[u8]) {
         debug_assert!((pa & (PAGE_SIZE - 1)) + data.len() as u64 <= PAGE_SIZE);
-        crate::vm::memory::write_guest_memory(&self.mem, pa, data)
-            .expect("arena frame address lies inside the arena");
+        let ptr = self.host_address(pa);
+        self.domain
+            .with_coherent_host_write(ptr as usize, data.len(), || {
+                // SAFETY: `pa..pa+data.len()` lies within one allocated arena frame.
+                unsafe {
+                    crate::vm::memory::atomic_ram::write_bytes_relaxed_ptr(ptr, data);
+                }
+            });
+    }
+
+    /// Atomically load a 4-byte-aligned little-endian `u32` at guest-physical `pa`.
+    #[inline]
+    pub fn read_atomic_u32(&self, pa: u64) -> u32 {
+        debug_assert_eq!(pa & 3, 0);
+        let ptr = self.host_address(pa);
+        // SAFETY: 4-byte aligned address inside an allocated arena frame.
+        unsafe {
+            crate::vm::memory::atomic_ram::atomic_load_le_ptr(
+                ptr,
+                4,
+                std::sync::atomic::Ordering::Acquire,
+            ) as u32
+        }
+    }
+
+    /// Atomically store a 4-byte-aligned little-endian `u32` at guest-physical `pa`
+    /// and invalidate any exclusive reservations on its granule.
+    #[inline]
+    pub fn write_atomic_u32(&self, pa: u64, val: u32) {
+        debug_assert_eq!(pa & 3, 0);
+        let ptr = self.host_address(pa);
+        self.domain.with_coherent_host_write(ptr as usize, 4, || {
+            // SAFETY: 4-byte aligned address inside an allocated arena frame.
+            unsafe {
+                crate::vm::memory::atomic_ram::atomic_store_le_ptr(
+                    ptr,
+                    4,
+                    u64::from(val),
+                    std::sync::atomic::Ordering::Release,
+                );
+            }
+        });
+    }
+
+    /// Atomically compare-and-exchange a 4-byte-aligned little-endian `u32` at
+    /// guest-physical `pa`, invalidating exclusive reservations on success.
+    #[inline]
+    pub fn compare_exchange_u32(&self, pa: u64, expected: u32, desired: u32) -> Result<u32, u32> {
+        debug_assert_eq!(pa & 3, 0);
+        let ptr = self.host_address(pa);
+        let (old, ok) = self.domain.with_coherent_host_write(ptr as usize, 4, || {
+            // SAFETY: 4-byte aligned address inside an allocated arena frame.
+            unsafe {
+                crate::vm::memory::atomic_ram::atomic_cas_le_ptr(
+                    ptr,
+                    4,
+                    u64::from(expected),
+                    u64::from(desired),
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                )
+            }
+        });
+        if ok { Ok(old as u32) } else { Err(old as u32) }
     }
 }

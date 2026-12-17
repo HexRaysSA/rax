@@ -177,7 +177,7 @@ pub fn exit_to_user(space: &AddressSpace, abi: LinuxAbi, task_size: u64, t: &mut
     let mut ok = true;
     if r.sched_switch {
         if r.ids_changed || abi == LinuxAbi::Aarch64 {
-            ok = set_ids(space, r.addr, 0, 0, 0);
+            ok = set_ids(space, r.addr, t.cpu_id, 0, t.cpu_id);
         }
         if ok && r.user_irq {
             ok = handle_cs(space, task_size, t);

@@ -254,6 +254,29 @@ pub(crate) fn fill_from_json(value: &Value, out: &mut RaxDecoded) {
     }
 }
 
+/// Pure, stateless single-instruction decode over a validated Rust slice.
+/// Shared by `rax_decode` and `rax_decode_batch`.
+pub(crate) fn decode_slice(arch: RaxArch, mode: u32, pc: u64, slice: &[u8]) -> RaxDecoded {
+    if arch == RaxArch::X86 {
+        let bits = match mode & (RAX_MODE_16 | RAX_MODE_32 | RAX_MODE_64) {
+            RAX_MODE_16 => 16,
+            RAX_MODE_32 => 32,
+            _ => 64,
+        };
+        return crate::instruction_info::decode_x86(bits, pc, &slice[..slice.len().min(15)])
+            .decoded;
+    }
+    let opts = oracle_options(arch, mode, pc);
+    match decode_to_json(slice, &opts) {
+        Ok(value) => {
+            let mut d = RaxDecoded::zeroed();
+            fill_from_json(&value, &mut d);
+            d
+        }
+        Err(_) => RaxDecoded::zeroed(),
+    }
+}
+
 // ===========================================================================
 // FFI: static decode
 // ===========================================================================
@@ -294,36 +317,11 @@ pub extern "C" fn rax_decode(
         };
 
         let slice = unsafe { slice::from_raw_parts(bytes as *const u8, len) };
-        if arch == RaxArch::X86 {
-            // Same code-size selection as oracle_options: rax_decode reports
-            // mode errors for no architecture, so unknown bits default to 64.
-            let bits = match mode & (RAX_MODE_16 | RAX_MODE_32 | RAX_MODE_64) {
-                RAX_MODE_16 => 16,
-                RAX_MODE_32 => 32,
-                _ => 64,
-            };
-            let info = crate::instruction_info::decode_x86(bits, pc, &slice[..slice.len().min(15)]);
-            // SAFETY: caller supplied a writable RaxDecoded, validated above.
-            unsafe {
-                *out = info.decoded;
-            }
-            return RaxStatus::Ok;
+        let d = decode_slice(arch, mode, pc, slice);
+        // SAFETY: caller supplied a writable RaxDecoded, validated above.
+        unsafe {
+            *out = d;
         }
-        let opts = oracle_options(arch, mode, pc);
-
-        match decode_to_json(slice, &opts) {
-            Ok(value) => {
-                let mut d = RaxDecoded::zeroed();
-                fill_from_json(&value, &mut d);
-                unsafe {
-                    *out = d;
-                }
-                RaxStatus::Ok
-            }
-            Err(_) => {
-                // Undecodable / truncated: well-formed call, invalid bytes.
-                RaxStatus::Ok
-            }
-        }
+        RaxStatus::Ok
     })
 }

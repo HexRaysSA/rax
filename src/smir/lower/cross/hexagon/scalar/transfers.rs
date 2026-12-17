@@ -475,6 +475,7 @@ impl<H: Host> Compiler<'_, H> {
                 dst,
                 ref addr,
                 width: width @ (MemWidth::B4 | MemWidth::B8),
+                ..
             } if matches!(dst, VReg::Virtual(_))
                 || (width == MemWidth::B4
                     && matches!(dst, VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31))))) =>
@@ -494,6 +495,7 @@ impl<H: Host> Compiler<'_, H> {
                 src,
                 ref addr,
                 width: width @ (MemWidth::B4 | MemWidth::B8),
+                ..
             } => {
                 // A failed SC is a predicate result, even if the address
                 // would fault on a normal store. The reservation service

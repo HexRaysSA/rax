@@ -19226,6 +19226,7 @@ fn smir_aarch64_native_lowering_matches_qemu_oracle_inner() {
             dst: arm_x(0),
             addr: native_direct_addr.clone(),
             width: MemWidth::B8,
+            order: MemoryOrder::Relaxed,
         }],
         st,
     );
@@ -19244,6 +19245,7 @@ fn smir_aarch64_native_lowering_matches_qemu_oracle_inner() {
             src: arm_x(3),
             addr: native_direct_addr.clone(),
             width: MemWidth::B8,
+            order: MemoryOrder::Relaxed,
         }],
         st,
     );
@@ -21523,12 +21525,14 @@ fn smir_aarch64_native_lowering_matches_qemu_oracle_inner() {
             dst: arm_x(0),
             addr: native_direct_addr.clone(),
             width: MemWidth::B8,
+            order: MemoryOrder::Relaxed,
         },
         OpKind::StoreExclusive {
             status: arm_x(2),
             src: arm_x(3),
             addr: native_direct_addr.clone(),
             width: MemWidth::B8,
+            order: MemoryOrder::Relaxed,
         },
     ])
     .unwrap_or_else(|e| {

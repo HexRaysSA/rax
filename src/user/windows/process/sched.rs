@@ -53,8 +53,8 @@ pub enum RunStatus {
 #[derive(Default)]
 pub(super) struct Scheduler {
     previous: u32,
-    last_exit: u32,
-    terminal: Option<ExitStatus>,
+    pub(super) last_exit: u32,
+    pub(super) terminal: Option<ExitStatus>,
 }
 
 impl Scheduler {
@@ -249,7 +249,7 @@ impl Scheduler {
 /// Execute one process CPU slice through the selected module/private ISA map.
 /// Direct installed-leaf tests use this same boundary as the scheduler so a
 /// paired AMD64 thread cannot decode its selected x64 entry as ARM64 startup.
-fn run_cpu(p: &Proc, cpu: &mut WinCpu, budget: u64) -> CpuStop {
+pub(super) fn run_cpu(p: &Proc, cpu: &mut WinCpu, budget: u64) -> CpuStop {
     if p.arch == WinArch::X64
         && (p.modules.has_hybrid_code() || p.vm.has_code_bitmap() || cpu.is_arm64ec())
     {
@@ -271,7 +271,7 @@ fn run(p: &mut Proc) -> ExitStatus {
     Scheduler::default().run(p)
 }
 
-fn shutdown(p: &mut Proc, code: u32) -> ExitStatus {
+pub(super) fn shutdown(p: &mut Proc, code: u32) -> ExitStatus {
     // A terminated address space must not be written merely to unregister
     // dormant lock waiters. Drop host registrations/pins before thread teardown.
     sync::on_process_exit(p);
@@ -317,7 +317,7 @@ fn shutdown(p: &mut Proc, code: u32) -> ExitStatus {
     }
 }
 
-fn apply_outcome(p: &mut Proc, mut t: Thread, mut outcome: Outcome, last_exit: &mut u32) {
+pub(super) fn apply_outcome(p: &mut Proc, mut t: Thread, mut outcome: Outcome, last_exit: &mut u32) {
     if let Outcome::ProcessTerminate(code) = outcome {
         // The address space is dying: guest rollback/LDR writes and DLL/FLS
         // callbacks must not override forced termination or its exit status.
@@ -393,6 +393,7 @@ fn apply_outcome(p: &mut Proc, mut t: Thread, mut outcome: Outcome, last_exit: &
     }
     if let Outcome::ThreadExit(code) = outcome
         && p.threads.is_empty()
+        && p.parallel_in_flight == 0
         && p.loader.exiting_threads.contains(&t.tid)
         && !p.modules.list.is_empty()
     {
@@ -504,7 +505,7 @@ fn clear_on_thread_switch(p: &mut Proc, previous: u32, next: u32) {
     }
 }
 
-fn tick_timers(p: &mut Proc, now: Instant) -> std::io::Result<()> {
+pub(super) fn tick_timers(p: &mut Proc, now: Instant) -> std::io::Result<()> {
     for (_, object) in p.objects.iter_mut() {
         if let Object::ThreadpoolTimer {
             callback,
@@ -556,7 +557,7 @@ fn tick_timers(p: &mut Proc, now: Instant) -> std::io::Result<()> {
     Ok(())
 }
 
-fn next_deadline(p: &mut Proc) -> Option<Instant> {
+pub(super) fn next_deadline(p: &mut Proc) -> Option<Instant> {
     let thread_deadline = p
         .threads
         .values()
@@ -787,7 +788,7 @@ fn windows_current_el(p: &Proc, t: &mut Thread, pc: u64) -> bool {
     true
 }
 
-fn handle_stop(p: &mut Proc, t: &mut Thread, stop: CpuStop) -> Outcome {
+pub(super) fn handle_stop(p: &mut Proc, t: &mut Thread, stop: CpuStop) -> Outcome {
     match stop {
         CpuStop::Fault(f) => access_fault(p, t, f),
         CpuStop::X86Event(e) => x86_event(p, t, e),
@@ -845,7 +846,7 @@ pub(crate) fn continue_alertable(p: &mut Proc, t: &mut Thread) -> Outcome {
     }
 }
 
-fn begin_apcs(p: &mut Proc, t: &mut Thread, wait_status: Option<u64>) -> Outcome {
+pub(super) fn begin_apcs(p: &mut Proc, t: &mut Thread, wait_status: Option<u64>) -> Outcome {
     let saved = RegContext::capture(&t.cpu);
     let sp = t.cpu.sp();
     let site = CallSite {
@@ -955,6 +956,8 @@ mod tests {
             pid: 4,
             parent_pid: 0,
             family_ids: None,
+            virtual_cpus: 1,
+            parallel_in_flight: 0,
             children: Default::default(),
             creation_manifest: None,
             peb: 0,

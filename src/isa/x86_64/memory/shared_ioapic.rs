@@ -15,11 +15,71 @@ impl Mmu {
         self.flush_tlb();
     }
 
+    pub(crate) fn attach_hpet(&mut self, hpet: Arc<Mutex<crate::devices::hpet::Hpet>>) {
+        self.shared_hpet = Some(hpet);
+        self.refresh_ram_fast_limit();
+        self.flush_tlb();
+    }
+
     pub(super) fn refresh_ram_fast_limit(&mut self) {
         self.ram_fast_len = self.ram_len.min(LAPIC_BASE).min(self.pci_ap_lo);
         if self.ioapic_mmio {
             self.ram_fast_len = self.ram_fast_len.min(IOAPIC_BASE);
         }
+        if self.shared_hpet.is_some() {
+            self.ram_fast_len = self.ram_fast_len.min(crate::devices::hpet::HPET_BASE);
+        }
+    }
+
+    #[inline]
+    pub(super) fn overlaps_hpet(&self, address: u64, size: u64) -> bool {
+        use crate::devices::hpet::{HPET_BASE, HPET_SIZE};
+        self.shared_hpet.is_some()
+            && size != 0
+            && address < HPET_BASE + HPET_SIZE
+            && address.checked_add(size).is_none_or(|end| end > HPET_BASE)
+    }
+
+    pub(super) fn read_shared_hpet(&self, address: u64, data: &mut [u8]) -> Result<bool> {
+        use crate::devices::hpet::{HPET_BASE, HPET_SIZE};
+        if !self.overlaps_hpet(address, data.len() as u64) {
+            return Ok(false);
+        }
+        if address < HPET_BASE
+            || address
+                .checked_add(data.len() as u64)
+                .is_none_or(|end| end > HPET_BASE + HPET_SIZE)
+        {
+            return Err(Error::Emulator("access crosses the HPET boundary".into()));
+        }
+        let Some(ref hpet) = self.shared_hpet else {
+            return Ok(false);
+        };
+        hpet.lock()
+            .map_err(|_| Error::Emulator("HPET MMIO lock poisoned".into()))?
+            .read(address, data);
+        Ok(true)
+    }
+
+    pub(super) fn write_shared_hpet(&self, address: u64, data: &[u8]) -> Result<bool> {
+        use crate::devices::hpet::{HPET_BASE, HPET_SIZE};
+        if !self.overlaps_hpet(address, data.len() as u64) {
+            return Ok(false);
+        }
+        if address < HPET_BASE
+            || address
+                .checked_add(data.len() as u64)
+                .is_none_or(|end| end > HPET_BASE + HPET_SIZE)
+        {
+            return Err(Error::Emulator("access crosses the HPET boundary".into()));
+        }
+        let Some(ref hpet) = self.shared_hpet else {
+            return Ok(false);
+        };
+        hpet.lock()
+            .map_err(|_| Error::Emulator("HPET MMIO lock poisoned".into()))?
+            .write(address, data);
+        Ok(true)
     }
 
     #[inline]

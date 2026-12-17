@@ -22,7 +22,7 @@ fn fault<T>(result: Result<T, TableError>) -> MemFault {
 }
 
 fn current(tables: &OnExitState, table: u64) -> (u64, bool, Option<Buffer>, u64) {
-    let entry = tables.0.borrow().tables[&table];
+    let entry = tables.0.lock().unwrap().tables[&table];
     (
         entry.generation,
         entry.initialized,
@@ -52,14 +52,14 @@ fn initialize_writes_exact_three_guest_pointers_and_requires_valid_alignment() {
             tables.initialize(c.p, table + 1),
             Err(TableError::Invalid)
         ));
-        assert!(tables.0.borrow().tables.is_empty());
+        assert!(tables.0.lock().unwrap().tables.is_empty());
         tables.initialize(c.p, table).unwrap();
         assert_eq!(read_table(c.p, table).unwrap(), [0; 3]);
         assert_eq!(c.mem().u8(table + 3 * width).unwrap(), 0xA5);
         assert_eq!(current(&tables, table), (1, true, None, 0));
         tables.initialize(c.p, table).unwrap();
         assert_eq!(current(&tables, table), (2, true, None, 0));
-        assert!(tables.0.borrow().owned.is_empty());
+        assert!(tables.0.lock().unwrap().owned.is_empty());
     });
 }
 
@@ -90,7 +90,7 @@ fn initialization_cross_page_fault_is_atomic_and_preserves_old_generation() {
             c.mem().bytes(table, 3 * width as usize).unwrap(),
             vec![0x6D; 3 * width as usize]
         );
-        assert!(tables.0.borrow().tables.is_empty());
+        assert!(tables.0.lock().unwrap().tables.is_empty());
         c.p.vm
             .protect(mapping + PAGE_SIZE, PAGE_SIZE, prot::READWRITE)
             .unwrap();
@@ -156,8 +156,8 @@ fn execute_is_lifo_skips_null_and_invalidates_until_reinitialize() {
         }
         assert_eq!(drain.next(c.p).unwrap(), None);
         drain.finish(c.p).unwrap();
-        assert_eq!(tables.0.borrow().active, 0);
-        assert!(tables.0.borrow().owned.is_empty());
+        assert_eq!(tables.0.lock().unwrap().active, 0);
+        assert!(tables.0.lock().unwrap().owned.is_empty());
         assert!(tables.take_abandoned().unwrap().is_empty());
         assert!(c.p.heaps.size(h, buffer.base).is_err());
         tables.initialize(c.p, table).unwrap();
@@ -223,7 +223,7 @@ fn readonly_header_fault_preserves_append_detach_and_owned_blocks() {
         assert_eq!(current(&tables, table), before);
         assert_eq!(read_table(c.p, table).unwrap(), fields);
         assert_eq!(c.p.heaps.blocks(h), blocks);
-        assert_eq!(tables.0.borrow().active, 0);
+        assert_eq!(tables.0.lock().unwrap().active, 0);
         let buffer = before.2.unwrap();
         assert_eq!(
             c.mem()
@@ -322,7 +322,7 @@ fn allocator_candidate_alias_does_not_zero_caller_table_or_publish_a_block() {
         assert_eq!(read_table(c.p, table).unwrap(), [0; 3]);
         assert_eq!(current(&tables, table), before);
         assert!(c.p.heaps.blocks(h).is_empty());
-        assert!(tables.0.borrow().owned.is_empty());
+        assert!(tables.0.lock().unwrap().owned.is_empty());
         tables.discard_process(c.p).unwrap();
     });
 }
@@ -354,7 +354,7 @@ fn growth_source_fault_rolls_back_candidate_and_retry_uses_old_generation() {
         assert_eq!(current(&tables, table), before);
         assert_eq!(read_table(c.p, table).unwrap(), fields);
         assert_eq!(c.p.heaps.blocks(h), blocks);
-        assert_eq!(tables.0.borrow().owned.len(), 1);
+        assert_eq!(tables.0.lock().unwrap().owned.len(), 1);
         c.p.vm.protect(h, PAGE_SIZE, prot::READONLY).unwrap();
         tables.register(c.p, h, table, 0xABCD).unwrap();
         assert!(c.p.heaps.size(h, old.base).is_err());
@@ -434,7 +434,7 @@ fn lazy_reads_observe_future_mutation_and_fault_does_not_pop_unread_slot() {
         // Detached completion requires neither caller-table nor buffer writes.
         c.p.vm.free(table, 0, mem::RELEASE).unwrap();
         drain.finish(c.p).unwrap();
-        assert!(tables.0.borrow().owned.is_empty());
+        assert!(tables.0.lock().unwrap().owned.is_empty());
     });
 }
 
@@ -471,8 +471,8 @@ fn reinitialize_and_nested_execute_do_not_clobber_detached_generations() {
         assert_eq!(current(&tables, table), final_entry);
         assert_eq!(read_table(c.p, table).unwrap(), final_fields);
         assert!(c.p.heaps.size(h, old.base).is_err());
-        assert_eq!(tables.0.borrow().active, 0);
-        assert_eq!(tables.0.borrow().owned.len(), 1);
+        assert_eq!(tables.0.lock().unwrap().active, 0);
+        assert_eq!(tables.0.lock().unwrap().owned.len(), 1);
         tables.discard_process(c.p).unwrap();
     });
 }
@@ -493,9 +493,9 @@ fn abandoned_receipts_preserve_owner_and_free_only_their_generation() {
         let next = current(&tables, table);
         let fields = read_table(c.p, table).unwrap();
         drop(drain);
-        assert_eq!(tables.0.borrow().active, 0);
+        assert_eq!(tables.0.lock().unwrap().active, 0);
         assert_eq!(
-            Rc::strong_count(&tables.0),
+            Arc::strong_count(&tables.0),
             1,
             "queue retains only a weak registry link"
         );
@@ -511,7 +511,7 @@ fn abandoned_receipts_preserve_owner_and_free_only_their_generation() {
         assert!(c.p.heaps.size(h, old.base).is_err());
         assert_eq!(current(&tables, table), next);
         assert_eq!(read_table(c.p, table).unwrap(), fields);
-        assert_eq!(tables.0.borrow().owned.len(), 1);
+        assert_eq!(tables.0.lock().unwrap().owned.len(), 1);
         assert!(tables.take_abandoned().unwrap().is_empty());
         tables.discard_process(c.p).unwrap();
     });
@@ -530,18 +530,18 @@ fn receipt_extraction_preserves_pre_reserved_capacity_for_live_drops() {
         }
         let first = tables.begin_execute(c.p, table, c.t.tid).unwrap();
         let second = tables.begin_execute(c.p, other, c.t.tid + 1).unwrap();
-        let capacity = tables.0.borrow().abandoned.capacity();
+        let capacity = tables.0.lock().unwrap().abandoned.capacity();
         drop(first);
         let receipts = tables.take_abandoned().unwrap();
         assert_eq!(receipts.len(), 1);
-        assert_eq!(tables.0.borrow().abandoned.capacity(), capacity);
+        assert_eq!(tables.0.lock().unwrap().abandoned.capacity(), capacity);
         drop(second);
-        assert_eq!(tables.0.borrow().abandoned.capacity(), capacity);
+        assert_eq!(tables.0.lock().unwrap().abandoned.capacity(), capacity);
         for receipt in receipts.into_iter().chain(tables.take_abandoned().unwrap()) {
             cleanup_abandoned(c.p, receipt).unwrap();
         }
-        assert!(tables.0.borrow().owned.is_empty());
-        assert_eq!(tables.0.borrow().active, 0);
+        assert!(tables.0.lock().unwrap().owned.is_empty());
+        assert_eq!(tables.0.lock().unwrap().active, 0);
     });
 }
 
@@ -562,14 +562,14 @@ fn process_discard_reaps_all_host_blocks_without_guest_access_or_callbacks() {
             tables.discard_process(c.p),
             Err(TableError::Internal(_))
         ));
-        assert_eq!(tables.0.borrow().owned.len(), 2);
+        assert_eq!(tables.0.lock().unwrap().owned.len(), 2);
         drop(drain);
         let fields = read_table(c.p, other).unwrap();
         c.p.vm.protect(table, PAGE_SIZE, prot::NOACCESS).unwrap();
         tables.discard_process(c.p).unwrap();
         assert_eq!(c.p.heaps.blocks(h), blocks);
-        assert!(tables.0.borrow().tables.is_empty());
-        assert!(tables.0.borrow().owned.is_empty());
+        assert!(tables.0.lock().unwrap().tables.is_empty());
+        assert!(tables.0.lock().unwrap().owned.is_empty());
         assert!(tables.take_abandoned().unwrap().is_empty());
         c.p.vm.protect(table, PAGE_SIZE, prot::READONLY).unwrap();
         assert_eq!(read_table(c.p, other).unwrap(), fields);
@@ -586,7 +586,7 @@ fn generation_and_guest_address_exhaustion_fail_without_publication() {
         tables.register(c.p, h, table, 0x1234).unwrap();
         tables
             .0
-            .borrow_mut()
+            .lock().unwrap()
             .tables
             .get_mut(&table)
             .unwrap()
@@ -676,6 +676,6 @@ fn destroyed_private_heap_is_an_explicit_internal_error_before_callback_reads() 
             tables.discard_process(c.p),
             Err(TableError::Internal(_))
         ));
-        assert!(tables.0.borrow().owned.is_empty());
+        assert!(tables.0.lock().unwrap().owned.is_empty());
     });
 }

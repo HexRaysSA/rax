@@ -70,6 +70,7 @@ fn store_exclusive_translates_helper_ok_to_status() {
             src: x(0),
             addr: Address::Direct(x(1)),
             width: MemWidth::B4,
+            order: MemoryOrder::Relaxed,
         },
     );
     b.set_terminator(Terminator::Return { values: vec![] });
@@ -606,6 +607,7 @@ mod exec_tests {
                 src: x(0),
                 addr: Address::Direct(x(1)),
                 width: MemWidth::B4,
+                order: MemoryOrder::Relaxed,
             },
         );
         b.set_terminator(Terminator::Return { values: vec![] });
@@ -643,6 +645,7 @@ mod exec_tests {
                 src: x(0),
                 addr: Address::Direct(x(1)),
                 width: MemWidth::B4,
+                order: MemoryOrder::Relaxed,
             },
         );
         b.set_terminator(Terminator::Return { values: vec![] });

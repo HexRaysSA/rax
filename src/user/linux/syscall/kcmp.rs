@@ -74,15 +74,23 @@ fn object(c: &Ctx<'_>, t: Task, ty: i32) -> usize {
     };
     match ty {
         kind::IO | kind::SYSVSEM => {
-            let th = c
-                .thread_refs()
-                .into_iter()
-                .find(|th| th.tid == tid)
-                .expect("own thread");
-            if ty == kind::IO {
-                th.sched.lock().unwrap().io.as_ref().map_or(0, |io| io.id())
+            if let Some(th) = c.thread_refs().into_iter().find(|th| th.tid == tid) {
+                if ty == kind::IO {
+                    th.sched.lock().unwrap().io.as_ref().map_or(0, |io| io.id())
+                } else {
+                    th.sysvsem.as_ref().map_or(0, |l| l.id())
+                }
+            } else if let Some(inboxes) = &c.p.parallel_inboxes {
+                if ty == kind::IO {
+                    inboxes
+                        .sched_of(tid)
+                        .and_then(|s| s.lock().unwrap().io.as_ref().map(|io| io.id()))
+                        .unwrap_or(0)
+                } else {
+                    inboxes.sysvsem_id(tid)
+                }
             } else {
-                th.sysvsem.as_ref().map_or(0, |l| l.id())
+                0
             }
         }
         _ => process_object(c),

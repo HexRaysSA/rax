@@ -22,9 +22,20 @@ pub fn add_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
     let src = vcpu.get_reg8(reg, has_rex);
 
     if is_memory {
-        let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
-        let result = dst.wrapping_add(src) & 0xFF;
-        vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+        let (dst, result) = if ctx.has_lock {
+            vcpu.mmu.atomic_rmw_mem(
+                addr,
+                1,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Add,
+                src,
+                &vcpu.sregs,
+            )?
+        } else {
+            let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
+            let result = dst.wrapping_add(src) & 0xFF;
+            vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+            (dst, result)
+        };
         vcpu.set_lazy_add(dst, src, result, 1);
     } else {
         let dst = vcpu.get_reg8(rm, has_rex);
@@ -43,9 +54,20 @@ pub fn add_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let src = vcpu.get_reg(reg, op_size);
 
     if is_memory {
-        let dst = vcpu.read_mem(addr, op_size)?;
-        let result = dst.wrapping_add(src);
-        vcpu.write_mem(addr, result, op_size)?;
+        let (dst, result) = if ctx.has_lock {
+            vcpu.mmu.atomic_rmw_mem(
+                addr,
+                op_size,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Add,
+                src,
+                &vcpu.sregs,
+            )?
+        } else {
+            let dst = vcpu.read_mem(addr, op_size)?;
+            let result = dst.wrapping_add(src);
+            vcpu.write_mem(addr, result, op_size)?;
+            (dst, result)
+        };
         vcpu.set_lazy_add(dst, src, result, op_size);
     } else {
         let dst = vcpu.get_reg(rm, op_size);
@@ -131,9 +153,20 @@ pub fn adc_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
     let cf_val = if cf_in { 1u64 } else { 0 };
 
     if is_memory {
-        let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
-        let result = dst.wrapping_add(src).wrapping_add(cf_val) & 0xFF;
-        vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+        let (dst, result) = if ctx.has_lock {
+            vcpu.mmu.atomic_rmw_mem(
+                addr,
+                1,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Adc(cf_in),
+                src,
+                &vcpu.sregs,
+            )?
+        } else {
+            let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
+            let result = dst.wrapping_add(src).wrapping_add(cf_val) & 0xFF;
+            vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+            (dst, result)
+        };
         flags::update_flags_adc(&mut vcpu.regs.rflags, dst, src, cf_in, result, 1);
     } else {
         let dst = vcpu.get_reg8(rm, has_rex);
@@ -156,9 +189,20 @@ pub fn adc_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let cf_val = if cf_in { 1u64 } else { 0 };
 
     if is_memory {
-        let dst = vcpu.read_mem(addr, op_size)?;
-        let result = dst.wrapping_add(src).wrapping_add(cf_val);
-        vcpu.write_mem(addr, result, op_size)?;
+        let (dst, result) = if ctx.has_lock {
+            vcpu.mmu.atomic_rmw_mem(
+                addr,
+                op_size,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Adc(cf_in),
+                src,
+                &vcpu.sregs,
+            )?
+        } else {
+            let dst = vcpu.read_mem(addr, op_size)?;
+            let result = dst.wrapping_add(src).wrapping_add(cf_val);
+            vcpu.write_mem(addr, result, op_size)?;
+            (dst, result)
+        };
         flags::update_flags_adc(&mut vcpu.regs.rflags, dst, src, cf_in, result, op_size);
     } else {
         let dst = vcpu.get_reg(rm, op_size);

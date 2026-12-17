@@ -24,11 +24,13 @@ pub mod clock;
 pub mod console;
 pub mod cpu;
 pub mod darwin;
+pub mod debug;
 pub(crate) mod entropy;
 pub mod image;
 pub mod linux;
 pub mod mm;
 pub(crate) mod readiness;
+pub mod sched;
 pub mod supplied_fs;
 #[cfg(all(test, unix))]
 mod test_fork;

@@ -19,9 +19,12 @@
 //!   NULL handles and out-of-range arguments are reported, never dereferenced.
 //! * Every entry point is wrapped in a panic guard so a Rust panic can never
 //!   unwind across the FFI boundary; it is converted to [`RaxStatus::Internal`].
-//! * An `rax_engine` handle is *not* thread-safe: a single handle must be used
-//!   from one thread at a time. Distinct handles are fully independent and may
-//!   be driven from different threads concurrently.
+//! * An `rax_engine` handle is *not* generally thread-safe: drive a single
+//!   handle from one thread at a time. The exception is `rax_emu_stop`, which
+//!   is safe to invoke asynchronously from any thread while `rax_emu_start` /
+//!   `rax_emu_step` is running. Distinct handles are independent and may run
+//!   concurrently. Multi-vCPU execution is exposed through `rax_vm_*`, whose
+//!   `rax_vm_stop` and `rax_vm_vcpu_kick` are thread-safe from any thread.
 //! * The library never takes ownership of caller buffers; it copies in/out.
 
 #![allow(clippy::missing_safety_doc)]
@@ -47,6 +50,7 @@ mod fault;
 mod hook;
 mod instruction_info;
 mod mem;
+mod oracle_batch;
 mod pauth;
 mod process;
 mod reg;
@@ -55,6 +59,7 @@ mod smir;
 mod status;
 mod user;
 mod vcpu;
+mod vm;
 mod x87;
 
 #[cfg(test)]
@@ -64,10 +69,18 @@ pub use arm32_profile::*;
 pub use arm64_fp::*;
 pub use fault::*;
 pub use instruction_info::*;
+pub use oracle_batch::{RaxBatchItem, rax_analyze_batch, rax_decode_batch};
 pub use pauth::*;
 pub use process::*;
 pub use smir::*;
 pub use status::RaxStatus;
+pub use vm::{
+    RAX_THREADING_AUTO, RAX_THREADING_DETERMINISTIC, RAX_THREADING_PARALLEL, RAX_VM_MAX_VCPUS,
+    RaxVm, RaxVmConfig, rax_vm_close, rax_vm_mem_map, rax_vm_mem_read, rax_vm_mem_write,
+    rax_vm_open, rax_vm_run, rax_vm_stop, rax_vm_vcpu_count, rax_vm_vcpu_kick,
+    rax_vm_vcpu_last_exit, rax_vm_vcpu_reg_read, rax_vm_vcpu_reg_read_u64, rax_vm_vcpu_reg_write,
+    rax_vm_vcpu_reg_write_u64,
+};
 
 // Re-export the FFI surface and ABI constants from each module so they form a
 // tidy Rust API for rlib consumers in addition to the C ABI. (The
@@ -121,7 +134,7 @@ pub use user::{
 /// ABI major version. Incremented only on a breaking ABI change.
 pub const RAX_API_MAJOR: u32 = 1;
 /// ABI minor version. Incremented when backward-compatible additions are made.
-pub const RAX_API_MINOR: u32 = 19;
+pub const RAX_API_MINOR: u32 = 20;
 /// ABI patch version.
 pub const RAX_API_PATCH: u32 = 0;
 
@@ -187,7 +200,7 @@ pub extern "C" fn rax_version_string() -> *const c_char {
     concat!(
         env!("CARGO_PKG_VERSION"),
         " (rax-capi ABI ",
-        "1.19.0",
+        "1.20.0",
         ")\0"
     )
     .as_ptr() as *const c_char

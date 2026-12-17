@@ -1114,6 +1114,7 @@ fn lowers_load_exclusive_direct() {
             dst: x(0),
             addr: Address::Direct(x(1)),
             width: MemWidth::B8,
+            order: MemoryOrder::Relaxed,
         },
     );
     builder.set_terminator(Terminator::Return { values: vec![] });
@@ -1138,6 +1139,7 @@ fn lowers_store_exclusive_direct() {
             src: x(3),
             addr: Address::Direct(x(1)),
             width: MemWidth::B4,
+            order: MemoryOrder::Relaxed,
         },
     );
     builder.set_terminator(Terminator::Return { values: vec![] });
@@ -1165,6 +1167,7 @@ fn issue_10_rejects_store_exclusive_status_register_overlap() {
         src: x(2),
         addr: Address::Direct(x(1)),
         width: MemWidth::B4,
+        order: MemoryOrder::Relaxed,
     })
     .unwrap_err();
     assert!(
@@ -1178,6 +1181,7 @@ fn issue_10_rejects_store_exclusive_status_register_overlap() {
         src: x(3),
         addr: Address::Direct(x(1)),
         width: MemWidth::B4,
+        order: MemoryOrder::Relaxed,
     })
     .unwrap_err();
     assert!(
@@ -1192,6 +1196,7 @@ fn issue_10_rejects_store_exclusive_status_register_overlap() {
             src: x(3),
             addr: Address::Direct(x(1)),
             width: MemWidth::B4,
+            order: MemoryOrder::Relaxed,
         })
         .is_ok(),
         "non-overlapping STXR must lower"

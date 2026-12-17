@@ -292,12 +292,14 @@ fn locked_access_requires_a_final_conflict_free_boundary() {
         dst,
         addr: address.clone(),
         width,
+        order: crate::smir::ir::types::MemoryOrder::Acquire,
     };
     let sc = |width, status| K::StoreExclusive {
         status,
         src: r(2),
         addr: address.clone(),
         width,
+        order: crate::smir::ir::types::MemoryOrder::Release,
     };
     let admit = |body| lower_both(&packet(body), Profile::CycleAndTimer).is_some();
     for width in [B1, B2, B4, B8, B16, B32, B64] {

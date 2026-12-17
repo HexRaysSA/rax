@@ -361,6 +361,28 @@ impl DarwinCpu {
         }
     }
 
+    /// Runs at most `budget` retired guest instructions across both x86-64 and arm64.
+    pub fn run_deterministic(&mut self, budget: u64) -> Trap {
+        match self {
+            DarwinCpu::X86_64(cpu) => {
+                let exit = cpu.run_budget(budget);
+                x86_trap(cpu, exit)
+            }
+            DarwinCpu::Arm64(cpu) => {
+                let exit = cpu.run(budget);
+                arm64_trap(cpu, exit)
+            }
+        }
+    }
+
+    /// Discard cached native translations after cross-thread code/mapping changes.
+    pub fn discard_native_code(&mut self) {
+        match self {
+            DarwinCpu::X86_64(cpu) => cpu.discard_native_code(),
+            DarwinCpu::Arm64(cpu) => cpu.discard_native_code(),
+        }
+    }
+
     /// Executes one guest instruction without admitting a native region.
     /// A `Yield` means that instruction retired without a synchronous event.
     pub(crate) fn step(&mut self) -> Trap {
@@ -530,14 +552,6 @@ impl DarwinCpu {
         };
         let pc = self.pc();
         self.set_pc(pc.wrapping_sub(len));
-    }
-
-    /// Discards compiled native code (after a host `fork`).
-    pub fn discard_native_code(&mut self) {
-        match self {
-            DarwinCpu::X86_64(cpu) => cpu.discard_native_code(),
-            DarwinCpu::Arm64(cpu) => cpu.discard_native_code(),
-        }
     }
 }
 

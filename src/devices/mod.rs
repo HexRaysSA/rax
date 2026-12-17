@@ -13,6 +13,7 @@ pub mod hpet;
 pub mod i8042;
 pub mod ide;
 pub mod integrator;
+pub mod io_pool;
 pub mod ioapic;
 pub mod lapic;
 pub mod map;

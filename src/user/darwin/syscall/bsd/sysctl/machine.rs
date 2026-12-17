@@ -211,7 +211,7 @@ const X86_BUS_HZ: u64 = 100_000_000;
 pub fn value(ctx: &Ctx<'_>, name: &str) -> Value {
     let abi = ctx.proc.abi;
     let arm = abi == DarwinAbi::Arm64;
-    let ncpu = i32::from(commpage::NCPUS);
+    let ncpu = i32::from(ctx.proc.machine.ncpus.max(1));
     let page = abi.user_page_size();
     let c = caches(abi);
     let tb = if arm { ARM64_COUNTER_HZ } else { 1_000_000_000 };
@@ -227,7 +227,7 @@ pub fn value(ctx: &Ctx<'_>, name: &str) -> Value {
         return v;
     }
     if let Some(level) = name.strip_prefix("hw.perflevel") {
-        return perflevel(level, &c);
+        return perflevel(level, &c, ncpu);
     }
     if !arm && name.starts_with("machdep.") {
         return super::intel::value(ctx, name);
@@ -366,12 +366,11 @@ fn optional(
 }
 
 /// `hw.perflevel<n>.<name>` (`rest` is `<n>.<name>`): the one level, 0.
-fn perflevel(rest: &str, c: &Caches) -> Value {
+fn perflevel(rest: &str, c: &Caches, ncpu: i32) -> Value {
     let (level, leaf) = rest.split_once('.').unwrap_or((rest, ""));
     if level != "0" {
         return Value::Err(Errno::ENOENT);
     }
-    let ncpu = i32::from(commpage::NCPUS);
     match leaf {
         "physicalcpu" | "physicalcpu_max" | "logicalcpu" | "logicalcpu_max" | "cpusperl2" => {
             Value::int(ncpu)

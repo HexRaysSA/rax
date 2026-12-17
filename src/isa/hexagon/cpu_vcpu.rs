@@ -51,6 +51,10 @@ impl HexagonVcpu {
 }
 
 impl VCpu for HexagonVcpu {
+    fn kick_handle(&self) -> Option<std::sync::Arc<crate::vm::sync::VcpuKick>> {
+        Some(self.kick_handle())
+    }
+
     #[cfg(feature = "debug")]
     fn set_single_step(&mut self, enabled: bool) {
         self.debugger.stepping = enabled;

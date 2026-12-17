@@ -498,7 +498,12 @@ impl SmirInterpreter {
                 }
             }
 
-            OpKind::LoadExclusive { dst, addr, width } => {
+            OpKind::LoadExclusive {
+                dst,
+                addr,
+                width,
+                order,
+            } => {
                 let effective_addr = self.compute_address(ctx, addr);
                 let (val, ticket, witness) = if ctx.source_arch == SourceArch::Hexagon {
                     let logical = memory.hexagon_reservation_address(effective_addr, false)?;
@@ -518,6 +523,12 @@ impl SmirInterpreter {
                         effective_addr,
                     )
                 };
+                if matches!(
+                    order,
+                    MemoryOrder::Acquire | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    memory.fence(FenceKind::Full);
+                }
                 ctx.exclusive_monitor.mark_exclusive(witness, *width, val);
                 ctx.exclusive_monitor.packet = ticket;
                 ctx.write_vreg(*dst, val);
@@ -528,7 +539,14 @@ impl SmirInterpreter {
                 src,
                 addr,
                 width,
+                order,
             } => {
+                if matches!(
+                    order,
+                    MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    memory.fence(FenceKind::Full);
+                }
                 let effective_addr = self.compute_address(ctx, addr);
                 let val = ctx.read_vreg(*src);
                 let success = if ctx.source_arch == SourceArch::Hexagon {
@@ -557,6 +575,9 @@ impl SmirInterpreter {
                 } else {
                     memory.store_exclusive(effective_addr, val, *width)?
                 };
+                if matches!(order, MemoryOrder::SeqCst) {
+                    memory.fence(FenceKind::Full);
+                }
                 ctx.write_vreg(*status, if success { 0 } else { 1 });
                 ctx.exclusive_monitor.clear();
             }

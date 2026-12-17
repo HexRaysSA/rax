@@ -379,6 +379,23 @@ pub fn wrmsr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     let index = vcpu.regs.rcx as u32;
     let value =
         ((vcpu.regs.rdx & u64::from(u32::MAX)) << 32) | (vcpu.regs.rax & u64::from(u32::MAX));
+    if super::x2apic::is_x2apic_msr(index) {
+        match super::x2apic::write_x2apic_msr(vcpu, index, value) {
+            Ok(()) => {
+                vcpu.regs.rip += ctx.cursor as u64;
+                return Ok(None);
+            }
+            Err(X86MsrFault::GeneralProtection) => return raise_gp0(vcpu),
+        }
+    }
+    if index == IA32_APIC_BASE && vcpu.mmu.shared_lapic().is_some() {
+        if crate::isa::x86_64::identity::valid_apic_base_transition(vcpu.apic_base, value, true) {
+            vcpu.apic_base = value;
+            vcpu.regs.rip += ctx.cursor as u64;
+            return Ok(None);
+        }
+        return raise_gp0(vcpu);
+    }
     let tsc = vcpu.tsc();
     let effect = match validate_x86_msr_write(index, value, vcpu_msr_state(vcpu), tsc) {
         Ok(effect) => effect,
@@ -399,6 +416,16 @@ pub fn rdmsr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         return raise_gp0(vcpu);
     }
     let index = vcpu.regs.rcx as u32;
+    if super::x2apic::is_x2apic_msr(index) {
+        let value = match super::x2apic::read_x2apic_msr(vcpu, index) {
+            Ok(v) => v,
+            Err(X86MsrFault::GeneralProtection) => return raise_gp0(vcpu),
+        };
+        vcpu.regs.rax = u64::from(value as u32);
+        vcpu.regs.rdx = u64::from((value >> 32) as u32);
+        vcpu.regs.rip += ctx.cursor as u64;
+        return Ok(None);
+    }
     let value = match read_x86_msr(index, vcpu_msr_state(vcpu), vcpu.tsc()) {
         Ok(value) => value,
         Err(X86MsrFault::GeneralProtection) => return raise_gp0(vcpu),

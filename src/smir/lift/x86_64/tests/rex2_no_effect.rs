@@ -23,7 +23,6 @@ fn assert_only_apx_guard(bytes: &[u8]) {
 fn every_rex2_no_effect_family_retains_one_dynamic_apx_guard() {
     for bytes in [
         &[0xD5, 0x00, 0x90][..],         // NOP
-        &[0xF3, 0xD5, 0x00, 0x90],       // PAUSE
         &[0xD5, 0x00, 0x9B],             // FWAIT
         &[0xD5, 0x80, 0x1C, 0xC0],       // CLDEMOTE register hint
         &[0xD5, 0x00, 0xC6, 0xF8, 0x42], // XABORT outside RTM
@@ -36,6 +35,21 @@ fn every_rex2_no_effect_family_retains_one_dynamic_apx_guard() {
     ] {
         assert_only_apx_guard(bytes);
     }
+    let pause = lift_single(&[0xF3, 0xD5, 0x00, 0x90]).expect("REX2 PAUSE");
+    assert_eq!(pause.bytes_consumed, 4);
+    assert!(matches!(
+        pause.ops.as_slice(),
+        [
+            SmirOp {
+                kind: OpKind::X86RequireApx,
+                ..
+            },
+            SmirOp {
+                kind: OpKind::SpinHint,
+                ..
+            }
+        ]
+    ));
 }
 
 #[test]
@@ -51,7 +65,20 @@ fn ignored_rex2_payload_space_retains_exactly_one_apx_guard() {
         // Every remaining REX2 payload bit is ignored by NOP/PAUSE.
         if payload & 0x11 == 0 {
             assert_only_apx_guard(&[0xD5, payload, 0x90]);
-            assert_only_apx_guard(&[0xF3, 0xD5, payload, 0x90]);
+            let pause = lift_single(&[0xF3, 0xD5, payload, 0x90]).expect("REX2 PAUSE");
+            assert!(matches!(
+                pause.ops.as_slice(),
+                [
+                    SmirOp {
+                        kind: OpKind::X86RequireApx,
+                        ..
+                    },
+                    SmirOp {
+                        kind: OpKind::SpinHint,
+                        ..
+                    }
+                ]
+            ));
         }
     }
 
@@ -94,7 +121,6 @@ fn rex2_cldemote_memory_guard_precedes_address_and_hint_ops() {
 fn legacy_no_effect_forms_remain_operation_free() {
     for bytes in [
         &[0x90][..],
-        &[0xF3, 0x90],
         &[0x9B],
         &[0x0F, 0x1C, 0xC0],
         &[0xC6, 0xF8, 0x42],
@@ -109,6 +135,15 @@ fn legacy_no_effect_forms_remain_operation_free() {
         assert!(result.ops.is_empty(), "{bytes:02X?}: {:?}", result.ops);
         assert!(matches!(result.control_flow, ControlFlow::Fallthrough));
     }
+    let pause = lift_single(&[0xF3, 0x90]).expect("legacy PAUSE");
+    assert_eq!(pause.bytes_consumed, 2);
+    assert!(matches!(
+        pause.ops.as_slice(),
+        [SmirOp {
+            kind: OpKind::SpinHint,
+            ..
+        }]
+    ));
 }
 
 #[test]

@@ -120,3 +120,25 @@ pub type X86AtomicRmwFn = unsafe extern "C" fn(
     size: u32,
     operation: u32,
 ) -> X86AtomicRmwRet;
+
+/// SysV two-eightbyte integer return for atomic compare-and-swap:
+/// - `old_value`: zero-extended pre-CAS memory element in RAX
+/// - `status`: in RDX — `0` = fault/code-page/non-RAM deopt (no state commit),
+///   `1` = access completed & compare MISSED (`success = 0`),
+///   `2` = access completed & compare MATCHED (`success = 1`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X86AtomicCasRet {
+    pub old_value: u64,
+    pub status: u64,
+}
+
+/// One sequentially consistent compare-and-swap over `size` bytes at `addr`
+/// (`size` in `{1, 2, 4, 8}`).
+pub type X86AtomicCasFn = unsafe extern "C" fn(
+    ctx: *mut core::ffi::c_void,
+    addr: u64,
+    expected: u64,
+    new_val: u64,
+    size: u32,
+) -> X86AtomicCasRet;

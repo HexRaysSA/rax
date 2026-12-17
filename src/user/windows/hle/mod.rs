@@ -208,7 +208,7 @@ pub enum Value {
 
 /// A continuation: runs when a guest call returns (with its integer
 /// result) or a wait completes (with the wait status).
-pub type Cont = Box<dyn FnOnce(&mut Ctx, u64) -> ApiResult>;
+pub type Cont = Box<dyn FnOnce(&mut Ctx, u64) -> ApiResult + Send>;
 
 /// What a built-in function does next.
 pub enum Flow {
@@ -362,7 +362,7 @@ impl Flow {
     pub fn call(
         target: u64,
         args: Vec<u64>,
-        then: impl FnOnce(&mut Ctx, u64) -> ApiResult + 'static,
+        then: impl FnOnce(&mut Ctx, u64) -> ApiResult + Send + 'static,
     ) -> ApiResult {
         Ok(Flow::Call {
             target,
@@ -377,7 +377,7 @@ impl Flow {
     pub fn call_checked(
         target: u64,
         args: Vec<u64>,
-        then: impl FnOnce(&mut Ctx, u64) -> ApiResult + 'static,
+        then: impl FnOnce(&mut Ctx, u64) -> ApiResult + Send + 'static,
     ) -> ApiResult {
         Ok(Flow::CallChecked {
             target,
@@ -394,7 +394,7 @@ impl Flow {
         args: Vec<u64>,
         sp: u64,
         rbx: u64,
-        then: impl FnOnce(&mut Ctx, u64) -> ApiResult + 'static,
+        then: impl FnOnce(&mut Ctx, u64) -> ApiResult + Send + 'static,
     ) -> ApiResult {
         Ok(Flow::CallCheckedAt {
             target,
@@ -406,7 +406,10 @@ impl Flow {
     }
 
     /// Blocks on `wait`, then `then`.
-    pub fn block(wait: Wait, then: impl FnOnce(&mut Ctx, u64) -> ApiResult + 'static) -> ApiResult {
+    pub fn block(
+        wait: Wait,
+        then: impl FnOnce(&mut Ctx, u64) -> ApiResult + Send + 'static,
+    ) -> ApiResult {
         Ok(Flow::Block {
             wait,
             then: Box::new(then),

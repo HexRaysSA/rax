@@ -337,8 +337,19 @@ impl Ctx<'_> {
             .collect()
     }
 
-    /// Whether `tid` is a thread of this process.
+    /// Whether `tid` is a thread of this process (including off-lock parallel
+    /// worker threads).
     pub fn is_own_tid(&self, tid: i32) -> bool {
+        self.is_in_proc_threads(tid)
+            || self
+                .p
+                .parallel_inboxes
+                .as_ref()
+                .is_some_and(|m| m.has_tid(tid))
+    }
+
+    /// Whether `tid` is currently present inside `proc.threads`.
+    pub(crate) fn is_in_proc_threads(&self, tid: i32) -> bool {
         tid == self.t.tid
             || self
                 .peers

@@ -344,6 +344,9 @@ impl Vm for KvmVm {
         debug!(id, "KvmVm::create_vcpu: done");
 
         let native_tsc_khz = vcpu_fd.get_tsc_khz().ok();
+        let kick = Arc::new(crate::vm::sync::VcpuKick::new());
+        let kick_target = Arc::new(deadline::KvmKickTarget::new());
+        kick.set_backend(Some(kick_target.clone()));
         let core = Arc::new(Mutex::new(NativeCore {
             vcpu_fd,
             id,
@@ -358,6 +361,8 @@ impl Vm for KvmVm {
             deferred_exit: None,
             servicing_io: false,
             userspace_halted: false,
+            kick: kick.clone(),
+            kick_target,
         }));
         self.memory
             .managed_cpus
@@ -369,6 +374,7 @@ impl Vm for KvmVm {
             pending_entry: None,
             core,
             memory_owner: self.memory.clone(),
+            kick,
             id,
         }))
     }
@@ -388,6 +394,7 @@ pub struct KvmVcpu {
     pending_entry: Option<deadline::PendingEntry>,
     core: Arc<Mutex<NativeCore>>,
     memory_owner: Arc<MemoryOwner>,
+    kick: Arc<crate::vm::sync::VcpuKick>,
     id: u32,
 }
 
@@ -418,6 +425,8 @@ struct NativeCore {
     /// KVM_EXIT_HLT with a userspace interrupt controller leaves MP_STATE
     /// runnable. The adapter owns this wait state until a wake is accepted.
     userspace_halted: bool,
+    kick: Arc<crate::vm::sync::VcpuKick>,
+    kick_target: Arc<deadline::KvmKickTarget>,
 }
 
 // SAFETY: the only raw pointer names the run mapping retained by this core's
@@ -428,6 +437,10 @@ struct NativeCore {
 unsafe impl Send for NativeCore {}
 
 impl VCpu for KvmVcpu {
+    fn kick_handle(&self) -> Option<Arc<crate::vm::sync::VcpuKick>> {
+        Some(self.kick.clone())
+    }
+
     fn validate_checkpoint_state(
         &self,
         state: &CpuState,

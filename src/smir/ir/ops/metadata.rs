@@ -164,6 +164,7 @@ impl OpKind {
                 | OpKind::Lea { .. }
                 | OpKind::X86Lea { .. }
                 | OpKind::Nop
+                | OpKind::SpinHint
             )
     }
 
@@ -814,6 +815,7 @@ impl OpKind {
             | OpKind::HexagonCheckGprWrites { .. }
             | OpKind::HexagonCheckVectorWrites(_)
             | OpKind::Nop
+            | OpKind::SpinHint
             | OpKind::Undefined { .. }
             | OpKind::Breakpoint => vec![],
         }
@@ -859,6 +861,7 @@ impl OpKind {
                     | OpKind::X86Leave(..)
                     | OpKind::ClearExclusive
                     | OpKind::Fence { .. }
+                    | OpKind::SpinHint
                     | OpKind::VStore { .. }
                     | OpKind::X86Sse4aMovntStore { .. }
                     | OpKind::WriteFlags { .. }

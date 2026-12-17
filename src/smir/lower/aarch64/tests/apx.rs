@@ -1797,6 +1797,7 @@ fn lowers_exclusive_memory_apx_egpr_value_operands() {
         dst: x86(X86Reg::R16),
         addr: Address::Direct(x(1)),
         width: MemWidth::B8,
+        order: MemoryOrder::Relaxed,
     });
     let words = code_words(&load);
     assert_eq!(words[0], enc_ldxr_regs(3, 16, 1));
@@ -1806,6 +1807,7 @@ fn lowers_exclusive_memory_apx_egpr_value_operands() {
         src: x86(X86Reg::R18),
         addr: Address::Direct(x(1)),
         width: MemWidth::B4,
+        order: MemoryOrder::Relaxed,
     });
     let words = code_words(&store);
     assert_eq!(words[0], enc_stxr_regs(2, 17, 18, 1));
@@ -1816,6 +1818,7 @@ fn rejects_exclusive_memory_apx_r31_value_mapping() {
         dst: x86(X86Reg::R31),
         addr: Address::Direct(x(1)),
         width: MemWidth::B8,
+        order: MemoryOrder::Relaxed,
     })
     .unwrap_err();
     assert!(matches!(err, LowerError::InvalidRegister(_)));
@@ -1826,12 +1829,14 @@ fn rejects_exclusive_memory_apx_r31_value_mapping() {
             src: x86(X86Reg::R16),
             addr: Address::Direct(x(1)),
             width: MemWidth::B8,
+            order: MemoryOrder::Relaxed,
         },
         OpKind::StoreExclusive {
             status: x86(X86Reg::R16),
             src: x86(X86Reg::R31),
             addr: Address::Direct(x(1)),
             width: MemWidth::B8,
+            order: MemoryOrder::Relaxed,
         },
     ] {
         let err = try_lower_single_op(kind).unwrap_err();

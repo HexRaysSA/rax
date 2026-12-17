@@ -14,10 +14,89 @@ use crate::vm::vcpu::VcpuExit;
 use kvm_ioctls::VcpuFd;
 use std::os::fd::{AsRawFd, RawFd};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+/// Lock-free cross-thread kick target for an active KVM entry worker.
+///
+/// While a worker is inside `KVM_RUN` with its entry-only `KVM_SET_SIGNAL_MASK`
+/// installed, another thread can set `kvm_run.immediate_exit = 1` and send
+/// `pthread_kill(worker_pthread, signal)` to force immediate `EINTR` without
+/// ever installing a process-global signal handler.
+pub(super) struct KvmKickTarget {
+    active_pthread: AtomicU64,
+    active_signal: AtomicI32,
+    immediate_exit_ptr: AtomicUsize,
+}
+
+impl KvmKickTarget {
+    pub(super) fn new() -> Self {
+        Self {
+            active_pthread: AtomicU64::new(0),
+            active_signal: AtomicI32::new(0),
+            immediate_exit_ptr: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl crate::vm::sync::BackendKick for KvmKickTarget {
+    fn kick_backend(&self) {
+        let ptr = self.immediate_exit_ptr.load(Ordering::Acquire);
+        if ptr != 0 {
+            // SAFETY: `ptr` points to `kvm_run.immediate_exit` (`u8`) mapped for
+            // the live `VcpuFd` while the worker is actively entered (cleared
+            // before exit drops the mapping). An atomic release store matches
+            // Linux KVM's documented cross-thread `immediate_exit` protocol.
+            unsafe {
+                (&*(ptr as *const AtomicU8)).store(1, Ordering::Release);
+            }
+        }
+        let tid = self.active_pthread.load(Ordering::Acquire);
+        let sig = self.active_signal.load(Ordering::Acquire);
+        if tid != 0 && sig > 0 {
+            // SAFETY: `tid` is the live entry worker pthread with `sig` blocked
+            // in userspace and unmasked exclusively inside `KVM_RUN`.
+            unsafe {
+                let _ = libc::pthread_kill(tid as libc::pthread_t, sig);
+            }
+        }
+    }
+}
+
+struct ActiveKickGuard<'a> {
+    target: &'a KvmKickTarget,
+    immediate_exit_ptr: usize,
+}
+
+impl<'a> ActiveKickGuard<'a> {
+    fn arm(target: &'a KvmKickTarget, cpu: &mut NativeCore, signal: libc::c_int) -> Self {
+        let ptr = (&mut cpu.vcpu_fd.get_kvm_run().immediate_exit as *mut u8) as usize;
+        target.immediate_exit_ptr.store(ptr, Ordering::Release);
+        target.active_signal.store(signal, Ordering::Release);
+        target
+            .active_pthread
+            .store(unsafe { libc::pthread_self() } as u64, Ordering::Release);
+        Self {
+            target,
+            immediate_exit_ptr: ptr,
+        }
+    }
+}
+
+impl Drop for ActiveKickGuard<'_> {
+    fn drop(&mut self) {
+        self.target.active_pthread.store(0, Ordering::Release);
+        self.target.active_signal.store(0, Ordering::Release);
+        self.target.immediate_exit_ptr.store(0, Ordering::Release);
+        if self.immediate_exit_ptr != 0 {
+            unsafe {
+                (&*(self.immediate_exit_ptr as *const AtomicU8)).store(0, Ordering::Release);
+            }
+        }
+    }
+}
 
 // Use Linux UAPI from include/uapi/asm-generic/siginfo.h for both glibc and musl.
 const SIGEV_THREAD_ID: libc::c_int = 4;
@@ -276,6 +355,12 @@ fn worker(
             // The parent retains VM write exclusion through this worker.
             // Start clocks after signal setup for the first native attempt.
             cpu.activate_resume_clock()?;
+        }
+        let kick_target = cpu.kick_target.clone();
+        let _kick_guard = ActiveKickGuard::arm(&kick_target, cpu, signal);
+        if cpu.kick.is_pending() {
+            // Honor an already-pending cross-thread kick before entering KVM_RUN.
+            return Err(Error::Kvm(kvm_ioctls::Error::new(libc::EINTR)));
         }
         cpu.run_native()
     }));

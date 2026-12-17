@@ -230,6 +230,17 @@ impl<M: LinuxAddressSpace> CpuWithSpace<M> {
         }
     }
 
+    /// Runs at most `budget` retired instructions across every ISA (including
+    /// x86-64, avoiding wall-clock timer nondeterminism).
+    pub fn run_deterministic(&mut self, budget: u64) -> CpuEvent {
+        match self {
+            CpuWithSpace::X86_64(cpu) => x86_64::run_budget(cpu, budget),
+            CpuWithSpace::Aarch64(cpu) => aarch64::run(cpu, budget),
+            CpuWithSpace::Riscv64(cpu) => riscv64::run(cpu, budget),
+            CpuWithSpace::Arm(cpu) => arm::run(cpu, budget),
+        }
+    }
+
     /// Runs exactly one instruction (a traced thread's single step);
     /// [`CpuEvent::Yield`] when it retired without an event.
     pub fn step(&mut self) -> CpuEvent {

@@ -71,9 +71,14 @@ impl Mmu {
             code_page_bitmap: _,
             smc_dirty_pages: _,
             lapic,
+            memory_domain: _,
+            code_pages: _,
+            kick: _,
+            current_rip: _,
             shared_lapic,
             shared_priority: _,
             shared_ioapic: _,
+            shared_hpet: _,
             ioapic_mmio,
             ram_host_base: _,
             ram_len: _,
@@ -87,7 +92,7 @@ impl Mmu {
             flat,
             user_tables,
         } = self;
-        let lapic = lapic.try_borrow().map_err(invalid)?.clone();
+        let lapic = lapic.try_lock().map_err(invalid)?.clone();
         let timer_age_nanos = lapic.timer_start_nanos.map(|start| {
             lapic
                 .timer_elapsed_base
@@ -176,6 +181,7 @@ impl MmuContext {
         result.shared_lapic = target.shared_lapic.clone();
         result.shared_priority = target.shared_priority.clone();
         result.shared_ioapic = target.shared_ioapic.clone();
+        result.shared_hpet = target.shared_hpet.clone();
         result.ioapic_mmio = self.ioapic_mmio;
         result.pci = target.pci.clone();
         result.pci_ap_lo = target.pci_ap_lo;
@@ -190,7 +196,11 @@ impl MmuContext {
             lapic.timer_start_nanos = Some(crate::vm::timing::elapsed_nanos());
             lapic.timer_elapsed_base = age;
         }
-        result.lapic = std::cell::RefCell::new(lapic);
+        result.lapic = std::sync::Mutex::new(lapic);
+        result.kick = target.kick.clone();
+        if let Some(ref kick) = result.kick {
+            result.code_pages.register_kick(kick);
+        }
         result.mem_rec_on = self.mem_rec_on;
         result.fetch_active = self.fetch_active;
         result

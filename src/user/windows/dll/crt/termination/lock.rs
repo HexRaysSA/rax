@@ -2,8 +2,7 @@
 //! No host borrow survives guest callbacks. Wait keys cannot alias guest
 //! address/condition-variable keys (which use only the low 65 bits).
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::user::windows::hle::{ApiErr, ApiResult, Cont, Ctx, Flow};
 use crate::user::windows::process::Proc;
@@ -20,7 +19,7 @@ struct State {
 }
 
 #[derive(Clone, Default)]
-pub(in crate::user::windows::dll::crt) struct ExitLockState(Rc<RefCell<State>>);
+pub(in crate::user::windows::dll::crt) struct ExitLockState(Arc<Mutex<State>>);
 
 struct Guard {
     state: ExitLockState,
@@ -40,7 +39,7 @@ fn invalid(message: &str) -> ApiErr {
 pub(in crate::user::windows::dll::crt) fn acquire_legacy(c: &mut Ctx) -> ApiResult {
     let runtime = RuntimeKind::Msvcrt;
     let state = &c.p.crt.runtimes[runtime.index()].exit_lock;
-    let mut state = state.0.borrow_mut();
+    let mut state = state.0.lock().unwrap();
     let count = match state.owner {
         Some((tid, _)) if tid != c.t.tid => {
             return Flow::block(
@@ -65,7 +64,7 @@ pub(in crate::user::windows::dll::crt) fn release_legacy(c: &mut Ctx) -> ApiResu
     let runtime = RuntimeKind::Msvcrt;
     let state = c.p.crt.runtimes[runtime.index()].exit_lock.clone();
     {
-        let mut inner = state.0.borrow_mut();
+        let mut inner = state.0.lock().unwrap();
         if !matches!(inner.owner, Some((tid, _)) if tid == c.t.tid) || inner.manual == 0 {
             return Err(invalid("legacy unlock without a matching lock"));
         }
@@ -77,7 +76,7 @@ pub(in crate::user::windows::dll::crt) fn release_legacy(c: &mut Ctx) -> ApiResu
 
 impl ExitLockState {
     fn acquire(&self, runtime: RuntimeKind, tid: u32) -> Result<Option<Guard>, ApiErr> {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.0.lock().unwrap();
         let count = match state.owner {
             Some((owner, _)) if owner != tid => return Ok(None),
             Some((_, count)) => count
@@ -106,7 +105,7 @@ fn release(
     runtime: RuntimeKind,
     tid: u32,
 ) -> Result<(), String> {
-    let mut state = state.0.borrow_mut();
+    let mut state = state.0.lock().unwrap();
     let (owner, count) = state.owner.ok_or("CRT exit lock owner missing")?;
     if owner != tid || count == 0 {
         return Err("CRT exit lock receipt ownership mismatch".into());
@@ -131,7 +130,7 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         if !self.finished {
-            self.state.0.borrow_mut().abandoned.push(self.tid);
+            self.state.0.lock().unwrap().abandoned.push(self.tid);
         }
     }
 }
@@ -217,7 +216,7 @@ pub(super) fn cleanup_abandoned(
     let state = p.crt.runtimes[runtime.index()].exit_lock.clone();
     let mut failure = None;
     loop {
-        let Some(tid) = state.0.borrow_mut().abandoned.pop() else {
+        let Some(tid) = state.0.lock().unwrap().abandoned.pop() else {
             break;
         };
         if let Err(error) = release(p, &state, runtime, tid) {
@@ -233,7 +232,7 @@ pub(super) fn cleanup_abandoned(
 
 pub(super) fn discard_process(p: &mut Proc, runtime: RuntimeKind) {
     let state = p.crt.runtimes[runtime.index()].exit_lock.clone();
-    let mut state = state.0.borrow_mut();
+    let mut state = state.0.lock().unwrap();
     state.owner = None;
     state.manual = 0;
     state.abandoned.clear();
@@ -252,16 +251,16 @@ mod tests {
             let state = c.p.crt.runtimes[runtime.index()].exit_lock.clone();
             let a = state.acquire(runtime, c.t.tid).unwrap().unwrap();
             let b = state.acquire(runtime, c.t.tid).unwrap().unwrap();
-            let capacity = state.0.borrow().abandoned.capacity();
+            let capacity = state.0.lock().unwrap().abandoned.capacity();
             drop(a);
             cleanup_abandoned(c.p, runtime, Some(c.t.tid), false).unwrap();
-            assert_eq!(state.0.borrow().owner, Some((c.t.tid, 1)));
-            assert_eq!(state.0.borrow().abandoned.capacity(), capacity);
+            assert_eq!(state.0.lock().unwrap().owner, Some((c.t.tid, 1)));
+            assert_eq!(state.0.lock().unwrap().abandoned.capacity(), capacity);
             drop(b);
-            assert_eq!(state.0.borrow().abandoned.capacity(), capacity);
+            assert_eq!(state.0.lock().unwrap().abandoned.capacity(), capacity);
             cleanup_abandoned(c.p, runtime, Some(c.t.tid), false).unwrap();
-            assert!(state.0.borrow().owner.is_none());
-            assert!(state.0.borrow().abandoned.is_empty());
+            assert!(state.0.lock().unwrap().owner.is_none());
+            assert!(state.0.lock().unwrap().abandoned.is_empty());
         });
     }
 
@@ -270,14 +269,14 @@ mod tests {
         run(|c| {
             let runtime = RuntimeKind::Ucrt;
             let state = c.p.crt.runtimes[runtime.index()].exit_lock.clone();
-            state.0.borrow_mut().owner = Some((c.t.tid, u32::MAX));
+            state.0.lock().unwrap().owner = Some((c.t.tid, u32::MAX));
             let result = with_lock(c, runtime, Box::new(|_, _| panic!("must not enter")));
             assert!(
                 matches!(result, Err(ApiErr::Internal(message)) if message.contains("recursion exhausted"))
             );
-            assert_eq!(state.0.borrow().owner, Some((c.t.tid, u32::MAX)));
-            assert!(state.0.borrow().abandoned.is_empty());
-            state.0.borrow_mut().owner = None;
+            assert_eq!(state.0.lock().unwrap().owner, Some((c.t.tid, u32::MAX)));
+            assert!(state.0.lock().unwrap().abandoned.is_empty());
+            state.0.lock().unwrap().owner = None;
             assert!(matches!(
                 with_lock(c, runtime, Box::new(|_, _| Flow::ret(7))).unwrap(),
                 Flow::Ret(Value::Int(7))
@@ -298,7 +297,7 @@ mod tests {
             assert!(matches!(result, Flow::Block { .. }));
             drop(result);
             cleanup_abandoned(c.p, runtime, None, false).unwrap();
-            assert_eq!(state.0.borrow().owner, Some((owner, 1)));
+            assert_eq!(state.0.lock().unwrap().owner, Some((owner, 1)));
             guard.finish(c.p).unwrap();
             let queues = c.p.crt.runtimes[runtime.index()].termination.clone();
             let mut drain = queues

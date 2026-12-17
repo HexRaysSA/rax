@@ -315,6 +315,109 @@ impl X86_64Lowerer {
         }
         self.emit_stage_vreg_to_stack(expected, 8)?;
         self.emit_stage_vreg_to_stack(new_val, 16)?;
+
+        // Prefer single indivisible atomic CAS helper (`GuestRegs::cas_fn`)
+        // whenever installed on the vCPU; fall back to split load+store only
+        // when `cas_fn == 0` (e.g. standalone unit tests without a CAS helper).
+        // Preserves all GPRs (including R11!) and guest RFLAGS across the call.
+        let atomic_done_jmp;
+        {
+            self.code.emit_u8(0x50); // push rax (+8)
+            self.code.emit_u8(0x9C); // pushfq (+16 -> 16-byte aligned!)
+            self.emit_load_state_ptr_rax();
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(
+                    PhysReg::Rax,
+                    PhysReg::Rax,
+                    crate::smir::lower::X86_GUEST_CAS_FN_OFFSET,
+                    OpWidth::W64,
+                );
+                e.emit_test_rr(PhysReg::Rax, PhysReg::Rax, OpWidth::W64);
+            }
+            let no_cas_fn = self.emit_jcc_placeholder(X86Cond::E);
+
+            // Reload state pointer into RAX and spill all live guest GPRs into
+            // GuestRegs BEFORE clobbering any register.
+            self.emit_load_state_ptr_rax();
+            for enc in [1u8, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
+                self.emit_struct_mov(PhysReg::Rax, enc, i32::from(enc) * 8, true);
+            }
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rsp, 8, OpWidth::W64); // saved RAX
+            }
+            self.emit_struct_mov(PhysReg::Rax, 1, 0, true);
+            self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
+            self.emit_jit_mem_effective_address(addr, false)?; // RSI = effective address
+            self.emit_struct_mov(
+                PhysReg::Rax,
+                7,
+                crate::smir::lower::X86_GUEST_CTX_OFFSET,
+                false,
+            ); // RDI = ctx
+            self.emit_struct_mov(
+                PhysReg::Rax,
+                11,
+                crate::smir::lower::X86_GUEST_CAS_FN_OFFSET,
+                false,
+            );
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                // Frame sits at [rsp+16]: expected=[rsp+24], new_val=[rsp+32].
+                e.emit_mov_rm(PhysReg::Rdx, PhysReg::Rsp, 16 + 8, OpWidth::W64); // RDX = expected
+                e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rsp, 16 + 16, OpWidth::W64); // RCX = new_val
+                e.emit_mov_ri_imm64(PhysReg::R8, width.bytes() as i64); // R8 = size
+            }
+            self.emit_host_c_helper_reg(PhysReg::R11, true);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_mov_rm(
+                    PhysReg::Rcx,
+                    PhysReg::Rbp,
+                    X86_STATE_PTR_AT_RBP,
+                    OpWidth::W64,
+                );
+                e.emit_test_rr(PhysReg::Rdx, PhysReg::Rdx, OpWidth::W64);
+            }
+            let cas_fault = self.emit_jcc_placeholder(X86Cond::E);
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                // Store old_value -> [rsp+16+0], (status - 1) -> [rsp+16+24].
+                e.emit_mov_mr(PhysReg::Rsp, 16, PhysReg::Rax, OpWidth::W64);
+                e.emit_sub_ri(PhysReg::Rdx, 1, OpWidth::W64);
+                e.emit_mov_mr(PhysReg::Rsp, 16 + 24, PhysReg::Rdx, OpWidth::W64);
+            }
+            self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
+            self.emit_reload_all(PhysReg::Rcx);
+            self.code.emit_u8(0x9D); // popfq
+            self.code.emit_u8(0x58); // pop rax
+            let done_off = {
+                let off = self.code.position();
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_jmp_rel32(0);
+                off + 1
+            };
+            atomic_done_jmp = Some(done_off);
+
+            // Fault path: restore all state and exit cleanly at `guest_pc`.
+            self.patch_rel32_to_current(cas_fault)?;
+            self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
+            self.emit_reload_all(PhysReg::Rcx);
+            self.code.emit_u8(0x9D); // popfq
+            self.code.emit_u8(0x58); // pop rax
+            {
+                let mut e = X86Emitter::new(&mut self.code);
+                e.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 32);
+            }
+            self.emit_native_exit(guest_pc);
+
+            // Fallback path when `cas_fn == 0`: restore flags+rax and use split helper.
+            self.patch_rel32_to_current(no_cas_fn)?;
+            self.code.emit_u8(0x9D); // popfq
+            self.code.emit_u8(0x58); // pop rax
+        }
+
         self.emit_jit_mem_op(
             guest_pc,
             true,
@@ -385,6 +488,9 @@ impl X86_64Lowerer {
         self.patch_rel32_to_current(skip_store)?;
         self.code.emit_u8(0x9D); // popfq (mismatched path: 32-byte frame!)
         self.patch_rel32_to_current(done)?;
+        if let Some(atomic_done) = atomic_done_jmp {
+            self.patch_rel32_to_current(atomic_done)?;
+        }
 
         self.emit_commit_stack_to_vreg(dst, 0)?;
         self.emit_commit_stack_to_vreg(success, 24)?;

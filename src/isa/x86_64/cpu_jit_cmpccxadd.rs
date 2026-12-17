@@ -62,41 +62,46 @@ pub(super) unsafe extern "C" fn rax_jit_cmpccxadd(
     // Stage trace publication with the transaction. This also keeps an
     // unexpected post-preflight store failure non-observable to direct replay.
     let staged_trace = vcpu.jit_mem_trace.take();
-    let old = match vcpu.read_mem(address, size as u8) {
-        Ok(old) => old,
-        Err(_) => {
-            vcpu.jit_mem_trace = staged_trace;
-            return 0;
-        }
+    let record_checkpoint = vcpu.mmu.mem_record_checkpoint();
+    let base_rflags = state.rflags;
+    let mut final_rflags = base_rflags;
+    let res = vcpu.mmu.atomic_cmpccxadd_mem(
+        address,
+        size as u8,
+        add,
+        &vcpu.sregs,
+        |old_val| {
+            let old_masked = old_val & mask;
+            let mut rf = base_rflags;
+            flags::update_flags_sub(
+                &mut rf,
+                old_masked,
+                cmp,
+                old_masked.wrapping_sub(cmp) & mask,
+                size as u8,
+            );
+            final_rflags = rf;
+            flags::condition_holds(rf, condition_code as u8)
+        },
+    );
+    vcpu.jit_mem_trace = staged_trace;
+    let Ok((old, matched)) = res else {
+        vcpu.mmu.restore_mem_record_checkpoint(record_checkpoint);
+        return 0;
     };
     let old = old & mask;
-    let mut candidate_rflags = state.rflags;
-    flags::update_flags_sub(
-        &mut candidate_rflags,
-        old,
-        cmp,
-        old.wrapping_sub(cmp) & mask,
-        size as u8,
-    );
-    let new = if flags::condition_holds(candidate_rflags, condition_code as u8) {
+    let new = if matched {
         old.wrapping_add(add) & mask
     } else {
         old
     };
-
-    // Both outcomes perform the architecturally visible locked write-back.
-    if vcpu.write_mem(address, new, size as u8).is_err() {
-        vcpu.jit_mem_trace = staged_trace;
-        return 0;
-    }
-    vcpu.jit_mem_trace = staged_trace;
     vcpu.push_jit_mem_trace((0, address, size as u8, old));
     vcpu.push_jit_mem_trace((1, address, size as u8, new));
     if vcpu.jit_mem_log_active() {
         vcpu.push_jit_mem_log((address, size as u8, old));
     }
     state.gpr[cmp_register as usize] = old;
-    state.rflags = candidate_rflags;
+    state.rflags = final_rflags;
     1
 }
 

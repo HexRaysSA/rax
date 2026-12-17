@@ -81,33 +81,31 @@ pub(in crate::isa::x86_64) fn cmpccxadd(
     // also participate in effective-address calculation or alias the other.
     let cmp = vcpu.get_reg(cmp_register, size);
     let add = vcpu.get_reg(add_register, size);
-    let old = vcpu.read_mem(address, size)?;
     let mask = if size == 4 {
         u64::from(u32::MAX)
     } else {
         u64::MAX
     };
-    let old = old & mask;
     let cmp = cmp & mask;
     let add = add & mask;
-    let mut candidate_rflags = vcpu.regs.rflags;
-    flags::update_flags_sub(
-        &mut candidate_rflags,
-        old,
-        cmp,
-        old.wrapping_sub(cmp) & mask,
+    let base_rflags = vcpu.regs.rflags;
+    let mut final_rflags = base_rflags;
+    let (old, _) = vcpu.mmu.atomic_cmpccxadd_mem(
+        address,
         size,
-    );
-    let new = if flags::condition_holds(candidate_rflags, condition_code) {
-        old.wrapping_add(add) & mask
-    } else {
-        old
-    };
+        add,
+        &vcpu.sregs,
+        |observed| {
+            let obs = observed & mask;
+            let mut cand = base_rflags;
+            flags::update_flags_sub(&mut cand, obs, cmp, obs.wrapping_sub(cmp) & mask, size);
+            final_rflags = cand;
+            flags::condition_holds(cand, condition_code)
+        },
+    )?;
 
-    // A false condition is still a locked write-back of the original value.
-    vcpu.write_mem(address, new, size)?;
-    vcpu.set_reg(cmp_register, old, size);
-    vcpu.regs.rflags = candidate_rflags;
+    vcpu.set_reg(cmp_register, old & mask, size);
+    vcpu.regs.rflags = final_rflags;
     vcpu.clear_lazy_flags();
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -120,10 +118,21 @@ pub fn xadd_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
     let src = vcpu.get_reg8(reg, has_rex) as u8;
 
     if is_memory {
-        let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)?;
-        let sum = dst.wrapping_add(src);
-        // DEST = DEST + SRC, SRC = old DEST
-        vcpu.mmu.write_u8(addr, sum, &vcpu.sregs)?;
+        let (dst, sum) = if ctx.has_lock {
+            let (old, new) = vcpu.mmu.atomic_rmw_mem(
+                addr,
+                1,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Add,
+                u64::from(src),
+                &vcpu.sregs,
+            )?;
+            (old as u8, new as u8)
+        } else {
+            let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)?;
+            let sum = dst.wrapping_add(src);
+            vcpu.mmu.write_u8(addr, sum, &vcpu.sregs)?;
+            (dst, sum)
+        };
         vcpu.set_reg8(reg, dst as u64, has_rex);
         flags::update_flags_add(&mut vcpu.regs.rflags, dst as u64, src as u64, sum as u64, 1);
     } else {
@@ -155,10 +164,20 @@ pub fn xadd_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
     let src = vcpu.get_reg(reg, op_size);
 
     if is_memory {
-        let dst = vcpu.read_mem(addr, op_size)?;
-        let sum = dst.wrapping_add(src);
-        // DEST = DEST + SRC, SRC = old DEST
-        vcpu.write_mem(addr, sum, op_size)?;
+        let (dst, sum) = if ctx.has_lock {
+            vcpu.mmu.atomic_rmw_mem(
+                addr,
+                op_size,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Add,
+                src,
+                &vcpu.sregs,
+            )?
+        } else {
+            let dst = vcpu.read_mem(addr, op_size)?;
+            let sum = dst.wrapping_add(src);
+            vcpu.write_mem(addr, sum, op_size)?;
+            (dst, sum)
+        };
         vcpu.set_reg(reg, dst, op_size);
         flags::update_flags_add(&mut vcpu.regs.rflags, dst, src, sum, op_size);
     } else {
@@ -187,10 +206,25 @@ pub fn cmpxchg_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
     let src = vcpu.get_reg8(reg, has_rex) as u8;
     let al = (vcpu.regs.rax & 0xFF) as u8;
 
-    let dst = if is_memory {
-        vcpu.mmu.read_u8(addr, &vcpu.sregs)?
+    let (dst, matched) = if is_memory && ctx.has_lock {
+        let (old, ok) = vcpu
+            .mmu
+            .atomic_cas_mem(addr, 1, u64::from(al), u64::from(src), &vcpu.sregs)?;
+        (old as u8, ok)
+    } else if is_memory {
+        let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)?;
+        let ok = al == dst;
+        if ok {
+            vcpu.mmu.write_u8(addr, src, &vcpu.sregs)?;
+        }
+        (dst, ok)
     } else {
-        vcpu.get_reg8(rm, has_rex) as u8
+        let dst = vcpu.get_reg8(rm, has_rex) as u8;
+        let ok = al == dst;
+        if ok {
+            vcpu.set_reg8(rm, src as u64, has_rex);
+        }
+        (dst, ok)
     };
 
     // Compare AL with destination
@@ -204,14 +238,7 @@ pub fn cmpxchg_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
     );
     vcpu.clear_lazy_flags();
 
-    if al == dst {
-        // ZF is set, store source into destination
-        if is_memory {
-            vcpu.mmu.write_u8(addr, src, &vcpu.sregs)?;
-        } else {
-            vcpu.set_reg8(rm, src as u64, has_rex);
-        }
-    } else {
+    if !matched {
         // ZF is clear, load destination into AL
         vcpu.regs.rax = (vcpu.regs.rax & !0xFF) | (dst as u64);
     }
@@ -226,10 +253,23 @@ pub fn cmpxchg_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     let src = vcpu.get_reg(reg, op_size);
     let rax = vcpu.get_reg(0, op_size);
 
-    let dst = if is_memory {
-        vcpu.read_mem(addr, op_size)?
+    let (dst, matched) = if is_memory && ctx.has_lock {
+        vcpu.mmu
+            .atomic_cas_mem(addr, op_size, rax, src, &vcpu.sregs)?
+    } else if is_memory {
+        let dst = vcpu.read_mem(addr, op_size)?;
+        let ok = rax == dst;
+        if ok {
+            vcpu.write_mem(addr, src, op_size)?;
+        }
+        (dst, ok)
     } else {
-        vcpu.get_reg(rm, op_size)
+        let dst = vcpu.get_reg(rm, op_size);
+        let ok = rax == dst;
+        if ok {
+            vcpu.set_reg(rm, src, op_size);
+        }
+        (dst, ok)
     };
 
     // Compare rAX with destination
@@ -237,14 +277,7 @@ pub fn cmpxchg_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     flags::update_flags_sub(&mut vcpu.regs.rflags, rax, dst, cmp_result, op_size);
     vcpu.clear_lazy_flags();
 
-    if rax == dst {
-        // ZF is set, store source into destination
-        if is_memory {
-            vcpu.write_mem(addr, src, op_size)?;
-        } else {
-            vcpu.set_reg(rm, src, op_size);
-        }
-    } else {
+    if !matched {
         // ZF is clear, load destination into rAX
         vcpu.set_reg(0, dst, op_size);
     }

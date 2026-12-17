@@ -49,7 +49,9 @@ impl TurnFailure {
 }
 
 impl Vmm {
-    fn riscv_platform(&self) -> Option<Arc<crate::backend::emulator::riscv::platform::Platform>> {
+    pub(super) fn riscv_platform(
+        &self,
+    ) -> Option<Arc<crate::backend::emulator::riscv::platform::Platform>> {
         self.vm
             .as_any()
             .downcast_ref::<crate::backend::emulator::EmulatorVm>()
@@ -78,7 +80,7 @@ impl Vmm {
         self.pc_powered_off()
     }
 
-    fn deliver_console_input(&self, guest_bytes: &[u8]) {
+    pub(super) fn deliver_console_input(&self, guest_bytes: &[u8]) {
         if let Some(ref uart) = self.s3c_uart {
             // ARMv6: queue console input; the vCPU's own IRQ scan
             // raises the VIC line.
@@ -94,20 +96,18 @@ impl Vmm {
                 buf.extend_from_slice(guest_bytes);
             }
         } else if let Some(ref pl011) = self.pl011 {
-            // AArch64: feed the PL011 and drive its SPI line through
-            // the VM's interrupt controller (in-kernel GIC on HVF).
-            let pending = if let Ok(mut uart) = pl011.lock() {
+            // AArch64: hold the PL011 lock while publishing its SPI level so
+            // concurrent MMIO reads cannot invert `set_irq_line(true/false)`.
+            if let Ok(mut uart) = pl011.lock() {
                 if !guest_bytes.is_empty() {
                     debug!(n = guest_bytes.len(), "console input queued to PL011");
                     uart.queue_input(guest_bytes);
                 }
-                uart.irq_pending()
-            } else {
-                false
-            };
-            if let Some(irq) = self.serial_irq {
-                if let Err(e) = self.vm.set_irq_line(irq, pending) {
-                    debug!(irq, pending, error = %e, "failed to drive UART irq line");
+                let pending = uart.irq_pending();
+                if let Some(irq) = self.serial_irq {
+                    if let Err(e) = self.vm.set_irq_line(irq, pending) {
+                        debug!(irq, pending, error = %e, "failed to drive UART irq line");
+                    }
                 }
             }
         } else if let Some(platform) = self.riscv_platform() {
@@ -123,15 +123,27 @@ impl Vmm {
                 }
             }
         } else {
-            let pending = if let Ok(mut serial) = self.serial.lock() {
-                if !guest_bytes.is_empty() {
-                    serial.queue_input(guest_bytes);
+            // Acquire PIC before serial (matching port_io & checkpoint lock order)
+            // so concurrent RX drains cannot invert the published IRQ level.
+            if let Ok(mut pic) = self.pic.lock() {
+                let pending = if let Ok(mut serial) = self.serial.lock() {
+                    if !guest_bytes.is_empty() {
+                        serial.queue_input(guest_bytes);
+                    }
+                    serial.has_pending_interrupt()
+                } else {
+                    false
+                };
+                if let Some(irq) = self.serial_irq {
+                    pic.set_irq(irq as u8, pending);
+                    drop(pic);
+                    if self.vm.uses_native_x86_irqchip() {
+                        if let Err(e) = publish_native_serial_irq(&*self.vm, irq, pending) {
+                            debug!(irq, pending, error = %e, "failed to drive serial irq line");
+                        }
+                    }
                 }
-                serial.has_pending_interrupt()
-            } else {
-                false
-            };
-            drive_legacy_serial_irq(&*self.vm, &self.pic, self.serial_irq, pending);
+            }
         }
     }
 
@@ -332,6 +344,14 @@ impl Vmm {
         #[cfg(unix)]
         unsafe {
             libc::signal(libc::SIGUSR1, sigusr1_handler as libc::sighandler_t);
+        }
+
+        // True 1:1 host-parallel multi-vCPU execution when eligible.
+        if self.should_run_parallel() {
+            let res = self.run_parallel(&mut console);
+            #[cfg(feature = "trace")]
+            crate::observability::trace::close();
+            return res;
         }
 
         let native_smp = self.vcpus.len() > 1
@@ -736,7 +756,25 @@ impl Vmm {
             self.maybe_snapshot(self.coordinator.retired)?;
         }
         #[cfg(feature = "debug")]
-        if debug_stop {
+        let watchpoint_hit = if !self.debugger.watchpoints.is_empty() {
+            let mut records = Vec::new();
+            self.vcpus[turn.cpu_index].drain_mem_records(&mut records);
+            self.debugger.watchpoints.match_records(&records)
+        } else {
+            None
+        };
+        #[cfg(feature = "debug")]
+        if let Some((kind, addr)) = watchpoint_hit {
+            self.stop_debugger(turn.cpu_index, 5)?;
+            if let Some(ref channels) = self.gdb_channels {
+                let _ = channels.resp_tx.send(GdbResponse::WatchpointStop {
+                    signal: 5,
+                    index: turn.cpu_index,
+                    kind,
+                    addr,
+                });
+            }
+        } else if debug_stop {
             self.stop_debugger(turn.cpu_index, 5)?;
             if let Some(ref channels) = self.gdb_channels {
                 let _ = channels.resp_tx.send(GdbResponse::ThreadStop {

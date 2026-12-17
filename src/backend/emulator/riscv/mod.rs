@@ -3,6 +3,7 @@
 
 mod cpu;
 pub(crate) mod platform;
+pub(crate) mod sbi;
 pub(crate) use cpu::{checkpoint_profiles, project_checkpoint_signals};
 
 pub use cpu::{RiscVVcpu, RvUserTrap};

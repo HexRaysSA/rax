@@ -3,6 +3,7 @@
 pub mod memory;
 pub mod runtime;
 pub mod snapshot;
+pub mod sync;
 pub mod timing;
 pub mod vcpu;
 

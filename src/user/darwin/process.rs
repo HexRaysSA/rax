@@ -124,6 +124,10 @@ pub struct DarwinConfig {
     /// Signal state inherited across `exec` (`None`: a process's initial
     /// state, `siginit`).
     pub inherited: Option<signal::Inherited>,
+    /// Host threading policy (`Auto`, `Parallel`, or `Deterministic`).
+    pub threading_mode: crate::user::sched::UserThreadingMode,
+    /// Virtual CPU count advertised via commpage and `sysctl hw.ncpu`.
+    pub cpus: Option<u32>,
 }
 
 impl DarwinConfig {
@@ -150,6 +154,8 @@ impl DarwinConfig {
         config.supplied_files = Some(files);
         config.console = crate::user::console::Console::Captured(console);
         config.seed = Some(0);
+        config.threading_mode = crate::user::sched::UserThreadingMode::Deterministic;
+        config.cpus = Some(1);
         config
     }
 
@@ -198,6 +204,8 @@ impl DarwinConfig {
             slice_insns: DEFAULT_SLICE_INSNS,
             host_job_control: false,
             inherited: None,
+            threading_mode: crate::user::sched::UserThreadingMode::Auto,
+            cpus: None,
         }
     }
 }
@@ -540,6 +548,8 @@ pub struct Proc {
     pub bridge: super::bridge::Bridge,
     /// The code signing of the image, learned on first use.
     pub codesign: Option<super::codesign::CodeSign>,
+    /// Set by `fork()` when parallel worker threads must drain & join before host `fork(2)`.
+    pub(crate) parallel_quiesce_requested: bool,
 }
 
 impl Proc {
@@ -837,6 +847,21 @@ impl DarwinProcess {
                         || syscall::bsd::ptrace::job_stopped(&self.proc.tracing),
                 );
             }
+            if turns.is_none()
+                && self.proc.threads.len() > 1
+                && self.proc.config.threading_mode
+                    != crate::user::sched::UserThreadingMode::Deterministic
+                && self.proc.family.is_none()
+                && self.proc.spawned.is_empty()
+                && !self.proc.parallel_quiesce_requested
+            {
+                match super::parallel::run_parallel(self, cancelled) {
+                    super::parallel::ParallelOutcome::Cancelled => return RunStatus::Cancelled,
+                    super::parallel::ParallelOutcome::Exited
+                    | super::parallel::ParallelOutcome::ContinueLocal => continue,
+                }
+            }
+            self.proc.parallel_quiesce_requested = false;
             #[cfg(unix)]
             let host_signals = if self.proc.config.host_services {
                 signal::host::take()
@@ -945,6 +970,10 @@ impl DarwinProcess {
             } else if stepping {
                 step.enter_user(&mut thread);
                 Some(thread.cpu.step())
+            } else if self.proc.config.threading_mode
+                == crate::user::sched::UserThreadingMode::Deterministic
+            {
+                Some(thread.cpu.run_deterministic(self.proc.config.slice_insns))
             } else {
                 Some(thread.cpu.run(self.proc.config.slice_insns))
             };
@@ -1071,6 +1100,14 @@ impl DarwinProcess {
         }
     }
 
+    pub(super) fn execution_suspended_pub(&self) -> bool {
+        self.execution_suspended()
+    }
+
+    pub(super) fn handle_trap_pub(&mut self, thread: &mut Thread, trap: Trap) {
+        self.handle(thread, trap);
+    }
+
     fn execution_suspended(&self) -> bool {
         self.proc.task.suspension.is_stopped()
             || self
@@ -1111,7 +1148,7 @@ impl DarwinProcess {
     }
 
     /// Marks threads whose waits the posted events end as woken.
-    fn deliver_posted(&mut self) {
+    pub(super) fn deliver_posted(&mut self) {
         if self.proc.posted.is_empty() {
             return;
         }
@@ -1208,7 +1245,7 @@ impl DarwinProcess {
     /// (a poll that does not block). `idle` does the same when no thread
     /// can run; without this a thread that never sleeps would keep every
     /// other thread asleep.
-    fn poll_waits(&mut self) {
+    pub(super) fn poll_waits(&mut self) {
         let mut fds = Vec::new();
         let mut any = false;
         for t in self.proc.threads.values() {
@@ -1356,9 +1393,12 @@ pub(crate) fn start(
     let mut rand = [0u8; 32];
     entropy.fill(&mut rand);
     let stack_limit = rlimits[3].0;
+    let ncpus = crate::user::sched::resolve_virtual_cpus(config.cpus, config.threading_mode)
+        .clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS) as u8;
     let machine = MachineInfo {
         memory_size: MEMSIZE,
         boottime_usec: boottime_usec(),
+        ncpus,
     };
     let params = ExecParams {
         argv: &config.argv,
@@ -1493,6 +1533,7 @@ pub(crate) fn start(
             tracing: Default::default(),
             bridge,
             codesign: None,
+            parallel_quiesce_requested: false,
         },
         None => {
             let (guest_uid, guest_gid) = crate::user::supplied_fs::DARWIN_GUEST_OWNER;
@@ -1625,6 +1666,7 @@ pub(crate) fn start(
                 tracing: Default::default(),
                 bridge,
                 codesign: None,
+                parallel_quiesce_requested: false,
             };
             super::bridge::start(&mut proc.bridge, &mut proc.task);
             if !proc.config.host_services {

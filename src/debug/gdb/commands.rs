@@ -7,18 +7,33 @@ use std::time::Duration;
 use tracing::debug;
 
 /// x86_64 target description XML for GDB/IDA Pro.
+use super::non_stop::NonStopState;
 use super::protocol::{
     decode_hex, parse_addr, parse_len, send_empty, send_error, send_ok, send_packet,
-    send_stop_reply,
 };
+use super::watchpoints::WatchpointKind;
 use super::{GdbChannels, GdbCommand, GdbResponse};
+use crate::config::ArchKind;
 
-/// Wait for a stop response from VMM while also checking for interrupt (0x03) from debugger.
-/// This allows Ctrl+C / pause to work during execution.
+/// Wait for a stop response from VMM while also checking for interrupt (`0x03`)
+/// from the debugger. Preserves any non-`0x03` bytes read from the TCP stream
+/// in `pending` so pipelined client packets are never lost.
 pub(super) fn wait_for_stop_or_interrupt(
     stream: &mut TcpStream,
     channels: &GdbChannels,
+    pending: &mut Vec<u8>,
 ) -> std::io::Result<GdbResponse> {
+    // Check if an interrupt was already buffered in `pending`.
+    if let Some(pos) = pending.iter().position(|&b| b == 0x03) {
+        pending.remove(pos);
+        debug!("Received buffered interrupt (0x03) during execution");
+        channels.cmd_tx.send(GdbCommand::Interrupt).ok();
+        return match channels.resp_rx.recv() {
+            Ok(resp) => Ok(resp),
+            Err(_) => Ok(GdbResponse::Error(1)),
+        };
+    }
+
     // Set stream to non-blocking so we can poll for interrupts
     stream.set_nonblocking(true)?;
 
@@ -27,13 +42,10 @@ pub(super) fn wait_for_stop_or_interrupt(
         // Check for response from VMM (non-blocking)
         match channels.resp_rx.try_recv() {
             Ok(resp) => {
-                // Got a response, restore blocking mode and return
                 stream.set_nonblocking(false)?;
                 return Ok(resp);
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                // No response yet, check for interrupt from debugger
-            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 stream.set_nonblocking(false)?;
                 return Ok(GdbResponse::Error(1));
@@ -43,27 +55,30 @@ pub(super) fn wait_for_stop_or_interrupt(
         // Check for incoming data from debugger (0x03 interrupt)
         match stream.read(&mut buf) {
             Ok(0) => {
-                // Connection closed
                 stream.set_nonblocking(false)?;
                 return Ok(GdbResponse::Error(1));
             }
             Ok(n) => {
-                // Check if any byte is 0x03 (interrupt)
-                if buf[..n].contains(&0x03) {
+                if let Some(pos) = buf[..n].iter().position(|&b| b == 0x03) {
+                    // Retain any non-interrupt bytes around the 0x03 byte.
+                    pending.extend_from_slice(&buf[..pos]);
+                    pending.extend_from_slice(&buf[pos + 1..n]);
                     debug!("Received interrupt (0x03) during execution");
-                    // Send interrupt command to VMM
                     channels.cmd_tx.send(GdbCommand::Interrupt).ok();
-                    // Now wait for the stop response (blocking is fine now)
                     stream.set_nonblocking(false)?;
                     match channels.resp_rx.recv() {
                         Ok(resp) => return Ok(resp),
                         Err(_) => return Ok(GdbResponse::Error(1)),
                     }
                 }
-                // Otherwise ignore (could be ACKs or other data we don't care about)
+                // Preserve non-ACK bytes (e.g., pipelined packets) for the main loop.
+                for &b in &buf[..n] {
+                    if b != b'+' {
+                        pending.push(b);
+                    }
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                // No data available, sleep briefly to avoid busy-spinning
                 std::thread::sleep(Duration::from_millis(1));
             }
             Err(e) => {
@@ -74,14 +89,38 @@ pub(super) fn wait_for_stop_or_interrupt(
     }
 }
 
-/// Handle a GDB RSP command.
+/// Handle a GDB RSP command using default all-stop session state.
 /// Returns Ok(true) to continue, Ok(false) to disconnect.
 pub fn handle_command(
     packet: &str,
     stream: &mut TcpStream,
     channels: &GdbChannels,
 ) -> std::io::Result<bool> {
-    if let Some(keep) = super::thread_commands::handle(packet, stream, channels)? {
+    let mut pending = Vec::new();
+    let mut non_stop = NonStopState::new();
+    let mut cached_arch = None;
+    handle_command_stateful(
+        packet,
+        stream,
+        channels,
+        &mut pending,
+        &mut non_stop,
+        &mut cached_arch,
+    )
+}
+
+/// Handle a GDB RSP command with persistent session state (buffer, `QNonStop`, target arch).
+pub(super) fn handle_command_stateful(
+    packet: &str,
+    stream: &mut TcpStream,
+    channels: &GdbChannels,
+    pending: &mut Vec<u8>,
+    non_stop: &mut NonStopState,
+    cached_arch: &mut Option<ArchKind>,
+) -> std::io::Result<bool> {
+    if let Some(keep) =
+        super::thread_commands::handle(packet, stream, channels, pending, non_stop)?
+    {
         return Ok(keep);
     }
     // Get first character (command type)
@@ -235,7 +274,7 @@ pub fn handle_command(
             }
         }
 
-        // Set/remove breakpoint
+        // Set/remove breakpoint or watchpoint (Z0/z0, Z1/z1, Z2/z2, Z3/z3, Z4/z4)
         'Z' | 'z' => {
             let parts: Vec<&str> = args.split(',').collect();
             if parts.len() < 2 {
@@ -252,22 +291,28 @@ pub fn handle_command(
                 }
             };
 
-            // Only support software breakpoints (type 0)
-            if bp_type != "0" {
-                send_empty(stream)?; // Unsupported
-                return Ok(true);
-            }
-
-            if cmd == 'Z' {
-                channels
-                    .cmd_tx
-                    .send(GdbCommand::SetBreakpoint { addr })
-                    .ok();
+            if bp_type == "0" || bp_type == "1" {
+                let req = if cmd == 'Z' {
+                    GdbCommand::SetBreakpoint { addr }
+                } else {
+                    GdbCommand::RemoveBreakpoint { addr }
+                };
+                channels.cmd_tx.send(req).ok();
+            } else if let Some(kind) = WatchpointKind::from_rsp_type(bp_type) {
+                let len = parts
+                    .get(2)
+                    .and_then(|s| parse_addr(s))
+                    .unwrap_or(1)
+                    .max(1);
+                let req = if cmd == 'Z' {
+                    GdbCommand::SetWatchpoint { kind, addr, len }
+                } else {
+                    GdbCommand::RemoveWatchpoint { kind, addr, len }
+                };
+                channels.cmd_tx.send(req).ok();
             } else {
-                channels
-                    .cmd_tx
-                    .send(GdbCommand::RemoveBreakpoint { addr })
-                    .ok();
+                send_empty(stream)?; // Unsupported breakpoint type
+                return Ok(true);
             }
 
             match channels.resp_rx.recv_timeout(Duration::from_secs(5)) {
@@ -284,7 +329,24 @@ pub fn handle_command(
 
         // Query commands
         'q' => {
-            super::queries::handle_query(args, stream)?;
+            let arch = if args.starts_with("Xfer:features:read:target.xml:") {
+                if let Some(a) = *cached_arch {
+                    a
+                } else {
+                    let queried = match super::thread_commands::request(
+                        channels,
+                        GdbCommand::QueryTargetArch,
+                    ) {
+                        Ok(GdbResponse::TargetArch(a)) => a,
+                        _ => ArchKind::X86_64,
+                    };
+                    *cached_arch = Some(queried);
+                    queried
+                }
+            } else {
+                cached_arch.unwrap_or(ArchKind::X86_64)
+            };
+            super::queries::handle_query_for_arch(args, stream, arch)?;
         }
 
         // Unknown command

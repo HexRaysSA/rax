@@ -407,10 +407,20 @@ fn comm_write(c: &mut Ctx<'_>, tid: i32, buf: u64, count: u64) -> SysResult {
     if leader {
         c.p.comm = name.clone();
     }
-    let (_, mut th) = c.split();
+    let (p, mut th) = c.split();
     match th.get_mut(tid) {
         Some(t) => {
-            t.comm = name;
+            t.comm = name.clone();
+            if let Some(inboxes) = &p.parallel_inboxes {
+                let _ = inboxes.set_comm(tid, name);
+            }
+            Ok(count)
+        }
+        None if p
+            .parallel_inboxes
+            .as_ref()
+            .is_some_and(|m| m.set_comm(tid, name.clone())) =>
+        {
             Ok(count)
         }
         // The exited leader remains (a zombie); another thread is gone

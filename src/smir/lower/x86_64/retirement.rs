@@ -261,6 +261,43 @@ impl X86_64Lowerer {
             e.emit_push(PhysReg::Rax);
         }
         e.emit_push(PhysReg::Rcx);
+        // Flag-neutral asynchronous safepoint: check `*exit_request_ptr != 0`.
+        // Uses only RCX + JRCXZ + MOV so guest RFLAGS stay completely intact.
+        e.emit_mov_rm(
+            PhysReg::Rcx,
+            PhysReg::Rbp,
+            X86_STATE_PTR_AT_RBP,
+            OpWidth::W64,
+        );
+        e.emit_mov_rm(
+            PhysReg::Rcx,
+            PhysReg::Rcx,
+            crate::smir::lower::X86_GUEST_EXIT_REQUEST_PTR_OFFSET,
+            OpWidth::W64,
+        );
+        drop(e);
+        self.code.emit_bytes(&[0xe3, 0]); // jrcxz skip_kick (null ptr)
+        let kick_null = self.code.position() - 1;
+        X86Emitter::new(&mut self.code).emit_mov_rm(
+            PhysReg::Rcx,
+            PhysReg::Rcx,
+            0,
+            OpWidth::W32,
+        );
+        self.code.emit_bytes(&[0xe3, 0]); // jrcxz skip_kick (*ptr == 0)
+        let kick_zero = self.code.position() - 1;
+        let kick_jump = self.code.position();
+        X86Emitter::new(&mut self.code).emit_jmp_rel32(0);
+        let skip_kick = self.code.position();
+        for patch in [kick_null, kick_zero] {
+            self.code.data[patch] = i8::try_from(skip_kick - (patch + 1)).map_err(|_| {
+                LowerError::RelocationOutOfRange {
+                    offset: patch,
+                    target: skip_kick,
+                }
+            })? as u8;
+        }
+        let mut e = X86Emitter::new(&mut self.code);
         let (base, budget) = if let Some(budget) = local {
             (PhysReg::Rbp, budget)
         } else {
@@ -290,6 +327,7 @@ impl X86_64Lowerer {
         let jump_offset = self.code.position();
         X86Emitter::new(&mut self.code).emit_jmp_rel32(0);
         let cold = self.code.position();
+        self.patch_rel32_to_current(kick_jump + 1)?;
         for patch in [zero, one] {
             self.code.data[patch] =
                 i8::try_from(cold - (patch + 1)).map_err(|_| LowerError::RelocationOutOfRange {

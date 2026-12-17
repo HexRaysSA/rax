@@ -119,6 +119,10 @@ impl Host for Emitter<'_> {
         Some(())
     }
 
+    fn fence(&mut self) {
+        self.emit_mfence();
+    }
+
     fn finish(&mut self) -> usize {
         self.emit_ret();
         self.position()

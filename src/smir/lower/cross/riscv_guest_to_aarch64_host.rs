@@ -64,6 +64,13 @@ const RV_WRITE_TLB_PTR_OFFSET: u32 = RV_READ_TLB_PTR_OFFSET + 8;
 const RV_RETIRED_COUNT_OFFSET: u32 = RV_WRITE_TLB_PTR_OFFSET + 8;
 const RV_RETIREMENT_BUDGET_OFFSET: u32 = RV_RETIRED_COUNT_OFFSET + 8;
 const RV_LOOP_BUDGET_OFFSET: u32 = RV_RETIREMENT_BUDGET_OFFSET + 8;
+const RV_INSN_FALLBACK_FN_OFFSET: u32 = RV_LOOP_BUDGET_OFFSET + 8;
+const RV_EXIT_REQUEST_PTR_OFFSET: u32 = RV_INSN_FALLBACK_FN_OFFSET + 8;
+#[cfg(feature = "smir-jit")]
+const _: () = assert!(
+    RV_EXIT_REQUEST_PTR_OFFSET
+        == crate::smir::lower::runtime::RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET as u32
+);
 const RV_VLENB: i64 = 16;
 
 const EXIT_RETURN: i64 = 0;
@@ -1599,6 +1606,7 @@ impl RiscVAarch64Lowerer {
     fn lower_op(&mut self, op: &SmirOp) -> Result<(), LowerError> {
         match &op.kind {
             OpKind::Nop => self.emit(0xd503_201f),
+            OpKind::SpinHint => self.emit(0xd503_203f), // YIELD
             OpKind::Fence { .. } => self.emit(0xd503_3bbf), // dmb ish
             OpKind::Mov { dst, src, width } => {
                 self.load_src_to(src, ACC, *width)?;
@@ -1921,15 +1929,41 @@ impl RiscVAarch64Lowerer {
                 *failure_order,
                 op.guest_pc,
             )?,
-            OpKind::LoadExclusive { dst, addr, width } => {
-                self.lower_load_exclusive(*dst, addr, *width, op.guest_pc)?
+            OpKind::LoadExclusive {
+                dst,
+                addr,
+                width,
+                order,
+            } => {
+                self.lower_load_exclusive(*dst, addr, *width, op.guest_pc)?;
+                if matches!(
+                    order,
+                    MemoryOrder::Acquire | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    self.emit(0xd503_3bbf); // dmb ish
+                }
             }
             OpKind::StoreExclusive {
                 status,
                 src,
                 addr,
                 width,
-            } => self.lower_store_exclusive(*status, *src, addr, *width, op.guest_pc)?,
+                order,
+            } => {
+                if matches!(
+                    order,
+                    MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    self.emit(0xd503_3bbf); // dmb ish
+                }
+                self.lower_store_exclusive(*status, *src, addr, *width, op.guest_pc)?;
+                if matches!(
+                    order,
+                    MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    self.emit(0xd503_3bbf); // dmb ish
+                }
+            }
             OpKind::ClearExclusive => self.lower_clear_exclusive()?,
             OpKind::RvIntCrypto {
                 dst,
@@ -1987,6 +2021,24 @@ impl RiscVAarch64Lowerer {
 
     fn emit_branch_or_backedge(&mut self, from: BlockId, target: BlockId) -> Result<(), LowerError> {
         if let Some(&target_pc) = self.backedges.get(&(from, target)) {
+            self.emit_ldst_unsigned(
+                TMP0,
+                STATE,
+                true,
+                RV_EXIT_REQUEST_PTR_OFFSET,
+            );
+            let null_kick = self.code.position();
+            self.emit(0xb400_0000 | u32::from(TMP0)); // cbz tmp0, skip_kick
+            // ldr w(TMP0), [TMP0] (zero-extends to x(TMP0))
+            self.emit(0xb940_0000 | (u32::from(TMP0) << 5) | u32::from(TMP0));
+            let kicked = self.code.position();
+            self.emit(0xb500_0000 | u32::from(TMP0)); // cbnz tmp0, exit
+            // Patch null_kick to current position
+            {
+                let delta = ((self.code.position() as i64 - null_kick as i64) / 4) as i32;
+                let word = 0xb400_0000 | (((delta as u32) & 0x7_ffff) << 5) | u32::from(TMP0);
+                self.code.data[null_kick..null_kick + 4].copy_from_slice(&word.to_le_bytes());
+            }
             self.emit_ldst_unsigned(TMP0, STATE, true, RV_LOOP_BUDGET_OFFSET);
             self.emit_addsub_imm(TMP0, TMP0, 1, true, true, OpWidth::W64)?;
             self.emit_ldst_unsigned(TMP0, STATE, false, RV_LOOP_BUDGET_OFFSET);
@@ -2002,6 +2054,12 @@ impl RiscVAarch64Lowerer {
                 target,
                 nonzero_reg: None,
             });
+            // Patch kicked cbnz to current exit stub
+            {
+                let delta = ((self.code.position() as i64 - kicked as i64) / 4) as i32;
+                let word = 0xb500_0000 | (((delta as u32) & 0x7_ffff) << 5) | u32::from(TMP0);
+                self.code.data[kicked..kicked + 4].copy_from_slice(&word.to_le_bytes());
+            }
             self.patch_cond_branch_to_current(exhausted_loop, 9)?;
             self.patch_cond_branch_to_current(exhausted_ret, 2)?;
             self.emit_arch_exit(target_pc, EXIT_BUDGET)

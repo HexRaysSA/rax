@@ -558,9 +558,11 @@ impl Mmu {
             // Calculate index for this level
             let index = self.level_index(va, level, granule);
 
-            // Read page table entry
+            // Read page table entry atomically (data-race-free against concurrent OS updates).
             let entry_addr = table_addr + (index * 8);
-            let entry_value = memory.read_u64(entry_addr).map_err(|_| TranslationFault {
+            let entry_value = memory
+                .atomic_load_le(entry_addr, 8, std::sync::atomic::Ordering::Acquire)
+                .map_err(|_| TranslationFault {
                 fault_type: TranslationFaultType::ExternalAbort,
                 level,
                 stage2: false,

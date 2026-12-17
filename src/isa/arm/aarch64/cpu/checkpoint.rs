@@ -170,6 +170,7 @@ impl CoreCheckpoint {
             wfi,
             wfe,
             event_register,
+            kick: _,
             pending_exceptions,
             config,
             mmu,

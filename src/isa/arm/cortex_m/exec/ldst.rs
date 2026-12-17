@@ -4,7 +4,7 @@
 //! the privileged ones: there is no MPU.
 
 use super::Fault;
-use crate::isa::arm::common::cpu::CpuExit;
+use crate::isa::arm::common::cpu::{AccessType, CpuExit};
 use crate::isa::arm::cortex_m::cpu::CortexMCpu;
 
 fn bad(r: u32) -> bool {
@@ -444,22 +444,33 @@ impl CortexMCpu {
     }
 
     fn load_exclusive(&mut self, address: u32, size: u32, t: u32) -> Result<(), Fault> {
-        let value = self.mem_a(address, size)?;
-        self.memory.mark_exclusive(u64::from(address), size as u8);
-        self.set_r(t, value);
+        Self::check_alignment(address, size)?;
+        let bytes = self
+            .memory
+            .read_exclusive(u64::from(address), size as usize)
+            .map_err(|_| Fault::Bus {
+                address,
+                access: AccessType::Read,
+            })?;
+        let mut word = [0u8; 4];
+        word[..bytes.len()].copy_from_slice(&bytes);
+        self.set_r(t, u32::from_le_bytes(word));
         Ok(())
     }
 
-    /// Stores when the local monitor holds `address`; Rd reports 0 on
-    /// success and 1 on failure. The monitor is cleared either way.
+    /// Stores atomically when the exclusive monitor holds `address`; Rd reports
+    /// 0 on success and 1 on failure. The monitor is cleared either way.
     fn store_exclusive(&mut self, address: u32, size: u32, t: u32, d: u32) -> Result<(), Fault> {
         Self::check_alignment(address, size)?;
-        if self.memory.check_exclusive(u64::from(address), size as u8) {
-            self.set_mem_a(address, size, self.r(t))?;
-            self.set_r(d, 0);
-        } else {
-            self.set_r(d, 1);
-        }
+        let bytes = self.r(t).to_le_bytes();
+        let written = self
+            .memory
+            .write_exclusive(u64::from(address), &bytes[..size as usize])
+            .map_err(|_| Fault::Bus {
+                address,
+                access: AccessType::Write,
+            })?;
+        self.set_r(d, u32::from(!written));
         Ok(())
     }
 

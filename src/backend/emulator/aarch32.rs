@@ -374,6 +374,88 @@ impl ArmMemory for EmbedBridge {
         self.exclusive.clear();
     }
 
+    fn atomic_swap_byte(&mut self, addr: u32, value: u8) -> std::result::Result<u8, MemoryError> {
+        let access = MemoryAccessKind::Write;
+        let (mva, pa) = self.translate_mva_pa(addr, access)?;
+        let mut old = [0u8; 1];
+        if self.tcm.borrow().try_read_data(mva, &mut old) {
+            let _ = self.tcm.borrow_mut().try_write_data(mva, &[value]);
+            return Ok(old[0]);
+        }
+        let ptr = crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, u64::from(pa), 1)
+            .ok_or_else(|| {
+                self.fail(physical_fault(
+                    pa,
+                    1,
+                    access,
+                    vm_memory::GuestMemoryError::InvalidGuestAddress(vm_memory::GuestAddress(
+                        u64::from(pa),
+                    )),
+                ))
+            })?;
+        // SAFETY: `contiguous_host_ptr` verified 1 mapped byte inside `self.mem`.
+        let prev = unsafe {
+            crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
+                ptr,
+                1,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Swap,
+                u64::from(value),
+                Ordering::SeqCst,
+            )
+        } as u8;
+        MemoryDomain::for_memory(&self.mem).notify_host_write(ptr as usize, 1);
+        crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+            .notify_write_host(ptr as usize, 1, None);
+        Ok(prev)
+    }
+
+    fn atomic_swap_word(&mut self, addr: u32, value: u32) -> std::result::Result<u32, MemoryError> {
+        let access = MemoryAccessKind::Write;
+        let (mva, pa) = self.translate_mva_pa(addr, access)?;
+        let big_endian = self.state.borrow().big_endian_data;
+        let mut old = [0u8; 4];
+        if self.tcm.borrow().try_read_data(mva, &mut old) {
+            let bytes = if big_endian {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            };
+            let _ = self.tcm.borrow_mut().try_write_data(mva, &bytes);
+            return Ok(if big_endian {
+                u32::from_be_bytes(old)
+            } else {
+                u32::from_le_bytes(old)
+            });
+        }
+        if let Some(ptr) =
+            crate::vm::memory::atomic_ram::contiguous_host_ptr(&self.mem, u64::from(pa), 4)
+        {
+            let le_val = if big_endian { value.swap_bytes() } else { value };
+            // SAFETY: `contiguous_host_ptr` verified 4 mapped bytes inside `self.mem`.
+            let prev_le = unsafe {
+                crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
+                    ptr,
+                    4,
+                    crate::vm::memory::atomic_ram::RamAtomicOp::Swap,
+                    u64::from(le_val),
+                    Ordering::SeqCst,
+                )
+            } as u32;
+            MemoryDomain::for_memory(&self.mem).notify_host_write(ptr as usize, 4);
+            crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+                .notify_write_host(ptr as usize, 4, None);
+            Ok(if big_endian {
+                prev_le.swap_bytes()
+            } else {
+                prev_le
+            })
+        } else {
+            let prev = self.read_word(addr)?;
+            self.write_word(addr, value)?;
+            Ok(prev)
+        }
+    }
+
     fn read_word(&self, addr: u32) -> std::result::Result<u32, MemoryError> {
         let mut b = [0u8; 4];
         self.read(addr, &mut b, MemoryAccessKind::Read)?;

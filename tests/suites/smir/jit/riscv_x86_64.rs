@@ -2739,7 +2739,11 @@ fn runtime_layout_matches_codegen_offsets() {
         std::mem::offset_of!(RiscVGuestRegs, insn_fallback_fn) as i32,
         RiscVGuestRegs::INSN_FALLBACK_FN_OFFSET
     );
-    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 155 * 8);
+    assert_eq!(
+        std::mem::offset_of!(RiscVGuestRegs, exit_request_ptr) as i32,
+        RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET
+    );
+    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 156 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicCasResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVLoadResult>(), 2 * 8);

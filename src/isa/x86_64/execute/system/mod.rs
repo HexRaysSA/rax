@@ -13,6 +13,7 @@ mod stack_flags;
 mod syscall;
 mod sysenter;
 mod timing;
+mod x2apic;
 
 // Re-export all instruction functions
 pub use cache::*;

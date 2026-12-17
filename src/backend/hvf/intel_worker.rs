@@ -3,12 +3,31 @@ use super::intel_owner::{Owner, Pending, StartError};
 use super::intel_vm::Lifetime;
 use super::*;
 
+struct IntelHvfKickBackend {
+    hv_vcpu_id: std::sync::atomic::AtomicU32,
+    live: std::sync::atomic::AtomicBool,
+}
+
+impl crate::vm::sync::BackendKick for IntelHvfKickBackend {
+    fn kick_backend(&self) {
+        if self.live.load(std::sync::atomic::Ordering::Acquire) {
+            let mut id = self.hv_vcpu_id.load(std::sync::atomic::Ordering::Acquire) as hv_vcpuid_t;
+            // SAFETY: `id` is a live Intel HVF vCPU handle guarded by `live`.
+            unsafe {
+                let _ = hv_vcpu_interrupt(&mut id, 1);
+            }
+        }
+    }
+}
+
 pub struct HvfVcpu {
     id: u32,
     owner: Owner<HvfCore>,
     lifetime: Arc<Lifetime>,
     local_apic: Option<Arc<Mutex<crate::devices::lapic::LocalApic>>>,
     pending_entry: Option<Pending<Result<Option<VcpuExit>>>>,
+    kick: Arc<crate::vm::sync::VcpuKick>,
+    kick_backend: Arc<IntelHvfKickBackend>,
 }
 
 impl HvfVcpu {
@@ -44,20 +63,38 @@ impl HvfVcpu {
         }
         let core_lifetime = lifetime.clone();
         let failure_lifetime = lifetime.clone();
+        let kick_backend = Arc::new(IntelHvfKickBackend {
+            hv_vcpu_id: std::sync::atomic::AtomicU32::new(0),
+            live: std::sync::atomic::AtomicBool::new(false),
+        });
+        let owner_kick = kick_backend.clone();
         let owner = Owner::spawn(
             format!("rax-hvf-intel-{id}"),
-            move || HvfCore::create(id, memory, cpuid, core_lifetime),
+            move || {
+                let core = HvfCore::create(id, memory, cpuid, core_lifetime)?;
+                owner_kick
+                    .hv_vcpu_id
+                    .store(core.vcpu_id as u32, std::sync::atomic::Ordering::Release);
+                owner_kick
+                    .live
+                    .store(true, std::sync::atomic::Ordering::Release);
+                Ok(core)
+            },
             Arc::new(move |error| failure_lifetime.poison(error)),
         );
         match owner {
             Ok(owner) => {
                 drop(boundary);
+                let kick = Arc::new(crate::vm::sync::VcpuKick::new());
+                kick.set_backend(Some(kick_backend.clone()));
                 Ok(Self {
                     id,
                     owner,
                     lifetime,
                     local_apic: None,
                     pending_entry: None,
+                    kick,
+                    kick_backend,
                 })
             }
             Err(error) => {
@@ -130,6 +167,9 @@ impl Drop for HvfVcpu {
             .quiescence
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.kick_backend
+            .live
+            .store(false, std::sync::atomic::Ordering::Release);
         let _ = self.owner.close();
         if self.lifetime.ready().is_ok() {
             if let Ok(mut cpus) = self.lifetime.cpus.lock() {
@@ -143,6 +183,10 @@ impl Drop for HvfVcpu {
 }
 
 impl VCpu for HvfVcpu {
+    fn kick_handle(&self) -> Option<Arc<crate::vm::sync::VcpuKick>> {
+        Some(self.kick.clone())
+    }
+
     fn run(&mut self) -> Result<VcpuExit> {
         self.request(HvfCore::run)
     }

@@ -23,8 +23,9 @@ const CALENDAR_TAG: &[u8; 8] = b"RAXPCD02";
 const LEGACY_TAG: &[u8; 8] = b"RAXPCD01";
 
 /// Retained by the VMM, with the same handles registered in the PIO/MMIO buses.
+#[derive(Clone)]
 pub struct PcDevices {
-    pub(super) powered_off: AtomicBool,
+    pub(super) powered_off: Arc<AtomicBool>,
     pub(crate) rtc: Arc<Mutex<RtcStub>>,
     pub(crate) fw_cfg: Arc<Mutex<FwCfg>>,
     pub(crate) ioapic: Arc<Mutex<IoApic>>,
@@ -34,6 +35,7 @@ pub struct PcDevices {
     pub(crate) ide_primary: Arc<Mutex<IdeController>>,
     pub(crate) ide_secondary: Arc<Mutex<IdeController>>,
     pub(crate) fdc: Arc<Mutex<Fdc>>,
+    pub(crate) hpet: Arc<Mutex<crate::devices::hpet::Hpet>>,
 }
 
 /// Versioned private control image. Large immutable CDs live in the resource table.

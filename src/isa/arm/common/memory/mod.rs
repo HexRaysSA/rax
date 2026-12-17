@@ -439,12 +439,165 @@ pub trait ArmMemory: Send + Sync + Debug {
 
     /// Execute a data memory barrier.
     fn data_barrier(&mut self, _kind: BarrierKind) {
-        // Default: no-op in single-core emulation
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Execute an instruction synchronization barrier.
     fn instruction_barrier(&mut self) {
-        // Default: no-op in single-core emulation
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    }
+
+    // =========================================================================
+    // Atomic Memory Operations (LSE / Ordered Load-Store / PTE Walks)
+    // =========================================================================
+
+    /// Ordered atomic load of `width` bytes (`1 | 2 | 4 | 8`).
+    /// Backends backed by shared RAM override this with native host atomics.
+    fn atomic_load_le(
+        &self,
+        addr: u64,
+        width: usize,
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<u64> {
+        let mut buf = [0u8; 8];
+        self.read(addr, &mut buf[..width])?;
+        if matches!(
+            order,
+            std::sync::atomic::Ordering::Acquire | std::sync::atomic::Ordering::SeqCst
+        ) {
+            std::sync::atomic::fence(order);
+        }
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    /// Ordered atomic store of `width` bytes (`1 | 2 | 4 | 8`).
+    fn atomic_store_le(
+        &mut self,
+        addr: u64,
+        width: usize,
+        value: u64,
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<()> {
+        if matches!(
+            order,
+            std::sync::atomic::Ordering::Release | std::sync::atomic::Ordering::SeqCst
+        ) {
+            std::sync::atomic::fence(order);
+        }
+        let bytes = value.to_le_bytes();
+        self.write(addr, &bytes[..width])?;
+        if order == std::sync::atomic::Ordering::SeqCst {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    /// Ordered atomic RMW (`LDADD`/`LDCLR`/`LDEOR`/`LDSET`/`LDSMAX`/`LDSMIN`/
+    /// `LDUMAX`/`LDUMIN`/`SWP`). Returns the previous value.
+    fn atomic_rmw_le(
+        &mut self,
+        addr: u64,
+        width: usize,
+        op: crate::vm::memory::atomic_ram::RamAtomicOp,
+        operand: u64,
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<u64> {
+        let mut buf = [0u8; 8];
+        self.read(addr, &mut buf[..width])?;
+        let old = u64::from_le_bytes(buf);
+        let new = op.apply(old, operand, width);
+        if matches!(
+            order,
+            std::sync::atomic::Ordering::Release
+                | std::sync::atomic::Ordering::AcqRel
+                | std::sync::atomic::Ordering::SeqCst
+        ) {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        }
+        self.write(addr, &new.to_le_bytes()[..width])?;
+        if matches!(
+            order,
+            std::sync::atomic::Ordering::Acquire
+                | std::sync::atomic::Ordering::AcqRel
+                | std::sync::atomic::Ordering::SeqCst
+        ) {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(old)
+    }
+
+    /// Ordered atomic compare-and-swap (`CAS`/`CASA`/`CASL`/`CASAL`).
+    /// Returns `(old_value, succeeded)`.
+    fn atomic_cas_le(
+        &mut self,
+        addr: u64,
+        width: usize,
+        expected: u64,
+        replacement: u64,
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<(u64, bool)> {
+        let mut buf = [0u8; 8];
+        self.read(addr, &mut buf[..width])?;
+        let mask = if width == 8 {
+            u64::MAX
+        } else {
+            (1u64 << (width * 8)) - 1
+        };
+        let old = u64::from_le_bytes(buf) & mask;
+        let ok = old == (expected & mask);
+        if ok {
+            self.write(addr, &replacement.to_le_bytes()[..width])?;
+        }
+        if order != std::sync::atomic::Ordering::Relaxed {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok((old, ok))
+    }
+
+    /// Ordered atomic pair compare-and-swap (`CASP*`: 64-bit for 32-bit pair,
+    /// 128-bit for 64-bit pair). Returns `((old_lo, old_hi), succeeded)`.
+    fn atomic_cas_pair_le(
+        &mut self,
+        addr: u64,
+        elsize: usize,
+        expected: (u64, u64),
+        replacement: (u64, u64),
+        order: std::sync::atomic::Ordering,
+    ) -> MemResult<((u64, u64), bool)> {
+        let mut buf = [0u8; 16];
+        let total = elsize * 2;
+        self.read(addr, &mut buf[..total])?;
+        let (old_lo, old_hi) = if elsize == 4 {
+            (
+                u64::from(u32::from_le_bytes(buf[0..4].try_into().unwrap())),
+                u64::from(u32::from_le_bytes(buf[4..8].try_into().unwrap())),
+            )
+        } else {
+            (
+                u64::from_le_bytes(buf[0..8].try_into().unwrap()),
+                u64::from_le_bytes(buf[8..16].try_into().unwrap()),
+            )
+        };
+        let exp = if elsize == 4 {
+            (expected.0 & 0xFFFF_FFFF, expected.1 & 0xFFFF_FFFF)
+        } else {
+            expected
+        };
+        let ok = (old_lo, old_hi) == exp;
+        if ok {
+            if elsize == 4 {
+                buf[0..4].copy_from_slice(&(replacement.0 as u32).to_le_bytes());
+                buf[4..8].copy_from_slice(&(replacement.1 as u32).to_le_bytes());
+            } else {
+                buf[0..8].copy_from_slice(&replacement.0.to_le_bytes());
+                buf[8..16].copy_from_slice(&replacement.1.to_le_bytes());
+            }
+            self.write(addr, &buf[..total])?;
+        }
+        if order != std::sync::atomic::Ordering::Relaxed {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(((old_lo, old_hi), ok))
     }
 
     // =========================================================================

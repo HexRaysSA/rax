@@ -107,6 +107,8 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
         "console_capacity",
         "seed",
         "native_runtime",
+        "threading_mode",
+        "cpus",
     ];
     for key in object.keys() {
         if !FIELDS.contains(&key.as_str()) {
@@ -218,6 +220,25 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
     }
     let slice = number(&value, "slice_instructions", 4096, 1, 65_536)?;
     let seed = Some(number(&value, "seed", 0, 0, u64::MAX)?);
+    let threading_mode = if object.contains_key("threading_mode") {
+        Some(match text(&value, "threading_mode", "")?.as_str() {
+            "auto" => rax_engine::user::sched::UserThreadingMode::Auto,
+            "parallel" => rax_engine::user::sched::UserThreadingMode::Parallel,
+            "deterministic" => rax_engine::user::sched::UserThreadingMode::Deterministic,
+            _ => {
+                return Err(bad(
+                    "threading_mode must be auto, parallel, or deterministic",
+                ));
+            }
+        })
+    } else {
+        None
+    };
+    let cpus = if object.contains_key("cpus") {
+        Some(number(&value, "cpus", 1, 1, 64)? as u32)
+    } else {
+        None
+    };
     let mut pairs = Vec::new();
     if let Some(environment) = value.get("environment") {
         let environment = environment
@@ -265,6 +286,10 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
             cfg.arena_bytes = memory;
             cfg.slice_insns = slice;
             cfg.seed = seed;
+            if let Some(mode) = threading_mode {
+                cfg.threading_mode = mode;
+            }
+            cfg.cpus = cpus;
             return Ok(Config {
                 backend: Backend::Darwin(cfg),
                 native_runtime,
@@ -277,6 +302,10 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
         cfg.slice_insns = slice;
         cfg.seed = seed;
         cfg.cpu.arm_isa = linux_arm_isa;
+        if let Some(mode) = threading_mode {
+            cfg.threading_mode = mode;
+        }
+        cfg.cpus = cpus;
         rax_engine::user::linux::embedding::validate(&cfg).map_err(|e| bad(e.to_string()))?;
         Ok(Config {
             backend: Backend::Linux(cfg),
@@ -291,6 +320,10 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
         cfg.slice_insns = slice;
         cfg.seed = seed;
         cfg.native_libraries = native_runtime;
+        if let Some(mode) = threading_mode {
+            cfg.threading_mode = mode;
+        }
+        cfg.cpus = cpus;
         if value.get("environment").is_some() {
             cfg.env = Some(pairs);
         }
@@ -334,6 +367,44 @@ mod tests {
         ] {
             let error = config(&serde_json::to_vec(&value).unwrap()).err().unwrap();
             assert_eq!(error.0, RaxStatus::Arg);
+        }
+    }
+
+    #[test]
+    fn threading_mode_and_cpus_are_parsed_and_validated_for_all_personalities() {
+        use rax_engine::user::sched::UserThreadingMode;
+
+        for personality in ["linux", "darwin", "windows"] {
+            let json = serde_json::to_vec(&serde_json::json!({
+                "personality": personality,
+                "threading_mode": "parallel",
+                "cpus": 4,
+            }))
+            .unwrap();
+            let parsed = config(&json).unwrap();
+            match parsed.backend {
+                Backend::Linux(c) => {
+                    assert_eq!(c.threading_mode, UserThreadingMode::Parallel);
+                    assert_eq!(c.cpus, Some(4));
+                }
+                Backend::Darwin(c) => {
+                    assert_eq!(c.threading_mode, UserThreadingMode::Parallel);
+                    assert_eq!(c.cpus, Some(4));
+                }
+                Backend::Windows(c) => {
+                    assert_eq!(c.threading_mode, UserThreadingMode::Parallel);
+                    assert_eq!(c.cpus, Some(4));
+                }
+            }
+        }
+
+        for bad_val in [
+            serde_json::json!({"threading_mode": "turbo"}),
+            serde_json::json!({"cpus": 0}),
+            serde_json::json!({"cpus": 65}),
+        ] {
+            let err = config(&serde_json::to_vec(&bad_val).unwrap()).err().unwrap();
+            assert_eq!(err.0, RaxStatus::Arg);
         }
     }
 }

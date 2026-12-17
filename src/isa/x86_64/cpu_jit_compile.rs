@@ -1106,6 +1106,7 @@ impl X86_64Vcpu {
                                     | OpKind::Cas { .. }
                                     | OpKind::Fence { .. }
                                     | OpKind::Nop
+                                    | OpKind::SpinHint
                                     | OpKind::X86Xadd(..)
                                     | OpKind::X86Cmpxchg(..)
                                     | OpKind::X86Cmpxchg8b16b { .. }

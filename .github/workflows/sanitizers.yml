@@ -28,6 +28,8 @@ env:
   CARGO_TERM_COLOR: always
   # Core slice that is fast to build and dense in unsafe code paths.
   CORE_TESTS: "--lib --test x86_64 --test asm_instructions --test arm"
+  # Multithreading / concurrency suites run under ThreadSanitizer (no smir-jit).
+  TSAN_TESTS: "--test concurrency_memory_model --test concurrency_smp_vm --test concurrency_user_parallel --test concurrency_gdb_parallel --test concurrency_observability_oracle"
 
 jobs:
   sanitizer:
@@ -38,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        san: [address]
+        san: [address, thread]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - uses: ./.github/actions/setup-rust
@@ -46,10 +48,11 @@ jobs:
           toolchain: nightly
           components: rust-src
           cache-key: san-${{ matrix.san }}
-      - name: cargo test under -Zsanitizer=${{ matrix.san }}
+      - name: cargo test under -Zsanitizer=address
+        if: matrix.san == 'address'
         env:
-          RUSTFLAGS: "-Zsanitizer=${{ matrix.san }}"
-          RUSTDOCFLAGS: "-Zsanitizer=${{ matrix.san }}"
+          RUSTFLAGS: "-Zsanitizer=address"
+          RUSTDOCFLAGS: "-Zsanitizer=address"
           ASAN_OPTIONS: "detect_leaks=0"
         run: |
           read -r -a core_tests <<< "$CORE_TESTS"
@@ -57,6 +60,21 @@ jobs:
             --target x86_64-unknown-linux-gnu \
             --no-default-features --features x86_64-suite \
             "${core_tests[@]}" -- --include-ignored
+      - name: cargo test under -Zsanitizer=thread
+        if: matrix.san == 'thread'
+        env:
+          RUSTFLAGS: "-Zsanitizer=thread"
+          RUSTDOCFLAGS: "-Zsanitizer=thread"
+        run: |
+          read -r -a tsan_tests <<< "$TSAN_TESTS"
+          cargo +nightly test -Z build-std \
+            --target x86_64-unknown-linux-gnu \
+            --no-default-features --features x86_64-suite \
+            --lib -- vm::sync:: vm::memory::atomic_ram:: vm::memory::code_pages:: vm::memory::reservations:: devices::io_pool:: user::sched::
+          cargo +nightly test -Z build-std \
+            --target x86_64-unknown-linux-gnu \
+            --no-default-features --features x86_64-suite \
+            "${tsan_tests[@]}" -- --test-threads=1
 
   toolchains:
     name: toolchain ${{ matrix.toolchain }}

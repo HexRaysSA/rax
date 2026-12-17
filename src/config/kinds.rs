@@ -3,6 +3,23 @@
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
+pub use crate::smir::lower::aarch64::tso::TsoPolicy;
+
+/// Host threading policy for multi-vCPU VMM execution (`--threading-mode`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, ValueEnum, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadingMode {
+    /// Parallel 1:1 host threads when `ClockMode::Wall && vcpus > 1`;
+    /// deterministic single-threaded scheduling when `ClockMode::Retired` /
+    /// `RetiredWithIdle` or `vcpus == 1`.
+    #[default]
+    Auto,
+    /// Force 1:1 host-parallel vCPU threads (rejected under retired clock modes).
+    Parallel,
+    /// Force deterministic single-threaded round-robin scheduling.
+    Deterministic,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchKind {

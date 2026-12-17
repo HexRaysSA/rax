@@ -169,7 +169,7 @@ struct GuestDmaMem(Arc<vm_memory::GuestMemoryMmap>);
 
 impl crate::devices::virtio::Mem for GuestDmaMem {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
-        self.0.read_slice(buf, vm_memory::GuestAddress(gpa)).is_ok()
+        crate::vm::memory::atomic_ram::read_bytes_relaxed(&self.0, gpa, buf).is_ok()
     }
     fn write(&mut self, gpa: u64, buf: &[u8]) -> bool {
         crate::vm::memory::reservations::write(&self.0, gpa, buf).is_ok()
@@ -276,9 +276,13 @@ pub struct Vmm {
     /// Typed ownership of the x86 bridge and every optional endpoint.
     pci_devices: Option<PciDevices>,
     pc_devices: Option<crate::machine::pc::PcDevices>,
-    vm: Box<dyn Vm>,
+    vm: Arc<dyn Vm>,
     backend_kind: BackendKind,
     hvf_parallel_vcpus: bool,
+    threading_mode: crate::config::ThreadingMode,
+    tso_policy: crate::config::TsoPolicy,
+    quantum: u64,
+    io_pool: crate::devices::io_pool::AsyncIoPool,
     guest_mem: GuestMemoryWrapper,
     io_bus: BusOwner<IoBus>,
     mmio_bus: BusOwner<MmioBus>,
@@ -294,6 +298,8 @@ pub struct Vmm {
     lapic: Arc<std::sync::Mutex<LocalApic>>,
     /// One owner per configured CPU; element zero aliases the legacy BSP view.
     local_apics: Vec<Arc<std::sync::Mutex<LocalApic>>>,
+    /// Per-vCPU asynchronous wakeup handles (retained across parallel runs).
+    vcpu_kicks: Vec<Arc<crate::vm::sync::VcpuKick>>,
     vcpus: Vec<Box<dyn VCpu>>,
     coordinator: coordinator::ExecutionCoordinator,
     machine: Box<dyn Machine>,
@@ -419,12 +425,10 @@ impl Vmm {
     }
 
     fn build(config: VmConfig, construction: ConstructionMode) -> Result<Self> {
-        Self::build_with_contexts(
-            config,
-            construction,
-            None,
-            crate::vm::timing::ClockMode::Wall,
-        )
+        let mode = config
+            .clock_mode
+            .unwrap_or(crate::vm::timing::ClockMode::Wall);
+        Self::build_with_contexts(config, construction, None, mode)
     }
 
     fn build_with_contexts(
@@ -464,7 +468,7 @@ impl Vmm {
         info!(backend = backend.name(), "using backend");
 
         // Create VM
-        let vm = backend.create_vm()?;
+        let vm: Arc<dyn Vm> = Arc::from(backend.create_vm()?);
         if config.vcpus == 1
             && clock_mode == crate::vm::timing::ClockMode::Wall
             && config.trace.is_none()
@@ -809,12 +813,29 @@ impl Vmm {
                 vcpu.attach_local_apic(local_apic.clone());
                 if let Some(pc) = &pc_devices {
                     vcpu.attach_ioapic(pc.ioapic.clone());
+                    vcpu.attach_hpet(pc.hpet.clone());
                 }
             }
             local_apics.push(local_apic);
 
             debug!(vcpu_id = cpu_id, "created vCPU");
             vcpus.push(vcpu);
+        }
+
+        // Register per-CPU LAPIC bank so concurrent `&self` MMIO dispatch routes
+        // every vCPU to its own LocalApic without mutating MmioBus.
+        if config.arch == ArchKind::X86_64 && !local_apics.is_empty() {
+            let bank: Vec<Box<dyn crate::devices::bus::MmioDevice>> = local_apics
+                .iter()
+                .map(|apic| Box::new(LapicDevice::new(apic.clone())) as Box<dyn crate::devices::bus::MmioDevice>)
+                .collect();
+            mmio_bus.register_per_cpu(
+                MmioRange {
+                    base: LAPIC_BASE,
+                    len: LAPIC_SIZE,
+                },
+                bank,
+            )?;
         }
 
         if pc_discovery {
@@ -867,6 +888,37 @@ impl Vmm {
             .clone()
             .unwrap_or_else(|| std::path::PathBuf::from(DEFAULT_CHECKPOINT_FILE));
 
+        let use_async_io = config.io_threads > 0
+            && clock_mode == crate::vm::timing::ClockMode::Wall
+            && config.threading_mode != crate::config::ThreadingMode::Deterministic;
+        let io_pool = if use_async_io {
+            crate::devices::io_pool::AsyncIoPool::new(config.io_threads)?
+        } else {
+            crate::devices::io_pool::AsyncIoPool::sync()
+        };
+
+        let vcpu_kicks: Vec<Arc<crate::vm::sync::VcpuKick>> = vcpus
+            .iter()
+            .map(|cpu| {
+                cpu.kick_handle()
+                    .unwrap_or_else(|| Arc::new(crate::vm::sync::VcpuKick::new()))
+            })
+            .collect();
+
+        if let Some(pci_devs) = &pci_devices {
+            let irq_sink: Option<Arc<dyn crate::devices::pci::PciIrqSink>> =
+                pc_devices.as_ref().map(|pc| {
+                    Arc::new(pc_interrupts::PcPciIrqSink::new(
+                        vm.clone(),
+                        pc.ioapic.clone(),
+                        pic.clone(),
+                        local_apics.clone(),
+                        vcpu_kicks.clone(),
+                    )) as Arc<dyn crate::devices::pci::PciIrqSink>
+                });
+            pci_devs.attach_runtime_services(io_pool.handle(), irq_sink);
+        }
+
         Ok(Vmm {
             timing_context,
             #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
@@ -876,6 +928,10 @@ impl Vmm {
             vm,
             backend_kind: config.backend,
             hvf_parallel_vcpus: config.hvf_parallel_vcpus,
+            threading_mode: config.threading_mode,
+            tso_policy: config.tso_policy,
+            quantum: config.quantum,
+            io_pool,
             guest_mem,
             io_bus: BusOwner::new(io_bus),
             mmio_bus: BusOwner::new(mmio_bus),
@@ -887,6 +943,7 @@ impl Vmm {
             pic,
             lapic,
             local_apics,
+            vcpu_kicks,
             coordinator,
             vcpus,
             machine,
@@ -1400,6 +1457,9 @@ mod rtc_clock_tests;
 #[cfg(test)]
 #[path = "runtime/riscv_startup_tests.rs"]
 mod riscv_startup_tests;
+
+#[path = "runtime/parallel.rs"]
+mod parallel;
 
 #[path = "runtime/riscv_startup.rs"]
 mod riscv_startup;

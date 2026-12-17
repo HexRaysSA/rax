@@ -704,14 +704,34 @@ pub(super) fn getaffinity(c: &mut Ctx<'_>, pid: i32, len: u32, mask: u64, unit: 
     if !is_self(c, pid) {
         return Err(Errno(ESRCH));
     }
+    let online = c.p.cpu_slots.online_mask();
+    let tid = if pid == 0 { c.t.tid } else { pid };
+    let aff = if tid == c.t.tid {
+        c.t.cpu_affinity
+    } else if let Some(t) = c
+        .peers
+        .lo
+        .iter()
+        .chain(c.peers.hi.iter())
+        .find(|t| t.tid == tid)
+    {
+        t.cpu_affinity
+    } else if let Some(m) = &c.p.parallel_inboxes {
+        m.get_affinity(tid).unwrap_or(online)
+    } else {
+        online
+    };
+    let effective = {
+        let m = aff & online;
+        if m == 0 { online } else { m }
+    };
     let n = len.min(CPUMASK_SIZE) as usize;
-    let mut b = vec![0u8; n];
-    b[0] = 1;
-    c.write_mem(mask, &b)?;
+    let mask_bytes = effective.to_le_bytes();
+    c.write_mem(mask, &mask_bytes[..n])?;
     Ok(n as u64)
 }
 
-/// `sched_setaffinity`: the mask must include CPU 0.
+/// `sched_setaffinity`: the mask must include at least one online CPU.
 pub fn sched_setaffinity(c: &mut Ctx<'_>, pid: i32, len: u32, mask: u64) -> SysResult {
     setaffinity(c, pid, len, mask, 8)
 }
@@ -719,7 +739,7 @@ pub fn sched_setaffinity(c: &mut Ctx<'_>, pid: i32, len: u32, mask: u64) -> SysR
 /// `sched_setaffinity` with masks of `unit`-byte words: the mask read
 /// first (`get_user_cpu_mask`: at most `cpumask_size()` bytes;
 /// `compat_get_user_cpu_mask` in whole 32-bit words), then the task
-/// (`ESRCH`); a mask without CPU 0 leaves no CPU (`EINVAL`).
+/// (`ESRCH`); a mask without an online CPU leaves no CPU (`EINVAL`).
 pub(super) fn setaffinity(c: &mut Ctx<'_>, pid: i32, len: u32, mask: u64, unit: u32) -> SysResult {
     let n = len.min(CPUMASK_SIZE);
     let read = if unit == 4 { n.div_ceil(4) * 4 } else { n };
@@ -731,8 +751,28 @@ pub(super) fn setaffinity(c: &mut Ctx<'_>, pid: i32, len: u32, mask: u64, unit: 
     if !is_self(c, pid) {
         return Err(Errno(ESRCH));
     }
-    if bytes.first().is_none_or(|b| b & 1 == 0) {
+    let mut req_mask = 0u64;
+    for (i, &byte) in bytes.iter().take(8).enumerate() {
+        req_mask |= u64::from(byte) << (i * 8);
+    }
+    let effective = req_mask & c.p.cpu_slots.online_mask();
+    if effective == 0 {
         return Err(Errno(EINVAL));
+    }
+    let tid = if pid == 0 { c.t.tid } else { pid };
+    if tid == c.t.tid {
+        c.t.cpu_affinity = effective;
+        if let Some(inboxes) = &c.p.parallel_inboxes {
+            inboxes.set_affinity(tid, effective);
+        }
+    } else {
+        let (p, mut th) = c.split();
+        if let Some(t) = th.get_mut(tid) {
+            t.cpu_affinity = effective;
+        }
+        if let Some(inboxes) = &p.parallel_inboxes {
+            inboxes.set_affinity(tid, effective);
+        }
     }
     Ok(0)
 }
@@ -740,7 +780,7 @@ pub(super) fn setaffinity(c: &mut Ctx<'_>, pid: i32, len: u32, mask: u64, unit: 
 /// `getcpu`.
 pub fn getcpu(c: &mut Ctx<'_>, cpu: u64, node: u64) -> SysResult {
     if cpu != 0 {
-        c.write_u32(cpu, 0)?;
+        c.write_u32(cpu, c.t.cpu_id)?;
     }
     if node != 0 {
         c.write_u32(node, 0)?;

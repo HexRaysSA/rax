@@ -46,6 +46,30 @@ mod cli {
         Builtin,
     }
 
+    #[derive(clap::ValueEnum, Clone, Copy, Debug)]
+    pub enum CliThreadingMode {
+        Auto,
+        Parallel,
+        Deterministic,
+    }
+
+    impl From<CliThreadingMode> for rax::user::sched::UserThreadingMode {
+        fn from(mode: CliThreadingMode) -> Self {
+            match mode {
+                CliThreadingMode::Auto => Self::Auto,
+                CliThreadingMode::Parallel => Self::Parallel,
+                CliThreadingMode::Deterministic => Self::Deterministic,
+            }
+        }
+    }
+
+    #[derive(clap::ValueEnum, Clone, Copy, Debug)]
+    pub enum CliTsoPolicy {
+        Auto,
+        Strict,
+        Relaxed,
+    }
+
     #[derive(Clone, Copy, Debug)]
     enum ArmCpu {
         Auto,
@@ -220,6 +244,20 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         /// signal with exit status 128 + N.
         #[arg(long)]
         pub no_signal_forwarding: bool,
+        /// Guest-thread host scheduling policy: auto (1:1 OS threads when
+        /// multi-threaded), parallel, or deterministic (single-threaded).
+        #[arg(long, value_enum, default_value_t = CliThreadingMode::Auto)]
+        pub threading_mode: CliThreadingMode,
+        /// Number of virtual CPUs exposed to the guest (1..=64).
+        #[arg(long, value_name = "N")]
+        pub cpus: Option<u32>,
+        /// Cross-ISA TSO memory-ordering policy for x86 guests on weak hosts.
+        #[arg(long, value_enum, default_value_t = CliTsoPolicy::Auto)]
+        pub tso_policy: CliTsoPolicy,
+        /// Start a GDB Remote Serial Protocol stub on TCP `127.0.0.1:<PORT>`
+        /// and pause at entry waiting for a debugger to attach.
+        #[arg(long, value_name = "PORT")]
+        pub gdb: Option<u16>,
         /// The executable (ELF, Mach-O, or PE), then the arguments passed to
         /// it: everything after PROGRAM is the program's, options included.
         #[arg(value_name = "PROGRAM", required = true, trailing_var_arg = true)]
@@ -276,6 +314,17 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
 
     pub fn main() -> i32 {
         let cli = Cli::parse();
+        match cli.tso_policy {
+            CliTsoPolicy::Auto => {}
+            CliTsoPolicy::Strict => {
+                // SAFETY: called at process startup before any worker thread is spawned.
+                unsafe { std::env::set_var("RAX_TSO_POLICY", "strict") };
+            }
+            CliTsoPolicy::Relaxed => {
+                // SAFETY: called at process startup before any worker thread is spawned.
+                unsafe { std::env::set_var("RAX_TSO_POLICY", "relaxed") };
+            }
+        }
         #[cfg(windows)]
         if matches!(cli.os, Personality::Linux) {
             eprintln!("rax-user: the Linux personality requires a Unix host (Linux or macOS)");
@@ -342,6 +391,8 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
             config.trace = cli.strace;
             config.instruction_trace = cli.trace.clone();
             config.seed = cli.seed;
+            config.threading_mode = cli.threading_mode.into();
+            config.cpus = cli.cpus;
             if let Some(size) = cli.memory {
                 config.arena_bytes = size;
             }
@@ -401,6 +452,15 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
                     return windows_exit_code(e.exit_code());
                 }
             };
+            if let Some(port) = cli.gdb {
+                return match rax::user::debug::UserGdbServer::serve_port(port, &mut process) {
+                    Ok(code) => code,
+                    Err(e) => {
+                        eprintln!("rax-user: gdb stub error on port {port}: {e}");
+                        125
+                    }
+                };
+            }
             let status = process.run();
             if !matches!(status, rax::user::windows::ExitStatus::Exited(0)) {
                 eprintln!("rax-user: {program}: {status}");
@@ -480,6 +540,8 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         config.strace = cli.strace;
         config.instruction_trace = cli.trace.clone();
         config.seed = cli.seed;
+        config.threading_mode = cli.threading_mode.into();
+        config.cpus = cli.cpus;
         if let Some(s) = cli.stack_size {
             config.stack_limit = s;
         }
@@ -517,6 +579,15 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
                 return 126;
             }
         };
+        if let Some(port) = cli.gdb {
+            return match rax::user::debug::UserGdbServer::serve_port(port, &mut process) {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("rax-user: gdb stub error on port {port}: {e}");
+                    125
+                }
+            };
+        }
         let status = process.run();
         if !matches!(status, ExitStatus::Exited(_)) {
             eprintln!("rax-user: {program}: {status}");
@@ -595,6 +666,8 @@ mod darwin {
             || config.strace_stack != 0;
         config.instruction_trace = cli.trace.clone();
         config.seed = cli.seed;
+        config.threading_mode = cli.threading_mode.into();
+        config.cpus = cli.cpus;
         config.stack_limit = cli.stack_size;
         if let Some(m) = cli.memory {
             config.arena_bytes = m;
@@ -622,6 +695,15 @@ mod darwin {
                 return 126;
             }
         };
+        if let Some(port) = cli.gdb {
+            return match rax::user::debug::UserGdbServer::serve_port(port, &mut process) {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("rax-user: gdb stub error on port {port}: {e}");
+                    125
+                }
+            };
+        }
         let status = process.run();
         // A death by a signal whose default action only terminates (a
         // `kill`, a terminal interrupt) is the guest's business; crashes

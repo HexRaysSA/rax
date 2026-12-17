@@ -96,6 +96,7 @@ impl X86_64Vcpu {
                     segment_override: cached.segment_override,
                     evex: None,
                     opcode: cached.opcode,
+                    has_lock: cached.has_lock,
                     // Boundary-truncated instructions are never cached, so a hit
                     // always carries the full instruction.
                     boundary_gp: false,

@@ -105,6 +105,107 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
             KObject::TaskRead | KObject::TaskInspect | KObject::TaskName
         );
     match req.id {
+        t::THREAD_CREATE => {
+            req.simple(24)?;
+            if !task {
+                return Err(kr::KERN_INVALID_ARGUMENT);
+            }
+            let tid = ctx.proc.next_tid;
+            ctx.proc.next_tid += 1;
+            let kport = Port::new(KObject::Thread(tid));
+            kport.state.lock().unwrap().srights += 2;
+            let Ok(port) = ctx.proc.ipc.insert(Right::Send(kport.clone())) else {
+                return Err(kr::KERN_RESOURCE_SHORTAGE);
+            };
+            let cpu = ctx.proc.new_thread_cpu();
+            let mask = ctx.thread.sig.oldmask.unwrap_or(ctx.thread.sig.mask);
+            let thread = crate::user::darwin::process::Thread {
+                tid,
+                uses_task_priority: false,
+                port,
+                kport: kport.clone(),
+                cpu,
+                sig: crate::user::darwin::signal::ThreadSig {
+                    mask,
+                    ..Default::default()
+                },
+                wait: None,
+                resume: None,
+                pending_unix: None,
+                file_io: None,
+                posix_sem_wait: None,
+                sysv_msg_wait: None,
+                sysv_sem_wait: None,
+                pending_spawn: None,
+                pthread: 0,
+                exited: false,
+                woken: false,
+                wake_event: false,
+                mach: crate::user::darwin::mach::task::ThreadMach {
+                    suspend_count: 1,
+                    ..Default::default()
+                },
+                name: Vec::new(),
+                pw: Default::default(),
+                assumed: None,
+            };
+            ctx.proc.threads.insert(tid, thread);
+            Ok(Out::Complex(
+                vec![OutDesc::Port(Some(Right::Send(kport)), disp::MOVE_SEND)],
+                Vec::new(),
+            ))
+        }
+        t::THREAD_CREATE_RUNNING => {
+            let n = req.simple_array(40, 4, 1296, 36)?;
+            if !task {
+                return Err(kr::KERN_INVALID_ARGUMENT);
+            }
+            let flavor = req.i32(32);
+            let words: Vec<u32> = (0..n).map(|i| req.u32(40 + i * 4)).collect();
+            let tid = ctx.proc.next_tid;
+            let kport = Port::new(KObject::Thread(tid));
+            let cpu = ctx.proc.new_thread_cpu();
+            let mask = ctx.thread.sig.oldmask.unwrap_or(ctx.thread.sig.mask);
+            let mut thread = crate::user::darwin::process::Thread {
+                tid,
+                uses_task_priority: false,
+                port: 0,
+                kport: kport.clone(),
+                cpu,
+                sig: crate::user::darwin::signal::ThreadSig {
+                    mask,
+                    ..Default::default()
+                },
+                wait: None,
+                resume: None,
+                pending_unix: None,
+                file_io: None,
+                posix_sem_wait: None,
+                sysv_msg_wait: None,
+                sysv_sem_wait: None,
+                pending_spawn: None,
+                pthread: 0,
+                exited: false,
+                woken: false,
+                wake_event: false,
+                mach: crate::user::darwin::mach::task::ThreadMach::default(),
+                name: Vec::new(),
+                pw: Default::default(),
+                assumed: None,
+            };
+            crate::user::darwin::thread_status::set_thread(&mut thread, flavor, &words)?;
+            kport.state.lock().unwrap().srights += 2;
+            let Ok(port) = ctx.proc.ipc.insert(Right::Send(kport.clone())) else {
+                return Err(kr::KERN_RESOURCE_SHORTAGE);
+            };
+            ctx.proc.next_tid += 1;
+            thread.port = port;
+            ctx.proc.threads.insert(tid, thread);
+            Ok(Out::Complex(
+                vec![OutDesc::Port(Some(Right::Send(kport)), disp::MOVE_SEND)],
+                Vec::new(),
+            ))
+        }
         t::TASK_SUSPEND2 => {
             req.simple(24)?;
             if !task && req.port.kobject != KObject::TaskRead {

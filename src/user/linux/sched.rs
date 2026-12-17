@@ -275,6 +275,21 @@ impl LinuxProcess {
                 self.scheduler.terminal = Some(status.clone());
                 return RunStatus::Complete(status.clone());
             }
+            if turns.is_none()
+                && self.threads.len() > 1
+                && self.state.fork_quiesce_tid.is_none()
+                && self.state.config.threading_mode
+                    != crate::user::sched::UserThreadingMode::Deterministic
+                && self.state.children.list.is_empty()
+                && self.state.children.orphans.is_empty()
+                && super::ptrace::link_fds(&self.state).is_empty()
+            {
+                match super::parallel::run_parallel(self, cancelled) {
+                    super::parallel::ParallelOutcome::Cancelled => return RunStatus::Cancelled,
+                    super::parallel::ParallelOutcome::Exited
+                    | super::parallel::ParallelOutcome::ContinueLocal => continue,
+                }
+            }
             if turns == Some(0) {
                 return RunStatus::BudgetExhausted;
             }
@@ -287,6 +302,11 @@ impl LinuxProcess {
             self.collect_async(None);
             if self.state.exit.is_some() {
                 continue;
+            }
+            if let Some(fork_tid) = self.state.fork_quiesce_tid.take()
+                && let Some(pos) = self.threads.iter().position(|t| t.tid == fork_tid)
+            {
+                self.scheduler.current = pos;
             }
             let Some(idx) = self.pick(self.scheduler.current) else {
                 if turns.is_some() {
@@ -349,8 +369,12 @@ impl LinuxProcess {
             let step = mode.step;
             let trap = step && (!mode.block || self.threads[idx].cpu.branch_ahead());
             let cpu_start = self.state.cpu_stamp();
+            let deterministic = self.state.config.threading_mode
+                == crate::user::sched::UserThreadingMode::Deterministic;
             let event = if step {
                 self.threads[idx].cpu.step()
+            } else if deterministic {
+                self.threads[idx].cpu.run_deterministic(slice)
             } else {
                 self.threads[idx].cpu.run(slice)
             };
@@ -390,7 +414,7 @@ impl LinuxProcess {
     /// The rseq work of the return to user mode for thread `idx`; a failure
     /// forces `SIGSEGV`, which is delivered before the thread runs. False
     /// when the process ended.
-    fn rseq_exit(&mut self, idx: usize) -> bool {
+    pub(super) fn rseq_exit(&mut self, idx: usize) -> bool {
         let (abi, task) = (self.state.abi, self.state.abi.task_size());
         if super::rseq::exit_to_user(&self.state.space, abi, task, &mut self.threads[idx]) {
             return true;
@@ -485,7 +509,7 @@ impl LinuxProcess {
     }
 
     /// Dispatches the call thread `idx` sleeps in again.
-    fn resume(&mut self, idx: usize) -> After {
+    pub(super) fn resume(&mut self, idx: usize) -> After {
         let b = self.threads[idx].blocked.take().expect("thread sleeps");
         let call = Call {
             nr: b.nr,
@@ -710,7 +734,12 @@ impl LinuxProcess {
             t.cpu.pc(),
         );
         futex::exit_thread(&self.state, t);
-        let others = self.threads.len() > 1;
+        let in_flight_others = self
+            .state
+            .parallel_inboxes
+            .as_ref()
+            .map_or(0, |m| m.other_live_count(tid));
+        let others = self.threads.len() > 1 || in_flight_others > 0;
         syscall::ipc::exit_closed_task(&self.state, &mut self.threads[idx]);
         let undo = self.threads[idx].sysvsem.take();
         {
@@ -762,7 +791,7 @@ impl LinuxProcess {
                 }
             }
         }
-        if self.threads.is_empty() {
+        if self.threads.is_empty() && in_flight_others == 0 {
             self.state.exit = Some(match status & 0x7f {
                 0 => ExitStatus::Exited((status >> 8) & 0xff),
                 sig => ExitStatus::Signaled {

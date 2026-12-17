@@ -1,23 +1,36 @@
-//! One mutable device bus for normal dispatch and stopped checkpoint settling.
-//! Registration remains exclusive to VMM construction and mutable callers.
+//! Concurrent read-shared device bus for parallel vCPU dispatch, with
+//! exclusive write access for construction and stopped checkpoint settling.
 use crate::devices::bus::{IoBus, MmioBus};
 use crate::error::{Error, Result};
-use std::sync::Mutex;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 pub(super) struct BusOwner<T> {
-    bus: Mutex<T>,
+    bus: Arc<RwLock<T>>,
 }
 
 impl<T> BusOwner<T> {
     pub(super) fn new(bus: T) -> Self {
         Self {
-            bus: Mutex::new(bus),
+            bus: Arc::new(RwLock::new(bus)),
         }
     }
 
+    pub(super) fn shared(&self) -> Arc<RwLock<T>> {
+        self.bus.clone()
+    }
+
     pub(super) fn get_mut(&mut self) -> Result<&mut T> {
-        self.bus
+        Arc::get_mut(&mut self.bus)
+            .ok_or_else(|| Error::Emulator("VMM device bus has active shared readers".into()))?
             .get_mut()
+            .map_err(|_| Error::Emulator("VMM device bus ownership poisoned".into()))
+    }
+
+    /// Acquire shared read access to the bus topology so parallel vCPU threads
+    /// can dispatch to independent devices concurrently.
+    pub(super) fn read_lock(&self) -> Result<RwLockReadGuard<'_, T>> {
+        self.bus
+            .read()
             .map_err(|_| Error::Emulator("VMM device bus ownership poisoned".into()))
     }
 
@@ -28,7 +41,7 @@ impl<T> BusOwner<T> {
     pub(super) fn with_stopped<R>(&self, operation: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
         let mut bus = self
             .bus
-            .lock()
+            .write()
             .map_err(|_| Error::Emulator("VMM device bus ownership poisoned".into()))?;
         operation(&mut bus)
     }

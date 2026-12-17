@@ -11,6 +11,7 @@ mod hexagon;
 use hexagon::decode_hexagon_packet;
 mod arm_simd_resize;
 mod arm_simd_saturating;
+pub mod batch;
 mod call_target;
 mod ebpf;
 use ebpf::{decode_ebpf, ebpf_endian};
@@ -19,6 +20,7 @@ mod x86_frame;
 mod x86_legacy;
 mod x86_opmask;
 
+pub use batch::{BatchDecodeInput, decode_batch_json, decode_batch_json_with_seed};
 pub use x86_legacy::X86CodeSize;
 
 use call_target::call_target_json;
@@ -1905,13 +1907,19 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
             width,
             order
         ),
-        OpKind::LoadExclusive { dst, addr, width } => op_json!("load_exclusive", dst, addr, width),
+        OpKind::LoadExclusive {
+            dst,
+            addr,
+            width,
+            order,
+        } => op_json!("load_exclusive", dst, addr, width, order),
         OpKind::StoreExclusive {
             status,
             src,
             addr,
             width,
-        } => op_json!("store_exclusive", status, src, addr, width),
+            order,
+        } => op_json!("store_exclusive", status, src, addr, width, order),
         OpKind::ClearExclusive => op_json!("clear_exclusive"),
         OpKind::Prefetch { addr, write } => op_json!("prefetch", addr, write),
         OpKind::Fence { kind } => op_json!("fence", kind),
@@ -4549,6 +4557,7 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         }) => op_json!("x86_read_pmc", dst_lo, dst_hi, selector),
         OpKind::X86Opmask(op) => op_json!("x86_opmask", op),
         OpKind::Nop => op_json!("nop"),
+        OpKind::SpinHint => op_json!("spin_hint"),
         OpKind::Undefined { opcode } => {
             let mut obj = Map::new();
             obj.insert("opcode".to_string(), json!("undefined"));

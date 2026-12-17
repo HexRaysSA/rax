@@ -179,12 +179,16 @@ pub fn flush_signals(p: &mut ProcState, th: &mut Threads<'_>, mask: u64) {
 
 /// `signalfd_notify`: threads sleeping until a signal of theirs is queued
 /// (reading or polling a `signalfd`) run again to look.
-fn signalfd_notify(th: &mut Threads<'_>, sig: i32) {
+fn signalfd_notify(p: &ProcState, th: &mut Threads<'_>, sig: i32) {
     for t in th.iter_mut() {
         if let Some(b) = t.blocked.as_mut()
             && b.wait.signals & sigmask(sig) != 0
         {
             b.woken = true;
+            t.kick.raise(crate::vm::sync::kick_bits::SIGNAL);
+            if let Some(inboxes) = &p.parallel_inboxes {
+                inboxes.kick_tid(t.tid, crate::vm::sync::kick_bits::SIGNAL);
+            }
         }
     }
 }
@@ -193,6 +197,12 @@ fn signalfd_notify(th: &mut Threads<'_>, sig: i32) {
 /// sleeps in ends.
 pub fn signal_wake_up(t: &mut Thread) {
     t.sigpending = true;
+    t.kick.raise(crate::vm::sync::kick_bits::SIGNAL);
+    if let Some(b) = &t.blocked
+        && let crate::user::linux::wait::Resume::Futex(fw) = &b.resume
+    {
+        fw.wake.interrupt();
+    }
 }
 
 /// `recalc_sigpending_tsk`: whether a signal the thread does not block is
@@ -264,6 +274,9 @@ fn complete_signal(p: &mut ProcState, th: &mut Threads<'_>, info: &SigInfo, dest
         return;
     }
     signal_wake_up(t);
+    if let Some(inboxes) = &p.parallel_inboxes {
+        inboxes.kick_tid(chosen, crate::vm::sync::kick_bits::SIGNAL);
+    }
 }
 
 /// Generates `info` for `dest` (`__send_signal_locked`). `force` marks
@@ -284,19 +297,27 @@ pub fn send_signal(
     if !prepare_signal(p, th, info.signo, mask, force, traced) {
         return false;
     }
-    signalfd_notify(th, info.signo);
+    signalfd_notify(p, th, info.signo);
     match dest {
         Dest::Thread(tid) => {
-            let Some(t) = th.get_mut(tid) else {
+            if let Some(t) = th.get_mut(tid) {
+                t.pending.enqueue(info);
+            } else if let Some(inboxes) = &p.parallel_inboxes {
+                return inboxes.deliver_signal(tid, info);
+            } else {
                 return false;
-            };
-            t.pending.enqueue(info);
+            }
         }
         Dest::Process(_) => {
             p.shared_pending.enqueue(info);
         }
     }
     complete_signal(p, th, &info, dest);
+    if matches!(dest, Dest::Process(_))
+        && let Some(inboxes) = &p.parallel_inboxes
+    {
+        inboxes.broadcast_kick(crate::vm::sync::kick_bits::SIGNAL);
+    }
     true
 }
 
@@ -445,15 +466,25 @@ fn timer_target(p: &ProcState, th: &Threads<'_>, notify: Notify) -> Option<(Dest
 /// Queues a POSIX timer's record for `dest` (`posixtimer_queue_sigqueue`).
 fn queue_timer_signal(p: &mut ProcState, th: &mut Threads<'_>, f: Firing, dest: Dest) {
     let info = SigInfo::timer(f.signo, f.id, f.value);
-    signalfd_notify(th, f.signo);
+    signalfd_notify(p, th, f.signo);
     match dest {
         Dest::Thread(tid) => match th.get_mut(tid) {
             Some(t) => t.pending.enqueue_timer(info, f.uid),
-            None => return,
+            None => {
+                if let Some(inboxes) = &p.parallel_inboxes {
+                    let _ = inboxes.deliver_signal(tid, info);
+                }
+                return;
+            }
         },
         Dest::Process(_) => p.shared_pending.enqueue_timer(info, f.uid),
     }
     complete_signal(p, th, &info, dest);
+    if matches!(dest, Dest::Process(_))
+        && let Some(inboxes) = &p.parallel_inboxes
+    {
+        inboxes.broadcast_kick(crate::vm::sync::kick_bits::SIGNAL);
+    }
 }
 
 /// Whether POSIX timer `uid`'s record is queued anywhere.

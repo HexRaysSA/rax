@@ -85,6 +85,10 @@ impl VCpu for X86_64Vcpu {
         self.run_loop()
     }
 
+    fn kick_handle(&self) -> Option<std::sync::Arc<crate::vm::sync::VcpuKick>> {
+        Some(self.kick.clone())
+    }
+
     fn get_state(&self) -> Result<CpuState> {
         // Compute materialized rflags without modifying self
         let rflags = self.compute_materialized_rflags();
@@ -321,6 +325,10 @@ impl VCpu for X86_64Vcpu {
 
     fn attach_ioapic(&mut self, ioapic: Arc<std::sync::Mutex<crate::devices::ioapic::IoApic>>) {
         self.mmu.attach_ioapic(ioapic);
+    }
+
+    fn attach_hpet(&mut self, hpet: Arc<std::sync::Mutex<crate::devices::hpet::Hpet>>) {
+        self.mmu.attach_hpet(hpet);
     }
 
     fn set_pci_bridge(

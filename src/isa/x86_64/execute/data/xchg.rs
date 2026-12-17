@@ -12,9 +12,15 @@ pub fn xchg_r8_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
 
     if is_memory {
         let reg_val = vcpu.get_reg8(reg, has_rex);
-        let mem_val = vcpu.read_mem(addr, 1)?;
+        // XCHG with a memory operand always asserts the LOCK# signal (Intel SDM Vol. 2C).
+        let (mem_val, _) = vcpu.mmu.atomic_rmw_mem(
+            addr,
+            1,
+            crate::vm::memory::atomic_ram::RamAtomicOp::Swap,
+            reg_val,
+            &vcpu.sregs,
+        )?;
         vcpu.set_reg8(reg, mem_val, has_rex);
-        vcpu.write_mem(addr, reg_val, 1)?;
     } else {
         let reg_val = vcpu.get_reg8(reg, has_rex);
         let rm_val = vcpu.get_reg8(rm, has_rex);
@@ -32,9 +38,15 @@ pub fn xchg_r_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
     let reg_val = vcpu.get_reg(reg, op_size);
 
     if is_memory {
-        let mem_val = vcpu.read_mem(addr, op_size)?;
+        // XCHG with a memory operand always asserts the LOCK# signal (Intel SDM Vol. 2C).
+        let (mem_val, _) = vcpu.mmu.atomic_rmw_mem(
+            addr,
+            op_size,
+            crate::vm::memory::atomic_ram::RamAtomicOp::Swap,
+            reg_val,
+            &vcpu.sregs,
+        )?;
         vcpu.set_reg(reg, mem_val, op_size);
-        vcpu.write_mem(addr, reg_val, op_size)?;
     } else {
         let rm_val = vcpu.get_reg(rm, op_size);
         vcpu.set_reg(reg, rm_val, op_size);

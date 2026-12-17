@@ -278,6 +278,10 @@ pub struct HexagonVcpu {
     /// Packets committed, reported as the vCPU instruction count.
     packets: u64,
     checkpoint_publication: Option<PendingPublication>,
+    /// Asynchronous wakeup/exit-request handle shared with VMM / HVM cluster.
+    kick: Arc<crate::vm::sync::VcpuKick>,
+    /// Optional multi-VP HVM cluster shared across Hexagon VPs in SMP mode.
+    hvm_cluster: Option<Arc<super::hvm::cluster::HvmCluster>>,
 }
 
 struct PendingPublication {
@@ -321,7 +325,25 @@ impl HexagonVcpu {
             domain,
             packets: 0,
             checkpoint_publication: None,
+            kick: Arc::new(crate::vm::sync::VcpuKick::new()),
+            hvm_cluster: None,
         }
+    }
+
+    /// Return the asynchronous wakeup handle for this Hexagon VP.
+    pub fn kick_handle(&self) -> Arc<crate::vm::sync::VcpuKick> {
+        self.kick.clone()
+    }
+
+    /// Attach a shared multi-VP HVM cluster to this Hexagon VP and bind its kick handle.
+    pub fn attach_hvm_cluster(&mut self, cluster: Arc<super::hvm::cluster::HvmCluster>) {
+        if let Some(kick) = cluster.kick_for(self.id) {
+            self.kick = kick;
+        }
+        if let Some(hvm) = &mut self.hvm {
+            hvm.attach_cluster(self.id, cluster.clone());
+        }
+        self.hvm_cluster = Some(cluster);
     }
 
     // Scalar helpers take issued logical addresses. Effective-address

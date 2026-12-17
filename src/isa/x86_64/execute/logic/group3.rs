@@ -41,8 +41,18 @@ pub fn group3_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
             } else {
                 let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
                 ctx.cursor = modrm_start + 1 + extra;
-                let val = vcpu.mmu.read_u8(addr, &vcpu.sregs)?;
-                vcpu.mmu.write_u8(addr, !val, &vcpu.sregs)?;
+                if ctx.has_lock {
+                    let _ = vcpu.mmu.atomic_rmw_mem(
+                        addr,
+                        1,
+                        crate::vm::memory::atomic_ram::RamAtomicOp::Not,
+                        0,
+                        &vcpu.sregs,
+                    )?;
+                } else {
+                    let val = vcpu.mmu.read_u8(addr, &vcpu.sregs)?;
+                    vcpu.mmu.write_u8(addr, !val, &vcpu.sregs)?;
+                }
             }
         }
         3 => {
@@ -56,9 +66,21 @@ pub fn group3_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
             } else {
                 let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
                 ctx.cursor = modrm_start + 1 + extra;
-                let val = vcpu.mmu.read_u8(addr, &vcpu.sregs)?;
-                let result = (val as i8).wrapping_neg() as u8;
-                vcpu.mmu.write_u8(addr, result, &vcpu.sregs)?;
+                let (val, result) = if ctx.has_lock {
+                    let (o, n) = vcpu.mmu.atomic_rmw_mem(
+                        addr,
+                        1,
+                        crate::vm::memory::atomic_ram::RamAtomicOp::Neg,
+                        0,
+                        &vcpu.sregs,
+                    )?;
+                    (o as u8, n as u8)
+                } else {
+                    let val = vcpu.mmu.read_u8(addr, &vcpu.sregs)?;
+                    let result = (val as i8).wrapping_neg() as u8;
+                    vcpu.mmu.write_u8(addr, result, &vcpu.sregs)?;
+                    (val, result)
+                };
                 flags::update_flags_sub(&mut vcpu.regs.rflags, 0, val as u64, result as u64, 1);
                 vcpu.clear_lazy_flags();
             }
@@ -198,8 +220,18 @@ pub fn group3_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
             } else {
                 let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
                 ctx.cursor = modrm_start + 1 + extra;
-                let val = vcpu.read_mem(addr, op_size)?;
-                vcpu.write_mem(addr, !val, op_size)?;
+                if ctx.has_lock {
+                    let _ = vcpu.mmu.atomic_rmw_mem(
+                        addr,
+                        op_size,
+                        crate::vm::memory::atomic_ram::RamAtomicOp::Not,
+                        0,
+                        &vcpu.sregs,
+                    )?;
+                } else {
+                    let val = vcpu.read_mem(addr, op_size)?;
+                    vcpu.write_mem(addr, !val, op_size)?;
+                }
             }
         }
         3 => {
@@ -219,15 +251,26 @@ pub fn group3_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
             } else {
                 let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
                 ctx.cursor = modrm_start + 1 + extra;
-                let val = vcpu.read_mem(addr, op_size)?;
-                let result = match op_size {
-                    1 => (val as i8).wrapping_neg() as u8 as u64,
-                    2 => (val as i16).wrapping_neg() as u16 as u64,
-                    4 => (val as i32).wrapping_neg() as u32 as u64,
-                    8 => (val as i64).wrapping_neg() as u64,
-                    _ => val,
+                let (val, result) = if ctx.has_lock {
+                    vcpu.mmu.atomic_rmw_mem(
+                        addr,
+                        op_size,
+                        crate::vm::memory::atomic_ram::RamAtomicOp::Neg,
+                        0,
+                        &vcpu.sregs,
+                    )?
+                } else {
+                    let val = vcpu.read_mem(addr, op_size)?;
+                    let result = match op_size {
+                        1 => (val as i8).wrapping_neg() as u8 as u64,
+                        2 => (val as i16).wrapping_neg() as u16 as u64,
+                        4 => (val as i32).wrapping_neg() as u32 as u64,
+                        8 => (val as i64).wrapping_neg() as u64,
+                        _ => val,
+                    };
+                    vcpu.write_mem(addr, result, op_size)?;
+                    (val, result)
                 };
-                vcpu.write_mem(addr, result, op_size)?;
                 flags::update_flags_sub(&mut vcpu.regs.rflags, 0, val, result, op_size);
                 vcpu.clear_lazy_flags();
             }

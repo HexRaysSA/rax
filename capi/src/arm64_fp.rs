@@ -65,7 +65,7 @@ pub extern "C" fn rax_arm64_fp_configure(
         if engine.arch != RaxArch::Arm64 {
             return engine.fail(RaxStatus::Arch, "FP/SIMD configuration requires AArch64");
         }
-        if engine.running {
+        if engine.is_running() {
             return engine.fail(
                 RaxStatus::State,
                 "cannot configure FP/SIMD features while running",
@@ -115,7 +115,7 @@ pub extern "C" fn rax_arm64_fp_get_config(
         if engine.arch != RaxArch::Arm64 {
             return RaxStatus::Arch;
         }
-        if engine.running {
+        if engine.is_running() {
             return RaxStatus::State;
         }
         if config.is_null() {

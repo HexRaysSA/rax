@@ -471,13 +471,23 @@ fn basic_record(
     {
         data[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
     }
+    let ncpus = c.p.virtual_cpus.max(1);
     let first = if converted { 28 } else { 32 };
     let width = width as usize;
-    for (index, value) in [c.p.vm.low(), high - 1, 1].into_iter().enumerate() {
+    let mask_bits = ncpus.min((width * 8) as u32);
+    let active_mask = if mask_bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << mask_bits) - 1
+    };
+    for (index, value) in [c.p.vm.low(), high - 1, active_mask]
+        .into_iter()
+        .enumerate()
+    {
         let at = first + index * width;
         data[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
     }
-    data[first + 3 * width] = 1;
+    data[first + 3 * width] = ncpus.min(u32::from(u8::MAX)) as u8;
     if !converted
         && c.p.native.is_some()
         && crate::user::windows::process::processor::native_arch(c.p)

@@ -103,6 +103,7 @@ fn scalar_op(op: &OpKind) -> bool {
     matches!(
         op,
         OpKind::Nop
+            | OpKind::SpinHint
             | OpKind::Mov { .. }
             | OpKind::Add { .. }
             | OpKind::Sub { .. }

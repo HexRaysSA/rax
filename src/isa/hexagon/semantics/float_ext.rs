@@ -48,18 +48,22 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             ctx.set_rp(rd, rdd);
         }
 
+        Opcode::Y2_barrier | Opcode::Y2_syncht => {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        }
+
+        Opcode::R6_release_at_vi | Opcode::R6_release_st_vi => {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        }
+
         Opcode::Y2_dccleana
         | Opcode::Y2_dccleaninva
         | Opcode::Y2_dcinva
         | Opcode::Y4_l2fetch
         | Opcode::Y5_l2fetch
-        | Opcode::Y2_barrier
         | Opcode::Y2_dcfetchbo
         | Opcode::Y2_icinva
-        | Opcode::Y2_isync
-        | Opcode::Y2_syncht
-        | Opcode::R6_release_at_vi
-        | Opcode::R6_release_st_vi => {
+        | Opcode::Y2_isync => {
             // No register results. The CPU checks ICINVA translation and
             // retires invalidation and ISYNC at the packet boundary.
         }

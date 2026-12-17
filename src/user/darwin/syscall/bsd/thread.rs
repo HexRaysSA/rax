@@ -245,7 +245,12 @@ fn ulock_wait_inner(
         return Err(Errno::ETIMEDOUT);
     }
     let cur = if size == 4 {
-        u64::from(ctx.read_u32(addr)?)
+        u64::from(
+            ctx.proc
+                .space
+                .read_atomic_u32(addr)
+                .map_err(|_| Errno::EFAULT)?,
+        )
     } else {
         ctx.read_u64(addr)?
     };

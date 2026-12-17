@@ -18,6 +18,7 @@
 //! to the same trace. The sink is unbuffered: a forked child that ends with
 //! `_exit` still has every line it wrote in the file.
 
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -32,6 +33,61 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 /// The trace sink. Only touched while [`ENABLED`] is true.
 static WRITER: Mutex<Option<File>> = Mutex::new(None);
 
+/// Flush threshold for parallel thread-local batching (8 KiB).
+const TLS_BATCH_BYTES: usize = 8 * 1024;
+
+struct ThreadUserTrace {
+    buf: String,
+}
+
+impl ThreadUserTrace {
+    const fn new() -> Self {
+        Self { buf: String::new() }
+    }
+
+    fn flush_to_global(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        let mut writer = match WRITER.lock() {
+            Ok(writer) => writer,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(file) = writer.as_mut() {
+            let _ = file.write_all(self.buf.as_bytes());
+        }
+        self.buf.clear();
+    }
+}
+
+impl Drop for ThreadUserTrace {
+    fn drop(&mut self) {
+        self.flush_to_global();
+    }
+}
+
+thread_local! {
+    /// Active guest TID when running under a multi-threaded host-parallel worker.
+    /// `None` preserves unbuffered single-threaded writes (safe across `fork` + `_exit`).
+    static CURRENT_TID: Cell<Option<i32>> = const { Cell::new(None) };
+    static TLS_USER_TRACE: RefCell<ThreadUserTrace> = const { RefCell::new(ThreadUserTrace::new()) };
+}
+
+/// Tag subsequent trace lines on this host thread with guest `tid` and enable
+/// thread-local whole-line chunk batching. Pass `None` to flush and restore
+/// unbuffered single-threaded mode.
+pub fn set_current_tid(tid: Option<i32>) {
+    if tid.is_none() {
+        flush_current_thread();
+    }
+    CURRENT_TID.with(|cell| cell.set(tid));
+}
+
+/// Flush only this host thread's local trace chunk buffer.
+pub fn flush_current_thread() {
+    let _ = TLS_USER_TRACE.try_with(|cell| cell.borrow_mut().flush_to_global());
+}
+
 /// Creates or truncates `path` and starts tracing guest instructions to it.
 ///
 /// Replaces any previously installed sink. The file is shared with guest
@@ -43,7 +99,7 @@ pub fn init(path: &Path) -> io::Result<()> {
         .write(true)
         .open(path)?;
     *WRITER.lock().expect("instruction trace sink poisoned") = Some(file);
-    ENABLED.store(true, Ordering::Relaxed);
+    ENABLED.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -60,6 +116,23 @@ pub fn is_enabled() -> bool {
 /// address space, or an empty slice when the fetch itself faults.
 pub fn write_insn(isa: &str, pc: u64, bytes: &[u8]) {
     if !is_enabled() {
+        return;
+    }
+    if let Some(tid) = CURRENT_TID.with(Cell::get) {
+        let _ = TLS_USER_TRACE.try_with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let _ = write!(guard.buf, "[tid={tid}] INS 0x{pc:016x}  {isa:<8} ");
+            for (index, byte) in bytes.iter().enumerate() {
+                if index != 0 {
+                    guard.buf.push(' ');
+                }
+                let _ = write!(guard.buf, "{byte:02x}");
+            }
+            guard.buf.push('\n');
+            if guard.buf.len() >= TLS_BATCH_BYTES {
+                guard.flush_to_global();
+            }
+        });
         return;
     }
     let mut writer = match WRITER.lock() {
@@ -83,8 +156,9 @@ pub fn write_insn(isa: &str, pc: u64, bytes: &[u8]) {
     let _ = file.write_all(line.as_bytes());
 }
 
-/// Flushes the sink (the file is unbuffered, so this only reports errors).
+/// Flushes the calling thread's buffer and the sink.
 pub fn flush() {
+    flush_current_thread();
     let mut writer = match WRITER.lock() {
         Ok(writer) => writer,
         Err(poisoned) => poisoned.into_inner(),
@@ -96,7 +170,8 @@ pub fn flush() {
 
 /// Stops tracing and closes the sink.
 pub fn close() {
-    ENABLED.store(false, Ordering::Relaxed);
+    flush_current_thread();
+    ENABLED.store(false, Ordering::Release);
     let mut writer = match WRITER.lock() {
         Ok(writer) => writer,
         Err(poisoned) => poisoned.into_inner(),

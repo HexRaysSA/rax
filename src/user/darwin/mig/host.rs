@@ -74,7 +74,12 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
                 return Err(kr::KERN_INVALID_ARGUMENT);
             }
             let count = req.u32(36).min(68);
-            let words = host_info(ctx.proc.abi, req.i32(32), count)?;
+            let words = host_info_with_cpus(
+                ctx.proc.abi,
+                req.i32(32),
+                count,
+                ctx.proc.machine.ncpus,
+            )?;
             Ok(info_reply(&words))
         }
         h::HOST_GET_IO_MAIN => {
@@ -265,8 +270,18 @@ fn kernel_version(_host_services: bool) -> Vec<u8> {
 
 /// `host_info(flavor)` with the caller's `count` (`osfmk/kern/host.c`).
 pub fn host_info(abi: DarwinAbi, f: i32, count: u32) -> Result<Vec<u32>, KernReturn> {
+    host_info_with_cpus(abi, f, count, NCPUS)
+}
+
+/// `host_info(flavor)` reporting `ncpus` virtual CPUs.
+pub fn host_info_with_cpus(
+    abi: DarwinAbi,
+    f: i32,
+    count: u32,
+    ncpus: u8,
+) -> Result<Vec<u32>, KernReturn> {
     let (cpu_type, cpu_subtype) = slot_type(abi);
-    let ncpu = u32::from(NCPUS);
+    let ncpu = u32::from(ncpus.max(1));
     match f {
         flavor::BASIC_INFO => {
             // host_basic_info: HOST_BASIC_INFO_OLD_COUNT 5, _COUNT 12.

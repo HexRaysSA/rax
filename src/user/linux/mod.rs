@@ -62,6 +62,7 @@ pub mod ipc;
 pub mod loader;
 #[cfg(unix)]
 pub mod net;
+pub(crate) mod parallel;
 pub mod posix_timers;
 pub mod priority;
 pub mod process;

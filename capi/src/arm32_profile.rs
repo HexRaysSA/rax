@@ -121,7 +121,7 @@ pub extern "C" fn rax_arm32_configure(
                 "ARM32 profile configuration requires RAX_ARCH_ARM",
             );
         }
-        if engine.running {
+        if engine.is_running() {
             return engine.fail(
                 RaxStatus::State,
                 "cannot configure ARM32 profile while running",
@@ -179,7 +179,7 @@ pub extern "C" fn rax_arm32_get_config(
         if engine.arch != RaxArch::Arm {
             return RaxStatus::Arch;
         }
-        if engine.running {
+        if engine.is_running() {
             return RaxStatus::State;
         }
         if config.is_null() {

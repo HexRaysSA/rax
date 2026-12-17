@@ -116,7 +116,7 @@ impl KeyboardIrqs<'_> {
 /// IDE data-register bytes all use the same FIFO port. O(count * size) work
 /// and storage, with allocation completed before any device read side effects.
 pub(super) fn read(
-    bus: &mut IoBus,
+    bus: &IoBus,
     serial: &Arc<Mutex<Serial16550>>,
     backend: BackendKind,
     keyboard: Option<&KeyboardIrqs<'_>>,
@@ -150,11 +150,11 @@ pub(super) fn read(
         // KVM PIT and speaker ports generate one byte per scalar transaction.
         // The remaining lanes read zero and do not address the next port.
         for element in data.chunks_exact_mut(width) {
-            bus.read(port, &mut element[..1])?;
+            bus.read_shared(port, &mut element[..1])?;
         }
     } else if matches!(port, 0x1f0 | 0x170) {
         for byte in &mut data {
-            bus.read(port, std::slice::from_mut(byte))?;
+            bus.read_shared(port, std::slice::from_mut(byte))?;
         }
     } else if let Some(keyboard) =
         keyboard.filter(|_| (port..=port.saturating_add(u16::from(size - 1))).contains(&DATA_PORT))
@@ -165,13 +165,13 @@ pub(super) fn read(
                 if address == DATA_PORT {
                     *byte = keyboard.read_data()?;
                 } else {
-                    bus.read(address, std::slice::from_mut(byte))?;
+                    bus.read_shared(address, std::slice::from_mut(byte))?;
                 }
             }
         }
     } else {
         for element in data.chunks_exact_mut(width) {
-            bus.read(port, element)?;
+            bus.read_shared(port, element)?;
         }
     }
     Ok(data)
@@ -189,7 +189,7 @@ mod tests;
 /// stopped native completion use these same device operations and byte lanes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write(
-    bus: &mut IoBus,
+    bus: &IoBus,
     serial: &Arc<Mutex<Serial16550>>,
     pic: &Arc<Mutex<crate::devices::pic::DualPic>>,
     vm: &dyn crate::backend::Vm,
@@ -236,10 +236,10 @@ pub(super) fn write(
         let low_byte = bytes
             .first()
             .ok_or_else(|| Error::InvalidConfig("empty native PIT output".into()))?;
-        bus.write(port, std::slice::from_ref(low_byte))?;
+        bus.write_shared(port, std::slice::from_ref(low_byte))?;
     } else if matches!(port, 0x1f0 | 0x170) {
         for byte in bytes {
-            bus.write(port, std::slice::from_ref(byte))?;
+            bus.write_shared(port, std::slice::from_ref(byte))?;
         }
     } else if let Some(keyboard) = keyboard.filter(|_| {
         let end = port.saturating_add(bytes.len().saturating_sub(1) as u16);
@@ -252,11 +252,11 @@ pub(super) fn write(
             if matches!(address, DATA_PORT | STATUS_PORT) {
                 keyboard.write(address, byte)?;
             } else {
-                bus.write(address, std::slice::from_ref(&byte))?;
+                bus.write_shared(address, std::slice::from_ref(&byte))?;
             }
         }
     } else {
-        bus.write(port, bytes)?;
+        bus.write_shared(port, bytes)?;
     }
     Ok(false)
 }

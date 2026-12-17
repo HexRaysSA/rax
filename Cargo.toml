@@ -639,3 +639,23 @@ path = "tests/suites/backend/hvf_arm64_mmio.rs"
 [[test]]
 name = "aarch64_cluster"
 path = "tests/suites/backend/aarch64_cluster.rs"
+
+[[test]]
+name = "concurrency_memory_model"
+path = "tests/suites/concurrency/memory_model.rs"
+
+[[test]]
+name = "concurrency_smp_vm"
+path = "tests/suites/concurrency/smp_vm.rs"
+
+[[test]]
+name = "concurrency_user_parallel"
+path = "tests/suites/concurrency/user_parallel.rs"
+
+[[test]]
+name = "concurrency_gdb_parallel"
+path = "tests/suites/concurrency/gdb_parallel.rs"
+
+[[test]]
+name = "concurrency_observability_oracle"
+path = "tests/suites/concurrency/observability_oracle.rs"

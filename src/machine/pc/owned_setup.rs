@@ -49,6 +49,16 @@ impl PcMachine {
             Box::new(crate::devices::bus::SharedMmioDevice::new(ioapic.clone())),
         )?;
 
+        // High Precision Event Timer (HPET) at 0xFED0_0000..0xFED0_0400.
+        let hpet = Arc::new(Mutex::new(crate::devices::hpet::Hpet::new()));
+        mmio_bus.register(
+            MmioRange {
+                base: crate::devices::hpet::HPET_BASE,
+                len: crate::devices::hpet::HPET_SIZE,
+            },
+            Box::new(crate::devices::bus::SharedMmioDevice::new(hpet.clone())),
+        )?;
+
         // ---------------------------------------------------------------------
         // Legacy ISA devices. These are wired so the guest's drivers can probe
         // and attach to them. Devices that span several non-contiguous port
@@ -164,6 +174,7 @@ impl PcMachine {
             ide_primary,
             ide_secondary,
             fdc,
+            hpet,
         })
     }
     pub(super) fn load_pc_kernel(

@@ -408,8 +408,22 @@ pub fn status(p: &ProcState, t: &Thread, threads: usize) -> Vec<u8> {
     let _ = writeln!(s, "NoNewPrivs:\t{}", u8::from(t.no_new_privs));
     let _ = writeln!(s, "Seccomp:\t{}", t.seccomp.mode);
     let _ = writeln!(s, "Seccomp_filters:\t{}", t.seccomp.count());
-    let _ = writeln!(s, "Cpus_allowed:\t1");
-    let _ = writeln!(s, "Cpus_allowed_list:\t0");
+    let ncpus = p.virtual_cpus.clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS);
+    let cpu_mask: u64 = if ncpus >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << ncpus) - 1
+    };
+    if ncpus > 32 {
+        let _ = writeln!(s, "Cpus_allowed:\t{:x},{:08x}", cpu_mask >> 32, cpu_mask as u32);
+    } else {
+        let _ = writeln!(s, "Cpus_allowed:\t{cpu_mask:x}");
+    }
+    if ncpus <= 1 {
+        let _ = writeln!(s, "Cpus_allowed_list:\t0");
+    } else {
+        let _ = writeln!(s, "Cpus_allowed_list:\t0-{}", ncpus - 1);
+    }
     s.into_bytes()
 }
 
@@ -433,59 +447,70 @@ fn inotify_limit(p: &ProcState, path: &str) -> Vec<u8> {
     format!("{v}\n").into_bytes()
 }
 
-/// `/proc/cpuinfo` for the single emulated CPU.
+/// `/proc/cpuinfo` for `ncpus` emulated CPUs (`1..=64`).
 pub fn cpuinfo(abi: LinuxAbi) -> Vec<u8> {
-    match abi {
-        LinuxAbi::X86_64 | LinuxAbi::I386 => concat!(
-            "processor\t: 0\n",
-            "vendor_id\t: GenuineIntel\n",
-            "cpu family\t: 6\n",
-            "model\t\t: 15\n",
-            "model name\t: RAX x86-64 user-mode CPU\n",
-            "stepping\t: 1\n",
-            "cpu MHz\t\t: 3000.000\n",
-            "physical id\t: 0\n",
-            "siblings\t: 1\n",
-            "core id\t\t: 0\n",
-            "cpu cores\t: 1\n",
-            "fpu\t\t: yes\n",
-            "flags\t\t: fpu de pse tsc msr pae cx8 apic sep pge cmov clflush mmx fxsr sse sse2 ",
-            "syscall nx rdtscp lm pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 movbe ",
-            "popcnt aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch fsgsbase bmi1 avx2 bmi2 ",
-            "erms invpcid avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd ",
-            "sha_ni avx512bw avx512vl\n",
-            "clflush size\t: 64\n",
-            "address sizes\t: 48 bits physical, 48 bits virtual\n",
-            "\n"
-        )
-        .as_bytes()
-        .to_vec(),
-        // arm64's c_show: an ARM task sees the native format unless its
-        // personality is PER_LINUX32.
-        LinuxAbi::Aarch64 | LinuxAbi::Arm => concat!(
-            "processor\t: 0\n",
-            "BogoMIPS\t: 125.00\n",
-            "Features\t: fp asimd aes sha1 sha2 crc32 atomics cpuid\n",
-            "CPU implementer\t: 0x41\n",
-            "CPU architecture: 8\n",
-            "CPU variant\t: 0x0\n",
-            "CPU part\t: 0xd08\n",
-            "CPU revision\t: 3\n",
-            "\n"
-        )
-        .as_bytes()
-        .to_vec(),
-        LinuxAbi::Riscv64 => concat!(
-            "processor\t: 0\n",
-            "hart\t\t: 0\n",
-            "isa\t\t: rv64imafdcv\n",
-            "mmu\t\t: sv48\n",
-            "uarch\t\t: rax,user\n",
-            "\n"
-        )
-        .as_bytes()
-        .to_vec(),
+    cpuinfo_for_cpus(abi, 1)
+}
+
+/// `/proc/cpuinfo` describing `ncpus` virtual CPUs.
+pub fn cpuinfo_for_cpus(abi: LinuxAbi, ncpus: u32) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let ncpus = ncpus.clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS);
+    let mut out = String::new();
+    for cpu in 0..ncpus {
+        match abi {
+            LinuxAbi::X86_64 | LinuxAbi::I386 => {
+                let _ = write!(
+                    out,
+                    "processor\t: {cpu}\n\
+vendor_id\t: GenuineIntel\n\
+cpu family\t: 6\n\
+model\t\t: 15\n\
+model name\t: RAX x86-64 user-mode CPU\n\
+stepping\t: 1\n\
+cpu MHz\t\t: 3000.000\n\
+physical id\t: 0\n\
+siblings\t: {ncpus}\n\
+core id\t\t: {cpu}\n\
+cpu cores\t: {ncpus}\n\
+fpu\t\t: yes\n\
+flags\t\t: fpu de pse tsc msr pae cx8 apic sep pge cmov clflush mmx fxsr sse sse2 \
+syscall nx rdtscp lm pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 movbe \
+popcnt aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch fsgsbase bmi1 avx2 bmi2 \
+erms invpcid avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd \
+sha_ni avx512bw avx512vl\n\
+clflush size\t: 64\n\
+address sizes\t: 48 bits physical, 48 bits virtual\n\n"
+                );
+            }
+            // arm64's c_show: an ARM task sees the native format unless its
+            // personality is PER_LINUX32.
+            LinuxAbi::Aarch64 | LinuxAbi::Arm => {
+                let _ = write!(
+                    out,
+                    "processor\t: {cpu}\n\
+BogoMIPS\t: 125.00\n\
+Features\t: fp asimd aes sha1 sha2 crc32 atomics cpuid\n\
+CPU implementer\t: 0x41\n\
+CPU architecture: 8\n\
+CPU variant\t: 0x0\n\
+CPU part\t: 0xd08\n\
+CPU revision\t: 3\n\n"
+                );
+            }
+            LinuxAbi::Riscv64 => {
+                let _ = write!(
+                    out,
+                    "processor\t: {cpu}\n\
+hart\t\t: {cpu}\n\
+isa\t\t: rv64imafdcv\n\
+mmu\t\t: sv48\n\
+uarch\t\t: rax,user\n\n"
+                );
+            }
+        }
     }
+    out.into_bytes()
 }
 
 /// Looks up a synthesized path for thread `cur` of a process whose threads
@@ -541,7 +566,10 @@ pub fn lookup(p: &ProcState, cur: &Thread, threads: &[&Thread], guest: &str) -> 
                 });
             }
             // /proc/<tid> of another thread: not listed, but present.
-            return find(id).and_then(|t| thread_entry(p, t, threads, rest, true));
+            if let Some(t) = find(id) {
+                return thread_entry(p, t, threads, rest, true);
+            }
+            return inflight_thread_entry(p, cur, threads, id, rest, true);
         }
     }
     match path {
@@ -564,7 +592,7 @@ pub fn lookup(p: &ProcState, cur: &Thread, threads: &[&Thread], guest: &str) -> 
         }
         MOUNTS_LINK if p.vfs.supplied().is_some() => Some(ProcEntry::Link("self/mounts".into())),
         "/proc/sysvipc" if p.ipc.ns.is_closed() => Some(directory(SYSVIPC_INO, &SYSVIPC_FILES)),
-        "/proc/cpuinfo" => Some(ProcEntry::File(cpuinfo(p.abi))),
+        "/proc/cpuinfo" => Some(ProcEntry::File(cpuinfo_for_cpus(p.abi, p.virtual_cpus))),
         "/proc/version" => Some(ProcEntry::File(
             format!(
                 "Linux version {} (rax-user) #1 SMP PREEMPT_DYNAMIC\n",
@@ -620,7 +648,15 @@ pub fn lookup(p: &ProcState, cur: &Thread, threads: &[&Thread], guest: &str) -> 
         }
         "/sys/devices/system/cpu/online"
         | "/sys/devices/system/cpu/possible"
-        | "/sys/devices/system/cpu/present" => Some(ProcEntry::File(b"0\n".to_vec())),
+        | "/sys/devices/system/cpu/present" => {
+            let ncpus = p.virtual_cpus.clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS);
+            let text = if ncpus <= 1 {
+                "0\n".to_string()
+            } else {
+                format!("0-{}\n", ncpus - 1)
+            };
+            Some(ProcEntry::File(text.into_bytes()))
+        }
         _ => p
             .ipc
             .ns
@@ -640,11 +676,17 @@ pub fn owned(p: &ProcState, threads: &[&Thread], guest: &str) -> bool {
     // A retired virtual TID must not become an unrelated host task's path.
     // Keep exact issued IDs, including sparse clone3 IDs and bare directories.
     // A live guest thread or a known process link retains its existing route.
+    let is_live_tid = |id: i32| {
+        threads.iter().any(|t| t.tid == id)
+            || p.parallel_inboxes
+                .as_ref()
+                .is_some_and(|m| m.has_tid(id))
+    };
     if let Some(id) = path.strip_prefix("/proc/")
         && let Ok(id) = id.split('/').next().unwrap_or("").parse::<i32>()
         && id != p.pid
         && p.procfs_thread_ids.contains(id)
-        && !threads.iter().any(|t| t.tid == id)
+        && !is_live_tid(id)
         && p.tracees.get(id).is_none()
         && super::ptrace::link_to(p, id).is_none()
     {
@@ -659,7 +701,7 @@ pub fn owned(p: &ProcState, threads: &[&Thread], guest: &str) -> bool {
             Ok(id) if p.tracees.get(id).is_some() || super::ptrace::link_to(p, id).is_some() => {
                 return true;
             }
-            Ok(id) if id == p.pid || threads.iter().any(|t| t.tid == id) => r,
+            Ok(id) if id == p.pid || is_live_tid(id) => r,
             _ => return false,
         }
     } else {
@@ -670,28 +712,94 @@ pub fn owned(p: &ProcState, threads: &[&Thread], guest: &str) -> bool {
         .any(|d| rest.starts_with(d))
 }
 
+/// Total live thread count across `proc.threads` and any off-lock parallel
+/// workers registered in `p.parallel_inboxes`.
+fn total_live_threads(p: &ProcState, threads: &[&Thread]) -> usize {
+    let mut count = threads.len();
+    if let Some(inboxes) = &p.parallel_inboxes {
+        for tid in inboxes.live_tids() {
+            if !threads.iter().any(|t| t.tid == tid) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Synthesizes `/proc/<tid>/...` or `/proc/self/task/<tid>/...` when `tid` is a
+/// live parallel worker currently executing off-lock outside `proc.threads`.
+fn inflight_thread_entry(
+    p: &ProcState,
+    fallback: &Thread,
+    all: &[&Thread],
+    tid: i32,
+    rest: &str,
+    process: bool,
+) -> Option<ProcEntry> {
+    let comm = p.parallel_inboxes.as_ref()?.get_comm(tid)?;
+    match rest {
+        "comm" => {
+            let mut text = comm;
+            text.push(b'\n');
+            Some(ProcEntry::Comm { tid, text })
+        }
+        "fd" | "fdinfo" => Some(ProcEntry::Dir(Directory::Descriptors(
+            DescriptorDirectory {
+                tid,
+                kind: if rest == "fd" {
+                    DescriptorKind::Link
+                } else {
+                    DescriptorKind::Info
+                },
+            },
+        ))),
+        _ => thread_entry(p, fallback, all, rest, process),
+    }
+}
+
 /// An entry of the process directory: its `task` directory, or what
 /// thread `t` (the leader) shows.
 fn process_entry(p: &ProcState, t: &Thread, threads: &[&Thread], rest: &str) -> Option<ProcEntry> {
     if rest == "task" {
         let mut v = dot_entries();
+        let mut seen = Vec::with_capacity(threads.len());
         for th in threads {
+            seen.push(th.tid);
             v.push(DirEntry {
                 ino: PROC_INO + 0x10_0000 + th.tid as u64,
                 dtype: super::fs::fd::dt::DT_DIR,
                 name: th.tid.to_string().into_bytes(),
             });
         }
+        if let Some(inboxes) = &p.parallel_inboxes {
+            for tid in inboxes.live_tids() {
+                if !seen.contains(&tid) {
+                    seen.push(tid);
+                    v.push(DirEntry {
+                        ino: PROC_INO + 0x10_0000 + tid as u64,
+                        dtype: super::fs::fd::dt::DT_DIR,
+                        name: tid.to_string().into_bytes(),
+                    });
+                }
+            }
+        }
         return Some(ProcEntry::Dir(Directory::Snapshot(v)));
     }
     if let Some(task) = rest.strip_prefix("task/") {
         let (id, rest) = task.split_once('/').unwrap_or((task, ""));
         let id = id.parse::<i32>().ok()?;
-        let th = threads.iter().copied().find(|t| t.tid == id)?;
-        return thread_entry(p, th, threads, rest, false);
+        if let Some(th) = threads.iter().copied().find(|t| t.tid == id) {
+            return thread_entry(p, th, threads, rest, false);
+        }
+        return inflight_thread_entry(p, t, threads, id, rest, false);
     }
     if rest == "stat" {
-        return Some(ProcEntry::File(stat_entry(p, t, threads.len(), true)));
+        return Some(ProcEntry::File(stat_entry(
+            p,
+            t,
+            total_live_threads(p, threads),
+            true,
+        )));
     }
     // The process's comm is the leader's, kept after it exits.
     if rest == "comm" && t.tid != p.pid {
@@ -727,7 +835,7 @@ fn thread_entry(
     rest: &str,
     process: bool,
 ) -> Option<ProcEntry> {
-    let threads = all.len();
+    let threads = total_live_threads(p, all);
     let file = |v: Vec<u8>| Some(ProcEntry::File(v));
     match rest {
         "" => {
@@ -790,7 +898,12 @@ fn thread_entry(
         ))),
         _ if rest.starts_with("fdinfo/") => {
             let n = rest.strip_prefix("fdinfo/")?.parse::<i32>().ok()?;
-            let own = |tid: i32| all.iter().any(|t| t.tid == tid);
+            let own = |tid: i32| {
+                all.iter().any(|t| t.tid == tid)
+                    || p.parallel_inboxes
+                        .as_ref()
+                        .is_some_and(|m| m.has_tid(tid))
+            };
             super::fdinfo::fdinfo(p, &own, n).map(ProcEntry::File)
         }
         _ => {

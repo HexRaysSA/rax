@@ -128,6 +128,7 @@ pub struct ArmCluster {
     shutdown: AtomicBool,
     suspended: Vec<AtomicBool>,
     events: Vec<Arc<AtomicBool>>,
+    kicks: Vec<std::sync::OnceLock<Arc<crate::vm::sync::VcpuKick>>>,
     count: u8,
     pub(super) high_redist_base: u64,
 }
@@ -177,16 +178,45 @@ impl ArmCluster {
             events: (0..count)
                 .map(|_| Arc::new(AtomicBool::new(false)))
                 .collect(),
+            kicks: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
             high_redist_base: crate::machine::arm_virt::aarch64_redist_high_base(ram_end)?,
         })
+    }
+
+    pub(super) fn register_kick(&self, id: u32, kick: Arc<crate::vm::sync::VcpuKick>) {
+        if let Some(slot) = self.kicks.get(id as usize) {
+            let _ = slot.set(kick.clone());
+        }
+        if let Ok(mut gic) = self.gic.lock() {
+            gic.register_kick(id as usize, kick);
+        }
+    }
+
+    pub(super) fn kick_cpu(&self, id: usize, bits: u32) {
+        if let Some(kick) = self.kicks.get(id).and_then(|s| s.get()) {
+            kick.raise(bits);
+        }
+    }
+
+    pub(super) fn kick_all(&self, bits: u32) {
+        for slot in &self.kicks {
+            if let Some(kick) = slot.get() {
+                kick.raise(bits);
+            }
+        }
     }
 
     pub fn set_irq_line(&self, irq: u32, level: bool) -> Result<()> {
         if !(32..288).contains(&irq) {
             return Err(invalid("external IRQ is outside the configured SPI domain"));
         }
-        let mut gic = self.gic.lock().map_err(|_| invalid("GIC lock poisoned"))?;
-        gic.set_spi_level(irq, level);
+        {
+            let mut gic = self.gic.lock().map_err(|_| invalid("GIC lock poisoned"))?;
+            gic.set_spi_level(irq, level);
+        }
+        if level {
+            self.kick_all(crate::vm::sync::kick_bits::IRQ);
+        }
         Ok(())
     }
 
@@ -207,6 +237,8 @@ impl ArmCluster {
         for event in &self.events {
             event.store(true, Ordering::Release);
         }
+        drop(_control);
+        self.kick_all(crate::vm::sync::kick_bits::WAKE);
         Ok(())
     }
 
@@ -262,6 +294,8 @@ impl ArmCluster {
             context,
             pstate,
         });
+        drop(control);
+        self.kick_cpu(target, crate::vm::sync::kick_bits::IPI | crate::vm::sync::kick_bits::WAKE);
         Ok(0)
     }
 
@@ -279,6 +313,8 @@ impl ArmCluster {
         }
         *state = PowerState::Off;
         control.requests.push_back(CpuPowerRequest::Off { cpu_id });
+        drop(control);
+        self.kick_cpu(cpu_id as usize, crate::vm::sync::kick_bits::IPI);
         Ok(())
     }
 
@@ -389,7 +425,7 @@ impl ArmCluster {
         })
     }
 
-    pub(in crate::backend::emulator) fn shutdown(&self) -> bool {
+    pub(crate) fn shutdown(&self) -> bool {
         self.shutdown.load(Ordering::Acquire)
     }
 
@@ -492,6 +528,17 @@ impl ArmCluster {
             return Ok(Vec::new());
         }
         Ok(control.requests.iter().cloned().collect())
+    }
+
+    /// Fast check whether any PSCI power transition is waiting for coordinator service.
+    pub fn has_pending_requests(&self) -> bool {
+        if self.shutdown() {
+            return false;
+        }
+        self.control
+            .lock()
+            .map(|c| !c.requests.is_empty())
+            .unwrap_or(false)
     }
 
     pub fn complete_start(&self, cpu_id: u32) -> Result<()> {

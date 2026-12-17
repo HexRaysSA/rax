@@ -21,6 +21,10 @@ impl X86_64Vcpu {
         let decode_cache: Box<[DecodeCacheEntry; DECODE_CACHE_SIZE]> =
             cache_vec.into_boxed_slice().try_into().unwrap();
 
+        let kick = Arc::new(crate::vm::sync::kick::VcpuKick::new());
+        let mut mmu = Mmu::new_for_cpu(mem, id);
+        mmu.attach_kick(kick.clone());
+
         X86_64Vcpu {
             id,
             apic_base: identity::initial_apic_base(id),
@@ -32,7 +36,7 @@ impl X86_64Vcpu {
                 cr0: 0x6000_0010,
                 ..SystemRegisters::default()
             },
-            mmu: Mmu::new_for_cpu(mem, id),
+            mmu,
             fpu: FpuState::default(),
             halted: false,
             interrupt_inhibit: false,
@@ -157,6 +161,7 @@ impl X86_64Vcpu {
             user: None,
             jit_disabled_by_embedder: false,
             jit_pc_bounds: None,
+            kick,
         }
     }
 

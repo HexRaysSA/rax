@@ -408,7 +408,13 @@ pub(super) fn send_specific(
     sig: i32,
     info: Option<SigInfo>,
 ) -> SysResult {
-    let live = c.is_own_tid(tid);
+    let in_proc = c.is_in_proc_threads(tid);
+    let in_flight = !in_proc
+        && c.p
+            .parallel_inboxes
+            .as_ref()
+            .is_some_and(|m| m.has_tid(tid));
+    let live = in_proc || in_flight;
     let zombie_leader = tid == c.p.pid && c.p.leader_exit.is_some();
     if !(live || zombie_leader) && c.p.config.processes && tgid != c.p.pid {
         // Another process: its leader through the host; its other threads
@@ -426,8 +432,14 @@ pub(super) fn send_specific(
     }
     if sig != 0 && live {
         let info = info.unwrap_or_else(|| kill_info(c, sig, code::SI_TKILL));
-        let (p, mut th) = c.split();
-        deliver::send_signal(p, &mut th, info, Dest::Thread(tid), false);
+        if in_flight {
+            if let Some(inboxes) = &c.p.parallel_inboxes {
+                inboxes.deliver_signal(tid, info);
+            }
+        } else {
+            let (p, mut th) = c.split();
+            deliver::send_signal(p, &mut th, info, Dest::Thread(tid), false);
+        }
     }
     Ok(0)
 }

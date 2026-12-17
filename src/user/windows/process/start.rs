@@ -1,11 +1,10 @@
 //! PE process construction and Windows process parameters.
 
 use crate::host::time::Instant;
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Proc, SpawnError, WindowsConfig, thread};
 use crate::user::image::pe::{IMAGE_FILE_DLL, IMAGE_FILE_LARGE_ADDRESS_AWARE, PeImage};
@@ -316,6 +315,13 @@ fn environment(p: &Proc, dll_path: &str) -> Result<Vec<u8>, SpawnError> {
         .env
         .clone()
         .unwrap_or_else(|| p.cfg.default_environment(p.arch));
+    if p.cfg.env.is_none() {
+        for (name, value) in &mut env {
+            if name == "NUMBER_OF_PROCESSORS" {
+                *value = p.virtual_cpus.to_string();
+            }
+        }
+    }
     if p.cfg.env.is_none()
         && let Some(runtime) = p.native.as_ref()
     {
@@ -366,7 +372,7 @@ pub(super) fn spawn(config: WindowsConfig) -> Result<Proc, SpawnError> {
 pub(super) struct ChildStart<'a> {
     pub pid: u32,
     pub parent_pid: u32,
-    pub ids: Rc<Cell<u32>>,
+    pub ids: Arc<AtomicU32>,
     pub environment: &'a [u8],
     pub detect_manifest: bool,
     pub prohibited_characteristics: u16,
@@ -643,6 +649,17 @@ fn spawn_image_file(
     modules.mapped_wow64_user32 = native
         .as_ref()
         .and_then(|runtime| loader::services::MappedWow64User32::select(runtime, arch));
+    let virtual_cpus = match config.cpus {
+        Some(n) => n.clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS),
+        None => match config.threading_mode {
+            crate::user::sched::UserThreadingMode::Deterministic => 1,
+            crate::user::sched::UserThreadingMode::Auto if config.seed.is_some() => 1,
+            crate::user::sched::UserThreadingMode::Auto
+            | crate::user::sched::UserThreadingMode::Parallel => {
+                crate::user::sched::resolve_virtual_cpus(None, config.threading_mode)
+            }
+        },
+    };
     let mut p = Proc {
         arch,
         space,
@@ -667,8 +684,12 @@ fn spawn_image_file(
         appcompat,
         pid: child.as_ref().map_or(4, |child| child.pid),
         parent_pid: child.as_ref().map_or(0, |child| child.parent_pid),
-        next_tid: child.as_ref().map_or(8, |child| child.ids.get()),
-        family_ids: child.as_ref().map(|child| Rc::clone(&child.ids)),
+        next_tid: child
+            .as_ref()
+            .map_or(8, |child| child.ids.load(Ordering::Acquire)),
+        family_ids: child.as_ref().map(|child| Arc::clone(&child.ids)),
+        virtual_cpus,
+        parallel_in_flight: 0,
         children: Default::default(),
         creation_manifest: None,
         peb: layout::PEB_ADDRESS,
@@ -767,7 +788,7 @@ fn spawn_image_file(
         )
         .map_err(|e| memory(format!("{e:?}")))?;
     p.space
-        .w32(p.peb + o.peb_number_of_processors, 1)
+        .w32(p.peb + o.peb_number_of_processors, p.virtual_cpus)
         .map_err(|e| memory(format!("{e:?}")))?;
     p.space
         .w32(p.peb + o.peb_os_major, p.cfg.version.major)
@@ -881,7 +902,7 @@ fn spawn_image_file(
             kuser::NT_PRODUCT_TYPE,
             u32::from(p.cfg.version.product_type),
         ),
-        (kuser::ACTIVE_PROCESSOR_COUNT, 1),
+        (kuser::ACTIVE_PROCESSOR_COUNT, p.virtual_cpus),
         (kuser::NUMBER_OF_PHYSICAL_PAGES, physical_pages),
         (kuser::TICK_COUNT_MULTIPLIER, 1 << 24),
     ] {

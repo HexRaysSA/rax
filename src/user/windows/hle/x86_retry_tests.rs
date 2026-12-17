@@ -1,7 +1,7 @@
 //! PE32 callback-setup fault ownership at the synthetic exception dispatcher.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::user::mm::PAGE_SIZE;
@@ -256,7 +256,7 @@ fn x86_selected_scope_dispatcher_context_guard_fault_retains_taken_handler() {
     let mut t = p.threads.remove(&tid).unwrap();
     let (page, original_pc, _) = stack_fixture(p, &mut t, 0x350, prot::READWRITE | prot::GUARD);
     let (registration, guest_handler) = frame_handler(p, &t, page);
-    let selected_calls = Rc::new(Cell::new(0));
+    let selected_calls = Arc::new(AtomicUsize::new(0));
     let calls = selected_calls.clone();
     let scope_cursor = page + 0x400;
     t.frames.push(Frame {
@@ -279,7 +279,7 @@ fn x86_selected_scope_dispatcher_context_guard_fault_retains_taken_handler() {
             Box::new(move |c, code| {
                 assert_eq!(code, u64::from(ORIGINAL_CODE));
                 assert!(c.t.frames[0].cont.is_some());
-                calls.set(calls.get() + 1);
+                calls.fetch_add(1, Ordering::Relaxed);
                 Ok(Flow::TerminateProcess(91))
             }),
         )],
@@ -292,7 +292,7 @@ fn x86_selected_scope_dispatcher_context_guard_fault_retains_taken_handler() {
         original_exception(p, &mut t, original_pc),
         Outcome::Continue
     );
-    assert_eq!(selected_calls.get(), 0);
+    assert_eq!(selected_calls.load(Ordering::Relaxed), 0);
     assert_eq!(t.cpu.pc(), guest_handler);
     assert_eq!(t.frames[1].entry_sp, page);
     assert!(t.frames[1].retry.is_some());
@@ -320,7 +320,7 @@ fn x86_selected_scope_dispatcher_context_guard_fault_retains_taken_handler() {
         dispatcher_retry(p, &mut t, retry_pc),
         Outcome::ProcessTerminate(91)
     );
-    assert_eq!(selected_calls.get(), 1);
+    assert_eq!(selected_calls.load(Ordering::Relaxed), 1);
     assert_eq!(t.frames.len(), 1, "protected owner remains pending");
     assert!(t.frames[0].cont.is_some());
 }

@@ -12,8 +12,13 @@ use crate::vm::timing::{CLOCK_EPOCH_QUANTA, ClockMode, RETIREMENT_FREQUENCY_HZ, 
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc, Mutex, OnceLock,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicU8, AtomicU64, Ordering},
 };
+use super::sbi::{
+    HartStartRequest, HsmState, SBI_ERR_ALREADY_STARTED, SBI_ERR_ALREADY_STOPPED,
+    SBI_ERR_INVALID_PARAM, SBI_SUCCESS,
+};
+use crate::vm::sync::{VcpuKick, kick_bits};
 
 mod plic;
 
@@ -185,6 +190,11 @@ struct State {
     enabled: bool,
     registers: PlatformCheckpoint,
 }
+struct HsmSlot {
+    state: HsmState,
+    start_req: Option<HartStartRequest>,
+}
+
 /// The VMM owns this object and retains its selected clock before CPU creation.
 /// MMIO samples the clock before taking `state`. Capture, restore and
 /// synchronous UART reads take the platform lock before the serial lock.
@@ -197,6 +207,14 @@ pub(crate) struct Platform {
     clock: Arc<TimingContext>,
     count: usize,
     ram_end: u64,
+    /// Per-hart asynchronous wakeup handles signaled on MSIP, PLIC, RFENCE, HSM, SRST.
+    kicks: Vec<OnceLock<Arc<VcpuKick>>>,
+    /// Per-hart monotonic remote TLB shootdown epochs (incremented by SBI RFENCE).
+    tlb_epochs: Vec<AtomicU64>,
+    /// Per-hart monotonic remote I-cache / JIT shootdown epochs (incremented by SBI RFENCE).
+    icache_epochs: Vec<AtomicU64>,
+    /// Per-hart SBI HSM lifecycle states.
+    hsm: Mutex<Vec<HsmSlot>>,
 }
 fn invalid(message: &str) -> Error {
     Error::Emulator(format!("RISC-V platform: {message}"))
@@ -314,6 +332,13 @@ impl Platform {
             shutdown: false,
         };
         let profile = AtomicU8::new(registers.profile());
+        let n = usize::from(count);
+        let hsm = (0..n)
+            .map(|_| HsmSlot {
+                state: HsmState::Started,
+                start_req: None,
+            })
+            .collect();
         Ok(Self {
             state: Mutex::new(State {
                 enabled: true,
@@ -322,9 +347,192 @@ impl Platform {
             profile,
             serial: OnceLock::new(),
             clock,
-            count: usize::from(count),
+            count: n,
             ram_end,
+            kicks: (0..n).map(|_| OnceLock::new()).collect(),
+            tlb_epochs: (0..n).map(|_| AtomicU64::new(0)).collect(),
+            icache_epochs: (0..n).map(|_| AtomicU64::new(0)).collect(),
+            hsm: Mutex::new(hsm),
         })
+    }
+
+    pub(crate) fn register_kick(&self, hart_id: u32, kick: Arc<VcpuKick>) {
+        if let Some(slot) = self.kicks.get(hart_id as usize) {
+            let _ = slot.set(kick);
+        }
+    }
+
+    fn kick_hart(&self, hart: usize, bits: u32) {
+        if let Some(kick) = self.kicks.get(hart).and_then(|s| s.get()) {
+            kick.raise(bits);
+        }
+    }
+
+    fn kick_all_harts(&self, bits: u32) {
+        for slot in &self.kicks {
+            if let Some(kick) = slot.get() {
+                kick.raise(bits);
+            }
+        }
+    }
+
+    pub(crate) fn remote_tlb_epoch(&self, hart_id: u32) -> u64 {
+        self.tlb_epochs
+            .get(hart_id as usize)
+            .map_or(0, |e| e.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn remote_icache_epoch(&self, hart_id: u32) -> u64 {
+        self.icache_epochs
+            .get(hart_id as usize)
+            .map_or(0, |e| e.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn sbi_set_timer(&self, hart_id: u32, stime_value: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            if let Some(slot) = state.registers.compare.get_mut(hart_id as usize) {
+                *slot = stime_value;
+            }
+        }
+        self.kick_hart(hart_id as usize, kick_bits::IRQ);
+    }
+
+    pub(crate) fn sbi_send_ipi(&self, hart_mask: u64, hart_mask_base: u64) -> i64 {
+        let mut targeted = Vec::new();
+        if hart_mask_base == u64::MAX {
+            targeted.extend(0..self.count);
+        } else {
+            for bit in 0..64u64 {
+                if (hart_mask >> bit) & 1 != 0 {
+                    let Some(hart) = hart_mask_base.checked_add(bit) else {
+                        return SBI_ERR_INVALID_PARAM;
+                    };
+                    if (hart as usize) >= self.count {
+                        return SBI_ERR_INVALID_PARAM;
+                    }
+                    targeted.push(hart as usize);
+                }
+            }
+        }
+        if let Ok(mut state) = self.state.lock() {
+            for &hart in &targeted {
+                state.registers.msip[hart] = true;
+            }
+        }
+        for hart in targeted {
+            self.kick_hart(hart, kick_bits::IRQ | kick_bits::IPI);
+        }
+        SBI_SUCCESS
+    }
+
+    pub(crate) fn sbi_remote_fence(
+        &self,
+        hart_mask: u64,
+        hart_mask_base: u64,
+        fence_i: bool,
+        sfence_vma: bool,
+    ) -> i64 {
+        let mut targeted = Vec::new();
+        if hart_mask_base == u64::MAX {
+            targeted.extend(0..self.count);
+        } else {
+            for bit in 0..64u64 {
+                if (hart_mask >> bit) & 1 != 0 {
+                    let Some(hart) = hart_mask_base.checked_add(bit) else {
+                        return SBI_ERR_INVALID_PARAM;
+                    };
+                    if (hart as usize) >= self.count {
+                        return SBI_ERR_INVALID_PARAM;
+                    }
+                    targeted.push(hart as usize);
+                }
+            }
+        }
+        for hart in targeted {
+            let mut bits = 0u32;
+            if sfence_vma {
+                self.tlb_epochs[hart].fetch_add(1, Ordering::AcqRel);
+                bits |= kick_bits::TLB;
+            }
+            if fence_i {
+                self.icache_epochs[hart].fetch_add(1, Ordering::AcqRel);
+                bits |= kick_bits::SMC;
+            }
+            if bits != 0 {
+                self.kick_hart(hart, bits);
+            }
+        }
+        SBI_SUCCESS
+    }
+
+    pub(crate) fn sbi_hart_start(&self, hartid: u64, start_addr: u64, opaque: u64) -> i64 {
+        let idx = hartid as usize;
+        if idx >= self.count {
+            return SBI_ERR_INVALID_PARAM;
+        }
+        let mut hsm = self.hsm.lock().unwrap_or_else(|e| e.into_inner());
+        match hsm[idx].state {
+            HsmState::Stopped => {
+                hsm[idx].state = HsmState::StartPending;
+                hsm[idx].start_req = Some(HartStartRequest { start_addr, opaque });
+                drop(hsm);
+                self.kick_hart(idx, kick_bits::IPI | kick_bits::WAKE);
+                SBI_SUCCESS
+            }
+            _ => SBI_ERR_ALREADY_STARTED,
+        }
+    }
+
+    pub(crate) fn sbi_hart_stop(&self, hart_id: u32) -> i64 {
+        let idx = hart_id as usize;
+        if idx >= self.count {
+            return SBI_ERR_INVALID_PARAM;
+        }
+        let mut hsm = self.hsm.lock().unwrap_or_else(|e| e.into_inner());
+        if hsm[idx].state == HsmState::Stopped {
+            return SBI_ERR_ALREADY_STOPPED;
+        }
+        hsm[idx].state = HsmState::Stopped;
+        hsm[idx].start_req = None;
+        SBI_SUCCESS
+    }
+
+    pub(crate) fn sbi_hart_status(&self, hartid: u64) -> Option<HsmState> {
+        let idx = hartid as usize;
+        let hsm = self.hsm.lock().unwrap_or_else(|e| e.into_inner());
+        hsm.get(idx).map(|s| s.state)
+    }
+
+    pub(crate) fn sbi_hart_suspend(
+        &self,
+        hart_id: u32,
+        _suspend_type: u64,
+        _resume_addr: u64,
+        _opaque: u64,
+    ) -> i64 {
+        let idx = hart_id as usize;
+        if idx >= self.count {
+            return SBI_ERR_INVALID_PARAM;
+        }
+        let mut hsm = self.hsm.lock().unwrap_or_else(|e| e.into_inner());
+        hsm[idx].state = HsmState::Suspended;
+        SBI_SUCCESS
+    }
+
+    pub(crate) fn take_hart_start(&self, hart_id: u32) -> Option<HartStartRequest> {
+        let mut hsm = self.hsm.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = hsm.get_mut(hart_id as usize)?;
+        let req = slot.start_req.take()?;
+        slot.state = HsmState::Started;
+        Some(req)
+    }
+
+    pub(crate) fn trigger_sbi_shutdown(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.registers.shutdown = true;
+        }
+        self.profile.fetch_or(SHUTDOWN, Ordering::Release);
+        self.kick_all_harts(kick_bits::STOP);
     }
     pub(crate) fn enabled(&self) -> bool {
         self.profile.load(Ordering::Acquire) & CLINT_PROFILE != 0
@@ -362,14 +570,19 @@ impl Platform {
         if source == plic::UART_SOURCE && self.serial.get().is_some() {
             return Err(invalid("the serial device owns its PLIC input"));
         }
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| invalid("IRQ lock poisoned"))?;
-        if state.enabled
-            && let Some(plic) = &mut state.registers.plic
         {
-            plic.set_level(source, level).map_err(invalid)?;
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| invalid("IRQ lock poisoned"))?;
+            if state.enabled
+                && let Some(plic) = &mut state.registers.plic
+            {
+                plic.set_level(source, level).map_err(invalid)?;
+            }
+        }
+        if level {
+            self.kick_all_harts(kick_bits::IRQ);
         }
         Ok(())
     }
@@ -393,11 +606,19 @@ impl Platform {
         if require_plic && plic.is_none() {
             return Ok(false);
         }
-        let mut serial = serial.lock().map_err(|_| invalid("serial lock poisoned"))?;
-        operation(&mut serial);
-        if let Some(plic) = plic {
-            plic.set_level(plic::UART_SOURCE, serial.interrupt_output())
-                .map_err(invalid)?;
+        let mut irq_asserted = false;
+        {
+            let mut serial = serial.lock().map_err(|_| invalid("serial lock poisoned"))?;
+            operation(&mut serial);
+            if let Some(plic) = plic {
+                irq_asserted = serial.interrupt_output();
+                plic.set_level(plic::UART_SOURCE, irq_asserted)
+                    .map_err(invalid)?;
+            }
+        }
+        drop(state);
+        if irq_asserted {
+            self.kick_all_harts(kick_bits::IRQ);
         }
         Ok(true)
     }
@@ -563,16 +784,28 @@ impl Platform {
                 (old & !mask) | ((value << shift) & mask)
             }
         };
+        let mut kick_target = None;
         match reg {
-            Register::Software(id) => state.registers.msip[id] = value & 1 != 0,
+            Register::Software(id) => {
+                let asserted = value & 1 != 0;
+                state.registers.msip[id] = asserted;
+                if asserted {
+                    kick_target = Some(id);
+                }
+            }
             Register::Compare(id, shift) => {
                 state.registers.compare[id] = merge(state.registers.compare[id], shift);
+                kick_target = Some(id);
             }
             Register::Time(shift) => {
                 state.registers.offset =
                     merge(ticks.wrapping_add(state.registers.offset), shift).wrapping_sub(ticks);
             }
             Register::Reserved => {}
+        }
+        drop(state);
+        if let Some(id) = kick_target {
+            self.kick_hart(id, kick_bits::IRQ);
         }
         Ok(())
     }

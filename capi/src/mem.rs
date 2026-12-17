@@ -331,6 +331,7 @@ impl Engine {
             .saturating_add(self.vcpu.instruction_count())
             .saturating_sub(v.instruction_count());
         self.vcpu = v;
+        self.refresh_kick();
         self.mem = new_mem;
         self.regions = new_regions;
         RaxStatus::Ok
@@ -432,7 +433,7 @@ pub extern "C" fn rax_mem_map(engine: *mut Engine, addr: u64, size: u64, perms: 
             Some(e) => e,
             None => return RaxStatus::Handle,
         };
-        if e.running {
+        if e.is_running() {
             return e.fail(
                 RaxStatus::State,
                 "cannot modify the memory map while running",
@@ -452,7 +453,7 @@ pub extern "C" fn rax_mem_unmap(engine: *mut Engine, addr: u64, size: u64) -> Ra
             Some(e) => e,
             None => return RaxStatus::Handle,
         };
-        if e.running {
+        if e.is_running() {
             return e.fail(
                 RaxStatus::State,
                 "cannot modify the memory map while running",
@@ -476,7 +477,7 @@ pub extern "C" fn rax_mem_protect(
             Some(e) => e,
             None => return RaxStatus::Handle,
         };
-        if e.running {
+        if e.is_running() {
             return e.fail(
                 RaxStatus::State,
                 "cannot modify the memory map while running",

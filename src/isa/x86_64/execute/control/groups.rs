@@ -30,9 +30,20 @@ pub fn group4(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
             } else {
                 let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
                 ctx.cursor = modrm_start + 1 + extra;
-                let val = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
-                let result = (val as u8).wrapping_add(1) as u64;
-                vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+                let (val, result) = if ctx.has_lock {
+                    vcpu.mmu.atomic_rmw_mem(
+                        addr,
+                        1,
+                        crate::vm::memory::atomic_ram::RamAtomicOp::Add,
+                        1,
+                        &vcpu.sregs,
+                    )?
+                } else {
+                    let val = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
+                    let result = (val as u8).wrapping_add(1) as u64;
+                    vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+                    (val, result)
+                };
                 vcpu.set_lazy_inc(val, result, 1);
             }
             vcpu.regs.rip += ctx.cursor as u64;
@@ -48,9 +59,20 @@ pub fn group4(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
             } else {
                 let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
                 ctx.cursor = modrm_start + 1 + extra;
-                let val = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
-                let result = (val as u8).wrapping_sub(1) as u64;
-                vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+                let (val, result) = if ctx.has_lock {
+                    vcpu.mmu.atomic_rmw_mem(
+                        addr,
+                        1,
+                        crate::vm::memory::atomic_ram::RamAtomicOp::Sub,
+                        1,
+                        &vcpu.sregs,
+                    )?
+                } else {
+                    let val = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
+                    let result = (val as u8).wrapping_sub(1) as u64;
+                    vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+                    (val, result)
+                };
                 vcpu.set_lazy_dec(val, result, 1);
             }
             vcpu.regs.rip += ctx.cursor as u64;
@@ -81,9 +103,20 @@ fn group5_inc_mem(
 ) -> Result<()> {
     let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
     ctx.cursor = modrm_start + 1 + extra;
-    let val = vcpu.read_mem(addr, op_size)?;
-    let result = val.wrapping_add(1);
-    vcpu.write_mem(addr, result, op_size)?;
+    let (val, result) = if ctx.has_lock {
+        vcpu.mmu.atomic_rmw_mem(
+            addr,
+            op_size,
+            crate::vm::memory::atomic_ram::RamAtomicOp::Add,
+            1,
+            &vcpu.sregs,
+        )?
+    } else {
+        let val = vcpu.read_mem(addr, op_size)?;
+        let result = val.wrapping_add(1);
+        vcpu.write_mem(addr, result, op_size)?;
+        (val, result)
+    };
     vcpu.set_lazy_inc(val, result, op_size);
     Ok(())
 }
@@ -99,9 +132,20 @@ fn group5_dec_mem(
 ) -> Result<()> {
     let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
     ctx.cursor = modrm_start + 1 + extra;
-    let val = vcpu.read_mem(addr, op_size)?;
-    let result = val.wrapping_sub(1);
-    vcpu.write_mem(addr, result, op_size)?;
+    let (val, result) = if ctx.has_lock {
+        vcpu.mmu.atomic_rmw_mem(
+            addr,
+            op_size,
+            crate::vm::memory::atomic_ram::RamAtomicOp::Sub,
+            1,
+            &vcpu.sregs,
+        )?
+    } else {
+        let val = vcpu.read_mem(addr, op_size)?;
+        let result = val.wrapping_sub(1);
+        vcpu.write_mem(addr, result, op_size)?;
+        (val, result)
+    };
     vcpu.set_lazy_dec(val, result, op_size);
     Ok(())
 }

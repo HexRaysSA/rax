@@ -321,6 +321,28 @@ fn sse4a_state_detection_layout_and_o2_retention_are_exact() {
         std::mem::offset_of!(GuestRegs, jit_write_tlb),
         crate::smir::lower::X86_GUEST_WRITE_TLB_OFFSET as usize
     );
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, cas_fn),
+        crate::smir::lower::X86_GUEST_CAS_FN_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().cas_fn, 0);
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, exit_request_ptr),
+        crate::smir::lower::X86_GUEST_EXIT_REQUEST_PTR_OFFSET as usize
+    );
+    assert_eq!(GuestRegs::default().exit_request_ptr, 0);
+    assert_eq!(
+        std::mem::offset_of!(crate::smir::lower::runtime::RiscVGuestRegs, exit_request_ptr),
+        crate::smir::lower::runtime::RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET as usize
+    );
+    assert_eq!(
+        std::mem::offset_of!(crate::smir::lower::Aarch64GuestRegs, exit_request_ptr),
+        crate::smir::lower::Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET as usize
+    );
+    assert_eq!(
+        std::mem::offset_of!(GuestRegs, jit_write_tlb),
+        crate::smir::lower::X86_GUEST_WRITE_TLB_OFFSET as usize
+    );
     assert_eq!(GuestRegs::default().ss_base, 0);
     let field_end = std::mem::offset_of!(GuestRegs, ss_base) + 8;
     assert!(field_end <= std::mem::size_of::<GuestRegs>());

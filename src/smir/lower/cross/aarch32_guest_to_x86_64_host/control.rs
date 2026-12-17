@@ -15,6 +15,25 @@ impl Aarch32X86_64Lowerer {
     ) -> Result<(), LowerError> {
         {
             let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(
+                B0,
+                STATE,
+                Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET,
+                OpWidth::W64,
+            );
+            e.emit_test_rr(B0, B0, OpWidth::W64);
+        }
+        let null_kick = self.emit_jcc_placeholder(X86Cond::E);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(B0, B0, 0, OpWidth::W32);
+            e.emit_test_rr(B0, B0, OpWidth::W32);
+        }
+        let kicked = self.emit_jcc_placeholder(X86Cond::Ne);
+        self.patch_rel32_to_current(null_kick)?;
+
+        {
+            let mut e = X86Emitter::new(&mut self.code);
             e.emit_mov_rm(B0, STATE, A64_LOOP_BUDGET_OFFSET, OpWidth::W64);
             e.emit_cmp_ri(B0, 1, OpWidth::W64);
         }
@@ -31,6 +50,7 @@ impl Aarch32X86_64Lowerer {
         }
         self.pending_jumps
             .push((off + 1, target, RelocKind::PcRel32));
+        self.patch_rel32_to_current(kicked)?;
         self.patch_rel32_to_current(exhausted)?;
         self.emit_exit_to_guest_addr_with_reason(resume_pc, Aarch64GuestRegs::EXIT_REASON_BUDGET);
         Ok(())

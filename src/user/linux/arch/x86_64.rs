@@ -173,6 +173,12 @@ pub fn run<M: LinuxAddressSpace>(cpu: &mut X86UserCpu<M>) -> CpuEvent {
     event(cpu, exit)
 }
 
+/// Runs at most `budget` retired guest instructions (deterministic slicing).
+pub fn run_budget<M: LinuxAddressSpace>(cpu: &mut X86UserCpu<M>, budget: u64) -> CpuEvent {
+    let exit = cpu.run_budget(budget);
+    event(cpu, exit)
+}
+
 /// Runs one instruction.
 pub fn step<M: LinuxAddressSpace>(cpu: &mut X86UserCpu<M>) -> CpuEvent {
     let exit = cpu.step();

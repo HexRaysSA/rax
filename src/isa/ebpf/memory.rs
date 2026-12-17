@@ -204,21 +204,21 @@ impl EbpfMemory for GuestMemoryMmap {
     }
 
     fn read_bytes(&mut self, addr: u64, buf: &mut [u8]) -> Result<(), EbpfMemFault> {
-        self.read_slice(buf, GuestAddress(addr))
-            .map_err(|_| EbpfMemFault {
+        crate::vm::memory::atomic_ram::read_bytes_relaxed(self, addr, buf).map_err(|_| {
+            EbpfMemFault {
                 addr,
                 size: buf.len(),
                 write: false,
-            })
+            }
+        })
     }
 
     fn write_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), EbpfMemFault> {
-        self.write_slice(data, GuestAddress(addr))
-            .map_err(|_| EbpfMemFault {
-                addr,
-                size: data.len(),
-                write: true,
-            })
+        crate::vm::memory::reservations::write(self, addr, data).map_err(|_| EbpfMemFault {
+            addr,
+            size: data.len(),
+            write: true,
+        })
     }
 }
 
@@ -236,21 +236,21 @@ impl EbpfMemory for &GuestMemoryMmap {
     }
 
     fn read_bytes(&mut self, addr: u64, buf: &mut [u8]) -> Result<(), EbpfMemFault> {
-        self.read_slice(buf, GuestAddress(addr))
-            .map_err(|_| EbpfMemFault {
+        crate::vm::memory::atomic_ram::read_bytes_relaxed(self, addr, buf).map_err(|_| {
+            EbpfMemFault {
                 addr,
                 size: buf.len(),
                 write: false,
-            })
+            }
+        })
     }
 
     fn write_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), EbpfMemFault> {
-        self.write_slice(data, GuestAddress(addr))
-            .map_err(|_| EbpfMemFault {
-                addr,
-                size: data.len(),
-                write: true,
-            })
+        crate::vm::memory::reservations::write(self, addr, data).map_err(|_| EbpfMemFault {
+            addr,
+            size: data.len(),
+            write: true,
+        })
     }
 }
 

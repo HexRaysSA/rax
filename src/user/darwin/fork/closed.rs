@@ -159,6 +159,7 @@ pub(super) fn fork(ctx: &mut Ctx<'_>) -> SysResult {
         guard_ast: None,
         bridge: crate::user::darwin::bridge::Bridge::isolated(),
         codesign: parent.codesign.clone(),
+        parallel_quiesce_requested: false,
     };
     ctx.proc.enqueue_child(child, false);
     Ok(Rv(pid as u64, 0))

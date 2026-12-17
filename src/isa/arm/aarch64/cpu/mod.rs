@@ -396,6 +396,9 @@ pub struct AArch64Cpu {
     /// Event signaled.
     event_register: std::sync::Arc<std::sync::atomic::AtomicBool>,
 
+    /// Asynchronous host wakeup / JIT safepoint kick handle.
+    kick: std::sync::Arc<crate::vm::sync::kick::VcpuKick>,
+
     /// Pending exceptions.
     pending_exceptions: Vec<ArmException>,
 
@@ -899,6 +902,36 @@ unsafe extern "C" fn rax_a64_atomic_rmw(
     } else {
         (1u64 << bits) - 1
     };
+    let o = src & mask;
+    let ram_op = match op {
+        AtomicOp::Add => crate::vm::memory::atomic_ram::RamAtomicOp::Add,
+        AtomicOp::Sub => crate::vm::memory::atomic_ram::RamAtomicOp::Sub,
+        AtomicOp::Neg => crate::vm::memory::atomic_ram::RamAtomicOp::Neg,
+        AtomicOp::And => crate::vm::memory::atomic_ram::RamAtomicOp::And,
+        AtomicOp::Or => crate::vm::memory::atomic_ram::RamAtomicOp::Or,
+        AtomicOp::Xor => crate::vm::memory::atomic_ram::RamAtomicOp::Xor,
+        AtomicOp::Nand => crate::vm::memory::atomic_ram::RamAtomicOp::Nand,
+        AtomicOp::Max => crate::vm::memory::atomic_ram::RamAtomicOp::Max,
+        AtomicOp::Min => crate::vm::memory::atomic_ram::RamAtomicOp::Min,
+        AtomicOp::Umax => crate::vm::memory::atomic_ram::RamAtomicOp::Umax,
+        AtomicOp::Umin => crate::vm::memory::atomic_ram::RamAtomicOp::Umin,
+        AtomicOp::Swap => crate::vm::memory::atomic_ram::RamAtomicOp::Swap,
+    };
+    if !cpu.memory.is_big_endian() && (addr & 0xFFF) + u64::from(size) <= 4096 {
+        match cpu.translate_address(addr, true, false).and_then(|pa| {
+            cpu.memory
+                .atomic_rmw_le(pa, size as usize, ram_op, o, std::sync::atomic::Ordering::SeqCst)
+                .map_err(ArmError::from)
+        }) {
+            Ok(old) => return A64LoadRet { value: old & mask, ok: 1 },
+            Err(error) => {
+                if cpu.jit.bounded_active {
+                    cpu.execution.native_fault = Some(error);
+                }
+                return A64LoadRet { value: 0, ok: 0 };
+            }
+        }
+    }
     let read_res = match size {
         1 => cpu.mem_read_u8(addr).map(u64::from),
         2 => cpu.mem_read_u16(addr).map(u64::from),
@@ -914,34 +947,14 @@ unsafe extern "C" fn rax_a64_atomic_rmw(
             return A64LoadRet { value: 0, ok: 0 };
         }
     };
-    let o = src & mask;
-    let sext = |v: u64| -> i64 {
-        if bits >= 64 {
-            v as i64
-        } else {
-            ((v << (64 - bits)) as i64) >> (64 - bits)
-        }
-    };
-    let new = match op {
-        AtomicOp::Add => old.wrapping_add(o),
-        AtomicOp::Sub => old.wrapping_sub(o),
-        AtomicOp::Neg => 0u64.wrapping_sub(old),
-        AtomicOp::And => old & o,
-        AtomicOp::Or => old | o,
-        AtomicOp::Xor => old ^ o,
-        AtomicOp::Nand => !(old & o),
-        AtomicOp::Max => sext(old).max(sext(o)) as u64,
-        AtomicOp::Min => sext(old).min(sext(o)) as u64,
-        AtomicOp::Umax => old.max(o),
-        AtomicOp::Umin => old.min(o),
-        AtomicOp::Swap => o,
-    } & mask;
+    let new = ram_op.apply(old, o, size as usize) & mask;
     let write_res = match size {
         1 => cpu.mem_write_u8(addr, new as u8),
         2 => cpu.mem_write_u16(addr, new as u16),
         4 => cpu.mem_write_u32(addr, new as u32),
         _ => cpu.mem_write_u64(addr, new),
     };
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
     match write_res {
         Ok(()) => A64LoadRet { value: old, ok: 1 },
         Err(error) => {
@@ -982,6 +995,27 @@ unsafe extern "C" fn rax_a64_cas(
     }
     if !cpu.jit_verify_log_write(addr, size as usize) {
         return A64LoadRet { value: 0, ok: 0 };
+    }
+    if !cpu.memory.is_big_endian() && (addr & 0xFFF) + u64::from(size) <= 4096 {
+        match cpu.translate_address(addr, true, false).and_then(|pa| {
+            cpu.memory
+                .atomic_cas_le(
+                    pa,
+                    size as usize,
+                    expected & mask,
+                    new_val & mask,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .map_err(ArmError::from)
+        }) {
+            Ok((old, _)) => return A64LoadRet { value: old & mask, ok: 1 },
+            Err(error) => {
+                if cpu.jit.bounded_active {
+                    cpu.execution.native_fault = Some(error);
+                }
+                return A64LoadRet { value: 0, ok: 0 };
+            }
+        }
     }
     let read_res = match size {
         1 => cpu.mem_read_u8(addr).map(u64::from),
@@ -1055,31 +1089,52 @@ unsafe extern "C" fn rax_a64_cas_pair(
         }
         return 0;
     }
-    let res: Result<(u64, u64, bool), ArmError> = (|| match a.size {
-        4 => {
-            let hi_addr = addr.wrapping_add(4);
-            let lo = u64::from(cpu.mem_read_u32(addr)?);
-            let hi = u64::from(cpu.mem_read_u32(hi_addr)?);
-            let matched =
-                lo == (a.expected_lo & 0xffff_ffff) && hi == (a.expected_hi & 0xffff_ffff);
-            if matched {
-                cpu.mem_write_u32(addr, a.new_lo as u32)?;
-                cpu.mem_write_u32(hi_addr, a.new_hi as u32)?;
-            }
-            Ok((lo, hi, matched))
+    let res: Result<(u64, u64, bool), ArmError> = (|| {
+        if !cpu.memory.is_big_endian()
+            && matches!(a.size, 4 | 8)
+            && (addr & 0xFFF) + (total_pair_bytes as u64) <= 4096
+        {
+            let pa = cpu.translate_address(addr, true, false)?;
+            let ((lo, hi), matched) = cpu
+                .memory
+                .atomic_cas_pair_le(
+                    pa,
+                    a.size as usize,
+                    (a.expected_lo, a.expected_hi),
+                    (a.new_lo, a.new_hi),
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .map_err(ArmError::from)?;
+            return Ok((lo, hi, matched));
         }
-        8 => {
-            let hi_addr = addr.wrapping_add(8);
-            let lo = cpu.mem_read_u64(addr)?;
-            let hi = cpu.mem_read_u64(hi_addr)?;
-            let matched = lo == a.expected_lo && hi == a.expected_hi;
-            if matched {
-                cpu.mem_write_u64(addr, a.new_lo)?;
-                cpu.mem_write_u64(hi_addr, a.new_hi)?;
+        match a.size {
+            4 => {
+                let hi_addr = addr.wrapping_add(4);
+                let lo = u64::from(cpu.mem_read_u32(addr)?);
+                let hi = u64::from(cpu.mem_read_u32(hi_addr)?);
+                let matched =
+                    lo == (a.expected_lo & 0xffff_ffff) && hi == (a.expected_hi & 0xffff_ffff);
+                if matched {
+                    cpu.mem_write_u32(addr, a.new_lo as u32)?;
+                    cpu.mem_write_u32(hi_addr, a.new_hi as u32)?;
+                }
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                Ok((lo, hi, matched))
             }
-            Ok((lo, hi, matched))
+            8 => {
+                let hi_addr = addr.wrapping_add(8);
+                let lo = cpu.mem_read_u64(addr)?;
+                let hi = cpu.mem_read_u64(hi_addr)?;
+                let matched = lo == a.expected_lo && hi == a.expected_hi;
+                if matched {
+                    cpu.mem_write_u64(addr, a.new_lo)?;
+                    cpu.mem_write_u64(hi_addr, a.new_hi)?;
+                }
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                Ok((lo, hi, matched))
+            }
+            _ => Err(ArmError::Internal(format!("invalid CASP size {}", a.size))),
         }
-        _ => Err(ArmError::Internal(format!("invalid CASP size {}", a.size))),
     })();
     match res {
         Ok((lo, hi, matched)) => {
@@ -1098,6 +1153,16 @@ unsafe extern "C" fn rax_a64_cas_pair(
 }
 
 impl AArch64Cpu {
+    /// Access this core's asynchronous wakeup / JIT safepoint kick handle.
+    pub fn kick(&self) -> &std::sync::Arc<crate::vm::sync::kick::VcpuKick> {
+        &self.kick
+    }
+
+    /// Replace this core's asynchronous wakeup / JIT safepoint kick handle.
+    pub fn set_kick(&mut self, kick: std::sync::Arc<crate::vm::sync::kick::VcpuKick>) {
+        self.kick = kick;
+    }
+
     fn step_direct(&mut self, system_mode: bool) -> Result<CpuExit, ArmError> {
         if let Some(error) = self.execution.native_fault.take() {
             return Err(error);

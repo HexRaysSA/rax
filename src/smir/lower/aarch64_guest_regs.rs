@@ -232,6 +232,10 @@ pub struct Aarch64GuestRegs {
     pub x86_call_fn: u64,
     /// Structured native exit classification (`EXIT_REASON_*`).
     pub exit_reason: u64,
+    /// Pointer to this vCPU's `VcpuKick` atomic bits (`*const AtomicU32`, or `0`
+    /// in standalone frames). Checked on budgeted backedges for instant async
+    /// preemption. Append-only.
+    pub exit_request_ptr: u64,
 }
 
 impl Default for Aarch64GuestRegs {
@@ -281,6 +285,7 @@ impl Default for Aarch64GuestRegs {
             x86_gs_base: 0,
             x86_call_fn: 0,
             exit_reason: 0,
+            exit_request_ptr: 0,
         }
     }
 }
@@ -331,6 +336,7 @@ impl Aarch64GuestRegs {
     pub const X86_GS_BASE_OFFSET: i32 = Self::X86_FS_BASE_OFFSET + 8;
     pub const X86_CALL_FN_OFFSET: i32 = Self::X86_GS_BASE_OFFSET + 8;
     pub const EXIT_REASON_OFFSET: i32 = Self::X86_CALL_FN_OFFSET + 8;
+    pub const EXIT_REQUEST_PTR_OFFSET: i32 = Self::EXIT_REASON_OFFSET + 8;
 
     /// A native exit, rather than an ordinary `Return`, recorded `pc`.
     pub const EXIT_VALID: u64 = 1 << 0;

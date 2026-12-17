@@ -186,6 +186,7 @@ mod tests {
             segment_override: None,
             evex: None,
             opcode,
+            has_lock: false,
             boundary_gp: false,
             boundary_fault: None,
         }

@@ -125,6 +125,16 @@ pub(super) fn op_has_precise_deopt_edge(kind: &OpKind) -> bool {
             | OpKind::X86RequireXop
             | OpKind::IoIn { .. }
             | OpKind::IoOut { .. }
+            | OpKind::AtomicLoad { .. }
+            | OpKind::AtomicStore { .. }
+            | OpKind::AtomicRmw { .. }
+            | OpKind::Cas { .. }
+            | OpKind::CasPair { .. }
+            | OpKind::AtomicCmpXadd { .. }
+            | OpKind::X86Cmpxchg8b16b { .. }
+            | OpKind::LoadExclusive { .. }
+            | OpKind::StoreExclusive { .. }
+            | OpKind::Fence { .. }
     )
 }
 

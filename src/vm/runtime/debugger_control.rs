@@ -170,6 +170,7 @@ impl Vmm {
                 self.gdb_stopped = true;
                 return Err(Error::Emulator(self.debugger.failure.clone().unwrap()));
             }
+            cpu.set_mem_recording(false);
             cpu.set_debugger_active(false);
         }
         self.gdb_stopped = false;

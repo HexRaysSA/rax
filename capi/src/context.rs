@@ -834,7 +834,8 @@ impl Engine {
         self.last_syscall = crate::user::RaxSyscallInfo::default();
         self.icount_base = 0;
         self.icount_origin = self.vcpu.instruction_count();
-        self.stop_flag.set(false);
+        self.refresh_kick();
+        self.clear_stop();
         RaxStatus::Ok
     }
 }
@@ -897,7 +898,7 @@ pub extern "C" fn rax_context_restore(
             Some(e) => e,
             None => return RaxStatus::Handle,
         };
-        if e.running {
+        if e.is_running() {
             return e.fail(RaxStatus::State, "cannot restore while running");
         }
         e.clear_err();

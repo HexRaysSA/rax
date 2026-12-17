@@ -156,6 +156,10 @@ impl Host for Emitter<'_> {
         Some(())
     }
 
+    fn fence(&mut self) {
+        self.0.emit_u32(0xd503_3bbf); // DMB ISH
+    }
+
     fn finish(&mut self) -> usize {
         self.0.emit_u32(0xd65f_03c0); // RET
         self.0.position()

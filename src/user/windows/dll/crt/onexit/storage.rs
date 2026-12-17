@@ -5,9 +5,8 @@
 //! Internal heap blocks are never ordinary CRT malloc-ledger entries. A drain
 //! owns its old generation independently of reinitialization at the same table.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::error::MemoryAccessKind;
 use crate::user::windows::heap::HeapError;
@@ -60,7 +59,7 @@ struct Registry {
 
 /// Per-runtime state. Clone the handle before borrowing the mutable process.
 #[derive(Clone, Default)]
-pub(in crate::user::windows::dll::crt) struct OnExitState(Rc<RefCell<Registry>>);
+pub(in crate::user::windows::dll::crt) struct OnExitState(Arc<Mutex<Registry>>);
 
 /// Dropping a continuation never accesses guest storage or reports API success.
 /// The scheduler classifies the owner, then reaps the exact recorded heap block.
@@ -69,12 +68,12 @@ pub(super) struct Abandoned {
     pub(super) table: u64,
     pub(super) generation: u64,
     buffer: Option<Buffer>,
-    registry: Weak<RefCell<Registry>>,
+    registry: Weak<Mutex<Registry>>,
 }
 
 /// A single detached generation. No registry borrow crosses guest execution.
 pub(super) struct Drain {
-    registry: Rc<RefCell<Registry>>,
+    registry: Arc<Mutex<Registry>>,
     table: u64,
     generation: u64,
     tid: u32,
@@ -225,10 +224,10 @@ fn heap_error(error: HeapError) -> TableError {
 
 fn release_buffer(
     p: &mut Proc,
-    registry: &Rc<RefCell<Registry>>,
+    registry: &Arc<Mutex<Registry>>,
     buffer: Buffer,
 ) -> Result<(), TableError> {
-    if registry.borrow().owned.get(&buffer.base) != Some(&buffer) {
+    if registry.lock().unwrap().owned.get(&buffer.base) != Some(&buffer) {
         return Err(internal("on-exit allocation ownership receipt mismatch"));
     }
     // Reject an externally freed/reallocated opaque block before freeing it.
@@ -236,7 +235,7 @@ fn release_buffer(
     // after an ownership-violating raw HeapFree cannot be distinguished here.
     validate_buffer(p, buffer)?;
     p.heaps.free(buffer.heap, buffer.base).map_err(heap_error)?;
-    registry.borrow_mut().owned.remove(&buffer.base);
+    registry.lock().unwrap().owned.remove(&buffer.base);
     Ok(())
 }
 
@@ -283,7 +282,7 @@ impl OnExitState {
     pub(super) fn initialize(&self, p: &mut Proc, table: u64) -> Result<(), TableError> {
         table_range(p, table, true)?;
         let (generation, old) = {
-            let mut registry = self.0.borrow_mut();
+            let mut registry = self.0.lock().unwrap();
             table_alias(p, &registry, table)?;
             let old = registry.tables.get(&table).copied();
             let generation = old
@@ -300,7 +299,7 @@ impl OnExitState {
             validate_buffer(p, buffer)?;
         }
         write_table(p, table, [0; 3])?;
-        self.0.borrow_mut().tables.insert(
+        self.0.lock().unwrap().tables.insert(
             table,
             Table {
                 generation,
@@ -331,7 +330,7 @@ impl OnExitState {
         }
         let observed = read_table(p, table)?;
         let entry = {
-            let registry = self.0.borrow();
+            let registry = self.0.lock().unwrap();
             table_alias(p, &registry, table)?;
             registry
                 .tables
@@ -356,7 +355,7 @@ impl OnExitState {
                 let fields = representation(p, next)?;
                 p.space.wptr(at, p.arch.ptr_size(), target)?;
                 write_table(p, table, fields)?;
-                self.0.borrow_mut().tables.insert(table, next);
+                self.0.lock().unwrap().tables.insert(table, next);
                 return Ok(());
             }
         }
@@ -366,7 +365,7 @@ impl OnExitState {
         };
         let size = bytes(p, capacity)?;
         self.0
-            .borrow_mut()
+            .lock().unwrap()
             .owned
             .try_reserve(1)
             .map_err(|_| TableError::NoMemory)?;
@@ -385,7 +384,7 @@ impl OnExitState {
         };
         let result = (|| {
             range(p, base, size, true)?;
-            let registry = self.0.borrow();
+            let registry = self.0.lock().unwrap();
             for (&address, current) in &registry.tables {
                 if current.initialized && overlaps(base, size, address, 3 * p.arch.ptr_size()) {
                     return Err(TableError::Invalid);
@@ -417,7 +416,7 @@ impl OnExitState {
             }
         };
         {
-            let mut registry = self.0.borrow_mut();
+            let mut registry = self.0.lock().unwrap();
             registry.owned.insert(base, candidate);
             registry.tables.insert(table, next);
         }
@@ -437,7 +436,7 @@ impl OnExitState {
     ) -> Result<Drain, TableError> {
         let observed = read_table(p, table)?;
         let entry = {
-            let mut registry = self.0.borrow_mut();
+            let mut registry = self.0.lock().unwrap();
             table_alias(p, &registry, table)?;
             let entry = registry
                 .tables
@@ -464,7 +463,7 @@ impl OnExitState {
         }
         write_table(p, table, [0; 3])?;
         {
-            let mut registry = self.0.borrow_mut();
+            let mut registry = self.0.lock().unwrap();
             registry.tables.insert(
                 table,
                 Table {
@@ -477,7 +476,7 @@ impl OnExitState {
             registry.active += 1; // Preflighted above; no intervening callback.
         }
         Ok(Drain {
-            registry: Rc::clone(&self.0),
+            registry: Arc::clone(&self.0),
             table,
             generation: entry.generation,
             tid,
@@ -490,7 +489,7 @@ impl OnExitState {
     /// Fallible output reservation happens before draining. The registry keeps
     /// capacity promised to every still-live ticket's allocation-free Drop.
     pub(super) fn take_abandoned(&self) -> Result<Vec<Abandoned>, TableError> {
-        let mut registry = self.0.borrow_mut();
+        let mut registry = self.0.lock().unwrap();
         let mut result = Vec::new();
         result
             .try_reserve_exact(registry.abandoned.len())
@@ -502,11 +501,11 @@ impl OnExitState {
     /// Host-only process cleanup, after all frames/tickets have been dropped.
     /// Attempt every known block; neither table fields nor callback code run.
     pub(super) fn discard_process(&self, p: &mut Proc) -> Result<(), TableError> {
-        if self.0.borrow().active != 0 {
+        if self.0.lock().unwrap().active != 0 {
             return Err(internal("on-exit process cleanup still has live tickets"));
         }
         let mut first_error = None;
-        let mut registry = self.0.borrow_mut();
+        let mut registry = self.0.lock().unwrap();
         for (_, buffer) in registry.owned.drain() {
             let result = validate_buffer(p, buffer)
                 .and_then(|()| p.heaps.free(buffer.heap, buffer.base).map_err(heap_error));
@@ -563,7 +562,7 @@ impl Drain {
 
 impl Drop for Drain {
     fn drop(&mut self) {
-        let mut registry = self.registry.borrow_mut();
+        let mut registry = self.registry.lock().unwrap();
         registry.active -= 1;
         if !self.finished {
             registry.abandoned.push(Abandoned {
@@ -571,7 +570,7 @@ impl Drop for Drain {
                 table: self.table,
                 generation: self.generation,
                 buffer: self.buffer.take(),
-                registry: Rc::downgrade(&self.registry),
+                registry: Arc::downgrade(&self.registry),
             });
         }
     }

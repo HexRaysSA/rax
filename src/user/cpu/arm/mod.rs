@@ -87,6 +87,41 @@ pub trait A32AddressSpace: Clone + std::fmt::Debug {
     fn a32_jit_ram_page_host_ptr(&self, _va_page: u64, _write: bool) -> Option<*mut u8> {
         None
     }
+
+    /// Physical backing RAM for cross-thread exclusive monitors and host atomics.
+    #[doc(hidden)]
+    fn a32_physical_memory(&self) -> Option<std::sync::Arc<vm_memory::GuestMemoryMmap>> {
+        None
+    }
+
+    /// Translate `addr` for `access` to a physical offset inside [`Self::a32_physical_memory`].
+    #[doc(hidden)]
+    fn a32_translate_pa(
+        &self,
+        _addr: u64,
+        _access: MemoryAccessKind,
+    ) -> Result<Option<u64>, GuestMemoryFault> {
+        Ok(None)
+    }
+
+    /// Atomic 32-bit compare-and-exchange (used by Linux `__kuser_cmpxchg`).
+    #[doc(hidden)]
+    fn a32_compare_exchange_u32(
+        &self,
+        addr: u64,
+        expected: u32,
+        desired: u32,
+    ) -> Result<Result<u32, u32>, GuestMemoryFault> {
+        let mut buf = [0u8; 4];
+        self.read(addr, &mut buf)?;
+        let old = u32::from_le_bytes(buf);
+        if old == expected {
+            self.write(addr, &desired.to_le_bytes())?;
+            Ok(Ok(old))
+        } else {
+            Ok(Err(old))
+        }
+    }
 }
 
 impl A32AddressSpace for AddressSpace {
@@ -111,6 +146,24 @@ impl A32AddressSpace for AddressSpace {
     fn a32_jit_ram_page_host_ptr(&self, va_page: u64, write: bool) -> Option<*mut u8> {
         crate::vm::memory::FlatTranslation::jit_ram_page_host_ptr(self, va_page, write)
     }
+    fn a32_physical_memory(&self) -> Option<std::sync::Arc<vm_memory::GuestMemoryMmap>> {
+        Some(AddressSpace::physical_memory(self).clone())
+    }
+    fn a32_translate_pa(
+        &self,
+        addr: u64,
+        access: MemoryAccessKind,
+    ) -> Result<Option<u64>, GuestMemoryFault> {
+        AddressSpace::translate(self, addr, access).map(Some)
+    }
+    fn a32_compare_exchange_u32(
+        &self,
+        addr: u64,
+        expected: u32,
+        desired: u32,
+    ) -> Result<Result<u32, u32>, GuestMemoryFault> {
+        AddressSpace::compare_exchange_u32(self, addr, expected, desired)
+    }
 }
 
 /// The AArch32 core's memory interface over a user address space. The
@@ -120,14 +173,19 @@ impl A32AddressSpace for AddressSpace {
 pub struct UserA32Memory<M: A32AddressSpace = AddressSpace> {
     space: M,
     fault: Cell<Option<GuestMemoryFault>>,
+    exclusive: Option<crate::vm::memory::reservations::Monitor>,
 }
 
 impl<M: A32AddressSpace> UserA32Memory<M> {
     /// Creates a memory view of `space`.
     pub fn new(space: M) -> Self {
+        let exclusive = space
+            .a32_physical_memory()
+            .map(|mem| crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register());
         UserA32Memory {
             space,
             fault: Cell::new(None),
+            exclusive,
         }
     }
 
@@ -213,6 +271,137 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
 
     fn write_byte(&mut self, addr: u32, value: u8) -> Result<(), MemoryError> {
         self.store(addr, &[value])
+    }
+
+    fn load_exclusive(&mut self, addr: u32, size: u8) -> Option<Result<u64, MemoryError>> {
+        if !matches!(size, 1 | 2 | 4 | 8) {
+            return None;
+        }
+        if (addr & (u32::from(size) - 1)) != 0 {
+            return Some(Err(MemoryError::Unaligned(addr)));
+        }
+        let phys_mem = self.space.a32_physical_memory()?;
+        let monitor = self.exclusive.as_ref()?;
+        let pa = match self
+            .space
+            .a32_translate_pa(u64::from(addr), MemoryAccessKind::Read)
+        {
+            Ok(Some(pa)) => pa,
+            Ok(None) => return None,
+            Err(f) => return Some(Err(self.failed(f))),
+        };
+        let mut bytes = [0u8; 8];
+        match monitor.read_exclusive(&phys_mem, pa, usize::from(size)) {
+            Ok(data) => {
+                bytes[..usize::from(size)].copy_from_slice(&data);
+                Some(Ok(u64::from_le_bytes(bytes)))
+            }
+            Err(_) => Some(Err(MemoryError::BusError(addr))),
+        }
+    }
+
+    fn store_exclusive(
+        &mut self,
+        addr: u32,
+        size: u8,
+        value: u64,
+    ) -> Option<Result<bool, MemoryError>> {
+        if !matches!(size, 1 | 2 | 4 | 8) {
+            return None;
+        }
+        if (addr & (u32::from(size) - 1)) != 0 {
+            return Some(Err(MemoryError::Unaligned(addr)));
+        }
+        let phys_mem = self.space.a32_physical_memory()?;
+        let monitor = self.exclusive.as_ref()?;
+        let pa = match self
+            .space
+            .a32_translate_pa(u64::from(addr), MemoryAccessKind::Write)
+        {
+            Ok(Some(pa)) => pa,
+            Ok(None) => return None,
+            Err(f) => {
+                monitor.clear();
+                return Some(Err(self.failed(f)));
+            }
+        };
+        let bytes = value.to_le_bytes();
+        match monitor.write_exclusive(&phys_mem, pa, &bytes[..usize::from(size)]) {
+            Ok(succeeded) => Some(Ok(succeeded)),
+            Err(_) => Some(Err(MemoryError::BusError(addr))),
+        }
+    }
+
+    fn clear_exclusive(&mut self) {
+        if let Some(monitor) = &self.exclusive {
+            monitor.clear();
+        }
+    }
+
+    fn atomic_swap_byte(&mut self, addr: u32, value: u8) -> Result<u8, MemoryError> {
+        if let Some(phys_mem) = self.space.a32_physical_memory() {
+            if let Some(pa) = self
+                .space
+                .a32_translate_pa(u64::from(addr), MemoryAccessKind::Write)
+                .map_err(|f| self.failed(f))?
+            {
+                use vm_memory::GuestMemory;
+                if let Ok(ptr) = phys_mem.get_host_address(vm_memory::GuestAddress(pa)) {
+                    let domain =
+                        crate::vm::memory::reservations::MemoryDomain::for_memory(&phys_mem);
+                    let old = domain.with_coherent_host_write(ptr as usize, 1, || {
+                        // SAFETY: translated writable guest-physical byte inside arena.
+                        unsafe {
+                            crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
+                                ptr,
+                                1,
+                                crate::vm::memory::atomic_ram::RamAtomicOp::Swap,
+                                u64::from(value),
+                                std::sync::atomic::Ordering::SeqCst,
+                            )
+                        }
+                    });
+                    return Ok(old as u8);
+                }
+            }
+        }
+        let old = self.read_byte(addr)?;
+        self.write_byte(addr, value)?;
+        Ok(old)
+    }
+
+    fn atomic_swap_word(&mut self, addr: u32, value: u32) -> Result<u32, MemoryError> {
+        if (addr & 3) == 0 {
+            if let Some(phys_mem) = self.space.a32_physical_memory() {
+                if let Some(pa) = self
+                    .space
+                    .a32_translate_pa(u64::from(addr), MemoryAccessKind::Write)
+                    .map_err(|f| self.failed(f))?
+                {
+                    use vm_memory::GuestMemory;
+                    if let Ok(ptr) = phys_mem.get_host_address(vm_memory::GuestAddress(pa)) {
+                        let domain =
+                            crate::vm::memory::reservations::MemoryDomain::for_memory(&phys_mem);
+                        let old = domain.with_coherent_host_write(ptr as usize, 4, || {
+                            // SAFETY: 4-byte aligned translated writable guest-physical word.
+                            unsafe {
+                                crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
+                                    ptr,
+                                    4,
+                                    crate::vm::memory::atomic_ram::RamAtomicOp::Swap,
+                                    u64::from(value),
+                                    std::sync::atomic::Ordering::SeqCst,
+                                )
+                            }
+                        });
+                        return Ok(old as u32);
+                    }
+                }
+            }
+        }
+        let old = self.read_word(addr)?;
+        self.write_word(addr, value)?;
+        Ok(old)
     }
 
     fn linux_user_unaligned_fixup(&self) -> bool {
@@ -478,6 +667,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         match self.entry.enter(&self.mem.space) {
             Ok(true) => {
                 self.monitor.clear();
+                self.mem.clear_exclusive();
                 self.jit.clear_all();
             }
             Ok(false) => (),
@@ -519,6 +709,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         // Leaving the guest is an exception entry, which clears the local
         // exclusive monitor.
         self.monitor.clear();
+        self.mem.clear_exclusive();
         self.mem
             .space
             .fatal_error()
@@ -587,14 +778,93 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         }
     }
 
+    /// Emulate Linux pre-ARMv6 kernel-provided user helpers (`__kuser_memory_barrier`,
+    /// `__kuser_cmpxchg`, `__kuser_get_tls`) when `pc` enters the unmapped
+    /// `0xFFFF_0F60..0xFFFF_1000` vector page.
+    fn try_linux_kuser_helper(&mut self, pc: u32) -> Option<Option<A32Exit>> {
+        const KUSER_MEMORY_BARRIER: u32 = 0xFFFF_0FA0;
+        const KUSER_CMPXCHG: u32 = 0xFFFF_0FC0;
+        const KUSER_GET_TLS: u32 = 0xFFFF_0FE0;
+
+        if !matches!(pc, KUSER_MEMORY_BARRIER | KUSER_CMPXCHG | KUSER_GET_TLS) {
+            return None;
+        }
+        // Only intercept if the guest has not explicitly mapped executable code here.
+        let mut probe = [0u8; 4];
+        if self.mem.space.fetch(u64::from(pc), &mut probe).is_ok() {
+            return None;
+        }
+
+        let return_to_lr = |cpu: &mut Armv7Cpu| {
+            let lr = cpu.regs[14];
+            cpu.cpsr.t = (lr & 1) != 0;
+            cpu.regs[15] = lr & if cpu.cpsr.t { !1 } else { !3 };
+        };
+
+        match pc {
+            KUSER_MEMORY_BARRIER => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                return_to_lr(&mut self.cpu);
+                Some(None)
+            }
+            KUSER_GET_TLS => {
+                self.cpu.regs[0] = self.cpu.cp15.tpidruro;
+                return_to_lr(&mut self.cpu);
+                Some(None)
+            }
+            KUSER_CMPXCHG => {
+                let oldval = self.cpu.regs[0];
+                let newval = self.cpu.regs[1];
+                let ptr = self.cpu.regs[2];
+                match self
+                    .mem
+                    .space
+                    .a32_compare_exchange_u32(u64::from(ptr), oldval, newval)
+                {
+                    Ok(Ok(_)) => {
+                        self.cpu.regs[0] = 0;
+                        self.cpu.cpsr.n = false;
+                        self.cpu.cpsr.z = true;
+                        self.cpu.cpsr.c = true;
+                        self.cpu.cpsr.v = false;
+                        return_to_lr(&mut self.cpu);
+                        Some(None)
+                    }
+                    Ok(Err(_)) => {
+                        self.cpu.regs[0] = 1;
+                        self.cpu.cpsr.n = false;
+                        self.cpu.cpsr.z = false;
+                        self.cpu.cpsr.c = false;
+                        self.cpu.cpsr.v = false;
+                        return_to_lr(&mut self.cpu);
+                        Some(None)
+                    }
+                    Err(f) => Some(Some(A32Exit::Fault(AccessFault::from_memory(
+                        f,
+                        u64::from(pc),
+                    )))),
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Runs one instruction; the event it ended with, if any.
     fn step(&mut self) -> Option<A32Exit> {
         match self.entry.enter(&self.mem.space) {
-            Ok(true) => self.monitor.clear(),
+            Ok(true) => {
+                self.monitor.clear();
+                self.mem.clear_exclusive();
+            }
             Ok(false) => (),
             Err(error) => return Some(A32Exit::Internal(error)),
         }
         let pc = self.cpu.regs[15];
+        if !self.cpu.cpsr.j && (0xFFFF_0F60..0xFFFF_1000).contains(&pc) {
+            if let Some(res) = self.try_linux_kuser_helper(pc) {
+                return res;
+            }
+        }
         if self.cpu.cpsr.j {
             let profile = self.cpu.core_profile();
             if !profile.has_jazelle_dbx() || self.cpu.cpsr.t {

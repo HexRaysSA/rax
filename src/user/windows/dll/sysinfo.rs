@@ -407,15 +407,25 @@ fn system_info(c: &mut Ctx, arch: WinArch) -> ApiResult {
         WinArch::Arm64 => 0,
     };
     let width = c.psize() as usize;
+    let ncpus = c.p.virtual_cpus.max(1);
+    let mask_bits = ncpus.min((width * 8) as u32);
+    let active_mask = if mask_bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << mask_bits) - 1
+    };
     let mut bytes = [0u8; 48];
     bytes[..2].copy_from_slice(&arch.processor_architecture().to_le_bytes());
     bytes[4..8].copy_from_slice(&(PAGE_SIZE as u32).to_le_bytes());
-    for (index, value) in [c.p.vm.low(), c.p.vm.high() - 1, 1].into_iter().enumerate() {
+    for (index, value) in [c.p.vm.low(), c.p.vm.high() - 1, active_mask]
+        .into_iter()
+        .enumerate()
+    {
         let offset = 8 + index * width;
         bytes[offset..offset + width].copy_from_slice(&value.to_le_bytes()[..width]);
     }
     let tail = 8 + 3 * width;
-    bytes[tail..tail + 4].copy_from_slice(&1u32.to_le_bytes());
+    bytes[tail..tail + 4].copy_from_slice(&ncpus.to_le_bytes());
     bytes[tail + 4..tail + 8].copy_from_slice(&processor_type.to_le_bytes());
     bytes[tail + 8..tail + 12].copy_from_slice(&(ALLOCATION_GRANULARITY as u32).to_le_bytes());
     bytes[tail + 12..tail + 14].copy_from_slice(&level.to_le_bytes());

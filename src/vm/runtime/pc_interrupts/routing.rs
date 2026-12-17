@@ -9,7 +9,7 @@ pub(super) fn accepts_pic_on_lint0(apic: &LocalApic) -> bool {
     apic.read_register(LINT0) & MASK_AND_MODE == EXTINT
 }
 
-fn matches_destination(apic: &LocalApic, destination: u8, logical: bool) -> bool {
+pub(super) fn matches_destination(apic: &LocalApic, destination: u8, logical: bool) -> bool {
     if !logical {
         return destination == 0xff || apic.apic_id() == destination;
     }
@@ -29,12 +29,13 @@ fn matches_destination(apic: &LocalApic, destination: u8, logical: bool) -> bool
 pub(super) fn route_messages(
     ioapic: &mut IoApic,
     apics: &mut [std::sync::MutexGuard<'_, LocalApic>],
-) -> Result<()> {
+) -> Result<Vec<(usize, bool)>> {
     for apic in apics.iter_mut() {
         while let Some(vector) = apic.take_pending_eoi() {
             ioapic.end_of_interrupt(vector);
         }
     }
+    let mut delivered = Vec::new();
     let mut index = 0;
     while let Some(message) = ioapic.pending_message(index) {
         let request = message.request;
@@ -69,9 +70,14 @@ pub(super) fn route_messages(
             if nmi {
                 apic.set_pending_nmi();
                 accepted = true;
+                delivered.push((id, true));
             } else {
-                accepted |=
+                let got =
                     apic.receive_external_interrupt(request.vector, request.level_triggered);
+                if got {
+                    delivered.push((id, false));
+                }
+                accepted |= got;
             }
         }
         if accepted {
@@ -86,7 +92,7 @@ pub(super) fn route_messages(
             index += 1;
         }
     }
-    Ok(())
+    Ok(delivered)
 }
 
 #[cfg(test)]
@@ -119,7 +125,7 @@ mod tests {
             .iter()
             .map(|apic| apic.lock().unwrap())
             .collect::<Vec<_>>();
-        route_messages(io, &mut guards)
+        route_messages(io, &mut guards).map(|_| ())
     }
 
     fn remote(io: &mut IoApic, pin: u8) -> bool {

@@ -41,7 +41,9 @@ use super::{
 };
 
 // ---- module tree (auto-split) ----
+pub mod code_cache;
 mod exec_mem;
+mod exec_slab;
 #[cfg(test)]
 mod jit_gate_tests;
 mod trampolines;
@@ -49,6 +51,7 @@ pub use super::{
     A64_FAST_TLB_BITS, A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64CasPairArgs, A64FastTlbEntry,
     A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs,
 };
+pub use code_cache::{L1CodeCache, PageEpoch, SharedCodeCache};
 pub use exec_mem::{ExecMem, ExecMemError};
 pub use trampolines::*;
 mod aarch64_pauth;
@@ -291,6 +294,10 @@ pub struct RiscVGuestRegs {
     pub loop_budget: u64,
     /// Optional per-instruction direct-interpreter fallback callback.
     pub insn_fallback_fn: u64,
+    /// Pointer to this vCPU's `VcpuKick` atomic bits (`*const AtomicU32`, or 0
+    /// when standalone). Checked on budgeted backedges for sub-microsecond
+    /// asynchronous preemption without waiting for `loop_budget` exhaustion.
+    pub exit_request_ptr: u64,
 }
 
 impl Default for RiscVGuestRegs {
@@ -326,6 +333,7 @@ impl Default for RiscVGuestRegs {
             retirement_budget: 0,
             loop_budget: 0,
             insn_fallback_fn: 0,
+            exit_request_ptr: 0,
         }
     }
 }
@@ -361,6 +369,7 @@ impl RiscVGuestRegs {
     pub const RETIREMENT_BUDGET_OFFSET: i32 = Self::RETIRED_COUNT_OFFSET + 8;
     pub const LOOP_BUDGET_OFFSET: i32 = Self::RETIREMENT_BUDGET_OFFSET + 8;
     pub const INSN_FALLBACK_FN_OFFSET: i32 = Self::LOOP_BUDGET_OFFSET + 8;
+    pub const EXIT_REQUEST_PTR_OFFSET: i32 = Self::INSN_FALLBACK_FN_OFFSET + 8;
 
     pub const EXIT_RETURN: u64 = 0;
     pub const EXIT_TRAP: u64 = 1;

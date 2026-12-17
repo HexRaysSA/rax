@@ -15,7 +15,7 @@ use crate::smir::ir::{SmirBlock, SmirFunction};
 ///
 /// Returns the number of redundant loads eliminated.
 pub fn redundant_load_elimination(func: &mut SmirFunction) -> usize {
-    if !func.attrs.allow_redundant_load_elimination {
+    if !func.attrs.allow_redundant_load_elimination || func.attrs.concurrent_memory {
         return 0;
     }
 
@@ -38,6 +38,7 @@ fn redundant_load_elimination_block(block: &mut SmirBlock) -> usize {
     let mut new_ops = Vec::new();
 
     for op in &block.ops {
+        let mut invalidated_dests = false;
         match &op.kind {
             OpKind::Load {
                 dst,
@@ -50,8 +51,14 @@ fn redundant_load_elimination_block(block: &mut SmirBlock) -> usize {
                 // NOT tracked — a single sentinel key would make distinct
                 // addresses (e.g. [rsi+rdx-16] vs [rsi+rdx-8]) collide and
                 // wrongly forward one load's value to the other.
-                if let Some(key) = address_key(addr, *width, *sign) {
-                    if let Some(&existing) = mem_to_reg.get(&key) {
+                let key = address_key(addr, *width, *sign);
+                let existing = key.and_then(|k| mem_to_reg.get(&k).copied());
+                // Drop entries invalidated by overwriting `*dst` BEFORE inserting
+                // the new mapping, so we never immediately evict `*dst` itself.
+                mem_to_reg.retain(|k, val| k.0 != Some(*dst) && *val != *dst);
+                invalidated_dests = true;
+                if let Some(key) = key {
+                    if let Some(existing) = existing {
                         new_ops.push(SmirOp {
                             id: op.id,
                             guest_pc: op.guest_pc,
@@ -62,9 +69,14 @@ fn redundant_load_elimination_block(block: &mut SmirBlock) -> usize {
                             },
                             x86_hint: None,
                         });
+                        if key.0 != Some(*dst) {
+                            mem_to_reg.insert(key, existing);
+                        }
                         eliminated += 1;
                     } else {
-                        mem_to_reg.insert(key, *dst);
+                        if key.0 != Some(*dst) {
+                            mem_to_reg.insert(key, *dst);
+                        }
                         new_ops.push(op.clone());
                     }
                 } else {
@@ -89,6 +101,10 @@ fn redundant_load_elimination_block(block: &mut SmirBlock) -> usize {
             // covered by `writes_memory()`, but all may have arbitrary memory side
             // effects, so be conservative and also drop the cache.
             OpKind::Fence { .. }
+            | OpKind::AtomicLoad { .. }
+            | OpKind::LoadExclusive { .. }
+            | OpKind::ClearExclusive
+            | OpKind::SpinHint
             | OpKind::HexagonPacketBegin
             | OpKind::IoIn { .. }
             | OpKind::IoOut { .. }
@@ -102,13 +118,13 @@ fn redundant_load_elimination_block(block: &mut SmirBlock) -> usize {
             }
         }
 
-        // Invalidate any cached load whose BASE register this op redefines: once
-        // the base changes, the cached `(base, offset)` no longer names the same
-        // memory (e.g. `load [rsi-8]; lea rsi,[rsi-32]; load [rsi-8]` are two
-        // different addresses). Without this, the second load would be wrongly
-        // forwarded from the first.
-        for d in op.kind.dests() {
-            mem_to_reg.retain(|key, _| key.0 != Some(d));
+        // Invalidate any cached load whose BASE register OR cached VALUE register
+        // this op redefines: if `dst` is overwritten, forwarding from `dst` later
+        // would read the new register value instead of the old memory load!
+        if !invalidated_dests {
+            for d in op.kind.dests() {
+                mem_to_reg.retain(|key, val| key.0 != Some(d) && *val != d);
+            }
         }
     }
 

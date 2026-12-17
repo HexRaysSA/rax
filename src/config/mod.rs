@@ -10,7 +10,7 @@ pub mod values;
 pub use file::FileConfig;
 pub use kinds::{
     Aarch32Isa, Aarch64Isa, ArchKind, Arm32BoardKind, ArmFeatures, BackendKind, CortexMIsa,
-    CortexRIsa, Endianness, HexagonBoardKind, HexagonIsa,
+    CortexRIsa, Endianness, HexagonBoardKind, HexagonIsa, ThreadingMode, TsoPolicy,
 };
 pub use runtime::{CheckpointConfig, CliConfig, VmConfig};
 pub use storage::{ImageAccess, ImageAttachment, ImageIdentity, StorageConfig};

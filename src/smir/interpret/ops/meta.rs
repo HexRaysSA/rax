@@ -29,6 +29,7 @@ impl SmirInterpreter {
             // META / DEBUG
             // ==================================================================
             OpKind::Nop => {}
+            OpKind::SpinHint => std::hint::spin_loop(),
 
             OpKind::Undefined { opcode } => {
                 ctx.request_exit(ExitReason::Undefined {

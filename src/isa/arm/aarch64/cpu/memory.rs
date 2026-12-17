@@ -504,34 +504,52 @@ impl AArch64Cpu {
         let rt = (insn & 0x1F) as u8;
 
         // CAS/CASA/CASL/CASAL (FEAT_LSE): o2==1 (bit23) and o1==1 (bit21).
-        // A single compare-and-swap RMW (no exclusive monitor needed).
+        // Real host atomic compare-and-swap preserving Acquire (L=bit22) / Release (o0=bit15).
         if o2 == 1 && o1 == 1 {
             if rt2 != 31 {
                 return Err(ArmError::UndefinedInstruction(insn));
             }
             let bits = 8u32 << size;
+            let width = 1usize << size;
             let m = elem_mask(bits);
             let addr = if rn == 31 {
                 self.checked_sp(crate::isa::arm::common::cpu::AccessType::Write)?
             } else {
                 self.get_x(rn)
             };
-            let old = match size {
-                0 => self.mem_read_u8(addr)? as u64,
-                1 => self.mem_read_u16(addr)? as u64,
-                2 => self.mem_read_u32(addr)? as u64,
-                _ => self.mem_read_u64(addr)?,
+            let order = match (l != 0, o0 != 0) {
+                (true, true) => std::sync::atomic::Ordering::SeqCst,
+                (true, false) => std::sync::atomic::Ordering::Acquire,
+                (false, true) => std::sync::atomic::Ordering::Release,
+                (false, false) => std::sync::atomic::Ordering::Relaxed,
             };
             let compare = self.get_x(rs) & m;
-            if (old & m) == compare {
-                let newval = self.get_x(rt) & m;
-                match size {
-                    0 => self.mem_write_u8(addr, newval as u8)?,
-                    1 => self.mem_write_u16(addr, newval as u16)?,
-                    2 => self.mem_write_u32(addr, newval as u32)?,
-                    _ => self.mem_write_u64(addr, newval)?,
+            let newval = self.get_x(rt) & m;
+            let old = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
+                let pa = self.translate_address(addr, true, false)?;
+                self.memory
+                    .atomic_cas_le(pa, width, compare, newval, order)?
+                    .0
+            } else {
+                let old = match size {
+                    0 => self.mem_read_u8(addr)? as u64,
+                    1 => self.mem_read_u16(addr)? as u64,
+                    2 => self.mem_read_u32(addr)? as u64,
+                    _ => self.mem_read_u64(addr)?,
+                };
+                if (old & m) == compare {
+                    match size {
+                        0 => self.mem_write_u8(addr, newval as u8)?,
+                        1 => self.mem_write_u16(addr, newval as u16)?,
+                        2 => self.mem_write_u32(addr, newval as u32)?,
+                        _ => self.mem_write_u64(addr, newval)?,
+                    }
                 }
-            }
+                if order != std::sync::atomic::Ordering::Relaxed {
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                }
+                old
+            };
             if size == 3 {
                 self.set_x(rs, old);
             } else {
@@ -540,14 +558,14 @@ impl AArch64Cpu {
             return Ok(CpuExit::Continue);
         }
 
-        // CASP/CASPA/CASPL/CASPAL (FEAT_LSE): compare-and-swap pair.
-        // Encoding: 0 sz 001000 0 L 1 Rs o0 11111 Rn Rt (bit31==0, o2==0, o1==1).
-        // sz==0 -> 32-bit pair, sz==1 -> 64-bit pair. Rs/Rt must be even.
+        // CASP/CASPA/CASPL/CASPAL (FEAT_LSE): atomic compare-and-swap pair.
         if o2 == 0 && o1 == 1 && (insn >> 31) & 1 == 0 {
             if rt2 != 31 || rs == 31 || rt == 31 || (rs & 1) != 0 || (rt & 1) != 0 {
                 return Err(ArmError::UndefinedInstruction(insn));
             }
             let sz = (insn >> 30) & 1; // 0 = 32-bit pair, 1 = 64-bit pair
+            let elsize = if sz == 0 { 4usize } else { 8usize };
+            let total = elsize * 2;
             let addr = if rn == 31 {
                 self.checked_sp(crate::isa::arm::common::cpu::AccessType::Write)?
             } else {
@@ -561,49 +579,65 @@ impl AArch64Cpu {
                     stage2: false,
                 }));
             }
+            let order = match (l != 0, o0 != 0) {
+                (true, true) => std::sync::atomic::Ordering::SeqCst,
+                (true, false) => std::sync::atomic::Ordering::Acquire,
+                (false, true) => std::sync::atomic::Ordering::Release,
+                (false, false) => std::sync::atomic::Ordering::Relaxed,
+            };
             let s = rs as usize;
             let t = rt as usize;
-            if sz == 0 {
-                // 32-bit pair: low element at addr, high element at addr+4.
+            let s1 = self.get_x(rs);
+            let s2 = self.get_x((s + 1) as u8);
+            let t1 = self.get_x(rt);
+            let t2 = self.get_x((t + 1) as u8);
+            let (lo, hi) = if !self.memory.is_big_endian()
+                && (addr & 0xFFF) + (total as u64) <= 4096
+            {
+                let pa = self.translate_address(addr, true, false)?;
+                self.memory
+                    .atomic_cas_pair_le(pa, elsize, (s1, s2), (t1, t2), order)?
+                    .0
+            } else if sz == 0 {
                 let hi_addr = addr.wrapping_add(4);
                 let lo = self.mem_read_u32(addr)?;
                 let hi = self.mem_read_u32(hi_addr)?;
-                let s1 = self.get_x(rs) as u32; // compare low
-                let s2 = self.get_x((s + 1) as u8) as u32; // compare high
-                if lo == s1 && hi == s2 {
-                    let t1 = self.get_x(rt) as u32;
-                    let t2 = self.get_x((t + 1) as u8) as u32;
-                    self.mem_write_u32(addr, t1)?;
-                    self.mem_write_u32(hi_addr, t2)?;
+                if lo == s1 as u32 && hi == s2 as u32 {
+                    self.mem_write_u32(addr, t1 as u32)?;
+                    self.mem_write_u32(hi_addr, t2 as u32)?;
                 }
-                self.set_w(rs, lo);
-                self.set_w((s + 1) as u8, hi);
+                if order != std::sync::atomic::Ordering::Relaxed {
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                }
+                (u64::from(lo), u64::from(hi))
             } else {
-                // 64-bit pair: low element at addr, high element at addr+8.
                 let hi_addr = addr.wrapping_add(8);
                 let lo = self.mem_read_u64(addr)?;
                 let hi = self.mem_read_u64(hi_addr)?;
-                let s1 = self.get_x(rs);
-                let s2 = self.get_x((s + 1) as u8);
                 if lo == s1 && hi == s2 {
-                    let t1 = self.get_x(rt);
-                    let t2 = self.get_x((t + 1) as u8);
                     self.mem_write_u64(addr, t1)?;
                     self.mem_write_u64(hi_addr, t2)?;
                 }
+                if order != std::sync::atomic::Ordering::Relaxed {
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                }
+                (lo, hi)
+            };
+            if sz == 0 {
+                self.set_w(rs, lo as u32);
+                self.set_w((s + 1) as u8, hi as u32);
+            } else {
                 self.set_x(rs, lo);
                 self.set_x((s + 1) as u8, hi);
             }
             return Ok(CpuExit::Continue);
         }
 
-        // LDAR/STLR (and the LDARB/LDARH/STLRB/STLRH byte/halfword forms,
-        // plus the LDLAR/STLLR LORegion variants): ordered but NOT exclusive
-        // — plain accesses with acquire/release semantics. The Rs/Rt2 fields
-        // are ignored here and must not create a status/pair operand or consult
-        // the exclusive monitor: a spin-unlock's STLRB would otherwise be
-        // silently dropped.
+        // LDAR/STLR (and LDARB/LDARH/STLRB/STLRH, LDLAR/STLLR): ordered
+        // RCsc accesses. Use SeqCst for STLR so STLR -> LDAR Store-Load
+        // ordering holds even on x86-64 TSO hosts.
         if o2 == 1 && o1 == 0 {
+            let width = 1usize << size;
             let address = if rn == 31 {
                 self.checked_sp(if l == 1 {
                     crate::isa::arm::common::cpu::AccessType::Read
@@ -615,31 +649,38 @@ impl AArch64Cpu {
             };
             let pa = self.translate_address(address, l == 0, false)?;
             if l == 1 {
-                match size {
-                    0 => {
-                        let val = self.memory.read_u8(pa)?;
-                        self.set_w(rt, val as u32);
-                    }
-                    1 => {
-                        let val = self.memory.read_u16(pa)?;
-                        self.set_w(rt, val as u32);
-                    }
-                    2 => {
-                        let val = self.memory.read_u32(pa)?;
-                        self.set_w(rt, val);
-                    }
-                    _ => {
-                        let val = self.memory.read_u64(pa)?;
-                        self.set_x(rt, val);
-                    }
+                let val = if !self.memory.is_big_endian() {
+                    self.memory
+                        .atomic_load_le(pa, width, std::sync::atomic::Ordering::Acquire)?
+                } else {
+                    let v = match size {
+                        0 => self.memory.read_u8(pa)? as u64,
+                        1 => self.memory.read_u16(pa)? as u64,
+                        2 => self.memory.read_u32(pa)? as u64,
+                        _ => self.memory.read_u64(pa)?,
+                    };
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                    v
+                };
+                if size == 3 {
+                    self.set_x(rt, val);
+                } else {
+                    self.set_w(rt, val as u32);
                 }
             } else {
                 let val = if rt == 31 { 0 } else { self.get_x(rt) };
-                match size {
-                    0 => self.memory.write_u8(pa, val as u8)?,
-                    1 => self.memory.write_u16(pa, val as u16)?,
-                    2 => self.memory.write_u32(pa, val as u32)?,
-                    _ => self.memory.write_u64(pa, val)?,
+                if !self.memory.is_big_endian() {
+                    self.memory
+                        .atomic_store_le(pa, width, val, std::sync::atomic::Ordering::SeqCst)?;
+                } else {
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+                    match size {
+                        0 => self.memory.write_u8(pa, val as u8)?,
+                        1 => self.memory.write_u16(pa, val as u16)?,
+                        2 => self.memory.write_u32(pa, val as u32)?,
+                        _ => self.memory.write_u64(pa, val)?,
+                    }
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                 }
             }
             return Ok(CpuExit::Continue);
@@ -1159,16 +1200,20 @@ impl AArch64Cpu {
     }
 
     /// Atomic memory operations (FEAT_LSE): LDADD/LDCLR/LDEOR/LDSET/LDSMAX/
-    /// LDSMIN/LDUMAX/LDUMIN and SWP. Single-core, so the load-op-store is just
-    /// sequential. Rt receives the pre-operation value (discarded if Rt==31).
+    /// LDSMIN/LDUMAX/LDUMIN, SWP, and FEAT_LRCPC LDAPR.
+    /// Executes real host atomic operations on shared RAM with exact A/R ordering.
     pub(crate) fn exec_atomic_memop(&mut self, insn: u32) -> Result<CpuExit, ArmError> {
+        use crate::vm::memory::atomic_ram::RamAtomicOp;
         let size = (insn >> 30) & 0x3;
+        let acq = ((insn >> 23) & 1) != 0;
+        let rel = ((insn >> 22) & 1) != 0;
         let rs = ((insn >> 16) & 0x1F) as u8;
         let o3 = (insn >> 15) & 1;
         let opc = (insn >> 12) & 0x7;
         let rn = ((insn >> 5) & 0x1F) as u8;
         let rt = (insn & 0x1F) as u8;
         let bits = 8u32 << size;
+        let width = 1usize << size;
         let m = elem_mask(bits);
 
         let addr = if rn == 31 {
@@ -1176,49 +1221,82 @@ impl AArch64Cpu {
         } else {
             self.get_x(rn)
         };
-        let old = match size {
-            0 => self.mem_read_u8(addr)? as u64,
-            1 => self.mem_read_u16(addr)? as u64,
-            2 => self.mem_read_u32(addr)? as u64,
-            _ => self.mem_read_u64(addr)?,
-        };
-        let operand = self.get_x(rs) & m;
 
-        let new = if o3 == 1 {
+        // LDAPR/LDAPRB/LDAPRH (FEAT_LRCPC): load-acquire RCpc (no store!).
+        if o3 == 1 && opc == 0b100 && rs == 31 && acq && !rel {
+            let val = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
+                let pa = self.translate_address(addr, false, false)?;
+                self.memory
+                    .atomic_load_le(pa, width, std::sync::atomic::Ordering::Acquire)?
+            } else {
+                let v = match size {
+                    0 => self.mem_read_u8(addr)? as u64,
+                    1 => self.mem_read_u16(addr)? as u64,
+                    2 => self.mem_read_u32(addr)? as u64,
+                    _ => self.mem_read_u64(addr)?,
+                };
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                v
+            };
+            if size == 3 {
+                self.set_x(rt, val);
+            } else {
+                self.set_w(rt, val as u32);
+            }
+            return Ok(CpuExit::Continue);
+        }
+
+        let (ram_op, operand) = if o3 == 1 {
             if opc == 0 {
-                operand // SWP
-            } else if opc == 0b100 && rs == 31 && (insn >> 23) & 1 == 1 && (insn >> 22) & 1 == 0 {
-                // LDAPR/LDAPRB/LDAPRH (FEAT_LRCPC): load-acquire RCpc. In a
-                // single-threaded model this is a plain load.
-                if size == 3 {
-                    self.set_x(rt, old);
-                } else {
-                    self.set_w(rt, old as u32);
-                }
-                return Ok(CpuExit::Continue);
+                (RamAtomicOp::Swap, self.get_x(rs) & m)
             } else {
                 return Err(ArmError::UndefinedInstruction(insn));
             }
         } else {
+            let op_val = self.get_x(rs) & m;
             match opc {
-                0b000 => old.wrapping_add(operand), // LDADD
-                0b001 => old & !operand,            // LDCLR
-                0b010 => old ^ operand,             // LDEOR
-                0b011 => old | operand,             // LDSET
-                0b100 => (sext_elem(old, bits).max(sext_elem(operand, bits)) as u64) & m, // LDSMAX
-                0b101 => (sext_elem(old, bits).min(sext_elem(operand, bits)) as u64) & m, // LDSMIN
-                0b110 => (old & m).max(operand & m), // LDUMAX
-                0b111 => (old & m).min(operand & m), // LDUMIN
+                0b000 => (RamAtomicOp::Add, op_val),
+                0b001 => (RamAtomicOp::And, (!op_val) & m), // LDCLR = old & !operand
+                0b010 => (RamAtomicOp::Xor, op_val),
+                0b011 => (RamAtomicOp::Or, op_val),
+                0b100 => (RamAtomicOp::Max, op_val),
+                0b101 => (RamAtomicOp::Min, op_val),
+                0b110 => (RamAtomicOp::Umax, op_val),
+                0b111 => (RamAtomicOp::Umin, op_val),
                 _ => return Err(ArmError::UndefinedInstruction(insn)),
             }
         };
-        let new = new & m;
-        match size {
-            0 => self.mem_write_u8(addr, new as u8)?,
-            1 => self.mem_write_u16(addr, new as u16)?,
-            2 => self.mem_write_u32(addr, new as u32)?,
-            _ => self.mem_write_u64(addr, new)?,
-        }
+
+        let order = match (acq && rt != 31, rel) {
+            (true, true) => std::sync::atomic::Ordering::SeqCst,
+            (true, false) => std::sync::atomic::Ordering::Acquire,
+            (false, true) => std::sync::atomic::Ordering::Release,
+            (false, false) => std::sync::atomic::Ordering::Relaxed,
+        };
+
+        let old = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
+            let pa = self.translate_address(addr, true, false)?;
+            self.memory.atomic_rmw_le(pa, width, ram_op, operand, order)?
+        } else {
+            let old = match size {
+                0 => self.mem_read_u8(addr)? as u64,
+                1 => self.mem_read_u16(addr)? as u64,
+                2 => self.mem_read_u32(addr)? as u64,
+                _ => self.mem_read_u64(addr)?,
+            };
+            let new = ram_op.apply(old, operand, width) & m;
+            match size {
+                0 => self.mem_write_u8(addr, new as u8)?,
+                1 => self.mem_write_u16(addr, new as u16)?,
+                2 => self.mem_write_u32(addr, new as u32)?,
+                _ => self.mem_write_u64(addr, new)?,
+            }
+            if order != std::sync::atomic::Ordering::Relaxed {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            }
+            old
+        };
+
         if rt != 31 {
             if size == 3 {
                 self.set_x(rt, old);

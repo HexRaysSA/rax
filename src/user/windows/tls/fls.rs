@@ -1,9 +1,8 @@
 //! FLS ownership and cleanup receipts. Public callback triggers are specified by
 //! FlsFree and PFLS_CALLBACK_FUNCTION; ordering/reentrancy bounds are profiles.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use super::{FLS_MAXIMUM_AVAILABLE, TlsState};
 
@@ -107,12 +106,12 @@ impl Registry {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct FlsRegistry(Rc<RefCell<Registry>>);
+pub(super) struct FlsRegistry(Arc<Mutex<Registry>>);
 
 /// FlsFree's immutable callback plan. Closing admission prevents recycling the
 /// index until all callbacks finish (or an explicit abandonment drops the plan).
 pub struct FlsFree {
-    registry: Rc<RefCell<Registry>>,
+    registry: Arc<Mutex<Registry>>,
     index: u32,
     generation: u64,
     calls: Vec<FlsCallback>,
@@ -137,7 +136,7 @@ impl FlsFree {
         if self.cursor != self.calls.len() {
             return Err(FlsError::Busy);
         }
-        let mut r = self.registry.borrow_mut();
+        let mut r = self.registry.lock().unwrap();
         let slot = &mut r.slots[self.index as usize];
         if slot.state != SlotState::Closing || slot.generation != self.generation {
             return Err(FlsError::InvalidIndex);
@@ -328,7 +327,7 @@ mod tests {
         assert!(free.next().is_none());
         free.finish().unwrap();
         drop(free);
-        t.fls.0.borrow_mut().slots[1].generation = u64::MAX;
+        t.fls.0.lock().unwrap().slots[1].generation = u64::MAX;
         assert_eq!(t.fls_alloc(0), Err(FlsError::GenerationExhausted));
         assert!(!t.fls_allocated(1));
     }
@@ -336,7 +335,7 @@ mod tests {
 
 impl Drop for FlsFree {
     fn drop(&mut self) {
-        let mut r = self.registry.borrow_mut();
+        let mut r = self.registry.lock().unwrap();
         let slot = &mut r.slots[self.index as usize];
         if slot.state == SlotState::Closing && slot.generation == self.generation {
             slot.state = SlotState::Free;
@@ -354,7 +353,7 @@ pub const CLEANUP_CALLBACK_LIMIT: usize = 4096;
 /// generations so a callback that frees/reallocates another slot cannot invoke
 /// that slot's stale destructor. No registry borrow crosses guest execution.
 pub struct FlsCleanup {
-    registry: Rc<RefCell<Registry>>,
+    registry: Arc<Mutex<Registry>>,
     key: FlsKey,
     calls: usize,
     owner: Option<u32>,
@@ -369,7 +368,7 @@ impl FlsCleanup {
         if self.finished {
             return Ok(None);
         }
-        let mut r = self.registry.borrow_mut();
+        let mut r = self.registry.lock().unwrap();
         loop {
             let index = r
                 .values
@@ -403,7 +402,7 @@ impl FlsCleanup {
         if self.finished {
             return Ok(());
         }
-        let mut r = self.registry.borrow_mut();
+        let mut r = self.registry.lock().unwrap();
         if r.values.get(&self.key).is_some_and(|m| !m.is_empty()) {
             return Err(FlsError::Busy);
         }
@@ -416,7 +415,7 @@ impl FlsCleanup {
 
 impl Drop for FlsCleanup {
     fn drop(&mut self) {
-        let mut r = self.registry.borrow_mut();
+        let mut r = self.registry.lock().unwrap();
         // A finished ticket may outlive admission of a newer cleanup for the
         // same key. Only an unfinished ticket still owns the admission marker.
         if !self.finished {
@@ -428,7 +427,7 @@ impl Drop for FlsCleanup {
 
 impl TlsState {
     pub fn fls_alloc(&mut self, callback: u64) -> Result<u32, FlsError> {
-        let mut r = self.fls.0.borrow_mut();
+        let mut r = self.fls.0.lock().unwrap();
         let free = (1..r.slots.len()).find(|&i| r.slots[i].state == SlotState::Free);
         let index = match free {
             Some(i) => i,
@@ -457,11 +456,11 @@ impl TlsState {
     }
 
     pub fn fls_allocated(&self, index: u32) -> bool {
-        self.fls.0.borrow().allocated(index).is_ok()
+        self.fls.0.lock().unwrap().allocated(index).is_ok()
     }
 
     pub fn fls_get(&self, key: FlsKey, index: u32) -> Result<u64, FlsError> {
-        let r = self.fls.0.borrow();
+        let r = self.fls.0.lock().unwrap();
         let slot = r.allocated(index)?;
         Ok(r.values
             .get(&key)
@@ -471,7 +470,7 @@ impl TlsState {
     }
 
     pub fn fls_set(&mut self, key: FlsKey, index: u32, value: u64) -> Result<(), FlsError> {
-        let mut r = self.fls.0.borrow_mut();
+        let mut r = self.fls.0.lock().unwrap();
         let generation = r.allocated(index)?.generation;
         if value == 0 {
             if let Some(m) = r.values.get_mut(&key) {
@@ -500,7 +499,7 @@ impl TlsState {
         if from == to {
             return Ok(());
         }
-        let mut r = self.fls.0.borrow_mut();
+        let mut r = self.fls.0.lock().unwrap();
         if r.cleaning.contains(&from)
             || r.cleaning.contains(&to)
             || r.values.get(&to).is_some_and(|m| !m.is_empty())
@@ -515,15 +514,15 @@ impl TlsState {
     }
 
     pub fn fls_discard_context(&mut self, key: FlsKey) {
-        self.fls.0.borrow_mut().values.remove(&key);
+        self.fls.0.lock().unwrap().values.remove(&key);
     }
     pub fn fls_discard_all(&mut self) {
-        self.fls.0.borrow_mut().values.clear();
+        self.fls.0.lock().unwrap().values.clear();
     }
 
     pub fn fls_begin_free(&mut self, index: u32) -> Result<FlsFree, FlsError> {
         let (generation, calls) = {
-            let mut r = self.fls.0.borrow_mut();
+            let mut r = self.fls.0.lock().unwrap();
             let slot = r.allocated(index)?;
             let mut calls = Vec::new();
             if slot.callback != 0 {
@@ -554,7 +553,7 @@ impl TlsState {
             (slot.generation, calls)
         };
         Ok(FlsFree {
-            registry: Rc::clone(&self.fls.0),
+            registry: Arc::clone(&self.fls.0),
             index,
             generation,
             calls,
@@ -566,7 +565,7 @@ impl TlsState {
 
     pub fn fls_begin_cleanup(&mut self, key: FlsKey) -> Result<FlsCleanup, FlsError> {
         {
-            let mut r = self.fls.0.borrow_mut();
+            let mut r = self.fls.0.lock().unwrap();
             if r.cleaning.contains(&key) {
                 return Err(FlsError::Busy);
             }
@@ -575,7 +574,7 @@ impl TlsState {
             r.cleaning.insert(key);
         }
         Ok(FlsCleanup {
-            registry: Rc::clone(&self.fls.0),
+            registry: Arc::clone(&self.fls.0),
             key,
             calls: 0,
             owner: None,
@@ -586,15 +585,15 @@ impl TlsState {
     pub fn fls_take_abandoned(&mut self) -> Vec<FlsAbandoned> {
         // Preserve reserved capacity for active ticket Drop; taking the Vec
         // itself would invalidate the no-allocation abandonment guarantee.
-        let mut r = self.fls.0.borrow_mut();
+        let mut r = self.fls.0.lock().unwrap();
         r.abandoned.drain(..).collect()
     }
     pub fn fls_discard_abandoned(&mut self) {
-        self.fls.0.borrow_mut().abandoned.clear();
+        self.fls.0.lock().unwrap().abandoned.clear();
     }
     /// Forced thread termination drops only its own abandoned-continuation
     /// diagnostics; unrelated owners must still be reported at the frontier.
     pub fn fls_discard_abandoned_owner(&mut self, tid: u32) {
-        self.fls.0.borrow_mut().abandoned.retain(|a| a.tid != tid);
+        self.fls.0.lock().unwrap().abandoned.retain(|a| a.tid != tid);
     }
 }

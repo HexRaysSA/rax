@@ -614,12 +614,18 @@ impl Vmm {
                         .lock()
                         .map_err(|_| Error::Emulator("local APIC lock poisoned".into()))?
                         .receive_fixed_interrupt(*vector);
+                    if let Some(kick) = self.vcpus[index].kick_handle() {
+                        kick.raise(crate::vm::sync::kick_bits::IRQ);
+                    }
                 }
                 IpiRequest::Nmi { .. } => {
                     self.local_apics[index]
                         .lock()
                         .map_err(|_| Error::Emulator("local APIC lock poisoned".into()))?
                         .set_pending_nmi();
+                    if let Some(kick) = self.vcpus[index].kick_handle() {
+                        kick.raise(crate::vm::sync::kick_bits::IPI);
+                    }
                 }
                 IpiRequest::Init { .. } => {
                     // Intel HVF reports these retained exits without changing
@@ -631,8 +637,16 @@ impl Vmm {
                         return Ok(());
                     }
                     self.initialize_x86_cpu(index)?;
+                    if let Some(kick) = self.vcpus[index].kick_handle() {
+                        kick.raise(crate::vm::sync::kick_bits::IPI);
+                    }
                 }
-                IpiRequest::Sipi { vector, .. } => self.start_x86_cpu(index, *vector)?,
+                IpiRequest::Sipi { vector, .. } => {
+                    self.start_x86_cpu(index, *vector)?;
+                    if let Some(kick) = self.vcpus[index].kick_handle() {
+                        kick.raise(crate::vm::sync::kick_bits::IPI | crate::vm::sync::kick_bits::WAKE);
+                    }
+                }
                 IpiRequest::Smi { .. } => {
                     // Unsupported delivery is terminal, as it was before retries.
                     remaining.clear();

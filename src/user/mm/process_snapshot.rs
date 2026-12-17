@@ -65,6 +65,7 @@ impl AddressSpace {
                 epoch: std::sync::atomic::AtomicU64::new(self.code_epoch()),
                 extents: Mutex::new(extents),
                 residency: std::sync::OnceLock::new(),
+                kicks: Mutex::new(Vec::new()),
             }),
         };
         for vma in vmas.iter() {

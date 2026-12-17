@@ -1,6 +1,6 @@
 //! Single-owner debugger queries and selected register access.
 use super::*;
-use crate::debug::gdb::{Resume, ResumeAction, ThreadId};
+use crate::debug::gdb::{Resume, ResumeAction, ThreadId, Watchpoint, WatchpointTable};
 #[derive(Debug)]
 pub(super) struct State {
     pub(super) general: usize,
@@ -10,6 +10,8 @@ pub(super) struct State {
     pub(super) last_cpu: usize,
     pub(super) failure: Option<String>,
     pub(super) physical_memory: bool,
+    pub(super) non_stop: bool,
+    pub(super) watchpoints: WatchpointTable,
 }
 impl Default for State {
     fn default() -> Self {
@@ -21,6 +23,8 @@ impl Default for State {
             last_cpu: 0,
             failure: None,
             physical_memory: false,
+            non_stop: false,
+            watchpoints: WatchpointTable::new(),
         }
     }
 }
@@ -114,7 +118,12 @@ impl Vmm {
                     }],
                 };
                 match self.resume_debugger(&actions)? {
-                    Some(true) => return Ok(None),
+                    Some(true) => {
+                        if self.debugger.non_stop {
+                            let _ = responses.send(GdbResponse::Ok);
+                        }
+                        return Ok(None);
+                    }
                     Some(false) => {
                         let (index, signal) = self.debugger.stop;
                         let _ = responses.send(GdbResponse::ThreadStop { signal, index });
@@ -132,14 +141,14 @@ impl Vmm {
                 });
             }
             GdbCommand::ReadRegisters => {
-                let reply = crate::debug::gdb::x86_registers::read(
+                let reply = crate::debug::gdb::arch::read_registers(
                     self.vcpus[self.debugger.general].as_ref(),
                 )?
                 .map_or(GdbResponse::Error(1), GdbResponse::Registers);
                 let _ = responses.send(reply);
             }
             GdbCommand::WriteRegisters(data) => {
-                let result = crate::debug::gdb::x86_registers::write(
+                let result = crate::debug::gdb::arch::write_registers(
                     self.vcpus[self.debugger.general].as_mut(),
                     &data,
                 );
@@ -159,7 +168,7 @@ impl Vmm {
                 }
             }
             GdbCommand::WriteRegister { index, data } => {
-                let result = crate::debug::gdb::x86_registers::write_one(
+                let result = crate::debug::gdb::arch::write_register(
                     self.vcpus[self.debugger.general].as_mut(),
                     index,
                     &data,
@@ -216,6 +225,31 @@ impl Vmm {
                     GdbResponse::Error(1)
                 };
                 let _ = responses.send(reply);
+            }
+            GdbCommand::SetWatchpoint { kind, addr, len } => {
+                let wp = Watchpoint { kind, addr, len };
+                self.debugger.watchpoints.insert(wp);
+                for cpu in &mut self.vcpus {
+                    cpu.set_mem_recording(true);
+                }
+                let _ = responses.send(GdbResponse::Ok);
+            }
+            GdbCommand::RemoveWatchpoint { kind, addr, len } => {
+                let wp = Watchpoint { kind, addr, len };
+                self.debugger.watchpoints.remove(wp);
+                if self.debugger.watchpoints.is_empty() {
+                    for cpu in &mut self.vcpus {
+                        cpu.set_mem_recording(false);
+                    }
+                }
+                let _ = responses.send(GdbResponse::Ok);
+            }
+            GdbCommand::SetNonStop(enabled) => {
+                self.debugger.non_stop = enabled;
+                let _ = responses.send(GdbResponse::Ok);
+            }
+            GdbCommand::QueryTargetArch => {
+                let _ = responses.send(GdbResponse::TargetArch(self.checkpoint_config.arch));
             }
             GdbCommand::QueryHaltReason => {
                 if !self.gdb_stopped {

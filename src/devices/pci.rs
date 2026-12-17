@@ -17,9 +17,18 @@
 
 use super::bus::{IoDevice, MmioDevice};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 #[path = "pci/checkpoint.rs"]
 mod checkpoint;
 pub use checkpoint::PciCheckpoint;
+
+/// Interrupt delivery sink for PCI endpoints (INTx level lines and MSI).
+pub trait PciIrqSink: Send + Sync {
+    /// Assert or deassert an INTx line (GSI/ISA IRQ number).
+    fn set_intx(&self, irq: u8, asserted: bool);
+    /// Deliver an MSI message (address + data payload).
+    fn send_msi(&self, addr: u64, data: u32);
+}
 
 #[cfg(test)]
 #[path = "pci/ram_profile_tests.rs"]
@@ -263,10 +272,12 @@ pub struct PciStub {
     functions: HashMap<FunctionKey, ConfigSpace>,
     /// Endpoints whose BAR-mapped register block routes to a device handler.
     endpoints: Vec<PciEndpoint>,
+    /// Optional platform interrupt sink for PCI INTx / MSI notifications.
+    irq_sink: Option<Arc<dyn PciIrqSink>>,
 }
 
 /// A BAR-mapped device handler living behind the host bridge.
-enum PciHandler {
+pub(crate) enum PciHandler {
     Mmio(Box<dyn MmioDevice>),
     Pio(Box<dyn IoDevice>),
 }
@@ -275,9 +286,13 @@ enum PciHandler {
 /// The handler is fed BAR-*relative* offsets, so device models are constructed
 /// with a zero base and the dynamic BAR address is applied here — letting the
 /// guest reprogram the BAR freely.
+///
+/// The handler sits behind its own `Arc<Mutex<PciHandler>>` so concurrent vCPUs
+/// can drop the bridge topology lock immediately after BAR lookup and lock
+/// only the addressed endpoint.
 struct PciEndpoint {
     key: FunctionKey,
-    handler: PciHandler,
+    handler: Arc<Mutex<PciHandler>>,
     /// BAR index (0..=5) whose window maps the handler.
     bar_index: usize,
     /// BAR window size in bytes (power of two).
@@ -296,6 +311,7 @@ impl PciStub {
             address: 0,
             functions: HashMap::new(),
             endpoints: Vec::new(),
+            irq_sink: None,
         };
         // Host bridge (Intel 440FX PMC) at bus 0, device 0, function 0.
         // Vendor 0x8086 (Intel), device 0x1237 (440FX), class 0x060000
@@ -303,6 +319,16 @@ impl PciStub {
         let bridge = ConfigSpace::device(0x8086, 0x1237, 0x06_00_00, 0x00);
         pci.add_function(0, 0, 0, bridge);
         pci
+    }
+
+    /// Attach an interrupt sink for PCI INTx / MSI delivery.
+    pub fn set_irq_sink(&mut self, sink: Arc<dyn PciIrqSink>) {
+        self.irq_sink = Some(sink);
+    }
+
+    /// Return the configured interrupt sink, if any.
+    pub fn irq_sink(&self) -> Option<Arc<dyn PciIrqSink>> {
+        self.irq_sink.clone()
     }
 
     /// Attach a PCI function's configuration space at (bus, device, function).
@@ -327,7 +353,7 @@ impl PciStub {
         self.functions.insert(key, cs);
         self.endpoints.push(PciEndpoint {
             key,
-            handler: PciHandler::Mmio(handler),
+            handler: Arc::new(Mutex::new(PciHandler::Mmio(handler))),
             bar_index,
             bar_size,
             io: false,
@@ -352,7 +378,7 @@ impl PciStub {
         self.functions.insert(key, cs);
         self.endpoints.push(PciEndpoint {
             key,
-            handler: PciHandler::Pio(handler),
+            handler: Arc::new(Mutex::new(PciHandler::Pio(handler))),
             bar_index,
             bar_size,
             io: true,
@@ -429,6 +455,137 @@ impl PciStub {
             .collect()
     }
 
+    fn resolve_mmio(&self, addr: u64) -> Option<(u64, u64, Arc<Mutex<PciHandler>>)> {
+        for ep in &self.endpoints {
+            if ep.io || ep.current_base == 0 {
+                continue;
+            }
+            let limit = ep.current_base + ep.bar_size;
+            if addr >= ep.current_base && addr < limit {
+                return Some((ep.current_base, limit, ep.handler.clone()));
+            }
+        }
+        None
+    }
+
+    fn resolve_pio(&self, port: u16) -> Option<(u16, Arc<Mutex<PciHandler>>)> {
+        for ep in &self.endpoints {
+            if !ep.io || ep.current_base == 0 {
+                continue;
+            }
+            let end = ep.current_base + ep.bar_size;
+            if (port as u64) >= ep.current_base && (port as u64) < end {
+                return Some((ep.current_base as u16, ep.handler.clone()));
+            }
+        }
+        None
+    }
+
+    /// Lock `bridge` only for BAR lookup, release it, then dispatch an MMIO
+    /// read to the target endpoint under its per-endpoint lock.
+    pub fn mmio_read_via(
+        bridge: &Mutex<Self>,
+        addr: u64,
+        data: &mut [u8],
+    ) -> crate::error::Result<bool> {
+        let resolved = bridge
+            .lock()
+            .map_err(|_| crate::error::Error::Emulator("MMIO PCI lock poisoned".into()))?
+            .resolve_mmio(addr);
+        let Some((base, _, handler)) = resolved else {
+            return Ok(false);
+        };
+        let mut guard = handler
+            .lock()
+            .map_err(|_| crate::error::Error::Emulator("PCI endpoint lock poisoned".into()))?;
+        if let PciHandler::Mmio(h) = &mut *guard {
+            h.read(addr - base, data);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Lock `bridge` only for BAR lookup, release it, then dispatch an MMIO
+    /// write to the target endpoint under its per-endpoint lock.
+    pub fn mmio_write_via(
+        bridge: &Mutex<Self>,
+        addr: u64,
+        data: &[u8],
+    ) -> crate::error::Result<bool> {
+        let resolved = bridge
+            .lock()
+            .map_err(|_| crate::error::Error::Emulator("MMIO PCI lock poisoned".into()))?
+            .resolve_mmio(addr);
+        let Some((base, _, handler)) = resolved else {
+            return Ok(false);
+        };
+        let mut guard = handler
+            .lock()
+            .map_err(|_| crate::error::Error::Emulator("PCI endpoint lock poisoned".into()))?;
+        if let PciHandler::Mmio(h) = &mut *guard {
+            h.write(addr - base, data);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Lock `bridge` only for BAR lookup, release it, then dispatch an MMIO
+    /// read-modify-write to the target endpoint under its per-endpoint lock.
+    pub fn mmio_rmw_via(
+        bridge: &Mutex<Self>,
+        addr: u64,
+        size: u8,
+        operation: super::bus::MmioRmwOp,
+    ) -> crate::error::Result<Option<Vec<u8>>> {
+        operation.validate(size)?;
+        let end = addr
+            .checked_add(u64::from(size))
+            .ok_or_else(|| crate::error::Error::InvalidConfig("PCI RMW extent wraps".into()))?;
+        let resolved = bridge
+            .lock()
+            .map_err(|_| crate::error::Error::Emulator("MMIO PCI lock poisoned".into()))?
+            .resolve_mmio(addr);
+        let Some((base, limit, handler)) = resolved else {
+            return Ok(None);
+        };
+        if end > limit {
+            return Err(crate::error::Error::InvalidConfig(
+                "PCI RMW crosses BAR boundary".into(),
+            ));
+        }
+        let mut guard = handler
+            .lock()
+            .map_err(|_| crate::error::Error::Emulator("PCI endpoint lock poisoned".into()))?;
+        if let PciHandler::Mmio(h) = &mut *guard {
+            return h.read_modify_write(addr - base, size, operation).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Lock `bridge` only for BAR lookup, release it, then dispatch a PIO read.
+    pub fn io_read_via(bridge: &Mutex<Self>, port: u16) -> Option<u8> {
+        let (base, handler) = bridge.lock().ok()?.resolve_pio(port)?;
+        let mut guard = handler.lock().ok()?;
+        if let PciHandler::Pio(h) = &mut *guard {
+            return Some(h.read(port - base));
+        }
+        None
+    }
+
+    /// Lock `bridge` only for BAR lookup, release it, then dispatch a PIO write.
+    pub fn io_write_via(bridge: &Mutex<Self>, port: u16, value: u8) -> bool {
+        let Some((base, handler)) = bridge.lock().ok().and_then(|b| b.resolve_pio(port)) else {
+            return false;
+        };
+        if let Ok(mut guard) = handler.lock() {
+            if let PciHandler::Pio(h) = &mut *guard {
+                h.write(port - base, value);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Keep one endpoint lock across the complete scalar transaction.
     pub fn mmio_read_modify_write(
         &mut self,
@@ -440,7 +597,7 @@ impl PciStub {
         let end = addr
             .checked_add(u64::from(size))
             .ok_or_else(|| crate::error::Error::InvalidConfig("PCI RMW extent wraps".into()))?;
-        for ep in &mut self.endpoints {
+        for ep in &self.endpoints {
             if ep.io || ep.current_base == 0 {
                 continue;
             }
@@ -451,7 +608,10 @@ impl PciStub {
                         "PCI RMW crosses BAR boundary".into(),
                     ));
                 }
-                if let PciHandler::Mmio(handler) = &mut ep.handler {
+                let mut guard = ep.handler.lock().map_err(|_| {
+                    crate::error::Error::Emulator("PCI endpoint lock poisoned".into())
+                })?;
+                if let PciHandler::Mmio(handler) = &mut *guard {
                     return handler
                         .read_modify_write(addr - ep.current_base, size, operation)
                         .map(Some);
@@ -464,15 +624,17 @@ impl PciStub {
     /// Route an MMIO read to the endpoint whose memory BAR covers `addr`.
     /// Returns true (and fills `data`) when handled.
     pub fn mmio_read(&mut self, addr: u64, data: &mut [u8]) -> bool {
-        for ep in self.endpoints.iter_mut() {
+        for ep in &self.endpoints {
             if ep.io || ep.current_base == 0 {
                 continue;
             }
             let end = ep.current_base + ep.bar_size;
             if addr >= ep.current_base && addr < end {
-                if let PciHandler::Mmio(h) = &mut ep.handler {
-                    h.read(addr - ep.current_base, data);
-                    return true;
+                if let Ok(mut guard) = ep.handler.lock() {
+                    if let PciHandler::Mmio(h) = &mut *guard {
+                        h.read(addr - ep.current_base, data);
+                        return true;
+                    }
                 }
             }
         }
@@ -481,15 +643,17 @@ impl PciStub {
 
     /// Route an MMIO write to the endpoint whose memory BAR covers `addr`.
     pub fn mmio_write(&mut self, addr: u64, data: &[u8]) -> bool {
-        for ep in self.endpoints.iter_mut() {
+        for ep in &self.endpoints {
             if ep.io || ep.current_base == 0 {
                 continue;
             }
             let end = ep.current_base + ep.bar_size;
             if addr >= ep.current_base && addr < end {
-                if let PciHandler::Mmio(h) = &mut ep.handler {
-                    h.write(addr - ep.current_base, data);
-                    return true;
+                if let Ok(mut guard) = ep.handler.lock() {
+                    if let PciHandler::Mmio(h) = &mut *guard {
+                        h.write(addr - ep.current_base, data);
+                        return true;
+                    }
                 }
             }
         }
@@ -498,14 +662,16 @@ impl PciStub {
 
     /// Route an I/O-port read to the endpoint whose I/O BAR covers `port`.
     pub fn io_read(&mut self, port: u16) -> Option<u8> {
-        for ep in self.endpoints.iter_mut() {
+        for ep in &self.endpoints {
             if !ep.io || ep.current_base == 0 {
                 continue;
             }
             let end = ep.current_base + ep.bar_size;
             if (port as u64) >= ep.current_base && (port as u64) < end {
-                if let PciHandler::Pio(h) = &mut ep.handler {
-                    return Some(h.read(port - ep.current_base as u16));
+                if let Ok(mut guard) = ep.handler.lock() {
+                    if let PciHandler::Pio(h) = &mut *guard {
+                        return Some(h.read(port - ep.current_base as u16));
+                    }
                 }
             }
         }
@@ -515,15 +681,17 @@ impl PciStub {
     /// Route an I/O-port write to the endpoint whose I/O BAR covers `port`.
     /// Returns true when handled.
     pub fn io_write(&mut self, port: u16, value: u8) -> bool {
-        for ep in self.endpoints.iter_mut() {
+        for ep in &self.endpoints {
             if !ep.io || ep.current_base == 0 {
                 continue;
             }
             let end = ep.current_base + ep.bar_size;
             if (port as u64) >= ep.current_base && (port as u64) < end {
-                if let PciHandler::Pio(h) = &mut ep.handler {
-                    h.write(port - ep.current_base as u16, value);
-                    return true;
+                if let Ok(mut guard) = ep.handler.lock() {
+                    if let PciHandler::Pio(h) = &mut *guard {
+                        h.write(port - ep.current_base as u16, value);
+                        return true;
+                    }
                 }
             }
         }

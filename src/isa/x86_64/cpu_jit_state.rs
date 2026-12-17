@@ -723,14 +723,14 @@ impl X86_64Vcpu {
             let epoch = self.mmu.code_page_epoch();
             if region.marked_code_epoch.load(Relaxed) != epoch {
                 for &page in &region.source_pages {
-                    self.mmu.mark_code_page(page);
+                    self.mmu.mark_code_page_in_directory(page, &self.sregs);
                 }
                 region.marked_code_epoch.store(epoch, Relaxed);
             }
         }
         #[cfg(not(target_arch = "x86_64"))]
         for &page in &region.source_pages {
-            self.mmu.mark_code_page(page);
+            self.mmu.mark_code_page_in_directory(page, &self.sregs);
         }
     }
 

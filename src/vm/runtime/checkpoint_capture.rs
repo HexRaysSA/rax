@@ -32,6 +32,8 @@ impl Vmm {
     ) -> Result<SnapshotBundle> {
         #[cfg(feature = "debug")]
         self.debugger.ready()?;
+        // Drain any asynchronous DMA/storage jobs before capturing RAM and device state.
+        self.io_pool.flush();
         let _timing = self.timing_context.enter();
         // Software producers may need a stable copy of read-only host media.
         // This stopped-VMM API owns its vCPU vector exclusively with respect to

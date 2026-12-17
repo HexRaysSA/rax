@@ -229,6 +229,8 @@ pub struct LiftContext {
     pub block_cache: HashMap<GuestAddr, BlockId>,
     /// Current extended immediate (Hexagon)
     pub extended_imm: Option<u32>,
+    /// Per-context operation ID counter (deterministic and contention-free).
+    next_op_id: u16,
 }
 
 impl LiftContext {
@@ -245,6 +247,7 @@ impl LiftContext {
             symbols: HashMap::new(),
             block_cache: HashMap::new(),
             extended_imm: None,
+            next_op_id: 0,
         }
     }
 
@@ -300,9 +303,11 @@ impl LiftContext {
     }
 
     /// Allocate the next operation ID
+    #[inline]
     pub fn next_op_id(&mut self) -> OpId {
-        static COUNTER: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-        OpId(COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        let id = self.next_op_id;
+        self.next_op_id = self.next_op_id.wrapping_add(1);
+        OpId(id)
     }
 }
 

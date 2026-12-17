@@ -83,6 +83,8 @@ mod sysreg;
 pub use sysreg::*;
 #[cfg(test)]
 mod tests;
+pub mod tso;
+pub use tso::{ResolvedTsoStrategy, TsoPolicy};
 mod vector_extra;
 mod x86_bridge;
 
@@ -225,6 +227,8 @@ pub struct Aarch64Lowerer {
     require_word_aligned_pairs: bool,
     /// Normalize x86 `Sub`/`Cmp`/`Neg` carry flag (`CF = borrow`) in PSTATE.C.
     x86_canonical_cf: bool,
+    /// Cross-ISA TSO enforcement strategy for x86-64 guests on AArch64 hosts.
+    tso_strategy: ResolvedTsoStrategy,
 }
 
 #[derive(Clone, Copy)]

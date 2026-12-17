@@ -57,32 +57,24 @@ impl Fallback {
         }
         Ok(count as usize)
     }
-    pub fn read(&mut self, address: u64, bytes: &mut [u8]) -> Result<()> {
+    pub fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
         if let Some(pci) = &self.pci {
-            if pci
-                .lock()
-                .map_err(|_| Error::Emulator("MMIO PCI lock poisoned".into()))?
-                .mmio_read(address, bytes)
-            {
+            if PciStub::mmio_read_via(pci, address, bytes)? {
                 return Ok(());
             }
         }
         if let Some((ram, layout)) = &self.ram {
             if layout.contains(address, bytes.len() as u64) {
-                ram.read_slice(bytes, GuestAddress(address))?;
+                crate::vm::memory::atomic_ram::read_bytes_relaxed(ram, address, bytes)?;
                 return Ok(());
             }
         }
         bytes.fill(0xff);
         Ok(())
     }
-    pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+    pub fn write(&self, address: u64, bytes: &[u8]) -> Result<()> {
         if let Some(pci) = &self.pci {
-            if pci
-                .lock()
-                .map_err(|_| Error::Emulator("MMIO PCI lock poisoned".into()))?
-                .mmio_write(address, bytes)
-            {
+            if PciStub::mmio_write_via(pci, address, bytes)? {
                 return Ok(());
             }
         }
@@ -93,12 +85,9 @@ impl Fallback {
         }
         Ok(())
     }
-    pub fn rmw(&mut self, address: u64, size: u8, operation: MmioRmwOp) -> Result<Vec<u8>> {
+    pub fn rmw(&self, address: u64, size: u8, operation: MmioRmwOp) -> Result<Vec<u8>> {
         if let Some(pci) = &self.pci {
-            let mut bridge = pci
-                .lock()
-                .map_err(|_| Error::Emulator("MMIO PCI lock poisoned".into()))?;
-            if let Some(old) = bridge.mmio_read_modify_write(address, size, operation)? {
+            if let Some(old) = PciStub::mmio_rmw_via(pci, address, size, operation)? {
                 return Ok(old);
             }
         }

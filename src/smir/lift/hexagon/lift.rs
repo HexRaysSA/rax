@@ -7,8 +7,8 @@ use crate::isa::hexagon::decode::{
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
-    Address, Condition, DispSize, GuestAddr, MemWidth, OpId, OpWidth, ShiftOp, SignExtend,
-    SrcOperand,
+    Address, Condition, DispSize, GuestAddr, MemWidth, MemoryOrder, OpId, OpWidth, ShiftOp,
+    SignExtend, SrcOperand,
 };
 use crate::smir::lift::{ControlFlow, LiftContext, LiftError};
 

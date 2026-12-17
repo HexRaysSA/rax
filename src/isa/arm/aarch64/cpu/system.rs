@@ -348,7 +348,10 @@ impl AArch64Cpu {
             }
             match op2 {
                 0b000 => Ok(CpuExit::Continue), // NOP
-                0b001 => Ok(CpuExit::Continue), // YIELD
+                0b001 => {
+                    std::hint::spin_loop();
+                    Ok(CpuExit::Continue) // YIELD
+                }
                 0b010 | 0b011 => self.execute_wait_hint(op2 == 0b010, true),
                 0b100 => {
                     // Publish the platform fanout before the local architectural effect.
@@ -373,11 +376,36 @@ impl AArch64Cpu {
                     self.memory.clear_exclusive();
                     Ok(CpuExit::Continue)
                 }
-                0b100 => Ok(CpuExit::Continue),             // DSB
-                0b101 => Ok(CpuExit::Continue),             // DMB
-                0b110 => Ok(CpuExit::Continue),             // ISB
-                0b111 if crm == 0 => Ok(CpuExit::Continue), // SB
+                0b100 => {
+                    let kind = match crm & 0b11 {
+                        0b01 => crate::isa::arm::common::memory::BarrierKind::Load,
+                        0b10 => crate::isa::arm::common::memory::BarrierKind::Store,
+                        _ => crate::isa::arm::common::memory::BarrierKind::FullSystem,
+                    };
+                    self.memory.data_barrier(kind);
+                    Ok(CpuExit::Continue) // DSB
+                }
+                0b101 => {
+                    let kind = match crm & 0b11 {
+                        0b01 => crate::isa::arm::common::memory::BarrierKind::Load,
+                        0b10 => crate::isa::arm::common::memory::BarrierKind::Store,
+                        _ => crate::isa::arm::common::memory::BarrierKind::FullSystem,
+                    };
+                    self.memory.data_barrier(kind);
+                    Ok(CpuExit::Continue) // DMB
+                }
+                0b110 => {
+                    self.memory.instruction_barrier();
+                    Ok(CpuExit::Continue) // ISB
+                }
+                0b111 if crm == 0 => {
+                    self.memory
+                        .data_barrier(crate::isa::arm::common::memory::BarrierKind::FullSystem);
+                    Ok(CpuExit::Continue) // SB
+                }
                 0b001 if matches!(crm, 0b0010 | 0b0110 | 0b1010 | 0b1110) => {
+                    self.memory
+                        .data_barrier(crate::isa::arm::common::memory::BarrierKind::FullSystem);
                     Ok(CpuExit::Continue) // DSB nXS
                 }
                 _ => Err(ArmError::UndefinedInstruction(insn)),

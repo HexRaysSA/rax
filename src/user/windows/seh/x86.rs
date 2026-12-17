@@ -121,7 +121,7 @@ fn dispatcher_context(c: &mut Ctx) -> Result<u64, StackFault> {
 /// synthetic scope twice or report a false registration cycle.
 fn with_dispatcher_context(
     c: &mut Ctx,
-    then: impl FnOnce(&mut Ctx, u64) -> ApiResult + 'static,
+    then: impl FnOnce(&mut Ctx, u64) -> ApiResult + Send + 'static,
 ) -> ApiResult {
     match dispatcher_context(c) {
         Ok(dc) => then(c, dc),

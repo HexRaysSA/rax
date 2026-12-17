@@ -68,21 +68,25 @@ impl FrameArena {
                 .map_err(|_| MmError::OutOfMemory)?;
         let region = GuestRegionMmap::new(region, GuestAddress(0)).ok_or(MmError::OutOfMemory)?;
         let mem = GuestMemoryMmap::from_regions(vec![region]).map_err(|_| MmError::OutOfMemory)?;
+        let mem = Arc::new(mem);
+        let domain = crate::vm::memory::reservations::MemoryDomain::for_memory(&mem);
         Ok(Self {
-            mem: Arc::new(mem),
+            mem,
+            domain,
             process_backing: Some(ProcessBacking {
                 file,
                 available: AtomicBool::new(true),
             }),
             size,
             reserved: reserved.to_vec(),
-            state: Mutex::new(ArenaState {
+            state: Arc::new(Mutex::new(ArenaState {
                 bump: 0,
                 free: Vec::new(),
                 in_use: 0,
                 top: size,
                 free_extents: Vec::new(),
-            }),
+            })),
+            ebr: Arc::new(crate::vm::sync::EpochDomain::new()),
         })
     }
 

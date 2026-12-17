@@ -7,8 +7,7 @@
 //! ObjId/grant checks reject non-ABA invalidation; same-object handle ABA is
 //! unknown because the shared handle table does not have lifetime generations.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::error::MemoryAccessKind;
 use crate::user::windows::dll::BuiltinDll;
@@ -142,7 +141,7 @@ pub(super) struct Registry {
 
 /// No registry borrow may survive a guest callback or an I/O operation.
 #[derive(Clone, Default)]
-pub(in crate::user::windows::dll::crt) struct StdioState(pub(super) Rc<RefCell<Registry>>);
+pub(in crate::user::windows::dll::crt) struct StdioState(pub(super) Arc<Mutex<Registry>>);
 
 pub(crate) struct PreparedStdio {
     kind: RuntimeKind,
@@ -436,13 +435,13 @@ impl StdioState {
         if index >= 3 {
             return None;
         }
-        self.0.borrow().streams.get(index).map(|stream| stream.file)
+        self.0.lock().unwrap().streams.get(index).map(|stream| stream.file)
     }
     pub(super) fn mode_cell(&self, index: usize) -> Option<u64> {
-        self.0.borrow().mode_cells.get(index).copied()
+        self.0.lock().unwrap().mode_cells.get(index).copied()
     }
     pub(super) fn stream(&self, file: u64) -> Result<Stream, StdioError> {
-        let r = self.0.borrow();
+        let r = self.0.lock().unwrap();
         if r.discarded {
             return Err(internal("discarded CRT stdio state"));
         }
@@ -455,7 +454,7 @@ impl StdioState {
     pub(super) fn descriptor(&self, fd: i32) -> Result<Descriptor, StdioError> {
         usize::try_from(fd)
             .ok()
-            .and_then(|fd| self.0.borrow().descriptors.get(fd).copied().flatten())
+            .and_then(|fd| self.0.lock().unwrap().descriptors.get(fd).copied().flatten())
             .ok_or(StdioError::Invalid)
     }
     pub(super) fn publish_descriptor(
@@ -480,11 +479,11 @@ impl StdioState {
             .revision
             .checked_add(1)
             .ok_or(StdioError::GenerationExhausted)?;
-        self.0.borrow_mut().descriptors[fd as usize] = Some(updated);
+        self.0.lock().unwrap().descriptors[fd as usize] = Some(updated);
         Ok(updated)
     }
     pub(super) fn open_streams(&self) -> Result<Vec<(u64, u64, u64)>, StdioError> {
-        let r = self.0.borrow();
+        let r = self.0.lock().unwrap();
         let mut result = Vec::new();
         result
             .try_reserve_exact(r.streams.len())
@@ -529,7 +528,7 @@ impl StdioState {
     }
     pub(super) fn preflight(&self, p: &Proc, file: u64) -> Result<(), StdioError> {
         let stream = self.stream(file)?;
-        let r = self.0.borrow();
+        let r = self.0.lock().unwrap();
         if let Some(block) = r
             .blocks
             .iter()
@@ -562,10 +561,10 @@ impl StdioState {
             .checked_add(1)
             .ok_or(StdioError::GenerationExhausted)?;
         self.preflight(p, file)?;
-        let legacy = self.0.borrow().legacy;
+        let legacy = self.0.lock().unwrap().legacy;
         let (bytes, size) = presentation(p, legacy, updated)?;
         p.space.wr(file, &bytes[..size])?;
-        let mut r = self.0.borrow_mut();
+        let mut r = self.0.lock().unwrap();
         *r.streams
             .iter_mut()
             .find(|s| s.file == file)
@@ -596,7 +595,7 @@ impl StdioState {
         };
         self.preflight(p, file)?;
         let generation = {
-            let r = self.0.borrow();
+            let r = self.0.lock().unwrap();
             next(&r)?
         };
         let revision = old
@@ -606,7 +605,7 @@ impl StdioState {
         self.validate_buffer(p, old.buffer)?;
         let new_block = if mode != IONBF && user == 0 {
             self.0
-                .borrow_mut()
+                .lock().unwrap()
                 .blocks
                 .try_reserve(1)
                 .map_err(|_| StdioError::NoMemory)?;
@@ -642,7 +641,7 @@ impl StdioState {
         updated.pushback = None;
         updated.pending_cr = false;
         let result = (|| {
-            let (bytes, size) = presentation(p, self.0.borrow().legacy, updated)?;
+            let (bytes, size) = presentation(p, self.0.lock().unwrap().legacy, updated)?;
             p.space.wr(file, &bytes[..size])?;
             Ok(())
         })();
@@ -654,7 +653,7 @@ impl StdioState {
             }
             return Err(error);
         }
-        let mut r = self.0.borrow_mut();
+        let mut r = self.0.lock().unwrap();
         if let Some(block) = new_block {
             r.blocks.push(block);
         }
@@ -675,7 +674,7 @@ impl StdioState {
         {
             self.preflight(p, file)?;
             self.0
-                .borrow_mut()
+                .lock().unwrap()
                 .blocks
                 .try_reserve(1)
                 .map_err(|_| StdioError::NoMemory)?;
@@ -694,7 +693,7 @@ impl StdioState {
                     return Err(error);
                 }
             };
-            self.0.borrow_mut().blocks.push(block);
+            self.0.lock().unwrap().blocks.push(block);
             Ok(updated)
         } else {
             self.validate_buffer(p, old.buffer)?;
@@ -707,7 +706,7 @@ impl StdioState {
         {
             let block = self
                 .0
-                .borrow()
+                .lock().unwrap()
                 .blocks
                 .iter()
                 .find(|b| b.base == address)
@@ -723,14 +722,14 @@ impl StdioState {
         {
             let block = self
                 .0
-                .borrow()
+                .lock().unwrap()
                 .blocks
                 .iter()
                 .find(|b| b.base == address)
                 .copied()
                 .ok_or_else(|| internal("automatic CRT buffer ownership missing"))?;
             release_block(p, block)?;
-            self.0.borrow_mut().blocks.retain(|b| b.base != address);
+            self.0.lock().unwrap().blocks.retain(|b| b.base != address);
         }
         Ok(())
     }
@@ -752,7 +751,7 @@ impl StdioState {
         flags: i32,
     ) -> Result<i32, StdioError> {
         let (fd, generation) = {
-            let mut r = self.0.borrow_mut();
+            let mut r = self.0.lock().unwrap();
             if r.discarded {
                 return Err(internal("discarded CRT stdio state"));
             }
@@ -773,7 +772,7 @@ impl StdioState {
         // Two live descriptors cannot both claim one transferred HANDLE.
         if self
             .0
-            .borrow()
+            .lock().unwrap()
             .descriptors
             .iter()
             .flatten()
@@ -784,7 +783,7 @@ impl StdioState {
         p.objects
             .retain_many(&[descriptor.object.ok_or(StdioError::Invalid)?])
             .map_err(|e| StdioError::Internal(e.into()))?;
-        let mut r = self.0.borrow_mut();
+        let mut r = self.0.lock().unwrap();
         if fd as usize == r.descriptors.len() {
             r.descriptors.push(Some(descriptor));
         } else {
@@ -828,7 +827,7 @@ impl StdioState {
             .checked_add(1)
             .ok_or(StdioError::GenerationExhausted)?;
         let (slot, generation, legacy, stride) = {
-            let mut r = self.0.borrow_mut();
+            let mut r = self.0.lock().unwrap();
             let slot = r.streams.iter().position(|s| !s.open);
             if slot.is_none() {
                 r.streams.try_reserve(1).map_err(|_| StdioError::NoMemory)?;
@@ -842,7 +841,7 @@ impl StdioState {
             None
         };
         let file = if let Some(slot) = slot {
-            self.0.borrow().streams[slot].file
+            self.0.lock().unwrap().streams[slot].file
         } else {
             block.ok_or_else(|| internal("missing FILE shell"))?.base
         };
@@ -867,7 +866,7 @@ impl StdioState {
             }
             return Err(error);
         }
-        let mut r = self.0.borrow_mut();
+        let mut r = self.0.lock().unwrap();
         if let Some(block) = block {
             r.blocks.push(block);
         }
@@ -895,7 +894,7 @@ impl StdioState {
         let old = self.stream(file)?;
         self.preflight(p, file)?;
         let generation = {
-            let r = self.0.borrow();
+            let r = self.0.lock().unwrap();
             next(&r)?
         };
         let revision = old
@@ -919,9 +918,9 @@ impl StdioState {
         updated.generation = generation;
         updated.revision = revision;
         updated.buffer = Buffer::Unbuffered;
-        let (bytes, size) = presentation(p, self.0.borrow().legacy, updated)?;
+        let (bytes, size) = presentation(p, self.0.lock().unwrap().legacy, updated)?;
         p.space.wr(file, &bytes[..size])?;
-        let mut r = self.0.borrow_mut();
+        let mut r = self.0.lock().unwrap();
         *r.streams
             .iter_mut()
             .find(|s| s.file == file)
@@ -952,10 +951,10 @@ impl StdioState {
                 return Err(StdioError::Host(error));
             }
             let last = p.objects.release(id);
-            self.0.borrow_mut().descriptors[fd as usize] = None;
+            self.0.lock().unwrap().descriptors[fd as usize] = None;
             crate::user::windows::dll::finish_close(last).map_err(StdioError::Host)?;
         } else {
-            self.0.borrow_mut().descriptors[fd as usize] = None;
+            self.0.lock().unwrap().descriptors[fd as usize] = None;
         }
         Ok(())
     }
@@ -963,7 +962,7 @@ impl StdioState {
     /// or write FILE/mode cells; the process's handle-table drain owns those.
     pub(super) fn discard(&self, p: &mut Proc) -> Result<(), StdioError> {
         let (blocks, descriptors) = {
-            let mut r = self.0.borrow_mut();
+            let mut r = self.0.lock().unwrap();
             r.discarded = true;
             for stream in &mut r.streams {
                 stream.open = false;
@@ -1167,12 +1166,12 @@ pub(crate) fn prepare(
                 .stream = Some(file);
         }
     }
-    let state = StdioState(Rc::new(RefCell::new(registry)));
+    let state = StdioState(Arc::new(Mutex::new(registry)));
     let mut pinned = false;
     let initialized = (|| -> Result<(), StdioError> {
         // All publication ranges preflighted; no callback can change mappings.
         {
-            let r = state.0.borrow();
+            let r = state.0.lock().unwrap();
             probe(p, r.files_base, slots * stride, true)?;
             for cell in r.mode_cells {
                 probe(p, cell, 4, true)?;
@@ -1182,7 +1181,7 @@ pub(crate) fn prepare(
             .retain_many(&pins)
             .map_err(|e| StdioError::Internal(e.into()))?;
         pinned = true;
-        let r = state.0.borrow();
+        let r = state.0.lock().unwrap();
         p.space.w32(r.mode_cells[0], O_TEXT as u32)?;
         p.space.w32(r.mode_cells[1], 0)?;
         for stream in r.streams.iter().copied() {
@@ -1193,7 +1192,7 @@ pub(crate) fn prepare(
     })();
     if let Err(original) = initialized {
         if !pinned {
-            for descriptor in &mut state.0.borrow_mut().descriptors {
+            for descriptor in &mut state.0.lock().unwrap().descriptors {
                 if let Some(d) = descriptor {
                     d.object = None;
                 }

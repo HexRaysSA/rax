@@ -46,10 +46,14 @@ impl Mmu {
         {
             return None;
         }
-        // SAFETY: identical mapping and lifetime to read_phys's RAM copy.
-        // [paddr,paddr+LEN) fits this MMU's contiguous mapping; the byte array
-        // has alignment one and is returned by value.
-        Some(unsafe { ((self.ram_host_base + paddr as usize) as *const [u8; MAX_INSN_LEN]).read() })
+        let mut out = [0u8; MAX_INSN_LEN];
+        unsafe {
+            crate::vm::memory::atomic_ram::read_bytes_relaxed_ptr(
+                (self.ram_host_base + paddr as usize) as *const u8,
+                &mut out,
+            );
+        }
+        Some(out)
     }
 
     #[inline(always)]
@@ -136,6 +140,9 @@ impl Mmu {
         if self.read_shared_ioapic(paddr, buf)? {
             return Ok(());
         }
+        if self.read_shared_hpet(paddr, buf)? {
+            return Ok(());
+        }
         if self.read_shared_lapic(paddr, buf)? {
             return Ok(());
         }
@@ -143,7 +150,11 @@ impl Mmu {
         if Self::is_lapic_addr(paddr) {
             let offset = paddr - LAPIC_BASE;
             let aligned_offset = offset & !0x3;
-            let value = self.lapic.borrow().read(aligned_offset);
+            let lapic = self
+                .lapic
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let value = lapic.read(aligned_offset);
             // LAPIC reads are always 32-bit aligned
             match buf.len() {
                 1 => {
@@ -168,7 +179,7 @@ impl Mmu {
                     buf[1] = ((value >> 8) & 0xFF) as u8;
                     buf[2] = ((value >> 16) & 0xFF) as u8;
                     buf[3] = ((value >> 24) & 0xFF) as u8;
-                    let value2 = self.lapic.borrow().read(aligned_offset + 0x10);
+                    let value2 = lapic.read(aligned_offset + 0x10);
                     buf[4] = (value2 & 0xFF) as u8;
                     buf[5] = ((value2 >> 8) & 0xFF) as u8;
                     buf[6] = ((value2 >> 16) & 0xFF) as u8;
@@ -180,46 +191,41 @@ impl Mmu {
         }
 
         // PCI MMIO aperture: route to the device whose BAR covers paddr, else
-        // open-bus (0xFF). Trivially skipped when no PCI devices are attached.
+        // open-bus (0xFF). Releases the PCI bridge lock before entering the
+        // target endpoint so parallel vCPUs never serialize across devices.
         if self.in_pci_aperture(paddr) {
             if let Some(ref pci) = self.pci {
-                if let Ok(mut bridge) = pci.lock() {
-                    if bridge.mmio_read(paddr, buf) {
-                        return Ok(());
-                    }
+                if crate::devices::pci::PciStub::mmio_read_via(pci, paddr, buf).unwrap_or(false) {
+                    return Ok(());
                 }
             }
             buf.fill(0xFF);
             return Ok(());
         }
 
-        // Fast path: direct host-pointer copy for in-RAM physical addresses
-        // (LAPIC MMIO was already handled above).
+        // Fast path: data-race-free atomic copy for in-RAM physical addresses.
         if self.in_ram(paddr, buf.len()) {
-            // SAFETY: [paddr, paddr+len) is within the single contiguous RAM mmap
-            // region [0, ram_len); ram_host_base is that region's stable host base.
-            // `buf` is a caller-owned slice that never aliases guest memory.
             unsafe {
-                std::ptr::copy_nonoverlapping(
+                crate::vm::memory::atomic_ram::read_bytes_relaxed_ptr(
                     (self.ram_host_base + paddr as usize) as *const u8,
-                    buf.as_mut_ptr(),
-                    buf.len(),
+                    buf,
                 );
             }
             return Ok(());
         }
 
-        self.memory
-            .read_slice(buf, GuestAddress(paddr))
-            .map_err(|source| {
-                fault::guest_access_fault(MemoryAccessKind::Read, paddr, buf.len(), source)
-            })
+        crate::vm::memory::atomic_ram::read_bytes_relaxed(&self.memory, paddr, buf).map_err(
+            |source| fault::guest_access_fault(MemoryAccessKind::Read, paddr, buf.len(), source),
+        )
     }
 
     /// Write bytes to guest memory (physical address).
     #[inline(always)]
     pub fn write_phys(&self, paddr: u64, buf: &[u8]) -> Result<()> {
         if self.write_shared_ioapic(paddr, buf)? {
+            return Ok(());
+        }
+        if self.write_shared_hpet(paddr, buf)? {
             return Ok(());
         }
         if self.write_shared_lapic(paddr, buf)? {
@@ -248,54 +254,57 @@ impl Mmu {
                         | ((buf[5] as u32) << 8)
                         | ((buf[6] as u32) << 16)
                         | ((buf[7] as u32) << 24);
-                    self.lapic.borrow_mut().write(aligned_offset, lo);
-                    self.lapic.borrow_mut().write(aligned_offset + 0x10, hi);
+                    let mut lapic = self
+                        .lapic
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    lapic.write(aligned_offset, lo);
+                    lapic.write(aligned_offset + 0x10, hi);
                     return Ok(());
                 }
                 _ => return Ok(()),
             };
-            self.lapic.borrow_mut().write(aligned_offset, value);
+            self.lapic
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .write(aligned_offset, value);
             return Ok(());
         }
 
         // PCI MMIO aperture: route to the device whose BAR covers paddr, else
-        // drop the write (open bus). Trivially skipped with no PCI devices.
+        // drop the write (open bus). Releases the PCI bridge lock before
+        // entering the target endpoint.
         if self.in_pci_aperture(paddr) {
             if let Some(ref pci) = self.pci {
-                if let Ok(mut bridge) = pci.lock() {
-                    bridge.mmio_write(paddr, buf);
-                }
+                let _ = crate::devices::pci::PciStub::mmio_write_via(pci, paddr, buf);
             }
             return Ok(());
         }
 
-        // Fast path: direct host-pointer copy for in-RAM physical addresses
-        // (LAPIC MMIO was already handled above).
+        // Fast path: data-race-free atomic copy for in-RAM physical addresses.
         if self.in_ram(paddr, buf.len()) {
             if crate::vm::memory::reservations::write_watches_active() {
                 return self.write_observed_ram(paddr, buf);
             }
-            // SAFETY: [paddr, paddr+len) is within the single contiguous RAM mmap
-            // region [0, ram_len); ram_host_base is that region's stable host base.
-            // `buf` is a caller-owned slice that never aliases guest memory.
+            let host = self.ram_host_base + paddr as usize;
             unsafe {
-                std::ptr::copy_nonoverlapping(
-                    buf.as_ptr(),
-                    (self.ram_host_base + paddr as usize) as *mut u8,
-                    buf.len(),
-                );
+                crate::vm::memory::atomic_ram::write_bytes_relaxed_ptr(host as *mut u8, buf);
             }
+            self.memory_domain.notify_host_write(host, buf.len());
+            self.code_pages
+                .notify_write_host(host, buf.len(), self.kick.as_ref());
             return Ok(());
         }
 
         if crate::vm::memory::reservations::write_watches_active() {
             return self.write_observed_ram(paddr, buf);
         }
-        self.memory
-            .write_slice(buf, GuestAddress(paddr))
-            .map_err(|source| {
-                fault::guest_access_fault(MemoryAccessKind::Write, paddr, buf.len(), source)
-            })
+        crate::vm::memory::atomic_ram::write_bytes_relaxed(&self.memory, paddr, buf).map_err(
+            |source| fault::guest_access_fault(MemoryAccessKind::Write, paddr, buf.len(), source),
+        )?;
+        self.code_pages
+            .notify_write_memory(&self.memory, paddr, buf.len(), self.kick.as_ref());
+        Ok(())
     }
 
     fn write_observed_ram(&self, paddr: u64, buf: &[u8]) -> Result<()> {

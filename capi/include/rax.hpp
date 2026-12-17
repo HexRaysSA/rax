@@ -697,6 +697,114 @@ private:
     }
 };
 
+// Multi-vCPU virtual machine RAII wrapper (ABI 1.20).
+// stop() and kick() are thread-safe from any thread while run() is executing.
+class Vm {
+public:
+    explicit Vm(const rax_vm_config& cfg) {
+        rax_vm_config c = cfg;
+        if (c.size == 0) c.size = sizeof(rax_vm_config);
+        check(rax_vm_open(&c, &h_));
+    }
+    Vm(Arch arch, uint32_t mode, uint32_t vcpuCount,
+       uint32_t threadingMode = RAX_THREADING_AUTO,
+       uint64_t memBase = 0, uint64_t memSize = 0) {
+        rax_vm_config cfg{};
+        cfg.size = sizeof(cfg);
+        cfg.arch = static_cast<int32_t>(arch);
+        cfg.mode = mode;
+        cfg.vcpu_count = vcpuCount;
+        cfg.mem_base = memBase;
+        cfg.mem_size = memSize;
+        cfg.mem_perms = RAX_PROT_ALL;
+        cfg.threading_mode = threadingMode;
+        check(rax_vm_open(&cfg, &h_));
+    }
+    ~Vm() { if (h_) rax_vm_close(h_); }
+    Vm(const Vm&) = delete;
+    Vm& operator=(const Vm&) = delete;
+    Vm(Vm&& other) noexcept : h_(std::exchange(other.h_, nullptr)) {}
+    Vm& operator=(Vm&& other) noexcept {
+        if (this != &other) {
+            if (h_) rax_vm_close(h_);
+            h_ = std::exchange(other.h_, nullptr);
+        }
+        return *this;
+    }
+
+    uint32_t vcpuCount() const noexcept { return rax_vm_vcpu_count(h_); }
+    void memMap(uint64_t addr, uint64_t size, uint32_t perms = RAX_PROT_ALL) {
+        check(rax_vm_mem_map(h_, addr, size, perms));
+    }
+    void memRead(uint64_t addr, void* buf, size_t len) const {
+        check(rax_vm_mem_read(h_, addr, buf, len));
+    }
+    std::vector<uint8_t> memRead(uint64_t addr, size_t len) const {
+        std::vector<uint8_t> out(len);
+        if (len) memRead(addr, out.data(), len);
+        return out;
+    }
+    void memWrite(uint64_t addr, const void* bytes, size_t len) {
+        check(rax_vm_mem_write(h_, addr, bytes, len));
+    }
+    void memWrite(uint64_t addr, const std::vector<uint8_t>& bytes) {
+        if (!bytes.empty()) memWrite(addr, bytes.data(), bytes.size());
+    }
+    uint64_t regU64(uint32_t vcpuId, int regid) {
+        uint64_t v = 0;
+        check(rax_vm_vcpu_reg_read_u64(h_, vcpuId, regid, &v));
+        return v;
+    }
+    void setRegU64(uint32_t vcpuId, int regid, uint64_t value) {
+        check(rax_vm_vcpu_reg_write_u64(h_, vcpuId, regid, value));
+    }
+    void run(uint64_t maxInsnsPerVcpu = 0, uint64_t timeoutUs = 0) {
+        check(rax_vm_run(h_, maxInsnsPerVcpu, timeoutUs));
+    }
+    void stop() noexcept { rax_vm_stop(h_); }
+    void kick(uint32_t vcpuId) { check(rax_vm_vcpu_kick(h_, vcpuId)); }
+    rax_exit lastExit(uint32_t vcpuId) const {
+        rax_exit e{};
+        check(rax_vm_vcpu_last_exit(h_, vcpuId, &e));
+        return e;
+    }
+    rax_vm* handle() const noexcept { return h_; }
+
+private:
+    rax_vm* h_ = nullptr;
+    static void check(rax_status st) {
+        if (st != RAX_OK) throw Error(static_cast<Status>(st), rax_strerror(st));
+    }
+};
+
+// Parallel batch static decode (ABI 1.20).
+inline std::vector<rax_decoded> decodeBatch(const std::vector<rax_batch_item>& items,
+                                            uint32_t threads = 0,
+                                            std::vector<rax_status>* statusesOut = nullptr) {
+    std::vector<rax_decoded> out(items.size());
+    if (statusesOut) statusesOut->assign(items.size(), RAX_OK);
+    if (items.empty()) return out;
+    rax_status st = rax_decode_batch(
+        items.data(), items.size(), threads, out.data(),
+        statusesOut ? statusesOut->data() : nullptr);
+    if (st != RAX_OK) throw Error(static_cast<Status>(st), rax_strerror(st));
+    return out;
+}
+
+// Parallel batch static analysis summaries (ABI 1.20).
+inline std::vector<rax_analysis> analyzeBatch(const std::vector<rax_batch_item>& items,
+                                              uint32_t threads = 0,
+                                              std::vector<rax_status>* statusesOut = nullptr) {
+    std::vector<rax_analysis> out(items.size());
+    if (statusesOut) statusesOut->assign(items.size(), RAX_OK);
+    if (items.empty()) return out;
+    rax_status st = rax_analyze_batch(
+        items.data(), items.size(), threads, out.data(),
+        statusesOut ? statusesOut->data() : nullptr);
+    if (st != RAX_OK) throw Error(static_cast<Status>(st), rax_strerror(st));
+    return out;
+}
+
 } // namespace rax
 
 #endif // RAX_HPP

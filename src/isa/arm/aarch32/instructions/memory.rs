@@ -533,6 +533,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             2 => self.mem.read_halfword(address).map(u32::from),
             _ => self.mem.read_word(address),
         };
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
         match value {
             Ok(v) => {
                 self.cpu.regs[t] = v;
@@ -554,11 +555,13 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return ExecResult::MemoryFault(MemoryError::Unaligned(address));
         }
         let value = self.reg(t);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
         let stored = match size {
             1 => self.mem.write_byte(address, value as u8),
             2 => self.mem.write_halfword(address, value as u16),
             _ => self.mem.write_word(address, value),
         };
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         match stored {
             Ok(()) => ExecResult::Continue,
             Err(e) => ExecResult::MemoryFault(e),
@@ -1010,13 +1013,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let m = (raw & 0xF) as usize;
         let addr = self.cpu.regs[n];
         if byte {
-            let old = match self.mem.read_byte(addr) {
+            let old = match self.mem.atomic_swap_byte(addr, self.cpu.regs[m] as u8) {
                 Ok(v) => v,
                 Err(e) => return ExecResult::MemoryFault(e),
             };
-            if let Err(e) = self.mem.write_byte(addr, self.cpu.regs[m] as u8) {
-                return ExecResult::MemoryFault(e);
-            }
             self.cpu.regs[d] = old as u32;
         } else if self.pre_v6_hw_unaligned() {
             if self.cpu.cp15.sctlr.a() && (addr & 3) != 0 {
@@ -1024,26 +1024,20 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
             let rot = (addr & 3) * 8;
             let aligned = addr & !3;
-            let old = match self.mem.read_word(aligned) {
+            let old = match self.mem.atomic_swap_word(aligned, self.cpu.regs[m]) {
                 Ok(v) => v.rotate_right(rot),
                 Err(e) => return ExecResult::MemoryFault(e),
             };
-            if let Err(e) = self.mem.write_word(aligned, self.cpu.regs[m]) {
-                return ExecResult::MemoryFault(e);
-            }
             self.cpu.regs[d] = old;
         } else {
             if (self.cpu.cp15.sctlr.a() || self.mem.linux_user_unaligned_fixup()) && (addr & 3) != 0
             {
                 return self.pre_v6_align_fault(addr);
             }
-            let old = match self.mem.read_word(addr) {
+            let old = match self.mem.atomic_swap_word(addr, self.cpu.regs[m]) {
                 Ok(v) => v,
                 Err(e) => return ExecResult::MemoryFault(e),
             };
-            if let Err(e) = self.mem.write_word(addr, self.cpu.regs[m]) {
-                return ExecResult::MemoryFault(e);
-            }
             self.cpu.regs[d] = old;
         }
         ExecResult::Continue

@@ -74,6 +74,10 @@
 
 use super::bus::MmioDevice;
 use super::virtio::block_image::BlockImage;
+use std::sync::Arc;
+
+/// Callback invoked whenever the controller's aggregate interrupt line changes.
+pub type IrqCallback = Arc<dyn Fn(bool) + Send + Sync>;
 #[path = "ahci/checkpoint.rs"]
 mod checkpoint;
 #[path = "ahci/command.rs"]
@@ -448,6 +452,9 @@ pub struct AhciController<M: Mem> {
 
     // ---- Interrupt aggregation ----
     interrupt_pending: bool,
+
+    // Optional runtime interrupt-line callback (non-checkpointed runtime handle).
+    irq_callback: Option<IrqCallback>,
 }
 
 impl<M: Mem> AhciController<M> {
@@ -476,6 +483,7 @@ impl<M: Mem> AhciController<M> {
             disk,
             num_slots: 32,
             interrupt_pending: false,
+            irq_callback: None,
         }
     }
 
@@ -506,6 +514,29 @@ impl<M: Mem> AhciController<M> {
         self.interrupt_pending
     }
 
+    /// Attach an interrupt-line callback notified whenever `interrupt_pending` updates.
+    pub fn attach_irq_callback(&mut self, callback: IrqCallback) {
+        self.irq_callback = Some(callback);
+    }
+
+    /// Return the currently attached interrupt-line callback, if any.
+    pub fn irq_callback(&self) -> Option<IrqCallback> {
+        self.irq_callback.clone()
+    }
+
+    /// Latch `PxCI` bits without immediately executing commands.
+    /// Returns `true` if the port command engine is active and has pending slots.
+    pub fn queue_port_ci(&mut self, value: u32) -> bool {
+        self.port.ci |= value;
+        self.port.cmd & PXCMD_ST != 0 && self.port.ci != 0
+    }
+
+    /// Execute any pending command slots and update interrupt aggregation.
+    pub fn process_pending_commands(&mut self) {
+        self.process_commands();
+        self.refresh_interrupt();
+    }
+
     /// Clear the pending-interrupt latch (called after the interrupt is
     /// injected). Does not clear the sticky PxIS / IS register bits, which the
     /// guest acknowledges by write-1-clear.
@@ -517,6 +548,9 @@ impl<M: Mem> AhciController<M> {
             self.is |= 1;
         }
         self.interrupt_pending = self.ghc & GHC_IE != 0 && self.is != 0;
+        if let Some(cb) = &self.irq_callback {
+            cb(self.interrupt_pending);
+        }
     }
     fn raise_port_interrupt(&mut self, bits: u32) {
         self.port.is |= bits;
@@ -637,6 +671,7 @@ impl<M: Mem> AhciController<M> {
         self.is = 0;
         self.port = Port::new(present);
         self.interrupt_pending = false;
+        self.refresh_interrupt();
     }
 
     /// Write a per-port register (port 0 only).

@@ -356,7 +356,7 @@ mod tests {
                 pc: thread.cpu.pc(),
                 thread: &mut thread,
             };
-            let cpus = Ok(Rv::one(u64::from(commpage::NCPUS)));
+            let cpus = Ok(Rv::one(u64::from(ctx.proc.machine.ncpus.max(1))));
             let legacy = u64::from(priority::thread_qos::LEGACY);
             for (qos, flags, reserved, expected) in [
                 (legacy, 0, 0, cpus),

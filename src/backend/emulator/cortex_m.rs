@@ -37,7 +37,7 @@ mod context;
 struct Bridge {
     mem: Arc<GuestMemoryMmap>,
     fault: Arc<Mutex<Option<GuestMemoryFault>>>,
-    exclusive: Arc<Mutex<Option<(u64, u8)>>>,
+    exclusive: crate::vm::memory::reservations::Monitor,
 }
 
 impl Bridge {
@@ -69,8 +69,7 @@ impl Bridge {
 
     fn load(&self, addr: u64, buf: &mut [u8], access: MemoryAccessKind) -> MemResult<()> {
         let len = buf.len();
-        self.mem
-            .read_slice(buf, GuestAddress(addr))
+        crate::vm::memory::atomic_ram::read_bytes_relaxed(&self.mem, addr, buf)
             .map_err(|error| self.fail(addr, len, access, error))
     }
 }
@@ -81,20 +80,9 @@ impl ArmMemory for Bridge {
     }
 
     fn write(&mut self, addr: u64, data: &[u8]) -> MemResult<()> {
-        // A store that would fault part way publishes nothing.
-        if !self.mem.check_range(GuestAddress(addr), data.len()) {
-            let mut probe = vec![0u8; data.len()];
-            let error = self
-                .mem
-                .read_slice(&mut probe, GuestAddress(addr))
-                .err()
-                .unwrap_or(vm_memory::GuestMemoryError::InvalidGuestAddress(
-                    GuestAddress(addr),
-                ));
-            return Err(self.fail(addr, data.len(), MemoryAccessKind::Write, error));
-        }
-        self.mem
-            .write_slice(data, GuestAddress(addr))
+        // Preflight range before writing, invalidate peer exclusive monitors,
+        // and publish via data-race-free atomic_ram.
+        crate::vm::memory::reservations::write(&self.mem, addr, data)
             .map_err(|error| self.fail(addr, data.len(), MemoryAccessKind::Write, error))
     }
 
@@ -103,15 +91,27 @@ impl ArmMemory for Bridge {
     }
 
     fn mark_exclusive(&mut self, addr: u64, size: u8) {
-        *self.exclusive.lock().unwrap() = Some((addr, size));
+        self.exclusive.mark(addr, size);
     }
 
     fn check_exclusive(&mut self, addr: u64, size: u8) -> bool {
-        self.exclusive.lock().unwrap().take() == Some((addr, size))
+        self.exclusive.check(addr, size)
     }
 
     fn clear_exclusive(&mut self) {
-        *self.exclusive.lock().unwrap() = None;
+        self.exclusive.clear();
+    }
+
+    fn read_exclusive(&mut self, addr: u64, size: usize) -> MemResult<Vec<u8>> {
+        self.exclusive
+            .read_exclusive(&self.mem, addr, size)
+            .map_err(|error| self.fail(addr, size, MemoryAccessKind::Read, error))
+    }
+
+    fn write_exclusive(&mut self, addr: u64, data: &[u8]) -> MemResult<bool> {
+        self.exclusive
+            .write_exclusive(&self.mem, addr, data)
+            .map_err(|error| self.fail(addr, data.len(), MemoryAccessKind::Write, error))
     }
 
     fn requires_alignment(&self) -> bool {
@@ -132,7 +132,7 @@ pub struct CortexMVcpu {
     cpu: CortexMCpu,
     fault: Arc<Mutex<Option<GuestMemoryFault>>>,
     memory: Arc<GuestMemoryMmap>,
-    exclusive: Arc<Mutex<Option<(u64, u8)>>>,
+    exclusive: crate::vm::memory::reservations::Monitor,
     checkpoint_publication: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
@@ -146,7 +146,7 @@ impl CortexMVcpu {
     /// Creates a vCPU for `variant`.
     pub fn with_variant(id: u32, mem: Arc<GuestMemoryMmap>, variant: CortexMVariant) -> Self {
         let fault = Arc::new(Mutex::new(None));
-        let exclusive = Arc::new(Mutex::new(None));
+        let exclusive = crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register();
         let bridge = Bridge {
             mem: mem.clone(),
             fault: fault.clone(),

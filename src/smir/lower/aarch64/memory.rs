@@ -318,6 +318,7 @@ impl Aarch64Lowerer {
         }
         self.emit_store_spilled_mem_dst(0, dst, 0)?;
         self.emit_mem_helper_reload()?;
+        self.emit_tso_after_load();
         let done_off = self.code.position();
         self.emit(0x1400_0000); // b <done>  (back-patched)
         // fault label:
@@ -340,6 +341,7 @@ impl Aarch64Lowerer {
         width: MemWidth,
     ) -> Result<(), LowerError> {
         let size = Self::mem_width_bytes(width)?;
+        self.emit_tso_before_store();
 
         self.emit_mem_helper_spill()?;
         self.emit_push_scratch(30);
@@ -786,8 +788,18 @@ impl Aarch64Lowerer {
     ) -> Result<(), LowerError> {
         let rt = Self::dst_gpr_arm_or_x86(dst)?;
         let size = Self::mem_size(width)?;
+        if self.tso_strategy == ResolvedTsoStrategy::SoftwareLrcpc
+            && sign == SignExtend::Zero
+            && let Address::Direct(base) = addr
+            && let Ok(rn) = Self::base_gpr(*base)
+        {
+            self.emit_ldapr(rt, rn, size);
+            return Ok(());
+        }
         let opc = Self::load_opc(width, sign)?;
-        self.lower_mem_access(rt, addr, size, opc)
+        self.lower_mem_access(rt, addr, size, opc)?;
+        self.emit_tso_after_load();
+        Ok(())
     }
 
     pub(crate) fn lower_store_imm_addr_to_base(
@@ -851,11 +863,20 @@ impl Aarch64Lowerer {
         width: MemWidth,
     ) -> Result<(), LowerError> {
         if let VReg::Imm(value) = src {
+            self.emit_tso_before_store();
             return self.lower_store_imm(value, addr, width);
         }
 
         let rt = Self::gpr_arm_or_x86(src)?;
         let size = Self::mem_size(width)?;
+        if self.tso_strategy == ResolvedTsoStrategy::SoftwareLrcpc
+            && let Address::Direct(base) = addr
+            && let Ok(rn) = Self::base_gpr(*base)
+        {
+            self.emit_atomic_store(rt, rn, size);
+            return Ok(());
+        }
+        self.emit_tso_before_store();
         self.lower_mem_access(rt, addr, size, 0b00)
     }
 
@@ -903,11 +924,16 @@ impl Aarch64Lowerer {
         dst: VReg,
         addr: &Address,
         width: MemWidth,
+        order: MemoryOrder,
     ) -> Result<(), LowerError> {
         let rt = Self::dst_gpr_arm_or_x86(dst)?;
         let rn = Self::exclusive_base_gpr(addr)?;
         let size = Self::mem_size(width)?;
-        self.emit_load_exclusive(rt, rn, size);
+        let acquire = u32::from(matches!(
+            order,
+            MemoryOrder::Acquire | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+        ));
+        self.emit_load_exclusive_ordered(rt, rn, size, acquire);
         Ok(())
     }
 
@@ -917,6 +943,7 @@ impl Aarch64Lowerer {
         src: VReg,
         addr: &Address,
         width: MemWidth,
+        order: MemoryOrder,
     ) -> Result<(), LowerError> {
         let rs = Self::dst_gpr_arm_or_x86(status)?;
         let rt = Self::gpr_arm_or_x86(src)?;
@@ -932,7 +959,11 @@ impl Aarch64Lowerer {
             });
         }
         let size = Self::mem_size(width)?;
-        self.emit_store_exclusive(rs, rt, rn, size);
+        let release = u32::from(matches!(
+            order,
+            MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+        ));
+        self.emit_store_exclusive_ordered(rs, rt, rn, size, release);
         Ok(())
     }
 

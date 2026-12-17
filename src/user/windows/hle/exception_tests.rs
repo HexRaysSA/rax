@@ -1,7 +1,7 @@
 //! Synthetic scopes use actual smoke-process memory/TEB/stack mappings.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::user::windows::hle::dispatch::{self, CallSite, Outcome};
@@ -93,10 +93,10 @@ fn records(c: &mut Ctx, code: u32, context: &RegContext) -> (ExceptionRecord, Re
     )
 }
 
-struct DropProbe(Rc<Cell<usize>>);
+struct DropProbe(Arc<AtomicUsize>);
 impl Drop for DropProbe {
     fn drop(&mut self) {
-        self.0.set(self.0.get() + 1);
+        self.0.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -116,7 +116,7 @@ fn normal_protected_callbacks_keep_scope_until_owner_returns_all_abis() {
             cursor: sp - 64,
             framed: false,
         };
-        let drops = Rc::new(Cell::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
         let probe = DropProbe(drops.clone());
         let result = Flow::Protected {
             code: Some(CPP),
@@ -135,7 +135,7 @@ fn normal_protected_callbacks_keep_scope_until_owner_returns_all_abis() {
             dispatch::complete(p, &mut t, site, Ok(result)),
             Outcome::Continue
         );
-        assert_eq!(drops.get(), 0);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
         let callback_sp = t.frames[0].callback_sp.unwrap();
         t.cpu.set_sp(
             callback_sp
@@ -151,7 +151,7 @@ fn normal_protected_callbacks_keep_scope_until_owner_returns_all_abis() {
         assert_eq!(dispatch::callback_return(p, &mut t), Outcome::Continue);
         assert_eq!(t.cpu.pc(), 0x4560);
         assert_eq!(t.cpu.gpr(0), 18);
-        assert_eq!(drops.get(), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
         assert!(t.frames.is_empty());
     }
 }
@@ -161,10 +161,10 @@ fn selected_handler_disables_itself_and_does_not_drop_pending_owners_all_abis() 
     for arch in WinArch::ALL {
         with_context(arch, |c| {
             let sp = c.t.cpu.sp();
-            let calls = Rc::new(Cell::new(0));
+            let calls = Arc::new(AtomicUsize::new(0));
             let observed = calls.clone();
             let mut frame = owner(sp, sp - 64, Some(sp - 128));
-            let drops = Rc::new(Cell::new(0));
+            let drops = Arc::new(AtomicUsize::new(0));
             let probe = DropProbe(drops.clone());
             frame.cont = Some(Box::new(move |_, _| {
                 let _ = &probe;
@@ -178,7 +178,7 @@ fn selected_handler_disables_itself_and_does_not_drop_pending_owners_all_abis() 
                     assert_eq!(code, u64::from(CPP));
                     assert!(c.t.frames[0].cont.is_some());
                     assert!(c.t.frames[0].exception[0].handler.is_none());
-                    observed.set(observed.get() + 1);
+                    observed.fetch_add(1, Ordering::Relaxed);
                     Ok(Flow::TerminateProcess(91))
                 }),
             ));
@@ -191,8 +191,8 @@ fn selected_handler_disables_itself_and_does_not_drop_pending_owners_all_abis() 
                 result.invoke(c).unwrap(),
                 Flow::TerminateProcess(91)
             ));
-            assert_eq!(calls.get(), 1);
-            assert_eq!(drops.get(), 0);
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
             // A fresh recursive exception search cannot call the disabled one.
             assert!(
                 x86(c, &rec, u64::MAX, &mut Search::default())
@@ -200,7 +200,7 @@ fn selected_handler_disables_itself_and_does_not_drop_pending_owners_all_abis() 
                     .is_none()
             );
             c.t.frames.clear();
-            assert_eq!(drops.get(), 1);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
         });
     }
 }
@@ -498,7 +498,7 @@ fn prune_and_fiber_switch_move_or_drop_scope_ownership_all_abis() {
                 c.p, c.t, 0x10000, 0x1000, 1, 0x1234, 0,
             )
             .unwrap();
-            let drops = Rc::new(Cell::new(0));
+            let drops = Arc::new(AtomicUsize::new(0));
             let probe = DropProbe(drops.clone());
             let mut frame = owner(sp, sp - 64, None);
             frame.exception.push(ExceptionBoundary::new(
@@ -511,14 +511,14 @@ fn prune_and_fiber_switch_move_or_drop_scope_ownership_all_abis() {
             ));
             c.t.frames.push(frame);
             crate::user::windows::process::fiber::switch(c.p, c.t, other).unwrap();
-            assert_eq!(drops.get(), 0);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
             assert!(c.t.frames.is_empty());
             crate::user::windows::process::fiber::switch(c.p, c.t, original).unwrap();
             assert_eq!(c.t.frames[0].exception.len(), 1);
-            assert_eq!(drops.get(), 0);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
             dispatch::prune(c.t, sp + 1);
             assert!(c.t.frames.is_empty());
-            assert_eq!(drops.get(), 1);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
         });
     }
 }
@@ -631,7 +631,7 @@ fn protected_wait_keeps_scope_until_wait_continuation_completes_all_abis() {
             cursor: sp - 64,
             framed: false,
         };
-        let drops = Rc::new(Cell::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
         let probe = DropProbe(drops.clone());
         let result = Flow::Protected {
             code: None,
@@ -655,7 +655,7 @@ fn protected_wait_keeps_scope_until_wait_continuation_completes_all_abis() {
         );
         assert_eq!(t.frames[0].exception.len(), 1);
         assert!(t.frames[0].callback_sp.is_none());
-        assert_eq!(drops.get(), 0);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
         crate::user::windows::sync::on_cancel(
             p,
             tid,
@@ -669,7 +669,7 @@ fn protected_wait_keeps_scope_until_wait_continuation_completes_all_abis() {
         assert_eq!(t.cpu.gpr(0), 18);
         assert_eq!(t.cpu.pc(), 0x4560);
         assert!(t.frames.is_empty());
-        assert_eq!(drops.get(), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }
 
@@ -691,7 +691,7 @@ fn veh_continue_precedes_matching_scope_and_resume_trap_retires_it_all_abis() {
             framed: false,
         };
         p.seh.veh.push((1, 0x9870));
-        let drops = Rc::new(Cell::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
         let probe = DropProbe(drops.clone());
         let result = Flow::Protected {
             code: Some(CPP),
@@ -705,7 +705,7 @@ fn veh_continue_precedes_matching_scope_and_resume_trap_retires_it_all_abis() {
             dispatch::complete(p, &mut t, site, Ok(result)),
             Outcome::Continue
         );
-        assert_eq!(drops.get(), 0);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
         let callback_sp = t.frames.last().unwrap().callback_sp.unwrap();
         t.cpu
             .set_sp(callback_sp + if arch == WinArch::Arm64 { 0 } else { 8 });
@@ -716,7 +716,7 @@ fn veh_continue_precedes_matching_scope_and_resume_trap_retires_it_all_abis() {
         assert_eq!(dispatch::resume_return(p, &mut t, &API), Outcome::Continue);
         assert_eq!(t.cpu.pc(), 0x4560);
         assert!(t.frames.is_empty());
-        assert_eq!(drops.get(), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }
 
@@ -779,9 +779,9 @@ fn nested_dispatcher_containment_disables_each_filter_then_searches_real_outer_h
             cursor: sp - 64,
             framed: false,
         };
-        let hits = Rc::new(Cell::new(0));
+        let hits = Arc::new(AtomicUsize::new(0));
         let observed = hits.clone();
-        let drops = Rc::new(Cell::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
         let probe = DropProbe(drops.clone());
         let protected = Flow::Protected {
             code: Some(CPP),
@@ -791,7 +791,7 @@ fn nested_dispatcher_containment_disables_each_filter_then_searches_real_outer_h
                     code: None,
                     handler: Box::new(move |_, code| {
                         assert_eq!(code, u64::from(STATUS_ACCESS_VIOLATION));
-                        observed.set(observed.get() + 1);
+                        observed.fetch_add(1, Ordering::Relaxed);
                         Flow::call_checked(0x8760, Vec::new(), |_, _| {
                             panic!("recursive callback did not return")
                         })
@@ -827,7 +827,7 @@ fn nested_dispatcher_containment_disables_each_filter_then_searches_real_outer_h
             Outcome::Continue
         );
         assert_eq!(t.cpu.pc(), 0x5670);
-        assert_eq!(drops.get(), 0);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
         let ctx = RegContext::capture(&t.cpu);
         assert_eq!(
             seh::raise(
@@ -839,8 +839,8 @@ fn nested_dispatcher_containment_disables_each_filter_then_searches_real_outer_h
             Outcome::Continue
         );
         assert_eq!(t.cpu.pc(), 0x8760);
-        assert_eq!(hits.get(), 1);
-        assert_eq!(drops.get(), 0);
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
         let ctx = RegContext::capture(&t.cpu);
         assert_eq!(
             seh::raise(
@@ -852,22 +852,21 @@ fn nested_dispatcher_containment_disables_each_filter_then_searches_real_outer_h
             Outcome::Continue
         );
         assert_eq!(t.cpu.pc(), handler);
-        assert_eq!(hits.get(), 1, "disabled inner filter must not catch itself");
+        assert_eq!(hits.load(Ordering::Relaxed), 1, "disabled inner filter must not catch itself");
         assert_eq!(
-            drops.get(),
+            drops.load(Ordering::Relaxed),
             0,
             "search must not drop the pending exit owner"
         );
         assert!(t.frames[0].cont.is_some());
         t.frames.clear();
-        assert_eq!(drops.get(), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }
 
 #[test]
 fn selected_unwind_runs_inner_cleanup_before_handler_and_preserves_outer_all_abis() {
     use crate::user::windows::context::EXCEPTION_UNWINDING;
-    use std::cell::RefCell;
 
     for arch in WinArch::ALL {
         with_context(arch, |c| {
@@ -926,7 +925,7 @@ fn selected_unwind_runs_inner_cleanup_before_handler_and_preserves_outer_all_abi
                     size: if arch == WinArch::X64 { 24 } else { 16 },
                 };
             }
-            let trace = Rc::new(RefCell::new(Vec::new()));
+            let trace = Arc::new(Mutex::new(Vec::new()));
             let handler_trace = trace.clone();
             let mut frame = owner(sp, cursor, Some(callback_sp));
             frame.ret_addr = base + 0x240;
@@ -936,9 +935,9 @@ fn selected_unwind_runs_inner_cleanup_before_handler_and_preserves_outer_all_abi
                 Box::new(move |c, code| {
                     assert!(std::ptr::eq(c.api, &seh::DISPATCHER));
                     assert_eq!(code, u64::from(CPP));
-                    assert_eq!(&*handler_trace.borrow(), &[1, 2]);
+                    assert_eq!(&*handler_trace.lock().unwrap(), &[1, 2]);
                     assert!(c.t.frames[0].cont.is_some());
-                    handler_trace.borrow_mut().push(3);
+                    handler_trace.lock().unwrap().push(3);
                     Ok(Flow::TerminateProcess(91))
                 }),
             ));
@@ -965,14 +964,14 @@ fn selected_unwind_runs_inner_cleanup_before_handler_and_preserves_outer_all_abi
                 _ => panic!("guest inner search first"),
             };
             assert_eq!(target, inner);
-            trace.borrow_mut().push(1);
+            trace.lock().unwrap().push(1);
             let Flow::CallChecked { target, args, then } =
                 then(c, u64::from(disposition::CONTINUE_SEARCH)).unwrap()
             else {
                 panic!("guest inner cleanup before selected handler")
             };
             assert_eq!(target, inner);
-            trace.borrow_mut().push(2);
+            trace.lock().unwrap().push(2);
             assert_ne!(c.p.space.u32(args[0] + 4).unwrap() & EXCEPTION_UNWINDING, 0);
             assert!(c.t.frames[0].exception[0].handler.is_none());
 
@@ -1004,7 +1003,7 @@ fn selected_unwind_runs_inner_cleanup_before_handler_and_preserves_outer_all_abi
                 then(c, u64::from(disposition::CONTINUE_SEARCH)).unwrap(),
                 Flow::TerminateProcess(91)
             ));
-            assert_eq!(&*trace.borrow(), &[1, 2, 3]);
+            assert_eq!(&*trace.lock().unwrap(), &[1, 2, 3]);
             if arch == WinArch::X86 {
                 assert_eq!(
                     c.p.space
@@ -1024,9 +1023,9 @@ fn selected_unwind_data_fault_is_terminal_without_veh_or_owner_drop_all_abis() {
         with_context(arch, |c| {
             let sp = c.t.cpu.sp();
             let callback_sp = sp - 128;
-            let owner_drops = Rc::new(Cell::new(0));
+            let owner_drops = Arc::new(AtomicUsize::new(0));
             let owner_probe = DropProbe(owner_drops.clone());
-            let selected_drops = Rc::new(Cell::new(0));
+            let selected_drops = Arc::new(AtomicUsize::new(0));
             let selected_probe = DropProbe(selected_drops.clone());
             let mut frame = owner(sp, sp - 64, Some(callback_sp));
             frame.cont = Some(Box::new(move |_, _| {
@@ -1071,8 +1070,8 @@ fn selected_unwind_data_fault_is_terminal_without_veh_or_owner_drop_all_abis() {
             assert_eq!(fault.addr, recs.record + 4);
             assert!(fault.write);
             assert!(c.t.frames[0].exception[0].handler.is_none());
-            assert_eq!(selected_drops.get(), 1);
-            assert_eq!(owner_drops.get(), 0);
+            assert_eq!(selected_drops.load(Ordering::Relaxed), 1);
+            assert_eq!(owner_drops.load(Ordering::Relaxed), 0);
             let site = CallSite {
                 api: &seh::DISPATCHER,
                 entry_pc: c.entry_pc,
@@ -1089,11 +1088,11 @@ fn selected_unwind_data_fault_is_terminal_without_veh_or_owner_drop_all_abis() {
             assert_eq!(c.t.cpu.pc(), before_pc, "no invented VEH repair callback");
             assert_eq!(c.t.frames.len(), 1);
             assert!(c.t.frames[0].cont.is_some());
-            assert_eq!(owner_drops.get(), 0);
+            assert_eq!(owner_drops.load(Ordering::Relaxed), 0);
             // The terminal scheduler owns disposal, represented explicitly
             // here; diagnosis itself did not abandon the protected guard.
             c.t.frames.clear();
-            assert_eq!(owner_drops.get(), 1);
+            assert_eq!(owner_drops.load(Ordering::Relaxed), 1);
         });
     }
 }
@@ -1150,9 +1149,9 @@ fn selected_unwind_rejects_nonsearch_dispositions_without_handler_or_owner_drop_
                         size: if arch == WinArch::X64 { 12 } else { 8 },
                     };
                 }
-                let drops = Rc::new(Cell::new(0));
+                let drops = Arc::new(AtomicUsize::new(0));
                 let probe = DropProbe(drops.clone());
-                let calls = Rc::new(Cell::new(0));
+                let calls = Arc::new(AtomicUsize::new(0));
                 let observed = calls.clone();
                 let mut frame = owner(sp, cursor, Some(callback_sp));
                 frame.cont = Some(Box::new(move |_, _| {
@@ -1163,7 +1162,7 @@ fn selected_unwind_rejects_nonsearch_dispositions_without_handler_or_owner_drop_
                     Some(CPP),
                     cursor,
                     Box::new(move |_, _| {
-                        observed.set(observed.get() + 1);
+                        observed.fetch_add(1, Ordering::Relaxed);
                         Ok(Flow::TerminateProcess(91))
                     }),
                 ));
@@ -1202,10 +1201,10 @@ fn selected_unwind_rejects_nonsearch_dispositions_without_handler_or_owner_drop_
                     message,
                     format!("synthetic SEH unwind unsupported disposition {rejected:#x}")
                 );
-                assert_eq!(calls.get(), 0);
+                assert_eq!(calls.load(Ordering::Relaxed), 0);
                 assert!(c.t.frames[0].exception[0].handler.is_none());
                 assert!(c.t.frames[0].cont.is_some());
-                assert_eq!(drops.get(), 0);
+                assert_eq!(drops.load(Ordering::Relaxed), 0);
                 if arch == WinArch::X86 {
                     assert_eq!(
                         c.p.space
@@ -1227,9 +1226,9 @@ fn selected_unwind_rejects_nonsearch_dispositions_without_handler_or_owner_drop_
                     dispatch::complete(c.p, c.t, site, Err(ApiErr::Internal(message.clone()))),
                     Outcome::Fail(message)
                 );
-                assert_eq!(drops.get(), 0);
+                assert_eq!(drops.load(Ordering::Relaxed), 0);
                 c.t.frames.clear();
-                assert_eq!(drops.get(), 1);
+                assert_eq!(drops.load(Ordering::Relaxed), 1);
             });
         }
     }

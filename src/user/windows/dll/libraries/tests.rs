@@ -939,7 +939,7 @@ fn unready_native_handles_cannot_acquire_counted_or_pinned_ownership_all_abis() 
             assert_eq!(p.modules.list[index].load_count, 0);
             assert_eq!(p.space.ptr(out, arch.ptr_size()).unwrap(), 0);
             assert!(p.loader.is_idle());
-            assert!(p.loader.abandoned.borrow().is_empty());
+            assert!(p.loader.abandoned.lock().unwrap().is_empty());
         }
         let borrowed = invoke(p, &mut t, "GetModuleHandleExW", &[6, base, out]).unwrap();
         assert!(matches!(borrowed, Flow::Ret(Value::Int(1))));
@@ -1066,7 +1066,7 @@ fn free_and_exit_unmaps_data_without_returning_to_guest_code_all_abis() {
             crate::user::windows::memory::mem::FREE
         );
         assert!(p.loader.is_idle());
-        assert!(p.loader.abandoned.borrow().is_empty());
+        assert!(p.loader.abandoned.lock().unwrap().is_empty());
     }
 }
 
@@ -1088,7 +1088,7 @@ fn abandoned_native_initializer_cleans_resources_before_reporting_failure_all_ab
         let error = cleanup_abandoned(p, &mut t).unwrap_err();
         assert!(error.contains("resource journals cleaned"));
         assert!(p.loader.is_idle());
-        assert!(p.loader.abandoned.borrow().is_empty());
+        assert!(p.loader.abandoned.lock().unwrap().is_empty());
         assert_eq!(p.modules.by_name("leaf.dll"), None);
         assert_eq!(p.modules.by_base(base), None);
         assert_eq!(
@@ -1129,7 +1129,7 @@ fn loader_lock_is_reentrant_and_released_before_normal_return_all_abis() {
         .unwrap();
         assert!(matches!(result, Flow::Ret(Value::Int(9))));
         assert!(c.p.loader.is_idle());
-        assert!(c.p.loader.abandoned.borrow().is_empty());
+        assert!(c.p.loader.abandoned.lock().unwrap().is_empty());
     }
 }
 
@@ -1156,11 +1156,11 @@ fn abandoned_nested_guards_release_every_level_all_abis() {
         )
         .unwrap();
         assert!(matches!(result, Flow::Ret(Value::None)));
-        assert_eq!(c.p.loader.abandoned.borrow().len(), 2);
+        assert_eq!(c.p.loader.abandoned.lock().unwrap().len(), 2);
         let error = cleanup_abandoned(c.p, c.t).unwrap_err();
         assert!(error.contains("resource journals cleaned"));
         assert!(c.p.loader.is_idle(), "neither reentrant level may leak");
-        assert!(c.p.loader.abandoned.borrow().is_empty());
+        assert!(c.p.loader.abandoned.lock().unwrap().is_empty());
     }
 }
 
@@ -1286,7 +1286,7 @@ fn module_handle_ex_invalid_flags_do_not_publish_or_acquire_all_abis() {
             assert_eq!(c.last_error().unwrap(), ERROR_INVALID_PARAMETER);
             assert_eq!(c.read_ptr(out).unwrap(), 0);
             assert!(c.p.loader.is_idle());
-            assert!(c.p.loader.abandoned.borrow().is_empty());
+            assert!(c.p.loader.abandoned.lock().unwrap().is_empty());
         }
     }
 }

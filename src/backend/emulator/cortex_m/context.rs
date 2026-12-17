@@ -64,10 +64,7 @@ impl CortexMVcpu {
                 .lock()
                 .map_err(|_| invalid("fault lock poisoned"))?,
             exclusive: if retain_reservation {
-                *self
-                    .exclusive
-                    .lock()
-                    .map_err(|_| invalid("exclusive lock poisoned"))?
+                self.exclusive.get().map(|r| (r.address, r.size))
             } else {
                 None
             },
@@ -106,11 +103,6 @@ impl CortexMVcpu {
                 .lock()
                 .map_err(|_| invalid("fault lock poisoned"))?,
         );
-        drop(
-            self.exclusive
-                .lock()
-                .map_err(|_| invalid("exclusive lock poisoned"))?,
-        );
         let mut candidate = Self::with_variant(self.id, self.memory.clone(), self.cpu.variant());
         image.core.install(&mut candidate.cpu);
         candidate.cpu.retain_checkpoint_host_controls(&self.cpu);
@@ -118,10 +110,11 @@ impl CortexMVcpu {
             .fault
             .lock()
             .map_err(|_| invalid("fresh fault lock poisoned"))? = image.fault;
-        *candidate
-            .exclusive
-            .lock()
-            .map_err(|_| invalid("fresh exclusive lock poisoned"))? = image.exclusive;
+        if let Some((addr, size)) = image.exclusive {
+            candidate.exclusive.mark(addr, size);
+        } else {
+            candidate.exclusive.clear();
+        }
         if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
             != crate::codec::serialize(state).map_err(invalid)?
         {

@@ -375,6 +375,7 @@ fn kernel_clone(c: &mut Ctx<'_>, args: CloneArgs) -> Result<Outcome, Errno> {
             .set_user_debug_status(parent.vcpu().last_user_debug_status());
     }
     child.sigmask = c.t.sigmask;
+    child.cpu_affinity = c.t.cpu_affinity;
     child.comm = c.t.comm.clone();
     // copy_seccomp: the filters are shared, and no_new_privs is kept, as
     // are the thread flags.
@@ -593,7 +594,11 @@ pub fn unshare(c: &mut Ctx<'_>, flags: u64) -> SysResult {
     if flags & CLONE_SYSVSEM != 0
         && let Some(undo) = c.t.sysvsem.take()
     {
-        let others = c.thread_refs().iter().any(|t| t.sysvsem.is_some());
+        let others = c.thread_refs().iter().any(|t| t.sysvsem.is_some())
+            || c.p
+                .parallel_inboxes
+                .as_ref()
+                .is_some_and(|m| m.any_other_sysvsem(c.t.tid));
         super::ipc::leave_undo_list(c.p, &undo, others);
     }
     Ok(0)

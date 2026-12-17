@@ -538,6 +538,80 @@ impl WinCpu {
         }
     }
 
+    /// Runs at most `budget` instructions while polling `kick` between
+    /// `KUSER_SHARED_DATA` refresh chunks (`REFRESH_INSNS`), discarding native
+    /// JIT code on [`crate::vm::sync::kick_bits::SMC_INVALIDATE`] and returning
+    /// [`CpuStop::Yield`] promptly on pause/stop kicks.
+    pub fn run_interruptible(
+        &mut self,
+        budget: u64,
+        kick: &crate::vm::sync::VcpuKick,
+    ) -> CpuStop {
+        use crate::vm::sync::kick_bits;
+        if budget == 0 {
+            return CpuStop::Yield;
+        }
+        match self {
+            WinCpu::X86(cpu, _) => {
+                let mut remaining = budget;
+                while remaining > 0 {
+                    if kick.is_pending() {
+                        let bits = kick.take_all();
+                        if bits & (kick_bits::SMC | kick_bits::TLB) != 0 {
+                            cpu.discard_native_code();
+                        }
+                        if bits & (kick_bits::STOP | kick_bits::QUIESCE | kick_bits::DEBUG) != 0 {
+                            return CpuStop::Yield;
+                        }
+                    }
+                    if let Err(error) = super::system_time::observe(0, cpu.space()) {
+                        return CpuStop::Internal(error);
+                    }
+                    let chunk = remaining.min(super::system_time::REFRESH_INSNS);
+                    let (exit, retired) = cpu.run_budget_retired(chunk);
+                    let stop = map_x86_exit(exit);
+                    if !matches!(stop, CpuStop::Yield) {
+                        return stop;
+                    }
+                    if retired < chunk {
+                        return CpuStop::Yield;
+                    }
+                    remaining -= retired;
+                }
+                CpuStop::Yield
+            }
+            WinCpu::Arm64(cpu) => {
+                let mut remaining = budget;
+                while remaining > 0 {
+                    if kick.is_pending() {
+                        let bits = kick.take_all();
+                        if bits & (kick_bits::SMC | kick_bits::TLB) != 0 {
+                            cpu.discard_native_code();
+                        }
+                        if bits & (kick_bits::STOP | kick_bits::QUIESCE | kick_bits::DEBUG) != 0 {
+                            return CpuStop::Yield;
+                        }
+                    }
+                    if let Err(error) = super::system_time::observe(0, cpu.space()) {
+                        return CpuStop::Internal(error);
+                    }
+                    let chunk = remaining.min(super::system_time::REFRESH_INSNS);
+                    let (exit, retired) = cpu.run_retired(chunk);
+                    let stop = map_a64_exit(exit);
+                    if !matches!(stop, CpuStop::Yield) {
+                        return stop;
+                    }
+                    if retired < chunk {
+                        return CpuStop::Yield;
+                    }
+                    remaining -= retired;
+                }
+                CpuStop::Yield
+            }
+            WinCpu::Arm64Ec(_) => self.run_guarded(budget, |_| Ok(())),
+        }
+    }
+
     /// Discards compiled native code.
     pub fn discard_native_code(&mut self) {
         match self {

@@ -53,7 +53,7 @@ pub extern "C" fn rax_arm64_pauth_configure(
         if engine.arch != RaxArch::Arm64 {
             return engine.fail(RaxStatus::Arch, "PAuth configuration requires AArch64");
         }
-        if engine.running {
+        if engine.is_running() {
             return engine.fail(RaxStatus::State, "cannot configure PAuth while running");
         }
         if config.is_null() || unsafe { core::ptr::read_unaligned(config.cast::<u32>()) } < 32 {

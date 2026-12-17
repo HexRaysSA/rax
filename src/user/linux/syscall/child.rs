@@ -13,6 +13,7 @@
 //! table, a file-system context or signal handlers across processes and
 //! `CLONE_PARENT` remain unsupported.
 
+pub mod fork_server;
 mod guest;
 
 use super::super::abi::errno::Errno;
@@ -79,6 +80,16 @@ pub struct ForkArgs {
 pub fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
     if !c.p.config.host_services {
         return guest::fork(c, args);
+    }
+    if fork_server::is_parallel_active() {
+        // Quiesce and join all parallel worker threads before invoking host
+        // `fork(2)` so the forked child inherits a clean single-threaded
+        // host process without risking locked allocator/runtime mutexes.
+        c.p.fork_quiesce_tid = Some(c.t.tid);
+        if let Some(entry) = c.t.syscall.take() {
+            c.t.cpu.rewind_syscall(entry.nr, entry.arg0);
+        }
+        return Ok(Outcome::Unchanged);
     }
     #[cfg(unix)]
     return fork_host(c, args);
@@ -195,6 +206,7 @@ fn fork_host(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
             // copy_process: the child has no io_uring task context, so no
             // registered rings.
             c.t.uring_rings.clear();
+            c.t.kick = std::sync::Arc::new(crate::vm::sync::VcpuKick::new());
             if let Err(error) = become_child(c, &args) {
                 // Keep the normal Forked handoff: the scheduler must retain
                 // only this thread and install this child's own status pipe,

@@ -1,7 +1,7 @@
 //! Checked retry ownership and abandoned-frontier regressions.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::tests::{TEST_API, process};
 use super::*;
@@ -40,7 +40,7 @@ fn repaired_frontier_uses_saved_site_not_clobbered_caller_state_all_abis() {
         let tid = *p.threads.keys().next().unwrap();
         let mut t = p.threads.remove(&tid).unwrap();
         let sp = t.cpu.sp();
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();
         let frame = retry_frame(
             &t,
@@ -50,7 +50,7 @@ fn repaired_frontier_uses_saved_site_not_clobbered_caller_state_all_abis() {
                 assert_eq!(c.cursor, sp - 64);
                 assert_eq!(c.ret_addr, 0x1234_5000);
                 assert!(std::ptr::eq(c.api, &TEST_API));
-                observed.set(observed.get() + 1);
+                observed.fetch_add(1, Ordering::Relaxed);
                 Flow::ret(77)
             }),
         );
@@ -61,7 +61,7 @@ fn repaired_frontier_uses_saved_site_not_clobbered_caller_state_all_abis() {
         }
         p.space.wptr(sp, arch.ptr_size(), 0x9999_9000).unwrap();
         assert_eq!(enter(p, &mut t, &TEST_API, 0xAB00), Outcome::Continue);
-        assert_eq!(calls.get(), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(t.cpu.pc(), 0x1234_5000);
         assert_eq!(t.cpu.gpr(0), 77);
         assert_eq!(
@@ -76,10 +76,10 @@ fn repaired_frontier_uses_saved_site_not_clobbered_caller_state_all_abis() {
     }
 }
 
-struct DropProbe(Rc<Cell<usize>>);
+struct DropProbe(Arc<AtomicUsize>);
 impl Drop for DropProbe {
     fn drop(&mut self) {
-        self.0.set(self.0.get() + 1);
+        self.0.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -90,7 +90,7 @@ fn leaving_same_height_frontier_discards_retry_without_executing_it_all_abis() {
         let p = process.state_mut();
         let tid = *p.threads.keys().next().unwrap();
         let mut t = p.threads.remove(&tid).unwrap();
-        let drops = Rc::new(Cell::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
         let probe = DropProbe(drops.clone());
         let frame = retry_frame(
             &t,
@@ -103,11 +103,11 @@ fn leaving_same_height_frontier_discards_retry_without_executing_it_all_abis() {
         t.frames.push(frame);
         // A handler on a lower stack must not abandon the protected frontier.
         prune_same_height_frontier(&mut t, 0xFFFF, sp - 64);
-        assert_eq!(drops.get(), 0);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
         assert_eq!(t.frames.len(), 1);
         // CONTEXT restoration to another PC at the original SP abandons it.
         prune_same_height_frontier(&mut t, 0xFFFF, sp);
-        assert_eq!(drops.get(), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
         assert!(t.frames.is_empty());
     }
 }
@@ -181,16 +181,16 @@ fn checked_callback_setup_keeps_selected_call_across_repair_all_abis() {
             };
             t.cpu.set_sp(entry_sp);
             t.cpu.set_pc(site.entry_pc);
-            let drops = Rc::new(Cell::new(0));
+            let drops = Arc::new(AtomicUsize::new(0));
             let probe = DropProbe(drops.clone());
-            let calls = Rc::new(Cell::new(0));
+            let calls = Arc::new(AtomicUsize::new(0));
             let observed = calls.clone();
             let result = Flow::call_checked(0x4321, (1..=9).collect(), move |c, result| {
                 let _ = &probe;
                 assert_eq!(result, 77);
                 assert_eq!(c.entry_sp, entry_sp);
                 assert_eq!(c.ret_addr, 0);
-                observed.set(observed.get() + 1);
+                observed.fetch_add(1, Ordering::Relaxed);
                 Flow::ret(88)
             });
             // No handler is installed here. Inspect the checked receipt before
@@ -200,8 +200,8 @@ fn checked_callback_setup_keeps_selected_call_across_repair_all_abis() {
                 complete(p, &mut t, site, result),
                 Outcome::ProcessTerminate(status)
             );
-            assert_eq!(drops.get(), 0);
-            assert_eq!(calls.get(), 0);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
             assert!(t.frames.last().unwrap().retry.is_some());
             p.vm.protect(page, 0x1000, prot::READWRITE).unwrap();
             t.cpu.set_sp(entry_sp);
@@ -238,14 +238,14 @@ fn checked_callback_setup_keeps_selected_call_across_repair_all_abis() {
                     assert_eq!(p.space.u64(callback_sp).unwrap(), 9);
                 }
             }
-            assert_eq!(drops.get(), 0);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
             t.cpu.set_gpr(0, 77);
             if arch != WinArch::Arm64 {
                 t.cpu.set_sp(callback_sp + arch.ptr_size());
             }
             assert_eq!(callback_return(p, &mut t), Outcome::Continue);
-            assert_eq!(calls.get(), 1);
-            assert_eq!(drops.get(), 1);
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
             assert_eq!(t.cpu.gpr(0), 88);
             assert_eq!(t.cpu.pc(), 0);
             assert!(t.frames.is_empty());
@@ -261,7 +261,7 @@ fn checked_callback_fault_abandonment_drops_owner_without_calling_all_abis() {
         let tid = *p.threads.keys().next().unwrap();
         let mut t = p.threads.remove(&tid).unwrap();
         let sp = t.cpu.sp();
-        let drops = Rc::new(Cell::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
         let probe = DropProbe(drops.clone());
         let site = CallSite {
             api: &TEST_API,
@@ -279,10 +279,10 @@ fn checked_callback_fault_abandonment_drops_owner_without_calling_all_abis() {
             complete(p, &mut t, site, result),
             Outcome::ProcessTerminate(STATUS_ACCESS_VIOLATION)
         );
-        assert_eq!(drops.get(), 0);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
         assert!(t.frames.last().unwrap().retry.is_some());
         prune_same_height_frontier(&mut t, 0xCD00, sp);
-        assert_eq!(drops.get(), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
         assert!(t.frames.is_empty());
     }
 }
@@ -296,7 +296,7 @@ fn same_height_context_escape_retires_successfully_started_callback_all_abis() {
             let tid = *p.threads.keys().next().unwrap();
             let mut t = p.threads.remove(&tid).unwrap();
             let sp = t.cpu.sp();
-            let drops = Rc::new(Cell::new(0));
+            let drops = Arc::new(AtomicUsize::new(0));
             let probe = DropProbe(drops.clone());
             let site = CallSite {
                 api: &TEST_API,
@@ -311,7 +311,7 @@ fn same_height_context_escape_retires_successfully_started_callback_all_abis() {
                 panic!("context escape cannot fabricate a callback return");
             });
             assert_eq!(complete(p, &mut t, site, result), Outcome::Continue);
-            assert_eq!(drops.get(), 0);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
             assert!(t.frames.last().unwrap().cont.is_some());
             let mut context = RegContext::capture(&t.cpu);
             context.set_sp(sp);
@@ -328,7 +328,7 @@ fn same_height_context_escape_retires_successfully_started_callback_all_abis() {
                 complete(p, &mut t, restore, Ok(Flow::Resume(Box::new(context)))),
                 Outcome::Continue
             );
-            assert_eq!(drops.get(), 1);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
             assert!(t.frames.is_empty());
             assert_eq!(t.cpu.pc(), restored_pc);
             assert_eq!(t.cpu.sp(), sp);

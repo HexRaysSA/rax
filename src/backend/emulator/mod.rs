@@ -151,6 +151,7 @@ pub struct EmulatorVm {
     aarch32_isa: Aarch32Isa,
     checkpoint_targets: bool,
     arm_cluster: OnceLock<Arc<aarch64::cluster::ArmCluster>>,
+    hvm_cluster: OnceLock<Arc<crate::isa::hexagon::hvm::cluster::HvmCluster>>,
     aarch32_events: OnceLock<Arc<EventGroup>>,
     coordinated_armv6_jit: OnceLock<()>,
     riscv_platform: OnceLock<Arc<riscv::platform::Platform>>,
@@ -177,6 +178,7 @@ impl EmulatorVm {
             aarch32_isa: Aarch32Isa::default(),
             checkpoint_targets: false,
             arm_cluster: OnceLock::new(),
+            hvm_cluster: OnceLock::new(),
             aarch32_events: OnceLock::new(),
             coordinated_armv6_jit: OnceLock::new(),
             riscv_platform: OnceLock::new(),
@@ -222,6 +224,10 @@ impl EmulatorVm {
     pub(crate) fn arm_cluster(&self) -> Option<Arc<aarch64::cluster::ArmCluster>> {
         self.arm_cluster.get().cloned()
     }
+
+    pub(crate) fn hvm_cluster(&self) -> Option<Arc<crate::isa::hexagon::hvm::cluster::HvmCluster>> {
+        self.hvm_cluster.get().cloned()
+    }
 }
 
 impl Vm for EmulatorVm {
@@ -265,7 +271,25 @@ impl Vm for EmulatorVm {
                 });
         }
         if self.machine == MachineFamily::Comet {
-            return HexagonBoardKind::validate_comet_topology(count, ram_end);
+            HexagonBoardKind::validate_comet_topology(count, ram_end)?;
+            if count > 1 {
+                let _ = self
+                    .hvm_cluster
+                    .set(crate::isa::hexagon::hvm::cluster::HvmCluster::new(usize::from(
+                        count,
+                    )));
+            }
+            return Ok(());
+        }
+        if self.arch == ArchKind::Hexagon {
+            if count > 1 {
+                let _ = self
+                    .hvm_cluster
+                    .set(crate::isa::hexagon::hvm::cluster::HvmCluster::new(usize::from(
+                        count,
+                    )));
+            }
+            return Ok(());
         }
         if self.arch != ArchKind::Aarch64 && !self.boots_all_riscv_harts() {
             return Ok(());
@@ -370,26 +394,29 @@ impl Vm for EmulatorVm {
                 }
             }
             ArchKind::Hexagon if self.machine == MachineFamily::Comet => {
-                if id != 0 || !created.is_empty() {
+                if self.hvm_cluster.get().is_none() && (id != 0 || !created.is_empty()) {
                     return Err(Error::InvalidConfig("Comet has only vCPU 0".into()));
                 }
                 HexagonBoardKind::validate_comet_topology(
-                    1,
+                    self.hvm_cluster
+                        .get()
+                        .map_or(1, |c| c.vp_count() as u8),
                     mem.last_addr().raw_value().saturating_add(1),
                 )?;
-                Ok(Box::new(HexagonVcpu::new_hvm(
-                    id,
-                    mem,
-                    self.hexagon_isa,
-                    self.hexagon_endian,
-                )))
+                let mut cpu =
+                    HexagonVcpu::new_hvm(id, mem, self.hexagon_isa, self.hexagon_endian);
+                if let Some(cluster) = self.hvm_cluster.get() {
+                    cpu.attach_hvm_cluster(cluster.clone());
+                }
+                Ok(Box::new(cpu))
             }
-            ArchKind::Hexagon => Ok(Box::new(HexagonVcpu::new(
-                id,
-                mem,
-                self.hexagon_isa,
-                self.hexagon_endian,
-            ))),
+            ArchKind::Hexagon => {
+                let mut cpu = HexagonVcpu::new(id, mem, self.hexagon_isa, self.hexagon_endian);
+                if let Some(cluster) = self.hvm_cluster.get() {
+                    cpu.attach_hvm_cluster(cluster.clone());
+                }
+                Ok(Box::new(cpu))
+            }
             ArchKind::Riscv64 => {
                 if self.machine == MachineFamily::Gsc {
                     if self.checkpoint_targets {

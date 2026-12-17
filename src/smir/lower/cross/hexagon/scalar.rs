@@ -781,6 +781,10 @@ impl<H: Host> Compiler<'_, H> {
                 self.host.binary(Or, W64);
                 self.write(dst, op_width)
             }
+            K::Fence { .. } => {
+                self.host.fence();
+                Some(())
+            }
             _ => self.vector_operation(op),
         }
     }

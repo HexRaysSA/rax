@@ -2,7 +2,7 @@
 
 use super::{State, message_atoms};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub(crate) const RECORD_BYTES: usize = 80;
 pub(crate) const MENU_BYTES: usize = 32;
@@ -45,7 +45,7 @@ pub(crate) struct Definition {
 
 #[derive(Default)]
 pub(super) struct Classes {
-    entries: BTreeMap<(u16, Option<u64>), Rc<Class>>,
+    entries: BTreeMap<(u16, Option<u64>), Arc<Class>>,
 }
 
 pub(crate) struct Class {
@@ -57,7 +57,7 @@ pub(crate) struct Class {
 }
 
 impl Class {
-    pub(crate) fn default_ime(module: u64, procedure: u64) -> Rc<Self> {
+    pub(crate) fn default_ime(module: u64, procedure: u64) -> Arc<Self> {
         let mut record = [0; RECORD_BYTES];
         record[..4].copy_from_slice(&(RECORD_BYTES as u32).to_le_bytes());
         record[4..8].copy_from_slice(&CS_GLOBALCLASS.to_le_bytes());
@@ -65,7 +65,7 @@ impl Class {
         record[20..24].copy_from_slice(&8u32.to_le_bytes());
         record[24..32].copy_from_slice(&module.to_le_bytes());
         record[40..48].copy_from_slice(&DEFAULT_IME_CURSOR.to_le_bytes());
-        Rc::new(Self {
+        Arc::new(Self {
             public_atom: DEFAULT_IME_ATOM,
             definition: Definition {
                 record,
@@ -106,7 +106,7 @@ impl State {
         let spelling = primary.clone();
         let primary = primary.atom_name(upcase)?;
         let version = version.atom_name(upcase)?;
-        let mut atoms = self.message_atoms.borrow_mut();
+        let mut atoms = self.message_atoms.lock().unwrap_or_else(|e| e.into_inner());
         let scope = definition.scope();
         if let Some(atom) = atoms.find(&version)
             && (self.classes.entries.contains_key(&(atom, scope))
@@ -128,7 +128,7 @@ impl State {
         };
         self.classes.entries.insert(
             (version_atom, scope),
-            Rc::new(Class {
+            Arc::new(Class {
                 public_atom,
                 definition,
                 spelling,
@@ -147,7 +147,11 @@ impl State {
         system_module: Option<u64>,
     ) -> Option<(u16, Option<u64>)> {
         let name = name.atom_name(upcase).ok()?;
-        let atom = self.message_atoms.borrow().find(&name)?;
+        let atom = self
+            .message_atoms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .find(&name)?;
         local_module
             .into_iter()
             .chain(system_module)
@@ -165,7 +169,7 @@ impl State {
         system_module: Option<u64>,
     ) -> Option<&Class> {
         let key = self.class_key(upcase, name, (module != 0).then_some(module), system_module)?;
-        self.classes.entries.get(&key).map(Rc::as_ref)
+        self.classes.entries.get(&key).map(Arc::as_ref)
     }
 
     /// A window keeps its exact scoped class registered until it is destroyed.
@@ -175,7 +179,7 @@ impl State {
         name: &Name,
         module: u64,
         system_module: Option<u64>,
-    ) -> Option<Rc<Class>> {
+    ) -> Option<Arc<Class>> {
         let key = self.class_key(upcase, name, (module != 0).then_some(module), system_module)?;
         self.classes.entries.get(&key).cloned()
     }
@@ -191,19 +195,19 @@ impl State {
         let key = self
             .class_key(upcase, name, Some(module), system_module)
             .ok_or(ERROR_CLASS_DOES_NOT_EXIST)?;
-        if Rc::strong_count(&self.classes.entries[&key]) > 1 {
+        if Arc::strong_count(&self.classes.entries[&key]) > 1 {
             return Err(ERROR_CLASS_HAS_WINDOWS);
         }
-        let entry = Rc::into_inner(self.classes.entries.remove(&key).expect("resolved class"))
+        let entry = Arc::into_inner(self.classes.entries.remove(&key).expect("resolved class"))
             .expect("unreferenced class");
-        let mut atoms = self.message_atoms.borrow_mut();
+        let mut atoms = self.message_atoms.lock().unwrap_or_else(|e| e.into_inner());
         atoms.release(&entry.primary);
         atoms.release(&entry.version);
         Ok(entry.definition)
     }
 
     pub(crate) fn retire_classes(&mut self) {
-        let mut atoms = self.message_atoms.borrow_mut();
+        let mut atoms = self.message_atoms.lock().unwrap_or_else(|e| e.into_inner());
         for entry in std::mem::take(&mut self.classes.entries).into_values() {
             atoms.release(&entry.primary);
             atoms.release(&entry.version);

@@ -153,8 +153,11 @@ pub struct Hpet {
     int_status: u64,
     /// Comparators.
     timers: [Timer; NUM_TIMERS],
-    /// Reference instant used to derive the main counter while enabled.
+    /// Reference instant used to derive the main counter while enabled (unbound fallback).
     epoch: Instant,
+    /// Optional VM-clock nanosecond anchor when a [`crate::vm::timing::TimingContext`]
+    /// is bound on the running thread.
+    epoch_vm_nanos: Option<u64>,
     /// Main counter value accumulated while the counter was last halted, plus
     /// any value written by the guest. The live counter is this offset plus
     /// the elapsed ticks since the counter was (re)started.
@@ -180,6 +183,8 @@ impl Hpet {
             int_status: 0,
             timers: [Timer::new(); NUM_TIMERS],
             epoch: Instant::now(),
+            epoch_vm_nanos: crate::vm::timing::TimingContext::current()
+                .map(|c| c.elapsed_nanos()),
             counter_offset: 0,
             running: false,
             last_counter: 0,
@@ -197,8 +202,29 @@ impl Hpet {
 
     /// Ticks elapsed since the epoch (only meaningful while running).
     fn elapsed_ticks(&self) -> u64 {
-        let nanos = self.epoch.elapsed().as_nanos() as u64;
+        let nanos = if let (Some(base), Some(clock)) = (
+            self.epoch_vm_nanos,
+            crate::vm::timing::TimingContext::current(),
+        ) {
+            clock.elapsed_nanos().wrapping_sub(base)
+        } else {
+            self.epoch.elapsed().as_nanos() as u64
+        };
         Self::nanos_to_ticks(nanos)
+    }
+
+    /// Return the configured IOAPIC GSI route for timer `idx` (honoring legacy
+    /// replacement routing for timers 0 and 1).
+    pub fn timer_gsi(&self, idx: usize) -> Option<u8> {
+        let timer = self.timers.get(idx)?;
+        if self.legacy_routing() {
+            return match idx {
+                0 => Some(2),
+                1 => Some(8),
+                _ => Some(((timer.config & TN_INT_ROUTE_MASK) >> TN_INT_ROUTE_SHIFT) as u8),
+            };
+        }
+        Some(((timer.config & TN_INT_ROUTE_MASK) >> TN_INT_ROUTE_SHIFT) as u8)
     }
 
     /// Current value of the main counter.
@@ -245,6 +271,8 @@ impl Hpet {
             // and would discard any comparator crossing in that interval.
             self.last_counter = self.counter_offset;
             self.epoch = Instant::now();
+            self.epoch_vm_nanos =
+                crate::vm::timing::TimingContext::current().map(|c| c.elapsed_nanos());
             self.running = true;
         } else {
             // Latch the current value into the offset and stop accumulating.
@@ -301,6 +329,8 @@ impl Hpet {
                 self.last_counter = value;
                 if self.running {
                     self.epoch = Instant::now();
+                    self.epoch_vm_nanos =
+                        crate::vm::timing::TimingContext::current().map(|c| c.elapsed_nanos());
                 }
             }
             o if o >= REG_TIMER_BASE => {
@@ -464,14 +494,12 @@ impl Default for HpetDevice {
     }
 }
 
-impl MmioDevice for HpetDevice {
+impl MmioDevice for Hpet {
     fn read(&mut self, addr: u64, data: &mut [u8]) {
         let offset = addr.wrapping_sub(HPET_BASE);
-        // All HPET registers are 64-bit; compute the aligned register offset
-        // and the byte position of this access within it.
         let aligned = offset & !0x7;
         let byte_in_reg = (offset & 0x7) as usize;
-        let value = self.hpet.read_reg(aligned);
+        let value = self.read_reg(aligned);
         let bytes = value.to_le_bytes();
 
         for (i, out) in data.iter_mut().enumerate() {
@@ -485,17 +513,24 @@ impl MmioDevice for HpetDevice {
         let aligned = offset & !0x7;
         let byte_in_reg = (offset & 0x7) as usize;
 
-        // Read-modify-write so partial / sub-register accesses preserve the
-        // bytes outside the written range (e.g. a 32-bit write to the low half
-        // of a 64-bit register must not clobber the high half).
-        let mut bytes = self.hpet.read_reg(aligned).to_le_bytes();
+        let mut bytes = self.read_reg(aligned).to_le_bytes();
         for (i, byte) in data.iter().enumerate() {
             let pos = byte_in_reg + i;
             if pos < 8 {
                 bytes[pos] = *byte;
             }
         }
-        self.hpet.write_reg(aligned, u64::from_le_bytes(bytes));
+        self.write_reg(aligned, u64::from_le_bytes(bytes));
+    }
+}
+
+impl MmioDevice for HpetDevice {
+    fn read(&mut self, addr: u64, data: &mut [u8]) {
+        self.hpet.read(addr, data);
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) {
+        self.hpet.write(addr, data);
     }
 }
 

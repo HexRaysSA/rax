@@ -264,6 +264,7 @@ struct Inner {
     epoch: AtomicU64,
     extents: Mutex<Extents>,
     residency: OnceLock<Residency>,
+    kicks: Mutex<Vec<Weak<crate::vm::sync::VcpuKick>>>,
 }
 
 #[derive(Default)]
@@ -348,6 +349,7 @@ impl AddressSpace {
                 epoch: AtomicU64::new(0),
                 extents: Mutex::new(Extents::default()),
                 residency: OnceLock::new(),
+                kicks: Mutex::new(Vec::new()),
             }),
         })
     }
@@ -355,6 +357,85 @@ impl AddressSpace {
     /// Exclusive upper bound of user virtual addresses.
     pub fn va_limit(&self) -> u64 {
         self.inner.va_limit
+    }
+
+    /// Epoch reclamation domain guarding concurrent frame/extent reuse.
+    #[inline]
+    pub fn ebr_domain(&self) -> &Arc<crate::vm::sync::EpochDomain> {
+        self.inner.arena.ebr_domain()
+    }
+
+    /// Register a sibling thread's [`VcpuKick`] handle to receive TLB and
+    /// self-modifying-code shootdowns whenever mappings or code pages change.
+    pub fn register_kick(&self, kick: &Arc<crate::vm::sync::VcpuKick>) {
+        let mut kicks = self
+            .inner
+            .kicks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        kicks.retain(|w| w.strong_count() > 0);
+        if !kicks.iter().any(|w| w.as_ptr() == Arc::as_ptr(kick)) {
+            kicks.push(Arc::downgrade(kick));
+        }
+    }
+
+    /// Broadcast a TLB + SMC invalidation kick to every registered sibling thread.
+    pub fn broadcast_tlb_smc(&self) {
+        let targets: Vec<Arc<crate::vm::sync::VcpuKick>> = {
+            let mut kicks = self
+                .inner
+                .kicks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut live = Vec::with_capacity(kicks.len());
+            kicks.retain(|w| {
+                if let Some(k) = w.upgrade() {
+                    live.push(k);
+                    true
+                } else {
+                    false
+                }
+            });
+            live
+        };
+        for kick in targets {
+            kick.raise(crate::vm::sync::kick_bits::TLB | crate::vm::sync::kick_bits::SMC);
+        }
+    }
+
+    /// Atomically load an aligned 32-bit guest word (for futex/ulock/kuser).
+    pub fn read_atomic_u32(&self, va: u64) -> Result<u32, GuestMemoryFault> {
+        if va & 3 != 0 {
+            let mut b = [0u8; 4];
+            self.read(va, &mut b)?;
+            return Ok(u32::from_le_bytes(b));
+        }
+        let pa = self.translate(va, MemoryAccessKind::Read)?;
+        Ok(self.inner.arena.read_atomic_u32(pa))
+    }
+
+    /// Atomically store an aligned 32-bit guest word (for futex/ulock/kuser).
+    pub fn write_atomic_u32(&self, va: u64, val: u32) -> Result<(), GuestMemoryFault> {
+        if va & 3 != 0 {
+            return self.write(va, &val.to_le_bytes());
+        }
+        let pa = self.translate(va, MemoryAccessKind::Write)?;
+        self.inner.arena.write_atomic_u32(pa, val);
+        Ok(())
+    }
+
+    /// Atomically compare-and-exchange an aligned 32-bit guest word.
+    pub fn compare_exchange_u32(
+        &self,
+        va: u64,
+        expected: u32,
+        desired: u32,
+    ) -> Result<Result<u32, u32>, GuestMemoryFault> {
+        if va & 3 != 0 {
+            return Err(fault(va, MemoryAccessKind::Write, MemoryFaultKind::Other));
+        }
+        let pa = self.translate(va, MemoryAccessKind::Write)?;
+        Ok(self.inner.arena.compare_exchange_u32(pa, expected, desired))
     }
 
     /// The guest-physical memory holding every frame (for CPU models that
@@ -484,6 +565,8 @@ impl AddressSpace {
         self.release_pages(start, end);
         if removed.iter().any(|v| v.perms.contains(Perms::EXEC)) {
             self.log_code_change(start, len);
+        } else {
+            self.broadcast_tlb_smc();
         }
         Ok(())
     }
@@ -520,6 +603,8 @@ impl AddressSpace {
             });
         if lost_exec {
             self.log_code_change(start, len);
+        } else {
+            self.broadcast_tlb_smc();
         }
         vmas.coalesce(start, end);
         Ok(())
@@ -885,6 +970,15 @@ impl AddressSpace {
             if crate::vm::memory::reservations::write_watches_active() {
                 return None;
             }
+            // When parallel workers share an address space with LL/SC exclusive
+            // monitors (AArch64/AArch32/Thumb/RISC-V), plain stores must pass
+            // through `FrameArena::write` so overlapping reservations are
+            // invalidated rather than bypassed by cached direct write pointers.
+            if self.inner.arena.ebr_domain().has_participants()
+                && self.inner.arena.has_registered_monitors()
+            {
+                return None;
+            }
             let need = u64::from(Perms::WRITE.bits());
             let slow_flags = PTE_COW | u64::from(Perms::EXEC.bits()) | PTE_TRACK_PRIVATE;
             if pte & need == 0 || pte & slow_flags != 0 {
@@ -1226,6 +1320,8 @@ impl AddressSpace {
         self.inner
             .epoch
             .store(log.base + log.entries.len() as u64, Ordering::Release);
+        drop(log);
+        self.broadcast_tlb_smc();
     }
 
     /// Whether the physical arena remains accessible after host mapping operations.

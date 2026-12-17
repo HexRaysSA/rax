@@ -29,4 +29,6 @@ pub use trace::{
 ))]
 pub use cpu::HexagonJitStats;
 pub use cpu::HexagonVcpu;
-pub use hvm::{Hvm as HexagonHvm, mmu::Fault as HexagonHvmFault};
+pub use hvm::{
+    Hvm as HexagonHvm, cluster::HvmCluster as HexagonHvmCluster, mmu::Fault as HexagonHvmFault,
+};

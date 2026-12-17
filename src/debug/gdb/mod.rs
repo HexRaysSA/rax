@@ -3,13 +3,19 @@
 //! This module implements a GDB RSP server that runs in a separate thread,
 //! communicating with the VMM via channels.
 
+pub mod arch;
 mod commands;
 mod lifecycle;
+pub mod non_stop;
 mod queries;
 mod thread_commands;
 pub mod threads;
+pub mod watchpoints;
 pub(crate) mod x86_registers;
+pub use arch::target_xml;
+pub use non_stop::{NonStopState, StopEvent};
 pub use threads::{Resume, ResumeAction, ThreadId};
+pub use watchpoints::{Watchpoint, WatchpointKind, WatchpointTable};
 pub mod protocol;
 pub mod registers;
 
@@ -65,6 +71,22 @@ pub enum GdbCommand {
     SetBreakpoint { addr: u64 },
     /// Remove software breakpoint.
     RemoveBreakpoint { addr: u64 },
+    /// Set a memory watchpoint (`Z2` write, `Z3` read, `Z4` access).
+    SetWatchpoint {
+        kind: WatchpointKind,
+        addr: u64,
+        len: u64,
+    },
+    /// Remove a memory watchpoint (`z2`, `z3`, `z4`).
+    RemoveWatchpoint {
+        kind: WatchpointKind,
+        addr: u64,
+        len: u64,
+    },
+    /// Enable or disable RSP non-stop mode (`QNonStop:1` / `QNonStop:0`).
+    SetNonStop(bool),
+    /// Query the VMM's target architecture for `target.xml`.
+    QueryTargetArch,
     /// Query halt reason.
     QueryHaltReason,
     /// Detach from target.
@@ -78,8 +100,17 @@ pub enum GdbCommand {
 pub enum GdbResponse {
     /// Owner-side new-connection barrier.
     Attached,
-    /// Thread-bearing all-stop event (RSP IDs are one-based).
+    /// Thread-bearing all-stop or non-stop event (RSP IDs are one-based).
     ThreadStop { signal: u8, index: usize },
+    /// Watchpoint hit event (`watch`/`rwatch`/`awatch`).
+    WatchpointStop {
+        signal: u8,
+        index: usize,
+        kind: WatchpointKind,
+        addr: u64,
+    },
+    /// Target architecture description selector.
+    TargetArch(crate::config::ArchKind),
     /// Generic query data.
     Text(String),
     /// Guest exit status.
@@ -197,46 +228,65 @@ impl GdbServer {
 
         let mut buf = [0u8; 4096];
         let mut pending = Vec::new();
+        let mut non_stop = NonStopState::new();
+        let mut cached_arch: Option<crate::config::ArchKind> = None;
 
         loop {
-            // Read data from client
-            let n = match stream.read(&mut buf) {
-                Ok(0) => return Ok(()), // Client disconnected
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
-                Err(e) => return Err(e),
-            };
-
-            pending.extend_from_slice(&buf[..n]);
-
-            // Log raw data received
-            let raw_display = String::from_utf8_lossy(&buf[..n]);
-            trace!(bytes = n, raw = %raw_display, "GDB RX raw");
-
-            // Process packets
-            while let Some((packet, consumed)) = protocol::parse_packet(&pending) {
-                pending.drain(..consumed);
-
-                // Send ACK
-                stream.write_all(b"+")?;
-                stream.flush()?;
-                trace!("GDB TX: +");
-
-                debug!(packet = %packet, "GDB packet received");
-
-                // Handle the packet
-                match self.handle_packet(&packet, &mut stream) {
-                    Ok(true) => {}              // Continue
-                    Ok(false) => return Ok(()), // Detach/kill
-                    Err(e) => {
-                        error!(error = %e, "Error handling packet");
-                        protocol::send_packet(&mut stream, "E01")?;
+            if non_stop.is_enabled() {
+                // Drain any asynchronous stop events from running vCPUs.
+                while let Ok(resp) = self.channels.resp_rx.try_recv() {
+                    let event = match resp {
+                        GdbResponse::ThreadStop { signal, index } => {
+                            Some(StopEvent::thread_stop(signal, index))
+                        }
+                        GdbResponse::WatchpointStop {
+                            signal,
+                            index,
+                            kind,
+                            addr,
+                        } => Some(StopEvent::watchpoint_stop(signal, index, kind, addr)),
+                        GdbResponse::Exited(code) => {
+                            protocol::send_packet(&mut stream, &format!("W{code:02x}"))?;
+                            return Ok(());
+                        }
+                        _ => None,
+                    };
+                    if let Some(ev) = event {
+                        if let Some(reply) = non_stop.push_stop(ev) {
+                            non_stop::send_stop_notification(&mut stream, &reply)?;
+                        }
                     }
+                }
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(5)));
+            } else {
+                let _ = stream.set_read_timeout(None);
+            }
+
+            // Only read from socket if `pending` does not already hold a complete packet or Ctrl-C.
+            let has_ready = protocol::parse_packet(&pending).is_some()
+                || pending.first().copied() == Some(0x03);
+            if !has_ready {
+                match stream.read(&mut buf) {
+                    Ok(0) => return Ok(()), // Client disconnected
+                    Ok(n) => {
+                        pending.extend_from_slice(&buf[..n]);
+                        let raw_display = String::from_utf8_lossy(&buf[..n]);
+                        trace!(bytes = n, raw = %raw_display, "GDB RX raw");
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
                 }
             }
 
-            // Handle ACK/NAK
-            if !pending.is_empty() && (pending[0] == b'+' || pending[0] == b'-') {
+            // Strip leading ACK/NAK characters before checking packets or interrupts.
+            while !pending.is_empty() && (pending[0] == b'+' || pending[0] == b'-') {
                 if pending[0] == b'-' {
                     warn!("Received NAK from GDB");
                 }
@@ -249,11 +299,42 @@ impl GdbServer {
                 debug!("Received interrupt");
                 let reply = thread_commands::request(&self.channels, GdbCommand::Interrupt)?;
                 thread_commands::send_response(&mut stream, reply)?;
+                continue;
+            }
+
+            // Process complete packets
+            while let Some((packet, consumed)) = protocol::parse_packet(&pending) {
+                pending.drain(..consumed);
+
+                // Send ACK (in QNonStop mode GDB still accepts '+' ACKs unless QStartNoAckMode is enabled)
+                stream.write_all(b"+")?;
+                stream.flush()?;
+                trace!("GDB TX: +");
+
+                debug!(packet = %packet, "GDB packet received");
+
+                // Handle the packet
+                match commands::handle_command_stateful(
+                    &packet,
+                    &mut stream,
+                    &self.channels,
+                    &mut pending,
+                    &mut non_stop,
+                    &mut cached_arch,
+                ) {
+                    Ok(true) => {}              // Continue
+                    Ok(false) => return Ok(()), // Detach/kill
+                    Err(e) => {
+                        error!(error = %e, "Error handling packet");
+                        protocol::send_packet(&mut stream, "E01")?;
+                    }
+                }
             }
         }
     }
 
     /// Handle a single GDB packet. Returns Ok(true) to continue, Ok(false) to disconnect.
+    #[allow(dead_code)]
     fn handle_packet(&mut self, packet: &str, stream: &mut TcpStream) -> std::io::Result<bool> {
         commands::handle_command(packet, stream, &self.channels)
     }

@@ -542,6 +542,8 @@ mod tests {
             pid: 4,
             parent_pid: 0,
             family_ids: None,
+            virtual_cpus: 1,
+            parallel_in_flight: 0,
             children: Default::default(),
             creation_manifest: None,
             peb: 0,

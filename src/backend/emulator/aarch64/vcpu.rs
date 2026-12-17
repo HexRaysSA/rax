@@ -89,6 +89,10 @@ impl Aarch64Vcpu {
 }
 
 impl VCpu for Aarch64Vcpu {
+    fn kick_handle(&self) -> Option<std::sync::Arc<crate::vm::sync::VcpuKick>> {
+        Some(self.cpu.kick().clone())
+    }
+
     fn poll_vm_clock(&mut self) -> Result<()> {
         self.ensure_checkpoint_active()?;
         self.cpu

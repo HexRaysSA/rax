@@ -3,12 +3,10 @@
 use super::arch::WinArch;
 use super::memory::{KernelDataView, VirtualMemory, VmError};
 use super::object_namespace::DataSection;
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub(crate) mod cursor_icons;
 mod handles;
@@ -371,7 +369,7 @@ pub(crate) struct State {
     /// Full process-local DWORD; the selected kernel stores every input bit.
     pub(crate) lpk_registration: Option<u32>,
     pub(crate) threads: BTreeMap<u32, ThreadState>,
-    message_atoms: Rc<RefCell<message_atoms::Table>>,
+    message_atoms: Arc<Mutex<message_atoms::Table>>,
     classes: window_classes::Classes,
     windows: windows::Windows,
     handles: Option<handles::HandleTable>,
@@ -396,11 +394,11 @@ impl State {
 
     pub(crate) fn inherit_message_atoms(&mut self, parent: &Self) {
         self.retire_classes();
-        self.message_atoms = Rc::clone(&parent.message_atoms);
+        self.message_atoms = Arc::clone(&parent.message_atoms);
     }
 
     pub(crate) fn register_message(&self, upcase: &[u16], name: &[u16]) -> Result<u16, u32> {
-        self.message_atoms.borrow_mut().register(upcase, name)
+        self.message_atoms.lock().unwrap().register(upcase, name)
     }
 
     pub(crate) fn prepare_thread(

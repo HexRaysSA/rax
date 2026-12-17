@@ -46,43 +46,78 @@ fn find(c: &Ctx<'_>, pid: i32) -> Result<Sched, Errno> {
     if pid == 0 || pid == c.t.tid {
         return Ok(c.t.sched.lock().unwrap().clone());
     }
-    c.peers
+    if let Some(t) = c
+        .peers
         .lo
         .iter()
         .chain(c.peers.hi.iter())
         .find(|t| t.tid == pid)
-        .map(|t| t.sched.lock().unwrap().clone())
-        .ok_or(Errno(ESRCH))
+    {
+        return Ok(t.sched.lock().unwrap().clone());
+    }
+    if let Some(sched) = c
+        .p
+        .parallel_inboxes
+        .as_ref()
+        .and_then(|m| m.sched_of(pid))
+    {
+        return Ok(sched.lock().unwrap().clone());
+    }
+    Err(Errno(ESRCH))
 }
 
-/// The thread with ID `tid` (the caller for 0), to change.
-fn task_mut<'a>(c: &'a Ctx<'_>, pid: i32) -> std::sync::MutexGuard<'a, Sched> {
+/// The thread's shared `Sched` handle (the caller for 0), to change.
+fn task_sched(c: &Ctx<'_>, pid: i32) -> std::sync::Arc<std::sync::Mutex<Sched>> {
     if pid == 0 || pid == c.t.tid {
-        return c.t.sched.lock().unwrap();
+        return c.t.sched.clone();
     }
-    c.peers
+    if let Some(t) = c
+        .peers
         .lo
         .iter()
         .chain(c.peers.hi.iter())
         .find(|t| t.tid == pid)
+    {
+        return t.sched.clone();
+    }
+    c.p.parallel_inboxes
+        .as_ref()
+        .and_then(|m| m.sched_of(pid))
         .expect("found before")
-        .sched
-        .lock()
-        .unwrap()
 }
 
 /// Every thread of the process with its ID.
 fn all_tids(c: &Ctx<'_>) -> Vec<i32> {
-    c.thread_refs().iter().map(|t| t.tid).collect()
+    let mut tids: Vec<i32> = c.thread_refs().iter().map(|t| t.tid).collect();
+    if let Some(inboxes) = &c.p.parallel_inboxes {
+        for tid in inboxes.live_tids() {
+            if !tids.contains(&tid) {
+                tids.push(tid);
+            }
+        }
+    }
+    tids
 }
 
 /// The deadline bandwidth the process's other tasks hold.
 fn dl_others(c: &Ctx<'_>, tid: i32) -> u64 {
-    c.thread_refs()
-        .iter()
-        .filter(|t| t.tid != tid)
-        .map(|t| t.sched.lock().unwrap().dl_bw())
-        .sum()
+    let mut seen = Vec::new();
+    let mut total = 0u64;
+    for t in c.thread_refs() {
+        seen.push(t.tid);
+        if t.tid != tid {
+            total += t.sched.lock().unwrap().dl_bw();
+        }
+    }
+    if let Some(inboxes) = &c.p.parallel_inboxes {
+        for (other_tid, sched) in inboxes.live_scheds() {
+            if other_tid != tid && !seen.contains(&other_tid) {
+                seen.push(other_tid);
+                total += sched.lock().unwrap().dl_bw();
+            }
+        }
+    }
+    total
 }
 
 /// `user_check_sched_setscheduler`: `EPERM` without `CAP_SYS_NICE` for
@@ -131,7 +166,7 @@ fn setscheduler(c: &mut Ctx<'_>, pid: i32, a: Attr) -> SysResult {
     }
     let tid = if pid == 0 { c.t.tid } else { pid };
     if !p.changes(&a, pol) {
-        task_mut(c, pid).reset_on_fork = reset;
+        task_sched(c, pid).lock().unwrap().reset_on_fork = reset;
         return Ok(0);
     }
     if priority::dl(pol) || priority::dl(p.policy) {
@@ -151,7 +186,8 @@ fn setscheduler(c: &mut Ctx<'_>, pid: i32, a: Attr) -> SysResult {
             return Err(Errno(EBUSY));
         }
     }
-    let mut t = task_mut(c, pid);
+    let sched_arc = task_sched(c, pid);
+    let mut t = sched_arc.lock().unwrap();
     t.reset_on_fork = reset;
     t.apply(&a, pol);
     Ok(0)
@@ -407,7 +443,7 @@ pub fn setpriority(c: &mut Ctx<'_>, which: i32, who: i32, niceval: i32) -> SysRe
         if error == Err(Errno(ESRCH)) {
             error = Ok(0);
         }
-        task_mut(c, tid).set_nice(nice);
+        task_sched(c, tid).lock().unwrap().set_nice(nice);
     }
     error
 }
@@ -487,7 +523,8 @@ pub fn ioprio_set(c: &mut Ctx<'_>, which: i32, who: i32, value: i32) -> SysResul
     }
     // set_task_ioprio: a task of the caller's own process is its user's.
     for tid in tids {
-        let mut task = task_mut(c, tid);
+        let sched_arc = task_sched(c, tid);
+        let mut task = sched_arc.lock().unwrap();
         match &task.io {
             Some(ioc) => ioc.set(value as u16),
             None => task.io = Some(priority::IoContext::new(value as u16)),

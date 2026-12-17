@@ -1145,3 +1145,27 @@ a successful one. The query also handles native metadata gaps for SYSL's Rt
 and the two exact MSR SPSel immediate encodings. Some missing A32 read metadata
 is conservatively reported as read-all. A consumer that proceeds past these
 instructions must state its system-context assumptions explicitly.
+
+### Multithreading, Multi-vCPU VMs, and Parallel Batch Oracle (ABI 1.20)
+
+ABI 1.20 adds three thread-safe capabilities while preserving full binary
+compatibility with earlier 1.x consumers:
+
+1. **Cross-thread `rax_emu_stop`**: `rax_emu_stop(engine)` is now explicitly
+   thread-safe via atomic stop flags and `VcpuKick::STOP` signaling, allowing a
+   watchdog or UI thread to interrupt `rax_emu_start` / `rax_emu_step` without
+   holding exclusive access to the engine handle. `rax_engine_close` refuses to
+   free a handle that is still actively executing on another thread.
+2. **Multi-vCPU VM handle (`rax_vm_*` / `rax::Vm`)**: `rax_vm_open` creates
+   `1..=64` vCPUs sharing one coherent physical memory space (with shared atomic
+   RAM and exclusive-monitor coherence). `rax_vm_run` executes all vCPUs
+   concurrently on 1:1 OS threads (`RAX_THREADING_AUTO` / `RAX_THREADING_PARALLEL`)
+   or deterministically round-robin (`RAX_THREADING_DETERMINISTIC`).
+   `rax_vm_stop` and `rax_vm_vcpu_kick` are thread-safe from any thread.
+3. **Parallel batch oracle (`rax_decode_batch` / `rax_analyze_batch`)**:
+   Stateless multi-threaded static decode and SMIR effect summary analysis over
+   disjoint caller buffers with exact input-order preservation (`threads == 0`
+   selects the host CPU count; `threads == 1` runs inline).
+4. **Process JSON options**: `rax_process_open_image` now accepts optional
+   `"threading_mode"` (`"auto"`, `"parallel"`, or `"deterministic"`) and
+   `"cpus"` (`1..=64`) fields across Linux, Darwin, and Windows personalities.

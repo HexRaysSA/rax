@@ -599,6 +599,10 @@ pub struct RiscVVcpu {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     jit_opt_level: crate::smir::optimize::OptLevel,
+    /// Last observed remote TLB shootdown epoch from SBI RFENCE.
+    last_remote_tlb_epoch: u64,
+    /// Last observed remote I-cache/JIT shootdown epoch from SBI RFENCE.
+    last_remote_icache_epoch: u64,
 }
 
 impl RiscVVcpu {
@@ -689,6 +693,9 @@ impl RiscVVcpu {
             platform: platform.clone(),
         };
         let cpu = RiscVCpu::new_with_hart_id(cfg, Box::new(bridge), u64::from(id));
+        if let Some(ref plat) = platform {
+            plat.register_kick(id, cpu.kick().clone());
+        }
         RiscVVcpu {
             id,
             cpu,
@@ -713,6 +720,8 @@ impl RiscVVcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             jit_opt_level: crate::smir::optimize::OptLevel::O1,
+            last_remote_tlb_epoch: 0,
+            last_remote_icache_epoch: 0,
         }
     }
 
@@ -766,6 +775,8 @@ impl RiscVVcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             jit_opt_level: crate::smir::optimize::OptLevel::O1,
+            last_remote_tlb_epoch: 0,
+            last_remote_icache_epoch: 0,
             user: Some(RvUser {
                 translation,
                 last_fault,
@@ -1029,6 +1040,21 @@ impl RiscVVcpu {
                 return Ok((Some(VcpuExit::Hlt), consumed));
             }
             RiscVExit::Continue | RiscVExit::Wfi => None,
+            RiscVExit::Ecall
+                if self.cpu.privilege() == Priv::Supervisor
+                    && self.cpu.csr_read(0x305).unwrap_or(0) == 0
+                    && self.platform.is_some() =>
+            {
+                let platform = self.platform.as_ref().unwrap();
+                match super::sbi::handle_ecall(self.id, &mut self.cpu, platform) {
+                    super::sbi::SbiOutcome::Continue => None,
+                    super::sbi::SbiOutcome::HartParked => {
+                        self.waiting_for_interrupt = true;
+                        return Ok((Some(VcpuExit::Hlt), consumed));
+                    }
+                    super::sbi::SbiOutcome::SystemShutdown => Some(PendingEvent::Shutdown),
+                }
+            }
             RiscVExit::Ecall if architectural_traps() => {
                 self.cpu.deliver_ecall_trap();
                 None
@@ -1077,6 +1103,10 @@ pub(crate) fn checkpoint_profiles(raw: &[u8]) -> Result<([bool; 3], bool)> {
 }
 
 impl VCpu for RiscVVcpu {
+    fn kick_handle(&self) -> Option<std::sync::Arc<crate::vm::sync::VcpuKick>> {
+        Some(self.cpu.kick().clone())
+    }
+
     fn clock_idle(&self) -> Result<ClockIdle> {
         if !self.waiting_for_interrupt || self.cpu.locally_enabled_interrupt_pending() {
             return Ok(ClockIdle::Runnable);
@@ -1091,19 +1121,47 @@ impl VCpu for RiscVVcpu {
     }
 
     fn poll_vm_clock(&mut self) -> Result<()> {
-        if let Some(platform) = &self.platform
-            && let Some(signals) = platform.signals(self.id)?
-        {
-            self.cpu.set_time(signals.time);
-            self.cpu
-                .set_interrupt_pending(1 << cause::INT_M_SOFTWARE, signals.software);
-            self.cpu
-                .set_interrupt_pending(1 << cause::INT_M_TIMER, signals.timer);
-            if let Some((machine, supervisor)) = signals.external {
+        if let Some(platform) = &self.platform {
+            // Apply any remote SBI RFENCE TLB / I-cache shootdowns.
+            let tlb_epoch = platform.remote_tlb_epoch(self.id);
+            if tlb_epoch != self.last_remote_tlb_epoch {
+                self.last_remote_tlb_epoch = tlb_epoch;
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                self.cpu.invalidate_jit_fast_tlb();
+            }
+            let icache_epoch = platform.remote_icache_epoch(self.id);
+            if icache_epoch != self.last_remote_icache_epoch {
+                self.last_remote_icache_epoch = icache_epoch;
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                self.cpu.clear_jit_cache();
+            }
+            // Honor any pending SBI HSM hart_start request for this hart.
+            if let Some(req) = platform.take_hart_start(self.id) {
+                self.cpu.set_privilege(Priv::Supervisor);
+                self.cpu.set_pc(req.start_addr);
+                self.cpu.set_x(10, u64::from(self.id));
+                self.cpu.set_x(11, req.opaque);
+                self.waiting_for_interrupt = false;
+                self.halted = false;
+            }
+            if let Some(signals) = platform.signals(self.id)? {
+                self.cpu.set_time(signals.time);
                 self.cpu
-                    .set_interrupt_pending(1 << cause::INT_M_EXTERNAL, machine);
+                    .set_interrupt_pending(1 << cause::INT_M_SOFTWARE, signals.software);
                 self.cpu
-                    .set_interrupt_pending(1 << cause::INT_S_EXTERNAL, supervisor);
+                    .set_interrupt_pending(1 << cause::INT_M_TIMER, signals.timer);
+                if let Some((machine, supervisor)) = signals.external {
+                    self.cpu
+                        .set_interrupt_pending(1 << cause::INT_M_EXTERNAL, machine);
+                    self.cpu
+                        .set_interrupt_pending(1 << cause::INT_S_EXTERNAL, supervisor);
+                }
             }
         }
         Ok(())

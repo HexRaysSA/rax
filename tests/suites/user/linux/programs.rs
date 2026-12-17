@@ -272,7 +272,11 @@ fn first_difference(want: &str, got: &str) -> String {
 fn check(mode: &Mode, p: &Program, filters: &[Filter]) -> Option<String> {
     let exe = corpus().join("bin").join(mode.arch).join(&p.name);
     let exe = exe.to_str().unwrap();
-    let mut args: Vec<&str> = mode.args.to_vec();
+    // Match `expected/ORACLE` (`cpus: 1 (--cpuset-cpus 0)`) so programs like
+    // `05_thread_pool` observe the same hardware_concurrency() as the oracle
+    // recording while still executing guest threads in parallel under Auto mode.
+    let mut args: Vec<&str> = vec!["--cpus", "1"];
+    args.extend_from_slice(mode.args);
     args.push(exe);
     args.extend(p.args.iter().map(String::as_str));
     // A fresh working directory per run: programs create files there.

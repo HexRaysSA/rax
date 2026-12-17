@@ -1129,7 +1129,7 @@ pub(crate) fn set_state_pc(st: &mut CpuState, pc: u64) {
     }
 }
 
-fn reg_size_for(arch: RaxArch, id: i32) -> Option<usize> {
+pub(crate) fn reg_size_for(arch: RaxArch, id: i32) -> Option<usize> {
     match arch {
         RaxArch::X86 => x86_size(id),
         RaxArch::Arm64 => arm64_size(id),
@@ -1137,6 +1137,117 @@ fn reg_size_for(arch: RaxArch, id: i32) -> Option<usize> {
         RaxArch::CortexM => cortexm_size(id),
         RaxArch::Riscv64 => riscv_size(id),
         RaxArch::Hexagon => hexagon_size(id),
+    }
+}
+
+/// Read a register from an arbitrary vCPU handle (used by `rax_vm_vcpu_reg_read`).
+pub(crate) fn read_vcpu_reg(
+    arch: RaxArch,
+    vcpu: &crate::vcpu::Vcpu,
+    regid: i32,
+    out: &mut [u8],
+) -> Result<usize, RaxStatus> {
+    let mut tmp = [0u8; MAX_REG_BYTES];
+    if arch == RaxArch::Arm && matches!(regid, ARM_TPIDRURW | ARM_TPIDRURO) {
+        let Some(state) = vcpu.arm_user_state() else {
+            return Err(RaxStatus::Reg);
+        };
+        let v = if regid == ARM_TPIDRURW {
+            state.tpidrurw
+        } else {
+            state.tpidruro
+        };
+        if out.len() < 4 {
+            return Err(RaxStatus::Bounds);
+        }
+        out[..4].copy_from_slice(&v.to_le_bytes());
+        return Ok(4);
+    }
+    if arch == RaxArch::X86 && x86_emu_size(regid).is_some() {
+        let Some(es) = vcpu.get_emulator_state() else {
+            return Err(RaxStatus::Reg);
+        };
+        let n = x86_emu_read(&es, regid, &mut tmp).ok_or(RaxStatus::Reg)?;
+        if out.len() < n {
+            return Err(RaxStatus::Bounds);
+        }
+        out[..n].copy_from_slice(&tmp[..n]);
+        return Ok(n);
+    }
+    let st = vcpu
+        .get_state()
+        .map_err(|err| crate::status::status_from_engine_error(&err))?;
+    let n = match arch {
+        RaxArch::X86 => x86_read(&st, regid, &mut tmp),
+        RaxArch::Arm64 => arm64_read(&st, regid, &mut tmp),
+        RaxArch::Arm => arm32_read(&st, regid, &mut tmp),
+        RaxArch::CortexM => cortexm_read(&st, regid, &mut tmp),
+        RaxArch::Riscv64 => riscv_read(&st, regid, &mut tmp),
+        RaxArch::Hexagon => hexagon_read(&st, regid, &mut tmp),
+    }
+    .ok_or(RaxStatus::Reg)?;
+    if out.len() < n {
+        return Err(RaxStatus::Bounds);
+    }
+    out[..n].copy_from_slice(&tmp[..n]);
+    Ok(n)
+}
+
+/// Write a register on an arbitrary vCPU handle (used by `rax_vm_vcpu_reg_write`).
+pub(crate) fn write_vcpu_reg(
+    arch: RaxArch,
+    vcpu: &mut crate::vcpu::Vcpu,
+    regid: i32,
+    inp: &[u8],
+) -> RaxStatus {
+    let Some(size) = reg_size_for(arch, regid) else {
+        return RaxStatus::Reg;
+    };
+    if inp.len() < size {
+        return RaxStatus::Arg;
+    }
+    let inp = &inp[..size];
+    if arch == RaxArch::Arm && matches!(regid, ARM_TPIDRURW | ARM_TPIDRURO) {
+        let Some(mut state) = vcpu.arm_user_state() else {
+            return RaxStatus::Reg;
+        };
+        let value = get_uint(inp, 4) as u32;
+        if regid == ARM_TPIDRURW {
+            state.tpidrurw = value;
+        } else {
+            state.tpidruro = value;
+        }
+        vcpu.set_arm_user_state(state);
+        return RaxStatus::Ok;
+    }
+    if arch == RaxArch::X86 && x86_emu_size(regid).is_some() {
+        let Some(mut es) = vcpu.get_emulator_state() else {
+            return RaxStatus::Reg;
+        };
+        x86_emu_write(&mut es, regid, inp);
+        return match vcpu.set_emulator_state(&es) {
+            Ok(()) => RaxStatus::Ok,
+            Err(err) => crate::status::status_from_engine_error(&err),
+        };
+    }
+    let mut st = match vcpu.get_state() {
+        Ok(s) => s,
+        Err(err) => return crate::status::status_from_engine_error(&err),
+    };
+    let res = match arch {
+        RaxArch::X86 => x86_write(&mut st, regid, inp),
+        RaxArch::Arm64 => arm64_write(&mut st, regid, inp),
+        RaxArch::Arm => arm32_write(&mut st, regid, inp),
+        RaxArch::CortexM => cortexm_write(&mut st, regid, inp),
+        RaxArch::Riscv64 => riscv_write(&mut st, regid, inp),
+        RaxArch::Hexagon => hexagon_write(&mut st, regid, inp),
+    };
+    if res.is_none() {
+        return RaxStatus::Reg;
+    }
+    match vcpu.update_state(&st) {
+        Ok(()) => RaxStatus::Ok,
+        Err(err) => crate::status::status_from_engine_error(&err),
     }
 }
 

@@ -1,24 +1,31 @@
 //! Complete native scalar RMW boundary for the canonical serial guest MMU.
 
 use super::X86_64Vcpu;
-use crate::smir::lower::runtime::{X86AtomicRmwOp, X86AtomicRmwRet};
+use crate::smir::lower::runtime::{X86AtomicCasRet, X86AtomicRmwOp, X86AtomicRmwRet};
+use crate::vm::memory::atomic_ram::RamAtomicOp;
 
-/// Execute one complete ordinary-RAM read-modify-write transaction, returning
-/// the zero-extended original element. Sizes are bytes; arithmetic is modulo
-/// 2^(8 * size). A failed transaction requests direct replay without a data,
-/// register, flag, undo-log, or access-record commit.
-///
-/// This callback relies on the existing canonical MMU's serial execution
-/// contract: mappings, permissions, and overlapping guest accesses cannot
-/// change between the preflight and store. It does not add synchronization for
-/// concurrent guest-memory users. A concurrent backend must instead supply a
-/// callback that synchronizes the complete transaction with those users.
-/// Preflight and arithmetic inspect at most two 4 KiB pages and use O(1) time
-/// and auxiliary space. Existing verifier buffers use amortized O(1) appends.
-///
-/// # Safety
-/// `ctx` must be null or point to a live, exclusively borrowed vCPU. No other
-/// thread or callback may access that vCPU or its guest memory concurrently.
+#[inline]
+fn map_x86_rmw_op(op: X86AtomicRmwOp) -> RamAtomicOp {
+    match op {
+        X86AtomicRmwOp::Add => RamAtomicOp::Add,
+        X86AtomicRmwOp::Or => RamAtomicOp::Or,
+        X86AtomicRmwOp::And => RamAtomicOp::And,
+        X86AtomicRmwOp::Sub => RamAtomicOp::Sub,
+        X86AtomicRmwOp::Xor => RamAtomicOp::Xor,
+        X86AtomicRmwOp::Swap => RamAtomicOp::Swap,
+        X86AtomicRmwOp::Neg => RamAtomicOp::Neg,
+        X86AtomicRmwOp::Nand => RamAtomicOp::Nand,
+        X86AtomicRmwOp::Max => RamAtomicOp::Max,
+        X86AtomicRmwOp::Min => RamAtomicOp::Min,
+        X86AtomicRmwOp::Umax => RamAtomicOp::Umax,
+        X86AtomicRmwOp::Umin => RamAtomicOp::Umin,
+    }
+}
+
+/// Execute one complete ordinary-RAM read-modify-write transaction using real
+/// host atomics (`Mmu::atomic_rmw_mem`, `Ordering::SeqCst`), returning the
+/// zero-extended original element. A failed transaction requests direct replay
+/// without a data, register, flag, undo-log, or access-record commit.
 pub(super) unsafe extern "C" fn rax_jit_mem_atomic_rmw(
     ctx: *mut X86_64Vcpu,
     addr: u64,
@@ -57,14 +64,16 @@ pub(super) unsafe extern "C" fn rax_jit_mem_atomic_rmw(
     // post-preflight failure, so direct replay cannot report a duplicate read.
     let staged_trace = vcpu.jit_mem_trace.take();
     let record_checkpoint = vcpu.mmu.mem_record_checkpoint();
-    let result = (|| {
-        let old = vcpu.read_mem(addr, size as u8).ok()?;
-        let new = operation.apply(old, operand, size)?;
-        // Do not use the ordinary native store helper: it would read the old
-        // value again for verification. This read already supplies the undo.
-        vcpu.write_mem(addr, new, size as u8).ok()?;
-        Some((old, new))
-    })();
+    let result = vcpu
+        .mmu
+        .atomic_rmw_mem(
+            addr,
+            size as u8,
+            map_x86_rmw_op(operation),
+            operand,
+            &vcpu.sregs,
+        )
+        .ok();
     vcpu.jit_mem_trace = staged_trace;
     let Some((old, new)) = result else {
         vcpu.mmu.restore_mem_record_checkpoint(record_checkpoint);
@@ -78,6 +87,71 @@ pub(super) unsafe extern "C" fn rax_jit_mem_atomic_rmw(
     X86AtomicRmwRet {
         old_value: old,
         ok: 1,
+    }
+}
+
+/// Execute one sequentially consistent compare-and-swap against plain RAM
+/// (`OpKind::Cas` / `LOCK CMPXCHG`).
+///
+/// Returns `status = 0` on fault / code page / non-RAM (caller deopts cleanly),
+/// `status = 1` on CAS miss (`success = 0`), or `status = 2` on CAS match
+/// (`success = 1`).
+pub(super) unsafe extern "C" fn rax_jit_mem_cas(
+    ctx: *mut X86_64Vcpu,
+    addr: u64,
+    expected: u64,
+    new_val: u64,
+    size: u32,
+) -> X86AtomicCasRet {
+    let Some(vcpu) = (unsafe { ctx.as_mut() }) else {
+        return X86AtomicCasRet::default();
+    };
+    vcpu.sync_paging_controls_from_active_jit();
+    let addr = vcpu.jit_normalize_linear(addr);
+    let Some(last) = (match size {
+        1 | 2 | 4 | 8 => addr.checked_add(u64::from(size) - 1),
+        _ => None,
+    }) else {
+        return X86AtomicCasRet::default();
+    };
+    if vcpu.mmu.is_code_page(addr)
+        || vcpu.mmu.is_code_page(last)
+        || !vcpu
+            .mmu
+            .read_range_is_plain_ram(addr, size as usize, &vcpu.sregs)
+        || !vcpu
+            .mmu
+            .write_range_is_plain_ram(addr, size as usize, &vcpu.sregs)
+    {
+        return X86AtomicCasRet::default();
+    }
+
+    let staged_trace = vcpu.jit_mem_trace.take();
+    let record_checkpoint = vcpu.mmu.mem_record_checkpoint();
+    let result = vcpu
+        .mmu
+        .atomic_cas_mem(addr, size as u8, expected, new_val, &vcpu.sregs)
+        .ok();
+    vcpu.jit_mem_trace = staged_trace;
+    let Some((old, matched)) = result else {
+        vcpu.mmu.restore_mem_record_checkpoint(record_checkpoint);
+        return X86AtomicCasRet::default();
+    };
+    let mask = if size == 8 {
+        u64::MAX
+    } else {
+        (1u64 << (size * 8)) - 1
+    };
+    vcpu.push_jit_mem_trace((0, addr, size as u8, old));
+    if matched {
+        vcpu.push_jit_mem_trace((1, addr, size as u8, new_val & mask));
+        if vcpu.jit_mem_log_active() {
+            vcpu.push_jit_mem_log((addr, size as u8, old));
+        }
+    }
+    X86AtomicCasRet {
+        old_value: old,
+        status: if matched { 2 } else { 1 },
     }
 }
 

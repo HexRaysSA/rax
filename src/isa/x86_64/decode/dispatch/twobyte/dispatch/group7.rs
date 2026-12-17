@@ -317,7 +317,7 @@ impl X86_64Vcpu {
                 0xE8 => {
                     // SERIALIZE (0x0F 0x01 0xE8) - Serialize instruction execution
                     ctx.consume_u8()?; // consume modrm
-                    // Serializing instruction - no architectural state changes in emulation.
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
                 }

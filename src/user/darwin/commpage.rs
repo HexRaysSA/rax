@@ -104,12 +104,19 @@ pub mod arm_caps {
 /// `kNumCPUsShift`.
 const NUM_CPUS_SHIFT: u64 = 16;
 
-/// The capability word for `abi`.
+/// The capability word for `abi` with the default single-CPU count.
 pub fn cpu_capabilities(abi: DarwinAbi) -> u64 {
-    let ncpus = u64::from(NCPUS) << NUM_CPUS_SHIFT;
+    cpu_capabilities_for(abi, NCPUS)
+}
+
+/// The capability word for `abi` advertising `cpus` virtual CPUs (`1..=64`).
+pub fn cpu_capabilities_for(abi: DarwinAbi, cpus: u8) -> u64 {
+    let cpus = cpus.clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS as u8);
+    let ncpus = u64::from(cpus) << NUM_CPUS_SHIFT;
     match abi {
         DarwinAbi::X86_64 => {
             use x86_caps::*;
+            let up = if cpus == 1 { UP } else { 0 };
             MMX | SSE
                 | SSE2
                 | SSE3
@@ -130,11 +137,12 @@ pub fn cpu_capabilities(abi: DarwinAbi) -> u64 {
                 | BIT64
                 | CACHE64
                 | FAST_TLS
-                | UP
+                | up
                 | ncpus
         }
         DarwinAbi::Arm64 => {
             use arm_caps::*;
+            let up = if cpus == 1 { UP } else { 0 };
             FEAT_FP16
                 | CACHE128
                 | FAST_TLS
@@ -145,7 +153,7 @@ pub fn cpu_capabilities(abi: DarwinAbi) -> u64 {
                 | EVENT
                 | FMA
                 | FEAT_FHM
-                | UP
+                | up
                 | ARMV8_CRYPTO
                 | FEAT_LSE
                 | ARMV8_CRC32
@@ -192,6 +200,8 @@ pub struct MachineInfo {
     pub memory_size: u64,
     /// Boot time in microseconds since the Unix epoch.
     pub boottime_usec: u64,
+    /// Advertised virtual CPU count (`1..=64`).
+    pub ncpus: u8,
 }
 
 fn put(page: &mut [u8], off: usize, bytes: &[u8]) {
@@ -204,7 +214,8 @@ const BRK_666: u32 = 0xd420_0000 | (666 << 5);
 /// The commpage pages for `abi`.
 pub fn build(abi: DarwinAbi, info: &MachineInfo) -> Vec<CommPage> {
     let page = abi.page_size() as usize;
-    let caps = cpu_capabilities(abi);
+    let ncpus = info.ncpus.clamp(1, crate::user::sched::MAX_VIRTUAL_CPUS as u8);
+    let caps = cpu_capabilities_for(abi, ncpus);
     match abi {
         DarwinAbi::X86_64 => {
             let mut p = vec![0u8; page];
@@ -212,11 +223,11 @@ pub fn build(abi: DarwinAbi, info: &MachineInfo) -> Vec<CommPage> {
             put(&mut p, 0x010, &caps.to_le_bytes());
             put(&mut p, 0x01E, &14u16.to_le_bytes());
             put(&mut p, 0x020, &(caps as u32).to_le_bytes());
-            p[0x022] = NCPUS;
+            p[0x022] = ncpus;
             put(&mut p, 0x026, &64u16.to_le_bytes());
-            p[0x034] = NCPUS;
-            p[0x035] = NCPUS;
-            p[0x036] = NCPUS;
+            p[0x034] = ncpus;
+            p[0x035] = ncpus;
+            p[0x036] = ncpus;
             p[0x037] = 1;
             put(&mut p, 0x038, &info.memory_size.to_le_bytes());
             put(&mut p, 0x040, &CPUFAMILY_INTEL_HASWELL.to_le_bytes());
@@ -255,14 +266,14 @@ pub fn build(abi: DarwinAbi, info: &MachineInfo) -> Vec<CommPage> {
             put(&mut rw, 0x010, &caps.to_le_bytes());
             put(&mut rw, 0x01E, &3u16.to_le_bytes());
             put(&mut rw, 0x020, &(caps as u32).to_le_bytes());
-            rw[0x022] = NCPUS;
+            rw[0x022] = ncpus;
             rw[0x024] = 14; // legacy user page shift (32-bit)
             rw[0x025] = 14; // legacy user page shift (64-bit)
             put(&mut rw, 0x026, &128u16.to_le_bytes());
             rw[0x02F] = 1; // clusters
-            rw[0x034] = NCPUS;
-            rw[0x035] = NCPUS;
-            rw[0x036] = NCPUS;
+            rw[0x034] = ncpus;
+            rw[0x035] = ncpus;
+            rw[0x036] = ncpus;
             rw[0x037] = 14; // legacy kernel page shift
             put(&mut rw, 0x038, &info.memory_size.to_le_bytes());
             put(
@@ -343,6 +354,7 @@ mod tests {
         MachineInfo {
             memory_size: 16 << 30,
             boottime_usec: 1_700_000_000_000_000,
+            ncpus: 1,
         }
     }
 

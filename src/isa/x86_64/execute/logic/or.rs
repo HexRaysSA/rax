@@ -12,9 +12,22 @@ pub fn or_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
     let src = vcpu.get_reg8(reg, has_rex);
 
     if is_memory {
-        let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
-        let result = (dst | src) & 0xFF;
-        vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+        let result = if ctx.has_lock {
+            vcpu.mmu
+                .atomic_rmw_mem(
+                    addr,
+                    1,
+                    crate::vm::memory::atomic_ram::RamAtomicOp::Or,
+                    src,
+                    &vcpu.sregs,
+                )?
+                .1
+        } else {
+            let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)? as u64;
+            let result = (dst | src) & 0xFF;
+            vcpu.mmu.write_u8(addr, result as u8, &vcpu.sregs)?;
+            result
+        };
         vcpu.set_lazy_logic(result, 1);
     } else {
         let dst = vcpu.get_reg8(rm, has_rex);
@@ -33,9 +46,22 @@ pub fn or_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let src = vcpu.get_reg(reg, op_size);
 
     if is_memory {
-        let dst = vcpu.read_mem(addr, op_size)?;
-        let result = dst | src;
-        vcpu.write_mem(addr, result, op_size)?;
+        let result = if ctx.has_lock {
+            vcpu.mmu
+                .atomic_rmw_mem(
+                    addr,
+                    op_size,
+                    crate::vm::memory::atomic_ram::RamAtomicOp::Or,
+                    src,
+                    &vcpu.sregs,
+                )?
+                .1
+        } else {
+            let dst = vcpu.read_mem(addr, op_size)?;
+            let result = dst | src;
+            vcpu.write_mem(addr, result, op_size)?;
+            result
+        };
         vcpu.set_lazy_logic(result, op_size);
     } else {
         let dst = vcpu.get_reg(rm, op_size);

@@ -404,6 +404,7 @@ impl X86_64Vcpu {
             user,
             jit_disabled_by_embedder,
             jit_pc_bounds: _,
+            kick: _,
         } = self;
         #[cfg(feature = "debug")]
         let debug = Some({

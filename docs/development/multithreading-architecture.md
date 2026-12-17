@@ -1,0 +1,190 @@
+# RAX Multithreading Architecture
+
+This document is the authoritative engineering reference for RAX's multi-threaded
+execution architecture across all six architectural planes: host memory model &
+atomics, ISA direct interpreters, SMIR/MTTCG JIT, full-system VMM & devices,
+user-mode emulation (`rax-user`), and external surfaces (GDB RSP, observability,
+static oracle, and C/C++ ABI 1.20).
+
+## 1. Execution Policy & Determinism Contract
+
+RAX separates **wall-clock parallelism** from **deterministic reproducibility**:
+
+| Mode | CLI / API Value | Full-System VMM Behavior | User-Mode (`rax-user`) Behavior |
+|---|---|---|---|
+| **Auto** (default) | `--threading-mode auto` / `RAX_THREADING_AUTO` | 1:1 host OS threads when `ClockMode::Wall && vcpus > 1`; deterministic single-threaded when `ClockMode::Retired` / `RetiredWithIdle` or snapshot-driven | 1:1 host OS threads when `> 1` guest thread exists, `!seeded`, `!strace`, `!memtrace`, and not ptrace-traced; deterministic otherwise |
+| **Parallel** | `--threading-mode parallel` / `RAX_THREADING_PARALLEL` | 1:1 host OS threads whenever `vcpus > 1` and `ClockMode::Wall` | 1:1 host OS threads whenever `> 1` live guest thread exists (except active ptrace sessions) |
+| **Deterministic** | `--threading-mode deterministic` / `RAX_THREADING_DETERMINISTIC` | Single-threaded deterministic round-robin scheduler | Single-threaded cooperative round-robin scheduler (`drive_local`) |
+
+Embedded C API processes (`rax_process_open_image`) default to deterministic
+mode unless `"threading_mode"` (`"auto"`, `"parallel"`, or `"deterministic"`)
+is explicitly supplied in the options JSON.
+
+## 2. Synchronization Primitives (`src/vm/sync/`)
+
+All cross-plane concurrency is built on four small, TSAN-verified primitives:
+
+1. **`VcpuKick`** (`src/vm/sync/kick.rs`): Lock-free atomic bitmask (`STOP`,
+   `IRQ`, `IPI`, `TLB`, `SMC`, `DEBUG`, `QUIESCE`, `WAKE`) paired with a
+   condvar fallback (`wait_until`) and an optional backend signal callback (used
+   by KVM `SIGUSR1` / `pthread_kill` and HVF `hv_vcpus_exit` to break out of
+   blocking kernel VM-enter calls).
+2. **`QuiesceBarrier`** (`src/vm/sync/quiesce.rs`): Stop-the-world safepoint
+   coordinator with zero locks on the vCPU execution fast path. Active vCPUs
+   check an atomic `stop_requested` flag at safepoints; parked/idle/offline
+   vCPUs step out via `QuiesceParticipant::enter_inactive()` so `enter_stop_the_world()`
+   never deadlocks waiting on a sleeping core.
+3. **`EpochDomain`** (`src/vm/sync/ebr.rs`): 3-epoch epoch-based reclamation
+   (`EpochGuard`, `retire`) allowing lock-free readers (JIT code-cache lookups,
+   user-mode page-table walks, PCI BAR resolution) to dereference immutable
+   snapshots while writers defer reclamation of old tables or executable slabs
+   until every reader has exited its critical section.
+4. **`AtomicRam` & `CodePageDirectory`** (`src/vm/memory/{atomic_ram,code_pages}.rs`):
+   - `AtomicRam` provides naturally-aligned `AtomicU8`/`AtomicU16`/`AtomicU32`/`AtomicU64`
+     and 128-bit CAS (`cmpxchg16b` on x86-64 / `ldaxp`+`stlxp` on AArch64 / striped
+     split-lock table fallback elsewhere) directly on backing guest RAM without UB from
+     non-atomic Rust references.
+   - `CodePageDirectory` tracks translated 4 KiB physical code pages with a
+     4096-bucket hashed refcount + epoch table and cross-vCPU `kick_bits::TLB`/
+     `kick_bits::SMC` invalidation broadcasts.
+
+## 3. Memory Model & Dekker-Linearizable LL/SC Coherence
+
+### 3.1 Cross-ISA Memory Ordering & Adaptive TSO
+
+- **x86-64 guest on x86-64 host**: Native TSO preserves Store->Store,
+  Load->Load, Load->Store ordering; `LOCK`-prefixed RMWs and `MFENCE` emit
+  hardware `LOCK` / `MFENCE` (`SeqCst`).
+- **x86-64 guest on AArch64 host (Adaptive TSO, `src/smir/lower/aarch64/tso.rs`)**:
+  Controlled by `--tso-policy auto|strict|relaxed` (or `RAX_TSO_POLICY`):
+  - `auto` (default): Uses relaxed `LDR`/`STR` while single-threaded; when
+    multi-threaded, picks runtime-verified Apple Silicon hardware TSO
+    (`kern.tso_enable` readback), else ARMv8.3 `FEAT_LRCPC` (`LDAPR`/`STLR`),
+    else ARMv8.0 `LDR + DMB ISHLD` / `DMB ISHST + STR`.
+  - `strict`: Always enforces software TSO (`LDAPR`/`STLR` or `DMB`), even when
+    single-threaded.
+  - `relaxed`: Plain `LDR`/`STR` with explicit barriers on fences/atomics only.
+- **AArch64 / RISC-V / Hexagon / eBPF guests**: Acquire/Release/SeqCst atomics
+  and fences (`DMB`/`DSB`/`ISB`, `FENCE`/`FENCE.TSO`, `BARRIER`/`SYNCHT`) lower
+  directly to matching host Rust/machine orderings.
+
+### 3.2 Linearizing Software LL/SC Against Concurrent Plain Stores
+
+Architectures with load-linked/store-conditional (`LDREX`/`STREX`,
+`LDXR`/`STXR`, `LR`/`SC`, `memw_locked`) must guarantee that any concurrent
+plain store to a reserved granule either:
+1. Completes strictly *before* the LL reads RAM, or
+2. Invalidates the reservation strictly *before* the SC commits.
+
+Writing RAM before calling `notify_host_write` violates linearizability: an SC
+could read the old reservation state, see it still valid, and overwrite the
+plain store's newly written value (for example, causing musl's `a_swap` inside
+`pthread_barrier_wait` to clobber a mutex unlock back to locked).
+
+RAX solves this in `src/vm/memory/reservations.rs` (`MemoryDomain::with_coherent_host_write`)
+using a **Dekker pair** per 4 KiB page hash bucket:
+
+1. **Fast path (no monitors registered)**: `has_registered_monitors()` is a
+   single `Relaxed` atomic load; plain stores execute directly with zero fences.
+2. **Unreserved page fast path (monitors active)**: Writer increments
+   `page_writers[bucket]` (`AcqRel` + `SeqCst` fence), reads
+   `page_res_counts[bucket]` (`Acquire`). If `0`, no monitor holds a reservation
+   on that page; the writer executes the store lock-free and decrements
+   `page_writers[bucket]` (`Release`).
+3. **Reserved page slow path**: If `page_res_counts[bucket] > 0`, the writer
+   acquires the `MemoryDomain` mutex, performs the RAM write AND invalidates all
+   overlapping monitors atomically under the same lock.
+4. **Monitor acquisition (`read_exclusive`)**: Under the `MemoryDomain` mutex,
+   the monitor increments `page_res_counts[bucket]` (`SeqCst`), then spins until
+   `page_writers[bucket] == 0` (`Acquire`) before reading RAM — guaranteeing no
+   in-flight lock-free plain store can race with the reservation snapshot.
+
+## 4. SMIR & MTTCG JIT Concurrency (`src/smir/lower/runtime/`)
+
+- **W^X Executable Slabs (`exec_slab.rs`)**: Per-slab bump allocator with
+  `owner_pid` tracking (preventing post-`fork()` double-unmap or cross-process
+  code-page corruption) and deferred slab reclamation via `EpochDomain`.
+- **Concurrent Code Cache (`code_cache.rs`)**: Sharded concurrent lookup table
+  with per-entry generation counters synchronized against `CodePageDirectory`.
+  A guest store to a translated code page triggers `kick_bits::SMC` across
+  sibling vCPUs and advances the page epoch so stale blocks are never re-entered.
+- **Direct Memory Pointers**: `SharedRam` exposes raw backing pointers to JIT
+  code only for regular RAM; stores to pages with active code translations or
+  exclusive reservations route through coherent slow-path helpers.
+
+## 5. Parallel Full-System VMM, Hardware Backends & Devices
+
+- **1:1 Host Thread Engine (`src/vm/runtime/parallel.rs`)**: Spawns one
+  `rax-vcpu-{id}` thread per vCPU holding exclusive stack ownership of its
+  `Box<dyn VCpu>`. The calling thread acts as the non-blocking coordinator for
+  console I/O, timers (PIT/HPET/RTC), `SIGUSR1` checkpoints, x86 `INIT`/`SIPI`,
+  AArch64 PSCI `CPU_ON`/`CPU_OFF`, and GDB RSP commands.
+- **Fast-Path Inter-Processor Interrupts**:
+  - **x86-64**: Fixed & NMI IPIs deliver directly into the target LAPIC +
+    `VcpuKick::IRQ`/`IPI` without stopping the world; `INIT`/`SIPI` and
+    Lowest-Priority arbitration use `QuiesceBarrier`. Full x2APIC MSRs
+    (`0x800..=0x83F`), ACPI MADT, and HPET timers are wired for SMP guests.
+  - **AArch64**: GICv2/v3 SGIs wake target vCPUs directly via `VcpuKick::IRQ`;
+    PSCI `CPU_ON`/`CPU_OFF`/`SYSTEM_OFF` coordinate through `ArmCluster`.
+  - **RISC-V**: Full SBI v2.0 (`src/backend/emulator/riscv/sbi.rs`) supporting
+    `BASE`, `TIME`, `sPI`, `RFENCE`, `HSM`, and `SRST` with CLINT MSIP/MTIMECMP
+    and cross-hart kicks.
+  - **Hexagon**: Multi-VP `HvmCluster` (`src/isa/hexagon/hvm/cluster.rs`) with
+    `START`/`STOP`/`YIELD`/`RESUME` and per-VP atomic state.
+- **Concurrent Buses & Async DMA (`src/devices/{bus,pci,io_pool,nvme,ahci}.rs`)**:
+  - `IoBus` and `MmioBus` dispatch `&self` reads/writes under a `RwLock` read
+    guard with banked per-CPU LAPIC views and decoupled PCI config/BAR locks.
+  - `AsyncIoPool` (`src/devices/io_pool.rs`) offloads NVMe/AHCI host file
+    read/write/flush DMA commands onto a bounded worker pool, delivering PCI
+    INTx/MSI completion interrupts via `PcPciIrqSink` and draining deterministically
+    at `QuiesceBarrier` boundaries (such as live checkpoints).
+
+## 6. Host-Parallel User-Mode Emulation (`rax-user`)
+
+- **Linux (`src/user/linux/parallel.rs`)**: Each guest `clone(CLONE_THREAD)`
+  runs on its own `rax-utid-{tid}` OS thread with an atomic `FutexTable`,
+  shared `AddressSpace` (with EBR-protected page tables for concurrent
+  `mmap`/`munmap`/`mprotect`), `rseq` restart checking, and `QuiesceBarrier`
+  for `execve`, `exit_group`, and signal-group stops. Processes with active
+  `ptrace` links remain in cooperative `drive_local` to keep tracer RPC
+  visibility exact.
+- **Fork Safety (`src/user/linux/syscall/child/{mod,guest,fork_server}.rs`)**:
+  - Closed/embedded mode (`!host_services`): In-process `AddressSpace`
+    copy-on-write snapshot (`guest::fork`) without invoking host `fork(2)`.
+  - Host-service mode: `QuiesceBarrier` stops and joins all worker threads down
+    to **one** host OS thread before calling Unix `fork(2)` (eliminating POSIX
+    mutex-poisoning deadlocks), backed by a pre-threaded `ForkServer`.
+- **Darwin (`src/user/darwin/parallel.rs`) & Windows (`src/user/windows/process/parallel.rs`)**:
+  Mirror the same 1:1 thread pool, `UserThreadingMode`, atomic `ulock`/wait
+  objects, and quiesced `execve`/`TerminateProcess` lifecycle.
+
+## 7. Parallel GDB, Observability, Batch Oracle & C/C++ ABI 1.20
+
+- **Parallel GDB (`src/debug/gdb/`, `src/vm/runtime/parallel.rs`, `src/user/debug/gdb.rs`)**:
+  - Full-system VMM supports parallel **All-Stop** (via `VcpuKick::DEBUG` +
+    `QuiesceBarrier`), **`QNonStop:0|1`** + async `%Stop:` notifications +
+    `vStopped` drain queues, memory watchpoints (`Z2` write / `Z3` read / `Z4`
+    access), and programmatic multi-arch `target.xml` (`x86_64`, `aarch64`,
+    `riscv64`, `arm32`, `cortexm`, `hexagon`).
+  - `rax-user --gdb <PORT>` exposes every live guest thread (`TID`) across
+    Linux, Darwin, and Windows personalities independently of the `debug` feature.
+- **Lock-Free Observability (`src/observability/`, `src/user/trace.rs`)**:
+  - Instruction tracing (`trace.rs`, `user/trace.rs`) uses a relaxed global
+    atomic gate + thread-local 8–16 KiB batch buffers flushed on threshold/drop
+    with `[vcpu=N]` / `[tid=N]` prefixes.
+  - Profiling (`profiling/{stats,collector}.rs`) shards samples per thread
+    (flushing every 256 samples) and merges Welford mean/variance via Chan's
+    parallel merge formula.
+  - Binary memory tracing (`memtrace/`) tags every 32-byte record with its
+    32-bit `actor_id` (`vcpu_id`/`tid`) and isolates per-actor CFG edges in
+    `analysis.rs`.
+- **Parallel Batch Oracle (`src/oracle/batch.rs`)**: Stateless
+  `decode_batch_json` over `std::thread::scope` preserving exact input order.
+- **C/C++ ABI 1.20 (`capi/`)**:
+  - Thread-safe `rax_emu_stop` using raw atomic pointer loads (zero `&mut Engine`
+    aliasing UB) + `VcpuKick::STOP`.
+  - Multi-vCPU `rax_vm_*` / `rax::Vm` handle (`1..=64` vCPUs, parallel or
+    deterministic execution, thread-safe `rax_vm_stop` & `rax_vm_vcpu_kick`).
+  - Parallel `rax_decode_batch` / `rax_analyze_batch` (`rax::decodeBatch` /
+    `rax::analyzeBatch`).
+  - Process JSON options `"threading_mode"` and `"cpus"`.

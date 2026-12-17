@@ -361,6 +361,9 @@ impl Aarch32X86_64Lowerer {
                 let mut e = X86Emitter::new(&mut self.code);
                 e.emit_nop();
             }
+            OpKind::SpinHint => {
+                self.code.emit_bytes(&[0xF3, 0x90]); // PAUSE
+            }
             OpKind::Mov { dst, src, width } => {
                 Self::ensure_w32("Mov", *width)?;
                 self.load_src_w32(src, ACC)?;

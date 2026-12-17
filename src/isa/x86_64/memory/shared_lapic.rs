@@ -13,7 +13,10 @@ impl Mmu {
         id: u32,
     ) -> Self {
         let mmu = Self::new(memory);
-        mmu.lapic.borrow_mut().id = (id & 255) << 24;
+        mmu.lapic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .id = (id & 255) << 24;
         mmu
     }
 
@@ -25,6 +28,11 @@ impl Mmu {
     pub(crate) fn attach_local_apic(&mut self, lapic: Arc<Mutex<LocalApic>>) {
         self.shared_priority = lapic.lock().ok().map(|v| v.priority_handle());
         self.shared_lapic = Some(lapic);
+    }
+
+    #[inline]
+    pub(in crate::isa::x86_64) fn shared_lapic(&self) -> Option<&Arc<Mutex<LocalApic>>> {
+        self.shared_lapic.as_ref()
     }
 
     pub(in crate::isa::x86_64) fn task_priority(&self) -> Result<u32> {
@@ -43,7 +51,12 @@ impl Mmu {
                 "local APIC priority binding unavailable".into(),
             ));
         }
-        let value = self.lapic.borrow().tpr.load();
+        let value = self
+            .lapic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tpr
+            .load();
         if value > 255 {
             return Err(Error::InvalidConfig(
                 "inline APIC TPR has reserved bits".into(),
@@ -61,7 +74,11 @@ impl Mmu {
                 "local APIC priority binding unavailable".into(),
             ));
         }
-        self.lapic.borrow().tpr.store(value & 0xff);
+        self.lapic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tpr
+            .store(value & 0xff);
         Ok(())
     }
 

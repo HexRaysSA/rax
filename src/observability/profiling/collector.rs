@@ -1,7 +1,8 @@
-//! Profiler singleton and data collection logic.
+//! Profiler singleton and thread-local sharded data collection logic.
 
 use crate::host::time::Instant;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -9,11 +10,64 @@ use std::sync::{Mutex, OnceLock};
 use super::memory;
 use super::stats::{OpcodeKey, OpcodeStats};
 
-// Thread-local storage for the current instruction's OpcodeKey.
-// This allows dispatch functions to set the precise opcode key (including
-// two-byte, three-byte, VEX, EVEX variants) which is then read by end_instruction.
+/// Number of samples accumulated per thread-local shard before merging into
+/// the global [`Profiler`] (eliminates per-instruction global mutex contention).
+const SHARD_FLUSH_THRESHOLD: u64 = 256;
+
+struct ProfileShard {
+    entries: HashMap<usize, OpcodeStats>,
+    pending: u64,
+}
+
+impl ProfileShard {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            pending: 0,
+        }
+    }
+
+    fn record(&mut self, idx: usize, elapsed: u64, mem_stats: &super::stats::MemoryAccessStats) {
+        self.entries
+            .entry(idx)
+            .or_default()
+            .record(elapsed, mem_stats);
+        self.pending += 1;
+        if self.pending >= SHARD_FLUSH_THRESHOLD {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.pending == 0 {
+            return;
+        }
+        if let Some(profiler) = PROFILER.get() {
+            if let Ok(mut profiler) = profiler.lock() {
+                for (idx, stats) in self.entries.drain() {
+                    if idx < OpcodeKey::MAX_INDEX {
+                        profiler.stats[idx].merge(&stats);
+                    }
+                }
+            }
+        } else {
+            self.entries.clear();
+        }
+        self.pending = 0;
+    }
+}
+
+impl Drop for ProfileShard {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+// Thread-local storage for the current instruction's OpcodeKey and per-thread
+// statistics shard.
 thread_local! {
     static CURRENT_OPCODE_KEY: Cell<Option<OpcodeKey>> = const { Cell::new(None) };
+    static PROFILE_SHARD: RefCell<ProfileShard> = RefCell::new(ProfileShard::new());
 }
 
 /// Global profiler instance.
@@ -21,6 +75,9 @@ static PROFILER: OnceLock<Mutex<Profiler>> = OnceLock::new();
 
 /// Flag indicating profiling is active (for fast path check).
 static PROFILING_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Cached live-output interval (avoids locking `PROFILER` on every instruction).
+static LIVE_INTERVAL: AtomicU64 = AtomicU64::new(0);
 
 /// Decode cache hit counter.
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
@@ -102,13 +159,20 @@ impl Profiler {
 
 /// Initialize the profiling system with the given configuration.
 pub fn init(config: ProfilingConfig) {
+    let interval = config.live_interval;
     let profiler = Profiler::new(config);
     if PROFILER.set(Mutex::new(profiler)).is_err() {
         eprintln!("[profiling] Warning: profiler already initialized");
         return;
     }
+    LIVE_INTERVAL.store(interval, Ordering::Release);
     PROFILING_ENABLED.store(true, Ordering::Release);
     eprintln!("[profiling] Instruction profiling enabled");
+}
+
+/// Flush the calling thread's local profile shard into the global [`Profiler`].
+pub fn flush_current_thread() {
+    let _ = PROFILE_SHARD.try_with(|shard| shard.borrow_mut().flush());
 }
 
 /// Check if profiling is enabled (fast path).
@@ -136,6 +200,7 @@ pub fn shutdown() {
         return;
     }
 
+    flush_current_thread();
     PROFILING_ENABLED.store(false, Ordering::Release);
 
     if let Some(profiler) = PROFILER.get() {
@@ -182,7 +247,7 @@ pub fn total_instructions() -> u64 {
     TOTAL_INSTRUCTIONS.load(Ordering::Relaxed)
 }
 
-/// Record the end of an instruction execution.
+/// Record the end of an instruction execution (lock-free thread-local shard).
 #[inline]
 pub fn end_instruction(key: OpcodeKey, start: Instant) {
     let elapsed = start.elapsed().as_nanos() as u64;
@@ -190,36 +255,34 @@ pub fn end_instruction(key: OpcodeKey, start: Instant) {
     // Get memory stats (resets thread-local counters)
     let mem_stats = memory::take_stats();
 
-    // Update statistics
-    if let Some(profiler) = PROFILER.get() {
-        if let Ok(mut profiler) = profiler.lock() {
-            let idx = key.to_index();
-            if idx < OpcodeKey::MAX_INDEX {
-                profiler.stats[idx].record(elapsed, &mem_stats);
-            }
-        }
+    let idx = key.to_index();
+    if idx < OpcodeKey::MAX_INDEX {
+        let _ = PROFILE_SHARD.try_with(|shard| {
+            shard.borrow_mut().record(idx, elapsed, &mem_stats);
+        });
     }
 
     // Update total count
     let total = TOTAL_INSTRUCTIONS.fetch_add(1, Ordering::Relaxed) + 1;
 
-    // Check if we should output live stats
-    if let Some(profiler) = PROFILER.get() {
-        if let Ok(profiler) = profiler.lock() {
-            let interval = profiler.config.live_interval;
-            if interval > 0 {
-                let last = LAST_LIVE_OUTPUT.load(Ordering::Relaxed);
-                if total - last >= interval {
-                    LAST_LIVE_OUTPUT.store(total, Ordering::Relaxed);
-                    let json_path = profiler.config.json_path.clone();
-                    drop(profiler); // Release lock before printing
-                    super::reporter::print_live_stats();
-                    // Also export JSON if configured
-                    if let Some(path) = json_path {
-                        if let Err(e) = super::reporter::export_json(&path) {
-                            eprintln!("[profiling] Error exporting JSON: {}", e);
-                        }
-                    }
+    // Lock-free interval check + CAS so concurrent threads never underflow
+    // `total - last` or emit duplicate live reports.
+    let interval = LIVE_INTERVAL.load(Ordering::Relaxed);
+    if interval > 0 {
+        let last = LAST_LIVE_OUTPUT.load(Ordering::Relaxed);
+        if total.saturating_sub(last) >= interval
+            && LAST_LIVE_OUTPUT
+                .compare_exchange(last, total, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            flush_current_thread();
+            let json_path = PROFILER
+                .get()
+                .and_then(|p| p.lock().ok().and_then(|g| g.config.json_path.clone()));
+            super::reporter::print_live_stats();
+            if let Some(path) = json_path {
+                if let Err(e) = super::reporter::export_json(&path) {
+                    eprintln!("[profiling] Error exporting JSON: {}", e);
                 }
             }
         }
@@ -232,14 +295,10 @@ pub fn should_output_live(total_insns: u64) -> bool {
         return false;
     }
 
-    if let Some(profiler) = PROFILER.get() {
-        if let Ok(profiler) = profiler.lock() {
-            let interval = profiler.config.live_interval;
-            if interval > 0 {
-                let last = LAST_LIVE_OUTPUT.load(Ordering::Relaxed);
-                return total_insns - last >= interval;
-            }
-        }
+    let interval = LIVE_INTERVAL.load(Ordering::Relaxed);
+    if interval > 0 {
+        let last = LAST_LIVE_OUTPUT.load(Ordering::Relaxed);
+        return total_insns.saturating_sub(last) >= interval;
     }
     false
 }

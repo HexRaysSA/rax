@@ -95,6 +95,12 @@ pub struct LinuxConfig {
     pub ipc_dir: Option<PathBuf>,
     /// Where inotify instances come from.
     pub fsnotify: super::fsnotify::Backend,
+    /// Host threading policy (`Auto`, `Parallel`, or `Deterministic`).
+    pub threading_mode: crate::user::sched::UserThreadingMode,
+    /// Virtual CPU count advertised via `/proc/cpuinfo` and `sched_getaffinity`
+    /// (`None` selects `1` in deterministic/embedded mode or host parallelism in
+    /// auto/parallel mode).
+    pub cpus: Option<u32>,
 }
 
 impl LinuxConfig {
@@ -148,6 +154,8 @@ impl LinuxConfig {
             processes: false,
             ipc_dir: None,
             fsnotify: super::fsnotify::Backend::Disabled,
+            threading_mode: crate::user::sched::UserThreadingMode::Deterministic,
+            cpus: Some(1),
         })
     }
 
@@ -176,6 +184,8 @@ impl LinuxConfig {
             processes: false,
             ipc_dir: None,
             fsnotify: Default::default(),
+            threading_mode: crate::user::sched::UserThreadingMode::Auto,
+            cpus: None,
         }
     }
 }
@@ -425,6 +435,10 @@ pub struct ProcState {
     pub entropy: Entropy,
     /// The configuration the process was started with.
     pub config: LinuxConfig,
+    /// Advertised virtual CPU count (`1..=64`).
+    pub virtual_cpus: u32,
+    /// Lock-free virtual CPU / `mm_cid` slot allocator for parallel guest threads.
+    pub cpu_slots: Arc<crate::user::sched::CpuSlotAllocator>,
     /// Exit status once the process has exited.
     pub exit: Option<ExitStatus>,
     /// Next thread ID to assign.
@@ -451,8 +465,8 @@ pub struct ProcState {
     pub itimers: super::timers::Itimers,
     /// POSIX timers (`timer_create`).
     pub timers: super::posix_timers::PosixTimers,
-    /// Futex wait queues for the current address space.
-    pub futex: Arc<Mutex<super::futex::FutexTable>>,
+    /// Futex wait queues for the current address space (64-shard concurrent table).
+    pub futex: Arc<super::futex::FutexTable>,
     /// `signal->curr_target`: the thread where the search for one to take a
     /// process-directed signal starts.
     pub curr_target: i32,
@@ -507,6 +521,12 @@ pub struct ProcState {
     /// requests and requests waiting for their files), looked at again as
     /// the process makes system calls.
     pub uring_parked: Vec<std::sync::Weak<super::uring::Ring>>,
+    /// Active parallel worker inbox registry while running in 1:1 host-parallel mode.
+    pub(crate) parallel_inboxes: Option<Arc<super::parallel::ParallelInboxes>>,
+    /// Set when a parallel worker invokes host `fork(2)`/`clone(child)`:
+    /// triggers a clean stop-and-join of all worker threads so `fork_host`
+    /// executes on a single host OS thread (100% POSIX-safe).
+    pub(crate) fork_quiesce_tid: Option<i32>,
 }
 
 /// A Linux thread.
@@ -585,6 +605,12 @@ pub struct Thread {
     /// Its registered io_uring rings (`tctx->registered_rings`), empty
     /// until `IORING_REGISTER_RING_FDS`.
     pub uring_rings: Vec<Option<std::sync::Arc<super::uring::Ring>>>,
+    /// Assigned virtual CPU index (`0..virtual_cpus`) for `getcpu`/`rseq`.
+    pub cpu_id: u32,
+    /// Per-thread CPU affinity mask (`sched_setaffinity`/`sched_getaffinity`).
+    pub cpu_affinity: u64,
+    /// Asynchronous wakeup / TLB+SMC / signal kick handle for parallel execution.
+    pub kick: Arc<crate::vm::sync::VcpuKick>,
 }
 
 impl Thread {
@@ -623,6 +649,9 @@ impl Thread {
             debug: Default::default(),
             arm_debug: Default::default(),
             uring_rings: Vec::new(),
+            cpu_id: 0,
+            cpu_affinity: u64::MAX,
+            kick: Arc::new(crate::vm::sync::VcpuKick::new()),
         }
     }
 }
@@ -803,8 +832,8 @@ impl ProcState {
     }
 
     /// Futex queues for the current address space.
-    pub fn futex(&self) -> MutexGuard<'_, super::futex::FutexTable> {
-        self.futex.lock().expect("Linux futex queue lock poisoned")
+    pub fn futex(&self) -> &super::futex::FutexTable {
+        &self.futex
     }
 
     pub(super) fn shares_mm(&self) -> bool {
@@ -1073,6 +1102,9 @@ impl LinuxProcess {
         if !host_services {
             img.space.track_residency();
         }
+        let virtual_cpus =
+            crate::user::sched::resolve_virtual_cpus(config.cpus, config.threading_mode);
+        let cpu_slots = Arc::new(crate::user::sched::CpuSlotAllocator::new(virtual_cpus));
         let state = ProcState {
             abi: img.abi,
             space: img.space,
@@ -1102,6 +1134,8 @@ impl LinuxProcess {
             environ: img.environ,
             entropy,
             config,
+            virtual_cpus,
+            cpu_slots,
             exit: None,
             next_tid: pid + 1,
             procfs_thread_ids: super::procfs::ThreadIds::new(pid),
@@ -1147,6 +1181,8 @@ impl LinuxProcess {
             exec_keep: Vec::new(),
             locked_vm_users: Default::default(),
             uring_parked: Vec::new(),
+            parallel_inboxes: None,
+            fork_quiesce_tid: None,
         };
         let mut leader = Thread::new(pid, img.cpu);
         leader.comm = state.comm.clone();

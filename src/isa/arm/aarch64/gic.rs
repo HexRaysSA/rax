@@ -473,6 +473,8 @@ pub struct Gic {
     /// Published aggregate per-CPU interrupt requests. The historical IRQ
     /// handle includes Group 0 (FIQ); delivery resolves the group under lock.
     irq_lines: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Per-PE asynchronous wakeup handles signaled when an IRQ becomes pending.
+    kicks: Vec<Option<std::sync::Arc<crate::vm::sync::VcpuKick>>>,
 }
 
 impl Gic {
@@ -501,7 +503,20 @@ impl Gic {
             spis,
             cpu_interfaces,
             irq_lines,
+            kicks: vec![None; num_cpus],
             sources: sources::SourceBank::new(num_cpus, num_spis),
+        }
+    }
+
+    /// Attach a per-PE asynchronous wakeup handle so SGI/SPI/PPI transitions
+    /// immediately wake the target PE's host thread.
+    pub fn register_kick(
+        &mut self,
+        cpu_id: usize,
+        kick: std::sync::Arc<crate::vm::sync::VcpuKick>,
+    ) {
+        if let Some(slot) = self.kicks.get_mut(cpu_id) {
+            *slot = Some(kick);
         }
     }
 
@@ -664,11 +679,14 @@ impl Gic {
         self.reconcile_sources();
         forwarding::update_selection(&mut self.cpu_interfaces, &self.spis, self.dist_groups);
         for (i, cpu) in self.cpu_interfaces.iter_mut().enumerate() {
+            let pending = cpu.pending_interrupt();
             if let Some(line) = self.irq_lines.get(i) {
-                line.store(
-                    cpu.pending_interrupt(),
-                    std::sync::atomic::Ordering::Release,
-                );
+                let prev = line.swap(pending, std::sync::atomic::Ordering::AcqRel);
+                if pending && !prev {
+                    if let Some(Some(kick)) = self.kicks.get(i) {
+                        kick.raise(crate::vm::sync::kick_bits::IRQ);
+                    }
+                }
             }
         }
     }

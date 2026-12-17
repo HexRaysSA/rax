@@ -80,15 +80,27 @@ pub fn bts_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
         };
         let effective_addr = (addr as i64).wrapping_add(addr_adjust) as u64;
         let bit_pos = bit_offset.rem_euclid(op_bits) as u64;
-        let v = vcpu.read_mem(effective_addr, op_size)?;
+        let v = if ctx.has_lock {
+            let (old, _) = vcpu.mmu.atomic_rmw_mem(
+                effective_addr,
+                op_size,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Bts,
+                bit_pos,
+                &vcpu.sregs,
+            )?;
+            old
+        } else {
+            let v = vcpu.read_mem(effective_addr, op_size)?;
+            let new_val = v | (1 << bit_pos);
+            vcpu.write_mem(effective_addr, new_val, op_size)?;
+            v
+        };
         let cf_bit = (v >> bit_pos) & 1;
         if cf_bit != 0 {
             vcpu.regs.rflags |= flags::bits::CF;
         } else {
             vcpu.regs.rflags &= !flags::bits::CF;
         }
-        let new_val = v | (1 << bit_pos);
-        vcpu.write_mem(effective_addr, new_val, op_size)?;
     } else {
         let bit_pos = (bit_offset as u64) & ((op_size * 8 - 1) as u64);
         let v = vcpu.get_reg(rm, op_size);
@@ -128,15 +140,27 @@ pub fn btr_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
         };
         let effective_addr = (addr as i64).wrapping_add(addr_adjust) as u64;
         let bit_pos = bit_offset.rem_euclid(op_bits) as u64;
-        let v = vcpu.read_mem(effective_addr, op_size)?;
+        let v = if ctx.has_lock {
+            let (old, _) = vcpu.mmu.atomic_rmw_mem(
+                effective_addr,
+                op_size,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Btr,
+                bit_pos,
+                &vcpu.sregs,
+            )?;
+            old
+        } else {
+            let v = vcpu.read_mem(effective_addr, op_size)?;
+            let new_val = v & !(1 << bit_pos);
+            vcpu.write_mem(effective_addr, new_val, op_size)?;
+            v
+        };
         let cf_bit = (v >> bit_pos) & 1;
         if cf_bit != 0 {
             vcpu.regs.rflags |= flags::bits::CF;
         } else {
             vcpu.regs.rflags &= !flags::bits::CF;
         }
-        let new_val = v & !(1 << bit_pos);
-        vcpu.write_mem(effective_addr, new_val, op_size)?;
     } else {
         let bit_pos = (bit_offset as u64) & ((op_size * 8 - 1) as u64);
         let v = vcpu.get_reg(rm, op_size);
@@ -176,15 +200,27 @@ pub fn btc_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
         };
         let effective_addr = (addr as i64).wrapping_add(addr_adjust) as u64;
         let bit_pos = bit_offset.rem_euclid(op_bits) as u64;
-        let v = vcpu.read_mem(effective_addr, op_size)?;
+        let v = if ctx.has_lock {
+            let (old, _) = vcpu.mmu.atomic_rmw_mem(
+                effective_addr,
+                op_size,
+                crate::vm::memory::atomic_ram::RamAtomicOp::Btc,
+                bit_pos,
+                &vcpu.sregs,
+            )?;
+            old
+        } else {
+            let v = vcpu.read_mem(effective_addr, op_size)?;
+            let new_val = v ^ (1 << bit_pos);
+            vcpu.write_mem(effective_addr, new_val, op_size)?;
+            v
+        };
         let cf_bit = (v >> bit_pos) & 1;
         if cf_bit != 0 {
             vcpu.regs.rflags |= flags::bits::CF;
         } else {
             vcpu.regs.rflags &= !flags::bits::CF;
         }
-        let new_val = v ^ (1 << bit_pos);
-        vcpu.write_mem(effective_addr, new_val, op_size)?;
     } else {
         let bit_pos = (bit_offset as u64) & ((op_size * 8 - 1) as u64);
         let v = vcpu.get_reg(rm, op_size);
@@ -221,53 +257,68 @@ pub fn group8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
         return vcpu.inject_undefined_instruction();
     }
 
-    let (value, addr_opt) = if modrm >> 6 == 3 {
-        (vcpu.get_reg(rm, op_size), None)
+    let addr_opt = if modrm >> 6 == 3 {
+        None
     } else {
         let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
         ctx.cursor = modrm_start + 1 + extra;
-        (vcpu.read_mem(addr, op_size)?, Some(addr))
+        Some(addr)
     };
 
     let bit_pos = (ctx.consume_u8()? & ((op_size * 8 - 1) as u8)) as u64;
+
+    let value = if let (Some(addr), true) = (addr_opt, ctx.has_lock && matches!(reg_op, 5 | 6 | 7))
+    {
+        let atomic_op = match reg_op {
+            5 => crate::vm::memory::atomic_ram::RamAtomicOp::Bts,
+            6 => crate::vm::memory::atomic_ram::RamAtomicOp::Btr,
+            _ => crate::vm::memory::atomic_ram::RamAtomicOp::Btc,
+        };
+        let (old, _) = vcpu
+            .mmu
+            .atomic_rmw_mem(addr, op_size, atomic_op, bit_pos, &vcpu.sregs)?;
+        old
+    } else {
+        let value = match addr_opt {
+            Some(addr) => vcpu.read_mem(addr, op_size)?,
+            None => vcpu.get_reg(rm, op_size),
+        };
+        match reg_op {
+            4 => {} // BT - just test
+            5 => {
+                let new_val = value | (1 << bit_pos);
+                if let Some(addr) = addr_opt {
+                    vcpu.write_mem(addr, new_val, op_size)?;
+                } else {
+                    vcpu.set_reg(rm, new_val, op_size);
+                }
+            }
+            6 => {
+                let new_val = value & !(1 << bit_pos);
+                if let Some(addr) = addr_opt {
+                    vcpu.write_mem(addr, new_val, op_size)?;
+                } else {
+                    vcpu.set_reg(rm, new_val, op_size);
+                }
+            }
+            7 => {
+                let new_val = value ^ (1 << bit_pos);
+                if let Some(addr) = addr_opt {
+                    vcpu.write_mem(addr, new_val, op_size)?;
+                } else {
+                    vcpu.set_reg(rm, new_val, op_size);
+                }
+            }
+            _ => unreachable!("0F BA reg_op is masked to three bits"),
+        }
+        value
+    };
 
     let cf_bit = (value >> bit_pos) & 1;
     if cf_bit != 0 {
         vcpu.regs.rflags |= flags::bits::CF;
     } else {
         vcpu.regs.rflags &= !flags::bits::CF;
-    }
-
-    match reg_op {
-        4 => {} // BT - just test
-        5 => {
-            // BTS - test and set
-            let new_val = value | (1 << bit_pos);
-            if let Some(addr) = addr_opt {
-                vcpu.write_mem(addr, new_val, op_size)?;
-            } else {
-                vcpu.set_reg(rm, new_val, op_size);
-            }
-        }
-        6 => {
-            // BTR - test and reset
-            let new_val = value & !(1 << bit_pos);
-            if let Some(addr) = addr_opt {
-                vcpu.write_mem(addr, new_val, op_size)?;
-            } else {
-                vcpu.set_reg(rm, new_val, op_size);
-            }
-        }
-        7 => {
-            // BTC - test and complement
-            let new_val = value ^ (1 << bit_pos);
-            if let Some(addr) = addr_opt {
-                vcpu.write_mem(addr, new_val, op_size)?;
-            } else {
-                vcpu.set_reg(rm, new_val, op_size);
-            }
-        }
-        _ => unreachable!("0F BA reg_op is masked to three bits"),
     }
     // Clear lazy flags since we explicitly set CF
     vcpu.clear_lazy_flags();

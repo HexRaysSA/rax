@@ -98,7 +98,26 @@ impl Aarch64X86_64Lowerer {
         target: BlockId,
         resume_pc: u64,
     ) -> Result<(), LowerError> {
-        let mut budget_exits = Vec::with_capacity(2);
+        let mut budget_exits = Vec::with_capacity(3);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(
+                B0,
+                STATE,
+                Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET,
+                OpWidth::W64,
+            );
+            e.emit_test_rr(B0, B0, OpWidth::W64);
+        }
+        let null_kick = self.emit_jcc_placeholder(X86Cond::E);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(B0, B0, 0, OpWidth::W32);
+            e.emit_test_rr(B0, B0, OpWidth::W32);
+        }
+        budget_exits.push(self.emit_jcc_placeholder(X86Cond::Ne));
+        self.patch_rel32_to_current(null_kick)?;
+
         if self.retirement_budget_checks {
             {
                 let mut e = X86Emitter::new(&mut self.code);

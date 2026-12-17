@@ -399,14 +399,14 @@ fn run_emulation(
         e.last_fault = crate::fault::RaxFaultInfo::default();
         e.last_exception = RaxExceptionInfo::default();
         e.last_syscall = crate::user::RaxSyscallInfo::default();
-        e.stop_flag.set(false);
-        e.running = true;
+        e.clear_stop();
+        e.set_running(true);
         if let Some(b) = set_begin {
             // An explicit start resumes a halted or waiting vCPU at `begin`;
             // a bare step does not.
             e.vcpu.wake();
             if let Err(err) = e.vcpu.set_current_pc(b) {
-                e.running = false;
+                e.set_running(false);
                 return e.fail_engine(&err);
             }
         }
@@ -449,7 +449,9 @@ fn run_emulation(
     let timed_out = |start: &Instant| -> bool {
         timeout_us != 0 && (start.elapsed().as_micros() as u64) >= timeout_us
     };
-    let stopped = |eptr: *mut Engine| -> bool { unsafe { (*eptr).stop_flag.get() } };
+    let stopped = |eptr: *mut Engine| -> bool {
+        unsafe { (*std::ptr::addr_of!((*eptr).stop_flag)).load(std::sync::atomic::Ordering::Acquire) }
+    };
 
     if want_step {
         'step: loop {
@@ -605,6 +607,11 @@ fn run_emulation(
             let after = unsafe { (*eptr).vcpu.instruction_count() };
             executed = executed.saturating_add(after.wrapping_sub(before));
             let pc = unsafe { (*eptr).vcpu.current_pc() };
+            if stopped(eptr) {
+                exit_info = ExitInfo::stop(RAX_STOP_STOPPED);
+                exit_info.address = pc;
+                break;
+            }
             let trap = unsafe { (*eptr).vcpu.take_user_trap() };
             if let Some(trap) = trap {
                 match dispatch_user_trap(eptr, trap, &syscall_hooks, &intr_hooks) {
@@ -684,7 +691,7 @@ fn run_emulation(
     }
     {
         let e = unsafe { &mut *eptr };
-        e.running = false;
+        e.set_running(false);
         e.last_exit = exit_info;
         e.last_fault.retired_instructions = executed;
         // User-mode exceptions classify undefined instructions per
@@ -729,7 +736,7 @@ pub extern "C" fn rax_emu_start(
         if !valid {
             return RaxStatus::Handle;
         }
-        if unsafe { (*engine).running } {
+        if unsafe { (*engine).is_running() } {
             return unsafe { (*engine).fail(RaxStatus::State, "engine is already running") };
         }
         let has_until = until != RAX_NO_ADDR;
@@ -755,7 +762,7 @@ pub extern "C" fn rax_emu_step(engine: *mut Engine, count: u64, executed: *mut u
         if !valid {
             return RaxStatus::Handle;
         }
-        if unsafe { (*engine).running } {
+        if unsafe { (*engine).is_running() } {
             return unsafe { (*engine).fail(RaxStatus::State, "engine is already running") };
         }
         if !unsafe { (*engine).vcpu.supports_stepping() } {
@@ -778,17 +785,12 @@ pub extern "C" fn rax_emu_step(engine: *mut Engine, count: u64, executed: *mut u
     })
 }
 
-/// Requests that the running loop stop at the next safe point. Intended to be
-/// called from within a hook callback.
+/// Requests that the running loop stop at the next safe point. Safe to call
+/// either from within a hook callback or asynchronously from another thread
+/// while `rax_emu_start` / `rax_emu_step` is executing.
 #[unsafe(no_mangle)]
 pub extern "C" fn rax_emu_stop(engine: *mut Engine) -> RaxStatus {
-    guard(|| match unsafe { engine_mut(engine) } {
-        Some(e) => {
-            e.stop_flag.set(true);
-            RaxStatus::Ok
-        }
-        None => RaxStatus::Handle,
-    })
+    guard(|| unsafe { crate::engine::stop_engine_atomic(engine) })
 }
 
 /// Copies the most recent stop/exit descriptor into `*out`.
@@ -877,4 +879,45 @@ pub extern "C" fn rax_can_interrupt(engine: *const Engine) -> c_int {
         Some(e) => (!e.is_user() && e.vcpu.can_inject_interrupt()) as c_int,
         None => 0,
     })
+}
+
+#[cfg(test)]
+mod multithreading_tests {
+    use super::*;
+    use crate::arch::{RAX_MODE_64, RaxArch};
+    use crate::engine::{rax_engine_close, rax_engine_open};
+    use crate::mem::rax_mem_write;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn cross_thread_rax_emu_stop_interrupts_running_engine() {
+        let mut engine: *mut Engine = std::ptr::null_mut();
+        assert_eq!(
+            rax_engine_open(RaxArch::X86 as c_int, RAX_MODE_64, &mut engine),
+            RaxStatus::Ok
+        );
+        // `inc rax; jmp -3` infinite loop at 0x1000
+        let spin: [u8; 5] = [0x48, 0xff, 0xc0, 0xeb, 0xfb];
+        assert_eq!(
+            rax_mem_write(engine, 0x1000, spin.as_ptr(), spin.len()),
+            RaxStatus::Ok
+        );
+        let shared = Arc::new(AtomicPtr::new(engine));
+        let bg = shared.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            assert_eq!(rax_emu_stop(bg.load(Ordering::Acquire)), RaxStatus::Ok);
+        });
+        assert_eq!(
+            rax_emu_start(engine, 0x1000, RAX_NO_ADDR, 5_000_000, 0),
+            RaxStatus::Ok
+        );
+        stopper.join().unwrap();
+        let mut exit = ExitInfo::none();
+        assert_eq!(rax_emu_last_exit(engine, &mut exit), RaxStatus::Ok);
+        assert_eq!(exit.reason, RAX_STOP_STOPPED);
+        rax_engine_close(engine);
+    }
 }

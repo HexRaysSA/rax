@@ -126,7 +126,7 @@ fn allocation_failure(error: ApiErr) -> Result<(), ApiErr> {
 /// work restarts its checked preflight; it does not reread clobbered ABI args.
 fn checked(
     result: ApiResult,
-    retry: impl FnOnce(&mut Ctx, u64) -> ApiResult + 'static,
+    retry: impl FnOnce(&mut Ctx, u64) -> ApiResult + Send + 'static,
 ) -> ApiResult {
     match result {
         Err(ApiErr::Fault(fault)) => Ok(Flow::RetryFault {

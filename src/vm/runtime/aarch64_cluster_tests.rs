@@ -731,7 +731,7 @@ fn psci_publication_keeps_a_checkpointable_frontier_when_shutdown_intervenes() {
     ));
     let backend = std::mem::replace(
         &mut source.vm.vm,
-        Box::new(InterveningShutdown {
+        Arc::new(InterveningShutdown {
             cluster: Arc::clone(&cluster),
         }),
     );

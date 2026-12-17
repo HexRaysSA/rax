@@ -948,7 +948,7 @@ impl Aarch64Lifter {
             // =================================================================
             // Load/Store
             // =================================================================
-            Mnemonic::LDR | Mnemonic::LDAPUR | Mnemonic::LDTR => {
+            Mnemonic::LDR | Mnemonic::LDTR => {
                 if matches!(insn.operands.first(), Some(Operand::FpReg(_))) {
                     self.lift_vector_mem(insn, true, pc, &mut ops, ctx)?;
                 } else {
@@ -960,23 +960,23 @@ impl Aarch64Lifter {
                 }
             }
 
-            Mnemonic::LDRB | Mnemonic::LDAPURB | Mnemonic::LDTRB => {
+            Mnemonic::LDRB | Mnemonic::LDTRB => {
                 self.lift_load(insn, MemWidth::B1, SignExtend::Zero, pc, &mut ops, ctx)?;
             }
 
-            Mnemonic::LDRH | Mnemonic::LDAPURH | Mnemonic::LDTRH => {
+            Mnemonic::LDRH | Mnemonic::LDTRH => {
                 self.lift_load(insn, MemWidth::B2, SignExtend::Zero, pc, &mut ops, ctx)?;
             }
 
-            Mnemonic::LDRSB | Mnemonic::LDAPURSB | Mnemonic::LDTRSB => {
+            Mnemonic::LDRSB | Mnemonic::LDTRSB => {
                 self.lift_load(insn, MemWidth::B1, SignExtend::Sign, pc, &mut ops, ctx)?;
             }
 
-            Mnemonic::LDRSH | Mnemonic::LDAPURSH | Mnemonic::LDTRSH => {
+            Mnemonic::LDRSH | Mnemonic::LDTRSH => {
                 self.lift_load(insn, MemWidth::B2, SignExtend::Sign, pc, &mut ops, ctx)?;
             }
 
-            Mnemonic::LDRSW | Mnemonic::LDAPURSW | Mnemonic::LDTRSW => {
+            Mnemonic::LDRSW | Mnemonic::LDTRSW => {
                 self.lift_load(insn, MemWidth::B4, SignExtend::Sign, pc, &mut ops, ctx)?;
             }
 
@@ -985,15 +985,30 @@ impl Aarch64Lifter {
                     Some(Operand::Reg(r)) if !r.is_64bit => MemWidth::B4,
                     _ => MemWidth::B8,
                 };
-                self.lift_load_exclusive(insn, width, pc, &mut ops, ctx)?;
+                let order = if insn.mnemonic == Mnemonic::LDAXR {
+                    MemoryOrder::Acquire
+                } else {
+                    MemoryOrder::Relaxed
+                };
+                self.lift_load_exclusive(insn, width, order, pc, &mut ops, ctx)?;
             }
 
             Mnemonic::LDXRB | Mnemonic::LDAXRB => {
-                self.lift_load_exclusive(insn, MemWidth::B1, pc, &mut ops, ctx)?;
+                let order = if insn.mnemonic == Mnemonic::LDAXRB {
+                    MemoryOrder::Acquire
+                } else {
+                    MemoryOrder::Relaxed
+                };
+                self.lift_load_exclusive(insn, MemWidth::B1, order, pc, &mut ops, ctx)?;
             }
 
             Mnemonic::LDXRH | Mnemonic::LDAXRH => {
-                self.lift_load_exclusive(insn, MemWidth::B2, pc, &mut ops, ctx)?;
+                let order = if insn.mnemonic == Mnemonic::LDAXRH {
+                    MemoryOrder::Acquire
+                } else {
+                    MemoryOrder::Relaxed
+                };
+                self.lift_load_exclusive(insn, MemWidth::B2, order, pc, &mut ops, ctx)?;
             }
 
             Mnemonic::STXR | Mnemonic::STLXR => {
@@ -1001,34 +1016,109 @@ impl Aarch64Lifter {
                     Some(Operand::Reg(r)) if !r.is_64bit => MemWidth::B4,
                     _ => MemWidth::B8,
                 };
-                self.lift_store_exclusive(insn, width, pc, &mut ops, ctx)?;
+                let order = if insn.mnemonic == Mnemonic::STLXR {
+                    MemoryOrder::Release
+                } else {
+                    MemoryOrder::Relaxed
+                };
+                self.lift_store_exclusive(insn, width, order, pc, &mut ops, ctx)?;
             }
 
             Mnemonic::STXRB | Mnemonic::STLXRB => {
-                self.lift_store_exclusive(insn, MemWidth::B1, pc, &mut ops, ctx)?;
+                let order = if insn.mnemonic == Mnemonic::STLXRB {
+                    MemoryOrder::Release
+                } else {
+                    MemoryOrder::Relaxed
+                };
+                self.lift_store_exclusive(insn, MemWidth::B1, order, pc, &mut ops, ctx)?;
             }
 
             Mnemonic::STXRH | Mnemonic::STLXRH => {
-                self.lift_store_exclusive(insn, MemWidth::B2, pc, &mut ops, ctx)?;
+                let order = if insn.mnemonic == Mnemonic::STLXRH {
+                    MemoryOrder::Release
+                } else {
+                    MemoryOrder::Relaxed
+                };
+                self.lift_store_exclusive(insn, MemWidth::B2, order, pc, &mut ops, ctx)?;
             }
 
-            Mnemonic::LDAR | Mnemonic::LDAPR | Mnemonic::LDLAR => {
+            Mnemonic::LDAR | Mnemonic::LDAPR | Mnemonic::LDAPUR | Mnemonic::LDLAR => {
                 let width = match insn.operands.first() {
                     Some(Operand::Reg(r)) if !r.is_64bit => MemWidth::B4,
                     _ => MemWidth::B8,
                 };
-                self.lift_load(insn, width, SignExtend::Zero, pc, &mut ops, ctx)?;
+                self.lift_atomic_load(
+                    insn,
+                    width,
+                    SignExtend::Zero,
+                    MemoryOrder::Acquire,
+                    pc,
+                    &mut ops,
+                    ctx,
+                )?;
             }
 
-            Mnemonic::LDARB | Mnemonic::LDAPRB | Mnemonic::LDLARB => {
-                self.lift_load(insn, MemWidth::B1, SignExtend::Zero, pc, &mut ops, ctx)?;
+            Mnemonic::LDARB | Mnemonic::LDAPRB | Mnemonic::LDAPURB | Mnemonic::LDLARB => {
+                self.lift_atomic_load(
+                    insn,
+                    MemWidth::B1,
+                    SignExtend::Zero,
+                    MemoryOrder::Acquire,
+                    pc,
+                    &mut ops,
+                    ctx,
+                )?;
             }
 
-            Mnemonic::LDARH | Mnemonic::LDAPRH | Mnemonic::LDLARH => {
-                self.lift_load(insn, MemWidth::B2, SignExtend::Zero, pc, &mut ops, ctx)?;
+            Mnemonic::LDARH | Mnemonic::LDAPRH | Mnemonic::LDAPURH | Mnemonic::LDLARH => {
+                self.lift_atomic_load(
+                    insn,
+                    MemWidth::B2,
+                    SignExtend::Zero,
+                    MemoryOrder::Acquire,
+                    pc,
+                    &mut ops,
+                    ctx,
+                )?;
             }
 
-            Mnemonic::STR | Mnemonic::STLUR | Mnemonic::STTR => {
+            Mnemonic::LDAPURSB => {
+                self.lift_atomic_load(
+                    insn,
+                    MemWidth::B1,
+                    SignExtend::Sign,
+                    MemoryOrder::Acquire,
+                    pc,
+                    &mut ops,
+                    ctx,
+                )?;
+            }
+
+            Mnemonic::LDAPURSH => {
+                self.lift_atomic_load(
+                    insn,
+                    MemWidth::B2,
+                    SignExtend::Sign,
+                    MemoryOrder::Acquire,
+                    pc,
+                    &mut ops,
+                    ctx,
+                )?;
+            }
+
+            Mnemonic::LDAPURSW => {
+                self.lift_atomic_load(
+                    insn,
+                    MemWidth::B4,
+                    SignExtend::Sign,
+                    MemoryOrder::Acquire,
+                    pc,
+                    &mut ops,
+                    ctx,
+                )?;
+            }
+
+            Mnemonic::STR | Mnemonic::STTR => {
                 if matches!(insn.operands.first(), Some(Operand::FpReg(_))) {
                     self.lift_vector_mem(insn, false, pc, &mut ops, ctx)?;
                 } else {
@@ -1040,28 +1130,28 @@ impl Aarch64Lifter {
                 }
             }
 
-            Mnemonic::STRB | Mnemonic::STLURB | Mnemonic::STTRB => {
+            Mnemonic::STRB | Mnemonic::STTRB => {
                 self.lift_store(insn, MemWidth::B1, pc, &mut ops, ctx)?;
             }
 
-            Mnemonic::STRH | Mnemonic::STLURH | Mnemonic::STTRH => {
+            Mnemonic::STRH | Mnemonic::STTRH => {
                 self.lift_store(insn, MemWidth::B2, pc, &mut ops, ctx)?;
             }
 
-            Mnemonic::STLR | Mnemonic::STLLR => {
+            Mnemonic::STLR | Mnemonic::STLLR | Mnemonic::STLUR => {
                 let width = match insn.operands.first() {
                     Some(Operand::Reg(r)) if !r.is_64bit => MemWidth::B4,
                     _ => MemWidth::B8,
                 };
-                self.lift_store(insn, width, pc, &mut ops, ctx)?;
+                self.lift_atomic_store(insn, width, MemoryOrder::Release, pc, &mut ops, ctx)?;
             }
 
-            Mnemonic::STLRB | Mnemonic::STLLRB => {
-                self.lift_store(insn, MemWidth::B1, pc, &mut ops, ctx)?;
+            Mnemonic::STLRB | Mnemonic::STLLRB | Mnemonic::STLURB => {
+                self.lift_atomic_store(insn, MemWidth::B1, MemoryOrder::Release, pc, &mut ops, ctx)?;
             }
 
-            Mnemonic::STLRH | Mnemonic::STLLRH => {
-                self.lift_store(insn, MemWidth::B2, pc, &mut ops, ctx)?;
+            Mnemonic::STLRH | Mnemonic::STLLRH | Mnemonic::STLURH => {
+                self.lift_atomic_store(insn, MemWidth::B2, MemoryOrder::Release, pc, &mut ops, ctx)?;
             }
 
             Mnemonic::SWP
@@ -1334,17 +1424,27 @@ impl Aarch64Lifter {
             // =================================================================
             // System
             // =================================================================
-            Mnemonic::NOP
-            | Mnemonic::BTI
-            | Mnemonic::DGH
-            | Mnemonic::YIELD
-            | Mnemonic::WFE
-            | Mnemonic::WFI
-            | Mnemonic::WFET
-            | Mnemonic::WFIT
-            | Mnemonic::SEV
-            | Mnemonic::SEVL => {
+            Mnemonic::NOP | Mnemonic::BTI | Mnemonic::DGH | Mnemonic::WFET | Mnemonic::WFIT => {
                 push_op!(OpKind::Nop);
+            }
+
+            Mnemonic::YIELD => {
+                push_op!(OpKind::SpinHint);
+            }
+
+            Mnemonic::WFE | Mnemonic::WFI | Mnemonic::SEV | Mnemonic::SEVL => {
+                // Multi-PE wait/event hints interact with the cluster event
+                // register and VcpuKick; exit to the direct interpreter so
+                // wait loops park cleanly and SEV broadcasts to peers.
+                if self.strict {
+                    return Err(LiftError::Unsupported {
+                        addr: pc,
+                        mnemonic: format!("{:?}", insn.mnemonic),
+                    });
+                }
+                control = ControlFlow::Trap {
+                    kind: TrapKind::Halt,
+                };
             }
 
             Mnemonic::HINT => {

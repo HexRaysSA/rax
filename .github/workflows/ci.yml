@@ -194,6 +194,11 @@ jobs:
             --test user_linux \
             --test user_darwin \
             --test windows_directory_events --test user_windows \
+            --test concurrency_memory_model \
+            --test concurrency_smp_vm \
+            --test concurrency_user_parallel \
+            --test concurrency_gdb_parallel \
+            --test concurrency_observability_oracle \
             -- --include-ignored --test-threads=1 --nocapture
       # Host fixtures exercise production backend boundaries without creating
       # a VM. SDK parity runs on macOS; non-macOS SDK targets are cfg-empty.

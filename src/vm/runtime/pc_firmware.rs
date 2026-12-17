@@ -45,5 +45,6 @@ pub(super) fn publish(
         io_apic_address: crate::devices::ioapic::IOAPIC_BASE as u32,
         isa_irq0_pin: 2,
     };
-    multiprocessor::publish(memory, count, &profile, boot_image)
+    multiprocessor::publish(memory, count, &profile, boot_image)?;
+    crate::machine::pc::acpi::publish(memory, count, boot_image)
 }

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
-    Address, ArchReg, ArmReg, BlockId, OpWidth, ShiftOp, SrcOperand, VReg, VirtualId,
+    Address, ArchReg, ArmReg, BlockId, MemoryOrder, OpWidth, ShiftOp, SrcOperand, VReg, VirtualId,
 };
 use crate::smir::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::smir::lower::regalloc::PhysReg;
@@ -330,6 +330,9 @@ impl Aarch64X86_64Lowerer {
             OpKind::Nop => {
                 let mut e = X86Emitter::new(&mut self.code);
                 e.emit_nop();
+            }
+            OpKind::SpinHint => {
+                self.code.emit_bytes(&[0xF3, 0x90]); // PAUSE
             }
             OpKind::Mov { dst, src, width } => {
                 self.load_src_to(src, ACC, *width)?;
@@ -666,8 +669,20 @@ impl Aarch64X86_64Lowerer {
                 addr,
                 width,
             } => self.lower_load_pair(guest_pc, *dst1, *dst2, addr, *width)?,
-            OpKind::LoadExclusive { dst, addr, width } => {
-                self.lower_load_exclusive(guest_pc, *dst, addr, *width)?
+            OpKind::LoadExclusive {
+                dst,
+                addr,
+                width,
+                order,
+            } => {
+                self.lower_load_exclusive(guest_pc, *dst, addr, *width)?;
+                if matches!(
+                    order,
+                    MemoryOrder::Acquire | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mfence();
+                }
             }
             OpKind::Store { src, addr, width } => self.lower_store(guest_pc, *src, addr, *width)?,
             OpKind::StorePair {
@@ -681,7 +696,24 @@ impl Aarch64X86_64Lowerer {
                 src,
                 addr,
                 width,
-            } => self.lower_store_exclusive(guest_pc, *status, *src, addr, *width)?,
+                order,
+            } => {
+                if matches!(
+                    order,
+                    MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mfence();
+                }
+                self.lower_store_exclusive(guest_pc, *status, *src, addr, *width)?;
+                if matches!(
+                    order,
+                    MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+                ) {
+                    let mut e = X86Emitter::new(&mut self.code);
+                    e.emit_mfence();
+                }
+            }
             OpKind::ClearExclusive => {
                 self.lower_clear_exclusive()?;
             }

@@ -33,6 +33,10 @@ impl Aarch64Lowerer {
                 self.emit(0xd503_201f);
                 Ok(())
             }
+            OpKind::SpinHint => {
+                self.emit(0xd503_203f); // YIELD
+                Ok(())
+            }
             // A guest Breakpoint/Undefined must NOT lower to a host BRK/UDF: those
             // raise SIGTRAP/SIGILL on the host (no native signal-recovery path
             // exists), letting guest code terminate the emulator. Bail to the
@@ -912,11 +916,16 @@ impl Aarch64Lowerer {
                     self.lower_atomic_store(*src, addr, *width, *order)
                 }
             }
-            OpKind::LoadExclusive { dst, addr, width } => {
+            OpKind::LoadExclusive {
+                dst,
+                addr,
+                width,
+                order,
+            } => {
                 if self.mem_helpers {
-                    self.emit_jit_load_exclusive(op.guest_pc, *dst, addr, *width)
+                    self.emit_jit_load_exclusive(op.guest_pc, *dst, addr, *width, *order)
                 } else {
-                    self.lower_load_exclusive(*dst, addr, *width)
+                    self.lower_load_exclusive(*dst, addr, *width, *order)
                 }
             }
             OpKind::StoreExclusive {
@@ -924,11 +933,12 @@ impl Aarch64Lowerer {
                 src,
                 addr,
                 width,
+                order,
             } => {
                 if self.mem_helpers {
-                    self.emit_jit_store_exclusive(op.guest_pc, *status, *src, addr, *width)
+                    self.emit_jit_store_exclusive(op.guest_pc, *status, *src, addr, *width, *order)
                 } else {
-                    self.lower_store_exclusive(*status, *src, addr, *width)
+                    self.lower_store_exclusive(*status, *src, addr, *width, *order)
                 }
             }
             OpKind::AtomicRmw {
@@ -1025,7 +1035,15 @@ impl Aarch64Lowerer {
                 cond,
                 width,
                 order,
-            } => self.lower_atomic_cmpxadd(*dst_old, addr, *cmp, *add, *cond, *width, *order),
+            } => {
+                if self.mem_helpers {
+                    Err(LowerError::UnsupportedOp {
+                        op: "AArch64 AtomicCmpXadd requires a dedicated MMU helper".into(),
+                    })
+                } else {
+                    self.lower_atomic_cmpxadd(*dst_old, addr, *cmp, *add, *cond, *width, *order)
+                }
+            }
             OpKind::LoadPair {
                 dst1,
                 dst2,

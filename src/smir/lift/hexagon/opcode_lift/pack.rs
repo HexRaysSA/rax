@@ -1085,8 +1085,12 @@ impl OpcodeEmitter<'_> {
                 });
             }
 
-            // The current IR omits the memory-ordering effects of release instructions.
-            Opcode::R6_release_at_vi | Opcode::R6_release_st_vi => {}
+            // Release operations establish release ordering before visibility.
+            Opcode::R6_release_at_vi | Opcode::R6_release_st_vi => {
+                self.emit(OpKind::Fence {
+                    kind: FenceKind::Full,
+                });
+            }
 
             // The packet interpreter activates newly programmed USR
             // trap enables only after publishing this solo fence.
@@ -1103,13 +1107,18 @@ impl OpcodeEmitter<'_> {
                 }));
             }
 
-            // Other cache and synchronization operations emit no ordering effects.
+            // Full hardware synchronization barriers.
+            Opcode::Y2_syncht | Opcode::Y2_barrier => {
+                self.emit(OpKind::Fence {
+                    kind: FenceKind::Full,
+                });
+            }
+
+            // Cache hints that emit no architectural ordering barrier.
             // The decoder handles DCZEROA separately as a memory write.
             Opcode::Y2_dccleana
             | Opcode::Y2_dccleaninva
             | Opcode::Y2_dcinva
-            | Opcode::Y2_syncht
-            | Opcode::Y2_barrier
             | Opcode::Y2_dcfetchbo
             | Opcode::Y4_l2fetch
             | Opcode::Y5_l2fetch => {}

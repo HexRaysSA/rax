@@ -150,7 +150,13 @@ impl Hvm {
             }
             3 => r[0] = u32::from(std::mem::replace(&mut state.ie, r[0] & 1 != 0)),
             4 => r[0] = u32::from(state.ie),
-            5 => r[0] = self.interrupts.operation(r[0], r[1], r[2]),
+            5 => {
+                r[0] = if let Some(ref cluster) = self.cluster.0 {
+                    cluster.intop(self.vp_id, r[0], r[1], r[2])
+                } else {
+                    self.interrupts.operation(r[0], r[1], r[2])
+                };
+            }
             13 => {
                 // A.2.1: whole-cache commands ignore R1 and R2. The
                 // uncached engines refetch after this solo packet.
@@ -171,15 +177,24 @@ impl Hvm {
             }
             15 => self.time.timestamp = u64::from(r[0]) | (u64::from(r[1]) << 32),
             16 => return Ok(self.interrupts.wait(&mut r[0])),
-            // The Comet UP profile has one processor, no scheduling
-            // peer and no resources for a second VP (§10.4).
-            17 => {}
-            18 => r[0] = u32::MAX,
+            17 => {
+                std::thread::yield_now();
+            }
+            18 => {
+                r[0] = if let Some(ref cluster) = self.cluster.0 {
+                    cluster.start_vp(r[0], r[1])
+                } else {
+                    u32::MAX
+                };
+            }
             19 => {
+                if let Some(ref cluster) = self.cluster.0 {
+                    cluster.stop_vp(self.vp_id);
+                }
                 state.stopped = true;
                 return Ok(Resume::Stop);
             }
-            20 => r[0] = 0,
+            20 => r[0] = self.vp_id,
             21 => state.record.copy_from_slice(&r[..4]),
             22 => r[..4].copy_from_slice(&state.record),
             _ => {

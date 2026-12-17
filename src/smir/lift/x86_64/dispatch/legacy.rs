@@ -142,11 +142,10 @@ impl X86_64Lifter {
                     });
                 }
                 if opcode == 0x90 && prefix.rex_b() == 0 && prefix.rep_prefix == Some(0xF3) {
-                    // PAUSE - treat as NOP for lifting
-                    Ok(LiftResult::fallthrough(
-                        self.rex2_apx_guard_ops(&prefix, pc),
-                        prefix.cursor + 1,
-                    ))
+                    // PAUSE - emit observable spin-wait hint (preserved by DCE)
+                    let mut ops = self.rex2_apx_guard_ops(&prefix, pc);
+                    ops.push(SmirOp::new(OpId(ops.len() as u16), pc, OpKind::SpinHint));
+                    Ok(LiftResult::fallthrough(ops, prefix.cursor + 1))
                 } else if opcode == 0x90 && prefix.rex_b() == 0 {
                     // 90 (including 66/REX.W 90) is the architectural NOP
                     // alias, not a 32-bit self-write that clears EAX[63:32].

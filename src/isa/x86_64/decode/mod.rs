@@ -116,6 +116,7 @@ impl Decoder {
                 segment_override: None,
                 evex: None,
                 opcode: 0,
+                has_lock: false,
                 boundary_gp,
                 boundary_fault,
             });
@@ -136,6 +137,7 @@ impl Decoder {
             segment_override: None,
             evex: None,
             opcode: 0,
+            has_lock: false,
             boundary_gp,
             boundary_fault,
         };
@@ -190,6 +192,7 @@ impl Decoder {
                 }
                 0xF0 => {
                     ctx.rex = None;
+                    ctx.has_lock = true;
                 } // LOCK prefix (legality enforced at dispatch via enforce_lock_prefix)
                 0xF2 | 0xF3 => {
                     ctx.rex = None;

@@ -127,6 +127,21 @@ impl Aarch64Lowerer {
     ) -> Result<(), LowerError> {
         const S: u8 = 9;
         self.emit_push_scratch(S);
+        // Flag-neutral asynchronous safepoint: exit immediately if `*exit_request_ptr != 0`.
+        self.emit_ldst_unsigned(
+            S,
+            A64_STATE_REG,
+            3,
+            0b01,
+            Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET as u32 / 8,
+        );
+        let null_kick = self.code.position();
+        self.emit(0xb400_0000 | u32::from(S)); // cbz x9, skip_kick
+        self.emit_ldst_unsigned(S, S, 2, 0b01, 0); // ldr w9, [x9] (zero-extends to x9)
+        let kicked_exit = self.code.position();
+        self.emit(0xb500_0000 | u32::from(S)); // cbnz x9, exit
+        self.patch_compare_branch_to_current(null_kick, S, false)?;
+
         self.emit_ldst_unsigned(
             S,
             A64_STATE_REG,
@@ -152,6 +167,7 @@ impl Aarch64Lowerer {
         self.emit_pop_scratch(S);
         self.emit_branch_placeholder(target);
 
+        self.patch_compare_branch_to_current(kicked_exit, S, true)?;
         self.patch_compare_branch_to_current(zero_exit, S, false)?;
         self.patch_compare_branch_to_current(exhausted_exit, S, false)?;
         self.emit_pop_scratch(S);

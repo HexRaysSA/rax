@@ -57,7 +57,12 @@ impl Aarch64X86_64Lowerer {
         self.load_addr_to(addr, guest_pc, ADDR)?;
         self.load_vreg_to(src, HI, op_width)?;
         self.emit_checked_mem_store(guest_pc, size)?;
-        if matches!(order, MemoryOrder::SeqCst) {
+        if matches!(
+            order,
+            MemoryOrder::Release | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+        ) {
+            // ARMv8 RCsc forbids STLR -> LDAR reordering; x86 TSO permits
+            // Store -> Load reordering without MFENCE.
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_mfence();
         }

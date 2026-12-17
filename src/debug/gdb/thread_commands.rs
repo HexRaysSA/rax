@@ -28,6 +28,19 @@ pub(super) fn send_response<W: Write>(
             stream,
             &format!("T{signal:02x}thread:{:x};core:{index:x};", index + 1),
         ),
+        GdbResponse::WatchpointStop {
+            signal,
+            index,
+            kind,
+            addr,
+        } => send_packet(
+            stream,
+            &format!(
+                "T{signal:02x}{}:{addr:x};thread:{:x};core:{index:x};",
+                kind.rsp_stop_reason(),
+                index + 1
+            ),
+        ),
         GdbResponse::Exited(code) => send_packet(stream, &format!("W{code:02x}")),
         GdbResponse::StopReply(signal) => send_stop_reply(stream, signal),
         _ => send_error(stream, 1),
@@ -37,7 +50,30 @@ pub(super) fn handle(
     packet: &str,
     stream: &mut TcpStream,
     channels: &GdbChannels,
+    pending: &mut Vec<u8>,
+    non_stop: &mut NonStopState,
 ) -> std::io::Result<Option<bool>> {
+    if let Some(value) = packet.strip_prefix("QNonStop:") {
+        let enable = match value {
+            "0" => false,
+            "1" => true,
+            _ => {
+                send_error(stream, 1)?;
+                return Ok(Some(true));
+            }
+        };
+        let reply = request(channels, GdbCommand::SetNonStop(enable))?;
+        if matches!(reply, GdbResponse::Ok) {
+            non_stop.set_enabled(enable);
+        }
+        send_response(stream, reply)?;
+        return Ok(Some(true));
+    }
+    if packet == "vStopped" {
+        let next = non_stop.handle_vstopped();
+        send_packet(stream, &next)?;
+        return Ok(Some(true));
+    }
     let command = if packet == "qqemu.PhyMemMode" {
         Some(GdbCommand::MemoryMode(None))
     } else if let Some(value) = packet.strip_prefix("Qqemu.PhyMemMode:") {
@@ -119,8 +155,41 @@ pub(super) fn handle(
                 .cmd_tx
                 .send(command)
                 .map_err(std::io::Error::other)?;
-            let reply = commands::wait_for_stop_or_interrupt(stream, channels)?;
-            send_response(stream, reply)?;
+            if non_stop.is_enabled() {
+                // In QNonStop mode, `vCont` replies `OK` immediately while stop
+                // events arrive asynchronously via `%Stop:` + `vStopped`.
+                let reply = channels
+                    .resp_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(std::io::Error::other)?;
+                match reply {
+                    GdbResponse::Ok => send_ok(stream)?,
+                    GdbResponse::ThreadStop { signal, index } => {
+                        send_ok(stream)?;
+                        if let Some(body) = non_stop.push_stop(StopEvent::thread_stop(signal, index))
+                        {
+                            non_stop::send_stop_notification(stream, &body)?;
+                        }
+                    }
+                    GdbResponse::WatchpointStop {
+                        signal,
+                        index,
+                        kind,
+                        addr,
+                    } => {
+                        send_ok(stream)?;
+                        if let Some(body) =
+                            non_stop.push_stop(StopEvent::watchpoint_stop(signal, index, kind, addr))
+                        {
+                            non_stop::send_stop_notification(stream, &body)?;
+                        }
+                    }
+                    other => send_response(stream, other)?,
+                }
+            } else {
+                let reply = commands::wait_for_stop_or_interrupt(stream, channels, pending)?;
+                send_response(stream, reply)?;
+            }
         } else {
             send_error(stream, 1)?;
         }

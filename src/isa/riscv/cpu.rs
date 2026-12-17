@@ -253,6 +253,9 @@ pub struct RiscVCpu {
     /// Guest memory.
     mem: Box<dyn Memory>,
 
+    /// Asynchronous host wakeup / JIT safepoint kick handle.
+    kick: std::sync::Arc<crate::vm::sync::kick::VcpuKick>,
+
     /// Opt-in SMIR JIT cache for single-step blocks and bounded run regions. The
     /// ordinary [`step`](Self::step) and [`run`](Self::run) paths never consult it.
     #[cfg(all(
@@ -340,12 +343,23 @@ impl RiscVCpu {
             v: [0; 32 * VLENB as usize],
             ext_csr: HashMap::new(),
             mem,
+            kick: std::sync::Arc::new(crate::vm::sync::kick::VcpuKick::new()),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             jit: jit::RiscVJitCache::default(),
         }
+    }
+
+    /// Access this hart's asynchronous wakeup / JIT safepoint kick handle.
+    pub fn kick(&self) -> &std::sync::Arc<crate::vm::sync::kick::VcpuKick> {
+        &self.kick
+    }
+
+    /// Replace this hart's asynchronous wakeup / JIT safepoint kick handle.
+    pub fn set_kick(&mut self, kick: std::sync::Arc<crate::vm::sync::kick::VcpuKick>) {
+        self.kick = kick;
     }
 
     /// Warm-reset architectural state to power-on values and jump to `entry`,
@@ -779,26 +793,36 @@ impl RiscVCpu {
 
             // ---- FENCE / system ----
             Op::FenceI => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                 #[cfg(all(
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
                 self.jit.invalidate_code_caches();
             }
-            Op::Fence
-            | Op::Pause
-            | Op::NtlP1
+            Op::Fence => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            }
+            Op::Pause => {
+                std::hint::spin_loop();
+            }
+            Op::NtlP1
             | Op::NtlPall
             | Op::NtlS1
             | Op::NtlAll
             | Op::PrefetchI
             | Op::PrefetchR
             | Op::PrefetchW => {}
-            // The emulator does not cache page-table translations.
+            // Flush JIT fast-TLB on any address-space fence so stale host pointers cannot survive.
             Op::SfenceVma | Op::SinvalVma | Op::HfenceGvma | Op::HinvalGvma => {
                 if self.priv_ == Priv::User || self.supervisor_translation_trapped() {
                     return Err(Trap::illegal(insn.raw));
                 }
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                self.jit.invalidate_code_caches();
             }
             Op::SfenceWInval | Op::SfenceInvalIr | Op::HfenceVvma | Op::HinvalVvma => {
                 if self.priv_ == Priv::User {

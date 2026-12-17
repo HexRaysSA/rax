@@ -7,6 +7,7 @@
 pub struct ExecMem {
     pub(super) ptr: *mut u8,
     pub(super) len: usize,
+    slab: Option<super::exec_slab::SlabAllocation>,
 }
 
 #[cfg(windows)]
@@ -44,9 +45,20 @@ impl ExecMem {
         if code.is_empty() {
             return Err(ExecMemError::Empty);
         }
+        if let Some(slot) = super::exec_slab::ExecSlabPool::try_alloc(code) {
+            return Ok(ExecMem {
+                ptr: slot.rx_ptr,
+                len: slot.slot_len,
+                slab: Some(slot),
+            });
+        }
         let len = (code.len() + 0xFFF) & !0xFFF;
         let ptr = Self::map_code(code, len)?;
-        Ok(ExecMem { ptr, len })
+        Ok(ExecMem {
+            ptr,
+            len,
+            slab: None,
+        })
     }
 
     /// Address range of the executable mapping, for async-signal-safe JIT
@@ -174,6 +186,10 @@ impl ExecMem {
 
 impl Drop for ExecMem {
     fn drop(&mut self) {
+        if let Some(ref slot) = self.slab {
+            super::exec_slab::ExecSlabPool::free(slot);
+            return;
+        }
         #[cfg(unix)]
         {
             #[cfg(all(target_arch = "x86_64", target_os = "macos"))]

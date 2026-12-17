@@ -7,8 +7,7 @@
 //! No registry borrow survives guest execution. Private heap blocks must
 //! not be raw-freed by callers: equal-address/equal-size heap ABA is unknown.
 
-use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::error::MemoryAccessKind;
 use crate::user::windows::heap::HeapError;
@@ -82,7 +81,7 @@ struct Registry {
 }
 
 #[derive(Clone, Default)]
-pub(in crate::user::windows::dll::crt) struct TerminationState(Rc<RefCell<Registry>>);
+pub(in crate::user::windows::dll::crt) struct TerminationState(Arc<Mutex<Registry>>);
 
 /// A dropped ticket does not consume the remaining global queue or free it.
 /// The weak link avoids retaining a registry through its own receipt queue.
@@ -90,7 +89,7 @@ pub(super) struct Abandoned {
     pub(super) tid: u32,
     pub(super) kind: Kind,
     pub(super) generation: u64,
-    registry: Weak<RefCell<Registry>>,
+    registry: Weak<Mutex<Registry>>,
 }
 
 #[derive(Clone, Copy)]
@@ -101,7 +100,7 @@ struct Pending {
 }
 
 pub(super) struct Drain {
-    registry: Rc<RefCell<Registry>>,
+    registry: Arc<Mutex<Registry>>,
     ticket: Active,
     observed: Option<(Option<Buffer>, u64)>,
     cursor: u64,
@@ -216,7 +215,7 @@ impl TerminationState {
             return Err(TerminationError::Invalid);
         }
         let queue = {
-            let r = self.0.borrow();
+            let r = self.0.lock().unwrap();
             if r.discarded {
                 return Err(internal("discarded termination state"));
             }
@@ -234,7 +233,7 @@ impl TerminationState {
             if queue.length < buffer.capacity {
                 let at = buffer.base + bytes(p, queue.length)?;
                 p.space.wptr(at, p.arch.ptr_size(), target)?;
-                self.0.borrow_mut().queues[kind.index()] = Queue {
+                self.0.lock().unwrap().queues[kind.index()] = Queue {
                     length: queue.length + 1,
                     revision,
                     ..queue
@@ -246,7 +245,7 @@ impl TerminationState {
         }
         let generation = self
             .0
-            .borrow()
+            .lock().unwrap()
             .next_buffer
             .checked_add(1)
             .ok_or(TerminationError::GenerationExhausted)?;
@@ -290,7 +289,7 @@ impl TerminationState {
                 rollback(p, candidate, &error);
                 return Err(error);
             }
-            let mut r = self.0.borrow_mut();
+            let mut r = self.0.lock().unwrap();
             r.queues[kind.index()] = Queue {
                 buffer: Some(candidate),
                 length: queue.length + 1,
@@ -306,7 +305,7 @@ impl TerminationState {
     /// The facade holds its shared ordinary/quick recursive exit lock. Mixed
     /// kinds and nested same-thread drains are not rejected by this storage.
     pub(super) fn begin(&self, kind: Kind, tid: u32) -> Result<Drain, TerminationError> {
-        let mut r = self.0.borrow_mut();
+        let mut r = self.0.lock().unwrap();
         if r.discarded {
             return Err(internal("discarded termination state"));
         }
@@ -336,7 +335,7 @@ impl TerminationState {
         r.next_ticket = generation;
         drop(r);
         Ok(Drain {
-            registry: Rc::clone(&self.0),
+            registry: Arc::clone(&self.0),
             ticket,
             observed: None,
             cursor: 0,
@@ -346,7 +345,7 @@ impl TerminationState {
     }
 
     pub(super) fn take_abandoned(&self) -> Result<Vec<Abandoned>, TerminationError> {
-        let mut r = self.0.borrow_mut();
+        let mut r = self.0.lock().unwrap();
         let mut result = Vec::new();
         result
             .try_reserve_exact(r.abandoned.len())
@@ -359,7 +358,7 @@ impl TerminationState {
     /// No slot reads/writes or callbacks, even when guest pages are NOACCESS.
     pub(super) fn discard_process(&self, p: &mut Proc) -> Result<(), TerminationError> {
         let queues = {
-            let mut r = self.0.borrow_mut();
+            let mut r = self.0.lock().unwrap();
             if !r.active.is_empty() {
                 return Err(internal("termination discard has live tickets"));
             }
@@ -392,7 +391,7 @@ impl Drain {
             return self.consume_pending(p).map(Some);
         }
         loop {
-            let queue = self.registry.borrow().queues[self.ticket.kind.index()];
+            let queue = self.registry.lock().unwrap().queues[self.ticket.kind.index()];
             if self.observed != Some((queue.buffer, queue.length)) {
                 self.observed = Some((queue.buffer, queue.length));
                 self.cursor = queue.length;
@@ -430,7 +429,7 @@ impl Drain {
         let pending = self
             .pending
             .ok_or_else(|| internal("termination selection missing"))?;
-        let queue = self.registry.borrow().queues[self.ticket.kind.index()];
+        let queue = self.registry.lock().unwrap().queues[self.ticket.kind.index()];
         if queue != pending.queue {
             return Err(internal(
                 "termination queue changed during selected-slot repair",
@@ -446,14 +445,14 @@ impl Drain {
         validate(p, buffer)?;
         let at = buffer.base + bytes(p, pending.index)?;
         p.space.wptr(at, p.arch.ptr_size(), 0)?;
-        self.registry.borrow_mut().queues[self.ticket.kind.index()].revision = revision;
+        self.registry.lock().unwrap().queues[self.ticket.kind.index()].revision = revision;
         self.cursor = pending.index;
         self.pending = None;
         Ok(pending.target)
     }
 
     pub(super) fn finish(mut self, p: &mut Proc) -> Result<(), TerminationError> {
-        let queue = self.registry.borrow().queues[self.ticket.kind.index()];
+        let queue = self.registry.lock().unwrap().queues[self.ticket.kind.index()];
         if self.pending.is_some()
             || self.cursor != 0
             || self.observed != Some((queue.buffer, queue.length))
@@ -469,7 +468,7 @@ impl Drain {
         if let Some(buffer) = queue.buffer {
             free(p, buffer)?;
         }
-        self.registry.borrow_mut().queues[self.ticket.kind.index()] = Queue {
+        self.registry.lock().unwrap().queues[self.ticket.kind.index()] = Queue {
             revision,
             ..Queue::default()
         };
@@ -480,7 +479,7 @@ impl Drain {
 
 impl Drop for Drain {
     fn drop(&mut self) {
-        let mut r = self.registry.borrow_mut();
+        let mut r = self.registry.lock().unwrap();
         if let Some(index) = r
             .active
             .iter()
@@ -493,7 +492,7 @@ impl Drop for Drain {
                 tid: self.ticket.tid,
                 kind: self.ticket.kind,
                 generation: self.ticket.generation,
-                registry: Rc::downgrade(&self.registry),
+                registry: Arc::downgrade(&self.registry),
             });
         }
     }
@@ -507,7 +506,7 @@ pub(super) fn cleanup_abandoned(p: &mut Proc, receipt: Abandoned) -> Result<(), 
         .registry
         .upgrade()
         .ok_or_else(|| internal("termination receipt lost runtime registry"))?;
-    let queue = registry.borrow().queues[receipt.kind.index()];
+    let queue = registry.lock().unwrap().queues[receipt.kind.index()];
     if let Some(buffer) = queue.buffer {
         validate(p, buffer)?;
     }

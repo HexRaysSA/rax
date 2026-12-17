@@ -190,11 +190,9 @@ fn wait(
         return Err(Errno(EINVAL));
     }
     let key = fx::key(c.p, uaddr, shared, false)?;
-    if get_u32(c.p, uaddr)? != val {
-        return Err(Errno(EAGAIN));
-    }
     let wake = Wake::default();
-    c.p.futex().enqueue(key, tid, bitset, 0, wake.clone());
+    c.p.futex()
+        .enqueue_if_equal(c.p, key, uaddr, val, tid, bitset, wake.clone())?;
     let record = FutexWait {
         kind: FutexWaitKind::Wait {
             uaddr,
@@ -281,7 +279,7 @@ fn wake_op(
     let key1 = fx::key(c.p, uaddr1, shared, false)?;
     let key2 = fx::key(c.p, uaddr2, shared, true)?;
     let fire = fx::atomic_op(c.p, encoded, uaddr2)?;
-    let mut futex = c.p.futex();
+    let futex = c.p.futex();
     let mut n = futex.wake(key1, nr_wake, BITSET_MATCH_ANY)?;
     if fire {
         n += futex.wake(key2, nr_wake2, BITSET_MATCH_ANY)?;
@@ -318,39 +316,53 @@ fn lock_pi(
         }
     }
     let key = fx::key(c.p, uaddr, shared, true)?;
-    let uval = get_u32(c.p, uaddr)?;
-    if uval & FUTEX_TID_MASK == me as u32 {
-        return Err(Errno(EDEADLK));
-    }
-    let top = c.p.futex().top_waiter(key);
-    let owner = if let Some(top) = top {
-        // attach_to_pi_state: a plain waiter at the head (FUTEX_WAIT on a PI
-        // futex) or a word naming someone other than the recorded owner is
-        // inconsistent.
-        match top {
-            Some(owner) if (uval & FUTEX_TID_MASK) as i32 == owner => owner,
-            _ => return Err(Errno(EINVAL)),
+    let owner = loop {
+        let uval = get_u32(c.p, uaddr)?;
+        if uval & FUTEX_TID_MASK == me as u32 {
+            return Err(Errno(EDEADLK));
         }
-    } else if uval & FUTEX_TID_MASK == 0 {
-        // No owner: take it, keeping FUTEX_OWNER_DIED.
-        put_u32(c.p, uaddr, (uval & FUTEX_OWNER_DIED) | me as u32)?;
-        return Ok(Outcome::Return(0));
-    } else {
-        // First waiter: FUTEX_WAITERS forces the owner's unlock into the
-        // kernel; then the owner must exist (attach_to_pi_owner).
-        put_u32(c.p, uaddr, uval | FUTEX_WAITERS)?;
-        let owner = (uval & FUTEX_TID_MASK) as i32;
-        let (p, th) = c.split();
-        let shared_guest_owner = !p.config.host_services
-            && p.shares_mm()
-            && p.children
-                .guest_task(owner)
-                .and_then(|task| task.guest_state())
-                == Some(super::super::fs::pidfd::Task::Alive);
-        if !th.contains(owner) && !shared_guest_owner {
-            return Err(Errno(ESRCH));
+        let top = c.p.futex().top_waiter(key);
+        if let Some(top) = top {
+            // attach_to_pi_state: a plain waiter at the head (FUTEX_WAIT on a PI
+            // futex) or a word naming someone other than the recorded owner is
+            // inconsistent.
+            match top {
+                Some(owner) if (uval & FUTEX_TID_MASK) as i32 == owner => break owner,
+                _ => return Err(Errno(EINVAL)),
+            }
+        } else if uval & FUTEX_TID_MASK == 0 {
+            // No owner: atomically claim it, keeping FUTEX_OWNER_DIED.
+            let desired = (uval & FUTEX_OWNER_DIED) | me as u32;
+            if fx::compare_exchange_u32(c.p, uaddr, uval, desired)?.is_ok() {
+                return Ok(Outcome::Return(0));
+            }
+            continue;
+        } else {
+            // First waiter: atomically set FUTEX_WAITERS so the owner's user-space
+            // unlock CAS falls into the kernel; if the owner released concurrently,
+            // CAS fails and we retry.
+            if (uval & FUTEX_WAITERS) == 0
+                && fx::compare_exchange_u32(c.p, uaddr, uval, uval | FUTEX_WAITERS)?.is_err()
+            {
+                continue;
+            }
+            let owner = (uval & FUTEX_TID_MASK) as i32;
+            let (p, th) = c.split();
+            let in_flight = p
+                .parallel_inboxes
+                .as_ref()
+                .is_some_and(|m| m.has_tid(owner));
+            let shared_guest_owner = !p.config.host_services
+                && p.shares_mm()
+                && p.children
+                    .guest_task(owner)
+                    .and_then(|task| task.guest_state())
+                    == Some(super::super::fs::pidfd::Task::Alive);
+            if !th.contains(owner) && !in_flight && !shared_guest_owner {
+                return Err(Errno(ESRCH));
+            }
+            break owner;
         }
-        owner
     };
     if trylock {
         return Err(Errno(EAGAIN));
@@ -485,7 +497,7 @@ pub fn futex_waitv(
     }
     let wake = Wake::default();
     {
-        let mut futex = c.p.futex();
+        let futex = c.p.futex();
         for (i, key) in keys.into_iter().enumerate() {
             futex.enqueue(key, me, BITSET_MATCH_ANY, i as u32, wake.clone());
         }

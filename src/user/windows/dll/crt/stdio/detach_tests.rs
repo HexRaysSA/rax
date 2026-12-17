@@ -9,8 +9,8 @@ use crate::user::windows::dll::crt::tests::{area, int, invoke, run};
 use crate::user::windows::hle::{Flow, Value};
 use crate::user::windows::memory::{Mem, mem, prot};
 use crate::user::windows::objects::Object;
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn finish(value: u64) -> Cont {
     Box::new(move |_, _| Flow::ret(value))
@@ -231,12 +231,12 @@ fn accepted_prefix_and_final_continuation_survive_fault_and_clobbered_formals_al
         c.p.vm
             .protect(pages + PAGE_SIZE, PAGE_SIZE, prot::NOACCESS)
             .unwrap();
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();
         let (fault, resume) = retry(ucrt_process_detach(
             c,
             Box::new(move |_, _| {
-                observed.set(observed.get() + 1);
+                observed.fetch_add(1, Ordering::Relaxed);
                 Flow::ret(33)
             }),
         ));
@@ -251,14 +251,14 @@ fn accepted_prefix_and_final_continuation_survive_fault_and_clobbered_formals_al
                 .write_start,
             256
         );
-        assert_eq!(calls.get(), 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
         clobber_formals(c, 4);
         c.p.vm
             .protect(pages + PAGE_SIZE, PAGE_SIZE, prot::READWRITE)
             .unwrap();
         assert_eq!(int(resume(c, 0)), 33);
         assert_eq!(host.bytes(), [b'A'; 384]);
-        assert_eq!(calls.get(), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     });
 }
 

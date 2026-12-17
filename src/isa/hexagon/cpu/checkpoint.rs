@@ -172,6 +172,10 @@ struct HvmPrefix {
     interrupts: crate::isa::hexagon::hvm::interrupts::Interrupts,
     #[serde(skip)]
     time: crate::isa::hexagon::hvm::time::Time,
+    #[serde(skip)]
+    vp_id: u32,
+    #[serde(skip)]
+    cluster: crate::isa::hexagon::hvm::cluster::ClusterHandle,
 }
 
 #[derive(Serialize, Deserialize)]

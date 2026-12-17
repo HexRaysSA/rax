@@ -1,5 +1,6 @@
 //! Whole-packet admission and shared monitor publication for debugger writes.
 use super::*;
+use vm_memory::Bytes;
 #[test]
 fn rejected_late_span_preserves_prefix_and_live_reservations() {
     let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap();

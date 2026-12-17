@@ -60,6 +60,10 @@ impl X86_64Lowerer {
                 emitter.emit_nop();
             }
 
+            OpKind::SpinHint => {
+                self.code.emit_bytes(&[0xF3, 0x90]); // PAUSE
+            }
+
             OpKind::CheckMemoryAlignment {
                 addr, width, cond, ..
             } => self.lower_check_memory_alignment(op.guest_pc, addr, *width, *cond)?,

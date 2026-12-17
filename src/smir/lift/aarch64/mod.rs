@@ -528,38 +528,46 @@ mod tests {
         assert!(
             ops.iter().any(|op| matches!(
                 op.kind,
-                OpKind::Load {
+                OpKind::AtomicLoad {
                     width: MemWidth::B8,
-                    sign: SignExtend::Zero,
+                    order: MemoryOrder::Acquire,
                     ..
                 }
             )),
-            "LDAPUR X must lift as a zero-extending 64-bit Load"
+            "LDAPUR X must lift as a 64-bit acquire AtomicLoad"
         );
 
         let (ops, _) = lift_single(ordered(0b10, 0b10));
         assert!(
             ops.iter().any(|op| matches!(
                 op.kind,
-                OpKind::Load {
+                OpKind::AtomicLoad {
                     width: MemWidth::B4,
-                    sign: SignExtend::Sign,
+                    order: MemoryOrder::Acquire,
+                    ..
+                }
+            )) && ops.iter().any(|op| matches!(
+                op.kind,
+                OpKind::SignExtend {
+                    from_width: OpWidth::W32,
+                    to_width: OpWidth::W64,
                     ..
                 }
             )),
-            "LDAPURSW must lift as a sign-extending 32-bit Load"
+            "LDAPURSW must lift as an acquire 32-bit AtomicLoad + SignExtend"
         );
 
         let (ops, _) = lift_single(ordered(0b00, 0b00));
         assert!(
             ops.iter().any(|op| matches!(
                 op.kind,
-                OpKind::Store {
+                OpKind::AtomicStore {
                     width: MemWidth::B1,
+                    order: MemoryOrder::Release,
                     ..
                 }
             )),
-            "STLURB must lift as a byte Store"
+            "STLURB must lift as a release byte AtomicStore"
         );
     }
 
@@ -626,26 +634,26 @@ mod tests {
         assert!(
             ops.iter().any(|op| matches!(
                 op.kind,
-                OpKind::Load {
+                OpKind::AtomicLoad {
                     width: MemWidth::B1,
-                    sign: SignExtend::Zero,
+                    order: MemoryOrder::Acquire,
                     ..
                 }
             )),
-            "LDAPRB must lift as a byte Load"
+            "LDAPRB must lift as an acquire byte AtomicLoad"
         );
 
         let (ops, _) = lift_single(ldapr(0b11));
         assert!(
             ops.iter().any(|op| matches!(
                 op.kind,
-                OpKind::Load {
+                OpKind::AtomicLoad {
                     width: MemWidth::B8,
-                    sign: SignExtend::Zero,
+                    order: MemoryOrder::Acquire,
                     ..
                 }
             )),
-            "LDAPR X must lift as a 64-bit Load"
+            "LDAPR X must lift as an acquire 64-bit AtomicLoad"
         );
     }
 
@@ -667,25 +675,26 @@ mod tests {
         assert!(
             ops.iter().any(|op| matches!(
                 op.kind,
-                OpKind::Load {
+                OpKind::AtomicLoad {
                     width: MemWidth::B1,
-                    sign: SignExtend::Zero,
+                    order: MemoryOrder::Acquire,
                     ..
                 }
             )),
-            "LDLARB must lift as a byte Load"
+            "LDLARB must lift as an acquire byte AtomicLoad"
         );
 
         let (ops, _) = lift_single(loregion(0b11, false));
         assert!(
             ops.iter().any(|op| matches!(
                 op.kind,
-                OpKind::Store {
+                OpKind::AtomicStore {
                     width: MemWidth::B8,
+                    order: MemoryOrder::Release,
                     ..
                 }
             )),
-            "STLLR X must lift as a 64-bit Store"
+            "STLLR X must lift as a release 64-bit AtomicStore"
         );
     }
 

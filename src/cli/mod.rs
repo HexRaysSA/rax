@@ -14,7 +14,7 @@ use clap::Parser;
 use rax::Result;
 use rax::config::{
     Aarch32Isa, Address, ArchKind, Arm32BoardKind, BackendKind, CliConfig, Endianness, FileConfig,
-    HexagonBoardKind, HexagonIsa, MemorySize, VmConfig,
+    HexagonBoardKind, HexagonIsa, MemorySize, ThreadingMode, TsoPolicy, VmConfig,
 };
 use rax::vm::runtime::Vmm;
 use rax::vm::snapshot::SnapshotBundle;
@@ -47,6 +47,21 @@ struct Cli {
     /// Run HVF vCPUs concurrently. Supply again when resuming a checkpoint.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     hvf_parallel_vcpus: Option<bool>,
+    /// Multi-vCPU host threading mode (auto, parallel, deterministic).
+    #[arg(long, value_enum)]
+    threading_mode: Option<ThreadingMode>,
+    /// Cross-ISA x86-64 TSO enforcement on AArch64 hosts (auto, strict, relaxed).
+    #[arg(long, value_enum)]
+    tso_policy: Option<TsoPolicy>,
+    /// Async host I/O worker threads for DMA/storage devices (0 = inline sync).
+    #[arg(long)]
+    io_threads: Option<usize>,
+    /// Instruction/packet retirement quantum per scheduling slice.
+    #[arg(long)]
+    quantum: Option<u64>,
+    /// VM clock source (wall, retired, retired-with-idle).
+    #[arg(long, value_enum)]
+    clock_mode: Option<rax::vm::timing::ClockMode>,
     #[arg(long)]
     kernel: Option<PathBuf>,
     #[arg(long)]
@@ -166,6 +181,11 @@ pub fn run() -> Result<()> {
         memory: cli.memory,
         vcpus: cli.vcpus,
         hvf_parallel_vcpus: cli.hvf_parallel_vcpus,
+        threading_mode: cli.threading_mode,
+        tso_policy: cli.tso_policy,
+        io_threads: cli.io_threads,
+        quantum: cli.quantum,
+        clock_mode: cli.clock_mode,
         kernel: cli.kernel,
         initrd: cli.initrd,
         cmdline: cli.cmdline,

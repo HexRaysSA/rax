@@ -670,6 +670,53 @@ pub fn build_acpi_tables_struct(base: u64, cpu_count: u32) -> AcpiTables {
     }
 }
 
+/// Guest-physical placement for cold-boot ACPI RSDP and SDT tables inside the
+/// E820-reserved BIOS window (`0x000E_0000..0x000F_0000`), disjoint from the
+/// Intel MP 1.4 floating pointer at `0x000F_0000..0x0010_0000`.
+pub const ACPI_RSDP_ADDR: u64 = 0x000E_0000;
+pub const ACPI_TABLES_BASE: u64 = 0x000E_1000;
+const ACPI_WINDOW_END: u64 = 0x000F_0000;
+
+/// Publish ACPI 2.0+ tables (RSDP, RSDT, XSDT, FADT, MADT, HPET, MCFG, FACS,
+/// DSDT) into the E820-reserved BIOS ROM window when space is available and
+/// not occupied by a legacy real-mode boot image.
+pub fn publish(
+    memory: &vm_memory::GuestMemoryMmap,
+    cpu_count: u8,
+    boot_image: Option<&std::ops::Range<u64>>,
+) -> crate::error::Result<()> {
+    use vm_memory::{Bytes, GuestAddress, GuestMemory};
+    if cpu_count == 0 {
+        return Ok(());
+    }
+    if let Some(image) = boot_image
+        && !image.is_empty()
+        && ACPI_RSDP_ADDR < image.end
+        && image.start < ACPI_WINDOW_END
+    {
+        return Ok(());
+    }
+    let window_len = (ACPI_WINDOW_END - ACPI_RSDP_ADDR) as usize;
+    if !memory.check_range(GuestAddress(ACPI_RSDP_ADDR), window_len) {
+        return Ok(());
+    }
+    let acpi = build_acpi_tables_struct(ACPI_TABLES_BASE, u32::from(cpu_count));
+    for (addr, blob) in &acpi.tables {
+        if *addr < ACPI_TABLES_BASE
+            || addr
+                .checked_add(blob.len() as u64)
+                .is_none_or(|end| end > ACPI_WINDOW_END)
+        {
+            return Ok(());
+        }
+    }
+    for (addr, blob) in &acpi.tables {
+        memory.write_slice(blob, GuestAddress(*addr))?;
+    }
+    memory.write_slice(&acpi.rsdp.1, GuestAddress(ACPI_RSDP_ADDR))?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

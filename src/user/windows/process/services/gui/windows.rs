@@ -486,7 +486,7 @@ pub(super) fn create(p: &mut Proc, t: &mut Thread, arguments: [u64; 18]) -> Resu
 fn open_window(
     p: &mut Proc,
     tid: u32,
-    class: std::rc::Rc<Class>,
+    class: std::sync::Arc<Class>,
     creation: Creation,
 ) -> Result<u32, Outcome> {
     let csr = selected_user_client_data(p)?;

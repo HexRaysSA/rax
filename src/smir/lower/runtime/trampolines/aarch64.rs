@@ -707,7 +707,8 @@ pub(crate) fn x86_aarch64_scalar_shape_valid(op: &crate::smir::ir::ops::OpKind) 
         | OpKind::CmcCF
         | OpKind::X86RequireApx
         | OpKind::X86RequireTbm
-        | OpKind::Nop => true,
+        | OpKind::Nop
+        | OpKind::SpinHint => true,
         OpKind::Fence {
             kind: FenceKind::InstructionSerialize,
         } => true,
@@ -1054,7 +1055,7 @@ pub(crate) fn aarch32_aarch64_native_op_shape_valid(
     };
 
     match op {
-        OpKind::Nop => true,
+        OpKind::Nop | OpKind::SpinHint => true,
         OpKind::Mov {
             dst,
             src,
@@ -1756,6 +1757,7 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
             let a64_ok = matches!(
                 op.kind,
                 OpKind::Nop
+                    | OpKind::SpinHint
                     | OpKind::Mov { .. }
                     | OpKind::Add { .. }
                     | OpKind::Sub { .. }
@@ -1990,6 +1992,7 @@ pub fn is_aarch64_x86_64_native_safe_with_fallbacks(
             }
             let allowed = match &op.kind {
                 OpKind::Nop
+                | OpKind::SpinHint
                 | OpKind::Mov { .. }
                 | OpKind::Add { .. }
                 | OpKind::Sub { .. }

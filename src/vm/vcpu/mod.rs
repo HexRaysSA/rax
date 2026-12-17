@@ -88,6 +88,12 @@ pub trait VCpu: Send {
     /// Run the vCPU until an exit condition.
     fn run(&mut self) -> Result<VcpuExit>;
 
+    /// Return the asynchronous cross-thread wakeup / exit-request handle for
+    /// this vCPU, when supported by the backend.
+    fn kick_handle(&self) -> Option<std::sync::Arc<crate::vm::sync::VcpuKick>> {
+        None
+    }
+
     /// Whether this backend implements [`VCpu::run_host_slice`]. Individual
     /// host capabilities or intervals can still be rejected before entry.
     fn supports_host_slices(&self) -> bool {
@@ -480,6 +486,13 @@ pub trait VCpu: Send {
     fn attach_ioapic(
         &mut self,
         _ioapic: std::sync::Arc<std::sync::Mutex<crate::devices::ioapic::IoApic>>,
+    ) {
+    }
+
+    /// Bind PC HPET MMIO to the same device polled by the VMM.
+    fn attach_hpet(
+        &mut self,
+        _hpet: std::sync::Arc<std::sync::Mutex<crate::devices::hpet::Hpet>>,
     ) {
     }
 

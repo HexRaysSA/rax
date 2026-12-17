@@ -5,14 +5,13 @@
 use super::{ExitStatus, Proc, RunStatus, Thread, WindowsConfig, sched, start};
 use crate::user::windows::nt::status::*;
 use crate::user::windows::objects::{CURRENT_PROCESS, CURRENT_THREAD, ObjId, Object, Objects};
-use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-type Live = Rc<RefCell<Member>>;
+type Live = Arc<Mutex<Member>>;
 
 const MAX_CLOSED_CHILDREN: u64 = 32;
 const CLOSED_CHILD_ARENA_BYTES: u64 = 1 << 30;
@@ -63,20 +62,21 @@ pub(crate) struct Children {
 /// whose parent handles have already closed. The root does not use a slot.
 #[derive(Default)]
 struct LiveChildren {
-    count: Rc<Cell<u64>>,
+    count: Arc<AtomicU64>,
     reserved: bool,
 }
 
 impl LiveChildren {
     fn reserve(&self, arena_bytes: u64) -> Result<Self, u32> {
-        let count = self.count.get();
         let arena_limit = CLOSED_CHILD_ARENA_BYTES / arena_bytes.max(1);
-        if count >= MAX_CLOSED_CHILDREN.min(arena_limit.max(1)) {
-            return Err(STATUS_INSUFFICIENT_RESOURCES);
-        }
-        self.count.set(count + 1);
+        let limit = MAX_CLOSED_CHILDREN.min(arena_limit.max(1));
+        self.count
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < limit).then_some(count + 1)
+            })
+            .map_err(|_| STATUS_INSUFFICIENT_RESOURCES)?;
         Ok(Self {
-            count: Rc::clone(&self.count),
+            count: Arc::clone(&self.count),
             reserved: true,
         })
     }
@@ -85,7 +85,7 @@ impl LiveChildren {
 impl Drop for LiveChildren {
     fn drop(&mut self) {
         if self.reserved {
-            self.count.set(self.count.get() - 1);
+            self.count.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -94,8 +94,8 @@ struct Record {
     process_object: ObjId,
     thread_object: ObjId,
     info: ChildInfo,
-    exit: Rc<Cell<ExitCodes>>,
-    live: Weak<RefCell<Member>>,
+    exit: Arc<Mutex<ExitCodes>>,
+    live: Weak<Mutex<Member>>,
     csr_registered: bool,
 }
 
@@ -150,7 +150,7 @@ impl Prepared {
         let pid = parent.allocate_client_id().ok_or(STATUS_NO_MEMORY)?;
         let ids = parent
             .family_ids
-            .get_or_insert_with(|| Rc::new(Cell::new(parent.next_tid)))
+            .get_or_insert_with(|| Arc::new(AtomicU32::new(parent.next_tid)))
             .clone();
         let child = start::ChildStart {
             pid,
@@ -255,19 +255,19 @@ impl Prepared {
             primary_object,
             info,
         } = self;
-        let exit = Rc::new(Cell::new(ExitCodes::default()));
-        let live = Rc::new(RefCell::new(Member {
+        let exit = Arc::new(Mutex::new(ExitCodes::default()));
+        let live = Arc::new(Mutex::new(Member {
             proc,
             primary_object,
             scheduler: sched::Scheduler::default(),
-            exit: Rc::clone(&exit),
+            exit: Arc::clone(&exit),
         }));
         let record = Record {
             process_object: handles.process_object,
             thread_object: handles.thread_object,
             info,
             exit,
-            live: Rc::downgrade(&live),
+            live: Arc::downgrade(&live),
             csr_registered: false,
         };
         let previous = parent.children.records.insert(info.pid, record);
@@ -340,14 +340,18 @@ impl Handles {
 }
 
 impl Children {
+    pub(crate) fn has_newborn(&self) -> bool {
+        !self.newborn.is_empty()
+    }
+
     pub(crate) fn basic(&self, pid: u32) -> Option<(ChildInfo, Option<u32>)> {
         let record = self.records.get(&pid)?;
-        Some((record.info, record.exit.get().process))
+        Some((record.info, record.exit.lock().unwrap().process))
     }
 
     pub(crate) fn with_process<T>(&self, pid: u32, f: impl FnOnce(&mut Proc) -> T) -> Option<T> {
         let live = self.records.get(&pid)?.live.upgrade()?;
-        Some(f(&mut live.borrow_mut().proc))
+        Some(f(&mut live.lock().unwrap().proc))
     }
 
     pub(crate) fn with_csr_start<T>(
@@ -365,7 +369,7 @@ impl Children {
             return None;
         }
         let live = record.live.upgrade()?;
-        let member = live.borrow();
+        let member = live.lock().unwrap();
         let primary = member.proc.threads.get(&record.info.primary_tid)?;
         (primary.suspend != 0).then(|| f(&member.proc))
     }
@@ -387,14 +391,14 @@ impl Children {
             .values()
             .find(|record| record.thread_object == object)?;
         let live = record.live.upgrade()?;
-        let mut member = live.borrow_mut();
+        let mut member = live.lock().unwrap();
         let thread = member.proc.threads.get_mut(&tid)?;
         Some(f(thread))
     }
 
     fn refresh(&mut self, objects: &mut Objects) {
         self.records.retain(|_, record| {
-            let exit = record.exit.get();
+            let exit = *record.exit.lock().unwrap();
             let process = objects.obj_mut(record.process_object);
             if let Some(Object::Process { exit_code, .. }) = process {
                 *exit_code = exit.process;
@@ -413,14 +417,14 @@ struct Member {
     proc: Proc,
     primary_object: ObjId,
     scheduler: sched::Scheduler,
-    exit: Rc<Cell<ExitCodes>>,
+    exit: Arc<Mutex<ExitCodes>>,
 }
 
 impl Member {
     fn turn(&mut self, cancelled: &AtomicBool) -> RunStatus {
         self.proc.children.refresh(&mut self.proc.objects);
         let result = self.scheduler.run_slice(&mut self.proc, 1, cancelled);
-        let mut exit = self.exit.get();
+        let mut exit = *self.exit.lock().unwrap();
         if let Some(Object::Thread { exit_code, .. }) = self.proc.objects.obj(self.primary_object) {
             exit.thread = *exit_code;
         }
@@ -428,7 +432,7 @@ impl Member {
             exit.process = Some(code);
             exit.thread.get_or_insert(code);
         }
-        self.exit.set(exit);
+        *self.exit.lock().unwrap() = exit;
         result
     }
 }
@@ -446,6 +450,22 @@ impl Scheduler {
     pub(super) fn run(&mut self, root: &mut Proc) -> ExitStatus {
         let cancelled = AtomicBool::new(false);
         loop {
+            if self.running.is_empty()
+                && root.children.newborn.is_empty()
+                && super::parallel::should_run_parallel(root)
+            {
+                match super::parallel::run_parallel(root, &mut self.root, None) {
+                    super::parallel::ParallelExit::Complete(status) => {
+                        self.terminal = Some(status.clone());
+                        return status;
+                    }
+                    super::parallel::ParallelExit::HasChildren => {
+                        self.running.extend(root.children.newborn.drain(..));
+                        self.turns_to_root = self.running.len();
+                    }
+                    super::parallel::ParallelExit::Cancelled => unreachable!("no cancellation flag"),
+                }
+            }
             match self.run_slice(root, 1, &cancelled) {
                 RunStatus::Complete(status) => return status,
                 RunStatus::Blocked => std::thread::sleep(Duration::from_millis(1)),
@@ -481,7 +501,7 @@ impl Scheduler {
                 self.turns_to_root -= 1;
                 let live = self.running.pop_front().expect("scheduled child");
                 let (pid, result) = {
-                    let mut child = live.borrow_mut();
+                    let mut child = live.lock().unwrap();
                     let result = child.turn(cancelled);
                     self.running.extend(child.proc.children.newborn.drain(..));
                     (child.proc.pid, result)
