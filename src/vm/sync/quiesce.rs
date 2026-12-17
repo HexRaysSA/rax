@@ -263,11 +263,13 @@ impl QuiesceParticipant {
             self.kick.clear(kick_bits::QUIESCE);
             return;
         }
-        let stop_epoch = st.epoch;
         st.parked += 1;
         self.barrier.all_parked_cv.notify_all();
 
-        while self.barrier.stop_requested.load(Ordering::Acquire) && st.epoch == stop_epoch {
+        // A new stop can acquire exclusive before we reacquire state. That
+        // initiator already counted us as parked, so remain parked across
+        // epochs until the current stop releases under this same lock.
+        while self.barrier.stop_requested.load(Ordering::Acquire) {
             st = self
                 .barrier
                 .resume_cv
@@ -337,15 +339,18 @@ mod tests {
         let barrier = Arc::new(QuiesceBarrier::new());
         let running = Arc::new(AtomicBool::new(true));
         let in_guest = Arc::new(AtomicUsize::new(0));
+        let ready = Arc::new(std::sync::Barrier::new(5));
         let mut handles = Vec::new();
 
         for _ in 0..4 {
             let b = barrier.clone();
             let r = running.clone();
             let g = in_guest.clone();
+            let ready = ready.clone();
             handles.push(std::thread::spawn(move || {
                 let kick = Arc::new(VcpuKick::new());
                 let p = b.register(kick.clone());
+                ready.wait();
                 while r.load(Ordering::Relaxed) {
                     g.fetch_add(1, Ordering::AcqRel);
                     for _ in 0..64 {
@@ -360,8 +365,10 @@ mod tests {
             }));
         }
 
-        for _ in 0..20 {
+        ready.wait();
+        for _ in 0..1000 {
             let _guard = barrier.enter_stop_the_world();
+            std::thread::yield_now();
             // Every worker must be outside guest execution while guard is held.
             assert_eq!(in_guest.load(Ordering::Acquire), 0);
         }

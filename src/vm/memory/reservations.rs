@@ -8,7 +8,7 @@ use super::code_pages::CodePageDirectory;
 use crate::vm::sync::kick::{VcpuKick, kick_bits};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering, fence};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use vm_memory::{
     GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion,
 };
@@ -46,7 +46,17 @@ fn page_res_bucket(host_addr: usize) -> usize {
     (pfn ^ (pfn >> 12) ^ (pfn >> 24)) & PAGE_RES_MASK
 }
 
+// Even an unwinding host callback must release its writer count.
+struct PageWriter<'a>(&'a AtomicU32);
+
+impl Drop for PageWriter<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 struct AllocationTrackers {
+    frozen: AtomicBool,
     has_registered_monitors: AtomicBool,
     active_monitors: AtomicU32,
     page_res_counts: Box<[AtomicU32; PAGE_RES_BUCKETS]>,
@@ -68,6 +78,7 @@ impl AllocationTrackers {
             .try_into()
             .unwrap_or_else(|_| unreachable!("exact bucket count"));
         Self {
+            frozen: AtomicBool::new(false),
             has_registered_monitors: AtomicBool::new(false),
             active_monitors: AtomicU32::new(0),
             page_res_counts: buckets,
@@ -87,9 +98,15 @@ const GRANULE: usize = 64;
 type Identity = Vec<(u64, u64, usize)>;
 type PhysicalKey = (usize, usize);
 
+#[derive(Clone)]
+pub(super) struct MonitorWake {
+    event: Arc<AtomicBool>,
+    kick: Arc<VcpuKick>,
+}
+
 struct SlotEntry {
     reservation: Mutex<Option<PhysicalReservation>>,
-    on_invalidate: RwLock<Option<Arc<VcpuKick>>>,
+    on_invalidate: OnceLock<MonitorWake>,
     trackers: Vec<(PhysicalKey, Arc<AllocationTrackers>)>,
 }
 
@@ -97,7 +114,7 @@ impl SlotEntry {
     fn new(trackers: Vec<(PhysicalKey, Arc<AllocationTrackers>)>) -> Self {
         Self {
             reservation: Mutex::new(None),
-            on_invalidate: RwLock::new(None),
+            on_invalidate: OnceLock::new(),
             trackers,
         }
     }
@@ -194,10 +211,6 @@ impl SlotEntry {
         }
         prev
     }
-
-    fn kick(&self) -> Option<Arc<VcpuKick>> {
-        self.on_invalidate.read().ok().and_then(|g| g.clone())
-    }
 }
 
 impl Drop for SlotEntry {
@@ -212,11 +225,14 @@ impl Drop for SlotEntry {
 
 type Slot = SlotEntry;
 
-pub(super) fn notify_invalidated_kicks(kicks: Vec<Arc<VcpuKick>>) {
-    for kick in kicks {
+pub(super) fn notify_invalidated_kicks(kicks: Vec<MonitorWake>) {
+    for wake in kicks {
         // ARM ARM B2.9.5: clearing a PE's global exclusive monitor generates a
         // WFE wakeup event on that PE.
-        kick.raise(kick_bits::WAKE);
+        // Publish the guest latch before waking a parked worker. The worker
+        // may drain the host notification before the guest executes WFE.
+        wake.event.store(true, Ordering::Release);
+        wake.kick.raise(kick_bits::WAKE);
     }
 }
 
@@ -488,10 +504,19 @@ impl MemoryDomain {
         DomainGuards::Many(self.allocations.iter().map(Self::allocation_lock).collect())
     }
     pub(super) fn freeze(&self) -> FrozenDomain<'_> {
-        FrozenDomain {
-            domain: self,
-            state: self.lock(),
+        let state = self.lock();
+        // Allocation identity spans aliased maps. Close admission before
+        // draining writers. A writer either sees frozen and takes the lock,
+        // or its SeqCst increment precedes our scan of the same bucket.
+        for allocation in &self.allocations {
+            allocation.trackers.frozen.store(true, Ordering::SeqCst);
+            for writers in allocation.trackers.page_writers.iter() {
+                while writers.load(Ordering::SeqCst) != 0 {
+                    std::thread::yield_now();
+                }
+            }
         }
+        FrozenDomain { domain: self, state }
     }
     fn physical_address(memory: &GuestMemoryMmap, address: u64) -> Option<usize> {
         let region = memory.find_region(GuestAddress(address))?;
@@ -568,7 +593,7 @@ impl MemoryDomain {
         guards: &mut DomainGuards<'_>,
         address: u64,
         size: usize,
-        wakes: &mut Vec<Arc<VcpuKick>>,
+        wakes: &mut Vec<MonitorWake>,
     ) {
         let mut done = 0;
         while done < size {
@@ -591,7 +616,7 @@ impl MemoryDomain {
         guards: &mut DomainGuards<'_>,
         physical: usize,
         count: usize,
-        wakes: &mut Vec<Arc<VcpuKick>>,
+        wakes: &mut Vec<MonitorWake>,
     ) {
         for (index, allocation) in self.allocations.iter().enumerate() {
             if physical as u128 >= allocation.key.1 as u128
@@ -617,10 +642,8 @@ impl MemoryDomain {
                         }
                     }
                 }
-                if cleared {
-                    if let Some(kick) = monitor.kick() {
-                        wakes.push(kick);
-                    }
+                if cleared && let Some(wake) = monitor.on_invalidate.get() {
+                    wakes.push(wake.clone());
                 }
                 true
             });
@@ -670,15 +693,10 @@ impl MemoryDomain {
     /// Execute a host-pointer RAM write coherently with concurrent LL/SC
     /// exclusive monitors and write watches.
     ///
-    /// - When no exclusive monitors are registered on this domain (e.g. x86-64
-    ///   without aliased ARM/RISC-V views) and no write watches are active,
-    ///   runs `write_fn` directly with zero fences or locks.
-    /// - When monitors are registered, uses a Dekker pair (`page_writers` vs
-    ///   `page_res_counts`) so writes to unreserved 4 KiB pages stay lock-free
-    ///   while writes to pages with an active reservation serialize under the
-    ///   domain lock *atomically* with invalidating overlapping monitors (so a
-    ///   concurrent `write_exclusive` can never commit on top of a plain store
-    ///   whose invalidation was delayed).
+    /// Publish writers even before the first monitor is registered. Checkpoint
+    /// publication must exclude writes through every alias of the allocation.
+    /// The callback must only perform the RAM operation and never reenter
+    /// the domain, since the slow path calls it under the allocation locks.
     #[inline]
     pub fn with_coherent_host_write<R>(
         &self,
@@ -686,32 +704,24 @@ impl MemoryDomain {
         len: usize,
         write_fn: impl FnOnce() -> R,
     ) -> R {
-        if len == 0 || (!write_watches_active() && !self.has_registered_monitors()) {
+        if len == 0 {
             return write_fn();
         }
-        self.with_coherent_host_write_slow(host_addr, len, write_fn)
-    }
-
-    #[cold]
-    fn with_coherent_host_write_slow<R>(
-        &self,
-        host_addr: usize,
-        len: usize,
-        write_fn: impl FnOnce() -> R,
-    ) -> R {
         if !write_watches_active() && (host_addr & 0xFFF) + len <= 4096 {
             if let Some(alloc) = self.allocations.iter().find(|alloc| {
                 (host_addr as u128) >= alloc.key.0 as u128
                     && (host_addr as u128) + (len as u128) <= alloc.key.1 as u128
             }) {
                 let bucket = page_res_bucket(host_addr);
-                alloc.trackers.page_writers[bucket].fetch_add(1, Ordering::SeqCst);
-                if alloc.trackers.page_res_counts[bucket].load(Ordering::SeqCst) == 0 {
-                    let result = write_fn();
-                    alloc.trackers.page_writers[bucket].fetch_sub(1, Ordering::Release);
-                    return result;
+                let writers = &alloc.trackers.page_writers[bucket];
+                writers.fetch_add(1, Ordering::SeqCst);
+                let _writer = PageWriter(writers);
+                if !alloc.trackers.frozen.load(Ordering::SeqCst)
+                    && alloc.trackers.page_res_counts[bucket].load(Ordering::SeqCst) == 0
+                {
+                    return write_fn();
                 }
-                alloc.trackers.page_writers[bucket].fetch_sub(1, Ordering::Release);
+                // Drop the writer count before waiting on a freezer's lock.
             }
         }
         let mut wakes = Vec::new();
@@ -731,13 +741,6 @@ impl MemoryDomain {
         bytes: &[u8],
     ) -> Result<(), GuestMemoryError> {
         preflight_write(memory, address, bytes.len())?;
-        // Lock-free fast path when no monitors are registered and no watches exist.
-        if !write_watches_active() && !self.has_registered_monitors() {
-            atomic_ram::write_bytes_relaxed(memory, address, bytes)?;
-            CodePageDirectory::for_memory(memory)
-                .notify_write_memory(memory, address, bytes.len(), None);
-            return Ok(());
-        }
         // Single-page coherent fast path: avoids `domain.lock()` when the target
         // page has no active reservation, while preserving strict linearizability
         // with concurrent `read_exclusive`/`write_exclusive`.
@@ -800,6 +803,14 @@ pub(super) struct FrozenDomain<'a> {
     domain: &'a MemoryDomain,
     state: DomainGuards<'a>,
 }
+impl Drop for FrozenDomain<'_> {
+    fn drop(&mut self) {
+        for allocation in &self.domain.allocations {
+            allocation.trackers.frozen.store(false, Ordering::Release);
+        }
+    }
+}
+
 impl FrozenDomain<'_> {
     pub(super) fn owns(&self, monitor: &Monitor) -> bool {
         std::ptr::eq(self.domain, Arc::as_ptr(&monitor.domain))
@@ -964,12 +975,9 @@ pub struct MappingReservation {
     monitor: Monitor,
 }
 impl Monitor {
-    /// Attach a [`VcpuKick`] notified (`kick_bits::WAKE`) whenever a peer store
-    /// clears this monitor's armed reservation (ARM ARM B2.9.5 WFE event).
-    pub(crate) fn set_on_invalidate_kick(&self, kick: Option<Arc<VcpuKick>>) {
-        if let Ok(mut guard) = self.slot.on_invalidate.write() {
-            *guard = kick;
-        }
+    /// Bind a newly allocated cluster monitor to its PE before publication.
+    pub(crate) fn bind_wfe(&self, event: Arc<AtomicBool>, kick: Arc<VcpuKick>) {
+        assert!(self.slot.on_invalidate.set(MonitorWake { event, kick }).is_ok());
     }
 
     pub(crate) fn domain(&self) -> &Arc<MemoryDomain> {
@@ -1089,17 +1097,21 @@ impl Monitor {
                 address,
                 size: u8::try_from(bytes.len()).unwrap_or(0),
             };
-            if !self
-                .slot
-                .take()
-                .is_some_and(|value| value.logical == expected)
-            {
+            if self.get() != Some(expected) {
+                self.slot.take();
                 return Ok(false);
             }
-            preflight_write(memory, address, bytes.len())?;
+            // The domain lock excludes monitor changes, but a coherent writer
+            // can bypass it as soon as the last page reservation disappears.
+            // Keep our counts published through the RAM store so a racing byte
+            // unlock cannot be overwritten by a stale word-sized STXR.
+            let result = preflight_write(memory, address, bytes.len())
+                .and_then(|()| atomic_ram::write_bytes_relaxed(memory, address, bytes));
+            // Consume even on fault, without sending ourselves a monitor wake.
+            self.slot.take();
+            result?;
             self.domain
                 .invalidate_collecting(&mut domain, address, bytes.len(), &mut wakes);
-            atomic_ram::write_bytes_relaxed(memory, address, bytes)?;
             true
         };
         notify_invalidated_kicks(wakes);
@@ -1307,7 +1319,8 @@ mod tests {
         let domain = MemoryDomain::for_memory(&memory);
         let monitor = domain.register();
         let kick = Arc::new(VcpuKick::new());
-        monitor.set_on_invalidate_kick(Some(kick.clone()));
+        let event = Arc::new(super::AtomicBool::new(false));
+        monitor.bind_wfe(event.clone(), kick.clone());
 
         let host_base = memory
             .find_region(GuestAddress(0))
@@ -1323,6 +1336,7 @@ mod tests {
         write(&memory, 128, &[7; 8]).unwrap();
         assert!(!domain.has_page_reservation(host_base + 128));
         assert_eq!(kick.take(kick_bits::WAKE), kick_bits::WAKE);
+        assert!(event.load(super::Ordering::Acquire));
     }
 }
 

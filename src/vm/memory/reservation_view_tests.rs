@@ -139,3 +139,32 @@ fn exact_monitor_tracks_the_final_byte_across_fragmented_mappings() {
         );
     }
 }
+
+#[test]
+fn freeze_drains_an_already_admitted_writer_through_an_alias() {
+    use std::sync::atomic::Ordering;
+    let (first, second) = views();
+    let owner = MemoryDomain::for_memory(&first);
+    let alias = MemoryDomain::for_memory(&second);
+    let host = owner.allocations[0].key.0;
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        alias.with_coherent_host_write(host, 1, || {
+            scope.spawn(|| {
+                let _guard = owner.freeze();
+                done_tx.send(()).unwrap();
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !owner.allocations[0].trackers.frozen.load(Ordering::Acquire) {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert!(matches!(
+                done_rx.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+        });
+        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    assert!(!owner.allocations[0].trackers.frozen.load(Ordering::Acquire));
+}

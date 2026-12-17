@@ -237,16 +237,29 @@ impl AArch64Cpu {
         }
 
         // TLBI (CRn == 8) invalidates cached fast-TLB translations; IC (CRn == 7,
-        // CRm == 1 | 5) may synchronize self-modified instructions.
-        #[cfg(all(
-            feature = "smir-jit",
-            any(target_arch = "aarch64", target_arch = "x86_64")
-        ))]
+        // CRm == 1 | 5) may synchronize self-modified instructions. In SMP clusters
+        // broadcast the epoch bump and kick peer PEs out of any active JIT loop.
         if crn == 8 {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
             self.invalidate_jit_fast_tlb();
+            if let Some(ref coherency) = self.cluster_coherency {
+                coherency.broadcast_tlbi(self.gic_cpu_id);
+            }
         } else if crn == 7 && matches!(crm, 1 | 5) {
-            self.jit.smc_dirty = true;
-            self.invalidate_jit_fast_tlb();
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            {
+                self.jit.smc_dirty = true;
+                self.invalidate_jit_fast_tlb();
+            }
+            if let Some(ref coherency) = self.cluster_coherency {
+                coherency.broadcast_ic(self.gic_cpu_id);
+            }
         }
 
         // Everything else (DC/IC/TLBI/...) is a no-op: there are no caches,

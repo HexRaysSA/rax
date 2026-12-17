@@ -764,6 +764,24 @@ impl Vmm {
     }
 }
 
+// IPI is a notification. Power requests and interrupt state remain queued
+// separately. STOP and QUIESCE belong to the shutdown and barrier protocols.
+const RUN_NOTIFICATIONS: u32 = kick_bits::IRQ
+    | kick_bits::IPI
+    | kick_bits::WAKE
+    | kick_bits::TLB
+    | kick_bits::SMC
+    | kick_bits::DEBUG;
+
+fn wait_inactive(kick: &VcpuKick, notifications: u32, timeout: Duration) {
+    // The vCPU is already parked. Acknowledge the barrier kick here too,
+    // otherwise every subsequent wait returns immediately. leave_inactive()
+    // checks the barrier under its lock before permitting guest execution.
+    let mask = notifications | kick_bits::QUIESCE;
+    kick.wait_until(mask | kick_bits::STOP, Some(timeout));
+    kick.take(mask);
+}
+
 fn vcpu_worker_loop(
     cpu_id: usize,
     shared: &SharedDispatch,
@@ -786,11 +804,11 @@ fn vcpu_worker_loop(
         #[cfg(not(feature = "debug"))]
         let debug_paused = false;
         if debug_paused {
-            kick.wait_until(
-                kick_bits::WAKE | kick_bits::QUIESCE | kick_bits::STOP,
-                Some(Duration::from_millis(5)),
+            wait_inactive(
+                kick,
+                kick_bits::WAKE | kick_bits::DEBUG,
+                Duration::from_millis(5),
             );
-            kick.take(kick_bits::WAKE | kick_bits::DEBUG);
             continue;
         }
 
@@ -814,17 +832,12 @@ fn vcpu_worker_loop(
                     state.online[cpu_id].store(true, Ordering::Release);
                     continue;
                 }
-                kick.wait_until(
-                    kick_bits::IPI | kick_bits::WAKE | kick_bits::QUIESCE | kick_bits::STOP,
-                    Some(Duration::from_millis(1)),
-                );
-                continue;
             }
-            kick.wait_until(
-                kick_bits::IPI | kick_bits::WAKE | kick_bits::QUIESCE | kick_bits::STOP,
-                Some(Duration::from_millis(5)),
+            wait_inactive(
+                kick,
+                kick_bits::IPI | kick_bits::WAKE,
+                Duration::from_millis(if native_kvm_irqchip { 1 } else { 5 }),
             );
-            kick.take(kick_bits::WAKE | kick_bits::IPI);
             continue;
         }
 
@@ -849,10 +862,7 @@ fn vcpu_worker_loop(
             {
                 break;
             }
-            // Drain transient IRQ/WAKE/TLB/SMC kick bits so JIT won't immediately re-exit.
-            kick.take(
-                kick_bits::IRQ | kick_bits::WAKE | kick_bits::TLB | kick_bits::SMC | kick_bits::DEBUG,
-            );
+            kick.take(RUN_NOTIFICATIONS);
 
             // Refresh timers/interrupts for this CPU.
             vcpu.poll_vm_clock()?;
@@ -1272,4 +1282,42 @@ fn with_quiesced_vmm(
             .unwrap_or_else(|e| e.into_inner()) = Some(cpu);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn online_worker_drains_psci_wake_without_consuming_control_requests() {
+        let kick = VcpuKick::new();
+        kick.raise(kick_bits::IPI | kick_bits::WAKE);
+        kick.take(RUN_NOTIFICATIONS);
+        assert!(!kick.is_pending());
+
+        let control = kick_bits::STOP | kick_bits::QUIESCE | kick_bits::SIGNAL;
+        kick.raise(control | kick_bits::IRQ | kick_bits::IPI);
+        kick.take(RUN_NOTIFICATIONS);
+        assert_eq!(kick.peek(), control);
+    }
+
+    #[test]
+    fn inactive_worker_acknowledges_quiescence_and_preserves_stop() {
+        let barrier = Arc::new(QuiesceBarrier::new());
+        let kick = Arc::new(VcpuKick::new());
+        let mut participant = barrier.register(kick.clone());
+        participant.enter_inactive();
+        for wake in [kick_bits::IPI, kick_bits::DEBUG] {
+            let guard = barrier.enter_stop_the_world();
+            assert_ne!(kick.peek() & kick_bits::QUIESCE, 0);
+            wait_inactive(&kick, wake | kick_bits::WAKE, Duration::ZERO);
+            assert!(!kick.is_pending());
+            assert!(barrier.is_stop_requested());
+            drop(guard);
+            kick.raise(wake | kick_bits::WAKE | kick_bits::STOP);
+            wait_inactive(&kick, wake | kick_bits::WAKE, Duration::ZERO);
+            assert_eq!(kick.take_all(), kick_bits::STOP);
+        }
+        participant.leave_inactive();
+    }
 }

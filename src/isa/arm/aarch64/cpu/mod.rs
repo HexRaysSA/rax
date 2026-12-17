@@ -399,6 +399,13 @@ pub struct AArch64Cpu {
     /// Asynchronous host wakeup / JIT safepoint kick handle.
     kick: std::sync::Arc<crate::vm::sync::kick::VcpuKick>,
 
+    /// Shared SMP cluster coherency epochs for cross-PE TLBI / IC broadcasts.
+    cluster_coherency: Option<std::sync::Arc<Aarch64ClusterCoherency>>,
+    /// Last observed `cluster_coherency.tlbi_epoch`.
+    seen_tlbi_epoch: u64,
+    /// Last observed `cluster_coherency.ic_epoch`.
+    seen_ic_epoch: u64,
+
     /// Pending exceptions.
     pending_exceptions: Vec<ArmException>,
 
@@ -1152,6 +1159,84 @@ unsafe extern "C" fn rax_a64_cas_pair(
     }
 }
 
+/// Lock-free cross-PE broadcast state for AArch64 SMP `TLBI *IS` and `IC *IS`
+/// maintenance instructions so peer PEs flush cached JIT fast-TLB entries and
+/// self-modified native blocks promptly.
+pub(crate) struct Aarch64ClusterCoherency {
+    tlbi_epoch: std::sync::atomic::AtomicU64,
+    ic_epoch: std::sync::atomic::AtomicU64,
+    cpu_count: u8,
+    kicks: Vec<std::sync::OnceLock<std::sync::Arc<crate::vm::sync::kick::VcpuKick>>>,
+}
+
+impl Aarch64ClusterCoherency {
+    pub(crate) fn new(cpu_count: u8) -> Self {
+        Self {
+            tlbi_epoch: std::sync::atomic::AtomicU64::new(0),
+            ic_epoch: std::sync::atomic::AtomicU64::new(0),
+            cpu_count,
+            kicks: (0..cpu_count)
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
+        }
+    }
+
+    pub(crate) fn register_kick(
+        &self,
+        id: usize,
+        kick: std::sync::Arc<crate::vm::sync::kick::VcpuKick>,
+    ) {
+        if let Some(slot) = self.kicks.get(id) {
+            let _ = slot.set(kick);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_smp(&self) -> bool {
+        self.cpu_count > 1
+    }
+
+    #[inline]
+    pub(crate) fn tlbi_epoch(&self) -> u64 {
+        self.tlbi_epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn ic_epoch(&self) -> u64 {
+        self.ic_epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn broadcast_tlbi(&self, origin: usize) {
+        if self.cpu_count <= 1 {
+            return;
+        }
+        self.tlbi_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        for (id, slot) in self.kicks.iter().enumerate() {
+            if id != origin
+                && let Some(kick) = slot.get()
+            {
+                kick.raise(crate::vm::sync::kick_bits::TLB);
+            }
+        }
+    }
+
+    pub(crate) fn broadcast_ic(&self, origin: usize) {
+        if self.cpu_count <= 1 {
+            return;
+        }
+        self.ic_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        for (id, slot) in self.kicks.iter().enumerate() {
+            if id != origin
+                && let Some(kick) = slot.get()
+            {
+                kick.raise(crate::vm::sync::kick_bits::SMC);
+            }
+        }
+    }
+}
+
 impl AArch64Cpu {
     /// Access this core's asynchronous wakeup / JIT safepoint kick handle.
     pub fn kick(&self) -> &std::sync::Arc<crate::vm::sync::kick::VcpuKick> {
@@ -1161,6 +1246,23 @@ impl AArch64Cpu {
     /// Replace this core's asynchronous wakeup / JIT safepoint kick handle.
     pub fn set_kick(&mut self, kick: std::sync::Arc<crate::vm::sync::kick::VcpuKick>) {
         self.kick = kick;
+    }
+
+    /// Bind shared SMP cluster coherency state for cross-PE TLBI/IC broadcasts.
+    pub(crate) fn bind_cluster_coherency(
+        &mut self,
+        coherency: std::sync::Arc<Aarch64ClusterCoherency>,
+    ) {
+        self.seen_tlbi_epoch = coherency.tlbi_epoch();
+        self.seen_ic_epoch = coherency.ic_epoch();
+        self.cluster_coherency = Some(coherency);
+    }
+
+    #[inline]
+    pub(crate) fn is_smp(&self) -> bool {
+        self.cluster_coherency
+            .as_ref()
+            .is_some_and(|c| c.is_smp())
     }
 
     fn step_direct(&mut self, system_mode: bool) -> Result<CpuExit, ArmError> {

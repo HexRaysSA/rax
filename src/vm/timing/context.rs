@@ -57,6 +57,10 @@ impl ClockSource {
 pub struct TimingContext {
     mode: ClockMode,
     clock: Mutex<ClockSource>,
+    // The AArch64 interpreter samples the counter every instruction. Readers
+    // can share the immutable initial epoch until the first rebase or restore.
+    initial_wall: Option<Instant>,
+    wall_rebased: AtomicBool,
     instructions: AtomicU64,
     timer_pending: AtomicBool,
 }
@@ -70,10 +74,11 @@ impl TimingContext {
         Self::with_mode(ClockMode::Wall)
     }
     pub fn with_mode(mode: ClockMode) -> Self {
+        let initial_wall = (mode == ClockMode::Wall).then(Instant::now);
         let clock = match mode {
             ClockMode::Wall => ClockSource::Wall {
                 base: 0,
-                start: Some(Instant::now()),
+                start: initial_wall,
             },
             ClockMode::Retired | ClockMode::RetiredWithIdle => ClockSource::Retired {
                 nanos: 0,
@@ -84,6 +89,8 @@ impl TimingContext {
         Self {
             mode,
             clock: Mutex::new(clock),
+            initial_wall,
+            wall_rebased: AtomicBool::new(false),
             instructions: AtomicU64::new(0),
             timer_pending: AtomicBool::new(false),
         }
@@ -106,6 +113,17 @@ impl TimingContext {
     /// The result is rounded down and wraps at 64 bits; zero Hz returns zero.
     /// The frequency argument does not change the clock or its saved state.
     pub fn counter_ticks(&self, frequency_hz: u64) -> u64 {
+        if let Some(start) = self.initial_wall
+            && !self.wall_rebased.load(Ordering::Acquire)
+        {
+            let nanos = start.elapsed().as_nanos() as u64;
+            // Validate after sampling. Writers permanently disable this path
+            // under the clock lock before changing the anchor. A concurrent
+            // rebase therefore either follows the sample or forces a retry.
+            if !self.wall_rebased.load(Ordering::Acquire) {
+                return super::retired::counter_ticks(nanos, 0, frequency_hz);
+            }
+        }
         let (nanos, _, phase) = self.clock.lock().unwrap_or_else(|p| p.into_inner()).state();
         super::retired::counter_ticks(nanos, phase, frequency_hz)
     }
@@ -118,6 +136,7 @@ impl TimingContext {
                 base: anchor,
                 start,
             } => {
+                self.wall_rebased.store(true, Ordering::Release);
                 *anchor = base;
                 if start.is_some() {
                     *start = Some(Instant::now());
@@ -276,6 +295,7 @@ impl TimingContext {
     fn apply_checkpoint_state(&self, state: &ClockState, stopped: bool) {
         // Mode is immutable after construction; the prepared token admitted it.
         let mut clock = self.clock.lock().unwrap_or_else(|p| p.into_inner());
+        self.wall_rebased.store(true, Ordering::Release);
         *clock = match state.mode {
             ClockMode::Wall => ClockSource::Wall {
                 base: state.elapsed_nanos,

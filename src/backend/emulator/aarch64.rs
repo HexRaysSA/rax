@@ -151,6 +151,9 @@ struct GuestBridge {
     /// User mode: every access is translated and permission-checked here,
     /// one page at a time, before guest memory is touched.
     translation: Option<Arc<dyn FlatTranslation>>,
+    /// The registry holds only weak references. Keep one directory alive
+    /// across all stores, including interpreter-only parallel boots.
+    code_pages: Arc<crate::vm::memory::code_pages::CodePageDirectory>,
     /// Local exclusive monitor: (address, size) of the open reservation.
     exclusive: crate::vm::memory::reservations::Monitor,
 }
@@ -517,7 +520,7 @@ impl ArmMemory for GuestBridge {
             let available = region.len() - (current - region.start_addr().0);
             done += (available as usize).min(data.len() - done);
         }
-        crate::vm::memory::reservations::write(&self.mem, addr, data).map_err(|error| {
+        self.exclusive.domain().write(&self.mem, addr, data).map_err(|error| {
             MemoryError::Unmapped {
                 addr: Self::failed_address(addr, error),
                 access: AccessType::Write,
@@ -610,8 +613,7 @@ impl ArmMemory for GuestBridge {
         if write {
             let host_addr = host_ptr as usize;
             if self.exclusive.domain().has_page_reservation(host_addr)
-                || crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
-                    .is_code_page(host_addr)
+                || self.code_pages.is_code_page(host_addr)
             {
                 return None;
             }
@@ -661,7 +663,7 @@ impl ArmMemory for GuestBridge {
                 .with_coherent_host_write(ptr as usize, width, || unsafe {
                     crate::vm::memory::atomic_ram::atomic_store_le_ptr(ptr, width, value, order);
                 });
-            crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+            self.code_pages
                 .notify_write_host(ptr as usize, width, None);
             self.recorder
                 .record(MemAccess::Write, addr, &value.to_le_bytes()[..width]);
@@ -701,7 +703,7 @@ impl ArmMemory for GuestBridge {
                 },
             );
             let new = op.apply(old, operand, width);
-            crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+            self.code_pages
                 .notify_write_host(ptr as usize, width, None);
             self.recorder
                 .record(MemAccess::Read, addr, &old.to_le_bytes()[..width]);
@@ -754,7 +756,7 @@ impl ArmMemory for GuestBridge {
                 },
             );
             if ok {
-                crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+                self.code_pages
                     .notify_write_host(ptr as usize, width, None);
             }
             self.recorder
@@ -830,7 +832,7 @@ impl ArmMemory for GuestBridge {
                 },
             );
             if ok {
-                crate::vm::memory::code_pages::CodePageDirectory::for_memory(&self.mem)
+                self.code_pages
                     .notify_write_host(ptr as usize, total, None);
             }
             return Ok(((old_lo, old_hi), ok));
@@ -1021,6 +1023,7 @@ impl Aarch64Vcpu {
             |(cluster, _)| cluster.high_redist_base,
         );
         let bridge = GuestBridge {
+            code_pages: crate::vm::memory::code_pages::CodePageDirectory::for_memory(&mem),
             cluster: binding.as_ref().map(|(cluster, _)| cluster.clone()),
             mem,
             late: late.clone(),
@@ -1041,6 +1044,8 @@ impl Aarch64Vcpu {
             cpu.bind_platform_gic(platform.gic.clone(), id as usize, line.clone());
             // new_in_cluster validates the CPU index before this private build.
             cpu.bind_event_register(platform.event_handle(id).expect("validated cluster CPU"));
+            monitor.bind_wfe(cpu.event_register_handle(), cpu.kick().clone());
+            cpu.bind_cluster_coherency(platform.coherency());
             cpu.configure_nonsecure_reset();
         }
         // The CPU owns the GIC; hand the bridge a reference to the same

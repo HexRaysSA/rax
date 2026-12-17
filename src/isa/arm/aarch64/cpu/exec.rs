@@ -96,6 +96,9 @@ impl AArch64Cpu {
             wfe: false,
             event_register: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             kick: std::sync::Arc::new(crate::vm::sync::kick::VcpuKick::new()),
+            cluster_coherency: None,
+            seen_tlbi_epoch: 0,
+            seen_ic_epoch: 0,
             pending_exceptions: Vec::new(),
 
             breakpoints: HashSet::new(),

@@ -129,6 +129,7 @@ pub struct ArmCluster {
     suspended: Vec<AtomicBool>,
     events: Vec<Arc<AtomicBool>>,
     kicks: Vec<std::sync::OnceLock<Arc<crate::vm::sync::VcpuKick>>>,
+    coherency: Arc<crate::isa::arm::aarch64::cpu::Aarch64ClusterCoherency>,
     count: u8,
     pub(super) high_redist_base: u64,
 }
@@ -179,14 +180,24 @@ impl ArmCluster {
                 .map(|_| Arc::new(AtomicBool::new(false)))
                 .collect(),
             kicks: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
+            coherency: Arc::new(crate::isa::arm::aarch64::cpu::Aarch64ClusterCoherency::new(
+                count,
+            )),
             high_redist_base: crate::machine::arm_virt::aarch64_redist_high_base(ram_end)?,
         })
+    }
+
+    pub(super) fn coherency(
+        &self,
+    ) -> Arc<crate::isa::arm::aarch64::cpu::Aarch64ClusterCoherency> {
+        self.coherency.clone()
     }
 
     pub(super) fn register_kick(&self, id: u32, kick: Arc<crate::vm::sync::VcpuKick>) {
         if let Some(slot) = self.kicks.get(id as usize) {
             let _ = slot.set(kick.clone());
         }
+        self.coherency.register_kick(id as usize, kick.clone());
         if let Ok(mut gic) = self.gic.lock() {
             gic.register_kick(id as usize, kick);
         }

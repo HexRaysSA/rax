@@ -55,6 +55,31 @@ fn a64_hot_threshold() -> u32 {
 }
 
 impl AArch64Cpu {
+    /// Synchronize local JIT fast-TLB and native code caches against any peer
+    /// PE's `TLBI *IS` or `IC *IS` broadcast epoch since the previous check.
+    #[inline]
+    pub(crate) fn sync_cluster_coherency(&mut self) {
+        let Some((tlbi, ic)) = self
+            .cluster_coherency
+            .as_ref()
+            .map(|c| (c.tlbi_epoch(), c.ic_epoch()))
+        else {
+            return;
+        };
+        if tlbi != self.seen_tlbi_epoch {
+            self.seen_tlbi_epoch = tlbi;
+            self.invalidate_jit_fast_tlb();
+        }
+        if ic != self.seen_ic_epoch {
+            self.seen_ic_epoch = ic;
+            self.jit.smc_dirty = true;
+            self.jit.multi_cache.clear();
+            self.jit.multi_hot.clear();
+            self.jit.ineligible.clear();
+            self.invalidate_jit_fast_tlb();
+        }
+    }
+
     /// Return true unless `RAX_NO_JIT` is set in the environment.
     pub(crate) fn jit_burst_globally_enabled() -> bool {
         a64_jit_globally_enabled()
@@ -274,7 +299,13 @@ impl AArch64Cpu {
         self.jit.fallback_exit = None;
         if allow_fast_tlb && self.jit_fast_tlb_allowed() {
             gr.read_tlb_ptr = self.jit.fast_tlb.read_ptr();
-            gr.write_tlb_ptr = self.jit.fast_tlb.write_ptr();
+            // In SMP clusters, route stores through `rax_a64_mem_store` so
+            // every write clears remote exclusive reservations and tracks SMC.
+            gr.write_tlb_ptr = if self.is_smp() {
+                0
+            } else {
+                self.jit.fast_tlb.write_ptr()
+            };
         } else {
             gr.read_tlb_ptr = 0;
             gr.write_tlb_ptr = 0;
@@ -364,7 +395,13 @@ impl AArch64Cpu {
         let tlb_ok = self.jit_fast_tlb_allowed();
         if tlb_ok {
             gr.read_tlb_ptr = self.jit.fast_tlb.read_ptr();
-            gr.write_tlb_ptr = self.jit.fast_tlb.write_ptr();
+            // In SMP clusters, route stores through `rax_a64_mem_store` so
+            // every write clears remote exclusive reservations and tracks SMC.
+            gr.write_tlb_ptr = if self.is_smp() {
+                0
+            } else {
+                self.jit.fast_tlb.write_ptr()
+            };
         } else {
             gr.read_tlb_ptr = 0;
             gr.write_tlb_ptr = 0;
@@ -517,6 +554,7 @@ impl AArch64Cpu {
         if budget == 0 {
             return (Ok(CpuExit::Continue), 0);
         }
+        self.sync_cluster_coherency();
         let preparation = match self.prepare_system_instruction() {
             Ok(p) => p,
             Err(e) => return (Err(e), 1),

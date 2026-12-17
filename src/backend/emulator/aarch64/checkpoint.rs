@@ -195,6 +195,9 @@ impl Context {
             crate::vm::memory::reservations::MemoryDomain::for_memory(&target.physical_memory)
                 .register();
         let bridge = GuestBridge {
+            code_pages: crate::vm::memory::code_pages::CodePageDirectory::for_memory(
+                &target.physical_memory,
+            ),
             cluster: target.cluster.clone(),
             mem: target.physical_memory.clone(),
             late: late.clone(),
@@ -211,6 +214,14 @@ impl Context {
         let mut cpu =
             AArch64Cpu::new_with_cpu_id(self.core.configuration(), Box::new(bridge), self.id);
         cpu.retain_checkpoint_bindings(&target.cpu);
+        if let Some(cluster) = &target.cluster {
+            cpu.bind_cluster_coherency(cluster.coherency());
+            // The cluster and worker both retain the destination kick. Bind
+            // the new monitor to the live latch, leaving its value untouched
+            // until the prepared reservation is published.
+            cpu.set_kick(target.cpu.kick().clone());
+            exclusive.bind_wfe(target.cpu.event_register_handle(), cpu.kick().clone());
+        }
         cpu.restore_system_counter_binding(self.counter_clock, &target.cpu)
             .map_err(invalid)?;
         self.core.install_in_prepared(&mut cpu).map_err(invalid)?;

@@ -272,10 +272,6 @@ impl VCpu for Aarch64Vcpu {
             && trace_reg().is_none()
             && watch_addr().is_none()
             && self
-                .cluster
-                .as_ref()
-                .is_none_or(|cluster| cluster.count() == 1)
-            && self
                 .cpu
                 .system_counter_state()
                 .is_none_or(|state| state.mode == crate::vm::timing::ClockMode::Wall);
@@ -560,6 +556,176 @@ impl VCpu for Aarch64Vcpu {
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<crate::vm::vcpu::RetirementRun> {
         use crate::vm::vcpu::budget::{self, ErrorRetirement};
+        use crate::vm::vcpu::{RetirementRun, RetirementStop};
+
+        if budget == 0 {
+            return Ok(RetirementRun {
+                retired: 0,
+                stop: RetirementStop::BudgetExhausted,
+            });
+        }
+        // Fast wall-clock system path: sync PL011->GIC once per quantum instead
+        // of once per instruction, and unlock multi-block `step_system_jit_burst`
+        // for both UP and SMP clusters (with cluster TLBI/IC coherency and
+        // `write_tlb_ptr = 0` under SMP). Retired-clock, user-mode, fault-exit,
+        // and memory-recording paths retain exact instruction-granular stepping.
+        let fast_wall_system = budget > 1
+            && self.user.is_none()
+            && !self.fault_exits
+            && !self.recorder.enabled.load(Ordering::Relaxed)
+            && trace_reg().is_none()
+            && watch_addr().is_none()
+            && self
+                .cpu
+                .system_counter_state()
+                .is_none_or(|state| state.mode == crate::vm::timing::ClockMode::Wall);
+        if fast_wall_system {
+            self.ensure_checkpoint_active()?;
+            if let Some(exit) = self.stopped_exit() {
+                return Ok(RetirementRun {
+                    retired: 0,
+                    stop: RetirementStop::Exit(exit),
+                });
+            }
+            self.sync_uart_irq();
+            if !self.resume_psci_if_ready()? {
+                return Ok(RetirementRun {
+                    retired: 0,
+                    stop: RetirementStop::Exit(VcpuExit::Hlt),
+                });
+            }
+            let slice_start = self.cpu.instruction_count();
+            let mut remaining = budget;
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let use_jit_burst = crate::isa::arm::aarch64::AArch64Cpu::jit_burst_globally_enabled();
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let mut sampled_jump = false;
+
+            while remaining > 0 {
+                if let Some(exit) = self.stopped_exit() {
+                    let retired = self.cpu.instruction_count().wrapping_sub(slice_start);
+                    return Ok(RetirementRun {
+                        retired,
+                        stop: RetirementStop::Exit(exit),
+                    });
+                }
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                let (step, attempts) = if use_jit_burst
+                    && (sampled_jump || remaining == budget)
+                {
+                    let pc = self.cpu.get_pc();
+                    let before = self.cpu.instruction_count();
+                    let (step, attempts) = self.cpu.step_system_jit_burst(remaining, sampled_jump);
+                    let after_pc = self.cpu.get_pc();
+                    sampled_jump = after_pc <= pc || after_pc > pc.saturating_add(4);
+                    let delta = self.cpu.instruction_count().wrapping_sub(before);
+                    self.insn_count.fetch_add(delta, Ordering::Relaxed);
+                    (step, attempts)
+                } else {
+                    let pc = self.cpu.get_pc();
+                    let step = self.step_system_cpu(false);
+                    let after_pc = self.cpu.get_pc();
+                    if use_jit_burst && matches!(step, Ok(CpuExit::Continue)) {
+                        self.cpu.jit_sample_multi_target(pc);
+                    }
+                    sampled_jump =
+                        use_jit_burst && (after_pc <= pc || after_pc > pc.saturating_add(4));
+                    (step, 1)
+                };
+                #[cfg(not(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )))]
+                let (step, attempts) = (self.step_system_cpu(false), 1);
+
+                remaining = remaining.saturating_sub(attempts.max(1));
+                match step {
+                    Ok(CpuExit::Continue) => {
+                        // Exception and interrupt entry can consume an attempt
+                        // without retiring. Yield before executing the handler,
+                        // including when earlier steps in this batch retired.
+                        let retired = self.cpu.instruction_count().wrapping_sub(slice_start);
+                        if retired < budget - remaining || self.cpu.kick().is_pending() {
+                            return Ok(RetirementRun {
+                                retired,
+                                stop: RetirementStop::StateChange,
+                            });
+                        }
+                    }
+                    Ok(CpuExit::Wfi) | Ok(CpuExit::Wfe) => {
+                        let retired = self.cpu.instruction_count().wrapping_sub(slice_start);
+                        return Ok(RetirementRun {
+                            retired,
+                            stop: RetirementStop::Exit(VcpuExit::Hlt),
+                        });
+                    }
+                    Ok(CpuExit::Hvc(immediate)) | Ok(CpuExit::Smc(immediate)) => {
+                        let exit = self.handle_psci(immediate)?;
+                        let retired = self.cpu.instruction_count().wrapping_sub(slice_start);
+                        if let Some(exit) = exit {
+                            return Ok(RetirementRun {
+                                retired,
+                                stop: RetirementStop::Exit(exit),
+                            });
+                        }
+                        if self
+                            .cluster
+                            .as_ref()
+                            .is_some_and(|cluster| cluster.has_pending_requests())
+                        {
+                            return Ok(RetirementRun {
+                                retired,
+                                stop: RetirementStop::StateChange,
+                            });
+                        }
+                    }
+                    Ok(CpuExit::Halt) | Ok(CpuExit::Shutdown) => {
+                        self.publish_terminal_exit()?;
+                        let retired = self.cpu.instruction_count().wrapping_sub(slice_start);
+                        return Ok(RetirementRun {
+                            retired,
+                            stop: RetirementStop::Exit(VcpuExit::Shutdown),
+                        });
+                    }
+                    Ok(other) => {
+                        let retired = self.cpu.instruction_count().wrapping_sub(slice_start);
+                        return Ok(RetirementRun {
+                            retired,
+                            stop: RetirementStop::Exit(VcpuExit::Unknown(format!(
+                                "aarch64 exit {:?} at pc={:#x}",
+                                other,
+                                self.cpu.get_pc()
+                            ))),
+                        });
+                    }
+                    Err(e) => {
+                        let retired = self.cpu.instruction_count().wrapping_sub(slice_start);
+                        return Ok(RetirementRun {
+                            retired,
+                            stop: RetirementStop::Exit(VcpuExit::Unknown(format!(
+                                "aarch64 emulation error at pc={:#x}: {e}",
+                                self.cpu.get_pc()
+                            ))),
+                        });
+                    }
+                }
+            }
+            let retired = self.cpu.instruction_count().wrapping_sub(slice_start);
+            return Ok(RetirementRun {
+                retired,
+                stop: RetirementStop::BudgetExhausted,
+            });
+        }
+
         let policy = if self.user.is_some() {
             ErrorRetirement::NoRetirement
         } else {

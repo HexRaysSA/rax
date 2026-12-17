@@ -90,3 +90,36 @@ fn integer_rebase_and_diagnostic_reset_preserve_the_stopped_lifecycle() {
     clock.restore_checkpoint_state(&saved).unwrap();
     assert!(!clock.is_stopped_at(saved.elapsed_nanos));
 }
+
+#[test]
+fn wall_counter_readers_follow_rebase_and_stopped_restore() {
+    let clock = TimingContext::new();
+    let mut saved = clock.checkpoint_state();
+    saved.elapsed_nanos = 160;
+    let base = 1u64 << 60;
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                let initial = clock.counter_ticks(1_000_000_000);
+                barrier.wait();
+                barrier.wait();
+                let rebased = clock.counter_ticks(1_000_000_000);
+                barrier.wait();
+                barrier.wait();
+                assert!(initial < base);
+                assert!(rebased >= base);
+                assert_eq!(clock.counter_ticks(62_500_000), 10);
+            });
+        }
+        barrier.wait();
+        clock.set_resume_base(base);
+        barrier.wait();
+        barrier.wait();
+        clock
+            .prepare_stopped_checkpoint_state(&saved)
+            .unwrap()
+            .commit();
+        barrier.wait();
+    });
+}

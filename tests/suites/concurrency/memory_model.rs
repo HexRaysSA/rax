@@ -353,8 +353,11 @@ fn dekker_llsc_vs_concurrent_plain_store_linearizable() {
                         std::hint::spin_loop();
                     }
                     counter.fetch_add(1, Ordering::Relaxed);
-                    // Release: coherent plain store 0 via Dekker path
-                    domain.with_coherent_host_write(0x100, 4, || unsafe {
+                    // Track the actual host page. A guest offset would always
+                    // miss the allocation and force the locked fallback.
+                    domain.with_coherent_host_write(ptr.ptr() as usize, 4, || unsafe {
+                        // SAFETY: the scoped workers retain the initialized,
+                        // aligned RAM word and access it atomically at width 4.
                         atomic_store_le_ptr(ptr.ptr(), 4, 0, Ordering::Release);
                     });
                 }
@@ -366,6 +369,55 @@ fn dekker_llsc_vs_concurrent_plain_store_linearizable() {
     let mut lock_bytes = [0u8; 4];
     mem.read_slice(&mut lock_bytes, GuestAddress(0x100)).unwrap();
     assert_eq!(u32::from_le_bytes(lock_bytes), 0);
+}
+
+#[test]
+fn exclusive_pending_bit_cannot_resurrect_a_released_lock() {
+    // Linux queued_spin_lock_slowpath sets pending with a word LL/SC
+    // while the owner releases the low byte. Force the load before release,
+    // then vary the overlap between the two stores.
+    const LOCK: u64 = 0x100;
+    const ROUNDS: usize = 4096;
+    let mem = alloc_shared_ram(0x2000);
+    let domain = MemoryDomain::for_memory(&mem);
+    let monitor = domain.register();
+    let start = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 1..=ROUNDS {
+                while start.load(Ordering::Acquire) != round {
+                    std::hint::spin_loop();
+                }
+                for _ in 0..round % 64 {
+                    std::hint::spin_loop();
+                }
+                domain.write(&mem, LOCK, &[0]).unwrap();
+                done.store(round, Ordering::Release);
+            }
+        });
+        let mut violations = 0;
+        for round in 1..=ROUNDS {
+            domain.write(&mem, LOCK, &1u32.to_le_bytes()).unwrap();
+            let old = monitor.read_exclusive(&mem, LOCK, 4).unwrap();
+            start.store(round, Ordering::Release);
+            let committed = monitor
+                .write_exclusive(&mem, LOCK, &0x101u32.to_le_bytes())
+                .unwrap();
+            while done.load(Ordering::Acquire) != round {
+                std::hint::spin_loop();
+            }
+            let mut word = [0; 4];
+            mem.read_slice(&mut word, GuestAddress(LOCK)).unwrap();
+            // Release first invalidates the reservation. Release last
+            // preserves pending but must clear locked in either ordering.
+            let expected = if committed { 0x100 } else { 0 };
+            if old != 1u32.to_le_bytes() || u32::from_le_bytes(word) != expected {
+                violations += 1;
+            }
+        }
+        assert_eq!(violations, 0, "nonlinearizable unlocks in {ROUNDS} rounds");
+    });
 }
 
 // ---------------------------------------------------------------------------
