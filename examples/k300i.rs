@@ -3,6 +3,8 @@
 //! This is an identity-mapped startup model. It does not enforce MMU permissions.
 #[path = "k300i/fbn.rs"]
 mod fbn;
+#[path = "k300i/rtc.rs"]
+mod rtc;
 #[path = "k300i/volume.rs"]
 mod volume;
 
@@ -73,6 +75,7 @@ fn query(index: u32) -> u8 {
 }
 
 struct Bus {
+    rtc_remainder: u32,
     apps: bool,
     i2c_pending: bool,
     flash: Vec<u8>,
@@ -88,14 +91,17 @@ impl Bus {
         let sparse = (0..4096)
             .map(|address| (address, flash[address as usize]))
             .collect();
-        Self {
+        let mut bus = Self {
+            rtc_remainder: 0,
             apps: false,
             i2c_pending: false,
             flash,
             mode: FlashMode::Array,
             ram: vec![0; 8 << 20],
             sparse,
-        }
+        };
+        bus.init_rtc();
+        bus
     }
 
     fn get(&self, address: u32) -> u8 {
@@ -233,7 +239,7 @@ impl Bus {
     // One deterministic scheduler tick per WFI. The guest dispatcher in
     // low memory (0x564) maps cascade 28 + source 25 to OSE interrupt 0x8e.
     fn tick(&mut self) -> Access<()> {
-        self.write_byte(0xf905_0000, self.get(0xf905_0000).wrapping_add(1))?;
+        self.advance_rtc();
         self.write_word(0xfb02_0110, 28)?;
         self.write_word(0xfb02_0210, 25)?;
         self.write_word(0xfb02_0200, 1 << 25)?;
@@ -677,7 +683,9 @@ mod tests {
         let mut bus = Bus::new(Vec::new());
         bus.write_byte(0xf905_0000, 255).unwrap();
         bus.tick().unwrap();
-        assert_eq!(bus.get(0xf905_0000), 0);
+        // First 4 ms tick adds floor(32768 / 250) = 131 counts.
+        assert_eq!(bus.get(0xf905_0000), 130);
+        assert_eq!(bus.get(0xf905_0002), 1);
         assert_eq!(bus.read_word(0xfb02_0100).unwrap(), 1 << 28);
         assert_eq!(bus.read_word(0xfb02_0200).unwrap(), 1 << 25);
         assert_eq!(
