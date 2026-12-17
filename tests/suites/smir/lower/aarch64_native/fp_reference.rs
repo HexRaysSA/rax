@@ -8,12 +8,7 @@ pub(super) fn raw_interp_run(
     let mut seed = Aarch64GuestRegs::default();
     setup(&mut seed);
 
-    // Raw native-reference programs exercise FHM only after host feature checks.
-    // Select the same guest capability explicitly rather than relying on defaults.
-    let mut config = AArch64Config::default();
-    config.features |= rax::isa::arm::common::features::ArmFeatures::FP16
-        | rax::isa::arm::common::features::ArmFeatures::FHM;
-    let mut cpu = AArch64Cpu::new(config, Box::new(FlatMemory::new(0, 0x0100_0000)));
+    let mut cpu = fresh_cpu();
     cpu.set_jit_enabled(false);
     cpu.write_memory(PROG_BASE, &code_bytes_with_ret(insns))
         .unwrap();

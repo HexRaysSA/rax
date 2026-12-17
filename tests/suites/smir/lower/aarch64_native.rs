@@ -18706,9 +18706,10 @@ fn drive_to_done(cpu: &mut AArch64Cpu) {
         if cpu.get_pc() == DONE_PC {
             return;
         }
-        match cpu.step_system() {
-            Ok(_) => {}
-            Err(e) => panic!("cpu error: {e:?}"),
+        // These programs have no exception handlers. Report the first fault
+        // instead of executing the empty vector table until the budget expires.
+        if let Err(e) = cpu.step_system_with_fault_exit() {
+            panic!("cpu error at {:#x}: {e:?}", cpu.get_pc());
         }
     }
     panic!("program did not reach DONE_PC (pc={:#x})", cpu.get_pc());
@@ -18723,8 +18724,36 @@ fn load_prog(cpu: &mut AArch64Cpu, prog: &[u32]) {
 }
 
 fn fresh_cpu() -> AArch64Cpu {
+    use rax::isa::arm::common::features::ArmFeatures as F;
+
+    // Match the optional instruction families exercised after host feature
+    // checks. The default v8.0 CPU would take an undefined instruction trap.
+    let mut config = AArch64Config::v9_0();
+    config.features |= F::BF16
+        | F::I8MM
+        | F::RCPC
+        | F::CRYPTO_AES
+        | F::CRYPTO_SHA1
+        | F::CRYPTO_SHA256
+        | F::CRYPTO_SHA512
+        | F::CRYPTO_SHA3
+        | F::SVE2_AES
+        | F::SVE2_BITPERM
+        | F::SVE2_SHA3;
+    config.initial_el = 3;
     let mem = FlatMemory::new(0, 0x0100_0000);
-    AArch64Cpu::new(AArch64Config::default(), Box::new(mem))
+    let mut cpu = AArch64Cpu::new(config, Box::new(mem));
+    // Grant SVE and FP access before entering the test program at EL1h.
+    cpu.write_memory(0, &0xd51e_1149u32.to_le_bytes()).unwrap(); // MSR CPTR_EL3, X9
+    cpu.write_memory(4, &0xd518_1049u32.to_le_bytes()).unwrap(); // MSR CPACR_EL1, X9
+    cpu.set_pc(0);
+    cpu.set_x(9, 1 << 8); // EZ
+    cpu.step().unwrap();
+    cpu.set_x(9, (3 << 20) | (3 << 16)); // FPEN, ZEN
+    cpu.step().unwrap();
+    cpu.set_x(9, 0);
+    cpu.set_pstate_bits(5).unwrap();
+    cpu
 }
 
 // A register-only hot loop: x0 = sum(1..=1000). Runs >64 back-edges so the JIT
