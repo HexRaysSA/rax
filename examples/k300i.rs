@@ -1,6 +1,8 @@
 //! Bounded, direct-interpreter boot of the K300i R2AE033 main firmware.
 //! Uses the guest's own OSE log, SVC vector and filesystem server as witnesses.
 //! This is an identity-mapped startup model. It does not enforce MMU permissions.
+#[path = "k300i/fbn.rs"]
+mod fbn;
 #[path = "k300i/volume.rs"]
 mod volume;
 
@@ -71,6 +73,8 @@ fn query(index: u32) -> u8 {
 }
 
 struct Bus {
+    apps: bool,
+    i2c_pending: bool,
     flash: Vec<u8>,
     mode: FlashMode,
     ram: Vec<u8>,
@@ -85,6 +89,8 @@ impl Bus {
             .map(|address| (address, flash[address as usize]))
             .collect();
         Self {
+            apps: false,
+            i2c_pending: false,
             flash,
             mode: FlashMode::Array,
             ram: vec![0; 8 << 20],
@@ -234,8 +240,49 @@ impl Bus {
         self.write_word(0xfb02_0100, 1 << 28)
     }
 
+    // Interrupt-driven transactions at 0x447e5094/0x447e52b4. Model
+    // acknowledgement and the controller status only. Reads retain the
+    // last data byte, without a peripheral register file.
+    fn i2c_command(&mut self, command: u16) {
+        let old = self.get(0xf904_0006);
+        let status = match (command, old) {
+            (v, _) if v & 0x10 != 0 => 0xf8,
+            (v, _) if v & 0x20 != 0 => {
+                if old == 0x28 {
+                    0x10
+                } else {
+                    8
+                }
+            }
+            (_, 8 | 0x10) => {
+                if self.get(0xf904_0000) & 1 == 0 {
+                    0x18
+                } else {
+                    0x40
+                }
+            }
+            (_, 0x18 | 0x28) => 0x28,
+            (v, 0x40 | 0x50) => {
+                if v & 4 != 0 {
+                    0x50
+                } else {
+                    0x58
+                }
+            }
+            _ => 0xf8,
+        };
+        self.put(0xf904_0006, status);
+        self.i2c_pending = status != 0xf8;
+    }
+
+    fn i2c_ready(&self) -> bool {
+        // The guest dispatcher at 0x564 masks sources during IRQ service.
+        // Respect bank 3 bit 10 to avoid re-entering the same handler.
+        self.i2c_pending && self.get(0xfb02_0305) & 4 == 0 && self.get(0x4200_f746 + 70) == 70
+    }
+
     fn log(&self) -> &[u8] {
-        let buffer = &self.ram[0x60e04..0x64e04];
+        let buffer = &self.ram[0x60e04..0x6ce04];
         buffer.split(|&byte| byte == 0).next().unwrap_or_default()
     }
 }
@@ -261,6 +308,9 @@ impl ArmMemory for Bus {
         Ok(())
     }
     fn write_halfword(&mut self, a: u32, v: u16) -> Access<()> {
+        if self.apps && a == 0xf904_0002 && v & 0x80 != 0 {
+            self.i2c_command(v);
+        }
         if (FS_START..FS_END).contains(&a) {
             if a & 1 != 0 {
                 return Err(MemoryError::Unaligned(a));
@@ -290,13 +340,26 @@ fn boot(bus: &mut Bus, budget: u32, continue_boot: bool) -> Result<(), String> {
     let mut ticks = 0;
     let mut handlers = 0;
     let mut mounted = false;
+    let mut core = false;
     for count in 1..=budget {
+        if count % 256 == 0 && !pending && !cpu.cpsr.i && bus.i2c_ready() {
+            bus.i2c_pending = false;
+            bus.write_word(0xfb02_0110, 30)
+                .and_then(|_| bus.write_word(0xfb02_0310, 10))
+                .map_err(|error| error.to_string())?;
+            Executor::new(&mut cpu, bus).take_exception(ExceptionType::Irq);
+        }
         if pending && !cpu.cpsr.i {
             pending = false;
             Executor::new(&mut cpu, bus).take_exception(ExceptionType::Irq);
             bus.write_word(0xfb02_0100, 0)
                 .map_err(|error| error.to_string())?;
             bus.write_word(0xfb02_0200, 0)
+                .map_err(|error| error.to_string())?;
+        }
+        // ITCM delay loop at 0xa728 polls this counter between WFI ticks.
+        if bus.apps && count % 64 == 0 {
+            bus.write_halfword(0xf500_0814, ((count / 64) % 5000) as u16)
                 .map_err(|error| error.to_string())?;
         }
         let pc = cpu.regs[15];
@@ -309,6 +372,7 @@ fn boot(bus: &mut Bus, budget: u32, continue_boot: bool) -> Result<(), String> {
             eprintln!("SEMC mount returned at step {count}");
         }
         if mounted
+            && !core
             && count % 4096 == 0
             && bus
                 .log()
@@ -318,9 +382,19 @@ fn boot(bus: &mut Bus, budget: u32, continue_boot: bool) -> Result<(), String> {
             eprintln!(
                 "OSE core startup complete at step {count}, svc={calls} ticks={ticks} OSTICK entries={handlers}"
             );
-            return Ok(());
+            if !bus.apps {
+                return Ok(());
+            }
+            core = true;
         }
-        if count % 4096 == 0
+        if core && count % 262144 == 0 && apps_started(bus.log()) {
+            eprintln!(
+                "K300i print server checkpoint at step {count}, svc={calls} ticks={ticks} OSTICK entries={handlers}"
+            );
+            return system_status(bus.log());
+        }
+        if !mounted
+            && count % 4096 == 0
             && ticks > 0
             && bus
                 .log()
@@ -387,6 +461,42 @@ fn boot(bus: &mut Bus, budget: u32, continue_boot: bool) -> Result<(), String> {
     Err(format!("budget exhausted at {:#010x}", cpu.regs[15]))
 }
 
+fn system_status(log: &[u8]) -> Result<(), String> {
+    if let Some(line) = log
+        .split(|&byte| byte == b'\n')
+        .rev()
+        .find(|line| line.starts_with(b"[sysctrl] System mode changed from "))
+    {
+        eprintln!("{}", String::from_utf8_lossy(line));
+        if line.ends_with(b" to FAILURE") {
+            return Err("guest remains in FAILURE mode despite service startup".into());
+        }
+    }
+    Ok(())
+}
+
+fn apps_started(log: &[u8]) -> bool {
+    let mut lines = log.split_inclusive(|&byte| byte == b'\n');
+    [
+        "GDFS_SRV State 3-Open",
+        "ACM.StartMain: Start of First App ok.",
+        "AM: MODULE_INIT_READY",
+        "AT process: Awake and AT your service!",
+        "AAM: Done initializing persistent data.",
+        "[sysctrl] System Start-Up is complete",
+        "WAP: created task 0",
+        "WAP: created task 1",
+        "### Print Server: Started OK",
+    ]
+    .iter()
+    .all(|expected| {
+        lines.any(|line| {
+            line.strip_suffix(b"\n")
+                .is_some_and(|s| s.ends_with(expected.as_bytes()))
+        })
+    })
+}
+
 fn server_started(log: &[u8]) -> bool {
     let mut lines = log.split(|&byte| byte == b'\n');
     [
@@ -419,7 +529,7 @@ fn run() -> Result<(), String> {
     if format!("{:x}", Sha256::digest(&image)) != IMAGE_HASH {
         return Err(format!("expected R2AE033 raw SHA-256 {IMAGE_HASH}"));
     }
-    eprintln!("K300i R2AE033 reset, ARMv5TEJ, limit {BUDGET} instructions");
+
     let mut bus = Bus::new(image);
     let mut args = std::env::args_os().skip(2);
     let continue_boot = match args.next() {
@@ -432,8 +542,21 @@ fn run() -> Result<(), String> {
             volume::initialize(&mut bus.flash[(FS_START - FLASH) as usize..]);
             true
         }
+        Some(flag) if flag == "--fbn" => {
+            let path = args.next().ok_or("expected K300 R2BA010 FBN path")?;
+            if args.next().is_some() {
+                return Err("unexpected extra argument".into());
+            }
+            fbn::load(
+                &mut bus.flash,
+                &std::fs::read(path).map_err(|error| error.to_string())?,
+            )?;
+            eprintln!("R2BA010 FS, 76 full sectors and final 4-byte record, synthetic blank GDFS");
+            bus.apps = true;
+            true
+        }
         Some(flag) if flag == "--continue" => true,
-        _ => return Err("expected --continue [flash-dump] or --synthetic-fs".into()),
+        _ => return Err("expected --continue [flash-dump], --synthetic-fs or --fbn FILE".into()),
     };
     if let Some(path) = args.next() {
         if args.next().is_some() {
@@ -444,7 +567,9 @@ fn run() -> Result<(), String> {
             &std::fs::read(path).map_err(|error| error.to_string())?,
         )?;
     }
-    let result = boot(&mut bus, BUDGET, continue_boot);
+    let budget = if bus.apps { 100_000_000 } else { BUDGET };
+    eprintln!("K300i R2AE033 reset, ARMv5TEJ, limit {budget} instructions");
+    let result = boot(&mut bus, budget, continue_boot);
     println!("{}", String::from_utf8_lossy(bus.log()));
     result
 }
@@ -580,5 +705,58 @@ mod tests {
         assert_eq!(bus.read_halfword(end).unwrap(), 0xb0);
         bus.write_halfword(end, 0xff).unwrap();
         assert_eq!(bus.read_halfword(end).unwrap(), 0xffff);
+    }
+
+    #[test]
+    fn i2c_write_restart_read_and_mask() {
+        let mut bus = Bus::new(Vec::new());
+        bus.apps = true;
+        bus.write_halfword(0xf9040002, 0xa4).unwrap();
+        assert!(!bus.i2c_ready());
+        bus.put(0x4200f746 + 70, 70);
+        assert!(bus.i2c_ready());
+        bus.put(0xfb020305, 4);
+        assert!(!bus.i2c_ready());
+        bus.put(0xfb020305, 0);
+        assert!(bus.i2c_ready());
+        for (command, data, status) in [
+            (0x80, 0x94, 0x18),
+            (0x80, 0x60, 0x28),
+            (0xa4, 0, 0x10),
+            (0x80, 0x95, 0x40),
+            (0x84, 0, 0x50),
+            (0x80, 0, 0x58),
+            (0x90, 0, 0xf8),
+        ] {
+            bus.put(0xf9040000, data);
+            bus.write_halfword(0xf9040002, command).unwrap();
+            assert_eq!(bus.get(0xf9040006), status);
+            assert_eq!(bus.i2c_ready(), status != 0xf8);
+        }
+    }
+
+    #[test]
+    fn ordered_application_log_requires_complete_lines() {
+        let log = concat!(
+            "GDFS_SRV State 3-Open\n",
+            "0ACM.StartMain: Start of First App ok.\n",
+            "AM: MODULE_INIT_READY\n",
+            "AT process: Awake and AT your service!\n",
+            "AAM: Done initializing persistent data.\n",
+            "[sysctrl] System Start-Up is complete\n",
+            "WAP: created task 0\n",
+            "WAP: created task 1\n",
+            "### Print Server: Started OK\n",
+        )
+        .as_bytes();
+        assert!(super::apps_started(log));
+        assert!(!super::apps_started(&log[..log.len() - 1]));
+        assert!(!super::apps_started(&log[1..]));
+    }
+
+    #[test]
+    fn startup_message_does_not_clear_failure_mode() {
+        assert!(super::system_status(b"[sysctrl] System mode changed from SHUTDOWN/INITIATING to FAILURE\n[sysctrl] System Start-Up is complete\n").is_err());
+        assert!(super::system_status(b"[sysctrl] System mode changed from INIT to FAILURE\n[sysctrl] System mode changed from FAILURE to NORMAL\n").is_ok());
     }
 }

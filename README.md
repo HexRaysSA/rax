@@ -52,16 +52,23 @@ This baseline deliberately excludes KVM, Hypervisor.framework, and the native JI
 
 Continue with [Getting started](docs/getting-started/overview.md) for host prerequisites and the path appropriate to your guest.
 
-## Boot a K300i main image to OSE core startup
+## Boot the K300i main image and filesystem
 
 The [K300i example](examples/k300i.rs) accepts a local Sony Ericsson R2AE033 raw main image. It checks the SHA-256 digest before running. The firmware is not distributed with RAX.
 
 ```sh
+cargo run --locked --no-default-features --example k300i -- /path/to/K300i_GENERIC_SW_EU1_R2AE033_CID29.raw --fbn /path/to/K300_R2BA010_FS_EMEA_6_RED36.fbn
 cargo run --locked --no-default-features --example k300i -- /path/to/K300i_GENERIC_SW_EU1_R2AE033_CID29.raw --synthetic-fs
 cargo test --locked --no-default-features --example k300i
 ```
 
-The example starts at the low reset vector, executes ARMv5TEJ and Thumb code, and prints the guest RAM log on stdout. Progress and the stop reason go to stderr. With `--synthetic-fs`, RAX builds an empty SEMC root in memory. The guest scans the mapping, mounts the partition, starts services and prints `OS: core startup complete!`. Success requires both the mount return and that guest message. The synthetic volume contains no vendor files or device-specific GDFS data. Product configuration, DRM and messaging errors can appear even after a successful mount.
+The example starts at the low reset vector, executes ARMv5TEJ and Thumb code, and prints the guest RAM log on stdout. Progress and the stop reason go to stderr.
+
+With `--fbn`, the [loader](examples/k300i/fbn.rs) checks the exact R2BA010 EMEA 6 RED36 image digest and maps 76 sectors of 64 KiB plus the final four bytes at `0x452C0000`. It initializes seven empty GDFS blocks and an erased spare in the gap between filesystem segments. It supplies no factory identity or calibration records. The example uses a synthetic delay counter, acknowledges I2C transactions and delivers unmasked controller interrupts. Reads retain the last data byte. Peripheral register contents and timing are approximate.
+
+The run allows 100 million steps. After the mount and OSE startup it checks for GDFS open, first application startup, AT service, persistent data initialization, system startup, two WAP tasks and print server startup in order. **The tested pairing exits with status 1 at the print server checkpoint.** The guest requests filesystem version P5S, reports missing GDFS data and enters `FAILURE` mode even though it prints `System Start-Up is complete`. The display driver also reports an assertion. A working handset UI and Java execution remain unverified.
+
+With `--synthetic-fs`, RAX builds an empty SEMC root in memory. The guest scans the mapping, mounts the partition, starts services and prints `OS: core startup complete!`. Success requires both the mount return and that guest message. The synthetic volume contains no vendor files or device-specific GDFS data. Product configuration, DRM and messaging errors can appear even after a successful mount.
 
 Omit the flag for the earlier checkpoint. This requires the guest to report `FS: Server processes started.` and reach the expected wait for interrupt within 20 million steps.
 
@@ -72,7 +79,7 @@ Append `--continue` after the raw image path to deliver synthetic OSE ticks at i
 | `0x44D00000..0x44EFFFFF` | 2 MiB |
 | `0x45000000..0x45FFFFFF` | 16 MiB |
 
-Only those two segments are imported. The model uses flat addresses, writable low vectors, synthetic CFI geometry and immediate device readiness. Flash programming and erasure stay in memory. Unimplemented addresses retain writes and initially read as zero. Continuation stops at OSE core startup or reports an unconfigured filesystem, unsupported execution or the step limit. A factory filesystem, handset UI and Java applications remain unverified.
+Only those two segments are imported. The model uses flat addresses, writable low vectors, synthetic CFI geometry and immediate device readiness. Flash programming and erasure stay in memory. Unimplemented addresses retain writes and initially read as zero. Continuation stops at OSE core startup or reports an unconfigured filesystem, unsupported execution or the step limit.
 
 ## Current project shape
 
