@@ -208,7 +208,7 @@ pub(crate) fn spawn_bootstrap_service(
     carried.itimers = Default::default();
     carried.task = TaskState::default();
     super::syscall::mach::bootstrap::install(&mut carried.task);
-    carried.started = std::time::Instant::now();
+    carried.started = crate::host::time::Instant::now();
     carried.entropy = proc.entropy.for_child(pid);
     carried.tid = ((pid as u64) << 20) | 1;
     carried.family = Some(child);
