@@ -176,6 +176,10 @@ impl AArch64Cpu {
             self.jit.cache.clear();
             self.jit.hot.clear();
             self.jit.multi_cache.clear();
+            // A fork child cannot execute the parent's MAP_JIT pages. A
+            // matching guest byte snapshot must not revive those regions.
+            self.jit.translations.clear();
+            self.jit.translation_bytes = 0;
             self.jit.multi_hot.clear();
             self.jit.ineligible.clear();
             self.jit.code_pages.clear();
