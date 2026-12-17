@@ -338,6 +338,20 @@ fn actual_vmm_run_executes_four_cpus_after_init_sipi() {
     run_startup(4);
 }
 
+/// Scheduling is a host option. Tests that assert the next CPU's side
+/// effects must replay the saved cursor before another CPU can overtake it.
+fn resume_in_order(bundle: &crate::vm::snapshot::SnapshotBundle) -> Vmm {
+    let config = VmConfig::from_checkpoint_bundle(
+        bundle,
+        CliConfig {
+            threading_mode: Some(ThreadingMode::Deterministic),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    Vmm::new_resume_bundle(config, bundle).unwrap()
+}
+
 #[test]
 fn actual_saved_two_and_four_cpu_guests_resume_the_same_interleaving() {
     for count in [2, 4] {
@@ -369,16 +383,7 @@ fn actual_saved_two_and_four_cpu_guests_resume_the_same_interleaving() {
         let path = fixture.kernel.with_extension("rxc");
         saved.save(&path).unwrap();
         let saved = crate::vm::snapshot::SnapshotBundle::load(&path).unwrap();
-        // Scheduling is a host option. Replay the same round-robin policy on restore.
-        let config = VmConfig::from_checkpoint_bundle(
-            &saved,
-            CliConfig {
-                threading_mode: Some(ThreadingMode::Deterministic),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let mut resumed = Vmm::new_resume_bundle(config, &saved).unwrap();
+        let mut resumed = resume_in_order(&saved);
         fixture.vm.run().unwrap();
         resumed.run().unwrap();
         assert_eq!(
@@ -490,7 +495,7 @@ fn detached_x86_resume_services_pending_ap_input_before_entering_any_cpu() {
     use crate::vm::snapshot::SnapshotBundle;
 
     for repeat in [false, true] {
-        let mut source = Fixture::with_memory(2, 128 << 20);
+        let mut source = Fixture::deterministic(2, 128 << 20);
         source.write(BSP, &[0xf4]);
         let mut ap_code = vec![0xba, 0xf8, 0x03]; // MOV DX,0x3f8
         if repeat {
@@ -566,8 +571,7 @@ fn detached_x86_resume_services_pending_ap_input_before_entering_any_cpu() {
         drop(source);
         let bundle = SnapshotBundle::load(&path).unwrap();
         std::fs::remove_file(path).unwrap();
-        let config = VmConfig::from_checkpoint_bundle(&bundle, CliConfig::default()).unwrap();
-        let mut resumed = Vmm::new_resume_bundle(config, &bundle).unwrap();
+        let mut resumed = resume_in_order(&bundle);
         resumed.run().unwrap();
         assert!(resumed.pc_powered_off());
 
@@ -592,7 +596,7 @@ fn detached_x86_resume_dispatches_issued_ap_output_before_bsp_entry() {
 
     const DATA: u64 = 0x7100;
     for repeat in [false, true] {
-        let mut source = Fixture::with_memory(2, 128 << 20);
+        let mut source = Fixture::deterministic(2, 128 << 20);
         // Park until the AP has issued its write, then read COM1 into FLAGS.
         source.write(
             BSP,
@@ -645,8 +649,7 @@ fn detached_x86_resume_dispatches_issued_ap_output_before_bsp_entry() {
 
         let bundle = SnapshotBundle::load(&path).unwrap();
         std::fs::remove_file(path).unwrap();
-        let config = VmConfig::from_checkpoint_bundle(&bundle, CliConfig::default()).unwrap();
-        let mut target = Vmm::new_resume_bundle(config, &bundle).unwrap();
+        let mut target = resume_in_order(&bundle);
         target.run().unwrap();
         assert!(target.pc_powered_off());
         let value: u8 = target
