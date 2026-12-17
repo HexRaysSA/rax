@@ -21,8 +21,10 @@ build sweep over many more ISAs via cross-compilation.
 | [`capi-release.yml`](capi-release.yml) | `v*` tags, packaging PRs, dispatch | Five mandatory native SDKs plus seven experimental candidates (Windows ARM64, two native musl, four GNU/Linux cross targets executed under QEMU). Publishes validated tags after mandatory lanes pass; only fully tested candidate artifacts are included. |
 
 The all-target build, core test step and sanitizer workflow use one Cargo
-build job to keep library and test compilation from peaking together. Test
-selection and test thread counts are independent of this limit.
+build job to keep library and test compilation from peaking together. The
+core, address sanitizer and toolchain suites run tests serially because
+simultaneous full-backing checkpoint captures can exhaust runner memory.
+Each of these jobs has a six-hour limit including compilation.
 
 ## Platform coverage
 

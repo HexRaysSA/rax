@@ -144,8 +144,9 @@ jobs:
   test-core:
     name: test-core (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    # Cold macOS builds and the complete core/process slice exceed one hour.
-    timeout-minutes: 90
+    # Cold jobs reached 90 minutes inside the serial library run during
+    # Windows services and full-backing checkpoint tests on cold runners.
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -266,7 +267,7 @@ jobs:
   test-capi:
     name: test-capi (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:

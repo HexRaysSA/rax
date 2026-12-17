@@ -852,7 +852,10 @@ impl FrozenDomain<'_> {
         monitor.slot.set(next);
     }
     pub(super) fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
-        preflight_write(&self.domain._backing, address, bytes.len())?;
+        // Validate the layout, but defer Windows commitment until the
+        // comparison below finds bytes that actually need a store. Otherwise
+        // restoring a sparse checkpoint materializes all 4 GiB of padding.
+        preflight_access(&self.domain._backing, address, bytes.len(), Access::Restore)?;
         let mut wakes = Vec::new();
         self.domain
             .invalidate_collecting(&mut self.state, address, bytes.len(), &mut wakes);
@@ -924,7 +927,7 @@ pub(crate) fn preflight_write(
     address: u64,
     size: usize,
 ) -> Result<(), GuestMemoryError> {
-    preflight_access(memory, address, size, true)
+    preflight_access(memory, address, size, Access::Write)
 }
 
 pub(crate) fn preflight_read(
@@ -932,14 +935,20 @@ pub(crate) fn preflight_read(
     address: u64,
     size: usize,
 ) -> Result<(), GuestMemoryError> {
-    preflight_access(memory, address, size, false)
+    preflight_access(memory, address, size, Access::Read)
+}
+
+enum Access {
+    Read,
+    Write,
+    Restore,
 }
 
 fn preflight_access(
     memory: &GuestMemoryMmap,
     address: u64,
     size: usize,
-    _write: bool,
+    access: Access,
 ) -> Result<(), GuestMemoryError> {
     let mut done = 0;
     while done < size {
@@ -951,10 +960,9 @@ fn preflight_access(
             .ok_or(GuestMemoryError::InvalidGuestAddress(GuestAddress(current)))?;
         #[cfg(unix)]
         {
-            let required = if _write {
-                libc::PROT_WRITE
-            } else {
-                libc::PROT_READ
+            let required = match access {
+                Access::Read => libc::PROT_READ,
+                Access::Write | Access::Restore => libc::PROT_WRITE,
             };
             if region.prot() & required == 0 {
                 return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(current)));
@@ -963,7 +971,9 @@ fn preflight_access(
         let offset = current - region.start_addr().0;
         let count = ((region.len() - offset) as usize).min(size - done);
         #[cfg(windows)]
-        region.get_slice(vm_memory::MemoryRegionAddress(offset), count)?;
+        if !matches!(access, Access::Restore) {
+            region.get_slice(vm_memory::MemoryRegionAddress(offset), count)?;
+        }
         done += count;
     }
     Ok(())

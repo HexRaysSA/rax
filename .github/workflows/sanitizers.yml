@@ -38,7 +38,7 @@ jobs:
     name: ${{ matrix.san }}
     runs-on: ubuntu-24.04
     continue-on-error: true
-    timeout-minutes: 90
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +61,7 @@ jobs:
           cargo +nightly test -Z build-std \
             --target x86_64-unknown-linux-gnu \
             --no-default-features --features x86_64-suite \
-            "${core_tests[@]}" -- --include-ignored
+            "${core_tests[@]}" -- --include-ignored --test-threads=1
       - name: cargo test under -Zsanitizer=thread
         if: matrix.san == 'thread'
         env:
@@ -82,7 +82,7 @@ jobs:
     name: toolchain ${{ matrix.toolchain }}
     runs-on: ubuntu-24.04
     continue-on-error: ${{ matrix.toolchain == 'nightly' }}
-    timeout-minutes: 60
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -97,4 +97,4 @@ jobs:
         run: |
           read -r -a core_tests <<< "$CORE_TESTS"
           cargo build --all-targets --no-default-features --features x86_64-suite,smir-jit
-          cargo test --no-default-features --features x86_64-suite,smir-jit "${core_tests[@]}" -- --include-ignored
+          cargo test --no-default-features --features x86_64-suite,smir-jit "${core_tests[@]}" -- --include-ignored --test-threads=1

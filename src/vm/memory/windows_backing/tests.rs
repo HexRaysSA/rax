@@ -168,3 +168,33 @@ fn first_atomic_access_commits_each_reserved_span() {
     }
     assert!(atomic_ram::contiguous_host_ptr(&memory, 65532, 8).is_none());
 }
+
+#[test]
+fn frozen_restore_keeps_untouched_zero_pages_uncommitted() {
+    let memory = allocate(65536).unwrap();
+    let base = memory.iter().next().unwrap().as_ptr();
+    let owner = registry()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|owner| owner.base.as_ptr() == base)
+        .unwrap();
+    let domain = super::super::reservations::MemoryDomain::for_memory(&memory);
+    let mut frozen = domain.freeze();
+    frozen.write(0, &[0; 65536]).unwrap();
+    assert!(
+        owner
+            .committed
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|word| *word == 0)
+    );
+    frozen.write(1, &[1]).unwrap();
+    assert_eq!(owner.committed.lock().unwrap()[0], 1);
+    frozen.write(1, &[0]).unwrap();
+    let mut value = [1];
+    owner.read(1, &mut value).unwrap();
+    assert_eq!(value, [0]);
+}
